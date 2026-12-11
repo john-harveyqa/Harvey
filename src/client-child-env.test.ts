@@ -503,7 +503,8 @@ describe("client-code children get a built environment (GitLab #2350 discovery r
 // GitLab #2391: the same rule outside src/. The audited spawn policy covers src/ only, and the Prisma CLI run-audit's M10
 // step starts (tools/pii-classify.mjs) had the operator's whole environment with nothing to flag it. Here every
 // child_process call under tools/ is discovered from the source itself, keyed `path#enclosing function` with its count of
-// calls, and classified. A new call fails until it is classified, a second call in a classified function changes the
+// calls, and classified; under vendor/ too (GitLab #2819), where the vendored verify-guard starts the verify steps. A
+// new call fails until it is classified, a second call in a classified function changes the
 // count, and a client-code call must take a reviewed builder. Shell scripts are classified whole (every line can start a
 // program), as is the test-deps tracer that wraps child_process. Then the scripts run-audit executes: their entry files
 // and everything they import statically must sit under src/ (the spawn policy) or tools/ (this census), or mention no
@@ -531,6 +532,7 @@ const TOOLS_NOT_CLIENT_CODE: Record<string, { calls: number; reason: string }> =
   "tools/report-pdf-acceptance.mjs#run": { calls: 1, reason: "Harvey's own report renderer, a tsx one-liner over Harvey's baseline module, and python3 running Harvey's report-pdf-inspect.py, all on Harvey's own fixture report" },
   "tools/report-pdf-acceptance.mjs#execText": { calls: 1, reason: "the system ps" },
   "tools/stryker-ts7-acceptance.mjs#<module>": { calls: 1, reason: "Harvey's own mutation-scan CLI on Harvey's own fixture" },
+  "vendor/verify-guard/src/guard.mjs#run": { calls: 1, reason: "the command verify-guard is handed on its own command line (package.json's verify:guarded hands it `pnpm verify:steps`, Harvey's own verify steps), with the caller's environment plus the vitest worker-count variable when the host is loaded (childEnv)" },
 };
 
 /**
@@ -545,6 +547,8 @@ const TOOLS_WRAPPERS: Record<string, { program: string; callers?: { name: string
   "tools/local-yield.mjs#runChild": { program: "the command after `--` on the yield wrapper's own command line, through its injected exec", callers: { name: "exec", index: 0, programs: ["command", '["taskpolicy", "-b", ...command]'] } },
   "tools/report-pdf-acceptance.mjs#run": { program: "its command parameter", callers: { name: "run", index: 0, programs: ["process.execPath", "python"] } },
   "tools/report-pdf-acceptance.mjs#execText": { program: "its command parameter", callers: { name: "execText", index: 0, programs: ['"ps"'] } },
+  // Its one caller is vendor/verify-guard/verify-guard.mjs, `run(process.argv.slice(2))`, in another file.
+  "vendor/verify-guard/src/guard.mjs#run": { program: "the first word of its argv parameter: the command line the verify-guard bin is handed" },
 };
 
 /** Files classified whole: every line of a shell script can start a program, and the tracer wraps child_process. */
@@ -712,10 +716,11 @@ function sourceImports(path: string): string[] {
 }
 
 describe("client-code children outside src/ get a built environment (GitLab #2391 discovery)", () => {
-  const files = readRecursiveSafe(join(ROOT, "tools")).map((file) => `tools/${file}`)
-    .filter((path) => !/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(path) && !/\.d\.[cm]?ts$/.test(path) && !path.includes("/node_modules/") && !path.includes("/__fixtures__/"));
+  const files = ["tools", "vendor"].flatMap((root) => readRecursiveSafe(join(ROOT, root)).map((file) => `${root}/${file}`))
+    // vendor/ holds folders (vendor/verify-guard/src); the walk lists them beside the files.
+    .filter((path) => !/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(path) && !/\.d\.[cm]?ts$/.test(path) && !path.includes("/node_modules/") && !path.includes("/__fixtures__/") && statSafe(join(ROOT, path))?.isFile() === true);
 
-  it("classifies every child_process call under tools/, with its count, and nothing else", () => {
+  it("classifies every child_process call under tools/ and vendor/, with its count, and nothing else", () => {
     const found = new Map<string, number>(), problems: string[] = [];
     for (const path of files) {
       if (path in TOOLS_FILES) continue;
@@ -751,7 +756,7 @@ describe("client-code children outside src/ get a built environment (GitLab #239
   });
 
   // Round 2: a wrapper is classified once at its definition, so its callers are read here.
-  it("names the program of every call under tools/, and reads every caller of a wrapper that takes its program", () => {
+  it("names the program of every call under tools/ and vendor/, and reads every caller of a wrapper that takes its program", () => {
     const problems: string[] = [];
     const wrapped = new Set<string>();
     for (const path of files.filter((file) => SOURCE.test(file) && !(file in TOOLS_FILES))) {

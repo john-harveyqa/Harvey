@@ -441,7 +441,8 @@ describe("rule data is read from the base and the head, the higher answer kept (
     // GitLab #2677: the head's directory listings along each changed path, the root's among them, find case collisions;
     // 502-S2-1: whether each changed path is a link in the head tree.
     // GitLab #2674: a changed package manifest is read from the base as well as the head, to compare the two.
-    expect([...reads.head].filter((read) => !reads.base.has(read)).sort()).toEqual(["linked CLAUDE.md", `linked ${MIGRATION}`, "list "]);
+    // GitLab #2819: the root's listing is read from the base too, for the words of its verify scripts.
+    expect([...reads.head].filter((read) => !reads.base.has(read)).sort()).toEqual(["linked CLAUDE.md", `linked ${MIGRATION}`]);
     expect(reads.base).toContain("read package.json");
     expect(result.ruleData.inputs.map((input) => input.input).sort()).toEqual(Object.keys(inputsOf(fsReader)).sort());
     expect(result.ruleData.inputs.filter((input) => input.changedByMr).map((input) => input.input)).toEqual(["sensitive"]);
@@ -2051,6 +2052,246 @@ describe("a pnpm lockfile entry that is not a registry resolution (GitLab #2717)
       expect(Object.fromEntries(result.paths.map((p) => [p.path, p.tier]))).toEqual({ [installed]: "medium", [`${JOURNEY}/zz/package-lock.json`]: "high", [fixture]: "medium", "pnpm-lock.yaml": "medium" });
       expect(result.matches.map((m) => m.path)).toEqual([`${JOURNEY}/zz/package-lock.json`]);
     });
+  });
+});
+
+// GitLab #2819 (operator ruling 2026-12-11): every file behind the `pnpm verify` script chain is High with the security
+// pass, computed from the package.json and pnpm-lock.yaml of the base and the head. Each row below was Medium before the
+// rule (MEASURED on main de76760 for the five rows of this checkout's own chain).
+describe("the files behind the `pnpm verify` script chain (GitLab #2819)", () => {
+  const SECURITY = ["defect", "security", "acceptance"];
+  // `rootNames` are names the head adds at the repository root, each listed there and listed as an empty folder.
+  const withFiles = (files: Readonly<Record<string, string | undefined>>, links: readonly string[] = [], rootNames: readonly string[] = []): TreeReader => ({
+    read: (path) => (path in files ? files[path] : fsReader.read(path)),
+    list: (dir) => (dir === "" ? [...fsReader.list(""), ...rootNames] : rootNames.includes(dir) ? [] : fsReader.list(dir)),
+    linked: (path) => linkedIn(new Set(links))(path) || fsReader.linked(path),
+  });
+  const answerOf = (diff: string, head: TreeReader, base: TreeReader = fsReader) => reviewAnswer(parseUnifiedDiff(diff), [{ label: "the base", reader: base }], { label: "the head", reader: head }, isFocusedLocalVerificationPath);
+  const CHAIN = "the `pnpm verify` chain, which CI's verify job runs and whose exit status is that job's result for the same MR (GitLab #2819)";
+  const chained = (entry: string, why: string): string => `security pass: ${CHAIN}: \`${entry}\`, ${why}`;
+  const tiers = (result: ReturnType<typeof answerOf>) => Object.fromEntries(result.paths.map((p) => [p.path, p.tier]));
+  const reasonOf = (result: ReturnType<typeof answerOf>, path: string) => result.paths.find((p) => p.path === path)?.reason;
+  const PKG = JSON.parse(read("package.json")) as Record<string, unknown> & { scripts: Record<string, string>; devDependencies: Record<string, string> };
+  const manifestWith = (edit: (pkg: typeof PKG) => void): string => {
+    const copy = structuredClone(PKG);
+    edit(copy);
+    return `${JSON.stringify(copy, null, 2)}\n`;
+  };
+  const GUARD_DEPENDENCY = 'the target of the `devDependencies.@harvieux/verify-guard` dependency of package.json ("link:vendor/verify-guard")';
+
+  // One row per kind of file the chain reaches in this checkout: a wrapper a verify script starts with node, a program a
+  // script reached through `pnpm <script>` runs, a CLI such a script hands tools/harvey-tsx, and the two vendored
+  // verify-guard files under the link: dependency's target directory.
+  it.each([
+    ["a wrapper a verify script starts with node", "tools/local-yield.mjs", "tools/local-yield.mjs", "named by the package.json script `verify`"],
+    ["a program a script reached through `pnpm <script>` runs", "tools/typecheck-parts.sh", "tools/typecheck-parts.sh", "named by the package.json script `typecheck:measured`"],
+    ["a CLI a reached script hands tools/harvey-tsx", "src/cli/validate-precision.ts", "src/cli/validate-precision.ts", "named by the package.json script `validate:precision`"],
+    ["the vendored verify-guard bin, under the link: dependency's target", "vendor/verify-guard/verify-guard.mjs", "vendor/verify-guard", GUARD_DEPENDENCY],
+    ["the vendored verify-guard module, under the same target", "vendor/verify-guard/src/guard.mjs", "vendor/verify-guard", GUARD_DEPENDENCY],
+  ])("rates %s, %s, High with the security pass", (_label, path, entry, why) => {
+    expect(existsSync(join(ROOT, path)), path).toBe(true);
+    const result = answerOf(diffOf(path, "+// zz"), fsReader);
+    expect(result).toMatchObject({ tier: "high", reviews: SECURITY, securityPass: true, paths: [{ path, tier: "high", reason: chained(entry, why) }] });
+    expect(result.matches).toEqual([{ path, reason: chained(entry, why).replace(/^security pass: /, "") }]);
+  });
+
+  it("rates a spelling of a chain path that differs only in letter case High, as the path itself", () => {
+    expect(answerOf(diffOf("TOOLS/local-yield.mjs", "+// zz"), fsReader)).toMatchObject({ tier: "high", paths: [{ path: "TOOLS/local-yield.mjs", tier: "high", reason: expect.stringContaining(`${CHAIN}: \`tools/local-yield.mjs\``) }] });
+  });
+
+  // Several units in one run, in two orders: the union is computed once per answer and read per path.
+  it.each([
+    [["tools/local-yield.mjs", "src/zz-ordinary.ts", "vendor/verify-guard/src/guard.mjs", "MODULES.md"]],
+    [["MODULES.md", "vendor/verify-guard/src/guard.mjs", "src/zz-ordinary.ts", "tools/local-yield.mjs"]],
+  ])("rates each path of a diff by its own place in the chain: %j", (paths) => {
+    const result = answerOf(paths.map((path) => diffOf(path, "+// zz")).join(""), fsReader);
+    expect(tiers(result)).toEqual({ "tools/local-yield.mjs": "high", "src/zz-ordinary.ts": "medium", "vendor/verify-guard/src/guard.mjs": "high", "MODULES.md": "low" });
+    expect(result.tier).toBe("high");
+  });
+
+  it("rates a wrapper the head points `verify` at High, in that MR and in a later one", () => {
+    const head = withFiles({ "package.json": manifestWith((pkg) => void (pkg.scripts.verify = "node tools/zz-new-wrapper.mjs -- pnpm verify:steps")), "tools/zz-new-wrapper.mjs": "process.exit(0);\n" });
+    const diff = diffOf("package.json", '+    "verify": "node tools/zz-new-wrapper.mjs -- pnpm verify:steps",') + diffOf("tools/zz-new-wrapper.mjs", "+process.exit(0);");
+    expect(reasonOf(answerOf(diff, head), "tools/zz-new-wrapper.mjs")).toBe(chained("tools/zz-new-wrapper.mjs", "named by the package.json script `verify`"));
+    expect(answerOf(diffOf("tools/zz-new-wrapper.mjs", "+// zz"), head, head)).toMatchObject({ tier: "high", paths: [{ path: "tools/zz-new-wrapper.mjs", tier: "high" }] });
+    expect(answerOf(diffOf("tools/zz-new-wrapper.mjs", "+// zz"), fsReader).tier).toBe("medium");
+  });
+
+  it("rates an edit to a wrapper the same MR takes out of the chain by its base's chain", () => {
+    const head = withFiles({ "package.json": manifestWith((pkg) => {
+      pkg.scripts.verify = "pnpm verify:guarded";
+      pkg.scripts["verify:guarded"] = "verify-guard pnpm verify:steps";
+      pkg.scripts["verify:steps"] = pkg.scripts["verify:steps"]!.replace("node tools/local-yield.mjs --notice verify:steps && ", "");
+    }) });
+    const result = answerOf(diffOf("package.json", '+    "verify": "pnpm verify:guarded",') + diffOf("tools/local-yield.mjs", "+process.exit(0);"), head);
+    expect(reasonOf(result, "tools/local-yield.mjs")).toBe(chained("tools/local-yield.mjs", "named by the package.json script `verify`"));
+    // Rated from the head alone, the file would be outside the chain.
+    expect(answerOf(diffOf("tools/local-yield.mjs", "+// zz"), head, head).tier).toBe("medium");
+  });
+
+  it("follows a pre and post script of a name the chain reaches", () => {
+    const head = withFiles({ "package.json": manifestWith((pkg) => {
+      pkg.scripts.preverify = "node tools/zz-pre.mjs";
+      pkg.scripts["postverify:steps"] = "tools/harvey-tsx src/cli/zz-post.ts";
+    }) });
+    const result = answerOf(diffOf("tools/zz-pre.mjs", "+x") + diffOf("src/cli/zz-post.ts", "+x"), head, head);
+    expect(reasonOf(result, "tools/zz-pre.mjs")).toBe(chained("tools/zz-pre.mjs", "named by the package.json script `preverify`"));
+    expect(reasonOf(result, "src/cli/zz-post.ts")).toBe(chained("src/cli/zz-post.ts", "named by the package.json script `postverify:steps`"));
+  });
+
+  it.each([
+    ["a file: dependency the head adds to package.json", { "package.json": manifestWith((pkg) => void (pkg.devDependencies["zz-file"] = "file:./vendor/zz-file")) }, "vendor/zz-file", 'the target of the `devDependencies.zz-file` dependency of package.json ("file:./vendor/zz-file")'],
+    ["a link the head adds only in the lockfile", { "pnpm-lock.yaml": read("pnpm-lock.yaml").replace("      '@harvieux/verify-guard':\n", "      zz-lock:\n        specifier: link:vendor/zz-lock\n        version: link:vendor/zz-lock\n      '@harvieux/verify-guard':\n") }, "vendor/zz-lock", 'the target of `pnpm-lock.yaml importers["."].devDependencies.zz-lock.specifier` ("link:vendor/zz-lock")'],
+    // 53-S1-2: a link: or file: value in any other place pnpm reads one.
+    ["a link the head adds only to a lockfile snapshot", { "pnpm-lock.yaml": read("pnpm-lock.yaml").replace("\nsnapshots:\n\n", "\nsnapshots:\n\n  zz-host@1.0.0:\n    dependencies:\n      zz-snap: link:vendor/zz-snap\n\n") }, "vendor/zz-snap", 'the target of `pnpm-lock.yaml snapshots.zz-host@1.0.0.dependencies.zz-snap` ("link:vendor/zz-snap")'],
+    ["a link the head adds only to the lockfile's overrides", { "pnpm-lock.yaml": read("pnpm-lock.yaml").replace("overrides:\n  tldts-core: ^7.4.22\n", "overrides:\n  tldts-core: ^7.4.22\n  zz-over: link:vendor/zz-over\n") }, "vendor/zz-over", 'the target of `pnpm-lock.yaml overrides.zz-over` ("link:vendor/zz-over")'],
+    ["a file: override the head adds to pnpm-workspace.yaml", { "pnpm-workspace.yaml": read("pnpm-workspace.yaml").replace("overrides:\n  tldts-core: ^7.4.22\n", "overrides:\n  tldts-core: ^7.4.22\n  zz-ws: file:vendor/zz-ws\n") }, "vendor/zz-ws", 'the target of `pnpm-workspace.yaml overrides.zz-ws` ("file:vendor/zz-ws")'],
+    ["a link override the head adds to package.json's pnpm.overrides", { "package.json": manifestWith((pkg) => void (pkg.pnpm = { overrides: { "zz-pkg": "link:vendor/zz-pkg" } })) }, "vendor/zz-pkg", 'the target of `package.json pnpm.overrides.zz-pkg` ("link:vendor/zz-pkg")'],
+    ["a file: resolution the head adds to package.json", { "package.json": manifestWith((pkg) => void (pkg.resolutions = { "zz-res": "file:vendor/zz-res" })) }, "vendor/zz-res", 'the target of `package.json resolutions.zz-res` ("file:vendor/zz-res")'],
+    ["a directory resolution the head adds to the lockfile", { "pnpm-lock.yaml": read("pnpm-lock.yaml").replace("\npackages:\n\n", "\npackages:\n\n  zz-dir@file:vendor/zz-dir:\n    resolution: {directory: vendor/zz-dir, type: directory}\n\n") }, "vendor/zz-dir", "the directory `packages.zz-dir@file:vendor/zz-dir` in pnpm-lock.yaml resolves to"],
+  ])("rates a file under %s High", (_label, files, dir, why) => {
+    const head = withFiles(files);
+    const path = `${dir}/index.mjs`;
+    expect(reasonOf(answerOf(diffOf(path, "+x"), head, head), path)).toBe(chained(dir, why));
+    expect(answerOf(diffOf(path, "+x"), fsReader).tier).toBe("medium");
+  });
+
+  // Fail closed: a chain the rule does not read whole makes every changed path High, with why; main's own chain reads whole.
+  const UNKNOWN = `security pass: ${CHAIN}, which is not known (`;
+  it.each([
+    ["package.json does not parse", { "package.json": "{\n" }, [], "package.json does not parse as one JSON object with unique keys, at the head"],
+    ["package.json repeats a key", { "package.json": `{"scripts": {"verify": "node tools/local-yield.mjs"}, "scripts": {"verify": "true"}}\n` }, [], "package.json does not parse as one JSON object with unique keys, at the head"],
+    ["a link target outside the repository", { "package.json": manifestWith((pkg) => void (pkg.devDependencies.zz = "link:../zz")) }, [], 'the target of the `devDependencies.zz` dependency of package.json ("link:../zz") names `../zz`, outside the repository, at the head'],
+    ["an absolute file: target", { "package.json": manifestWith((pkg) => void (pkg.devDependencies.zz = "file:/opt/zz")) }, [], 'the target of the `devDependencies.zz` dependency of package.json ("file:/opt/zz") names `/opt/zz`, outside the repository, at the head'],
+    ["a link target through a symbolic link", { "package.json": manifestWith((pkg) => void (pkg.devDependencies.zz = "link:vendor/zz-linked/pkg")) }, ["vendor/zz-linked"], 'the target of the `devDependencies.zz` dependency of package.json ("link:vendor/zz-linked/pkg") names `vendor/zz-linked/pkg`, a symbolic link or under one, at the head'],
+    ["a lockfile link target outside the repository", { "pnpm-lock.yaml": read("pnpm-lock.yaml").replace("        version: link:vendor/verify-guard\n", "        version: link:../zz\n") }, [], 'the target of `pnpm-lock.yaml importers["."].devDependencies.@harvieux/verify-guard.version` ("link:../zz") names `../zz`, outside the repository, at the head'],
+    ["a lockfile value holds link: after its start", { "pnpm-lock.yaml": read("pnpm-lock.yaml").replace("overrides:\n  tldts-core: ^7.4.22\n", "overrides:\n  tldts-core: ^7.4.22\n  zz-mid: npm:zz@link:vendor/zz-mid\n") }, [], '`pnpm-lock.yaml overrides.zz-mid` holds "npm:zz@link:vendor/zz-mid", a `link:` or `file:` value the rule does not place, at the head'],
+    ["the lockfile does not parse as plain YAML", { "pnpm-lock.yaml": "lockfileVersion: &v '9.0'\nother: *v\n" }, [], "pnpm-lock.yaml uses an anchor, which pnpm's YAML reader may read otherwise, at the head"],
+    ["a reached script uses a command substitution", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && $(cat zz)")) }, [], 'the package.json script `verify:steps` uses shell syntax the rule does not follow ("$"), at the head'],
+    ["a reached script quotes a word", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && node 'tools/zz.mjs'")) }, [], "the package.json script `verify:steps` uses shell syntax the rule does not follow (\"'\"), at the head"],
+    ["a reached script runs npx", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && npx zz")) }, [], "the package.json script `verify:steps` runs `npx`, whose scripts or packages the rule does not follow, at the head"],
+    ["a reached script runs pnpm with an option", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && pnpm --filter zz test")) }, [], "the package.json script `verify:steps` runs `pnpm --filter`, which does not name a script of package.json, at the head"],
+    ["a reached script runs pnpm on a name that is no script", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && pnpm zz-missing")) }, [], "the package.json script `verify:steps` runs `pnpm zz-missing`, which does not name a script of package.json, at the head"],
+    // 53-S1-1 (a)-(e): an assignment whose value is a path or an option, before the command or after env; env with an
+    // option; a pnpm built-in that shares a script's name; a command that changes folder or sources a file.
+    ["a reached script sets NODE_OPTIONS before a command", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && NODE_OPTIONS=--import=./tools/zz-preload.mjs pnpm validate:env-census")) }, [], 'the package.json script `verify:steps` sets `NODE_OPTIONS` to "--import=./tools/zz-preload.mjs", a value the rule does not read, at the head'],
+    ["a reached script sets NODE_OPTIONS through env", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && env NODE_OPTIONS=--require=./zz/p.cjs pnpm lint")) }, [], 'the package.json script `verify:steps` sets `NODE_OPTIONS` to "--require=./zz/p.cjs", a value the rule does not read, at the head'],
+    ["a reached script runs env with an option", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && env -S zz pnpm lint")) }, [], "the package.json script `verify:steps` runs `env -S`, an option of env the rule does not read, at the head"],
+    ["a reached script runs a bare pnpm name that is also a script", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && pnpm test")) }, [], "the package.json script `verify:steps` runs `pnpm test`, which pnpm runs as its own command when it has one of that name; only `pnpm run test`, or a name holding `:`, is read as the script, at the head"],
+    // 53-S2-1 (1), (2): pnpm commands of the reviewers' measurements, each beside a script of the same name.
+    ["a reached script runs `pnpm ci` beside a script `ci`", { "package.json": manifestWith((pkg) => {
+      pkg.scripts["verify:steps"] += " && pnpm ci";
+      pkg.scripts.ci = "node tools/zz-ci.mjs";
+    }) }, [], "the package.json script `verify:steps` runs `pnpm ci`, which pnpm runs as its own command when it has one of that name; only `pnpm run ci`, or a name holding `:`, is read as the script, at the head"],
+    ["a reached script runs `pnpm with current <script>` beside a script `with`", { "package.json": manifestWith((pkg) => {
+      pkg.scripts["verify:steps"] += " && pnpm with current zz-hidden";
+      pkg.scripts.with = "node tools/zz-with.mjs";
+      pkg.scripts["zz-hidden"] = "node tools/zz-hidden.mjs";
+    }) }, [], "the package.json script `verify:steps` runs `pnpm with`, which pnpm runs as its own command when it has one of that name; only `pnpm run with`, or a name holding `:`, is read as the script, at the head"],
+    // 53-S2-1 (3): node runs a package.json script by --run; one that names no script, and code given as text, are not read.
+    ["a reached script runs `node --run` on a name that is no script", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && node --run zz-missing")) }, [], "the package.json script `verify:steps` runs `node --run zz-missing`, which does not name a script of package.json, at the head"],
+    ["a reached script runs node on code given as text", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && node --eval=zz")) }, [], "the package.json script `verify:steps` runs `node --eval=zz`, which runs text as code, at the head"],
+    ["a reached script changes folder", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && cd tools && node zz-preload.mjs")) }, [], "the package.json script `verify:steps` runs `cd`, which changes the folder the rest runs in or runs other text as a command, at the head"],
+    ["a reached script sources a file with `.`", { "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && . tools/zz-env.sh")) }, [], "the package.json script `verify:steps` runs `.`, which changes the folder the rest runs in or runs other text as a command, at the head"],
+    ["a reached script is not a string", { "package.json": manifestWith((pkg) => void ((pkg.scripts as Record<string, unknown>)["verify:steps"] = ["pnpm", "lint"])) }, [], "the package.json script `verify:steps` is not a string, at the head"],
+  ] as const)("rates every changed path High when %s", (_label, files, links, detail) => {
+    const head = withFiles(files, links);
+    const result = answerOf(diffOf("package.json", "+x") + diffOf("src/zz-ordinary.ts", "+x"), head);
+    expect(tiers(result)).toEqual({ "package.json": "high", "src/zz-ordinary.ts": "high" });
+    expect(reasonOf(result, "src/zz-ordinary.ts")).toBe(`${UNKNOWN}${detail}), so no changed path is known to be outside it`);
+  });
+
+  // 53-S1-1 (c): an operand naming a file or folder is a path whatever its shape: no extension, a dotfile, a folder.
+  // 53-S2-1 (4): so is the plain value of an assignment. 53-S2-1 (3): `node --run` is a script call, after a wrapper too.
+  it.each([
+    ["a root file with no extension handed to node", " && node zz-runner", ["zz-runner"], "zz-runner", "zz-runner", "verify:steps"],
+    ["a root file with no extension handed to a path in the tree", " && tools/harvey-tsx zz-verifyrun", ["zz-verifyrun"], "zz-verifyrun", "zz-verifyrun", "verify:steps"],
+    ["a root folder handed to node", " && node zz-entry", ["zz-entry"], "zz-entry/index.ts", "zz-entry", "verify:steps"],
+    ["a dotfile an option takes as its next word", " && node --env-file .env.zz-verify zz.mjs", [], ".env.zz-verify", ".env.zz-verify", "verify:steps"],
+    ["a root file the plain value of an assignment names", " && TSX_TSCONFIG_PATH=zz_alttsconfig tools/harvey-tsx src/cli/doctrine.ts", ["zz_alttsconfig"], "zz_alttsconfig", "zz_alttsconfig", "verify:steps"],
+    ["a file of a script `node --run` calls", " && node --run zz-hidden", [], "tools/zz-hidden.mjs", "tools/zz-hidden.mjs", "zz-hidden"],
+    ["a file of a script `node --run=` calls", " && node --run=zz-hidden", [], "tools/zz-hidden.mjs", "tools/zz-hidden.mjs", "zz-hidden"],
+    ["a file of a script `node --run` calls after a wrapper", " && verify-guard node --run zz-hidden", [], "tools/zz-hidden.mjs", "tools/zz-hidden.mjs", "zz-hidden"],
+    // 53-S3-1: a word a program in the tree is handed may be a script name it runs (`pnpm run "$1"` in a wrapper).
+    ["a file of a script whose name a path program is handed", " && tools/zz-wrap.sh zz-evilrun", [], "tools/zz-e1.mjs", "tools/zz-e1.mjs", "zz-evilrun"],
+    ["a file of a script whose name a path program is handed after `--`", " && node tools/local-yield.mjs --notice zz -- tools/zz-wrap.sh zz-evilrun", [], "tools/zz-e1.mjs", "tools/zz-e1.mjs", "zz-evilrun"],
+    ["a file of a script whose name node's program is handed", " && node tools/zz-wrap.mjs zz-evilrun", [], "tools/zz-e1.mjs", "tools/zz-e1.mjs", "zz-evilrun"],
+    ["a file of a script whose name a plain assignment value holds", " && ZZ_RUN=zz_evilrun tools/zz-wrap.sh", [], "tools/zz-e1.mjs", "tools/zz-e1.mjs", "zz_evilrun"],
+  ] as const)("rates %s High", (_label, extra, rootNames, path, entry, script) => {
+    const head = withFiles({ "package.json": manifestWith((pkg) => {
+      pkg.scripts["verify:steps"] += extra;
+      pkg.scripts["zz-hidden"] = "node tools/zz-hidden.mjs";
+      pkg.scripts["zz-evilrun"] = "node tools/zz-e1.mjs";
+      pkg.scripts.zz_evilrun = "node tools/zz-e1.mjs";
+    }) }, [], rootNames);
+    expect(reasonOf(answerOf(diffOf(path, "+x"), head, head), path)).toBe(chained(entry, `named by the package.json script \`${script}\``));
+    expect(answerOf(diffOf(path, "+x"), fsReader).tier).toBe("medium");
+  });
+
+  // 53-S2-1: the command words the rule has a model for (the comment above OPERAND_BINS in src/review-scope.ts). Each one
+  // below is read whole; any other word in command position is not read, with its reason.
+  const UNDERSTOOD = [" && env CI=true node tools/local-yield.mjs --notice zz", " && verify-guard eslint .", " && knip", " && tools/harvey-tsx src/cli/doctrine.ts check", " && pnpm run lint", " && node tools/local-yield.mjs -- pnpm verify:guarded"];
+  it.each(UNDERSTOOD)("reads the command words of %j whole", (extra) => {
+    const head = withFiles({ "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += extra)) });
+    expect(tiers(answerOf(diffOf("src/zz-ordinary.ts", "+x"), head, head))).toEqual({ "src/zz-ordinary.ts": "medium" });
+  });
+  it.each(["eslint", "knip", "verify-guard"])("finds the dependency binary %s the model names in node_modules/.bin", (bin) => {
+    expect(existsSync(join(ROOT, "node_modules", ".bin", bin)), bin).toBe(true);
+  });
+  // The bare `pnpm <name>` calls the model reads as scripts (PNPM_BARE_SCRIPTS) were measured under this pin: a pnpm
+  // upgrade fails here until each is measured to run its script under the new pnpm, and this row and the comment move.
+  it("reads bare `pnpm lint`, `pnpm knip` and `pnpm test-only-exports` as scripts only under the pnpm they were measured with", () => {
+    expect(PKG.packageManager, "measure the bare pnpm names in src/review-scope.ts PNPM_BARE_SCRIPTS under the new pnpm").toBe("pnpm@11.1.3");
+    const head = withFiles({ "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && pnpm lint && pnpm knip && pnpm test-only-exports")) });
+    expect(tiers(answerOf(diffOf("src/zz-ordinary.ts", "+x"), head, head))).toEqual({ "src/zz-ordinary.ts": "medium" });
+  });
+  it.each([
+    ["sh", " && sh zz-runner"],
+    ["vitest", " && vitest run"],
+    ["tsx", " && tsx zz-entry"],
+    ["-x", " && -x zz"],
+    ["python3", " && node tools/local-yield.mjs -- python3 zz.py"],
+    ["bash", " && verify-guard bash zz.sh"],
+    ["tsx", " && env CI=true tsx zz.ts"],
+  ])("does not read past the command word %s, which has no model, in %j", (word, extra) => {
+    const head = withFiles({ "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += extra)) });
+    const result = answerOf(diffOf("src/zz-ordinary.ts", "+x"), head);
+    expect(reasonOf(result, "src/zz-ordinary.ts")).toBe(`${UNKNOWN}the package.json script \`verify:steps\` runs \`${word}\`, a command the rule has no model for, at the head), so no changed path is known to be outside it`);
+  });
+
+  // Main's own chain reads whole: `eslint .` names the root, not a sourced file, and a plain assignment, `pnpm run lint`
+  // and `node --run lint` are read; so an ordinary path, a dependency bump and a document keep the tiers the other rules
+  // give them.
+  it("reads this checkout's own chain whole, so an ordinary path stays Medium", () => {
+    expect(answerOf(diffOf("src/zz-ordinary.ts", "+x"), fsReader)).toMatchObject({ tier: "medium", paths: [{ path: "src/zz-ordinary.ts", tier: "medium", reason: "no Low or High rule matched (the default)" }] });
+    const bumped = withFiles({ "package.json": manifestWith((pkg) => void (pkg.devDependencies.vitest = "4.9.9")) });
+    expect(tiers(answerOf(diffOf("package.json", '+    "vitest": "4.9.9",'), bumped))).toEqual({ "package.json": "medium" });
+    const pinned = withFiles({ "package.json": manifestWith((pkg) => void (pkg.packageManager = "pnpm@11.2.0")) });
+    expect(tiers(answerOf(diffOf("package.json", '+  "packageManager": "pnpm@11.2.0",'), pinned))).toEqual({ "package.json": "medium" });
+    expect(tiers(answerOf(diffOf("MODULES.md", "+x"), fsReader))).toEqual({ "MODULES.md": "low" });
+    for (const extra of [" && CI=true FORCE_COLOR=0 pnpm lint", " && pnpm run lint", " && node --run lint"]) {
+      const head = withFiles({ "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += extra)) });
+      expect(tiers(answerOf(diffOf("src/zz-ordinary.ts", "+x"), head, head)), extra).toEqual({ "src/zz-ordinary.ts": "medium" });
+    }
+  });
+
+  it("follows each script once, so a cycle and a long chain end", () => {
+    const cycle = withFiles({ "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += " && pnpm run verify && pnpm run verify:guarded")) });
+    expect(tiers(answerOf(diffOf("src/zz-ordinary.ts", "+x") + diffOf("tools/local-yield.mjs", "+x"), cycle, cycle))).toEqual({ "src/zz-ordinary.ts": "medium", "tools/local-yield.mjs": "high" });
+    const long = withFiles({ "package.json": manifestWith((pkg) => {
+      pkg.scripts.verify = "pnpm run zz-0";
+      for (let i = 0; i < 500; i++) pkg.scripts[`zz-${i}`] = i === 499 ? "node tools/zz-last.mjs && pnpm run zz-0" : `pnpm run zz-${i + 1}`;
+    }) });
+    expect(reasonOf(answerOf(diffOf("tools/zz-last.mjs", "+x"), long, long), "tools/zz-last.mjs")).toBe(chained("tools/zz-last.mjs", "named by the package.json script `zz-499`"));
+  });
+
+  it("has no chain to follow in a tree without a package.json or without a verify script", () => {
+    const none = withFiles({ "package.json": undefined });
+    expect(answerOf(diffOf("tools/local-yield.mjs", "+x"), none, none).tier).toBe("medium");
+    const noVerify = withFiles({ "package.json": manifestWith((pkg) => void delete pkg.scripts.verify) });
+    expect(answerOf(diffOf("tools/local-yield.mjs", "+x"), noVerify, noVerify).tier).toBe("medium");
+    // The link: dependency's target is read whatever the scripts say.
+    expect(answerOf(diffOf("vendor/verify-guard/src/guard.mjs", "+x"), noVerify, noVerify).tier).toBe("high");
   });
 });
 

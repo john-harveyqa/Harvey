@@ -884,6 +884,296 @@ function npmLockfileChange(file: FileDiff, base: Pick<TreeReader, "read" | "link
   return npmLockfileReason(`${found.slice(0, LOCKFILE_FINDINGS_SHOWN).join("; ")}${more > 0 ? `; and ${more} more` : ""}`);
 }
 
+// GitLab #2819 (operator ruling 2026-12-11): every file behind the `pnpm verify` script chain is High with the security
+// pass. CI's verify job runs `pnpm verify` (.github/workflows/ci.yml), so the exit status of the wrappers that chain
+// starts (tools/local-yield.mjs, the vendored verify-guard) is the job's result for the same MR. Computed from the
+// package.json, pnpm-lock.yaml and pnpm-workspace.yaml of each tree rated, not listed: the files and folders the scripts
+// reached from `verify` name, and the target of every `link:` or `file:` value those three files hold (dependencies,
+// overrides and resolutions, every lockfile section), so a newly linked package is covered the day it lands.
+// reviewAnswer reads the chain from the MR's base, from main when the tool runs from it, and from the head, and rates a
+// changed path against the union, so an MR that takes a wrapper out of the chain is still rated by the chain its base
+// runs, and one that points `verify` at a new script has that script rated by its head's chain. Nothing is run: the
+// scripts are read as words, by the command-word model at OPERAND_BINS: a command word it has no model for is not
+// read past. Each script is followed once (a visited set), through each script call the model reads (`pnpm run
+// <script>`, `pnpm <name>` where the model allows it, `node --run <script>`), and through the `pre` and `post` script of
+// each name. The modules a chain file imports, and configuration a step's tool reads by itself, are not followed
+// (GitLab #2823 asks the operator). Fail closed (53-S1-1, 53-S1-2, 53-S2-1): whatever the words do not model makes every
+// changed path High, with the reason: a manifest or lockfile that does not parse, shell syntax (quoting, expansion,
+// redirection, globbing), an environment assignment whose value is not a plain word, `env` with an option, a command
+// word with no model, a command that changes folder or runs text as a command, npm, npx, yarn, bun or corepack
+// anywhere, a script call that names no script or that pnpm may run as its own command, a `link:` or `file:` value the
+// rule does not place, and a path or target outside the repository or through a symbolic link. A tree without a
+// package.json, or whose package.json has no `verify` script, has no script chain to follow.
+const VERIFY_ENTRY = "verify";
+const SCRIPT_LIMIT = 4096;
+const SHELL_SYNTAX = /[$`'"()<>*?[\]{}~!#\\\r\n]/;
+const UNFOLLOWED_RUNNERS: ReadonlySet<string> = new Set(["npm", "npx", "yarn", "pnpx", "bun", "bunx", "corepack"]);
+// Words that change the folder the rest of the script runs in, or run other text as a command (53-S1-1 (e)); not read
+// wherever they stand.
+const UNFOLLOWED_SHELL: ReadonlySet<string> = new Set(["cd", "pushd", "popd", "eval", "exec", "source", ".", "xargs", "sudo", "command", "builtin"]);
+// 53-S2-1: the command words the rule has a model for. Every other word in command position (a segment's first word
+// after its assignments, the word after `env`, after `--` and after a wrapper below) makes the chain not known.
+//   - a path: a word with a slash, shaped like a file name, or naming a file or folder at the repository root. The file
+//     or folder is in the chain; the words after it are read as operands.
+//   - `node`: its operands are read; `--run <script>` and `--run=<script>` are followed as a script call; `-e`, `-p`,
+//     `--eval` and `--print` run text as code and are not read.
+//   - `pnpm`: `pnpm run <script>` (or `run-script`) is followed; a bare `pnpm <name>` only when the name holds a `:`
+//     (no pnpm command does), or is one of PNPM_BARE_SCRIPTS, measured under the pinned pnpm.
+//   - `env`: its assignments are read, an option is not; the word after them is a command.
+//   - OPERAND_BINS, dependency binaries whose words are read as operands, and WRAPPER_BINS, a dependency binary that
+//     runs the words after it as a command.
+// An operand, the plain value of an assignment and a path in command position are each also followed as a script call
+// when they name a script of package.json (53-S3-1), since the program handed one may run that script.
+const OPERAND_BINS: ReadonlySet<string> = new Set(["eslint", "knip"]);
+const WRAPPER_BINS: ReadonlySet<string> = new Set(["verify-guard"]);
+// Script names this repository's verify chain calls as bare `pnpm <name>`. MEASURED 2026-12-11, hosted verify job
+// 150162948305 under pnpm 11.1.3: each printed its script's command line (`$ eslint .`, `$ knip`, `$ tools/harvey-tsx
+// src/cli/validate-test-only-exports.ts`), so pnpm ran the script, not a command of its own. src/review-scope.test.ts
+// fails while package.json pins any other pnpm, so a pnpm that gains a command of one of these names is measured
+// before it is read past. A pin a PR moves is rated by the dependency rules (GitLab #2674), not here.
+const PNPM_BARE_SCRIPTS: ReadonlySet<string> = new Set(["lint", "knip", "test-only-exports"]);
+const ENV_ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/;
+// A value an assignment may set and still be read: one plain word, no path, option or further assignment in it.
+const PLAIN_ENV_VALUE = /^[A-Za-z0-9_:,+@%]*$/;
+const LOCAL_SPECIFIER = /^(?:link:|file:)/i;
+const LOCAL_ANYWHERE = /(?:link|file):/i;
+const BARE_PATH_SPECIFIER = /^(?:\.{1,2}\/|\/|~\/)/;
+// A word shaped like a file name: an extension, or a dotfile. Read as a path whether or not the tree holds it, so a
+// file the MR adds under that name is the chain's from its first commit.
+const FILE_NAME_SHAPE = /^(?:[^./][^/]*\.[A-Za-z0-9]+|\.[^./][^/]*)$/;
+
+/** The verify chain of one tree: each path, or directory, the chain runs or reads, with why; and why the chain is not known, when it is not. */
+type VerifyChain = { paths: ReadonlyMap<string, string>; unread: readonly string[] };
+
+function verifyChainOf(reader: TreeReader): VerifyChain {
+  const paths = new Map<string, string>();
+  const unread: string[] = [];
+  const add = (from: string, target: string, why: string): void => {
+    if (/^(?:\/|~|[A-Za-z]:)/.test(target)) return void unread.push(`${why} names \`${target}\`, outside the repository`);
+    const path = posix.normalize(posix.join(from, target)).replace(/\/+$/, "");
+    if (path === "." || path === "") return void unread.push(`${why} names the repository root`);
+    if (path === ".." || path.startsWith("../")) return void unread.push(`${why} names \`${target}\`, outside the repository`);
+    if (reader.linked(path)) return void unread.push(`${why} names \`${path}\`, a symbolic link or under one`);
+    if (!paths.has(path)) paths.set(path, why);
+  };
+  // 53-S1-2: every `link:` or `file:` string value, and every map key that holds one, at any depth of `value`, each
+  // resolved against `from`. A key of the form `<name>@link:<target>` (a lockfile package key) is placed by its target;
+  // a value or key that holds `link:` or `file:` anywhere but at its start is not placed, so the chain is not known.
+  const placeLocal = (value: unknown, from: string, where: string): void => {
+    const stack: [unknown, string][] = [[value, where]];
+    for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
+      const [node, at] = next;
+      if (typeof node === "string") {
+        if (LOCAL_SPECIFIER.test(node)) add(from, node.slice(5), `the target of \`${at}\` (${JSON.stringify(node)})`);
+        else if (LOCAL_ANYWHERE.test(node)) unread.push(`\`${at}\` holds ${JSON.stringify(node)}, a \`link:\` or \`file:\` value the rule does not place`);
+      } else if (Array.isArray(node)) node.map((item, i): [unknown, string] => [item, `${at}[${i}]`]).reverse().forEach((entry) => stack.push(entry));
+      else if (isObject(node)) {
+        const children: [unknown, string][] = [];
+        for (const [key, child] of Object.entries(node)) {
+          const keyed = /^((?:@[^@/]+\/)?[^@]+)@((?:link|file):.*)$/i.exec(key);
+          if (keyed) add(from, keyed[2]!.slice(5), `the target of the key \`${at}.${key}\``);
+          else if (LOCAL_ANYWHERE.test(key)) unread.push(`\`${at}\` has the key ${JSON.stringify(key)}, a \`link:\` or \`file:\` value the rule does not place`);
+          children.push([child, `${at}.${key}`]);
+        }
+        // Pushed last to first, so the walk reads the values in the file's order.
+        children.reverse().forEach((entry) => stack.push(entry));
+      }
+    }
+  };
+  if (reader.linked(MANIFEST)) return { paths, unread: [`${MANIFEST} is a symbolic link`] };
+  const text = reader.read(MANIFEST);
+  if (text === undefined) return { paths, unread };
+  const manifest = manifestFields(MANIFEST, text);
+  if (!manifest) return { paths, unread: [`${MANIFEST} does not parse as one JSON object with unique keys`] };
+  for (const section of SPECIFIER_KEYS) {
+    const entries = manifest[section];
+    if (entries !== undefined && !isObject(entries)) unread.push(`${MANIFEST}'s \`${section}\` is not one object of names to specifiers`);
+    for (const [name, spec] of isObject(entries) ? Object.entries(entries) : []) {
+      if (typeof spec !== "string") continue;
+      if (LOCAL_SPECIFIER.test(spec)) add(".", spec.slice(5), `the target of the \`${section}.${name}\` dependency of ${MANIFEST} (${JSON.stringify(spec)})`);
+      // A version range (`~2.9.1`) is not a path, whatever it starts with.
+      else if (BARE_PATH_SPECIFIER.test(spec) && registryTarget(spec) === undefined) add(".", spec, `the target of the \`${section}.${name}\` dependency of ${MANIFEST} (${JSON.stringify(spec)})`);
+    }
+  }
+  // 53-S1-2: the manifest's overrides and resolutions (pnpm's `pnpm.overrides` among them) can point any dependency, a
+  // transitive one too, at a local folder.
+  for (const key of ["pnpm", "resolutions", "overrides"]) if (manifest[key] !== undefined) placeLocal(manifest[key], ".", `${MANIFEST} ${key}`);
+  for (const [file, kind] of [[LOCKFILE, "lockfile"], [WORKSPACE_SETTINGS, "workspace"]] as const) {
+    if (reader.linked(file)) {
+      unread.push(`${file} is a symbolic link`);
+      continue;
+    }
+    const raw = reader.read(file);
+    const fields = raw === undefined ? undefined : lockfileFields(raw);
+    if (typeof fields === "string") unread.push(`${file} ${fields}`);
+    if (!isObject(fields)) continue;
+    if (kind === "workspace") {
+      for (const [section, value] of Object.entries(fields)) placeLocal(value, ".", `${file} ${section}`);
+      continue;
+    }
+    // A lockfile's importer entries are relative to the importer's folder; every other `link:` or `file:` value
+    // (snapshots, top-level overrides, packages) to the lockfile's own folder, the repository root.
+    for (const [key, entry] of isObject(fields.packages) ? Object.entries(fields.packages) : []) {
+      const resolution = isObject(entry) ? entry.resolution : undefined;
+      if (isObject(resolution) && typeof resolution.directory === "string") add(".", resolution.directory, `the directory \`packages.${key}\` in ${file} resolves to`);
+    }
+    if (fields.importers !== undefined && !isObject(fields.importers)) unread.push(`${file}'s \`importers\` is not one map`);
+    for (const [importer, entry] of isObject(fields.importers) ? Object.entries(fields.importers) : []) placeLocal(entry, importer, `${file} importers[${JSON.stringify(importer)}]`);
+    for (const [section, value] of Object.entries(fields)) if (section !== "importers") placeLocal(value, ".", `${file} ${section}`);
+  }
+  const scripts = manifest.scripts;
+  if (scripts !== undefined && !isObject(scripts)) return { paths, unread: [...unread, `${MANIFEST}'s \`scripts\` is not one object`] };
+  if (!isObject(scripts) || !Object.hasOwn(scripts, VERIFY_ENTRY)) return { paths, unread };
+  const seen = new Set<string>();
+  let rootNames: Set<string> | undefined;
+  const queue = [VERIFY_ENTRY];
+  for (let name = queue.shift(); name !== undefined; name = queue.shift()) {
+    if (seen.has(name)) continue;
+    seen.add(name);
+    for (const hook of [`pre${name}`, `post${name}`]) if (Object.hasOwn(scripts, hook)) queue.push(hook);
+    const script = scripts[name];
+    const where = `the ${MANIFEST} script \`${name}\``;
+    if (typeof script !== "string") {
+      unread.push(`${where} is not a string`);
+      continue;
+    }
+    if (script.length > SCRIPT_LIMIT) {
+      unread.push(`${where} is longer than ${SCRIPT_LIMIT} characters`);
+      continue;
+    }
+    const shell = SHELL_SYNTAX.exec(script);
+    if (shell) {
+      unread.push(`${where} uses shell syntax the rule does not follow (${JSON.stringify(shell[0])})`);
+      continue;
+    }
+    // 53-S1-1 (c): a word with a slash or shaped like a file name is a path whether or not the tree holds it; any other
+    // word is one when the repository root holds a file or folder of that name (read from the root's listing, so a
+    // folder is never read as a file). The root itself (`eslint .`) is the tool's input, the whole repository.
+    const isPath = (value: string): boolean => value.includes("/") || FILE_NAME_SHAPE.test(value) || (rootNames ??= new Set(reader.list(""))).has(value);
+    // 53-S3-1: a program the chain hands a word may run the script of that name (a wrapper's `pnpm run "$1"`), so a word
+    // naming a script of package.json is followed as a script call as well, wherever it stands.
+    const scriptWord = (value: string): void => {
+      if (Object.hasOwn(scripts, value)) queue.push(value);
+    };
+    const operand = (word: string): void => {
+      const value = word.startsWith("-") ? (word.includes("=") ? word.slice(word.indexOf("=") + 1) : "") : word;
+      if (value === "" || value.includes("://") || posix.normalize(value).replace(/\/+$/, "") === ".") return;
+      scriptWord(value);
+      if (isPath(value)) add(".", value, `named by ${where}`);
+    };
+    const callScript = (call: string, target: string | undefined): void => {
+      if (target === undefined || target.startsWith("-") || !Object.hasOwn(scripts, target)) unread.push(`${where} runs \`${call}${target === undefined ? "" : ` ${target}`}\`, which does not name a script of ${MANIFEST}`);
+      else queue.push(target);
+    };
+    for (const segment of script.split(/&&|\|\||[;|&]/)) {
+      const words = segment.trim().split(/\s+/).filter((word) => word !== "");
+      let command = true;
+      let node = false;
+      for (let i = 0; i < words.length; i++) {
+        const word = words[i]!;
+        // 53-S1-1 (a), (b), 53-S2-1 (4): an assignment is read only when its value is a plain word, and that word is read
+        // as an operand, so a root file it names is in the chain.
+        const assignment = ENV_ASSIGNMENT.exec(word);
+        if (assignment) {
+          if (!PLAIN_ENV_VALUE.test(assignment[2]!)) unread.push(`${where} sets \`${assignment[1]}\` to ${JSON.stringify(assignment[2])}, a value the rule does not read`);
+          else operand(assignment[2]!);
+          continue;
+        }
+        if (word === "--") {
+          command = true;
+          continue;
+        }
+        if (UNFOLLOWED_RUNNERS.has(word)) {
+          unread.push(`${where} runs \`${word}\`, whose scripts or packages the rule does not follow`);
+          command = false;
+          continue;
+        }
+        // `.` runs a file only as the command; as an operand (`eslint .`) it is the repository root.
+        if (UNFOLLOWED_SHELL.has(word) && (word !== "." || command)) {
+          unread.push(`${where} runs \`${word}\`, which changes the folder the rest runs in or runs other text as a command`);
+          command = false;
+          continue;
+        }
+        if (word === "env") {
+          // An option of env changes how it reads the words after it, so the rest of the segment is not read.
+          if (words[i + 1]?.startsWith("-")) {
+            unread.push(`${where} runs \`env ${words[i + 1]}\`, an option of env the rule does not read`);
+            break;
+          }
+          command = true;
+          continue;
+        }
+        if (word === "pnpm") {
+          command = false;
+          const next = words[i + 1];
+          if (next === "run" || next === "run-script") {
+            callScript(`pnpm ${next}`, words[i + 2]);
+            i += 2;
+          } else {
+            // 53-S2-1 (1), (2): `pnpm <name>` runs pnpm's own command of that name when it has one (`ci`, `with`).
+            if (next?.startsWith("-")) {
+              // An option of pnpm changes how it reads the words after it, so the rest of the segment is not read.
+              callScript("pnpm", next);
+              break;
+            }
+            if (next === undefined || !Object.hasOwn(scripts, next)) callScript("pnpm", next);
+            else if (next.includes(":")) queue.push(next);
+            else if (!PNPM_BARE_SCRIPTS.has(next)) unread.push(`${where} runs \`pnpm ${next}\`, which pnpm runs as its own command when it has one of that name; only \`pnpm run ${next}\`, or a name holding \`:\`, is read as the script`);
+            else queue.push(next);
+            i += 1;
+          }
+          continue;
+        }
+        if (word === "node") {
+          command = false;
+          node = true;
+          continue;
+        }
+        if (command) {
+          command = false;
+          if (WRAPPER_BINS.has(word)) command = true;
+          else if (OPERAND_BINS.has(word)) continue;
+          else if (!word.startsWith("-") && isPath(word)) {
+            scriptWord(word);
+            add(".", word, `named by ${where}`);
+          } else unread.push(`${where} runs \`${word}\`, a command the rule has no model for`);
+          continue;
+        }
+        // 53-S2-1 (3): Node runs a package.json script by `--run`.
+        if (node && (word === "--run" || word.startsWith("--run="))) {
+          if (word === "--run") callScript("node --run", words[++i]);
+          else callScript("node --run", word.slice("--run=".length));
+          continue;
+        }
+        if (node && /^(?:-e|-p|--eval|--print)(?:=|$)/.test(word)) {
+          unread.push(`${where} runs \`node ${word}\`, which runs text as code`);
+          continue;
+        }
+        operand(word);
+      }
+    }
+  }
+  return { paths, unread };
+}
+
+/** The chains of several trees as one: every path any of them names, and every reason any of them is not known, each with its tree. */
+function verifyChainUnion(chains: readonly { label: string; chain: VerifyChain }[]): VerifyChain {
+  const paths = new Map<string, string>();
+  for (const { chain } of chains) for (const [path, why] of chain.paths) if (!paths.has(path)) paths.set(path, why);
+  return { paths, unread: chains.flatMap(({ label, chain }) => chain.unread.map((why) => `${why}, at ${label}`)) };
+}
+
+/** The chain entry `paths` names, folded (GitLab #2677): the entry itself or a file under it. */
+function verifyChainMatch(chain: VerifyChain, paths: readonly string[]): { path: string; key: string } | undefined {
+  for (const path of paths) {
+    const folded = fold(path);
+    for (const key of chain.paths.keys()) if (folded === fold(key) || folded.startsWith(`${fold(key)}/`)) return { path, key };
+  }
+  return undefined;
+}
+
+const VERIFY_CHAIN_REASON = "the `pnpm verify` chain, which CI's verify job runs and whose exit status is that job's result for the same MR (GitLab #2819)";
+
 /**
  * GitLab #2613: tsconfig.json and every file its `extends` chain names, each mapped to the file that names it
  * (tsconfig.json to itself). It does not emulate tsx's resolution; it accepts only what names one file of the tree
@@ -1126,7 +1416,7 @@ type SecurityKind = "guard" | "policy" | "isolation" | "redactor" | "child-proce
 type SecurityReason = SecurityMatch & { kind: SecurityKind };
 
 /** Every reason one changed file is in the security pass's scope, strongest first. */
-function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, source: string | undefined, guardExports: ReadonlyMap<string, string> = new Map(), guardMethods: ReadonlyMap<string, ReadonlySet<string>> = new Map(), launchConfig: ReadonlyMap<string, string> = new Map(), testSelection: ReadonlyMap<string, string> = new Map(), twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set(), testRouting: ReadonlyMap<string, string> = TEST_ROUTING_REASONS, manifests?: ManifestVerdicts, routingUnplaced: readonly string[] = []): SecurityReason[] {
+function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, source: string | undefined, guardExports: ReadonlyMap<string, string> = new Map(), guardMethods: ReadonlyMap<string, ReadonlySet<string>> = new Map(), launchConfig: ReadonlyMap<string, string> = new Map(), testSelection: ReadonlyMap<string, string> = new Map(), twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set(), testRouting: ReadonlyMap<string, string> = TEST_ROUTING_REASONS, manifests?: ManifestVerdicts, routingUnplaced: readonly string[] = [], verifyChain?: VerifyChain): SecurityReason[] {
   const paths = file.oldPath ? [file.path, file.oldPath] : [file.path];
   const reasons: SecurityReason[] = [];
   // GitLab #2677: every path rule below that raises a file matches through `foldedKey`, so a spelling a case-insensitive
@@ -1168,6 +1458,10 @@ function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, 
     const why = input.kind === "settings" ? `a \`${input.name}\` in a directory an install reads it in: it decides where the install fetches from or what it runs, and no rule reads its entries, so any change is High` : manifests === undefined || !manifests.has(file.path) ? uncompared : manifests.get(file.path);
     if (why !== undefined) reasons.push({ kind: "guard", path: install.p, reason: `${why}${installedBy(input)}${variantOf(posix.basename(install.p), input.name)}` });
   }
+  // GitLab #2819: a file the verify chain runs or reads, and every changed path while the chain is not known.
+  const chained = verifyChain === undefined ? undefined : verifyChainMatch(verifyChain, paths);
+  if (chained) reasons.push({ kind: "guard", path: chained.path, reason: `${VERIFY_CHAIN_REASON}: \`${chained.key}\`, ${verifyChain!.paths.get(chained.key)}${fold(chained.path) === fold(chained.key) ? variantOf(chained.path, chained.key) : ""}` });
+  if (verifyChain !== undefined && verifyChain.unread.length > 0) reasons.push({ kind: "guard", path: file.path, reason: `${VERIFY_CHAIN_REASON}, which is not known (${verifyChain.unread.join("; ")}), so no changed path is known to be outside it` });
   // Every segment, the last one too: a link named node_modules is the directory the launch resolves through (502-S1-2).
   const ignored = paths.flatMap((p) => p.split("/").map((dir) => ({ p, key: foldedKey(IGNORED_RUNTIME_DIRECTORIES, dir) }))).find((m) => m.key !== undefined);
   if (ignored) reasons.push({ kind: "guard", path: ignored.p, reason: IGNORED_RUNTIME_DIRECTORIES.get(ignored.key!)! });
@@ -1321,8 +1615,8 @@ function guardUse(path: string, source: string, guardExports: ReadonlyMap<string
  * `headSource` returns a changed file's content at the diff's head, or undefined when it has none
  * (a deletion); the CLI checks each against the diff's own post-image blob id before passing it.
  */
-export function securityScope(files: readonly FileDiff[], spawnPolicyPaths: ReadonlySet<string>, headSource: (file: FileDiff) => string | undefined, guards: Pick<TierInputs, "guardExports" | "guardMethods"> & Partial<Pick<TierInputs, "launchConfig" | "testSelection" | "testRouting" | "testRoutingUnplaced">> = { guardExports: new Map(), guardMethods: new Map() }, twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set(), manifests?: ManifestVerdicts): SecurityMatch[] {
-  return files.flatMap((file) => securityReasons(file, spawnPolicyPaths, headSource(file), guards.guardExports, guards.guardMethods, guards.launchConfig, guards.testSelection, twins, headLinks, guards.testRouting, manifests, guards.testRoutingUnplaced).slice(0, 1).map(({ path, reason }) => ({ path, reason })));
+export function securityScope(files: readonly FileDiff[], spawnPolicyPaths: ReadonlySet<string>, headSource: (file: FileDiff) => string | undefined, guards: Pick<TierInputs, "guardExports" | "guardMethods"> & Partial<Pick<TierInputs, "launchConfig" | "testSelection" | "testRouting" | "testRoutingUnplaced">> = { guardExports: new Map(), guardMethods: new Map() }, twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set(), manifests?: ManifestVerdicts, verifyChain?: VerifyChain): SecurityMatch[] {
+  return files.flatMap((file) => securityReasons(file, spawnPolicyPaths, headSource(file), guards.guardExports, guards.guardMethods, guards.launchConfig, guards.testSelection, twins, headLinks, guards.testRouting, manifests, guards.testRoutingUnplaced, verifyChain).slice(0, 1).map(({ path, reason }) => ({ path, reason })));
 }
 
 // ---- risk tiers (GitLab #1921) -----------------------------------------------------------------
@@ -1835,7 +2129,7 @@ function securityHigh(reason: SecurityReason, path: string, file: FileDiff, rest
  * `headSource` returns a changed file's content at the diff's head, as for `securityScope`. `twins` maps a changed path
  * to the other paths of the head tree it collides with on a case-insensitive checkout (`caseTwins`, GitLab #2677).
  */
-export function riskTier(files: readonly FileDiff[], inputs: TierInputs, headSource: (file: FileDiff) => string | undefined, focusedProse: (path: string) => boolean, twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set(), manifests?: ManifestVerdicts) {
+export function riskTier(files: readonly FileDiff[], inputs: TierInputs, headSource: (file: FileDiff) => string | undefined, focusedProse: (path: string) => boolean, twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set(), manifests?: ManifestVerdicts, verifyChain?: VerifyChain) {
   if (files.length === 0) throw new Error("review-scope: no changed file to set a tier from");
   const policyFile = files.find((f) => f.path === SPAWN_POLICY || f.oldPath === SPAWN_POLICY);
   const namedSourceChanged = files.some((f) => [f.path, f.oldPath].some((p) => p !== undefined && p !== SPAWN_POLICY && inputs.spawnPolicyPaths.has(p) && !isTestSource(p)));
@@ -1843,7 +2137,7 @@ export function riskTier(files: readonly FileDiff[], inputs: TierInputs, headSou
   const paths: PathTier[] = [];
   const signOff: { path: string; reason: string }[] = [];
   for (const file of files) {
-    const security = securityReasons(file, inputs.spawnPolicyPaths, headSource(file), inputs.guardExports, inputs.guardMethods, inputs.launchConfig, inputs.testSelection, twins, headLinks, inputs.testRouting, manifests, inputs.testRoutingUnplaced);
+    const security = securityReasons(file, inputs.spawnPolicyPaths, headSource(file), inputs.guardExports, inputs.guardMethods, inputs.launchConfig, inputs.testSelection, twins, headLinks, inputs.testRouting, manifests, inputs.testRoutingUnplaced, verifyChain);
     for (const path of file.oldPath ? [file.path, file.oldPath] : [file.path]) {
       const verdicts = security.map((reason) => ({ reason, high: securityHigh(reason, path, file, restampOnly) }));
       const high = verdicts.find((v) => v.high === true);
@@ -1947,9 +2241,12 @@ export function reviewAnswer(files: readonly FileDiff[], trusted: readonly [Tier
     const reader = compare(file);
     return reader ? [[file.path, reader(file, trusted[0].reader, head.reader)] as const] : [];
   }));
+  // GitLab #2819: the verify chain of every tree read, as one, so each tree's answer rates a path the base's chain or the
+  // head's names.
+  const verifyChain = verifyChainUnion([...trusted, head].map(({ label, reader }) => ({ label, chain: verifyChainOf(reader) })));
   const rated = [...trusted, head].map(({ label, reader }) => {
     const { inputs, reads } = tierInputs(reader);
-    return { label, inputs, reads, answer: riskTier(files, inputs, headSource, focusedProse, twins, headLinks, manifests), matches: files.map((file) => securityScope([file], inputs.spawnPolicyPaths, headSource, inputs, twins, headLinks, manifests)) };
+    return { label, inputs, reads, answer: riskTier(files, inputs, headSource, focusedProse, twins, headLinks, manifests, verifyChain), matches: files.map((file) => securityScope([file], inputs.spawnPolicyPaths, headSource, inputs, twins, headLinks, manifests, verifyChain)) };
   });
   const base = rated[0]!;
   const own = rated.at(-1)!;
