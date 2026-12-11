@@ -3,7 +3,7 @@ import { lstatSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, win32 } from "node:path";
 import { assessmentFor, contentIdentity } from "../report-template/dispositions.mjs";
-import type { AuditContext, BaselineSummary, Finding, FindingsDocument, IdentityMigration } from "./findings.js";
+import { isWithheldBaselineId, type AuditContext, type BaselineSummary, type Finding, type FindingsDocument, type IdentityMigration } from "./findings.js";
 import { createReadinessDisclosureV1, validateReadinessDeliveryV1, type ReadinessDeliveryV1, type ReadinessEvidenceDeliveryV1 } from "./audit-readiness-delivery.js";
 import type { StageReceiptV1 } from "./audit-readiness-receipts.js";
 import { assertReadinessBuiltBundlePreservedV1, reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evidence.js";
@@ -229,7 +229,10 @@ export interface FindingIdentityOptions {
   priorContext?: AuditContext;
   currentContext?: AuditContext;
   migrations?: IdentityMigration[];
-  /** GitLab #2807: positions of prior findings whose detail was withheld (reprintBaselineFindings); they match by taxonomy and location. */
+  /**
+   * GitLab #2807: positions of prior findings whose detail was withheld (reprintBaselineFindings). One that kept its id matches
+   * by taxonomy, location and that id; one whose id was withheld too matches nothing and stays unresolved.
+   */
   withheldPrior?: ReadonlySet<number>;
 }
 
@@ -493,7 +496,8 @@ export function diffAgainstBaseline(baseline: Finding[], current: Finding[], giv
   const currentContent = indexKeys(currentContentKeys);
   const priorSemantic = indexKeys(baseline.map((f) => semanticFindingIdentity(f, options)));
   const withheld = options.withheldPrior ?? new Set<number>();
-  const priorWithheld = indexKeys(baseline.map((f, i) => withheld.has(i) ? findingIdentity(f, options) : ""));
+  const withheldKey = (f: Finding): string => `${findingIdentity(f, options)}\u0000${f.id}`;
+  const priorWithheld = indexKeys(baseline.map((f, i) => withheld.has(i) && !isWithheldBaselineId(f.id) ? withheldKey(f) : ""));
   const priorTaxonomy = indexKeys(baseline.map(normalizeTaxonomy));
   const currentTaxonomy = new Set(current.map(normalizeTaxonomy));
   const migrationRows = options.migrations ?? [];
@@ -514,14 +518,14 @@ export function diffAgainstBaseline(baseline: Finding[], current: Finding[], giv
     let index = bucket?.pop() ?? -1;
     let byIdentity = false;
     if (index < 0 && !migration && specificLocation && withheld.size > 0) {
-      const identityBucket = priorWithheld.get(findingIdentity(f, options));
+      const identityBucket = priorWithheld.get(withheldKey(f));
       while (identityBucket?.length && matched.has(identityBucket[identityBucket.length - 1]!)) identityBucket.pop();
       index = identityBucket?.pop() ?? -1;
       byIdentity = index >= 0;
     }
     if (index >= 0 && options.priorContext?.target?.id && options.priorContext.target.id === options.currentContext?.target?.id) {
       matched.add(index); matchCount++;
-      return { ...f, baselineStatus: compatibility.kind === "same-run-checkpoint" ? "checkpoint" : "persistent", baselineReason: migration ? `Reviewed identity migration: ${migration.reason} (${migration.reviewedBy}).` : byIdentity ? "Matching taxonomy and normalized location; the prior finding's detail was withheld because it was written before the current printing of dependency sources." : "Matching semantic evidence and normalized location; producer display IDs are not identity." };
+      return { ...f, baselineStatus: compatibility.kind === "same-run-checkpoint" ? "checkpoint" : "persistent", baselineReason: migration ? `Reviewed identity migration: ${migration.reason} (${migration.reviewedBy}).` : byIdentity ? "Matching taxonomy, normalized location and finding id; the prior finding's detail was withheld because it was written before the current printing of dependency sources." : "Matching semantic evidence and normalized location; producer display IDs are not identity." };
     }
     const candidates = priorTaxonomy.get(normalizeTaxonomy(f)) ?? [];
     const sourceNew = canClaim && !builtClient(f) && eligible(f) && candidates.length === 0;
@@ -534,7 +538,8 @@ export function diffAgainstBaseline(baseline: Finding[], current: Finding[], giv
   baseline.forEach((f, i) => {
     if (matched.has(i)) return;
     const ambiguous = currentTaxonomy.has(normalizeTaxonomy(f));
-    if (canClaim && !builtClient(f) && eligible(f) && !ambiguous) resolved.push({ ...f, baselineStatus: "resolved", baselineReason: "Absent from the same complete scope with unchanged producer/schema versions at a later target revision." });
+    if (withheld.has(i) && isWithheldBaselineId(f.id)) unresolved.push({ ...f, baselineStatus: "unresolved", baselineReason: "The prior finding's detail and id were withheld because they were written before the current printing of dependency sources; it is not compared." });
+    else if (canClaim && !builtClient(f) && eligible(f) && !ambiguous) resolved.push({ ...f, baselineStatus: "resolved", baselineReason: "Absent from the same complete scope with unchanged producer/schema versions at a later target revision." });
     else unresolved.push({ ...f, baselineStatus: "unresolved", baselineReason: builtClient(f) ? bundleLimitation : ambiguous ? "Possible changed identity remains unresolved; absence is not a resolution." : compatibility.limitations.join(" ") });
   });
   const comparison: BaselineDiff["comparison"] = { ...compatibility,

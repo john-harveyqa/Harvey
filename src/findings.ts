@@ -1023,6 +1023,10 @@ export function reprintStoredFindings<T>(findings: readonly T[]): { findings: T[
   return { findings: result.document.findings as T[], changed: result.changed, errors: result.errors };
 }
 
+// The id a reduced baseline finding gets when its own id held the hidden part: it then has no identity to match on.
+const WITHHELD_BASELINE_ID = "BASELINE-WITHHELD-";
+export const isWithheldBaselineId = (id: string): boolean => id.startsWith(WITHHELD_BASELINE_ID);
+
 // What a baseline finding that still holds a hidden part is reduced to: its identity, with this in place of its text.
 const WITHHELD_BASELINE_TEXT = "Baseline detail withheld: this prior finding was written before the current printing of dependency sources and held a part of a source that the current masking hides.";
 const IDENTITY_FIELDS = ["severity", "confidence", "category", "taxonomy", "location", "status", "value", "ease", "safety", "module"] as const;
@@ -1031,7 +1035,7 @@ const IDENTITY_FIELDS = ["severity", "confidence", "category", "taxonomy", "loca
  * GitLab #2807 (49-R2-1): the prior findings of a re-audit's baseline, printed again. A re-audit never stops on its baseline:
  * a prior finding that still holds a part the printer hides is reduced to its identity (its severity, taxonomy, location and
  * scores; its id only when the id holds no such part), with WITHHELD_BASELINE_TEXT as its text, and `withheld` lists it by
- * position so the comparison matches it by taxonomy and location alone (diffAgainstBaseline's withheldPrior).
+ * position so the comparison matches it by taxonomy, location and its kept id, or not at all (diffAgainstBaseline's withheldPrior).
  */
 export function reprintBaselineFindings<T>(findings: readonly T[]): { findings: T[]; changed: number; withheld: number[] } {
   const result = reprintStoredDocument({ findings: [...findings] });
@@ -1048,7 +1052,7 @@ export function reprintBaselineFindings<T>(findings: readonly T[]): { findings: 
     const fields = affected.get(index);
     if (!fields || !isRecord(finding)) return finding;
     const identity = Object.fromEntries(IDENTITY_FIELDS.filter((field) => finding[field] !== undefined && !fields.has(field)).map((field) => [field, finding[field]]));
-    return { ...identity, id: !fields.has("id") && typeof finding.id === "string" ? finding.id : `BASELINE-WITHHELD-${index + 1}`,
+    return { ...identity, id: !fields.has("id") && typeof finding.id === "string" ? finding.id : `${WITHHELD_BASELINE_ID}${index + 1}`,
       // An identity field that itself held the part is withheld too; the row then matches nothing.
       ...Object.fromEntries(["taxonomy", "location"].filter((field) => fields.has(field)).map((field) => [field, WITHHELD_BASELINE_TEXT])),
       title: WITHHELD_BASELINE_TEXT, evidence: WITHHELD_BASELINE_TEXT, impact: WITHHELD_BASELINE_TEXT, fix: WITHHELD_BASELINE_TEXT };
@@ -1057,7 +1061,7 @@ export function reprintBaselineFindings<T>(findings: readonly T[]): { findings: 
 }
 
 export const withheldBaselineNotice = (withheld: readonly number[]): string =>
-  `BASELINE: ${withheld.length} prior finding(s) were written before the current printing of dependency sources and still held a part of a source the current masking hides; their detail is withheld from this report and they are compared by taxonomy and location only: ${withheld.map((index) => `baseline findings[${index}]`).join(", ")}.`;
+  `BASELINE: ${withheld.length} prior finding(s) were written before the current printing of dependency sources and still held a part of a source the current masking hides; their detail is withheld from this report and they are compared by taxonomy, location and id, or not at all where the id was withheld too: ${withheld.map((index) => `baseline findings[${index}]`).join(", ")}.`;
 
 export const storedFindingsNotice = (changed: number): string =>
   `NORMALISED: ${changed} stored value(s) in dependency range evidence were written before the current printing of dependency sources; they, the finding text that quotes them and every other copy of them in the document were printed again with the current masking before validation. No input file was changed.`;

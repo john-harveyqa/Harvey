@@ -204,7 +204,7 @@ describe("a findings document written before the current source printer (GitLab 
 // 49-R2-1: a re-audit never stops on its baseline. A prior finding that still holds a hidden part is carried reduced to its
 // identity, the run says so in one line, and the comparison still finds it persistent when the new audit finds it.
 describe("a re-audit's baseline written before the current source printer (GitLab #2807)", () => {
-  it("reads the baseline as run-audit does, withholds the unsafe rows' detail, and matches them by taxonomy and location", () => {
+  it("reads the baseline as run-audit does, withholds the unsafe rows' detail, and matches them by taxonomy, location and id", () => {
     const dir = mkdtempSync(join(tmpdir(), "harvey-baseline-2807-"));
     const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
     try {
@@ -222,6 +222,32 @@ describe("a re-audit's baseline written before the current source printer (GitLa
       expect(result.findings.map((f) => f.baselineStatus)).toEqual(["persistent", "persistent"]);
       expect(result.findings[1]!.baselineReason).toMatch(/detail was withheld/);
       expect([...(result.baseline?.resolved ?? []), ...(result.baseline?.unresolved ?? [])].map((f) => [f.taxonomy, f.evidence])).toEqual([["Gone row", expect.stringMatching(/^Baseline detail withheld/)]]);
+      expect(holdsPiece(JSON.stringify(result))).toBe(false);
+    } finally {
+      log.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  // 49-R3-1: a location covers a whole package, so taxonomy and location alone would pair a changed advisory with a fixed one.
+  it("pairs a withheld advisory only with the same advisory, and leaves one whose id was withheld unresolved", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-baseline-2807-"));
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      const advisory = (id: string, evidence: string): Finding => ({ ...sibling(id, evidence), taxonomy: "Known-vulnerable dependency", confidence: "Confirmed", severity: "High" });
+      const prior = [...nonRegistry([SEG]), advisory("DEP-ADV-1#package.json", `seg-pkg@https://dl.corp.example/…/${LAST} is affected by ADV-1`),
+        { ...advisory(`DEP-ADV-3#seg-pkg@https://dl.corp.example/…/${LAST}`, "affected by ADV-3"), taxonomy: "Known-vulnerable source", location: "apps/old/package.json" }];
+      const path = join(dir, "baseline.json");
+      writeFileSync(path, JSON.stringify({ meta: META, findings: prior, auditContext: context("prior") }));
+      const baseline = readBaselinePrior(path);
+      expect([...baseline.withheld]).toEqual([1, 2]);
+      expect(baseline.prior.findings[2]!.id).toBe("BASELINE-WITHHELD-3");
+      // ADV-1 was fixed; ADV-2 is new on the same package, so it is no successor of the withheld ADV-1.
+      const current = [...checkNonRegistryDependencies([SEG]), advisory("DEP-ADV-2#package.json", "seg-pkg@https://dl.corp.example/…/redacted is affected by ADV-2")];
+      const result = applyBaseline({ meta: META, findings: current, auditContext: context("current") }, baseline.prior, "prior", { withheldPrior: baseline.withheld });
+      expect(result.findings.map((f) => [f.id, f.baselineStatus])).toEqual([["SUP-NON-REGISTRY", "persistent"], ["DEP-ADV-2#package.json", "unresolved"]]);
+      expect(result.baseline?.resolved).toEqual([]);
+      expect(result.baseline?.unresolved?.map((f) => f.id)).toEqual(["DEP-ADV-1#package.json", "BASELINE-WITHHELD-3"]);
+      expect(result.baseline?.unresolved?.[1]!.baselineReason).toMatch(/detail and id were withheld/);
       expect(holdsPiece(JSON.stringify(result))).toBe(false);
     } finally {
       log.mockRestore();
