@@ -33,8 +33,8 @@ importers:
         specifier: ^9.30.0
         version: 9.39.5
       '@harvieux/verify-guard':
-        specifier: git+https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git#v1.0.1
-        version: git+https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git#5a602193449775ba2b242f767f2679db82125def
+        specifier: link:vendor/verify-guard
+        version: link:vendor/verify-guard
       '@puppeteer/browsers':
         specifier: ^3.0.6
         version: 3.2.7
@@ -575,12 +575,6 @@ packages:
 
   '@formatjs/intl-localematcher@0.6.2':
     resolution: {integrity: sha512-XOMO2Hupl0wdd172Y06h6kLpBz6Dv+J4okPLl4LPtzbr8f66WbIoy4ev98EBuZ6ZK4h5ydTN6XneT4QVpD7cdA==}
-
-  '@harvieux/verify-guard@git+https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git#5a602193449775ba2b242f767f2679db82125def':
-    resolution: {commit: 5a602193449775ba2b242f767f2679db82125def, repo: https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git, type: git}
-    version: 1.0.1
-    engines: {node: '>=20'}
-    hasBin: true
 
   '@humanfs/core@0.19.2':
     resolution: {integrity: sha512-UhXNm+CFMWcbChXywFwkmhqjs3PRCmcSa/hfBgLIb7oQ5HNb1wS0icWsGtSAUNgefHeI+eBrA8I1fxmbHsGdvA==}
@@ -4699,8 +4693,6 @@ snapshots:
   '@formatjs/intl-localematcher@0.6.2':
     dependencies:
       tslib: 2.9.1
-
-  '@harvieux/verify-guard@git+https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git#5a602193449775ba2b242f767f2679db82125def': {}
 
   '@humanfs/core@0.19.2':
     dependencies:

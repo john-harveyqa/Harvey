@@ -126,6 +126,7 @@ const ROOT_RULES: readonly RootRule[] = [
   { path: "ci/", disposition: { kind: "not-assessed", reason: "CI contract scripts tested by `node --test` in ci:migration-contract, which is not instrumented", followUp: OTHER_CONSUMERS_FOLLOW_UP } },
   // GitLab #1736: the separately deployed Vercel function, driven in-process by src/intake-site.test.ts.
   { path: "intake-site/", disposition: LIGHT_ONLY },
+  { path: "vendor/", disposition: { kind: "not-assessed", reason: "vendored copies of packages from other repositories (vendor/verify-guard, GitLab #1902); no light test loads them, and verify-guard's own node --test suite stayed upstream", followUp: "GitLab #2818" } },
 ];
 
 const OTHER_LANGUAGE_DISPOSITION: Disposition = {
