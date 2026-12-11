@@ -136,3 +136,32 @@ export function checkUnreadablePaths(paths: readonly string[], id = "M1-UNREAD-0
     mechanical: true,
   }];
 }
+
+// GitLab #1440 (operator ruling 2026-12-10) — the over-wide half. The scratch copy reads each directory no further than
+// the per-directory enumeration bound (DIRECTORY_ENTRY_LIMIT, src/fs-walk.ts) and leaves a wider one out instead of
+// refusing the scan, so the copy names it with its reason and this row carries it to the client. detect-static names its
+// own in M1-WIDE-STATIC-00 and M8 in M8-WIDE-00. A directory is named with a trailing `/`, the target root as `./`.
+export function checkWideDirectories(directories: readonly { path: string; reason: string }[], id = "M1-WIDE-00", words?: { impact: string }): Finding[] {
+  if (directories.length === 0) return [];
+  const listed = [...directories].sort((a, b) => a.path.localeCompare(b.path)).slice(0, SHOWN)
+    .map((directory) => `${encodedTargetPath(directory.path)} (${directory.reason})`)
+    .join("; ");
+  const more = directories.length > SHOWN ? `; and ${directories.length - SHOWN} more` : "";
+  return [{
+    id,
+    title: `${directories.length} director${directories.length === 1 ? "y" : "ies"} wider than the per-directory enumeration bound not assessed`,
+    severity: "Info",
+    confidence: "N/A",
+    category: "Coverage",
+    taxonomy: "Coverage — directory wider than the per-directory enumeration bound not assessed",
+    location: "(repo-wide)",
+    status: "Open",
+    evidence: `Harvey scans a scratch copy of the target and reads each directory no further than a fixed bound on its entries, so one very wide directory cannot exhaust memory. These directories were wider, so they were left out of the copy: ${listed}${more}.`,
+    impact: words?.impact ?? "No M1 detector, dependency advisory lookup or supply-chain check read anything beneath these directories, so an absence of findings there is not assessed, not clean. Every other directory was copied and scanned. The static code-health checks (M5-M9) and mutation testing (M8) build their own copies and name a directory they left out in their own rows (M1-WIDE-STATIC-00, M8-WIDE-00).",
+    fix: "Split the directory into subdirectories, or remove generated content from it, then rerun the audit; or review it by hand for the same classes the mechanical scan checks.",
+    value: 1,
+    ease: 4,
+    safety: 5,
+    mechanical: true,
+  }];
+}

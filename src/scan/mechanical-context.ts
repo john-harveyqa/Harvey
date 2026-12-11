@@ -33,7 +33,7 @@ import { inBuildTree } from "./build-output.js";
 import { resolvedTree } from "./dependencies.js";
 import { productSourceInventory } from "../source-inventory.js";
 import { detectOrm, detectTargetFramework, type TargetFramework, type TargetOrm } from "./framework-detect.js";
-import type { UnassessedAlias } from "./scan-scope.js";
+import type { UnassessedAlias, WideDirectory } from "./scan-scope.js";
 import { targetPathIdentityProblem } from "./target-path-identity.js";
 import { jsonNestingReason } from "../json-nesting.js";
 import { unwalkableReason, type UnwalkableSource } from "./walk-depth.js";
@@ -261,6 +261,8 @@ export class MechanicalScanContext {
   readonly unassessedAliases: readonly ContextAlias[];
   /** Paths the scan scope could not read and so did not copy, named by M1-UNREAD-00 (#1800). */
   readonly unreadablePaths: readonly string[];
+  /** Directories wider than the per-directory bound, which the scan scope left out, named by M1-WIDE-00 (GitLab #1440). */
+  readonly wideDirectories: readonly WideDirectory[];
   readonly pathAliases: ReturnType<typeof collectPathAliases>;
   /** JS/TS files too deeply nested for the in-process tree walks: in no source view, named by MECH-DEEP-NESTING-00 (GitLab #2020). */
   readonly unwalkableSources: readonly UnwalkableSource[];
@@ -280,7 +282,7 @@ export class MechanicalScanContext {
   readonly #producerScopes: string[] = [];
   #disposed = false;
 
-  constructor(root: string, options: { readonly unassessedAliases?: readonly UnassessedAlias[]; readonly unreadablePaths?: readonly string[] } = {}) {
+  constructor(root: string, options: { readonly unassessedAliases?: readonly UnassessedAlias[]; readonly unreadablePaths?: readonly string[]; readonly wideDirectories?: readonly WideDirectory[] } = {}) {
     const started = performance.now();
     // GitLab #2152: on a directory the scan scope did not copy first, a file or directory the process may not read
     // is skipped and named in M1-UNREAD-00 instead of ending the construction with EACCES.
@@ -344,6 +346,7 @@ export class MechanicalScanContext {
     }
     this.unassessedAliases = Object.freeze([...(options.unassessedAliases ?? []), ...refused].map((alias) => Object.freeze({ ...alias })));
     this.unreadablePaths = Object.freeze([...new Set([...(options.unreadablePaths ?? []), ...unreadable])].sort());
+    this.wideDirectories = Object.freeze((options.wideDirectories ?? []).map((row) => Object.freeze({ ...row })));
     // A path the process could not read, one beneath a directory it could not list, or one refused when it was opened
     // is not admitted: no detector may read it, and M1-UNREAD-00 or M1-ALIAS-00 names it instead.
     const admitted = paths.filter((path) => !refused.some((entry) => entry.path === path)

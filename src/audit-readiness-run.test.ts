@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -8,6 +8,10 @@ import { discloseReadinessSetupFailure, executeBoundReadinessPlan, parseReadines
 import { captureSourceSentinel } from "./disposable-target.js";
 import type { ReadinessContainmentConfig } from "./readiness-process-containment.js";
 import { parseReadinessArtifactsV1 } from "./audit-readiness-artifacts.js";
+import { assembleReadinessDelivery } from "./audit-readiness-delivery.js";
+import { validateReadinessExecutionAgainstExpectationsV1 } from "./audit-readiness-receipts.js";
+import { toSarif } from "./sarif.js";
+import { readinessSection, reconcileReadinessHtml } from "../report-template/sections.mjs";
 
 const roots: string[] = [];
 const containment: ReadinessContainmentConfig | undefined = process.env.HARVEY_READINESS_DOCKER_SOCKET && process.env.HARVEY_READINESS_DOCKER_IMAGE ? {
@@ -138,6 +142,47 @@ describe("bound readiness production composition (#1897)", () => {
     expect(result.execution.cleanup).toMatchObject({ status: "passed", removal: { status: "removed" }, source: { status: "passed" } });
     expect(parseReadinessArtifactsV1({ descriptorJson: result.descriptorJson, executionJson: result.json }).execution).toEqual(result.execution);
     expect(await captureSourceSentinel(state.source)).toEqual(state.sentinel);
+  });
+
+  // GitLab #1439 (operator ruling 2026-12-10, option b). Followed from the copy to the three places a client or operator
+  // reads it: the execution receipt, the rendered report section and the SARIF readiness notification.
+  it("runs past committed dangling links and names each one in the receipt, the report and SARIF", async () => {
+    const state = await fixture();
+    await symlink("../.env.local", join(state.source, "app.env"));
+    await symlink("source-canary/child", join(state.source, "through-a-file"));
+    await symlink("cycle-b", join(state.source, "cycle-a"));
+    await symlink("cycle-a", join(state.source, "cycle-b"));
+    const sentinel = await captureSourceSentinel(state.source);
+    const plan = discoverReadinessPlan(state.source);
+    const binding = bindReadinessPlanV1(plan, sentinel);
+    const result = await executeBoundReadinessPlan({ sourceRoot: state.source, plan, binding, allowTargetInstall: true,
+      stageAuthorizations: state.authorizations, approvedEnvNames: [], environment: {}, disposableTempParent: state.root });
+    // The tier got past the copy: every stage stops at the containment preflight, none at the filesystem.
+    expect(result.execution.stages.map((stage) => stage.status === "passed" ? "passed" : stage.diagnostic.reasonCode))
+      .toEqual(result.execution.stages.map(() => "containment-not-configured"));
+    expect(result.execution.cleanup).toMatchObject({ status: "passed", removal: { status: "removed" }, source: { status: "passed" } });
+    const omissions = result.execution.copyOmissions ?? [];
+    expect(omissions.map((row) => [row.path, /\((ENOENT|ENOTDIR|ELOOP)\)/.exec(row.reason)?.[1]])).toEqual([
+      ["app.env", "ENOENT"], ["cycle-a", "ELOOP"], ["cycle-b", "ELOOP"], ["through-a-file", "ENOTDIR"],
+    ]);
+    const { descriptor, execution } = parseReadinessArtifactsV1({ descriptorJson: result.descriptorJson, executionJson: result.json });
+    expect(execution).toEqual(result.execution);
+    const first = omissions[0]!;
+    for (const bad of [[], [{ ...first, reasonCode: "excluded-artifact" }], [{ ...first, path: "../app.env" }], [{ ...first, reason: " " }], [first, first]]) {
+      expect(() => validateReadinessExecutionAgainstExpectationsV1(descriptor, { ...result.execution, copyOmissions: bad })).toThrow(/Invalid readiness execution evidence: (copy omissions?|duplicate copy omission|text)\./);
+    }
+    const delivery = assembleReadinessDelivery({
+      artifacts: { descriptorJson: result.descriptorJson, executionJson: result.json },
+      bindings: { descriptorSha256: result.descriptorSha256, executionSha256: result.executionSha256, originalPlanSha256: binding.planSha256, sourceContentSha256: sentinel.contentSha256 },
+    });
+    const html = readinessSection(delivery);
+    for (const row of omissions) expect(html).toContain(row.reason);
+    expect(reconcileReadinessHtml(delivery, html)).toMatchObject({ ok: true, errors: [] });
+    // Dropping one omission from the rendered section is caught.
+    expect(reconcileReadinessHtml(delivery, html.replace(omissions[0]!.reason, "Copied.")).ok).toBe(false);
+    const sarif = JSON.stringify(toSarif([], { coverage: [] }, { readiness: delivery }));
+    expect(sarif).toContain("4 committed source link(s) did not resolve and were left out of the disposable copy: app.env, cycle-a, cycle-b, through-a-file.");
+    expect(await captureSourceSentinel(state.source)).toEqual(sentinel);
   });
 
   it("withholds every executable stage without a stage-specific operator authorization", async () => {

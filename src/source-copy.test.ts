@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, constants, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync, type BigIntStats, type Stats } from "node:fs";
+import { chmodSync, constants, Dir, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync, type BigIntStats, type Stats } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inspect } from "node:util";
@@ -285,6 +285,64 @@ describe("filtered source copies", () => {
     copyFilteredSourceTree(root, dest, () => true, ["live.ts", "alias.ts"]);
     expect(readFileSync(join(dest, "live.ts"), "utf8")).toBe("tracked");
     expect(existsSync(join(dest, "alias.ts"))).toBe(false);
+  });
+});
+
+// GitLab #1440 (operator ruling 2026-12-10): the legacy copy reads each directory no further than the per-directory
+// bound the verified boundaries use. A wider directory is left out and handed to the caller to disclose, or, for a caller
+// that passes no handler, refuses the copy. The bound is injected, so WIDTH only has to exceed it (3x, as in
+// src/fs-walk.test.ts #1531). Two wide directories share one copy with narrow ones between them, in both orders, so one
+// a verdict that leaked into a sibling would show.
+describe("the legacy copy's per-directory bound (GitLab #1440)", () => {
+  const LIMIT = 20;
+  const WIDTH = LIMIT * 3;
+  const REASON = `it holds more than ${LIMIT} entries, the per-directory enumeration bound; Harvey stopped reading it at the bound and left it out of the scratch copy, so no file beneath it was examined`;
+  const fill = (dir: string, count: number): void => {
+    mkdirSync(dir, { recursive: true });
+    for (let i = 0; i < count; i++) writeFileSync(join(dir, `f${i}.ts`), "");
+  };
+
+  it.each([
+    [["aa-wide", "mm-narrow", "zz-wide"]],
+    [["aa-narrow", "mm-wide", "zz-narrow"]],
+  ])("leaves out each directory wider than the bound, names it with its reason, and copies its siblings (%j)", (names) => {
+    const root = temp(), dest = temp();
+    writeFileSync(join(root, "a.ts"), "a");
+    for (const name of names) fill(join(root, "nested", name), name.endsWith("-wide") ? WIDTH : 3);
+    fill(join(root, "exact"), LIMIT);
+    const wide: [string, string][] = [];
+    copyFilteredSourceTree(root, dest, () => true, undefined, undefined, undefined, (path, reason) => wide.push([path, reason]), LIMIT);
+    expect(wide).toEqual(names.filter((name) => name.endsWith("-wide")).map((name) => [`nested/${name}/`, REASON]));
+    for (const name of names) expect(existsSync(join(dest, "nested", name))).toBe(!name.endsWith("-wide"));
+    expect(readFileSync(join(dest, "a.ts"), "utf8")).toBe("a");
+    // A directory holding exactly the bound is copied whole.
+    expect(existsSync(join(dest, "exact", `f${LIMIT - 1}.ts`))).toBe(true);
+  });
+
+  it("names the target root as ./ when it is the wide directory, and copies nothing", () => {
+    const root = temp(), dest = temp();
+    fill(root, WIDTH);
+    const wide: string[] = [];
+    copyFilteredSourceTree(root, dest, () => true, undefined, undefined, undefined, (path) => wide.push(path), LIMIT);
+    expect(wide).toEqual(["./"]);
+    expect(existsSync(join(dest, "f0.ts"))).toBe(false);
+  });
+
+  it("refuses the copy, naming the directory, for a caller that passes no handler, so nothing is left out unreported", () => {
+    const root = temp();
+    writeFileSync(join(root, "a.ts"), "a");
+    fill(join(root, "big"), WIDTH);
+    expect(() => copyFilteredSourceTree(root, temp(), () => true, undefined, undefined, undefined, undefined, LIMIT))
+      .toThrow(new SourceCopyError(`Cannot stage source directory big/: ${REASON}`));
+  });
+
+  it("stops reading a wide directory at limit+1 names instead of listing all of it", () => {
+    const root = temp();
+    fill(join(root, "big"), WIDTH);
+    const reads = vi.spyOn(Dir.prototype, "readSync");
+    copyFilteredSourceTree(root, temp(), () => true, undefined, undefined, undefined, () => undefined, LIMIT);
+    // The root's one name plus its end-of-stream read, then big's limit+1 names: never all WIDTH of them.
+    expect(reads).toHaveBeenCalledTimes(2 + LIMIT + 1);
   });
 });
 

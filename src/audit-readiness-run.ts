@@ -166,6 +166,9 @@ export async function executeBoundReadinessPlan(options: BoundReadinessOptions):
   const create = await createDisposableTarget(options.sourceRoot, { tempParent: options.disposableTempParent });
   let receipts: StageReceiptV1[];
   let cleanup: DisposableCleanupReceipt;
+  const copyOmissions = create.status === "ready"
+    ? create.target.copy.excluded.flatMap((row) => row.reasonCode === "unresolvable-source-link" ? [row] : [])
+    : [];
   if (create.status !== "ready") {
     cleanup = create.cleanup;
     receipts = options.plan.stages.map((stage) => createReadinessNotAssessedReceipt(evidence, stage.id, {
@@ -268,7 +271,7 @@ export async function executeBoundReadinessPlan(options: BoundReadinessOptions):
         : await retainDisposableTarget(target, stopReason ?? unresolvedOwnership());
     }
   }
-  const execution = closeReadinessExecutionV1(evidence, { binding: options.binding, receipts, cleanup });
+  const execution = closeReadinessExecutionV1(evidence, { binding: options.binding, receipts, cleanup, copyOmissions });
   return finalizeReadinessArtifacts(evidence, options.binding, execution, bundles);
 }
 
