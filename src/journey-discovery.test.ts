@@ -420,6 +420,91 @@ describe("candidate journey discovery", () => {
     }));
   });
 
+  // GitLab #2786 round 2: the Vitest owner match must never claim a file on a config shape it cannot read.
+  function providerWithUnitConfig(unitConfig: string, name = "vitest.unit.config.ts", unitFile = "tests/unit/sum.test.ts"): ReturnType<typeof discoverJourneyInventory> {
+    rmSync(root, { recursive: true, force: true });
+    mkdirSync(root, { recursive: true });
+    manifest(".", { name: "owner-shapes", packageManager: "npm@11.5.1", devDependencies: { "@vitest/browser": "3.2.7", playwright: "1.64.1", vitest: "3.2.7" }, scripts: { "test:e2e": "vitest run" } });
+    write("package-lock.json", "{}\n");
+    write("vitest.config.ts", BROWSER_CONFIG);
+    write("e2e/checkout.browser.test.ts", "it('checks out', () => {});\n");
+    write(name, unitConfig);
+    write(unitFile, "it('adds', () => {});\n");
+    const inventory = discoverJourneyInventory(root);
+    expect(validateJourneyInventoryV1(inventory)).toEqual([]);
+    return inventory;
+  }
+
+  function ownedBy(inventory: ReturnType<typeof discoverJourneyInventory>): string[] {
+    return inventory.observations.flatMap((row) => (row.status === "examined" && row.subject === "tests" && row.adapterId === "playwright" && row.scope.includes("belong to the Vitest config") ? [row.scope] : []));
+  }
+
+  function unownedScopes(inventory: ReturnType<typeof discoverJourneyInventory>): string[] {
+    return inventory.observations.flatMap((row) => (row.status === "not-assessed" && row.reason === "unowned-test-file" ? [row.scope] : []));
+  }
+
+  it("owns no file through a Vitest config shape the static reader cannot interpret, and names that config", () => {
+    const shapes: [string, string][] = [
+      ["exclude extglob", "export default { test: { include: ['tests/**/*.test.ts'], exclude: ['tests/unit/*.?(c|m)[jt]s'] } };\n"],
+      ["include negation", "export default { test: { include: ['tests/**/*.test.ts', '!tests/unit/**'] } };\n"],
+      ["root option", "export default { test: { root: 'pkg', include: ['tests/**/*.test.ts'] } };\n"],
+      ["dir option", "export default { test: { dir: 'pkg', include: ['tests/**/*.test.ts'] } };\n"],
+      ["the documented default include", "export default { test: { include: ['tests/**/*.{test,spec}.?(c|m)[jt]s?(x)'] } };\n"],
+      ["a computed include", "export default { test: { include: [unitGlob()] } };\n"],
+    ];
+    for (const [shape, config] of shapes) {
+      const inventory = providerWithUnitConfig(config);
+      expect(ownedBy(inventory), shape).toEqual([]);
+      expect(unownedScopes(inventory), shape).toEqual([expect.stringMatching(/^tests\/unit\/sum\.test\.ts \(no Vitest config that could be read statically claims it;.*vitest\.unit\.config\.ts could not be read statically/)]);
+      expect(unownedScopes(inventory).join(" "), shape).not.toContain("no config claims it");
+    }
+  });
+
+  it("applies Vitest's default include to a vitest config with no test block, and honours a plain exclude", () => {
+    const noBlock = providerWithUnitConfig("export default {};\n");
+    expect(ownedBy(noBlock)).toEqual([expect.stringContaining("Vitest config vitest.unit.config.ts")]);
+    expect(unownedScopes(noBlock)).toEqual([]);
+
+    const excluded = providerWithUnitConfig("export default { test: { include: ['tests/**/*.test.ts'], exclude: ['tests/unit/**'] } };\n");
+    expect(ownedBy(excluded)).toEqual([]);
+    expect(unownedScopes(excluded)).toEqual([expect.stringContaining("tests/unit/sum.test.ts (no config claims it;")]);
+
+    const brace = providerWithUnitConfig("export default { test: { include: ['tests/**/*.{test,spec}.ts'] } };\n");
+    expect(ownedBy(brace)).toEqual([expect.stringContaining("Vitest config vitest.unit.config.ts")]);
+  });
+
+  it("does not read a vite config's test block beside a vitest config, and names a vite config with no test block", () => {
+    const beside = providerWithUnitConfig("export default { test: { include: ['tests/**/*.test.ts'] } };\n", "vite.config.ts");
+    expect(ownedBy(beside)).toEqual([]);
+    expect(unownedScopes(beside)).toEqual([expect.stringContaining("tests/unit/sum.test.ts (no config claims it;")]);
+
+    rmSync(root, { recursive: true, force: true });
+    mkdirSync(root, { recursive: true });
+    manifest(".", { name: "vite-only", packageManager: "npm@11.5.1", devDependencies: { "@vitest/browser": "3.2.7", playwright: "1.64.1", vitest: "3.2.7" }, scripts: { "test:e2e": "vitest run" } });
+    write("package-lock.json", "{}\n");
+    write("vitest.workspace.ts", "export default [{ test: { include: ['e2e/**/*.browser.test.ts'], browser: { enabled: true, provider: 'playwright', instances: [{ browser: 'chromium' }] } } }];\n");
+    write("vite.config.ts", "export default { plugins: [] };\n");
+    write("e2e/checkout.browser.test.ts", "it('checks out', () => {});\n");
+    write("tests/unit/sum.test.ts", "it('adds', () => {});\n");
+    const viteOnly = discoverJourneyInventory(root);
+    expect(ownedBy(viteOnly)).toEqual([]);
+    expect(unownedScopes(viteOnly)).toEqual([expect.stringMatching(/no Vitest config that could be read statically claims it;.*vite\.config\.ts could not be read statically/)]);
+  });
+
+  it("bounds the glob work: an over-limit brace pattern leaves its config unreadable, and repeated ** segments still resolve", () => {
+    const groups = Array.from({ length: 24 }, () => "{a,b}").join("");
+    const overLimit = providerWithUnitConfig(`export default { test: { include: ['tests/${groups}/*.test.ts'] } };\n`);
+    expect(ownedBy(overLimit)).toEqual([]);
+    expect(unownedScopes(overLimit)).toEqual([expect.stringContaining("vitest.unit.config.ts could not be read statically")]);
+
+    const deep = `tests/${Array.from({ length: 24 }, (_, index) => `d${index}`).join("/")}/sum.test.ts`;
+    const repeated = providerWithUnitConfig(`export default { test: { include: ['${"**/".repeat(12)}sum.test.ts'] } };\n`, "vitest.unit.config.ts", deep);
+    expect(ownedBy(repeated)).toEqual([expect.stringContaining("Vitest config vitest.unit.config.ts")]);
+    const missing = providerWithUnitConfig(`export default { test: { include: ['${"**/".repeat(12)}other.test.ts'] } };\n`, "vitest.unit.config.ts", deep);
+    expect(ownedBy(missing)).toEqual([]);
+    expect(unownedScopes(missing)).toEqual([expect.stringContaining("(no config claims it;")]);
+  });
+
   it("makes no WebdriverIO suite from the bare webdriverio provider package, and keeps one with other WebdriverIO evidence", () => {
     const base = { packageManager: "npm@11.5.1", scripts: { "test:e2e": "vitest run" } };
     manifest(".", { name: "provider-wdio", ...base, devDependencies: { "@vitest/browser": "3.2.7", webdriverio: "9.0.0", vitest: "3.2.7" } });
