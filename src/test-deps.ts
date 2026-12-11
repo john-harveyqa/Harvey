@@ -269,6 +269,18 @@ export function unionRetrace(previous: TestRow | undefined, fresh: TestRow, root
   return { row: { ...edges, digest: rowDigest(edges) }, dropped };
 }
 
+/** The rows for freshly traced tests: each classified from the records and unioned with its row in `existing`. */
+export function retraceRows(existing: Manifest | null, records: Iterable<TraceRecord>, root: string, universe: ReadonlySet<string>, traced: readonly string[]): { rows: Record<string, TestRow>; dropped: Record<string, string[]> } {
+  const rows: Record<string, TestRow> = {};
+  const dropped: Record<string, string[]> = {};
+  for (const [test, fresh] of Object.entries(classifyTrace(records, universe, traced))) {
+    const merged = unionRetrace(existing?.tests[test], fresh, root, universe);
+    rows[test] = merged.row;
+    if (merged.dropped.length > 0) dropped[test] = merged.dropped;
+  }
+  return { rows, dropped };
+}
+
 /** Assemble a manifest: rows coarsened, every file edge hashed from the tree, every prefix hashed from the universe. */
 export function buildManifest(rows: Record<string, TestRow>, root: string, universe: ReadonlySet<string>, generator: string, commit: string): Manifest {
   if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error(`test-deps: manifest commit must be a full sha, got ${commit}`);

@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   buildManifest, checkManifest, classifyTrace, coarsen, directoryCounts, emptyEdges, formatSelection, githubManifestCandidate, MANIFEST_PATH, manifestControls, parseManifest,
-  parseNameStatus, pruneToAncestors, publishReason, publishVersion, rowDigest, selectionBase, selectTests, staleExplained, testReaders, trustedGithubPublication, trustedPublication, unionRetrace,
+  parseNameStatus, pruneToAncestors, publishReason, publishVersion, retraceRows, rowDigest, selectionBase, selectTests, staleExplained, testReaders, trustedGithubPublication, trustedPublication, unionRetrace,
   type ChangedPath, type GithubArtifactRecord, type GithubRunRecord, type Manifest, type TestRow, type TraceRecord,
 } from "./test-deps.js";
 import { AFFECTS_NOTHING, ALWAYS_FULL, affectsNothingReason, alwaysFullReason, type PathPolicy } from "./test-selection-policy.js";
@@ -155,6 +155,25 @@ describe("unionRetrace (GitLab #1612)", () => {
       expect(out.b!.children).toEqual([]);
     }
     expect(unionRetrace(undefined, a2, root, universe)).toEqual({ row: a2, dropped: [] });
+  });
+
+  it("retraceRows keeps a previous edge the new records lack, for several traced tests, and names dropped ones", () => {
+    const { root, universe } = tree();
+    const old = buildManifest({
+      "src/a.test.ts": row({ imports: ["src/a.test.ts"], children: ["pnpm-lock.yaml"] }),
+      "src/b.test.ts": row({ imports: ["src/b.test.ts"], reads: ["src/a.ts"] }),
+    }, root, universe, "fixture", COMMIT);
+    old.tests["src/b.test.ts"]!.reads.push("src/gone.json");
+    const records: TraceRecord[] = [{ test: "src/a.test.ts", kind: "import", path: "src/a.ts" }];
+    const traced = ["src/a.test.ts", "src/b.test.ts"];
+    for (const order of [traced, [...traced].reverse()]) {
+      const { rows, dropped } = retraceRows(old, records, root, universe, order);
+      expect(rows["src/a.test.ts"]!.children).toEqual(["pnpm-lock.yaml"]);
+      expect(rows["src/a.test.ts"]!.imports).toEqual(["src/a.test.ts", "src/a.ts"]);
+      expect(rows["src/b.test.ts"]!.reads).toEqual(["src/a.ts"]);
+      expect(dropped).toEqual({ "src/b.test.ts": ["reads:src/gone.json"] });
+    }
+    expect(retraceRows(null, records, root, universe, traced).rows["src/a.test.ts"]!.children).toEqual([]);
   });
 
   it("a manifest built from the unioned row passes checkManifest", () => {

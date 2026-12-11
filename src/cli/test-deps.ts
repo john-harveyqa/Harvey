@@ -54,8 +54,8 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 import {
-  buildManifest, checkManifest, classifyTrace, formatSelection, githubManifestCandidate, MANIFEST_PATH, manifestControls, manifestJson, parseManifest, parseNameStatus,
-  PUBLISHED_VERSION, publishReason, publishVersion, selectionBase, selectTests, staleExplained, testReaders, trustedGithubPublication, trustedPublication, unionRetrace,
+  buildManifest, checkManifest, formatSelection, githubManifestCandidate, MANIFEST_PATH, manifestControls, manifestJson, parseManifest, parseNameStatus,
+  PUBLISHED_VERSION, publishReason, publishVersion, selectionBase, selectTests, staleExplained, testReaders, trustedGithubPublication, trustedPublication, retraceRows,
   type ChangedPath, type GithubArtifactRecord, type GithubRunRecord, type Manifest, type PackageFileRecord, type TestRow, type TraceRecord,
 } from "../test-deps.js";
 import { runInOwnGroup } from "../grouped-spawn.js";
@@ -532,11 +532,9 @@ async function generate(root: string, manifestPath: string, full: boolean): Prom
   }
   if (toTrace.length > 0) {
     const records = await trace(root, toTrace);
-    for (const [test, fresh] of Object.entries(classifyTrace(records, universe, toTrace))) {
-      const { row, dropped } = unionRetrace(existing?.tests[test], fresh, root, universe);
-      if (dropped.length > 0) console.log(`test-deps: ${test}: dropped ${dropped.length} previous edge(s) to paths that no longer exist: ${dropped.join(", ")}`);
-      rows[test] = row;
-    }
+    const retraced = retraceRows(existing, records, root, universe, toTrace);
+    for (const [test, edges] of Object.entries(retraced.dropped)) console.log(`test-deps: ${test}: dropped ${edges.length} previous edge(s) to paths that no longer exist: ${edges.join(", ")}`);
+    Object.assign(rows, retraced.rows);
   } else console.log("test-deps: every row is current; nothing to trace");
   const manifest = buildManifest(rows, root, universe, GENERATOR, head(root));
   const problems = manifestControls(manifest);
