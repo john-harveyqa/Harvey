@@ -270,7 +270,7 @@ function fragmentPiece(written: string, nested: boolean): string {
   // A URL parser writes the ellipsis of a printed prefix in percent form.
   const piece = written.replace(/%E2%80%A6/gi, "…");
   // A URL written as a fragment is a source of its own: its host labels and last segment are judged by the rule above, as any source's are.
-  // One level only: a URL inside that URL's fragment is an opaque part, judged by the ordinary rule, so a deep nest cannot overflow the stack.
+  // The first URL in a fragment goes through this rule again; a URL inside that one is a plain part and is judged as any part is.
   if (!nested && /^[a-z][a-z0-9+.-]*:\/\//i.test(piece)) return maskSourceTokens(piece, "multi", true);
   const label = FRAGMENT_LABEL.exec(piece)?.[0] ?? "";
   const value = piece.slice(label.length);
