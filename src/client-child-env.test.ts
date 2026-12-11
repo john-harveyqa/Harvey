@@ -717,7 +717,8 @@ function sourceImports(path: string): string[] {
 
 describe("client-code children outside src/ get a built environment (GitLab #2391 discovery)", () => {
   const files = ["tools", "vendor"].flatMap((root) => readRecursiveSafe(join(ROOT, root)).map((file) => `${root}/${file}`))
-    .filter((path) => !/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(path) && !/\.d\.[cm]?ts$/.test(path) && !path.includes("/node_modules/") && !path.includes("/__fixtures__/"));
+    // vendor/ holds folders (vendor/verify-guard/src); the walk lists them beside the files.
+    .filter((path) => !/\.(?:test|spec)\.[cm]?[jt]sx?$/.test(path) && !/\.d\.[cm]?ts$/.test(path) && !path.includes("/node_modules/") && !path.includes("/__fixtures__/") && statSafe(join(ROOT, path))?.isFile() === true);
 
   it("classifies every child_process call under tools/ and vendor/, with its count, and nothing else", () => {
     const found = new Map<string, number>(), problems: string[] = [];
