@@ -905,6 +905,7 @@ const SHELL_SYNTAX = /[$`'"()<>*?[\]{}~!#\\\r\n]/;
 const UNFOLLOWED_RUNNERS: ReadonlySet<string> = new Set(["npm", "npx", "yarn", "pnpx", "bun", "bunx", "corepack"]);
 const LOCAL_SPECIFIER = /^(?:link:|file:)/i;
 const BARE_PATH_SPECIFIER = /^(?:\.{1,2}\/|\/|~)/;
+const BARE_FILE_NAME = /^[^./][^/]*\.[A-Za-z0-9]+$/;
 
 /** The verify chain of one tree: each path, or directory, the chain runs or reads, with why; and why the chain is not known, when it is not. */
 type VerifyChain = { paths: ReadonlyMap<string, string>; unread: readonly string[] };
@@ -1002,8 +1003,9 @@ function verifyChainOf(reader: Pick<TreeReader, "read" | "linked">): VerifyChain
         const value = word.startsWith("-") ? (word.includes("=") ? word.slice(word.indexOf("=") + 1) : "") : word;
         if (value === "" || value.includes("://")) continue;
         // A word with a slash is a path, whether or not the tree holds it (a file the MR adds there is the chain's from its
-        // first commit); a bare word only when it names a file of the tree, or is the script `node` runs.
-        if (value.includes("/") || words[i - 1] === "node" || reader.read(value) !== undefined) add(".", value, `named by ${where}`);
+        // first commit); a bare word only when it is the script `node` runs, or a file name with an extension that the tree
+        // holds (`.` and other folder names are left unread: a working-tree reader reads a folder as an error).
+        if (value.includes("/") || words[i - 1] === "node" || (BARE_FILE_NAME.test(value) && reader.read(value) !== undefined)) add(".", value, `named by ${where}`);
       }
     }
   }
