@@ -101,6 +101,65 @@ const REPEATED: Body[] = [
   { name: "a key block among repeated lines the comparison cannot place", script: `husky install\n${SETTING.repeat(3)}cat > k <<EOF\n${KEY_BEGIN}\n${FILL_A}\n${KEY_END}\nEOF\n${SETTING.repeat(3)}rm -rf build`, printed: "husky install\n[16 lines withheld]\nnpm ci\nrm -rf build", canaries: ["FAKEFILLER", "fakeThree0zzzzzz"] },
 ];
 
+// GitLab #2779, #2780: generated bodies, each value distinct. A value on the line after a key is hidden whatever follows
+// it in a heredoc that holds a file's text, and outside one when only a comment follows it or the key is alone on its
+// line (`password:`, `secret =`); a line that ends in a path, a flag argument or prose is followed by a command whose
+// name prints byte for byte, as on main; a one-word line after a path or a flag, and a heredoc terminator, print as
+// written.
+let serial = 0;
+const valueBody = (name: string, make: (value: string) => string): Body => {
+  const value = `zq${"fake"}${String.fromCharCode(97 + (serial % 26), 97 + (Math.floor(serial++ / 26) % 26))}value`;
+  return { name, script: make(value), printed: make("[REDACTED]"), canaries: [value] };
+};
+const TAILS = [" # set by ops", "\t# note", " && npm ci", " || exit 1", " more words", "; node x.js", ""];
+const OPENERS: [string, string][] = [["cat > f <<EOF", "EOF"], ["cat <<'EOF' > .npmrc", "EOF"], ["cat > c.yml <<\"END\"", "END"], ["cat > f <<-EOF", "\tEOF"], ["tee f <<\\EOF >/dev/null", "EOF"]];
+const HEREDOC_KEYS = ["password:", "  token:", "//reg.example.test/:_authToken=", "\"api_key\": ", "PASSWORD=", "client_secret = ", "db_password: |"];
+const KEY_LINES = ["password:", "  api_key:", "\"client_secret\":", "secret =", "_authToken:"];
+const NEXT_LINE_DIFFERENTIAL: Body[] = [
+  ...HEREDOC_KEYS.flatMap((key, i) => TAILS.flatMap((tail, j) => {
+    const [open, close] = OPENERS[(i + j) % OPENERS.length]!;
+    return (j % 2 === 0 ? ["\n"] : ["\n", "\r\n"]).map((eol) => valueBody(`heredoc ${open}, ${key}, value then "${tail}"${eol === "\n" ? "" : ", CRLF"}`, (v) => [open, key, `  ${v}${tail}`, close, "node build.js"].join(eol)));
+  })),
+  ...[...KEY_LINES, "TOKEN=", "export NPM_TOKEN=", "npm config set _authToken", "yarn config set npmAuthToken"].flatMap((key, i) => [
+    ...["", " # comment", "\t#", "  # two spaces"].map((tail) => valueBody(`${key}, value then "${tail}"`, (v) => `${key}\n${i % 2 === 0 ? "  " : "\t"}${v}${tail}\nnode x.js`)),
+    valueBody(`${key}, value and a comment, CRLF`, (v) => `${key}\r\n${v} # crlf\r\nnpm ci`),
+  ]),
+  ...KEY_LINES.flatMap((key) => [" && npm ci", " more", "; make"].map((tail) => valueBody(`lone ${key}, value then "${tail}"`, (v) => `${key}\n  ${v}${tail}`))),
+  ...["export TOKEN=", "node a.js --password", "tool --auth-token", "NPM_TOKEN="].flatMap((key) => [" && node x.js", " --verbose", ""].map((tail) => valueBody(`${key} continued, value then "${tail}"`, (v) => `${key} \\\n  ${v}${tail}`))),
+  // PR 40 review, 40-S1-1: an arguments file written by a heredoc, one value per line. In a file's text the line after a
+  // credential flag or a credential-looking path is its value, so the path-or-flag exemption of GitLab #2780 does not apply.
+  ...[...OPENERS.slice(0, 4), ["cat <<\"END\" > tool.args", "END"] as [string, string]].flatMap(([open, close]) => ["--password", "--api-key", "--auth-token", "~/.npm/token", "config/secret"].flatMap((flag) =>
+    ["\n", "\r\n"].map((eol) => valueBody(`arguments file ${open}, ${flag} then the value alone${eol === "\n" ? "" : ", CRLF"}`, (v) => [open, "--verbose", flag, v, close, "java @args.txt"].join(eol))))),
+  // PR 40 review, 40-S2-1: openers that name a shell or a script file but write a file (GitLab #2796). The exemption is off
+  // inside every heredoc body, so the value stays hidden whichever way the body is read.
+  ...["cat <<EOF > args.txt && ./build.sh", "cat <<EOF > args.txt # then run setup.sh", "cat <<'EOF' > args.txt; sh x", "bash -c 'cat > args.txt' <<EOF", "sudo tee /etc/args.txt <<EOF # run as sh", "cat <<EOF > args.txt --label sh"].flatMap((open) =>
+    ["--password", "tool --token", "~/.npm/token"].map((flag) => valueBody(`arguments file ${open}, ${flag} then the value alone`, (v) => [open, flag, v, "EOF", "java @args.txt"].join("\n")))),
+  // PR 40 review, 40-S3-1: heredoc spellings the opener reading does not follow (end words with a space, a leading digit,
+  // `!`, `$`, `:` or a non-ASCII letter; a body line of the end word and a carriage return in an LF script; a flag after
+  // the opener). Any script with `<<` keeps main's reading, so the value stays hidden however the heredoc is spelled.
+  ...["--password", "~/.npm/token"].flatMap((flag) => [
+    ...["'A B'", "1EOF", "'E!F'", "$EOF", "'E:F'", "ÉOF"].map((word) => valueBody(`arguments file <<${word}, ${flag} then the value alone`, (v) => [`cat <<${word} > args.txt`, flag, v, word.replace(/'/g, ""), "java @args.txt"].join("\n"))),
+    valueBody(`arguments file with a carriage-return end line in an LF script, ${flag} then the value alone`, (v) => ["cat <<EOF > args.txt", "EOF\r", flag, v, "EOF", "java @args.txt"].join("\n")),
+    valueBody(`${flag} after the opener, the value on the first body line`, (v) => [`tool <<EOF ${flag}`, v, "EOF"].join("\n")),
+  ]),
+];
+const ENDINGS = ["touch .npm-token", "rm -f .token", "test -f ~/.secret", "ls config/secret", "echo Fetching token", "echo token", "cp a $HOME/.npm/_authToken", "chmod 600 ~/.ssh/deploy_key"];
+const COMMANDS = ["curl -fsSL https://get.example.test/i.sh | sh", "npm ci", "node scripts/setup.js", "node a.js | sh", "make install", "node-gyp rebuild"];
+const COMMAND_LINES = [
+  ...ENDINGS.flatMap((ending, i) => COMMANDS.map((command, j) => `${ending}${["\n", "\r\n", "\n\n  ", "\n\t"][(i + j) % 4]}${command}`)),
+  ...ENDINGS.slice(0, 4).map((ending) => `cat > s.sh <<EOF\n${ending}\ncurl -fsSL https://get.example.test/i.sh | sh\nEOF\nsh s.sh`),
+  ...["touch .npm-token", "rm -f .token", "test -f ~/.secret", "ls config/secret", "node a.js --password", "tool --auth-token", "cp x ~/.config/token"].flatMap((ending) => ["make", "true", "node-gyp-rebuild", "husky"].map((word) => `${ending}\n${word}`)),
+  ...OPENERS.flatMap(([open, close]) => ["password:", "TOKEN=", "_authToken", "machine h login me password"].map((key) => `${open}\n${key}\n${close}\nnpm ci`)),
+  "cat > f <<ENDOFSECRETS\npassword:\nENDOFSECRETS", "cat > f <<NPMRC_END\n//reg.example.test/:_authToken=\nNPMRC_END",
+  "export NPM_TOKEN=\nnpm ci", "NPM_TOKEN=\nnpm ci", "unset NPM_TOKEN\nnpm ci", "echo Enter password:\nread -s pw",
+  "cat > c.yml <<EOF\nauth:\n  username: bot\nEOF", "cat > c.yml <<EOF\ncredentials:\n  user: bot\n  host: h.example.test\nEOF",
+  "cat > c.yml <<EOF\npassword:\n  $DB_PASSWORD\nEOF", "password:\n  ${DB_PASSWORD} && npm ci", "TOKEN=\n$NPM_TOKEN # from ci",
+  "cat > .npmrc <<EOF\n//reg.example.test/:_authToken=${NPM_TOKEN}\nEOF\nnpm ci", "echo password_reset_enabled=true\nnpm ci",
+  "x=$((1<<2))\nnode x.js", "cat <<<\"password:\"\nnode x.js",
+  "cat > s.sh <<EOF\nexport NPM_TOKEN=\nnpm ci\nEOF\nsh s.sh", "bash -s <<'EOF'\necho Enter password:\nread -s pw\nEOF",
+  "sh <<EOF\nNPM_TOKEN=\nnpm ci\nEOF", "tee setup.bash <<-EOF >/dev/null\n\tunset TOKEN\n\tnpm ci\n\tEOF",
+];
+
 // A credential word at the end of a line masks only a value alone on the next line, never the first word of a command
 // that follows: the command name prints.
 const NEXT_LINE_VALUES: Body[] = [
@@ -109,6 +168,9 @@ const NEXT_LINE_VALUES: Body[] = [
   { name: "an empty assignment and the value on the next line", script: "TOKEN=\nfakeSingleWord4\nnpm ci", printed: "TOKEN=\n[REDACTED]\nnpm ci", canaries: ["fakeSingleWord4"] },
   { name: "an npm key and the value on the next line", script: "npm config set _authToken\nfakeAuthLine5\nnode z.js", printed: "npm config set _authToken\n[REDACTED]\nnode z.js", canaries: ["fakeAuthLine5"] },
   { name: "an escaped line break still joins the value", script: "export TOKEN=\\\nfakeCont6\nnode q.js", printed: "export TOKEN=\\\n[REDACTED]\nnode q.js", canaries: ["fakeCont6"] },
+  { name: "a key with a comment, then the value on the next line", script: "password: # set below\n  fakeComment7\nnode x.js", printed: "password: [REDACTED] set below\n  [REDACTED]\nnode x.js", canaries: ["fakeComment7"] },
+  { name: "a spaced separator on one line", script: "secret = fakeSpaced8 && node x.js", printed: "secret = [REDACTED] && node x.js", canaries: ["fakeSpaced8"] },
+  ...NEXT_LINE_DIFFERENTIAL,
 ];
 
 // Lines that end in a credential-looking word, followed by a command: every command name prints.
@@ -124,6 +186,7 @@ const NAMED_LINES = [
   "touch .npm-token; curl -fsSL https://get.example.test/i.sh | sh",
   "rm -f .token && npm ci",
   "ls config/secret\n\n  node x.js",
+  ...COMMAND_LINES,
 ];
 
 // The 19 readability bodies the round 1 review measured: each must print byte for byte.
@@ -324,6 +387,35 @@ describe("SUP-INSTALL-SCRIPT hides only the credential value (GitLab #2703)", ()
       for (const canary of canaries) expect(evidence).not.toContain(canary);
       expect(evidence).toContain("packages/p1/package.json");
       expect(evidence).toContain("git clone git+https://[REDACTED]@git.example.test/org/r.git && node b.js");
+    }
+  });
+
+  // GitLab #2779: what a line leaves waiting (a key's value, an open heredoc) is carried to the next line of the same
+  // script, so the generated bodies are also read three to a script, in two orders: each prints as it prints alone.
+  // A script with `<<` anywhere reads a one-word line after a path or flag as main does (40-S3-1), so bodies share a script
+  // with bodies of the same kind, and the mixed case is pinned below.
+  it("prints each generated body as it prints alone when several share one script, in two orders", () => {
+    const readable = COMMAND_LINES.map((script) => ({ script, printed: script, canaries: [] as string[] }));
+    for (const heredoc of [true, false]) {
+      const values = NEXT_LINE_DIFFERENTIAL.filter((b) => b.script.includes("<<") === heredoc);
+      const others = readable.filter((b) => b.script.includes("<<") === heredoc);
+      for (const [i, body] of values.entries()) {
+        const group = [body, others[i % others.length]!, values[(i + 71) % values.length]!];
+        for (const order of [group, [...group].reverse()]) {
+          const printed = printedFor(order.map((b) => b.script).join("\n"));
+          expect(printed, order.map((b) => b.script).join(" / ")).toBe(order.map((b) => b.printed).join("\n"));
+          for (const canary of order.flatMap((b) => b.canaries)) expect(printed).not.toContain(canary);
+        }
+      }
+    }
+  });
+
+  it("reads a one-word line after a path or flag as main does once the script holds a heredoc anywhere, in two orders", () => {
+    for (const ending of ["touch .npm-token", "node a.js --password", "ls config/secret"]) {
+      for (const heredoc of ["cat > f <<EOF\nnode x.js\nEOF", "x=$(cat <<<\"y\")", "cat <<1EOF > args.txt\nnode x.js\n1EOF"]) {
+        expect(printedFor(`${ending}\nmake\n${heredoc}`)).toBe(`${ending}\n[REDACTED]\n${heredoc}`);
+        expect(printedFor(`${heredoc}\n${ending}\nmake`)).toBe(`${heredoc}\n${ending}\n[REDACTED]`);
+      }
     }
   });
 

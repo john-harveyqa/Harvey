@@ -739,6 +739,8 @@ function maskWord(raw: string, mode: ScriptMode, depth: number): [string, Script
   if (mode === "header") return [wrap(maskHeader(inner)), undefined];
   if (mode === "user") return [wrap(maskUserPass(inner)), undefined];
   if (mode === "colon" && AUTH_SCHEME.test(inner)) return [raw, "value"];
+  // A spaced separator (`secret = value`) is not the value: the value is the word after it.
+  if ((mode === "value" || mode === "colon") && (inner === "=" || inner === ":")) return [raw, mode];
   if ((mode === "value" || mode === "colon") && !inner.startsWith("-")) return [wrap(hideValue(inner)), undefined];
   if (inner === "-H" || inner === "--header") return [raw, "header"];
   if (inner === "-u" || inner === "--user" || inner === "--proxy-user") return [raw, "user"];
@@ -848,30 +850,114 @@ function maskBlocks(text: string): string {
   return out + text.slice(at);
 }
 
+// GitLab #2779: the bodies of the heredocs in a text, each marked whether it holds a file's text rather than commands (a
+// heredoc a shell reads, or one written to a `.sh` file, holds commands), and where each terminator word starts, read
+// line by line: `<<WORD`, `<<-WORD` (tab-indented terminator), a quoted or escaped word; `<<<` is a here-string. A body
+// with no terminator runs to the end.
+function heredocs(text: string): { bodies: [number, number, boolean][]; ends: Set<number> } {
+  const bodies: [number, number, boolean][] = [];
+  const ends = new Set<number>();
+  const open: { word: string; tabs: boolean; data: boolean }[] = [];
+  let body = 0;
+  for (let at = 0; at <= text.length;) {
+    const nl = text.indexOf("\n", at);
+    const end = nl < 0 ? text.length : nl;
+    const line = text.slice(at, end).replace(/\r$/, "");
+    if (open.length > 0) {
+      const lead = open[0]!.tabs ? line.length - line.replace(/^\t+/, "").length : 0;
+      if (line.slice(lead) === open[0]!.word) {
+        bodies.push([body, at, open[0]!.data]);
+        ends.add(at + lead);
+        open.shift();
+        body = end + 1;
+      }
+    } else {
+      const data = !/(?:^|[\s;|&(])(?:ba|da|k|z)?sh(?:\s|$)|\.(?:sh|bash|zsh)(?:[\s"']|$)/.test(line);
+      for (const m of line.matchAll(/(?<!<)<<(?!<)(-?)[ \t]*(["']?)\\?([A-Za-z_][\w.-]*)\2/g)) open.push({ word: m[3]!, tabs: m[1] === "-", data });
+      body = end + 1;
+    }
+    if (nl < 0) break;
+    at = nl + 1;
+  }
+  if (open.length > 0 && body < text.length) bodies.push([body, text.length, open[0]!.data]);
+  return { bodies, ends };
+}
+
+// GitLab #2779: a line that holds a key waiting for its value on the next line. In a heredoc body any line that ends in a
+// credential key and `:` or `=` (`password:`, `//host/:_authToken=`, `"api_key": `), or in such a key and a YAML block
+// marker (`password: |`). Outside a body only a line that is the key alone, with `:` or a spaced `=` (`password:`,
+// `api_key =`): a lone `NAME=` is a whole shell statement (it empties the variable), so the next line is a command. A
+// trailing comment is not part of the line.
+function awaitsValue(line: string, body: boolean): boolean {
+  const comment = line.search(/[ \t]#/);
+  let head = (comment < 0 ? line : line.slice(0, comment)).trimEnd();
+  const block = body ? /[ \t][|>][-+0-9]{0,2}$/.exec(head) : null;
+  if (block !== null) head = head.slice(0, block.index).trimEnd();
+  const sep = head.at(-1);
+  if (sep !== ":" && sep !== "=") return false;
+  const name = head.slice(0, -1).trimEnd();
+  const key = trailingKey(plainKey(name.slice(-(SCRIPT_KEY_MAX + 2))));
+  if (key === "" || !isCredentialKey(key)) return false;
+  return body || (plainKey(name.trim()) === key && (sep === ":" || name.length < head.length - 1));
+}
+
+// GitLab #2780: a credential-looking word that is a path or a flag (`.npm-token`, `~/.secret`, `config/secret`,
+// `--password`) ends a command, so the line after it starts another. Only in a script with no `<<` anywhere, read at its
+// top level: in a heredoc's text (an arguments file written one value per line) the line after a flag is its value, and
+// which lines a heredoc holds is not read exactly (GitLab #2796, #2797), so a script that has one keeps main's reading.
+const isPathOrFlag = (word: string): boolean => {
+  const plain = plainKey(word);
+  return !/[:=]$/.test(plain) && (/^[-.~]|^\/(?!\/)/.test(plain) || (plain.includes("/") && !plain.includes(":")));
+};
+
 function maskScript(source: string, depth: number): string {
   const text = maskBlocks(source);
   const segments = shellSegments(text);
   const spans = floorSpans(text, segments);
+  const { bodies, ends } = heredocs(text);
+  const commandLines = depth === 0 && !source.includes("<<");
   let first = 0;
   let out = "";
   let mode: ScriptMode;
+  let modeWord = "";
   let lineMode: ScriptMode;
+  let lineWord = "";
+  let lineStart = 0;
+  let line: { text: string; at: number } | undefined;
+  let body = 0;
   const lineBreak = (s: ScriptSegment | undefined): boolean => s === undefined || (s.kind === "space" && /[\n\r]/.test(s.text.replace(/\\\r?\n|\\\r/g, "")));
   for (const [index, segment] of segments.entries()) {
     if (segment.kind !== "word") {
       out += segment.text;
-      // A line break (not an escaped one) ends the statement: a credential word at the end of a line masks only a value
-      // alone on the next line (`password:` and then the value), never the first word of a command that follows.
+      // A line break (not an escaped one) ends the statement: a credential word at the end of a line masks the first word
+      // of the next line only when that word is the value (below), never the first word of a command.
       if (segment.kind === "op") lineMode = undefined;
       if (segment.kind === "op" || lineBreak(segment)) {
-        if (segment.kind !== "op" && mode !== undefined) lineMode = mode;
+        if (segment.kind !== "op") {
+          if (mode !== undefined) [lineMode, lineWord] = [mode, modeWord];
+          line ??= { text: text.slice(lineStart, segment.start), at: lineStart };
+          lineStart = segment.start + Math.max(segment.text.lastIndexOf("\n"), segment.text.lastIndexOf("\r")) + 1;
+        }
         mode = undefined;
       }
       continue;
     }
-    if (lineMode !== undefined) {
-      if (lineBreak(segments[index + 1])) mode = lineMode;
+    // The first word of a line is the value of the line before it when that line awaits a value, whatever follows the
+    // word; or when a credential word ends that line and the word is alone on its line or followed only by a comment,
+    // unless the credential word is a path or a flag in a script with no heredoc. A heredoc terminator (the word its
+    // opener line already prints), a nested key (`token:`) and the count of a withheld range (maskBlocks) are never a
+    // value.
+    if (line !== undefined) {
+      const after = segments[index + 1];
+      const lone = lineBreak(after) || (after!.kind === "space" && segments[index + 2]?.kind === "word" && segments[index + 2]!.text.startsWith("#"));
+      while (body < bodies.length && bodies[body]![1] <= line.at) body++;
+      const data = body < bodies.length && bodies[body]![0] <= line.at && bodies[body]![2];
+      const byLine = lineMode !== undefined && lone && !(lineMode === "value" && commandLines && isPathOrFlag(lineWord));
+      const awaited = !/^#|:$/.test(segment.text) && awaitsValue(line.text, data);
+      const withheld = /^\[\d+$/.test(segment.text) && text.startsWith(" lines withheld]", segment.start + segment.text.length);
+      if ((byLine || awaited) && !ends.has(segment.start) && !withheld) mode = lineMode ?? "value";
       lineMode = undefined;
+      line = undefined;
     }
     let word = segment.text;
     if (word.length <= SCRIPT_WORD_MAX && !PURE_REFERENCE.test(word) && !isScriptQuote(word[0]!)) {
@@ -885,6 +971,7 @@ function maskScript(source: string, depth: number): string {
     const [printed, next] = maskWord(word, mode, depth);
     out += printed;
     mode = next;
+    modeWord = segment.text;
   }
   return out;
 }
