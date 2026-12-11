@@ -237,7 +237,7 @@ describe("conversion conserves the discovery and run populations (#1160 criterio
     const scopes = {
       "absent-suite": "packages/web", "ambiguous-test-owner": "e2e/checkout.spec.ts (matched by Playwright, Vitest Browser)", "dynamic-config": "playwright.config.ts", "generated-config": "generated/playwright.config.ts",
       "malformed-config": "cypress.config.js", "missing-script": "wdio.conf.js", "package-manager-unresolved": "repository package-manager evidence (conflicting-evidence)",
-      "unreadable-config": "vitest.config.ts", "unowned-test-file": "tests/sum.test.ts (no config claims it)", "unsupported-framework": "karma.conf.js", "workspace-inventory-incomplete": "packages/*", "zero-tests": "playwright.config.ts",
+      "unreadable-config": "vitest.config.ts", "pattern-work-exceeded": "test-file patterns in client configs (1 path(s) deeper than 64 parts were not matched)", "unowned-test-file": "tests/sum.test.ts (no config claims it)", "unsupported-framework": "karma.conf.js", "workspace-inventory-incomplete": "packages/*", "zero-tests": "playwright.config.ts",
     } satisfies Record<JourneyNotAssessedReason, string>;
     const adapters: Partial<Record<JourneyNotAssessedReason, "cypress" | "playwright" | "vitest-browser" | "webdriverio">> = {
       "absent-suite": "cypress", "dynamic-config": "playwright", "generated-config": "playwright", "malformed-config": "cypress", "missing-script": "webdriverio", "unreadable-config": "vitest-browser", "zero-tests": "playwright",

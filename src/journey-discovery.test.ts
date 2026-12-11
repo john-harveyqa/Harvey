@@ -488,7 +488,8 @@ describe("candidate journey discovery", () => {
     write("tests/unit/sum.test.ts", "it('adds', () => {});\n");
     const viteOnly = discoverJourneyInventory(root);
     expect(ownedBy(viteOnly)).toEqual([]);
-    expect(unownedScopes(viteOnly)).toEqual([expect.stringMatching(/no Vitest config that could be read statically claims it;.*vite\.config\.ts could not be read statically/)]);
+    expect(unownedScopes(viteOnly)).toEqual([expect.stringMatching(/\(no config claims it;.*vite\.config\.ts was read but carries no test block/)]);
+    expect(unownedScopes(viteOnly).join(" ")).not.toContain("could not be read statically");
   });
 
   it("bounds the glob work: an over-limit brace pattern leaves its config unreadable, and repeated ** segments still resolve", () => {
@@ -504,6 +505,40 @@ describe("candidate journey discovery", () => {
     expect(ownedBy(missing)).toEqual([]);
     expect(unownedScopes(missing)).toEqual([expect.stringContaining("(no config claims it;")]);
   });
+
+  // GitLab #2786 round 3: the work is bounded in the path and counted over the whole run, and says so when it stops.
+  const HOSTILE_INCLUDE = `${"**/*a*/".repeat(36)}{${Array.from({ length: 64 }, (_, index) => `z${index}`).join(",")}}`;
+
+  it("does not match a path deeper than the part cap, and discloses it", () => {
+    const deep = `tests/${Array.from({ length: 100 }, () => "a").join("/")}/f0.test.ts`;
+    const inventory = providerWithUnitConfig(`export default { test: { include: ['${HOSTILE_INCLUDE}'] } };\n`, "vitest.unit.config.ts", deep);
+    expect(ownedBy(inventory)).toEqual([]);
+    expect(unownedScopes(inventory)).toEqual([expect.stringContaining("its path is deeper than 64 parts")]);
+    expect(inventory.observations).toContainEqual(expect.objectContaining({
+      status: "not-assessed", subject: "tests", reason: "pattern-work-exceeded", scope: expect.stringContaining("deeper than 64 parts were not matched"),
+    }));
+  });
+
+  it("fails closed with a disclosure when the glob work budget is spent, and still places every candidate file once", () => {
+    manifest(".", { name: "hostile", packageManager: "npm@11.5.1", devDependencies: { "@vitest/browser": "3.2.7", playwright: "1.64.1", vitest: "3.2.7" }, scripts: { "test:e2e": "vitest run" } });
+    write("package-lock.json", "{}\n");
+    write("vitest.config.ts", BROWSER_CONFIG);
+    write("e2e/checkout.browser.test.ts", "it('checks out', () => {});\n");
+    write("vitest.u0.config.ts", `export default { test: { include: ['${HOSTILE_INCLUDE}'] } };\n`);
+    const directory = `tests/${Array.from({ length: 58 }, () => "a").join("/")}`;
+    const paths = Array.from({ length: 700 }, (_, index) => `${directory}/f${index}.test.ts`);
+    for (const path of paths) write(path, "it('adds', () => {});\n");
+
+    const inventory = discoverJourneyInventory(root);
+    expect(validateJourneyInventoryV1(inventory)).toEqual([]);
+    expect(inventory.observations).toContainEqual(expect.objectContaining({
+      status: "not-assessed", reason: "pattern-work-exceeded", scope: expect.stringContaining("the glob work budget ran out"),
+    }));
+    expect(ownedBy(inventory)).toEqual([]);
+    expect(unownedScopes(inventory)).toHaveLength(paths.length);
+    expect(unownedScopes(inventory).some((scope) => scope.includes("the glob work budget ran out before every Vitest config was matched"))).toBe(true);
+    expect(unownedScopes(inventory).some((scope) => scope.includes("no config claims it"))).toBe(false);
+  }, 60_000);
 
   it("makes no WebdriverIO suite from the bare webdriverio provider package, and keeps one with other WebdriverIO evidence", () => {
     const base = { packageManager: "npm@11.5.1", scripts: { "test:e2e": "vitest run" } };

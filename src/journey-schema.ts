@@ -144,6 +144,7 @@ export type JourneyNotAssessedReason =
   | "malformed-config"
   | "missing-script"
   | "package-manager-unresolved"
+  | "pattern-work-exceeded"
   | "unreadable-config"
   | "unowned-test-file"
   | "unsupported-framework"
@@ -212,7 +213,7 @@ export const FRAMEWORK_BY_ADAPTER: Readonly<Record<JourneyAdapterId, JourneyAdap
 
 const NOT_ASSESSED_REASONS: readonly JourneyNotAssessedReason[] = [
   "absent-suite", "ambiguous-test-owner", "dynamic-config", "generated-config", "malformed-config", "missing-script",
-  "package-manager-unresolved", "unowned-test-file", "unreadable-config", "unsupported-framework", "workspace-inventory-incomplete", "zero-tests",
+  "package-manager-unresolved", "pattern-work-exceeded", "unowned-test-file", "unreadable-config", "unsupported-framework", "workspace-inventory-incomplete", "zero-tests",
 ];
 
 function digest(parts: readonly string[]): string {
