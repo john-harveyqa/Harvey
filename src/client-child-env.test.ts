@@ -554,7 +554,7 @@ const TOOLS_FILES: Record<string, string> = {
   "tools/quick-scan-after-verify-repro.sh": "pnpm verify:changed and a vitest run, in Harvey's own repository",
   "tools/corpus-pin-fetch-falsifier.sh": "git fetch of a corpus pin into a throwaway empty repository: the fetched tree is data, never checked out or run",
   "tools/test-deps-trace.mjs": "the light-suite dependency tracer: it wraps the spawn family for the test that is running, adds its own preload and records paths, and starts no child of its own",
-  "tools/vercel-install-falsifier.sh": "git archive of a Harvey revision's deploy upload and a frozen pnpm install of that copy with no credentials (GitLab #1902): Harvey's own tree, never client code",
+  "tools/vercel-install-falsifier.sh": "git archive of a Harvey revision's deploy upload, then a frozen pnpm install or `vercel build` of that copy with no credentials (GitLab #1902): Harvey's own tree, never client code",
 };
 
 const CHILD_PROCESS_MODULES = new Set(["child_process", "node:child_process"]);
