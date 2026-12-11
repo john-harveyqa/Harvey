@@ -87,8 +87,18 @@ vercel deploy --prod  # production
 pnpm exec tsx src/cli/site-smoke.ts   # verify LIVE — 6 checks against https://harvey-qa.com
 ```
 
-`.vercelignore` (repo root) is an allowlist: only `site/`, `src/` and the three root manifests are
-uploaded. A new top-level directory is excluded by default, so nothing starts shipping silently.
+`.vercelignore` (repo root) is an allowlist: only `site/`, `src/`, `vendor/`, the three root manifests
+and `.pnpmfile.mjs` are uploaded. A new top-level directory is excluded by default, so nothing starts
+shipping silently.
+
+**What the build needs in order to install (GitLab #1902).** Vercel's builder runs a frozen `pnpm install`
+of the whole workspace from that upload, on a machine with an empty pnpm store and no git credentials.
+So every package in `pnpm-lock.yaml` must come from the npm registry or from a directory inside the
+upload: no private git dependency, no credential, no environment variable. `@harvieux/verify-guard` is
+vendored in `vendor/verify-guard` for that reason. `src/vercel-upload-install.test.ts` fails a change
+that breaks this, and `tools/vercel-install-falsifier.sh [--vercel-build] [<revision>]` replays the
+credential-less install (or Vercel's `vercel build`) of a revision's upload: exit 0 installed, 1 failed,
+127 not checked.
 
 To undo the layout entirely, set the project's Root Directory back to empty:
 
