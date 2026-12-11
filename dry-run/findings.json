@@ -118581,7 +118581,7 @@
     "taxonomy": "Non-registry dependency source",
     "location": "fixtures/b30-lock-url-tarball/package.json",
     "status": "Open",
-    "evidence": "Non-registry: minimist@https://example.com/forks/minimist-1.2.5-patched.tgz (fixtures/b30-lock-url-tarball/package.json). 1 matching declarations in 1 distinct name/range specifications; showing 1 specifications. The complete sorted matching-edge artifact, including owner paths and sections, is retained in this finding's dependencyRangeEvidence in findings JSON; URL credentials and query values are redacted.",
+    "evidence": "Non-registry: minimist@https://example.com/…/minimist-1.2.5-patched.tgz (fixtures/b30-lock-url-tarball/package.json). 1 matching declarations in 1 distinct name/range specifications; showing 1 specifications. The complete sorted matching-edge artifact, including owner paths and sections, is retained in this finding's dependencyRangeEvidence in findings JSON; URL credentials and query values are redacted.",
     "impact": "A git/url/file dependency bypasses the npm registry's auditing and integrity checks and is unpinned by default — a compromised or rewritten upstream lands in installs without review.",
     "fix": "Prefer a registry-published, version-pinned dependency; if a git source is required, pin it to a commit SHA and vendor-review it.",
     "value": 3,
@@ -118604,10 +118604,10 @@
           "ownerPath": "fixtures/b30-lock-url-tarball/package.json",
           "ownerName": "b30-lock-url-tarball-fixture",
           "name": "minimist",
-          "range": "https://example.com/forks/minimist-1.2.5-patched.tgz",
+          "range": "https://example.com/…/minimist-1.2.5-patched.tgz",
           "section": "dependencies",
           "direct": true,
-          "redacted": false
+          "redacted": true
         }
       ]
     }
