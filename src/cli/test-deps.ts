@@ -55,7 +55,7 @@ import { fileURLToPath } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 import {
   buildManifest, checkManifest, formatSelection, githubManifestCandidate, MANIFEST_PATH, manifestControls, manifestJson, parseManifest, parseNameStatus,
-  PUBLISHED_VERSION, publishReason, publishVersion, selectionBase, selectTests, staleExplained, testReaders, trustedGithubPublication, trustedPublication, retraceRows,
+  PUBLISHED_VERSION, publishReason, publishVersion, selectionBase, selectTests, staleExplained, testReaders, trustedGithubPublication, trustedPublication, publishRows, retraceRows,
   type ChangedPath, type GithubArtifactRecord, type GithubRunRecord, type Manifest, type PackageFileRecord, type TestRow, type TraceRecord,
 } from "../test-deps.js";
 import { runInOwnGroup } from "../grouped-spawn.js";
@@ -516,7 +516,12 @@ async function trace(root: string, files: readonly string[]): Promise<TraceRecor
   }
 }
 
-async function generate(root: string, manifestPath: string, full: boolean): Promise<void> {
+/**
+ * `previous` is set only by the publishing run: the manifest fetchManifest verified, or the reason it could
+ * not. A local `--full` passes null and unions with nothing, because its edges describe one machine's
+ * trace and only the published manifest is a shared record worth carrying edges across (GitLab #1612).
+ */
+async function generate(root: string, manifestPath: string, full: boolean, previous: { manifest: Manifest } | { reason: string } | null = null): Promise<void> {
   const universe = gitUniverse(root);
   const suite = lightSuite(root);
   const read = full ? null : readManifestOrReason(manifestPath);
@@ -532,9 +537,16 @@ async function generate(root: string, manifestPath: string, full: boolean): Prom
   }
   if (toTrace.length > 0) {
     const records = await trace(root, toTrace);
-    const retraced = retraceRows(existing, records, root, universe, toTrace);
-    for (const [test, edges] of Object.entries(retraced.dropped)) console.log(`test-deps: ${test}: dropped ${edges.length} previous edge(s) to paths that no longer exist: ${edges.join(", ")}`);
-    Object.assign(rows, retraced.rows);
+    if (full) {
+      const published = publishRows(previous, records, root, universe, toTrace);
+      for (const line of published.lines) console.log(line);
+      Object.assign(rows, published.rows);
+    } else {
+      const retraced = retraceRows(existing, records, root, universe, toTrace);
+      for (const [test, edges] of Object.entries(retraced.dropped)) console.log(`test-deps: ${test}: dropped ${edges.length} previous edge(s): ${edges.join(", ")}`);
+      console.log(`test-deps: kept ${retraced.kept} previous edge(s) the fresh trace lacked`);
+      Object.assign(rows, retraced.rows);
+    }
   } else console.log("test-deps: every row is current; nothing to trace");
   const manifest = buildManifest(rows, root, universe, GENERATOR, head(root));
   const problems = manifestControls(manifest);
@@ -636,7 +648,10 @@ async function run(root: string, manifestPath: string, baseFlag: string | undefi
       // publish that fails on a run meant to publish fails the run: every selecting run would
       // otherwise silently fall back to FULL until someone noticed.
       console.log(`test selection: full run traces the suite and writes ${manifestPath} (${publish})`);
-      await generate(root, manifestPath, true);
+      // The previous published manifest comes through the same fetch-and-verify path selecting runs use;
+      // any failure is a reason, printed by publishRows, and the fresh trace is published unchanged.
+      const previous = await fetchManifest(manifestPath);
+      await generate(root, manifestPath, true, previous);
       const published = await publishManifest(manifestPath);
       if ("reason" in published) {
         if (process.env.CI) { console.error(`test-deps: NOT published: ${published.reason}`); return 1; }

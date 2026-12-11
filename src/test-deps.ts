@@ -243,42 +243,78 @@ export function coarsen(edges: TestEdges, counts: ReadonlyMap<string, number>): 
   return out;
 }
 
+/** A manifest-named path is read only when it is repository-relative: not absolute, no `..` or empty segment, no backslash or NUL. */
+function repositoryRelative(path: string): boolean {
+  return path === "" || (!path.startsWith("/") && !/[\\\0]/.test(path) && path.split("/").every((part) => part !== "" && part !== ".."));
+}
+
 /**
- * A re-traced row keeps every edge of its previous row whose file (or, for a directory edge, any
- * tracked file under it) still exists, plus the new trace (GitLab #1612): a child whose reads
- * depend on environment state, such as pnpm's workspace resolution, can drop an edge between two
- * traces of an unchanged test, and replacing the row would drop the dependency with it. Edges to
- * paths that are gone are dropped and named in `dropped`.
+ * A re-traced row keeps every edge of its previous row that is still valid, plus the new trace
+ * (GitLab #1612): a child whose reads depend on environment state, such as a package manager's
+ * workspace resolution, can drop an edge between two traces of an unchanged test, and replacing
+ * the row would drop the dependency with it. The result is always a superset of `fresh`. A previous
+ * file edge is kept only when it is a repository-relative path inside the tracked universe that
+ * is still a readable file (the previous row may come from a fetched manifest, so nothing it
+ * names is stat'ed before that check); a directory edge only when a tracked file is under it.
+ * Every other previous edge is dropped and named in `dropped`; `kept` counts the previous edges added.
  */
-export function unionRetrace(previous: TestRow | undefined, fresh: TestRow, root: string, universe: ReadonlySet<string>): { row: TestRow; dropped: string[] } {
-  if (!previous) return { row: fresh, dropped: [] };
+export function unionRetrace(previous: TestRow | undefined, fresh: TestRow, root: string, universe: ReadonlySet<string>): { row: TestRow; dropped: string[]; kept: number } {
+  if (!previous) return { row: fresh, dropped: [], kept: 0 };
   const edges: TestEdges = emptyEdges();
   const dropped: string[] = [];
+  let kept = 0;
   for (const kind of EDGE_KINDS) {
     const merged = new Set(fresh[kind]);
     for (const path of previous[kind]) {
       if (merged.has(path)) continue;
-      const gone = (FILE_EDGE_KINDS as readonly EdgeKind[]).includes(kind)
-        ? fileSha(root, path) === null
-        : (PREFIX_EDGE_KINDS as readonly EdgeKind[]).includes(kind) && under(path, universe).length === 0;
-      if (gone) dropped.push(`${kind}:${path}`);
-      else merged.add(path);
+      const isFile = (FILE_EDGE_KINDS as readonly EdgeKind[]).includes(kind);
+      const isPrefix = (PREFIX_EDGE_KINDS as readonly EdgeKind[]).includes(kind);
+      const gone = typeof path !== "string" || ((isFile || isPrefix) && !repositoryRelative(path))
+        || (isFile && (!universe.has(path) || fileSha(root, path) === null))
+        || (isPrefix && under(path, universe).length === 0);
+      if (gone) dropped.push(`${kind}:${String(path)}`);
+      else { merged.add(path); kept++; }
     }
     edges[kind] = [...merged].sort();
   }
-  return { row: { ...edges, digest: rowDigest(edges) }, dropped };
+  return { row: { ...edges, digest: rowDigest(edges) }, dropped, kept };
 }
 
 /** The rows for freshly traced tests: each classified from the records and unioned with its row in `existing`. */
-export function retraceRows(existing: Manifest | null, records: Iterable<TraceRecord>, root: string, universe: ReadonlySet<string>, traced: readonly string[]): { rows: Record<string, TestRow>; dropped: Record<string, string[]> } {
+export function retraceRows(existing: Manifest | null, records: Iterable<TraceRecord>, root: string, universe: ReadonlySet<string>, traced: readonly string[]): { rows: Record<string, TestRow>; dropped: Record<string, string[]>; kept: number } {
   const rows: Record<string, TestRow> = {};
   const dropped: Record<string, string[]> = {};
+  let kept = 0;
   for (const [test, fresh] of Object.entries(classifyTrace(records, universe, traced))) {
-    const merged = unionRetrace(existing?.tests[test], fresh, root, universe);
+    const previous = existing?.tests[test];
+    // A row whose digest no longer matches its edges was edited or damaged; it is not carried.
+    const sound = previous && rowDigest(previous) === previous.digest ? previous : undefined;
+    const merged = unionRetrace(sound, fresh, root, universe);
     rows[test] = merged.row;
-    if (merged.dropped.length > 0) dropped[test] = merged.dropped;
+    kept += merged.kept;
+    if (previous && !sound) dropped[test] = ["row: its digest does not match its edges, so none of its edges were carried"];
+    if (merged.dropped.length > 0) dropped[test] = [...(dropped[test] ?? []), ...merged.dropped];
   }
-  return { rows, dropped };
+  return { rows, dropped, kept };
+}
+
+/**
+ * The rows of a publishing full trace (GitLab #1612): each is unioned with its row in the previously
+ * published manifest, which the caller fetched and verified through fetchManifest. `previous` is null
+ * when no union was asked for (a local --full), a reason when none could be done, and the manifest
+ * otherwise. Only the traced (suite) tests get rows, so a previous row of a test no longer in the
+ * suite is never carried; a manifest of another schema version is not unioned.
+ */
+export function publishRows(previous: { manifest: Manifest } | { reason: string } | null, records: Iterable<TraceRecord>, root: string, universe: ReadonlySet<string>, suite: readonly string[]): { rows: Record<string, TestRow>; lines: string[] } {
+  const none = (why: string): { rows: Record<string, TestRow>; lines: string[] } => ({ rows: retraceRows(null, records, root, universe, suite).rows, lines: [`test-deps: no union with a previous published manifest: ${why}; publishing the fresh trace as is`] });
+  if (previous === null) return { rows: retraceRows(null, records, root, universe, suite).rows, lines: [] };
+  if ("reason" in previous) return none(previous.reason);
+  if (previous.manifest.version !== MANIFEST_VERSION) return none(`the previous manifest is schema version ${String(previous.manifest.version)}, not ${MANIFEST_VERSION}`);
+  const out = retraceRows(previous.manifest, records, root, universe, suite);
+  const lines = Object.entries(out.dropped).map(([test, edges]) => `test-deps: ${test}: dropped ${edges.length} previous edge(s): ${edges.join(", ")}`);
+  const droppedCount = Object.values(out.dropped).reduce((sum, edges) => sum + edges.length, 0);
+  lines.push(`test-deps: union with the previous published manifest (traced at ${previous.manifest.commit}): kept ${out.kept} previous edge(s) the fresh trace lacked, dropped ${droppedCount}`);
+  return { rows: out.rows, lines };
 }
 
 /** Assemble a manifest: rows coarsened, every file edge hashed from the tree, every prefix hashed from the universe. */
