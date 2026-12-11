@@ -20,6 +20,10 @@
 // unresolved capitalized type (declared nowhere) is skipped rather than guessed at, and a
 // malformed/unbalanced block is skipped entirely.
 
+import { realpathSync } from "node:fs";
+import { isAbsolute, relative, resolve, sep } from "node:path";
+import { readCitedTextInside, statSafe } from "./fs-walk.js";
+
 interface PrismaColumn {
   table_name: string;
   column_name: string;
@@ -176,4 +180,43 @@ export function prismaTenantKeys(texts: readonly string[]): string[] {
   }
   const top = Math.max(0, ...[...models.values()].map((carriers) => carriers.size));
   return top < MIN_TENANT_KEY_MODELS ? [] : [...models].filter(([, carriers]) => carriers.size === top).map(([key]) => key).sort();
+}
+
+// GitLab #2146, PR 47 review 47-R2-1: the text of each `.prisma` file the walk listed (`relPaths`, relative to
+// `root`), read only as a regular file inside `root` of at most PRISMA_SCHEMA_LIMIT bytes. Every schema left out is
+// returned with the reason, so the caller discloses that the tenant-key check ran without it (tenantKeySchemaFinding).
+const PRISMA_SCHEMA_LIMIT = 2 * 1024 * 1024;
+
+export interface SkippedSchema {
+  path: string;
+  reason: string;
+}
+
+export function readTenantKeySchemas(root: string, relPaths: readonly string[], limit = PRISMA_SCHEMA_LIMIT): { texts: string[]; skipped: SkippedSchema[] } {
+  const texts: string[] = [];
+  const skipped: SkippedSchema[] = [];
+  for (const path of relPaths) {
+    const text = readCitedTextInside(root, path, limit);
+    if (text !== undefined) texts.push(text);
+    else skipped.push({ path, reason: skippedSchemaReason(root, path, limit) });
+  }
+  return { texts, skipped };
+}
+
+function skippedSchemaReason(root: string, path: string, limit: number): string {
+  let info;
+  try {
+    info = statSafe(resolve(root, path));
+  } catch {
+    return "the audit was not permitted to read it";
+  }
+  if (!info?.isFile()) return "it is not a regular file";
+  if (info.size > limit) return `it is larger than the ${limit / (1024 * 1024)} MiB bound`;
+  try {
+    const inside = relative(realpathSync(root), realpathSync(resolve(root, path)));
+    if (inside === ".." || inside.startsWith(`..${sep}`) || isAbsolute(inside)) return "it is a link that resolves outside the target";
+  } catch {
+    return "the audit was not permitted to read it";
+  }
+  return "the audit was not permitted to read it";
 }

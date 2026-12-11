@@ -54,6 +54,8 @@ import type { Finding } from "./findings.js";
 import { reviewFinding } from "./review-tier.js";
 import { mechanicalFinding } from "./scan/common.js";
 import { EVIDENCE_PLACEHOLDER } from "./scan/evidence-label.js";
+import { encodedTargetPath } from "./scan/target-path-identity.js";
+import type { SkippedSchema } from "./prisma-schema-parse.js";
 import { AUTHED_NO_ROLE_CHECK_GUARD_RE, ROUTE_NOAUTH_GUARD_RE } from "./scan/guard-vocabulary.js";
 import { TENANT_KEY_RE, TENANT_SCOPE_COLUMN } from "./scan/scope-vocabulary.js";
 import { redactSecrets, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
@@ -1721,7 +1723,7 @@ function duplicateFindings(divergences: Divergence[], exactClones: readonly Exac
 
 const DATA_ONLY_REASON = "The detector verified that their token structure is identical with type syntax erased, apart from template literals whose ${…} substitutions differ in number or shape and at most one extra parameter on one side that is read only inside such a template, that every number, regular expression, operator and keyword is the same, that renamed names map one-to-one with no scope or check name renamed in a check position, and that each differing string or template is message text, route text, a wholly replaced local lookup table or an entity word the pair's own renames corroborate, sitting in no query filter, guard, comparison or scope-keyed position and with the same digits, and that no differing route is the other copy's route with a substituted part that scoped it removed. That makes it a plain duplicate rather than a diverged check (GitLab #1804 ruling, 2026-11-10). Scope names are recognised by vocabulary, so a name outside it is not.";
 // GitLab #2157: the client-legible reason a pair of drawings is not reported as a diverged clone.
-const SVG_DRAWING_REASON = "The detector verified that everything outside an <svg> element is identical between them, and that every difference inside it is in intrinsic SVG elements: the elements drawn, a literal attribute value (a number or a string), a named constant under a geometry or colour attribute, or the text rendered. No event handler, link, component, script, animation, embedded HTML, ref, spread attribute, style expression, condition or computed value differs, and any such code the drawings hold is the same, on the same element, in both. Two drawings made from the same element vocabulary are presentation, not a check that drifted, so they are reported as duplicated markup rather than a diverged clone (GitLab #2157 ruling, 2026-12-11).";
+const SVG_DRAWING_REASON = "The detector verified that, apart from the function names, everything outside an <svg> element is identical between them, and that every difference inside it is in intrinsic SVG elements: the elements drawn, their attribute names, a literal attribute value (a number, a string, a boolean, or a style object whose values are all literals), a named constant under a geometry, paint or text attribute, the text rendered, or a JSX comment. No event handler, link, component, script, animation, embedded HTML, ref, spread attribute, style expression, condition or computed value differs, and any such code the drawings hold is the same, on the same element, in both. Two drawings made from the same element vocabulary are presentation, not a check that drifted, so they are reported as duplicated markup rather than a diverged clone (GitLab #2157 ruling, 2026-12-11).";
 
 function duplicateFamilyFinding(fam: Family, i: number, idPrefix: string, securityPass: boolean): Finding {
   const members = [...fam.members].sort((a, b) => a.path.localeCompare(b.path) || a.startLine - b.startLine);
@@ -1829,6 +1831,31 @@ export function divergedScopeFinding(narrowFileCount: number, eligibleFileCount:
     okWhen: "The engagement's risk focus is genuinely the security/tenant-isolation surface this pass already covers, or a separate --whole-repo-diverged run already covered the remainder.",
     notOkWhen: "No --whole-repo-diverged run ever covers the remainder and the codebase has significant non-security business logic where drifted duplication would matter.",
   });
+}
+
+// PR 47 review 47-R2-1: the disclosure that the tenant-key comparison (GitLab #2146) ran without one or more of the
+// target's Prisma schemas, each named by its path relative to the target with the reason it was left out. No row when
+// every schema was read, or when the target has none.
+export function tenantKeySchemaFinding(skipped: readonly SkippedSchema[]): Finding[] {
+  if (skipped.length === 0) return [];
+  const listed = [...skipped].sort((a, b) => a.path.localeCompare(b.path)).map((s) => `${encodedTargetPath(s.path)} (${s.reason})`).join("; ");
+  return [{
+    id: "M4-TKEY-00",
+    title: `${skipped.length} Prisma schema file${skipped.length === 1 ? "" : "s"} not read for the M4 tenant-key check`,
+    severity: "Info",
+    confidence: "N/A",
+    category: "Coverage",
+    taxonomy: "Coverage — Prisma schema not read for the M4 tenant-key check",
+    location: "(repo-wide)",
+    status: "Open",
+    evidence: `The M4 diverged-clone pass reads the target's own tenant key from its Prisma schema (the relation key most models hang off, GitLab #2146) and compares a swapped call's payload on it. These schema files were not read, so any key they declare was not used: ${listed}. This row is absent from a run that reads every .prisma file of the target.`,
+    impact: "Where these schemas declare the tenant key, a copied function whose swapped call dropped or changed that key in its payload may be reported as a data-only duplicate, or not reported, instead of as a diverged clone. The tenant-key comparison is not assessed for them; every other M4 check ran.",
+    fix: "Make each schema a readable regular file inside the checkout, at most 2 MiB, then rerun the audit; or review the copied functions' payloads for the tenant key by hand.",
+    value: 1,
+    ease: 4,
+    safety: 5,
+    mechanical: true,
+  }];
 }
 
 // Default bound on how many extracted functions the whole-repo pass will pairwise-compare.

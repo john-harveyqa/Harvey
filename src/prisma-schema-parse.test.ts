@@ -1,5 +1,9 @@
-import { describe, expect, it } from "vitest";
-import { parsePrismaSchema, prismaTenantKeys } from "./prisma-schema-parse.js";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { tenantKeySchemaFinding } from "./diverged-clones.js";
+import { parsePrismaSchema, prismaTenantKeys, readTenantKeySchemas } from "./prisma-schema-parse.js";
 
 describe("parsePrismaSchema (#758) — schema.prisma model/field extraction, CLI-independent", () => {
   it("extracts scalar fields from a model, using the model name as the table name", () => {
@@ -211,5 +215,45 @@ model ${model} {
     expect(prismaTenantKeys(padded(2000))).toEqual(["emailAccountId"]);
     expect(prismaTenantKeys(padded(2001))).toEqual([]);
     expect(prismaTenantKeys([`model Rule {\n  emailAccountId String\n  ${"@relation(".repeat(32_000)}\n}`])).toEqual([]);
+  });
+});
+
+// PR 47 review 47-R2-1: a schema the tenant-key read leaves out reaches the findings as M4-TKEY-00, named by its path
+// relative to the target with the reason; never only stderr.
+describe("readTenantKeySchemas and M4-TKEY-00 — a Prisma schema left out is disclosed", () => {
+  const dirs: string[] = [];
+  afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+  const owned = (model: string) => `model ${model} {\n  id String @id\n  emailAccountId String\n  emailAccount EmailAccount @relation(fields: [emailAccountId], references: [id])\n}\n`;
+  const target = () => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-tkey-"));
+    const outside = mkdtempSync(join(tmpdir(), "harvey-tkey-outside-"));
+    dirs.push(root, outside);
+    mkdirSync(join(root, "prisma"));
+    writeFileSync(join(root, "prisma", "rules.prisma"), owned("Rule") + owned("Label"));
+    writeFileSync(join(outside, "digest.prisma"), owned("Digest"));
+    return { root, outside };
+  };
+
+  it("names an over-size schema and a link out of the target, with their reasons and no machine path", () => {
+    const { root, outside } = target();
+    writeFileSync(join(root, "prisma", "big.prisma"), `${owned("Digest")}//${"x".repeat(2 * 1024 * 1024)}\n`);
+    symlinkSync(join(outside, "digest.prisma"), join(root, "prisma", "linked.prisma"));
+    const read = readTenantKeySchemas(root, ["prisma/rules.prisma", "prisma/big.prisma", "prisma/linked.prisma"]);
+    expect(read.texts).toHaveLength(1);
+    expect(prismaTenantKeys(read.texts)).toEqual([]);
+    const rows = tenantKeySchemaFinding(read.skipped);
+    expect(rows.map((row) => [row.id, row.category, row.location])).toEqual([["M4-TKEY-00", "Coverage", "(repo-wide)"]]);
+    expect(rows[0]!.evidence).toContain("prisma/big.prisma (it is larger than the 2 MiB bound); prisma/linked.prisma (it is a link that resolves outside the target)");
+    expect(rows[0]!.evidence).not.toContain("prisma/rules.prisma");
+    for (const machine of [root, outside, tmpdir()]) expect(JSON.stringify(rows)).not.toContain(machine);
+  });
+
+  it("gives no row when every schema is read, or when the target has none", () => {
+    const { root } = target();
+    writeFileSync(join(root, "prisma", "digest.prisma"), owned("Digest"));
+    const read = readTenantKeySchemas(root, ["prisma/rules.prisma", "prisma/digest.prisma"]);
+    expect(prismaTenantKeys(read.texts)).toEqual(["emailAccountId"]);
+    expect(tenantKeySchemaFinding(read.skipped)).toEqual([]);
+    expect(tenantKeySchemaFinding(readTenantKeySchemas(root, []).skipped)).toEqual([]);
   });
 });

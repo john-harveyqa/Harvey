@@ -40,9 +40,9 @@ import { isPermissionError, readCitedTextInside, readEntriesSafe, readFileInside
 import { errorCause, renderClientText, reportFrame } from "../client-path-text.js";
 import { literalGlob, productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, type ProductSourceInventory } from "../source-inventory.js";
 import { fileURLToPath } from "node:url";
-import { divergedCloneFindings, divergedScopeFinding, type SecurityPathFile, wholeRepoDivergedCloneFindings } from "../diverged-clones.js";
+import { divergedCloneFindings, divergedScopeFinding, type SecurityPathFile, tenantKeySchemaFinding, wholeRepoDivergedCloneFindings } from "../diverged-clones.js";
 import type { Finding } from "../findings.js";
-import { prismaTenantKeys } from "../prisma-schema-parse.js";
+import { prismaTenantKeys, readTenantKeySchemas } from "../prisma-schema-parse.js";
 import { discoverTargets } from "../pentest/targets.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
 import { cloneSourceIn, jscpdFailureReason, jscpdOperatorLine, runJscpd as runJscpdLive, type JscpdRun } from "../scan/duplication.js";
@@ -950,12 +950,9 @@ function readSource(dir: string, relPath: string): string | undefined {
   }
 }
 
-// GitLab #2146: the same walk keeps the text of every Prisma schema file (`prismaSchemas`), which is
-// where the diverged pass reads the target's own tenant key (prismaTenantKeys). 47-S1-1: a schema is
-// read only as a regular file inside the target of at most PRISMA_SCHEMA_LIMIT bytes; any other is
-// named on stderr and left out, so no tenant key is read from it (the pass then runs as it did before
-// GitLab #2146 for that schema).
-const PRISMA_SCHEMA_LIMIT = 2 * 1024 * 1024;
+// GitLab #2146: the same walk lists every Prisma schema file (`prismaSchemas`, relative paths), which is where the
+// diverged pass reads the target's own tenant key (readTenantKeySchemas, prismaTenantKeys); a schema it does not read
+// is disclosed in M4-TKEY-00.
 function securityPathFiles(dir: string, rel = "", observed?: Set<string>, walked: WalkedFolders = new WalkedFolders(join(dir, rel)), prismaSchemas?: string[]): SecurityPathFile[] {
   const files: SecurityPathFile[] = [];
   for (const entry of listFolder(dir, rel)) {
@@ -963,9 +960,7 @@ function securityPathFiles(dir: string, rel = "", observed?: Set<string>, walked
     if (entry.isDirectory) {
       if (!excludedProductPath(relPath) && walked.enter(entry)) files.push(...securityPathFiles(dir, relPath, observed, walked, prismaSchemas));
     } else if (prismaSchemas && !excludedProductPath(relPath) && entry.name.endsWith(".prisma")) {
-      const schema = readCitedTextInside(dir, relPath, PRISMA_SCHEMA_LIMIT);
-      if (schema !== undefined) prismaSchemas.push(schema);
-      else console.error(`⚠ Prisma schema ${relPath} not read for the M4 tenant key: not a regular file inside the target, larger than ${PRISMA_SCHEMA_LIMIT} bytes, or unreadable`);
+      prismaSchemas.push(relPath);
     } else if (!excludedProductPath(relPath) && SOURCE_EXT.test(entry.name) && !SKIP_FILE.test(entry.name)) {
       observed?.add(relPath);
       const source = readSource(dir, relPath);
@@ -1167,7 +1162,8 @@ const deepestScopes = [...scopes].sort((left, right) => right.length - left.leng
 const observedProductSources = new Set<string>();
 const prismaSchemas: string[] = [];
 const narrowFiles = securityPathFiles(targetDir, "", observedProductSources, undefined, prismaSchemas);
-const tenantKeys = prismaTenantKeys(prismaSchemas);
+const schemaRead = readTenantKeySchemas(targetDir, prismaSchemas);
+const tenantKeys = prismaTenantKeys(schemaRead.texts);
 for (const run of knipRuns) {
   const label = run.covered.map(scopeLabel).join(", ");
   // Descendants project the already-built target inventory; rediscovering their ancestor would
@@ -1474,6 +1470,7 @@ const findings: Finding[] = [
   ...divergedFindings,
   ...wholeRepoDivergedFindings,
   ...(divergedScopeDisclosure ? [divergedScopeDisclosure] : []),
+  ...tenantKeySchemaFinding(schemaRead.skipped),
   ...checkUnreadablePaths([...unreadablePaths], "M4-UNREAD-00", {
     evidenceLead: "quality-scan reads the target in place. The operating system refused it permission to list these folders or read these files, so its source passes (M4 duplication, M5 dead code) did not read the files beneath them or the files named:",
     impact: "No product source beneath these folders, nor in these files, was compared for duplication or checked for dead code, so an absence of M4 or M5 findings in them is not assessed, not clean. quality-scan read every other folder it could list.",
