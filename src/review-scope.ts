@@ -737,11 +737,16 @@ export function securityInstalledDirectories(): ReadonlyMap<string, string> {
 
 // 44-A1-1: npm (11.17.0, @npmcli/config loadLocalPrefix) walks up from the folder it starts in, and a parent folder whose
 // package.json lists that folder under `workspaces` becomes the install root: `npm ci` then reads the parent's lockfile
-// and .npmrc. So for a directory installed where it is (not copied out first, as the journey runners' fixtures are), each
-// folder above it, up to but not including the repository root, is rated as the directory itself is: its manifest (a
-// change to `workspaces` is High, as any key but dependencies and versions is, and so is one that does not parse), its
-// lockfiles and its package-manager settings files. src/cli/fixture-drift.ts also pins the install with `--prefix`.
-const INSTALLED_IN_PLACE: ReadonlySet<string> = new Set(["targets/calibration/test-quality"]);
+// and .npmrc. So for a directory installed where it is, each folder above it, up to but not including the repository
+// root, is rated as the directory itself is: its manifest (a change to `workspaces` is High, as any key but dependencies
+// and versions is, and so is one that does not parse), its lockfiles and its package-manager settings files. Every
+// installed directory counts as installed where it is unless COPIED_OUT names it, so a new entry gets this by default.
+// (Pinning the install with `--prefix` was tried and taken out, 44-S4-1: npm then reads <prefix>/etc/npmrc, a tracked path,
+// as its global settings file.)
+const COPIED_OUT: ReadonlyMap<string, string> = new Map([
+  ["src/__fixtures__/journey-run/*", "src/journey-run.runners.test.ts copies the fixture's package.json and package-lock.json into a cache folder under HOME and installs there, outside the repository"],
+]);
+const INSTALLED_IN_PLACE: readonly string[] = [...INSTALLED_DIRECTORIES.keys()].filter((dir) => !COPIED_OUT.has(dir));
 const ancestorsOf = (dir: string): string[] => {
   const found: string[] = [];
   for (let at = posix.dirname(dir); at !== "." && at !== "/" && at !== ""; at = posix.dirname(at)) found.push(at);

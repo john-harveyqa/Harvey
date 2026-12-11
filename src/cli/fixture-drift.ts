@@ -339,12 +339,7 @@ async function strykerDrift(): Promise<never> {
   if (!existsSync(join(targetDir, "node_modules"))) {
     // GitLab #2757: the install runs the install scripts of every package the lockfile names, so it is handed only what
     // npm needs, as the journey runners' install is: PATH to find npm and node, HOME for npm's cache and user settings.
-    // 44-A1-1: `--prefix` pins the install to this folder. Without it npm (11.17.0, @npmcli/config loadLocalPrefix) walks up
-    // from the working folder and takes a parent whose package.json lists this one under `workspaces` as the install root,
-    // reading that parent's lockfile and .npmrc; a command-line prefix returns before the walk reads any parent. Not
-    // `--no-workspaces`: that stops at the first folder holding a package.json, so with this folder's own manifest gone it
-    // still lands on the parent.
-    execFileSync("npm", ["ci", "--prefix", targetDir], { cwd: targetDir, stdio: ["ignore", "inherit", "inherit"], env: { PATH: process.env.PATH, HOME: process.env.HOME } });
+    execFileSync("npm", ["ci"], { cwd: targetDir, stdio: ["ignore", "inherit", "inherit"], env: { PATH: process.env.PATH, HOME: process.env.HOME } });
   }
   const corePkg = join(targetDir, "node_modules", "@stryker-mutator", "core", "package.json");
   const version = existsSync(corePkg) ? (JSON.parse(readFileSync(corePkg, "utf8")) as { version: string }).version : "(not installed)";
