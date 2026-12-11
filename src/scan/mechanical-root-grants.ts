@@ -25,6 +25,7 @@ const dependency = (owner: string, consumer: string): LegacyRootGrant => ({ regi
 export const LEGACY_ROOT_GRANTS: readonly LegacyRootGrant[] = Object.freeze([
   { registryFile: "src/scan/mechanical-secrets-registry.ts", owner: "fn:runSecretsEngine", consumer: "scanSecrets", producer: "secrets-history-bundle" },
   dependency("fn:observeOsvInputs", "binding:scanDir"),
+  dependency("fn:nestedCuratedRoots", "join"),
   dependency("fn:buildNestedSupply", "realpathSync"),
   dependency("fn:buildNestedSupply", "join"),
   dependency("fn:dependencyState", "licenseScope"),

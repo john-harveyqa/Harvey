@@ -234,8 +234,8 @@ function titleFor(claim: VersionClaim, pkg: string, rest: string): string {
 // Parses the target's lockfile into a name → resolved-version map. Returns undefined when there is
 // no lockfile: collectDependencies falls back to the MANIFEST in that case, whose "versions" are
 // declared ranges, and treating those as resolved is the exact defect #1471 reports.
-export function resolvedTree(dir: string): ResolvedTree | undefined {
-  const deps = collectDependencies(dir);
+export function resolvedTree(dir: string, only?: string): ResolvedTree | undefined {
+  const deps = collectDependencies(dir, only);
   if (deps.source === "package.json") return undefined;
   const versions = new Map<string, string>();
   const candidates = new Map<string, string[]>();
@@ -865,9 +865,9 @@ export function checkWorkspaceNextEol(members: readonly WorkspaceNextDeclaration
     taxonomy: "Known-vulnerable dependency — coverage not assessed",
     location: "(repo-wide)",
     status: "Open",
-    evidence: `Not assessed: the Next.js end-of-life check compares each installed next major with the ${EOL_BELOW_MAJOR}.x line still receiving security patches, and ${unassessed.join("; ")}. MEASURED by reading each named package.json when this scan ran. Falsifier: declare a caret, tilde or exact next version in each named member, or commit a lockfile that records one copy per member, and re-run this scan; this row disappears when every member's next version can be determined.`,
+    evidence: `Not assessed: the Next.js end-of-life check compares each installed next major with the ${EOL_BELOW_MAJOR}.x line still receiving security patches, and ${unassessed.join("; ")}. MEASURED by reading each named package.json when this scan ran. Falsifier: declare a caret, tilde or exact next version in each named manifest, or commit a lockfile that records one copy per manifest, and re-run this scan; this row disappears when every named manifest's next version can be determined.`,
     impact: "A manifest whose next version is unknown was not compared with the end-of-life line, so the absence of an end-of-life row for it is not a finding that it is supported.",
-    fix: `Declare an exact or caret next version in each named member, or confirm by hand that each is on major ${EOL_BELOW_MAJOR} or later.`,
+    fix: `Declare an exact or caret next version in each named manifest, or confirm by hand that each is on major ${EOL_BELOW_MAJOR} or later.`,
     value: 1,
     ease: 3,
     safety: 5,

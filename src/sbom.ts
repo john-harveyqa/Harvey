@@ -1324,8 +1324,10 @@ function manifestComponents(dir: string): { components: SbomComponent[]; unreada
   };
 }
 
-export function collectDependencies(dir: string): DependencySource {
+export function collectDependencies(dir: string, only?: string): DependencySource {
   for (const { file, parse } of PARSERS) {
+    // `only` names the one lockfile to read (GitLab#2776): a caller that already chose it does not let this ranking choose again.
+    if (only !== undefined && file !== only) continue;
     const path = join(dir, file);
     if (!existsSync(path)) continue;
     let components: SbomComponent[] = [];

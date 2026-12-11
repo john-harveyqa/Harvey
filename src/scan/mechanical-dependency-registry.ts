@@ -1,11 +1,11 @@
 import type { Finding } from "../findings.js";
 import { realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, posix, sep } from "node:path";
+import { basename, dirname, join, posix, sep } from "node:path";
 import { dependencyRangeEdge, licenseCandidateIdentity, licenseScope, type DependencyRangeEdge, type LicenseScope } from "../sbom.js";
 import { collectWorkspaceManifests } from "../workspaces.js";
 import type { MechanicalScanContext } from "./mechanical-context.js";
-import { rootIdSuffix, checkKnownDependencyCVEs, curatedRowVersion, checkNextVersionCVEs, checkWorkspaceNextEol, workspaceNextDeclarations, curatedSourceDisclosure, nextEolSourceDisclosure, readCuratedSourceGaps, osvLockfileReader, osvUnavailableFinding, parseOsvFindings, runOsvScanner, type OsvScanResult, type OsvAssessment, type OsvExecutionReceipt, type ResolvedTree, inventoryOsvInputs, lockfileSyncUnits, validateOsvAssessment, type LockfileSyncUnit } from "./dependencies.js";
+import { rootIdSuffix, checkKnownDependencyCVEs, curatedRowVersion, checkNextVersionCVEs, checkWorkspaceNextEol, workspaceNextDeclarations, curatedSourceDisclosure, nextEolSourceDisclosure, readCuratedSourceGaps, osvLockfileReader, osvUnavailableFinding, parseOsvFindings, resolvedTree, runOsvScanner, type OsvScanResult, type OsvAssessment, type OsvExecutionReceipt, type OsvInputInventory, type ResolvedTree, inventoryOsvInputs, lockfileSyncUnits, validateOsvAssessment, type LockfileSyncUnit } from "./dependencies.js";
 import {
   checkDependencyInstallScripts,
   checkInstallScripts,
@@ -74,6 +74,8 @@ interface CuratedRoot {
   /** Declared specifiers (lockfile-less roots); empty for a lockfile root, whose tree is the population. */
   dependencies: Readonly<Record<string, string>>;
   tree?: ResolvedTree;
+  /** A lockfile root's own `next` specifier, read from its manifest: the lockfile may record no copy of it. */
+  declaredNext?: string;
   units: readonly MechanicalExaminedUnitIdentity[];
 }
 
@@ -83,29 +85,62 @@ const OSV_PACKAGE = /^npm:((?:@[^/@]+\/)?[^@]+)@(.+)$/;
 const ROOT_LOCKFILES = ["package-lock.json", "pnpm-lock.yaml", "yarn.lock"] as const;
 const lockfileUnits = (lockfiles: readonly string[]): { label: string }[] => lockfiles.map((label) => ({ label }));
 
-function nestedCuratedRoots(input: DependencyInput, lockfileLess: DeclaredManifest[], workspaceLabels: ReadonlySet<string>): CuratedRoot[] {
-  const inventory = input.osv.assessment?.inventory;
+// The `next` specifier a nested lockfile root's own manifest declares, in whichever section holds it, read from the manifests
+// collectWorkspaceManifests lists for that root: the same list the supply-chain checks read, collected once per directory.
+type NestedManifests = Map<string, WorkspaceManifests>;
+function nestedManifestsAt(cache: NestedManifests, dir: string): WorkspaceManifests {
+  const known = cache.get(dir);
+  if (known) return known;
+  const found = collectWorkspaceManifests(dir).manifests;
+  cache.set(dir, found);
+  return found;
+}
+
+function declaredNextOf(manifests: WorkspaceManifests, manifest: string): string | undefined {
+  const own = manifests.find((candidate) => candidate.label === "package.json");
+  if (!own) return undefined;
+  const declaration = { ...own, label: manifest };
+  return workspaceNextDeclarations([declaration])[0]?.specifier;
+}
+
+// The packages of the one lockfile the inventory selected, as the OSV identities an assessed one would list.
+function unassessedPackages(dir: string, lockfile: string): string[] {
+  const tree = resolvedTree(dir, lockfile);
+  return tree ? [...tree.candidates].flatMap(([name, versions]) => versions.map((version) => `npm:${name}@${version}`)) : [];
+}
+
+function nestedCuratedRoots(input: DependencyInput, inventory: OsvInputInventory, nestedManifests: NestedManifests, lockfileLess: DeclaredManifest[], workspaceLabels: ReadonlySet<string>): CuratedRoot[] {
   const manifestAt = (dir: string): string | undefined => {
     const path = dir === "." ? "package.json" : `${dir}/package.json`;
-    return inventory?.inputs.some((entry) => entry.path === path && entry.kind === "manifest") ? path : undefined;
+    return inventory.inputs.some((entry) => entry.path === path && entry.kind === "manifest") ? path : undefined;
   };
   // A lockfile in the scanned root's own directory is the root's (an alternate or the selected one);
   // the root call below covers it, as it did before #1542.
-  const lockRoots = (input.osv.assessment?.invocations ?? []).filter((invocation) => invocation.status !== "not-assessed" && dirname(invocation.path) !== ".").map((invocation): CuratedRoot => {
+  // GitLab #2776: every selected nested lockfile is a root, whether or not OSV assessed it. The curated and supply-chain
+  // checks read the lockfile and the manifests themselves, so an unavailable lookup, or a lockfile Harvey's own pre-check
+  // keeps from osv-scanner, no longer leaves the root unexamined. An assessed lockfile keeps the packages OSV examined; an
+  // unassessed one has the packages Harvey's own parse recorded for the selected lockfile in the inventory.
+  const lockRoots = inventory.inputs.filter((entry) => entry.kind === "lockfile" && entry.disposition === "selected" && dirname(entry.path) !== ".").map((entry): CuratedRoot => {
+    const invocation = input.osv.assessment?.invocations.find((candidate) => candidate.path === entry.path);
+    // The packages of the lockfile the inventory selected, which is the one the examined units below name.
+    const nestedDir = join(input.context.legacyAdapterRoot(), dirname(entry.path));
+    const packages = invocation && invocation.status !== "not-assessed" ? invocation.examinedPackages : unassessedPackages(nestedDir, basename(entry.path));
     const versions = new Map<string, string>();
     const candidates = new Map<string, string[]>();
-    for (const identity of invocation.examinedPackages) {
+    for (const identity of packages) {
       const match = OSV_PACKAGE.exec(identity);
       if (!match) continue;
       if (!versions.has(match[1]!)) versions.set(match[1]!, match[2]!);
       const seen = candidates.get(match[1]!) ?? [];
       if (!seen.includes(match[2]!)) candidates.set(match[1]!, [...seen, match[2]!]);
     }
+    const manifest = manifestAt(dirname(entry.path)) ?? entry.path;
     return {
-      manifest: manifestAt(dirname(invocation.path)) ?? invocation.path,
+      manifest,
       dependencies: {},
-      tree: { versions, candidates, source: invocation.path },
-      units: invocation.examinedPackages.map((identity) => ({ producer: "curated-dependency-cves", kind: "resolved-dependency", identity: `${invocation.path}#${identity}` })),
+      declaredNext: declaredNextOf(nestedManifestsAt(nestedManifests, nestedDir), manifest),
+      tree: { versions, candidates, source: entry.path },
+      units: packages.map((identity) => ({ producer: "curated-dependency-cves", kind: "resolved-dependency", identity: `${entry.path}#${identity}` })),
     };
   });
   const manifestRoots = lockfileLess.filter((manifest) => manifest.path !== "package.json" && !workspaceLabels.has(manifest.path) && !manifest.unreadable).map((manifest): CuratedRoot => ({
@@ -305,7 +340,7 @@ interface NestedSupply {
   rangeDeclarations: DeclaredDependency[];
 }
 
-function buildNestedSupply(input: DependencyInput, roots: readonly CuratedRoot[], rootLabels: ReadonlySet<string>): NestedSupply[] {
+function buildNestedSupply(input: DependencyInput, roots: readonly CuratedRoot[], rootLabels: ReadonlySet<string>, nestedManifests: NestedManifests): NestedSupply[] {
   // A root reached through a symlink that leaves the scan is the same shape workspace discovery refuses. The scan
   // scope's copy never holds such a link, so a scan does not reach this filter with one: M1-ALIAS-00
   // (path-identity-coverage) names it from the scope's own report (GitLab #1829). The filter keeps a context built
@@ -327,7 +362,7 @@ function buildNestedSupply(input: DependencyInput, roots: readonly CuratedRoot[]
     const prefix = dirname(root.manifest);
     const at = (path: string): string => posix.join(prefix, path);
     const dir = join(input.context.legacyAdapterRoot(), prefix);
-    const manifests = collectWorkspaceManifests(dir).manifests.map((manifest) => ({ ...manifest, label: at(manifest.label) })).filter((manifest) => !claimed.has(manifest.label));
+    const manifests = nestedManifestsAt(nestedManifests, dir).map((manifest) => ({ ...manifest, label: at(manifest.label) })).filter((manifest) => !claimed.has(manifest.label));
     for (const manifest of manifests) claimed.add(manifest.label);
     const scope = licenseScope(dir);
     const relabel = (edge: DependencyRangeEdge): DependencyRangeEdge => dependencyRangeEdge({
@@ -349,8 +384,9 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
   const lockfileLess = lockfileLessManifests(input.context.legacyAdapterRoot(), inventory);
   const lockfileSync = lockfileSyncUnits(input.context.legacyAdapterRoot(), inventory);
   const rootLabels = new Set(workspace.manifests.map((manifest) => manifest.label));
-  const curatedRoots = nestedCuratedRoots(input, lockfileLess.manifests, rootLabels);
-  const nested = stage === "supply" ? buildNestedSupply(input, curatedRoots, rootLabels) : [];
+  const nestedManifests: NestedManifests = new Map();
+  const curatedRoots = nestedCuratedRoots(input, inventory, nestedManifests, lockfileLess.manifests, rootLabels);
+  const nested = stage === "supply" ? buildNestedSupply(input, curatedRoots, rootLabels, nestedManifests) : [];
   // The curated checks draw no row for a copy a lockfile records without a version, so each lockfile is read
   // for what it leaves out: the scanned root's (the first of the three kinds collectDependencies tries, whether
   // or not it yielded a component) and the lockfile OSV selected in every other directory. Each one read is an
@@ -368,13 +404,18 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
 // The producers whose rows stand in for an OSV occurrence of the same advisory (curatedAdvisoryIds).
 const CURATED_PRODUCERS = ["next-curated-cves", "curated-dependency-cves"] as const;
 
-// A nested root's Next.js: its declared specifier, else the version its lockfile resolves (which
-// checkNextVersionCVEs prefers over any specifier anyway).
-const nextOf = (root: CuratedRoot): string | undefined => root.dependencies.next ?? root.tree?.versions.get("next");
+// A nested root's Next.js: its declared specifier, else the version its lockfile resolves (which checkNextVersionCVEs
+// prefers over any specifier anyway), else the specifier its lockfile root's own manifest declares.
+const lockedNext = (root: CuratedRoot): string | undefined => root.tree?.versions.get("next");
+const nextOf = (root: CuratedRoot): string | undefined => root.dependencies.next ?? lockedNext(root) ?? root.declaredNext;
 
-// GitLab #2771: a nested lockfile-less manifest's next goes through the member check, so a specifier naming no version is
-// disclosed by name there instead of drawing no row; no lockfile applies to it, which `unlocked` records.
-const lockfileLessNext = (roots: readonly CuratedRoot[]) => roots.filter((root) => !root.tree && root.dependencies.next !== undefined).map((root) => ({ manifest: root.manifest, specifier: root.dependencies.next!, unlocked: true as const }));
+// GitLab #2771: a nested manifest whose next no lockfile records a copy of (a lockfile-less manifest, or a lockfile root
+// whose lockfile holds none, GitLab #2777) goes through the member check, so a specifier naming no version is disclosed by
+// name there instead of drawing no row; no lockfile copy applies to it, which `unlocked` records.
+const unlockedNext = (roots: readonly CuratedRoot[]) => roots.filter((root) => lockedNext(root) === undefined).flatMap((root) => {
+  const specifier = root.dependencies.next ?? root.declaredNext;
+  return specifier === undefined ? [] : [{ manifest: root.manifest, specifier, unlocked: true as const }];
+});
 
 // GitLab #2689: a workspace member that is also a nested lockfile root is judged once, by the curated-root path,
 // which reads the member's own lockfile (the install that applies); the member path judges the rest.
@@ -393,12 +434,12 @@ export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Obj
     const root = pkg?.dependencies?.next ?? pkg?.devDependencies?.next;
     return [
       ...(root ? checkNextVersionCVEs(root, "package.json", context.dependencyTree) : []),
-      ...checkWorkspaceNextEol([...workspaceNextDeclarations(context.workspace.manifests).filter(notOwnedByCuratedRoot(curatedRoots)), ...lockfileLessNext(curatedRoots)], context.dependencyTree, Boolean(root)),
-      ...curatedRoots.flatMap((nested) => { const declared = nested.tree ? nextOf(nested) : undefined; return declared === undefined ? [] : checkNextVersionCVEs(declared, nested.manifest, nested.tree); }),
+      ...checkWorkspaceNextEol([...workspaceNextDeclarations(context.workspace.manifests).filter(notOwnedByCuratedRoot(curatedRoots)), ...unlockedNext(curatedRoots)], context.dependencyTree, Boolean(root)),
+      ...curatedRoots.flatMap((nested) => { const locked = lockedNext(nested); return locked === undefined ? [] : checkNextVersionCVEs(locked, nested.manifest, nested.tree); }),
       ...nextEolSourceDisclosure(sourceGaps),
     ];
   } }),
-  definition({ id: "curated-dependency-cves", order: 7, stage: "early", implementation: { file: "src/scan/dependencies.ts", exportName: "checkKnownDependencyCVEs" }, additionalImplementations: [{ file: "src/scan/dependencies.ts", exportName: "curatedSourceDisclosure" }, { file: "src/scan/dependencies.ts", exportName: "readCuratedSourceGaps" }], taxonomies: ["Known-vulnerable dependency", "Known-vulnerable dependency — coverage not assessed"], applicableFiles: population("declared dependencies plus resolved candidates used when OSV is unavailable, every nested dependency root's population, and each lockfile read for a copy it records without a version", ({ declared, license, osv, pkg, curatedRoots, sourceLockfiles }) => [
+  definition({ id: "curated-dependency-cves", order: 7, stage: "early", implementation: { file: "src/scan/dependencies.ts", exportName: "checkKnownDependencyCVEs" }, additionalImplementations: [{ file: "src/scan/dependencies.ts", exportName: "curatedSourceDisclosure" }, { file: "src/scan/dependencies.ts", exportName: "readCuratedSourceGaps" }, { file: "src/scan/dependencies.ts", exportName: "resolvedTree" }], taxonomies: ["Known-vulnerable dependency", "Known-vulnerable dependency — coverage not assessed"], applicableFiles: population("declared dependencies plus resolved candidates used when OSV is unavailable, every nested dependency root's population, and each lockfile read for a copy it records without a version", ({ declared, license, osv, pkg, curatedRoots, sourceLockfiles }) => [
     ...(pkg ? osv.assessment?.invocations.some((input) => input.status !== "not-assessed") ? declared : [...declared, ...license.candidates] : []),
     ...curatedRoots.flatMap((root) => root.units),
     ...lockfileUnits(sourceLockfiles),
