@@ -1,6 +1,23 @@
 <!-- host-era: mixed -->
 # Current handoff
 
+## 2026-12-11 17:30 CST (23:30Z) (Mac session, issue sweep): WRAPPED UP for the session at the operator's request; one sweep pull request is open and parked; no agent is running
+
+This block stands beside the cloud session's block below; neither supersedes the other. This session was the primary supervisor of the normal-backlog sweep on the operator's Mac from 2026-12-10 to 2026-12-11. The working ledger `issue-sweep-ledger.json` stays in the primary checkout; the operator's rulings of this session are in its `operator_rulings_20261210` list word for word. Verdicts, gate results and saved logs are under `~/.cache/claude-raw-logs/Harvey/review-pr<N>/`.
+
+- **Merged this session (GitHub pull requests; main's `ci` push run read green after each):** 15, 17, 18, 19, 20, 21 (see the ledger for their issues), then 26 (GitLab #2770; #2771 split to #2777), 23 (GitLab #2703), 35 (GitLab #2697), 40 (GitLab #2779 split to #2794; #2780 split to #2797), 41 (GitLab #2788, split to #2801), 42 (wording: review binding and the no-rebase merge rule), 22 (GitLab #2709 split to #2789; #2708), 44 (GitLab #2757, split to #2805), 49 (GitLab #2807), 29 (GitLab #2776 and #2777), 61 (the Sensitive-paths sentence for the rule of pull request 44, doctrine entry `DD-0275`). Main is green at `7a4ae9eff` (run 48891918984); pull request 61 merged after it as `e6ea22304`, and its push run was still to be read when this was written.
+- **Open and parked: pull request 43** (GitLab #2773 and #2789; branch `feature/sweep-2773-hex-prefix-and-fragment-token`, worktree `.claude/worktrees/agent-a40f4c4e883796194`, head `8c1d22cab`). Its security review was clean at round 2 and one defect thread (43-R1-1) is open; it waited for pull request 49, which has merged. Next steps: rebase onto `main`, a defect re-check, a security re-stamp, the acceptance verifier, the operator's sign-off (it changes code the report renderer loads), then the gate with `--closes 2773,2789`. Follow-up GitLab #2804 carries an operator question.
+- **Escape to learn from:** pull request 22 merged under sign-off and made the validator refuse older stored reports (GitLab #2807, `Introduced-by: PR #22`, `Should-have-caught: defect-review`); pull request 49 fixed it after four review rounds. A review-replay case for that escape is owed.
+- **Operator rulings of this session** (ledger list; the ones that change how the next session works):
+  - No pull request of any tier rebases before merge; rebase only on a conflict or when the gate refuses because `review-scope` rule code changed on `main`. GitLab #2833 (P1) asks the gate to rate under both rule sets and refuse only when they differ, so most of those rebases go away.
+  - The cap of three open sweep pull requests counts this session's own pull requests only.
+  - GitLab `main` is mirrored nightly by the launchd job `harvieux-harvey-mirror`; the supervisor does not push it by hand. The sentences in `CLAUDE.md` that still describe a per-merge push are the migration session's to reword.
+  - GitLab #2773: a long hex value prints as a short prefix. GitLab #2801: full tracing approved. GitLab #2794: the value after `NAME=` keeps printing.
+- **Filed this session, open:** GitLab #2781, #2789, #2790, #2794, #2796, #2797, #2801, #2802 (leftovers), #2803, #2804, #2805, #2810, #2821, #2833, #2835.
+- **Queue for the next sweep session, in this order:** pull request 43; GitLab #2833 (process, P1); #2801; then #2781, #2761, #2790, #2796 and #2797, #2794 (criteria 2 to 4), #2764, #2805, #2810, #2821, #2835, #2803.
+- **Waiting on the operator:** the sign-off for pull request 43 when its reviews are clean; GitLab #2804; rotating the Supabase MCP tokens that a process listing showed on 2026-12-10.
+- **Not done, said plainly:** two executors (pull requests 22 and 40) wrote of running tests "locally through a probe"; whether vitest ran on the Mac was not asked. The session-limit timer is session-only and ends with this session; the next session arms its own.
+
 ## 2026-12-11 (cloud session, decisions queue): WRAPPED UP at the operator's request; no agent is running
 
 This session worked the issues that were waiting on operator decisions, away from the files of the two other sessions (their pull requests 29, 31, 43, 49 and the dependabot ones were not touched). It ran in a cloud container: no `glab`, no local tests, GitLab read through its REST API. Evidence is by run id, pull request number and issue number; each closed issue carries its own per-criterion note.
