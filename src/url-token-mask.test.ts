@@ -437,7 +437,7 @@ describe("GitLab#2773 (a long hex value prints as its first 12 characters) and G
   const HEX = "0123456789abcdef";
   const LOWER_DIGITS = "abcdefghijklmnopqrstuvwxyz0123456789";
   const ROUTES = ["tar.gz", "zip", "tarball", "zipball", "archive", "get", "commit", "commits"];
-  const VERSIONS = ["1.2.3", "v1.2.3", "2024.10", "v2", "1.0.0-rc.1", "0.28.2"];
+  const VERSIONS = ["1.2.3", "v1.2.3", "2024.10", "v2", "10.0.1", "0.28.2"];
   const OWNER_REPOS = ["github:acme/x", "acme/lib", "gitlab:acme/lib", "git+https://github.com/acme/lib.git", "https://gitlab.com/acme/lib.git", "git+ssh://host.example/acme/lib.git"];
 
   it("prints no more than the first 12 characters of a random 32, 40 or 64 character hex value in a fragment, after each commit route and after a version folder, in every helper, and prints that prefix again unchanged", () => {
@@ -457,7 +457,9 @@ describe("GitLab#2773 (a long hex value prints as its first 12 characters) and G
             const printed = print(body);
             if (ngrams(hex, 13).some((gram) => printed.includes(gram))) printedLong.push(`${helper} ${body}`);
             // The strip keeps a fragment only up to 40 characters; a longer one is dropped whole, which prints nothing of it.
-            if ((helper === "range" || length <= 40 || !body.includes("#")) && !printed.includes(`${hex.slice(0, 12)}…`)) notShortened.push(`${helper} ${body} -> ${printed}`);
+            // Main hid a bare 32-character key after a route or a version folder, and still does (43-S1-1); every other row main printed whole prints as its prefix.
+            const hiddenByMain = length === 32 && !body.includes("#") && !/\.(?:tar\.gz|zip|tgz)$/.test(body);
+            if ((helper === "range" || length <= 40 || !body.includes("#")) && (hiddenByMain ? !printed.includes("redacted") : !printed.includes(`${hex.slice(0, 12)}…`))) notShortened.push(`${helper} ${body} -> ${printed}`);
             if (print(printed) !== printed) notFixed.push(`${helper} ${body}`);
           }
         }
@@ -482,7 +484,7 @@ describe("GitLab#2773 (a long hex value prints as its first 12 characters) and G
       expect(lockfileSourceForReport(`https://reg.example/dl/${folder}/${SHA}`), folder).toBe("https://reg.example/…/redacted");
       expect(lockfileSourceForReport(`https://reg.example/dl/${folder}/${SHA}.tgz`), folder).toBe("https://reg.example/…/redacted.tgz");
     }
-    for (const folder of ["1.2.3", "v1.2.3", "2024.10", "v2", "1.0.0-rc.1", "0.28.2"]) {
+    for (const folder of ["1.2.3", "v1.2.3", "2024.10", "v2", "10.0.1", "0.28.2"]) {
       expect(lockfileSourceForReport(`https://reg.example/dl/${folder}/${SHA}`), folder).toBe(`https://reg.example/…/${SHORT}`);
       expect(lockfileSourceForReport(`https://reg.example/dl/${folder}/${SHA}.tgz`), folder).toBe(`https://reg.example/…/${SHORT}.tgz`);
     }
@@ -552,6 +554,99 @@ describe("GitLab#2773 (a long hex value prints as its first 12 characters) and G
       const printed = redactDependencyRange(body);
       expect(redactDependencyRange(printed)).toBe(printed);
     }
+  });
+
+  // Main's part rule (merge of GitHub pull request 22), frozen: the head may hide more than this, and show less, never the reverse.
+  const REF_ARCHIVE = /(?:\.tar\.gz|\.tar\.bz2|\.tar\.xz|\.tgz|\.tar|\.zip|\.whl|\.jar|\.gem|\.nupkg|\.crate|\.git)$/i;
+  const REF_ROUTES = new Set(["tar.gz", "zip", "tarball", "zipball", "archive", "get", "commit", "commits", "…", "%e2%80%a6"]);
+  const REF_WORDS = [/^[a-z]{1,24}$/, /^[a-z][a-z0-9]{0,15}$/, /^[a-z0-9]{1,8}$/, /^[A-Z][a-z]{1,23}$/, /^[A-Z][a-z0-9]{1,8}$/, /^[A-Z0-9]{2,12}$/, /^v?\d{1,12}$/];
+  const refIsWord = (t: string): boolean => REF_WORDS.some((w) => w.test(t)) && (t.match(/\d/g)?.length ?? 0) <= (/^v?\d+$/.test(t) ? 12 : /^[a-z0-9]{1,8}$/.test(t) ? 8 : 4);
+  const refGrouped = (stem: string): boolean => {
+    const g = stem.split(/[-_]/);
+    return (g.length >= 3 && g.every((x) => /^[0-9a-f]{4,}$/i.test(x)) && /\d/.test(stem)) || (g.length >= 4 && g.every((x) => /^[A-Z0-9]{4,}$/.test(x)));
+  };
+  const refCamel = (word: string): boolean => {
+    if (!/^[A-Za-z]+\d{0,4}$/.test(word)) return false;
+    const letters = word.replace(/\d/g, "");
+    if (letters === letters.toLowerCase() || letters === letters.toUpperCase()) return word.length <= 40;
+    return word.length <= 31 && (letters.match(/[a-z](?=[A-Z])/g)?.length ?? 0) <= 4 && (letters.match(/[A-Z]/g)?.length ?? 0) * 100 <= letters.length * 35;
+  };
+  const refNameShaped = (stem: string, archive: boolean): boolean => {
+    const tokens = stem.split(/[-_.+~@/]/).filter((t) => t !== "");
+    if (tokens.length === 0) return true;
+    if (!/^[A-Za-z0-9._+~@/-]+$/.test(stem) || refGrouped(stem)) return false;
+    if (tokens.length === 1) return (archive && /^[0-9a-f]{7,31}$/i.test(tokens[0]!) && !/^\d{20,}$/.test(tokens[0]!)) || refCamel(tokens[0]!);
+    return tokens.every((t, i) => /^[0-9a-f]{7,64}$/i.test(t) || refIsWord(t) || (i === 0 && refCamel(t)));
+  };
+  const refHidden = (text: string, previous: string): boolean => {
+    if (text.length < 20) return false;
+    const hashContext = REF_ROUTES.has(previous.toLowerCase()) || /^v?\d+(?:\.\d+)*$/.test(previous);
+    if (/^[0-9a-f]{40,64}$/i.test(text)) return !hashContext;
+    const extension = REF_ARCHIVE.exec(text)?.[0] ?? "";
+    const stem = text.slice(0, text.length - extension.length);
+    if (/^[0-9a-f]{32,64}$/i.test(stem) || /^\d{20,}$/.test(stem)) return !(hashContext && extension !== "" && extension.toLowerCase() !== ".git");
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(stem)) return true;
+    return !(text.length <= 128 && refNameShaped(stem, extension !== "" && extension.toLowerCase() !== ".git"));
+  };
+
+  it("never shows more of a hex part than main does, over a grid of lengths, extensions and preceding folders: where main hides it the head hides it whole, where main prints it whole the head prints it whole or as its first 12 characters (43-S1-1)", () => {
+    const next = randomness(4343);
+    const folders = ["get", "commit", "commits", "tar.gz", "zip", "archive", "tarball", "zipball", "dl", "20240101", "123456", "1", "1.2.3", "v1.2.3", "2024.10", "v2", "1.0.0-rc1", "1.0.0-rc.1", "1.0.0-abcdefabcdefabcdef", "1.0.0-x", "1.2.3+1", "1.2.3.4.5", "abc", "…"];
+    const extensions = ["", ".tgz", ".tar.gz", ".zip", ".git"];
+    let rows = 0;
+    const violations: string[] = [];
+    for (const length of [7, 12, 13, 16, 19, 20, 24, 31, 32, 39, 40, 50, 64]) {
+      for (let i = 0; i < 6; i++) {
+        const hex = draw(next, length, HEX);
+        for (const folder of folders) for (const extension of extensions) {
+          const part = `${hex}${extension}`;
+          const body = `https://h.example/dl/${folder}/${part}`;
+          for (const [helper, print] of HELPERS) {
+            rows++;
+            const last = print(body).split("/").at(-1)!;
+            const archive = extension !== "" && extension !== ".git";
+            const shownHex = hex.slice(0, 12);
+            if (refHidden(part, folder)) {
+              if (last !== `redacted${extension}`) violations.push(`${helper} main hides ${folder}/${length}${extension}: ${last.slice(0, 20)}`);
+            } else if (last !== part && last !== `${shownHex}…${extension}` && !(length >= 32 && last === `redacted${extension}`)) {
+              violations.push(`${helper} main prints ${folder}/${length}${extension}: ${last.slice(0, 20)}`);
+            }
+            // A hex of 12 characters or fewer, or the archive of one, is never changed; the shortened form is never longer than the part.
+            if (last.length > part.length) violations.push(`${helper} longer ${folder}/${length}${extension}`);
+            if (length <= 12 && !archive && last !== part) violations.push(`${helper} short hex changed ${folder}/${length}${extension}`);
+          }
+        }
+      }
+    }
+    expect(rows).toBeGreaterThan(20_000);
+    expect(violations.slice(0, 5)).toEqual([]);
+  });
+
+  it("hides a 32-character key after a route word, a 40 or 64 character hex value after a pre-release folder with free text, and after a pre-release folder, as main did (43-S1-1)", () => {
+    const hex32 = SHA.slice(0, 32);
+    for (const route of ["get", "commit", "commits", "archive", "1.2.3", "2024.10"]) expect(lockfileSourceForReport(`https://reg.example/dl/${route}/${hex32}`), route).toBe("https://reg.example/…/redacted");
+    for (const route of ["get", "commit", "commits", "archive"]) expect(lockfileSourceForReport(`https://reg.example/dl/${route}/${SHA.slice(0, 24)}`), route).toBe("https://reg.example/…/redacted");
+    for (const folder of ["1.0.0-abcdefabcdefabcdef", "1.0.0-x", "1.0.0-rc1-extra-words", "1.2.3+abcdef", "1.0.0-rc1", "1.0.0-rc.1", "2.0.0-beta.2", "1.2.3+1"]) {
+      expect(lockfileSourceForReport(`https://reg.example/dl/${folder}/${SHA}`), folder).toBe("https://reg.example/…/redacted");
+      expect(lockfileSourceForReport(`https://reg.example/dl/${folder}/${SHA64}`), folder).toBe("https://reg.example/…/redacted");
+    }
+  });
+
+  it("masks a deep nest of URLs written as fragments in bounded time and without overflowing the stack, and hides what the second level holds (43-S1-2)", () => {
+    const started = Date.now();
+    for (const unit of ["https://a.example/x#", `https://a.example/${T1}#`, "git+https://a.example/x.git#"]) {
+      for (const depth of [2, 3, 50, 2000, 5000]) {
+        const body = `https://safe.invalid/repo#${unit.repeat(depth)}end`;
+        for (const [helper, print] of HELPERS) {
+          const printed = print(body);
+          expect(printed.length, `${helper} ${depth}`).toBeLessThan(body.length + 100);
+          expect(printed.includes(T1), `${helper} ${depth}`).toBe(false);
+          expect(print(printed), `${helper} twice ${depth}`).toBe(printed);
+        }
+      }
+    }
+    expect(redactDependencyRange(`https://safe.invalid/repo#https://a.example/x#${"https://a.example/x#".repeat(2000)}`)).toContain("#redacted");
+    expect(Date.now() - started).toBeLessThan(10_000);
   });
 
   it("does not skip the masking of a source when its fragment holds a space (a semver range), in every helper", () => {
