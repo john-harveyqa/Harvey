@@ -75,6 +75,14 @@ data={{...row}} />`) still flags. **Known false negative:** a leak laundered thr
 hop, or through an object literal that spreads only a *nested* field (`<Comp data={{...row.x}} />`),
 is not tracked.
 
+**Return-value form (GitLab #1885, #1888):** the same boundary is crossed with no component when a
+Server Action returns a whole query-result row (its result is serialized to the caller), or when
+`getServerSideProps` or `getStaticProps` puts one in `props` (written into the page's HTML and
+`__NEXT_DATA__`). `detectNextReturnLeaks` reports both under this taxonomy at High. It reads
+non-client modules that declare a Server Action or export one of the two loaders, and reports at
+most one finding per action or loader. A Prisma read narrowed with `select` or `omit` is not
+reported; `include` alone still counts as a whole row.
+
 ### Missing `server-only` guard — HIGH (`M9 — Missing server-only guard`)
 
 **Detects:** a file that reads a secret-shaped `process.env.*` variable (name matches
@@ -112,6 +120,8 @@ inline `'use server'` directive) that calls a DB mutation (`.insert(`, `.update(
 anywhere in the action's body.
 
 **Ordering (GitLab #2201, GitLab #2281):** an action that does make a caller check is still reported when one of its writes runs before that check has decided. A write here is an `.insert(`, `.update(`, `.upsert(`, `.delete(` or `.rpc(` call on a database-shaped receiver: a `.from(...)` query chain, a handle or model under a database name (`db`, `prisma`, `orm`, `knex`, `sql`, `database`, `drizzle`, `tx`, `trx`, or a name ending in `Db`, `DB`, `Repo`, `Repository`, `Dao` or `Prisma`), or the parameter of a callback passed to `transaction` or `$transaction`. `cookies().delete(...)` and a cache's `.delete(id)` are not writes. Every write is held to the rule, not only the first. The finding is titled "writes data before its caller check runs" when the check is called after the write or with the write inside its arguments, runs only in a branch, loop, catch clause or short-circuit, is not awaited before the write, or only reads the session and does not deny on it before the write. It is titled "writes data without denying a caller who has no session" when the action reads the session and nothing in it stops a caller without one. A call shaped like a guard (`require`, `assert`, `ensure`, `verify`, `check`, `authorize`, `guard` or `protect` followed by a capital letter or an underscore) counts as a check for a write it settles before. When the only check before a write sits in a callback or closure this pass does not follow, it stays silent, and a write inside a local helper the action only defines is not followed.
+
+**Cache purge (GitLab #1883):** a Server Action that calls `revalidatePath`, `revalidateTag` or `updateTag` (imported from `next/cache`) with a target built from its own parameter, and no caller check that has decided before the purge, is reported under the same taxonomy at Medium. A fixed target (`revalidatePath("/dashboard")`) is not reported, and an action that also writes data with no check, or before its check, draws the data-write finding only.
 
 **#231:** a 6-repo triage put M9's rendering checks at ~0% precision (26 raw → 3 real), and the 3
 real hits were all this check — a Server Action with no visible auth check is a
@@ -167,7 +177,7 @@ from this file's text and will still be flagged.
 user's content bleed to another. The missing-config check above treats **any** cache signal as
 evidence of correctness (`CACHE_SIGNAL_PATTERN` → skip) and any auth read as evidence the route is
 per-request, so before #1051 the presence of the very directive that causes the bleed is what
-stopped Harvey reporting it — the dangerous direction failed silently. Three shapes:
+stopped Harvey reporting it — the dangerous direction failed silently. Five shapes:
 
 1. `unstable_cache(cb, keyParts, opts)` whose cached callback is per-user — it takes a
    user/tenant/org-shaped parameter, or reads the caller's session inside the cached function —
@@ -176,8 +186,17 @@ stopped Harvey reporting it — the dangerous direction failed silently. Three s
 2. A `"use cache"` scope that resolves the caller's identity **inside** itself. A cached scope is
    keyed on its arguments, so the identity read is invisible to the key. (The mirror-image shape —
    the identity arriving as an argument — is the *correct* one under `use cache` and is not flagged.)
-3. An auth-gated `route.ts`/`middleware.ts` returning `Cache-Control: public` or `s-maxage` with no
+3. An auth-gated `route.ts`/`middleware.ts`, `pages/api` handler, or Pages Router page that exports
+   `getServerSideProps` (GitLab #1886), returning `Cache-Control: public` or `s-maxage` with no
    `private`/`no-store` — the shared CDN caches an authenticated response.
+4. A raw cookie or bearer credential used as a cache key part (GitLab #1884; Medium, review
+   confidence). A call over it (`verifySession(token)`, `hash(token)`) is a derived dimension and is
+   not reported; the cookie must be named like a credential; same-file bindings only.
+5. `getStaticProps` returning a whole row of a model whose name is in a fixed vocabulary of
+   transactional and credential models (`invoice`, `payment`, `subscription`, `customer`, and others;
+   GitLab #1887): the page is prerendered once and served to every visitor. The model name is the
+   signal; a narrowed read is not judged, and a model outside the vocabulary draws the ordinary
+   whole-row finding above.
 
 **Detection method:** AST for the `unstable_cache` call sites and the `"use cache"` directive
 prologues; a text match for the `Cache-Control` value. Unlike the three Supabase-shaped data-layer

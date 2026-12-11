@@ -260,8 +260,9 @@ than a clean zero.
 ## M9 — Server→client boundary & rendering
 
 **Finds:** framework boundary footguns that cross the security/perf line and that generic tools
-miss — server→client data leaks (a full DB row passed to a `'use client'` prop is serialized to the
-browser), Server Actions with missing auth or input validation (they are public POST endpoints),
+miss — server→client data leaks (a full DB row passed to a `'use client'` prop, returned by a Server
+Action, or put in a Pages Router loader's `props` is serialized to the browser), Server Actions with
+missing auth or input validation (they are public POST endpoints),
 missing or over-broad cache config (cost, or cross-user cache bleed), unbounded and self-calling
 routes, SSR-only-API and hydration misuse.
 

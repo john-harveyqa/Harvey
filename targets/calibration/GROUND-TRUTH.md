@@ -2843,9 +2843,10 @@ added for the #1893 ruling with a validated and a literal benign twin; `next dev
 service, Semgrep `harvey-next-dev-pm2-production` and `harvey-next-dev-production-command`, review tier,
 GitLab #1889; a CSP nonce bound to a string literal, Semgrep `harvey-csp-nonce-constant`, GitLab #1881; an App
 Router Route Handler that revalidates a request-derived path or tag with no caller check, Semgrep
-`harvey-route-revalidate-no-caller-check`, GitLab #1882, both review tier), 10 planted and measured as gaps, no
+`harvey-route-revalidate-no-caller-check`, GitLab #1882, both review tier), 6 planted as gaps and since caught
+by M9 checks (GitLab #1883 to #1888, each now a scored review-tier row), 4 planted and still measured as gaps, no
 by-design row, and 10 out-of-universe (process and architecture advice with no source-level signal). Every
-gap row carries its tracking issue (GitLab #1877 to #1889) and a falsifier that exits 0 once the scan reports
+gap row carries its tracking issue (GitLab #1877 to #1880) and a falsifier that exits 0 once the scan reports
 the fixture. One false positive found on the way, on the Next.js CSP guide's own development-gated spelling,
 is GitLab #1890 and has no row (a negative that expects a finding would hide it).
 
