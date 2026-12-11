@@ -1,8 +1,8 @@
 {
   "CLAUDE.md": {
-    "sha": "419928a3aab3cb26eb5fbf874afc6602c44e57065ddb3833371f2b987a81404e",
-    "entryId": "DD-0259",
-    "at": "2026-12-10"
+    "sha": "4d9e5335d409c5989e3e3d93701e10e726d7187319cef730fa9d46660d068c03",
+    "entryId": "DD-0262",
+    "at": "2026-12-11"
   },
   "docs/runbooks/acceptance-check-recovery.md": {
     "sha": "ca93bcb06aa82a436394127e5a3a176340960ca65adcd018cb9c6c79135d4d4f",
@@ -90,9 +90,9 @@
     "at": "2026-12-10"
   },
   "docs/runbooks/sweep-supervisor-checks.md": {
-    "sha": "c11a3feac4a9088ea0f0a4cbb33a37ef66dcfa9fd30123cb87100fe2d083782e",
-    "entryId": "DD-0246",
-    "at": "2026-12-10"
+    "sha": "c7b3ed6fee89dd03aa88824256fb334473e0af8a5b15f81825a3304a93d45296",
+    "entryId": "DD-0265",
+    "at": "2026-12-11"
   },
   "MEMORY-INDEX-ARCHIVE.md": {
     "sha": "79a5f0f58712891d9d551e0b419874380602c2571c099d59dd201cd33261e5cc",
