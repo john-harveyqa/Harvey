@@ -544,6 +544,16 @@ describe("GitLab#2773 (a long hex value prints as its first 12 characters) and G
     expect(hidden).toEqual([]);
   });
 
+  it("prints a credential-free URL written as a fragment as a source of its own: unchanged when it holds no token, with the token hidden when it does", () => {
+    expect(redactDependencyRange("https://safe.invalid/repo#https://example.invalid/repo")).toBe("https://safe.invalid/repo#https://example.invalid/repo");
+    expect(redactDependencyRange(`https://safe.invalid/repo#https://example.invalid/dl/${T1}`)).toBe("https://safe.invalid/repo#https://example.invalid/…/redacted");
+    expect(redactDependencyRange(`https://safe.invalid/repo#https://${T2}.example.invalid/repo`)).toBe("https://safe.invalid/repo#https://redacted.example.invalid/repo");
+    for (const body of [`https://safe.invalid/repo#https://example.invalid/dl/${T1}`, "https://safe.invalid/repo#https://example.invalid/repo"]) {
+      const printed = redactDependencyRange(body);
+      expect(redactDependencyRange(printed)).toBe(printed);
+    }
+  });
+
   it("does not skip the masking of a source when its fragment holds a space (a semver range), in every helper", () => {
     for (const [, print] of HELPERS) {
       const printed = print(`github:acme/${T1}#semver:>=1.0.0 <2.0.0`);

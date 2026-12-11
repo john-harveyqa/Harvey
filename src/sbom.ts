@@ -150,6 +150,7 @@ const ABSOLUTE_PATH = /^(?:[\\/]|~|[A-Za-z]:)/;
  * A fragment (maskFragment) follows the same rule: a hex value of 13 or more characters, with or without `commit=`, prints as
  * its first 12 characters and an ellipsis; any other value that is 20 or more characters and not name-shaped is hidden whole
  * (a `semver:`, `path:` or key label stays, and a range is judged piece by piece); a tag, a branch or a semver range prints as written.
+ * A URL written as a fragment is a source of its own and goes through this rule again.
  * MEASURED 2026-12-10 (src/url-token-mask.test.ts and the executor's generator): random url-safe tokens of 32, 40 and 43
  * characters as a last segment and as a host label, none printed whole or in part by any helper; 0 of 382 public sources and
  * of 1105 source URLs of this repository hidden.
@@ -247,6 +248,8 @@ const FRAGMENT_LABEL = /^(?:semver|path|commit|branch|tag|head|workspace|cwd)[:=
 
 // One whitespace-free piece of a fragment: a hex value of 13 or more characters prints as its prefix; any other value of 20 or more characters that is not name-shaped (a range is judged piece by piece) is hidden whole.
 function fragmentPiece(piece: string): string {
+  // A URL written as a fragment is a source of its own: its host labels and last segment are judged by the rule above, as any source's are.
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(piece)) return maskSourceTokens(piece);
   const label = FRAGMENT_LABEL.exec(piece)?.[0] ?? "";
   const value = piece.slice(label.length);
   if (/^[0-9a-f]{13,}$/i.test(value)) return `${label}${shortHex(value)}`;
