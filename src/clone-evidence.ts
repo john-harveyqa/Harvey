@@ -729,8 +729,23 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
       if (treeUp >= 0) coded[treeUp]!++;
     }
   };
+  // GitLab #2792 (operator ruling 2026-12-11): a `try` or `do` statement is one chain with its `catch`, `finally` or `while`
+  // continuation, and the chain names a credential when any statement inside it does. A name in a block at any depth under
+  // such a statement therefore also names the statement, so a literal in the continuation is hidden with it.
+  const carryName = (inComment: boolean): void => {
+    if (model !== "brace") return;
+    for (let i = contexts.length - 1; i >= 1; i--) {
+      const holder = contexts[i]!.parent;
+      const outer = contexts[i - 1]!;
+      if (holder < 0 || outer.cur !== holder || outer.first < 0 || k[outer.first] !== WORD) continue;
+      const lead = keyword(outer.first);
+      if (lead !== "try" && lead !== "do") continue;
+      named[holder]!++;
+      if (!inComment) coded[holder]!++;
+    }
+  };
   /** A credential name in code (not in a comment) names statement `id`. */
-  const name = (id: number): void => { named[id]!++; coded[id]!++; };
+  const name = (id: number): void => { named[id]!++; coded[id]!++; carryName(false); };
   // The next token at or after each index that is neither a comment nor a line end.
   const nextSig = new Int32Array(count + 1).fill(-1);
   for (let t = count - 1; t >= 0; t--) nextSig[t] = k[t] === COMMENT || k[t] === NL ? nextSig[t + 1]! : t;
@@ -981,7 +996,7 @@ function walk(src: string, tokens: Tokens, lang: Lang, jsxFormat: boolean, virtu
       // `value; // the api key`: a comment on the line of the statement before it describes that statement. Any other
       // comment leads the statement after it.
       const id = ctx.cur < 0 && ctx.sameLine && ctx.prev >= 0 ? ctx.prev : seg(t);
-      if (credentialName(text(t))) { named[id]!++; nameTree(t, true); }
+      if (credentialName(text(t))) { named[id]!++; carryName(true); nameTree(t, true); }
       literals.push(s[t]!, e[t]!, id);
       if (segOf) segOf[t] = id;
       if (stmtOf) stmtOf[t] = id;
