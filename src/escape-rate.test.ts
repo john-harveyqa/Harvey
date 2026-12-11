@@ -493,14 +493,21 @@ describe("Found-before-merge: a bug a review caught before the change merged (Gi
   // Issue iid -> [description, created_at]. 10, 11: honoured (before the merge); 12: created after the merge; 13: PR never merged;
   // 14: no reason; 15: honoured but also an Introduced-by line; 16: refused, falls back to its Introduced-by line; 17: a plain escape.
   const rows: Record<number, [string, string]> = {
-    10: ["Found-before-merge: !300 (defect-review of the MR found it)", "2026-12-05T10:00:00Z"],
-    11: ["Found-before-merge: PR #60 (the PR's security review found it)\nShould-have-caught: defect-review", "2026-12-06T11:00:00Z"],
-    12: ["Found-before-merge: !300 (claimed)", "2026-12-05T12:00:01Z"],
-    13: ["Found-before-merge: PR #61 (claimed)", "2026-12-06T09:00:00Z"],
+    10: ["Introduced-by: !300\nFound-before-merge: !300 (defect-review of the MR found it)", "2026-12-05T10:00:00Z"],
+    11: ["Introduced-by: PR #60\nFound-before-merge: PR #60 (the PR's security review found it)\nShould-have-caught: defect-review", "2026-12-06T11:00:00Z"],
+    12: ["Introduced-by: !300\nFound-before-merge: !300 (claimed)", "2026-12-05T12:00:01Z"],
+    13: ["Introduced-by: PR #61\nFound-before-merge: PR #61 (claimed)", "2026-12-06T09:00:00Z"],
     14: ["Found-before-merge: !300", "2026-12-05T10:00:00Z"],
     15: ["Introduced-by: !300\nShould-have-caught: none\nFound-before-merge: !300 (review thread)", "2026-12-05T09:00:00Z"],
     16: ["Introduced-by: !300\nShould-have-caught: pipeline\nFound-before-merge: !300 (claimed)", "2026-12-07T09:00:00Z"],
     17: ["Introduced-by: !300\nShould-have-caught: pipeline", "2026-12-07T09:00:00Z"],
+    // 18: Introduced-by names a change merged long before; the PR named by Found-before-merge merged after the issue was filed.
+    18: ["Introduced-by: !40\nFound-before-merge: PR #60 (a later PR's review)", "2026-12-06T11:00:00Z"],
+    // 19: same number, other host: !60 is a different change from PR #60.
+    19: ["Introduced-by: !60\nFound-before-merge: PR #60 (review)", "2026-12-06T11:00:00Z"],
+    20: ["Found-before-merge: PR #60 (review)", "2026-12-06T11:00:00Z"],
+    21: ["Introduced-by: none\nFound-before-merge: PR #60 (review)", "2026-12-06T11:00:00Z"],
+    22: ["Introduced-by: unknown\nFound-before-merge: PR #60 (review)", "2026-12-06T11:00:00Z"],
   };
   const src = (order: number[]): EscapeSource => ({
     api(path) {
@@ -509,6 +516,8 @@ describe("Found-before-merge: a bug a review caught before the change merged (Gi
       if (path.startsWith("projects/:id/issues?")) return page === "1" ? order.map((iid) => ({ iid, title: `t${iid}`, description: rows[iid]![0], created_at: rows[iid]![1] })) : [];
       if (/issues\/\d+\/notes/.test(path)) return [];
       if (path.endsWith("merge_requests/300")) return { state: "merged", merged_at: MR_MERGED };
+      if (path.endsWith("merge_requests/40")) return { state: "merged", merged_at: "2026-11-01T00:00:00Z" };
+      if (path.endsWith("merge_requests/60")) return { state: "merged", merged_at: PR_MERGED };
       throw new Error(`glab: 404 Not Found (HTTP 404) ${path}`);
     },
     mergeCount: () => 1,
@@ -523,18 +532,25 @@ describe("Found-before-merge: a bug a review caught before the change merged (Gi
   });
 
   it("counts an honoured declaration in its own category, never as an escape, and reports refused ones, in any issue order", () => {
-    for (const order of [[10, 11, 12, 13, 14, 15, 16, 17], [17, 16, 15, 14, 13, 12, 11, 10]]) {
+    for (const order of [[10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22], [22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10]]) {
       const b = collect(order).bugs;
       expect(b.foundBeforeMerge.map((f) => f.iid).sort((x, y) => x - y)).toEqual([10, 11, 15]);
       expect(b.foundBeforeMerge.find((f) => f.iid === 11)).toMatchObject({ mr: null, pr: 60 });
-      expect(b.tracedIssues.map((t) => t.iid).sort((x, y) => x - y)).toEqual([16, 17]);
-      expect(b.traced).toBe(2);
-      expect(b.byCheck).toMatchObject({ pipeline: 2, none: 0, "defect-review": 0 });
-      expect(b.foundBeforeMergeRefused.map((r) => r.iid).sort((x, y) => x - y)).toEqual([12, 13, 16]);
+      expect(b.tracedIssues.map((t) => t.iid).sort((x, y) => x - y)).toEqual([12, 16, 17, 18, 19]);
+      expect(b.traced).toBe(5);
+      expect(b.byCheck).toMatchObject({ pipeline: 2, unrecorded: 3, none: 0, "defect-review": 0 });
+      expect(b.foundBeforeMergeRefused.map((r) => r.iid).sort((x, y) => x - y)).toEqual([12, 13, 16, 18, 19, 20, 21, 22]);
       expect(b.foundBeforeMergeRefused.find((r) => r.iid === 12)?.reason).toMatch(/after !300 merged/);
       expect(b.foundBeforeMergeRefused.find((r) => r.iid === 13)?.reason).toMatch(/PR #61 is not a merged change/);
       expect(b.malformed).toEqual([{ iid: 14, lines: ["Found-before-merge: !300"] }]);
-      expect(b.untraced).toContain(12);
+      expect(b.foundBeforeMergeRefused.find((r) => r.iid === 18)?.reason).toMatch(/names PR #60 but the issue has Introduced-by: !40/);
+      expect(b.foundBeforeMergeRefused.find((r) => r.iid === 19)?.reason).toMatch(/names PR #60 but the issue has Introduced-by: !60/);
+      expect(b.foundBeforeMergeRefused.find((r) => r.iid === 20)?.reason).toMatch(/no Introduced-by line/);
+      expect(b.foundBeforeMergeRefused.find((r) => r.iid === 21)?.reason).toMatch(/Introduced-by: none/);
+      expect(b.tracedIssues.find((t) => t.iid === 19)).toMatchObject({ mr: 60, pr: null });
+      expect(b.untraced).toEqual(expect.arrayContaining([14, 20]));
+      expect(b.notFromMergedChange).toEqual(expect.arrayContaining([13, 21]));
+      expect(b.unknownOrigin).toEqual([22]);
     }
   });
 
@@ -543,14 +559,14 @@ describe("Found-before-merge: a bug a review caught before the change merged (Gi
     const text = formatEscapeReport(report).join("\n");
     expect(text).toContain("found before merge (a review caught it; not an escape, not in the traced count): 2 #10 #11");
     expect(text).toContain("REFUSED Found-before-merge on #12");
-    expect(text).toContain("traced to a merged change: 1;");
+    expect(text).toContain("traced to a merged change: 2;");
     const json = JSON.parse(JSON.stringify(report)) as { bugs: { foundBeforeMerge: { iid: number }[]; traced: number } };
     expect(json.bugs.foundBeforeMerge.map((f) => f.iid)).toEqual([10, 11]);
-    expect(json.bugs.traced).toBe(1);
+    expect(json.bugs.traced).toBe(2);
   });
 
   it("refuses a declaration when the merge time was not read", () => {
-    const r = summarizeBugs([{ iid: 1, title: "a", texts: ["Found-before-merge: !5 (review)"], createdAt: "2026-12-01T00:00:00Z" }], () => true);
+    const r = summarizeBugs([{ iid: 1, title: "a", texts: ["Introduced-by: !5\nFound-before-merge: !5 (review)"], createdAt: "2026-12-01T00:00:00Z" }], () => true);
     expect(r.foundBeforeMerge).toEqual([]);
     expect(r.foundBeforeMergeRefused[0]?.reason).toMatch(/was not read/);
   });

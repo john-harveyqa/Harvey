@@ -129,7 +129,7 @@ export function computeRed(rows: readonly PipelineRow[], windowStart: Date, wind
 // FOUND BEFORE MERGE (GitLab #2829). A bug a review caught before the introducing change merged, accepted as a follow-up, is
 // not an escape. The issue says so with a third line, `Found-before-merge: !<MR iid> | PR #<number> (<the review that caught it>)`;
 // the parenthesised reason is required, since it is what ties the declaration to a review. The declaration is honoured only when
-// the named change merged AND the issue was created no later than that merge; otherwise it is refused, reported with the reason
+// the named change is the one the Introduced-by line names (`!60` and `PR #60` are different changes), it merged, AND the issue was created no later than that merge; otherwise it is refused, reported with the reason
 // and the issue is traced by its Introduced-by line like any other. An honoured one is counted apart from traced escapes.
 interface Trace {
   foundBeforeMerge?: number | { pr: number }; foundBeforeMergeReason?: string;
@@ -232,7 +232,11 @@ export function summarizeBugs(issues: readonly BugIssue[], mrMerged: (iid: numbe
       const at = merged ? (typeof declared === "number" ? mergedAt?.mr(declared) : mergedAt?.pr(declared.pr)) : undefined;
       const created = issue.createdAt === undefined ? NaN : Date.parse(issue.createdAt);
       const mergedTime = at === undefined ? NaN : Date.parse(at);
-      const refusal = !merged ? `${label} is not a merged change`
+      const intro = trace.introducedBy;
+      const sameChange = typeof declared === "number" ? intro === declared : typeof intro === "object" && intro.pr === declared.pr;
+      const introLabel = intro === undefined ? "no Introduced-by line" : typeof intro === "object" ? `Introduced-by: PR #${intro.pr}` : `Introduced-by: ${typeof intro === "number" ? `!${intro}` : intro}`;
+      const refusal = !sameChange ? `Found-before-merge names ${label} but the issue has ${introLabel}; it must name the same change as the Introduced-by line`
+        : !merged ? `${label} is not a merged change`
         : Number.isNaN(created) || Number.isNaN(mergedTime) ? `the issue's creation time or the merge time of ${label} was not read`
         : created > mergedTime ? `the issue was created at ${issue.createdAt}, after ${label} merged at ${at}, so nothing shows a review caught it first`
         : undefined;
