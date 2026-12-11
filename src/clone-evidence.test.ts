@@ -2621,6 +2621,62 @@ describe("(z) a try or do chain that names a credential in its block hides its c
     expect(inFile).toContain("KEPT");
   });
 
+  // Shapes where the `try` or `do` is not the first word of the statement that holds it, and copies that start inside the chain.
+  // [what it is, format, extension, the copy with VV for the value, where it is read: both, alone or files]
+  const KEPT = `\nint k = "KEPT";`;
+  const TS_KEPT = `\nconst k = "KEPT";`;
+  const SHAPES: Array<[string, string, string, string, "both" | "alone" | "files"]> = [];
+  for (const [format, extension] of [["java", "java"], ["csharp", "cs"], ["cpp", "cpp"]] as const) {
+    SHAPES.push([`${format}: a case arm that holds a do`, format, extension, `switch (n) {\ncase 1: do {\n  token = next();\n} while (x == 'VV');\nbreak;\n}${KEPT}`, "both"]);
+    SHAPES.push([`${format}: a default arm that holds a try`, format, extension, `switch (n) {\ndefault: try {\n  setPassword(x);\n} finally {\n  b = 'VV';\n}\n}${KEPT}`, "both"]);
+  }
+  for (const [format, extension] of [["java", "java"], ["csharp", "cs"]] as const) {
+    SHAPES.push([`${format}: a case arm that holds a try and catch`, format, extension, `switch (n) {\ncase 1: try {\n  setPassword(x);\n} catch (Exception e) {\n  b = 'VV';\n}\nbreak;\n}${KEPT}`, "both"]);
+  }
+  SHAPES.push(
+    ["java: a labelled do", "java", "java", `outer: do {\n  token = next();\n} while (x == 'VV');${KEPT}`, "both"],
+    ["typescript: a labelled do", "typescript", "ts", `outer: do {\n  token = next();\n} while (x == 'VV');${TS_KEPT}`, "both"],
+    ["typescript: a labelled try", "typescript", "ts", `retry: try {\n  setPassword(x);\n} catch (e) {\n  b = 'VV';\n}${TS_KEPT}`, "both"],
+    ["java: else try", "java", "java", `if (a) {\n  c();\n} else try {\n  setPassword(x);\n} catch (Exception e) {\n  b = 'VV';\n}${KEPT}`, "both"],
+    ["java: try with resources", "java", "java", `try (Res r = open()) {\n  setPassword(x);\n} catch (Exception e) {\n  b = 'VV';\n}${KEPT}`, "both"],
+    ["csharp: a catch with a filter holds the name", "csharp", "cs", `try {\n  a = 1;\n} catch (E e) when (ok) {\n  setPassword(x);\n} finally {\n  b = 'VV';\n}${KEPT}`, "both"],
+    ["kotlin: val r = try", "kotlin", "kt", `val r = try {\n  setPassword(x)\n} catch (e: Exception) {\n  "VV"\n}\nval k = "KEPT"`, "both"],
+    ["kotlin: return try", "kotlin", "kt", `fun f(): String {\n  return try {\n    setPassword(x)\n  } catch (e: Exception) {\n    "VV"\n  }\n}\nval k = "KEPT"`, "both"],
+    ["kotlin: x = try", "kotlin", "kt", `x = try {\n  setPassword(x)\n} catch (e: Exception) {\n    "VV"\n}\nval k = "KEPT"`, "both"],
+    // The copy starts inside the block, so its opener is above the copy: judged alone there is only the closer to go by.
+    ["java: a copy that starts inside the try block", "java", "java", `setPassword(x);\n} catch (Exception e) {\n  b = 'VV';\n}${KEPT}`, "alone"],
+    ["java: a copy that starts two blocks inside the try", "java", "java", `  setPassword(x);\n  }\n} catch (Exception e) {\n  b = 'VV';\n}${KEPT}`, "alone"],
+    ["java: a copy that starts in the catch, the name in the finally", "java", "java", `  a = 1;\n} catch (Exception e) {\n  b = 'VV';\n} finally {\n  setPassword(x);\n}${KEPT}`, "alone"],
+    ["java: a copy that starts inside the do block", "java", "java", `token = next();\n} while (x == 'VV');${KEPT}`, "alone"],
+  );
+  it.each(SHAPES)("%s", (_label, format, extension, shape, where) => {
+    const copy = shape.replace(/VV/g, V);
+    if (where !== "files") {
+      const alone = evidenceOf(format, copy);
+      expect(alone).not.toMatch(WITHHELD);
+      expect(alone).not.toContain(V);
+      expect(alone).toContain("[REDACTED]");
+    }
+    if (where !== "alone") {
+      const inFile = evidenceIn(cloneIn(format, extension, copy, [""]));
+      expect(inFile).not.toMatch(WITHHELD);
+      expect(inFile).not.toContain(V);
+      expect(inFile).toContain("KEPT");
+    }
+  });
+
+  it("a name in a deeply nested try chain is carried in work that grows in step with the input", () => {
+    const steps = (length: number): number => {
+      const meter = { steps: 0 };
+      const unit = "try {\n  password = 1;\n";
+      readCodeClone(unit.repeat(Math.ceil(length / unit.length)), "java", meter);
+      return meter.steps;
+    };
+    const small = steps(60_000), large = steps(120_000);
+    expect(large).toBeLessThanOrEqual(6 * 120_000);
+    expect(large).toBeLessThanOrEqual(2 * small + 64);
+  });
+
   it("still quotes the literals of a try or do chain that no statement in names a credential", () => {
     const COPIES: Array<[string, string, string]> = [
       ["java", "java", `try {\n  a = 1;\n} catch (Exception e) {\n  b = 'one';\n}\nfinally {\n  c = 'two';\n}\nInteger k = 1;`],
