@@ -884,6 +884,150 @@ function npmLockfileChange(file: FileDiff, base: Pick<TreeReader, "read" | "link
   return npmLockfileReason(`${found.slice(0, LOCKFILE_FINDINGS_SHOWN).join("; ")}${more > 0 ? `; and ${more} more` : ""}`);
 }
 
+// GitLab #2819 (operator ruling 2026-12-11): every file behind the `pnpm verify` script chain is High with the security
+// pass. CI's verify job runs `pnpm verify` (.github/workflows/ci.yml), so the exit status of the wrappers that chain
+// starts (tools/local-yield.mjs, the vendored verify-guard) is the job's result for the same MR. Computed from the
+// package.json and pnpm-lock.yaml of each tree rated, not listed: the files the scripts reached from `verify` name, and
+// the target directory of every `link:` or `file:` dependency (the manifest's specifiers, the lockfile's importers and
+// directory resolutions), so a newly linked package is covered the day it lands. reviewAnswer reads the chain from the
+// MR's base, from main when the tool runs from it, and from the head, and rates a changed path against the union, so an
+// MR that takes a wrapper out of the chain is still rated by the chain its base runs, and one that points `verify` at a
+// new script has that script rated by its head's chain. Nothing is run: the scripts are read as words. Each script is
+// followed once (a visited set), through `pnpm <script>` and `pnpm run <script>` wherever the words name one (a wrapper
+// hands the words after it a command), and through the `pre` and `post` script of each name. Fail closed: a manifest or
+// lockfile that does not parse, shell syntax the words do not show (quoting, expansion, redirection, globbing), another
+// way to run a script (npm, npx, yarn, bun, corepack, pnpm with an option or a name that is no script), and a path or
+// link target outside the repository or through a symbolic link make every changed path High, with the reason. A tree
+// without a package.json, or whose package.json has no `verify` script, has no chain to follow.
+const VERIFY_ENTRY = "verify";
+const SCRIPT_LIMIT = 4096;
+const SHELL_SYNTAX = /[$`'"()<>*?[\]{}~!#\\\r\n]/;
+const UNFOLLOWED_RUNNERS: ReadonlySet<string> = new Set(["npm", "npx", "yarn", "pnpx", "bun", "bunx", "corepack"]);
+const LOCAL_SPECIFIER = /^(?:link:|file:)/i;
+const BARE_PATH_SPECIFIER = /^(?:\.{1,2}\/|\/|~)/;
+
+/** The verify chain of one tree: each path, or directory, the chain runs or reads, with why; and why the chain is not known, when it is not. */
+type VerifyChain = { paths: ReadonlyMap<string, string>; unread: readonly string[] };
+
+function verifyChainOf(reader: Pick<TreeReader, "read" | "linked">): VerifyChain {
+  const paths = new Map<string, string>();
+  const unread: string[] = [];
+  const add = (from: string, target: string, why: string): void => {
+    if (/^(?:\/|~|[A-Za-z]:)/.test(target)) return void unread.push(`${why} names \`${target}\`, outside the repository`);
+    const path = posix.normalize(posix.join(from, target)).replace(/\/+$/, "");
+    if (path === "." || path === "") return void unread.push(`${why} names the repository root`);
+    if (path === ".." || path.startsWith("../")) return void unread.push(`${why} names \`${target}\`, outside the repository`);
+    if (reader.linked(path)) return void unread.push(`${why} names \`${path}\`, a symbolic link or under one`);
+    if (!paths.has(path)) paths.set(path, why);
+  };
+  if (reader.linked(MANIFEST)) return { paths, unread: [`${MANIFEST} is a symbolic link`] };
+  const text = reader.read(MANIFEST);
+  if (text === undefined) return { paths, unread };
+  const manifest = manifestFields(MANIFEST, text);
+  if (!manifest) return { paths, unread: [`${MANIFEST} does not parse as one JSON object with unique keys`] };
+  for (const section of SPECIFIER_KEYS) {
+    const entries = manifest[section];
+    if (entries !== undefined && !isObject(entries)) unread.push(`${MANIFEST}'s \`${section}\` is not one object of names to specifiers`);
+    for (const [name, spec] of isObject(entries) ? Object.entries(entries) : []) {
+      if (typeof spec !== "string") continue;
+      if (LOCAL_SPECIFIER.test(spec)) add(".", spec.slice(5), `the target of the \`${section}.${name}\` dependency of ${MANIFEST} (${JSON.stringify(spec)})`);
+      else if (BARE_PATH_SPECIFIER.test(spec)) add(".", spec, `the target of the \`${section}.${name}\` dependency of ${MANIFEST} (${JSON.stringify(spec)})`);
+    }
+  }
+  if (reader.linked(LOCKFILE)) unread.push(`${LOCKFILE} is a symbolic link`);
+  const lockText = reader.linked(LOCKFILE) ? undefined : reader.read(LOCKFILE);
+  const lock = lockText === undefined ? undefined : lockfileFields(lockText);
+  if (typeof lock === "string") unread.push(`${LOCKFILE} ${lock}`);
+  else if (lock !== undefined) {
+    if (lock.importers !== undefined && !isObject(lock.importers)) unread.push(`${LOCKFILE}'s \`importers\` is not one map`);
+    for (const [importer, entry] of isObject(lock.importers) ? Object.entries(lock.importers) : []) {
+      for (const section of IMPORTER_SECTIONS) {
+        const deps = isObject(entry) ? entry[section] : undefined;
+        for (const [name, dep] of isObject(deps) ? Object.entries(deps) : []) {
+          for (const field of ["specifier", "version"] as const) {
+            const value = isObject(dep) ? dep[field] : undefined;
+            if (typeof value === "string" && LOCAL_SPECIFIER.test(value)) add(importer, value.slice(5), `the target of \`importers[${JSON.stringify(importer)}].${section}.${name}\` in ${LOCKFILE} (${JSON.stringify(value)})`);
+          }
+        }
+      }
+    }
+    for (const [key, entry] of isObject(lock.packages) ? Object.entries(lock.packages) : []) {
+      const resolution = isObject(entry) ? entry.resolution : undefined;
+      if (isObject(resolution) && typeof resolution.directory === "string") add(".", resolution.directory, `the directory \`packages.${key}\` in ${LOCKFILE} resolves to`);
+      if (isObject(resolution) && typeof resolution.tarball === "string" && /^file:/i.test(resolution.tarball)) add(".", resolution.tarball.slice(5), `the tarball \`packages.${key}\` in ${LOCKFILE} resolves to`);
+    }
+  }
+  const scripts = manifest.scripts;
+  if (scripts !== undefined && !isObject(scripts)) return { paths, unread: [...unread, `${MANIFEST}'s \`scripts\` is not one object`] };
+  if (!isObject(scripts) || !Object.hasOwn(scripts, VERIFY_ENTRY)) return { paths, unread };
+  const seen = new Set<string>();
+  const queue = [VERIFY_ENTRY];
+  for (let name = queue.shift(); name !== undefined; name = queue.shift()) {
+    if (seen.has(name)) continue;
+    seen.add(name);
+    for (const hook of [`pre${name}`, `post${name}`]) if (Object.hasOwn(scripts, hook)) queue.push(hook);
+    const script = scripts[name];
+    const where = `the ${MANIFEST} script \`${name}\``;
+    if (typeof script !== "string") {
+      unread.push(`${where} is not a string`);
+      continue;
+    }
+    if (script.length > SCRIPT_LIMIT) {
+      unread.push(`${where} is longer than ${SCRIPT_LIMIT} characters`);
+      continue;
+    }
+    const shell = SHELL_SYNTAX.exec(script);
+    if (shell) {
+      unread.push(`${where} uses shell syntax the rule does not follow (${JSON.stringify(shell[0])})`);
+      continue;
+    }
+    for (const segment of script.split(/&&|\|\||[;|&]/)) {
+      const words = segment.trim().split(/\s+/).filter((word) => word !== "");
+      let start = 0;
+      while (start < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[start]!)) start++;
+      for (let i = start; i < words.length; i++) {
+        const word = words[i]!;
+        if (UNFOLLOWED_RUNNERS.has(word)) {
+          unread.push(`${where} runs \`${word}\`, whose scripts or packages the rule does not follow`);
+          continue;
+        }
+        if (word === "pnpm") {
+          const at = words[i + 1] === "run" || words[i + 1] === "run-script" ? i + 2 : i + 1;
+          const target = words[at];
+          if (target === undefined || target.startsWith("-") || !Object.hasOwn(scripts, target)) unread.push(`${where} runs \`pnpm${target === undefined ? "" : ` ${target}`}\`, which is not \`pnpm [run] <script>\` naming a script of ${MANIFEST}`);
+          else queue.push(target);
+          i = at;
+          continue;
+        }
+        const value = word.startsWith("-") ? (word.includes("=") ? word.slice(word.indexOf("=") + 1) : "") : word;
+        if (value === "" || value.includes("://")) continue;
+        // A word with a slash is a path, whether or not the tree holds it (a file the MR adds there is the chain's from its
+        // first commit); a bare word only when it names a file of the tree, or is the script `node` runs.
+        if (value.includes("/") || words[i - 1] === "node" || reader.read(value) !== undefined) add(".", value, `named by ${where}`);
+      }
+    }
+  }
+  return { paths, unread };
+}
+
+/** The chains of several trees as one: every path any of them names, and every reason any of them is not known, each with its tree. */
+function verifyChainUnion(chains: readonly { label: string; chain: VerifyChain }[]): VerifyChain {
+  const paths = new Map<string, string>();
+  for (const { chain } of chains) for (const [path, why] of chain.paths) if (!paths.has(path)) paths.set(path, why);
+  return { paths, unread: chains.flatMap(({ label, chain }) => chain.unread.map((why) => `${why}, at ${label}`)) };
+}
+
+/** The chain entry `paths` names, folded (GitLab #2677): the entry itself or a file under it. */
+function verifyChainMatch(chain: VerifyChain, paths: readonly string[]): { path: string; key: string } | undefined {
+  for (const path of paths) {
+    const folded = fold(path);
+    for (const key of chain.paths.keys()) if (folded === fold(key) || folded.startsWith(`${fold(key)}/`)) return { path, key };
+  }
+  return undefined;
+}
+
+const VERIFY_CHAIN_REASON = "the `pnpm verify` chain, which CI's verify job runs and whose exit status is that job's result for the same MR (GitLab #2819)";
+
 /**
  * GitLab #2613: tsconfig.json and every file its `extends` chain names, each mapped to the file that names it
  * (tsconfig.json to itself). It does not emulate tsx's resolution; it accepts only what names one file of the tree
@@ -1126,7 +1270,7 @@ type SecurityKind = "guard" | "policy" | "isolation" | "redactor" | "child-proce
 type SecurityReason = SecurityMatch & { kind: SecurityKind };
 
 /** Every reason one changed file is in the security pass's scope, strongest first. */
-function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, source: string | undefined, guardExports: ReadonlyMap<string, string> = new Map(), guardMethods: ReadonlyMap<string, ReadonlySet<string>> = new Map(), launchConfig: ReadonlyMap<string, string> = new Map(), testSelection: ReadonlyMap<string, string> = new Map(), twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set(), testRouting: ReadonlyMap<string, string> = TEST_ROUTING_REASONS, manifests?: ManifestVerdicts, routingUnplaced: readonly string[] = []): SecurityReason[] {
+function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, source: string | undefined, guardExports: ReadonlyMap<string, string> = new Map(), guardMethods: ReadonlyMap<string, ReadonlySet<string>> = new Map(), launchConfig: ReadonlyMap<string, string> = new Map(), testSelection: ReadonlyMap<string, string> = new Map(), twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set(), testRouting: ReadonlyMap<string, string> = TEST_ROUTING_REASONS, manifests?: ManifestVerdicts, routingUnplaced: readonly string[] = [], verifyChain?: VerifyChain): SecurityReason[] {
   const paths = file.oldPath ? [file.path, file.oldPath] : [file.path];
   const reasons: SecurityReason[] = [];
   // GitLab #2677: every path rule below that raises a file matches through `foldedKey`, so a spelling a case-insensitive
@@ -1168,6 +1312,10 @@ function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, 
     const why = input.kind === "settings" ? `a \`${input.name}\` in a directory an install reads it in: it decides where the install fetches from or what it runs, and no rule reads its entries, so any change is High` : manifests === undefined || !manifests.has(file.path) ? uncompared : manifests.get(file.path);
     if (why !== undefined) reasons.push({ kind: "guard", path: install.p, reason: `${why}${installedBy(input)}${variantOf(posix.basename(install.p), input.name)}` });
   }
+  // GitLab #2819: a file the verify chain runs or reads, and every changed path while the chain is not known.
+  const chained = verifyChain === undefined ? undefined : verifyChainMatch(verifyChain, paths);
+  if (chained) reasons.push({ kind: "guard", path: chained.path, reason: `${VERIFY_CHAIN_REASON}: \`${chained.key}\`, ${verifyChain!.paths.get(chained.key)}${fold(chained.path) === fold(chained.key) ? variantOf(chained.path, chained.key) : ""}` });
+  if (verifyChain !== undefined && verifyChain.unread.length > 0) reasons.push({ kind: "guard", path: file.path, reason: `${VERIFY_CHAIN_REASON}, which is not known (${verifyChain.unread.join("; ")}), so no changed path is known to be outside it` });
   // Every segment, the last one too: a link named node_modules is the directory the launch resolves through (502-S1-2).
   const ignored = paths.flatMap((p) => p.split("/").map((dir) => ({ p, key: foldedKey(IGNORED_RUNTIME_DIRECTORIES, dir) }))).find((m) => m.key !== undefined);
   if (ignored) reasons.push({ kind: "guard", path: ignored.p, reason: IGNORED_RUNTIME_DIRECTORIES.get(ignored.key!)! });
@@ -1321,8 +1469,8 @@ function guardUse(path: string, source: string, guardExports: ReadonlyMap<string
  * `headSource` returns a changed file's content at the diff's head, or undefined when it has none
  * (a deletion); the CLI checks each against the diff's own post-image blob id before passing it.
  */
-export function securityScope(files: readonly FileDiff[], spawnPolicyPaths: ReadonlySet<string>, headSource: (file: FileDiff) => string | undefined, guards: Pick<TierInputs, "guardExports" | "guardMethods"> & Partial<Pick<TierInputs, "launchConfig" | "testSelection" | "testRouting" | "testRoutingUnplaced">> = { guardExports: new Map(), guardMethods: new Map() }, twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set(), manifests?: ManifestVerdicts): SecurityMatch[] {
-  return files.flatMap((file) => securityReasons(file, spawnPolicyPaths, headSource(file), guards.guardExports, guards.guardMethods, guards.launchConfig, guards.testSelection, twins, headLinks, guards.testRouting, manifests, guards.testRoutingUnplaced).slice(0, 1).map(({ path, reason }) => ({ path, reason })));
+export function securityScope(files: readonly FileDiff[], spawnPolicyPaths: ReadonlySet<string>, headSource: (file: FileDiff) => string | undefined, guards: Pick<TierInputs, "guardExports" | "guardMethods"> & Partial<Pick<TierInputs, "launchConfig" | "testSelection" | "testRouting" | "testRoutingUnplaced">> = { guardExports: new Map(), guardMethods: new Map() }, twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set(), manifests?: ManifestVerdicts, verifyChain?: VerifyChain): SecurityMatch[] {
+  return files.flatMap((file) => securityReasons(file, spawnPolicyPaths, headSource(file), guards.guardExports, guards.guardMethods, guards.launchConfig, guards.testSelection, twins, headLinks, guards.testRouting, manifests, guards.testRoutingUnplaced, verifyChain).slice(0, 1).map(({ path, reason }) => ({ path, reason })));
 }
 
 // ---- risk tiers (GitLab #1921) -----------------------------------------------------------------
@@ -1835,7 +1983,7 @@ function securityHigh(reason: SecurityReason, path: string, file: FileDiff, rest
  * `headSource` returns a changed file's content at the diff's head, as for `securityScope`. `twins` maps a changed path
  * to the other paths of the head tree it collides with on a case-insensitive checkout (`caseTwins`, GitLab #2677).
  */
-export function riskTier(files: readonly FileDiff[], inputs: TierInputs, headSource: (file: FileDiff) => string | undefined, focusedProse: (path: string) => boolean, twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set(), manifests?: ManifestVerdicts) {
+export function riskTier(files: readonly FileDiff[], inputs: TierInputs, headSource: (file: FileDiff) => string | undefined, focusedProse: (path: string) => boolean, twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set(), manifests?: ManifestVerdicts, verifyChain?: VerifyChain) {
   if (files.length === 0) throw new Error("review-scope: no changed file to set a tier from");
   const policyFile = files.find((f) => f.path === SPAWN_POLICY || f.oldPath === SPAWN_POLICY);
   const namedSourceChanged = files.some((f) => [f.path, f.oldPath].some((p) => p !== undefined && p !== SPAWN_POLICY && inputs.spawnPolicyPaths.has(p) && !isTestSource(p)));
@@ -1843,7 +1991,7 @@ export function riskTier(files: readonly FileDiff[], inputs: TierInputs, headSou
   const paths: PathTier[] = [];
   const signOff: { path: string; reason: string }[] = [];
   for (const file of files) {
-    const security = securityReasons(file, inputs.spawnPolicyPaths, headSource(file), inputs.guardExports, inputs.guardMethods, inputs.launchConfig, inputs.testSelection, twins, headLinks, inputs.testRouting, manifests, inputs.testRoutingUnplaced);
+    const security = securityReasons(file, inputs.spawnPolicyPaths, headSource(file), inputs.guardExports, inputs.guardMethods, inputs.launchConfig, inputs.testSelection, twins, headLinks, inputs.testRouting, manifests, inputs.testRoutingUnplaced, verifyChain);
     for (const path of file.oldPath ? [file.path, file.oldPath] : [file.path]) {
       const verdicts = security.map((reason) => ({ reason, high: securityHigh(reason, path, file, restampOnly) }));
       const high = verdicts.find((v) => v.high === true);
@@ -1947,9 +2095,12 @@ export function reviewAnswer(files: readonly FileDiff[], trusted: readonly [Tier
     const reader = compare(file);
     return reader ? [[file.path, reader(file, trusted[0].reader, head.reader)] as const] : [];
   }));
+  // GitLab #2819: the verify chain of every tree read, as one, so each tree's answer rates a path the base's chain or the
+  // head's names.
+  const verifyChain = verifyChainUnion([...trusted, head].map(({ label, reader }) => ({ label, chain: verifyChainOf(reader) })));
   const rated = [...trusted, head].map(({ label, reader }) => {
     const { inputs, reads } = tierInputs(reader);
-    return { label, inputs, reads, answer: riskTier(files, inputs, headSource, focusedProse, twins, headLinks, manifests), matches: files.map((file) => securityScope([file], inputs.spawnPolicyPaths, headSource, inputs, twins, headLinks, manifests)) };
+    return { label, inputs, reads, answer: riskTier(files, inputs, headSource, focusedProse, twins, headLinks, manifests, verifyChain), matches: files.map((file) => securityScope([file], inputs.spawnPolicyPaths, headSource, inputs, twins, headLinks, manifests, verifyChain)) };
   });
   const base = rated[0]!;
   const own = rated.at(-1)!;
