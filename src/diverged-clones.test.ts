@@ -1718,7 +1718,7 @@ function ${name}(${params}) {
   });
 
   it.each([
-    ["an event handler", recipe().replace("<g stroke", "<g onClick={openRecipe} stroke") + inflow().replace('label="Labour"', 'label="Labour" onClick={openCost}')],
+    ["an event handler", recipe().replace("<g stroke", "<g onClick={openRecipe} stroke") + inflow().replace("<text x={336} y={126}", "<text onClick={openCost} x={336} y={126}")],
     ["a condition", recipe().replace("<line x1", "{dashed && <line x1").replace('strokeDasharray="5 4" />', 'strokeDasharray="5 4" />}') + inflow()],
     ["an attribute outside the drawing", `${recipe().replace("<svg ", '<figure className="card wide"><svg ').replace("</svg>", "</svg></figure>")}${inflow().replace("<svg ", '<figure className="card narrow"><svg ').replace("</svg>", "</svg></figure>")}`],
     ["a computed coordinate", recipe().replace("x={40}", "x={offset + 40}") + inflow()],
