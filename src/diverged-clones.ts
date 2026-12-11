@@ -128,6 +128,15 @@ const SVG_ELEMENTS = new Set([
   "svg", "path", "g", "circle", "ellipse", "rect", "line", "polyline", "polygon", "defs", "use", "symbol",
   "clipPath", "mask", "linearGradient", "radialGradient", "stop", "title",
 ]);
+// GitLab #2157: every token of an intrinsic `<svg>` element, from its opening `<` to its closing `>`.
+const SVG_DRAWING = 16;
+// GitLab #2157: the part of a drawing that runs or links rather than draws: an event handler, a link
+// target, a ref or an injected-HTML attribute (whole), a spread attribute, and a `{…}` expression that
+// is not a static value (a number, a string, `true`/`false`, or a name the function does not bind,
+// such as an imported colour constant). A condition (`{open && <path/>}`), a call or a value the
+// function computes is code.
+const SVG_CODE = 32;
+const CODE_ATTRIBUTE = /^(?:on[A-Z].*|href|xlinkHref|xlink:href|ref|dangerouslySetInnerHTML)$/;
 
 function isTsxPath(path: string): boolean {
   return path.endsWith(".tsx") || path.endsWith(".jsx");
@@ -220,7 +229,7 @@ function tokenize(text: string, tsx: boolean, reScans: ReScans): { norm: string[
 // node.pos). A TypeNode covers its own tokens; the `:` that introduces an annotation, the
 // `as`/`satisfies` keyword and the angle brackets of type arguments/parameters sit OUTSIDE any
 // TypeNode, so they are marked explicitly.
-function tokenMarks(node: ts.Node, sf: ts.SourceFile): Uint8Array {
+function tokenMarks(node: ts.Node, sf: ts.SourceFile, locals: Set<string>): Uint8Array {
   const text = sf.text;
   const marks = new Uint8Array(node.end - node.pos);
   const mark = (start: number, end: number, bit: number): void => {
@@ -249,10 +258,26 @@ function tokenMarks(node: ts.Node, sf: ts.SourceFile): Uint8Array {
       const tag = (n.parent.parent as ts.JsxOpeningLikeElement).tagName;
       if (ts.isIdentifier(tag) && SVG_ELEMENTS.has(tag.text)) mark(n.initializer.getStart(sf), n.initializer.getEnd(), SVG_ATTRIBUTE);
     }
+    const svgTag = ts.isJsxElement(n) ? n.openingElement.tagName : ts.isJsxSelfClosingElement(n) ? n.tagName : undefined;
+    if (svgTag && ts.isIdentifier(svgTag) && svgTag.text === "svg") mark(n.getStart(sf), n.getEnd(), SVG_DRAWING);
+    if ((ts.isJsxAttribute(n) && CODE_ATTRIBUTE.test(n.name.getText(sf))) || ts.isJsxSpreadAttribute(n) || (ts.isJsxExpression(n) && n.expression && !staticJsxValue(n.expression, locals))) {
+      mark(n.getStart(sf), n.getEnd(), SVG_CODE);
+    }
     ts.forEachChild(n, visit);
   };
   visit(node);
   return marks;
+}
+
+// GitLab #2157: a `{…}` value that draws the same whatever runs: a number (signed or not), a string, a
+// boolean, or a name (or a property of one) the function does not bind itself.
+function staticJsxValue(e: ts.Expression, locals: Set<string>): boolean {
+  if (ts.isNumericLiteral(e) || ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e)) return true;
+  if (e.kind === ts.SyntaxKind.TrueKeyword || e.kind === ts.SyntaxKind.FalseKeyword) return true;
+  if (ts.isPrefixUnaryExpression(e)) return (e.operator === ts.SyntaxKind.MinusToken || e.operator === ts.SyntaxKind.PlusToken) && ts.isNumericLiteral(e.operand);
+  let root: ts.Expression = e;
+  while (ts.isPropertyAccessExpression(root)) root = root.expression;
+  return ts.isIdentifier(root) && !locals.has(root.text);
 }
 
 // #1068: method decorators that only say WHERE/HOW a handler is mounted or documented (NestJS
@@ -410,7 +435,8 @@ function functionsOf(file: SecurityPathFile): FnTokens[] {
     let mass = norm.length;
     for (const tokens of regexes.values()) mass += tokens.length - 1;
     if (mass < MIN_FN_TOKENS) return;
-    const sourceMarks = tokenMarks(node, sf);
+    const locals = boundNames(node);
+    const sourceMarks = tokenMarks(node, sf, locals);
     const marks = new Uint8Array(norm.length);
     for (let i = 0; i < starts.length; i++) {
       if (jsxText.has(i)) marks[i] = JSX_TEXT;
@@ -431,7 +457,7 @@ function functionsOf(file: SecurityPathFile): FnTokens[] {
       rawJoined: raw.join(TOKEN_SEP),
       normJoined: norm.join(TOKEN_SEP),
       marks,
-      locals: boundNames(node),
+      locals,
       params: paramFrom < 0 ? [0, 0] : [paramFrom, paramTo < 0 ? norm.length : paramTo],
       regexes: regexes.size > 0 ? regexes : undefined,
       mass,
@@ -505,8 +531,10 @@ interface Divergence {
   diffs?: string[];
   /** Similarity for the structural-edit case. */
   similarity?: number;
-  /** #1804: the copies differ only in data (dataOnlySubstitution): a plain duplicate, not drift. */
+  /** #1804: the copies differ only in data (dataOnlySubstitution): a plain duplicate, not drift.
+   *  GitLab #2157: set as well when they differ only in what an SVG drawing draws (`svgOnly`). */
   dataOnly?: boolean;
+  svgOnly?: boolean;
 }
 
 // GitLab #2151: the one step every differing token passes through before it reaches evidence, which
@@ -926,6 +954,60 @@ function payloadLosesMember(a: FnTokens, shapeA: CallShape, subA: Set<number>, b
   return false;
 }
 
+// GitLab #2146 (operator ruling 2026-12-11): the target's own tenant key, read from its schema
+// (prismaTenantKeys, src/prisma-schema-parse.ts) and never added to the shared vocabularies, names
+// scope for that target. A payload that carries it is not explained when a member naming it differs
+// between the copies: present in one copy's swapped-call arguments and not the other's, or with other
+// text (`emailAccountId` against `emailAccountId: other`). A member both copies carry alike is no
+// evidence, which spares inbox-zero's redis lock helpers that both key by it.
+//
+// A differing member is no evidence either when the key it names is a parameter of its own copy that
+// the other copy does not bind at all: the copies take different inputs, and the one without the key
+// never had a value to pass. That spares inbox-zero's moveThreadToFolder(threadId, ownerEmail,
+// folderId) against bulkArchiveFromSenders(fromEmails, ownerEmail, emailAccountId), two different
+// mailbox operations. A copy that still receives the key and no longer passes it is drift.
+function tenantKeyMemberDiffers(a: FnTokens, shapeA: CallShape, subA: Set<number>, b: FnTokens, shapeB: CallShape, subB: Set<number>, keys: ReadonlySet<string>): boolean {
+  if (keys.size === 0) return false;
+  const membersA = tenantKeyMembers(a, shapeA, subA, keys);
+  const membersB = tenantKeyMembers(b, shapeB, subB, keys);
+  const ownInput = (fn: FnTokens, other: FnTokens, names: string[]): boolean => {
+    const params = new Set<string>();
+    for (let i = fn.params[0]; i < fn.params[1]; i++) if (fn.norm[i] === "ID" && !(fn.marks[i]! & TYPE_SYNTAX)) params.add(fn.raw[i]!);
+    return names.every((name) => params.has(name) && !other.locals.has(name));
+  };
+  const unmatched = (from: { text: string; names: string[] }[], against: { text: string }[]): { text: string; names: string[] }[] => {
+    const left = against.map((m) => m.text);
+    return from.filter((m) => {
+      const at = left.indexOf(m.text);
+      if (at >= 0) left.splice(at, 1);
+      return at < 0;
+    });
+  };
+  return unmatched(membersA, membersB).some((m) => !ownInput(a, b, m.names)) || unmatched(membersB, membersA).some((m) => !ownInput(b, a, m.names));
+}
+
+// Each member (the tokens between the commas of its own bracket) of a swapped call's arguments that
+// names a tenant key, as an identifier or a word of a string, with the keys it names.
+function tenantKeyMembers(fn: FnTokens, shape: CallShape, subs: Set<number>, keys: ReadonlySet<string>): { text: string; names: string[] }[] {
+  const named = (i: number): string[] =>
+    fn.norm[i] === "ID" ? (keys.has(fn.raw[i]!) ? [fn.raw[i]!] : []) : fn.norm[i] === "LIT" ? stripQuotes(fn.raw[i]!).split(/[^\p{L}\p{N}_$]+/u).filter((w) => keys.has(w)) : [];
+  const members = new Map<number, { text: string; names: string[] }>();
+  for (let i = 0; i < fn.raw.length; i++) {
+    const names = named(i);
+    if (names.length === 0 || fn.marks[i]! & TYPE_SYNTAX || !inSwappedArgs(fn, shape, subs, i, true)) continue;
+    const level = shape.enclosing[i]!;
+    const ends = (k: number): boolean => shape.enclosing[k] === level && /^[,)\]}]/.test(fn.raw[k]!);
+    let from = i;
+    while (from - 1 > level && !ends(from - 1)) from--;
+    let to = i + 1;
+    while (to < fn.raw.length && !ends(to)) to++;
+    const member = members.get(from) ?? { text: fn.raw.slice(from, to).filter((_, k) => !(fn.marks[from + k]! & TYPE_SYNTAX)).join(TOKEN_SEP), names: [] };
+    member.names.push(...names);
+    members.set(from, member);
+  }
+  return [...members.values()];
+}
+
 // #1400 / #1402: a flagged pair is PARAMETERISATION, not drift, when every difference between the
 // two functions is explained by one of two measured families and nothing else differs:
 //
@@ -957,7 +1039,7 @@ function payloadLosesMember(a: FnTokens, shapeA: CallShape, subA: Set<number>, b
 // filters (`.eq("org_id", orgId)` -> `.limit(1)`, M4-P-DIV-FILTER-SWAPPED) are outside that by
 // construction, and a copy that ALSO added, removed or reordered a statement still fires
 // (M4-P-DIV-STATEMENT-ADDED). A guard whose name the vocabulary does not know is the residual gap.
-function explainedVariation(a: FnTokens, b: FnTokens, pairs: [number, number][]): boolean {
+function explainedVariation(a: FnTokens, b: FnTokens, pairs: [number, number][], ctx: CompareContext): boolean {
   const shapeA = callShape(a);
   const shapeB = callShape(b);
   const subA = new Set<number>(); // `(` of each call whose target differs
@@ -973,9 +1055,10 @@ function explainedVariation(a: FnTokens, b: FnTokens, pairs: [number, number][])
   }
   // Only the substituted call's own argument list counts, reached through call parentheses — and,
   // when neither side's literals name scope (#1444) and neither literal is the other minus members
-  // (GitLab #1806), through the object/array literals passed to it. A callback body always stays
-  // compared.
-  const objectsExplained = !carriesScope(a, shapeA, subA) && !carriesScope(b, shapeB, subB) && !payloadLosesMember(a, shapeA, subA, b, shapeB, subB, pairs);
+  // (GitLab #1806), through the object/array literals passed to it, and no member naming the
+  // target's own tenant key differs between them (GitLab #2146). A callback body always stays compared.
+  const objectsExplained =
+    !carriesScope(a, shapeA, subA) && !carriesScope(b, shapeB, subB) && !payloadLosesMember(a, shapeA, subA, b, shapeB, subB, pairs) && !tenantKeyMemberDiffers(a, shapeA, subA, b, shapeB, subB, ctx.tenantKeys);
   const inSubstitutedArgs = (fn: FnTokens, shape: CallShape, subs: Set<number>, i: number): boolean => inSwappedArgs(fn, shape, subs, i, objectsExplained);
 
   const fwd = new Map<string, string>();
@@ -1116,6 +1199,20 @@ interface ExactClone {
   firstFile: { name: string; start: number; end: number };
   secondFile: { name: string; start: number; end: number };
 }
+
+interface DivergedCloneOptions {
+  /** jscpd's report over the same tree (#1804). */
+  exactClones?: readonly ExactClone[];
+  /** GitLab #2146: the target's own tenant key(s), read from its schema (prismaTenantKeys). */
+  tenantKeys?: readonly string[];
+}
+
+/** What one run of a pass knows about its target, the same for every pair it compares. */
+interface CompareContext {
+  tenantKeys: ReadonlySet<string>;
+}
+
+const compareContext = (opts: DivergedCloneOptions): CompareContext => ({ tenantKeys: new Set(opts.tenantKeys ?? []) });
 
 const COMPARISON = new Set(["===", "!==", "==", "!=", "<", ">", "<=", ">="]);
 const SIMPLE_SUBSTITUTION = new Set([".", "?.", "(", ")", ",", "[", "]"]);
@@ -1378,10 +1475,43 @@ function templateOnlyParameter(fn: FnTokens, gap: number[], templates: TextUnit[
   return true;
 }
 
-function compare(a: FnTokens, b: FnTokens): Divergence | null {
+// GitLab #2157 (operator ruling 2026-12-11): two drawings made with one SVG vocabulary are not a
+// check that drifted. A pair is reported as duplicated markup, not drift, when every token that
+// differs (an aligned token with other text, or one the alignment leaves unmatched) sits inside an
+// intrinsic `<svg>` element on its own side and outside its code (SVG_CODE): the elements drawn,
+// intrinsic or a component, their attribute names and static values, and the text rendered. The
+// declaration names are the pair's identity. A difference anywhere else, type syntax included, keeps
+// the pair compared, so a changed event handler, condition, computed value or an attribute outside the
+// drawing still fires. Measured as carbon @ 92e19c04's GetMethod/WipInflow pair (illustrations.tsx).
+// Residual: a handler that moved, unchanged, from one drawn element to another aligns as identical.
+function svgDrawingOnly(a: FnTokens, b: FnTokens, pairs: [number, number][]): boolean {
+  const drawn = (fn: FnTokens, i: number): boolean => (fn.marks[i]! & (SVG_DRAWING | SVG_CODE)) === SVG_DRAWING;
+  const isName = (fn: FnTokens, i: number): boolean => fn.raw[i] === fn.name && fn.raw[i - 1] !== "." && fn.raw[i - 1] !== "?.";
+  const matchedA = new Uint8Array(a.raw.length);
+  const matchedB = new Uint8Array(b.raw.length);
+  let differs = false;
+  for (const [i, j] of pairs) {
+    matchedA[i] = 1;
+    matchedB[j] = 1;
+    if (a.raw[i] === b.raw[j] || (isName(a, i) && isName(b, j))) continue;
+    if (!drawn(a, i) || !drawn(b, j)) return false;
+    differs = true;
+  }
+  for (const [fn, matched] of [[a, matchedA], [b, matchedB]] as const) {
+    for (let i = 0; i < fn.raw.length; i++) {
+      if (matched[i]) continue;
+      if (!drawn(fn, i)) return false;
+      differs = true;
+    }
+  }
+  return differs;
+}
+
+function compare(a: FnTokens, b: FnTokens, ctx: CompareContext): Divergence | null {
   if (isNested(a, b)) return null;
   if (a.rawJoined === b.rawJoined) return null; // Type-1 exact — jscpd's job
   let divergence: Divergence | null;
+  let pairs: [number, number][];
   if (a.normJoined === b.normJoined) {
     // GitLab #2178: one structure, but two regexes that share little are not one shape (`return
     // /…/.test(input)` over two unrelated patterns). Scored by the weighted LCS, not position by
@@ -1389,14 +1519,17 @@ function compare(a: FnTokens, b: FnTokens): Divergence | null {
     if ((a.regexes || b.regexes) && (2 * weightedLcsLength(a, b)) / (a.mass + b.mass) < MIN_SIMILARITY) return null;
     const diffs = alignedDivergence(a, b);
     if (!diffs) return null; // consistent Type-2 rename, skip
-    divergence = explainedVariation(a, b, a.norm.map((_, i) => [i, i])) ? null : { a, b, diffs };
+    pairs = a.norm.map((_, i) => [i, i]);
+    divergence = explainedVariation(a, b, pairs, ctx) ? null : { a, b, diffs };
   } else {
     if (Math.min(a.mass, b.mass) / Math.max(a.mass, b.mass) < MIN_LENGTH_RATIO) return null;
     const similarity = (2 * weightedLcsLength(a, b)) / (a.mass + b.mass);
     if (similarity < MIN_SIMILARITY) return null;
-    divergence = explainedVariation(a, b, lcsAlignment(a.norm, b.norm)) ? null : { a, b, similarity };
+    pairs = lcsAlignment(a.norm, b.norm);
+    divergence = explainedVariation(a, b, pairs, ctx) ? null : { a, b, similarity };
   }
   if (divergence && dataOnlySubstitution(a, b)) divergence.dataOnly = true;
+  else if (divergence && svgDrawingOnly(a, b, pairs)) divergence.dataOnly = divergence.svgOnly = true;
   return divergence;
 }
 
@@ -1490,14 +1623,15 @@ function familyFinding(fam: Family, i: number): Finding {
 // repo-wide, by design (#360). For whole-repo coverage, see wholeRepoDivergedCloneFindings (#809).
 // `exactClones` is jscpd's report over the same tree (#1804): a data-only pair it already reports is
 // left to it.
-export function divergedCloneFindings(files: SecurityPathFile[], opts: { exactClones?: readonly ExactClone[] } = {}): Finding[] {
+export function divergedCloneFindings(files: SecurityPathFile[], opts: DivergedCloneOptions = {}): Finding[] {
   const fns = files.flatMap(functionsOf);
+  const ctx = compareContext(opts);
   const divergences: Divergence[] = [];
   for (let i = 0; i < fns.length; i++) {
     for (let j = i + 1; j < fns.length; j++) {
       const a = fns[i]!;
       const b = fns[j]!;
-      const d = compare(a, b);
+      const d = compare(a, b, ctx);
       if (d) divergences.push(d);
     }
   }
@@ -1520,8 +1654,13 @@ function duplicateFindings(divergences: Divergence[], exactClones: readonly Exac
   return buildFamilies(divergences.filter((d) => d.dataOnly && !reported(d))).map((fam, i) => duplicateFamilyFinding(fam, i, idPrefix, securityPass));
 }
 
+const DATA_ONLY_REASON = "The detector verified that their token structure is identical with type syntax erased, apart from template literals whose ${…} substitutions differ in number or shape and at most one extra parameter on one side that is read only inside such a template, that every number, regular expression, operator and keyword is the same, that renamed names map one-to-one with no scope or check name renamed in a check position, and that each differing string or template is message text, route text, a wholly replaced local lookup table or an entity word the pair's own renames corroborate, sitting in no query filter, guard, comparison or scope-keyed position and with the same digits, and that no differing route is the other copy's route with a substituted part that scoped it removed. That makes it a plain duplicate rather than a diverged check (GitLab #1804 ruling, 2026-11-10). Scope names are recognised by vocabulary, so a name outside it is not.";
+// GitLab #2157: the client-legible reason a pair of drawings is not reported as a diverged clone.
+const SVG_DRAWING_REASON = "The detector verified that everything outside an <svg> element is identical between them, and that every difference inside it is the elements drawn, their attribute names, a static attribute value (a number, a string or a constant) or the text rendered, with no event handler, link, ref, spread attribute, condition or computed value among the differences. Two drawings made from the same element vocabulary are presentation, not a check that drifted, so they are reported as duplicated markup rather than a diverged clone (GitLab #2157 ruling, 2026-12-11).";
+
 function duplicateFamilyFinding(fam: Family, i: number, idPrefix: string, securityPass: boolean): Finding {
   const members = [...fam.members].sort((a, b) => a.path.localeCompare(b.path) || a.startLine - b.startLine);
+  const svg = fam.divergences.every((d) => d.svgOnly);
   const loc = (f: FnTokens): string => `${f.path}:${f.startLine}-${f.endLine}`;
   const lines = Math.max(...members.map((f) => f.endLine - f.startLine + 1));
   const securityPath = securityPass && members.some((f) => touchesSecurityPath(f.path));
@@ -1533,15 +1672,15 @@ function duplicateFamilyFinding(fam: Family, i: number, idPrefix: string, securi
     id: `${idPrefix}-${String(i + 1).padStart(2, "0")}`,
     title:
       members.length === 2
-        ? `Duplicated code differing only in data: ${pairLabel(members[0]!, members[1]!)}`
-        : `Duplicated code differing only in data (${members.length} functions): ${members[0]!.name} et al.`,
+        ? `${svg ? "Duplicated SVG markup differing only in what it draws" : "Duplicated code differing only in data"}: ${pairLabel(members[0]!, members[1]!)}`
+        : `${svg ? "Duplicated SVG markup differing only in what it draws" : "Duplicated code differing only in data"} (${members.length} functions): ${members[0]!.name} et al.`,
     severity,
     category: "Maintainability",
     taxonomy: "M4 — Duplication",
     location: members.slice(0, MAX_MEMBERS_SHOWN).map(loc).join(" ↔ ") + overflow,
-    evidence: `${members.length} copies of one function (up to ${lines} lines each) differ only in data${shown}. The detector verified that their token structure is identical with type syntax erased, apart from template literals whose \${…} substitutions differ in number or shape and at most one extra parameter on one side that is read only inside such a template, that every number, regular expression, operator and keyword is the same, that renamed names map one-to-one with no scope or check name renamed in a check position, and that each differing string or template is message text, route text, a wholly replaced local lookup table or an entity word the pair's own renames corroborate, sitting in no query filter, guard, comparison or scope-keyed position and with the same digits, and that no differing route is the other copy's route with a substituted part that scoped it removed. That makes it a plain duplicate rather than a diverged check (GitLab #1804 ruling, 2026-11-10). Scope names are recognised by vocabulary, so a name outside it is not.`,
-    impact: `${members.length} copies of the same logic: a fix in one copy is a fix missed in the others.`,
-    fix: "Extract one function that takes the differing text, route or entity name as a parameter, and call it from each site.",
+    evidence: svg ? `${members.length} functions (up to ${lines} lines each) differ only in what an SVG drawing draws${shown}. ${SVG_DRAWING_REASON}` : `${members.length} copies of one function (up to ${lines} lines each) differ only in data${shown}. ${DATA_ONLY_REASON}${fam.divergences.some((d) => d.svgOnly) ? ` Some pairs in this family differ only in an SVG drawing instead: ${SVG_DRAWING_REASON}` : ""}`,
+    impact: svg ? `${members.length} drawings built from the same markup: a change to the shared layout or styling has to be made in each.` : `${members.length} copies of the same logic: a fix in one copy is a fix missed in the others.`,
+    fix: svg ? "If the drawings are meant to share a layout, extract one component that takes the differing labels and coordinates; if they are different illustrations, no change is needed." : "Extract one function that takes the differing text, route or entity name as a parameter, and call it from each site.",
     precisionTier: "high",
   });
 }
@@ -1644,8 +1783,9 @@ const MAX_WIDE_FUNCTIONS = 4000;
 //     pairs that could never reach MIN_SIMILARITY are never even enumerated, not just rejected —
 //     this changes nothing about which pairs fire (compare() is unchanged), only how many pairs
 //     the loop itself considers.
-export function wholeRepoDivergedCloneFindings(files: SecurityPathFile[], opts: { maxFunctions?: number; exactClones?: readonly ExactClone[] } = {}): Finding[] {
+export function wholeRepoDivergedCloneFindings(files: SecurityPathFile[], opts: DivergedCloneOptions & { maxFunctions?: number } = {}): Finding[] {
   const maxFunctions = opts.maxFunctions ?? MAX_WIDE_FUNCTIONS;
+  const ctx = compareContext(opts);
   const allFns = files.flatMap(functionsOf).sort((a, b) => a.path.localeCompare(b.path) || a.name.localeCompare(b.name));
   const capped = allFns.length > maxFunctions;
   const fns = capped ? allFns.slice(0, maxFunctions) : allFns;
@@ -1659,7 +1799,7 @@ export function wholeRepoDivergedCloneFindings(files: SecurityPathFile[], opts: 
       // Sorted ascending by token count, and a mass is never below it: nothing further can reach
       // MIN_LENGTH_RATIO, and nothing further has a's structure (GitLab #2178).
       if (b.norm.length > a.mass / MIN_LENGTH_RATIO) break;
-      const d = compare(a, b);
+      const d = compare(a, b, ctx);
       if (d) divergences.push(d);
     }
   }

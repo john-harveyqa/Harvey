@@ -137,3 +137,31 @@ export function parsePrismaSchema(schema: string): PrismaColumn[] {
   emitBlockColumns(clean, TYPE_START, enums, out);
   return out;
 }
+
+// GitLab #2146: a target's own tenant key, read from its Prisma schema for the M4 diverged-clone pass
+// (src/diverged-clones.ts, tenantKeyMemberDiffers). It is the relation key the most models hang off:
+// the scalar field named by a single-field `@relation(fields: [<key>], …)`, counted once per model
+// that declares it, when at least MIN_TENANT_KEY_MODELS models do. Every key tied at the top is
+// returned. Measured on the pinned corpus (2026-12-11): inbox-zero `emailAccountId` (35 models),
+// documenso and ghostfolio `userId`, boxyhq `userId` and `teamId`. `texts` is every `.prisma` file
+// of the target, so a schema split over several files is read whole.
+const MIN_TENANT_KEY_MODELS = 3;
+const RELATION_FIELDS = /@relation\([^)]*\bfields:\s*\[\s*(\w+)\s*\]/;
+
+export function prismaTenantKeys(texts: readonly string[]): string[] {
+  const clean = stripLineComments(texts.join("\n"));
+  const models = new Map<string, Set<string>>();
+  MODEL_START.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = MODEL_START.exec(clean))) {
+    const block = readBalancedBraces(clean, clean.indexOf("{", m.index));
+    if (!block) break;
+    MODEL_START.lastIndex = block.end + 1;
+    for (const line of block.body.split("\n")) {
+      const key = RELATION_FIELDS.exec(line)?.[1];
+      if (key) models.set(key, (models.get(key) ?? new Set()).add(m[1]!));
+    }
+  }
+  const top = Math.max(0, ...[...models.values()].map((carriers) => carriers.size));
+  return top < MIN_TENANT_KEY_MODELS ? [] : [...models].filter(([, carriers]) => carriers.size === top).map(([key]) => key).sort();
+}

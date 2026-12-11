@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parsePrismaSchema } from "./prisma-schema-parse.js";
+import { parsePrismaSchema, prismaTenantKeys } from "./prisma-schema-parse.js";
 
 describe("parsePrismaSchema (#758) — schema.prisma model/field extraction, CLI-independent", () => {
   it("extracts scalar fields from a model, using the model name as the table name", () => {
@@ -167,5 +167,37 @@ describe("parsePrismaSchema (#758) — schema.prisma model/field extraction, CLI
     const columns = parsePrismaSchema(schema);
     expect(columns.filter((c) => c.table_name === "Account")).toHaveLength(2);
     expect(columns.filter((c) => c.table_name === "Session")).toHaveLength(2);
+  });
+});
+
+// GitLab #2146: the diverged-clone pass reads a target's own tenant key from its schema.
+describe("prismaTenantKeys (GitLab #2146) — the relation key the most models hang off", () => {
+  const owned = (model: string, key: string, parent: string) => `
+model ${model} {
+  id String @id
+  ${key} String
+  ${parent.toLowerCase()} ${parent} @relation(fields: [${key}], references: [id], onDelete: Cascade)
+}`;
+  const accountSchema = ["Rule", "Label", "Digest"].map((m) => owned(m, "emailAccountId", "EmailAccount")).join("\n") + owned("Premium", "userId", "User");
+
+  it("names the key three or more models carry (inbox-zero's emailAccountId)", () => {
+    expect(prismaTenantKeys([accountSchema])).toEqual(["emailAccountId"]);
+  });
+
+  it("reads a schema split over several files whole", () => {
+    expect(prismaTenantKeys(["Rule", "Label", "Digest"].map((m) => owned(m, "emailAccountId", "EmailAccount")))).toEqual(["emailAccountId"]);
+  });
+
+  it("returns every key tied at the top, and none below three models", () => {
+    const tied = ["A", "B", "C"].flatMap((m) => [owned(`${m}Team`, "teamId", "Team"), owned(`${m}User`, "userId", "User")]).join("\n");
+    expect(prismaTenantKeys([tied])).toEqual(["teamId", "userId"]);
+    expect(prismaTenantKeys([owned("Rule", "emailAccountId", "EmailAccount") + owned("Label", "emailAccountId", "EmailAccount")])).toEqual([]);
+  });
+
+  it("counts a model once however many relations it holds on the key, and ignores commented-out ones", () => {
+    const twice = `model Rule {\n  emailAccountId String\n  a EmailAccount @relation("a", fields: [emailAccountId], references: [id])\n  b EmailAccount @relation("b", fields: [emailAccountId], references: [id])\n}`;
+    const commented = ["Label", "Digest"].map((m) => owned(m, "emailAccountId", "EmailAccount").replace("  emailaccount", "  // emailaccount")).join("\n");
+    expect(prismaTenantKeys([twice, owned("Label", "emailAccountId", "EmailAccount")])).toEqual([]);
+    expect(prismaTenantKeys([owned("Rule", "emailAccountId", "EmailAccount"), commented])).toEqual([]);
   });
 });

@@ -1655,3 +1655,180 @@ export async function ${name}(db: Db, session: Session, id: string) {
     expect(finding!.evidence).not.toContain(EVIDENCE_PLACEHOLDER);
   });
 });
+
+// GitLab #2157 (operator ruling 2026-12-11): two drawings built from one SVG vocabulary differ in what
+// they draw, not in a check. The shape is carbon @ 92e19c04 docs/components/editorial/illustrations.tsx
+// GetMethod/WipInflow, rewritten: boxes, arrows and captions placed and labelled differently.
+describe("SVG drawings that differ only in what they draw are duplicated markup, not drift (GitLab #2157)", () => {
+  const recipe = (name = "RecipeCopy", params = "") => `
+function ${name}(${params}) {
+  return (
+    <svg viewBox="0 0 720 150" className="w-full h-auto" role="img" aria-label="Recipe copies down into the order">
+      <Box x={40} y={40} w={190} h={66} label="Template" sub="master recipe" />
+      <Box x={490} y={40} w={190} h={66} label="Order" sub="working copy" accent />
+      {/* copy down */}
+      <Arrow x1={232} y1={62} x2={488} y2={62} />
+      <text x={360} y={52} textAnchor="middle" fontSize="12" fontWeight={600} fill={BRAND_INK} fontFamily="var(--font-mono)">
+        Copy recipe
+      </text>
+      <g stroke={INK_45} strokeWidth={1.4} fill="none">
+        <line x1={488} y1={92} x2={238} y2={92} strokeDasharray="5 4" />
+        <path d="M 248 87 L 238 92 L 248 97" strokeLinecap="round" strokeLinejoin="round" />
+      </g>
+      <text x={360} y={108} textAnchor="middle" fontSize="11" fill={INK_45}>
+        send a proven change back
+      </text>
+    </svg>
+  );
+}
+`;
+  const inflow = (name = "CostInflow", params = "") => `
+function ${name}(${params}) {
+  return (
+    <svg viewBox="0 0 720 180" className="w-full h-auto" role="img" aria-label="Two streams feed the cost of an order">
+      <Box x={24} y={22} w={216} h={52} label="Material" sub="issued from stock" />
+      <Box x={24} y={106} w={216} h={52} label="Labour" sub="time on the floor" />
+      {/* both streams feed the order */}
+      <Arrow x1={240} y1={48} x2={426} y2={80} />
+      <Arrow x1={240} y1={132} x2={426} y2={98} />
+      <text x={336} y={58} textAnchor="middle" fontSize="10.5" fill={INK_45}>
+        cost out of stock
+      </text>
+      <text x={336} y={126} textAnchor="middle" fontSize="10.5" fill={INK_45}>
+        hours at the rate
+      </text>
+      <Box x={428} y={56} w={244} h={66} label="Order cost" sub="a ledger balance" accent />
+      <text x={550} y={140} textAnchor="middle" fontSize="11" fill={INK_60}>
+        cleared when the order closes
+      </text>
+    </svg>
+  );
+}
+`;
+  const PATH = "docs/components/illustrations.tsx";
+  const rows = (source: string) => wholeRepoDivergedCloneFindings([{ path: PATH, source }]).map((f) => [f.id, f.taxonomy]);
+  const DRIFT = [["M4-DIVW-01", M4_DIVERGED_WIDE_TAXONOMY]];
+
+  it("reports two drawings that differ only in boxes, coordinates and captions as duplicated markup with its reason", () => {
+    const findings = wholeRepoDivergedCloneFindings([{ path: PATH, source: recipe() + inflow() }]);
+    expect(findings.map((f) => [f.id, f.taxonomy])).toEqual([["M4-DUPDW-01", "M4 — Duplication"]]);
+    expect(findings[0]!.title).toBe(`Duplicated SVG markup differing only in what it draws: ${PATH}::RecipeCopy ↔ ::CostInflow`);
+    expect(findings[0]!.evidence).toContain("every difference inside it is the elements drawn");
+    expect(findings[0]!.evidence).toContain("GitLab #2157 ruling, 2026-12-11");
+  });
+
+  it.each([
+    ["an event handler", recipe().replace("<g stroke", "<g onClick={openRecipe} stroke") + inflow().replace('label="Labour"', 'label="Labour" onClick={openCost}')],
+    ["a condition", recipe().replace("<line x1", "{dashed && <line x1").replace('strokeDasharray="5 4" />', 'strokeDasharray="5 4" />}') + inflow()],
+    ["an attribute outside the drawing", `${recipe().replace("<svg ", '<figure className="card wide"><svg ').replace("</svg>", "</svg></figure>")}${inflow().replace("<svg ", '<figure className="card narrow"><svg ').replace("</svg>", "</svg></figure>")}`],
+    ["a computed coordinate", recipe().replace("x={40}", "x={offset + 40}") + inflow()],
+    ["a value the function binds", recipe("RecipeCopy", "{ title, caption }").replace('label="Template"', "label={title}") + inflow("CostInflow", "{ title, caption }").replace('label="Material"', "label={caption}")],
+  ])("still reports a pair of drawings that also differs in %s as drift", (_shape, source) => {
+    expect(rows(source)).toEqual(DRIFT);
+  });
+
+  // The rule is judged per pair: a run holding drawings and a drifted config builder keeps each verdict,
+  // in either order.
+  it("keeps each pair's verdict when drawings and a drifted builder share one run, in either order", () => {
+    const builder = (name: string, maxRows: number) => `
+export function ${name}(rows: string[], format: string): Record<string, unknown> {
+  const config = { rows, format, delimiter: ",", maxRows: ${maxRows} };
+  if (rows.length === 0) {
+    throw new Error("no rows to export");
+  }
+  return config;
+}
+`;
+    const files = [
+      { path: PATH, source: recipe() + inflow() },
+      { path: "lib/export/csv.ts", source: builder("buildExportConfig", 500) },
+      { path: "lib/reports/xlsx.ts", source: builder("buildExportConfig", 2000) },
+    ];
+    for (const order of [files, [...files].reverse()]) {
+      const findings = wholeRepoDivergedCloneFindings(order);
+      expect(findings.map((f) => [f.taxonomy, f.title.startsWith("Duplicated SVG markup")])).toEqual([[M4_DIVERGED_WIDE_TAXONOMY, false], ["M4 — Duplication", true]]);
+      expect(findings[0]!.location).toContain("lib/export/csv.ts");
+    }
+  });
+
+  it("spares the drawings in the security-path pass too, which reports them as a duplicate", () => {
+    const findings = divergedCloneFindings([{ path: "app/auth/illustrations.tsx", source: recipe() + inflow() }]);
+    expect(findings.map((f) => [f.id, f.taxonomy])).toEqual([["M4-DUPD-01", "M4 — Duplication"]]);
+  });
+});
+
+// GitLab #2146 (operator ruling 2026-12-11): the target's own tenant key, read from its schema, names
+// scope for that target, and a payload is compared when a member naming it differs between the copies.
+// The rows are the issue's probes in the `read()` shell of "object literals passed to a swapped call".
+describe("a target's own tenant key names scope in a swapped call's payload (GitLab #2146)", () => {
+  const file = (source: string): SecurityPathFile => ({ path: "lib/auth/handlers.ts", source });
+  const read = (name: string, call: string): string => `
+export async function ${name}(req: Request, session: Session, id: string, t: string) {
+  const user = await requireSession(req);
+  const doc = await ${call};
+  if (!doc) throw new HttpError("invoice not found", 404);
+  return { doc, viewer: user.email, at: Date.now() };
+}`;
+  // inbox-zero @ 2b78f2b3 apps/web/utils/email/microsoft.ts: a method that passes its caller's arguments on.
+  const op = (name: string, params: string, call: string, payload: string): string => `
+class OutlookProvider {
+  async ${name}(${params}): Promise<void> {
+    await ${call}({
+      client: this.client,
+      ${payload}
+      logger: this.logger,
+    });
+  }
+}`;
+  const KEY = { tenantKeys: ["emailAccountId"] };
+  const ids = (source: string, opts: { tenantKeys?: string[] } = {}): string[] => divergedCloneFindings([file(source)], opts).map((f) => f.id);
+  const R4 = read("readA", "mail.archiveThread({ threadId: id, ownerEmail: t })") + read("readB", "mail.moveMessages({ senders: id, ownerEmail: t, emailAccountId })");
+  const MAILBOX_OPS =
+    op("moveThreadToFolder", "threadId: string, ownerEmail: string, folderId: string", "archiveThread", 'threadId,\n      ownerEmail,\n      actionSource: "automation",\n      folderId,') +
+    op("bulkArchiveFromSenders", "fromEmails: string[], ownerEmail: string, emailAccountId: string", "moveMessagesForSenders", 'senders: fromEmails,\n      destinationId: "archive",\n      action: "archive",\n      ownerEmail,\n      emailAccountId,');
+
+  it("reports R4 for a target whose own tenant key is emailAccountId", () => {
+    expect(ids(R4, KEY)).toEqual(["M4-DIV-01"]);
+  });
+
+  it("reads the key from the target: R4 stays spared with no key, or with another target's key", () => {
+    expect(ids(R4)).toEqual([]);
+    expect(ids(R4, { tenantKeys: ["workspaceRef"] })).toEqual([]);
+  });
+
+  it.each([
+    ["a member whose value differs", read("readA", "mail.archiveThread({ threadId: id, emailAccountId: t })") + read("readB", "mail.moveMessages({ senders: id, emailAccountId: id })")],
+    [
+      "a copy that still receives the key and no longer passes it",
+      op("archiveForAccount", "threadId: string, ownerEmail: string, emailAccountId: string", "archiveThread", 'threadId,\n      ownerEmail,\n      actionSource: "automation",\n      emailAccountId,') +
+        op("trashForAccount", "fromEmails: string[], ownerEmail: string, emailAccountId: string", "moveMessagesForSenders", 'senders: fromEmails,\n      destinationId: "archive",\n      action: "archive",\n      ownerEmail,'),
+    ],
+  ])("reports %s, and only with the target's key", (_shape, source) => {
+    expect(ids(source, KEY)).toEqual(["M4-DIV-01"]);
+    expect(ids(source)).toEqual([]);
+  });
+
+  it("spares a payload member both copies carry alike (inbox-zero's redis lock helpers)", () => {
+    const source = read("readA", "locks.markProcessed({ key: lockKey({ emailAccountId: t, id }), token: id, status: 1 })") + read("readB", "locks.clear({ key: lockKey({ emailAccountId: t, id }), token: id, ttl: 2 })");
+    expect(ids(source, KEY)).toEqual([]);
+  });
+
+  it("spares two operations where only one takes the key as its own parameter (inbox-zero microsoft.ts)", () => {
+    expect(ids(MAILBOX_OPS, KEY)).toEqual([]);
+  });
+
+  it("keeps each pair's verdict when R4 and the mailbox operations share one run, in either order", () => {
+    for (const source of [R4 + MAILBOX_OPS, MAILBOX_OPS + R4]) {
+      const findings = divergedCloneFindings([file(source)], KEY);
+      expect(findings.map((f) => f.title)).toEqual(["Diverged security-path clones: lib/auth/handlers.ts::readA ↔ ::readB"]);
+    }
+  });
+
+  // R1, R3b and R5 are not ruled on (2026-12-11): they stay spared under the target's key too.
+  it.each([
+    ["R1", read("readA", 'supabase.from("invoices").insert({ id, total: 1, orgRef: t })') + read("readB", 'supabase.from("invoices").upsert({ id, total: 1, onConflict: "id" })')],
+    ["R3b", read("readA", 'supabase.from("invoices").insert({ id, total: 1 }, { scope })') + read("readB", 'supabase.from("invoices").upsert({ id, total: 1 })')],
+  ])("leaves %s spared", (_row, source) => {
+    expect(ids(source, KEY)).toEqual([]);
+  });
+});

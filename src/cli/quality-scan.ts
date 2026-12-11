@@ -42,6 +42,7 @@ import { literalGlob, productSourceInventoryForScope, productSourceInventoryForT
 import { fileURLToPath } from "node:url";
 import { divergedCloneFindings, divergedScopeFinding, type SecurityPathFile, wholeRepoDivergedCloneFindings } from "../diverged-clones.js";
 import type { Finding } from "../findings.js";
+import { prismaTenantKeys } from "../prisma-schema-parse.js";
 import { discoverTargets } from "../pentest/targets.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
 import { cloneSourceIn, jscpdFailureReason, jscpdOperatorLine, runJscpd as runJscpdLive, type JscpdRun } from "../scan/duplication.js";
@@ -949,12 +950,17 @@ function readSource(dir: string, relPath: string): string | undefined {
   }
 }
 
-function securityPathFiles(dir: string, rel = "", observed?: Set<string>, walked: WalkedFolders = new WalkedFolders(join(dir, rel))): SecurityPathFile[] {
+// GitLab #2146: the same walk keeps the text of every Prisma schema file (`prismaSchemas`), which is
+// where the diverged pass reads the target's own tenant key (prismaTenantKeys).
+function securityPathFiles(dir: string, rel = "", observed?: Set<string>, walked: WalkedFolders = new WalkedFolders(join(dir, rel)), prismaSchemas?: string[]): SecurityPathFile[] {
   const files: SecurityPathFile[] = [];
   for (const entry of listFolder(dir, rel)) {
     const relPath = rel ? `${rel}/${entry.name}` : entry.name;
     if (entry.isDirectory) {
-      if (!excludedProductPath(relPath) && walked.enter(entry)) files.push(...securityPathFiles(dir, relPath, observed, walked));
+      if (!excludedProductPath(relPath) && walked.enter(entry)) files.push(...securityPathFiles(dir, relPath, observed, walked, prismaSchemas));
+    } else if (prismaSchemas && !excludedProductPath(relPath) && entry.name.endsWith(".prisma")) {
+      const schema = readSource(dir, relPath);
+      if (schema !== undefined) prismaSchemas.push(schema);
     } else if (!excludedProductPath(relPath) && SOURCE_EXT.test(entry.name) && !SKIP_FILE.test(entry.name)) {
       observed?.add(relPath);
       const source = readSource(dir, relPath);
@@ -1154,7 +1160,9 @@ const deepestScopes = [...scopes].sort((left, right) => right.length - left.leng
 // 457-R2-1: read every eligible source file before knip runs, so the files this process may not read are known to the
 // framework-detection walk below and it leaves them out instead of throwing.
 const observedProductSources = new Set<string>();
-const narrowFiles = securityPathFiles(targetDir, "", observedProductSources);
+const prismaSchemas: string[] = [];
+const narrowFiles = securityPathFiles(targetDir, "", observedProductSources, undefined, prismaSchemas);
+const tenantKeys = prismaTenantKeys(prismaSchemas);
 for (const run of knipRuns) {
   const label = run.covered.map(scopeLabel).join(", ");
   // Descendants project the already-built target inventory; rediscovering their ancestor would
@@ -1304,7 +1312,7 @@ const jscpdReport = mergeJscpdReports(jscpdReports);
 // #360/#399: the Type-3 near-miss layer jscpd structurally cannot provide — diverged copies of
 // security checks. Scoped to securityPathFiles's admitted subset (touchesSecurityPath OR
 // touchesTenantSupabasePath). Its walk runs before the knip loop above (457-R2-1).
-const divergedFindings = divergedCloneFindings(narrowFiles, { exactClones: jscpdReport.duplicates });
+const divergedFindings = divergedCloneFindings(narrowFiles, { exactClones: jscpdReport.duplicates, tenantKeys });
 
 // #809: opt-in whole-codebase extension. Runs over the COMPLEMENT of narrowFiles — every other
 // eligible source file — so a security-path family is never reported twice (once High under
@@ -1313,7 +1321,7 @@ let wholeRepoDivergedFindings: Finding[] = [];
 if (wholeRepoDiverged) {
   const narrowPaths = new Set(narrowFiles.map((f) => f.path));
   const wideFiles = allSourceFiles(targetDir).filter((f) => !narrowPaths.has(f.path));
-  wholeRepoDivergedFindings = wholeRepoDivergedCloneFindings(wideFiles, { exactClones: jscpdReport.duplicates });
+  wholeRepoDivergedFindings = wholeRepoDivergedCloneFindings(wideFiles, { exactClones: jscpdReport.duplicates, tenantKeys });
 }
 
 // #1080: disclose the security-path-only scope of the pass above when nothing wider ran — suppressed
