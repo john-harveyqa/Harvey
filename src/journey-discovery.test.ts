@@ -538,7 +538,7 @@ describe("candidate journey discovery", () => {
     expect(unownedScopes(inventory)).toHaveLength(paths.length);
     expect(unownedScopes(inventory).some((scope) => scope.includes("the glob work budget ran out before every Vitest config was matched"))).toBe(true);
     expect(unownedScopes(inventory).some((scope) => scope.includes("no config claims it"))).toBe(false);
-  }, 60_000);
+  });
 
   it("makes no WebdriverIO suite from the bare webdriverio provider package, and keeps one with other WebdriverIO evidence", () => {
     const base = { packageManager: "npm@11.5.1", scripts: { "test:e2e": "vitest run" } };
