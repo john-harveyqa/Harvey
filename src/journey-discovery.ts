@@ -437,6 +437,9 @@ function configShape(shape: JourneyConfigFamilyDefinition["shape"], value: Stati
   return { projects: uniqueProjects, testRoots: sorted(testRoots), testPatterns: sorted(testPatterns) };
 }
 
+// Packages a Vitest Browser project names as its browser provider; each is also another framework's package.
+const VITEST_BROWSER_PROVIDER_PACKAGE: Readonly<Partial<Record<JourneyAdapterId, string>>> = { playwright: "playwright", webdriverio: "webdriverio" };
+
 function hasStaticVitestBrowser(value: StaticValue | undefined): boolean {
   const candidates = [value, ...array(value), ...array(at(value, "projects")), ...array(at(value, "test", "projects"))];
   return candidates.some((candidate) => record(at(candidate, "test", "browser")) !== undefined || record(at(candidate, "browser")) !== undefined);
@@ -968,6 +971,7 @@ export function discoverJourneyInventory(repoRoot: string): JourneyInventoryV1 {
 
   for (const workspace of packages) {
     const fallbacks: { adapter: JourneyAdapterDefinition; family: JourneyConfigFamilyDefinition; evidence: JourneyEvidence[]; shape: ConfigShape; candidates: string[] }[] = [];
+    const providerOnly: { adapter: JourneyAdapterDefinition; family: JourneyConfigFamilyDefinition; evidence: JourneyEvidence[]; candidates: string[]; providerPackage: string }[] = [];
     for (const adapter of JOURNEY_ADAPTER_REGISTRY) {
       if (suitePopulation.has(`${workspace.id}\0${adapter.id}`)) continue;
       const dependencyEvidence = adapterDependencyEvidence(root, workspace, adapter);
@@ -984,6 +988,16 @@ export function discoverJourneyInventory(repoRoot: string): JourneyInventoryV1 {
       ]);
       const shape = configShape(family.shape, undefined);
       const candidates = files.filter((file) => matchingProjectNames(file.path, workspace, adapter, workspace.dir, shape).length > 0).map((file) => file.path);
+      // A Vitest Browser project names a browser provider package (`playwright` or `webdriverio`), so that bare
+      // package beside a configured Vitest Browser suite is not evidence of its own framework. Operator ruling
+      // 2026-12-11 (GitLab #2786): no script-only suite is made from it. Its candidate files are placed after the
+      // other fallbacks resolve, so each ends in exactly one place.
+      const providerPackage = VITEST_BROWSER_PROVIDER_PACKAGE[adapter.id];
+      if (providerPackage && suitePopulation.has(`${workspace.id}\0vitest-browser`)
+        && dependencyEvidence.every((entry) => entry.pointer?.endsWith(`/${providerPackage}`))) {
+        providerOnly.push({ adapter, family, evidence, candidates, providerPackage });
+        continue;
+      }
       fallbacks.push({ adapter, family, evidence, shape, candidates });
     }
 
@@ -1009,6 +1023,29 @@ export function discoverJourneyInventory(repoRoot: string): JourneyInventoryV1 {
         scope: `${path} (matched by ${sorted(claimants.map((entry) => entry.adapter.framework)).join(", ")})`,
         provenance: sortedEvidence(claimants.flatMap((entry) => entry.evidence)),
         falsifier: "Add a config file for the framework that runs this test file, or give the file that framework's own suffix, then rerun discovery.",
+      });
+    }
+
+    const fallbackFiles = new Set(fallbacks.flatMap((entry) => entry.candidates));
+    const placed = new Set<string>();
+    for (const { adapter, family, evidence, candidates, providerPackage } of providerOnly) {
+      const mine = candidates.filter((path) => !placed.has(path));
+      for (const path of mine) placed.add(path);
+      // Which Vitest config runs a file would need its include and exclude patterns evaluated; they are not, so a
+      // file no configured Vitest Browser suite or fallback suite holds is disclosed rather than owned or guessed.
+      const unowned = mine.filter((path) => !configOwner.has(path) && !fallbackFiles.has(path));
+      const note = `the ${providerPackage} package is a Vitest Browser provider, not a ${adapter.framework} suite`;
+      for (const path of unowned) observations.push({
+        status: "not-assessed", subject: "tests", workspaceId: workspace.id, reason: "unowned-test-file",
+        populationCount: 1, unitsExamined: 0,
+        scope: `${path} (not assigned to any end-to-end suite; Vitest config include and exclude patterns are not evaluated; ${note})`,
+        provenance: evidence,
+        falsifier: "Add a config file for the end-to-end framework that runs this test file, or declare its own test-runner package (for example @playwright/test), then rerun discovery.",
+      });
+      if (mine.length > 0 && unowned.length === 0) observations.push({
+        status: "examined", subject: "tests", workspaceId: workspace.id, adapterId: adapter.id, configFamilyId: family.id,
+        unitsExamined: mine.length, provenance: evidence,
+        scope: `${workspace.dir} (no script-only suite: ${note}; every candidate test file belongs to another suite)`,
       });
     }
 
