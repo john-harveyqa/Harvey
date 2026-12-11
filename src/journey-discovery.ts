@@ -437,6 +437,60 @@ function configShape(shape: JourneyConfigFamilyDefinition["shape"], value: Stati
   return { projects: uniqueProjects, testRoots: sorted(testRoots), testPatterns: sorted(testPatterns) };
 }
 
+// Packages a Vitest Browser project names as its browser provider; each is also another framework's package.
+const VITEST_BROWSER_PROVIDER_PACKAGE: Readonly<Partial<Record<JourneyAdapterId, string>>> = { playwright: "playwright", webdriverio: "webdriverio" };
+const VITEST_CONFIG_PATH = /(^|\/)(vitest(\.[A-Za-z0-9_-]+)?\.config|vitest\.(projects|workspace)|vite(\.[A-Za-z0-9_-]+)?\.config)\.[cm]?[jt]s$/;
+const VITEST_DEFAULT_INCLUDE = /\.(test|spec)\.[cm]?[jt]sx?$/;
+
+interface VitestOwners { owners: { configPath: string; matches: (path: string) => boolean }[]; unreadable: string[] }
+
+function expandBraces(pattern: string): string[] {
+  const match = /\{([^{}]*)\}/.exec(pattern);
+  if (!match) return [pattern];
+  return match[1]!.split(",").flatMap((alternative) => expandBraces(pattern.slice(0, match.index) + alternative + pattern.slice(match.index + match[0].length)));
+}
+
+/**
+ * The non-browser Vitest configs and projects of one workspace, read statically, and the test files each runs.
+ * A config or project entry that cannot be read statically is listed as unreadable and matches nothing.
+ */
+function vitestOwnersFor(
+  workspace: WorkspaceInventoryPackage,
+  packages: readonly WorkspaceInventoryPackage[],
+  files: readonly { path: string; absolute: string }[],
+): VitestOwners {
+  const owners: VitestOwners["owners"] = [];
+  const unreadable: string[] = [];
+  for (const file of files) {
+    if (!VITEST_CONFIG_PATH.test(file.path) || workspaceForPath(file.path, packages).id !== workspace.id) continue;
+    let text: string;
+    try { text = readFileSync(file.absolute, "utf8"); }
+    catch { unreadable.push(file.path); continue; }
+    const parsed = CONFIG_GENERATED.test(file.path) || GENERATED_BANNER.test(text.slice(0, 512)) ? { status: "dynamic" as const } : parseStaticConfig(file.path, text);
+    if (parsed.status !== "static") { unreadable.push(file.path); continue; }
+    const dir = dirname(file.path);
+    const projects = [...array(at(parsed.value, "test", "projects")), ...array(at(parsed.value, "projects")), ...(Array.isArray(parsed.value) ? parsed.value : [])];
+    const entries: StaticValue[] = projects.length > 0 ? projects : parsed.value === undefined ? [] : [parsed.value];
+    if (entries.some((entry) => typeof entry === "string")) unreadable.push(file.path);
+    for (const entry of entries) {
+      const test = record(at(entry, "test"));
+      if (test === undefined || record(test.browser) !== undefined || record(at(entry, "browser")) !== undefined) continue;
+      const include = strings(test.include).flatMap(expandBraces).map(globPattern).filter((pattern): pattern is RegExp => pattern !== undefined);
+      const exclude = strings(test.exclude).flatMap(expandBraces).map(globPattern).filter((pattern): pattern is RegExp => pattern !== undefined);
+      owners.push({
+        configPath: file.path,
+        matches: (path) => {
+          if (!SOURCE_PATH.test(path) || (dir !== "." && !path.startsWith(`${dir}/`))) return false;
+          const relative = dir === "." ? path : path.slice(dir.length + 1);
+          if (exclude.some((pattern) => pattern.test(relative))) return false;
+          return include.length > 0 ? include.some((pattern) => pattern.test(relative)) : strings(test.include).length === 0 && VITEST_DEFAULT_INCLUDE.test(relative);
+        },
+      });
+    }
+  }
+  return { owners, unreadable };
+}
+
 function hasStaticVitestBrowser(value: StaticValue | undefined): boolean {
   const candidates = [value, ...array(value), ...array(at(value, "projects")), ...array(at(value, "test", "projects"))];
   return candidates.some((candidate) => record(at(candidate, "test", "browser")) !== undefined || record(at(candidate, "browser")) !== undefined);
@@ -968,6 +1022,7 @@ export function discoverJourneyInventory(repoRoot: string): JourneyInventoryV1 {
 
   for (const workspace of packages) {
     const fallbacks: { adapter: JourneyAdapterDefinition; family: JourneyConfigFamilyDefinition; evidence: JourneyEvidence[]; shape: ConfigShape; candidates: string[] }[] = [];
+    const providerOnly: { adapter: JourneyAdapterDefinition; family: JourneyConfigFamilyDefinition; evidence: JourneyEvidence[]; candidates: string[]; providerPackage: string }[] = [];
     for (const adapter of JOURNEY_ADAPTER_REGISTRY) {
       if (suitePopulation.has(`${workspace.id}\0${adapter.id}`)) continue;
       const dependencyEvidence = adapterDependencyEvidence(root, workspace, adapter);
@@ -984,24 +1039,14 @@ export function discoverJourneyInventory(repoRoot: string): JourneyInventoryV1 {
       ]);
       const shape = configShape(family.shape, undefined);
       const candidates = files.filter((file) => matchingProjectNames(file.path, workspace, adapter, workspace.dir, shape).length > 0).map((file) => file.path);
-      // A Vitest Browser project names `playwright` as its browser provider, so that bare package beside a
-      // configured Vitest Browser suite does not show a Playwright suite. Operator ruling 2026-12-11
-      // (GitLab #2786): no script-only suite is made from it; a file no config claims is disclosed as unowned.
-      if (adapter.id === "playwright" && suitePopulation.has(`${workspace.id}\0vitest-browser`)
-        && dependencyEvidence.every((entry) => entry.pointer?.endsWith("/playwright"))) {
-        const unclaimed = candidates.filter((path) => !configOwner.has(path));
-        if (unclaimed.length === 0) observations.push({
-          status: "examined", subject: "tests", workspaceId: workspace.id, adapterId: adapter.id, configFamilyId: family.id,
-          unitsExamined: candidates.length, provenance: evidence,
-          scope: `${workspace.dir} (no script-only suite: the playwright package is a Vitest Browser provider, not a Playwright suite)`,
-        });
-        for (const path of unclaimed) observations.push({
-          status: "not-assessed", subject: "tests", workspaceId: workspace.id, reason: "unowned-test-file",
-          populationCount: 1, unitsExamined: 0,
-          scope: `${path} (no config claims it, and the only Playwright evidence is a Vitest Browser provider package)`,
-          provenance: evidence,
-          falsifier: "Add a config file for the framework that runs this test file, or declare @playwright/test, then rerun discovery.",
-        });
+      // A Vitest Browser project names a browser provider package (`playwright` or `webdriverio`), so that
+      // bare package beside a configured Vitest Browser suite is not evidence of the provider's own
+      // framework. Operator ruling 2026-12-11 (GitLab #2786): no script-only suite is made from it. Its
+      // candidate files are placed after the other fallbacks resolve, so each ends in exactly one place.
+      const providerPackage = VITEST_BROWSER_PROVIDER_PACKAGE[adapter.id];
+      if (providerPackage && suitePopulation.has(`${workspace.id}\0vitest-browser`)
+        && dependencyEvidence.every((entry) => entry.pointer?.endsWith(`/${providerPackage}`))) {
+        providerOnly.push({ adapter, family, evidence, candidates, providerPackage });
         continue;
       }
       fallbacks.push({ adapter, family, evidence, shape, candidates });
@@ -1029,6 +1074,42 @@ export function discoverJourneyInventory(repoRoot: string): JourneyInventoryV1 {
         scope: `${path} (matched by ${sorted(claimants.map((entry) => entry.adapter.framework)).join(", ")})`,
         provenance: sortedEvidence(claimants.flatMap((entry) => entry.evidence)),
         falsifier: "Add a config file for the framework that runs this test file, or give the file that framework's own suffix, then rerun discovery.",
+      });
+    }
+
+    const fallbackFiles = new Set(fallbacks.flatMap((entry) => entry.candidates));
+    const placed = new Set<string>();
+    let vitestOwners: VitestOwners | undefined;
+    for (const { adapter, family, evidence, candidates, providerPackage } of providerOnly) {
+      const mine = candidates.filter((path) => !placed.has(path));
+      const open = mine.filter((path) => !configOwner.has(path) && !fallbackFiles.has(path));
+      vitestOwners ??= vitestOwnersFor(workspace, packages, files);
+      const owned = new Map<string, string>();
+      const unowned: string[] = [];
+      for (const path of open) {
+        const owner = vitestOwners.owners.find((entry) => entry.matches(path));
+        if (owner) owned.set(path, owner.configPath);
+        else unowned.push(path);
+      }
+      for (const path of mine) placed.add(path);
+      const note = `the ${providerPackage} package is a Vitest Browser provider, not a ${adapter.framework} suite`;
+      if (owned.size > 0) observations.push({
+        status: "examined", subject: "tests", workspaceId: workspace.id, adapterId: adapter.id, configFamilyId: family.id,
+        unitsExamined: owned.size,
+        provenance: sortedEvidence([...evidence, ...[...new Set(owned.values())].map((configPath) => sourceEvidence("config", configPath))]),
+        scope: `${workspace.dir} (no script-only suite: ${note}; ${owned.size} unit test file(s) belong to the Vitest config ${sorted([...new Set(owned.values())]).join(", ")})`,
+      });
+      for (const path of unowned) observations.push({
+        status: "not-assessed", subject: "tests", workspaceId: workspace.id, reason: "unowned-test-file",
+        populationCount: 1, unitsExamined: 0,
+        scope: `${path} (no config claims it; ${note}${vitestOwners.unreadable.length > 0 ? `; Vitest config ${sorted(vitestOwners.unreadable).join(", ")} could not be read statically, so it was not matched` : ""})`,
+        provenance: evidence,
+        falsifier: "Add a config file for the framework that runs this test file, or point a Vitest config's include at it, then rerun discovery.",
+      });
+      if (mine.length > 0 && owned.size === 0 && unowned.length === 0) observations.push({
+        status: "examined", subject: "tests", workspaceId: workspace.id, adapterId: adapter.id, configFamilyId: family.id,
+        unitsExamined: mine.length, provenance: evidence,
+        scope: `${workspace.dir} (no script-only suite: ${note}; every candidate test file belongs to another suite)`,
       });
     }
 
