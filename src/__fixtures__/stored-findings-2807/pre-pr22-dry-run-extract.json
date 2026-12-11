@@ -1,0 +1,248 @@
+{
+  "meta": {
+    "client": "Calibration target (internal dry run — GitLab #31)",
+    "subtitle": "PARTIAL — mechanical scan + M1 detect-deeper only; no live DB/Docker in this pass",
+    "date": "Undated calibration snapshot",
+    "commit": "Retained target tree d1626579ab842e5ccfeb13a5dd63a3b1a1f0e388",
+    "auditor": "Harvey dry-run harness (src/cli/dry-run.ts)",
+    "confidential": false,
+    "overallHealth": 0,
+    "tenantIsolation": "NOT ASSESSED IN THIS PASS — no live Supabase Advisor or manual/LLM policy-semantics pass ran in this invocation.",
+    "authModel": "N/A — not evaluated in this pass.",
+    "headline": "This is NOT a scored audit. It demonstrates the findings.json -> report render pipeline using real output from one partial scan. 6 of 12 planted bugs were asserted; 5 were surfaced for review; 1 missed; 0 require a live run. M2 outcomes use historical evidence recorded 2026-07-31T17:45:10.781Z against http://127.0.0.1:3000; this invocation ran no dynamic probes. See scorecard.json and artifact-family.json for the source linkage.",
+    "scope": "targets/calibration (mechanical scan; M1 detect-deeper grant/definer classifiers fed from the same retained migration SQL; M10 PII data map).",
+    "methodology": "src/cli/dry-run.ts — findings are retained in full inside the report envelope; the scorecard is a separate classification of planted bugs, not a filtered finding set. Lockfile OSV advisories were replayed from the committed osv-scanner capture 66465c7bf8262b08ad76b7e98128516b6610b18c621d29e157646a6c499e9c88 (osv-scanner version: 2.3.8, captured 2026-12-07T16:03:03.090Z, valid until 2027-01-06T16:03:03.090Z); no live advisory query ran in this invocation, so advisories published after the capture are absent by design (GitLab #1036).",
+    "outOfScope": "Live DB, dynamic probes, built-bundle scanning, and the interactive semantic review were not executed by this invocation."
+  },
+  "findings": [
+    {
+      "id": "SEC-TH-GH-00",
+      "title": "Git-history secret scan (TruffleHog) did not run",
+      "severity": "Info",
+      "confidence": "N/A",
+      "category": "Secret exposure",
+      "taxonomy": "Committed credential — coverage not assessed",
+      "location": "(repo-wide)",
+      "status": "Open",
+      "evidence": "TruffleHog git-history pass did not run: target directory is not a git repository root (an archive export or a subdirectory of a repo, not a full checkout)",
+      "impact": "Git-history secret coverage for this engagement is incomplete for this pass — a disclosed coverage gap, not a finding of zero secrets committed to history.",
+      "fix": "Deliver the engagement as a full git checkout (not an archive/subdirectory export) and re-run the scan, or run `trufflehog git` directly against the client's repository.",
+      "value": 1,
+      "ease": 3,
+      "safety": 5
+    },
+    {
+      "id": "SUP-UNPINNED#fixtures/b30-lock-next15-range/package.json",
+      "title": "2 direct dependency declarations use an unpinned version range",
+      "severity": "Low",
+      "confidence": "Confirmed",
+      "category": "Supply chain",
+      "taxonomy": "Unpinned dependency",
+      "location": "fixtures/b30-lock-next15-range/package.json",
+      "status": "Open",
+      "evidence": "Unpinned: minimist@^1.2.0 (fixtures/b30-lock-next15-range/package.json), next@^15.2.0 (fixtures/b30-lock-next15-range/package.json). 2 matching declarations in 2 distinct name/range specifications; showing 2 specifications. The complete sorted matching-edge artifact, including owner paths and sections, is retained in this finding's dependencyRangeEvidence in findings JSON; URL credentials and query values are redacted.",
+      "impact": "A compromised upstream publish (or the next semver-compatible release) can land in installs without review, unless a lockfile is committed and enforced in CI.",
+      "fix": "Pin exact direct versions, or enforce a committed lockfile with frozen installs.",
+      "value": 2,
+      "ease": 4,
+      "safety": 5,
+      "mechanical": true,
+      "precisionTier": "high",
+      "dependencyRangeEvidence": {
+        "schemaVersion": 1,
+        "examined": 2,
+        "matched": 2,
+        "distinctSpecifications": 2,
+        "displayedSpecifications": 2,
+        "edges": [
+          {
+            "identity": "c67b3b76a55b2342d485243f3403e7fbb16670d3438467f1dfa1505501b40743",
+            "source": "fixtures/b30-lock-next15-range/package.json",
+            "format": "package-json",
+            "sourceVersion": "unversioned",
+            "ownerPath": "fixtures/b30-lock-next15-range/package.json",
+            "ownerName": "b30-lock-next15-range-fixture",
+            "name": "minimist",
+            "range": "^1.2.0",
+            "section": "dependencies",
+            "direct": true,
+            "redacted": false
+          },
+          {
+            "identity": "cb2aee3d93ef499eec4a82327a2ac69d9f574381620e62c27753043ef32d7ac0",
+            "source": "fixtures/b30-lock-next15-range/package.json",
+            "format": "package-json",
+            "sourceVersion": "unversioned",
+            "ownerPath": "fixtures/b30-lock-next15-range/package.json",
+            "ownerName": "b30-lock-next15-range-fixture",
+            "name": "next",
+            "range": "^15.2.0",
+            "section": "dependencies",
+            "direct": true,
+            "redacted": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "SUP-NON-REGISTRY",
+      "title": "1 direct dependency declarations use a non-registry source (git/url/file)",
+      "severity": "Medium",
+      "confidence": "Review",
+      "category": "Supply chain",
+      "taxonomy": "Non-registry dependency source",
+      "location": "package.json",
+      "status": "Open",
+      "evidence": "Non-registry: left-pad@git+https://github.com/left-pad/left-pad.git. 1 matching declarations in 1 distinct name/range specifications; showing 1 specifications. The complete sorted matching-edge artifact, including owner paths and sections, is retained in this finding's dependencyRangeEvidence in findings JSON; URL credentials and query values are redacted.",
+      "impact": "A git/url/file dependency bypasses the npm registry's auditing and integrity checks and is unpinned by default — a compromised or rewritten upstream lands in installs without review.",
+      "fix": "Prefer a registry-published, version-pinned dependency; if a git source is required, pin it to a commit SHA and vendor-review it.",
+      "value": 3,
+      "ease": 4,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "review",
+      "dependencyRangeEvidence": {
+        "schemaVersion": 1,
+        "examined": 13,
+        "matched": 1,
+        "distinctSpecifications": 1,
+        "displayedSpecifications": 1,
+        "edges": [
+          {
+            "identity": "1c90a94ece96bdff69954217b6f1435c508916faefb504a9b974d98f5b43ba72",
+            "source": "package.json",
+            "format": "package-json",
+            "sourceVersion": "unversioned",
+            "ownerPath": "package.json",
+            "ownerName": "calibration-target",
+            "name": "left-pad",
+            "range": "git+https://github.com/left-pad/left-pad.git",
+            "section": "dependencies",
+            "direct": true,
+            "redacted": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "SUP-NON-REGISTRY#fixtures/b30-lock-file-tarball/package.json",
+      "title": "1 direct dependency declarations use a non-registry source (git/url/file)",
+      "severity": "Medium",
+      "confidence": "Review",
+      "category": "Supply chain",
+      "taxonomy": "Non-registry dependency source",
+      "location": "fixtures/b30-lock-file-tarball/package.json",
+      "status": "Open",
+      "evidence": "Non-registry: lodash@file:vendor/lodash-4.17.11.tgz (fixtures/b30-lock-file-tarball/package.json). 1 matching declarations in 1 distinct name/range specifications; showing 1 specifications. The complete sorted matching-edge artifact, including owner paths and sections, is retained in this finding's dependencyRangeEvidence in findings JSON; URL credentials and query values are redacted.",
+      "impact": "A git/url/file dependency bypasses the npm registry's auditing and integrity checks and is unpinned by default — a compromised or rewritten upstream lands in installs without review.",
+      "fix": "Prefer a registry-published, version-pinned dependency; if a git source is required, pin it to a commit SHA and vendor-review it.",
+      "value": 3,
+      "ease": 4,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "review",
+      "dependencyRangeEvidence": {
+        "schemaVersion": 1,
+        "examined": 1,
+        "matched": 1,
+        "distinctSpecifications": 1,
+        "displayedSpecifications": 1,
+        "edges": [
+          {
+            "identity": "24d490c3961ea495f85930a153327e2a8190c862210a63fb6ad1be69dc7fd89c",
+            "source": "fixtures/b30-lock-file-tarball/package.json",
+            "format": "package-json",
+            "sourceVersion": "unversioned",
+            "ownerPath": "fixtures/b30-lock-file-tarball/package.json",
+            "ownerName": "b30-lock-file-tarball-fixture",
+            "name": "lodash",
+            "range": "file:vendor/lodash-4.17.11.tgz",
+            "section": "dependencies",
+            "direct": true,
+            "redacted": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "SUP-NON-REGISTRY#fixtures/b30-lock-repo-resolved/package.json",
+      "title": "1 direct dependency declarations use a non-registry source (git/url/file)",
+      "severity": "Medium",
+      "confidence": "Review",
+      "category": "Supply chain",
+      "taxonomy": "Non-registry dependency source",
+      "location": "fixtures/b30-lock-repo-resolved/package.json",
+      "status": "Open",
+      "evidence": "Non-registry: lodash@github:lodash/lodash#4.17.11 (fixtures/b30-lock-repo-resolved/package.json). 1 matching declarations in 1 distinct name/range specifications; showing 1 specifications. The complete sorted matching-edge artifact, including owner paths and sections, is retained in this finding's dependencyRangeEvidence in findings JSON; URL credentials and query values are redacted.",
+      "impact": "A git/url/file dependency bypasses the npm registry's auditing and integrity checks and is unpinned by default — a compromised or rewritten upstream lands in installs without review.",
+      "fix": "Prefer a registry-published, version-pinned dependency; if a git source is required, pin it to a commit SHA and vendor-review it.",
+      "value": 3,
+      "ease": 4,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "review",
+      "dependencyRangeEvidence": {
+        "schemaVersion": 1,
+        "examined": 1,
+        "matched": 1,
+        "distinctSpecifications": 1,
+        "displayedSpecifications": 1,
+        "edges": [
+          {
+            "identity": "7e869c5de3008706890627ef79f93f0592a8552c5fe9ceaf517c7ac8f1c53bea",
+            "source": "fixtures/b30-lock-repo-resolved/package.json",
+            "format": "package-json",
+            "sourceVersion": "unversioned",
+            "ownerPath": "fixtures/b30-lock-repo-resolved/package.json",
+            "ownerName": "b30-lock-repo-resolved-fixture",
+            "name": "lodash",
+            "range": "github:lodash/lodash#4.17.11",
+            "section": "dependencies",
+            "direct": true,
+            "redacted": false
+          }
+        ]
+      }
+    },
+    {
+      "id": "SUP-NON-REGISTRY#fixtures/b30-lock-url-tarball/package.json",
+      "title": "1 direct dependency declarations use a non-registry source (git/url/file)",
+      "severity": "Medium",
+      "confidence": "Review",
+      "category": "Supply chain",
+      "taxonomy": "Non-registry dependency source",
+      "location": "fixtures/b30-lock-url-tarball/package.json",
+      "status": "Open",
+      "evidence": "Non-registry: minimist@https://example.com/forks/minimist-1.2.5-patched.tgz (fixtures/b30-lock-url-tarball/package.json). 1 matching declarations in 1 distinct name/range specifications; showing 1 specifications. The complete sorted matching-edge artifact, including owner paths and sections, is retained in this finding's dependencyRangeEvidence in findings JSON; URL credentials and query values are redacted.",
+      "impact": "A git/url/file dependency bypasses the npm registry's auditing and integrity checks and is unpinned by default — a compromised or rewritten upstream lands in installs without review.",
+      "fix": "Prefer a registry-published, version-pinned dependency; if a git source is required, pin it to a commit SHA and vendor-review it.",
+      "value": 3,
+      "ease": 4,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "review",
+      "dependencyRangeEvidence": {
+        "schemaVersion": 1,
+        "examined": 1,
+        "matched": 1,
+        "distinctSpecifications": 1,
+        "displayedSpecifications": 1,
+        "edges": [
+          {
+            "identity": "e8d430a947900fcde55334d546939f42cab783e07447bce9a172fe2beea19fff",
+            "source": "fixtures/b30-lock-url-tarball/package.json",
+            "format": "package-json",
+            "sourceVersion": "unversioned",
+            "ownerPath": "fixtures/b30-lock-url-tarball/package.json",
+            "ownerName": "b30-lock-url-tarball-fixture",
+            "name": "minimist",
+            "range": "https://example.com/forks/minimist-1.2.5-patched.tgz",
+            "section": "dependencies",
+            "direct": true,
+            "redacted": false
+          }
+        ]
+      }
+    }
+  ]
+}

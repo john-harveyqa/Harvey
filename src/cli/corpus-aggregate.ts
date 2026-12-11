@@ -12,7 +12,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { readNamesSafe } from "../fs-walk.js";
 import { aggregateCorpus, renderSummaryText } from "../corpus-aggregate.js";
-import { type FindingsDocument, validateFindings } from "../findings.js";
+import { admitStoredFindings, type FindingsDocument } from "../findings.js";
 
 function flagValue(flag: string): string | undefined {
   const i = process.argv.indexOf(flag);
@@ -50,13 +50,14 @@ for (const p of paths) {
     console.error(`✗ ${p}: could not read/parse — ${(e as Error).message}`);
     process.exit(1);
   }
-  const { ok, errors } = validateFindings(parsed);
+  const { ok, errors, document, notice } = admitStoredFindings(parsed);
+  if (notice) console.error(`${p}: ${notice}`);
   if (!ok) {
     console.error(`✗ ${p}: not a valid findings document:`);
     for (const err of errors.slice(0, 5)) console.error(`    ${err}`);
     process.exit(1);
   }
-  docs.push(parsed as FindingsDocument);
+  docs.push(document as FindingsDocument);
 }
 
 const summary = aggregateCorpus(docs);

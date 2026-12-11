@@ -6,7 +6,7 @@
 
 import "./sync-stdio.js";
 import { readFileSync } from "node:fs";
-import { validateFindings, type FindingsDocument } from "../findings.js";
+import { admitStoredFindings, type FindingsDocument } from "../findings.js";
 import { intake, type EngagementManifest, type ScreenedFinding } from "../fix/pipeline.js";
 
 const [findingsPath, manifestPath] = process.argv.slice(2);
@@ -15,8 +15,10 @@ if (!findingsPath || !manifestPath) {
   process.exit(2);
 }
 
-const doc = JSON.parse(readFileSync(findingsPath, "utf8")) as FindingsDocument;
-const { ok, errors } = validateFindings(doc);
+const admission = admitStoredFindings(JSON.parse(readFileSync(findingsPath, "utf8")));
+if (admission.notice) console.error(admission.notice);
+const doc = admission.document as FindingsDocument;
+const { ok, errors } = admission;
 if (!ok) {
   console.error(`✗ ${findingsPath} is not a valid findings document:`);
   for (const e of errors) console.error(`  ${e}`);

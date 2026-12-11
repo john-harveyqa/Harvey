@@ -33,7 +33,7 @@ import "./sync-stdio.js";
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { validateFindings, type FindingsDocument } from "../findings.js";
+import { admitStoredFindings, type FindingsDocument } from "../findings.js";
 import { runGate, type GateReport } from "../fix/gate.js";
 import { registryReplayFromFlags } from "../fix/detector-rerun.js";
 import { resolveTrackerFromEnv } from "../trackers/from-env.js";
@@ -81,8 +81,10 @@ async function main(): Promise<void> {
     );
   }
 
-  const doc = JSON.parse(readFileSync(findingsPath, "utf8")) as FindingsDocument;
-  const { ok, errors } = validateFindings(doc);
+  const admission = admitStoredFindings(JSON.parse(readFileSync(findingsPath, "utf8")));
+  if (admission.notice) console.error(admission.notice);
+  const doc = admission.document as FindingsDocument;
+  const { ok, errors } = admission;
   if (!ok) {
     console.error(`✗ ${findingsPath} is not a valid findings document:`);
     for (const e of errors) console.error(`  ${e}`);

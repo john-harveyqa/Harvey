@@ -1,7 +1,7 @@
 // Findings schema for the audit deliverable. report-template/render.mjs consumes
 // this shape; validate an engagement's findings.json here before rendering.
 
-import { maskSourceTokens } from "./sbom.js";
+import { maskSourceTokens, sourcePartTokenLike } from "./sbom.js";
 import { completenessStatement, deriveCompleteness, headlineClaimsCompletion } from "./audit-completeness.js";
 import { findingsAdmissionDecisions } from "./findings-boundary.js";
 import { assessmentErrors, baselineIntegrityErrors, conservationIntegrityErrors, contentIdentity, populationSummary } from "../report-template/dispositions.mjs";
@@ -712,6 +712,372 @@ function validateDependencyRangeEvidence(value: unknown, at: string, errors: str
     if (!["dependencies", "devDependencies", "optionalDependencies"].includes(edge.section as string)) errors.push(`${path}.section: unknown declaration section`);
     if (typeof edge.direct !== "boolean" || typeof edge.redacted !== "boolean") errors.push(`${path}: direct/redacted must be boolean`);
   }
+}
+
+// The longest declaration src/scan/supply-chain.ts quotes whole in a finding's text, and what it writes after a cut one.
+const DECLARATION_QUOTE_LIMIT = 240;
+const CUT_DECLARATION_MARKER = "… (full value in dependencyRangeEvidence)";
+
+/** How src/scan/supply-chain.ts quotes a declaration (`name@range`, with its owner when it has one) in a finding's text. */
+export function quotedDeclaration(value: string): string {
+  return value.length > DECLARATION_QUOTE_LIMIT ? `${value.slice(0, DECLARATION_QUOTE_LIMIT)}${CUT_DECLARATION_MARKER}` : value;
+}
+
+// GitLab #2807: where a part the printer removed is looked for in a stored document. A part the masking rule itself judges
+// to be a token (sourcePartTokenLike: 20 or more characters and not name-shaped, a grouped key, a hash in the wrong place) is
+// looked for anywhere, as every window of 8 characters, so a cut or reworded copy is found. Any other removed part is an
+// ordinary word (`repository`, `releases`, a folder name, the original leak's shape) and is looked for only inside
+// address-shaped text naming the same host, as a whole part or as a window of a part an address was cut in: the printer before
+// PR 22 wrote a path part of a source only inside an address of that source, which starts with its host (MEASURED 2026-12-11
+// against d8d4892e0^1, listed in GitHub PR 49). 8: shorter
+// windows of a token are common English and path fragments. A part of fewer than 4 characters, or with no letter or digit, is
+// not looked for: no credential is that short (an npm `-`, `v1`). Both sides are compared in one canonical form, lower case
+// after one percent-decoding, because the older strip wrote a host in lower case and an address may be percent-encoded.
+const REMOVED_WINDOW = 8;
+const REMOVED_SHORT_MIN = 4;
+const SOURCE_PART_SEPARATORS = /[/\\?#&=@:;,.\s]+/;
+// Bounded, so one execution scans at most this much past its start: a URL, or a source written with its scheme.
+const ADDRESS_SHAPED = /(?:[a-z][a-z0-9+.-]{0,30}:)?\/\/[^\s"'<>()[\]{},]{1,4096}|\b(?:file|link|portal|workspace|github|gitlab|bitbucket|gist|npm|git\+[a-z]{2,10}):[^\s"'<>()[\]{},]{1,4096}/g;
+// The host an address names, after its scheme and any user-info; empty for a source written without `//`.
+const addressHost = (address: string): string => /^(?:[a-z][a-z0-9+.-]*:)?\/\/(?:[^/@]*@)?([^/:?#]*)/.exec(address)?.[1] ?? "";
+const canonical = (text: string): string => text.replace(/%[0-9a-f]{2}/gi, (code) => String.fromCharCode(Number.parseInt(code.slice(1), 16))).toLowerCase();
+
+const sourceParts = (value: string): string[] => value.split(SOURCE_PART_SEPARATORS).filter((part) => part !== "");
+
+interface StoredChange { stored: string; printed: string; where: string }
+
+/**
+ * The parts of a stored value the current printer no longer prints: host labels, path segments, userinfo, query and fragment
+ * pieces. A part the printed value still holds (a package name in its file name) is not one.
+ */
+function removedParts({ stored, printed }: StoredChange): { part: string; token: boolean }[] {
+  const kept = canonical(printed);
+  return sourceParts(stored).filter((part) => !kept.includes(canonical(part)) && /[A-Za-z0-9]/.test(part) && part.length >= REMOVED_SHORT_MIN)
+    .map((part) => ({ part: canonical(part), token: sourcePartTokenLike(part) }));
+}
+
+/**
+ * One pass over a string replacing each exact stored value by its printed form, leftmost and then longest first: an
+ * Aho-Corasick automaton over the stored values, so the pass costs the string's length however many values there are.
+ */
+class ExactReplacer {
+  private readonly next: Map<number, number>[] = [new Map()];
+  private readonly ending: number[][] = [[]];
+  constructor(private readonly printed: ReadonlyMap<string, string>) {
+    for (const stored of printed.keys()) {
+      let state = 0;
+      for (let at = 0; at < stored.length; at++) {
+        const code = stored.charCodeAt(at);
+        let child = this.next[state]!.get(code);
+        if (child === undefined) { child = this.next.length; this.next.push(new Map()); this.ending.push([]); this.next[state]!.set(code, child); }
+        state = child;
+      }
+      this.ending[state]!.push(stored.length);
+    }
+    const fail = new Array<number>(this.next.length).fill(0);
+    const queue = [...this.next[0]!.values()];
+    for (let head = 0; head < queue.length; head++) {
+      const state = queue[head]!;
+      for (const [code, child] of this.next[state]!) {
+        let back = fail[state]!;
+        while (back !== 0 && !this.next[back]!.has(code)) back = fail[back]!;
+        const target = this.next[back]!.get(code);
+        fail[child] = target !== undefined && target !== child ? target : 0;
+        this.ending[child]!.push(...this.ending[fail[child]!]!);
+        queue.push(child);
+      }
+    }
+    this.fail = fail;
+  }
+  private readonly fail: number[];
+  replace(text: string): string {
+    if (this.printed.size === 0) return text;
+    const longest = new Map<number, number>();
+    let state = 0;
+    for (let at = 0; at < text.length; at++) {
+      const code = text.charCodeAt(at);
+      while (state !== 0 && !this.next[state]!.has(code)) state = this.fail[state]!;
+      state = this.next[state]!.get(code) ?? 0;
+      for (const length of this.ending[state]!) {
+        const start = at - length + 1;
+        if ((longest.get(start) ?? 0) < length) longest.set(start, length);
+      }
+    }
+    if (longest.size === 0) return text;
+    let out = "";
+    let from = 0;
+    for (const start of [...longest.keys()].sort((a, b) => a - b)) {
+      if (start < from) continue;
+      const length = longest.get(start)!;
+      out += `${text.slice(from, start)}${this.printed.get(text.slice(start, start + length))!}`;
+      from = start + length;
+    }
+    return `${out}${text.slice(from)}`;
+  }
+}
+
+/** Every string of a value with `map` applied; an unchanged branch keeps its identity. */
+function mapStrings(value: unknown, map: (text: string) => string): unknown {
+  if (typeof value === "string") return map(value);
+  if (Array.isArray(value)) {
+    let changed = false;
+    const next = value.map((item) => { const result = mapStrings(item, map); changed ||= result !== item; return result; });
+    return changed ? next : value;
+  }
+  if (!isRecord(value)) return value;
+  let changed = false;
+  const next: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) { const result = mapStrings(item, map); changed ||= result !== item; next[key] = result; }
+  return changed ? next : value;
+}
+
+/** Calls `visit` with every string and object key of a value and a path to it. */
+function eachString(value: unknown, path: string, visit: (text: string, path: string) => void): void {
+  if (typeof value === "string") { visit(value, path); return; }
+  if (Array.isArray(value)) { value.forEach((item, index) => eachString(item, `${path}[${index}]`, visit)); return; }
+  if (!isRecord(value)) return;
+  // A row is named by its list and position only: an id or a key can hold the very source being looked for.
+  for (const [key, item] of Object.entries(value)) {
+    visit(key, `${path} (a key)`);
+    eachString(item, `${path}.${key}`, visit);
+  }
+}
+
+interface QuoteRewrite { old: string; printed: string; group: boolean }
+
+/**
+ * How src/scan/supply-chain.ts quotes one changed edge, with the stored value and with the printed one: `name@range` and the
+ * owner its label names (a transitive edge's lockfile, owner path and section; a direct edge's manifest unless it is the root
+ * `package.json`), or, in a group of declarations, `name@range` alone before the group's owner count.
+ */
+function quoteRewrites(edges: readonly Record<string, unknown>[], printedEdges: readonly Record<string, unknown>[]): QuoteRewrite[] {
+  const rewrites: QuoteRewrite[] = [];
+  edges.forEach((edge, index) => {
+    const printed = printedEdges[index]!;
+    if (typeof edge.name !== "string" || typeof edge.range !== "string" || typeof printed.range !== "string" || edge.range === printed.range) return;
+    const owner = edge.direct === false ? ` (${String(edge.source)}#${String(edge.ownerPath)}, ${String(edge.section)})` : edge.source === "package.json" ? "" : ` (${String(edge.source)})`;
+    rewrites.push({ old: quotedDeclaration(`${edge.name}@${edge.range}${owner}`), printed: quotedDeclaration(`${edge.name}@${printed.range}${owner}`), group: false });
+    rewrites.push({ old: quotedDeclaration(`${edge.name}@${edge.range}`), printed: quotedDeclaration(`${edge.name}@${printed.range}`), group: true });
+  });
+  return rewrites.sort((a, b) => b.old.length - a.old.length);
+}
+
+const GROUP_OWNERS = /^ \(\d+ declarations across /;
+
+// A quote stands where the producer lists one: after the finding's label (`: `) or another quote (`, `), and before the next
+// quote or the end of the list; a group's quote before its owner count. Anything else is left for residueErrors to judge.
+function rewriteQuotes(text: string, rewrites: readonly QuoteRewrite[]): string {
+  let out = text;
+  for (const { old, printed, group } of rewrites) {
+    let next = "";
+    let from = 0;
+    for (let at = out.indexOf(old); at !== -1; at = out.indexOf(old, at + 1)) {
+      if (at < from) continue;
+      const before = out.slice(Math.max(0, at - 2), at);
+      const after = out.slice(at + old.length, at + old.length + 32);
+      const ends = group ? GROUP_OWNERS.test(after) : after === "" || after.startsWith(", ") || after.startsWith(". ");
+      if ((before !== ": " && before !== ", ") || !ends) continue;
+      next += `${out.slice(from, at)}${printed}`;
+      from = at + old.length;
+    }
+    if (from > 0) out = `${next}${out.slice(from)}`;
+  }
+  return out;
+}
+
+/**
+ * GitLab #2807: a range edge's range, owner name and owner version are held to what redactDependencyRange prints now, and a
+ * document written before a change to that printer stores what it printed then (before GitLab #2709, the whole path of a
+ * tarball address, where a token in a middle segment reads like a folder name). Each such value is printed again by the
+ * current printer, so a later change to it needs nothing here. The finding's quote of it is written again the way
+ * src/scan/supply-chain.ts writes it (quotedDeclaration), every other exact copy of the stored value anywhere in the document
+ * becomes the printed one, an origin bound to a finding's content is bound to the new content with its ordinal kept, and the
+ * edge is marked redacted. Fail closed: if any part the printer removed (removedParts) still appears anywhere in the document,
+ * in another row's older wording or in a quote this could not match, the document is refused, naming where and never the
+ * value. A document with no such value is returned as it is.
+ */
+function reprintStoredDocument(data: Record<string, unknown>): { document: Record<string, unknown>; changed: number; errors: string[]; hits: ResidueHit[] } {
+  const changes: StoredChange[] = [];
+  const listsOf = (doc: Record<string, unknown>): [string, unknown[]][] => {
+    const lists: [string, unknown[]][] = Array.isArray(doc.findings) ? [["findings", doc.findings]] : [];
+    if (isRecord(doc.baseline)) for (const key of ["resolved", "unresolved"] as const) if (Array.isArray(doc.baseline[key])) lists.push([`baseline.${key}`, doc.baseline[key] as unknown[]]);
+    return lists;
+  };
+  // First each finding's own edges and quotes.
+  const quoted = new Map<string, unknown[]>();
+  for (const [name, list] of listsOf(data)) {
+    quoted.set(name, list.map((finding, findingIndex) => {
+      if (!isRecord(finding) || !isRecord(finding.dependencyRangeEvidence) || !Array.isArray(finding.dependencyRangeEvidence.edges)) return finding;
+      const edges = finding.dependencyRangeEvidence.edges as unknown[];
+      const records = edges.filter(isRecord);
+      let edgeChanged = false;
+      const printedEdges = edges.map((edge, edgeIndex) => {
+        if (!isRecord(edge)) return edge;
+        const next: Record<string, unknown> = { ...edge };
+        for (const field of ["range", "ownerName", "ownerVersion"] as const) {
+          const stored = edge[field];
+          if (typeof stored !== "string") continue;
+          const printed = redactDependencyRange(stored);
+          if (printed === stored) continue;
+          next[field] = printed;
+          next.redacted = true;
+          edgeChanged = true;
+          changes.push({ stored, printed, where: `${name}[${findingIndex}].dependencyRangeEvidence.edges[${edgeIndex}].${field}` });
+        }
+        return next;
+      });
+      if (!edgeChanged) return finding;
+      const rewrites = quoteRewrites(records, printedEdges.filter(isRecord));
+      const next: Record<string, unknown> = { ...finding, dependencyRangeEvidence: { ...finding.dependencyRangeEvidence, edges: printedEdges } };
+      for (const key of FINDING_STRING_FIELDS) if (typeof next[key] === "string") next[key] = rewriteQuotes(next[key] as string, rewrites);
+      return next;
+    }));
+  }
+  if (changes.length === 0) return { document: data, changed: 0, errors: [], hits: [] };
+  let document: Record<string, unknown> = { ...data, ...(quoted.has("findings") ? { findings: quoted.get("findings") } : {}) };
+  if (isRecord(data.baseline)) {
+    const baseline: Record<string, unknown> = { ...data.baseline };
+    for (const key of ["resolved", "unresolved"] as const) if (quoted.has(`baseline.${key}`)) baseline[key] = quoted.get(`baseline.${key}`);
+    document.baseline = baseline;
+  }
+  // Then every other exact copy of a stored value, in any string of the document.
+  const replacer = new ExactReplacer(new Map(changes.map(({ stored, printed }) => [stored, printed])));
+  document = mapStrings(document, (text) => replacer.replace(text)) as Record<string, unknown>;
+  // A finding whose content changed keeps an origin bound to its content.
+  const original = new Map(listsOf(data));
+  for (const [name, list] of listsOf(document)) {
+    const before = original.get(name)!;
+    const rebound = list.map((finding, index) => {
+      const prior = before[index];
+      if (finding === prior || !isRecord(finding) || !isRecord(prior)) return finding;
+      const origin = prior.origin;
+      if (!isRecord(origin) || typeof origin.contentKey !== "string" || typeof origin.occurrenceKey !== "string"
+        || origin.contentKey !== contentIdentity(prior as unknown as Finding) || !origin.occurrenceKey.startsWith(`${origin.contentKey}:`)) return finding;
+      const contentKey = contentIdentity(finding as unknown as Finding);
+      return { ...finding, origin: { ...origin, contentKey, occurrenceKey: `${contentKey}${origin.occurrenceKey.slice(origin.contentKey.length)}` } };
+    });
+    if (name === "findings") document.findings = rebound;
+    else document.baseline = { ...(document.baseline as Record<string, unknown>), [name.slice("baseline.".length)]: rebound };
+  }
+  const hits = residueHits(document, changes);
+  return { document, changed: changes.length, errors: residueErrors(hits), hits };
+}
+
+interface ResidueHit { path: string; source: string }
+
+/** Every place a part the printer removed from a changed value still appears in the document: one linear pass over its strings. */
+function residueHits(document: Record<string, unknown>, changes: readonly StoredChange[]): ResidueHit[] {
+  const anywhere = new Map<string, string>();
+  // Per host: the ordinary parts (whole) and their windows, looked for only in an address naming that host.
+  const inAddress = new Map<string, Map<string, string>>();
+  const wholeInAddress = new Map<string, Map<string, string>>();
+  const forHost = (index: Map<string, Map<string, string>>, host: string): Map<string, string> => index.get(host) ?? index.set(host, new Map()).get(host)!;
+  for (const change of changes) {
+    const kept = canonical(change.printed);
+    const host = addressHost(canonical(change.stored));
+    for (const { part, token } of removedParts(change)) {
+      if (!token) forHost(wholeInAddress, host).set(part, change.where);
+      if (part.length < REMOVED_WINDOW) continue;
+      for (let at = 0; at + REMOVED_WINDOW <= part.length; at++) {
+        const window = part.slice(at, at + REMOVED_WINDOW);
+        if (!kept.includes(window)) (token ? anywhere : forHost(inAddress, host)).set(window, change.where);
+      }
+    }
+  }
+  const firstCodes = new Set([...anywhere.keys()].map((window) => window.charCodeAt(0)));
+  const hits: ResidueHit[] = [];
+  eachString(document, "", (raw, path) => {
+    const text = canonical(raw);
+    for (let at = 0; at + REMOVED_WINDOW <= text.length; at++) {
+      if (!firstCodes.has(text.charCodeAt(at))) continue;
+      const source = anywhere.get(text.slice(at, at + REMOVED_WINDOW));
+      if (source !== undefined) { hits.push({ path, source }); return; }
+    }
+    if (wholeInAddress.size === 0) return;
+    ADDRESS_SHAPED.lastIndex = 0;
+    for (let match = ADDRESS_SHAPED.exec(text); match !== null; match = ADDRESS_SHAPED.exec(text)) {
+      const host = addressHost(match[0]);
+      const whole = wholeInAddress.get(host);
+      if (whole === undefined) continue;
+      const parts = sourceParts(match[0]);
+      let source = parts.map((part) => whole.get(part)).find((where) => where !== undefined);
+      // The last part of an address may be cut at a length limit: its windows are looked for too.
+      const last = parts.at(-1) ?? "";
+      const windows = inAddress.get(host);
+      for (let at = 0; windows !== undefined && source === undefined && at + REMOVED_WINDOW <= last.length; at++) source = windows.get(last.slice(at, at + REMOVED_WINDOW));
+      if (source !== undefined) { hits.push({ path, source }); return; }
+    }
+  });
+  return hits;
+}
+
+const REFUSAL_ACTION = "this document was written before the current printing of dependency sources, so it is refused as written rather than printed; run the audit again at that revision to produce a document in the current form";
+
+function residueErrors(hits: readonly ResidueHit[]): string[] {
+  return hits.slice(0, 10).map(({ path, source }) => `${path.replace(/^\./, "")}: still holds a part of ${source} that the current printer hides; ${REFUSAL_ACTION}`);
+}
+
+/** Each stored finding printed again (reprintStoredDocument), in order; `errors` refuses them. */
+export function reprintStoredFindings<T>(findings: readonly T[]): { findings: T[]; changed: number; errors: string[] } {
+  const result = reprintStoredDocument({ findings: [...findings] });
+  return { findings: result.document.findings as T[], changed: result.changed, errors: result.errors };
+}
+
+// The id a reduced baseline finding gets when its own id held the hidden part: it then has no identity to match on.
+const WITHHELD_BASELINE_ID = "BASELINE-WITHHELD-";
+export const isWithheldBaselineId = (id: string): boolean => id.startsWith(WITHHELD_BASELINE_ID);
+
+// What a baseline finding that still holds a hidden part is reduced to: its identity, with this in place of its text.
+const WITHHELD_BASELINE_TEXT = "Baseline detail withheld: this prior finding was written before the current printing of dependency sources and held a part of a source that the current masking hides.";
+const IDENTITY_FIELDS = ["severity", "confidence", "category", "taxonomy", "location", "status", "value", "ease", "safety", "module"] as const;
+
+/**
+ * GitLab #2807 (49-R2-1): the prior findings of a re-audit's baseline, printed again. A re-audit never stops on its baseline:
+ * a prior finding that still holds a part the printer hides is reduced to its identity (its severity, taxonomy, location and
+ * scores; its id only when the id holds no such part), with WITHHELD_BASELINE_TEXT as its text, and `withheld` lists it by
+ * position so the comparison matches it by taxonomy, location and its kept id, or not at all (diffAgainstBaseline's withheldPrior).
+ */
+export function reprintBaselineFindings<T>(findings: readonly T[]): { findings: T[]; changed: number; withheld: number[] } {
+  const result = reprintStoredDocument({ findings: [...findings] });
+  const affected = new Map<number, Set<string>>();
+  for (const { path } of result.hits) {
+    const at = /^\.findings\[(\d+)\](?:\.([A-Za-z]+))?/.exec(path);
+    if (!at) continue;
+    const fields = affected.get(Number(at[1])) ?? new Set<string>();
+    fields.add(at[2] ?? "(row)");
+    affected.set(Number(at[1]), fields);
+  }
+  const printed = result.document.findings as Record<string, unknown>[];
+  const reduced = printed.map((finding, index) => {
+    const fields = affected.get(index);
+    if (!fields || !isRecord(finding)) return finding;
+    const identity = Object.fromEntries(IDENTITY_FIELDS.filter((field) => finding[field] !== undefined && !fields.has(field)).map((field) => [field, finding[field]]));
+    return { ...identity, id: !fields.has("id") && typeof finding.id === "string" ? finding.id : `${WITHHELD_BASELINE_ID}${index + 1}`,
+      // An identity field that itself held the part is withheld too; the row then matches nothing.
+      ...Object.fromEntries(["taxonomy", "location"].filter((field) => fields.has(field)).map((field) => [field, WITHHELD_BASELINE_TEXT])),
+      title: WITHHELD_BASELINE_TEXT, evidence: WITHHELD_BASELINE_TEXT, impact: WITHHELD_BASELINE_TEXT, fix: WITHHELD_BASELINE_TEXT };
+  });
+  return { findings: reduced as T[], changed: result.changed, withheld: [...affected.keys()].sort((a, b) => a - b) };
+}
+
+export const withheldBaselineNotice = (withheld: readonly number[]): string =>
+  `BASELINE: ${withheld.length} prior finding(s) were written before the current printing of dependency sources and still held a part of a source the current masking hides; their detail is withheld from this report and they are compared by taxonomy, location and id, or not at all where the id was withheld too: ${withheld.map((index) => `baseline findings[${index}]`).join(", ")}.`;
+
+export const storedFindingsNotice = (changed: number): string =>
+  `NORMALISED: ${changed} stored value(s) in dependency range evidence were written before the current printing of dependency sources; they, the finding text that quotes them and every other copy of them in the document were printed again with the current masking before validation. No input file was changed.`;
+
+/**
+ * GitLab #2807: the load seam of every command that reads a findings document it did not write in the same run. The
+ * document is printed again (reprintStoredDocument), then validated exactly as a document Harvey writes is, and that is what
+ * the command uses; one where a hidden part survives is refused. A document Harvey writes itself goes to validateFindings
+ * directly, so a stored value that is not what the printer prints still fails there.
+ */
+export function admitStoredFindings(data: unknown): ValidationResult & { document: unknown; changed: number; notice?: string } {
+  if (!isRecord(data)) return { ...validateFindings(data), document: data, changed: 0 };
+  const { document, changed, errors } = reprintStoredDocument(data);
+  const validation = validateFindings(document);
+  const all = [...errors, ...validation.errors];
+  return { ok: all.length === 0, errors: all, document, changed, ...(changed > 0 && errors.length === 0 ? { notice: storedFindingsNotice(changed) } : {}) };
 }
 
 function validateDependencyReviewQueue(value: unknown, at: string, errors: string[]): void {
