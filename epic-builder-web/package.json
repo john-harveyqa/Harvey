@@ -13,17 +13,17 @@
     "verify": "pnpm typecheck && pnpm test"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.110.0",
+    "@anthropic-ai/sdk": "^1.17.0",
     "@supabase/supabase-js": "^2.110.1",
-    "next": "^15.5.4",
+    "next": "^16.5.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },
   "devDependencies": {
-    "@types/node": "^24.19.2",
+    "@types/node": "^26.6.11",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
-    "typescript": "^5.8.0",
-    "vitest": "^3.2.0"
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
   }
 }
