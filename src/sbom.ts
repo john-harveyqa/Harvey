@@ -203,6 +203,11 @@ function hostLabelTokenLike(label: string): boolean {
   return label.length >= 20 && !(label.length <= 63 && label.split("-").every((word) => word === "" || /^(?:[a-z]{1,24}\d{0,12}|\d{1,12})$/.test(word)));
 }
 
+/** GitLab #2807: whether the rule above would hide this part whole, as a path segment or as a host label. */
+export function sourcePartTokenLike(part: string): boolean {
+  return segmentTokenLike(part, "") || hostLabelTokenLike(part);
+}
+
 function maskLastSegment(path: string, local = false): string {
   const segments = path.split("/");
   let last = segments.length - 1;

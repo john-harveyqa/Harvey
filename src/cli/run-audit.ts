@@ -133,7 +133,7 @@ import { briefFreshnessBanner } from "../brief-freshness.js";
 import { EXECUTION_LOG_PATH, readExecutionLog, recordExecutions } from "../audit-execution-log.js";
 import { formatFailures, formatIdCollisions, runAudit, type RunContext } from "../audit-runner.js";
 import { createAuditReplayBinding, replayClientPaths, writeAuditReplayBundle, type AuditEvidenceInput } from "../audit-replay.js";
-import { deliverAuditReplay } from "../audit-replay-delivery.js";
+import { deliverAuditReplay, readBaselinePrior } from "../audit-replay-delivery.js";
 import { AUDIT_RUNNERS, setDeclaredCredentials } from "../audit-runners.js";
 import { declareCredentialNamesToChildren } from "../secret-redact.js";
 import { discoverSchemaFiles } from "../dynamic-validate.js";
@@ -146,7 +146,7 @@ import { enrichFindingsCwe } from "../cwe-map.js";
 import { toSarif } from "../sarif.js";
 import { buildSbom } from "../sbom.js";
 import { loadValidatedSemgrepRegistryInput, type ValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";
-import { type Finding, type FindingsDocument, type ReportMeta, reprintStoredFindings, storedFindingsNotice, validateFindings } from "../findings.js";
+import { type Finding, type FindingsDocument, type ReportMeta, validateFindings } from "../findings.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
 import { checkoutRootProblem } from "../client-install.js";
 
@@ -284,6 +284,13 @@ if (baselinePath && !findingsOut) {
   process.exit(2);
 }
 
+// GitLab #2807 (49-R2-1): the baseline is read and printed again before any probe runs. A document that is no baseline stops
+// the run here; a prior finding that still holds a part the printer hides is reduced to its identity, never a reason to stop.
+const baseline = baselinePath ? (() => {
+  try { return readBaselinePrior(baselinePath); }
+  catch (error) { console.error(error instanceof Error ? error.message : String(error)); process.exit(1); }
+})() : undefined;
+
 const targetDir = resolve(targetArg);
 // 438-R6-1 (GitLab #2449): the client checkout that holds the target, as quality-scan and mutation-scan take it. It is the
 // outer limit for every module that uses one (RunContext.checkoutRoot): M8's --install copy of a monorepo member's root.
@@ -312,7 +319,7 @@ if (assembleDir) {
   const incompatible = ["--connected", "--dynamic", "--llm", "--allow-target-install", "--checkout-root", "--record", "--artifacts-dir", "--retain-artifacts", "--schema", "--supabase", "--readiness-plan-out", "--readiness-execute-out", "--readiness-authorizations", "--readiness-allow-target-install", "--semgrep-registry-dir", "--journey-run", "--journey-authorization", "--journey-confirmation"].filter((flag) => args.includes(flag));
   if (incompatible.length) { console.error(`--assemble cannot be combined with execution/discovery flags: ${incompatible.join(", ")}`); process.exit(2); }
   try {
-    await deliverAuditReplay({ target: targetDir, bundle: resolve(assembleDir), findingsOut, coverageOut: outPath, sarifOut, sbomOut, htmlOut, pdfOut, metaPath, baselinePath, conservationOut: flagValue("--conservation-out"), configPath: flagValue("--replay-config"), manifestSha256: flagValue("--replay-manifest-sha256") });
+    await deliverAuditReplay({ target: targetDir, bundle: resolve(assembleDir), findingsOut, coverageOut: outPath, sarifOut, sbomOut, htmlOut, pdfOut, metaPath, baselinePath, baseline, conservationOut: flagValue("--conservation-out"), configPath: flagValue("--replay-config"), manifestSha256: flagValue("--replay-manifest-sha256") });
   } catch (error) { console.error(`ASSEMBLY FAIL — ${error instanceof Error ? error.message : String(error)}`); process.exit(1); }
   process.exit(0);
 }
@@ -745,27 +752,14 @@ if (findingsOut || sarifOut) {
 
   // Compare full documents so provenance can distinguish source changes from checkpoints,
   // changed tools/scope and unknown evidence before reporting new or resolved findings.
-  if (baselinePath) {
-    const stored = JSON.parse(readFileSync(baselinePath, "utf8")) as FindingsDocument;
-    if (!Array.isArray(stored.findings)) {
-      console.error(`--baseline ${baselinePath} is not a findings document (no findings[] array).`);
-      process.exit(1);
-    }
-    // GitLab #2807: a prior finding the baseline carries into this report (as resolved) is printed with today's masking.
-    const priorFindings = reprintStoredFindings(stored.findings);
-    if (priorFindings.errors.length) {
-      for (const error of priorFindings.errors) console.error(`✗ ${error}`);
-      console.error(`--baseline ${baselinePath} was written before the current source printer and is refused.`);
-      process.exit(1);
-    }
-    if (priorFindings.changed > 0) console.log(storedFindingsNotice(priorFindings.changed));
-    const prior = { ...stored, findings: priorFindings.findings };
+  if (baseline) {
+    const prior = baseline.prior;
     const priorLabel = [prior.meta?.date, prior.meta?.commit].filter(Boolean).join(" @ ") || undefined;
     // #1146: the conservation ledger above stops at assembly; the baseline diff runs here and was
     // unmeasured. Ledger it too — a bug that drops a NEW finding while tagging must fail loud, not
     // ship a report short one row behind a clean coverage pass.
     const beforeBaseline = doc.findings;
-    doc = applyBaseline(doc, prior, priorLabel, { root: targetDir });
+    doc = applyBaseline(doc, prior, priorLabel, { root: targetDir, withheldPrior: baseline.withheld });
     const bLedger = baselineLedger(beforeBaseline, doc.findings, findingsByModule);
     console.log(`\n${formatBaselineLedger(bLedger)}`);
     if (!bLedger.ok) {

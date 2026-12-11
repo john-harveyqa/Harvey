@@ -14,7 +14,7 @@ import { readNamesSafe, readRecursiveSafe } from "./fs-walk.js";
 import { checkNonRegistryDependencies, type DeclaredDependency } from "./scan/supply-chain.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const SEAM_FUNCTIONS = ["validateFindings", "admitStoredFindings", "admitStoredReport", "reprintStoredFindings"] as const;
+const SEAM_FUNCTIONS = ["validateFindings", "admitStoredFindings", "admitStoredReport", "reprintStoredFindings", "reprintBaselineFindings", "readBaselinePrior"] as const;
 type SeamFunction = (typeof SEAM_FUNCTIONS)[number];
 
 /** Calls of each seam function in one source text, following an import renamed with `as`. */
@@ -57,20 +57,22 @@ const VALIDATES_AS_WRITTEN: Record<string, { calls: number; reason: string }> = 
   "tools/mutation-workspace-acceptance.mjs": { calls: 1, reason: "findings this tool produced in the same run" },
 };
 
-// Every reader of a stored findings document and the seam it loads through.
-const STORED_SEAMS: Record<string, { fn: Exclude<SeamFunction, "validateFindings">; calls: number }> = {
-  "report-template/render.mjs": { fn: "admitStoredReport", calls: 1 },
-  "src/cli/validate-findings.ts": { fn: "admitStoredFindings", calls: 1 },
-  "src/dry-run-artifacts.ts": { fn: "admitStoredFindings", calls: 1 },
-  "src/cli/fix-dry-run.ts": { fn: "admitStoredFindings", calls: 1 },
-  "src/cli/fix-plan.ts": { fn: "admitStoredFindings", calls: 1 },
-  "src/cli/fix-execute.ts": { fn: "admitStoredFindings", calls: 1 },
-  "src/cli/fix-interactive.ts": { fn: "admitStoredFindings", calls: 1 },
-  "src/cli/fix-verify.ts": { fn: "admitStoredFindings", calls: 1 },
-  "src/cli/residual-scope.ts": { fn: "admitStoredFindings", calls: 1 },
-  "src/cli/corpus-aggregate.ts": { fn: "admitStoredFindings", calls: 1 },
-  "src/audit-replay-delivery.ts": { fn: "reprintStoredFindings", calls: 2 },
-  "src/cli/run-audit.ts": { fn: "reprintStoredFindings", calls: 1 },
+// Every reader of a stored findings document and the seam calls it loads through. render.mjs defines admitStoredReport over
+// admitStoredFindings; audit-replay-delivery.ts defines readBaselinePrior over reprintBaselineFindings, and run-audit reads its
+// --baseline with it before the audit starts.
+const STORED_SEAMS: Record<string, Partial<Record<Exclude<SeamFunction, "validateFindings">, number>>> = {
+  "report-template/render.mjs": { admitStoredFindings: 1, admitStoredReport: 1 },
+  "src/cli/validate-findings.ts": { admitStoredFindings: 1 },
+  "src/dry-run-artifacts.ts": { admitStoredFindings: 1 },
+  "src/cli/fix-dry-run.ts": { admitStoredFindings: 1 },
+  "src/cli/fix-plan.ts": { admitStoredFindings: 1 },
+  "src/cli/fix-execute.ts": { admitStoredFindings: 1 },
+  "src/cli/fix-interactive.ts": { admitStoredFindings: 1 },
+  "src/cli/fix-verify.ts": { admitStoredFindings: 1 },
+  "src/cli/residual-scope.ts": { admitStoredFindings: 1 },
+  "src/cli/corpus-aggregate.ts": { admitStoredFindings: 1 },
+  "src/audit-replay-delivery.ts": { reprintStoredFindings: 1, reprintBaselineFindings: 1, readBaselinePrior: 1 },
+  "src/cli/run-audit.ts": { readBaselinePrior: 1 },
 };
 
 describe("every stored findings document is loaded through the stored-document seam (GitLab #2807)", () => {
@@ -83,10 +85,8 @@ describe("every stored findings document is loaded through the stored-document s
 
   it("loads each listed reader through its seam, and no other file calls one", () => {
     const seams = Object.fromEntries([...discovered].flatMap(([path, counts]) => {
-      const used = (["admitStoredFindings", "admitStoredReport", "reprintStoredFindings"] as const).filter((fn) => counts[fn]);
-      // render.mjs defines admitStoredReport over admitStoredFindings; its CLI calls the former.
-      const fn = used.includes("admitStoredReport") ? "admitStoredReport" : used[0];
-      return fn ? [[path, { fn, calls: counts[fn]! }]] : [];
+      const seamCounts = Object.fromEntries(Object.entries(counts).filter(([fn]) => fn !== "validateFindings"));
+      return Object.keys(seamCounts).length > 0 ? [[path, seamCounts]] : [];
     }));
     expect(seams).toEqual(STORED_SEAMS);
   });
@@ -104,6 +104,8 @@ describe("every stored findings document is loaded through the stored-document s
 const FIXTURE = join(REPO_ROOT, "src/__fixtures__/stored-findings-2807/pre-pr22-dry-run-extract.json");
 const OLDER = JSON.parse(readFileSync(FIXTURE, "utf8")) as FindingsDocument;
 const CANARY = ["pathsegment", "tokenvalue"].join("");
+// No 8-character piece of the canary, in any case, may reach an output (49-S2-2).
+const holdsPiece = (text: string): boolean => Array.from({ length: CANARY.length - 7 }, (_, at) => CANARY.slice(at, at + 8)).some((piece) => text.toLowerCase().includes(piece));
 const PATH_DEP: DeclaredDependency = { manifest: "package.json", name: "path-pkg", range: `https://npm-proxy.fury.io/${CANARY}/acme/path-pkg/-/path-pkg-1.0.0.tgz` };
 
 // The finding the producer wrote before PR 22 for PATH_DEP (see olderFrom in src/stored-findings.test.ts).
@@ -113,7 +115,8 @@ function olderNonRegistry(): Finding {
   return { ...fresh!, evidence, dependencyRangeEvidence: { ...fresh!.dependencyRangeEvidence!, edges: fresh!.dependencyRangeEvidence!.edges.map((edge) => ({ ...edge, range: PATH_DEP.range, redacted: false })) } };
 }
 const ADMITTED_CANARY: FindingsDocument = { meta: OLDER.meta, findings: [olderNonRegistry()] };
-const REFUSED_CANARY: FindingsDocument = { meta: OLDER.meta, findings: [olderNonRegistry(), { id: "SUP-LOCKFILE-DRIFT", title: "t", severity: "Info", confidence: "N/A", category: "Supply chain", taxonomy: "Lockfile drift", location: "package-lock.json", status: "Open", evidence: `drift on ${PATH_DEP.range.slice(0, 50)}…`, impact: "i", fix: "f", value: 1, ease: 1, safety: 1 }] };
+// The older row's id quotes the cut source too, as a license row's id quotes its coordinate (49-S2-2).
+const REFUSED_CANARY: FindingsDocument = { meta: OLDER.meta, findings: [olderNonRegistry(), { id: `SUP-LICENSE-UNKNOWN-path-pkg@${PATH_DEP.range.slice(0, 50)}`, title: "t", severity: "Info", confidence: "N/A", category: "Supply chain", taxonomy: "Lockfile drift", location: "package-lock.json", status: "Open", evidence: `drift on ${PATH_DEP.range.slice(0, 50)}…`, impact: "i", fix: "f", value: 1, ease: 1, safety: 1 }] };
 
 const roots: string[] = [];
 afterAll(() => { for (const root of roots) rmSync(root, { recursive: true, force: true }); });
@@ -167,9 +170,9 @@ describe("the renderer and fix-dry-run load an older document as a client run do
     expect(writtenFiles(join(admitted.dir, "out")).length).toBeGreaterThan(0);
     for (const file of writtenFiles(join(admitted.dir, "out"))) expect(readFileSync(file, "utf8").includes(CANARY), file).toBe(false);
     expect(no.code).toBe(1);
-    expect(no.stderr).toMatch(/SUP-LOCKFILE-DRIFT\)\.evidence: still holds a part of findings\[0\] \(SUP-NON-REGISTRY\)\.dependencyRangeEvidence\.edges\[0\]\.range/);
+    expect(no.stderr).toMatch(/findings\[1\]\.id: still holds a part of findings\[0\]\.dependencyRangeEvidence\.edges\[0\]\.range that the current printer hides; .*run the audit again at that revision/);
     expect(no.stderr).toMatch(/REFUSED: /);
-    expect(`${no.stdout}${no.stderr}`.includes(CANARY)).toBe(false);
+    expect(holdsPiece(`${no.stdout}${no.stderr}`)).toBe(false);
     expect(writtenFiles(join(refused.dir, "out"))).toEqual([]);
   });
 
@@ -190,6 +193,6 @@ describe("the renderer and fix-dry-run load an older document as a client run do
     expect(admitted!.stdout).toContain("SUP-NON-REGISTRY");
     expect(refused!.code).toBe(1);
     expect(refused!.stderr).toMatch(/is not a valid findings document/);
-    for (const result of [admitted!, refused!]) expect(`${result.stdout}${result.stderr}`.includes(CANARY)).toBe(false);
+    for (const result of [admitted!, refused!]) expect(holdsPiece(`${result.stdout}${result.stderr}`)).toBe(false);
   });
 });

@@ -3,10 +3,13 @@
 // is left anywhere in it; otherwise it is refused as main refuses it. A document Harvey writes itself is still held to the
 // printer exactly. The command seams themselves are pinned in src/stored-findings-seams.test.ts.
 
-import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
 import { admitStoredFindings, quotedDeclaration, redactDependencyRange, reprintStoredFindings, validateFindings, type AuditContext, type Finding, type FindingsDocument } from "./findings.js";
-import { diffAgainstBaseline } from "./audit-diff.js";
+import { applyBaseline, diffAgainstBaseline } from "./audit-diff.js";
+import { readBaselinePrior } from "./audit-replay-delivery.js";
 import { intake } from "./fix/pipeline.js";
 import { toSarif } from "./sarif.js";
 import { dependencyRangeEdge } from "./sbom.js";
@@ -26,6 +29,11 @@ const MIDDLE = token("pathsegment", "tokenvalue");
 const HOST = token("zq8lm3xv", "9rt2kp7w", "d4ns6yh1");
 const LAST = token("Zq8Lm3Xv", "9Rt2Kp7W", "d4Ns6Yh1");
 const TOKENS = [MIDDLE, HOST, LAST];
+// Every 8-character piece of every canary, in lower case: what a message or a report must not hold in any spelling.
+const PIECES = TOKENS.flatMap((canary) => Array.from({ length: canary.length - 7 }, (_, at) => canary.slice(at, at + 8).toLowerCase()));
+const holdsPiece = (text: string): boolean => { const lower = text.toLowerCase(); return PIECES.some((piece) => lower.includes(piece)); };
+const percentEncoded = (text: string): string => [...text].map((c) => `%${c.charCodeAt(0).toString(16).padStart(2, "0").toUpperCase()}`).join("");
+const context = (revision: string): AuditContext => ({ engagementId: revision, kind: "client-audit", target: { id: "fixture-target", revision }, producerVersions: { scanner: "1" }, schemaVersion: "1", assessedScope: ["source"], scopeComplete: true });
 
 const META = OLDER.meta;
 const direct = (name: string, range: string, manifest = "package.json"): DeclaredDependency => ({ manifest, name, range });
@@ -49,6 +57,7 @@ const documentOf = (findings: Finding[]): FindingsDocument => ({ meta: META, fin
 const PATH = direct("path-pkg", `https://npm-proxy.fury.io/${MIDDLE}/acme/path-pkg/-/path-pkg-1.0.0.tgz`);
 const HOSTED = direct("host-pkg", `https://${HOST}.pkgs.example.com/host-pkg/-/host-pkg-1.0.0.tgz`);
 const SEG = direct("seg-pkg", `https://dl.corp.example/download/${LAST}`);
+const nonRegistry = (deps: DeclaredDependency[]): Finding[] => checkNonRegistryDependencies(deps).map((finding) => olderFrom(finding, deps));
 
 // Everything the renderer, the SARIF export and the fix intake print from one admitted document.
 async function printed(doc: FindingsDocument): Promise<{ html: string; sarif: string; fix: string; json: string; notice?: string }> {
@@ -77,6 +86,28 @@ describe("a findings document written before the current source printer (GitLab 
     expect(twice.document).toEqual(once.document);
   });
 
+  // 49-R2-2: an ordinary path word a tarball address drops (`repository`, `artifactory`, `releases`, a repository name equal to
+  // the package name) is looked for only in an address naming the same host, so prose and other hosts that hold the same words
+  // (as the full older dry-run report does) refuse nothing.
+  const REGISTRY_ADDRESSES: [string, string][] = [
+    ["Nexus", "https://nexus.example.com/repository/npm-private/left-pad/-/left-pad-1.3.0.tgz"],
+    ["Artifactory", "https://acme.jfrog.io/artifactory/api/npm/npm-remote/left-pad/-/left-pad-1.3.0.tgz"],
+    ["GitLab package registry", "https://gitlab.example.com/api/v4/projects/1234/packages/npm/left-pad/-/left-pad-1.3.0.tgz"],
+    ["GitHub release download", "https://github.com/acme/left-pad/releases/download/v1.3.0/left-pad-1.3.0.tgz"],
+    ["GitHub archive", "https://github.com/acme/minimist/archive/refs/tags/v1.2.5.tar.gz"],
+    ["Azure Artifacts", "https://pkgs.dev.azure.com/acme/_packaging/npm-feed/npm/registry/left-pad/-/left-pad-1.3.0.tgz"],
+    ["Cloudsmith", "https://npm.cloudsmith.io/acme/private-repo/left-pad/-/left-pad-1.3.0.tgz"],
+  ];
+  const PROSE = sibling("PROSE-2807", "Not run: target directory is not a git repository root; artifact-family.json kept. Advisory https://github.com/advisories, mirror https://artifactory.example.com, registry https://registry.npmjs.org, releases and download pages of minimist, packages and projects listed, npm-private and npm-remote feeds, private-repo and _packaging notes.");
+  it.each(REGISTRY_ADDRESSES)("admits the older extract holding a %s tarball address beside prose and other hosts that share its words", async (_name, address) => {
+    const document = JSON.parse(JSON.stringify({ ...OLDER, findings: [...OLDER.findings, PROSE] }).split("https://example.com/forks/minimist-1.2.5-patched.tgz").join(address)) as FindingsDocument;
+    expect(validateFindings(document).ok).toBe(false);
+    const admission = await admitStoredReport(document);
+    expect(admission.errors).toEqual([]);
+    expect(admission.notice).toMatch(/^NORMALISED: 1 stored value/);
+    expect(buildHtml(admission.data!)).toContain(`minimist@${redactDependencyRange(address)}`);
+  });
+
   it("renders the older document as it rendered before PR 22, except the masked source", async () => {
     const findings = prepareFindings(OLDER.findings);
     const asBefore = buildHtml({ ...OLDER, findings, populations: populationSummary(findings) } as FindingsDocument);
@@ -100,7 +131,6 @@ describe("a findings document written before the current source printer (GitLab 
     const result = reprintStoredFindings(older);
     expect(result.errors).toEqual([]);
     expect(result.findings).toEqual(fresh);
-    const context = (revision: string): AuditContext => ({ engagementId: revision, kind: "client-audit", target: { id: "fixture-target", revision }, producerVersions: { scanner: "1" }, schemaVersion: "1", assessedScope: ["source"], scopeComplete: true });
     const options = { priorContext: context("prior"), currentContext: context("current") };
     const diff = diffAgainstBaseline(result.findings, fresh, options);
     // A transitive (tree) row compared with itself is unresolved on main too, so the bar is what the fresh row gets.
@@ -113,7 +143,6 @@ describe("a findings document written before the current source printer (GitLab 
   });
 
   // The admitted/refused table: each canary alone, all together in two orders, and with an older row elsewhere quoting it.
-  const nonRegistry = (deps: DeclaredDependency[]): Finding[] => checkNonRegistryDependencies(deps).map((finding) => olderFrom(finding, deps));
   const ADMITTED: [string, () => Finding[], string[]][] = [
     ["a middle-segment token", () => nonRegistry([PATH]), ["path-pkg@https://npm-proxy.fury.io/…/path-pkg-1.0.0.tgz"]],
     ["a host-label token", () => nonRegistry([HOSTED]), ["host-pkg@https://redacted.pkgs.example.com/…/host-pkg-1.0.0.tgz"]],
@@ -131,24 +160,31 @@ describe("a findings document written before the current source printer (GitLab 
     }
   });
 
-  // 49-S1-1: an older row elsewhere still holds a part the printer now hides, so the document is refused as main refuses it.
-  const REFUSED: [string, () => Finding[], string][] = [
-    ["a last-segment token in the OSV-query disclosure", () => [...nonRegistry([SEG]), sibling("DEP-OSVQ-00", `1 declaration was not queried: seg-pkg@https://dl.corp.example/…/${LAST} (package.json).`)], "DEP-OSVQ-00"],
-    ["a host-label token in a license coordinate", () => [...nonRegistry([HOSTED]), sibling("SUP-LICENSE-UNKNOWN", `No license recorded for host-pkg@https://${HOST}.pkgs.example.com/…/host-pkg-1.0.0.tgz.`)], "SUP-LICENSE-UNKNOWN"],
-    ["a host-label token in metadata coordinates", () => [...nonRegistry([HOSTED]), sibling("SUP-METADATA-00", `coordinates: host-pkg@https://${HOST}.pkgs.example.com/…/host-pkg-1.0.0.tgz`)], "SUP-METADATA-00"],
-    ["a middle-segment token in a row that cut the source its own way", () => [...nonRegistry([PATH]), sibling("SUP-LOCKFILE-DRIFT", `drift on ${PATH.range.slice(0, 50)}…`)], "SUP-LOCKFILE-DRIFT"],
+  // 49-S1-1, 49-S2-1, 49-S2-2: an older row elsewhere still holds a part the printer now hides, in any spelling, so the document
+  // is refused as main refuses it; the refusal names rows by position and holds no piece of the token.
+  const lowerHost = direct("host-pkg", `https://${LAST}.pkgs.example.com/host-pkg/-/host-pkg-1.0.0.tgz`);
+  const REFUSED: [string, () => Finding[]][] = [
+    ["a last-segment token in the OSV-query disclosure", () => [...nonRegistry([SEG]), sibling("DEP-OSVQ-00", `1 declaration was not queried: seg-pkg@https://dl.corp.example/…/${LAST} (package.json).`)]],
+    ["a host-label token in a license coordinate", () => [...nonRegistry([HOSTED]), sibling("SUP-LICENSE-UNKNOWN", `No license recorded for host-pkg@https://${HOST}.pkgs.example.com/…/host-pkg-1.0.0.tgz.`)]],
+    ["a host-label token in metadata coordinates", () => [...nonRegistry([HOSTED]), sibling("SUP-METADATA-00", `coordinates: host-pkg@https://${HOST}.pkgs.example.com/…/host-pkg-1.0.0.tgz`)]],
+    ["a middle-segment token in a row that cut the source its own way", () => [...nonRegistry([PATH]), sibling("SUP-LOCKFILE-DRIFT", `drift on ${PATH.range.slice(0, 50)}…`)]],
+    ["a mixed-case host label the older strip wrote in lower case", () => [...nonRegistry([lowerHost]), sibling("DEP-OSVQ-00", `host-pkg: "https://${LAST.toLowerCase()}.pkgs.example.com/…/host-pkg-1.0.0.tgz" is not a registry version range`)]],
+    ["a percent-encoded copy of a last-segment token", () => [...nonRegistry([SEG]), sibling("DEP-OSVQ-00", `seg-pkg: "https://dl.corp.example/…/${percentEncoded(LAST)}" is not a registry version range`)]],
+    ["a license row whose id and title hold the token", () => [...nonRegistry([SEG]), { ...sibling(`SUP-LICENSE-UNKNOWN-seg-pkg@https://dl.corp.example/…/${LAST}`, "no license"), title: `Dependency "seg-pkg@https://dl.corp.example/…/${LAST}" has no license` }]],
   ];
-  it.each(REFUSED)("refuses %s, naming the row and never the token", async (_shape, findings, row) => {
-    for (const ordered of [findings(), [...findings()].reverse()]) {
+  it.each(REFUSED)("refuses %s, naming the row by position and holding no piece of the token", async (_shape, findings) => {
+    const list = findings();
+    const orders: [Finding[], number][] = [[list, list.length - 1], [[...list].reverse(), 0]];
+    for (const [ordered, sibling] of orders) {
       const document = documentOf(ordered);
       expect(validateFindings(document).ok).toBe(false);
       const admission = await admitStoredReport(document);
       expect(admission.ok).toBe(false);
       expect(admission.data).toBeUndefined();
       expect(admission.notice).toBeUndefined();
-      expect(admission.errors.join("\n")).toContain(row);
-      expect(admission.errors.join("\n")).toMatch(/dependencyRangeEvidence\.edges\[\d+\]\.range that the current printer hides/);
-      for (const canary of TOKENS) expect(admission.errors.join("\n")).not.toContain(canary);
+      const text = admission.errors.join("\n");
+      expect(text).toMatch(new RegExp(`findings\\[${sibling}\\]\\.[a-z]+: still holds a part of findings\\[\\d\\]\\.dependencyRangeEvidence\\.edges\\[0\\]\\.range that the current printer hides; .*run the audit again at that revision`));
+      expect(holdsPiece(text)).toBe(false);
     }
   });
 
@@ -162,6 +198,35 @@ describe("a findings document written before the current source printer (GitLab 
     const origin = (admission.document as FindingsDocument).findings[0]!.origin!;
     expect(origin.contentKey).not.toBe(bound.origin!.contentKey);
     expect(origin.occurrenceKey).toBe(`${origin.contentKey}:1`);
+  });
+});
+
+// 49-R2-1: a re-audit never stops on its baseline. A prior finding that still holds a hidden part is carried reduced to its
+// identity, the run says so in one line, and the comparison still finds it persistent when the new audit finds it.
+describe("a re-audit's baseline written before the current source printer (GitLab #2807)", () => {
+  it("reads the baseline as run-audit does, withholds the unsafe rows' detail, and matches them by taxonomy and location", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-baseline-2807-"));
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    try {
+      const osv = (evidence: string): Finding => ({ ...sibling("DEP-OSVQ-00", evidence), taxonomy: "Dependency not queried" });
+      const prior = [...nonRegistry([SEG]), osv(`seg-pkg@https://dl.corp.example/…/${LAST} is not a registry version range`),
+        { ...sibling("SUP-GONE", `seg-pkg@https://dl.corp.example/…/${LAST} was seen`), taxonomy: "Gone row", location: "apps/old/package.json" }];
+      const path = join(dir, "baseline.json");
+      writeFileSync(path, JSON.stringify({ meta: META, findings: prior, auditContext: context("prior") }));
+      const baseline = readBaselinePrior(path);
+      expect([...baseline.withheld]).toEqual([1, 2]);
+      expect(log.mock.calls.flat().join("\n")).toMatch(/BASELINE: 2 prior finding\(s\) .*baseline findings\[1\], baseline findings\[2\]\./);
+      expect(holdsPiece(JSON.stringify(baseline.prior))).toBe(false);
+      const current = [...checkNonRegistryDependencies([SEG]), osv("seg-pkg@https://dl.corp.example/…/redacted is not a registry version range")];
+      const result = applyBaseline({ meta: META, findings: current, auditContext: context("current") }, baseline.prior, "prior", { withheldPrior: baseline.withheld });
+      expect(result.findings.map((f) => f.baselineStatus)).toEqual(["persistent", "persistent"]);
+      expect(result.findings[1]!.baselineReason).toMatch(/detail was withheld/);
+      expect([...(result.baseline?.resolved ?? []), ...(result.baseline?.unresolved ?? [])].map((f) => [f.taxonomy, f.evidence])).toEqual([["Gone row", expect.stringMatching(/^Baseline detail withheld/)]]);
+      expect(holdsPiece(JSON.stringify(result))).toBe(false);
+    } finally {
+      log.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

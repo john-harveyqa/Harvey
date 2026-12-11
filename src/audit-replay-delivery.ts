@@ -10,7 +10,7 @@ import { baselineLedger, conservationLedger, formatLedger } from "./conservation
 import { applyBaseline, auditTargetId } from "./audit-diff.js";
 import { pathSpellings, relativizeRunPathsDeep } from "./terminal-text.js";
 import { enrichFindingsCwe } from "./cwe-map.js";
-import { reprintStoredFindings, storedFindingsNotice, validateFindings, type AuditContext, type FindingsDocument, type ReportMeta } from "./findings.js";
+import { reprintBaselineFindings, reprintStoredFindings, storedFindingsNotice, validateFindings, withheldBaselineNotice, type AuditContext, type FindingsDocument, type ReportMeta } from "./findings.js";
 import { reconcileBuiltBundleSarif, toSarif } from "./sarif.js";
 import { reconcileBuiltBundleFindingsHtml, renderReport } from "../report-template/render.mjs";
 import { reconcileBuiltBundleHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml } from "../report-template/sections.mjs";
@@ -32,11 +32,30 @@ function verifiedFreshContext(context: AuditContext | undefined, evidence: Audit
   return context;
 }
 
+export interface BaselinePrior { prior: FindingsDocument; withheld: ReadonlySet<number> }
+
+/**
+ * GitLab #2807 (49-R2-1): a re-audit's baseline, read and printed again before the audit or replay starts. A document with no
+ * findings is refused here; a prior finding that still holds a part the printer hides is reduced (reprintBaselineFindings) and
+ * the comparison matches it by taxonomy and location, so the re-audit never stops on it.
+ */
+export function readBaselinePrior(path: string): BaselinePrior {
+  const stored = JSON.parse(readFileSync(path, "utf8")) as FindingsDocument;
+  if (!Array.isArray(stored.findings)) throw new Error(`--baseline ${path} is not a findings document (no findings[] array).`);
+  const printed = reprintBaselineFindings(stored.findings);
+  if (printed.changed > 0) console.log(storedFindingsNotice(printed.changed));
+  if (printed.withheld.length > 0) console.log(withheldBaselineNotice(printed.withheld));
+  return { prior: { ...stored, findings: printed.findings }, withheld: new Set(printed.withheld) };
+}
+
 export async function deliverAuditReplay(options: {
   target: string; bundle: string; findingsOut?: string; coverageOut?: string; sarifOut?: string;
   sbomOut?: string; htmlOut?: string; pdfOut?: string; conservationOut?: string; metaPath?: string;
   configPath?: string; baselinePath?: string; manifestSha256?: string;
+  /** The baseline as the caller read it (readBaselinePrior) before the replay started; read here first when absent. */
+  baseline?: BaselinePrior;
 }): Promise<void> {
+  const baseline = options.baseline ?? (options.baselinePath ? readBaselinePrior(options.baselinePath) : undefined);
   const replay = await replayAuditBundle(options.bundle, options.target, {
     ...(options.manifestSha256 ? { expectedManifestSha256: options.manifestSha256 } : {}),
     ...(options.configPath ? { effectiveConfig: JSON.parse(readFileSync(options.configPath, "utf8")) as Record<string, unknown> } : {}),
@@ -53,7 +72,7 @@ export async function deliverAuditReplay(options: {
   // GitLab #2807: a retained finding holds what the printer printed when it was retained. It is printed again in place, so
   // findingsByModule, which holds the same objects, agrees with it.
   const reprinted = reprintStoredFindings(result.findings);
-  if (reprinted.errors.length) throw new Error(`Retained findings were written before the current source printer and are refused: ${reprinted.errors.join("; ")}`);
+  if (reprinted.errors.length) throw new Error(`Retained findings are refused: ${reprinted.errors.join("; ")}`);
   reprinted.findings.forEach((finding, index) => Object.assign(result.findings[index]!, finding));
   const env = { connected: false, dynamic: false, llm: false };
   assertAuditComplete(result.recorded, env);
@@ -104,15 +123,10 @@ export async function deliverAuditReplay(options: {
   if (result.recorded.some((row) => row.module === "M2" && row.status !== "ran")) doc.meta = { ...doc.meta, tenantIsolation: "Not fully verified — see M2 scope" };
   doc.conservation = conservationLedger(result.findings, doc.findings, result.findingsByModule);
   if (!doc.conservation.ok) throw new Error(`Replay conservation failed: ${formatLedger(doc.conservation)}`);
-  if (options.baselinePath) {
-    const stored = JSON.parse(readFileSync(options.baselinePath, "utf8")) as FindingsDocument;
-    if (!Array.isArray(stored.findings)) throw new Error("Baseline requires a findings document");
-    const priorFindings = reprintStoredFindings(stored.findings);
-    if (priorFindings.errors.length) throw new Error(`Baseline was written before the current source printer and is refused: ${priorFindings.errors.join("; ")}`);
-    reprinted.changed += priorFindings.changed;
-    const prior = { ...stored, findings: priorFindings.findings };
+  if (baseline) {
+    const { prior, withheld } = baseline;
     const before = doc.findings;
-    doc = { ...doc, ...applyBaseline(doc, prior, [prior.meta?.date, prior.meta?.commit].filter(Boolean).join(" @ "), { root: options.target }) };
+    doc = { ...doc, ...applyBaseline(doc, prior, [prior.meta?.date, prior.meta?.commit].filter(Boolean).join(" @ "), { root: options.target, withheldPrior: withheld }) };
     if (!baselineLedger(before, doc.findings, result.findingsByModule).ok) throw new Error("Baseline comparison changed the current occurrence population");
   }
   const carriedReadiness = validateReadinessDeliveryV1(doc.readiness, replay.readiness.state === "available" ? replay.readiness.bindings : undefined);

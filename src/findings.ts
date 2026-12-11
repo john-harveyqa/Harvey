@@ -1,7 +1,7 @@
 // Findings schema for the audit deliverable. report-template/render.mjs consumes
 // this shape; validate an engagement's findings.json here before rendering.
 
-import { maskSourceTokens } from "./sbom.js";
+import { maskSourceTokens, sourcePartTokenLike } from "./sbom.js";
 import { completenessStatement, deriveCompleteness, headlineClaimsCompletion } from "./audit-completeness.js";
 import { findingsAdmissionDecisions } from "./findings-boundary.js";
 import { assessmentErrors, baselineIntegrityErrors, conservationIntegrityErrors, contentIdentity, populationSummary } from "../report-template/dispositions.mjs";
@@ -723,15 +723,24 @@ export function quotedDeclaration(value: string): string {
   return value.length > DECLARATION_QUOTE_LIMIT ? `${value.slice(0, DECLARATION_QUOTE_LIMIT)}${CUT_DECLARATION_MARKER}` : value;
 }
 
-// GitLab #2807: a removed part of this many characters or more is looked for anywhere in a stored document, as every window of
-// this length; a shorter one only as a whole part of URL-shaped text, where an ordinary word of a finding's prose is not.
-// 8: shorter windows of a long token are common English and path fragments, so they would refuse documents for nothing. A part
-// of fewer than 4 characters, or with no letter or digit, is not looked for: no credential is that short (an npm `-`, `v1`).
+// GitLab #2807: where a part the printer removed is looked for in a stored document. A part the masking rule itself judges
+// to be a token (sourcePartTokenLike: 20 or more characters and not name-shaped, a grouped key, a hash in the wrong place) is
+// looked for anywhere, as every window of 8 characters, so a cut or reworded copy is found. Any other removed part is an
+// ordinary word (`repository`, `releases`, a folder name, the original leak's shape) and is looked for only inside
+// address-shaped text naming the same host, as a whole part or as a window of a part an address was cut in: the printer before
+// PR 22 wrote a path part of a source only inside an address of that source, which starts with its host (MEASURED 2026-12-11
+// against d8d4892e0^1, listed in GitHub PR 49). 8: shorter
+// windows of a token are common English and path fragments. A part of fewer than 4 characters, or with no letter or digit, is
+// not looked for: no credential is that short (an npm `-`, `v1`). Both sides are compared in one canonical form, lower case
+// after one percent-decoding, because the older strip wrote a host in lower case and an address may be percent-encoded.
 const REMOVED_WINDOW = 8;
 const REMOVED_SHORT_MIN = 4;
 const SOURCE_PART_SEPARATORS = /[/\\?#&=@:;,.\s]+/;
-// Bounded, so one execution scans at most this much past its start.
-const URL_SHAPED = /(?:[a-z][a-z0-9+.-]{0,30}:)?\/\/[^\s"'<>()[\]{},]{1,4096}/gi;
+// Bounded, so one execution scans at most this much past its start: a URL, or a source written with its scheme.
+const ADDRESS_SHAPED = /(?:[a-z][a-z0-9+.-]{0,30}:)?\/\/[^\s"'<>()[\]{},]{1,4096}|\b(?:file|link|portal|workspace|github|gitlab|bitbucket|gist|npm|git\+[a-z]{2,10}):[^\s"'<>()[\]{},]{1,4096}/g;
+// The host an address names, after its scheme and any user-info; empty for a source written without `//`.
+const addressHost = (address: string): string => /^(?:[a-z][a-z0-9+.-]*:)?\/\/(?:[^/@]*@)?([^/:?#]*)/.exec(address)?.[1] ?? "";
+const canonical = (text: string): string => text.replace(/%[0-9a-f]{2}/gi, (code) => String.fromCharCode(Number.parseInt(code.slice(1), 16))).toLowerCase();
 
 const sourceParts = (value: string): string[] => value.split(SOURCE_PART_SEPARATORS).filter((part) => part !== "");
 
@@ -741,8 +750,10 @@ interface StoredChange { stored: string; printed: string; where: string }
  * The parts of a stored value the current printer no longer prints: host labels, path segments, userinfo, query and fragment
  * pieces. A part the printed value still holds (a package name in its file name) is not one.
  */
-function removedParts({ stored, printed }: StoredChange): string[] {
-  return sourceParts(stored).filter((part) => !printed.includes(part) && /[A-Za-z0-9]/.test(part) && part.length >= REMOVED_SHORT_MIN);
+function removedParts({ stored, printed }: StoredChange): { part: string; token: boolean }[] {
+  const kept = canonical(printed);
+  return sourceParts(stored).filter((part) => !kept.includes(canonical(part)) && /[A-Za-z0-9]/.test(part) && part.length >= REMOVED_SHORT_MIN)
+    .map((part) => ({ part: canonical(part), token: sourcePartTokenLike(part) }));
 }
 
 /**
@@ -825,10 +836,10 @@ function eachString(value: unknown, path: string, visit: (text: string, path: st
   if (typeof value === "string") { visit(value, path); return; }
   if (Array.isArray(value)) { value.forEach((item, index) => eachString(item, `${path}[${index}]`, visit)); return; }
   if (!isRecord(value)) return;
-  const id = typeof value.id === "string" ? ` (${value.id})` : "";
+  // A row is named by its list and position only: an id or a key can hold the very source being looked for.
   for (const [key, item] of Object.entries(value)) {
-    visit(key, `${path}${id} key`);
-    eachString(item, `${path}${id}.${key}`, visit);
+    visit(key, `${path} (a key)`);
+    eachString(item, `${path}.${key}`, visit);
   }
 }
 
@@ -885,7 +896,7 @@ function rewriteQuotes(text: string, rewrites: readonly QuoteRewrite[]): string 
  * in another row's older wording or in a quote this could not match, the document is refused, naming where and never the
  * value. A document with no such value is returned as it is.
  */
-function reprintStoredDocument(data: Record<string, unknown>): { document: Record<string, unknown>; changed: number; errors: string[] } {
+function reprintStoredDocument(data: Record<string, unknown>): { document: Record<string, unknown>; changed: number; errors: string[]; hits: ResidueHit[] } {
   const changes: StoredChange[] = [];
   const listsOf = (doc: Record<string, unknown>): [string, unknown[]][] => {
     const lists: [string, unknown[]][] = Array.isArray(doc.findings) ? [["findings", doc.findings]] : [];
@@ -911,7 +922,7 @@ function reprintStoredDocument(data: Record<string, unknown>): { document: Recor
           next[field] = printed;
           next.redacted = true;
           edgeChanged = true;
-          changes.push({ stored, printed, where: `${name}[${findingIndex}]${typeof finding.id === "string" ? ` (${finding.id})` : ""}.dependencyRangeEvidence.edges[${edgeIndex}].${field}` });
+          changes.push({ stored, printed, where: `${name}[${findingIndex}].dependencyRangeEvidence.edges[${edgeIndex}].${field}` });
         }
         return next;
       });
@@ -922,7 +933,7 @@ function reprintStoredDocument(data: Record<string, unknown>): { document: Recor
       return next;
     }));
   }
-  if (changes.length === 0) return { document: data, changed: 0, errors: [] };
+  if (changes.length === 0) return { document: data, changed: 0, errors: [], hits: [] };
   let document: Record<string, unknown> = { ...data, ...(quoted.has("findings") ? { findings: quoted.get("findings") } : {}) };
   if (isRecord(data.baseline)) {
     const baseline: Record<string, unknown> = { ...data.baseline };
@@ -948,39 +959,62 @@ function reprintStoredDocument(data: Record<string, unknown>): { document: Recor
     if (name === "findings") document.findings = rebound;
     else document.baseline = { ...(document.baseline as Record<string, unknown>), [name.slice("baseline.".length)]: rebound };
   }
-  return { document, changed: changes.length, errors: residueErrors(document, changes) };
+  const hits = residueHits(document, changes);
+  return { document, changed: changes.length, errors: residueErrors(hits), hits };
 }
 
-/** Where a part the printer removed from a changed value still appears in the document: one linear pass over its strings. */
-function residueErrors(document: Record<string, unknown>, changes: readonly StoredChange[]): string[] {
-  const windows = new Map<string, string>();
-  const short = new Map<string, string>();
+interface ResidueHit { path: string; source: string }
+
+/** Every place a part the printer removed from a changed value still appears in the document: one linear pass over its strings. */
+function residueHits(document: Record<string, unknown>, changes: readonly StoredChange[]): ResidueHit[] {
+  const anywhere = new Map<string, string>();
+  // Per host: the ordinary parts (whole) and their windows, looked for only in an address naming that host.
+  const inAddress = new Map<string, Map<string, string>>();
+  const wholeInAddress = new Map<string, Map<string, string>>();
+  const forHost = (index: Map<string, Map<string, string>>, host: string): Map<string, string> => index.get(host) ?? index.set(host, new Map()).get(host)!;
   for (const change of changes) {
-    for (const part of removedParts(change)) {
-      if (part.length < REMOVED_WINDOW) { short.set(part, change.where); continue; }
+    const kept = canonical(change.printed);
+    const host = addressHost(canonical(change.stored));
+    for (const { part, token } of removedParts(change)) {
+      if (!token) forHost(wholeInAddress, host).set(part, change.where);
+      if (part.length < REMOVED_WINDOW) continue;
       for (let at = 0; at + REMOVED_WINDOW <= part.length; at++) {
         const window = part.slice(at, at + REMOVED_WINDOW);
-        if (!change.printed.includes(window)) windows.set(window, change.where);
+        if (!kept.includes(window)) (token ? anywhere : forHost(inAddress, host)).set(window, change.where);
       }
     }
   }
-  const firstCodes = new Set([...windows.keys()].map((window) => window.charCodeAt(0)));
-  const found = new Map<string, string>();
-  eachString(document, "", (text, path) => {
-    if (found.size >= 10) return;
+  const firstCodes = new Set([...anywhere.keys()].map((window) => window.charCodeAt(0)));
+  const hits: ResidueHit[] = [];
+  eachString(document, "", (raw, path) => {
+    const text = canonical(raw);
     for (let at = 0; at + REMOVED_WINDOW <= text.length; at++) {
       if (!firstCodes.has(text.charCodeAt(at))) continue;
-      const source = windows.get(text.slice(at, at + REMOVED_WINDOW));
-      if (source !== undefined) { found.set(path, source); return; }
+      const source = anywhere.get(text.slice(at, at + REMOVED_WINDOW));
+      if (source !== undefined) { hits.push({ path, source }); return; }
     }
-    if (short.size === 0) return;
-    URL_SHAPED.lastIndex = 0;
-    for (let match = URL_SHAPED.exec(text); match !== null; match = URL_SHAPED.exec(text)) {
-      const source = sourceParts(match[0]).map((part) => short.get(part)).find((where) => where !== undefined);
-      if (source !== undefined) { found.set(path, source); return; }
+    if (wholeInAddress.size === 0) return;
+    ADDRESS_SHAPED.lastIndex = 0;
+    for (let match = ADDRESS_SHAPED.exec(text); match !== null; match = ADDRESS_SHAPED.exec(text)) {
+      const host = addressHost(match[0]);
+      const whole = wholeInAddress.get(host);
+      if (whole === undefined) continue;
+      const parts = sourceParts(match[0]);
+      let source = parts.map((part) => whole.get(part)).find((where) => where !== undefined);
+      // The last part of an address may be cut at a length limit: its windows are looked for too.
+      const last = parts.at(-1) ?? "";
+      const windows = inAddress.get(host);
+      for (let at = 0; windows !== undefined && source === undefined && at + REMOVED_WINDOW <= last.length; at++) source = windows.get(last.slice(at, at + REMOVED_WINDOW));
+      if (source !== undefined) { hits.push({ path, source }); return; }
     }
   });
-  return [...found].map(([path, source]) => `${path.replace(/^\./, "")}: still holds a part of ${source} that the current printer hides; this document was written before that printer, so it is refused as written rather than printed`);
+  return hits;
+}
+
+const REFUSAL_ACTION = "this document was written before the current printing of dependency sources, so it is refused as written rather than printed; run the audit again at that revision to produce a document in the current form";
+
+function residueErrors(hits: readonly ResidueHit[]): string[] {
+  return hits.slice(0, 10).map(({ path, source }) => `${path.replace(/^\./, "")}: still holds a part of ${source} that the current printer hides; ${REFUSAL_ACTION}`);
 }
 
 /** Each stored finding printed again (reprintStoredDocument), in order; `errors` refuses them. */
@@ -988,6 +1022,41 @@ export function reprintStoredFindings<T>(findings: readonly T[]): { findings: T[
   const result = reprintStoredDocument({ findings: [...findings] });
   return { findings: result.document.findings as T[], changed: result.changed, errors: result.errors };
 }
+
+// What a baseline finding that still holds a hidden part is reduced to: its identity, with this in place of its text.
+const WITHHELD_BASELINE_TEXT = "Baseline detail withheld: this prior finding was written before the current printing of dependency sources and held a part of a source that the current masking hides.";
+const IDENTITY_FIELDS = ["severity", "confidence", "category", "taxonomy", "location", "status", "value", "ease", "safety", "module"] as const;
+
+/**
+ * GitLab #2807 (49-R2-1): the prior findings of a re-audit's baseline, printed again. A re-audit never stops on its baseline:
+ * a prior finding that still holds a part the printer hides is reduced to its identity (its severity, taxonomy, location and
+ * scores; its id only when the id holds no such part), with WITHHELD_BASELINE_TEXT as its text, and `withheld` lists it by
+ * position so the comparison matches it by taxonomy and location alone (diffAgainstBaseline's withheldPrior).
+ */
+export function reprintBaselineFindings<T>(findings: readonly T[]): { findings: T[]; changed: number; withheld: number[] } {
+  const result = reprintStoredDocument({ findings: [...findings] });
+  const affected = new Map<number, Set<string>>();
+  for (const { path } of result.hits) {
+    const at = /^\.findings\[(\d+)\](?:\.([A-Za-z]+))?/.exec(path);
+    if (!at) continue;
+    const fields = affected.get(Number(at[1])) ?? new Set<string>();
+    fields.add(at[2] ?? "(row)");
+    affected.set(Number(at[1]), fields);
+  }
+  const printed = result.document.findings as Record<string, unknown>[];
+  const reduced = printed.map((finding, index) => {
+    const fields = affected.get(index);
+    if (!fields || !isRecord(finding)) return finding;
+    const identity = Object.fromEntries(IDENTITY_FIELDS.filter((field) => finding[field] !== undefined && !fields.has(field)).map((field) => [field, finding[field]]));
+    return { ...identity, id: !fields.has("id") && typeof finding.id === "string" ? finding.id : `BASELINE-WITHHELD-${index + 1}`,
+      ...(fields.has("taxonomy") ? { taxonomy: "withheld" } : {}), ...(fields.has("location") ? { location: "withheld" } : {}),
+      title: WITHHELD_BASELINE_TEXT, evidence: WITHHELD_BASELINE_TEXT, impact: WITHHELD_BASELINE_TEXT, fix: WITHHELD_BASELINE_TEXT };
+  });
+  return { findings: reduced as T[], changed: result.changed, withheld: [...affected.keys()].sort((a, b) => a - b) };
+}
+
+export const withheldBaselineNotice = (withheld: readonly number[]): string =>
+  `BASELINE: ${withheld.length} prior finding(s) were written before the current printing of dependency sources and still held a part of a source the current masking hides; their detail is withheld from this report and they are compared by taxonomy and location only: ${withheld.map((index) => `baseline findings[${index}]`).join(", ")}.`;
 
 export const storedFindingsNotice = (changed: number): string =>
   `NORMALISED: ${changed} stored value(s) in dependency range evidence were written before the current printing of dependency sources; they, the finding text that quotes them and every other copy of them in the document were printed again with the current masking before validation. No input file was changed.`;

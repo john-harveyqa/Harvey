@@ -229,6 +229,8 @@ export interface FindingIdentityOptions {
   priorContext?: AuditContext;
   currentContext?: AuditContext;
   migrations?: IdentityMigration[];
+  /** GitLab #2807: positions of prior findings whose detail was withheld (reprintBaselineFindings); they match by taxonomy and location. */
+  withheldPrior?: ReadonlySet<number>;
 }
 
 function withoutLinePosition(location: string): string {
@@ -490,6 +492,8 @@ export function diffAgainstBaseline(baseline: Finding[], current: Finding[], giv
   const currentContentKeys = current.map(contentIdentity);
   const currentContent = indexKeys(currentContentKeys);
   const priorSemantic = indexKeys(baseline.map((f) => semanticFindingIdentity(f, options)));
+  const withheld = options.withheldPrior ?? new Set<number>();
+  const priorWithheld = indexKeys(baseline.map((f, i) => withheld.has(i) ? findingIdentity(f, options) : ""));
   const priorTaxonomy = indexKeys(baseline.map(normalizeTaxonomy));
   const currentTaxonomy = new Set(current.map(normalizeTaxonomy));
   const migrationRows = options.migrations ?? [];
@@ -507,10 +511,17 @@ export function diffAgainstBaseline(baseline: Finding[], current: Finding[], giv
     const specificLocation = looksLikeFileLocation(withoutLinePosition(f.location));
     const bucket = migration ? priorContent.get(migration.priorContentKey) : specificLocation ? priorSemantic.get(key) : undefined;
     while (bucket?.length && (matched.has(bucket[bucket.length - 1]!) || (!migration && reservedForMigration.has(bucket[bucket.length - 1]!)))) bucket.pop();
-    const index = bucket?.pop() ?? -1;
+    let index = bucket?.pop() ?? -1;
+    let byIdentity = false;
+    if (index < 0 && !migration && specificLocation && withheld.size > 0) {
+      const identityBucket = priorWithheld.get(findingIdentity(f, options));
+      while (identityBucket?.length && matched.has(identityBucket[identityBucket.length - 1]!)) identityBucket.pop();
+      index = identityBucket?.pop() ?? -1;
+      byIdentity = index >= 0;
+    }
     if (index >= 0 && options.priorContext?.target?.id && options.priorContext.target.id === options.currentContext?.target?.id) {
       matched.add(index); matchCount++;
-      return { ...f, baselineStatus: compatibility.kind === "same-run-checkpoint" ? "checkpoint" : "persistent", baselineReason: migration ? `Reviewed identity migration: ${migration.reason} (${migration.reviewedBy}).` : "Matching semantic evidence and normalized location; producer display IDs are not identity." };
+      return { ...f, baselineStatus: compatibility.kind === "same-run-checkpoint" ? "checkpoint" : "persistent", baselineReason: migration ? `Reviewed identity migration: ${migration.reason} (${migration.reviewedBy}).` : byIdentity ? "Matching taxonomy and normalized location; the prior finding's detail was withheld because it was written before the current printing of dependency sources." : "Matching semantic evidence and normalized location; producer display IDs are not identity." };
     }
     const candidates = priorTaxonomy.get(normalizeTaxonomy(f)) ?? [];
     const sourceNew = canClaim && !builtClient(f) && eligible(f) && candidates.length === 0;
