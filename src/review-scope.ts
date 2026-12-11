@@ -718,6 +718,172 @@ function lockfileChange(file: FileDiff, base: Pick<TreeReader, "read" | "linked"
   return lockfileReason(`${found.slice(0, LOCKFILE_FINDINGS_SHOWN).join("; ")}${more > 0 ? `; and ${more} more` : ""}`);
 }
 
+// GitLab #2757: the directories under targets/ and the test fixtures whose lockfile Harvey's own tooling installs from,
+// each with the install that reads it. namedFile leaves those folders out, so without this list a lockfile-only edit
+// there pointed an `npm ci` at a tarball whose install script ran, rated Medium (MEASURED by the security review of
+// GitHub PR 16, finding 16-S1-1). A reviewed list, not discovery: an install's working directory, or the directory it
+// copies a lockfile from, is a value the code computes, so src/installed-lockfiles.test.ts counts every install call in
+// the tree, file by file, against a reviewed table that names the directory each one reads, and fails on a call or a
+// directory it does not account for. `*` matches one path segment, letter case and Unicode form folded.
+const INSTALLED_DIRECTORIES: ReadonlyMap<string, string> = new Map([
+  ["targets/calibration/test-quality", "`npm ci` in src/cli/fixture-drift.ts (`pnpm stryker-fixture-drift`) installs this directory's package-lock.json, running its install scripts"],
+  ["src/__fixtures__/journey-run/*", "`npm ci` in src/journey-run.runners.test.ts (`pnpm test:journey-runners`, the GitLab heavy:journey-runners job) installs a copy of this fixture's package.json and package-lock.json, running their install scripts"],
+]);
+
+/** The directories Harvey's own tooling installs a lockfile from, with the install (GitLab #2757); `--list` prints them too. */
+export function securityInstalledDirectories(): ReadonlyMap<string, string> {
+  return INSTALLED_DIRECTORIES;
+}
+
+// 44-A1-1: npm (11.17.0, @npmcli/config loadLocalPrefix) walks up from the folder it starts in, and a parent folder whose
+// package.json lists that folder under `workspaces` becomes the install root: `npm ci` then reads the parent's lockfile
+// and .npmrc. So for a directory installed where it is, each folder above it, up to but not including the repository
+// root, is rated as the directory itself is: its manifest (a change to `workspaces` is High, as any key but dependencies
+// and versions is, and so is one that does not parse), its lockfiles and its package-manager settings files. Every
+// installed directory counts as installed where it is unless COPIED_OUT names it, so a new entry gets this by default.
+// (Pinning the install with `--prefix` was tried and taken out, 44-S4-1: npm then reads <prefix>/etc/npmrc, a tracked path,
+// as its global settings file.)
+const COPIED_OUT: ReadonlyMap<string, string> = new Map([
+  ["src/__fixtures__/journey-run/*", "src/journey-run.runners.test.ts copies the fixture's package.json and package-lock.json into a cache folder under HOME and installs there, outside the repository"],
+]);
+const INSTALLED_IN_PLACE: readonly string[] = [...INSTALLED_DIRECTORIES.keys()].filter((dir) => !COPIED_OUT.has(dir));
+const ancestorsOf = (dir: string): string[] => {
+  const found: string[] = [];
+  for (let at = posix.dirname(dir); at !== "." && at !== "/" && at !== ""; at = posix.dirname(at)) found.push(at);
+  return found;
+};
+
+/** The INSTALLED_DIRECTORIES entry whose directory holds `path`, or the folder above an in-place one that does, folded. */
+function installedDirectory(path: string): { dir: string; ancestorOf?: string } | undefined {
+  const dir = fold(posix.dirname(path));
+  const own = [...INSTALLED_DIRECTORIES.keys()].find((glob) => globMatches(fold(glob), dir));
+  if (own !== undefined) return { dir: own };
+  for (const installed of INSTALLED_IN_PLACE) {
+    const ancestor = ancestorsOf(installed).find((above) => globMatches(fold(above), dir));
+    if (ancestor !== undefined) return { dir: ancestor, ancestorOf: installed };
+  }
+  return undefined;
+}
+
+// npm's lockfile and shrinkwrap, read by shape (npmLockfileFindings). Every other file an install there reads for where
+// it fetches from or what it runs first is High on any change: yarn's and bun's lockfiles, whose shapes no rule reads,
+// and each package manager's settings files.
+const NPM_LOCKFILES: ReadonlySet<string> = new Set(["package-lock.json", "npm-shrinkwrap.json"]);
+const INSTALL_SETTINGS: ReadonlySet<string> = new Set([NPMRC, ".yarnrc", ".yarnrc.yml", "yarn.lock", "bun.lock", "bun.lockb", "bunfig.toml", WORKSPACE_SETTINGS, ".pnpmfile.cjs", ".pnpmfile.mjs"]);
+type InstallInput = { dir: string; ancestorOf?: string; name: string; kind: "pnpm-lockfile" | "npm-lockfile" | "manifest" | "settings" };
+
+/** What `path` is to an install of a directory Harvey installs from, or undefined when it is none of its inputs. */
+function installInput(path: string): InstallInput | undefined {
+  const where = installedDirectory(path);
+  if (where === undefined) return undefined;
+  const name = fold(posix.basename(path));
+  const is = (names: Iterable<string>): string | undefined => [...names].find((n) => fold(n) === name);
+  const pnpm = is([LOCKFILE]);
+  if (pnpm) return { ...where, name: pnpm, kind: "pnpm-lockfile" };
+  const npm = is(NPM_LOCKFILES);
+  if (npm) return { ...where, name: npm, kind: "npm-lockfile" };
+  const manifest = is([MANIFEST]);
+  if (manifest) return { ...where, name: manifest, kind: "manifest" };
+  const settings = is(INSTALL_SETTINGS);
+  return settings ? { ...where, name: settings, kind: "settings" } : undefined;
+}
+
+const installedBy = (input: InstallInput): string =>
+  input.ancestorOf === undefined
+    ? `; Harvey's own tooling installs from \`${input.dir}\`: ${INSTALLED_DIRECTORIES.get(input.dir)} (GitLab #2757)`
+    : `; \`${input.dir}\` is a folder above \`${input.ancestorOf}\`, which Harvey's own tooling installs in place (${INSTALLED_DIRECTORIES.get(input.ancestorOf)}), and npm takes it as the install root, reading its lockfile and settings, once its package.json lists that folder under \`workspaces\` (44-A1-1, GitLab #2757)`;
+
+// npm 7 and later write lockfile version 3 (2 adds a copy for npm 6), and every lockfile Harvey installs is version 3, so
+// the rule reads 3 only. A registry entry is one package at one exact version, fetched from the public registry's own
+// tarball URL for that name and version, with an integrity. Anything else fails closed: a `link`, a git, file or other
+// tarball URL, a new or retargeted alias (an entry's `name`), a changed integrity of a version the base already
+// resolved, a field npm writes for none of those (`inBundle`, a new one), and any change outside `packages` but the
+// root's own `name` and `version`. npm replaces the registry host of a `resolved` URL with the configured registry, which
+// an .npmrc beside the lockfile sets; that file is High on any change (INSTALL_SETTINGS).
+// 44-S1-1 (supervisor ruling on PR 44, the stricter reading of "an ordinary registry bump"): `npm ci` runs every package's
+// install script, where pnpm at the root runs only the builds pnpm-workspace.yaml's `allowBuilds` approves. So a registry
+// entry is ordinary only when it bumps a package the base lockfile already resolves, by its exact name (letter case and
+// scope count), at any key, and declares no install script (`hasInstallScript`) that no base entry of that name declared.
+// A new package name, direct, transitive, nested or behind an alias, and a newly declared install script are High.
+const NPM_LOCKFILE_VERSION = 3;
+const NPM_TOP_FREE: ReadonlySet<string> = new Set(["name", "version", "packages"]);
+const NPM_ROOT_FIELDS: ReadonlySet<string> = new Set(["name", "version", "license", "engines", ...SPECIFIER_KEYS, "peerDependenciesMeta"]);
+const NPM_PACKAGE_FIELDS: ReadonlySet<string> = new Set(["version", "resolved", "integrity", "name", "dev", "optional", "devOptional", "peer", "license", "engines", "bin", "cpu", "os", "libc", "funding", "hasInstallScript", "deprecated", "dependencies", "optionalDependencies", "peerDependencies", "peerDependenciesMeta"]);
+const NPM_REGISTRY = "https://registry.npmjs.org/";
+const NPM_PACKAGE_KEY = new RegExp(`^(?:node_modules/${PACKAGE_NAME}/)*node_modules/(${PACKAGE_NAME})$`);
+
+/** Whether every specifier of an entry's dependency sections is a plain registry range or an alias of one. */
+const plainSpecifiers = (entry: Record<string, unknown>): boolean =>
+  SPECIFIER_KEYS.every((section) => entry[section] === undefined || (isObject(entry[section]) && Object.values(entry[section]).every((spec) => registryTarget(spec) !== undefined)));
+
+/**
+ * GitLab #2757: each entry an installed package-lock.json adds or changes that is not read as a registry resolution, as
+ * lockfileFindings reads pnpm's. An entry the head no longer holds is a removed dependency and keeps its rating.
+ */
+function npmLockfileFindings(was: Record<string, unknown>, now: Record<string, unknown>): string[] {
+  if (was.lockfileVersion !== NPM_LOCKFILE_VERSION || now.lockfileVersion !== NPM_LOCKFILE_VERSION) return [`lockfile version ${JSON.stringify(was.lockfileVersion)} at the base and ${JSON.stringify(now.lockfileVersion)} at the head, where the rule reads only ${NPM_LOCKFILE_VERSION}`];
+  const found = [...new Set([...Object.keys(was), ...Object.keys(now)])].filter((key) => !NPM_TOP_FREE.has(key) && sortedJson(was[key]) !== sortedJson(now[key])).sort().map((key) => `changes \`${key}\``);
+  if ([was.packages, now.packages].some((value) => !isObject(value))) return [...found, "`packages` is not one object at the base or the head"];
+  const [before, after] = [was.packages as Record<string, unknown>, now.packages as Record<string, unknown>];
+  // 44-S1-1: the package names the base resolves, at any key, and those whose base entry declares an install script.
+  const packageName = (key: string, entry: unknown): string | undefined => {
+    const named = NPM_PACKAGE_KEY.exec(key);
+    return named === null ? undefined : isObject(entry) && typeof entry.name === "string" ? entry.name : named[1];
+  };
+  const [baseNames, baseScripted] = [new Set<string>(), new Set<string>()];
+  for (const [key, entry] of Object.entries(before)) {
+    const name = packageName(key, entry);
+    if (name === undefined) continue;
+    baseNames.add(name);
+    if (isObject(entry) && entry.hasInstallScript === true) baseScripted.add(name);
+  }
+  for (const [key, entry] of Object.entries(after)) {
+    const base = Object.hasOwn(before, key) ? before[key] : undefined;
+    if (base !== undefined && sortedJson(base) === sortedJson(entry)) continue;
+    const named = NPM_PACKAGE_KEY.exec(key);
+    let plain: boolean;
+    if (key === "") plain = isObject(entry) && Object.keys(entry).every((field) => NPM_ROOT_FIELDS.has(field)) && plainSpecifiers(entry);
+    else if (!named || !isObject(entry) || !Object.keys(entry).every((field) => NPM_PACKAGE_FIELDS.has(field))) plain = false;
+    else {
+      const prior = isObject(base) ? base : undefined;
+      const pkg = typeof entry.name === "string" ? entry.name : named[1]!;
+      const version = typeof entry.version === "string" && entry.version.length <= RESOLUTION_LIMIT && SEMVER_EXACT.test(entry.version) ? entry.version : undefined;
+      const tarball = version === undefined ? undefined : `${NPM_REGISTRY}${pkg}/-/${pkg.slice(pkg.lastIndexOf("/") + 1)}-${version}.tgz`;
+      plain = tarball !== undefined && entry.resolved === tarball && typeof entry.integrity === "string" && entry.integrity.length <= 1024 && INTEGRITY.test(entry.integrity)
+        // An alias (`name`) may only stay what the base already resolved at this key.
+        && (entry.name === undefined ? prior?.name === undefined : prior?.name === entry.name)
+        && !(prior !== undefined && prior.version === entry.version && prior.resolved === entry.resolved && prior.integrity !== entry.integrity)
+        && plainSpecifiers(entry);
+    }
+    if (!plain) {
+      found.push(`\`packages[${JSON.stringify(key)}]\`: ${JSON.stringify(isObject(entry) ? { version: entry.version, resolved: entry.resolved, integrity: entry.integrity, ...(entry.name === undefined ? {} : { name: entry.name }), ...Object.fromEntries(Object.entries(entry).filter(([field]) => !NPM_PACKAGE_FIELDS.has(field))) } : entry)}`);
+      continue;
+    }
+    const name = key === "" ? undefined : packageName(key, entry);
+    if (name !== undefined && !baseNames.has(name)) found.push(`\`packages[${JSON.stringify(key)}]\`: a package the base lockfile resolves nowhere, \`${name}\`, whose install scripts \`npm ci\` runs (44-S1-1)`);
+    else if (name !== undefined && isObject(entry) && entry.hasInstallScript === true && !baseScripted.has(name)) found.push(`\`packages[${JSON.stringify(key)}]\`: \`${name}\` newly declares an install script (\`hasInstallScript\`), which \`npm ci\` runs (44-S1-1)`);
+  }
+  return found;
+}
+
+const npmLockfileReason = (detail: string): string => `an npm lockfile change not shown to resolve every package it adds or changes from the public registry by name and exact version (${detail}): a \`link\`, a git, file or other tarball URL, a new or retargeted alias, or a changed integrity can hand the install code from the MR itself or from another source, and the install runs its scripts; and a package name the base did not resolve, or an install script no base entry of its name declared, is code \`npm ci\` runs that the diff does not show (44-S1-1)`;
+
+/** GitLab #2757: why a changed installed package-lock.json is High, or undefined when every entry it adds or changes is a registry resolution. */
+function npmLockfileChange(file: FileDiff, base: Pick<TreeReader, "read" | "linked">, head: Pick<TreeReader, "read" | "linked">): string | undefined {
+  if (file.oldPath !== undefined) return npmLockfileReason(`renamed from \`${file.oldPath}\``);
+  if (base.linked(file.path) || head.linked(file.path)) return npmLockfileReason("a symbolic link, or under one, at the base or the head");
+  const before = base.read(file.path);
+  const after = head.read(file.path);
+  if (before === undefined) return npmLockfileReason("added");
+  if (after === undefined) return npmLockfileReason("deleted");
+  const [was, now] = [manifestFields(file.path, before), manifestFields(file.path, after)];
+  if (!was || !now) return npmLockfileReason("does not parse as one JSON object with unique keys at the base or the head, so what changed is not known");
+  const found = npmLockfileFindings(was, now);
+  if (found.length === 0) return undefined;
+  const more = found.length - LOCKFILE_FINDINGS_SHOWN;
+  return npmLockfileReason(`${found.slice(0, LOCKFILE_FINDINGS_SHOWN).join("; ")}${more > 0 ? `; and ${more} more` : ""}`);
+}
+
 /**
  * GitLab #2613: tsconfig.json and every file its `extends` chain names, each mapped to the file that names it
  * (tsconfig.json to itself). It does not emulate tsx's resolution; it accepts only what names one file of the tree
@@ -993,6 +1159,15 @@ function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, 
   if (lockfile && lockfileWhy !== undefined) reasons.push({ kind: "guard", path: lockfile, reason: `${lockfileWhy}${variantOf(posix.basename(lockfile), LOCKFILE)}` });
   const npmrc = paths.find((p) => namedFile(NPMRC, p));
   if (npmrc) reasons.push({ kind: "guard", path: npmrc, reason: `${NPMRC_REASON}${variantOf(posix.basename(npmrc), NPMRC)}` });
+  // GitLab #2757: the inputs of an install Harvey's own tooling runs, under targets/ or a test fixture too, by the same
+  // rules; the lockfile and manifest compared with their base by reviewAnswer.
+  const install = paths.map((p) => ({ p, input: installInput(p) })).find((m) => m.input !== undefined);
+  if (install) {
+    const input = install.input!;
+    const uncompared = input.kind === "manifest" ? manifestReason(MANIFEST_UNCOMPARED) : input.kind === "pnpm-lockfile" ? lockfileReason(LOCKFILE_UNCOMPARED) : npmLockfileReason(LOCKFILE_UNCOMPARED);
+    const why = input.kind === "settings" ? `a \`${input.name}\` in a directory an install reads it in: it decides where the install fetches from or what it runs, and no rule reads its entries, so any change is High` : manifests === undefined || !manifests.has(file.path) ? uncompared : manifests.get(file.path);
+    if (why !== undefined) reasons.push({ kind: "guard", path: install.p, reason: `${why}${installedBy(input)}${variantOf(posix.basename(install.p), input.name)}` });
+  }
   // Every segment, the last one too: a link named node_modules is the directory the launch resolves through (502-S1-2).
   const ignored = paths.flatMap((p) => p.split("/").map((dir) => ({ p, key: foldedKey(IGNORED_RUNTIME_DIRECTORIES, dir) }))).find((m) => m.key !== undefined);
   if (ignored) reasons.push({ kind: "guard", path: ignored.p, reason: IGNORED_RUNTIME_DIRECTORIES.get(ignored.key!)! });
@@ -1760,8 +1935,18 @@ export function reviewAnswer(files: readonly FileDiff[], trusted: readonly [Tier
   const headLinks = new Set(files.map((file) => file.path).filter((path) => head.reader.linked(path) && head.reader.read(path) !== undefined));
   // GitLab #2674, #2717: each changed package manifest or lockfile compared between the MR's base and its head, once for
   // every tree's answer. A path that carries both names (a rename between them) is read as a lockfile, High as renamed.
+  // GitLab #2757: an input of an install Harvey's own tooling runs is compared by the reader of its kind.
   const named = (file: FileDiff, name: string): boolean => [file.path, file.oldPath].some((p) => p !== undefined && namedFile(name, p));
-  const manifests: ManifestVerdicts = new Map(files.filter((file) => named(file, MANIFEST) || named(file, LOCKFILE)).map((file) => [file.path, (named(file, LOCKFILE) ? lockfileChange : manifestChange)(file, trusted[0].reader, head.reader)]));
+  const installed = (file: FileDiff, kind: InstallInput["kind"]): boolean => [file.path, file.oldPath].some((p) => p !== undefined && installInput(p)?.kind === kind);
+  const compare = (file: FileDiff) =>
+    named(file, LOCKFILE) || installed(file, "pnpm-lockfile") ? lockfileChange
+    : installed(file, "npm-lockfile") ? npmLockfileChange
+    : named(file, MANIFEST) || installed(file, "manifest") ? manifestChange
+    : undefined;
+  const manifests: ManifestVerdicts = new Map(files.flatMap((file) => {
+    const reader = compare(file);
+    return reader ? [[file.path, reader(file, trusted[0].reader, head.reader)] as const] : [];
+  }));
   const rated = [...trusted, head].map(({ label, reader }) => {
     const { inputs, reads } = tierInputs(reader);
     return { label, inputs, reads, answer: riskTier(files, inputs, headSource, focusedProse, twins, headLinks, manifests), matches: files.map((file) => securityScope([file], inputs.spawnPolicyPaths, headSource, inputs, twins, headLinks, manifests)) };
