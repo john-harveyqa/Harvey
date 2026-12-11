@@ -57,8 +57,15 @@
 // through a cast or `any` (`(box as any).body = t`) onto an object whose own type does not declare it. A
 // helper's parameter reached through a property the helper wrote is followed one caller up: a caller that is
 // itself a helper outside the producers and hands on its own parameter ends the trail. A declared property
-// that some first-party code writes is followed through those writes only, so an untyped literal that also
-// builds it is not seen. For a declared property nothing writes, text a call is given counts as all of the
+// that some first-party code writes is followed through those writes only, not to the object it is read
+// from, so an untyped literal that also builds it is not seen (GitLab #2788). A write lands on the
+// declaration when the checker types it by that declaration: an object literal passed straight to a
+// parameter of the type, put in an array or pushed there, returned as it, checked with `satisfies`, or a
+// local annotated with it, and an assignment to such a value. A literal kept in an untyped local first, one
+// handed to `Object.assign`, an unannotated `.map` callback's literal, a class field and a destructuring
+// rename do not land there, so the property stays unwritten and is followed to the object it is read from.
+// A new write that cuts listed rows is caught by WRITE-CUT (below), which names them; a write that cuts a
+// trail no listed row takes is not. For a declared property nothing writes, text a call is given counts as all of the
 // result only when the call has no first-party receiver; a first-party function or method
 // (`parser.parse(text)`) is followed through its own returns instead, so a result it builds with code the walk
 // does not follow is not seen. A function handed to a parameter and called through it is followed only when
@@ -176,6 +183,9 @@ interface Analysis {
   visit(fileNames: readonly string[]): void;
   /** The source-text rows found so far, as `file -> keys`. */
   rows(): Map<string, string[]>;
+  /** The rows of these producer files when a declared property that has writes is also followed to the object
+   * it is read from (WRITE-CUT, below); used only to explain a listed row the walk no longer finds. */
+  receiverRows(fileNames: readonly string[]): Set<string>;
 }
 
 function sourceTextRows(producerRoots: readonly string[], overlay: ReadonlyMap<string, string> = new Map(), by: "source" | "sink" = "source"): { rows: Map<string, string[]>; sinks: string[] } {
@@ -385,19 +395,23 @@ function analyse(producerRoots: readonly string[], overlay: ReadonlyMap<string, 
   // property of the expression's value is wanted, so an object literal it comes from gives that
   // property's value (an untyped literal returned from a `.map` callback and read back as a declared
   // type), and anything else is followed with the property still wanted (project, below).
-  interface Key { readonly node: ts.Node; readonly escaped: boolean; readonly field: string | undefined; readonly strict: boolean; readonly calls: string | undefined }
+  interface Key { readonly node: ts.Node; readonly escaped: boolean; readonly field: string | undefined; readonly strict: boolean; readonly receivers: boolean; readonly calls: string | undefined }
   interface Step { sources: Source[]; deps: Key[] }
   const NONE: Step = { sources: [], deps: [] };
   const interned = new Map<ts.Node, Map<string, Key>>();
   // Which walk the step being built belongs to (see STRICT, below); keys made while building it inherit it.
   let strictNow = false;
+  // The receiver walk (WRITE-CUT, below): the wide walk that also follows a written declared property to the
+  // object it is read from. Keys made while building one of its steps inherit it.
+  let receiversNow = false;
   // The calls an escaped trail's object came from, when they can be read from the code (see boundCalls).
   let callsNow: string | undefined;
   const key = (node: ts.Node, escaped: boolean, field?: string): Key => {
     // Escape changes only how a helper's parameter is followed, so a node in a producer has one key.
     const helper = !strictNow && escaped && firstParty(node) && !producers.has(node.getSourceFile().fileName);
     const calls = helper ? callsNow : undefined;
-    const id = `${strictNow ? "s" : "w"}${helper ? "e" : "p"}${field === undefined ? "" : `.${field}`}${calls === undefined ? "" : `@${calls}`}`;
+    const receivers = receiversNow && !strictNow;
+    const id = `${strictNow ? "s" : receivers ? "r" : "w"}${helper ? "e" : "p"}${field === undefined ? "" : `.${field}`}${calls === undefined ? "" : `@${calls}`}`;
     let byId = interned.get(node);
     if (!byId) {
       byId = new Map();
@@ -405,7 +419,7 @@ function analyse(producerRoots: readonly string[], overlay: ReadonlyMap<string, 
     }
     let found = byId.get(id);
     if (!found) {
-      found = { node, escaped: helper, field, strict: strictNow, calls };
+      found = { node, escaped: helper, field, strict: strictNow, receivers, calls };
       byId.set(id, found);
     }
     return found;
@@ -515,13 +529,14 @@ function analyse(producerRoots: readonly string[], overlay: ReadonlyMap<string, 
 
   // The writes to a property declared in first-party code, and whether one such declaration has none. A
   // declared property that nothing writes gets its value from the object it is read from: an untyped
-  // literal built that object, or the declaration is only a cast of parsed text (GitLab #2694).
+  // literal built that object, or the declaration is only a cast of parsed text (GitLab #2694). The receiver
+  // walk reads every first-party declared property as unwritten too (WRITE-CUT, below).
   const declaredWrites = (declarations: readonly ts.Declaration[], receiver?: ts.Node): { deps: Key[]; unwritten: boolean } => {
     const deps: Key[] = [];
     let unwritten = false;
     for (const declaration of declarations.filter(firstParty)) {
       const writes = propertyDeps(declaration, receiver);
-      if (writes.length === 0) unwritten = true;
+      if (writes.length === 0 || receiversNow) unwritten = true;
       deps.push(...writes);
     }
     return { deps, unwritten: unwritten && !strictNow };
@@ -732,11 +747,12 @@ function analyse(producerRoots: readonly string[], overlay: ReadonlyMap<string, 
   const stepOf = (point: Key): Step => {
     let found = steps.get(point);
     if (!found) {
-      const outer = [strictNow, callsNow] as const;
+      const outer = [strictNow, receiversNow, callsNow] as const;
       strictNow = point.strict;
+      receiversNow = point.receivers;
       callsNow = point.calls;
       found = point.field === undefined ? step(point.node, point.escaped) : project(point, point.field);
-      [strictNow, callsNow] = outer;
+      [strictNow, receiversNow, callsNow] = outer;
       steps.set(point, found);
     }
     return found;
@@ -821,43 +837,50 @@ function analyse(producerRoots: readonly string[], overlay: ReadonlyMap<string, 
   // A row names the sink (its file and enclosing function) and the source it reaches (475-R2-1): a new
   // producer that reaches an already-listed source through a shared reader is a new row.
   const rows = new Map<string, Set<string>>();
-  const keyIn = (strict: boolean, node: ts.Node): Key => {
-    const outer = strictNow;
+  const keyIn = (strict: boolean, node: ts.Node, receivers = false): Key => {
+    const outer = [strictNow, receiversNow] as const;
     strictNow = strict;
+    receiversNow = receivers;
     const made = key(node, false);
-    strictNow = outer;
+    [strictNow, receiversNow] = outer;
     return made;
   };
   const quoted = (node: ts.Node): string => node.getText().replace(/\s+/g, " ").slice(0, 60);
   const repoPath = (file: ts.SourceFile): string => relative(ROOT, file.fileName).split(sep).join("/");
-  const visitFile = (file: ts.SourceFile): void => {
+  const visitFile = (file: ts.SourceFile, receivers: boolean, into: Map<string, Set<string>>): void => {
     const visit = (node: ts.Node): void => {
       const value = sinkValue(node);
       const strict = value ? [...resolve(keyIn(true, value)).values()] : [];
       const reachedStrictly = new Set(strict.map((hit) => hit.source));
-      const wide = value ? [...resolve(keyIn(false, value)).values()].filter((hit) => !reachedStrictly.has(hit.source)) : [];
+      const wide = value ? [...resolve(keyIn(false, value, receivers)).values()].filter((hit) => !reachedStrictly.has(hit.source)) : [];
       for (const { source, kind, entry } of [...strict, ...wide]) {
         const path = repoPath(by === "sink" ? file : source.getSourceFile());
         const marker = reachedStrictly.has(source) ? "" : ` [wider walk${entry ? ` via ${repoPath(entry.getSourceFile())}#${enclosing(entry)}: ${quoted(entry)}` : ""}]`;
         const row = `${repoPath(file)}#${enclosing(node)} <- ${enclosing(source)}: ${kind}: ${quoted(source)}${marker}`;
-        const seen = rows.get(path) ?? new Set<string>();
+        const seen = into.get(path) ?? new Set<string>();
         seen.add(row);
-        rows.set(path, seen);
+        into.set(path, seen);
       }
       ts.forEachChild(node, visit);
     };
     visit(file);
   };
+  const producerFile = (fileName: string): ts.SourceFile => {
+    const file = program.getSourceFile(fileName);
+    if (!file || !producers.has(fileName)) throw new Error(`${fileName} is not a producer of this analysis`);
+    return file;
+  };
   return {
     sinks: [...sinkNames].sort(),
     visit: (fileNames) => {
-      for (const fileName of fileNames) {
-        const file = program.getSourceFile(fileName);
-        if (!file || !producers.has(fileName)) throw new Error(`${fileName} is not a producer of this analysis`);
-        visitFile(file);
-      }
+      for (const fileName of fileNames) visitFile(producerFile(fileName), false, rows);
     },
     rows: () => new Map([...rows].map(([path, keys]) => [path, [...keys].sort()])),
+    receiverRows: (fileNames) => {
+      const found = new Map<string, Set<string>>();
+      for (const fileName of fileNames) visitFile(producerFile(fileName), true, found);
+      return new Set([...found.values()].flatMap((keys) => [...keys]));
+    },
   };
 }
 
@@ -943,6 +966,24 @@ const PLANTS: Record<string, string> = {
 };
 const HELPER_SOURCE = `import ts from "typescript";\nexport const quote = (n: ts.Node, sf: ts.SourceFile): string => n.getText(sf);\nexport interface Box { body: string }\nexport function fill(box: Box, t: string): void { box.body = t; }\nexport interface Parsed { copies: { source?: string }[] }\nexport interface Bag { held: string }\nexport function wrap(t: string): Bag { const b: Bag = { held: "" }; b.held = t; return b; }\nexport function parseLock(text: string): Parsed { const lock = JSON.parse(text) as { packages?: Record<string, { resolved?: string }> }; const copies: { source?: string }[] = []; for (const [, meta] of Object.entries(lock.packages ?? {})) copies.push({ source: meta.resolved }); return { copies }; }\n`;
 
+// WRITE-CUT (GitLab #2788). A declared property that some first-party code writes is followed through those
+// writes only (KNOWN LIMITS), so one new write of it, in any spelling that lands on the declaration (an object
+// literal passed straight to a parameter of that type, put in an array or pushed there, returned as that type,
+// checked with `satisfies`, a local annotated with it, an assignment to such a local), ends at that write every
+// trail that reached the property through the object it is read from. Listed rows then vanish though no read
+// was removed. A listed row the walk no longer finds is therefore looked for again by the receiver walk, the wide
+// walk with every written declared property also followed to the object it is read from; a row it still finds,
+// key for key, is cut by a write, and the check fails naming it. That walk is not the check's reading because it
+// reaches 8366 rows on the tree that the list does not hold (measured 2026-12-10): it is run only when a listed
+// row is missing. It joins more of the trail into one component than the walk does, so it gives 92 of today's
+// listed rows a different entry point; a row like those that a write cuts is reported as missing, not as cut.
+function cutByWrite(analysis: Analysis, fileNames: readonly string[], missing: readonly string[]): string[] {
+  if (missing.length === 0) return [];
+  const reached = analysis.receiverRows(fileNames);
+  return missing.filter((row) => reached.has(row));
+}
+const WRITE_CUT_MESSAGE = "these listed rows are still reached when a written property is followed to the object it is read from, so a write, not a removed read, ended their trail (WRITE-CUT, GitLab #2788): do not remove them from NOT_YET_CONVERTED. Find the new write of a property on their trail (an object literal typed as that property's declared type, a `satisfies`, a typed local or an assignment) and build the value so the property keeps no new write, for example in an untyped local first";
+
 function plantRows(order: "forward" | "reverse"): Map<string, string[]> {
   const names = Object.keys(PLANTS).sort();
   if (order === "reverse") names.reverse();
@@ -978,7 +1019,37 @@ describe("source text in finding text: the discovery check (GitLab #1959)", () =
     for (const field of SINK_FLOOR) expect(tree!.sinks, `sink ${field}`).toContain(field);
     const found = Object.fromEntries([...tree!.rows()].sort(([a], [b]) => a.localeCompare(b)));
     const listed = Object.fromEntries(Object.entries(NOT_YET_CONVERTED).map(([path, listedRows]) => [path, listedRows.map(([key]) => key).sort()]));
+    const foundRows = new Set(Object.values(found).flat());
+    const missing = Object.values(listed).flat().filter((row) => !foundRows.has(row));
+    expect(cutByWrite(tree!, producers, missing), WRITE_CUT_MESSAGE).toEqual([]);
     expect(found).toEqual(listed);
+  });
+
+  // GitLab #2788: pull request 29 handed workspaceNextDeclarations a spread-and-override literal
+  // (`[{ ...own, label: manifest }]`). Typed by the parameter, it wrote that parameter's `label`, so the walk
+  // followed `manifest.label` through that write only, and every listed row that had reached the parameter's
+  // callers' manifests vanished, with no read removed. Planted beside the real tree, the shape must make the
+  // guard name those rows as cut by a write.
+  it("names the listed rows a new write cuts, not a removed read, for pull request 29's literal (GitLab #2788)", () => {
+    const file = join(ROOT, "src", "scan", "dependencies.ts");
+    const text = ts.sys.readFile(file);
+    if (text === undefined) throw new Error(`${file} was not read`);
+    expect(text, "workspaceNextDeclarations still takes manifests typed by its own parameter").toContain("export function workspaceNextDeclarations(manifests: readonly { label: string;");
+    const planted = `${text}\nexport function plantedNext(manifests: readonly { label: string }[], manifest: string): string | undefined { const own = manifests[0]; return own ? workspaceNextDeclarations([{ ...own, label: manifest }])[0]?.specifier : undefined; }\n`;
+    const sinkFiles = [file, join(ROOT, "src", "scan", "supply-chain.ts")];
+    const sinkPaths = sinkFiles.map((sinkFile) => `${relative(ROOT, sinkFile).split(sep).join("/")}#`);
+    const listed = Object.values(NOT_YET_CONVERTED).flatMap((listedRows) => listedRows.map(([row]) => row)).filter((row) => sinkPaths.some((path) => row.startsWith(path))).sort();
+    // The sinks that read the manifests' labels only through workspaceNextDeclarations' parameter (14 rows when
+    // the issue was filed); checkInstallScripts reaches the same manifests through their scripts as well.
+    const cutSinks = ["dependencies.ts#checkKnownDependencyCVEs", "dependencies.ts#checkNextVersionCVEs", "dependencies.ts#checkWorkspaceNextEol", "supply-chain.ts#checkKnownIoc", "supply-chain.ts#checkNonRegistryDependencies", "supply-chain.ts#checkTyposquat", "supply-chain.ts#checkUnpinnedDependencies"];
+    const route = listed.filter((row) => cutSinks.some((sink) => row.startsWith(`src/scan/${sink} <- `)) && row.endsWith("[wider walk via src/scan/mechanical-dependency-registry.ts#(module): context.workspace.manifests]"));
+    expect(route.length, "listed rows reach these sinks through the workspace manifests").toBeGreaterThan(0);
+    const analysis = analyse(producers, new Map([[file, planted]]));
+    analysis.visit(sinkFiles);
+    const found = new Set([...analysis.rows().values()].flat());
+    const missing = listed.filter((row) => !found.has(row));
+    expect(missing, "the planted write cuts the rows entered through the workspace manifests, and only those").toEqual(route);
+    expect(cutByWrite(analysis, sinkFiles, missing), "each is named as cut by a write").toEqual(route);
   });
 
   // 510-R1-1: a read through the shared file reader put into a finding function that already has listed rows
