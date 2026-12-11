@@ -243,6 +243,32 @@ export function coarsen(edges: TestEdges, counts: ReadonlyMap<string, number>): 
   return out;
 }
 
+/**
+ * A re-traced row keeps every edge of its previous row whose file (or, for a directory edge, any
+ * tracked file under it) still exists, plus the new trace (GitLab #1612): a child whose reads
+ * depend on environment state, such as pnpm's workspace resolution, can drop an edge between two
+ * traces of an unchanged test, and replacing the row would drop the dependency with it. Edges to
+ * paths that are gone are dropped and named in `dropped`.
+ */
+export function unionRetrace(previous: TestRow | undefined, fresh: TestRow, root: string, universe: ReadonlySet<string>): { row: TestRow; dropped: string[] } {
+  if (!previous) return { row: fresh, dropped: [] };
+  const edges: TestEdges = emptyEdges();
+  const dropped: string[] = [];
+  for (const kind of EDGE_KINDS) {
+    const merged = new Set(fresh[kind]);
+    for (const path of previous[kind]) {
+      if (merged.has(path)) continue;
+      const gone = (FILE_EDGE_KINDS as readonly EdgeKind[]).includes(kind)
+        ? fileSha(root, path) === null
+        : (PREFIX_EDGE_KINDS as readonly EdgeKind[]).includes(kind) && under(path, universe).length === 0;
+      if (gone) dropped.push(`${kind}:${path}`);
+      else merged.add(path);
+    }
+    edges[kind] = [...merged].sort();
+  }
+  return { row: { ...edges, digest: rowDigest(edges) }, dropped };
+}
+
 /** Assemble a manifest: rows coarsened, every file edge hashed from the tree, every prefix hashed from the universe. */
 export function buildManifest(rows: Record<string, TestRow>, root: string, universe: ReadonlySet<string>, generator: string, commit: string): Manifest {
   if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error(`test-deps: manifest commit must be a full sha, got ${commit}`);

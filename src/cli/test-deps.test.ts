@@ -572,6 +572,12 @@ describe("test-deps CLI (GitLab #1603)", () => {
     expect(unrelated.stdout).toContain("test selection: FULL: manifest is stale (dependency changed: data.txt)");
   });
 
+  it("generate unions a re-traced row with its previous row instead of replacing it (GitLab #1612)", () => {
+    const source = readFileSync(join(ROOT, "src", "cli", "test-deps.ts"), "utf8");
+    expect(source).toMatch(/unionRetrace\(existing\?\.tests\[test\], fresh, root, universe\)/);
+    expect(source).not.toMatch(/Object\.assign\(rows, classifyTrace/);
+  });
+
   it("refuses contradictory arguments", () => {
     expect(cli(["--check", "run"])).toMatchObject({ code: 1, stderr: "--check takes no command, --full or --base\n" });
     expect(cli(["generate", "--base", "HEAD"])).toMatchObject({ code: 1, stderr: "--base is only valid with select or run\n" });

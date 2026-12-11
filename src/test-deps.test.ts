@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   buildManifest, checkManifest, classifyTrace, coarsen, directoryCounts, emptyEdges, formatSelection, githubManifestCandidate, MANIFEST_PATH, manifestControls, parseManifest,
-  parseNameStatus, pruneToAncestors, publishReason, publishVersion, rowDigest, selectionBase, selectTests, staleExplained, testReaders, trustedGithubPublication, trustedPublication,
+  parseNameStatus, pruneToAncestors, publishReason, publishVersion, rowDigest, selectionBase, selectTests, staleExplained, testReaders, trustedGithubPublication, trustedPublication, unionRetrace,
   type ChangedPath, type GithubArtifactRecord, type GithubRunRecord, type Manifest, type TestRow, type TraceRecord,
 } from "./test-deps.js";
 import { AFFECTS_NOTHING, ALWAYS_FULL, affectsNothingReason, alwaysFullReason, type PathPolicy } from "./test-selection-policy.js";
@@ -103,6 +103,67 @@ describe("classifyTrace", () => {
     expect(out.reads).toEqual([...partial, "package.json"]);
     expect(out.children).toEqual([]);
     expect(coarsen({ ...emptyEdges(), reads: near.slice(0, 40) }, counts).content).toEqual([]);
+  });
+});
+
+describe("unionRetrace (GitLab #1612)", () => {
+  function tree(): { root: string; universe: Set<string> } {
+    const root = mkdtempSync(join(tmpdir(), "harvey-test-deps-union-"));
+    created.push(root);
+    const files: Record<string, string> = { "src/a.test.ts": "a", "src/b.test.ts": "b", "src/a.ts": "mod", "pnpm-lock.yaml": "lock", "package.json": "{}", "briefs/one.md": "1" };
+    for (const [path, body] of Object.entries(files)) { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), body); }
+    return { root, universe: new Set(Object.keys(files)) };
+  }
+  const row = (edges: Partial<Record<keyof ReturnType<typeof emptyEdges>, string[]>>): TestRow => {
+    const e = { ...emptyEdges(), ...edges };
+    return { ...e, digest: rowDigest(e) };
+  };
+
+  it("keeps a child read present only in the first trace, and adds the new trace", () => {
+    const { root, universe } = tree();
+    const first = row({ imports: ["src/a.test.ts"], children: ["pnpm-lock.yaml", "package.json"] });
+    const second = row({ imports: ["src/a.test.ts", "src/a.ts"], children: ["package.json"] });
+    const { row: out, dropped } = unionRetrace(first, second, root, universe);
+    expect(out.children).toEqual(["package.json", "pnpm-lock.yaml"]);
+    expect(out.imports).toEqual(["src/a.test.ts", "src/a.ts"]);
+    expect(out.digest).toBe(rowDigest(out));
+    expect(dropped).toEqual([]);
+  });
+
+  it("drops a kept edge to a deleted file or an emptied directory and names it", () => {
+    const { root, universe } = tree();
+    const first = row({ imports: ["src/a.test.ts"], reads: ["src/gone.json", "package.json"], lists: ["vanished"], content: ["briefs"] });
+    const { row: out, dropped } = unionRetrace(first, row({ imports: ["src/a.test.ts"] }), root, universe);
+    expect(out.reads).toEqual(["package.json"]);
+    expect(out.lists).toEqual([]);
+    expect(out.content).toEqual(["briefs"]);
+    expect(dropped.sort()).toEqual(["lists:vanished", "reads:src/gone.json"]);
+  });
+
+  it("a new row with no previous one is the fresh trace, and rows retrace independently in either order", () => {
+    const { root, universe } = tree();
+    const a1 = row({ imports: ["src/a.test.ts"], children: ["pnpm-lock.yaml"] });
+    const b1 = row({ imports: ["src/b.test.ts"], reads: ["src/a.ts"] });
+    const a2 = row({ imports: ["src/a.test.ts"] });
+    const b2 = row({ imports: ["src/b.test.ts"] });
+    const pairs: [string, TestRow, TestRow][] = [["a", a1, a2], ["b", b1, b2]];
+    for (const order of [pairs, [...pairs].reverse()]) {
+      const out = Object.fromEntries(order.map(([name, prev, fresh]) => [name, unionRetrace(prev, fresh, root, universe).row]));
+      expect(out.a!.children).toEqual(["pnpm-lock.yaml"]);
+      expect(out.a!.reads).toEqual([]);
+      expect(out.b!.reads).toEqual(["src/a.ts"]);
+      expect(out.b!.children).toEqual([]);
+    }
+    expect(unionRetrace(undefined, a2, root, universe)).toEqual({ row: a2, dropped: [] });
+  });
+
+  it("a manifest built from the unioned row passes checkManifest", () => {
+    const { root, universe } = tree();
+    const first = row({ imports: ["src/a.test.ts"], children: ["pnpm-lock.yaml"] });
+    const { row: out } = unionRetrace(first, row({ imports: ["src/a.test.ts"] }), root, universe);
+    const manifest = buildManifest({ "src/a.test.ts": out }, root, universe, "fixture", COMMIT);
+    expect(manifest.paths["pnpm-lock.yaml"]).toBeDefined();
+    expect(checkManifest(manifest, root, universe, ["src/a.test.ts"])).toMatchObject({ ok: true });
   });
 });
 

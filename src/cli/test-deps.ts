@@ -55,7 +55,7 @@ import { fileURLToPath } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 import {
   buildManifest, checkManifest, classifyTrace, formatSelection, githubManifestCandidate, MANIFEST_PATH, manifestControls, manifestJson, parseManifest, parseNameStatus,
-  PUBLISHED_VERSION, publishReason, publishVersion, selectionBase, selectTests, staleExplained, testReaders, trustedGithubPublication, trustedPublication,
+  PUBLISHED_VERSION, publishReason, publishVersion, selectionBase, selectTests, staleExplained, testReaders, trustedGithubPublication, trustedPublication, unionRetrace,
   type ChangedPath, type GithubArtifactRecord, type GithubRunRecord, type Manifest, type PackageFileRecord, type TestRow, type TraceRecord,
 } from "../test-deps.js";
 import { runInOwnGroup } from "../grouped-spawn.js";
@@ -532,7 +532,11 @@ async function generate(root: string, manifestPath: string, full: boolean): Prom
   }
   if (toTrace.length > 0) {
     const records = await trace(root, toTrace);
-    Object.assign(rows, classifyTrace(records, universe, toTrace));
+    for (const [test, fresh] of Object.entries(classifyTrace(records, universe, toTrace))) {
+      const { row, dropped } = unionRetrace(existing?.tests[test], fresh, root, universe);
+      if (dropped.length > 0) console.log(`test-deps: ${test}: dropped ${dropped.length} previous edge(s) to paths that no longer exist: ${dropped.join(", ")}`);
+      rows[test] = row;
+    }
   } else console.log("test-deps: every row is current; nothing to trace");
   const manifest = buildManifest(rows, root, universe, GENERATOR, head(root));
   const problems = manifestControls(manifest);
