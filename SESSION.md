@@ -1,6 +1,33 @@
 <!-- host-era: mixed -->
 # Current handoff
 
+## 2026-12-11 (cloud session, decisions queue): WRAPPED UP at the operator's request; no agent is running
+
+This session worked the issues that were waiting on operator decisions, away from the files of the two other sessions (their pull requests 29, 31, 43, 49 and the dependabot ones were not touched). It ran in a cloud container: no `glab`, no local tests, GitLab read through its REST API. Evidence is by run id, pull request number and issue number; each closed issue carries its own per-criterion note.
+
+- **Merged this session (GitHub pull requests; main's `ci` push run read green after each, or covered by the next one):** 46 (GitLab #2786), 50 (GitLab #1612, split to #2828), 52 (GitLab #1902), 53 (GitLab #2819 and #2817), 54 (`MEMORY.md` D-007), 55 (GitLab #2077 docs rows, split to #2824), 57 (GitLab #2829 code), 58 (GitLab #2831), 59 (found-before-merge wording and the migration handoff runbook, GitLab #2834).
+- **Closed on GitLab:** #1902, #2786, #2077 (split), #1612 (split), #2819, #2817, #2831, #2834.
+- **Filed on GitLab:** #2822, #2823, #2824, #2825, #2826, #2827, #2828, #2829, #2830, #2831, #2832, #2834.
+- **Operator rulings of this session, each also on its issue:**
+  - Standing: the supervisor may merge without asking once reviews are clean on the final head, required checks are green and the merge gate passes. This is not the per-pull-request sign-off `review-scope` can require. Extra review rounds beyond three are allowed when useful; a reviewer profile still returns `round-cap` on round 4 and has to be told of the allowance.
+  - GitLab #2819: every file the `pnpm verify` chain runs rates High, computed from the scripts. The rule now models a short list of command forms and rates every changed path High when a verify script uses a form it has no model for. A verify step that calls `tsc`, `tsx` or `vitest` directly will do that until the model is taught the command.
+  - GitLab #2817: keep the strict SVG rule; the accepted limit is stated in `src/diverged-clones.ts`.
+  - GitLab #1381: items 1 and 4 declined (`MEMORY.md` D-007); the handoff runbook's lines 27, 175 and 195 now say so; line 208 is left unchanged by decision.
+  - GitLab #2829 (row B5 of #2077): a bug a review caught before the introducing change merged gets its own "found before merge" category. The line counts only when `Introduced-by` names the same change, the change merged and the issue was created no later than the merge. The rule stays strict for late-filed findings (#2080, #2146 and #2250 remain hand exclusions). Five issues were migrated (#2089, #2268, #2577, #2518, #2404) and their exclusion rows removed (37 to 32).
+  - GitLab #1549: leave for later.
+- **Open pull request, a draft that must not merge yet:** 56 (branch `docs/sweep-2077-agent-profiles`). It changes four files in `.claude/agents/` and waits for the before and after review-replay `SCORE` lines, which need the operator's Mac. It carries GitLab #1703's sentence, rows A5 and B1 of #2077 and the two found-before-merge sentences (GitLab #2824 items 8 and 10; GitLab #2829 criterion 4's remainder). GitLab #2829 and #1703 stay open until it merges.
+- **Waiting on the operator:**
+  - GitLab #2823: do tool-read configuration files (`eslint.config.mjs`, `knip.json`) and imports of verify-chain files rate High? The acceptance verifier argues the issue is P1 rather than P2; the label was not changed.
+  - GitLab #2824: the remaining instruction-file rows (user-level sweep skill text, T1 re-draft, the census doc sentence, row B3's "name, do not run" question).
+  - GitLab #1549, #1726 (measure first), #1381 items 2 and 3, the fate of `audit-runs/`, and the product epics #1, #11, #13, #505, #517, #1108, #1111, #1115, #1125.
+- **Needs the operator's Mac (not possible from a cloud session):**
+  - Review-replay scores for pull request 56.
+  - `tools/harvey-tsx src/cli/review-replay.ts --escapes`: GitLab #2832 records seventeen traced escapes with no case and no exclusion, measured by a verifier's probe and not by the command itself.
+  - Delete the throwaway branches `gh-ci/sweep-2157-revert` and `gh-ci/agent-a55c-revert` (the cloud proxy refuses branch deletion).
+  - GitLab #1673, #1455, #1951; a real Vercel preview deploy for #1902's change.
+- **Open follow-ups from this session's reviews:** GitLab #2828 criteria 2 and 3 (the first union kept 79 edges, worth a look), #2827, #2825, #2826, #2830 (a later issue note can rewrite a trace), #2822.
+- **Not started:** GitLab #1489, #1378, #1477 (waits for the dependabot pull requests).
+
 ## 2026-12-08 21:55 CST (2026-12-09 03:55Z): the issue sweep is PAUSED at the operator's request ("lets wrap up this session"), with three merge requests open and unfinished; no agent is running; the operator's hold "dont start any new batches  get evrything in flight finished and merged" is still in force
 
 The working ledger `issue-sweep-ledger.json` stays in the primary checkout (87 batches); the operator's rulings of this session are in its `operator_rulings_20261208` list word for word. The executors' and reviewers' working files were copied out of the session scratchpad to `~/.cache/claude-raw-logs/Harvey/handoff-2026-12-09/` (folders `ae343d5b`, `ab63a398`, `a7f16f7e`, `probe514`, `probes514`, `probes516`, `sec516-probes`, and the verdict-saving scripts `extract-verdict.py`, `extract-any.py`); paths in the executors' reports that start with the old scratchpad map to that folder. Saved verdicts are in `~/.cache/claude-raw-logs/Harvey/review-512/`, `review-514/`, `review-515/`, `review-516/`.
