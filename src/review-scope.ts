@@ -922,6 +922,8 @@ const UNFOLLOWED_SHELL: ReadonlySet<string> = new Set(["cd", "pushd", "popd", "e
 //   - `env`: its assignments are read, an option is not; the word after them is a command.
 //   - OPERAND_BINS, dependency binaries whose words are read as operands, and WRAPPER_BINS, a dependency binary that
 //     runs the words after it as a command.
+// An operand, the plain value of an assignment and a path in command position are each also followed as a script call
+// when they name a script of package.json (53-S3-1), since the program handed one may run that script.
 const OPERAND_BINS: ReadonlySet<string> = new Set(["eslint", "knip"]);
 const WRAPPER_BINS: ReadonlySet<string> = new Set(["verify-guard"]);
 // Script names this repository's verify chain calls as bare `pnpm <name>`. MEASURED 2026-12-11, hosted verify job
@@ -1048,9 +1050,15 @@ function verifyChainOf(reader: TreeReader): VerifyChain {
     // word is one when the repository root holds a file or folder of that name (read from the root's listing, so a
     // folder is never read as a file). The root itself (`eslint .`) is the tool's input, the whole repository.
     const isPath = (value: string): boolean => value.includes("/") || FILE_NAME_SHAPE.test(value) || (rootNames ??= new Set(reader.list(""))).has(value);
+    // 53-S3-1: a program the chain hands a word may run the script of that name (a wrapper's `pnpm run "$1"`), so a word
+    // naming a script of package.json is followed as a script call as well, wherever it stands.
+    const scriptWord = (value: string): void => {
+      if (Object.hasOwn(scripts, value)) queue.push(value);
+    };
     const operand = (word: string): void => {
       const value = word.startsWith("-") ? (word.includes("=") ? word.slice(word.indexOf("=") + 1) : "") : word;
       if (value === "" || value.includes("://") || posix.normalize(value).replace(/\/+$/, "") === ".") return;
+      scriptWord(value);
       if (isPath(value)) add(".", value, `named by ${where}`);
     };
     const callScript = (call: string, target: string | undefined): void => {
@@ -1103,7 +1111,12 @@ function verifyChainOf(reader: TreeReader): VerifyChain {
             i += 2;
           } else {
             // 53-S2-1 (1), (2): `pnpm <name>` runs pnpm's own command of that name when it has one (`ci`, `with`).
-            if (next === undefined || next.startsWith("-") || !Object.hasOwn(scripts, next)) callScript("pnpm", next);
+            if (next?.startsWith("-")) {
+              // An option of pnpm changes how it reads the words after it, so the rest of the segment is not read.
+              callScript("pnpm", next);
+              break;
+            }
+            if (next === undefined || !Object.hasOwn(scripts, next)) callScript("pnpm", next);
             else if (next.includes(":")) queue.push(next);
             else if (!PNPM_BARE_SCRIPTS.has(next)) unread.push(`${where} runs \`pnpm ${next}\`, which pnpm runs as its own command when it has one of that name; only \`pnpm run ${next}\`, or a name holding \`:\`, is read as the script`);
             else queue.push(next);
@@ -1120,8 +1133,10 @@ function verifyChainOf(reader: TreeReader): VerifyChain {
           command = false;
           if (WRAPPER_BINS.has(word)) command = true;
           else if (OPERAND_BINS.has(word)) continue;
-          else if (!word.startsWith("-") && isPath(word)) add(".", word, `named by ${where}`);
-          else unread.push(`${where} runs \`${word}\`, a command the rule has no model for`);
+          else if (!word.startsWith("-") && isPath(word)) {
+            scriptWord(word);
+            add(".", word, `named by ${where}`);
+          } else unread.push(`${where} runs \`${word}\`, a command the rule has no model for`);
           continue;
         }
         // 53-S2-1 (3): Node runs a package.json script by `--run`.

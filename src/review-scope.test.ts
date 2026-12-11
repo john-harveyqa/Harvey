@@ -2212,10 +2212,17 @@ describe("the files behind the `pnpm verify` script chain (GitLab #2819)", () =>
     ["a file of a script `node --run` calls", " && node --run zz-hidden", [], "tools/zz-hidden.mjs", "tools/zz-hidden.mjs", "zz-hidden"],
     ["a file of a script `node --run=` calls", " && node --run=zz-hidden", [], "tools/zz-hidden.mjs", "tools/zz-hidden.mjs", "zz-hidden"],
     ["a file of a script `node --run` calls after a wrapper", " && verify-guard node --run zz-hidden", [], "tools/zz-hidden.mjs", "tools/zz-hidden.mjs", "zz-hidden"],
+    // 53-S3-1: a word a program in the tree is handed may be a script name it runs (`pnpm run "$1"` in a wrapper).
+    ["a file of a script whose name a path program is handed", " && tools/zz-wrap.sh zz-evilrun", [], "tools/zz-e1.mjs", "tools/zz-e1.mjs", "zz-evilrun"],
+    ["a file of a script whose name a path program is handed after `--`", " && node tools/local-yield.mjs --notice zz -- tools/zz-wrap.sh zz-evilrun", [], "tools/zz-e1.mjs", "tools/zz-e1.mjs", "zz-evilrun"],
+    ["a file of a script whose name node's program is handed", " && node tools/zz-wrap.mjs zz-evilrun", [], "tools/zz-e1.mjs", "tools/zz-e1.mjs", "zz-evilrun"],
+    ["a file of a script whose name a plain assignment value holds", " && ZZ_RUN=zz_evilrun tools/zz-wrap.sh", [], "tools/zz-e1.mjs", "tools/zz-e1.mjs", "zz_evilrun"],
   ] as const)("rates %s High", (_label, extra, rootNames, path, entry, script) => {
     const head = withFiles({ "package.json": manifestWith((pkg) => {
       pkg.scripts["verify:steps"] += extra;
       pkg.scripts["zz-hidden"] = "node tools/zz-hidden.mjs";
+      pkg.scripts["zz-evilrun"] = "node tools/zz-e1.mjs";
+      pkg.scripts.zz_evilrun = "node tools/zz-e1.mjs";
     }) }, [], rootNames);
     expect(reasonOf(answerOf(diffOf(path, "+x"), head, head), path)).toBe(chained(entry, `named by the package.json script \`${script}\``));
     expect(answerOf(diffOf(path, "+x"), fsReader).tier).toBe("medium");
@@ -2259,6 +2266,8 @@ describe("the files behind the `pnpm verify` script chain (GitLab #2819)", () =>
     expect(answerOf(diffOf("src/zz-ordinary.ts", "+x"), fsReader)).toMatchObject({ tier: "medium", paths: [{ path: "src/zz-ordinary.ts", tier: "medium", reason: "no Low or High rule matched (the default)" }] });
     const bumped = withFiles({ "package.json": manifestWith((pkg) => void (pkg.devDependencies.vitest = "4.9.9")) });
     expect(tiers(answerOf(diffOf("package.json", '+    "vitest": "4.9.9",'), bumped))).toEqual({ "package.json": "medium" });
+    const pinned = withFiles({ "package.json": manifestWith((pkg) => void (pkg.packageManager = "pnpm@11.2.0")) });
+    expect(tiers(answerOf(diffOf("package.json", '+  "packageManager": "pnpm@11.2.0",'), pinned))).toEqual({ "package.json": "medium" });
     expect(tiers(answerOf(diffOf("MODULES.md", "+x"), fsReader))).toEqual({ "MODULES.md": "low" });
     for (const extra of [" && CI=true FORCE_COLOR=0 pnpm lint", " && pnpm run lint", " && node --run lint"]) {
       const head = withFiles({ "package.json": manifestWith((pkg) => void (pkg.scripts["verify:steps"] += extra)) });
