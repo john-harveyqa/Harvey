@@ -735,10 +735,29 @@ export function securityInstalledDirectories(): ReadonlyMap<string, string> {
   return INSTALLED_DIRECTORIES;
 }
 
-/** The INSTALLED_DIRECTORIES entry whose directory holds `path`, folded, or undefined. */
-function installedDirectory(path: string): string | undefined {
+// 44-A1-1: npm (11.17.0, @npmcli/config loadLocalPrefix) walks up from the folder it starts in, and a parent folder whose
+// package.json lists that folder under `workspaces` becomes the install root: `npm ci` then reads the parent's lockfile
+// and .npmrc. So for a directory installed where it is (not copied out first, as the journey runners' fixtures are), each
+// folder above it, up to but not including the repository root, is rated as the directory itself is: its manifest (a
+// change to `workspaces` is High, as any key but dependencies and versions is, and so is one that does not parse), its
+// lockfiles and its package-manager settings files. src/cli/fixture-drift.ts also pins the install with `--prefix`.
+const INSTALLED_IN_PLACE: ReadonlySet<string> = new Set(["targets/calibration/test-quality"]);
+const ancestorsOf = (dir: string): string[] => {
+  const found: string[] = [];
+  for (let at = posix.dirname(dir); at !== "." && at !== "/" && at !== ""; at = posix.dirname(at)) found.push(at);
+  return found;
+};
+
+/** The INSTALLED_DIRECTORIES entry whose directory holds `path`, or the folder above an in-place one that does, folded. */
+function installedDirectory(path: string): { dir: string; ancestorOf?: string } | undefined {
   const dir = fold(posix.dirname(path));
-  return [...INSTALLED_DIRECTORIES.keys()].find((glob) => globMatches(fold(glob), dir));
+  const own = [...INSTALLED_DIRECTORIES.keys()].find((glob) => globMatches(fold(glob), dir));
+  if (own !== undefined) return { dir: own };
+  for (const installed of INSTALLED_IN_PLACE) {
+    const ancestor = ancestorsOf(installed).find((above) => globMatches(fold(above), dir));
+    if (ancestor !== undefined) return { dir: ancestor, ancestorOf: installed };
+  }
+  return undefined;
 }
 
 // npm's lockfile and shrinkwrap, read by shape (npmLockfileFindings). Every other file an install there reads for where
@@ -746,25 +765,28 @@ function installedDirectory(path: string): string | undefined {
 // and each package manager's settings files.
 const NPM_LOCKFILES: ReadonlySet<string> = new Set(["package-lock.json", "npm-shrinkwrap.json"]);
 const INSTALL_SETTINGS: ReadonlySet<string> = new Set([NPMRC, ".yarnrc", ".yarnrc.yml", "yarn.lock", "bun.lock", "bun.lockb", "bunfig.toml", WORKSPACE_SETTINGS, ".pnpmfile.cjs", ".pnpmfile.mjs"]);
-type InstallInput = { dir: string; name: string; kind: "pnpm-lockfile" | "npm-lockfile" | "manifest" | "settings" };
+type InstallInput = { dir: string; ancestorOf?: string; name: string; kind: "pnpm-lockfile" | "npm-lockfile" | "manifest" | "settings" };
 
 /** What `path` is to an install of a directory Harvey installs from, or undefined when it is none of its inputs. */
 function installInput(path: string): InstallInput | undefined {
-  const dir = installedDirectory(path);
-  if (dir === undefined) return undefined;
+  const where = installedDirectory(path);
+  if (where === undefined) return undefined;
   const name = fold(posix.basename(path));
   const is = (names: Iterable<string>): string | undefined => [...names].find((n) => fold(n) === name);
   const pnpm = is([LOCKFILE]);
-  if (pnpm) return { dir, name: pnpm, kind: "pnpm-lockfile" };
+  if (pnpm) return { ...where, name: pnpm, kind: "pnpm-lockfile" };
   const npm = is(NPM_LOCKFILES);
-  if (npm) return { dir, name: npm, kind: "npm-lockfile" };
+  if (npm) return { ...where, name: npm, kind: "npm-lockfile" };
   const manifest = is([MANIFEST]);
-  if (manifest) return { dir, name: manifest, kind: "manifest" };
+  if (manifest) return { ...where, name: manifest, kind: "manifest" };
   const settings = is(INSTALL_SETTINGS);
-  return settings ? { dir, name: settings, kind: "settings" } : undefined;
+  return settings ? { ...where, name: settings, kind: "settings" } : undefined;
 }
 
-const installedBy = (input: InstallInput): string => `; Harvey's own tooling installs from \`${input.dir}\`: ${INSTALLED_DIRECTORIES.get(input.dir)} (GitLab #2757)`;
+const installedBy = (input: InstallInput): string =>
+  input.ancestorOf === undefined
+    ? `; Harvey's own tooling installs from \`${input.dir}\`: ${INSTALLED_DIRECTORIES.get(input.dir)} (GitLab #2757)`
+    : `; \`${input.dir}\` is a folder above \`${input.ancestorOf}\`, which Harvey's own tooling installs in place (${INSTALLED_DIRECTORIES.get(input.ancestorOf)}), and npm takes it as the install root, reading its lockfile and settings, once its package.json lists that folder under \`workspaces\` (44-A1-1, GitLab #2757)`;
 
 // npm 7 and later write lockfile version 3 (2 adds a copy for npm 6), and every lockfile Harvey installs is version 3, so
 // the rule reads 3 only. A registry entry is one package at one exact version, fetched from the public registry's own

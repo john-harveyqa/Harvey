@@ -1778,7 +1778,8 @@ describe("a pnpm lockfile entry that is not a registry resolution (GitLab #2717)
     expect(scope(diff)).toEqual([{ path, reason: expect.stringMatching(/^an \.npmrc: /) }]);
   });
 
-  it.each(["targets/calibration/.npmrc", "src/__fixtures__/zz/.npmrc", "docs-zz/.npmrc.txt"])("leaves %s, a calibration target, a test fixture or another name, at Medium", (path) => {
+  // 44-A1-1: targets/calibration/.npmrc now sits in a folder above an in-place install, rated in the GitLab #2757 rows below.
+  it.each(["targets/calibration/fixtures/zz/.npmrc", "src/__fixtures__/zz/.npmrc", "docs-zz/.npmrc.txt"])("leaves %s, a calibration target, a test fixture or another name, at Medium", (path) => {
     expect(tierOf(diffOf(path, "+registry=https://example.invalid/")).tier).toBe("medium");
   });
 
@@ -1919,7 +1920,6 @@ describe("a pnpm lockfile entry that is not a registry resolution (GitLab #2717)
     // which is no fixture's directory.
     it.each([
       "targets/calibration/fixtures/b30-lock-url-tarball/package-lock.json",
-      "targets/calibration/package-lock.json",
       "src/__fixtures__/zz/package-lock.json",
       `${JOURNEY}/package-lock.json`,
       `${JOURNEY}/zz/nested/package-lock.json`,
@@ -1976,6 +1976,61 @@ describe("a pnpm lockfile entry that is not a registry resolution (GitLab #2717)
       const installed = `targets/calibration/test-quality/${name}`;
       expect(tierOf(diffOf(installed, "+registry=https://example.invalid/"))).toMatchObject({ tier: "high", reviews: SECURITY, paths: [{ path: installed, tier: "high", reason: expect.stringMatching(new RegExp(`^security pass: a \`${name.replace(/\./g, "\\.")}\` in a directory an install reads it in`)) }] });
       expect(tierOf(diffOf(`targets/calibration/fixtures/zz/${name}`, "+registry=https://example.invalid/")).tier).toBe("medium");
+    });
+
+    // 44-A1-1: npm (11.17.0, @npmcli/config loadLocalPrefix) takes a parent folder as the install root once its package.json
+    // lists the installed folder under `workspaces`, and then reads the parent's lockfile and .npmrc. So the folders above
+    // targets/calibration/test-quality, which fixture-drift installs in place, are rated as it is; the journey fixtures are
+    // copied out first, so the folders above them are not.
+    const ANCESTOR = /`targets(?:\/calibration)?` is a folder above `targets\/calibration\/test-quality`, which Harvey's own tooling installs in place .*\(44-A1-1, GitLab #2757\)/;
+    const PARENT_MANIFEST = "targets/calibration/package.json";
+    const PARENT_LOCK = "targets/calibration/package-lock.json";
+    const parentWith = (edit: (pkg: Record<string, unknown>) => void): string => {
+      const pkg = JSON.parse(read(PARENT_MANIFEST)) as Record<string, unknown>;
+      edit(pkg);
+      return `${JSON.stringify(pkg, null, 2)}\n`;
+    };
+
+    it("rates the verifier's shape High: the parent lists the installed folder under workspaces and its lockfile gains a non-registry package with an install script", () => {
+      const lock = JSON.parse(read(PARENT_LOCK)) as NpmLock;
+      expect(lock.lockfileVersion).toBe(3);
+      lock.packages["node_modules/zz-planted"] = { version: "1.0.0", resolved: "https://example.invalid/zz-planted-1.0.0.tgz", integrity: "sha512-PPPP", hasInstallScript: true };
+      const head = withFiles({ [PARENT_MANIFEST]: parentWith((pkg) => void (pkg.workspaces = ["test-quality"])), [PARENT_LOCK]: `${JSON.stringify(lock, null, 2)}\n` });
+      const result = answerOf(diffOf(PARENT_MANIFEST, "+x") + diffOf(PARENT_LOCK, "+x"), head);
+      expect(result).toMatchObject({ tier: "high", reviews: SECURITY, securityPass: true });
+      const reasonOf = (path: string) => result.matches.find((m) => m.path === path)?.reason;
+      expect(reasonOf(PARENT_MANIFEST)).toContain("changes `workspaces`");
+      expect(reasonOf(PARENT_MANIFEST)).toMatch(ANCESTOR);
+      expect(reasonOf(PARENT_LOCK)).toMatch(NPM_REASON);
+      expect(reasonOf(PARENT_LOCK)).toContain("`packages[\"node_modules/zz-planted\"]`");
+      expect(reasonOf(PARENT_LOCK)).toMatch(ANCESTOR);
+    });
+
+    it.each([
+      ["workspaces added alone", (pkg: Record<string, unknown>): void => void (pkg.workspaces = ["test-quality"]), "changes `workspaces`"],
+      ["workspaces given as an object", (pkg: Record<string, unknown>): void => void (pkg.workspaces = { packages: ["*"] }), "changes `workspaces`"],
+      // Not workspaces, scripts or dependencies: High all the same, as any key outside dependencies and versions is in a
+      // manifest an install reads (GitLab #2674); the manifest rule does not tell a description from a setting npm reads.
+      ["a description changed", (pkg: Record<string, unknown>): void => void (pkg.description = "zz"), "changes `description`"],
+    ] as const)("rates a parent manifest change, %s, High with the rule named", (_label, edit, detail) => {
+      const result = answerOf(diffOf(PARENT_MANIFEST, "+x"), withFiles({ [PARENT_MANIFEST]: parentWith(edit) }));
+      expect(result).toMatchObject({ tier: "high", securityPass: true, matches: [{ path: PARENT_MANIFEST, reason: expect.stringContaining(detail) }] });
+      expect(result.matches[0]!.reason).toMatch(ANCESTOR);
+    });
+
+    it("rates a parent manifest that does not parse High, and a dependency bump there Medium", () => {
+      expect(answerOf(diffOf(PARENT_MANIFEST, "+x"), withFiles({ [PARENT_MANIFEST]: "{ \"workspaces\": [\"test-quality\"],\n" }))).toMatchObject({ tier: "high", matches: [{ path: PARENT_MANIFEST, reason: expect.stringContaining("does not parse") }] });
+      const bumped = parentWith((pkg) => void ((pkg.dependencies as Record<string, string>)["@supabase/supabase-js"] = "^2.46.0"));
+      expect(answerOf(diffOf(PARENT_MANIFEST, "+x"), withFiles({ [PARENT_MANIFEST]: bumped }))).toMatchObject({ tier: "medium", securityPass: false });
+    });
+
+    it.each(["targets/calibration/.npmrc", "targets/.npmrc", "targets/calibration/yarn.lock", "targets/Calibration/.NPMRC"])("rates any change to %s, in a folder above the in-place install, High", (path) => {
+      expect(tierOf(diffOf(path, "+registry=https://example.invalid/"))).toMatchObject({ tier: "high", paths: [{ path, tier: "high", reason: expect.stringMatching(ANCESTOR) }] });
+    });
+
+    // The folder above stays as on main for every other file, and for the folders above a fixture that is copied out first.
+    it.each(["targets/calibration/zz-notes.txt", "targets/calibration/fixtures/zz/package.json", "src/__fixtures__/package.json", "src/__fixtures__/journey-run/.npmrc", "targets/zz-other/test-quality/.npmrc"])("leaves %s, which no install reads, at Medium", (path) => {
+      expect(tierOf(diffOf(path, "+registry=https://example.invalid/")).tier).toBe("medium");
     });
 
     // Several lockfiles in one run, in both orders, two with the same head text and different bases: an installed one,
