@@ -146,7 +146,7 @@ import { enrichFindingsCwe } from "../cwe-map.js";
 import { toSarif } from "../sarif.js";
 import { buildSbom } from "../sbom.js";
 import { loadValidatedSemgrepRegistryInput, type ValidatedSemgrepRegistryInput } from "../semgrep-registry-input.js";
-import { type Finding, type FindingsDocument, type ReportMeta, validateFindings } from "../findings.js";
+import { type Finding, type FindingsDocument, type ReportMeta, reprintStoredFindings, storedFindingsNotice, validateFindings } from "../findings.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
 import { checkoutRootProblem } from "../client-install.js";
 
@@ -746,11 +746,15 @@ if (findingsOut || sarifOut) {
   // Compare full documents so provenance can distinguish source changes from checkpoints,
   // changed tools/scope and unknown evidence before reporting new or resolved findings.
   if (baselinePath) {
-    const prior = JSON.parse(readFileSync(baselinePath, "utf8")) as FindingsDocument;
-    if (!Array.isArray(prior.findings)) {
+    const stored = JSON.parse(readFileSync(baselinePath, "utf8")) as FindingsDocument;
+    if (!Array.isArray(stored.findings)) {
       console.error(`--baseline ${baselinePath} is not a findings document (no findings[] array).`);
       process.exit(1);
     }
+    // GitLab #2807: a prior finding the baseline carries into this report (as resolved) is printed with today's masking.
+    const priorFindings = reprintStoredFindings(stored.findings);
+    if (priorFindings.changed > 0) console.log(storedFindingsNotice(priorFindings.changed));
+    const prior = { ...stored, findings: priorFindings.findings };
     const priorLabel = [prior.meta?.date, prior.meta?.commit].filter(Boolean).join(" @ ") || undefined;
     // #1146: the conservation ledger above stops at assembly; the baseline diff runs here and was
     // unmeasured. Ledger it too — a bug that drops a NEW finding while tagging must fail loud, not

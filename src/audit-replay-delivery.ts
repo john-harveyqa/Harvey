@@ -10,7 +10,7 @@ import { baselineLedger, conservationLedger, formatLedger } from "./conservation
 import { applyBaseline, auditTargetId } from "./audit-diff.js";
 import { pathSpellings, relativizeRunPathsDeep } from "./terminal-text.js";
 import { enrichFindingsCwe } from "./cwe-map.js";
-import { validateFindings, type AuditContext, type FindingsDocument, type ReportMeta } from "./findings.js";
+import { reprintStoredFindings, storedFindingsNotice, validateFindings, type AuditContext, type FindingsDocument, type ReportMeta } from "./findings.js";
 import { reconcileBuiltBundleSarif, toSarif } from "./sarif.js";
 import { reconcileBuiltBundleFindingsHtml, renderReport } from "../report-template/render.mjs";
 import { reconcileBuiltBundleHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml } from "../report-template/sections.mjs";
@@ -50,6 +50,10 @@ export async function deliverAuditReplay(options: {
   const checkoutPaths = recordedPaths?.checkout ?? [];
   const forClient = <T>(value: T): T => relativizeRunPathsDeep(value, targetPaths, checkoutPaths, { checkoutNotRecorded: recordedPaths === undefined });
   if (result.failures.length) throw new Error(`Replay failed: ${result.failures.map((failure) => `${failure.module}: ${failure.error}`).join("; ")}`);
+  // GitLab #2807: a retained finding holds what the printer printed when it was retained. It is printed again in place, so
+  // findingsByModule, which holds the same objects, agrees with it.
+  const reprinted = reprintStoredFindings(result.findings);
+  reprinted.findings.forEach((finding, index) => Object.assign(result.findings[index]!, finding));
   const env = { connected: false, dynamic: false, llm: false };
   assertAuditComplete(result.recorded, env);
   const meta = options.metaPath ? JSON.parse(readFileSync(options.metaPath, "utf8")) as ReportMeta : replay.meta;
@@ -100,8 +104,11 @@ export async function deliverAuditReplay(options: {
   doc.conservation = conservationLedger(result.findings, doc.findings, result.findingsByModule);
   if (!doc.conservation.ok) throw new Error(`Replay conservation failed: ${formatLedger(doc.conservation)}`);
   if (options.baselinePath) {
-    const prior = JSON.parse(readFileSync(options.baselinePath, "utf8")) as FindingsDocument;
-    if (!Array.isArray(prior.findings)) throw new Error("Baseline requires a findings document");
+    const stored = JSON.parse(readFileSync(options.baselinePath, "utf8")) as FindingsDocument;
+    if (!Array.isArray(stored.findings)) throw new Error("Baseline requires a findings document");
+    const priorFindings = reprintStoredFindings(stored.findings);
+    reprinted.changed += priorFindings.changed;
+    const prior = { ...stored, findings: priorFindings.findings };
     const before = doc.findings;
     doc = { ...doc, ...applyBaseline(doc, prior, [prior.meta?.date, prior.meta?.commit].filter(Boolean).join(" @ "), { root: options.target }) };
     if (!baselineLedger(before, doc.findings, result.findingsByModule).ok) throw new Error("Baseline comparison changed the current occurrence population");
@@ -149,6 +156,7 @@ export async function deliverAuditReplay(options: {
     const errors = checks.flatMap((check) => check.errors);
     if (checks.some((check) => !check.ok)) throw new Error(`Written replay HTML failed reconciliation: ${errors.join("; ")}`);
   }
+  if (reprinted.changed > 0) console.log(storedFindingsNotice(reprinted.changed));
   console.log(formatLedger(doc.conservation));
   console.log(`ASSEMBLY PASS — ${doc.findings.length} findings; ${requested.length} exports written from bound local evidence. No scanner, target command, network or model execution.`);
 }

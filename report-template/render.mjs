@@ -943,6 +943,18 @@ export function residualScopeSection(inventory) {
   return `<h2>Residual assessment scope</h2><div class="kv">Machine inventory schema ${inventory.schemaVersion}; ${inventory.summary.filesExamined} target file paths inventoried. ${inventory.summary.unresolved} unresolved population unit(s) remain distinct from confirmed defects.</div><table class="cov"><tr><th>Domain</th><th>Population</th><th>Disposition</th><th>Counts</th><th>Coverage, reason, provenance and next step</th></tr>${rows}</table>`;
 }
 
+/**
+ * What the command-line render below draws from a stored document: the document printed again and admitted by
+ * admitStoredFindings (GitLab #2807), then prepared. `data` is absent when admission refuses it.
+ */
+export async function admitStoredReport(raw) {
+  const { admitStoredFindings } = await loadTs("../src/findings.ts", import.meta.url);
+  const admission = admitStoredFindings(raw);
+  if (!admission.ok) return admission;
+  const findings = prepareFindings(admission.document.findings);
+  return { ...admission, data: { ...admission.document, findings, populations: populationSummary(findings) } };
+}
+
 if (isMain) {
   const [, , findingsPath, outDirArg] = process.argv;
   const raw = JSON.parse(fs.readFileSync(findingsPath, "utf8"));
@@ -950,15 +962,14 @@ if (isMain) {
   for (const name of ["report.pdf", "report.html", "page1.png", "findings.report.json"]) fs.rmSync(path.join(outDir, name), { force: true });
   // GitLab #1469: this entry point rendered without admission, so a malformed extension surfaced as a
   // stack trace from inside buildHtml. Refuse first; the last line names the document and the refusal.
-  const { validateFindings } = await loadTs("../src/findings.ts", import.meta.url);
-  const admission = validateFindings(raw);
+  const admission = await admitStoredReport(raw);
+  if (admission.notice) console.error(admission.notice);
   if (!admission.ok) {
     for (const error of admission.errors) console.error(`✗ ${error}`);
     console.error(`REFUSED: ${findingsPath} is not an admissible findings document; nothing was rendered to ${outDir}.`);
     process.exit(1);
   }
-  const findings = prepareFindings(raw.findings);
-  const data = { ...raw, findings, populations: populationSummary(findings) };
+  const data = admission.data;
   fs.mkdirSync(outDir, { recursive: true });
   await renderReport(data, { htmlPath: path.join(outDir, "report.html"), pdfPath: path.join(outDir, "report.pdf"), screenshotPath: path.join(outDir, "page1.png") });
   fs.writeFileSync(path.join(outDir, "findings.report.json"), JSON.stringify(data, null, 2) + "\n");

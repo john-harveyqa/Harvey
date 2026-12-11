@@ -20,7 +20,7 @@
 import "./sync-stdio.js";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { validateFindings, type Finding, type FindingsDocument } from "../findings.js";
+import { admitStoredFindings, type Finding, type FindingsDocument } from "../findings.js";
 import type { FixExecution } from "../fix/execute.js";
 import { assembleHandoff, type FixOutcomeSummary, type HandoffStatus } from "../fix/handoff.js";
 import { ingestFixDiff, recordedBaseline } from "../fix/interactive.js";
@@ -52,8 +52,10 @@ if (!findingsPath || !manifestPath || !targetArg) {
   process.exit(2);
 }
 
-const doc = JSON.parse(readFileSync(findingsPath, "utf8")) as FindingsDocument;
-const { ok, errors } = validateFindings(doc);
+const admission = admitStoredFindings(JSON.parse(readFileSync(findingsPath, "utf8")));
+if (admission.notice) console.error(admission.notice);
+const doc = admission.document as FindingsDocument;
+const { ok, errors } = admission;
 if (!ok) {
   console.error(`✗ ${findingsPath} is not a valid findings document:`);
   for (const e of errors) console.error(`  ${e}`);

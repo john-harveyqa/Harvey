@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { buildDryRunScorecard } from "./cli/dry-run-scorecard.js";
-import { validateFindings, type Finding, type FindingsDocument, type ValidationResult } from "./findings.js";
+import { admitStoredFindings, validateFindings, type Finding, type FindingsDocument, type ValidationResult } from "./findings.js";
 import type { DynamicScorecard } from "./pentest/scorecard.js";
 import { assertSemgrepRegistryProvenance, type SemgrepRegistryProvenance } from "./semgrep-registry-input.js";
 
@@ -169,7 +169,9 @@ function findingDifference(raw: Finding[], derived: Finding[]) {
   return { rawOnly, derivedOnly, sameIdChanged };
 }
 
-export function validateDryRunFamily(outDir: string): ValidationResult {
+// `stored`: a family read back by validate-findings, whose report may predate the current printer (GitLab #2807); the
+// dry-run itself and the drift gate validate the report exactly as written.
+export function validateDryRunFamily(outDir: string, { stored = false }: { stored?: boolean } = {}): ValidationResult & { notice?: string } {
   const errors: string[] = [];
   const files: Record<string, unknown> = {};
   for (const name of DETERMINISTIC_DRY_RUN_FILES) {
@@ -190,7 +192,8 @@ export function validateDryRunFamily(outDir: string): ValidationResult {
   } else {
     errors.push("findings.json and findings-report.json must contain raw/derived finding arrays; raw-only/derived-only/same-ID-changed counts unavailable");
   }
-  if (report) errors.push(...validateFindings(report).errors);
+  const admission: (ValidationResult & { notice?: string }) | undefined = report === undefined ? undefined : stored ? admitStoredFindings(report) : validateFindings(report);
+  if (admission) errors.push(...admission.errors);
   const receipt = files["artifact-family.json"] as Receipt | undefined;
   if (receipt?.schemaVersion !== 1 || receipt.producer !== "src/cli/dry-run.ts" || !/^[a-f0-9]{40}$/.test(receipt.source?.targetTree ?? "") || typeof receipt.source?.target !== "string") {
     errors.push("artifact-family.json: expected a version-1 dry-run receipt with a retained target tree");
@@ -218,7 +221,7 @@ export function validateDryRunFamily(outDir: string): ValidationResult {
     }
   }
   if (errors.length > 0) errors.push(`Artifact comparison: ${counts}. Regenerate the entire family with tools/harvey-tsx src/cli/dry-run.ts --out ${outDir}. If publication was interrupted, inspect ${join(dirname(resolve(outDir)), `.${basename(outDir)}.generation-lock`)} for the retained previous directory; never repair by copying a single artifact.`);
-  return { ok: errors.length === 0, errors };
+  return { ok: errors.length === 0, errors, ...(admission?.notice ? { notice: admission.notice } : {}) };
 }
 
 /** Directory activation: readers see a complete previous/new family or an absent current path.

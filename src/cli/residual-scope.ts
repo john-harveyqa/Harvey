@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { buildResidualScopeInventory } from "../residual-scope.js";
-import { validateFindings } from "../findings.js";
+import { admitStoredFindings, validateFindings } from "../findings.js";
 
 try {
   const args = process.argv.slice(2);
@@ -13,10 +13,12 @@ try {
   const out = value("--out");
   if (!target || !revision || !out) throw new Error("usage: residual-scope --target <dir> --revision <sha> --out <json> [--findings <json>] [--vitals <json>] [--label <name>]");
   const readJson = (name: string): unknown => { const path = value(name); return path ? JSON.parse(readFileSync(resolve(path), "utf8")) : undefined; };
-  const findingsInput = readJson("--findings") as { meta?: { commit?: unknown }; findings?: unknown[] } | undefined;
-  if (value("--findings")) {
-    // The previous inventory is replaced by this invocation, while findings and source metadata stay intact.
-    const validation = validateFindings({ ...findingsInput, residualScope: undefined });
+  const supplied = readJson("--findings") as object | undefined;
+  // The previous inventory is replaced by this invocation, while findings and source metadata stay intact.
+  const validation = supplied === undefined ? undefined : admitStoredFindings({ ...supplied, residualScope: undefined });
+  if (validation?.notice) console.error(validation.notice);
+  const findingsInput = validation?.document as { meta?: { commit?: unknown }; findings?: unknown[] } | undefined;
+  if (validation) {
     if (!validation.ok) throw new Error(`Supplied findings document is invalid: ${validation.errors.join("; ")}`);
     if (findingsInput?.meta?.commit !== revision) throw new Error("Findings document revision does not match the requested residual target revision; retain separate evidence for different source states.");
   }

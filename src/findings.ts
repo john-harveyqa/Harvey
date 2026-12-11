@@ -714,6 +714,105 @@ function validateDependencyRangeEvidence(value: unknown, at: string, errors: str
   }
 }
 
+// What src/scan/supply-chain.ts writes after a `name@range` it cut at 240 characters.
+const CUT_RANGE_MARKER = "… (full value in dependencyRangeEvidence)";
+
+/**
+ * GitLab #2807: a range edge's range, owner name and owner version are held to what redactDependencyRange prints now, and a
+ * document written before a change to that printer stores what the printer printed then (before GitLab #2709, the whole path
+ * of a tarball address, where a token in a middle segment reads like a folder name). Each such value is printed again by the
+ * current printer, so a later change to it needs nothing here, and the finding's own text that quotes it, whole or cut at
+ * 240 characters as src/scan/supply-chain.ts quotes it, is rewritten to match. The edge is marked redacted, and an origin
+ * that was bound to the finding's content is bound to the new content with its ordinal kept. A value the printer leaves as
+ * it is changes nothing.
+ */
+function reprintStoredFinding(finding: unknown): { finding: unknown; changed: number } {
+  if (!isRecord(finding) || !isRecord(finding.dependencyRangeEvidence) || !Array.isArray(finding.dependencyRangeEvidence.edges)) return { finding, changed: 0 };
+  const replaced = new Map<string, string>();
+  const cut: { head: string; stored: string; printed: string }[] = [];
+  let changed = 0;
+  const edges = finding.dependencyRangeEvidence.edges.map((edge: unknown) => {
+    if (!isRecord(edge)) return edge;
+    const next: Record<string, unknown> = { ...edge };
+    for (const field of ["range", "ownerName", "ownerVersion"] as const) {
+      const stored = edge[field];
+      if (typeof stored !== "string") continue;
+      const printed = redactDependencyRange(stored);
+      if (printed === stored) continue;
+      next[field] = printed;
+      next.redacted = true;
+      changed++;
+      replaced.set(stored, printed);
+      if (field === "range" && typeof edge.name === "string") cut.push({ head: `${edge.name}@`, stored, printed });
+    }
+    return next;
+  });
+  if (changed === 0) return { finding, changed };
+  const next: Record<string, unknown> = { ...finding, dependencyRangeEvidence: { ...finding.dependencyRangeEvidence, edges } };
+  // Longest first, so a stored value that holds another is replaced whole.
+  const pairs = [...replaced].sort(([a], [b]) => b.length - a.length);
+  for (const key of FINDING_STRING_FIELDS) {
+    if (typeof next[key] !== "string") continue;
+    let text = next[key] as string;
+    for (const { head, stored, printed } of cut) {
+      for (let at = text.indexOf(CUT_RANGE_MARKER); at !== -1; at = text.indexOf(CUT_RANGE_MARKER, at + 1)) {
+        const start = text.lastIndexOf(head, at);
+        const kept = start === -1 ? undefined : text.slice(start + head.length, at);
+        if (kept === undefined || kept.length >= stored.length || !stored.startsWith(kept)) continue;
+        text = `${text.slice(0, start)}${head}${printed}${text.slice(at)}`;
+        at = start + head.length + printed.length;
+      }
+    }
+    for (const [stored, printed] of pairs) text = text.split(stored).join(printed);
+    next[key] = text;
+  }
+  const origin = finding.origin;
+  if (isRecord(origin) && typeof origin.contentKey === "string" && typeof origin.occurrenceKey === "string"
+    && origin.contentKey === contentIdentity(finding as unknown as Finding) && origin.occurrenceKey.startsWith(`${origin.contentKey}:`)) {
+    const contentKey = contentIdentity(next as unknown as Finding);
+    next.origin = { ...origin, contentKey, occurrenceKey: `${contentKey}${origin.occurrenceKey.slice(origin.contentKey.length)}` };
+  }
+  return { finding: next, changed };
+}
+
+/** Each stored finding printed again (reprintStoredFinding), in order, and how many stored values changed. */
+export function reprintStoredFindings<T>(findings: readonly T[]): { findings: T[]; changed: number } {
+  let changed = 0;
+  const reprinted = findings.map((finding) => {
+    const result = reprintStoredFinding(finding);
+    changed += result.changed;
+    return result.finding as T;
+  });
+  return { findings: reprinted, changed };
+}
+
+export const storedFindingsNotice = (changed: number): string =>
+  `NORMALISED: ${changed} stored value(s) in dependency range evidence were written before the current printing of dependency sources; they, and the finding text that quotes them, were printed again with the current masking before validation. No input file was changed.`;
+
+/**
+ * GitLab #2807: the load seam of every command that reads a findings document it did not write in the same run. The
+ * findings, and the prior findings a baseline comparison carries, are printed again (reprintStoredFindings), then the result
+ * is validated exactly as a document Harvey writes is, and that result is what the command uses. A document Harvey writes
+ * itself goes to validateFindings directly, so a stored value that is not what the printer prints still fails there.
+ */
+export function admitStoredFindings(data: unknown): ValidationResult & { document: unknown; changed: number; notice?: string } {
+  let document = data;
+  let changed = 0;
+  if (isRecord(data) && Array.isArray(data.findings)) {
+    const findings = reprintStoredFindings(data.findings);
+    changed += findings.changed;
+    const baseline = isRecord(data.baseline) ? { ...data.baseline } : undefined;
+    for (const key of ["resolved", "unresolved"] as const) {
+      if (baseline === undefined || !Array.isArray(baseline[key])) continue;
+      const prior = reprintStoredFindings(baseline[key] as unknown[]);
+      changed += prior.changed;
+      baseline[key] = prior.findings;
+    }
+    if (changed > 0) document = { ...data, findings: findings.findings, ...(baseline === undefined ? {} : { baseline }) };
+  }
+  return { ...validateFindings(document), document, changed, ...(changed > 0 ? { notice: storedFindingsNotice(changed) } : {}) };
+}
+
 function validateDependencyReviewQueue(value: unknown, at: string, errors: string[]): void {
   if (!isRecord(value)) { errors.push(`${at}: expected object`); return; }
   if (value.schemaVersion !== 1) errors.push(`${at}.schemaVersion: expected 1`);
