@@ -54,8 +54,8 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 import {
-  buildManifest, checkManifest, formatSelection, githubManifestCandidate, MANIFEST_PATH, manifestControls, manifestJson, parseManifest, parseNameStatus,
-  PUBLISHED_VERSION, publishReason, publishVersion, selectionBase, selectTests, staleExplained, testReaders, trustedGithubPublication, trustedPublication, publishRows, retraceRows,
+  assembleManifest, checkManifest, formatSelection, githubManifestCandidate, MANIFEST_PATH, manifestJson, parseManifest, parseNameStatus,
+  PUBLISHED_VERSION, publishReason, publishVersion, selectionBase, selectTests, staleExplained, testReaders, trustedGithubPublication, trustedPublication, tracedRows,
   type ChangedPath, type GithubArtifactRecord, type GithubRunRecord, type Manifest, type PackageFileRecord, type TestRow, type TraceRecord,
 } from "../test-deps.js";
 import { runInOwnGroup } from "../grouped-spawn.js";
@@ -535,22 +535,16 @@ async function generate(root: string, manifestPath: string, full: boolean, previ
     rows = Object.fromEntries(Object.entries(existing.tests).filter(([test]) => !check.stale.has(test) && !check.removed.has(test)));
     console.log(`test-deps: ${check.stale.size} stale row(s), ${check.removed.size} removed, ${Object.keys(rows).length} kept`);
   }
+  let traced: { rows: Record<string, TestRow>; fresh: Record<string, TestRow> } = { rows: {}, fresh: {} };
   if (toTrace.length > 0) {
     const records = await trace(root, toTrace);
-    if (full) {
-      const published = publishRows(previous, records, root, universe, toTrace);
-      for (const line of published.lines) console.log(line);
-      Object.assign(rows, published.rows);
-    } else {
-      const retraced = retraceRows(existing, records, root, universe, toTrace);
-      for (const [test, edges] of Object.entries(retraced.dropped)) console.log(`test-deps: ${test}: dropped ${edges.length} previous edge(s): ${edges.join(", ")}`);
-      console.log(`test-deps: kept ${retraced.kept} previous edge(s) the fresh trace lacked`);
-      Object.assign(rows, retraced.rows);
-    }
+    const out = tracedRows(full, existing, previous, records, root, universe, toTrace);
+    for (const line of out.lines) console.log(line);
+    traced = out;
   } else console.log("test-deps: every row is current; nothing to trace");
-  const manifest = buildManifest(rows, root, universe, GENERATOR, head(root));
-  const problems = manifestControls(manifest);
-  if (problems.length > 0) throw new Error(`test-deps: the traced manifest fails its controls, so nothing was written:\n${problems.join("\n")}`);
+  const assembled = assembleManifest(rows, traced, root, universe, GENERATOR, head(root));
+  if ("problems" in assembled) throw new Error(`test-deps: the traced manifest fails its controls, so nothing was written:\n${assembled.problems.join("\n")}`);
+  const manifest = assembled.manifest;
   mkdirSync(dirname(manifestPath), { recursive: true });
   const text = manifestJson(manifest);
   writeFileSync(manifestPath, text);
