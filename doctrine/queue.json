@@ -4328,5 +4328,21 @@
     "approvedAt": "2026-12-11",
     "appliedAt": "2026-12-11",
     "appliedHash": "a8fa3c897357cbcb972badd2f581b282c3d285626741d672b52329c414166a42"
+  },
+  {
+    "id": "DD-0274",
+    "file": "docs/runbooks/github-migration-handoff.md",
+    "anchor": "Verify the package, make an encrypted copy outside this machine, record access owners, and retain the original repository and worktrees.",
+    "recommended": "Verify the package, record access owners, and retain the original repository and worktrees. No encrypted copy outside this machine is made (operator ruling 2026-12-11, `MEMORY.md` D-007).",
+    "claim": "Step 1 of the migration sequence still asks for the off-machine copy MEMORY.md D-007 declined",
+    "provenance": "MEASURED 2026-12-11 — read against MEMORY.md D-007; found by the acceptance verification of this branch (GitLab #2834)",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-11",
+    "status": "applied",
+    "approvedWording": "Verify the package, record access owners, and retain the original repository and worktrees. No encrypted copy outside this machine is made (operator ruling 2026-12-11, `MEMORY.md` D-007).",
+    "approvedBy": "operator (in session, 2026-12-11)",
+    "approvedAt": "2026-12-11",
+    "appliedAt": "2026-12-11",
+    "appliedHash": "3eafead7e6752e3fa4cc8260ae9113ef291fba89c3e0dc4ec5c2ec3b88955aee"
   }
 ]

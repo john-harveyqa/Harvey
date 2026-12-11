@@ -192,7 +192,7 @@ Sources supporting the comparisons: [GitLab GitHub import and protection limitat
 
 ## Migration sequence and acceptance
 
-1. **Preserve recovery material.** Verify the package, make an encrypted copy outside this machine, record access owners, and retain the original repository and worktrees. Export audit/service data separately. If access returns, capture the missing GitHub metadata before changing anything.
+1. **Preserve recovery material.** Verify the package, record access owners, and retain the original repository and worktrees. No encrypted copy outside this machine is made (operator ruling 2026-12-11, `MEMORY.md` D-007). Export audit/service data separately. If access returns, capture the missing GitHub metadata before changing anything.
 2. **Select and stage a destination.** Approve the service, private namespace, budget, administrators, independent login, recovery method, and runner owner. Restore local Git history into a private staging project; record source and destination SHAs and the imported branch/tag map. Do not depend on a remote importer that cannot read the source.
 3. **Reconstruct the tracker.** Import the normalized records with provenance and incomplete-state labels, retain the old-number map, and reconcile the active issues and their acceptance contracts. Turn on no automatic closure until mappings and closure semantics are proven.
 4. **Port execution.** Rebuild from frozen locks on cold runners, translate all twenty workflow responsibilities, adapt APIs and event identities, provide the macOS capability or an explicit tested replacement, and validate corpus pins and private mirror access.
