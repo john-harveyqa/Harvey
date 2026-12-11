@@ -219,8 +219,9 @@ model ${model} {
   });
 });
 
-// PR 47 review 47-R2-1: a schema the tenant-key read leaves out reaches the findings as M4-TKEY-00, named by its path
-// relative to the target with the reason; never only stderr.
+// PR 47 review 47-R2-1: readTextsInside gives the reason each schema it left out was not read, and tenantKeySchemaFinding
+// turns that list into one M4-TKEY-00 row naming each path relative to the target. Only these two functions run here;
+// that the CLI delivers the row to the findings file and the rendered report is held in src/cli/quality-scan.test.ts.
 describe("readTextsInside and M4-TKEY-00 — a Prisma schema left out is disclosed", () => {
   const dirs: string[] = [];
   afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
