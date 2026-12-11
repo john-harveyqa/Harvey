@@ -36,13 +36,13 @@ import { createRequire } from "node:module";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, hostname, tmpdir } from "node:os";
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
-import { isPermissionError, readCitedTextInside, readEntriesSafe, readFileInside, statSafe, WalkedFolders } from "../fs-walk.js";
+import { isPermissionError, readCitedTextInside, readEntriesSafe, readFileInside, readTextsInside, statSafe, WalkedFolders } from "../fs-walk.js";
 import { errorCause, renderClientText, reportFrame } from "../client-path-text.js";
 import { literalGlob, productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, type ProductSourceInventory } from "../source-inventory.js";
 import { fileURLToPath } from "node:url";
 import { divergedCloneFindings, divergedScopeFinding, type SecurityPathFile, tenantKeySchemaFinding, wholeRepoDivergedCloneFindings } from "../diverged-clones.js";
 import type { Finding } from "../findings.js";
-import { prismaTenantKeys, readTenantKeySchemas } from "../prisma-schema-parse.js";
+import { prismaTenantKeys } from "../prisma-schema-parse.js";
 import { discoverTargets } from "../pentest/targets.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
 import { cloneSourceIn, jscpdFailureReason, jscpdOperatorLine, runJscpd as runJscpdLive, type JscpdRun } from "../scan/duplication.js";
@@ -951,8 +951,9 @@ function readSource(dir: string, relPath: string): string | undefined {
 }
 
 // GitLab #2146: the same walk lists every Prisma schema file (`prismaSchemas`, relative paths), which is where the
-// diverged pass reads the target's own tenant key (readTenantKeySchemas, prismaTenantKeys); a schema it does not read
-// is disclosed in M4-TKEY-00.
+// diverged pass reads the target's own tenant key (prismaTenantKeys). A schema is read only as a regular file inside the
+// target of at most PRISMA_SCHEMA_LIMIT bytes (PR 47 review 47-S1-1); one it does not read is disclosed in M4-TKEY-00.
+const PRISMA_SCHEMA_LIMIT = 2 * 1024 * 1024;
 function securityPathFiles(dir: string, rel = "", observed?: Set<string>, walked: WalkedFolders = new WalkedFolders(join(dir, rel)), prismaSchemas?: string[]): SecurityPathFile[] {
   const files: SecurityPathFile[] = [];
   for (const entry of listFolder(dir, rel)) {
@@ -1162,7 +1163,7 @@ const deepestScopes = [...scopes].sort((left, right) => right.length - left.leng
 const observedProductSources = new Set<string>();
 const prismaSchemas: string[] = [];
 const narrowFiles = securityPathFiles(targetDir, "", observedProductSources, undefined, prismaSchemas);
-const schemaRead = readTenantKeySchemas(targetDir, prismaSchemas);
+const schemaRead = readTextsInside(targetDir, prismaSchemas, PRISMA_SCHEMA_LIMIT);
 const tenantKeys = prismaTenantKeys(schemaRead.texts);
 for (const run of knipRuns) {
   const label = run.covered.map(scopeLabel).join(", ");

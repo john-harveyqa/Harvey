@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { tenantKeySchemaFinding } from "./diverged-clones.js";
-import { parsePrismaSchema, prismaTenantKeys, readTenantKeySchemas } from "./prisma-schema-parse.js";
+import { readTextsInside } from "./fs-walk.js";
+import { parsePrismaSchema, prismaTenantKeys } from "./prisma-schema-parse.js";
 
 describe("parsePrismaSchema (#758) — schema.prisma model/field extraction, CLI-independent", () => {
   it("extracts scalar fields from a model, using the model name as the table name", () => {
@@ -220,7 +221,7 @@ model ${model} {
 
 // PR 47 review 47-R2-1: a schema the tenant-key read leaves out reaches the findings as M4-TKEY-00, named by its path
 // relative to the target with the reason; never only stderr.
-describe("readTenantKeySchemas and M4-TKEY-00 — a Prisma schema left out is disclosed", () => {
+describe("readTextsInside and M4-TKEY-00 — a Prisma schema left out is disclosed", () => {
   const dirs: string[] = [];
   afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
   const owned = (model: string) => `model ${model} {\n  id String @id\n  emailAccountId String\n  emailAccount EmailAccount @relation(fields: [emailAccountId], references: [id])\n}\n`;
@@ -238,7 +239,7 @@ describe("readTenantKeySchemas and M4-TKEY-00 — a Prisma schema left out is di
     const { root, outside } = target();
     writeFileSync(join(root, "prisma", "big.prisma"), `${owned("Digest")}//${"x".repeat(2 * 1024 * 1024)}\n`);
     symlinkSync(join(outside, "digest.prisma"), join(root, "prisma", "linked.prisma"));
-    const read = readTenantKeySchemas(root, ["prisma/rules.prisma", "prisma/big.prisma", "prisma/linked.prisma"]);
+    const read = readTextsInside(root, ["prisma/rules.prisma", "prisma/big.prisma", "prisma/linked.prisma"], 2 * 1024 * 1024);
     expect(read.texts).toHaveLength(1);
     expect(prismaTenantKeys(read.texts)).toEqual([]);
     const rows = tenantKeySchemaFinding(read.skipped);
@@ -251,9 +252,9 @@ describe("readTenantKeySchemas and M4-TKEY-00 — a Prisma schema left out is di
   it("gives no row when every schema is read, or when the target has none", () => {
     const { root } = target();
     writeFileSync(join(root, "prisma", "digest.prisma"), owned("Digest"));
-    const read = readTenantKeySchemas(root, ["prisma/rules.prisma", "prisma/digest.prisma"]);
+    const read = readTextsInside(root, ["prisma/rules.prisma", "prisma/digest.prisma"], 2 * 1024 * 1024);
     expect(prismaTenantKeys(read.texts)).toEqual(["emailAccountId"]);
     expect(tenantKeySchemaFinding(read.skipped)).toEqual([]);
-    expect(tenantKeySchemaFinding(readTenantKeySchemas(root, []).skipped)).toEqual([]);
+    expect(tenantKeySchemaFinding(readTextsInside(root, [], 2 * 1024 * 1024).skipped)).toEqual([]);
   });
 });
