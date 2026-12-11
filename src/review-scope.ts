@@ -887,30 +887,52 @@ function npmLockfileChange(file: FileDiff, base: Pick<TreeReader, "read" | "link
 // GitLab #2819 (operator ruling 2026-12-11): every file behind the `pnpm verify` script chain is High with the security
 // pass. CI's verify job runs `pnpm verify` (.github/workflows/ci.yml), so the exit status of the wrappers that chain
 // starts (tools/local-yield.mjs, the vendored verify-guard) is the job's result for the same MR. Computed from the
-// package.json and pnpm-lock.yaml of each tree rated, not listed: the files the scripts reached from `verify` name, and
-// the target directory of every `link:` or `file:` dependency (the manifest's specifiers, the lockfile's importers and
-// directory resolutions), so a newly linked package is covered the day it lands. reviewAnswer reads the chain from the
-// MR's base, from main when the tool runs from it, and from the head, and rates a changed path against the union, so an
-// MR that takes a wrapper out of the chain is still rated by the chain its base runs, and one that points `verify` at a
-// new script has that script rated by its head's chain. Nothing is run: the scripts are read as words. Each script is
-// followed once (a visited set), through `pnpm <script>` and `pnpm run <script>` wherever the words name one (a wrapper
-// hands the words after it a command), and through the `pre` and `post` script of each name. Fail closed: a manifest or
-// lockfile that does not parse, shell syntax the words do not show (quoting, expansion, redirection, globbing), another
-// way to run a script (npm, npx, yarn, bun, corepack, pnpm with an option or a name that is no script), and a path or
-// link target outside the repository or through a symbolic link make every changed path High, with the reason. A tree
-// without a package.json, or whose package.json has no `verify` script, has no chain to follow.
+// package.json, pnpm-lock.yaml and pnpm-workspace.yaml of each tree rated, not listed: the files and folders the scripts
+// reached from `verify` name, and the target of every `link:` or `file:` value those three files hold (dependencies,
+// overrides and resolutions, every lockfile section), so a newly linked package is covered the day it lands.
+// reviewAnswer reads the chain from the MR's base, from main when the tool runs from it, and from the head, and rates a
+// changed path against the union, so an MR that takes a wrapper out of the chain is still rated by the chain its base
+// runs, and one that points `verify` at a new script has that script rated by its head's chain. Nothing is run: the
+// scripts are read as words. Each script is followed once (a visited set), through `pnpm <script>` and `pnpm run
+// <script>` wherever the words name one (a wrapper hands the words after it a command), and through the `pre` and
+// `post` script of each name. The modules a chain file imports, and configuration a step's tool reads by itself, are
+// not followed (GitLab #2823 asks the operator). Fail closed (53-S1-1, 53-S1-2): whatever the words do not model makes
+// every changed path High, with the reason: a manifest or lockfile that does not parse, shell syntax (quoting,
+// expansion, redirection, globbing), an environment assignment whose value is not a plain word, `env` with an option, a
+// command that changes folder or runs text as a command, another way to run a script (npm, npx, yarn, bun, corepack,
+// pnpm with an option, a name that is no script, or a pnpm built-in not written `pnpm run <name>`), a `link:` or `file:`
+// value the rule does not place, and a path or target outside the repository or through a symbolic link. A tree
+// without a package.json, or whose package.json has no `verify` script, has no script chain to follow.
 const VERIFY_ENTRY = "verify";
 const SCRIPT_LIMIT = 4096;
 const SHELL_SYNTAX = /[$`'"()<>*?[\]{}~!#\\\r\n]/;
 const UNFOLLOWED_RUNNERS: ReadonlySet<string> = new Set(["npm", "npx", "yarn", "pnpx", "bun", "bunx", "corepack"]);
+// Words that change the folder the rest of the script runs in, or run other text as a command (53-S1-1 (e)).
+const UNFOLLOWED_SHELL: ReadonlySet<string> = new Set(["cd", "pushd", "popd", "eval", "exec", "source", ".", "xargs", "sudo", "command", "builtin"]);
+// pnpm 11's built-in commands and their aliases: `pnpm <name>` runs the built-in even when a script has that name, and
+// some of them run scripts of their own (`pnpm install` runs the root `prepare`). Only `pnpm run <name>` runs the script.
+const PNPM_BUILTINS: ReadonlySet<string> = new Set([
+  "add", "i", "install", "it", "install-test", "ln", "link", "unlink", "dislink", "rb", "rebuild", "rm", "remove", "un", "uninstall", "up", "update", "upgrade",
+  "import", "fetch", "prune", "dedupe", "patch", "patch-commit", "patch-remove", "audit", "list", "ls", "ll", "la", "outdated", "why", "licenses", "sbom",
+  "exec", "run", "run-script", "test", "t", "tst", "start", "restart", "stop", "create", "dlx", "init", "deploy", "pack", "publish", "unpublish", "root", "bin",
+  "store", "server", "setup", "env", "config", "c", "get", "set", "doctor", "recursive", "multi", "m", "approve-builds", "ignored-builds", "cache", "cat-file",
+  "cat-index", "find-hash", "self-update", "help", "completion", "docs", "home", "owner", "search", "view", "info", "show", "whoami", "login", "logout",
+  "adduser", "ping", "version", "deprecate", "dist-tag", "team", "token", "access", "star", "stars", "unstar", "x",
+]);
+const ENV_ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/;
+// A value an assignment may set and still be read: one plain word, no path, option or further assignment in it.
+const PLAIN_ENV_VALUE = /^[A-Za-z0-9_:,+@%]*$/;
 const LOCAL_SPECIFIER = /^(?:link:|file:)/i;
+const LOCAL_ANYWHERE = /(?:link|file):/i;
 const BARE_PATH_SPECIFIER = /^(?:\.{1,2}\/|\/|~\/)/;
-const BARE_FILE_NAME = /^[^./][^/]*\.[A-Za-z0-9]+$/;
+// A word shaped like a file name: an extension, or a dotfile. Read as a path whether or not the tree holds it, so a
+// file the MR adds under that name is the chain's from its first commit.
+const FILE_NAME_SHAPE = /^(?:[^./][^/]*\.[A-Za-z0-9]+|\.[^./][^/]*)$/;
 
 /** The verify chain of one tree: each path, or directory, the chain runs or reads, with why; and why the chain is not known, when it is not. */
 type VerifyChain = { paths: ReadonlyMap<string, string>; unread: readonly string[] };
 
-function verifyChainOf(reader: Pick<TreeReader, "read" | "linked">): VerifyChain {
+function verifyChainOf(reader: TreeReader): VerifyChain {
   const paths = new Map<string, string>();
   const unread: string[] = [];
   const add = (from: string, target: string, why: string): void => {
@@ -920,6 +942,30 @@ function verifyChainOf(reader: Pick<TreeReader, "read" | "linked">): VerifyChain
     if (path === ".." || path.startsWith("../")) return void unread.push(`${why} names \`${target}\`, outside the repository`);
     if (reader.linked(path)) return void unread.push(`${why} names \`${path}\`, a symbolic link or under one`);
     if (!paths.has(path)) paths.set(path, why);
+  };
+  // 53-S1-2: every `link:` or `file:` string value, and every map key that holds one, at any depth of `value`, each
+  // resolved against `from`. A key of the form `<name>@link:<target>` (a lockfile package key) is placed by its target;
+  // a value or key that holds `link:` or `file:` anywhere but at its start is not placed, so the chain is not known.
+  const placeLocal = (value: unknown, from: string, where: string): void => {
+    const stack: [unknown, string][] = [[value, where]];
+    for (let next = stack.pop(); next !== undefined; next = stack.pop()) {
+      const [node, at] = next;
+      if (typeof node === "string") {
+        if (LOCAL_SPECIFIER.test(node)) add(from, node.slice(5), `the target of \`${at}\` (${JSON.stringify(node)})`);
+        else if (LOCAL_ANYWHERE.test(node)) unread.push(`\`${at}\` holds ${JSON.stringify(node)}, a \`link:\` or \`file:\` value the rule does not place`);
+      } else if (Array.isArray(node)) node.map((item, i): [unknown, string] => [item, `${at}[${i}]`]).reverse().forEach((entry) => stack.push(entry));
+      else if (isObject(node)) {
+        const children: [unknown, string][] = [];
+        for (const [key, child] of Object.entries(node)) {
+          const keyed = /^((?:@[^@/]+\/)?[^@]+)@((?:link|file):.*)$/i.exec(key);
+          if (keyed) add(from, keyed[2]!.slice(5), `the target of the key \`${at}.${key}\``);
+          else if (LOCAL_ANYWHERE.test(key)) unread.push(`\`${at}\` has the key ${JSON.stringify(key)}, a \`link:\` or \`file:\` value the rule does not place`);
+          children.push([child, `${at}.${key}`]);
+        }
+        // Pushed last to first, so the walk reads the values in the file's order.
+        children.reverse().forEach((entry) => stack.push(entry));
+      }
+    }
   };
   if (reader.linked(MANIFEST)) return { paths, unread: [`${MANIFEST} is a symbolic link`] };
   const text = reader.read(MANIFEST);
@@ -936,33 +982,37 @@ function verifyChainOf(reader: Pick<TreeReader, "read" | "linked">): VerifyChain
       else if (BARE_PATH_SPECIFIER.test(spec) && registryTarget(spec) === undefined) add(".", spec, `the target of the \`${section}.${name}\` dependency of ${MANIFEST} (${JSON.stringify(spec)})`);
     }
   }
-  if (reader.linked(LOCKFILE)) unread.push(`${LOCKFILE} is a symbolic link`);
-  const lockText = reader.linked(LOCKFILE) ? undefined : reader.read(LOCKFILE);
-  const lock = lockText === undefined ? undefined : lockfileFields(lockText);
-  if (typeof lock === "string") unread.push(`${LOCKFILE} ${lock}`);
-  else if (lock !== undefined) {
-    if (lock.importers !== undefined && !isObject(lock.importers)) unread.push(`${LOCKFILE}'s \`importers\` is not one map`);
-    for (const [importer, entry] of isObject(lock.importers) ? Object.entries(lock.importers) : []) {
-      for (const section of IMPORTER_SECTIONS) {
-        const deps = isObject(entry) ? entry[section] : undefined;
-        for (const [name, dep] of isObject(deps) ? Object.entries(deps) : []) {
-          for (const field of ["specifier", "version"] as const) {
-            const value = isObject(dep) ? dep[field] : undefined;
-            if (typeof value === "string" && LOCAL_SPECIFIER.test(value)) add(importer, value.slice(5), `the target of \`importers[${JSON.stringify(importer)}].${section}.${name}\` in ${LOCKFILE} (${JSON.stringify(value)})`);
-          }
-        }
-      }
+  // 53-S1-2: the manifest's overrides and resolutions (pnpm's `pnpm.overrides` among them) can point any dependency, a
+  // transitive one too, at a local folder.
+  for (const key of ["pnpm", "resolutions", "overrides"]) if (manifest[key] !== undefined) placeLocal(manifest[key], ".", `${MANIFEST} ${key}`);
+  for (const [file, kind] of [[LOCKFILE, "lockfile"], [WORKSPACE_SETTINGS, "workspace"]] as const) {
+    if (reader.linked(file)) {
+      unread.push(`${file} is a symbolic link`);
+      continue;
     }
-    for (const [key, entry] of isObject(lock.packages) ? Object.entries(lock.packages) : []) {
+    const raw = reader.read(file);
+    const fields = raw === undefined ? undefined : lockfileFields(raw);
+    if (typeof fields === "string") unread.push(`${file} ${fields}`);
+    if (!isObject(fields)) continue;
+    if (kind === "workspace") {
+      for (const [section, value] of Object.entries(fields)) placeLocal(value, ".", `${file} ${section}`);
+      continue;
+    }
+    // A lockfile's importer entries are relative to the importer's folder; every other `link:` or `file:` value
+    // (snapshots, top-level overrides, packages) to the lockfile's own folder, the repository root.
+    for (const [key, entry] of isObject(fields.packages) ? Object.entries(fields.packages) : []) {
       const resolution = isObject(entry) ? entry.resolution : undefined;
-      if (isObject(resolution) && typeof resolution.directory === "string") add(".", resolution.directory, `the directory \`packages.${key}\` in ${LOCKFILE} resolves to`);
-      if (isObject(resolution) && typeof resolution.tarball === "string" && /^file:/i.test(resolution.tarball)) add(".", resolution.tarball.slice(5), `the tarball \`packages.${key}\` in ${LOCKFILE} resolves to`);
+      if (isObject(resolution) && typeof resolution.directory === "string") add(".", resolution.directory, `the directory \`packages.${key}\` in ${file} resolves to`);
     }
+    if (fields.importers !== undefined && !isObject(fields.importers)) unread.push(`${file}'s \`importers\` is not one map`);
+    for (const [importer, entry] of isObject(fields.importers) ? Object.entries(fields.importers) : []) placeLocal(entry, importer, `${file} importers[${JSON.stringify(importer)}]`);
+    for (const [section, value] of Object.entries(fields)) if (section !== "importers") placeLocal(value, ".", `${file} ${section}`);
   }
   const scripts = manifest.scripts;
   if (scripts !== undefined && !isObject(scripts)) return { paths, unread: [...unread, `${MANIFEST}'s \`scripts\` is not one object`] };
   if (!isObject(scripts) || !Object.hasOwn(scripts, VERIFY_ENTRY)) return { paths, unread };
   const seen = new Set<string>();
+  let rootNames: Set<string> | undefined;
   const queue = [VERIFY_ENTRY];
   for (let name = queue.shift(); name !== undefined; name = queue.shift()) {
     if (seen.has(name)) continue;
@@ -985,28 +1035,50 @@ function verifyChainOf(reader: Pick<TreeReader, "read" | "linked">): VerifyChain
     }
     for (const segment of script.split(/&&|\|\||[;|&]/)) {
       const words = segment.trim().split(/\s+/).filter((word) => word !== "");
-      let start = 0;
-      while (start < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[start]!)) start++;
-      for (let i = start; i < words.length; i++) {
+      // Before the segment's first word that is neither an assignment nor `env`: the word in command position.
+      let command = true;
+      for (let i = 0; i < words.length; i++) {
         const word = words[i]!;
+        // 53-S1-1 (a), (b): an assignment, before the command, after `env` or handed to a wrapper, is read only when its
+        // value is a plain word; `env` only without an option.
+        const assignment = ENV_ASSIGNMENT.exec(word);
+        if (assignment) {
+          if (!PLAIN_ENV_VALUE.test(assignment[2]!)) unread.push(`${where} sets \`${assignment[1]}\` to ${JSON.stringify(assignment[2])}, a value the rule does not read`);
+          continue;
+        }
+        if (word === "env") {
+          if (words[i + 1]?.startsWith("-")) unread.push(`${where} runs \`env ${words[i + 1]}\`, an option of env the rule does not read`);
+          continue;
+        }
+        const commandWord = command;
+        command = false;
         if (UNFOLLOWED_RUNNERS.has(word)) {
           unread.push(`${where} runs \`${word}\`, whose scripts or packages the rule does not follow`);
           continue;
         }
+        // `.` runs a file only as the command; as an operand (`eslint .`) it is the repository root, read below.
+        if (UNFOLLOWED_SHELL.has(word) && (word !== "." || commandWord)) {
+          unread.push(`${where} runs \`${word}\`, which changes the folder the rest runs in or runs other text as a command`);
+          continue;
+        }
         if (word === "pnpm") {
-          const at = words[i + 1] === "run" || words[i + 1] === "run-script" ? i + 2 : i + 1;
+          const explicit = words[i + 1] === "run" || words[i + 1] === "run-script";
+          const at = explicit ? i + 2 : i + 1;
           const target = words[at];
           if (target === undefined || target.startsWith("-") || !Object.hasOwn(scripts, target)) unread.push(`${where} runs \`pnpm${target === undefined ? "" : ` ${target}`}\`, which is not \`pnpm [run] <script>\` naming a script of ${MANIFEST}`);
+          else if (!explicit && PNPM_BUILTINS.has(target)) unread.push(`${where} runs \`pnpm ${target}\`, a pnpm built-in command that pnpm runs in place of the script of that name (only \`pnpm run ${target}\` runs the script)`);
           else queue.push(target);
           i = at;
           continue;
         }
         const value = word.startsWith("-") ? (word.includes("=") ? word.slice(word.indexOf("=") + 1) : "") : word;
         if (value === "" || value.includes("://")) continue;
-        // A word with a slash is a path, whether or not the tree holds it (a file the MR adds there is the chain's from its
-        // first commit); a bare word only when it is the script `node` runs, or a file name with an extension that the tree
-        // holds (`.` and other folder names are left unread: a working-tree reader reads a folder as an error).
-        if (value.includes("/") || words[i - 1] === "node" || (BARE_FILE_NAME.test(value) && reader.read(value) !== undefined)) add(".", value, `named by ${where}`);
+        // 53-S1-1 (c): a word with a slash or shaped like a file name is a path whether or not the tree holds it; any other
+        // word is one when the repository root holds a file or folder of that name (read from the root's listing, so a
+        // folder is never read as a file). The root itself (`eslint .`) is the tool's input, the whole repository, not a
+        // file the chain runs.
+        if (posix.normalize(value).replace(/\/+$/, "") === ".") continue;
+        if (value.includes("/") || FILE_NAME_SHAPE.test(value) || (rootNames ??= new Set(reader.list(""))).has(value)) add(".", value, `named by ${where}`);
       }
     }
   }
