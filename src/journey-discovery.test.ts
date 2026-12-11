@@ -420,7 +420,7 @@ describe("candidate journey discovery", () => {
     }));
   });
 
-  // GitLab #2786 round 2: the Vitest owner match must never claim a file on a config shape it cannot read.
+  // GitLab #2786 round 2: a Vitest config shape the static reader does not interpret owns no file.
   function providerWithUnitConfig(unitConfig: string, name = "vitest.unit.config.ts", unitFile = "tests/unit/sum.test.ts"): ReturnType<typeof discoverJourneyInventory> {
     rmSync(root, { recursive: true, force: true });
     mkdirSync(root, { recursive: true });

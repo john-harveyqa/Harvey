@@ -579,7 +579,7 @@ function exactStrings(value: StaticValue | undefined): string[] | undefined {
 /**
  * The non-browser Vitest configs and projects of one workspace, read statically, and the test files each runs.
  * A config whose entry sets a root or directory, extends another config, or uses a pattern the reader does not
- * support is named in `unreadable` and owns nothing: an exclude it cannot read must never let a file be claimed.
+ * support is named in `unreadable` and owns nothing, so an unread exclude lets no file be claimed.
  */
 function vitestOwnersFor(
   workspace: WorkspaceInventoryPackage,
