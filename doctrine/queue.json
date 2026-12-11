@@ -4232,5 +4232,37 @@
     "approvedAt": "2026-12-11",
     "appliedAt": "2026-12-11",
     "appliedHash": "e2022237c51728ff3cefe0d4ae3dff74fb83e80820df5ccaf22fc1dbc3afc89c"
+  },
+  {
+    "id": "DD-0268",
+    "file": "MEMORY.md",
+    "anchor": "## D-006 — 2026-12-03 — Run the macOS sandbox tests weekly on a Mac runner",
+    "recommended": "## D-007 — 2026-12-11 — Decline off-machine copies of migration leftovers\n\n**Decision.** Harvey keeps no encrypted off-machine copy of the migration recovery package (`migration-handoff/2026-09-30/` and the 2026-10-11 issue database) and makes no per-engagement inventory or encrypted copy of `audit-runs/`. Items 1 and 4 of GitLab #1381 are declined.\n\n**Why.**\n- Operator ruling 2026-12-11: no longer needed. The migration is finished, and GitHub and GitLab now hold the code, history and issues that matter.\n\n**Rejected.**\n- *Make the copies and prove a restore.* Effort spent preserving material the operator judges has no further use.\n\n**Related artifacts.** GitLab #1381, `docs/runbooks/github-migration-handoff.md`, [[D-002]], [[D-006]].\n\n---\n\n## D-006 — 2026-12-03 — Run the macOS sandbox tests weekly on a Mac runner",
+    "claim": "GitLab #1381 items 1 and 4 are declined by operator ruling and the issue's acceptance requires the decline be recorded in MEMORY",
+    "provenance": "MEASURED 2026-12-11 — operator ruling recorded on GitLab #1381",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-11",
+    "status": "applied",
+    "approvedWording": "## D-007 — 2026-12-11 — Decline off-machine copies of migration leftovers\n\n**Decision.** Harvey keeps no encrypted off-machine copy of the migration recovery package (`migration-handoff/2026-09-30/` and the 2026-10-11 issue database) and makes no per-engagement inventory or encrypted copy of `audit-runs/`. Items 1 and 4 of GitLab #1381 are declined.\n\n**Why.**\n- Operator ruling 2026-12-11: no longer needed. The migration is finished, and GitHub and GitLab now hold the code, history and issues that matter.\n\n**Rejected.**\n- *Make the copies and prove a restore.* Effort spent preserving material the operator judges has no further use.\n\n**Related artifacts.** GitLab #1381, `docs/runbooks/github-migration-handoff.md`, [[D-002]], [[D-006]].\n\n---\n\n## D-006 — 2026-12-03 — Run the macOS sandbox tests weekly on a Mac runner",
+    "approvedBy": "operator (in session, 2026-12-11)",
+    "approvedAt": "2026-12-11",
+    "appliedAt": "2026-12-11",
+    "appliedHash": "c6b394cc8a5d66f5ef8b07330a59cf7a0669dc0c0052b293bf07e08594fe105f"
+  },
+  {
+    "id": "DD-0269",
+    "file": "MEMORY-INDEX.md",
+    "anchor": "- D-006 — 2026-12-03 — Run the macOS sandbox tests weekly on a Mac runner",
+    "recommended": "- D-007 — 2026-12-11 — Decline off-machine copies of migration leftovers\n- D-006 — 2026-12-03 — Run the macOS sandbox tests weekly on a Mac runner",
+    "claim": "Every MEMORY.md entry appears in exactly one index; D-007 needs its index line",
+    "provenance": "MEASURED 2026-12-11 — tools/harvey-tsx src/cli/validate-memory.ts",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-11",
+    "status": "applied",
+    "approvedWording": "- D-007 — 2026-12-11 — Decline off-machine copies of migration leftovers\n- D-006 — 2026-12-03 — Run the macOS sandbox tests weekly on a Mac runner",
+    "approvedBy": "operator (in session, 2026-12-11)",
+    "approvedAt": "2026-12-11",
+    "appliedAt": "2026-12-11",
+    "appliedHash": "c50e3cf0ba134c2869803d44b8eace1c02a310378227d253805df9a5712d23f3"
   }
 ]

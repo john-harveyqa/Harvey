@@ -6,6 +6,20 @@ and search this file only when a relevant index line points here.
 
 ---
 
+## D-007 — 2026-12-11 — Decline off-machine copies of migration leftovers
+
+**Decision.** Harvey keeps no encrypted off-machine copy of the migration recovery package (`migration-handoff/2026-09-30/` and the 2026-10-11 issue database) and makes no per-engagement inventory or encrypted copy of `audit-runs/`. Items 1 and 4 of GitLab #1381 are declined.
+
+**Why.**
+- Operator ruling 2026-12-11: no longer needed. The migration is finished, and GitHub and GitLab now hold the code, history and issues that matter.
+
+**Rejected.**
+- *Make the copies and prove a restore.* Effort spent preserving material the operator judges has no further use.
+
+**Related artifacts.** GitLab #1381, `docs/runbooks/github-migration-handoff.md`, [[D-002]], [[D-006]].
+
+---
+
 ## D-006 — 2026-12-03 — Run the macOS sandbox tests weekly on a Mac runner
 
 **Decision.** Harvey runs its macOS Seatbelt tests weekly on a `harvey-macos-arm64` shell runner on the operator's Mac, as the `macos:sandbox-tests` job that only a main schedule or a manual main run can start. This supersedes [[D-002]] for that job. The runner runs under a dedicated macOS account that holds no credentials, registered protected, locked and tagged-only.
