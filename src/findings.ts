@@ -754,21 +754,21 @@ class ExactReplacer {
   private readonly ending: number[][] = [[]];
   constructor(private readonly printed: ReadonlyMap<string, string>) {
     for (const stored of printed.keys()) {
-      let node = 0;
+      let state = 0;
       for (let at = 0; at < stored.length; at++) {
         const code = stored.charCodeAt(at);
-        let child = this.next[node]!.get(code);
-        if (child === undefined) { child = this.next.length; this.next.push(new Map()); this.ending.push([]); this.next[node]!.set(code, child); }
-        node = child;
+        let child = this.next[state]!.get(code);
+        if (child === undefined) { child = this.next.length; this.next.push(new Map()); this.ending.push([]); this.next[state]!.set(code, child); }
+        state = child;
       }
-      this.ending[node]!.push(stored.length);
+      this.ending[state]!.push(stored.length);
     }
     const fail = new Array<number>(this.next.length).fill(0);
     const queue = [...this.next[0]!.values()];
     for (let head = 0; head < queue.length; head++) {
-      const node = queue[head]!;
-      for (const [code, child] of this.next[node]!) {
-        let back = fail[node]!;
+      const state = queue[head]!;
+      for (const [code, child] of this.next[state]!) {
+        let back = fail[state]!;
         while (back !== 0 && !this.next[back]!.has(code)) back = fail[back]!;
         const target = this.next[back]!.get(code);
         fail[child] = target !== undefined && target !== child ? target : 0;
@@ -782,12 +782,12 @@ class ExactReplacer {
   replace(text: string): string {
     if (this.printed.size === 0) return text;
     const longest = new Map<number, number>();
-    let node = 0;
+    let state = 0;
     for (let at = 0; at < text.length; at++) {
       const code = text.charCodeAt(at);
-      while (node !== 0 && !this.next[node]!.has(code)) node = this.fail[node]!;
-      node = this.next[node]!.get(code) ?? 0;
-      for (const length of this.ending[node]!) {
+      while (state !== 0 && !this.next[state]!.has(code)) state = this.fail[state]!;
+      state = this.next[state]!.get(code) ?? 0;
+      for (const length of this.ending[state]!) {
         const start = at - length + 1;
         if ((longest.get(start) ?? 0) < length) longest.set(start, length);
       }
