@@ -250,7 +250,7 @@ describe("lockfileSourceForReport strips a source by structure", () => {
     { shape: "token in a path segment", source: "https://npm-proxy.fury.io/Zq8vK3pLm2nB7xR4tY6w/acme/axios/-/axios-1.0.0.tgz", canary: "Zq8vK3pLm2nB7xR4tY6w", printed: "https://npm-proxy.fury.io/…/axios-1.0.0.tgz" },
     { shape: "scheme without slashes", source: "https:slashlessuser:slashlesspass@host.example.com/pkg.tgz", canary: "slashlessuser", printed: "https://host.example.com/…/pkg.tgz" },
     { shape: "token in the fragment", source: "https://host.example.com/pkg.tgz#access=fragmenttokenvalue", canary: "fragmenttokenvalue", printed: "https://host.example.com/…/pkg.tgz" },
-    { shape: "ssh user", source: "git+ssh://secretsshuser@github.com/acme/undici.git#0123456789abcdef", canary: "secretsshuser", printed: "ssh://github.com/acme/undici.git#0123456789abcdef" },
+    { shape: "ssh user", source: "git+ssh://secretsshuser@github.com/acme/undici.git#0123456789abcdef", canary: "secretsshuser", printed: "ssh://github.com/acme/undici.git#0123456789ab…" },
     { shape: "scp-like address that does not parse", source: "scpuser@github.com:acme/undici.git", canary: "scpuser", printed: "a git source" },
     { shape: "absolute file URL", source: "file:///Users/alicesmith/work/next", canary: "alicesmith", printed: "an absolute path outside the project" },
     { shape: "absolute link path", source: "link:/home/alicesmith/work/next", canary: "alicesmith", printed: "an absolute path outside the project" },
@@ -268,7 +268,8 @@ describe("lockfileSourceForReport strips a source by structure", () => {
 
   it("keeps what locates the copy: a commit fragment, a semver range, a relative path and a shorthand", () => {
     expect(lockfileSourceForReport("github:acme/undici#semver:^7.0.0")).toBe("github:acme/undici#semver:^7.0.0");
-    expect(lockfileSourceForReport("github:acme/undici#0123456789abcdef0123456789abcdef01234567")).toBe("github:acme/undici#0123456789abcdef0123456789abcdef01234567");
+    // A commit longer than 12 characters prints as its first 12 and an ellipsis (GitLab#2773).
+    expect(lockfileSourceForReport("github:acme/undici#0123456789abcdef0123456789abcdef01234567")).toBe("github:acme/undici#0123456789ab…");
     expect(lockfileSourceForReport("file:../local/copy")).toBe("file:../local/copy");
     expect(lockfileSourceForReport("portal:../local/copy")).toBe("portal:../local/copy");
     expect(lockfileSourceForReport(undefined)).toBe("no source recorded");
@@ -512,7 +513,7 @@ describe("the disclosure reaches the rendered client report (#2672)", () => {
       ["https://s3.example.com/b/undici.tgz?X-Amz-Signature=0123456789abcdef0123&X-Amz-Credential=AKIAQQQQQQQQ", "AKIAQQQQQQQQ", "https://s3.example.com/…/undici.tgz"],
       ["https://npm-proxy.fury.io/Zq8vK3pLm2nB7xR4tY6w/acme/undici/-/undici-1.0.0.tgz", "Zq8vK3pLm2nB7xR4tY6w", "https://npm-proxy.fury.io/…/undici-1.0.0.tgz"],
       ["https:slashlessuser:slashlesspass@host.example.com/undici.tgz", "slashlesspass", "https://host.example.com/…/undici.tgz"],
-      ["git+ssh://secretsshuser@github.com/acme/undici.git#0123456789abcdef", "secretsshuser", "ssh://github.com/acme/undici.git#0123456789abcdef"],
+      ["git+ssh://secretsshuser@github.com/acme/undici.git#0123456789abcdef", "secretsshuser", "ssh://github.com/acme/undici.git#0123456789ab…"],
     ] as const;
     writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "t", dependencies: { undici: "*" } }));
     writeFileSync(join(dir, "package-lock.json"), JSON.stringify({ name: "t", lockfileVersion: 3, packages: {
