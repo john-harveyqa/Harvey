@@ -161,8 +161,12 @@ const MAX_NAME_CHARS = 128;
 const HEX_PREFIX_CHARS = 12;
 const SHORT_HEX = /^[0-9a-f]{12}…$/i;
 const shortHex = (hex: string): string => `${hex.slice(0, HEX_PREFIX_CHARS)}…`;
-const VERSION_FOLDER = /^(?:v?\d{1,6}(?:\.\d{1,6}){1,3}(?:[-+][0-9A-Za-z.-]{1,32})?|v\d{1,6})$/;
+// A version folder: dotted numerals, or `v` and numerals. A pre-release or build tail is no part of it (main hid a hash after one, and still does).
+const VERSION_FOLDER = /^(?:v?\d{1,6}(?:\.\d{1,6}){1,3}|v\d{1,6})$/;
 const COMMIT_ROUTES: ReadonlySet<string> = new Set(["tar.gz", "zip", "tarball", "zipball", "archive", "get", "commit", "commits"]);
+// The routes and version folders main's rule read (the ellipsis stood in for a dropped route; any all-digit folder was a version).
+const MAIN_ROUTES: ReadonlySet<string> = new Set([...COMMIT_ROUTES, "…", "%e2%80%a6"]);
+const MAIN_VERSION_FOLDER = /^v?\d+(?:\.\d+)*$/;
 // A word of a name: lower case letters up to 24 characters, or letters and at most four digits up to 16, or up to 8 letters and digits; Capitalised and ALL CAPS likewise shorter; a version number.
 const NAME_WORDS: readonly RegExp[] = [/^[a-z]{1,24}$/, /^[a-z][a-z0-9]{0,15}$/, /^[a-z0-9]{1,8}$/, /^[A-Z][a-z]{1,23}$/, /^[A-Z][a-z0-9]{1,8}$/, /^[A-Z0-9]{2,12}$/, /^v?\d{1,12}$/];
 const isNameWord = (token: string): boolean => NAME_WORDS.some((word) => word.test(token)) && (token.match(/\d/g)?.length ?? 0) <= (/^v?\d+$/.test(token) ? 12 : /^[a-z0-9]{1,8}$/.test(token) ? 8 : 4);
@@ -197,27 +201,40 @@ function camelName(word: string): boolean {
 
 type SegmentVerdict = "print" | "mask" | "short";
 
-// `local` is a path on the client's own disk (`file:`, `link:`): an archive named by its commit there is a vendored copy, not a credential.
+// Main's rule (GitLab#2708, #2709), kept whole: is the part hidden? `local` is a path on the client's own disk (`file:`, `link:`): an archive named by its commit there is a vendored copy, not a credential.
+function mainSegmentTokenLike(part: string, previous: string, local = false): boolean {
+  const text = percentDecoded(part);
+  if (text.length < 20) return false;
+  const route = percentDecoded(previous).toLowerCase();
+  const hashContext = MAIN_ROUTES.has(route) || MAIN_VERSION_FOLDER.test(route);
+  if (/^[0-9a-f]{40,64}$/i.test(text)) return !hashContext;
+  const extension = ARCHIVE_EXTENSION.exec(text)?.[0] ?? "";
+  const stem = text.slice(0, text.length - extension.length);
+  if (/^[0-9a-f]{32,64}$/i.test(stem) || /^\d{20,}$/.test(stem)) return !((hashContext || local) && extension !== "" && extension.toLowerCase() !== ".git");
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(stem)) return true;
+  return !(text.length <= MAX_NAME_CHARS && nameShaped(stem, extension !== "" && extension.toLowerCase() !== ".git"));
+}
+
+/**
+ * GitLab#2773: main's decision comes first and is never loosened. A part main hides stays hidden. A part main prints whole
+ * prints as its first 12 characters when it is hex of 13 to 64 characters (or an archive named by such a hex) that follows a
+ * commit route or a version folder; a hex of 32 or more characters that follows neither (main printed it after a folder of
+ * digits only) is hidden, and any other prints as main printed it.
+ */
 function segmentVerdict(part: string, previous: string, local = false): SegmentVerdict {
   const text = percentDecoded(part);
-  if (text.length < 20 && !/^[0-9a-f]{13,}$/i.test(text)) return "print";
-  const route = percentDecoded(previous).toLowerCase();
-  const hashContext = COMMIT_ROUTES.has(route) || VERSION_FOLDER.test(route);
-  if (/^[0-9a-f]{13,64}$/i.test(text)) {
-    if (hashContext && !local) return "short";
-    return text.length < 20 ? "print" : text.length >= 40 && hashContext ? "print" : "mask";
-  }
   const extension = ARCHIVE_EXTENSION.exec(text)?.[0] ?? "";
   const stem = text.slice(0, text.length - extension.length);
   if (SHORT_HEX.test(stem)) return "print";
-  // A hex stem of an archive after a commit route or a version folder is a commit or content hash: its prefix prints. Elsewhere a stem of 32 or more hex digits, or of 20 or more digits, is hidden.
-  if (hashContext && !local && extension !== "" && extension.toLowerCase() !== ".git" && /^[0-9a-f]{13,64}$/i.test(stem)) return "short";
-  if (/^[0-9a-f]{32,64}$/i.test(stem) || /^\d{20,}$/.test(stem)) return (hashContext || local) && extension !== "" && extension.toLowerCase() !== ".git" ? "print" : "mask";
-  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(stem)) return "mask";
-  return text.length <= MAX_NAME_CHARS && nameShaped(stem, extension !== "" && extension.toLowerCase() !== ".git") ? "print" : "mask";
+  if (mainSegmentTokenLike(part, previous, local)) return "mask";
+  const archive = extension !== "" && extension.toLowerCase() !== ".git";
+  const hex = /^[0-9a-f]{13,64}$/i.test(text) ? text : archive && /^[0-9a-f]{13,64}$/i.test(stem) ? stem : "";
+  if (hex === "" || local) return "print";
+  const route = percentDecoded(previous).toLowerCase();
+  if (COMMIT_ROUTES.has(route) || VERSION_FOLDER.test(route)) return "short";
+  // Main printed a long hash whole after a folder of digits only; that is no version, so it is hidden.
+  return hex.length >= 32 ? "mask" : "print";
 }
-
-const segmentTokenLike = (part: string, previous: string, local = false): boolean => segmentVerdict(part, previous, local) === "mask";
 
 // A label is judged as it was written: a host name is written in lower case, so a label with a capital in it is not a name.
 function hostLabelTokenLike(label: string): boolean {
@@ -249,24 +266,25 @@ function maskLastSegment(path: string, local = false): string {
 const FRAGMENT_LABEL = /^(?:semver|path|commit|branch|tag|head|workspace|cwd)[:=]/i;
 
 // One whitespace-free piece of a fragment: a hex value of 13 or more characters prints as its prefix; any other value of 20 or more characters that is not name-shaped (a range is judged piece by piece) is hidden whole.
-function fragmentPiece(written: string): string {
+function fragmentPiece(written: string, nested: boolean): string {
   // A URL parser writes the ellipsis of a printed prefix in percent form.
   const piece = written.replace(/%E2%80%A6/gi, "…");
   // A URL written as a fragment is a source of its own: its host labels and last segment are judged by the rule above, as any source's are.
-  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(piece)) return maskSourceTokens(piece);
+  // One level only: a URL inside that URL's fragment is an opaque part, judged by the ordinary rule, so a deep nest cannot overflow the stack.
+  if (!nested && /^[a-z][a-z0-9+.-]*:\/\//i.test(piece)) return maskSourceTokens(piece, "multi", true);
   const label = FRAGMENT_LABEL.exec(piece)?.[0] ?? "";
   const value = piece.slice(label.length);
   if (/^[0-9a-f]{13,}$/i.test(value)) return `${label}${shortHex(value)}`;
   const tokenLike = value.split("||").some((range) => {
     const core = range.replace(/^[\^~<>=]+/, "");
-    return /^[0-9a-f]{13,}$/i.test(core) ? true : !SHORT_HEX.test(core) && segmentTokenLike(core, "");
+    return /^[0-9a-f]{13,}$/i.test(core) ? true : !SHORT_HEX.test(core) && mainSegmentTokenLike(core, "");
   });
   return tokenLike ? `${label}${TOKEN_MASK}` : piece;
 }
 
 // GitLab#2773, #2789: the text from the hash mark on, as it may print.
-function maskFragment(fragment: string): string {
-  return fragment === "" ? "" : `#${fragment.slice(1).replace(/\S+/g, fragmentPiece)}`;
+function maskFragment(fragment: string, nested = false): string {
+  return fragment === "" ? "" : `#${fragment.slice(1).replace(/\S+/g, (piece) => fragmentPiece(piece, nested))}`;
 }
 
 /**
@@ -278,11 +296,11 @@ function maskFragment(fragment: string): string {
  * segment. Text that holds a space is prose, not a source, and is returned as it is. Applying it to its own result changes
  * nothing.
  */
-export function maskSourceTokens(text: string, ellipsis: "always" | "multi" = "multi"): string {
+export function maskSourceTokens(text: string, ellipsis: "always" | "multi" = "multi", nested = false): string {
   const hash = text.indexOf("#");
   const body = hash === -1 ? text : text.slice(0, hash);
   if (/\s/.test(body)) return text;
-  const fragment = hash === -1 ? "" : maskFragment(text.slice(hash));
+  const fragment = hash === -1 ? "" : maskFragment(text.slice(hash), nested);
   const url = /^((?:git\+)*(?:[a-z][a-z0-9+.-]*:)?)\/\/([^/?]*)([^?]*)(\?[\s\S]*)?$/i.exec(body);
   if (url) {
     const [, prefix = "", authority = "", path = "", query = ""] = url;
