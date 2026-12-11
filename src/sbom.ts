@@ -111,9 +111,10 @@ export function isComparableVersion(version: string): boolean {
   return /^v?\d/.test(version) && version !== BERRY_LOCAL_VERSION;
 }
 
-const COMMIT_ISH = /^(?:commit=)?[0-9a-f]{7,40}$/i;
+const COMMIT_ISH = /^(?:commit=)?(?:[0-9a-f]{7,40}|[0-9a-f]{12}…)$/i;
 const SEMVER_RANGE = /^semver:[\w.^~<>=*| -]{1,64}$/;
-const safeFragment = (fragment: string): string => (COMMIT_ISH.test(fragment) || SEMVER_RANGE.test(fragment) ? `#${fragment}` : "");
+// GitLab#2773, #2789: a fragment prints through the one rule of maskFragment (a long commit as a short prefix, a token-shaped value hidden); the strip keeps only a commit or a `semver:` range.
+const safeFragment = (fragment: string): string => (COMMIT_ISH.test(fragment) || SEMVER_RANGE.test(fragment) ? maskFragment(`#${fragment}`) : "");
 const MAX_SOURCE_CHARS = 160;
 const ABSOLUTE_PATH = /^(?:[\\/]|~|[A-Za-z]:)/;
 
@@ -134,15 +135,21 @@ const ABSOLUTE_PATH = /^(?:[\\/]|~|[A-Za-z]:)/;
  *    lower case letters (24 at most), letters with at most four numerals (16 at most), eight letters and numerals,
  *    Capitalised, ALL CAPS, or a version; at most 128 characters (N: a package or repository name stays far below it and an
  *    asset named `<name>-<sha256>.zip` fits, so a longer name is hidden on the fail-safe side);
- *  - a last segment of 40 to 64 hex characters, or an archive name whose stem is 32 or more hex characters or 20 or more
- *    numerals, that follows a commit or archive route or a version (a commit or content hash the client needs); a lone hex
- *    stem of 7 to 31 characters and `<name>-<hex commit>.tar.gz` style names are name-shaped.
+ *  - a last segment of 13 to 19 or of 40 to 64 hex characters, or an archive name whose stem is 13 or more hex characters,
+ *    that follows a commit or archive route or a version folder (a commit or content hash the client needs) prints as its
+ *    first 12 characters and an ellipsis (GitLab#2773, operator ruling 2026-12-10); a lone hex stem of 7 to 31 characters
+ *    and `<name>-<hex commit>.tar.gz` style names are name-shaped. A version folder is a version: dotted numerals
+ *    (`1.2.3`, `2024.10`, with an optional pre-release) or `v` and numerals, not any digits.
  * HIDDEN: every other part of 20 or more characters, whatever characters it holds (`-`, `_`, `~`, `+`, `=` and
  * percent-encoded forms are token characters), a UUID, a key written as groups (three or more hex groups of 4 or more with a
  * numeral, or four or more groups of 4 or more capitals and numerals), and the cases past a threshold: a single run of 32 or
  * more mixed-case characters, a camel-case name with a numeral inside it, a word over 24 letters in a host label. Left to
- * GitLab#2773 and printed as main printed them: 40 to 64 hex after a route or a version folder, and a lower-case word of 20 to
- * 40 letters. Not caught: underscore groups of lower-case letters and numerals.
+ * GitLab#2773 (ruled): a lower-case word of 20 to 40 letters. Not caught: underscore groups of lower-case letters and numerals,
+ * and a hash written inside a name (`<name>-<sha256>.zip`).
+ *
+ * A fragment (maskFragment) follows the same rule: a hex value of 13 or more characters, with or without `commit=`, prints as
+ * its first 12 characters and an ellipsis; any other value that is 20 or more characters and not name-shaped is hidden whole
+ * (a `semver:`, `path:` or key label stays, and a range is judged piece by piece); a tag, a branch or a semver range prints as written.
  * MEASURED 2026-12-10 (src/url-token-mask.test.ts and the executor's generator): random url-safe tokens of 32, 40 and 43
  * characters as a last segment and as a host label, none printed whole or in part by any helper; 0 of 382 public sources and
  * of 1105 source URLs of this repository hidden.
@@ -150,6 +157,10 @@ const ABSOLUTE_PATH = /^(?:[\\/]|~|[A-Za-z]:)/;
 const TOKEN_MASK = "redacted";
 const ARCHIVE_EXTENSION = /(?:\.tar\.gz|\.tar\.bz2|\.tar\.xz|\.tgz|\.tar|\.zip|\.whl|\.jar|\.gem|\.nupkg|\.crate|\.git)$/i;
 const MAX_NAME_CHARS = 128;
+const HEX_PREFIX_CHARS = 12;
+const SHORT_HEX = /^[0-9a-f]{12}…$/i;
+const shortHex = (hex: string): string => `${hex.slice(0, HEX_PREFIX_CHARS)}…`;
+const VERSION_FOLDER = /^(?:v?\d{1,6}(?:\.\d{1,6}){1,3}(?:[-+][0-9A-Za-z.-]{1,32})?|v\d{1,6})$/;
 const COMMIT_ROUTES: ReadonlySet<string> = new Set(["tar.gz", "zip", "tarball", "zipball", "archive", "get", "commit", "commits", "…", "%e2%80%a6"]);
 // A word of a name: lower case letters up to 24 characters, or letters and at most four digits up to 16, or up to 8 letters and digits; Capitalised and ALL CAPS likewise shorter; a version number.
 const NAME_WORDS: readonly RegExp[] = [/^[a-z]{1,24}$/, /^[a-z][a-z0-9]{0,15}$/, /^[a-z0-9]{1,8}$/, /^[A-Z][a-z]{1,23}$/, /^[A-Z][a-z0-9]{1,8}$/, /^[A-Z0-9]{2,12}$/, /^v?\d{1,12}$/];
@@ -183,20 +194,28 @@ function camelName(word: string): boolean {
   return word.length <= 31 && (letters.match(/[a-z](?=[A-Z])/g)?.length ?? 0) <= 4 && (letters.match(/[A-Z]/g)?.length ?? 0) * 100 <= letters.length * 35;
 }
 
+type SegmentVerdict = "print" | "mask" | "short";
+
 // `local` is a path on the client's own disk (`file:`, `link:`): an archive named by its commit there is a vendored copy, not a credential.
-function segmentTokenLike(part: string, previous: string, local = false): boolean {
+function segmentVerdict(part: string, previous: string, local = false): SegmentVerdict {
   const text = percentDecoded(part);
-  if (text.length < 20) return false;
+  if (text.length < 20 && !/^[0-9a-f]{13,}$/i.test(text)) return "print";
   const route = percentDecoded(previous).toLowerCase();
-  const hashContext = COMMIT_ROUTES.has(route) || /^v?\d+(?:\.\d+)*$/.test(route);
-  if (/^[0-9a-f]{40,64}$/i.test(text)) return !hashContext;
+  const hashContext = COMMIT_ROUTES.has(route) || VERSION_FOLDER.test(route);
+  // The ellipsis stands for a dropped middle in a printed tarball, so it is no route: a hex of 13 to 19 characters after it prints as written.
+  if (/^[0-9a-f]{13,19}$/i.test(text)) return hashContext && !local && route !== "…" && route !== "%e2%80%a6" ? "short" : "print";
+  if (/^[0-9a-f]{40,64}$/i.test(text)) return hashContext && !local ? "short" : hashContext ? "print" : "mask";
   const extension = ARCHIVE_EXTENSION.exec(text)?.[0] ?? "";
   const stem = text.slice(0, text.length - extension.length);
-  // A stem of 32 or more hex digits, or of 20 or more digits, is a commit or content hash only after a commit route or a version folder, and only in an archive name.
-  if (/^[0-9a-f]{32,64}$/i.test(stem) || /^\d{20,}$/.test(stem)) return !((hashContext || local) && extension !== "" && extension.toLowerCase() !== ".git");
-  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(stem)) return true;
-  return !(text.length <= MAX_NAME_CHARS && nameShaped(stem, extension !== "" && extension.toLowerCase() !== ".git"));
+  if (SHORT_HEX.test(stem)) return "print";
+  // A hex stem of an archive after a commit route or a version folder is a commit or content hash: its prefix prints. Elsewhere a stem of 32 or more hex digits, or of 20 or more digits, is hidden.
+  if (hashContext && !local && extension !== "" && extension.toLowerCase() !== ".git" && /^[0-9a-f]{13,64}$/i.test(stem)) return "short";
+  if (/^[0-9a-f]{32,64}$/i.test(stem) || /^\d{20,}$/.test(stem)) return (hashContext || local) && extension !== "" && extension.toLowerCase() !== ".git" ? "print" : "mask";
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(stem)) return "mask";
+  return text.length <= MAX_NAME_CHARS && nameShaped(stem, extension !== "" && extension.toLowerCase() !== ".git") ? "print" : "mask";
 }
+
+const segmentTokenLike = (part: string, previous: string, local = false): boolean => segmentVerdict(part, previous, local) === "mask";
 
 // A label is judged as it was written: a host name is written in lower case, so a label with a capital in it is not a name.
 function hostLabelTokenLike(label: string): boolean {
@@ -215,10 +234,32 @@ function maskLastSegment(path: string, local = false): string {
   if (last < 0) return path;
   let before = last - 1;
   while (before >= 0 && segments[before] === "") before--;
-  if (segmentTokenLike(segments[last]!, before >= 0 ? segments[before]! : "", local)) {
-    segments[last] = `${TOKEN_MASK}${ARCHIVE_EXTENSION.exec(percentDecoded(segments[last]!))?.[0] ?? ""}`;
+  const verdict = segmentVerdict(segments[last]!, before >= 0 ? segments[before]! : "", local);
+  if (verdict !== "print") {
+    const decoded = percentDecoded(segments[last]!);
+    const extension = ARCHIVE_EXTENSION.exec(decoded)?.[0] ?? "";
+    segments[last] = `${verdict === "mask" ? TOKEN_MASK : shortHex(decoded.slice(0, decoded.length - extension.length))}${extension}`;
   }
   return segments.join("/");
+}
+
+const FRAGMENT_LABEL = /^(?:semver|path|commit|branch|tag|head|workspace|cwd)[:=]/i;
+
+// One whitespace-free piece of a fragment: a hex value of 13 or more characters prints as its prefix; any other value of 20 or more characters that is not name-shaped (a range is judged piece by piece) is hidden whole.
+function fragmentPiece(piece: string): string {
+  const label = FRAGMENT_LABEL.exec(piece)?.[0] ?? "";
+  const value = piece.slice(label.length);
+  if (/^[0-9a-f]{13,}$/i.test(value)) return `${label}${shortHex(value)}`;
+  const tokenLike = value.split("||").some((range) => {
+    const core = range.replace(/^[\^~<>=]+/, "");
+    return /^[0-9a-f]{13,}$/i.test(core) ? true : !SHORT_HEX.test(core) && segmentTokenLike(core, "");
+  });
+  return tokenLike ? `${label}${TOKEN_MASK}` : piece;
+}
+
+// GitLab#2773, #2789: the text from the hash mark on, as it may print.
+function maskFragment(fragment: string): string {
+  return fragment === "" ? "" : `#${fragment.slice(1).replace(/\S+/g, fragmentPiece)}`;
 }
 
 /**
@@ -231,10 +272,10 @@ function maskLastSegment(path: string, local = false): string {
  * nothing.
  */
 export function maskSourceTokens(text: string, ellipsis: "always" | "multi" = "multi"): string {
-  if (/\s/.test(text)) return text;
   const hash = text.indexOf("#");
   const body = hash === -1 ? text : text.slice(0, hash);
-  const fragment = hash === -1 ? "" : text.slice(hash);
+  if (/\s/.test(body)) return text;
+  const fragment = hash === -1 ? "" : maskFragment(text.slice(hash));
   const url = /^((?:git\+)*(?:[a-z][a-z0-9+.-]*:)?)\/\/([^/?]*)([^?]*)(\?[\s\S]*)?$/i.exec(body);
   if (url) {
     const [, prefix = "", authority = "", path = "", query = ""] = url;
@@ -328,15 +369,18 @@ function structurallyStripped(raw: string): string {
   }
   const scheme = url.protocol.toLowerCase();
   if (!["http:", "https:", "ssh:", "git:"].includes(scheme) || url.host === "") return sourceKind(raw);
-  const fragment = safeFragment(url.hash.slice(1));
+  // URL parsing writes an ellipsis in percent form; a source this strip printed holds the ellipsis itself and prints again unchanged.
+  const unencoded = (text: string): string => text.replace(/%E2%80%A6/gi, "…");
+  const pathname = unencoded(url.pathname);
+  const fragment = safeFragment(unencoded(url.hash.slice(1)));
   if (gitPrefixed || scheme === "ssh:" || scheme === "git:" || /\.git$/i.test(url.pathname)) {
     // An http(s) path that does not end in `.git` reads as a tarball when printed again, so such a repository keeps its `git+`.
     const prefix = gitPrefixed && (scheme === "http:" || scheme === "https:") && !/\.git$/i.test(url.pathname) && url.pathname !== "/" ? "git+" : "";
-    return maskStrippedSource(`${prefix}${scheme}//${writtenHost(raw, url)}${url.pathname}${fragment}`);
+    return maskStrippedSource(`${prefix}${scheme}//${writtenHost(raw, url)}${pathname}${fragment}`);
   }
   // A URL with no path has no file name to keep; an ellipsis would be read as the file name when printed again.
   if (url.pathname.split("/").every((segment) => segment === "")) return `${scheme}//${url.host}/${fragment}`;
-  return maskStrippedSource(`${scheme}//${writtenHost(raw, url)}${url.pathname}${fragment}`);
+  return maskStrippedSource(`${scheme}//${writtenHost(raw, url)}${pathname}${fragment}`);
 }
 
 /**
