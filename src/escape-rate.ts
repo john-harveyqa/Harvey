@@ -125,7 +125,14 @@ export function computeRed(rows: readonly PipelineRow[], windowStart: Date, wind
 // `none` says no merged change introduced the defect; `unknown` says nobody traced it. Anything else after the
 // keyword, text after the closing parenthesis included, is reported as malformed, never read as traced.
 // Later text wins over earlier (description first, then notes oldest to newest).
+//
+// FOUND BEFORE MERGE (GitLab #2829). A bug a review caught before the introducing change merged, accepted as a follow-up, is
+// not an escape. The issue says so with a third line, `Found-before-merge: !<MR iid> | PR #<number> (<the review that caught it>)`;
+// the parenthesised reason is required, since it is what ties the declaration to a review. The declaration is honoured only when
+// the named change merged AND the issue was created no later than that merge; otherwise it is refused, reported with the reason
+// and the issue is traced by its Introduced-by line like any other. An honoured one is counted apart from traced escapes.
 interface Trace {
+  foundBeforeMerge?: number | { pr: number }; foundBeforeMergeReason?: string;
   introducedBy?: number | { pr: number } | "none" | "unknown"; introducedByReason?: string;
   shouldHaveCaught?: Check; shouldHaveCaughtReason?: string;
   malformed: string[];
@@ -148,7 +155,7 @@ function splitReason(value: string): { word: string; reason?: string } {
 
 /** A line longer than this is never a trace written by hand; it is matched only for its keyword and reported cut. */
 const MAX_TRACE_LINE = 2000;
-const TRACE_KEY = /^\s*(Introduced-by|Should-have-caught):/i;
+const TRACE_KEY = /^\s*(Introduced-by|Should-have-caught|Found-before-merge):/i;
 
 export function parseTrace(texts: readonly string[]): Trace {
   const trace: Trace = { malformed: [] };
@@ -156,7 +163,18 @@ export function parseTrace(texts: readonly string[]): Trace {
     for (const line of text.split(/\r?\n/)) {
       const key = TRACE_KEY.exec(line);
       if (!key) continue;
-      const introduced = key[1]?.toLowerCase() === "introduced-by";
+      const keyword = key[1]?.toLowerCase();
+      const introduced = keyword === "introduced-by";
+      if (keyword === "found-before-merge") {
+        const value = line.slice(key[0].length).trim();
+        const { word, reason } = value.length > MAX_TRACE_LINE ? { word: value, reason: undefined } : splitReason(value);
+        const mr = /^!(\d+)$/.exec(word);
+        const pr = /^PR\s+#(\d+)$/i.exec(word);
+        if ((!mr && !pr) || reason === undefined) { trace.malformed.push(`Found-before-merge: ${value.length > MAX_TRACE_LINE ? `${value.slice(0, 80)}... (${value.length} characters)` : value}`); continue; }
+        trace.foundBeforeMerge = mr ? Number(mr[1]) : { pr: Number(pr?.[1]) };
+        trace.foundBeforeMergeReason = reason;
+        continue;
+      }
       const value = line.slice(key[0].length).trim();
       if (value.length > MAX_TRACE_LINE) { trace.malformed.push(`${introduced ? "Introduced-by" : "Should-have-caught"}: ${value.slice(0, 80)}... (${value.length} characters)`); continue; }
       const { word, reason } = splitReason(value);
@@ -177,7 +195,10 @@ export function parseTrace(texts: readonly string[]): Trace {
   return trace;
 }
 
-interface BugIssue { iid: number; title: string; texts: string[] }
+/** `createdAt` is the issue's creation time, read for a Found-before-merge declaration. */
+interface BugIssue { iid: number; title: string; texts: string[]; createdAt?: string }
+/** When the named change merged, if it did (ISO time), for the Found-before-merge check. */
+export interface MergeTimes { mr(iid: number): string | undefined; pr(number: number): string | undefined }
 interface BugReport {
   bugIssues: number;
   traced: number;
@@ -191,15 +212,33 @@ interface BugReport {
   malformed: { iid: number; lines: string[] }[];
   /** `mr` is the GitLab merge request iid, or null when the trace names a GitHub pull request, whose number is `pr`. */
   tracedIssues: { iid: number; mr: number | null; pr: number | null; shouldHaveCaught: Check | "unrecorded" }[];
+  /** Issues whose Found-before-merge declaration was honoured: counted apart, never as an escape or in `traced`. */
+  foundBeforeMerge: { iid: number; mr: number | null; pr: number | null; reason: string }[];
+  /** Declarations that cannot be true, with why; each such issue is traced by its Introduced-by line instead. */
+  foundBeforeMergeRefused: { iid: number; reason: string }[];
 }
 
 /** `mrMerged(iid)` answers whether that merge request exists and is merged; `prMerged(number)` the same for a GitHub pull request. */
-export function summarizeBugs(issues: readonly BugIssue[], mrMerged: (iid: number) => boolean, prMerged: (number: number) => boolean = () => false): BugReport {
-  const report: BugReport = { bugIssues: issues.length, traced: 0, byCheck: { pipeline: 0, "acceptance-verifier": 0, "defect-review": 0, none: 0, unrecorded: 0 }, notFromMergedChange: [], unknownOrigin: [], untraced: [], introducedByReasons: [], malformed: [], tracedIssues: [] };
+export function summarizeBugs(issues: readonly BugIssue[], mrMerged: (iid: number) => boolean, prMerged: (number: number) => boolean = () => false, mergedAt?: MergeTimes): BugReport {
+  const report: BugReport = { bugIssues: issues.length, traced: 0, byCheck: { pipeline: 0, "acceptance-verifier": 0, "defect-review": 0, none: 0, unrecorded: 0 }, notFromMergedChange: [], unknownOrigin: [], untraced: [], introducedByReasons: [], malformed: [], tracedIssues: [], foundBeforeMerge: [], foundBeforeMergeRefused: [] };
   for (const issue of issues) {
     const trace = parseTrace(issue.texts);
     if (trace.malformed.length) report.malformed.push({ iid: issue.iid, lines: trace.malformed });
     if (trace.introducedByReason !== undefined) report.introducedByReasons.push({ iid: issue.iid, reason: trace.introducedByReason });
+    const declared = trace.foundBeforeMerge;
+    if (declared !== undefined) {
+      const label = typeof declared === "number" ? `!${declared}` : `PR #${declared.pr}`;
+      const merged = typeof declared === "number" ? mrMerged(declared) : prMerged(declared.pr);
+      const at = merged ? (typeof declared === "number" ? mergedAt?.mr(declared) : mergedAt?.pr(declared.pr)) : undefined;
+      const created = issue.createdAt === undefined ? NaN : Date.parse(issue.createdAt);
+      const mergedTime = at === undefined ? NaN : Date.parse(at);
+      const refusal = !merged ? `${label} is not a merged change`
+        : Number.isNaN(created) || Number.isNaN(mergedTime) ? `the issue's creation time or the merge time of ${label} was not read`
+        : created > mergedTime ? `the issue was created at ${issue.createdAt}, after ${label} merged at ${at}, so nothing shows a review caught it first`
+        : undefined;
+      if (refusal === undefined) { report.foundBeforeMerge.push({ iid: issue.iid, mr: typeof declared === "number" ? declared : null, pr: typeof declared === "number" ? null : declared.pr, reason: trace.foundBeforeMergeReason ?? "" }); continue; }
+      report.foundBeforeMergeRefused.push({ iid: issue.iid, reason: refusal });
+    }
     if (trace.introducedBy === undefined) { report.untraced.push(issue.iid); continue; }
     if (trace.introducedBy === "unknown") { report.unknownOrigin.push(issue.iid); continue; }
     const origin = trace.introducedBy;
@@ -290,41 +329,55 @@ export function collectEscapeReport(src: EscapeSource, since: Date, until: Date,
       if (row) row.finished_at = (src.api(`projects/:id/pipelines/${row.id}`) as { finished_at: string | null }).finished_at;
     }
   }
-  const { bugs, mrMerged, prMerged } = readBugIssues(src, since, until);
-  const report = buildEscapeReport({ pipelines: rows, mergeCount: src.mergeCount(since, until, ref), bugs, mrMerged, prMerged }, since, until, now, ref);
+  const { bugs, mrMerged, prMerged, mergedAt } = readBugIssues(src, since, until);
+  const report = buildEscapeReport({ pipelines: rows, mergeCount: src.mergeCount(since, until, ref), bugs, mrMerged, prMerged, mergedAt }, since, until, now, ref);
   report.red.sources = { mode, gitlab: pipelines.length, github: githubRows.length, gitlabAfterCutover: listed.length - pipelines.length, cutover: cutover?.toISOString() ?? null };
   return report;
 }
 
 /** The `bug` issues created in the window with their non-system notes, and whether each introducing MR merged. The review replay set (GitLab #1923) reads escapes through this too. */
-export function readBugIssues(src: Pick<EscapeSource, "api" | "github">, since: Date, until: Date): { bugs: BugIssue[]; mrMerged: (iid: number) => boolean; prMerged: (number: number) => boolean } {
-  const issues = allPages<{ iid: number; title: string; description: string | null }>(src, `projects/:id/issues?labels=bug&scope=all&created_after=${since.toISOString()}&created_before=${until.toISOString()}`);
+export function readBugIssues(src: Pick<EscapeSource, "api" | "github">, since: Date, until: Date): { bugs: BugIssue[]; mrMerged: (iid: number) => boolean; prMerged: (number: number) => boolean; mergedAt: MergeTimes } {
+  const issues = allPages<{ iid: number; title: string; description: string | null; created_at?: string }>(src, `projects/:id/issues?labels=bug&scope=all&created_after=${since.toISOString()}&created_before=${until.toISOString()}`);
   const bugs: BugIssue[] = issues.map((i) => {
     const notes = allPages<{ body: string; system: boolean }>(src, `projects/:id/issues/${i.iid}/notes?sort=asc&order_by=created_at`).filter((n) => !n.system).map((n) => n.body);
-    return { iid: i.iid, title: i.title, texts: [i.description ?? "", ...notes] };
+    return { iid: i.iid, title: i.title, texts: [i.description ?? "", ...notes], createdAt: i.created_at };
   });
   const merged = new Map<number, boolean>();
+  const mrAt = new Map<number, string>();
   const prsMerged = new Map<number, boolean>();
-  for (const bug of bugs) {
-    const origin = parseTrace(bug.texts).introducedBy;
+  const prAt = new Map<number, string>();
+  const check = (bug: BugIssue, origin: number | { pr: number } | "none" | "unknown" | undefined): void => {
     if (typeof origin === "object") {
       const gh = src.github;
       if (!gh) throw new Error(`#${bug.iid} names GitHub pull request #${origin.pr} as the introducing change, and no GitHub read was given to check that it merged`);
-      if (prsMerged.has(origin.pr)) continue;
-      try { prsMerged.set(origin.pr, (gh.api(`repos/${gh.repo}/pulls/${origin.pr}`) as { merged?: boolean }).merged === true); } catch (e) { if (!/\bHTTP 404\b/.test(String(e))) throw e; prsMerged.set(origin.pr, false); }
-      continue;
+      if (prsMerged.has(origin.pr)) return;
+      try {
+        const pull = gh.api(`repos/${gh.repo}/pulls/${origin.pr}`) as { merged?: boolean; merged_at?: string | null };
+        prsMerged.set(origin.pr, pull.merged === true);
+        if (pull.merged_at) prAt.set(origin.pr, pull.merged_at);
+      } catch (e) { if (!/\bHTTP 404\b/.test(String(e))) throw e; prsMerged.set(origin.pr, false); }
+      return;
     }
-    if (typeof origin !== "number" || merged.has(origin)) continue;
-    try { merged.set(origin, (src.api(`projects/:id/merge_requests/${origin}`) as { state: string }).state === "merged"); } catch (e) { if (!/\bHTTP 404\b/.test(String(e))) throw e; merged.set(origin, false); }
+    if (typeof origin !== "number" || merged.has(origin)) return;
+    try {
+      const mr = src.api(`projects/:id/merge_requests/${origin}`) as { state: string; merged_at?: string | null };
+      merged.set(origin, mr.state === "merged");
+      if (mr.merged_at) mrAt.set(origin, mr.merged_at);
+    } catch (e) { if (!/\bHTTP 404\b/.test(String(e))) throw e; merged.set(origin, false); }
+  };
+  for (const bug of bugs) {
+    const trace = parseTrace(bug.texts);
+    check(bug, trace.foundBeforeMerge);
+    check(bug, trace.introducedBy);
   }
-  return { bugs, mrMerged: (iid) => merged.get(iid) === true, prMerged: (n) => prsMerged.get(n) === true };
+  return { bugs, mrMerged: (iid) => merged.get(iid) === true, prMerged: (n) => prsMerged.get(n) === true, mergedAt: { mr: (iid) => mrAt.get(iid), pr: (n) => prAt.get(n) } };
 }
 
-interface EscapeData { pipelines: PipelineRow[]; mergeCount: number; bugs: BugIssue[]; mrMerged: (iid: number) => boolean; prMerged?: (number: number) => boolean }
+interface EscapeData { pipelines: PipelineRow[]; mergeCount: number; bugs: BugIssue[]; mrMerged: (iid: number) => boolean; prMerged?: (number: number) => boolean; mergedAt?: MergeTimes }
 interface EscapeReport { since: string; until: string; ref: string; mergeCount: number; red: RedReport; bugs: BugReport }
 
 export function buildEscapeReport(data: EscapeData, since: Date, until: Date, now: Date, ref: string): EscapeReport {
-  return { since: since.toISOString(), until: until.toISOString(), ref, mergeCount: data.mergeCount, red: computeRed(data.pipelines, since, until, now), bugs: summarizeBugs(data.bugs, data.mrMerged, data.prMerged) };
+  return { since: since.toISOString(), until: until.toISOString(), ref, mergeCount: data.mergeCount, red: computeRed(data.pipelines, since, until, now), bugs: summarizeBugs(data.bugs, data.mrMerged, data.prMerged, data.mergedAt) };
 }
 
 export function formatEscapeReport(r: EscapeReport): string[] {
@@ -340,6 +393,9 @@ export function formatEscapeReport(r: EscapeReport): string[] {
   const b = r.bugs;
   lines.push(`  bug issues created in range: ${b.bugIssues}; traced to a merged change: ${b.traced}; not from a merged change: ${b.notFromMergedChange.length}; not traced (Introduced-by: unknown): ${b.unknownOrigin.length}; untraced (no Introduced-by line): ${b.untraced.length}`);
   lines.push(`  should-have-caught (traced): ${Object.entries(b.byCheck).map(([k, v]) => `${k} ${v}`).join(", ")}`);
+  lines.push(`  found before merge (a review caught it; not an escape, not in the traced count): ${b.foundBeforeMerge.length}${b.foundBeforeMerge.length ? ` ${b.foundBeforeMerge.map((f) => `#${f.iid}`).join(" ")}` : ""}`);
+  for (const f of b.foundBeforeMerge) lines.push(`    #${f.iid} found before ${f.mr === null ? `PR #${f.pr}` : `!${f.mr}`} merged: ${f.reason}`);
+  for (const f of b.foundBeforeMergeRefused) lines.push(`  REFUSED Found-before-merge on #${f.iid}: ${f.reason}`);
   for (const t of b.tracedIssues) lines.push(`    #${t.iid} introduced by ${t.mr === null ? `PR #${t.pr}` : `!${t.mr}`}, should have been caught by: ${t.shouldHaveCaught}`);
   for (const m of b.malformed) lines.push(`  MALFORMED trace line on #${m.iid}: ${m.lines.join(" | ")}`);
   if (b.unknownOrigin.length) lines.push(`  not traced (Introduced-by: unknown): ${b.unknownOrigin.map((n) => `#${n}`).join(" ")}`);
