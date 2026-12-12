@@ -24,11 +24,11 @@ import "./sync-stdio.js";
 // commands the run tried (GitLab #2004; see replayEnv for what stays open).
 //
 // Exit: 0 every selected case ran and was scored (the score itself is a measurement, not a gate);
-// 1 a case could not run or produced no verdict, a work directory was left behind (the scores are still
+// 1 a case could not run or produced no verdict, a work directory is still on disk when the run ends (the scores are still
 // written and printed, and the directories left behind are named), or --escapes found an escape with no case;
 // 2 bad flags or an invalid case set.
 import { spawn, spawnSync, execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -272,8 +272,9 @@ if (process.argv.includes("--execute")) {
   writeScore(join(out, "summary.json"), rows);
   printScores(rows);
   console.log(`transcripts and scores: ${out}`);
-  if (leftBehind.length) console.error(`directories left behind (not removed): ${leftBehind.join(", ")}`);
-  process.exit(stopRequested || leftBehind.length || rows.some((r) => r.score.outcome === "error") ? 1 : 0);
+  const remaining = leftBehind.filter((p) => existsSync(p));
+  if (remaining.length) console.error(`directories left behind (not removed): ${remaining.join(", ")}`);
+  process.exit(stopRequested || remaining.length || rows.some((r) => r.score.outcome === "error") ? 1 : 0);
 }
 
 if (process.argv.includes("--json")) console.log(JSON.stringify(selected, null, 2));
