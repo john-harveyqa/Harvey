@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { redactSecrets } from "../secret-redact.js";
+import { cpuMsPerPass } from "../cli/thread-cpu-test-support.js";
 import { clip, redactedLines, snippetFor } from "./source-excerpt.js";
 
 // GitLab #2767: a reference to a credential (`env(NAME)`, an angle-bracket placeholder) after a credential's name stays
@@ -413,4 +414,43 @@ describe("a long name's fragment, a middle swap, two swaps and leet digits still
   both(NAME, "S3NDGR1D_4P1_K3Y");
   both(NAME, "s3ndgridapikey");
   both(NAME, "sendgrid4pikey");
+});
+
+describe("a short name and a dense hidden value finish, and show nothing main hides (GitLab #2854, review round 3)", () => {
+  // The reference of an unrelated name may be shown (it is a reference, not the value); the hidden value never is.
+  const holds = (body: string): void => {
+    const head = redactedLines(body)!;
+    const main = mainRedact(body).split("\n");
+    expect(head.length).toBe(main.length);
+    head.forEach((line, i) => {
+      if (/env\(/.test(line)) expect(line).toBe(body.split("\n")[i]);
+      else expect(shownInside(line, main[i]!), `line ${i + 1} shows what main hides: ${line}`).toBe(true);
+    });
+    snippetFor(head, 1)!.lines.forEach((line, i) => {
+      if (!/env\(/.test(line)) expect(shownInside(line, main[i]!), `clipped line ${i + 1} shows what main hides: ${line}`).toBe(true);
+    });
+  };
+  // A name of 3 or 4 folded characters beside an unrelated hidden value: the repro that hung the anchor loop.
+  const hidden = "Zq9" + "wX7" + "vB3n" + "K2mP";
+  for (const name of ["DB_ID", "X_KEY", "GH_ID", "S3_ID", "DB_KEY"]) {
+    for (const refLine of [`token = env(${name})`, `api_key: env(${name}),`]) {
+      for (const order of [[`password = ${hidden}`, refLine], [refLine, `password = ${hidden}`]]) {
+        it(`finishes and hides what main hides in ${JSON.stringify(order)}`, () => holds(order.join("\n")), 5000);
+      }
+    }
+  }
+
+  // A 100 kB hidden value that repeats a third of the name densely: head takes no more than six times main plus 10 ms.
+  it("reads a 100 kB value dense with the name's parts in proportion to main's redaction", () => {
+    const name = "SENDGRID_API_" + "KEY";
+    const value = "sendg".repeat(20_000);
+    const body = `password = ${value}\ntoken = env(${name})`;
+    const times = [Infinity, Infinity];
+    for (let attempt = 0; attempt < 3; attempt++) {
+      times[0] = Math.min(times[0]!, cpuMsPerPass(() => void redactedLines(body)));
+      times[1] = Math.min(times[1]!, cpuMsPerPass(() => void mainRedact(body)));
+    }
+    expect(times[0], `${times[0]!.toFixed(2)} ms against main's ${times[1]!.toFixed(2)} ms of CPU`).toBeLessThan(6 * times[1]! + 10);
+    holds(body);
+  }, 20_000);
 });

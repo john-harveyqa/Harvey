@@ -68,7 +68,7 @@ interface Hidden {
 }
 // Digits that stand in for a letter (leet) are read as that letter, in the name and in what was hidden alike.
 const LEET: Record<string, string> = { "0": "o", "1": "i", "3": "e", "4": "a", "5": "s" };
-// Within two edits (a letter dropped, added or swapped) of `name`: read with a band of two, so a pair costs at most 5 cells a row.
+// Within two edits (a letter dropped, added or swapped) of `b`: a plain table that stops at the first row whose least cell is over two.
 const withinTwoEdits = (a: string, b: string): boolean => {
   if (Math.abs(a.length - b.length) > 2) return false;
   let previous = Array.from({ length: b.length + 1 }, (_, j) => j);
@@ -88,17 +88,27 @@ const withinTwoEdits = (a: string, b: string): boolean => {
 // max(4, min(8, (n-1)/2)) with it, whatever else the redactor hid around it (a URL's user part, a query parameter's name,
 // a prefix); or holds a stretch of about its length within two edits of it. A name with two edits has one of its three
 // parts whole, so only the places where a part occurs are measured.
+const ANCHORS = 64;
 const overlapsName = (key: string, run: string): boolean => {
   if ((run.length >= 3 && key.includes(run)) || run.includes(key)) return true;
   const length = Math.max(4, Math.min(8, Math.floor((key.length - 1) / 2)));
   for (let at = 0; at + length <= key.length; at++) if (run.includes(key.slice(at, at + length))) return true;
+  // A name of 4 or fewer characters is left to the two checks above; two edits are half of it.
+  if (key.length <= 4) return false;
   const third = Math.max(2, Math.floor(key.length / 3));
+  const tried = new Set<number>();
+  let anchors = 0;
   for (const start of [0, third, 2 * third]) {
     const part = key.slice(start, start + third);
-    for (let found = run.indexOf(part); found >= 0; found = run.indexOf(part, found + 1)) {
+    if (part === "") continue;
+    for (let found = run.indexOf(part); found >= 0 && found < run.length; found = run.indexOf(part, found + 1)) {
+      // Past ANCHORS places the run is taken as spelling the name: the reference stays hidden.
+      if (++anchors > ANCHORS) return true;
       for (let from = found - start - 2; from <= found - start + 2; from++) {
+        if (from < 0 || tried.has(from)) continue;
+        tried.add(from);
         for (let size = key.length - 2; size <= key.length + 2; size++) {
-          if (from >= 0 && from + size <= run.length && withinTwoEdits(run.slice(from, from + size), key)) return true;
+          if (from + size <= run.length && withinTwoEdits(run.slice(from, from + size), key)) return true;
         }
       }
     }
