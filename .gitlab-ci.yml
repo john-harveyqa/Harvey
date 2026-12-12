@@ -2,16 +2,14 @@ workflow:
   rules:
     # The migration does not install unattended schedules. Six reviewed kinds are admitted, each
     # running exactly one job by that job's own rules: HARVEY_SCHEDULE_KIND=dependencies runs
-    # dependency:renovate (#1382), HARVEY_SCHEDULE_KIND=freshness runs schedule:freshness, the
-    # daily advisory-freshness check (#1503), and schedule:dry-run-advisory, the daily live-OSV
-    # measurement against the dry-run's pinned snapshot (#1036), HARVEY_SCHEDULE_KIND=heavy runs the five heavy:cli
+    # dependency:renovate (#1382), HARVEY_SCHEDULE_KIND=freshness runs schedule:dry-run-advisory, the
+    # daily live-OSV measurement against the dry-run's pinned snapshot (#1036), HARVEY_SCHEDULE_KIND=heavy runs the five heavy:cli
     # shards (#1323), heavy:render-fidelity (#1041) and heavy:journey-runners (#1867) on main, and HARVEY_SCHEDULE_KIND=connected
     # runs heavy:connected, the live-tier corpus gate (#887), on main, and HARVEY_SCHEDULE_KIND=light
     # runs light:verify, the full light suite with no test selection, weekly on main (#1613), and
-    # schedule:coverage-light, the same collection under coverage with its ratchet (#1121), and
-    # schedule:semgrep-fixture-drift, the pinned Semgrep corpus rebuild compared in full (#1676), and
     # HARVEY_SCHEDULE_KIND=macos-sandbox runs macos:sandbox-tests, the client-code sandbox tests that hosted
-    # Linux skips, weekly on this Mac's runner (#2456). Any other schedule is inert.
+    # Linux skips, weekly on this Mac's runner (#2456). Any other schedule is inert. The daily advisory freshness, the weekly coverage ratchet and the
+    # weekly Semgrep corpus rebuild are GitHub workflows now (GitLab #2852).
     #
     # Scheduled and API-triggered pipelines opt out of redundant-pipeline auto-cancel (#1740). The
     # project setting auto_cancel_pending_pipelines is disabled since 2026-11-29 (operator ruling,
@@ -56,7 +54,6 @@ stages:
   - test
   - heavy
   - campaign
-  - deploy
 
 variables:
   GIT_DEPTH: "0"
@@ -321,7 +318,8 @@ light:site-build:
 
 # The runtime advisory table's staleness gate (#1498), moved out of `pnpm verify` by the operator's
 # ruling on #1503 (option (c)): it blocks only a merge request that touches the table or its check.
-# The daily schedule:freshness job runs the same check on main for everything else.
+# The daily freshness workflow on GitHub (.github/workflows/freshness.yml, GitLab #2852) runs the same check
+# on main for everything else.
 light:runtime-freshness:
   extends: .automatic
   tags:
@@ -660,7 +658,7 @@ heavy:dry-run-drift:
 # calibration lockfiles, the shipping parser compares both sides, and the retained receipt names every
 # delivered row the database would change. Red means the committed dry-run family is stale: recapture
 # with src/cli/dry-run-advisory-snapshot.ts and regenerate. It rides the freshness schedule on main and
-# GitLab's pipeline-failure email to the schedule owner is the alert, as for schedule:freshness.
+# GitLab's pipeline-failure email to the schedule owner is the alert.
 schedule:dry-run-advisory:
   extends:
     - .manual-controlled-compute
@@ -715,7 +713,7 @@ heavy:prisma-cli-e2e:
 # (operator ruling 2026-07-31: a scheduled job, not a per-merge-request step). The stack runs inside
 # the rootless dind service, so the CLI publishes on the service's address and the gate connects to
 # `docker`. A red run fails the scheduled pipeline, and GitLab's pipeline-failure email to the
-# schedule owner is the alert, as for schedule:freshness and heavy:cli. The cadence is registered in
+# schedule owner is the alert, as for heavy:cli. The cadence is registered in
 # src/scored-gates.ts only once a real run has executed and scored (#887's own rule).
 heavy:connected:
   extends: .manual-controlled-compute
@@ -740,138 +738,10 @@ heavy:connected:
     - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "connected"'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "connected"'
 
-manual:semantic-freshness:
-  extends: .manual-controlled-compute
-  stage: campaign
-  script:
-    - |-
-      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
-      source ci/gitlab/independent-gates.sh
-      gate semantic-freshness pnpm validate:semantic-freshness
-      gate semantic-freshness-future-clock ci/gitlab/semantic-freshness-negative-control.sh
-      gates_verdict semantic-freshness semantic-freshness-future-clock
-      HARVEY_CI_SCRIPT
-  rules:
-    - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "semantic-freshness"'
-
-manual:osv-staleness:
-  extends: .manual-controlled-compute
-  stage: campaign
-  script:
-    - |-
-      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
-      set -o pipefail; pnpm osv-staleness 2>&1 | tee osv-staleness.log
-      HARVEY_CI_SCRIPT
-  artifacts:
-    when: always
-    expire_in: 14 days
-    paths:
-      - osv-staleness.log
-  rules:
-    - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "osv-staleness"'
-
-# #1503: the daily advisory-freshness run on main. Every check runs even when an earlier one fails, so
-# one red job shows all the drift; the job exits non-zero if any check did (a stale verdict, 1, outranks
-# could-not-check, 127, whichever check said it, #1524), and GitLab's
-# pipeline-failure email to the schedule owner is the alert (operator ruling 2026-10-22, option A).
-# runtime-feed-staleness also fails once the runtime table is past its 60-day window.
-# Both CLIs are called directly, not through pnpm: pnpm 11 rewrites a script exit 127 to 1, and 127 is
-# their "could not check, not stale" signal (measured 2026-10-22).
-schedule:freshness:
-  extends: .manual-controlled-compute
-  tags:
-    - owned-light
-  stage: campaign
-  script:
-    - |-
-      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
-      osv=0
-      runtime=0
-      tools/harvey-tsx src/cli/osv-staleness.ts 2>&1 | tee osv-staleness.log || osv=$?
-      tools/harvey-tsx src/cli/runtime-feed-staleness.ts 2>&1 | tee runtime-feed-staleness.log || runtime=$?
-      if [ "$osv" -eq 1 ] || [ "$runtime" -eq 1 ]; then status=1; elif [ "$osv" -ne 0 ]; then status=$osv; else status=$runtime; fi
-      exit "$status"
-      HARVEY_CI_SCRIPT
-  artifacts:
-    when: always
-    expire_in: 30 days
-    paths:
-      - osv-staleness.log
-      - runtime-feed-staleness.log
-  rules:
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "freshness"'
-
-# GitLab #1121: Harvey's own light-suite code coverage and its measured ratchet
-# (docs/design/coverage-ratchets.md). A merge-request pipeline selects light tests (#1603), so a map
-# from one would measure the selection; this runs the full light collection under coverage on main
-# from the weekly HARVEY_SCHEDULE_KIND=light schedule, beside light:verify, and on demand
-# (HARVEY_RUN_JOB=coverage-light). It is never in a merge-request pipeline, so it blocks no merge and
-# adds no required check; a red run fails the scheduled pipeline and GitLab's pipeline-failure email to
-# the schedule owner is the alert, as for heavy:cli. Each gate runs even after an earlier one fails, and
-# the two seeded controls must fail on the file they seeded (exit 1), never for an unrelated reason (3).
-schedule:coverage-light:
-  extends: .manual-controlled-compute
-  stage: campaign
-  needs: []
-  timeout: 60m
-  script:
-    - |-
-      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
-      source ci/gitlab/independent-gates.sh
-      gate coverage-run pnpm coverage:light
-      gate coverage-receipt tools/harvey-tsx src/cli/coverage-ratchet.ts receipt --consumer light
-      gate coverage-ratchet tools/harvey-tsx src/cli/coverage-ratchet.ts check --consumer light
-      gate coverage-seeded-regression ci/gitlab/expect-failure.sh --exit 1 "seeded coverage threshold regression" tools/harvey-tsx src/cli/coverage-ratchet.ts check --consumer light --seed regression
-      gate coverage-seeded-denominator-deletion ci/gitlab/expect-failure.sh --exit 1 "seeded coverage denominator deletion" tools/harvey-tsx src/cli/coverage-ratchet.ts check --consumer light --seed denominator-deletion
-      if [ -f coverage/light/receipt.json ]; then cp coverage.baseline.json coverage/light/baseline.next.json; fi
-      if [ -f coverage/light/receipt.json ]; then tools/harvey-tsx src/cli/coverage-ratchet.ts update --consumer light --baseline coverage/light/baseline.next.json || rm -f coverage/light/baseline.next.json; fi
-      gates_verdict coverage-run coverage-receipt coverage-ratchet coverage-seeded-regression coverage-seeded-denominator-deletion
-      HARVEY_CI_SCRIPT
-  artifacts:
-    name: "coverage-light-$CI_COMMIT_SHORT_SHA"
-    when: always
-    expire_in: 30 days
-    paths:
-      - coverage/
-  rules:
-    - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "coverage-light"'
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"'
-
-# GitLab #1676: the committed Semgrep corpus tracks the shipped rules, and this is the scheduled full
-# comparison: it rebuilds the corpus under the pinned 1.173.0 (registry packs included, so it needs the
-# network) and fails when the committed copy and the rebuild differ. It rides the weekly
-# HARVEY_SCHEDULE_KIND=light schedule on main, beside light:verify (the only weekly kind; heavy is
-# nightly, and a rule or registry-pack change needs no daily rebuild), and on demand
-# (HARVEY_RUN_JOB=semgrep-fixture-drift). It is never in a merge-request pipeline, so it blocks no merge;
-# GitLab's pipeline-failure email to the schedule owner is the alert, as for schedule:coverage-light.
-schedule:semgrep-fixture-drift:
-  extends:
-    - .manual-controlled-compute
-    - .mechanical-binaries-cache
-  stage: campaign
-  needs: []
-  timeout: 20m
-  script:
-    - |-
-      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
-      source ci/gitlab/install-mechanical-binaries.sh
-      pnpm semgrep-fixture-drift
-      HARVEY_CI_SCRIPT
-  rules:
-    - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "semgrep-fixture-drift"'
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"'
-
-manual:site-smoke:
-  extends: .manual-controlled-compute
-  stage: campaign
-  script:
-    - |-
-      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
-      pnpm site-smoke
-      HARVEY_CI_SCRIPT
-  rules:
-    - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "site-smoke"'
-
+# GitLab #2852 (operator placement 2026-12-12): schedule:freshness, schedule:coverage-light,
+# schedule:semgrep-fixture-drift, manual:semantic-freshness, manual:osv-staleness and manual:site-smoke
+# moved to GitHub workflows of the same names (.github/workflows/), and deploy:production is retired (no
+# runner carries harvey-production; the site is deployed by hand). The jobs that stay local follow.
 manual:supervised-declines-selftest:
   extends: .manual-controlled-compute
   stage: campaign
@@ -936,31 +806,3 @@ macos:sandbox-tests:
   rules:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "macos-sandbox"'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "macos-sandbox"'
-
-deploy:production:
-  stage: deploy
-  inherit:
-    default: false
-  tags:
-    - harvey-production
-  before_script: []
-  cache: []
-  resource_group: harvey-production
-  interruptible: false
-  environment:
-    name: production
-    url: https://harvey-qa.com
-  script:
-    - ci/gitlab/deploy-production.sh
-  needs:
-    - job: ci:migration-contract
-    - job: light:verify
-    - job: light:delivery
-    - job: policy:disclosure-and-conditional-scans
-    - job: light:site-build
-      optional: true
-  rules:
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && ($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_DEPLOY == "true"'
-      when: manual
-      allow_failure: false
-  manual_confirmation: "Deploy this exact default-branch commit to Harvey production?"

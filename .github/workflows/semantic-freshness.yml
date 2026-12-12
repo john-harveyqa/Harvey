@@ -1,0 +1,43 @@
+# GitLab #2852: manual:semantic-freshness moved from GitLab (.gitlab-ci.yml) to a dispatch-only hosted run. The
+# body is the GitLab job's: the real freshness gate and its future-clock negative control, each run even when
+# the other fails. No schedule and no alert adapter, as on GitLab.
+name: semantic-freshness
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: semantic-freshness-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  AS_NODE: env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STATE -u GITHUB_STEP_SUMMARY ci/gitlab/run-unprivileged.sh
+
+jobs:
+  semantic-freshness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container:
+      image: node:24.19.0-bookworm
+      options: --init
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      - name: Semantic recall freshness
+        run: |
+          $AS_NODE bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+          source ci/gitlab/independent-gates.sh
+          gate semantic-freshness pnpm validate:semantic-freshness
+          gate semantic-freshness-future-clock ci/gitlab/semantic-freshness-negative-control.sh
+          gates_verdict semantic-freshness semantic-freshness-future-clock
+          HARVEY_CI_SCRIPT

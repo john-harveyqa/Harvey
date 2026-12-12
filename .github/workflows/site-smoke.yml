@@ -1,0 +1,40 @@
+# GitLab #2852: manual:site-smoke moved from GitLab (.gitlab-ci.yml) to a dispatch-only hosted run. The body is
+# the GitLab job's: the production smoke command against https://harvey-qa.com. No schedule and no alert
+# adapter, as on GitLab.
+name: site-smoke
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: site-smoke-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  AS_NODE: env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STATE -u GITHUB_STEP_SUMMARY ci/gitlab/run-unprivileged.sh
+
+jobs:
+  site-smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container:
+      image: node:24.19.0-bookworm
+      options: --init
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      - name: Production smoke
+        run: |
+          $AS_NODE bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+          pnpm site-smoke
+          HARVEY_CI_SCRIPT

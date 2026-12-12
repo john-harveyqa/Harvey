@@ -12,8 +12,9 @@
 // NOT part of `pnpm verify` — it needs the network and a live deployment, and verify stays offline
 // and deterministic (same posture as osv-staleness). Its arithmetic IS in verify, via
 // src/site-smoke.test.ts. GitHub's site-smoke.yml ran it on a schedule against production (#1509)
-// until that tree was removed (#1480); on GitLab it runs only in the manual:site-smoke job, so
-// nothing invokes it unattended (ci/gitlab/migration-map.json records that venue as partial).
+// until that tree was removed (#1480); it now runs only in the dispatch-only site-smoke workflow
+// (.github/workflows/site-smoke.yml, GitLab #2852), so nothing invokes it unattended
+// (ci/gitlab/migration-map.json records that venue as partial).
 //
 // It never submits a real lead: the readiness probe is a GET, and the validation probe is a body
 // the handler is required to reject before it sends anything.

@@ -1,0 +1,45 @@
+# GitLab #2852: schedule:semgrep-fixture-drift moved from GitLab (.gitlab-ci.yml) to a weekly hosted run
+# (GitLab #1676): the committed Semgrep corpus tracks the shipped rules, and this rebuilds it under the pinned
+# 1.173.0 (registry packs included, so it needs the network) and fails when the committed copy and the rebuild
+# differ. Never in a pull request, so it blocks no merge. The body is the GitLab job's: it installs the pinned
+# mechanical binaries through the same script, which verifies each download against its pinned SHA-256.
+name: semgrep-fixture-drift
+
+on:
+  schedule:
+    - cron: "47 4 * * 3"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: semgrep-fixture-drift-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  AS_NODE: env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STATE -u GITHUB_STEP_SUMMARY ci/gitlab/run-unprivileged.sh
+
+jobs:
+  semgrep-fixture-drift:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container:
+      image: node:24.19.0-bookworm
+      options: --init
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      - name: Semgrep corpus rebuild compared in full
+        run: |
+          $AS_NODE bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+          source ci/gitlab/install-mechanical-binaries.sh
+          pnpm semgrep-fixture-drift
+          HARVEY_CI_SCRIPT

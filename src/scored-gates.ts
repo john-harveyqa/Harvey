@@ -42,7 +42,7 @@
 // read as the GitLab script entries are (a `bash … <<'TAG'` heredoc run is the body it feeds). The start is
 // read from `on:` and the job's `if:`: push or pull_request starts it automatically, `schedule` is a schedule,
 // `workflow_dispatch` alone is on demand, a `paths:` filter reads as a path-filtered start (not a cadence), and a
-// job-level `if:` is refused as unreadable rather than guessed. No row names a hosted job today; fixtures in src/scored-gates.test.ts hold the reader.
+// job-level `if:` is refused as unreadable rather than guessed. The semantic-freshness alarm names a hosted job (GitLab #2852); fixtures in src/scored-gates.test.ts hold the reader.
 //
 // validate-secbench's "no cadence" reason block used to live here. It was RETIRED on 2026-07-28,
 // not edited: the operator authorised the monthly workflow, secbench.yml landed, and the reason's
@@ -231,15 +231,16 @@ export const SCORED_GATES: readonly ScoredGate[] = [
     // The SCORE still has no cadence — its input is an interactive LLM pass, and the recorded claim
     // about that, with its falsifier, is in this file's header. What #1270 (GitLab #724) shipped is
     // the fallback: a daily job that failed loud when the recorded number aged out of the 30-day
-    // pass-artifact window. That job was GitHub's; on GitLab it is manual:semantic-freshness, which
-    // runs only on demand, so the tier went dark on ~2026-10-04 with nothing firing (#1457).
+    // pass-artifact window. That job was GitHub's; on GitLab it was manual:semantic-freshness, which
+    // ran only on demand, so the tier went dark on ~2026-10-04 with nothing firing (#1457). It is a
+    // dispatch-only GitHub workflow again since GitLab #2852, and still has no schedule.
     cadence: {
       kind: "none",
       issue: 1457,
       alarmedBy: {
-        file: ".gitlab-ci.yml",
-        job: "manual:semantic-freshness",
-        when: "on demand only — HARVEY_RUN_JOB=semantic-freshness; GitLab installs no schedule for it, so it alarms only when someone runs it",
+        file: ".github/workflows/semantic-freshness.yml",
+        job: "semantic-freshness",
+        when: "on demand only — workflow_dispatch; no schedule is installed for it, so it alarms only when someone runs it",
       },
     },
   },

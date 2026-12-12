@@ -34,7 +34,7 @@ and the site build when relevant paths change; on a merge request the light suit
 and the site build wait for the manual ci:ready job (below, GitLab #2375). Git history is complete (GIT_DEPTH=0), Node and pnpm
 match the committed pins, and automatic Linux jobs require the owned-linux, linux, and docker
 runner tags, except ci:migration-contract, policy:disclosure-and-conditional-scans, light:site-build,
-light:runtime-freshness and schedule:freshness, which require only owned-light (GitLab #1481, #1492,
+light:runtime-freshness, which requires only owned-light (GitLab #1481, #1492,
 #1503). The routing reason is size and queue separation, not
 privilege: both runners start unprivileged job containers. owned-light takes 2 jobs at a time at
 1 CPU / 1200m each (hard limit, no swap), so only light-compute jobs may move, and moving them keeps
@@ -432,19 +432,20 @@ alert is the pipeline-failure email). Every job the kind names runs by its own r
 HARVEY_SCHEDULE_KIND=dependencies runs only dependency:renovate (protected default branch,
 RENOVATE_TOKEN); the bot token and .gitlab/renovate.json policy (npm only, seven-day release
 cooldown, grouped minor/patch updates, majors gated on the dependency dashboard, no automerge) go
-with it. A daily schedule carrying HARVEY_SCHEDULE_KIND=freshness on the default branch runs exactly two jobs:
-schedule:freshness (#1503): tools/harvey-tsx src/cli/osv-staleness.ts and
-tools/harvey-tsx src/cli/runtime-feed-staleness.ts, each to completion, failing if either fails (called
-directly because pnpm 11 rewrites a script exit 127, their "could not check, not stale" signal, to 1); and
+with it. A daily schedule carrying HARVEY_SCHEDULE_KIND=freshness on the default branch runs exactly one job:
 schedule:dry-run-advisory (#1036): the dry-run with --observe-live-osv, which runs osv-scanner live over the
 calibration lockfiles, compares it with the committed capture the dry-run replays
 (src/scan/__fixtures__/dry-run-osv/), retains the observation receipt for 30 days, and fails when the
-database would change a delivered row. Both alert through GitLab's pipeline-failure email to the schedule owner.
-The weekly HARVEY_SCHEDULE_KIND=light schedule runs light:verify, schedule:semgrep-fixture-drift (#1676: `pnpm semgrep-fixture-drift`, the committed Semgrep corpus rebuilt under the pinned 1.173.0 with registry packs and compared in full; it needs the network, so it is never in `pnpm verify`; HARVEY_RUN_JOB=semgrep-fixture-drift runs it on demand) and schedule:coverage-light (#1121): the
-full light collection under coverage (pnpm coverage:light), its CoverageReceiptV1, the measured ratchet
-against coverage.baseline.json and two seeded controls, keeping coverage/ (raw map, summary, LCOV, HTML,
-receipt, ratchet report) for 30 days; HARVEY_RUN_JOB=coverage-light runs it on demand. It is never in a
-merge-request pipeline (docs/design/coverage-ratchets.md).
+database would change a delivered row. It alerts through GitLab's pipeline-failure email to the schedule owner.
+GitLab #2852 (operator placement 2026-12-12) moved six jobs off this file to GitHub workflows of the same
+commands: schedule:freshness (#1503: osv-staleness and runtime-feed-staleness, called directly because pnpm 11
+rewrites a script exit 127 to 1) is .github/workflows/freshness.yml, daily; schedule:semgrep-fixture-drift (#1676,
+the committed Semgrep corpus rebuilt under the pinned 1.173.0) is .github/workflows/semgrep-fixture-drift.yml, weekly;
+schedule:coverage-light (#1121, the full light collection under coverage, its receipt, the measured ratchet against
+coverage.baseline.json and two seeded controls; docs/design/coverage-ratchets.md) is .github/workflows/coverage-light.yml,
+weekly; manual:semantic-freshness, manual:osv-staleness and manual:site-smoke are dispatch-only workflows of the same
+names. deploy:production is retired: no runner carries harvey-production and the site is deployed by hand.
+The weekly HARVEY_SCHEDULE_KIND=light schedule runs light:verify.
 The weekly night HARVEY_SCHEDULE_KIND=macos-sandbox schedule runs macos:sandbox-tests (#2456) on the macOS
 ARM64 shell runner tagged harvey-macos-arm64. It runs every test file under src/ that imports a sandbox module or
 calls a sandbox gate (clientSandbox(), detectKnipSandbox(), detectClientSandbox(), SEATBELT, seatbeltProfile), which
@@ -499,8 +500,7 @@ Runner and project setup
       venv, and enough disk for browser and scanner artifacts. Size it for the heaviest job (the
       full light suite) and keep it to one job at a time.
    b. owned-light carries the single tag owned-light. ci:migration-contract,
-      policy:disclosure-and-conditional-scans, light:site-build, light:runtime-freshness and
-      schedule:freshness require only that tag, so
+      policy:disclosure-and-conditional-scans, light:site-build, and light:runtime-freshness require only that tag, so
       without this runner those jobs, and therefore the validate stage and everything gated behind
       it, sit pending forever. It needs the same outbound HTTPS and image access as owned-linux, runs
       2 jobs at a time at 1 CPU / 1200m each with no swap, and allows no job services.
@@ -524,6 +524,8 @@ Runner and project setup
    night schedule on main with HARVEY_SCHEDULE_KIND=macos-sandbox, outside the 06:00-10:30Z window in which the
    hosted daily and weekly schedules run. The partial preflight checks ARM64, xcrun Python, Seatbelt network denial, and process
    census; it does not claim the GitHub identity-envelope publisher was ported.
+   (Steps 3 and 4 are history: deploy:production left .gitlab-ci.yml under GitLab #2852, so no runner
+   carries harvey-production and the site is deployed by hand. They apply only if the job returns.)
 3. Register a protected deployment runner tagged harvey-production and protect the production
    environment. Limit Allowed to deploy to release operators. The job is manual, default-branch
    only, protected-ref only, serialized by resource_group, and asks for confirmation.

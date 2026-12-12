@@ -277,47 +277,12 @@ const exactScripts = new Map([
   ]],
   // GitLab #887: the live-tier corpus gate, with the stack stood up by its helper inside the dind service.
   ["heavy:connected", ["source ci/gitlab/install-docker-cli.sh", "source ci/gitlab/install-supabase-cli.sh", "ci/gitlab/run-connected-gate.sh"]],
-  ["manual:semantic-freshness", [
-    "source ci/gitlab/independent-gates.sh",
-    "gate semantic-freshness pnpm validate:semantic-freshness",
-    "gate semantic-freshness-future-clock ci/gitlab/semantic-freshness-negative-control.sh",
-    "gates_verdict semantic-freshness semantic-freshness-future-clock",
-  ]],
-  ["manual:osv-staleness", ["set -o pipefail; pnpm osv-staleness 2>&1 | tee osv-staleness.log"]],
   ["light:runtime-freshness", ["tools/harvey-tsx src/cli/runtime-feed-staleness.ts"]],
-  // Every check runs even after an earlier one fails; a stale verdict (1) outranks could-not-check (127) (#1524).
-  ["schedule:freshness", [
-    "osv=0",
-    "runtime=0",
-    "tools/harvey-tsx src/cli/osv-staleness.ts 2>&1 | tee osv-staleness.log || osv=$?",
-    "tools/harvey-tsx src/cli/runtime-feed-staleness.ts 2>&1 | tee runtime-feed-staleness.log || runtime=$?",
-    'if [ "$osv" -eq 1 ] || [ "$runtime" -eq 1 ]; then status=1; elif [ "$osv" -ne 0 ]; then status=$osv; else status=$runtime; fi',
-    'exit "$status"',
-  ]],
   // GitLab #1036: live osv-scanner against the dry-run's pinned snapshot; the receipt is the measurement.
   ["schedule:dry-run-advisory", [
     "source ci/gitlab/install-mechanical-binaries.sh",
     'tools/harvey-tsx src/cli/dry-run.ts --target targets/calibration --out "$CI_PROJECT_DIR/.dry-run-advisory/live-family" --observe-live-osv "$CI_PROJECT_DIR/.dry-run-advisory/observation.json"',
   ]],
-  // GitLab #1121: the full light collection under coverage, its receipt and ratchet, and two seeded
-  // controls that must fail on the file they seeded (exit 1), never for an unrelated reason (exit 3).
-  ["schedule:coverage-light", [
-    "source ci/gitlab/independent-gates.sh",
-    "gate coverage-run pnpm coverage:light",
-    "gate coverage-receipt tools/harvey-tsx src/cli/coverage-ratchet.ts receipt --consumer light",
-    "gate coverage-ratchet tools/harvey-tsx src/cli/coverage-ratchet.ts check --consumer light",
-    'gate coverage-seeded-regression ci/gitlab/expect-failure.sh --exit 1 "seeded coverage threshold regression" tools/harvey-tsx src/cli/coverage-ratchet.ts check --consumer light --seed regression',
-    'gate coverage-seeded-denominator-deletion ci/gitlab/expect-failure.sh --exit 1 "seeded coverage denominator deletion" tools/harvey-tsx src/cli/coverage-ratchet.ts check --consumer light --seed denominator-deletion',
-    "if [ -f coverage/light/receipt.json ]; then cp coverage.baseline.json coverage/light/baseline.next.json; fi",
-    "if [ -f coverage/light/receipt.json ]; then tools/harvey-tsx src/cli/coverage-ratchet.ts update --consumer light --baseline coverage/light/baseline.next.json || rm -f coverage/light/baseline.next.json; fi",
-    "gates_verdict coverage-run coverage-receipt coverage-ratchet coverage-seeded-regression coverage-seeded-denominator-deletion",
-  ]],
-  // GitLab #1676: the full Semgrep corpus rebuild under the pinned engine, weekly.
-  ["schedule:semgrep-fixture-drift", [
-    "source ci/gitlab/install-mechanical-binaries.sh",
-    "pnpm semgrep-fixture-drift",
-  ]],
-  ["manual:site-smoke", ["pnpm site-smoke"]],
   ["manual:supervised-declines-selftest", ["tools/harvey-tsx src/cli/validate-supervised-declines.ts --selftest"]],
   ["security:semgrep-ast", ["source ci/gitlab/install-mechanical-binaries.sh", "semgrep scan --strict --error --sarif --output semgrep.sarif --config src/scan/rules/semgrep src site tools"]],
   ["dependency:renovate", [
@@ -342,12 +307,11 @@ const exactScripts = new Map([
   ["macos:arm64-capability-preflight", ["ci/gitlab/macos-arm64-preflight.sh"]],
   // GitLab #2456: the macOS client-code sandbox tests, which hosted Linux skips.
   ["macos:sandbox-tests", [macosInstallLine, "ci/gitlab/run-macos-sandbox-tests.sh"]],
-  ["deploy:production", ["ci/gitlab/deploy-production.sh"]],
 ]);
 // Node-image jobs keep package setup privileged but execute their entire body
 // in one nonroot shell, including inherited shell state and failure status.
 for (const [name, commands] of exactScripts) {
-  if (["ci:ready", "dependency:renovate", "macos:arm64-capability-preflight", "macos:sandbox-tests", "deploy:production"].includes(name)) continue;
+  if (["ci:ready", "dependency:renovate", "macos:arm64-capability-preflight", "macos:sandbox-tests"].includes(name)) continue;
   exactScripts.set(name, ["ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'\n" + commands.join("\n") + "\nHARVEY_CI_SCRIPT"]);
 }
 // heavy:connected installs psql as root first (apt), before its unprivileged body: the product's
@@ -358,7 +322,7 @@ function fail(message) { throw new Error(message); }
 // CLIs whose exit 127 means "could not check, not stale". pnpm 11 rewrites a script's exit 127 to 1
 // (measured 2026-10-22), so the signal survives only when the job calls the CLI directly.
 const signalling127 = ["runtime-feed-staleness", "osv-staleness"];
-const freshnessJobs = ["light:runtime-freshness", "schedule:freshness"];
+const freshnessJobs = ["light:runtime-freshness"];
 function checkNo127ThroughPnpm(config) {
   for (const job of freshnessJobs) {
     const text = JSON.stringify(config[job]?.script ?? []);
@@ -368,6 +332,16 @@ function checkNo127ThroughPnpm(config) {
   }
 }
 const same = (actual, expected) => JSON.stringify(actual) === JSON.stringify(expected);
+/** The heredoc body of the hosted daily freshness run (GitLab #2852), the command schedule:freshness ran on GitLab. */
+function hostedFreshnessBody() {
+  const workflow = parseDocument(readFileSync(".github/workflows/freshness.yml", "utf8"), { uniqueKeys: true }).toJS();
+  const steps = (workflow.jobs?.freshness?.steps ?? []).filter((step) => typeof step.run === "string");
+  if (steps.length !== 1) fail(".github/workflows/freshness.yml must have exactly one run step in its freshness job");
+  const body = /<<'HARVEY_CI_SCRIPT'\n([\s\S]*?)\nHARVEY_CI_SCRIPT/.exec(steps[0].run);
+  if (!body) fail(".github/workflows/freshness.yml: the freshness step is not a HARVEY_CI_SCRIPT heredoc");
+  return body[1];
+}
+
 function validate(config, map, sourceWorkflows) {
   if (map.source.commit !== frozenCommit) fail("migration map is not bound to the frozen source commit");
   const rows = map.workflows;
@@ -379,7 +353,11 @@ function validate(config, map, sourceWorkflows) {
     if (!row.reason || !row.falsifier) fail(`missing reason or falsifier for ${row.source}`);
     if (row.status === "blocked" && row.replacementJobs.length !== 0) fail(`blocked row has replacement jobs: ${row.source}`);
     if (row.status !== "blocked" && row.replacementJobs.length === 0) fail(`non-blocked row lacks a replacement job: ${row.source}`);
-    for (const job of row.replacementJobs) if (!config[job]) fail(`${row.source} names missing GitLab job ${job}`);
+    for (const job of row.replacementJobs) {
+      // GitLab #2852: a job that moved to GitHub is named by its workflow file, which must exist on this branch.
+      if (job.startsWith(".github/workflows/")) { if (!existsSync(job)) fail(`${row.source} names missing hosted workflow ${job}`); continue; }
+      if (!config[job]) fail(`${row.source} names missing GitLab job ${job}`);
+    }
   }
   if (!Array.isArray(map.providerControls) || map.providerControls.length !== 2) fail("CodeQL and dependency-update provider controls must both be recorded");
   for (const control of map.providerControls) {
@@ -608,8 +586,8 @@ printf '%s' "\${FAKE_CURL_BODY}" > "$out"
     const trustsCache = fetchHelper.replace('if fetch_sha256_matches "$file" "$sha256"; then\n      printf \'Using the cached', 'if true; then\n      printf \'Using the cached');
     if (trustsCache === fetchHelper || fetchAsset(trustsCache, { cached: "truncated" }).content !== "truncated") fail("the planted cache-trusting fetch_asset did not keep the damaged entry; the checksum-on-cache control cannot fail");
     if (!/^source "\$\{BASH_SOURCE\[0\]%\/\*\}\/fetch-release-asset\.sh"$/m.test(installerText) || /^[^#\n]*\bcurl\b/m.test(installerText)) fail("install-mechanical-binaries.sh must take its downloads through fetch_asset and call curl nowhere itself");
-    // #1503: the scheduled freshness body runs every check, keeps both logs, and fails if any fails.
-    const freshness = /<<'HARVEY_CI_SCRIPT'\n([\s\S]*?)\nHARVEY_CI_SCRIPT/.exec(exactScripts.get("schedule:freshness")[0])[1];
+    // #1503, GitLab #2852: the daily freshness body (now .github/workflows/freshness.yml) runs every check, keeps both logs, and fails if any fails.
+    const freshness = hostedFreshnessBody();
     const freshnessProject = (name) => {
       const project = join(root, name); mkdirSync(join(project, "tools"), { recursive: true });
       const launcher = join(project, "tools/harvey-tsx");
@@ -624,18 +602,30 @@ esac
       return project;
     };
     const runFreshness = (body, project, osv, runtime) => spawnSync("bash", ["-euo", "pipefail", "-c", body], { cwd: project, env: { ...process.env, ...baseEnv, FAKE_OSV_EXIT: osv, FAKE_RUNTIME_EXIT: runtime }, encoding: "utf8" });
-    for (const [osv, runtime, expected] of [["0", "0", 0], ["1", "0", 1], ["0", "127", 127], ["127", "0", 127], ["1", "127", 1], ["127", "1", 1]]) {
-      const project = freshnessProject(`freshness-${osv}-${runtime}`);
-      const result = runFreshness(freshness, project, osv, runtime);
-      if (result.status !== expected || !existsSync(join(project, "osv-staleness.log")) || !existsSync(join(project, "runtime-feed-staleness.log"))) fail(`freshness job body exited ${result.status} (expected ${expected}) for osv=${osv} runtime=${runtime}, or dropped a log`);
-    }
+    const freshnessProblem = (body, label) => {
+      for (const [osv, runtime, expected] of [["0", "0", 0], ["1", "0", 1], ["0", "127", 127], ["127", "0", 127], ["1", "127", 1], ["127", "1", 1]]) {
+        const project = freshnessProject(`freshness-${label}-${osv}-${runtime}`);
+        const result = runFreshness(body, project, osv, runtime);
+        if (result.status !== expected || !existsSync(join(project, "osv-staleness.log")) || !existsSync(join(project, "runtime-feed-staleness.log"))) return `freshness body exited ${result.status} (expected ${expected}) for osv=${osv} runtime=${runtime}, or dropped a log`;
+      }
+      return undefined;
+    };
+    const freshnessFault = freshnessProblem(freshness, "real");
+    if (freshnessFault) fail(freshnessFault);
     // Seam control: the same body routed through pnpm must lose the 127 (real pnpm 11 rewrites it to 1), proving the fake models it.
     const viaPnpm = freshness.replaceAll("tools/harvey-tsx src/cli/", "pnpm ").replaceAll(".ts 2>&1", " 2>&1");
     const rewritten = runFreshness(viaPnpm, freshnessProject("freshness-via-pnpm"), "0", "127");
     if (rewritten.status !== 1) fail(`fake pnpm does not model pnpm's exit 127 -> 1 rewrite (status ${rewritten.status}); the freshness 127 seam is unguarded`);
-    const marker = join(root, "provider-reached");
-    const deployEnv = { CI_COMMIT_BRANCH: "main", CI_DEFAULT_BRANCH: "main", CI_COMMIT_REF_PROTECTED: "true", CI_COMMIT_SHA: "0".repeat(40), HARVEY_DEPLOY_COMMAND: `printf reached > '${marker}'` };
-    if (run("ci/gitlab/deploy-production.sh", [], deployEnv).status === 0 || existsSync(marker)) fail("deployment reached the provider command with a mismatched checkout SHA");
+    // The three planted bodies of the retired GitLab controls must each be caught, so the check above can fail.
+    const plantedFreshness = [
+      ["freshness body stops at its first failing check", freshness.replaceAll(" || osv=$?", "").replaceAll(" || runtime=$?", "")],
+      ["freshness body lets the last failing status win over a stale verdict", freshness.replace(/if \[ "\$osv" -eq 1 \].*\n/, 'status=$runtime; [ "$status" -ne 0 ] || status=$osv\n')],
+      ["freshness body calls its 127-signalling CLIs through pnpm", viaPnpm],
+    ];
+    for (const [label, body] of plantedFreshness) {
+      if (body === freshness) fail(`the planted ${label} is identical to the shipped body; the control cannot be exercised`);
+      if (freshnessProblem(body, label.replaceAll(" ", "-")) === undefined) fail(`validator negative control did not fire: ${label}`);
+    }
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
@@ -659,8 +649,6 @@ expectRejected("comment-only command", config, map, sourceWorkflows, (c) => { c[
 expectRejected("echoed command", config, map, sourceWorkflows, (c) => { c["light:verify"].script = ["true", "echo pnpm verify"]; });
 expectRejected("failure swallowed", config, map, sourceWorkflows, (c) => { c["light:verify"].script = ["pnpm verify || true"]; });
 expectRejected("automatic rules shadowed", config, map, sourceWorkflows, (c) => { c[".automatic"].rules.unshift({ when: "never" }); });
-expectRejected("deploy rule tautology", config, map, sourceWorkflows, (c) => { c["deploy:production"].rules[0].if = `$CI_COMMIT_BRANCH == $CI_COMMIT_BRANCH || (${c["deploy:production"].rules[0].if})`; });
-expectRejected("deploy moved before acceptance", config, map, sourceWorkflows, (c) => { c["deploy:production"].stage = "validate"; });
 expectRejected("required job disabled", config, map, sourceWorkflows, (c) => { c["light:verify"].rules = [{ if: '$CI_PIPELINE_SOURCE == "merge_request_event"', when: "never" }]; });
 // GitLab #1105: the light suite reads .gitlab-ci.yml and ci/gitlab/** (14 test files, MEASURED
 // 2026-10-27), so a path filter on it would let a CI-only diff merge with those tests never run.
@@ -669,7 +657,6 @@ expectRejected("required job allowed to fail", config, map, sourceWorkflows, (c)
 expectRejected("controlled job allowed to fail", config, map, sourceWorkflows, (c) => { c["heavy:cli"].allow_failure = true; });
 expectRejected("heavy job stops executing tests", config, map, sourceWorkflows, (c) => { c["heavy:cli"].script[1] = 'pnpm exec tsx src/cli/heavy-shard.ts --shard "$SHARD" --of 5'; });
 expectRejected("source-match consumer removed", config, map, sourceWorkflows, (c) => { c["heavy:calibration-and-recall"].script.pop(); });
-expectRejected("deploy bypasses acceptance", config, map, sourceWorkflows, (c) => { c["deploy:production"].needs = []; });
 expectRejected("any schedule admitted", config, map, sourceWorkflows, (c) => { c.workflow.rules[0].if = '$CI_PIPELINE_SOURCE == "schedule"'; });
 // GitLab #1740: a scheduled or API pipeline waiting for the runner must survive the next push to main.
 expectRejected("schedule auto-cancel exemption removed", config, map, sourceWorkflows, (c) => { delete c.workflow.rules[3].auto_cancel; });
@@ -677,12 +664,8 @@ expectRejected("api auto-cancel exemption removed", config, map, sourceWorkflows
 expectRejected("scheduled pipeline runs the required gates", config, map, sourceWorkflows, (c) => { c[".automatic"].rules.shift(); });
 expectRejected("scheduled Renovate leaves the protected default branch", config, map, sourceWorkflows, (c) => { c["dependency:renovate"].rules[1].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "dependencies"'; });
 expectRejected("provider control disappears", config, map, sourceWorkflows, (_c, m) => { m.providerControls.pop(); });
-// #1503: the daily freshness schedule and the merge-request-only runtime table gate.
-expectRejected("freshness job runs from any schedule kind", config, map, sourceWorkflows, (c) => { c["schedule:freshness"].rules[0].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; });
-expectRejected("freshness job stops at its first failing check", config, map, sourceWorkflows, (c) => { c["schedule:freshness"].script = [c["schedule:freshness"].script[0].replaceAll(" || osv=$?", "").replaceAll(" || runtime=$?", "")]; });
-expectRejected("freshness job lets the last failing status win over a stale verdict", config, map, sourceWorkflows, (c) => { c["schedule:freshness"].script = [c["schedule:freshness"].script[0].replace(/if \[ "\$osv" -eq 1 \].*\n/, 'status=$runtime; [ "$status" -ne 0 ] || status=$osv\n')]; });
+// #1503: the merge-request-only runtime table gate. The daily freshness run moved to GitHub (GitLab #2852) and its body is held by hostedFreshnessBody.
 expectRejected("runtime table gate calls its 127-signalling CLI through pnpm", config, map, sourceWorkflows, (c) => { c["light:runtime-freshness"].script = [c["light:runtime-freshness"].script[0].replace("tools/harvey-tsx src/cli/runtime-feed-staleness.ts", "pnpm runtime-feed-staleness")]; });
-expectRejected("freshness job calls osv-staleness through pnpm", config, map, sourceWorkflows, (c) => { c["schedule:freshness"].script = [c["schedule:freshness"].script[0].replace("tools/harvey-tsx src/cli/osv-staleness.ts", "pnpm osv-staleness")]; });
 expectRejected("runtime table gate blocks every merge request", config, map, sourceWorkflows, (c) => { delete c["light:runtime-freshness"].rules[0].changes; });
 expectRejected("scheduled Renovate runs on the freshness schedule", config, map, sourceWorkflows, (c) => { c["dependency:renovate"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && $CI_PIPELINE_SOURCE == "schedule"'; });
 // GitLab #1036: the live-OSV measurement rides the freshness schedule on main only, never a merge request, and must observe live.
@@ -723,19 +706,11 @@ expectRejected("render-fidelity runs from any schedule kind", config, map, sourc
 expectRejected("render-fidelity schedule leaves the default branch", config, map, sourceWorkflows, (c) => { c["heavy:render-fidelity"].rules[1].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "heavy"'; });
 expectRejected("heavy schedule never reaches render-fidelity", config, map, sourceWorkflows, (c) => { c["heavy:render-fidelity"].rules.pop(); });
 expectRejected("render-fidelity blocks merge requests", config, map, sourceWorkflows, (c) => { c["heavy:render-fidelity"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); });
-// GitLab #1121: the coverage ratchet rides the light schedule on main only, never a merge request, and keeps its artifacts.
-expectRejected("coverage ratchet runs from any schedule kind", config, map, sourceWorkflows, (c) => { c["schedule:coverage-light"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; });
-expectRejected("coverage ratchet blocks merge requests", config, map, sourceWorkflows, (c) => { c["schedule:coverage-light"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); });
-expectRejected("coverage ratchet drops its browsable report", config, map, sourceWorkflows, (c) => { c["schedule:coverage-light"].artifacts.paths = ["coverage/light/receipt.json"]; });
 // GitLab #1867: the real-framework journey cases ride the nightly heavy schedule on main only, never a merge request, and run the lane.
 expectRejected("journey-runners runs from any schedule kind", config, map, sourceWorkflows, (c) => { c["heavy:journey-runners"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; });
 expectRejected("journey-runners blocks merge requests", config, map, sourceWorkflows, (c) => { c["heavy:journey-runners"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); });
 expectRejected("journey-runners stops running the lane", config, map, sourceWorkflows, (c) => { c["heavy:journey-runners"].script = [c["heavy:journey-runners"].script[0].replace(" pnpm test:journey-runners", " pnpm test:journey-browser")]; });
 expectRejected("journey-runners loses its browser libraries", config, map, sourceWorkflows, (c) => { c["heavy:journey-runners"].before_script.pop(); });
-// GitLab #1676: the Semgrep corpus drift rebuild rides the light schedule on main only, never a merge request, and runs the drift check.
-expectRejected("semgrep fixture drift runs from any schedule kind", config, map, sourceWorkflows, (c) => { c["schedule:semgrep-fixture-drift"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; });
-expectRejected("semgrep fixture drift blocks merge requests", config, map, sourceWorkflows, (c) => { c["schedule:semgrep-fixture-drift"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); });
-expectRejected("semgrep fixture drift stops running the drift check", config, map, sourceWorkflows, (c) => { c["schedule:semgrep-fixture-drift"].script = [c["schedule:semgrep-fixture-drift"].script[0].replace(/^pnpm semgrep-fixture-drift\n/m, "")]; });
 // GitLab #2375: a merge request's full pipeline waits for the blocking manual ci:ready, so cheap jobs alone never read `success`.
 for (const job of ["light:verify", "light:delivery", "light:site-build"]) {
   expectRejected(`${job} starts on every merge-request push again`, config, map, sourceWorkflows, (c) => { c[job].needs = []; });
@@ -757,7 +732,7 @@ expectRejected("push digest stops running its script", config, map, sourceWorkfl
 expectRejected("light:verify loses its resource group", config, map, sourceWorkflows, (c) => { delete c["light:verify"].resource_group; });
 // GitLab #1042: every job with independent gates keeps the `gate <id>` wrapper on each of them and
 // the verdict that claims them; stripping the wrappers restores the first-failure masking shape.
-for (const job of ["ci:migration-contract", "light:delivery", "policy:disclosure-and-conditional-scans", "heavy:conservation", "manual:semantic-freshness", "heavy:render-fidelity", "schedule:coverage-light"]) {
+for (const job of ["ci:migration-contract", "light:delivery", "policy:disclosure-and-conditional-scans", "heavy:conservation", "heavy:render-fidelity"]) {
   expectRejected(`${job} stops at its first failing gate`, config, map, sourceWorkflows, (c) => { c[job].script = [c[job].script[0].replace(/^gate [a-z0-9-]+ /gm, "").replace(/^gates_verdict .*\n/m, "").replace(/^source ci\/gitlab\/independent-gates\.sh\n/m, "")]; });
 }
 // GitLab #2456: the script is checked as text, in the green direction and with each guarantee removed.

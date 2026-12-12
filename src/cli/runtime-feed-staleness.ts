@@ -2,8 +2,8 @@
 //
 // Fails when the runtime advisory table in src/scan/runtime-version.ts is older than its window or
 // disagrees with the Node.js and PHP release feeds (src/scan/runtime-feeds.ts says which facts and
-// which feeds). Network-bound by design, so it is NOT in `pnpm verify`: the daily schedule:freshness
-// job runs it, and light:runtime-freshness runs it on a merge request that touches the table or this
+// which feeds). Network-bound by design, so it is NOT in `pnpm verify`: the daily freshness
+// workflow (.github/workflows/freshness.yml, GitLab #2852) runs it, and light:runtime-freshness runs it on a merge request that touches the table or this
 // check. Exit codes: 1 stale or drifted (each runtime/line printed with the table's and the feed's
 // values); 127 a feed could not be read and nothing else failed (unverifiable is not stale); 0 clean.
 import "./sync-stdio.js";

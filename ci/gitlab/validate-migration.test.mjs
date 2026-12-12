@@ -99,7 +99,7 @@ test("real validator CLI accepts the reviewed pipeline and runs its existing con
   const result = await check(original);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /20 workflows \(5 translated, 5 partial, 10 blocked\)/);
-  assert.match(result.stdout, /214 configuration and 22 functional negative\/positive controls passed/);
+  assert.match(result.stdout, /199 configuration and 22 functional negative\/positive controls passed/);
   assert.match(result.stdout, /[1-9][0-9]* effective event\/path scenarios checked/);
   // GitLab #1105: the no-op disclosure names every path-filtered job and says light:verify is not one.
   assert.match(result.stdout, /Path-filtered automatic jobs \(GitLab #1105\).*light:site-build \[.*light:runtime-freshness \[.*light:verify and every other automatic job run on every merge-request and default-branch pipeline/);
@@ -182,15 +182,12 @@ mutation("unexamined conditional needs", (c) => { c["light:site-build"].rules[1]
 mutation("unexamined exists condition", (c) => { c["light:site-build"].rules[1].exists = ["nonexistent"]; }, /unsupported key exists/);
 mutation("unexamined compare_to changes condition", (c) => { c["light:site-build"].rules[1].changes = { paths: ["site/**/*"], compare_to: "$CI_COMMIT_SHA" }; }, /unreviewed change paths/);
 mutation("dependency stages reversed", (c) => { c.stages.reverse(); }, /stage order/);
-mutation("acceptance gate placed after deployment", (c) => { c["light:verify"].stage = "deploy"; }, /light:verify.stage/);
+mutation("acceptance gate moved to the last stage", (c) => { c["light:verify"].stage = "campaign"; }, /light:verify.stage/);
 for (const job of ["light:verify", "light:delivery", "policy:disclosure-and-conditional-scans", "light:site-build"]) {
   mutation(`${job} waits on the validate stage again`, (c) => { delete c[job].needs; }, new RegExp(`${job}.needs`));
 }
 mutation("validate-stage job given needs it should not carry", (c) => { c["ci:migration-contract"].needs = []; }, /ci:migration-contract.needs/);
 mutation("test-stage job needs the validate stage explicitly", (c) => { c["light:verify"].needs = ["ci:migration-contract"]; }, /light:verify.needs/);
-mutation("deployment drops prerequisite needs", (c) => { c["deploy:production"].needs = []; }, /deploy:production.needs/);
-mutation("unconditional prerequisite optionalized", (c) => { c["deploy:production"].needs[0].optional = true; }, /deploy:production.needs/);
-mutation("site dependency dropped", (c) => { c["deploy:production"].needs.pop(); }, /deploy:production.needs/);
 mutation("matrix silently loses a heavy shard", (c) => { c["heavy:cli"].parallel.matrix[0].SHARD.pop(); }, /heavy:cli.parallel/);
 mutation("unreviewed runtime environment", (c) => { c.default.image = { name: c.default.image, entrypoint: ["sh", "-c", "exit 0"] }; }, /image/);
 mutation("global environment disables execution", (c) => { c.variables.NODE_OPTIONS = "--import=./skip.mjs"; }, /global variables/);
@@ -200,7 +197,7 @@ mutation("external include can rewrite effective jobs", (c) => { c.include = [{ 
 mutation("unreviewed destination job", (c) => { c["alternate:deploy"] = { script: ["true"], rules: [{ when: "manual" }] }; }, /destination job population/);
 mutation("default inheritance omitted", (c) => { c["light:verify"].inherit = { default: false }; }, /light:verify.image/);
 // GitLab #1809: every job that sources the mechanical-binaries installer carries the download cache.
-for (const job of ["security:semgrep-ast", "heavy:cli", "heavy:calibration-and-recall", "heavy:conservation", "heavy:render-fidelity", "heavy:dry-run-drift", "schedule:dry-run-advisory", "schedule:semgrep-fixture-drift"]) {
+for (const job of ["security:semgrep-ast", "heavy:cli", "heavy:calibration-and-recall", "heavy:conservation", "heavy:render-fidelity", "heavy:dry-run-drift", "schedule:dry-run-advisory"]) {
   mutation(`${job} loses the mechanical-binaries download cache`, (c) => { c[job].extends = ".manual-controlled-compute"; }, new RegExp(`${job}.cache`));
 }
 mutation("download cache keyed on something other than the pinned installer files", (c) => { c[".mechanical-binaries-cache"].cache[1].key = "mechanical-binaries"; }, /security:semgrep-ast.cache differs/);
@@ -214,8 +211,7 @@ mutation("light:verify swallows verify's exit status", (c) => { c["light:verify"
 mutation("light:verify drops the memory readout", (c) => { c["light:verify"].script[0] = c["light:verify"].script[0].replace(/ci\/gitlab\/cgroup-memory-readout\.sh report [^\n]*\n/, ""); }, /light:verify.script/);
 mutation("circular inheritance", (c) => { c[".automatic"].extends = ".loop"; c[".loop"] = { extends: ".automatic" }; }, /invalid extends chain/);
 mutation("unknown inheritance target", (c) => { c["light:verify"].extends = ".missing"; }, /unknown extends target/);
-mutation("outside-rules manual deployment implicitly allows failure", (c) => { c["deploy:production"].when = "manual"; delete c["deploy:production"].rules[0].when; delete c["deploy:production"].rules[0].allow_failure; }, /deploy:production first-match/);
-// #1503: the daily freshness schedule and the merge-request-only runtime table gate (ruling (c)).
+// #1503: the merge-request-only runtime table gate (ruling (c)); the daily freshness run moved to GitHub (GitLab #2852).
 mutation("any schedule admitted alongside freshness", (c) => { c.workflow.rules[1].if = '$CI_PIPELINE_SOURCE == "schedule"'; }, /workflow rules must exactly preserve/);
 // GitLab #1740: auto-cancel is read per source, so the effective-pipeline scenarios (not only the ordered rule list) must catch each of these.
 mutation("schedule pipelines lose the auto-cancel exemption (#1740)", (c) => { for (const rule of c.workflow.rules) if (rule.if?.includes('"schedule"')) delete rule.auto_cancel; }, /workflow rules must exactly preserve|auto-cancel/);
@@ -223,15 +219,7 @@ mutation("api pipelines lose the auto-cancel exemption (#1740)", (c) => { delete
 mutation("api rule moved behind the default-branch rule (#1740)", (c) => { const [api] = c.workflow.rules.splice(7, 1); c.workflow.rules.splice(9, 0, api); }, /workflow rules must exactly preserve|auto-cancel/);
 mutation("merge-request pipelines stop auto-cancelling (#1740)", (c) => { c.workflow.rules[8].auto_cancel = { on_new_commit: "none" }; }, /workflow rules must exactly preserve|auto-cancel/);
 mutation("auto-cancel weakened to interruptible-only (#1740)", (c) => { c.workflow.rules[0].auto_cancel = { on_new_commit: "interruptible" }; }, /workflow rules must exactly preserve|auto-cancel/);
-mutation("freshness job runs on merge requests", (c) => { c["schedule:freshness"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); }, /schedule:freshness first-match/);
-mutation("freshness job leaves the default branch", (c) => { c["schedule:freshness"].rules[0].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "freshness"'; }, /schedule:freshness first-match/);
-mutation("freshness job drops the runtime feed check", (c) => { c["schedule:freshness"].script = [c["schedule:freshness"].script[0].replace(/^tools\/harvey-tsx src\/cli\/runtime-feed-staleness\.ts.*\n/m, "")]; }, /schedule:freshness.script/);
 mutation("runtime table gate calls its 127-signalling CLI through pnpm", (c) => { c["light:runtime-freshness"].script = [c["light:runtime-freshness"].script[0].replace("tools/harvey-tsx src/cli/runtime-feed-staleness.ts", "pnpm runtime-feed-staleness")]; }, /light:runtime-freshness invokes runtime-feed-staleness through pnpm/);
-mutation("freshness job calls runtime-feed-staleness through pnpm", (c) => { c["schedule:freshness"].script = [c["schedule:freshness"].script[0].replace("tools/harvey-tsx src/cli/runtime-feed-staleness.ts", "pnpm runtime-feed-staleness")]; }, /schedule:freshness invokes runtime-feed-staleness through pnpm/);
-mutation("freshness job calls osv-staleness through pnpm", (c) => { c["schedule:freshness"].script = [c["schedule:freshness"].script[0].replace("tools/harvey-tsx src/cli/osv-staleness.ts", "pnpm osv-staleness")]; }, /schedule:freshness invokes osv-staleness through pnpm/);
-mutation("freshness job calls a 127 CLI through pnpm exec tsx", (c) => { c["schedule:freshness"].script = [c["schedule:freshness"].script[0].replace("tools/harvey-tsx src/cli/osv-staleness.ts", "pnpm exec tsx src/cli/osv-staleness.ts")]; }, /schedule:freshness invokes osv-staleness through pnpm/);
-mutation("freshness job allowed to fail", (c) => { c["schedule:freshness"].allow_failure = true; }, /schedule:freshness must block every failure/);
-mutation("freshness logs not retained", (c) => { c["schedule:freshness"].artifacts.paths.pop(); }, /schedule:freshness.artifacts/);
 mutation("runtime table gate loses its table path", (c) => { c["light:runtime-freshness"].rules[0].changes.shift(); }, /light:runtime-freshness change domains/);
 mutation("runtime table gate runs on default-branch pushes", (c) => { c["light:runtime-freshness"].rules.push({ if: "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH" }); }, /light:runtime-freshness first-match/);
 mutation("runtime table gate allowed to fail", (c) => { c["light:runtime-freshness"].rules[0].allow_failure = true; }, /rule must block every failure/);
@@ -282,11 +270,6 @@ mutation("journey-runners allowed to fail (#1867)", (c) => { c["heavy:journey-ru
 mutation("journey-runners stops running the lane (#1867)", (c) => { c["heavy:journey-runners"].script = [c["heavy:journey-runners"].script[0].replace(" pnpm test:journey-runners", " pnpm test:journey-browser")]; }, /heavy:journey-runners.script/);
 mutation("journey-runners loses its browser libraries (#1867)", (c) => { c["heavy:journey-runners"].before_script.pop(); }, /heavy:journey-runners.before_script/);
 mutation("journey-runners loses its download cache (#1867)", (c) => { c["heavy:journey-runners"].cache.pop(); }, /heavy:journey-runners.cache/);
-// GitLab #1676: the pinned Semgrep corpus rebuild rides the weekly light schedule on main only and must run the drift check.
-mutation("semgrep fixture drift runs from any schedule kind (#1676)", (c) => { c["schedule:semgrep-fixture-drift"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; }, /schedule:semgrep-fixture-drift first-match/);
-mutation("semgrep fixture drift runs on merge requests (#1676)", (c) => { c["schedule:semgrep-fixture-drift"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); }, /schedule:semgrep-fixture-drift first-match/);
-mutation("semgrep fixture drift allowed to fail (#1676)", (c) => { c["schedule:semgrep-fixture-drift"].allow_failure = true; }, /schedule:semgrep-fixture-drift must block every failure/);
-mutation("semgrep fixture drift stops running the drift check (#1676)", (c) => { c["schedule:semgrep-fixture-drift"].script = [c["schedule:semgrep-fixture-drift"].script[0].replace(/^pnpm semgrep-fixture-drift\n/m, "")]; }, /schedule:semgrep-fixture-drift.script/);
 // GitLab #1796: a negative control pins its exit, so a typo'd seed flag (exit 2) cannot read as "fired".
 mutation("disclosure-venue negative control stops pinning its exit (#1796)", (c) => { c["policy:disclosure-and-conditional-scans"].script = [c["policy:disclosure-and-conditional-scans"].script[0].replace("expect-failure.sh --exit 1 ", "expect-failure.sh ")]; }, /policy:disclosure-and-conditional-scans.script/);
 mutation("render-fidelity negative control stops pinning its exit (#1796)", (c) => { c["heavy:render-fidelity"].script = [c["heavy:render-fidelity"].script[0].replace("expect-failure.sh --exit 1 ", "expect-failure.sh ")]; }, /heavy:render-fidelity.script/);
@@ -303,7 +286,7 @@ mutation("render-fidelity allowed to fail (#1041)", (c) => { c["heavy:render-fid
 mutation("render-fidelity scores a fixture instead of the assembled deliverable (#1041)", (c) => { c["heavy:render-fidelity"].script = [c["heavy:render-fidelity"].script[0].replace(/^tools\/harvey-tsx src\/cli\/run-audit\.ts.*\n/m, "")]; }, /heavy:render-fidelity.script/);
 
 // GitLab #1042: a job with independent gates must keep `gate <id>` on each and claim them all.
-for (const job of ["ci:migration-contract", "light:delivery", "policy:disclosure-and-conditional-scans", "heavy:conservation", "manual:semantic-freshness", "heavy:render-fidelity"]) {
+for (const job of ["ci:migration-contract", "light:delivery", "policy:disclosure-and-conditional-scans", "heavy:conservation", "heavy:render-fidelity"]) {
   mutation(`${job} stops at its first failing gate (#1042)`, (c) => { c[job].script = [c[job].script[0].replace(/^gate [a-z0-9-]+ /gm, "")]; }, new RegExp(`${job}.script`));
   mutation(`${job} drops the verdict that claims its gates (#1042)`, (c) => { c[job].script = [c[job].script[0].replace(/^gates_verdict .*\n/m, "")]; }, new RegExp(`${job}.script`));
 }
