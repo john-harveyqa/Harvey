@@ -233,6 +233,32 @@ for (let i = 0; i < 20000; i++) {
   });
 });
 
+// A directory the run cannot remove must not end in exit 0: the scores are still written and printed, the directory is named, and the status is 1.
+// A read-only directory holding a file is the deterministic case (macOS answers ENOTEMPTY, Linux as a non-root user EACCES); root removes it, so the row skips there.
+describe("review-replay --execute when a work directory is left behind (GitLab #2842)", () => {
+  const left = join(scratch, "left");
+  const lockedFile = join(left, "locked.txt");
+  const workFile2 = join(left, "work.txt");
+  afterAll(() => {
+    try { chmodSync(readFileSync(lockedFile, "utf8"), 0o755); } catch { /* not recorded */ }
+    try { rmSync(readFileSync(workFile2, "utf8"), { recursive: true, force: true }); } catch { /* not recorded */ }
+  });
+
+  it.skipIf(process.getuid?.() === 0)("prints the score, names the directory left behind, and exits 1", async () => {
+    const leftBin = join(left, "bin");
+    mkdirSync(leftBin, { recursive: true });
+    writeFileSync(join(leftBin, "claude"), `#!/bin/sh\ncase_dir=$(cd .. && pwd -P)\nmkdir "$case_dir/locked"\necho x > "$case_dir/locked/f"\nchmod 555 "$case_dir/locked"\necho "$case_dir/locked" > "${lockedFile}"\n(cd ../.. && pwd -P) > "${workFile2}"\ncat "${answer}"\n`);
+    chmodSync(join(leftBin, "claude"), 0o755);
+    const leftOut = join(left, "out");
+    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", leftOut, "--timeout-min", "1"], leftBin);
+    expect(r.stdout).toContain("neg-1560-eperm-cleanup defect negative: CLEAN");
+    expect(readFileSync(join(leftOut, "neg-1560-eperm-cleanup.score.json"), "utf8")).toContain('"outcome": "clean"');
+    expect(readFileSync(join(leftOut, "summary.json"), "utf8")).toContain("neg-1560-eperm-cleanup");
+    expect(r.stderr).toMatch(/directories left behind \(not removed\): .*harvey-review-replay-/);
+    expect(r.code).toBe(1);
+  });
+});
+
 describe("review-replay --escapes against GitLab's rate limit (GitLab #2004)", () => {
   it("backs off and retries on HTTP 429 instead of ending with 'could not read GitLab'", async () => {
     const r = await run(["--escapes", "--since", "2026-11-19T00:00:00Z"]);

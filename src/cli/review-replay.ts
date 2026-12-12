@@ -24,7 +24,8 @@ import "./sync-stdio.js";
 // commands the run tried (GitLab #2004; see replayEnv for what stays open).
 //
 // Exit: 0 every selected case ran and was scored (the score itself is a measurement, not a gate);
-// 1 a case could not run or produced no verdict, or --escapes found an escape with no case;
+// 1 a case could not run or produced no verdict, a work directory was left behind (the scores are still
+// written and printed, and the directories left behind are named), or --escapes found an escape with no case;
 // 2 bad flags or an invalid case set.
 import { spawn, spawnSync, execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -123,7 +124,7 @@ function runReviewer(args: string[], cwd: string, timeoutMs: number, glabConfigD
     for (const [s, h] of handlers) process.on(s, h);
     const settle = (): Promise<unknown> => { clearTimeout(timer); for (const [s, h] of handlers) process.off(s, h); return end("SIGKILL"); };
     child.once("error", (e) => { void settle(); fail(e); });
-    // The group is signalled before the caller removes the directory the reviewer worked in (GitLab#2842).
+    // The SIGKILL goes out as before; waiting for it only lets signalOwnedGroup's bounded EPERM settle finish before the result is returned.
     child.once("close", (status) => { void settle().then(() => done({ stdout, stderr, status, timedOut })); });
   });
 }
@@ -192,8 +193,13 @@ async function execute(c: ReplayCase, work: string, out: string, timeoutMs: numb
 
 /** Remove a directory the reviewer worked in (GitLab#2842): a non-empty one is retried, and a failure is printed and not thrown, so the error that ended the run stays the one reported. */
 function removeTree(path: string): void {
-  try { rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch (e) { console.error(`could not remove ${path}: ${e instanceof Error ? e.message : String(e)}`); }
+  try { rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch (e) {
+    leftBehind.push(path);
+    console.error(`could not remove ${path}: ${e instanceof Error ? e.message : String(e)}`);
+  }
 }
+/** Directories removeTree failed to remove: the run ends with exit 1 and names them. */
+const leftBehind: string[] = [];
 
 const originOf = (t: { mr: number | null; pr: number | null }): string => (t.mr === null ? `PR #${t.pr}` : `!${t.mr}`);
 
@@ -266,7 +272,8 @@ if (process.argv.includes("--execute")) {
   writeScore(join(out, "summary.json"), rows);
   printScores(rows);
   console.log(`transcripts and scores: ${out}`);
-  process.exit(stopRequested || rows.some((r) => r.score.outcome === "error") ? 1 : 0);
+  if (leftBehind.length) console.error(`directories left behind (not removed): ${leftBehind.join(", ")}`);
+  process.exit(stopRequested || leftBehind.length || rows.some((r) => r.score.outcome === "error") ? 1 : 0);
 }
 
 if (process.argv.includes("--json")) console.log(JSON.stringify(selected, null, 2));
