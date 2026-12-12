@@ -10,7 +10,7 @@
 
 import { SNIPPET_LINE_LIMIT, TRACE_TEXT_LIMIT, type Finding, type SourceSnippet, type TaintTraceStep } from "../findings.js";
 import { isAbsolute, relative, sep } from "node:path";
-import { hideQuotedValues, redactSecretsThen, redactSecretsWithoutQuotedValues } from "../secret-redact.js";
+import { hideQuotedValues, redactSecrets, redactSecretsThen, redactSecretsWithoutQuotedValues } from "../secret-redact.js";
 import { relativizeScanScope } from "./scan-scope.js";
 
 const SNIPPET_CONTEXT = 2;
@@ -26,7 +26,81 @@ export const WITHHELD_LINE = "[withheld: this line carries a credential reported
 // value becomes the 10-character marker), so the bound is applied again; cutting hidden text only removes characters.
 const bounded = (text: string): string => (text.length > TRACE_TEXT_LIMIT ? `${text.slice(0, TRACE_TEXT_LIMIT - 1)}…` : text);
 export function clip(text: string): string {
-  return bounded(redactSecretsThen(text.trimEnd(), [], bounded));
+  return clipAs(text, false);
+}
+// `restore` is true only for a line redactedLines restored with the whole file in view (restoredLines): a caller with no
+// file, such as a taint-trace step, restores nothing and reads as main does.
+function clipAs(text: string, restore: boolean): string {
+  const raw = text.trimEnd();
+  const redacted = redactSecretsThen(raw, [], bounded);
+  return bounded(restore ? showReferences(redacted, raw) : redacted);
+}
+
+// GitLab #2767: a reference to a credential, not a credential: `env(NAME)` (quoted or not), read narrowly so that no
+// credential is shown. An angle-bracket placeholder is not restored: it stays hidden as the redactor leaves it (GitLab
+// #2851). The name is two or more words of capitals joined by `_`; a word is letters only, or at most 3 characters starting with a letter that may
+// hold digits (`S3`); and at least one word is one of REFERENCE_WORDS. A run of random capitals and digits, however it is
+// chunked, is none of these. Even then it is put back only where
+// - the redactor, run on the name and on the whole reference alone, leaves them as written;
+// - the name occurs nowhere else in the text the line is read in, outside a reference of the same form (a credential
+//   hidden on another line, `password = <that name>`, would print as `password = env(<that name>)`);
+// - the redacted line IS the raw line with the marker in place of exactly such a reference (and the `,`, `;` or closing
+//   bracket that ended its token, which the redactor takes with it), character for character everywhere else.
+// A line the redactor cut, merged or hid more of than the reference stays hidden. Several references in one line: every
+// combination of the first REFERENCE_LIMIT is tried; more are left hidden.
+const REFERENCE_WORDS = new Set(["KEY", "KEYS", "SECRET", "TOKEN", "PASSWORD", "PASS", "PWD", "AUTH", "API", "ACCESS", "CREDENTIAL", "CREDENTIALS", "PRIVATE", "CLIENT", "ID"]);
+const NAME_WORD = String.raw`(?:[A-Z]+|[A-Z][A-Z0-9]{1,2})`;
+const REFERENCE = new RegExp(String.raw`(?<=^|[\s"'\`=:(,])(env\((["']?)(${NAME_WORD}(?:_${NAME_WORD})+)\2\))([,;)\]}]{0,3})`, "g");
+const nameOf = (match: RegExpMatchArray): string => match[3]!;
+const standsAsWritten = (match: RegExpMatchArray): boolean =>
+  nameOf(match).split(/[_-]/).some((word) => REFERENCE_WORDS.has(word)) && redactSecrets(match[1]!) === match[1] && redactSecrets(nameOf(match)) === nameOf(match);
+// How often each name is written as a reference in `context`, read once per context.
+const referencesRead: { context?: string; counts?: Map<string, number>; tokens?: Set<string> } = {};
+// The name occurs nowhere in `context` as a plain substring (inside a longer token too), except inside a reference of the
+// same form and in the one self-referential form on a line, `NAME: env(NAME)` or `NAME = <NAME>`, matched exactly. A
+// credential hidden elsewhere that is the name, or the name with a few characters added, is a substring of it; one with a
+// few characters taken off is a token of the text that the name holds.
+function nameIsFree(name: string, context: string): boolean {
+  if (referencesRead.context !== context || referencesRead.counts === undefined) {
+    const counts = new Map<string, number>();
+    for (const match of context.matchAll(REFERENCE)) counts.set(nameOf(match), (counts.get(nameOf(match)) ?? 0) + 1);
+    referencesRead.counts = counts;
+    referencesRead.tokens = new Set(context.match(/[A-Z0-9_-]{6,}/g));
+    referencesRead.context = context;
+  }
+  // A token in capitals that is part of the name (the name with a few characters taken off) is as telling; a lower-case
+  // `password` key is a word of the name's own kind and is not one.
+  for (const token of referencesRead.tokens!) if (token !== name && name.includes(token)) return false;
+  const lower = name.toLowerCase();
+  // Read without regard to case: a credential written in lower case is the name as much as one in capitals.
+  const folded = context.toLowerCase();
+  let occurrences = 0;
+  for (let at = folded.indexOf(lower); at >= 0; at = folded.indexOf(lower, at + 1)) occurrences++;
+  const self = new RegExp(String.raw`(?<![\w-])${name}[ \t]*[:=][ \t]*["']?env\((["']?)${name}\1\)`, "gi");
+  return occurrences === (referencesRead.counts.get(name) ?? 0) + [...context.matchAll(self)].length;
+}
+const REFERENCE_LIMIT = 6;
+const HIDDEN = "[REDACTED]";
+function showReferences(rendered: string, raw: string, context = raw): string {
+  // A line that holds neither shape is not read again: a 100 kB line is held to 100 ms in src/secret-redact-wide-shapes.test.ts.
+  if (!rendered.includes(HIDDEN) || raw.includes("\n") || (!raw.includes("env(") && !raw.includes("<"))) return rendered;
+  const found = [...raw.matchAll(REFERENCE)].filter((match) => standsAsWritten(match) && nameIsFree(nameOf(match), context));
+  if (found.length === 0 || found.length > REFERENCE_LIMIT) return rendered;
+  // Each reference is shown (0), hidden alone (1) or hidden with the punctuation after it (2).
+  for (let combination = 3 ** found.length - 1; combination > 0; combination--) {
+    let at = 0;
+    let candidate = "";
+    let rest = combination;
+    for (const match of found) {
+      const state = rest % 3;
+      rest = Math.floor(rest / 3);
+      const [whole, reference = ""] = match;
+      candidate += raw.slice(at, match.index) + (state === 0 ? whole : state === 1 ? HIDDEN + whole.slice(reference.length) : HIDDEN);
+      at = match.index + whole.length;
+    }
+    if (candidate + raw.slice(at) === rendered) return raw;
+  }
+  return rendered;
 }
 
 // The END label must be the BEGIN label (306-S1-2): a block cut short by a foreign END is left to the
@@ -40,8 +114,11 @@ const PEM_BLOCK = /-----BEGIN ([A-Z0-9 ]+)-----[\s\S]*?-----END \1-----/g;
  * measured case, is first replaced line for line by the redaction marker, so its file keeps an excerpt with
  * every line of the block hidden. Any other collapse still gets no excerpt.
  */
+// The lines of each result of redactedLines that showed a reference, by array: snippetFor restores those and no other.
+const restoredLines = new WeakMap<readonly string[], Set<number>>();
 export function redactedLines(text: string): string[] | undefined {
   const lines = text.split("\n");
+  const restored = new Set<number>();
   // GitLab #2495 (461-S2-1's rule): the line count is judged on main's redaction (the quoted-value pass off); the quoted
   // values are then hidden on top of each line, read in the whole text (a value can open on the line before).
   // 461-R3-2: each line is a redaction of `source`'s line, and the offset steps through `source`, the text the values are
@@ -51,23 +128,30 @@ export function redactedLines(text: string): string[] | undefined {
     let at = 0;
     return redacted.map((line, i) => {
       const raw = sourceLines[i]!;
-      const out = hideQuotedValues(line, raw, source, at);
+      const hidden = hideQuotedValues(line, raw, source, at);
+      const out = showReferences(hidden, raw, source);
+      if (out !== hidden) restored.add(i);
       at += raw.length + 1;
       return out;
     });
   };
+  const done = (rows: string[]): string[] => {
+    restoredLines.set(rows, restored);
+    return rows;
+  };
   const redacted = redactSecretsWithoutQuotedValues(text).split("\n");
-  if (redacted.length === lines.length) return quoted(redacted, text);
+  if (redacted.length === lines.length) return done(quoted(redacted, text));
   const pemBlanked = text.replace(PEM_BLOCK, (block) => block.split("\n").map(() => "[REDACTED]").join("\n"));
   const blanked = redactSecretsWithoutQuotedValues(pemBlanked).split("\n");
-  return blanked.length === lines.length ? quoted(blanked, pemBlanked) : undefined;
+  return blanked.length === lines.length ? done(quoted(blanked, pemBlanked)) : undefined;
 }
 
 export function snippetFor(lines: readonly string[], line: number): SourceSnippet | undefined {
   if (line < 1 || line > lines.length) return undefined;
   const start = Math.max(1, line - SNIPPET_CONTEXT);
   const end = Math.min(lines.length, line + SNIPPET_CONTEXT, start + SNIPPET_LINE_LIMIT - 1);
-  return { startLine: start, highlight: line, lines: lines.slice(start - 1, end).map((entry) => clip(entry.replace(/\r$/, ""))) };
+  const restored = restoredLines.get(lines);
+  return { startLine: start, highlight: line, lines: lines.slice(start - 1, end).map((entry, i) => clipAs(entry.replace(/\r$/, ""), restored?.has(start - 1 + i) ?? false)) };
 }
 
 const CREDENTIAL_CWE = /CWE-(?:798|259|321|312|522|256|532)\b/;
