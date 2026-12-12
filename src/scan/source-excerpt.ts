@@ -43,7 +43,8 @@ const REFERENCE = /(?<=^|[\s"'`=:(,])((?:env\((["']?)[A-Z_][A-Z0-9_]{0,63}\2\)|<
 const REFERENCE_LIMIT = 6;
 const HIDDEN = "[REDACTED]";
 function showReferences(rendered: string, raw: string): string {
-  if (!rendered.includes(HIDDEN) || raw.includes("\n")) return rendered;
+  // A line that holds neither shape is not read again: a 100 kB line is held to 100 ms in src/secret-redact-wide-shapes.test.ts.
+  if (!rendered.includes(HIDDEN) || raw.includes("\n") || (!raw.includes("env(") && !raw.includes("<"))) return rendered;
   const found = [...raw.matchAll(REFERENCE)];
   if (found.length === 0 || found.length > REFERENCE_LIMIT) return rendered;
   // Each reference is shown (0), hidden alone (1) or hidden with the punctuation after it (2).
