@@ -1492,12 +1492,13 @@ function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, 
   // expected values. Anything else, a test's identifiers and every non-test source included, is read as before.
   const data = paths.every((p) => JSON_FILE.test(p));
   const testCode = !data && paths.every((p) => CODE_PATH.test(p) && isTestSource(p));
-  const redactorSource = data ? undefined : testCode && source !== undefined ? withoutStringLiterals(file.path, source) : source;
+  // Blanking only removes text, so a source the rule does not match as written is not parsed at all.
+  const redactorSource = data ? undefined : testCode && source !== undefined && REDACTOR_DECLARATION.test(source) ? withoutStringLiterals(file.path, source) : source;
   const redactor = redactorSource === undefined ? undefined : REDACTOR_DECLARATION.exec(redactorSource);
   if (redactor) reasons.push({ kind: "redactor", path: file.path, reason: `declares the redactor \`${redactor[1] ?? redactor[2]}\`` });
   SENSITIVE_LINE.forEach(([pattern, label], i) => {
     if (i === 1 && data) return;
-    const lines = i === 1 && testCode ? file.lines.map(lineWithoutStrings) : file.lines;
+    const lines = i === 1 && testCode ? file.lines.map((l) => (pattern.test(l) ? lineWithoutStrings(l) : l)) : file.lines;
     if (lines.some((l) => pattern.test(l))) reasons.push({ kind: i === 0 ? "child-process" : "line", path: file.path, reason: `changes ${label}` });
   });
   for (const [name, module] of guardExports) {
