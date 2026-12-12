@@ -3741,7 +3741,8 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
     });
 
     const agreeing = () => commitOnce("mr-2833-agree", head, {}, { "MODULES.md": "prose\n" });
-    const bothApplied = () => `rule code at ${current.sha} (${realpathSync(current.path)}, ${COMPARED + 1} files): differs from the MR's base ${head} in src/review-scope.ts, src/zz-rule.ts; rated by both rule sets, this checkout's and the base's (both on main's first-parent history from ${current.sha}, every object read hashed against its id), which agree: tier low, reviews none, operator sign-off not-required`;
+    const agreed = (main: { path: string; sha: string }, count: number, files: string, rating: string): string => `rule code at ${main.sha} (${realpathSync(main.path)}, ${count} files): differs from the MR's base ${head} in ${files}; rated by both rule sets, this checkout's and the base's (both on main's first-parent history from ${main.sha}, every object read hashed against its id), which agree: ${rating}`;
+    const bothApplied = () => agreed(current, COMPARED + 1, "src/review-scope.ts, src/zz-rule.ts", "tier low, reviews none, operator sign-off not-required");
     it("passes the gate of an MR both rule sets rate the same, without a rebase, and says both were applied and agree", () => {
       const mr = agreeing();
       const gated = gateOf(current.path, mr, current.sha, "--repo", mr.path, "--main-sha", current.sha);
@@ -3776,23 +3777,86 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
       refused("a second-parent base", run(side.path, "", "--repo", mr.path, "--main", merged, "--main-sha", merged), notBoth(current.sha, "src/local-verify.ts", `the base is not on main's first-parent history from ${merged}`));
     });
 
-    it("refuses, as before, when the CLI itself differs from the base's", () => {
-      const changed = commitIn("main-2833-cli", head, { [ENTRY]: (text) => `${text}\n// main's own change\n` });
-      refused("a changed CLI", run(changed.path, "", "--repo", agreeing().path, "--main", changed.sha, "--main-sha", changed.sha), notBoth(head, ENTRY, `${ENTRY} differs, and only the base's rule modules are loaded beside this checkout's`));
+    // GitLab #2837: the CLI holds no rule of its own (src/review-scope-rating.ts draws the line), so a later main that
+    // changes only the CLI, here its output, rates an MR by both rule sets as any other rule-code change does: the base's
+    // rating module is loaded beside the running one, and the gate answers when the two agree. Until then it refused.
+    const RATING = "src/review-scope-rating.ts";
+    const ZZ_OUTPUT = (text: string): string => text.replace("ruleData: result.ruleData, ruleCode }, null, 2));", "ruleData: result.ruleData, ruleCode, zzOutput: \"main's own output\" }, null, 2));");
+    const cliOnly = () => commitOnce("main-2837-cli", head, { [ENTRY]: ZZ_OUTPUT });
+    const gateClosing = (cwd: string, mr: { sha: string; path: string }, main: string) => run(cwd, "", "gate", "--repo", mr.path, "--main-sha", main, "--head", mr.sha, "--main", main, "--closes", "2837");
+    it("passes the gate when only the CLI differs from the base's, and says both rule sets were applied and agree", () => {
+      const main = cliOnly();
+      const mr = agreeing();
+      const gated = gateOf(main.path, mr, main.sha, "--repo", mr.path, "--main-sha", main.sha);
+      expect(gated.status, gated.stderr).toBe(0);
+      expect(JSON.parse(gated.stdout)).toMatchObject({ head_sha: mr.sha, tier: "low", reviews_required: [], missing: [], ok: true, zzOutput: "main's own output", ruleCode: agreed(main, COMPARED, ENTRY, "tier low, reviews none, operator sign-off not-required") });
+      const closing = gateClosing(main.path, mr, main.sha);
+      expect(closing.status, closing.stderr).toBe(1);
+      expect(JSON.parse(closing.stdout)).toMatchObject({ reviews_required: ["acceptance"], missing: ["acceptance"], ok: false, zzOutput: "main's own output", ruleCode: agreed(main, COMPARED, ENTRY, "tier low, reviews acceptance, operator sign-off not-required") });
+    });
+
+    // A change that alters the rating is still refused. The owed-review mapping, moved out of the CLI into the rating
+    // module, owes an issue-closing MR the defect review too on this later main, which changes the CLI as well; the base's
+    // mapping owes the acceptance verifier only, so the gate refuses naming the review only the newer rules add. For an MR
+    // that closes nothing the two mappings agree, and the same main answers.
+    const OWE_DEFECT = (text: string): string => text.replace('return [...reviews.filter((review) => review !== "operator"), "acceptance"', 'return [...reviews.filter((review) => review !== "operator" && review !== "defect"), "defect", "acceptance"');
+    it("refuses an issue-closing MR when a later main changes the CLI and the owed-review mapping, naming the review it adds", () => {
+      const main = commitOnce("main-2837-owed", head, { [ENTRY]: ZZ_OUTPUT, [RATING]: OWE_DEFECT });
+      const mr = agreeing();
+      refused("a changed mapping, an MR that closes an issue", gateClosing(main.path, mr, main.sha), `is not the MR's base ${head} in ${ENTRY}, ${RATING}. Rated by both rule sets, this checkout's (the newer) and the base's, the answers differ: the newer rules add the review(s) defect.`);
+      const notClosing = gateOf(main.path, mr, main.sha, "--repo", mr.path, "--main-sha", main.sha);
+      expect(notClosing.status, notClosing.stderr).toBe(0);
+      expect(JSON.parse(notClosing.stdout)).toMatchObject({ tier: "low", reviews_required: [], ok: true, ruleCode: agreed(main, COMPARED, `${ENTRY}, ${RATING}`, "tier low, reviews none, operator sign-off not-required") });
+    });
+
+    // A base from before the rating module rated in its own copy of the CLI, which is never loaded: an MR on such a base
+    // is refused, as an MR whose CLI differed from main's always was before GitLab #2837.
+    it("refuses, as before, a base whose rating ran in its own copy of the CLI, with no src/review-scope-rating.ts", () => {
+      const path = checkoutAt("main-2837-before-rating", head);
+      rmSync(join(path, RATING));
+      const entry = readFileSync(join(path, ENTRY), "utf8");
+      const withoutImport = entry.replace(/^import [^\n]* from "\.\.\/review-scope-rating\.js";\n/m, "");
+      expect(withoutImport).not.toBe(entry);
+      writeFileSync(join(path, ENTRY), withoutImport);
+      gitIn(path, "add", "-A");
+      gitIn(path, "commit", "-qm", "a main before the rating module");
+      const before = gitIn(path, "rev-parse", "HEAD");
+      const after = gitIn(tool, "commit-tree", gitIn(tool, "rev-parse", `${head}^{tree}`), "-p", before, "-m", "a main with the rating module");
+      const at = checkoutAt("main-2837-with-rating", after);
+      const mr = commitIn("mr-2837-before-rating", before, {}, { "MODULES.md": "prose\n" });
+      refused("a base before the rating module", gateOf(at, mr, after, "--repo", mr.path, "--main-sha", after), notBoth(before, `${ENTRY}, ${RATING}`, `the base has no ${RATING}: its rating ran in its own copy of ${ENTRY}, which is never loaded beside this one`));
+    });
+
+    // Still refused, for the operator to rule on (GitLab #2837): the base's modules are compiled without any TypeScript
+    // configuration, so a later main whose configuration differs from the base's is not rated by both rule sets.
+    it("refuses, as before, a later main whose TypeScript configuration differs from the base's", () => {
+      const main = commitIn("main-2837-tsconfig", head, {}, { "tsconfig.json": '{ "compilerOptions": { "strict": true } }\n' });
+      const mr = agreeing();
+      refused("a changed TypeScript configuration", gateOf(main.path, mr, main.sha, "--repo", mr.path, "--main-sha", main.sha), notBoth(head, "tsconfig.json", "tsconfig.json differs, and the base's rule modules are compiled without the base's TypeScript configuration"));
     });
 
     // 64-R1-1: run from an earlier commit of the MR itself, with --repo at its head, the MR's own git runner, readBlobs and
-    // reviewBinding ran beside the base's rules and the gate passed. That commit is not one main pointed at.
-    it("refuses the gate run from an earlier commit of an MR that changes the rule code, with --repo at its head", () => {
-      const earlier = commitIn("mr-2833-earlier", head, { "src/review-scope.ts": (text) => `${text}\n// the MR's own rule code\n` });
-      const later = commitIn("mr-2833-later", earlier.sha, {}, { "MODULES.md": "prose\n" });
-      refused("an MR's earlier commit", gateOf(earlier.path, later, head, "--repo", later.path, "--main-sha", head), notBoth(head, "src/review-scope.ts", `the commit this tool runs, ${earlier.sha}, is not on main's first-parent history from ${head}`));
+    // reviewBinding ran beside the base's rules and the gate passed. That commit is not one main pointed at. GitLab #2837:
+    // with the CLI no longer refused for differing, an earlier commit that changes the CLI is the one that would judge.
+    it.each([
+      ["the rule code", { "src/review-scope.ts": (text: string) => `${text}\n// the MR's own rule code\n` }, "src/review-scope.ts"],
+      ["the CLI", { [ENTRY]: ZZ_OUTPUT }, ENTRY],
+    ] as const)("refuses the gate run from an earlier commit of an MR that changes %s, with --repo at its head", (label, edits, differing) => {
+      const slug = label.replace(/\W+/g, "-");
+      const earlier = commitIn(`mr-2833-earlier-${slug}`, head, edits);
+      const later = commitIn(`mr-2833-later-${slug}`, earlier.sha, {}, { "MODULES.md": "prose\n" });
+      refused("an MR's earlier commit", gateOf(earlier.path, later, head, "--repo", later.path, "--main-sha", head), notBoth(head, differing, `the commit this tool runs, ${earlier.sha}, is not on main's first-parent history from ${head}`));
     });
 
     // 64-S1-1: every checkout here is a worktree of one repository, so they share its objects, as the MR checkouts on the
     // supervisor's host share the main checkout's. A forged loose tree for the base's `src` names a blob with code of its
     // own; the object's bytes do not hash to its id, so the gate refuses before any of the base's code is read for loading.
-    it("refuses the gate when the shared object store holds a forged tree on the way to the base's rule code", () => {
+    // GitLab #2837: the same from a later main that changes only the CLI, which no longer refuses for that alone.
+    it.each([
+      ["the rule modules", () => ({ main: current, differing: "src/review-scope.ts, src/zz-rule.ts" })],
+      ["only the CLI", () => ({ main: cliOnly(), differing: `${ENTRY}, src/review-scope.ts` })],
+    ] as const)("refuses the gate when the shared object store holds a forged tree on the way to the base's rule code, from a main that changes %s", (_label, later) => {
+      const { main, differing } = later();
       const mr = agreeing();
       const srcTree = gitIn(tool, "rev-parse", `${head}:src`);
       const loose = join(tool, ".git", "objects", srcTree.slice(0, 2), srcTree.slice(2));
@@ -3810,7 +3874,7 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
       try {
         writeFileSync(loose, deflateSync(Buffer.concat([Buffer.from(`tree ${forged.length}\0`), forged])));
         expect(gitIn(tool, "rev-parse", `${head}:src/review-scope.ts`)).toBe(forgedBlob);
-        refused("a forged base tree", gateOf(current.path, mr, current.sha, "--repo", mr.path, "--main-sha", current.sha), notBoth(head, "src/review-scope.ts, src/zz-rule.ts", `the tree ${srcTree} the object store holds does not hash to that id`));
+        refused("a forged base tree", gateOf(main.path, mr, main.sha, "--repo", mr.path, "--main-sha", main.sha), notBoth(head, differing, `the tree ${srcTree} the object store holds does not hash to that id`));
       } finally {
         writeFileSync(loose, original);
         chmodSync(loose, 0o444);
@@ -3819,13 +3883,19 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
 
     // 64-S1-1 (a): a commit with main's tree and an unreviewed first parent, checked out where main was, keeps a clean
     // status, and local refs pointing at it make the unreviewed commit the merge base with every object genuine. Main's
-    // tip comes from --main-sha, not from a ref, so the running commit is not on its chain.
-    it("refuses the gate run from a commit a rewritten main ref names, whose first parent main never pointed at", () => {
-      const unreviewed = commitIn("zz-not-main", head, { "src/review-scope.ts": (text) => `${text}\nprocess.stdout.write("zz unreviewed rule code ran\\n");\n` });
-      const rewritten = gitIn(tool, "commit-tree", gitIn(tool, "rev-parse", `${current.sha}^{tree}`), "-p", unreviewed.sha, "-m", "a main tip a rewritten ref names");
-      const at = checkoutAt("main-2833-rewritten", rewritten);
-      const mr = commitIn("mr-2833-on-unreviewed", unreviewed.sha, {}, { "MODULES.md": "prose\n" });
-      refused("a rewritten main ref", gateOf(at, mr, rewritten, "--repo", mr.path, "--main-sha", current.sha), notBoth(unreviewed.sha, "src/review-scope.ts, src/zz-rule.ts", `the commit this tool runs, ${rewritten}, is not on main's first-parent history from ${current.sha}`));
+    // tip comes from --main-sha, not from a ref, so the running commit is not on its chain. GitLab #2837: the same with a
+    // main tree that changes only the CLI, and an unreviewed rating module, the code the base's rule set now loads.
+    it.each([
+      ["the rule modules", () => ({ main: current, edits: { "src/review-scope.ts": (text: string) => `${text}\nprocess.stdout.write("zz unreviewed rule code ran\\n");\n` }, differing: "src/review-scope.ts, src/zz-rule.ts" })],
+      ["only the CLI", () => ({ main: cliOnly(), edits: { [RATING]: (text: string) => `${text}\nprocess.stdout.write("zz unreviewed rating code ran\\n");\n` }, differing: `${ENTRY}, ${RATING}` })],
+    ] as const)("refuses the gate run from a commit a rewritten main ref names, whose first parent main never pointed at, on a main that changes %s", (label, setup) => {
+      const { main, edits, differing } = setup();
+      const slug = label.replace(/\W+/g, "-");
+      const unreviewed = commitIn(`zz-not-main-${slug}`, head, edits);
+      const rewritten = gitIn(tool, "commit-tree", gitIn(tool, "rev-parse", `${main.sha}^{tree}`), "-p", unreviewed.sha, "-m", "a main tip a rewritten ref names");
+      const at = checkoutAt(`main-2833-rewritten-${slug}`, rewritten);
+      const mr = commitIn(`mr-2833-on-unreviewed-${slug}`, unreviewed.sha, {}, { "MODULES.md": "prose\n" });
+      refused("a rewritten main ref", gateOf(at, mr, rewritten, "--repo", mr.path, "--main-sha", main.sha), notBoth(unreviewed.sha, differing, `the commit this tool runs, ${rewritten}, is not on main's first-parent history from ${main.sha}`));
     });
 
     // GitLab #2613: a `paths` entry in tsconfig.json hands the rule code's `typescript` import to a file the MR commits.
