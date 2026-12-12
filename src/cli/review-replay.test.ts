@@ -217,8 +217,7 @@ describe("review-replay --execute when the case loop fails while a child still w
 const work = path.resolve(process.argv[2], "..", "..");
 fs.writeFileSync(${JSON.stringify(workFile)}, work);
 fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
-const stop = Date.now() + 20000;
-for (let i = 0; Date.now() < stop; i++) {
+for (let i = 0; i < 20000; i++) {
   try { fs.mkdirSync(path.join(work, "late-" + i)); fs.writeFileSync(path.join(work, "late-" + i, "f"), "x"); } catch { /* the work directory is gone */ }
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
 }
