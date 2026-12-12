@@ -435,7 +435,7 @@ describe("a short name and a dense hidden value finish, and show nothing main hi
   for (const name of ["DB_ID", "X_KEY", "GH_ID", "S3_ID", "DB_KEY"]) {
     for (const refLine of [`token = env(${name})`, `api_key: env(${name}),`]) {
       for (const order of [[`password = ${hidden}`, refLine], [refLine, `password = ${hidden}`]]) {
-        it(`finishes and hides what main hides in ${JSON.stringify(order)}`, () => holds(order.join("\n")), 5000);
+        it(`finishes and hides what main hides in ${JSON.stringify(order)}`, () => holds(order.join("\n")));
       }
     }
   }
@@ -452,5 +452,5 @@ describe("a short name and a dense hidden value finish, and show nothing main hi
     }
     expect(times[0], `${times[0]!.toFixed(2)} ms against main's ${times[1]!.toFixed(2)} ms of CPU`).toBeLessThan(6 * times[1]! + 10);
     holds(body);
-  }, 20_000);
+  });
 });
