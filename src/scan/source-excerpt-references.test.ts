@@ -97,7 +97,8 @@ describe("a reference after a credential's name stays readable in an excerpt (Gi
     it(`shows ${reference} in ${line}`, () => {
       expect(mainRedact(line), "main hides it").toContain(HIDDEN);
       expect(redactedLines(line)).toEqual([line]);
-      expect(clip(line)).toBe(line);
+      // clip has no file in view and restores nothing, as a taint-trace step needs.
+      expect(clip(line)).toContain(HIDDEN);
       // The route a finding's excerpt takes: the redacted file's lines, each clipped again.
       expect(snippetFor(redactedLines(line)!, 1)!.lines).toEqual([line]);
     });
@@ -193,4 +194,43 @@ describe("a name hidden on one line is not shown on another as a reference (GitL
       });
     }
   }
+});
+
+describe("a value hidden elsewhere is not shown as an env name (GitLab #2767, review round 3)", () => {
+  const NAME = "SENDGRID_API_" + "KEY";
+  const LONGER = NAME + "_V2";
+  // [hidden-value line, reference line]: each pair in both orders, with the reference line alone and in a file.
+  const pairs: string[][] = [
+    [`password = ${NAME}==`, `token = env(${NAME})`],
+    [`{"password": "${NAME}": 1}`, `api_key = env(${NAME})`],
+    [`secret = ${NAME}Z9`, `token: env(${NAME})`],
+    [`password = ${NAME}`, `token = env(${LONGER})`],
+    [`secret = ${NAME.slice(0, -2)}`, `token: env(${NAME})`],
+    [`api_key = ${NAME.toLowerCase()}`, `token = <${NAME}>`],
+  ];
+  for (const unit of pairs) {
+    for (const order of [unit, [...unit].reverse()]) {
+      it(`hides what main hides in ${JSON.stringify(order)}`, () => {
+        const body = order.join("\n");
+        const head = redactedLines(body)!;
+        const main = mainRedact(body).split("\n");
+        expect(head.length).toBe(main.length);
+        head.forEach((line, i) => expect(shownInside(line, main[i]!), `line ${i + 1} shows what main hides: ${line}`).toBe(true));
+        snippetFor(head, 1)!.lines.forEach((line, i) => expect(shownInside(line, main[i]!), `clipped line ${i + 1} shows what main hides: ${line}`).toBe(true));
+      });
+    }
+  }
+
+  it("clip on a single line (a taint-trace step) restores nothing, as main", () => {
+    for (const line of [`token = env(${NAME})`, `${NAME}: env(${NAME})`, `private_key: '<YOUR_PRIVATE_KEY>'`]) {
+      expect(shownInside(clip(line), mainRedact(line))).toBe(true);
+      expect(clip(line)).toContain(HIDDEN);
+    }
+  });
+
+  it("still shows the self-referential key and its reference, in a file and in a snippet", () => {
+    const line = `${NAME}: env(${NAME})`;
+    expect(redactedLines(line)).toEqual([line]);
+    expect(snippetFor(redactedLines(line)!, 1)!.lines).toEqual([line]);
+  });
 });
