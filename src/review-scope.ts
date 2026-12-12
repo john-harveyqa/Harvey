@@ -1487,10 +1487,18 @@ function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, 
   // After the path rules, so a variant of a rule path is named by that rule first.
   const twin = paths.map((p) => ({ p, others: twins.get(p) ?? [] })).find((t) => t.others.length > 0);
   if (twin) reasons.push({ kind: "guard", path: twin.p, reason: `collides with ${twin.others.map((o) => `\`${o}\``).join(", ")} in the head tree: the paths differ only in letter case or Unicode form, so a case-insensitive checkout (macOS APFS) writes one over the other (GitLab #2677)` });
-  const redactor = source === undefined ? undefined : REDACTOR_DECLARATION.exec(source);
+  // GitLab #2846: the two redaction rules read names, so they must not read text that is not code. A JSON file declares and
+  // calls nothing (its keys and strings are data); a TypeScript or JavaScript test file's string literals are fixtures and
+  // expected values. Anything else, a test's identifiers and every non-test source included, is read as before.
+  const data = paths.every((p) => JSON_FILE.test(p));
+  const testCode = !data && paths.every((p) => CODE_PATH.test(p) && isTestSource(p));
+  const redactorSource = data ? undefined : testCode && source !== undefined ? withoutStringLiterals(file.path, source) : source;
+  const redactor = redactorSource === undefined ? undefined : REDACTOR_DECLARATION.exec(redactorSource);
   if (redactor) reasons.push({ kind: "redactor", path: file.path, reason: `declares the redactor \`${redactor[1] ?? redactor[2]}\`` });
   SENSITIVE_LINE.forEach(([pattern, label], i) => {
-    if (file.lines.some((l) => pattern.test(l))) reasons.push({ kind: i === 0 ? "child-process" : "line", path: file.path, reason: `changes ${label}` });
+    if (i === 1 && data) return;
+    const lines = i === 1 && testCode ? file.lines.map(lineWithoutStrings) : file.lines;
+    if (lines.some((l) => pattern.test(l))) reasons.push({ kind: i === 0 ? "child-process" : "line", path: file.path, reason: `changes ${label}` });
   });
   for (const [name, module] of guardExports) {
     const named = new RegExp(`(?<![\\w$])${name.replace(/\$/g, "\\$")}(?![\\w$])`);
@@ -1523,6 +1531,60 @@ function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, 
 }
 
 const CODE_PATH = /\.[cm]?[jt]sx?$/;
+const JSON_FILE = /\.json$/i;
+
+// GitLab #2846: a string literal that names a module is not text about a redaction: `vi.mock("../secret-redact.js")` and
+// `import x from "./redact.js"` are left for the rules that read imports, so they are never blanked.
+const SPECIFIER_CALLEES = new Set(["require", "mock", "doMock", "unmock", "importActual", "importMock"]);
+
+/** A test file's source with each string literal that is not a module specifier blanked, so the declaration rule reads code and identifiers only. A source the parser reports errors for is returned as is. */
+function withoutStringLiterals(path: string, source: string): string {
+  const file = parsedSource(path, source);
+  if (((file as unknown as { parseDiagnostics?: readonly unknown[] }).parseDiagnostics ?? [undefined]).length > 0) return source;
+  const spans: [number, number][] = [];
+  const walk = (n: ts.Node): void => {
+    if ((ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) && !isSpecifier(n)) spans.push([n.getStart(file) + 1, n.getEnd() - 1]);
+    ts.forEachChild(n, walk);
+  };
+  walk(file);
+  let out = source;
+  for (const [from, to] of spans) out = out.slice(0, from) + out.slice(from, to).replace(/[^\r\n]/g, " ") + out.slice(to);
+  return out;
+}
+
+function isSpecifier(n: ts.Node): boolean {
+  const parent = n.parent;
+  if (ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent) || ts.isExternalModuleReference(parent) || ts.isLiteralTypeNode(parent)) return true;
+  if (!ts.isCallExpression(parent)) return false;
+  const callee = parent.expression;
+  if (callee.kind === ts.SyntaxKind.ImportKeyword) return true;
+  const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined;
+  return name !== undefined && SPECIFIER_CALLEES.has(name);
+}
+
+/**
+ * One changed line with its complete string literals blanked. A diff line has no neighbours here, so only a literal the
+ * scanner finds closed on this line counts; a line that starts inside a template or a regex is scanned oddly, and an
+ * unterminated literal is kept as written, so a doubtful line still reads as text.
+ */
+function lineWithoutStrings(line: string): string {
+  const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, ts.LanguageVariant.Standard, line);
+  const seen: { kind: ts.SyntaxKind; text: string }[] = [];
+  let out = line;
+  for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) {
+    if (kind === ts.SyntaxKind.WhitespaceTrivia || kind === ts.SyntaxKind.NewLineTrivia) continue;
+    if ((kind === ts.SyntaxKind.StringLiteral || kind === ts.SyntaxKind.NoSubstitutionTemplateLiteral) && !scanner.isUnterminated()) {
+      const [one, two] = [seen[seen.length - 1], seen[seen.length - 2]];
+      const specifier =
+        one?.kind === ts.SyntaxKind.FromKeyword ||
+        one?.kind === ts.SyntaxKind.ImportKeyword ||
+        (one?.kind === ts.SyntaxKind.OpenParenToken && (two?.kind === ts.SyntaxKind.ImportKeyword || (two?.kind === ts.SyntaxKind.Identifier && SPECIFIER_CALLEES.has(two.text))));
+      if (!specifier) out = out.slice(0, scanner.getTokenStart() + 1) + " ".repeat(scanner.getTokenEnd() - scanner.getTokenStart() - 2) + out.slice(scanner.getTokenEnd() - 1);
+    }
+    seen.push({ kind, text: scanner.getTokenValue() });
+  }
+  return out;
+}
 const named = (name: string): RegExp => new RegExp(`(?<![\\w$])${name.replace(/\$/g, "\\$")}(?![\\w$])`);
 
 type GuardUse = { aliases: Map<string, string>; modules: Set<string> };
