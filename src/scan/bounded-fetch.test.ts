@@ -77,7 +77,7 @@ const UNREAD_LOADERS: Record<string, string> = {
   "src/source-inventory.ts": "createRequire loads Harvey's own installed typescript",
   "src/cli/site-smoke.ts": "import() of Harvey's own site/app/sitemap.ts and site/next.config.mjs, by paths built from import.meta.url",
   "src/entries-header-drift.ts": "import() of a repository source file named on its command line, to read its exported rows",
-  "src/cli/review-scope.ts": "import() of the review rules (src/review-scope.ts, src/local-verify.ts) of a pull request's base, compiled from that commit's verified blobs and served from memory by module hooks, to rate the pull request by the base's rule set beside the running one (GitLab #2833); the rule code reads git objects, not the network",
+  "src/cli/review-scope.ts": "import() of the rating module (src/review-scope-rating.ts, with the src/review-scope.ts and src/local-verify.ts it imports) of a pull request's base, compiled from that commit's verified blobs and served from memory by module hooks, to rate the pull request by the base's rule set beside the running one (GitLab #2833, #2837); the rule code reads git objects, not the network",
 };
 
 /** The callee is `fetch`/`fetchImpl` or an alias of one, however it is reached: member access, element

@@ -7,8 +7,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { storedObjectsGit } from "../client-git.js";
 import { statSafe } from "../fs-walk.js";
-import { isFocusedLocalVerificationPath } from "../local-verify.js";
-import { importClosure, launchConfigChain, parseTreeListing, parseUnifiedDiff, readBlobs, reviewAnswer, reviewBinding, securityDecidingPaths, securityGuardPaths, securityInstalledDirectories, securityNamedFiles, underLink, type Binding, type Git, type Review, type Tier, type TierSource, type TreeReader } from "../review-scope.js";
+import { batched, commitAnswer, commitReader, owedReviews, trustedBaseGit, type Checkout } from "../review-scope-rating.js";
+import { importClosure, launchConfigChain, parseUnifiedDiff, reviewBinding, securityDecidingPaths, securityGuardPaths, securityInstalledDirectories, securityNamedFiles, type Binding, type Git, type Review, type Tier } from "../review-scope.js";
 import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 
 // GitLab #1920 (security trigger) and #1921 (risk tiers, review binding). Three modes:
@@ -39,7 +39,9 @@ import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 //     main's tip as GitHub reports it, a main checkout ahead of the base rates the MR by both rule sets, its own and the
 //     base's, and answers only when they agree on the tier, the reviews and the operator's sign-off (GitLab #2833;
 //     `ratedAnswer`, which first shows from objects hashed against their ids that the running commit and the base are on
-//     main's first-parent chain from that tip); otherwise it exits 1 naming the files and the reason. Not compared: the
+//     main's first-parent chain from that tip). A rule set is src/review-scope-rating.ts and what it imports, so this
+//     file differing from the base's is rated that way too (GitLab #2837); the TypeScript configuration differing is
+//     not. Otherwise it exits 1 naming the files and the reason. Not compared: the
 //     launcher, package.json, the lockfile and node_modules (the packages it imports and tsx itself), the .pnpmfile.mjs
 //     guard, and the Node binary. Run it from a clean checkout of main, at the MR's base or ahead of it on main's
 //     first-parent history, and name the MR's checkout with --repo. `ruleCode` reports which checkout's rule code
@@ -103,6 +105,8 @@ const REF = /^[A-Za-z0-9][\w./-]*$/;
 // read as stored.
 const gitIn = (cwd: string): Git => storedObjectsGit(cwd, { maxBuffer: 512 * 1024 * 1024 });
 const git = gitIn(ROOT);
+/** The checkout the tool runs from, as the rating reads it. */
+const HERE: Checkout = { gitFn: git, root: resolve(ROOT) };
 
 const AGENTS: readonly Review[] = ["defect", "security", "acceptance"];
 const REVIEWS: readonly Review[] = [...AGENTS, "operator"];
@@ -111,12 +115,14 @@ const agentCount = (reviews: readonly Review[]): number => reviews.filter((r) =>
 const peakAgents = (reviews: readonly Review[]): number => Math.max(reviews.filter((r) => r === "defect" || r === "security").length, reviews.includes("acceptance") ? 1 : 0);
 
 /**
- * The rule functions a rating calls (GitLab #2833): this checkout's (RUNNING), or the MR base's, loaded by loadRules.
- * Everything else a rating runs (this file and the git runner it builds) is this checkout's; a base whose copy of this
- * file or of the TypeScript configuration differs is not rated this way.
+ * The rating functions (GitLab #2833, #2837): this checkout's (RUNNING), or the MR base's, loaded by loadRules from the
+ * base's src/review-scope-rating.ts and what it imports. Everything else a rating runs (this file and the git runner it
+ * builds) is this checkout's, and decides only the inputs both rule sets rate and how their answers are compared; a base
+ * whose TypeScript configuration differs is not rated this way.
  */
-type RuleSet = { parseUnifiedDiff: typeof parseUnifiedDiff; reviewAnswer: typeof reviewAnswer; parseTreeListing: typeof parseTreeListing; underLink: typeof underLink; isFocusedLocalVerificationPath: typeof isFocusedLocalVerificationPath };
-const RUNNING: RuleSet = { parseUnifiedDiff, reviewAnswer, parseTreeListing, underLink, isFocusedLocalVerificationPath };
+type RuleSet = { commitAnswer: typeof commitAnswer; owedReviews: typeof owedReviews };
+const RUNNING: RuleSet = { commitAnswer, owedReviews };
+const RATING = "src/review-scope-rating.ts";
 const TIERS: readonly Tier[] = ["low", "medium", "high"];
 
 /** The files compared with the MR's base (`files`), the TypeScript configuration chain among them (`launch`), and HEAD's sha. */
@@ -180,14 +186,6 @@ function mergeBase(repoGit: Git, main: string, head: string, repoRoot: string): 
 }
 
 /**
- * The repository the MR's base is read from (480-S1-2, GitLab #2639): the checkout the tool runs from whenever it holds
- * that commit, so the checkout under review decides only its head's bytes; else the --repo checkout.
- */
-function trustedBaseGit(repoGit: Git, base: string): Git {
-  return repoGit === git || git(["cat-file", "-e", `${base}^{commit}`]) !== undefined ? git : repoGit;
-}
-
-/**
  * GitLab #1961: an MR is rated by its base's rule code. The running rule code (this CLI and its closure, clean at this
  * checkout's HEAD) is compared with the base's blob for every file of its own closure and of the closure the base's
  * sources import, and for every file of its own tsconfig.json `extends` chain (GitLab #2613). That covers a head that
@@ -199,7 +197,7 @@ function trustedBaseGit(repoGit: Git, base: string): Git {
  * it proves nothing.
  */
 function ruleCodeFor(head: string, base: string, repoGit: Git, code: RuleCode): { differing: string[]; baseClosure: string[]; line: string } {
-  const baseGit = trustedBaseGit(repoGit, base);
+  const baseGit = trustedBaseGit(repoGit, base, HERE);
   const baseTree = commitReader(baseGit, base);
   const baseClosure = batched(() => importClosure(ENTRY, (path) => baseTree.read(path)));
   const files = [...new Set([...code.files, ...baseClosure])].sort();
@@ -220,13 +218,19 @@ function ruleCodeFor(head: string, base: string, repoGit: Git, code: RuleCode): 
 /** The parts of an answer two rule sets must agree on (GitLab #2833): the tier, the reviews owed and the operator's sign-off. */
 type Rating = { tier: Tier; reviews: readonly Review[]; operatorSignoff: "required" | "not-required" };
 
-/** `answer` as a Rating, or undefined when it is not one: a base's answer of another shape is not compared. */
-function ratingOf(answer: unknown, owed: (reviews: readonly Review[]) => readonly Review[]): Rating | undefined {
+const isReviews = (reviews: unknown): reviews is Review[] => Array.isArray(reviews) && reviews.every((r) => REVIEWS.includes(r as Review));
+
+/**
+ * `answer` as a Rating, its reviews mapped by `owed` (the same rule set's), or undefined when either is not one: a base's
+ * answer of another shape is not compared.
+ */
+function ratingOf(answer: unknown, owed: (reviews: readonly Review[]) => unknown): Rating | undefined {
   if (typeof answer !== "object" || answer === null) return undefined;
   const { tier, reviews, operatorSignoff } = answer as Record<string, unknown>;
-  if (!TIERS.includes(tier as Tier) || !Array.isArray(reviews) || !reviews.every((r) => REVIEWS.includes(r as Review))) return undefined;
+  if (!TIERS.includes(tier as Tier) || !isReviews(reviews)) return undefined;
   if (operatorSignoff !== "required" && operatorSignoff !== "not-required") return undefined;
-  return { tier: tier as Tier, reviews: owed(reviews as Review[]), operatorSignoff };
+  const owes = owed(reviews);
+  return isReviews(owes) ? { tier: tier as Tier, reviews: owes, operatorSignoff } : undefined;
 }
 
 /** What each rule set's rating holds that the other's does not; empty when they agree. */
@@ -243,11 +247,13 @@ function ratingDifferences(newer: Rating, older: Rating): string[] {
 const describeRating = (rating: Rating): string => `tier ${rating.tier}, reviews ${rating.reviews.length === 0 ? "none" : rating.reviews.join(", ")}, operator sign-off ${rating.operatorSignoff}`;
 
 /**
- * The MR's answer and its `ruleCode` line (GitLab #1961, #2833). With the base's rule code the same as the running code's,
- * the running code answers alone. Otherwise the running code (the newer rules) answers, the base's rule functions rate the
- * same diff from the same trees, and the answer stands only when both rate it the same tier, owe the same reviews (`owed`:
- * the gate adds the acceptance verifier for an MR that closes an issue) and agree on the operator's sign-off; rule sets
- * that both rate but disagree are refused naming what each adds, so the newer rules are never skipped.
+ * The MR's answer and its `ruleCode` line (GitLab #1961, #2833, #2837). With the base's rule code the same as the running
+ * code's, the running code answers alone. Otherwise the running code (the newer rules) answers, the base's rating
+ * functions rate the same diff from the same trees, and the answer stands only when both rate it the same tier, owe the
+ * same reviews (each rule set's owedReviews for the issues in `closes`, given in the gate; tier mode compares the rating's
+ * own reviews) and agree on the operator's sign-off; rule sets that both rate but disagree are refused naming what each
+ * adds, so the newer rules are never skipped. This file is part of neither rule set (src/review-scope-rating.ts draws the
+ * line), so a difference in it alone is rated by both rule sets, as any other difference is.
  *
  * The base's code runs in this process, and every checkout of an MR shares this repository's objects and refs, so nothing
  * that store or a ref says is taken on trust here (64-S1-1, 64-R1-1). `mainSha` is main's tip as the caller read it from
@@ -257,14 +263,17 @@ const describeRating = (rating: Rating): string => `tier ${rating.tier}, reviews
  * running commit's tree names, and the base's modules are read from the base's tree, each tree and blob hashed against its
  * id on the way down; the modules are compiled and loaded from memory, never from a file (verifiedBaseFiles, loadRules).
  *
- * Any other outcome is the refusal GitLab #1961 gave before: the tool runs from the MR's head, this file or the
- * TypeScript configuration differs (they run as this checkout's only), no `--main-sha` is given, the running commit or the
- * base is not on main's chain from it, an object on the way does not hash to its id or is missing, the running files are
- * not the running commit's, or the base's rule code does not load, throws, or answers in another shape.
+ * Any other outcome is the refusal GitLab #1961 gave before: the tool runs from the MR's head, the TypeScript
+ * configuration differs (the base's modules are compiled without it, so its rating under the base's own configuration is
+ * not shown), no `--main-sha` is given, the running commit or the base is not on main's chain from it, an object on the
+ * way does not hash to its id or is missing, the running files are not the running commit's, the base has no
+ * src/review-scope-rating.ts (its rating ran in its own copy of this file, which is never loaded), or the base's rule code
+ * does not load, throws, or answers in another shape.
  */
-async function ratedAnswer(diff: string, repo: { gitFn: Git; root: string }, base: string, head: string, code: RuleCode, owed: (reviews: readonly Review[]) => readonly Review[], mainSha: string | undefined) {
+async function ratedAnswer(diff: string, repo: Checkout, base: string, head: string, code: RuleCode, closes: readonly number[] | undefined, mainSha: string | undefined) {
+  const owedBy = (rules: RuleSet) => (reviews: readonly Review[]) => (closes === undefined ? [...reviews] : rules.owedReviews(reviews, closes));
   const check = ruleCodeFor(head, base, repo.gitFn, code);
-  if (check.differing.length === 0) return { answer: commitAnswer(diff, repo, base, head, code), ruleCode: check.line };
+  if (check.differing.length === 0) return { answer: commitAnswer(diff, repo, base, head, HERE, code.sha), ruleCode: check.line };
   const whose = code.sha === head ? "the MR's head, which changes it" : `${resolve(ROOT)} at ${code.sha}`;
   const prefix = `review-scope: the rule code this tool runs (${whose}) is not the MR's base ${base} in ${check.differing.join(", ")}`;
   const refuse: (why: string) => never = (why) => {
@@ -272,8 +281,8 @@ async function ratedAnswer(diff: string, repo: { gitFn: Git; root: string }, bas
   };
   const reason = (error: unknown): string => (error instanceof Error ? error.message : String(error));
   if (code.sha === head) refuse("the tool runs from the MR's head, whose rule code is the MR's own");
-  const fixed = check.differing.filter((path) => path === ENTRY || path === LAUNCH_ROOT || code.launch.includes(path));
-  if (fixed.length > 0) refuse(`${fixed.join(", ")} differ${fixed.length === 1 ? "s" : ""}, and only the base's rule modules are loaded beside this checkout's; this file and the TypeScript configuration run as this checkout's`);
+  const fixed = check.differing.filter((path) => path === LAUNCH_ROOT || code.launch.includes(path));
+  if (fixed.length > 0) refuse(`${fixed.join(", ")} differ${fixed.length === 1 ? "s" : ""}, and the base's rule modules are compiled without the base's TypeScript configuration, so the base's rating under its own is not shown`);
   if (!mainSha) refuse("no --main-sha names main's tip as GitHub reports it, so neither the running commit nor the base is shown to be one main pointed at");
   let files: Map<string, string>;
   try {
@@ -281,8 +290,8 @@ async function ratedAnswer(diff: string, repo: { gitFn: Git; root: string }, bas
   } catch (error) {
     return refuse(reason(error));
   }
-  const answer = commitAnswer(diff, repo, base, head, code);
-  const newer = ratingOf(answer, owed)!;
+  const answer = commitAnswer(diff, repo, base, head, HERE, code.sha);
+  const newer = ratingOf(answer, owedBy(RUNNING))!;
   let loaded: { rules: RuleSet; release: () => void };
   try {
     loaded = await loadRules(files);
@@ -291,7 +300,7 @@ async function ratedAnswer(diff: string, repo: { gitFn: Git; root: string }, bas
   }
   let older: Rating | undefined;
   try {
-    older = ratingOf(commitAnswer(diff, repo, base, head, code, loaded.rules), owed);
+    older = ratingOf(loaded.rules.commitAnswer(diff, repo, base, head, HERE, code.sha), owedBy(loaded.rules));
   } catch (error) {
     return refuse(`its rule code threw rating the MR: ${reason(error)}`);
   } finally {
@@ -413,10 +422,10 @@ function verifiedTree(root: string): VerifiedTree {
 }
 
 /**
- * The base's copy of this file's import closure, keyed by path, once the running commit and the base are shown to be on
- * main's first-parent chain from `mainSha` (the base no newer), the running code's files on disk are the running commit's
- * blobs, and this file and the TypeScript configuration are the same at both, every object read hashed against its id.
- * Throws the reason otherwise.
+ * The base's copy of src/review-scope-rating.ts and its import closure, keyed by path, once the running commit and the
+ * base are shown to be on main's first-parent chain from `mainSha` (the base no newer), the running code's files on disk
+ * are the running commit's blobs, and the TypeScript configuration is the same at both, every object read hashed against
+ * its id. Throws the reason otherwise, and for a base with no src/review-scope-rating.ts.
  */
 function verifiedBaseFiles(mainSha: string, code: RuleCode, base: string): Map<string, string> {
   const chain = verifiedFirstParents(mainSha, [code.sha, base]);
@@ -432,17 +441,19 @@ function verifiedBaseFiles(mainSha: string, code: RuleCode, base: string): Map<s
     return want === undefined ? bytes !== undefined : bytes === undefined || blobId(bytes, want.length) !== want;
   });
   if (notCommitted.length > 0) throw new Error(`the running files ${notCommitted.join(", ")} are not the blobs of ${code.sha}`);
-  const changed = [...new Set([ENTRY, LAUNCH_ROOT, ...code.launch])].filter((path) => running.id(path) !== based.id(path));
+  const changed = [...new Set([LAUNCH_ROOT, ...code.launch])].filter((path) => running.id(path) !== based.id(path));
   if (changed.length > 0) throw new Error(`${changed.join(", ")} differ between the running commit and the base, read from verified trees`);
+  const closure = importClosure(RATING, (file) => based.read(file)?.toString("utf8"));
+  if (!closure.includes(RATING)) throw new Error(`the base has no ${RATING}: its rating ran in its own copy of ${ENTRY}, which is never loaded beside this one`);
   const files = new Map<string, string>();
-  for (const path of importClosure(ENTRY, (file) => based.read(file)?.toString("utf8"))) files.set(path, based.read(path)!.toString("utf8"));
+  for (const path of closure) files.set(path, based.read(path)!.toString("utf8"));
   return files;
 }
 
 /**
- * GitLab #2833 (64-S1-1): the rule functions of `files` (a commit's import closure, keyed by path), compiled with
- * typescript's transpileModule and served to Node's module loader from memory under a URL no file has, so no other
- * process can change a module between its check and its load. A relative import resolves only to another of `files`;
+ * GitLab #2833 (64-S1-1), #2837: the rating functions of `files` (a commit's src/review-scope-rating.ts and its import
+ * closure, keyed by path), compiled with typescript's transpileModule and served to Node's module loader from memory
+ * under a URL no file has, so no other process can change a module between its check and its load. A relative import resolves only to another of `files`;
  * any other import resolves as this file's own does, from this checkout's packages. `release` removes the hooks.
  */
 async function loadRules(files: ReadonlyMap<string, string>): Promise<{ rules: RuleSet; release: () => void }> {
@@ -467,9 +478,8 @@ async function loadRules(files: ReadonlyMap<string, string>): Promise<{ rules: R
     },
   });
   try {
-    const library = (await import(pathToFileURL(posix.join(root, "src", "review-scope.ts")).href)) as Record<string, unknown>;
-    const verify = (await import(pathToFileURL(posix.join(root, "src", "local-verify.ts")).href)) as Record<string, unknown>;
-    const rules = { parseUnifiedDiff: library.parseUnifiedDiff, reviewAnswer: library.reviewAnswer, parseTreeListing: library.parseTreeListing, underLink: library.underLink, isFocusedLocalVerificationPath: verify.isFocusedLocalVerificationPath };
+    const rating = (await import(pathToFileURL(posix.join(root, RATING)).href)) as Record<string, unknown>;
+    const rules = { commitAnswer: rating.commitAnswer, owedReviews: rating.owedReviews };
     const missing = Object.entries(rules).filter(([, value]) => typeof value !== "function").map(([name]) => name);
     if (missing.length > 0) throw new Error(`its modules export no function ${missing.join(", ")}`);
     return { rules: rules as RuleSet, release: () => hooks.deregister() };
@@ -499,123 +509,8 @@ async function checkoutAnswer(piped: string) {
   const files = parseUnifiedDiff(diff);
   const notHead = files.filter((file) => file.postImage && !file.symlink && !(repoGit(["rev-parse", "--verify", `${head}:${file.path}`])?.trim() ?? "").startsWith(file.postImage)).map((file) => file.path);
   if (notHead.length > 0) throw new Error(`review-scope: this checkout is not the diff's head; differing: ${notHead.join(", ")}. Run it from a checkout of the MR's head sha.`);
-  const { answer, ruleCode } = await ratedAnswer(diff, { gitFn: repoGit, root }, base, head, code, (reviews) => reviews, mainShaArg());
+  const { answer, ruleCode } = await ratedAnswer(diff, { gitFn: repoGit, root }, base, head, code, undefined, mainShaArg());
   return { ...answer, ruleCode };
-}
-
-// A blob's content by its id, kept per repository (480-S1-2): bytes one repository's git returned are never served as
-// another's. The rule data is read from up to three commits, which share most files, so a shared file is read once.
-// `wanted` holds the ids a pass of `batched` asked for and had not read; `trees` each commit's listing, by the rule set
-// that parsed it (GitLab #2833) and the sha given.
-type Listing = { tree: Map<string, string>; links: Set<string>; longest: number };
-type BlobStore = { blobs: Map<string, string | undefined>; wanted: Set<string>; trees: Map<RuleSet, Map<string, Listing>> };
-const stores = new WeakMap<Git, BlobStore>();
-const storeOf = (gitFn: Git): BlobStore => {
-  const known = stores.get(gitFn);
-  if (known) return known;
-  const store: BlobStore = { blobs: new Map(), wanted: new Set(), trees: new Map() };
-  stores.set(gitFn, store);
-  return store;
-};
-/** The repositories whose blobs the running pass of `batched` wants; undefined outside one, when a read runs at once. */
-let wanting: Set<Git> | undefined;
-
-/**
- * GitLab #2750: `compute`'s result, from a pass that read every blob it asked for. A pass that asks for a blob not yet
- * read gets undefined for it, as for an absent file, and is thrown away, together with anything it returned or threw;
- * the blobs it wanted are then read in one `git cat-file --batch` per repository (readBlobs, each checked against its id),
- * any the batch does not answer read alone as before, and `compute` runs again. Each pass reads every blob the last one
- * wanted, so the passes end, and git starts once per repository per step of the deepest walk the answer makes (an import
- * closure's depth), not once per file. `compute` reads trees and nothing else, so a pass thrown away leaves no trace.
- */
-function batched<T>(compute: () => T): T {
-  if (wanting) return compute();
-  for (;;) {
-    const wants = new Set<Git>();
-    wanting = wants;
-    let outcome: { value: T } | { error: unknown };
-    try {
-      outcome = { value: compute() };
-    } catch (error) {
-      outcome = { error };
-    } finally {
-      wanting = undefined;
-    }
-    if (wants.size === 0) {
-      if ("error" in outcome) throw outcome.error;
-      return outcome.value;
-    }
-    for (const gitFn of wants) {
-      const store = storeOf(gitFn);
-      const ids = [...store.wanted];
-      store.wanted.clear();
-      const served = readBlobs(gitFn, ids);
-      for (const id of ids) store.blobs.set(id, served.has(id) ? served.get(id) : gitFn(["cat-file", "blob", id]));
-    }
-  }
-}
-
-/**
- * Read files of one commit, not of a working tree that may differ from it; gitIn reads past a `git replace` (GitLab #2639).
- * The listing is parsed, and links are found, by `rules` (GitLab #2833: the base's, when rating by its rule set).
- */
-function commitReader(gitFn: Git, sha: string, rules: RuleSet = RUNNING): TreeReader {
-  const store = storeOf(gitFn);
-  const trees = store.trees.get(rules) ?? new Map<string, Listing>();
-  store.trees.set(rules, trees);
-  let listed = trees.get(sha);
-  const files = (): Map<string, string> => {
-    if (listed) return listed.tree;
-    const listing = gitFn(["ls-tree", "-r", "--full-tree", "-z", sha]);
-    if (listing === undefined) throw new Error(`review-scope: git ls-tree of ${sha} failed, so its files are unreadable`);
-    const links = new Set<string>();
-    const tree = rules.parseTreeListing(listing, links);
-    listed = { tree, links, longest: [...links].reduce((most, link) => Math.max(most, link.length), 0) };
-    trees.set(sha, listed);
-    return tree;
-  };
-  return {
-    read: (path) => {
-      const id = files().get(path);
-      if (id === undefined) return undefined;
-      if (!store.blobs.has(id)) {
-        if (wanting) {
-          store.wanted.add(id);
-          wanting.add(gitFn);
-          return undefined;
-        }
-        store.blobs.set(id, gitFn(["cat-file", "blob", id]));
-      }
-      return store.blobs.get(id);
-    },
-    list: (dir) => {
-      const prefix = dir === "" ? "" : `${dir}/`;
-      return [...new Set([...files().keys()].filter((path) => path.startsWith(prefix)).map((path) => path.slice(prefix.length).split("/")[0]!))];
-    },
-    // 498-S1-1, 516-S2-2: the path itself or any directory above it is a symbolic link in the tree.
-    linked: (path) => {
-      files();
-      return rules.underLink(path, listed!.links, listed!.longest);
-    },
-  };
-}
-
-/**
- * Tier and security trigger for a diff (GitLab #2609). Each changed file is read from the commit `head`; the rule
- * data (CLAUDE.md, the spawn policy, the renderer, the guards and the rule code's closure) from `base`, from the
- * checkout the tool runs from when its HEAD is a third commit (main ahead of the base), and from `head`, and each path
- * takes the highest answer. The base is read through the running checkout's own git whenever it holds that commit
- * (480-S1-2), so the checkout under review decides only its head's bytes; each label names the repository read. `rules`
- * are the rule functions that rate it (GitLab #2833: the base's, for the second rating ratedAnswer makes).
- */
-function commitAnswer(diff: string, repo: { gitFn: Git; root: string }, base: string, head: string, running?: RuleCode, rules: RuleSet = RUNNING) {
-  const baseGit = trustedBaseGit(repo.gitFn, base);
-  const store = (where: string): string => `read from the repository at ${where}`;
-  const trusted: [TierSource, ...TierSource[]] = [{ label: `the MR's base ${base} (${store(baseGit === git ? resolve(ROOT) : repo.root)})`, reader: commitReader(baseGit, base, rules) }];
-  if (running && running.sha !== base && running.sha !== head) trusted.push({ label: `${resolve(ROOT)} at ${running.sha}, the checkout the tool runs from (${store(resolve(ROOT))})`, reader: commitReader(git, running.sha, rules) });
-  const files = rules.parseUnifiedDiff(diff);
-  const headTree = commitReader(repo.gitFn, head, rules);
-  return batched(() => rules.reviewAnswer(files, trusted, { label: `the MR's head ${head} (${store(repo.root)})`, reader: headTree }, rules.isFocusedLocalVerificationPath));
 }
 
 /** --main-sha: main's tip as the caller read it from GitHub (GitLab #2833), a full 40- or 64-character sha when given. */
@@ -656,9 +551,9 @@ async function gate() {
   }
   // !246 review 246-S3-1: every tier input is read from a commit, so an uncommitted edit changes nothing. Each changed
   // file is the head's; the rule data is read from the base, main and the head, and the highest answer kept (GitLab #2609).
-  // Operator ruling on GitLab #1921: the acceptance verifier runs on every MR that closes an issue, whatever its tier.
-  const owed = (reviews: readonly Review[]): Review[] => (closes.length > 0 && !reviews.includes("acceptance") ? [...reviews.filter((r) => r !== "operator"), "acceptance", ...reviews.filter((r) => r === "operator")] : [...reviews]);
-  const { answer: result, ruleCode } = await ratedAnswer(diff, { gitFn: repoGit, root }, base, head, code, owed, mainShaArg());
+  // Operator ruling on GitLab #1921: the acceptance verifier runs on every MR that closes an issue, whatever its tier
+  // (owedReviews, in the rating module, so that a base's mapping is compared too: GitLab #2837).
+  const { answer: result, ruleCode } = await ratedAnswer(diff, { gitFn: repoGit, root }, base, head, code, closes, mainShaArg());
   const reviews = verdictValues().map((file) => {
     const verdict = JSON.parse(readFileSync(file, "utf8")) as { pass?: unknown; reviewed_head_sha?: unknown; verdict?: unknown };
     const pass = typeof verdict.pass === "string" ? verdict.pass : "";
@@ -670,7 +565,7 @@ async function gate() {
         : reviewBinding(sha, head, main, repoGit);
     return { pass, file, reviewed_head_sha: sha, ...bound, ...(typeof verdict.verdict === "string" ? { verdict: verdict.verdict } : {}) };
   });
-  const required = owed(result.reviews);
+  const required = owedReviews(result.reviews, closes);
   const missing = required.filter((review) => !reviews.some((r) => r.pass === review && r.binding !== "stale"));
   console.log(JSON.stringify({ head_sha: head, closes, tier: result.tier, reviews_required: required, operatorSignoff: result.operatorSignoff, operatorSignoffReasons: result.operatorSignoffReasons, reviews, missing, ok: missing.length === 0, paths: result.paths, securityPass: result.securityPass, matches: result.matches, ruleData: result.ruleData, ruleCode }, null, 2));
   if (missing.length > 0) process.exitCode = 1;
@@ -687,7 +582,7 @@ function history() {
     const [merge, subject] = line.split("\t") as [string, string];
     const diff = git([...DIFF, `${merge}^1`, merge]);
     if (diff === undefined) throw new Error(`review-scope: git diff of ${merge} failed`);
-    const result = commitAnswer(diff, { gitFn: git, root: resolve(ROOT) }, `${merge}^1`, merge);
+    const result = commitAnswer(diff, HERE, `${merge}^1`, merge, HERE);
     return { merge, subject, tier: result.tier, reviews: result.reviews, operatorSignoff: result.operatorSignoff, securityTriggerInformational: result.securityPass, reasons: result.paths.filter((p) => p.tier === result.tier).map((p) => `${p.path}: ${p.reason}`) };
   });
   const tiers: Record<Tier, number> = { low: 0, medium: 0, high: 0 };
