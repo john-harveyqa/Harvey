@@ -10,7 +10,7 @@
 
 import { SNIPPET_LINE_LIMIT, TRACE_TEXT_LIMIT, type Finding, type SourceSnippet, type TaintTraceStep } from "../findings.js";
 import { isAbsolute, relative, sep } from "node:path";
-import { hideQuotedValues, redactSecretsThen, redactSecretsWithoutQuotedValues } from "../secret-redact.js";
+import { hideQuotedValues, redactSecrets, redactSecretsThen, redactSecretsWithoutQuotedValues } from "../secret-redact.js";
 import { relativizeScanScope } from "./scan-scope.js";
 
 const SNIPPET_CONTEXT = 2;
@@ -30,22 +30,24 @@ export function clip(text: string): string {
   return bounded(showReferences(redactSecretsThen(raw, [], bounded), raw));
 }
 
-// GitLab #2767: a reference to a credential, not a credential: `env(NAME)` (the name in capitals, quoted or not) and an
-// angle-bracket placeholder (`<YOUR_PRIVATE_KEY>`, `<PASSWORD>`, `<your-api-key>`: capitals and `_` or `-` only, or
-// lowercase words after `your`). The redactor hides one after a credential's name as it would a value of eight characters
-// or more, so a report read as if the key were written into the code. It is put back only where the redacted line IS the
-// raw line with the marker in place of exactly such a reference (and the `,`, `;` or closing bracket that ended its token,
-// which the redactor takes with it), character for character everywhere else: no other character is shown that was hidden,
-// so a literal value (anything not of these two shapes) stays as the redactor left it, and a line the redactor cut, merged
-// or hid more of than the reference stays hidden. Several references in one line: every combination of the first
-// REFERENCE_LIMIT is tried; more are left hidden.
-const REFERENCE = /(?<=^|[\s"'`=:(,])((?:env\((["']?)[A-Z_][A-Z0-9_]{0,63}\2\)|<(?:[A-Z]{2,}(?:[_-][A-Z]{2,})*|your[_-][a-z]+(?:[_-][a-z]+)*)>))([,;)\]}]{0,3})/g;
+// GitLab #2767: a reference to a credential, not a credential: `env(NAME)` (NAME in capitals, quoted or not) and an
+// angle-bracket placeholder (`<YOUR_PRIVATE_KEY>`). Both are read narrowly: NAME is two or more words of capitals and digits
+// joined by `_`, each starting with a letter (`S3_ACCESS_KEY`), and a placeholder is two or more words of capitals joined
+// by `_` or `-`. A single run of capitals (an access key, a seed, a hex string) is never one, and neither is a lowercase
+// passphrase. Even then it is put back only where the redactor, run on the name and on the whole reference alone, leaves
+// them as written (a vendor key shape hidden inside stays hidden), and where the redacted line IS the raw line with the
+// marker in place of exactly such a reference (and the `,`, `;` or closing bracket that ended its token, which the
+// redactor takes with it), character for character everywhere else. A line the redactor cut, merged or hid more of than the
+// reference stays hidden. Several references in one line: every combination of the first REFERENCE_LIMIT is tried; more
+// are left hidden.
+const REFERENCE = /(?<=^|[\s"'`=:(,])((?:env\((["']?)([A-Z][A-Z0-9]*(?:_[A-Z][A-Z0-9]*)+)\2\)|<[A-Z]{2,}(?:[_-][A-Z]{2,})+>))([,;)\]}]{0,3})/g;
+const standsAsWritten = (match: RegExpMatchArray): boolean => redactSecrets(match[1]!) === match[1] && (match[3] === undefined || redactSecrets(match[3]) === match[3]);
 const REFERENCE_LIMIT = 6;
 const HIDDEN = "[REDACTED]";
 function showReferences(rendered: string, raw: string): string {
   // A line that holds neither shape is not read again: a 100 kB line is held to 100 ms in src/secret-redact-wide-shapes.test.ts.
   if (!rendered.includes(HIDDEN) || raw.includes("\n") || (!raw.includes("env(") && !raw.includes("<"))) return rendered;
-  const found = [...raw.matchAll(REFERENCE)];
+  const found = [...raw.matchAll(REFERENCE)].filter(standsAsWritten);
   if (found.length === 0 || found.length > REFERENCE_LIMIT) return rendered;
   // Each reference is shown (0), hidden alone (1) or hidden with the punctuation after it (2).
   for (let combination = 3 ** found.length - 1; combination > 0; combination--) {

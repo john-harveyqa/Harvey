@@ -39,11 +39,16 @@ const REFERENCES: [string, string][] = [
   [`password: env(DB_PASSWORD),`, `env(DB_PASSWORD)`],
   [`secret_token = env(WEBHOOK_SECRET_TOKEN)`, `env(WEBHOOK_SECRET_TOKEN)`],
   [`private_key: '<YOUR_PRIVATE_KEY>'`, `<YOUR_PRIVATE_KEY>`],
-  [`password = <PASSWORD>`, `<PASSWORD>`],
+  [`password = <ACCOUNT_PASSWORD>`, `<ACCOUNT_PASSWORD>`],
   [`token: <ACCESS-TOKEN>`, `<ACCESS-TOKEN>`],
-  [`apiKey = "<your-api-key>"`, `<your-api-key>`],
+  [`apiKey = "<YOUR-API-KEY>"`, `<YOUR-API-KEY>`],
   [`{"password": "<YOUR_PASSWORD>"}`, `<YOUR_PASSWORD>`],
 ];
+
+// Values that have the outline of a reference's name but are credentials, built at runtime: an access key, a base32 seed,
+// a capital hex string, one run of capitals, and a lowercase passphrase after `your` (GitLab#2767 review).
+const OUTLINES = ["AKIA" + "IOSFODNN7" + "EXAMPLE", "JBSWY3DP" + "EHPK3PXP", "DEADBEEF" + "CAFEBABE0123", "HUNTER".repeat(3), "your-correct-" + "horse-battery-staple"];
+const NAMES = ["password", "secret", "token", "api_key"];
 
 // A line each that holds a literal value or text that only looks like a reference; each stays as the redactor leaves it.
 const LITERALS: string[] = [
@@ -53,14 +58,15 @@ const LITERALS: string[] = [
   `private_key = '<${V}>'`,
   `password = <${V.toLowerCase()}>`,
   `token: <ZQ9WX7VB3N>`,
-  `password = <PASSWORD>${V}`,
+  `password = <ACCOUNT_PASSWORD>${V}`,
   `password = env(DB_PASSWORD)${V}`,
   `password = "<PASSWORD> ${V} more words"`,
   `DB_PASSWORD: '<YOUR_KEY> ${V} more words'`,
   `password = <your-${V.toLowerCase()}>`,
-  `secret_key = x<PASSWORD>`,
+  `secret_key = x<ACCOUNT_PASSWORD>`,
   `api_key = env(${V.toUpperCase()}${V.toLowerCase()})`,
   `password: env(DB_PASSWORD), api_key: ${V}`,
+  ...OUTLINES.flatMap((value) => NAMES.flatMap((name) => [`${name} = env(${value})`, `${name}: "env(${value})",`, `{ ${name}: env(${value}); }`, `${name} = <${value}>`, `${name}: '<${value}>',`])),
 ];
 
 // Every visible piece of `head` sits inside a visible piece of `main`, in order: a character main hides is not shown at head.
