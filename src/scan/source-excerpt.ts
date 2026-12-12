@@ -54,37 +54,90 @@ const REFERENCE = new RegExp(String.raw`(?<=^|[\s"'\`=:(,])(env\((["']?)(${NAME_
 const nameOf = (match: RegExpMatchArray): string => match[3]!;
 const standsAsWritten = (match: RegExpMatchArray): boolean =>
   nameOf(match).split(/[_-]/).some((word) => REFERENCE_WORDS.has(word)) && redactSecrets(match[1]!) === match[1] && redactSecrets(nameOf(match)) === nameOf(match);
-// How often each name is written as a reference in `context`, read once per context.
-const referencesRead: { context?: string; counts?: Map<string, number>; tokens?: Set<string> } = {};
-// The name occurs nowhere in `context` as a plain substring (inside a longer token too), except inside a reference of the
-// same form and in the one self-referential form on a line, `NAME: env(NAME)` or `NAME = <NAME>`, matched exactly. A
-// credential hidden elsewhere that is the name, or the name with a few characters added, is a substring of it; one with a
-// few characters taken off is a token of the text that the name holds.
-function nameIsFree(name: string, context: string): boolean {
+// The name with case and the separators `_` and `-` set aside: `SENDGRID_API_KEY`, `sendgrid-api-key` and `SendgridApiKey` read the same.
+const fold = (text: string): string => text.toLowerCase().replace(/[^a-z0-9]/g, "");
+// How often each folded name is written as a reference in `context`, read once per context.
+const referencesRead: { context?: string; counts?: Map<string, number>; tokens?: Set<string>; folded?: string } = {};
+// The name occurs nowhere in `context`, case and separators set aside, as a plain substring (inside a longer token too),
+// except inside a reference of the same form and in the one self-referential form, `NAME: env(NAME)` or `NAME = <NAME>`,
+// where the first NAME is the key at the start of its line. A credential hidden elsewhere that is the name in any
+// spelling, or the name with a few characters added, is a substring of it; one with a few characters taken off is a token
+// of the text that the name holds. `hidden` holds the folded text of every run the whole-file redaction hid: one that is a
+// piece of the name, or holds it, spells the name, so the name is not free.
+function nameIsFree(name: string, context: string, hidden: readonly string[]): boolean {
+  const key = fold(name);
+  if (hidden.some((run) => key.includes(run) || run.includes(key))) return false;
   if (referencesRead.context !== context || referencesRead.counts === undefined) {
     const counts = new Map<string, number>();
-    for (const match of context.matchAll(REFERENCE)) counts.set(nameOf(match), (counts.get(nameOf(match)) ?? 0) + 1);
+    for (const match of context.matchAll(REFERENCE)) counts.set(fold(nameOf(match)), (counts.get(fold(nameOf(match))) ?? 0) + 1);
     referencesRead.counts = counts;
     referencesRead.tokens = new Set(context.match(/[A-Z0-9_-]{6,}/g));
+    referencesRead.folded = fold(context);
     referencesRead.context = context;
   }
   // A token in capitals that is part of the name (the name with a few characters taken off) is as telling; a lower-case
   // `password` key is a word of the name's own kind and is not one.
   for (const token of referencesRead.tokens!) if (token !== name && name.includes(token)) return false;
-  const lower = name.toLowerCase();
-  // Read without regard to case: a credential written in lower case is the name as much as one in capitals.
-  const folded = context.toLowerCase();
   let occurrences = 0;
-  for (let at = folded.indexOf(lower); at >= 0; at = folded.indexOf(lower, at + 1)) occurrences++;
-  const self = new RegExp(String.raw`(?<![\w-])${name}[ \t]*[:=][ \t]*["']?env\((["']?)${name}\1\)`, "gi");
-  return occurrences === (referencesRead.counts.get(name) ?? 0) + [...context.matchAll(self)].length;
+  for (let at = referencesRead.folded!.indexOf(key); at >= 0; at = referencesRead.folded!.indexOf(key, at + 1)) occurrences++;
+  const self = new RegExp(String.raw`^[ \t]*${name}[ \t]*[:=][ \t]*["']?env\((["']?)${name}\1\)`, "gim");
+  return occurrences === (referencesRead.counts.get(key) ?? 0) + [...context.matchAll(self)].length;
+}
+// The folded runs of `raw` that `rendered` hides: the characters outside the visible pieces, placed both as early and as
+// late as the pieces fit, so that a piece which also occurs inside a hidden value cannot shrink the run. A line that
+// cannot be placed is hidden whole. A reference the redactor took is not a value and is set aside.
+function hiddenRuns(rendered: string, raw: string): string[] {
+  if (!rendered.includes(HIDDEN)) return [];
+  const pieces = rendered.split(HIDDEN);
+  const first = pieces[0]!;
+  const last = pieces[pieces.length - 1]!;
+  const masks: boolean[][] = [];
+  if (raw.startsWith(first) && raw.endsWith(last) && first.length + last.length <= raw.length) {
+    for (const early of [true, false]) {
+      const mask: boolean[] = new Array<boolean>(raw.length).fill(true);
+      const keep = (from: number, to: number): void => { for (let i = from; i < to; i++) mask[i] = false; };
+      keep(0, first.length);
+      keep(raw.length - last.length, raw.length);
+      let ok = true;
+      if (early) {
+        let at = first.length;
+        for (let i = 1; i < pieces.length - 1 && ok; i++) {
+          const found = raw.indexOf(pieces[i]!, at);
+          if (found < 0 || found + pieces[i]!.length > raw.length - last.length) ok = false;
+          else { keep(found, found + pieces[i]!.length); at = found + pieces[i]!.length; }
+        }
+      } else {
+        let end = raw.length - last.length;
+        for (let i = pieces.length - 2; i >= 1 && ok; i--) {
+          const found = raw.lastIndexOf(pieces[i]!, end - pieces[i]!.length);
+          if (found < first.length || end - pieces[i]!.length < 0) ok = false;
+          else { keep(found, found + pieces[i]!.length); end = found; }
+        }
+      }
+      if (ok) masks.push(mask);
+    }
+  }
+  if (masks.length === 0) masks.push(new Array<boolean>(raw.length).fill(true));
+  const runs: string[] = [];
+  for (const mask of masks) {
+    let at = 0;
+    while (at < raw.length) {
+      if (!mask[at]) { at++; continue; }
+      let end = at;
+      while (end < raw.length && mask[end]) end++;
+      const run = fold(raw.slice(at, end).replace(/env\(["']?[A-Za-z0-9_-]+["']?\)/g, ""));
+      if (run.length >= 3) runs.push(run);
+      at = end;
+    }
+  }
+  return runs;
 }
 const REFERENCE_LIMIT = 6;
 const HIDDEN = "[REDACTED]";
-function showReferences(rendered: string, raw: string, context = raw): string {
+function showReferences(rendered: string, raw: string, context = raw, hiddenRunsOf: () => readonly string[] = () => hiddenRuns(rendered, raw)): string {
   // A line that holds neither shape is not read again: a 100 kB line is held to 100 ms in src/secret-redact-wide-shapes.test.ts.
   if (!rendered.includes(HIDDEN) || raw.includes("\n") || (!raw.includes("env(") && !raw.includes("<"))) return rendered;
-  const found = [...raw.matchAll(REFERENCE)].filter((match) => standsAsWritten(match) && nameIsFree(nameOf(match), context));
+  const found = [...raw.matchAll(REFERENCE)].filter((match) => standsAsWritten(match) && nameIsFree(nameOf(match), context, hiddenRunsOf()));
   if (found.length === 0 || found.length > REFERENCE_LIMIT) return rendered;
   // Each reference is shown (0), hidden alone (1) or hidden with the punctuation after it (2).
   for (let combination = 3 ** found.length - 1; combination > 0; combination--) {
@@ -126,12 +179,17 @@ export function redactedLines(text: string): string[] | undefined {
   const quoted = (redacted: string[], source: string): string[] => {
     const sourceLines = source.split("\n");
     let at = 0;
-    return redacted.map((line, i) => {
-      const raw = sourceLines[i]!;
-      const hidden = hideQuotedValues(line, raw, source, at);
-      const out = showReferences(hidden, raw, source);
-      if (out !== hidden) restored.add(i);
+    const offsets = sourceLines.map((raw) => {
+      const start = at;
       at += raw.length + 1;
+      return start;
+    });
+    const hiddenRows = redacted.map((line, i) => hideQuotedValues(line, sourceLines[i]!, source, offsets[i]!));
+    let runs: string[] | undefined;
+    const runsOf = (): string[] => (runs ??= hiddenRows.flatMap((row, i) => hiddenRuns(row, sourceLines[i]!)));
+    return hiddenRows.map((hidden, i) => {
+      const out = showReferences(hidden, sourceLines[i]!, source, runsOf);
+      if (out !== hidden) restored.add(i);
       return out;
     });
   };

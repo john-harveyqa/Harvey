@@ -38,6 +38,7 @@ const REFERENCES: [string, string][] = [
   [`const key = { api_key: env(STRIPE_API_KEY) }`, `env(STRIPE_API_KEY)`],
   [`password: env(DB_PASSWORD),`, `env(DB_PASSWORD)`],
   [`secret_token = env(WEBHOOK_SECRET_TOKEN)`, `env(WEBHOOK_SECRET_TOKEN)`],
+  [`token = env(S3_ACCESS_KEY)`, `env(S3_ACCESS_KEY)`],
 ];
 
 // Angle-bracket placeholders stay as main leaves them (GitLab #2851 owns showing them).
@@ -250,5 +251,66 @@ describe("a value hidden elsewhere is not shown as an env name (GitLab #2767, re
     const line = `${NAME}: env(${NAME})`;
     expect(redactedLines(line)).toEqual([line]);
     expect(snippetFor(redactedLines(line)!, 1)!.lines).toEqual([line]);
+  });
+});
+
+describe("the self-reference exemption holds only for the key at the start of its line, and near-variants of a hidden value block a restore (GitLab #2854)", () => {
+  const NAME = "SENDGRID_API_" + "KEY";
+  // Head never shows what main hides: a file read whole, then the excerpt a finding carries.
+  const holds = (body: string): void => {
+    const head = redactedLines(body)!;
+    const main = mainRedact(body).split("\n");
+    expect(head.length).toBe(main.length);
+    head.forEach((line, i) => expect(shownInside(line, main[i]!), `line ${i + 1} shows what main hides: ${line}`).toBe(true));
+    snippetFor(head, 1)!.lines.forEach((line, i) => expect(shownInside(line, main[i]!), `clipped line ${i + 1} shows what main hides: ${line}`).toBe(true));
+  };
+
+  // A credential whose value is the name, written where the key of the self-reference form would stand, quoted and unquoted.
+  const SELF_CREDENTIAL = [
+    `password=${NAME}: env(${NAME})`,
+    `password = ${NAME}: env(${NAME})`,
+    `password="${NAME}": env(${NAME})`,
+    `secret: '${NAME}' = env(${NAME})`,
+    `{"password": "${NAME}=env(${NAME})"}`,
+  ];
+  for (const line of SELF_CREDENTIAL) {
+    for (const rest of [[], [`token = env(${NAME})`]]) {
+      for (const order of [[line, ...rest], [...rest, line]]) {
+        it(`hides what main hides in ${JSON.stringify(order)}`, () => holds(order.join("\n")));
+      }
+    }
+  }
+
+  // Each near-variant of the name as a hidden value, with the name as a reference on another line, in both orders.
+  const VARIANTS = [
+    NAME.replaceAll("_", ""),
+    NAME.replaceAll("_", "-"),
+    NAME.toLowerCase(),
+    NAME.toLowerCase().replaceAll("_", "-"),
+    "SendGrid_Api_Key",
+    "SendgridApiKey",
+    "sendgrid_api",
+    "SendGrid",
+    NAME.toLowerCase().slice(0, -1),
+    NAME.slice(0, -1),
+  ];
+  for (const value of VARIANTS) {
+    for (const unit of [[`password = ${value}`, `token = env(${NAME})`], [`secret: '${value}'`, `api_key: env(${NAME}),`]]) {
+      for (const order of [unit, [...unit].reverse()]) {
+        it(`hides what main hides in ${JSON.stringify(order)}`, () => {
+          holds(order.join("\n"));
+          // The reference itself is not shown: the value it would spell is hidden in the file.
+          expect(redactedLines(order.join("\n"))!.join("\n")).not.toContain(`env(${NAME})`);
+        });
+      }
+    }
+  }
+
+  it("does not let one line's hidden value block an unrelated reference, and shows both issue examples", () => {
+    const body = [`password = ${V}`, `token = env(S3_ACCESS_KEY)`, `${KEYWORD}: env(${KEYWORD})`].join("\n");
+    const head = redactedLines(body)!;
+    expect(head[1]).toBe(`token = env(S3_ACCESS_KEY)`);
+    expect(head[2]).toBe(`${KEYWORD}: env(${KEYWORD})`);
+    expect(head[0]).not.toContain(V);
   });
 });
