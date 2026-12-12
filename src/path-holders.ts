@@ -35,7 +35,7 @@ export function parseHolders(stdout: string, exclude: ReadonlySet<number>): Hold
 
 export function holdersOf(dir: string, env: NodeJS.ProcessEnv, run: (dir: string, env: NodeJS.ProcessEnv) => LsofRun = runLsof): Holders {
   let real = dir;
-  // lsof reports resolved paths (/private/var on macOS); a path that cannot be resolved is looked up as given.
+  // lsof reports resolved paths (/private/var on macOS); a path that does not resolve is looked up as given.
   try { real = realpathSync(dir); } catch { /* looked up as given */ }
   const r = run(real, env);
   if (r.error) return { status: "unavailable", reason: r.error.code === "ENOENT" ? "lsof is not installed" : `lsof did not run: ${r.error.code ?? r.error.message}` };

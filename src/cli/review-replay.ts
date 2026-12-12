@@ -24,10 +24,10 @@ import "./sync-stdio.js";
 // commands the run tried (GitLab #2004; see replayEnv for what stays open).
 //
 // Descendants (GitLab#2850): the reviewer's own process group is killed and then waited for, up to GROUP_WAIT_MS, and the run says so when
-// a member is still there. A process the reviewer started in another group (anything detached) is not signalled: the run cannot prove
-// it started it, and a session- or tree-wide kill could reach a re-used pid. It is detected instead: after each case, `lsof +D` names the
+// a member is still there. A process the reviewer started in another group (anything detached) is not signalled: the run has no proof it
+// started it, and a session- or tree-wide kill could reach a re-used pid. It is detected instead: after each case, `lsof +D` names the
 // calling user's processes whose working directory or open files are under the case directory, and the run exits 1 naming them. A
-// directory that cannot be removed gets the same list, or the reason none can be given (no lsof; another user's processes are never listed).
+// directory that is not removable gets the same list, or the reason none can be given (no lsof; another user's processes are never listed).
 //
 // Exit: 0 every selected case ran and was scored (the score itself is a measurement, not a gate);
 // 1 a case could not run or produced no verdict, a work directory is still on disk when the run ends (the scores are still
@@ -223,7 +223,7 @@ function noteSurvivors(dir: string): void {
   survivors.push(line);
   console.error(line);
 }
-/** True unless the path is known to be absent: only ENOENT reads as gone, so a path that cannot be looked at still counts as left behind. */
+/** True unless the path is known to be absent: only ENOENT reads as gone, so a path that fails to be looked at still counts as left behind. */
 const stillThere = (path: string): boolean => {
   try { lstatSync(path); return true; } catch (e) { return (e as NodeJS.ErrnoException).code !== "ENOENT"; }
 };

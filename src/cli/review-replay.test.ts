@@ -258,7 +258,7 @@ describe("review-replay --execute when a work directory is left behind (GitLab #
     expect(readFileSync(join(leftOut, "neg-1560-eperm-cleanup.score.json"), "utf8")).toContain('"outcome": "clean"');
     expect(readFileSync(join(leftOut, "summary.json"), "utf8")).toContain("neg-1560-eperm-cleanup");
     expect(r.stderr).toMatch(/directories left behind \(not removed\): .*harvey-review-replay-/);
-    // GitLab#2850: a directory that cannot be removed is reported with what holds it.
+    // GitLab#2850: a directory that is not removable is reported with what holds it.
     expect(r.stderr).toMatch(/could not remove \S+harvey-review-replay-\S+: [^\n]*; pid 4242 \(fakeholder, working directory\)/);
     expect(r.code).toBe(1);
   });
@@ -293,7 +293,7 @@ describe.skipIf(spawnSync("lsof", ["-v"], { stdio: "ignore" }).error !== undefin
   });
 });
 
-// GitLab#2850 leftover (b): a case directory that cannot be removed at first and is removed by the final cleanup is one "could not remove" line and exit 0.
+// GitLab#2850 leftover (b): a case directory that is not removable at first and is removed by the final cleanup is one "could not remove" line and exit 0.
 // The first fake reviewer locks a directory in its case directory (read-only, holding a file), the second unlocks it, by a path the first recorded. No timed wait.
 describe("review-replay --execute when a locked case directory is unlocked by a later case (GitLab#2850)", () => {
   const dir = join(scratch, "transient");
@@ -314,7 +314,7 @@ describe("review-replay --execute when a locked case directory is unlocked by a 
   });
 });
 
-// GitLab#2850 leftover (a): the end-of-run check reads a path it cannot look at as still there. The reviewer removes search permission from the
+// GitLab#2850 leftover (a): the end-of-run check reads a path it fails to look at as still there. The reviewer removes search permission from the
 // temporary folder holding the work directory, so neither removal can succeed and neither path can be looked at; existsSync reads that as absent and exited 0.
 describe("review-replay --execute when the temporary folder cannot be searched (GitLab#2850)", () => {
   const dir = join(scratch, "unsearchable");
