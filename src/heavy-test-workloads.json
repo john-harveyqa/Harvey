@@ -771,6 +771,7 @@
       "weightSeconds": 5,
       "paths": [
         "src/evidence-source-text.test.ts",
+        "src/evidence-source-text-rows.json",
         "src/fs-walk.ts"
       ]
     }
