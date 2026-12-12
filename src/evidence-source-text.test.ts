@@ -1116,7 +1116,51 @@ describe("source text in finding text: the discovery check (GitLab #1959)", () =
     const used = new Set(Object.values(NOT_YET_CONVERTED).flatMap((listedRows) => listedRows.map(([, reason]) => reason)));
     expect([...used].sort()).toEqual(Object.keys(REASONS).sort());
   });
+
+  it("gives a reason that names a GitLab issue only to rows entered where that reason was given (63-R1-1)", () => {
+    const issueReasons = (Object.keys(REASONS) as Reason[]).filter((reason) => /GitLab #\d+/.test(REASONS[reason])).sort();
+    expect(Object.keys(ISSUE_REASON_ENTRIES).sort(), "every reason that names a GitLab issue has its entry points pinned").toEqual(issueReasons);
+    const outside = Object.values(NOT_YET_CONVERTED).flat().filter(([row, reason]) => {
+      const entries = ISSUE_REASON_ENTRIES[reason];
+      return entries !== undefined && !entries.includes(entryPoint(row));
+    }).map(([row, reason]) => `${reason}: ${row}`);
+    expect(outside, "rows that carry an issue's reason but enter by a route that reason was not given for; give them a reason that says what their source is (unread, text, …)").toEqual([]);
+  });
 });
+
+// A row's entry point as it is written at the row's end: `[wider walk via <file>#<function>: <expression>]`, a bare
+// `[wider walk]` (a route that names no entry), or "" for a row the strict walk finds.
+function entryPoint(row: string): string {
+  const at = row.indexOf(" [wider walk");
+  return at < 0 ? "" : row.slice(at + 1);
+}
+
+// 63-R1-1: a reason that names a GitLab issue makes its row that issue's work (above REASONS), so it is given only to
+// rows whose entry carries the value the issue is about, and to the bare rows of a route that names no entry. These are
+// the entry points each such reason was given to when it was chosen. A row with one of these reasons and any other
+// entry point fails, so a regenerated or hand-edited list cannot hand an issue's reason to a route it does not
+// describe. Giving a reason to a new entry point is an edit here, made after reading what that entry carries.
+const ISSUE_REASON_ENTRIES: Partial<Record<Reason, readonly string[]>> = {
+  keyParts: [""],
+  pnpmVersion: [
+    "[wider walk via src/sbom.ts#licenseCandidateIdentity: candidate.version]",
+    "[wider walk via src/scan/supply-chain.ts#baseCoordinate: candidate.version]",
+    "[wider walk via src/scan/supply-chain.ts#resolveCandidate: version]",
+  ],
+  lockfileNames: ["[wider walk via src/scan/dependencies.ts#inventoryOsvInputs: parsed.components]", "[wider walk]"],
+  nextVersion: ["[wider walk]"],
+  dependencyName: [
+    "[wider walk via src/scan/mechanical-dependency-registry.ts#(module): context.workspace.manifests]",
+    "[wider walk via src/scan/mechanical-dependency-registry.ts#buildNestedSupply: manifest.label]",
+    "[wider walk via src/scan/mechanical-dependency-registry.ts#nestedManifestsAt: collectWorkspaceManifests(dir).manifests]",
+    "[wider walk via src/scan/mechanical-dependency-registry.ts#supplyPopulation: manifest.label]",
+  ],
+  script: [
+    "[wider walk via src/scan/mechanical-dependency-registry.ts#(module): context.workspace.manifests]",
+    "[wider walk via src/scan/mechanical-dependency-registry.ts#nestedManifestsAt: collectWorkspaceManifests(dir).manifests]",
+  ],
+  callee: ["[wider walk]"],
+};
 
 // Who converts each listed row follows its SINK: a row whose sink is under src/scan is GitLab #2196, one whose
 // sink is under src/detectors is GitLab #2605, and a row whose reason names a GitLab issue is that issue's (a
@@ -1131,12 +1175,15 @@ describe("source text in finding text: the discovery check (GitLab #1959)", () =
 // `lockfileNames`), and each row the regeneration added carries a reason chosen for it (operator condition a).
 // GitLab #2801 (operator ruling 2026-12-10) made the reading follow a written declared property to the object it is
 // read from as well. It added 8568 rows, every one a `[wider walk]` row, and dropped 92 rows whose entry point the
-// reading records differently (`component.version`, `c.version`, `i.version`). Each added row took, in this order:
-// the reason of a listed row with the same source and the same named entry point; else the reason of the listed
-// rows with the same sink and source, when they agree; else the reason the listed rows of the same source agree on
-// when it says what the source is (`name`, `imports`, `text`, `comment`, `unread`); else `unread` for a file read, a
-// child's output or a TypeScript text function, and `text` for a `{ path, text }` input. `pnpmVersion`, `script`,
-// `lockfileNames` and `nextVersion` describe one entry point or count their rows, and were given to no added row.
+// reading records differently (`component.version`, `c.version`, `i.version`). An added row took only a reason that
+// says what its source is (`name`, `imports`, `text`, `comment`, `unread`), in this order: the one the listed rows with
+// the same source and the same named entry point agree on; else the one the listed rows with the same sink and source
+// agree on; else the one the listed rows of the same source agree on; else `unread` for a file read, a child's output
+// or a TypeScript text function, and `text` for a `{ path, text }` input. A reason that names an issue, or describes
+// what one entry point carries or how one sink prints (`pnpmVersion`, `script`, `lockfileNames`, `nextVersion`,
+// `dependencyName`, `strip`, `callee`, `keyParts`, `rethrow`, `pattern`), went to no added row (63-R1-1): an added row
+// enters by another route, which that reason does not describe. ISSUE_REASON_ENTRIES (below) holds the rule for the
+// reasons that name an issue.
 const REASONS = {
   name: "a string literal that names what the finding is about (a table, column, cookie, property, variable or test title); it needs a printing rule for names, such as redactedSourceText's `names` set",
   imports: "an import's module specifier or imported name; most reach finding text only as the module a finding names, and each needs the same rule for names or a reading that it never prints",
