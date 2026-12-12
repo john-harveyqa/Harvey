@@ -48,6 +48,10 @@ const REFERENCES: [string, string][] = [
 // Values that have the outline of a reference's name but are credentials, built at runtime: an access key, a base32 seed,
 // a capital hex string, one run of capitals, and a lowercase passphrase after `your` (GitLab#2767 review).
 const OUTLINES = ["AKIA" + "IOSFODNN7" + "EXAMPLE", "JBSWY3DP" + "EHPK3PXP", "DEADBEEF" + "CAFEBABE0123", "HUNTER".repeat(3), "your-correct-" + "horse-battery-staple"];
+// Random chunks joined by `_` or `-` (one word from the credential vocabulary or none), digit-heavy words, and a word of
+// letters and more than 3 digits.
+const CHUNKS = ["Q7ZK" + "9X2M", "B4T8" + "W3NR", "H5" + "J6" + "P2V8"];
+const MULTI = [`${CHUNKS[0]}_${CHUNKS[1]}`, `${CHUNKS[1]}-${CHUNKS[2]}`, `${CHUNKS[0]}_${CHUNKS[1]}_${CHUNKS[2]}`, `KEY_${CHUNKS[0]}`, `${CHUNKS[2]}-ID`, `ID_${CHUNKS[0]}-${CHUNKS[1]}`, "A1B2" + "C3_D4E5" + "F6", `API_${CHUNKS[1]!.toLowerCase()}`, "ACCESS_" + "7Q9Z" + "X3MB2K"];
 const NAMES = ["password", "secret", "token", "api_key"];
 
 // A line each that holds a literal value or text that only looks like a reference; each stays as the redactor leaves it.
@@ -66,7 +70,7 @@ const LITERALS: string[] = [
   `secret_key = x<ACCOUNT_PASSWORD>`,
   `api_key = env(${V.toUpperCase()}${V.toLowerCase()})`,
   `password: env(DB_PASSWORD), api_key: ${V}`,
-  ...OUTLINES.flatMap((value) => NAMES.flatMap((name) => [`${name} = env(${value})`, `${name}: "env(${value})",`, `{ ${name}: env(${value}); }`, `${name} = <${value}>`, `${name}: '<${value}>',`])),
+  ...[...OUTLINES, ...MULTI].flatMap((value) => NAMES.flatMap((name) => [`${name} = env(${value})`, `${name}: "env(${value})",`, `{ ${name}: env(${value}); }`, `${name} = <${value}>`, `${name}: '<${value}>',`])),
 ];
 
 // Every visible piece of `head` sits inside a visible piece of `main`, in order: a character main hides is not shown at head.
@@ -146,6 +150,11 @@ describe("a literal value stays hidden wherever main hid it (GitLab #2767, diffe
     orders.push(shuffled);
   }
 
+  it("shows every reference of a file of references alone, in several orders", () => {
+    const lines = REFERENCES.map(([line]) => line);
+    for (const order of [lines, [...lines].reverse(), [...lines.slice(4), ...lines.slice(0, 4)]]) expect(redactedLines(order.join("\n"))).toEqual(order);
+  });
+
   orders.forEach((order, n) => {
     it(`order ${n}: every line of a file of ${order.length} units hides what main hides, but for a reference`, () => {
       const body = order.join("\n");
@@ -154,12 +163,34 @@ describe("a literal value stays hidden wherever main hid it (GitLab #2767, diffe
       expect(head.length).toBe(order.length);
       expect(main.length).toBe(order.length);
       order.forEach((unit, i) => {
-        if (isReference(unit)) {
-          expect(head[i], unit).toBe(unit);
-          return;
-        }
+        // A reference may be left hidden when a literal of the file holds the same name (that is the fail-safe); never more.
+        if (isReference(unit) && head[i] === unit) return;
         expect(shownInside(head[i]!, main[i]!), `line ${i + 1} (${unit}) shows what main hides: ${head[i]}`).toBe(true);
       });
     });
   });
+});
+
+describe("a name hidden on one line is not shown on another as a reference (GitLab #2767, review round 2)", () => {
+  // Built at runtime. A name-shaped value that main hides after a credential, and the same name as an env reference.
+  const NAME = "SENDGRID_API_" + "KEY";
+  const pairs: string[][] = [
+    [`password = ${NAME}`, `token = env(${NAME})`],
+    [`secret: '${NAME}'`, `api_key: env(${NAME}),`],
+    [`password = ${NAME}`, `const x = 1;`, `api_key = <${NAME}>`],
+  ];
+  for (const unit of pairs) {
+    for (const order of [unit, [...unit].reverse()]) {
+      it(`hides what main hides in ${JSON.stringify(order)}`, () => {
+        const body = order.join("\n");
+        const head = redactedLines(body)!;
+        const main = mainRedact(body).split("\n");
+        expect(head.length).toBe(main.length);
+        head.forEach((line, i) => expect(shownInside(line, main[i]!), `line ${i + 1} shows what main hides: ${line}`).toBe(true));
+        // The excerpt a finding carries: each redacted line clipped again.
+        const clipped = snippetFor(head, 1)!.lines;
+        clipped.forEach((line, i) => expect(shownInside(line, main[i]!), `clipped line ${i + 1} shows what main hides: ${line}`).toBe(true));
+      });
+    }
+  }
 });

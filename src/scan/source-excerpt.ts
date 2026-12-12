@@ -30,24 +30,48 @@ export function clip(text: string): string {
   return bounded(showReferences(redactSecretsThen(raw, [], bounded), raw));
 }
 
-// GitLab #2767: a reference to a credential, not a credential: `env(NAME)` (NAME in capitals, quoted or not) and an
-// angle-bracket placeholder (`<YOUR_PRIVATE_KEY>`). Both are read narrowly: NAME is two or more words of capitals and digits
-// joined by `_`, each starting with a letter (`S3_ACCESS_KEY`), and a placeholder is two or more words of capitals joined
-// by `_` or `-`. A single run of capitals (an access key, a seed, a hex string) is never one, and neither is a lowercase
-// passphrase. Even then it is put back only where the redactor, run on the name and on the whole reference alone, leaves
-// them as written (a vendor key shape hidden inside stays hidden), and where the redacted line IS the raw line with the
-// marker in place of exactly such a reference (and the `,`, `;` or closing bracket that ended its token, which the
-// redactor takes with it), character for character everywhere else. A line the redactor cut, merged or hid more of than the
-// reference stays hidden. Several references in one line: every combination of the first REFERENCE_LIMIT is tried; more
-// are left hidden.
-const REFERENCE = /(?<=^|[\s"'`=:(,])((?:env\((["']?)([A-Z][A-Z0-9]*(?:_[A-Z][A-Z0-9]*)+)\2\)|<[A-Z]{2,}(?:[_-][A-Z]{2,})+>))([,;)\]}]{0,3})/g;
-const standsAsWritten = (match: RegExpMatchArray): boolean => redactSecrets(match[1]!) === match[1] && (match[3] === undefined || redactSecrets(match[3]) === match[3]);
+// GitLab #2767: a reference to a credential, not a credential: `env(NAME)` (quoted or not) and an angle-bracket placeholder
+// (`<YOUR_PRIVATE_KEY>`), read narrowly so that no credential is shown. The name is two or more words of capitals joined
+// by `_` (by `_` or `-` in a placeholder); a word is letters only, or at most 3 characters starting with a letter that may
+// hold digits (`S3`); and at least one word is one of REFERENCE_WORDS. A run of random capitals and digits, however it is
+// chunked, is none of these. Even then it is put back only where
+// - the redactor, run on the name and on the whole reference alone, leaves them as written;
+// - the name occurs nowhere else in the text the line is read in, outside a reference of the same form (a credential
+//   hidden on another line, `password = <that name>`, would print as `password = env(<that name>)`);
+// - the redacted line IS the raw line with the marker in place of exactly such a reference (and the `,`, `;` or closing
+//   bracket that ended its token, which the redactor takes with it), character for character everywhere else.
+// A line the redactor cut, merged or hid more of than the reference stays hidden. Several references in one line: every
+// combination of the first REFERENCE_LIMIT is tried; more are left hidden.
+const REFERENCE_WORDS = new Set(["KEY", "KEYS", "SECRET", "TOKEN", "PASSWORD", "PASS", "PWD", "AUTH", "API", "ACCESS", "CREDENTIAL", "CREDENTIALS", "PRIVATE", "CLIENT", "ID"]);
+const NAME_WORD = String.raw`(?:[A-Z]+|[A-Z][A-Z0-9]{1,2})`;
+const REFERENCE = new RegExp(String.raw`(?<=^|[\s"'\`=:(,])((?:env\((["']?)(${NAME_WORD}(?:_${NAME_WORD})+)\2\)|<(${NAME_WORD}(?:[_-]${NAME_WORD})+)>))([,;)\]}]{0,3})`, "g");
+const nameOf = (match: RegExpMatchArray): string => (match[3] ?? match[4])!;
+const standsAsWritten = (match: RegExpMatchArray): boolean =>
+  nameOf(match).split(/[_-]/).some((word) => REFERENCE_WORDS.has(word)) && redactSecrets(match[1]!) === match[1] && redactSecrets(nameOf(match)) === nameOf(match);
+// How often each name is written as a reference in `context`, read once per context.
+const referencesRead: { context?: string; counts?: Map<string, number> } = {};
+function onlyInReferences(name: string, context: string): boolean {
+  if (referencesRead.context !== context || referencesRead.counts === undefined) {
+    const counts = new Map<string, number>();
+    for (const match of context.matchAll(REFERENCE)) counts.set(nameOf(match), (counts.get(nameOf(match)) ?? 0) + 1);
+    referencesRead.counts = counts;
+    referencesRead.context = context;
+  }
+  // The name as a word of its own that is not a key (`NAME: ...`, `NAME = ...`): a value written as the name.
+  let occurrences = 0;
+  for (let at = context.indexOf(name); at >= 0; at = context.indexOf(name, at + 1)) {
+    const after = at + name.length;
+    if (/\w/.test(context[at - 1] ?? " ") || /\w/.test(context[after] ?? " ") || /^["']?\s*(?::|=(?!=))/.test(context.slice(after, after + 8))) continue;
+    occurrences++;
+  }
+  return occurrences === referencesRead.counts.get(name);
+}
 const REFERENCE_LIMIT = 6;
 const HIDDEN = "[REDACTED]";
-function showReferences(rendered: string, raw: string): string {
+function showReferences(rendered: string, raw: string, context = raw): string {
   // A line that holds neither shape is not read again: a 100 kB line is held to 100 ms in src/secret-redact-wide-shapes.test.ts.
   if (!rendered.includes(HIDDEN) || raw.includes("\n") || (!raw.includes("env(") && !raw.includes("<"))) return rendered;
-  const found = [...raw.matchAll(REFERENCE)].filter(standsAsWritten);
+  const found = [...raw.matchAll(REFERENCE)].filter((match) => standsAsWritten(match) && onlyInReferences(nameOf(match), context));
   if (found.length === 0 || found.length > REFERENCE_LIMIT) return rendered;
   // Each reference is shown (0), hidden alone (1) or hidden with the punctuation after it (2).
   for (let combination = 3 ** found.length - 1; combination > 0; combination--) {
@@ -88,7 +112,7 @@ export function redactedLines(text: string): string[] | undefined {
     let at = 0;
     return redacted.map((line, i) => {
       const raw = sourceLines[i]!;
-      const out = showReferences(hideQuotedValues(line, raw, source, at), raw);
+      const out = showReferences(hideQuotedValues(line, raw, source, at), raw, source);
       at += raw.length + 1;
       return out;
     });
