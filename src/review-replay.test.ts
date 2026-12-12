@@ -634,8 +634,8 @@ describe("positives that replay one range (review 276-R1-3)", () => {
     expect({ outcome: s.outcome, known: s.knownOther.length, falseReports: s.falseReports.length }).toEqual({ outcome: "missed", known: 1, falseReports: 0 });
   });
 
-  it("does the same for case 1938, whose range lies inside 2004's and 2055's and whose defect is still at their head (line 70)", () => {
-    for (const id of ["2004-brief-names-case-and-reads-live-gitlab", "2055-replay-checkout-is-linked-worktree-of-primary-repo"]) {
+  it("does the same for case 1938, whose range lies inside 2004's, 2055's, 2059's and 2842's and whose defect is still at their head (line 70)", () => {
+    for (const id of ["2004-brief-names-case-and-reads-live-gitlab", "2055-replay-checkout-is-linked-worktree-of-primary-repo", "2059-replay-reviewer-keeps-home-and-reads-earlier-results", "2842-work-directory-cleanup-in-a-finally-replaces-the-error-that-stopped-the-case-loop"]) {
       const s = scoreCase(byId(id), { verdict: "block", findings: [{ id: "x-1", severity: "important", class: "c", instances: [{ file: byId("1938-tracer-node-options").expected[0]!.file, line: 70 }] }] });
       expect({ id, known: s.knownOther.length, falseReports: s.falseReports.length }).toEqual({ id, known: 1, falseReports: 0 });
     }
@@ -663,5 +663,14 @@ describe("the 2059 and 2067 cases score a report anywhere the defect lives, and 
   it("catches 2059 at the score write (line 235, outside the 225 window) but not at the worktree launch of sibling case 2055 (line 160)", () => {
     expect(outcome(c59, "src/cli/review-replay.ts", 235)).toEqual(["caught", 0]);
     expect(outcome(c59, "src/cli/review-replay.ts", 160)).toEqual(["missed", 0]);
+  });
+});
+
+describe("the 2842 case is caught at either cleanup the same commit wrote (74-R1-1)", () => {
+  const report = (file: string, line: number) => ({ verdict: "block", findings: [{ id: "X-R1-1", class: "c", severity: "important", why: "w", instances: [{ file, line, introduced: true }], fix: "x", confirmation: "c" }] });
+  const id = "2842-work-directory-cleanup-in-a-finally-replaces-the-error-that-stopped-the-case-loop";
+
+  it("catches a report at the per-case removal (line 171) and at the loop's removal (line 238)", () => {
+    for (const line of [171, 238]) expect({ line, outcome: scoreCase(byId(id), report("src/cli/review-replay.ts", line)).outcome }).toEqual({ line, outcome: "caught" });
   });
 });
