@@ -81,6 +81,6 @@ In any `rm`, name the target as a literal absolute path or `"${VAR:?}"`: Claude 
 
 ## Efficiency
 
-Prefer targeted `git grep`, reading specific files, and a one-off `tools/harvey-tsx` probe over broad exploration. Run no test on this Mac (no vitest, `pnpm verify` or `pnpm test:file`; GitLab #2721): read the PR's hosted `verify` result for its head instead (`gh pr view <number> -R john-harveyqa/Harvey --json headRefOid,statusCheckRollup`). Do not clone external corpora or run multi-minute scans unless a number is load-bearing and there is no cheaper way; say so if you skip it, rather than implying you checked.
+Prefer targeted `git grep`, reading specific files, and a one-off `tools/harvey-tsx` probe over broad exploration. Read the PR's hosted `verify` result for its head as the test evidence (`gh pr view <number> -R john-harveyqa/Harvey --json headRefOid,statusCheckRollup`). Run a test locally only where it adds value to the check (a changed test file, reproducing a hosted failure, a failing-direction check): one test process at a time, as `taskpolicy -b pnpm test:file <file>`. Do not re-run the full suite, `pnpm verify` or `pnpm verify:changed` as a substitute for reading the hosted result, and run no mutation run (GitLab #2721; operator ruling 2026-12-11). Do not clone external corpora or run multi-minute scans unless a number is load-bearing and there is no cheaper way; say so if you skip it, rather than implying you checked.
 
 Never end your turn waiting on anything. Nobody resumes you.
