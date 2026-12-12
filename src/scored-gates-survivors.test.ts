@@ -382,7 +382,7 @@ describe("the registries — every row says what it measures and where it runs (
       if (row.cadence.kind === "none") {
         expect(row.cadence.issue, row.id).toBeGreaterThan(0);
         if (row.cadence.alarmedBy) {
-          expect(row.cadence.alarmedBy.file, row.id).toBe(".gitlab-ci.yml");
+          expect(row.cadence.alarmedBy.file, row.id).toMatch(/^(?:\.gitlab-ci\.yml|\.github\/workflows\/[\w-]+\.yml)$/);
           expect(row.cadence.alarmedBy.job.trim().length, `${row.id} alarm job`).toBeGreaterThan(0);
           expect(row.cadence.alarmedBy.when.trim().length, `${row.id} alarm when`).toBeGreaterThan(0);
         }
