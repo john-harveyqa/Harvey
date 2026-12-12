@@ -466,9 +466,11 @@ describe("the shapes are read in time linear in the text (GitLab #2756)", () => 
   });
   // 31-R1-3, 31-S1-2: the loops whose work is a character loop or a copied array, which the counter above does not see,
   // timed. Doubling the input may at most about double the time (growth exponent under 1.5 from 25 kB to 100 kB), and a
-  // 100 kB text takes no more than three times main's time plus 10 ms, in the redactor and in a source excerpt. That is
+  // 100 kB text takes no more than six times main's time plus 10 ms, in the redactor and in a source excerpt. That is
   // GitLab #2756's third criterion (a 100 kB line in under 100 ms) held to a reference measured beside it: a fixed 100 ms
-  // failed a loaded hosted run at 126 ms (GitLab #2848). The docs/runbooks/flaky-test-policy.md rule is to count work, not
+  // failed a loaded hosted run at 126 ms (GitLab #2848). Six, not three: MEASURED in the hosted run 48978222174 (2.2 times the
+  // runner's cores) head read 3.44 times main on the long-flags row while the idle ratio is about two; the regressions this
+  // row is for read 23 to 6,000 times main (probe of the three redactors PR 31 fixed, 2026-12-12). The docs/runbooks/flaky-test-policy.md rule is to count work, not
   // time, and the counter rows do that where a counter sees the work; these rows time what the counter misses (a character loop,
   // a copied array), so they take the machine out of the measure instead: the CPU time of this thread (a spinning
   // neighbour does not add to it), read through src/cli/thread-cpu-test-support.ts, which repeats whole passes until the thread
@@ -498,7 +500,7 @@ describe("the shapes are read in time linear in the text (GitLab #2756)", () => 
     const whole = make(100_000);
     for (const [mine, theirs] of [[() => void redactedLines(whole), () => void mainExcerpt(whole)], [() => void redactSecrets(whole), () => void mainRedact(whole)]]) {
       const [head, main] = leastOf([mine!, theirs!]) as [number, number];
-      expect(head, `${head.toFixed(2)} ms against main's ${main.toFixed(2)} ms of CPU`).toBeLessThan(3 * main + 10);
+      expect(head, `${head.toFixed(2)} ms against main's ${main.toFixed(2)} ms of CPU`).toBeLessThan(6 * main + 10);
     }
     for (const run of [(text: string) => void redactSecrets(text), ...(oneLine ? [(text: string) => void redactedLines(text)] : [])]) {
       const times = sizes.map((n) => {
