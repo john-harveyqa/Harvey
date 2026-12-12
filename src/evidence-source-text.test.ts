@@ -1117,14 +1117,10 @@ describe("source text in finding text: the discovery check (GitLab #1959)", () =
     expect([...used].sort()).toEqual(Object.keys(REASONS).sort());
   });
 
-  it("gives a reason that names a GitLab issue only to rows entered where that reason was given (63-R1-1)", () => {
+  it("gives a reason that names a GitLab issue only to rows on a route that reason was given for (63-R1-1, 63-R2-1)", () => {
     const issueReasons = (Object.keys(REASONS) as Reason[]).filter((reason) => /GitLab #\d+/.test(REASONS[reason])).sort();
-    expect(Object.keys(ISSUE_REASON_ENTRIES).sort(), "every reason that names a GitLab issue has its entry points pinned").toEqual(issueReasons);
-    const outside = Object.values(NOT_YET_CONVERTED).flat().filter(([row, reason]) => {
-      const entries = ISSUE_REASON_ENTRIES[reason];
-      return entries !== undefined && !entries.includes(entryPoint(row));
-    }).map(([row, reason]) => `${reason}: ${row}`);
-    expect(outside, "rows that carry an issue's reason but enter by a route that reason was not given for; give them a reason that says what their source is (unread, text, …)").toEqual([]);
+    expect(Object.keys(ISSUE_REASON_ROUTES).sort(), "every reason that names a GitLab issue has its routes pinned").toEqual(issueReasons);
+    expect(issueRouteOutside(Object.values(NOT_YET_CONVERTED).flat()), "rows that carry an issue's reason on a route that reason was not given for; give them a reason that says what their source is (unread, text, …)").toEqual([]);
   });
 });
 
@@ -1135,31 +1131,81 @@ function entryPoint(row: string): string {
   return at < 0 ? "" : row.slice(at + 1);
 }
 
-// 63-R1-1: a reason that names a GitLab issue makes its row that issue's work (above REASONS), so it is given only to
-// rows whose entry carries the value the issue is about, and to the bare rows of a route that names no entry. These are
-// the entry points each such reason was given to when it was chosen. A row with one of these reasons and any other
-// entry point fails: a regenerated or hand-edited list that hands an issue's reason to a route it does not describe
-// is caught here. Giving a reason to a new entry point is an edit here, made after reading what that entry carries.
-const ISSUE_REASON_ENTRIES: Partial<Record<Reason, readonly string[]>> = {
-  keyParts: [""],
-  pnpmVersion: [
-    "[wider walk via src/sbom.ts#licenseCandidateIdentity: candidate.version]",
-    "[wider walk via src/scan/supply-chain.ts#baseCoordinate: candidate.version]",
-    "[wider walk via src/scan/supply-chain.ts#resolveCandidate: version]",
+// A row's route: its sink (`<file>#<function>`), the function its source is in, and its entry point, as
+// `<sink> <- <source function>` with ` <entry point>` after it when the row names one.
+function routeOf(row: string): string {
+  const arrow = row.indexOf(" <- ");
+  const source = row.slice(arrow + 4);
+  const entry = entryPoint(row);
+  return `${row.slice(0, arrow)} <- ${source.slice(0, source.indexOf(": "))}${entry === "" ? "" : ` ${entry}`}`;
+}
+
+// The listed rows whose reason names a GitLab issue and whose route is not one that reason was given for.
+function issueRouteOutside(rows: readonly (readonly [string, Reason])[]): string[] {
+  return rows.filter(([row, reason]) => {
+    const routes = ISSUE_REASON_ROUTES[reason];
+    return routes !== undefined && !routes.includes(routeOf(row));
+  }).map(([row, reason]) => `${reason}: ${row}`);
+}
+
+// 63-R1-1, 63-R2-1: a reason that names a GitLab issue makes its row that issue's work (above REASONS), so it is given
+// only to rows whose entry carries the value the issue is about, and to the bare rows of a route that names no entry.
+// These are the routes (sink, source function and entry point) each such reason was given to when it was chosen. A row
+// with one of these reasons on any other route fails, whatever its entry point: a bare, strict or shared entry on
+// another sink or from another source function is caught as well. Giving a reason to a new route is an edit here,
+// made after reading what that route carries.
+const ISSUE_REASON_ROUTES: Partial<Record<Reason, readonly string[]>> = {
+  keyParts: [
+    "src/scan/common.ts#mechanicalFinding <- compositionOf",
+    "src/scan/dep-review-queue.ts#dependencyReviewQueueFinding <- compositionOf",
+    "src/scan/idempotency.ts#projectWideOperationContractFindings <- compositionOf",
+    "src/scan/prisma-tenant-scope.ts#detectPrismaTenantScopeFindings <- compositionOf",
   ],
-  lockfileNames: ["[wider walk via src/scan/dependencies.ts#inventoryOsvInputs: parsed.components]", "[wider walk]"],
-  nextVersion: ["[wider walk]"],
+  pnpmVersion: [
+    "src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- readOpenedRegularFile [wider walk via src/sbom.ts#licenseCandidateIdentity: candidate.version]",
+    "src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- readOpenedRegularFile [wider walk via src/scan/supply-chain.ts#baseCoordinate: candidate.version]",
+    "src/scan/manifest-osv.ts#checkManifestOsvAdvisories <- readOpenedRegularFile [wider walk via src/scan/supply-chain.ts#resolveCandidate: version]",
+    "src/scan/manifest-osv.ts#coverageRow <- readOpenedRegularFile [wider walk via src/sbom.ts#licenseCandidateIdentity: candidate.version]",
+    "src/scan/manifest-osv.ts#coverageRow <- readOpenedRegularFile [wider walk via src/scan/supply-chain.ts#baseCoordinate: candidate.version]",
+    "src/scan/manifest-osv.ts#coverageRow <- readOpenedRegularFile [wider walk via src/scan/supply-chain.ts#resolveCandidate: version]",
+    "src/scan/supply-chain.ts#checkLicenseCompliance <- readOpenedRegularFile [wider walk via src/sbom.ts#licenseCandidateIdentity: candidate.version]",
+    "src/scan/supply-chain.ts#checkLicenseCompliance <- readOpenedRegularFile [wider walk via src/scan/supply-chain.ts#baseCoordinate: candidate.version]",
+    "src/scan/supply-chain.ts#checkLicenseCompliance <- readOpenedRegularFile [wider walk via src/scan/supply-chain.ts#resolveCandidate: version]",
+    "src/scan/supply-chain.ts#licenseCoverageFinding <- readOpenedRegularFile [wider walk via src/sbom.ts#licenseCandidateIdentity: candidate.version]",
+    "src/scan/supply-chain.ts#licenseCoverageFinding <- readOpenedRegularFile [wider walk via src/scan/supply-chain.ts#baseCoordinate: candidate.version]",
+    "src/scan/supply-chain.ts#licenseCoverageFinding <- readOpenedRegularFile [wider walk via src/scan/supply-chain.ts#resolveCandidate: version]",
+    "src/scan/supply-chain.ts#metadataAssessmentFinding <- readOpenedRegularFile [wider walk via src/sbom.ts#licenseCandidateIdentity: candidate.version]",
+    "src/scan/supply-chain.ts#metadataAssessmentFinding <- readOpenedRegularFile [wider walk via src/scan/supply-chain.ts#baseCoordinate: candidate.version]",
+    "src/scan/supply-chain.ts#resolveCandidate <- readOpenedRegularFile [wider walk via src/sbom.ts#licenseCandidateIdentity: candidate.version]",
+    "src/scan/supply-chain.ts#resolveCandidate <- readOpenedRegularFile [wider walk via src/scan/supply-chain.ts#baseCoordinate: candidate.version]",
+    "src/scan/supply-chain.ts#resolveCandidate <- readOpenedRegularFile [wider walk via src/scan/supply-chain.ts#resolveCandidate: version]",
+  ],
+  lockfileNames: [
+    "src/scan/dependencies.ts#osvUnavailableFinding <- readOpenedRegularFile [wider walk via src/scan/dependencies.ts#inventoryOsvInputs: parsed.components]",
+    "src/scan/dependencies.ts#osvUnavailableFinding <- readOpenedRegularFile [wider walk]",
+    "src/scan/supply-chain.ts#supplyChainScopeFinding <- readOpenedRegularFile [wider walk via src/scan/dependencies.ts#inventoryOsvInputs: parsed.components]",
+    "src/scan/supply-chain.ts#supplyChainScopeFinding <- readOpenedRegularFile [wider walk]",
+  ],
+  nextVersion: [
+    "src/scan/mw-sole-authz.ts#unrecognizedDisclosure <- lockedNext [wider walk]",
+  ],
   dependencyName: [
-    "[wider walk via src/scan/mechanical-dependency-registry.ts#(module): context.workspace.manifests]",
-    "[wider walk via src/scan/mechanical-dependency-registry.ts#buildNestedSupply: manifest.label]",
-    "[wider walk via src/scan/mechanical-dependency-registry.ts#nestedManifestsAt: collectWorkspaceManifests(dir).manifests]",
-    "[wider walk via src/scan/mechanical-dependency-registry.ts#supplyPopulation: manifest.label]",
+    "src/scan/supply-chain.ts#checkNonRegistryDependencies <- readOpenedRegularFile [wider walk via src/scan/mechanical-dependency-registry.ts#(module): context.workspace.manifests]",
+    "src/scan/supply-chain.ts#checkNonRegistryDependencies <- readOpenedRegularFile [wider walk via src/scan/mechanical-dependency-registry.ts#buildNestedSupply: manifest.label]",
+    "src/scan/supply-chain.ts#checkNonRegistryDependencies <- readOpenedRegularFile [wider walk via src/scan/mechanical-dependency-registry.ts#nestedManifestsAt: collectWorkspaceManifests(dir).manifests]",
+    "src/scan/supply-chain.ts#checkNonRegistryDependencies <- readOpenedRegularFile [wider walk via src/scan/mechanical-dependency-registry.ts#supplyPopulation: manifest.label]",
+    "src/scan/supply-chain.ts#checkUnpinnedDependencies <- readOpenedRegularFile [wider walk via src/scan/mechanical-dependency-registry.ts#(module): context.workspace.manifests]",
+    "src/scan/supply-chain.ts#checkUnpinnedDependencies <- readOpenedRegularFile [wider walk via src/scan/mechanical-dependency-registry.ts#buildNestedSupply: manifest.label]",
+    "src/scan/supply-chain.ts#checkUnpinnedDependencies <- readOpenedRegularFile [wider walk via src/scan/mechanical-dependency-registry.ts#nestedManifestsAt: collectWorkspaceManifests(dir).manifests]",
+    "src/scan/supply-chain.ts#checkUnpinnedDependencies <- readOpenedRegularFile [wider walk via src/scan/mechanical-dependency-registry.ts#supplyPopulation: manifest.label]",
   ],
   script: [
-    "[wider walk via src/scan/mechanical-dependency-registry.ts#(module): context.workspace.manifests]",
-    "[wider walk via src/scan/mechanical-dependency-registry.ts#nestedManifestsAt: collectWorkspaceManifests(dir).manifests]",
+    "src/scan/supply-chain.ts#checkInstallScripts <- readOpenedRegularFile [wider walk via src/scan/mechanical-dependency-registry.ts#(module): context.workspace.manifests]",
+    "src/scan/supply-chain.ts#checkInstallScripts <- readOpenedRegularFile [wider walk via src/scan/mechanical-dependency-registry.ts#nestedManifestsAt: collectWorkspaceManifests(dir).manifests]",
   ],
-  callee: ["[wider walk]"],
+  callee: [
+    "src/detectors/test-intent.ts#detectAssertionFree <- visit [wider walk]",
+  ],
 };
 
 // Who converts each listed row follows its SINK: a row whose sink is under src/scan is GitLab #2196, one whose
@@ -1182,7 +1228,7 @@ const ISSUE_REASON_ENTRIES: Partial<Record<Reason, readonly string[]>> = {
 // or a TypeScript text function, and `text` for a `{ path, text }` input. A reason that names an issue, or describes
 // what one entry point carries or how one sink prints (`pnpmVersion`, `script`, `lockfileNames`, `nextVersion`,
 // `dependencyName`, `strip`, `callee`, `keyParts`, `rethrow`, `pattern`), went to no added row (63-R1-1): an added row
-// enters by another route, which that reason does not describe. ISSUE_REASON_ENTRIES (below) holds the rule for the
+// enters by another route, which that reason does not describe. ISSUE_REASON_ROUTES (above) holds the rule for the
 // reasons that name an issue.
 const REASONS = {
   name: "a string literal that names what the finding is about (a table, column, cookie, property, variable or test title); it needs a printing rule for names, such as redactedSourceText's `names` set",
