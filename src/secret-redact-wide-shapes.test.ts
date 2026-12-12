@@ -468,7 +468,7 @@ describe("the shapes are read in time linear in the text (GitLab #2756)", () => 
   // 100 kB text takes no more than three times main's time plus 10 ms, in the redactor and in a source excerpt. That is
   // GitLab #2756's third criterion (a 100 kB line in under 100 ms) held to a reference measured beside it: a fixed 100 ms
   // failed a loaded hosted run at 126 ms (GitLab #2848). The docs/runbooks/flaky-test-policy.md rule is to count work, not
-  // time, and the counter rows do that where a counter can see the work; these rows time what it cannot (a character loop,
+  // time, and the counter rows do that where a counter sees the work; these rows time what the counter misses (a character loop,
   // a copied array), so they take the machine out of the measure instead: the CPU time of this thread (a spinning
   // neighbour does not add to it), the same fixed number of passes for each side, head and main taken alternately in
   // pairs (so a burst of load covers both), and the least of each side.
