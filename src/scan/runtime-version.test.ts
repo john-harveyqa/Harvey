@@ -102,11 +102,11 @@ describe("table boundaries, exact pins (#1498)", () => {
 
   it.each([
     ["18.20.8", "RUNTIME-NODE-EOL"], ["20.20.2", "RUNTIME-NODE-EOL"], ["21.7.3", "RUNTIME-NODE-EOL"],
-    ["22.23.3", "RUNTIME-NODE-CVE"], ["22.23.4", "RUNTIME-NODE-CVE"], ["22.23.5", "none"],
+    ["22.23.3", "RUNTIME-NODE-CVE"], ["22.23.4", "RUNTIME-NODE-CVE"], ["22.23.5", "RUNTIME-NODE-CVE"], ["22.24.0", "none"],
     ["23.11.1", "RUNTIME-NODE-EOL"],
-    ["24.22.0", "RUNTIME-NODE-CVE"], ["24.22.1", "RUNTIME-NODE-CVE"], ["24.22.2", "RUNTIME-NODE-CVE"], ["24.22.3", "none"],
+    ["24.22.0", "RUNTIME-NODE-CVE"], ["24.22.1", "RUNTIME-NODE-CVE"], ["24.22.2", "RUNTIME-NODE-CVE"], ["24.22.3", "RUNTIME-NODE-CVE"], ["24.23.0", "RUNTIME-NODE-CVE"], ["24.24.0", "none"],
     ["25.9.0", "RUNTIME-NODE-EOL"],
-    ["26.12.0", "RUNTIME-NODE-CVE"], ["v26.12.1", "RUNTIME-NODE-CVE"], ["26.13.0", "RUNTIME-NODE-CVE"], ["v26.13.1", "none"],
+    ["26.12.0", "RUNTIME-NODE-CVE"], ["v26.12.1", "RUNTIME-NODE-CVE"], ["26.13.0", "RUNTIME-NODE-CVE"], ["v26.13.1", "RUNTIME-NODE-CVE"], ["26.14.0", "RUNTIME-NODE-CVE"], ["v26.15.0", "none"],
     ["27.0.0", "RUNTIME-VERSION-00"],
   ])("Node.js %s → %s", (version, expected) => {
     expect(verdict(".node-version", version)).toBe(expected);
@@ -122,6 +122,26 @@ describe("table boundaries, exact pins (#1498)", () => {
     expect(on26).toContain("CVE-2026-106070");
     expect(on26).toContain("https://nodejs.org/en/blog/vulnerability/october-2026-security-releases");
     expect(on26).toContain("https://nodejs.org/en/blog/vulnerability/november-2026-security-releases");
+    expect(on26).toContain("https://nodejs.org/en/blog/vulnerability/december-2026-security-releases");
+  });
+
+  // The December post (nodejs.org, read 2026-12-12) lists CVE-2026-143946 for 26.x only and CVE-2026-143936 and
+  // CVE-2026-143949 for 26.x and 24.x, so a pin on the November release is told of them only on those lines.
+  it("cites only the December CVEs that affect the pinned line (a pin on the November release hears only December)", () => {
+    const nov = (version: string) => byId(scanFiles({ ".nvmrc": `${version}\n` }), "RUNTIME-NODE-CVE")!.evidence;
+    const on22 = nov("22.23.5");
+    expect(on22).toContain("CVE-2026-143941");
+    expect(on22).not.toContain("CVE-2026-143946");
+    expect(on22).not.toContain("CVE-2026-143949");
+    expect(on22).not.toContain("CVE-2026-123864"); // November, fixed by 22.23.5
+    expect(on22).toContain("fixed in 22.24.0");
+    const on24 = nov("24.22.3");
+    expect(on24).toContain("CVE-2026-143949");
+    expect(on24).not.toContain("CVE-2026-143946");
+    const on26 = nov("26.13.1");
+    expect(on26).toContain("CVE-2026-143946");
+    expect(on26).toContain("CVE-2026-143949");
+    expect(on26).not.toContain("CVE-2026-123863"); // November, fixed by 26.13.1
   });
 
   // GitLab #1944: with a newer fix on every line, a pin on the October release is below the fix but must be
@@ -134,7 +154,7 @@ describe("table boundaries, exact pins (#1498)", () => {
     expect(on22).not.toContain("CVE-2026-111497"); // October, fixed by 22.23.4
     expect(on22).not.toContain("CVE-2026-123863"); // November, affects 24.x and 26.x only
     expect(on22).not.toContain("october-2026-security-releases");
-    expect(on22).toContain("fixed in 22.23.5");
+    expect(on22).toContain("fixed in 22.24.0");
     const on26 = oct("26.12.1");
     expect(on26).toContain("CVE-2026-123863");
     expect(on26).not.toContain("CVE-2026-106071"); // 26.x was fixed in October; November only extended it to 22.x and 24.x
@@ -306,14 +326,16 @@ describe("pin sources and range honesty (#1498)", () => {
   it.each([
     [">=18", "RUNTIME-NODE-EOL"],
     [">=22.23.4", "RUNTIME-NODE-CVE"], // unbounded: judged on its floor only
-    [">=22.23.5", "none"],
-    ["^24.22.3", "none"],
+    [">=22.23.5", "RUNTIME-NODE-CVE"],
+    [">=22.24.0", "none"],
+    ["^24.24.0", "none"],
+    ["^24.22.3", "RUNTIME-NODE-CVE"],
     ["^24.22.1", "RUNTIME-NODE-CVE"],
     ["^22", "RUNTIME-NODE-CVE"],
     ["20.x", "RUNTIME-NODE-EOL"],
     [">=22 <26", "RUNTIME-NODE-CVE,RUNTIME-NODE-EOL"], // admits 23.x and 25.x
     ["18 || 20", "RUNTIME-NODE-EOL"],
-    ["22.23.5 - 22.30.0", "none"],
+    ["22.24.0 - 22.30.0", "none"],
     ["*", "RUNTIME-NODE-EOL"],
     ["latest", "RUNTIME-VERSION-00"],
   ])("package.json engines.node %s → %s", (spec, expected) => {
@@ -340,7 +362,7 @@ describe("pin sources and range honesty (#1498)", () => {
   });
 
   it(".tool-versions: php and nodejs lines are pins; other runtimes are disclosed as not covered", () => {
-    const findings = scanFiles({ ".tool-versions": "php 8.5.11\nnodejs 24.22.3\npython 3.12.1\npnpm 9.0.0\n" });
+    const findings = scanFiles({ ".tool-versions": "php 8.5.11\nnodejs 24.24.0\npython 3.12.1\npnpm 9.0.0\n" });
     expect(ids(findings)).toEqual(["RUNTIME-PHP-CVE", "RUNTIME-VERSION-00"]);
     expect(byId(findings, "RUNTIME-PHP-CVE")!.location).toBe(".tool-versions (line 1: php)");
     const row = byId(findings, "RUNTIME-VERSION-00")!;
@@ -352,7 +374,7 @@ describe("pin sources and range honesty (#1498)", () => {
   it("Dockerfile: official php/node images are pins, floating tags 'allow', unresolved tags are disclosed", () => {
     const findings = scanFiles({
       "Dockerfile": "FROM --platform=$BUILDPLATFORM node:22.11.0-alpine AS build\nFROM php:8.3-fpm\nFROM node:${NODE_VERSION}\nFROM ubuntu:22.04\n",
-      "docker/web.dockerfile": "FROM docker.io/library/node:26.13.1@sha256:abc123\n",
+      "docker/web.dockerfile": "FROM docker.io/library/node:26.15.0@sha256:abc123\n",
     });
     const node = findings.find((f) => f.location === "Dockerfile (line 1: FROM node:22.11.0-alpine)")!;
     expect(node).toMatchObject({ id: "RUNTIME-NODE-CVE", precisionTier: "high" });
@@ -375,7 +397,7 @@ describe("pin sources and range honesty (#1498)", () => {
     ["ARG NODE_VERSION=20\nFROM node:$NODE_VERSION-alpine\n", "RUNTIME-NODE-EOL"],
     ['ARG V="20" EXTRA=1\nFROM node:${V}\n', "RUNTIME-NODE-EOL"],
     ["FROM node:${NODE_VERSION:-20}\n", "RUNTIME-NODE-EOL"],
-    ["ARG NODE_VERSION=20\nARG NODE_VERSION=26.13.1\nFROM node:${NODE_VERSION}\n", "none"],
+    ["ARG NODE_VERSION=20\nARG NODE_VERSION=26.15.0\nFROM node:${NODE_VERSION}\n", "none"],
     ["ARG NODE_VERSION\nFROM node:${NODE_VERSION}\n", "RUNTIME-VERSION-00"],
     // Docker scopes an ARG declared before the first FROM to every FROM line; one declared after is not visible to them.
     ["ARG NODE_VERSION=20\nFROM alpine\nFROM node:${NODE_VERSION}\n", "RUNTIME-NODE-EOL"],
