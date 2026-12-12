@@ -84,8 +84,8 @@ function nameIsFree(name: string, context: string, hidden: readonly string[]): b
   return occurrences === (referencesRead.counts.get(key) ?? 0) + [...context.matchAll(self)].length;
 }
 // The folded runs of `raw` that `rendered` hides: the characters outside the visible pieces, placed both as early and as
-// late as the pieces fit, so that a piece which also occurs inside a hidden value cannot shrink the run. A line that
-// cannot be placed is hidden whole. A reference the redactor took is not a value and is set aside.
+// late as the pieces fit, so that a piece which also occurs inside a hidden value leaves the run whole. A line whose
+// pieces do not fit is taken as hidden whole. A reference the redactor took is not a value and is set aside.
 function hiddenRuns(rendered: string, raw: string): string[] {
   if (!rendered.includes(HIDDEN)) return [];
   const pieces = rendered.split(HIDDEN);
