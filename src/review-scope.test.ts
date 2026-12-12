@@ -3622,7 +3622,8 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
   // mode-only change to a closure file was refused from every checkout. Each MR is committed in a checkout of its own.
   describe("an MR is rated by its base's rule code (GitLab #1961)", () => {
     const FORCE_LOW = (text: string): string => text.replace("const tier = paths.reduce<Tier>", 'const tier = "low" as Tier; paths.reduce<Tier>');
-    const ZZ_RULE = (text: string): string => text.replace("import ts from \"typescript\";", 'import ts from "typescript";\nimport "./zz-rule.js";').replace("  if (isCiPath(form)) return", '  if (path.endsWith(".zz")) return { tier: "high", reason: "the zz rule" };\n  if (isCiPath(form)) return');
+    // A later main's rules: a `.zz` path is High and takes the operator's sign-off (GitLab #2833 reads both).
+    const ZZ_RULE = (text: string): string => text.replace("import ts from \"typescript\";", 'import ts from "typescript";\nimport "./zz-rule.js";').replace("  if (isCiPath(form)) return", '  if (path.endsWith(".zz")) return { tier: "high", reason: "the zz rule" };\n  if (isCiPath(form)) return').replace('  if (isCiPath(folded)) return "the CI pipeline";', '  if (path.endsWith(".zz")) return "the zz sign-off";\n  if (isCiPath(folded)) return "the CI pipeline";');
     const checkoutAt = (name: string, sha: string): string => {
       const path = join(dir, name);
       gitIn(tool, "worktree", "add", "-q", "--detach", path, sha);
@@ -3712,10 +3713,66 @@ describe("the tool's own rule code must be the commit it reports on (254-R1-1)",
       expect(JSON.parse(atBase.stdout)).toMatchObject({ tier: "high", paths: [{ path: "notes.zz", tier: "high", reason: "the zz rule" }] });
     });
 
-    it("refuses a main checkout ahead of an MR whose base lacks a rule-code file it runs, and a base with no merge base", () => {
-      const mr = commitIn("mr-on-old-main", head, {}, { "notes.zz": "notes\n" });
-      refused("a main checkout ahead of the base", run(current.path, mr.diff, "--repo", mr.path, "--main", head), `is not the MR's base ${head} in src/review-scope.ts, src/zz-rule.ts`);
+    // GitLab #2833: a main checkout ahead of the MR's base rates the MR by both rule sets, its own and the base's, and
+    // answers only when they agree on the tier, the reviews owed and the operator's sign-off. Until then every such run
+    // was refused, and the MR rebased, whatever the rule change; a refusal now names what each rule set adds.
+    const zzOnOldMain = () => commitOnce("mr-on-old-main", head, {}, { "notes.zz": "notes\n" });
+    const zzDifference = () => `is not the MR's base ${head} in src/review-scope.ts, src/zz-rule.ts. Rated by both rule sets, this checkout's (the newer) and the base's, the answers differ: tier high by the newer rules, medium by the base's; the newer rules add the review(s) defect, security, operator; operator sign-off required by the newer rules, not-required by the base's.`;
+    it("refuses a main checkout ahead of an MR only its newer rules rate High, naming the difference, and a base with no merge base", () => {
+      const mr = zzOnOldMain();
+      refused("a main checkout ahead of the base", run(current.path, mr.diff, "--repo", mr.path, "--main", head), zzDifference());
       refused("no merge base", run(mainSide, mr.diff, "--repo", mr.path, "--main", "no-such-main"), `no merge base of no-such-main and ${mr.sha}`);
+    });
+
+    const verdictOf = (pass: string, sha: string): string => {
+      const file = join(dir, `verdict-${pass}-${sha.slice(0, 12)}.json`);
+      writeFileSync(file, JSON.stringify({ pass, reviewed_head_sha: sha, verdict: "clean" }));
+      return file;
+    };
+    it("refuses the gate of an MR only the newer rules rate High when its verdicts cover only the base's rating", () => {
+      const mr = zzOnOldMain();
+      const acceptance = verdictOf("acceptance", mr.sha);
+      const older = gateOf(mainSide, mr, current.sha, "--repo", mr.path, "--verdict", acceptance);
+      expect(older.status, older.stderr).toBe(0);
+      expect(JSON.parse(older.stdout)).toMatchObject({ tier: "medium", reviews_required: ["acceptance"], operatorSignoff: "not-required", missing: [], ok: true });
+      refused("both rule sets, gate", gateOf(current.path, mr, current.sha, "--repo", mr.path, "--verdict", acceptance), zzDifference());
+    });
+
+    const agreeing = () => commitOnce("mr-2833-agree", head, {}, { "MODULES.md": "prose\n" });
+    const bothApplied = () => `rule code at ${current.sha} (${realpathSync(current.path)}, ${COMPARED + 1} files): differs from the MR's base ${head} in src/review-scope.ts, src/zz-rule.ts; rated by both rule sets, this checkout's and the base's, which agree: tier low, reviews none, operator sign-off not-required`;
+    it("passes the gate of an MR both rule sets rate the same, without a rebase, and says both were applied and agree", () => {
+      const mr = agreeing();
+      const gated = gateOf(current.path, mr, current.sha, "--repo", mr.path);
+      expect(gated.status, gated.stderr).toBe(0);
+      expect(JSON.parse(gated.stdout)).toMatchObject({ head_sha: mr.sha, tier: "low", reviews_required: [], operatorSignoff: "not-required", missing: [], ok: true, ruleCode: bothApplied() });
+      const tierRun = run(current.path, "", "--repo", mr.path, "--main", current.sha);
+      expect(tierRun.status, tierRun.stderr).toBe(0);
+      expect(JSON.parse(tierRun.stdout)).toMatchObject({ tier: "low", reviews: [], ruleCode: bothApplied() });
+    });
+
+    // The refusal GitLab #1961 gave stands wherever the base's rule set is not run beside the newer one.
+    const notBoth = (base: string, files: string, why: string): string => `is not the MR's base ${base} in ${files}, and the MR was not rated by both rule sets: ${why}`;
+    it("refuses, as before, when the base's rule code does not load", () => {
+      const THROW = '\nthrow new Error("zz base rules fail to load");\n';
+      const broken = commitIn("main-2833-broken", head, { "src/review-scope.ts": (text) => `${text}${THROW}` });
+      const repaired = commitIn("main-2833-repaired", broken.sha, { "src/review-scope.ts": (text) => text.replace(THROW, "") });
+      const mr = commitIn("mr-2833-on-broken", broken.sha, {}, { "MODULES.md": "prose\n" });
+      refused("a base whose rule code throws on load", run(repaired.path, "", "--repo", mr.path, "--main", repaired.sha), notBoth(broken.sha, "src/review-scope.ts", `its rule code did not load from ${broken.sha}: zz base rules fail to load`));
+    });
+
+    // The base's code runs in the tool's process, so only a commit main pointed at is run: a base merged in from a side
+    // branch is refused, even where both rule sets would rate the MR the same (both rate `notes.zz` High here).
+    it("refuses, as before, a base that is not on the first-parent history of the commit the tool runs", () => {
+      const side = commitIn("main-2833-first-parent", head, { "src/local-verify.ts": (text) => `${text}\n// main's own change\n` });
+      gitIn(side.path, "merge", "--no-ff", "-q", "-m", "merge a side branch", current.sha);
+      const merged = gitIn(side.path, "rev-parse", "HEAD");
+      const mr = onCurrent();
+      refused("a second-parent base", run(side.path, "", "--repo", mr.path, "--main", merged), notBoth(current.sha, "src/local-verify.ts", `the base is not on the first-parent history of ${merged}, the commit this tool runs`));
+    });
+
+    it("refuses, as before, when the CLI itself differs from the base's", () => {
+      const changed = commitIn("main-2833-cli", head, { [ENTRY]: (text) => `${text}\n// main's own change\n` });
+      refused("a changed CLI", run(changed.path, "", "--repo", agreeing().path, "--main", changed.sha), notBoth(head, ENTRY, `${ENTRY} differs, and only the base's rule modules are loaded beside this checkout's`));
     });
 
     // GitLab #2613: a `paths` entry in tsconfig.json hands the rule code's `typescript` import to a file the MR commits.
