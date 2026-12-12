@@ -1227,7 +1227,7 @@ function testSelectionModules(reader: TreeReader): Map<string, string> {
  * then added and removed), and the head blob id. `unreadable` marks a change whose lines the diff does
  * not show: git printed it as binary, or it names a non-empty head blob with no hunk.
  */
-export type FileDiff = { path: string; oldPath?: string; lines: string[]; added: string[]; removed: string[]; postImage?: string; symlink: boolean; unreadable?: true };
+export type FileDiff = { path: string; oldPath?: string; lines: string[]; added: string[]; /** The head line number of each added line, in step with `added`, when the hunk headers gave it. */ addedAt?: number[]; removed: string[]; postImage?: string; symlink: boolean; unreadable?: true };
 
 /** Undo git's C-style path quoting (`"x\tb"`, octal UTF-8 bytes); an unquoted path is returned as is. */
 function unquote(token: string): string {
@@ -1280,6 +1280,7 @@ export function parseUnifiedDiff(diff: string): FileDiff[] {
   // Inside a hunk, a removed `-- x` or added `++ x` line reads as `--- x`/`+++ x`: content, not a header.
   let inHunk = false;
   const hunks = new Set<FileDiff>();
+  let headLine: number | undefined;
   for (const line of diff.split("\n")) {
     if (line.startsWith("diff --git ")) {
       const [oldPath, path] = headerPaths(line.slice("diff --git ".length));
@@ -1292,12 +1293,18 @@ export function parseUnifiedDiff(diff: string): FileDiff[] {
     if (line.startsWith("@@")) {
       inHunk = true;
       hunks.add(current);
+      const header = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(line);
+      headLine = header ? Number(header[1]) : undefined;
     }
     else if (inHunk) {
       if (line.startsWith("+") || line.startsWith("-")) {
         current.lines.push(line.slice(1));
         (line.startsWith("+") ? current.added : current.removed).push(line.slice(1));
-      }
+        if (line.startsWith("+")) {
+          (current.addedAt ??= []).push(headLine ?? 0);
+          if (headLine !== undefined) headLine++;
+        }
+      } else if (line.startsWith(" ") && headLine !== undefined) headLine++;
       continue;
     }
     // !246 review 246-S2-1: a `-diff` or `binary` attribute, or one NUL byte, makes git print the change
@@ -1498,7 +1505,7 @@ function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, 
   if (redactor) reasons.push({ kind: "redactor", path: file.path, reason: `declares the redactor \`${redactor[1] ?? redactor[2]}\`` });
   SENSITIVE_LINE.forEach(([pattern, label], i) => {
     if (i === 1 && data) return;
-    const lines = i === 1 && testCode ? file.lines.map((l) => (pattern.test(l) ? lineWithoutStrings(l) : l)) : file.lines;
+    const lines = i === 1 && testCode && source !== undefined && file.lines.some((l) => pattern.test(l)) ? [...file.removed, ...addedWithoutStrings(file, source)] : file.lines;
     if (lines.some((l) => pattern.test(l))) reasons.push({ kind: i === 0 ? "child-process" : "line", path: file.path, reason: `changes ${label}` });
   });
   for (const [name, module] of guardExports) {
@@ -1534,17 +1541,21 @@ function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, 
 const CODE_PATH = /\.[cm]?[jt]sx?$/;
 const JSON_FILE = /\.json$/i;
 
-// GitLab #2846: a string literal that names a module is not text about a redaction: `vi.mock("../secret-redact.js")` and
-// `import x from "./redact.js"` are left for the rules that read imports, so they are never blanked.
+// GitLab #2846: a test file's string literals are fixtures and expected values, except where one NAMES code. A literal that is
+// a bare identifier (`vi.spyOn(report, "redactArtifact")`, `Reflect.get(o, "redactBody")`), a property name or quoted key
+// (`"redactUrl": (s) => s`), an element access (`report["redactBody"](x)`), an argument of eval, Function or a vm
+// compiler, or a module specifier (`vi.mock("../secret-redact.js")`, `import x from "./redact.js"`) is read as written.
 const SPECIFIER_CALLEES = new Set(["require", "mock", "doMock", "unmock", "importActual", "importMock"]);
+const CODE_STRING_CALLEES = new Set(["eval", "Function", "runInNewContext", "runInThisContext", "runInContext", "Script", "compileFunction"]);
+const BARE_IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
 
-/** A test file's source with each string literal that is not a module specifier blanked, so the declaration rule reads code and identifiers only. A source the parser reports errors for is returned as is. */
+/** A test file's source with each string literal that does not name code blanked (same length, same line breaks), so a rule reads code and identifiers only. A source the parser reports errors for is returned as is. */
 function withoutStringLiterals(path: string, source: string): string {
   const file = parsedSource(path, source);
   if (((file as unknown as { parseDiagnostics?: readonly unknown[] }).parseDiagnostics ?? [undefined]).length > 0) return source;
   const spans: [number, number][] = [];
   const walk = (n: ts.Node): void => {
-    if ((ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) && !isSpecifier(n)) spans.push([n.getStart(file) + 1, n.getEnd() - 1]);
+    if ((ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) && !namesCode(n)) spans.push([n.getStart(file) + 1, n.getEnd() - 1]);
     ts.forEachChild(n, walk);
   };
   walk(file);
@@ -1558,38 +1569,40 @@ function withoutStringLiterals(path: string, source: string): string {
   return pieces.join("");
 }
 
-function isSpecifier(n: ts.Node): boolean {
+function calleeName(callee: ts.Expression): string | undefined {
+  let inner = callee;
+  while (ts.isParenthesizedExpression(inner) || ts.isNonNullExpression(inner) || ts.isAsExpression(inner)) inner = inner.expression;
+  if (ts.isBinaryExpression(inner) && inner.operatorToken.kind === ts.SyntaxKind.CommaToken) return calleeName(inner.right);
+  return ts.isIdentifier(inner) ? inner.text : ts.isPropertyAccessExpression(inner) ? inner.name.text : undefined;
+}
+
+function namesCode(n: ts.StringLiteral | ts.NoSubstitutionTemplateLiteral): boolean {
+  if (BARE_IDENTIFIER.test(n.text)) return true;
   const parent = n.parent;
   if (ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent) || ts.isExternalModuleReference(parent) || ts.isLiteralTypeNode(parent)) return true;
-  if (!ts.isCallExpression(parent)) return false;
-  const callee = parent.expression;
-  if (callee.kind === ts.SyntaxKind.ImportKeyword) return true;
-  const name = ts.isIdentifier(callee) ? callee.text : ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined;
-  return name !== undefined && SPECIFIER_CALLEES.has(name);
+  if (ts.isElementAccessExpression(parent) && parent.argumentExpression === n) return true;
+  if (ts.isComputedPropertyName(parent)) return true;
+  if ((ts.isPropertyAssignment(parent) || ts.isMethodDeclaration(parent) || ts.isPropertyDeclaration(parent) || ts.isPropertySignature(parent) || ts.isMethodSignature(parent) || ts.isGetAccessorDeclaration(parent) || ts.isSetAccessorDeclaration(parent) || ts.isEnumMember(parent) || ts.isBindingElement(parent) || ts.isImportSpecifier(parent) || ts.isExportSpecifier(parent) || ts.isJsxAttribute(parent)) && parent.name === n) return true;
+  if (ts.isCallExpression(parent) || ts.isNewExpression(parent)) {
+    if (parent.expression.kind === ts.SyntaxKind.ImportKeyword) return true;
+    const name = calleeName(parent.expression);
+    if (name !== undefined && (CODE_STRING_CALLEES.has(name) || (ts.isCallExpression(parent) && SPECIFIER_CALLEES.has(name)))) return true;
+  }
+  return false;
 }
 
 /**
- * One changed line with its complete string literals blanked. A diff line has no neighbours here, so only a literal the
- * scanner finds closed on this line counts; a line that starts inside a template or a regex is scanned oddly, and an
- * unterminated literal is kept as written, so a doubtful line still reads as text.
+ * The added lines of a test file with their blanked strings, read from the head source's syntax tree: an added line's
+ * number comes from the hunk header, and only a line equal to the head source's line at that number is mapped, so a
+ * line the mapping does not place exactly is kept as written. A removed line has no head source and is not passed here.
  */
-function lineWithoutStrings(line: string): string {
-  const scanner = ts.createScanner(ts.ScriptTarget.Latest, false, ts.LanguageVariant.Standard, line);
-  const seen: { kind: ts.SyntaxKind; text: string }[] = [];
-  let out = line;
-  for (let kind = scanner.scan(); kind !== ts.SyntaxKind.EndOfFileToken; kind = scanner.scan()) {
-    if (kind === ts.SyntaxKind.WhitespaceTrivia || kind === ts.SyntaxKind.NewLineTrivia) continue;
-    if ((kind === ts.SyntaxKind.StringLiteral || kind === ts.SyntaxKind.NoSubstitutionTemplateLiteral) && !scanner.isUnterminated()) {
-      const [one, two] = [seen[seen.length - 1], seen[seen.length - 2]];
-      const specifier =
-        one?.kind === ts.SyntaxKind.FromKeyword ||
-        one?.kind === ts.SyntaxKind.ImportKeyword ||
-        (one?.kind === ts.SyntaxKind.OpenParenToken && (two?.kind === ts.SyntaxKind.ImportKeyword || (two?.kind === ts.SyntaxKind.Identifier && SPECIFIER_CALLEES.has(two.text))));
-      if (!specifier) out = out.slice(0, scanner.getTokenStart() + 1) + " ".repeat(scanner.getTokenEnd() - scanner.getTokenStart() - 2) + out.slice(scanner.getTokenEnd() - 1);
-    }
-    seen.push({ kind, text: scanner.getTokenValue() });
-  }
-  return out;
+function addedWithoutStrings(file: FileDiff, source: string): string[] {
+  const raw = source.split("\n");
+  const blanked = withoutStringLiterals(file.path, source).split("\n");
+  return file.added.map((line, i) => {
+    const n = file.addedAt?.[i];
+    return n !== undefined && raw[n - 1]?.replace(/\r$/, "") === line.replace(/\r$/, "") && blanked.length === raw.length ? blanked[n - 1]! : line;
+  });
 }
 const named = (name: string): RegExp => new RegExp(`(?<![\\w$])${name.replace(/\$/g, "\\$")}(?![\\w$])`);
 

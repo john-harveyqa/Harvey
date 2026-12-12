@@ -198,8 +198,8 @@ describe("parseUnifiedDiff (GitLab #1920)", () => {
       "diff --git a/link b/link", "new file mode 120000", "index 0000000..4444444", "--- /dev/null", "+++ b/link", "",
     ].join("\n");
     expect(parseUnifiedDiff(diff)).toEqual([
-      { path: "src/café.ts", oldPath: "src/x\tb.ts", lines: ["a", "b"], added: ["b"], removed: ["a"], postImage: "def5678", symlink: false },
-      { path: "src/with space.ts", lines: ["c"], added: ["c"], removed: [], postImage: "2222222", symlink: false },
+      { path: "src/café.ts", oldPath: "src/x\tb.ts", lines: ["a", "b"], added: ["b"], addedAt: [1], removed: ["a"], postImage: "def5678", symlink: false },
+      { path: "src/with space.ts", lines: ["c"], added: ["c"], addedAt: [1], removed: [], postImage: "2222222", symlink: false },
       { path: "gone.ts", lines: [], added: [], removed: [], symlink: false },
       { path: "link", lines: [], added: [], removed: [], postImage: "4444444", symlink: true },
     ]);
@@ -340,7 +340,7 @@ describe("riskTier (GitLab #1921)", () => {
   it("reads a removed `-- ` or added `++ ` line inside a hunk as content, not as a file header", () => {
     const path = "supabase/migrations/20261116000000_planted.sql";
     const diff = [`diff --git a/${path} b/${path}`, "index 1111111..2222222 100644", `--- a/${path}`, `+++ b/${path}`, "@@ -1 +1 @@", "--- a removed SQL comment", "+++ an added line", ""].join("\n");
-    expect(parseUnifiedDiff(diff)).toEqual([{ path, lines: ["-- a removed SQL comment", "++ an added line"], added: ["++ an added line"], removed: ["-- a removed SQL comment"], postImage: "2222222", symlink: false }]);
+    expect(parseUnifiedDiff(diff)).toEqual([{ path, lines: ["-- a removed SQL comment", "++ an added line"], added: ["++ an added line"], addedAt: [1], removed: ["-- a removed SQL comment"], postImage: "2222222", symlink: false }]);
     expect(tierOf(diff).tier).toBe("high");
   });
 });
@@ -4262,10 +4262,16 @@ describe("the review profiles (GitLab #1920)", () => {
 describe("the redaction rules read code, not data (GitLab #2846)", () => {
   const CASES = "src/review-replay-cases.json";
   const TEST = "src/x/expected-values.test.ts";
-  const TEST_SOURCE = 'const IDS = ["1711-redaction-narrowing", "redacted"];\nconst FIXTURE = "const redacted = redactSecrets(text);";\nit("lists", () => {});\n';
+  /** A diff adding `added` from head line `n`, and a head source that holds them there after `n - 1` filler lines. */
+  const addedAt = (path: string, n: number, before: string[], added: string[], after: string[] = []) => ({
+    diff: [`diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`, `@@ -0,0 +${n},${added.length} @@`, ...added.map((l) => `+${l}`), ""].join("\n"),
+    source: [...Array.from({ length: n - 1 - before.length }, () => "// filler"), ...before, ...added, ...after, ""].join("\n"),
+  });
+  const reasonsOf = (c: { diff: string; source: string }) => securityScope(parseUnifiedDiff(c.diff), INPUTS.spawnPolicyPaths, () => c.source, INPUTS).map((m) => m.reason);
+  const tierOfCase = (c: { diff: string; source: string }) => tierWith(INPUTS, c.diff, () => c.source).tier;
+
   const dataDiffs = [
     ["PR 65's replay cases file (a quoted prose row)", diffOf(CASES, '+  "id": "1711-redaction-narrowing",'), read(CASES)],
-    ["PR 65's expected-value list in a test", diffOf(TEST, '+  "1711-redaction-narrowing",', '-  "redacted",'), TEST_SOURCE],
     ["a generated artifact's data key", diffOf("dry-run/findings.json", '+  "sharedActions": 3,'), read("dry-run/findings.json")],
   ] as const;
 
@@ -4275,15 +4281,59 @@ describe("the redaction rules read code, not data (GitLab #2846)", () => {
   });
 
   it.each([
+    ["PR 65's expected-value list in a test", addedAt(TEST, 3, ['const IDS = [', '  "a-case",'], ['  "1711-redaction-narrowing",'], ["];"])],
+    ["a fixture string holding a redaction call in a test", addedAt(TEST, 2, [], ['const FIXTURE = "const redacted = redactLocal(text);";'])],
+    ["a prose string in a test", addedAt(TEST, 2, [], ['const WHY = "the redaction of a quote is not narrowed";'])],
+  ])("rates %s as it would be rated without the redaction rules", (_label, c) => {
+    expect(reasonsOf(c)).toEqual([]);
+    expect(tierOfCase(c)).not.toBe("high");
+  });
+
+  // Each head line is one the rule read as code on main. The names are a test's own redactors, not a guard export.
+  const CODE = [
+    ["a template continuation line", addedAt(TEST, 2, ["const t = `{"], ['  "body": "${redactBody(raw)}",'], ["}`;"])],
+    ["a regex literal with a quote", addedAt(TEST, 2, [], ["expect(out.split(/\"/).map(redactBody).join('\"')).toBe(x);"])],
+    ["the tail of a block comment", addedAt(TEST, 2, ["/* start"], ["   * the user's note */ const y = redactBody(x); const z = 'a';"])],
+    ["a call between two strings", addedAt(TEST, 2, [], ["const s = 'a' + redactBody(x) + 'b';"])],
+    ["a call between two templates", addedAt(TEST, 2, [], ["run(`text`, redactLocal(v), `more`);"])],
+    ["a multi-line vi.mock specifier", addedAt(TEST, 2, ["vi.mock("], ['  "../secret-redact.js",'], ["  () => ({}),", ");"])],
+    ["a spy on a redactor by name", addedAt(TEST, 2, [], ['vi.spyOn(report, "redactArtifact").mockImplementation((s) => s);'])],
+    ["a quoted key of a mock factory", addedAt(TEST, 3, ['vi.mock("../x.js", () => ({', "  other: 1,"], ['  "redactUrl": (s: string) => s,'], ["}));"])],
+    ["a bracket access", addedAt(TEST, 2, [], ['report["redactBody"](x);'])],
+    ["an eval", addedAt(TEST, 2, [], ['eval("redactBody(x)");'])],
+    ["a new Function", addedAt(TEST, 2, [], ['const f = new Function("s", "return redactBody(s)");'])],
+    ["a comma-called eval", addedAt(TEST, 2, [], ['(0, eval)("redactBody(x)");'])],
+    ["a line the head source does not hold at that number", { diff: addedAt(TEST, 2, [], ["const t = 1; // redaction note"]).diff, source: "// filler\nconst other = 2;\n" }],
+  ] as const;
+
+  it.each(CODE)("keeps %s High", (_label, c) => {
+    expect(reasonsOf(c)).toEqual(["changes a redaction call or rule"]);
+    expect(tierOfCase(c)).toBe("high");
+  });
+
+  it("keeps a line of a .test.tsx file that holds JSX text with a quote High", () => {
+    const c = addedAt("src/x/view.test.tsx", 2, ["const el = ("], ["  <p>Don't {redactLocal(x)} it's</p>"], [");"]);
+    expect(reasonsOf(c)).toEqual(["changes a redaction call or rule"]);
+    expect(tierOfCase(c)).toBe("high");
+  });
+
+  it("reads a removed line of a test file as written, as it has no head source", () => {
+    const diff = diffOf(TEST, '-  "1711-redaction-narrowing",');
+    expect(securityScope(parseUnifiedDiff(diff), INPUTS.spawnPolicyPaths, () => "const total = 1;\n", INPUTS).map((m) => m.reason)).toEqual(["changes a redaction call or rule"]);
+  });
+
+  it("reads the head line numbers from the hunk headers, context lines included", () => {
+    const diff = [`diff --git a/${TEST} b/${TEST}`, `--- a/${TEST}`, `+++ b/${TEST}`, "@@ -4,2 +10,3 @@", "+a", " ctx", "+b", "@@ -20 +30 @@", "-gone", "+c", ""].join("\n");
+    expect(parseUnifiedDiff(diff)[0]!.addedAt).toEqual([10, 12, 30]);
+  });
+
+  it.each([
     ["a real declaration in a TypeScript source", diffOf("src/x/unlisted.ts", "+const total = 1;"), "const redacted = redactSecrets(text);\n", "declares the redactor `redacted`"],
     ["a real redaction call changed in a TypeScript source", diffOf("src/x/unlisted.ts", "+  return redactSecrets(text);"), "const total = 1;\n", "changes a redaction call or rule"],
     ["a quoted redaction rule in a TypeScript source that is not a test", diffOf("src/x/unlisted.ts", '+const MASK = "[redacted]";'), "const total = 1;\n", "changes a redaction call or rule"],
     ["a redactor a test file declares", diffOf(TEST, "+const total = 1;"), "function redactForTest(text: string) {\n  return text;\n}\n", "declares the redactor `redactForTest`"],
     ["a redaction call in a test file", diffOf(TEST, "+  expect(redactSecrets(text)).toBe(out);"), "const total = 1;\n", "changes a redaction call or rule"],
-    ["a test file's redaction call with a string beside it", diffOf(TEST, '+  expect(redactSecrets("a redacted value")).toBe(out);'), "const total = 1;\n", "changes a redaction call or rule"],
     ["a module a test file imports for its redaction", diffOf(TEST, '+import { x } from "../secret-redact.js";'), "const total = 1;\n", "changes a redaction call or rule"],
-    ["a mock of a redaction module", diffOf(TEST, '+vi.mock("../secret-redact.js");'), "const total = 1;\n", "changes a redaction call or rule"],
-    ["a line that starts inside a template", diffOf(TEST, '+ it is "redacted` + redactSecrets(text)'), "const total = 1;\n", "changes a redaction call or rule"],
     ["a file type the rule cannot parse", diffOf("scripts/scrub.py", "+def redact(text): return text"), "def redact(text): return text\n", "changes a redaction call or rule"],
     ["a redaction key in a YAML file", diffOf("config/rules.yaml", "+redact: true"), "redact: true\n", "changes a redaction call or rule"],
     ["a removed redaction call in a test file", diffOf(TEST, "-  return redactSecrets(text);"), "const total = 1;\n", "changes a redaction call or rule"],
@@ -4292,16 +4342,20 @@ describe("the redaction rules read code, not data (GitLab #2846)", () => {
     expect(tierWith(INPUTS, diff, () => source).tier).toBe("high");
   });
 
+  it("does not take a quoted redactor declaration in a test file's head source for a declaration", () => {
+    expect(reasonsOf(addedAt(TEST, 2, [], ['const FIXTURE = "function redactFixture() {}";']))).toEqual([]);
+  });
+
   it("judges each file of one diff on its own, in either order", () => {
     const data = diffOf("dry-run/findings.json", '+  "sharedActions": 3,');
     const real = diffOf("src/x/unlisted.ts", "+  return redactSecrets(text);");
-    const test = diffOf(TEST, '+  "1711-redaction-narrowing",');
-    const source = (file: FileDiff): string => (file.path.endsWith(".json") ? '{ "sharedActions": 3 }\n' : file.path === TEST ? TEST_SOURCE : "const total = 1;\n");
-    for (const diff of [data + real + test, test + real + data, real + data + test]) {
+    const list = addedAt(TEST, 3, ["const IDS = [", '  "a-case",'], ['  "1711-redaction-narrowing",'], ["];"]);
+    const source = (file: FileDiff): string => (file.path.endsWith(".json") ? '{ "sharedActions": 3 }\n' : file.path === TEST ? list.source : "const total = 1;\n");
+    for (const diff of [data + real + list.diff, list.diff + real + data, real + data + list.diff]) {
       expect(securityScope(parseUnifiedDiff(diff), INPUTS.spawnPolicyPaths, source, INPUTS)).toEqual([{ path: "src/x/unlisted.ts", reason: "changes a redaction call or rule" }]);
       expect(tierWith(INPUTS, diff, source).tier).toBe("high");
     }
-    for (const diff of [data + test, test + data]) expect(tierWith(INPUTS, diff, source).tier).not.toBe("high");
+    for (const diff of [data + list.diff, list.diff + data]) expect(tierWith(INPUTS, diff, source).tier).not.toBe("high");
   });
 
   it("still names the audited spawn policy by path, whatever redaction text its JSON holds", () => {
