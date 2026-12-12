@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { postFindingsGithub, type GhApi } from "./review-threads-github.js";
 import { parseVerdict } from "./review-threads.js";
 import { redactedLines } from "./scan/source-excerpt.js";
+import { cpuMsPerPass } from "./thread-cpu-test-support.js";
 import { createBoundedLineRedactor, hideQuotedValues, redactSecrets, redactSecretsTail } from "./secret-redact.js";
 
 // GitLab #2756: credential shapes main's redactor and GitHub egress check left readable (a suffixed name, a wrapped or
@@ -470,18 +471,14 @@ describe("the shapes are read in time linear in the text (GitLab #2756)", () => 
   // failed a loaded hosted run at 126 ms (GitLab #2848). The docs/runbooks/flaky-test-policy.md rule is to count work, not
   // time, and the counter rows do that where a counter sees the work; these rows time what the counter misses (a character loop,
   // a copied array), so they take the machine out of the measure instead: the CPU time of this thread (a spinning
-  // neighbour does not add to it), the same fixed number of passes for each side, head and main taken alternately in
-  // pairs (so a burst of load covers both), and the least of each side.
-  const PASSES = 5;
-  const threadMs = (run: () => void): number => {
-    const started = process.threadCpuUsage();
-    run();
-    const spent = process.threadCpuUsage(started);
-    return (spent.user + spent.system) / 1000;
-  };
+  // neighbour does not add to it), read through src/thread-cpu-test-support.ts, which repeats whole passes until the thread
+  // clock has advanced a hundred of its ticks (on Linux it advances in whole milliseconds, so a 0.4 ms pass of the
+  // 25 kB backslash shapes reads 0 on one pass) and reports CPU per pass with no floor; head and main taken alternately,
+  // the least of ATTEMPTS readings of each side, so a burst of load covers both sides.
+  const ATTEMPTS = 3;
   const leastOf = (runs: (() => void)[]): number[] => {
     const least = runs.map(() => Infinity);
-    for (let pass = 0; pass < PASSES; pass++) runs.forEach((run, i) => void (least[i] = Math.min(least[i]!, Math.max(threadMs(run), 0.05))));
+    for (let attempt = 0; attempt < ATTEMPTS; attempt++) runs.forEach((run, i) => void (least[i] = Math.min(least[i]!, cpuMsPerPass(run))));
     return least;
   };
   const loops: [string, (n: number) => string][] = [
