@@ -8,7 +8,7 @@ import ts from "typescript";
 import { storedObjectsGit } from "../client-git.js";
 import { statSafe } from "../fs-walk.js";
 import { batched, commitAnswer, commitReader, owedReviews, trustedBaseGit, type Checkout } from "../review-scope-rating.js";
-import { importClosure, launchConfigChain, parseUnifiedDiff, reviewBinding, securityDecidingPaths, securityGuardPaths, securityInstalledDirectories, securityNamedFiles, type Binding, type Git, type Review, type Tier } from "../review-scope.js";
+import { importClosure, launchConfigChain, parseUnifiedDiff, reviewBinding, securityDecidingPaths, securityGuardPaths, securityInstalledDirectories, securityNamedFiles, securityRedactionInputs, type Binding, type Git, type Review, type Tier } from "../review-scope.js";
 import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 
 // GitLab #1920 (security trigger) and #1921 (risk tiers, review binding). Three modes:
@@ -602,7 +602,7 @@ function history() {
 }
 
 try {
-  if (process.argv.includes("--list")) console.log(JSON.stringify(Object.fromEntries([...securityGuardPaths(), ...securityDecidingPaths(), ...securityNamedFiles(), ...[...securityInstalledDirectories()].map(([dir, why]) => [`${dir}/`, why] as const)]), null, 2));
+  if (process.argv.includes("--list")) console.log(JSON.stringify(Object.fromEntries([...securityGuardPaths(), ...securityDecidingPaths(), ...securityRedactionInputs(), ...securityNamedFiles(), ...[...securityInstalledDirectories()].map(([dir, why]) => [`${dir}/`, why] as const)]), null, 2));
   else if (mode === "gate") await gate();
   else if (mode === "history") history();
   else console.log(JSON.stringify(await checkoutAnswer(process.stdin.isTTY ? "" : readFileSync(0, "utf8")), null, 2));

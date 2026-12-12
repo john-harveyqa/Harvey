@@ -338,6 +338,18 @@ export function securityGuardPaths(): ReadonlyMap<string, string> {
   return GUARD_PATHS;
 }
 
+// GitLab #2846 (review 75-S2-1): code that decides what a redaction hides without declaring a redactor by name, so the
+// declaration rule never reads it. Like the deciding paths below, these are not guards: their exports are not followed as
+// guard names and a change to one needs no operator sign-off; any change to the file takes the security pass.
+const REDACTION_INPUTS: ReadonlyMap<string, string> = new Map([
+  ["src/credential-name.ts", "the predicate that decides which credential-named paths a client clone-evidence preview hides (GitLab #2459, review 415-S1-1)"],
+]);
+
+/** The redaction inputs the rule names by path, with why (GitLab #2846); `--list` prints them too. */
+export function securityRedactionInputs(): ReadonlyMap<string, string> {
+  return REDACTION_INPUTS;
+}
+
 /** The paths the launch, test-selection and test-routing rules name, with why (GitLab #2613, #2662, #2674); `--list` prints them too. */
 export function securityDecidingPaths(): ReadonlyMap<string, string> {
   return new Map([[LAUNCH_CONFIG, LAUNCH_CONFIG_REASON], ...TEST_SELECTION_REASONS, ...TEST_ROUTING_REASONS]);
@@ -1227,7 +1239,7 @@ function testSelectionModules(reader: TreeReader): Map<string, string> {
  * then added and removed), and the head blob id. `unreadable` marks a change whose lines the diff does
  * not show: git printed it as binary, or it names a non-empty head blob with no hunk.
  */
-export type FileDiff = { path: string; oldPath?: string; lines: string[]; added: string[]; removed: string[]; postImage?: string; symlink: boolean; unreadable?: true };
+export type FileDiff = { path: string; oldPath?: string; lines: string[]; added: string[]; /** The head line number of each added line, in step with `added`, when the hunk headers gave it. */ addedAt?: number[]; removed: string[]; postImage?: string; symlink: boolean; unreadable?: true };
 
 /** Undo git's C-style path quoting (`"x\tb"`, octal UTF-8 bytes); an unquoted path is returned as is. */
 function unquote(token: string): string {
@@ -1280,6 +1292,7 @@ export function parseUnifiedDiff(diff: string): FileDiff[] {
   // Inside a hunk, a removed `-- x` or added `++ x` line reads as `--- x`/`+++ x`: content, not a header.
   let inHunk = false;
   const hunks = new Set<FileDiff>();
+  let headLine: number | undefined;
   for (const line of diff.split("\n")) {
     if (line.startsWith("diff --git ")) {
       const [oldPath, path] = headerPaths(line.slice("diff --git ".length));
@@ -1292,12 +1305,18 @@ export function parseUnifiedDiff(diff: string): FileDiff[] {
     if (line.startsWith("@@")) {
       inHunk = true;
       hunks.add(current);
+      const header = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(line);
+      headLine = header ? Number(header[1]) : undefined;
     }
     else if (inHunk) {
       if (line.startsWith("+") || line.startsWith("-")) {
         current.lines.push(line.slice(1));
         (line.startsWith("+") ? current.added : current.removed).push(line.slice(1));
-      }
+        if (line.startsWith("+")) {
+          (current.addedAt ??= []).push(headLine ?? 0);
+          if (headLine !== undefined) headLine++;
+        }
+      } else if (line.startsWith(" ") && headLine !== undefined) headLine++;
       continue;
     }
     // !246 review 246-S2-1: a `-diff` or `binary` attribute, or one NUL byte, makes git print the change
@@ -1416,7 +1435,7 @@ type SecurityKind = "guard" | "policy" | "isolation" | "redactor" | "child-proce
 type SecurityReason = SecurityMatch & { kind: SecurityKind };
 
 /** Every reason one changed file is in the security pass's scope, strongest first. */
-function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, source: string | undefined, guardExports: ReadonlyMap<string, string> = new Map(), guardMethods: ReadonlyMap<string, ReadonlySet<string>> = new Map(), launchConfig: ReadonlyMap<string, string> = new Map(), testSelection: ReadonlyMap<string, string> = new Map(), twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set(), testRouting: ReadonlyMap<string, string> = TEST_ROUTING_REASONS, manifests?: ManifestVerdicts, routingUnplaced: readonly string[] = [], verifyChain?: VerifyChain): SecurityReason[] {
+function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, source: string | undefined, guardExports: ReadonlyMap<string, string> = new Map(), guardMethods: ReadonlyMap<string, ReadonlySet<string>> = new Map(), launchConfig: ReadonlyMap<string, string> = new Map(), testSelection: ReadonlyMap<string, string> = new Map(), twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set(), testRouting: ReadonlyMap<string, string> = TEST_ROUTING_REASONS, manifests?: ManifestVerdicts, routingUnplaced: readonly string[] = [], verifyChain?: VerifyChain, diffPaths: ReadonlySet<string> = new Set()): SecurityReason[] {
   const paths = file.oldPath ? [file.path, file.oldPath] : [file.path];
   const reasons: SecurityReason[] = [];
   // GitLab #2677: every path rule below that raises a file matches through `foldedKey`, so a spelling a case-insensitive
@@ -1429,6 +1448,8 @@ function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, 
     const why = key === LAUNCH_CONFIG ? LAUNCH_CONFIG_REASON : launchConfig.has(key) ? `a TypeScript configuration \`${launchConfig.get(key)}\` extends, so tsx reads it with ${LAUNCH_CONFIG} for every Harvey CLI tools/harvey-tsx starts` : testSelection.get(key)!;
     reasons.push({ kind: "guard", path: deciding.path, reason: `${why}${variantOf(deciding.path, key)}` });
   }
+  const redactionInput = ruleMatch(REDACTION_INPUTS, paths);
+  if (redactionInput) reasons.push({ kind: "guard", path: redactionInput.path, reason: `a redaction input: ${REDACTION_INPUTS.get(redactionInput.key)!}${variantOf(redactionInput.path, redactionInput.key)}` });
   const routing = ruleMatch(testRouting, paths);
   if (routing) reasons.push({ kind: "guard", path: routing.path, reason: `${testRouting.get(routing.key)!}${variantOf(routing.path, routing.key)}` });
   // 511-R2-1: with a routing import placed nowhere in this tree, the file the suite loads for it may be any file (an
@@ -1487,10 +1508,19 @@ function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, 
   // After the path rules, so a variant of a rule path is named by that rule first.
   const twin = paths.map((p) => ({ p, others: twins.get(p) ?? [] })).find((t) => t.others.length > 0);
   if (twin) reasons.push({ kind: "guard", path: twin.p, reason: `collides with ${twin.others.map((o) => `\`${o}\``).join(", ")} in the head tree: the paths differ only in letter case or Unicode form, so a case-insensitive checkout (macOS APFS) writes one over the other (GitLab #2677)` });
-  const redactor = source === undefined ? undefined : REDACTOR_DECLARATION.exec(source);
+  // GitLab #2846: the two redaction rules read names, so they must not read text that is not code. A JSON file declares and
+  // calls nothing (its keys and strings are data); a TypeScript or JavaScript test file's string literals are fixtures and
+  // expected values. Anything else, a test's identifiers and every non-test source included, is read as before.
+  const data = paths.every((p) => JSON_FILE.test(p));
+  const testCode = !data && paths.every((p) => CODE_PATH.test(p) && isTestSource(p)) && !(source !== undefined && (REDACTOR_DECLARATION.test(source) || file.lines.some((l) => SENSITIVE_LINE[1]![0].test(l))) && importsChangedModule(file.path, source, diffPaths));
+  // Blanking only removes text, so a source the rule does not match as written is not parsed at all.
+  const redactorSource = data ? undefined : testCode && source !== undefined && REDACTOR_DECLARATION.test(source) ? withoutStringLiterals(file.path, source) : source;
+  const redactor = redactorSource === undefined ? undefined : REDACTOR_DECLARATION.exec(redactorSource);
   if (redactor) reasons.push({ kind: "redactor", path: file.path, reason: `declares the redactor \`${redactor[1] ?? redactor[2]}\`` });
   SENSITIVE_LINE.forEach(([pattern, label], i) => {
-    if (file.lines.some((l) => pattern.test(l))) reasons.push({ kind: i === 0 ? "child-process" : "line", path: file.path, reason: `changes ${label}` });
+    if (i === 1 && data) return;
+    const lines = i === 1 && testCode && source !== undefined && file.lines.some((l) => pattern.test(l)) ? [...file.removed, ...addedWithoutStrings(file, source)] : file.lines;
+    if (lines.some((l) => pattern.test(l))) reasons.push({ kind: i === 0 ? "child-process" : "line", path: file.path, reason: `changes ${label}` });
   });
   for (const [name, module] of guardExports) {
     const named = new RegExp(`(?<![\\w$])${name.replace(/\$/g, "\\$")}(?![\\w$])`);
@@ -1523,6 +1553,82 @@ function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, 
 }
 
 const CODE_PATH = /\.[cm]?[jt]sx?$/;
+const JSON_FILE = /\.json$/i;
+
+/** Every path a diff changes, both paths of a rename. */
+const changedPathSet = (files: readonly FileDiff[]): ReadonlySet<string> => new Set(files.flatMap((f) => (f.oldPath ? [f.path, f.oldPath] : [f.path])));
+
+/**
+ * Whether a test file imports, directly, a non-test module the same diff changes (GitLab #2846, review 75-S2-1): the
+ * expected output of a redaction changed together with the code that produces it, so its strings are read as written.
+ */
+function importsChangedModule(path: string, source: string, diffPaths: ReadonlySet<string>): boolean {
+  return moduleImports(path, source).some((target) => diffPaths.has(target) && !isTestSource(target));
+}
+
+// GitLab #2846: a test file's string literals are fixtures and expected values, except where one NAMES code. A literal that is
+// a bare identifier (`vi.spyOn(report, "redactArtifact")`, `Reflect.get(o, "redactBody")`), a property name or quoted key
+// (`"redactUrl": (s) => s`), an element access (`report["redactBody"](x)`), an argument of eval, Function or a vm
+// compiler, or a module specifier (`vi.mock("../secret-redact.js")`, `import x from "./redact.js"`) is read as written.
+const SPECIFIER_CALLEES = new Set(["require", "mock", "doMock", "unmock", "importActual", "importMock"]);
+const CODE_STRING_CALLEES = new Set(["eval", "Function", "runInNewContext", "runInThisContext", "runInContext", "Script", "compileFunction"]);
+const BARE_IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
+
+/** A test file's source with each string literal that does not name code blanked (same length, same line breaks), so a rule reads code and identifiers only. A source the parser reports errors for is returned as is. */
+function withoutStringLiterals(path: string, source: string): string {
+  const file = parsedSource(path, source);
+  if (((file as unknown as { parseDiagnostics?: readonly unknown[] }).parseDiagnostics ?? [undefined]).length > 0) return source;
+  const spans: [number, number][] = [];
+  const walk = (n: ts.Node): void => {
+    if ((ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) && !namesCode(n)) spans.push([n.getStart(file) + 1, n.getEnd() - 1]);
+    ts.forEachChild(n, walk);
+  };
+  walk(file);
+  const pieces: string[] = [];
+  let at = 0;
+  for (const [from, to] of spans) {
+    pieces.push(source.slice(at, from), source.slice(from, to).replace(/[^\r\n]/g, " "));
+    at = to;
+  }
+  pieces.push(source.slice(at));
+  return pieces.join("");
+}
+
+function calleeName(callee: ts.Expression): string | undefined {
+  let inner = callee;
+  while (ts.isParenthesizedExpression(inner) || ts.isNonNullExpression(inner) || ts.isAsExpression(inner)) inner = inner.expression;
+  if (ts.isBinaryExpression(inner) && inner.operatorToken.kind === ts.SyntaxKind.CommaToken) return calleeName(inner.right);
+  return ts.isIdentifier(inner) ? inner.text : ts.isPropertyAccessExpression(inner) ? inner.name.text : undefined;
+}
+
+function namesCode(n: ts.StringLiteral | ts.NoSubstitutionTemplateLiteral): boolean {
+  if (BARE_IDENTIFIER.test(n.text)) return true;
+  const parent = n.parent;
+  if (ts.isImportDeclaration(parent) || ts.isExportDeclaration(parent) || ts.isExternalModuleReference(parent) || ts.isLiteralTypeNode(parent)) return true;
+  if (ts.isElementAccessExpression(parent) && parent.argumentExpression === n) return true;
+  if (ts.isComputedPropertyName(parent)) return true;
+  if ((ts.isPropertyAssignment(parent) || ts.isMethodDeclaration(parent) || ts.isPropertyDeclaration(parent) || ts.isPropertySignature(parent) || ts.isMethodSignature(parent) || ts.isGetAccessorDeclaration(parent) || ts.isSetAccessorDeclaration(parent) || ts.isEnumMember(parent) || ts.isBindingElement(parent) || ts.isImportSpecifier(parent) || ts.isExportSpecifier(parent) || ts.isJsxAttribute(parent)) && parent.name === n) return true;
+  if (ts.isCallExpression(parent) || ts.isNewExpression(parent)) {
+    if (parent.expression.kind === ts.SyntaxKind.ImportKeyword) return true;
+    const name = calleeName(parent.expression);
+    if (name !== undefined && (CODE_STRING_CALLEES.has(name) || (ts.isCallExpression(parent) && SPECIFIER_CALLEES.has(name)))) return true;
+  }
+  return false;
+}
+
+/**
+ * The added lines of a test file with their blanked strings, read from the head source's syntax tree: an added line's
+ * number comes from the hunk header, and only a line equal to the head source's line at that number is mapped, so a
+ * line the mapping does not place exactly is kept as written. A removed line has no head source and is not passed here.
+ */
+function addedWithoutStrings(file: FileDiff, source: string): string[] {
+  const raw = source.split("\n");
+  const blanked = withoutStringLiterals(file.path, source).split("\n");
+  return file.added.map((line, i) => {
+    const n = file.addedAt?.[i];
+    return n !== undefined && raw[n - 1]?.replace(/\r$/, "") === line.replace(/\r$/, "") && blanked.length === raw.length ? blanked[n - 1]! : line;
+  });
+}
 const named = (name: string): RegExp => new RegExp(`(?<![\\w$])${name.replace(/\$/g, "\\$")}(?![\\w$])`);
 
 type GuardUse = { aliases: Map<string, string>; modules: Set<string> };
@@ -1615,8 +1721,8 @@ function guardUse(path: string, source: string, guardExports: ReadonlyMap<string
  * `headSource` returns a changed file's content at the diff's head, or undefined when it has none
  * (a deletion); the CLI checks each against the diff's own post-image blob id before passing it.
  */
-export function securityScope(files: readonly FileDiff[], spawnPolicyPaths: ReadonlySet<string>, headSource: (file: FileDiff) => string | undefined, guards: Pick<TierInputs, "guardExports" | "guardMethods"> & Partial<Pick<TierInputs, "launchConfig" | "testSelection" | "testRouting" | "testRoutingUnplaced">> = { guardExports: new Map(), guardMethods: new Map() }, twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set(), manifests?: ManifestVerdicts, verifyChain?: VerifyChain): SecurityMatch[] {
-  return files.flatMap((file) => securityReasons(file, spawnPolicyPaths, headSource(file), guards.guardExports, guards.guardMethods, guards.launchConfig, guards.testSelection, twins, headLinks, guards.testRouting, manifests, guards.testRoutingUnplaced, verifyChain).slice(0, 1).map(({ path, reason }) => ({ path, reason })));
+export function securityScope(files: readonly FileDiff[], spawnPolicyPaths: ReadonlySet<string>, headSource: (file: FileDiff) => string | undefined, guards: Pick<TierInputs, "guardExports" | "guardMethods"> & Partial<Pick<TierInputs, "launchConfig" | "testSelection" | "testRouting" | "testRoutingUnplaced">> = { guardExports: new Map(), guardMethods: new Map() }, twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set(), manifests?: ManifestVerdicts, verifyChain?: VerifyChain, diffPaths: ReadonlySet<string> = changedPathSet(files)): SecurityMatch[] {
+  return files.flatMap((file) => securityReasons(file, spawnPolicyPaths, headSource(file), guards.guardExports, guards.guardMethods, guards.launchConfig, guards.testSelection, twins, headLinks, guards.testRouting, manifests, guards.testRoutingUnplaced, verifyChain, diffPaths).slice(0, 1).map(({ path, reason }) => ({ path, reason })));
 }
 
 // ---- risk tiers (GitLab #1921) -----------------------------------------------------------------
@@ -2137,7 +2243,7 @@ export function riskTier(files: readonly FileDiff[], inputs: TierInputs, headSou
   const paths: PathTier[] = [];
   const signOff: { path: string; reason: string }[] = [];
   for (const file of files) {
-    const security = securityReasons(file, inputs.spawnPolicyPaths, headSource(file), inputs.guardExports, inputs.guardMethods, inputs.launchConfig, inputs.testSelection, twins, headLinks, inputs.testRouting, manifests, inputs.testRoutingUnplaced, verifyChain);
+    const security = securityReasons(file, inputs.spawnPolicyPaths, headSource(file), inputs.guardExports, inputs.guardMethods, inputs.launchConfig, inputs.testSelection, twins, headLinks, inputs.testRouting, manifests, inputs.testRoutingUnplaced, verifyChain, changedPathSet(files));
     for (const path of file.oldPath ? [file.path, file.oldPath] : [file.path]) {
       const verdicts = security.map((reason) => ({ reason, high: securityHigh(reason, path, file, restampOnly) }));
       const high = verdicts.find((v) => v.high === true);
@@ -2246,7 +2352,7 @@ export function reviewAnswer(files: readonly FileDiff[], trusted: readonly [Tier
   const verifyChain = verifyChainUnion([...trusted, head].map(({ label, reader }) => ({ label, chain: verifyChainOf(reader) })));
   const rated = [...trusted, head].map(({ label, reader }) => {
     const { inputs, reads } = tierInputs(reader);
-    return { label, inputs, reads, answer: riskTier(files, inputs, headSource, focusedProse, twins, headLinks, manifests, verifyChain), matches: files.map((file) => securityScope([file], inputs.spawnPolicyPaths, headSource, inputs, twins, headLinks, manifests, verifyChain)) };
+    return { label, inputs, reads, answer: riskTier(files, inputs, headSource, focusedProse, twins, headLinks, manifests, verifyChain), matches: files.map((file) => securityScope([file], inputs.spawnPolicyPaths, headSource, inputs, twins, headLinks, manifests, verifyChain, changedPathSet(files))) };
   });
   const base = rated[0]!;
   const own = rated.at(-1)!;
