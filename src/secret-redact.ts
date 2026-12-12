@@ -577,7 +577,7 @@ function ordinaryHidden(text: string, soft: Uint8Array, isOwnName: (name: string
 export function redactSecretsKeepingNames(text: string, configuredSecrets: readonly string[], isOwnName: (name: string) => boolean): string {
   // GitLab #2495 (461-S2-1's rule): which runs are put back is decided on main's redaction; the quoted values are hidden
   // on top of the result.
-  return withExtraHidden(withoutQuotedPass(() => keepingNamesAsMain(text, configuredSecrets, isOwnName)), text, quotedValueRanges(text));
+  return withExtraHidden(withoutQuotedPass(() => keepingNamesAsMain(text, configuredSecrets, isOwnName)), text, [...quotedValueRanges(text), ...wideRangesOn(text)]);
 }
 function keepingNamesAsMain(text: string, configuredSecrets: readonly string[], isOwnName: (name: string) => boolean): string {
   const full = redactSecrets(text, configuredSecrets);
@@ -1007,7 +1007,7 @@ function rewriteBeforeCredentialWords(text: string, userinfo: (scheme: string, r
 }
 
 export function redactSecrets(text: string, configuredSecrets: readonly string[] = []): string {
-  return redactCarrying(text, configuredSecrets, []);
+  return withWideHidden(redactCarrying(text, configuredSecrets, []), text);
 }
 
 /**
@@ -1034,7 +1034,36 @@ export function hideQuotedValues(rendered: string, text: string, context = text,
   const after = context.indexOf("\n", at + text.length);
   const last = after < 0 ? context.length : after;
   const assigned = quotedPass.read ? assignedValueRanges(context.slice(first, last)).map(([from, to]): [number, number] => [from + first, to + first]) : [];
-  return withExtraHidden(rendered, text, [...readQuotedOnly(context), ...assigned].map(([from, to]) => [from - at, to - at]));
+  // GitLab #2756: a heredoc body or a value on the next line lies on other lines than its name, so these are read on the whole
+  // context, once per context a caller asks about line by line.
+  const wide = quotedPass.read ? wideRangesOf(context, at, at + text.length) : [];
+  return withExtraHidden(rendered, text, [...readQuotedOnly(context), ...assigned, ...wide].map(([from, to]) => [from - at, to - at]));
+}
+// The context's ranges, joined where they meet and in order, read once per context; for each line a caller asks about,
+// only those that reach it (a heredoc body is a range per line).
+const wideRangesRead: { context?: string; ranges?: [number, number][] } = {};
+function wideRangesOf(context: string, from: number, to: number): [number, number][] {
+  if (wideRangesRead.context !== context || wideRangesRead.ranges === undefined) {
+    const joined: [number, number][] = [];
+    for (const [a, b] of wideValueRanges(context).sort((x, y) => x[0] - y[0])) {
+      const last = joined.at(-1);
+      if (last !== undefined && a <= last[1]) last[1] = Math.max(last[1], b);
+      else joined.push([a, b]);
+    }
+    wideRangesRead.ranges = joined;
+    wideRangesRead.context = context;
+  }
+  const ranges = wideRangesRead.ranges;
+  let low = 0;
+  let high = ranges.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (ranges[mid]![1] > from) high = mid;
+    else low = mid + 1;
+  }
+  const reaching: [number, number][] = [];
+  for (let i = low; i < ranges.length && ranges[i]![0] < to; i++) reaching.push(ranges[i]!);
+  return reaching;
 }
 
 /**
@@ -1147,7 +1176,7 @@ function searchForward(haystack: string, needle: string, from: number): number {
 // `patterns` with each shown character hidden that, in any place its piece can lie, stands on a character `held` covers
 // or the held-first output `heldFirst` may have hidden (any character no reading of its pieces places in every reading).
 // A run of hidden characters next to a marker joins that marker. Text whose pieces no reading places is hidden whole.
-function withAlsoHidden(patterns: string, text: string, held: Uint8Array, heldFirst: string): string {
+function withAlsoHidden(patterns: string, text: string, held: Uint8Array, heldFirst: string, keepLineBreaks = false): string {
   const shown = piecesIn(text, patterns);
   const heldFirstShown = piecesIn(text, heldFirst);
   if (!shown || !heldFirstShown) return "[REDACTED]";
@@ -1168,7 +1197,7 @@ function withAlsoHidden(patterns: string, text: string, held: Uint8Array, heldFi
   shown.pieces.forEach((piece, i) => {
     if (i > 0) gap().markers++;
     for (let k = 0; k < piece.length; k++) {
-      if (hiddenBefore[shown.right[i]! + k + 1]! - hiddenBefore[shown.left[i]! + k]! > 0) gap().joined = true;
+      if (hiddenBefore[shown.right[i]! + k + 1]! - hiddenBefore[shown.left[i]! + k]! > 0 && !(keepLineBreaks && piece[k] === "\n")) gap().joined = true;
       else if (typeof parts.at(-1) === "string") parts[parts.length - 1] += piece[k]!;
       else parts.push(piece[k]!);
     }
@@ -1463,6 +1492,447 @@ function assignedValueRanges(text: string): [number, number][] {
   });
   return ranges;
 }
+
+// GitLab #2756: shapes every pass above leaves readable. A name with a suffix (`password2`, `PASSWORD_PROD`), a value behind
+// a TypeScript annotation, a cast, a converting call, `await` or an empty string it is joined to, a bare value after `=>`,
+// `>>>=` or `->` or behind `!`, `@` or `$`, a quoted value of several words after a compound name (`dbPassword`), a key
+// quoted with doubled escapes, a value on the line after its name, a heredoc opened on a line that names a credential, a
+// setter's bare second argument, a credential passed by position to a login or connect call, a long flag main's list does
+// not name (`--secret-key`), a header name (`Ocp-Apim-Subscription-Key:`), a `-p` value that looks like a password
+// whatever the command, and mysql's `-p` after a `;` inside quotes.
+//
+// These ranges are read on the original text and hidden once on top of the finished output of the rules above, read on
+// that same text (withWideHidden, redactSecretsKeepingNames, hideQuotedValues, redactSecretsTail and the line redactor's
+// extra ranges): no rule above changes or reads them, so the output hides at least what it hid before. Where a body
+// is ambiguous the value is hidden, and no length limit turns a hide into a print. Every expression starts only at the
+// start of a run (a lookbehind on name characters, `<<`, `(`, `-`) or at a sticky index, every head resumes past what it
+// read, and every search for a line end or a closing quote is shared by the heads that follow it (forwardSearch), so the
+// pass stays linear in the text.
+const WIDE_NAME_SUFFIXES = new Set(["prod", "production", "dev", "development", "test", "testing", "stage", "staging", "local", "old", "new", "backup", "bak", "primary", "secondary", "default", "live", "sandbox", "qa", "uat", "alt", "override", "value", "val", "str", "string", "raw", "plain", "plaintext", "encoded", "b64", "base64", "hex", "env", "current", "next", "prev", "previous", "tmp", "temp"]);
+const WIDE_KEY_QUALIFIERS = ["subscription", "consumer", "storage", "account", "webhook", "deploy", "ssh", "gpg", "pgp"];
+// A credential name read past trailing digits and environment or encoding suffixes (`password2`, `PASSWORD_PROD`,
+// `db_password_2`), and a key with a qualifier the list above adds.
+function wideNameStrength(name: string): "strong" | "weak" | undefined {
+  const words = nameWords(name);
+  while (words.length > 1 && (/^\d+$/.test(words.at(-1)!) || WIDE_NAME_SUFFIXES.has(words.at(-1)!))) words.pop();
+  const last = (words.pop() ?? "").replace(/\d+$/, "");
+  if (last === "") return undefined;
+  words.push(last);
+  const strength = credentialNameStrength(words.join("_"));
+  if (strength !== undefined) return strength;
+  const flat = words.join("");
+  return WIDE_KEY_QUALIFIERS.some((qualifier) => flat.endsWith(`${qualifier}key`)) ? "weak" : undefined;
+}
+// Main's operator class, with `>>>=` and `->` as well.
+const WIDE_OPERATOR = String.raw`(?:(?:[?|&*/%^+.:-]|<<|>>>?)*[=＝](?:>|(?!=))|<-(?!-)|->(?![>-])|[:：](?![:/]))`;
+const WIDE_HEAD = new RegExp(String.raw`(?<![\w.-])[.-]*(?=([A-Za-z_][\w.-]*))\1((?:\\*["'\]}])*)[^\S\n]*(${WIDE_OPERATOR})[^\S\n]*`, "g");
+// A key the passes above read when a separator follows it directly. Read on the key's last 64 characters: a cut can only
+// fail to see the word, which leaves the value to this pass.
+const MAIN_WORD_AT_END = /(?:bearer|token|api[_-]?key|password|passwd|pwd|secret[_-]?[A-Za-z_-]*)$/i;
+// Calls that hand their argument through as the value (a conversion, a decoder, a wrapper type), by their last name.
+const WRAPPING_CALLS = new Set(["string", "str", "bytes", "bytearray", "from", "decode", "encode", "b64decode", "b64encode", "urlsafe_b64decode", "atob", "btoa", "unhexlify", "fromhex", "frombase64string", "secret", "secretstr", "secretstring", "sensitive", "password", "some", "text", "utf8", "trim", "strip", "tostring", "tochararray", "getbytes", "frozen", "freeze", "dup"]);
+const WRAPPER = /[^\S\n]*(?:(?:await|new|yield)[^\S\n]+|(?:\([^\S\n]*(?:const[^\S\n]+)?[A-Za-z_][\w:.]*(?:[^\S\n]*\*)?[^\S\n]*\)|<(?:[A-Z][\w.]*|string|any|unknown|object)>)[^\S\n]*(?=\\*["'`])|([A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*)*)[^\S\n]*\([^\S\n]*|(["'])\2[^\S\n]*\+[^\S\n]*)/y;
+const LONG_BARE_RUN = 256;
+const SIGIL_VARIABLE = /^[$@!][A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/;
+const PROSE_VALUE = /^[A-Za-z][A-Za-z.,?!'’ -]*$/;
+const TYPE_RUN = /[\w$.<>[\]|? \t&]*/y;
+// A heredoc's opener: a quoted tag, or an upper-case tag, attached to `<<`, `<<-` or `<<~` (group 4) or after a blank
+// (group 5); after a blank a quoted tag too must be upper case (`cat << 'EOF'`, not `tokens << 'end'`). A shift or an append
+// (`out << key`, `(key << SHIFT)`, `fields << "password"`, `cerr << "secret" << endl;`) has the same shape, so any tag
+// opens a heredoc only with a clean rest of its line and its terminator line after it.
+const HEREDOC_HEAD = /(?<!<)<<([-~]?)(?:(?:[^\S\n]+(?=\\?["'][A-Z_][A-Z0-9_]*\\?["']))?(\\?["'])([A-Za-z_][\w-]*)\2|([A-Z_][A-Z0-9_]*)(?![\w(])|[^\S\n]+([A-Z_][A-Z0-9_]*)(?![\w(]))/g;
+const HEREDOC_LINE_HINT = /pass|pwd|secret|token|credential|auth|key/i;
+// The hint is read on the line without its heredoc openers: a tag is a delimiter its author chose (`<<ENDOFSECRETS`), not
+// a name of what the body is written to, and main prints such a body.
+const HEREDOC_OPENERS = new RegExp(HEREDOC_HEAD.source, "g");
+// What may follow a heredoc's tag on its line: the line's end, a closing parenthesis, a shell terminator, a pipe or a
+// redirection (`cat <<EOF > .env`), not an expression (`cout << KEY_SIZE;` is read so only with its terminator line, which
+// an expression does not have).
+const HEREDOC_LINE_REST = /[^\S\n]*(?:[)|>;&\n]|$)/y;
+const KEYED_SETTER_HEAD = /\([^\S\n]*(\\*["'])([A-Za-z_][\w.-]*)\1[^\S\n]*,[^\S\n]*/g;
+const POSITIONAL_CALL_HEAD = /(?<![\w$.])([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)[^\S\n]*\(/g;
+const POSITIONAL_CALL_WORDS = new Set(["login", "logon", "signin", "authenticate", "auth", "connect", "connection", "credential", "credentials", "simple"]);
+const WIDE_LONG_FLAG_HEAD = /(?<![\w-])--([A-Za-z][\w-]*)(?:[^\S\n]+|=)/g;
+const WIDE_SHORT_FLAG_HEAD = /(?<![\w-])-p(?=[^\S\n]*[^\s-])/g;
+const passwordLike = (token: string): boolean =>
+  token.length >= 8 && !token.includes("/") && !/^[\d.:]+$/.test(token) && /[A-Za-z]/.test(token) && /[\d!@#%^&*+=?~]/.test(token);
+
+// Where `needle` next lies at or after `from` (text.length when nowhere), a search that already reached past `from` being
+// reused; each needle keeps its own, so heads that move forward read the text once per needle.
+function forwardSearch(text: string): (needle: string, from: number) => number {
+  const searched = new Map<string, { from: number; at: number }>();
+  return (needle, from) => {
+    const last = searched.get(needle);
+    if (last !== undefined && from >= last.from && from <= last.at) return last.at;
+    const found = text.indexOf(needle, from);
+    const at = found < 0 ? text.length : found;
+    searched.set(needle, { from, at });
+    return at;
+  };
+}
+
+function wideValueRanges(text: string): [number, number][] {
+  if (!/[=:＝：(<>-]/.test(text)) return [];
+  const ranges: [number, number][] = [];
+  const add = (start: number, end: number): number => {
+    if (end > start && !text.slice(start, end).includes("[REDACTED")) ranges.push([start, end]);
+    return end;
+  };
+  // Each loop below moves forward, so it gets its own searches.
+  let next = forwardSearch(text);
+  const lineEndAt = (at: number): number => next("\n", at);
+  // A quoted value at `at`, its quote escaped by any run of backslashes (`\\"` in a JSON string inside a JSON string), or a
+  // template literal read as main reads one. Its inside runs to the closing quote or, with none, to the line's end.
+  const quotedAt = (at: number): { start: number; end: number; resume: number } | undefined => {
+    let p = at;
+    if (STRING_PREFIX.test(text[p] ?? "")) {
+      let q = p + 1;
+      while (text[q] === "\\") q++;
+      if (/["'`]/.test(text[q] ?? "")) p++;
+    }
+    let slashes = 0;
+    while (text[p + slashes] === "\\") slashes++;
+    const quote = text[p + slashes];
+    if (quote !== '"' && quote !== "'" && quote !== "`") return undefined;
+    const from = p + slashes + 1;
+    const eol = lineEndAt(from);
+    const closer = "\\".repeat(slashes) + quote;
+    let close = next(closer, from);
+    while (slashes === 0 && close < eol && text[close - 1] === "\\") close = next(closer, close + 1);
+    if (close > eol) close = eol;
+    if (quote === "`") {
+      if (close >= eol || close === from) return undefined;
+      TEMPLATE_END.lastIndex = close + 1;
+      if (!TEMPLATE_END.test(text)) return undefined;
+      const content = text.slice(from, close);
+      if (content.length <= TEMPLATE_LIMIT && !/[A-Za-z0-9]/.test(content.replace(/\$\{[^}]*\}/g, ""))) return undefined;
+    }
+    return { start: from, end: close, resume: close < eol ? close + closer.length : close };
+  };
+  // `+ "tail"` and the other connectors after a value: every literal joined to it is part of it.
+  const chained = (from: number): number => {
+    let at = from;
+    for (;;) {
+      CONNECTOR.lastIndex = at;
+      const connector = CONNECTOR.exec(text);
+      const joined = connector ? quotedAt(at + connector[0].length) : undefined;
+      if (joined === undefined) return at;
+      add(joined.start, joined.end);
+      if (joined.resume <= at) return at;
+      at = joined.resume;
+    }
+  };
+  // Past every wrapper in front of a value: `await`, `new`, a cast, a converting call, an empty string joined on. Whether
+  // one was passed: a bare token behind a call is the call's argument, code more often than a value.
+  const pastWrappers = (from: number): { at: number; wrapped: boolean } => {
+    let at = from;
+    let wrapped = false;
+    for (;;) {
+      WRAPPER.lastIndex = at;
+      const match = WRAPPER.exec(text);
+      if (match === null || WRAPPER.lastIndex <= at) break;
+      const call = match[1];
+      if (call !== undefined && !WRAPPING_CALLS.has(call.split(".").at(-1)!.toLowerCase())) break;
+      at = WRAPPER.lastIndex;
+      wrapped = true;
+    }
+    while (text[at] === " " || text[at] === "\t") at++;
+    return { at, wrapped };
+  };
+  // A bare token that is provably code: main's reading, less a sigil or a lambda's body that holds a digit or a symbol.
+  const bareIsCode = (token: string, end: number, arrow: boolean): boolean =>
+    token.includes("(") || /^(?:[{[<(]|\$[{(])/.test(token) || PROPERTY_PATH.test(token) && !/\d/.test(token) || CODE_KEYWORD.test(token)
+    || SIGIL_VARIABLE.test(token) && !/\d/.test(token) || arrow && /^[A-Za-z_]+$/.test(token)
+    || /^[A-Za-z_]+$/.test(token) && OPERATOR_WORD_AHEAD.test(text.slice(end, end + 16));
+  // The start of the line `at` is on; `at` never decreases between calls within one loop.
+  let lineCursor = 0;
+  let lineStart = 0;
+  const lineStartOf = (at: number): number => {
+    if (at < lineCursor) {
+      lineCursor = 0;
+      lineStart = 0;
+    }
+    for (; lineCursor < at; lineCursor++) if (text[lineCursor] === "\n") lineStart = lineCursor + 1;
+    return lineStart;
+  };
+  // Where the run of value characters at `at` ends. A run ends where any start inside it ends, so a run is read once
+  // however many heads start inside it (`pwd=pwd=...`, `x -p.-p.-p...`).
+  let bareRunStart = 0;
+  let bareRunEnd = 0;
+  const bareRunEndAt = (at: number): number | undefined => {
+    if (at >= bareRunStart && at < bareRunEnd) return bareRunEnd;
+    BARE_VALUE.lastIndex = at;
+    if (BARE_VALUE.exec(text) === null) return undefined;
+    bareRunStart = at;
+    bareRunEnd = BARE_VALUE.lastIndex;
+    return bareRunEnd;
+  };
+  const indentAt = (start: number, limit: number): number => {
+    let at = start;
+    while (at < limit && (text[at] === " " || text[at] === "\t")) at++;
+    return at - start;
+  };
+
+  WIDE_HEAD.lastIndex = 0;
+  for (let match = WIDE_HEAD.exec(text); match; match = WIDE_HEAD.exec(text)) {
+    const [, key, closers, operator] = match as unknown as [string, string, string, string];
+    const headEnd = match.index + match[0].length;
+    const strength = wideNameStrength(key);
+    if (strength === undefined) continue;
+    let op = operator;
+    let at = headEnd;
+    // `name: Type = value`: the annotation is passed and the `=` is the operator.
+    if (/^[:：]$/.test(op)) {
+      TYPE_RUN.lastIndex = at;
+      TYPE_RUN.exec(text);
+      const stop = TYPE_RUN.lastIndex;
+      if (stop > at && text[stop] === "=" && !/[=>]/.test(text[stop + 1] ?? "")) {
+        op = "=";
+        at = stop + 1;
+        while (text[at] === " " || text[at] === "\t") at++;
+      }
+    }
+    // A value on the next line: the operator ends its line (`passphrase:` then the value indented below it). A value read
+    // there is a value, not a type.
+    if (text[at] === "\n" || (text[at] === "\r" && text[at + 1] === "\n")) {
+      const nextLine = at + (text[at] === "\r" ? 2 : 1);
+      const first = nextLine + indentAt(nextLine, text.length);
+      if (first >= lineEndAt(nextLine)) continue;
+      at = first;
+      if (/^[:：]$/.test(op)) op = "=";
+    }
+    const colon = /^[:：]$/.test(op);
+    const arrow = op.endsWith(">") && closers === "" && text[match.index - 1] !== ":";
+    const { at: valueStart, wrapped } = pastWrappers(at);
+    // A shell's `$'...'` or `$"..."` and a C# `@"..."`: the value is the quoted string with its sigil and quotes, hidden whole.
+    const sigilled = /[$@]/.test(text[valueStart] ?? "") && /["']/.test(text[valueStart + 1] ?? "");
+    const quoted = quotedAt(valueStart + (sigilled ? 1 : 0));
+    if (quoted !== undefined && sigilled) {
+      add(valueStart, Math.min(quoted.resume, lineEndAt(valueStart)));
+      WIDE_HEAD.lastIndex = Math.max(headEnd, chained(quoted.resume));
+      continue;
+    }
+    if (quoted !== undefined) {
+      const value = text.slice(quoted.start, quoted.end);
+      // What follows a quote that closes a string (`"token=" + tok`, `'token:', link.token`): no value starts so.
+      if (/^[^\S\n]*[,;)\]}+]/.test(value)) continue;
+      // A value right after a name the passes above read as it stands (`dbPassword`, `token`), as short as they leave, is left
+      // to them.
+      if (valueStart === headEnd && /^[:=]{1,2}$/.test(op) &&!/[\]}]/.test(closers) && MAIN_WORD_AT_END.test(key.slice(-64)) && value.length < MIN_BARE_SECRET) continue;
+      // An interface label keyed by a compound name (`"newPassword": "New Password"`) stays as the passes above leave it.
+      if (colon && CREDENTIAL_WORD_ANYWHERE.test(key) && /\s/.test(value) && PROSE_VALUE.test(value)) continue;
+      add(quoted.start, quoted.end);
+      WIDE_HEAD.lastIndex = Math.max(headEnd, chained(quoted.resume));
+      continue;
+    }
+    if (wrapped) continue;
+    // A YAML block scalar: the lines indented below the key are the value.
+    if (/^[|>][-+]?[^\S\n]*(?:\n|$)/.test(text.slice(valueStart, valueStart + 8))) {
+      const keyLine = lineStartOf(match.index);
+      const indent = indentAt(keyLine, match.index);
+      let line = lineEndAt(valueStart) + 1;
+      while (line < text.length) {
+        const end = lineEndAt(line);
+        const own = indentAt(line, end);
+        if (end > line + own && own <= indent) break;
+        add(line + own, end);
+        line = end + 1;
+      }
+      WIDE_HEAD.lastIndex = Math.max(headEnd, line);
+      continue;
+    }
+    // A run of value characters ends where any start inside it ends, so it is read once (`pwd=pwd=pwd=...`); a run longer
+    // than any name or path a check below reads is hidden whole, and the heads inside it are passed.
+    const end = bareRunEndAt(valueStart);
+    if (end === undefined) continue;
+    if (end - valueStart > LONG_BARE_RUN) {
+      WIDE_HEAD.lastIndex = Math.max(headEnd, add(valueStart, end));
+      continue;
+    }
+    const token = text.slice(valueStart, end);
+    // A key on the next line (`nested:`) or a list marker is not the value.
+    if (token.startsWith("[REDACTED") || /:$/.test(token) || /^[-*#]$/.test(token) || bareIsCode(token, end, arrow)) continue;
+    const sigil = /^[$@!]/.test(token);
+    if (/^[:=]{1,2}$/.test(op) && !/[\]}]/.test(closers) && MAIN_WORD_AT_END.test(key.slice(-64)) && !sigil) continue;
+    // After a colon a bare token is as likely a type: it is read behind a sigil, as a long mixed run, after a header name
+    // (`X-Api-Key: ...`), and, holding a digit or a symbol, after a name only this pass reads (`db_password_2: ...`).
+    const header = key.includes("-");
+    const colonValue = sigil || (token.length >= 12 && /\d/.test(token) && /[A-Za-z]/.test(token))
+      || ((header || credentialNameStrength(key) === undefined) && /[^A-Za-z-]/.test(token)) || (header && (strength === "strong" || token.length >= 16));
+    if (colon && !colonValue) continue;
+    if (strength === "weak" && (!/[^A-Za-z-]/.test(token) || /^[/~.]/.test(token))) continue;
+    WIDE_HEAD.lastIndex = Math.max(headEnd, chained(add(valueStart, end)));
+  }
+
+  // A heredoc opened on a line that names a credential: its body, line by line, to its terminator line. With no terminator
+  // line, or anything but a clean rest after its tag, it is not read as one, as main reads it. Terminators are found through
+  // one index of the lines.
+  let terminators: Map<string, number[]> | undefined;
+  const terminatorAfter = (tag: string, after: number): number | undefined => {
+    if (terminators === undefined) {
+      terminators = new Map();
+      for (let line = 0; line <= text.length;) {
+        const end = text.indexOf("\n", line);
+        const stop = end < 0 ? text.length : end;
+        const trimmed = text.slice(line, stop).trim();
+        if (/^[A-Za-z_][\w-]*$/.test(trimmed)) {
+          const starts = terminators.get(trimmed);
+          if (starts === undefined) terminators.set(trimmed, [line]);
+          else starts.push(line);
+        }
+        if (end < 0) break;
+        line = end + 1;
+      }
+    }
+    const starts = terminators.get(tag) ?? [];
+    let low = 0;
+    let high = starts.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (starts[mid]! > after) high = mid;
+      else low = mid + 1;
+    }
+    return starts[low];
+  };
+  const hinted = new Map<number, boolean>();
+  next = forwardSearch(text);
+  lineCursor = 0;
+  lineStart = 0;
+  HEREDOC_HEAD.lastIndex = 0;
+  for (let match = HEREDOC_HEAD.exec(text); match; match = HEREDOC_HEAD.exec(text)) {
+    const start = lineStartOf(match.index);
+    const headLineEnd = lineEndAt(match.index);
+    if (!hinted.has(start)) hinted.set(start, HEREDOC_LINE_HINT.test(text.slice(start, headLineEnd).replace(HEREDOC_OPENERS, " ")));
+    if (!hinted.get(start)) continue;
+    HEREDOC_LINE_REST.lastIndex = match.index + match[0].length;
+    if (!HEREDOC_LINE_REST.test(text)) continue;
+    const terminator = terminatorAfter(match[3] ?? match[4] ?? match[5]!, headLineEnd);
+    if (terminator === undefined) continue;
+    let line = headLineEnd + 1;
+    while (line < terminator) {
+      const end = Math.min(lineEndAt(line), text.length);
+      add(line + indentAt(line, end), end);
+      line = end + 1;
+    }
+    HEREDOC_HEAD.lastIndex = Math.max(match.index + match[0].length, Math.min(line, text.length));
+  }
+
+  // `.set("passphrase", value)`: a credential-named key and a bare second argument that is not provably code.
+  next = forwardSearch(text);
+  KEYED_SETTER_HEAD.lastIndex = 0;
+  for (let match = KEYED_SETTER_HEAD.exec(text); match; match = KEYED_SETTER_HEAD.exec(text)) {
+    if (wideNameStrength(match[2]!) === undefined) continue;
+    const at = match.index + match[0].length;
+    const quoted = quotedAt(at);
+    if (quoted !== undefined) {
+      add(quoted.start, quoted.end);
+      KEYED_SETTER_HEAD.lastIndex = Math.max(at, quoted.resume);
+      continue;
+    }
+    const end = bareRunEndAt(at);
+    if (end === undefined) continue;
+    const bare = text.slice(at, end);
+    if (bare.includes("(") || /^[{[<(]/.test(bare) || CODE_KEYWORD.test(bare)) continue;
+    KEYED_SETTER_HEAD.lastIndex = add(at, end);
+  }
+
+  // A login or connect call: every quoted argument after the first, up to the call's closing parenthesis on its line.
+  next = forwardSearch(text);
+  POSITIONAL_CALL_HEAD.lastIndex = 0;
+  for (let match = POSITIONAL_CALL_HEAD.exec(text); match; match = POSITIONAL_CALL_HEAD.exec(text)) {
+    if (!nameWords(match[1]!.split(".").at(-1)!).some((word) => POSITIONAL_CALL_WORDS.has(word))) continue;
+    const eol = lineEndAt(match.index);
+    let depth = 0;
+    let argument = 0;
+    let at = match.index + match[0].length;
+    while (at < eol) {
+      const c = text[at]!;
+      if (depth === 0 && c === ")") break;
+      if (c === "(" || c === "[" || c === "{") depth++;
+      else if (c === ")" || c === "]" || c === "}") depth--;
+      else if (depth === 0 && c === ",") argument++;
+      // A run of backslashes is read once: a quote after it opens an escaped value, anything else is passed with the run.
+      let past = at;
+      while (text[past] === "\\") past++;
+      const quoted = c === '"' || c === "'" || c === "`" || past > at && /["'`]/.test(text[past] ?? "") ? quotedAt(at) : undefined;
+      if (quoted !== undefined) {
+        if (argument >= 1 && depth === 0) add(quoted.start, quoted.end);
+        at = Math.max(at + 1, quoted.resume);
+        continue;
+      }
+      at = Math.max(at + 1, past);
+    }
+    POSITIONAL_CALL_HEAD.lastIndex = Math.max(match.index + match[0].length, at);
+  }
+
+  // A long flag that names a credential but is not in main's list (`--secret-key`, `--aws-secret-access-key`).
+  next = forwardSearch(text);
+  WIDE_LONG_FLAG_HEAD.lastIndex = 0;
+  for (let match = WIDE_LONG_FLAG_HEAD.exec(text); match; match = WIDE_LONG_FLAG_HEAD.exec(text)) {
+    if (wideNameStrength(match[1]!) === undefined) continue;
+    const at = match.index + match[0].length;
+    const quoted = quotedAt(at);
+    if (quoted !== undefined) {
+      add(quoted.start, quoted.end);
+      WIDE_LONG_FLAG_HEAD.lastIndex = Math.max(at, quoted.resume);
+      continue;
+    }
+    if (text[at] === "-") continue;
+    const end = bareRunEndAt(at);
+    if (end === undefined) continue;
+    const token = text.slice(at, end);
+    if (token.length >= 8 && (/[^A-Za-z]/.test(token) || /[a-z][A-Z]/.test(token))) WIDE_LONG_FLAG_HEAD.lastIndex = add(at, end);
+  }
+
+  // `-p`: hidden whatever the command when its value looks like a password, and whatever its shape when attached after
+  // mysql's command name, read back to the last `|`, `;`, `&` or line break that is not inside quotes.
+  next = forwardSearch(text);
+  let scanned = 0;
+  let quote = "";
+  let commandFrom = 0;
+  let mysqlSeen = false;
+  let testedTo = 0;
+  WIDE_SHORT_FLAG_HEAD.lastIndex = 0;
+  for (let match = WIDE_SHORT_FLAG_HEAD.exec(text); match; match = WIDE_SHORT_FLAG_HEAD.exec(text)) {
+    for (; scanned < match.index; scanned++) {
+      const c = text[scanned]!;
+      if (c === "\n") {
+        quote = "";
+        commandFrom = scanned + 1;
+        mysqlSeen = false;
+      } else if (quote !== "") {
+        if (c === quote && text[scanned - 1] !== "\\") quote = "";
+      } else if (c === '"' || c === "'") {
+        quote = c;
+      } else if (c === "|" || c === ";" || c === "&") {
+        commandFrom = scanned + 1;
+        mysqlSeen = false;
+      }
+    }
+    // The command words read since the last flag, with a word's length before them, so each character is read about once.
+    mysqlSeen ||= /\b(?:mysql|mysqldump|mysqladmin|mariadb)\b/.test(text.slice(Math.max(commandFrom, testedTo - 12), match.index));
+    testedTo = match.index;
+    const attached = text[match.index + 2] !== " " && text[match.index + 2] !== "\t";
+    let at = match.index + 2;
+    while (text[at] === " " || text[at] === "\t") at++;
+    const quoted = quotedAt(at);
+    const start = quoted?.start ?? at;
+    const end = quoted?.end ?? bareRunEndAt(at) ?? at;
+    const token = text.slice(start, end);
+    // A port or a port mapping (`-p 3306:3306`), read only on a token that short, so a long run is not read from each head in it.
+    if (token === "" || token.length <= 64 && /^\d{1,5}(?::\d{1,5})*$/.test(token)) continue;
+    const mysql = attached && mysqlSeen;
+    // Whatever the command, only a flag of its own (a blank or the line's start before it), not `-p` inside a path.
+    const flag = match.index === 0 || /\s/.test(text[match.index - 1]!);
+    if (mysql || (flag && passwordLike(token))) WIDE_SHORT_FLAG_HEAD.lastIndex = Math.max(match.index + 2, add(start, end));
+  }
+  return ranges;
+}
+// GitLab #2756, 31-S1-1: this change's ranges, read on the original text and hidden once on top of an output the rules
+// before it rendered from that same text, never handed to a pass that reads text (a run a pass hides by value must still
+// occur in the text it reads). Off where the quoted pass is off, as main's rules run there.
+const wideRangesOn = (text: string): [number, number][] => (quotedPass.read ? wideValueRanges(text) : []);
+const withWideHidden = (rendered: string, text: string): string => withExtraHidden(rendered, text, wideRangesOn(text), true);
 
 // Whether a credential word's value is hidden. `before` is the character in front of the word, `first` the value's
 // first character, and `value()` reads the whole value, only when the decision needs it.
@@ -2080,7 +2550,9 @@ export function redactSecretsTail(text: string, lines: number, configuredSecrets
   const lineEnd = text.indexOf("\n", start);
   const opened = quotedValueRanges(text.slice(lineStart, lineEnd < 0 ? text.length : lineEnd))
     .map(([from, to]): [number, number] => [from + lineStart - start + replay.length, to + lineStart - start + replay.length]);
-  return lastLines(withExtraHidden(redactCarrying(window, configuredSecrets, carried), window, opened.map(([from, to]) => [Math.max(from, replay.length), to])));
+  // GitLab #2756: this change's ranges, read on the window's own text, hidden on top of that output, line breaks kept.
+  const shown = withExtraHidden(redactCarrying(window, configuredSecrets, carried), window, opened.map(([from, to]) => [Math.max(from, replay.length), to]));
+  return lastLines(withExtraHidden(shown, window, wideRangesOn(window).map(([from, to]) => [Math.max(from, replay.length), to]), true));
 }
 
 // The distinct after-pass values of `prefix`; "cover" once their length passes COVER_BUDGET (the cover would hide the
@@ -2345,6 +2817,20 @@ export function createBoundedLineRedactor(options: {
   let longLineHeldRaw = "";
   // 353-R2-2: the raw text of the line that left a label or hideNextValue held, with the blank lines after it.
   let heldRaw = "";
+  // GitLab #2756: the shapes that span lines, read one line at a time with the line printed before it (a name whose value is
+  // on this line). A heredoc is read only with its terminator line, which a stream has not printed yet, so here none is: the
+  // line redactor reads a heredoc body as main does. Read on the physical line alone, which ends `raw` (a held label can put
+  // earlier lines before it), so no range crosses a line break (31-R1-2).
+  let wideLineBefore = "";
+  const wideLineRanges = (raw: string, line: string): [number, number][] => {
+    const offset = raw.length - line.length;
+    const content = line.endsWith("\n") ? line.slice(0, -1) : line;
+    const before = wideLineBefore;
+    wideLineBefore = `${content}\n`;
+    return wideValueRanges(before + content)
+      .map(([from, to]): [number, number] => [offset + Math.max(0, from - before.length), offset + Math.min(content.length, to - before.length)])
+      .filter(([from, to]) => to > from);
+  };
   let mayCarry = false;
   let mayCarryKeep = "";
   let buffered = "";
@@ -2534,7 +3020,7 @@ export function createBoundedLineRedactor(options: {
       safe = redacted.slice(cut);
     }
     // What prints: `safe`'s stretch of `raw` from `from` to `to`, with the quoted values hidden too (461-S1-1).
-    const extra = [...readQuotedValues(raw), ...(firstHidden ? firstQuotedValue(raw) : [])];
+    const extra = [...readQuotedValues(raw), ...wideLineRanges(raw, line), ...(firstHidden ? firstQuotedValue(raw) : [])];
     const printed = (rendered: string, from: number, to: number): string =>
       extra.length === 0 ? rendered : withExtraHidden(rendered, raw.slice(from, to), extra.map(([a, b]) => [a - from, b - from]));
     hideNextValue = false;
@@ -2653,8 +3139,9 @@ export function createBoundedLineRedactor(options: {
 }
 
 // `rendered` (a redaction of `text`) with the characters `ranges` cover hidden as well, as withAlsoHidden joins them, and
-// a final line break kept when both end in one. Unchanged when no range covers a character.
-function withExtraHidden(rendered: string, text: string, ranges: readonly [number, number][]): string {
+// a final line break kept when both end in one. Unchanged when no range covers a character. With `keepLineBreaks` (GitLab
+// #2756's ranges, which never cover a line break) every line break `rendered` shows stays, so it keeps its lines.
+function withExtraHidden(rendered: string, text: string, ranges: readonly [number, number][], keepLineBreaks = false): string {
   const depth = new Int32Array(text.length + 1);
   let any = false;
   for (const [from, to] of ranges) {
@@ -2670,7 +3157,7 @@ function withExtraHidden(rendered: string, text: string, ranges: readonly [numbe
   const mask = new Uint8Array(body);
   for (let i = 0, open = 0; i < body; i++) mask[i] = (open += depth[i]!) > 0 ? 1 : 0;
   const shown = rendered.slice(0, rendered.length - keep);
-  return withAlsoHidden(shown, text.slice(0, body), mask, shown) + (keep ? "\n" : "");
+  return withAlsoHidden(shown, text.slice(0, body), mask, shown, keepLineBreaks) + (keep ? "\n" : "");
 }
 
 // GitLab #2495: the line after a label hidden inside a value hides its first value (hideNextValue); one that opens with a
