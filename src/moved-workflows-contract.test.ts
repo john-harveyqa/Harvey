@@ -30,6 +30,8 @@ interface Row {
 
 const WRAPPER = "$AS_NODE bash -euo pipefail <<'HARVEY_CI_SCRIPT'";
 const END = "HARVEY_CI_SCRIPT";
+// The one spelling src/acceptance-workflow-contract.test.ts holds for the unprivileged launcher.
+const AS_NODE = "env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STATE -u GITHUB_STEP_SUMMARY ci/gitlab/run-unprivileged.sh";
 const CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
 const UPLOAD = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9";
 
@@ -123,6 +125,11 @@ function problems(text: string, row: Row): string[] {
   let doc: Doc;
   try { doc = obj(parse(text)); } catch { return ["not valid YAML"]; }
   if (/continue-on-error/.test(text)) out.push("continue-on-error appears in the file");
+  // $AS_NODE and the step shell decide what the heredoc runs: a changed value turns every pinned step into a no-op that exits 0.
+  if (Object.keys(doc).sort().join() !== "concurrency,defaults,env,jobs,name,on,permissions") out.push(`top-level keys are [${Object.keys(doc).sort().join(", ")}]`);
+  if (JSON.stringify(doc.env) !== JSON.stringify({ AS_NODE })) out.push("the workflow env is not exactly AS_NODE");
+  if (JSON.stringify(doc.defaults) !== JSON.stringify({ run: { shell: "bash" } })) out.push("the workflow defaults are not exactly run.shell bash");
+  if (JSON.stringify(doc.concurrency) !== JSON.stringify({ group: `${row.job}-${"$"}{{ github.ref }}`, "cancel-in-progress": false })) out.push("the concurrency is not the reviewed group");
   const triggers = obj(doc.on);
   const expected = row.cron === null ? ["workflow_dispatch"] : ["schedule", "workflow_dispatch"];
   if (Object.keys(triggers).sort().join() !== expected.join()) out.push(`triggers are [${Object.keys(triggers).sort().join(", ")}], expected [${expected.join(", ")}]`);
@@ -134,9 +141,11 @@ function problems(text: string, row: Row): string[] {
   const jobs = obj(doc.jobs);
   if (Object.keys(jobs).join() !== row.job) { out.push(`jobs are [${Object.keys(jobs).join(", ")}], expected [${row.job}]`); return out; }
   const job = obj(jobs[row.job]);
+  if (Object.keys(job).sort().join() !== "container,runs-on,steps,timeout-minutes") out.push(`job keys are [${Object.keys(job).sort().join(", ")}]`);
+  if (job["runs-on"] !== "ubuntu-24.04") out.push("the job does not run on ubuntu-24.04");
   if ("if" in job) out.push("the job carries an if");
   if (job["timeout-minutes"] !== row.timeout) out.push(`timeout-minutes is not ${row.timeout}`);
-  if (obj(job.container).image !== "node:24.19.0-bookworm") out.push("the job does not run in the pinned node image");
+  if (JSON.stringify(job.container) !== JSON.stringify({ image: "node:24.19.0-bookworm", options: "--init" })) out.push("the container is not exactly the pinned node image with --init");
   const steps = Array.isArray(job.steps) ? job.steps.map(obj) : [];
   if (steps.length !== (row.upload ? 4 : 3)) { out.push(`the job has ${steps.length} steps, expected ${row.upload ? 4 : 3}`); return out; }
   if (typeof steps[0]?.uses !== "string" || !steps[0].uses.startsWith(CHECKOUT)) out.push("step 1 is not the pinned checkout");
@@ -235,6 +244,21 @@ describe("the six workflows moved from GitLab (GitLab #2852)", () => {
       expect(problems(plant(fresh, '  schedule:\n    - cron: "23 5 * * *"\n', ""), fresh).join("\n")).toContain("triggers are");
       const manual = byFile("site-smoke.yml");
       expect(problems(plant(manual, "on:\n  workflow_dispatch:\n", 'on:\n  schedule:\n    - cron: "0 3 * * *"\n  workflow_dispatch:\n'), manual).join("\n")).toContain("triggers are");
+    });
+
+    it("AS_NODE set to a no-op in the workflow env, and again in the job env", () => {
+      const row = byFile("coverage-light.yml");
+      const noop = plant(row, "env:\n  AS_NODE: env -u", 'env:\n  AS_NODE: "true" # env -u');
+      expect(problems(noop, row).join("\n")).toContain("the workflow env is not exactly AS_NODE");
+      const job = plant(row, "    timeout-minutes: 60\n", '    timeout-minutes: 60\n    env:\n      AS_NODE: "true"\n');
+      expect(problems(job, row).join("\n")).toContain("job keys are");
+    });
+
+    it("a no-op default shell at workflow level and at job level", () => {
+      const row = byFile("freshness.yml");
+      expect(problems(plant(row, "    shell: bash\n", '    shell: "true {0}"\n'), row).join("\n")).toContain("the workflow defaults are not exactly");
+      const job = plant(row, "    timeout-minutes: 30\n", '    timeout-minutes: 30\n    defaults:\n      run:\n        shell: "true {0}"\n');
+      expect(problems(job, row).join("\n")).toContain("job keys are");
     });
 
     it("a changed cron minute", () => {
