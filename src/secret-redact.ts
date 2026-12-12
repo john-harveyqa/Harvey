@@ -1542,6 +1542,9 @@ const TYPE_RUN = /[\w$.<>[\]|? \t&]*/y;
 // opens a heredoc only with a clean rest of its line and its terminator line after it.
 const HEREDOC_HEAD = /(?<!<)<<([-~]?)(?:(?:[^\S\n]+(?=\\?["'][A-Z_][A-Z0-9_]*\\?["']))?(\\?["'])([A-Za-z_][\w-]*)\2|([A-Z_][A-Z0-9_]*)(?![\w(])|[^\S\n]+([A-Z_][A-Z0-9_]*)(?![\w(]))/g;
 const HEREDOC_LINE_HINT = /pass|pwd|secret|token|credential|auth|key/i;
+// The hint is read on the line without its heredoc openers: a tag is a delimiter its author chose (`<<ENDOFSECRETS`), not
+// a name of what the body is written to, and main prints such a body.
+const HEREDOC_OPENERS = new RegExp(HEREDOC_HEAD.source, "g");
 // What may follow a heredoc's tag on its line: the line's end, a closing parenthesis, a shell terminator, a pipe or a
 // redirection (`cat <<EOF > .env`), not an expression (`cout << KEY_SIZE;` is read so only with its terminator line, which
 // an expression does not have).
@@ -1799,7 +1802,7 @@ function wideValueRanges(text: string): [number, number][] {
   for (let match = HEREDOC_HEAD.exec(text); match; match = HEREDOC_HEAD.exec(text)) {
     const start = lineStartOf(match.index);
     const headLineEnd = lineEndAt(match.index);
-    if (!hinted.has(start)) hinted.set(start, HEREDOC_LINE_HINT.test(text.slice(start, headLineEnd)));
+    if (!hinted.has(start)) hinted.set(start, HEREDOC_LINE_HINT.test(text.slice(start, headLineEnd).replace(HEREDOC_OPENERS, " ")));
     if (!hinted.get(start)) continue;
     HEREDOC_LINE_REST.lastIndex = match.index + match[0].length;
     if (!HEREDOC_LINE_REST.test(text)) continue;

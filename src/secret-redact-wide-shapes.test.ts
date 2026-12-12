@@ -225,6 +225,13 @@ describe("the shapes GitLab #2756 lists are hidden in the report and refused by 
     expect(redactedLines(file)).toEqual(file.split("\n"));
     expect(printedBy(createBoundedLineRedactor, `${file}\n`)).toBe(printedBy(mainLines, `${file}\n`));
   });
+  // A heredoc's tag is a delimiter, not a name of what its body is written to, so a tag that holds a credential word
+  // (`<<ENDOFSECRETS`) does not make its body hidden: the text prints as main prints it.
+  it("reads a heredoc whose only credential word is its tag as main reads it", () => {
+    const file = "cat > f <<ENDOFSECRETS\npassword:\nENDOFSECRETS\nnode build.js";
+    expect(redactSecrets(file)).toBe(mainRedact(file));
+    expect(redactSecrets(file)).toContain("\npassword:\n");
+  });
   // A real quoted heredoc with its terminator still hides its body in a whole text and in a source excerpt; the line
   // redactor prints it as main does.
   it.each([
