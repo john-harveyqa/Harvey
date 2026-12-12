@@ -200,8 +200,7 @@ function nameShapedByPart(stem: string, archive: boolean): boolean {
     if (index === 0) return nameShaped(part, archive);
     const tokens = part.split(/[-_.+~@]/).filter((token) => token !== "");
     const humped = (token: string): boolean => camelName(token) && HUMPED.test(token);
-    // A part of one word: a word of one case or a name of words as before, never a mixed case word that is no hump of words.
-    if (tokens.length === 1) return humped(part) || (nameShaped(part, archive) && (!camelName(part) || /^(?:[a-z]+|[A-Z]+)\d{0,4}$/.test(part)));
+    // Each word is judged, never the part with its separators: a separator at either end of a part is no part of the word.
     return tokens.every((token) => /^[0-9a-f]{7,64}$/i.test(token) || isNameWord(token) || humped(token));
   });
 }

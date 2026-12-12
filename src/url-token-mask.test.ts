@@ -537,7 +537,7 @@ describe("GitLab#2773 (a long hex value prints as its first 12 characters) and G
       "feature/addMultiTenantSupport", "feature/fixLoginRedirectBug", "fix/handleNullPointerException", "bugfix/updateDependencyVersions", "users/jdoe/refactorAuthMiddleware", "feature/supportReact19", "renovate/eslintPluginReactHooks", "feature/JIRA-12345-AddNewFeatureFlag", "feat/newDashboardLayoutV2", "topic/improvePerformanceOfQueries",
       "feature/addUserProfilePage", "fix/resolveMergeConflicts", "hotfix/patchSecurityVulnerability", "chore/bumpTypescriptVersion", "feature/PROJ-42-implementDarkMode", "fix/PROJ-7-handleEmptyResponse", "release/prepareVersionTwo", "users/asmith/tryNewCacheLayer", "feature/migrateToPostgres16", "docs/updateReadmeInstructions", "refactor/extractSharedUtilities", "bugfix/JIRA-1234-FixNullPointerException",
       // A fragment the rule of the previous head printed whole (43-R4-1): every part a word, a version, a number or a short hex value.
-      "refs/pull/12345/head", "refs/pull/1234/merge", "bugfix/Authentication", "feature/team/Dashboard", "users/jdoe/Experiment", "dependabot/npm_and_yarn/Lodash", "release/candidate/20241015", "snyk-upgrade/4a5b6c7d8e9f", "feature/node20x/thing", "users/jdoe/v12345678", "20241015/feature-branch-x", "4a5b6c7d9e/branch-name-here", "v12345678/feature-branch-x", "Release/2024/final-thing"];
+      "refs/pull/12345/head", "refs/pull/1234/merge", "bugfix/Authentication", "feature/team/Dashboard", "users/jdoe/Experiment", "dependabot/npm_and_yarn/Lodash", "release/candidate/20241015", "snyk-upgrade/4a5b6c7d8e9f", "feature/node20x/thing", "users/jdoe/v12345678", "feature/oauth2provider", "20241015/feature-branch-x", "4a5b6c7d9e/branch-name-here", "v12345678/feature-branch-x", "Release/2024/final-thing"];
     expect(names.length).toBeGreaterThanOrEqual(50);
     const hidden: string[] = [];
     for (const name of names) {
@@ -553,6 +553,7 @@ describe("GitLab#2773 (a long hex value prints as its first 12 characters) and G
 
   it("hides a mixed-case non-word after a slash that the whole-name rule also hides, so the allowance for camel case words after a slash cannot be widened to any camel case shape (43-R4-2)", () => {
     expect(redactDependencyRange("github:acme/x#feature/xKqzvbnmwrtpLsdfghjkQwer")).toBe("github:acme/x#redacted");
+    for (const name of ["feature/xQwtrZkpLmvbHtrqw-", "feature/-xQwtrZkpLmvbHtrqw", "feature/xQwtrZkpLmvbHtrqw.", "feature/xQwtrZkpLmvbHtrqw@", "feature/ukRIZvashzKohwzwWC+"]) expect(redactDependencyRange(`github:acme/x#${name}`), name).toBe("github:acme/x#redacted");
     const next = randomness(4344);
     const lower = "abcdefghijklmnopqrstuvwxyz";
     const upper = lower.toUpperCase();
@@ -567,9 +568,10 @@ describe("GitLab#2773 (a long hex value prints as its first 12 characters) and G
       const capitals = word.match(/[A-Z]/g)?.length ?? 0;
       // Camel case in shape (20 to 31 letters, at most four changes, at most 35 per cent capitals), but no word built of humps of three or more lower case letters, and no single Capitalised word.
       if (letters < 20 || letters > 31 || changes > 4 || capitals * 100 > letters * 35 || /^(?:[a-z]{2,}|[A-Z][a-z]{1,})(?:[A-Z][a-z]{2,})+$/.test(word) || /^[A-Z][a-z]+$/.test(word)) continue;
-      for (const prefix of ["feature/", "fix/team/"]) {
+      // The word is judged with no separator at either end: a trailing or leading `-`, `_`, `.`, `+`, `~` or `@` is no part of it (43-S5-1).
+      for (const [prefix, lead, trail] of [["feature/", "", ""], ["fix/team/", "", ""], ["feature/", "", "-"], ["feature/", "", "_"], ["feature/", "", "."], ["feature/", "", "+"], ["feature/", "", "~"], ["feature/", "", "@"], ["feature/", "-", ""], ["feature/", "_", ""], ["feature/", "@", ""]] as const) {
         rows++;
-        const body = `github:acme/x#${prefix}${word}`;
+        const body = `github:acme/x#${prefix}${lead}${word}${trail}`;
         if (redactDependencyRange(body) !== "github:acme/x#redacted") printed.push(body);
       }
     }
