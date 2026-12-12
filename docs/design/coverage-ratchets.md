@@ -19,7 +19,7 @@ uncovered-branch disposition report) is GitLab #1737; code no root Vitest worker
 | Receipt, union, ratchet | `src/coverage-ratchet.ts` | `CoverageReceiptV1`, union assembly, the baseline comparison |
 | CLI | `src/cli/coverage-ratchet.ts` | `census`, `receipt`, `check` (with `--seed` negative controls), `update`, `union` |
 | Baseline | `coverage.baseline.json` | One reviewed measurement per consumer, one line per file, plus the control-plane set |
-| CI producer | `.gitlab-ci.yml` `schedule:coverage-light` | The light consumer, weekly on main and on demand, with every artifact retained |
+| CI producer | `.github/workflows/coverage-light.yml` | The light consumer, weekly on main and on demand, with every artifact retained (moved from GitLab's `schedule:coverage-light` under GitLab #2852) |
 
 ## Why istanbul, not V8
 
@@ -115,7 +115,7 @@ blessing is visible in the diff that made it. A first measurement for a consumer
 
 Improvements are not losses: `update` tightens every improved row (per-file and aggregate) with no
 reason and lists each under `lastUpdate.tightened`, apart from `acceptedRegressions`. The weekly
-`schedule:coverage-light` job runs `update` into `coverage/light/baseline.next.json` after its checks,
+`coverage-light` workflow runs `update` into `coverage/light/baseline.next.json` after its checks,
 so a tightened baseline is one file copy away; the job removes that file when `update` refuses.
 
 ## The control-plane set
@@ -130,11 +130,11 @@ registries, the disclosure-venue gate and CLI argument refusal.
 
 Merge-request pipelines select light tests from a measured manifest (GitLab #1603/#1688), so a
 coverage map from one would measure the selection, not the suite. The ratchet therefore runs where the
-full light suite runs: `schedule:coverage-light` rides the weekly `HARVEY_SCHEDULE_KIND=light` schedule
-on main beside `light:verify`, and runs on demand with `HARVEY_RUN_JOB=coverage-light`. It is never
-part of a merge-request pipeline, so it blocks no merge request and adds no required check; a red run
-fails that scheduled pipeline, and GitLab's pipeline-failure email to the schedule owner is the alert,
-as for `heavy:cli`.
+full light suite runs: the hosted `coverage-light` workflow (`.github/workflows/coverage-light.yml`,
+GitLab #2852) runs weekly on GitHub's `main`, and on demand with
+`gh workflow run coverage-light.yml -R john-harveyqa/Harvey`. It is never part of a PR run, so it
+blocks no PR and adds no required check; a red run fails that workflow run, and the sweep-start
+check of every schedule's last run reads it.
 
 What a merge request does measure: `src/coverage-census.test.ts` and `src/coverage-ratchet.test.ts`
 run in the light suite, so an unclassified new code root, a stale census rule, a provider/Vitest
@@ -184,7 +184,7 @@ gates, 0 failed, 855 s at load average 25-45. Raw log:
 | lines | 46,934 / 60,759 (77.25%) |
 
 These are a record of that run, not a standing figure; `coverage-ratchet check` and the latest
-`schedule:coverage-light` artifact are the current measurement.
+`coverage-light` workflow artifact are the current measurement.
 
 Determinism, which the strict unchanged-blob rules depend on: the same collection under istanbul at
 the parent tree `58f22b767` (load average 38-61) and at `03e975359` agreed exactly on every metric of
