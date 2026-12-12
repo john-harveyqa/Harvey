@@ -2985,7 +2985,7 @@ Each pin fixture root holds one inert pin file and nothing else.
 | id | location | why benign |
 |---|---|---|
 | N-RUNTIME-PHP-PATCHED-PIN | `fixtures/b28-php-patched-pin/.php-version` (`8.4.28`) | The fixed 8.4 release (8.4.27 until the 2026-11-19 security release, GitLab #2019): no CVE row, no EOL row. |
-| N-RUNTIME-NODE-SUPPORTED-PIN | `fixtures/b28-node-supported-pin/.nvmrc` (`24.22.3`) | The fixed 24.x LTS release (24.22.1 until the 2026-11-10 security release, GitLab #1944): no CVE row, no EOL row. |
+| N-RUNTIME-NODE-SUPPORTED-PIN | `fixtures/b28-node-supported-pin/.nvmrc` (`24.24.0`) | The fixed 24.x LTS release (24.22.1 until the 2026-11-10 security release, GitLab #1944, and 24.22.3 until the 2026-12-07 one, GitLab #2836): no CVE row, no EOL row. |
 
 The positives use the pin FILE NAME as their location (`.php-version`, `.nvmrc`) because the
 benign-twin half (`src/scan/calibration/runtime-pairings.ts`) executes each fixture root alone through

@@ -30,7 +30,7 @@ type Version = readonly [number, number, number];
 // older than that or drifts from the vendors' release feeds; and the merge-request-only
 // light:runtime-freshness job blocks only a merge request that touches this table or its check.
 // Refreshing it means re-reading the primary sources below, not bumping the date.
-export const RUNTIME_TABLE_AS_OF = "2026-11-19";
+export const RUNTIME_TABLE_AS_OF = "2026-12-12";
 
 interface SupportedLine {
   line: string;
@@ -102,9 +102,18 @@ export interface RuntimeTable {
 //          there; the release dates, 2026-11-11 for 22.x and 2026-11-10 for 24.x and 26.x, from
 //          nodejs.org/dist/index.json). Release-line end dates from github.com/nodejs/Release
 //          schedule.json.
+//          2026-12-12: nodejs.org/en/blog/vulnerability/december-2026-security-releases (fixed 22.24.0,
+//          24.24.0, 26.15.0; seventeen CVEs, each with the lines it affects and its severity as listed
+//          there). The post is dated and headed Wednesday 2026-12-09, but nodejs.org/dist/index.json
+//          dates the three releases 2026-12-07 and flags them security, so the release dates are the
+//          index's. The registry records (cveawg.mitre.org/api/cve/CVE-2026-<id>) exist for all
+//          seventeen ids; those for CVE-2026-143946 (26.x), -143949, -143936 (24.x and 26.x),
+//          -143884 and -143941 (22.x, 24.x, 26.x) were read 2026-12-12 and give the same lines.
 const NODE_OCTOBER_2026 = "https://nodejs.org/en/blog/vulnerability/october-2026-security-releases";
 const NODE_NOVEMBER_2026 = "https://nodejs.org/en/blog/vulnerability/november-2026-security-releases";
 const NODE_OCTOBER_FIXED = { "22": "22.23.4", "24": "24.22.1", "26": "26.12.1" } as const;
+const NODE_DECEMBER_2026 = "https://nodejs.org/en/blog/vulnerability/december-2026-security-releases";
+const NODE_DECEMBER_FIXED = { "22": "22.24.0", "24": "24.24.0", "26": "26.15.0" } as const;
 const NODE_NOVEMBER_FIXED = { "22": "22.23.5", "24": "24.22.3", "26": "26.13.1" } as const;
 const PHP_OCTOBER_FIXED = { "8.2": "8.2.35", "8.3": "8.3.36", "8.4": "8.4.27", "8.5": "8.5.12" } as const;
 const PHP_NOVEMBER_FIXED = { "8.2": "8.2.36", "8.3": "8.3.37", "8.4": "8.4.28", "8.5": "8.5.13" } as const;
@@ -173,9 +182,9 @@ export const RUNTIME_TABLE: Readonly<Record<Runtime, RuntimeTable>> = {
     label: "Node.js",
     ceiling: "27.0.0",
     supported: [
-      { line: "22", floor: "22.0.0", ceiling: "23.0.0", fixed: "22.23.5", supportEnds: "2027-04-30" },
-      { line: "24", floor: "24.0.0", ceiling: "25.0.0", fixed: "24.22.3", supportEnds: "2028-04-30" },
-      { line: "26", floor: "26.0.0", ceiling: "27.0.0", fixed: "26.13.1", supportEnds: "2029-04-30" },
+      { line: "22", floor: "22.0.0", ceiling: "23.0.0", fixed: "22.24.0", supportEnds: "2027-04-30" },
+      { line: "24", floor: "24.0.0", ceiling: "25.0.0", fixed: "24.24.0", supportEnds: "2028-04-30" },
+      { line: "26", floor: "26.0.0", ceiling: "27.0.0", fixed: "26.15.0", supportEnds: "2029-04-30" },
     ],
     eol: [
       { label: "Node.js 21 and older (18.x support ended 2025-04-30, 20.x on 2026-04-30)", floor: "0.0.0", ceiling: "22.0.0" },
@@ -215,12 +224,29 @@ export const RUNTIME_TABLE: Readonly<Record<Runtime, RuntimeTable>> = {
       { id: "CVE-2026-123875", severity: "medium", url: NODE_NOVEMBER_2026, lines: ["22", "24", "26"], fixedIn: NODE_NOVEMBER_FIXED },
       { id: "CVE-2026-123829", severity: "low", url: NODE_NOVEMBER_2026, lines: ["22", "24", "26"], fixedIn: NODE_NOVEMBER_FIXED },
       { id: "CVE-2026-123862", severity: "low", url: NODE_NOVEMBER_2026, lines: ["22", "24", "26"], fixedIn: NODE_NOVEMBER_FIXED },
+      { id: "CVE-2026-143941", severity: "high", url: NODE_DECEMBER_2026, lines: ["22", "24", "26"], fixedIn: NODE_DECEMBER_FIXED },
+      { id: "CVE-2026-143942", severity: "high", url: NODE_DECEMBER_2026, lines: ["22", "24", "26"], fixedIn: NODE_DECEMBER_FIXED },
+      { id: "CVE-2026-143943", severity: "high", url: NODE_DECEMBER_2026, lines: ["22", "24", "26"], fixedIn: NODE_DECEMBER_FIXED },
+      { id: "CVE-2026-143948", severity: "high", url: NODE_DECEMBER_2026, lines: ["22", "24", "26"], fixedIn: NODE_DECEMBER_FIXED },
+      { id: "CVE-2026-143884", severity: "medium", url: NODE_DECEMBER_2026, lines: ["22", "24", "26"], fixedIn: NODE_DECEMBER_FIXED },
+      { id: "CVE-2026-143936", severity: "medium", url: NODE_DECEMBER_2026, lines: ["24", "26"], fixedIn: NODE_DECEMBER_FIXED },
+      { id: "CVE-2026-144275", severity: "medium", url: NODE_DECEMBER_2026, lines: ["22", "24", "26"], fixedIn: NODE_DECEMBER_FIXED },
+      { id: "CVE-2026-143937", severity: "medium", url: NODE_DECEMBER_2026, lines: ["22", "24", "26"], fixedIn: NODE_DECEMBER_FIXED },
+      { id: "CVE-2026-143938", severity: "medium", url: NODE_DECEMBER_2026, lines: ["22", "24", "26"], fixedIn: NODE_DECEMBER_FIXED },
+      { id: "CVE-2026-143940", severity: "medium", url: NODE_DECEMBER_2026, lines: ["22", "24", "26"], fixedIn: NODE_DECEMBER_FIXED },
+      { id: "CVE-2026-143946", severity: "medium", url: NODE_DECEMBER_2026, lines: ["26"], fixedIn: NODE_DECEMBER_FIXED },
+      { id: "CVE-2026-144276", severity: "medium", url: NODE_DECEMBER_2026, lines: ["22", "24", "26"], fixedIn: NODE_DECEMBER_FIXED },
+      { id: "CVE-2026-144277", severity: "medium", url: NODE_DECEMBER_2026, lines: ["22", "24", "26"], fixedIn: NODE_DECEMBER_FIXED },
+      { id: "CVE-2026-143947", severity: "medium", url: NODE_DECEMBER_2026, lines: ["22", "24", "26"], fixedIn: NODE_DECEMBER_FIXED },
+      { id: "CVE-2026-143949", severity: "medium", url: NODE_DECEMBER_2026, lines: ["24", "26"], fixedIn: NODE_DECEMBER_FIXED },
+      { id: "CVE-2026-144283", severity: "medium", url: NODE_DECEMBER_2026, lines: ["22", "24", "26"], fixedIn: NODE_DECEMBER_FIXED },
+      { id: "CVE-2026-123873", severity: "low", url: NODE_DECEMBER_2026, lines: ["22", "24", "26"], fixedIn: NODE_DECEMBER_FIXED },
     ],
-    release: "the Node.js 22.23.5 / 24.22.3 / 26.13.1 security releases of 2026-11-10/11 (which include the 22.23.4 / 24.22.1 / 26.12.1 security releases of 2026-10-20/21)",
+    release: "the Node.js 22.24.0 / 24.24.0 / 26.15.0 security releases of 2026-12-07 (which include the 22.23.5 / 24.22.3 / 26.13.1 security releases of 2026-11-10/11 and the 22.23.4 / 24.22.1 / 26.12.1 security releases of 2026-10-20/21)",
     supportSource: "https://github.com/nodejs/Release/blob/main/schedule.json",
     cveSeverity: "High",
     eolSeverity: "High",
-    impact: "The Node.js October and November 2026 security releases fix CVEs in the runtime itself, the highest rated high: among them CVE-2026-111497 (a Brotli decoder out-of-bounds write that permits remote code execution), TLS certificate hostname-verification bypasses, and, in November, unauthenticated remote crashes of HTTP/2 and TLS servers, a TLS 1.2 renegotiation bypass of client-certificate authentication, and flaws that copy freed server memory to a peer. The Node.js project states that end-of-life lines are always affected when a security release occurs.",
+    impact: "The Node.js October, November and December 2026 security releases fix CVEs in the runtime itself, the highest rated high: among them CVE-2026-111497 (a Brotli decoder out-of-bounds write that permits remote code execution), TLS certificate hostname-verification bypasses, and, in November, unauthenticated remote crashes of HTTP/2 and TLS servers, a TLS 1.2 renegotiation bypass of client-certificate authentication, flaws that copy freed server memory to a peer, and, in December, a use-after-free that lets a remote client crash an HTTP/2 server, a further client-certificate bypass after TLS renegotiation and an IPv6 certificate hostname-verification bypass. The Node.js project states that end-of-life lines are always affected when a security release occurs.",
     fixNote: "Rebuild any user-land startup snapshot or single-executable application after upgrading (CVE-2026-106074 caches entropy into them), and redeploy images built from a floating tag (node:2x).",
   },
 };
@@ -619,7 +645,7 @@ function eolFinding(runtime: Runtime, p: Pin, exact: Version | undefined, hits: 
     category: "Dependency CVE",
     taxonomy: "EOL runtime interpreter",
     location: locationOf(p),
-    evidence: `${subject(p, table.label, exact)} ${allowed}, a line that no longer receives security fixes (${table.supportSource}). It received no fix in ${table.release}; ${runtime === "php" ? `PHP's own CVE records for ${table.advisories.map((a) => a.id).join(", ")} name fixes only on 8.2 and newer, and most state the affected range with no lower bound (${table.advisories.map((a) => a.url).join(", ")})` : `the Node.js project states that end-of-life lines are always affected when a security release occurs (${NODE_OCTOBER_2026}, ${NODE_NOVEMBER_2026})`}.${exact ? "" : " A constraint, partial version or floating image tag admits a range; this shows the declared pin does not exclude an end-of-life version, not which version is deployed."} ${PROVENANCE}`,
+    evidence: `${subject(p, table.label, exact)} ${allowed}, a line that no longer receives security fixes (${table.supportSource}). It received no fix in ${table.release}; ${runtime === "php" ? `PHP's own CVE records for ${table.advisories.map((a) => a.id).join(", ")} name fixes only on 8.2 and newer, and most state the affected range with no lower bound (${table.advisories.map((a) => a.url).join(", ")})` : `the Node.js project states that end-of-life lines are always affected when a security release occurs (${NODE_OCTOBER_2026}, ${NODE_NOVEMBER_2026}, ${NODE_DECEMBER_2026})`}.${exact ? "" : " A constraint, partial version or floating image tag admits a range; this shows the declared pin does not exclude an end-of-life version, not which version is deployed."} ${PROVENANCE}`,
     impact: `${table.impact} An end-of-life line receives none of these fixes, nor any future one.`,
     fix: `Move to a supported ${table.label} line at or above ${table.supported.filter((s) => s.supportEnds >= RUNTIME_TABLE_AS_OF).map((s) => s.fixed).join(" / ")} and raise the pin in ${p.file}. ${table.fixNote}`,
     precisionTier: exact ? "high" : "review",
