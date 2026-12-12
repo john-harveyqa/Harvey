@@ -26,7 +26,41 @@ export const WITHHELD_LINE = "[withheld: this line carries a credential reported
 // value becomes the 10-character marker), so the bound is applied again; cutting hidden text only removes characters.
 const bounded = (text: string): string => (text.length > TRACE_TEXT_LIMIT ? `${text.slice(0, TRACE_TEXT_LIMIT - 1)}…` : text);
 export function clip(text: string): string {
-  return bounded(redactSecretsThen(text.trimEnd(), [], bounded));
+  const raw = text.trimEnd();
+  return bounded(showReferences(redactSecretsThen(raw, [], bounded), raw));
+}
+
+// GitLab #2767: a reference to a credential, not a credential: `env(NAME)` (the name in capitals, quoted or not) and an
+// angle-bracket placeholder (`<YOUR_PRIVATE_KEY>`, `<PASSWORD>`, `<your-api-key>`: capitals and `_` or `-` only, or
+// lowercase words after `your`). The redactor hides one after a credential's name as it would a value of eight characters
+// or more, so a report read as if the key were written into the code. It is put back only where the redacted line IS the
+// raw line with the marker in place of exactly such a reference (and the `,`, `;` or closing bracket that ended its token,
+// which the redactor takes with it), character for character everywhere else: no other character is shown that was hidden,
+// so a literal value (anything not of these two shapes) stays as the redactor left it, and a line the redactor cut, merged
+// or hid more of than the reference stays hidden. Several references in one line: every combination of the first
+// REFERENCE_LIMIT is tried; more are left hidden.
+const REFERENCE = /(?<=^|[\s"'`=:(,])((?:env\((["']?)[A-Z_][A-Z0-9_]{0,63}\2\)|<(?:[A-Z]{2,}(?:[_-][A-Z]{2,})*|your[_-][a-z]+(?:[_-][a-z]+)*)>))([,;)\]}]{0,3})/g;
+const REFERENCE_LIMIT = 6;
+const HIDDEN = "[REDACTED]";
+function showReferences(rendered: string, raw: string): string {
+  if (!rendered.includes(HIDDEN) || raw.includes("\n")) return rendered;
+  const found = [...raw.matchAll(REFERENCE)];
+  if (found.length === 0 || found.length > REFERENCE_LIMIT) return rendered;
+  // Each reference is shown (0), hidden alone (1) or hidden with the punctuation after it (2).
+  for (let combination = 3 ** found.length - 1; combination > 0; combination--) {
+    let at = 0;
+    let candidate = "";
+    let rest = combination;
+    for (const match of found) {
+      const state = rest % 3;
+      rest = Math.floor(rest / 3);
+      const [whole, reference = ""] = match;
+      candidate += raw.slice(at, match.index) + (state === 0 ? whole : state === 1 ? HIDDEN + whole.slice(reference.length) : HIDDEN);
+      at = match.index + whole.length;
+    }
+    if (candidate + raw.slice(at) === rendered) return raw;
+  }
+  return rendered;
 }
 
 // The END label must be the BEGIN label (306-S1-2): a block cut short by a foreign END is left to the
@@ -51,7 +85,7 @@ export function redactedLines(text: string): string[] | undefined {
     let at = 0;
     return redacted.map((line, i) => {
       const raw = sourceLines[i]!;
-      const out = hideQuotedValues(line, raw, source, at);
+      const out = showReferences(hideQuotedValues(line, raw, source, at), raw);
       at += raw.length + 1;
       return out;
     });

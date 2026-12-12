@@ -1,0 +1,159 @@
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { redactSecrets } from "../secret-redact.js";
+import { clip, redactedLines, snippetFor } from "./source-excerpt.js";
+
+// GitLab #2767: a reference to a credential (`env(NAME)`, an angle-bracket placeholder) after a credential's name stays
+// readable in an excerpt, and nothing else changes: every character main's redactor hides stays hidden at this tree
+// unless it is one of those two shapes. Main's redactor is pinned byte for byte (git blob id of main 9f33cc921, the copy
+// GitLab #2756's test loads) and run on the same bodies. Every planted value is built from pieces, so this file holds no
+// whole credential-shaped literal.
+const MAIN_BLOB = "af883891da807a5d9c6c354631833c83a35f9e2c";
+const FIXTURE = join(dirname(fileURLToPath(import.meta.url)), "..", "__fixtures__", "secret-redact-main-9f33cc921", "secret-redact.ts.pinned");
+let mainRedact: typeof redactSecrets;
+let mainDir: string;
+beforeAll(async () => {
+  const bytes = readFileSync(FIXTURE);
+  expect(createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex"), "the pinned copy is not main's redactor").toBe(MAIN_BLOB);
+  mainDir = mkdtempSync(join(tmpdir(), "harvey-references-main-"));
+  writeFileSync(join(mainDir, "secret-redact.ts"), bytes);
+  mainRedact = ((await import(join(mainDir, "secret-redact.ts"))) as { redactSecrets: typeof redactSecrets }).redactSecrets;
+});
+afterAll(() => {
+  rmSync(mainDir, { recursive: true, force: true });
+});
+
+const V = "Zq9" + "wX7" + "vB3n";
+const KEYWORD = "SENDGRID_API_" + "KEY";
+const HIDDEN = "[REDACTED]";
+
+// A line each, with the reference it holds.
+const REFERENCES: [string, string][] = [
+  [`${KEYWORD}: env(${KEYWORD})`, `env(${KEYWORD})`],
+  [`${KEYWORD}=env(${KEYWORD})`, `env(${KEYWORD})`],
+  [`const key = { api_key: env(STRIPE_API_KEY) }`, `env(STRIPE_API_KEY)`],
+  [`password: env(DB_PASSWORD),`, `env(DB_PASSWORD)`],
+  [`secret_token = env(WEBHOOK_SECRET_TOKEN)`, `env(WEBHOOK_SECRET_TOKEN)`],
+  [`private_key: '<YOUR_PRIVATE_KEY>'`, `<YOUR_PRIVATE_KEY>`],
+  [`password = <PASSWORD>`, `<PASSWORD>`],
+  [`token: <ACCESS-TOKEN>`, `<ACCESS-TOKEN>`],
+  [`apiKey = "<your-api-key>"`, `<your-api-key>`],
+  [`{"password": "<YOUR_PASSWORD>"}`, `<YOUR_PASSWORD>`],
+];
+
+// A line each that holds a literal value or text that only looks like a reference; each stays as the redactor leaves it.
+const LITERALS: string[] = [
+  `password = ${V}`,
+  `${KEYWORD}: env(${V})`,
+  `password: env(${V}x)`,
+  `private_key = '<${V}>'`,
+  `password = <${V.toLowerCase()}>`,
+  `token: <ZQ9WX7VB3N>`,
+  `password = <PASSWORD>${V}`,
+  `password = env(DB_PASSWORD)${V}`,
+  `password = "<PASSWORD> ${V} more words"`,
+  `DB_PASSWORD: '<YOUR_KEY> ${V} more words'`,
+  `password = <your-${V.toLowerCase()}>`,
+  `secret_key = x<PASSWORD>`,
+  `api_key = env(${V.toUpperCase()}${V.toLowerCase()})`,
+  `password: env(DB_PASSWORD), api_key: ${V}`,
+];
+
+// Every visible piece of `head` sits inside a visible piece of `main`, in order: a character main hides is not shown at head.
+const shownInside = (head: string, main: string): boolean => {
+  const mine = head.split(HIDDEN);
+  const theirs = main.split(HIDDEN);
+  let at = 0;
+  let offset = 0;
+  for (const piece of mine) {
+    let found = theirs[at]!.indexOf(piece, offset);
+    while (found < 0 && at < theirs.length - 1) {
+      at++;
+      offset = 0;
+      found = theirs[at]!.indexOf(piece, offset);
+    }
+    if (found < 0) return false;
+    offset = found + piece.length;
+  }
+  return true;
+};
+
+describe("a reference after a credential's name stays readable in an excerpt (GitLab #2767)", () => {
+  for (const [line, reference] of REFERENCES) {
+    it(`shows ${reference} in ${line}`, () => {
+      expect(mainRedact(line), "main hides it").toContain(HIDDEN);
+      expect(redactedLines(line)).toEqual([line]);
+      expect(clip(line)).toBe(line);
+      // The route a finding's excerpt takes: the redacted file's lines, each clipped again.
+      expect(snippetFor(redactedLines(line)!, 1)!.lines).toEqual([line]);
+    });
+  }
+
+  it("shows a reference on its line inside a file, and the value on the next line stays hidden", () => {
+    const body = ["const a = 1;", `${KEYWORD}: env(${KEYWORD})`, `password: ${V}`, "const b = 2;"].join("\n");
+    const lines = redactedLines(body)!;
+    expect(lines[1]).toBe(`${KEYWORD}: env(${KEYWORD})`);
+    expect(lines[2]).not.toContain(V);
+    expect(lines[2]).toContain(HIDDEN);
+  });
+
+  it("keeps a quoted env name readable", () => {
+    for (const line of [`password = env('DB_PASSWORD')`, `password: env("DB_PASSWORD"),`, `SENDGRID_API_KEY="env(SENDGRID_API_KEY)"`]) expect(redactedLines(line)).toEqual([line]);
+  });
+
+  it("shows several references in one line", () => {
+    const line = `password: env(DB_PASSWORD), api_key: <YOUR_API_KEY>`;
+    expect(redactedLines(line)).toEqual([line]);
+  });
+});
+
+describe("a literal value stays hidden wherever main hid it (GitLab #2767, differential against main)", () => {
+  const units = [...REFERENCES.map(([line]) => line), ...LITERALS];
+  const isReference = (line: string): boolean => REFERENCES.some(([l]) => l === line);
+
+  for (const line of LITERALS) {
+    it(`hides what main hides in ${line}`, () => {
+      const [head] = redactedLines(line)!;
+      const main = mainRedact(line);
+      expect(shownInside(head!, main), `head shows a character main hides: ${head}`).toBe(true);
+      // The planted value is hidden at head wherever main hides it.
+      if (line.includes(V) && !main.includes(V)) expect(head).not.toContain(V);
+    });
+  }
+
+  // Units that share one run: rotations of the whole list, its reverse, and seeded shuffles, each as one file.
+  const orders: string[][] = [];
+  for (let shift = 0; shift < units.length; shift += 5) orders.push([...units.slice(shift), ...units.slice(0, shift)]);
+  orders.push([...units].reverse());
+  let seed = 7;
+  for (let round = 0; round < 3; round++) {
+    const shuffled = [...units];
+    for (let i = shuffled.length - 1; i > 0; i--) {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      const j = seed % (i + 1);
+      [shuffled[i], shuffled[j]] = [shuffled[j]!, shuffled[i]!];
+    }
+    orders.push(shuffled);
+  }
+
+  orders.forEach((order, n) => {
+    it(`order ${n}: every line of a file of ${order.length} units hides what main hides, but for a reference`, () => {
+      const body = order.join("\n");
+      const head = redactedLines(body)!;
+      const main = mainRedact(body).split("\n");
+      expect(head.length).toBe(order.length);
+      expect(main.length).toBe(order.length);
+      order.forEach((unit, i) => {
+        if (isReference(unit)) {
+          expect(head[i], unit).toBe(unit);
+          return;
+        }
+        expect(shownInside(head[i]!, main[i]!), `line ${i + 1} (${unit}) shows what main hides: ${head[i]}`).toBe(true);
+      });
+    });
+  });
+});
