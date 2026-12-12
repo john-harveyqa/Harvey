@@ -4281,7 +4281,7 @@ describe("the redaction rules read code, not data (GitLab #2846)", () => {
   });
 
   it.each([
-    ["PR 65's expected-value list in a test", addedAt(TEST, 3, ['const IDS = [', '  "a-case",'], ['  "1711-redaction-narrowing",'], ["];"])],
+    ["a case id added as one array element of an expected-value list in a test", addedAt(TEST, 3, ['const IDS = [', '  "a-case",'], ['  "1711-redaction-narrowing",'], ["];"])],
     ["a fixture string holding a redaction call in a test", addedAt(TEST, 2, [], ['const FIXTURE = "const redacted = redactLocal(text);";'])],
     ["a prose string in a test", addedAt(TEST, 2, [], ['const WHY = "the redaction of a quote is not narrowed";'])],
   ])("rates %s as it would be rated without the redaction rules", (_label, c) => {
@@ -4330,7 +4330,7 @@ describe("the redaction rules read code, not data (GitLab #2846)", () => {
   it.each([
     ["a real declaration in a TypeScript source", diffOf("src/x/unlisted.ts", "+const total = 1;"), "const redacted = redactSecrets(text);\n", "declares the redactor `redacted`"],
     ["a real redaction call changed in a TypeScript source", diffOf("src/x/unlisted.ts", "+  return redactSecrets(text);"), "const total = 1;\n", "changes a redaction call or rule"],
-    ["a quoted redaction rule in a TypeScript source that is not a test", diffOf("src/x/unlisted.ts", '+const MASK = "[redacted]";'), "const total = 1;\n", "changes a redaction call or rule"],
+    ["a quoted redaction rule in a TypeScript source that is not a test", diffOf("src/x/unlisted.ts", '+const MASK = "[redacted]";'), 'const MASK = "[redacted]";\n', "changes a redaction call or rule"],
     ["a redactor a test file declares", diffOf(TEST, "+const total = 1;"), "function redactForTest(text: string) {\n  return text;\n}\n", "declares the redactor `redactForTest`"],
     ["a redaction call in a test file", diffOf(TEST, "+  expect(redactSecrets(text)).toBe(out);"), "const total = 1;\n", "changes a redaction call or rule"],
     ["a module a test file imports for its redaction", diffOf(TEST, '+import { x } from "../secret-redact.js";'), "const total = 1;\n", "changes a redaction call or rule"],
