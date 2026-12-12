@@ -7,11 +7,11 @@
 import { spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 
-export interface Holder { pid: number; command: string; cwd: boolean }
-export type Holders = { status: "found"; holders: Holder[] } | { status: "none" } | { status: "unavailable"; reason: string };
+interface Holder { pid: number; command: string; cwd: boolean }
+type Holders = { status: "found"; holders: Holder[] } | { status: "none" } | { status: "unavailable"; reason: string };
 
 /** What the lsof child answered; a test injects this instead of starting lsof. */
-export interface LsofRun { error?: NodeJS.ErrnoException; status: number | null; stdout: string; stderr: string; pid?: number }
+interface LsofRun { error?: NodeJS.ErrnoException; status: number | null; stdout: string; stderr: string; pid?: number }
 
 const runLsof = (dir: string, env: NodeJS.ProcessEnv): LsofRun => {
   const r = spawnSync("lsof", ["-w", "-n", "-P", "-F", "pcf", "+D", dir], { encoding: "utf8", env, timeout: 20_000 });
