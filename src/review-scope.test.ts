@@ -4258,7 +4258,7 @@ describe("the review profiles (GitLab #1920)", () => {
 });
 
 // GitLab #2846: the redaction rules read names, so a quoted string in JSON, a data key in a generated JSON artifact and a
-// string literal in a test's expected values rated High on text that cannot be code.
+// string literal in a test's expected values rated High on text that is not code.
 describe("the redaction rules read code, not data (GitLab #2846)", () => {
   const CASES = "src/review-replay-cases.json";
   const TEST = "src/x/expected-values.test.ts";
