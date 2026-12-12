@@ -314,3 +314,51 @@ describe("the self-reference exemption holds only for the key at the start of it
     expect(head[0]).not.toContain(V);
   });
 });
+
+describe("a hidden region wider than the value, an unplaced line and a swapped letter still block a reference (GitLab #2854, review round 1)", () => {
+  const NAME = "SENDGRID_API_" + "KEY";
+  const FRAG = NAME.toLowerCase().slice(0, -1);
+  const MIXED = "SendGrid_Api_Ke";
+  const holds = (body: string): void => {
+    const head = redactedLines(body)!;
+    const main = mainRedact(body).split("\n");
+    expect(head.length).toBe(main.length);
+    head.forEach((line, i) => expect(shownInside(line, main[i]!), `line ${i + 1} shows what main hides: ${line}`).toBe(true));
+    snippetFor(head, 1)!.lines.forEach((line, i) => expect(shownInside(line, main[i]!), `clipped line ${i + 1} shows what main hides: ${line}`).toBe(true));
+  };
+  const REF_LINES = [`token = env(${NAME})`, `api_key: env(${NAME}),`];
+  const both = (hiddenLine: string, title: string): void => {
+    for (const refLine of REF_LINES) {
+      for (const order of [[hiddenLine, refLine], [refLine, hiddenLine]]) {
+        it(`${title}: hides what main hides in ${JSON.stringify(order)}`, () => holds(order.join("\n")));
+      }
+    }
+  };
+
+  // The redactor hides more than the value: URL userinfo with a user part, and a query with its parameter name.
+  for (const scheme of ["postgres", "redis", "ftp", "smtp"]) {
+    both(`DATABASE_URL=${scheme}://admin:${FRAG}@db.example/app`, `${scheme} userinfo`);
+    both(`DATABASE_URL=${scheme}://admin:${MIXED}@db.example/app`, `${scheme} userinfo, mixed case`);
+    both(`MAIL_URL=${scheme}://${FRAG}:pw1x@mail.example`, `${scheme} user part`);
+  }
+  both(`https://host.example/cb?key=${FRAG}`, "query key=");
+  both(`https://host.example/x?a=1&token=${FRAG}`, "query &token=");
+  // A fragment with a prefix or a suffix.
+  both(`api_key: "x-${FRAG}"`, "prefixed fragment");
+  both(`api_key: "${FRAG}-v2"`, "suffixed fragment");
+
+  // A line the redactor rewrites (a URL with a # fragment) next to each variant: the file shows nothing.
+  const VARIANTS = [FRAG, FRAG.replaceAll("_", ""), FRAG.replaceAll("_", "-"), NAME.toLowerCase(), MIXED, NAME.slice(0, -1)];
+  for (const value of VARIANTS) both(`password = ${value} https://h.example/x#a`, `a # fragment line with ${value}`);
+
+  // One letter swapped for another letter, or for a look-alike.
+  const SWAPS = [NAME.toLowerCase().replace("api", "apx"), NAME.toLowerCase().replace("e", "\u0435"), NAME.toLowerCase().replace("i", "\u0131"), NAME.replace("D", "B")];
+  for (const value of SWAPS) both(`password = ${value}`, `swap ${JSON.stringify(value)}`);
+
+  it("keeps the issue's examples readable beside an unrelated hidden value", () => {
+    const body = [`password = ${V}`, `token = env(S3_ACCESS_KEY)`, `${NAME}: env(${NAME})`].join("\n");
+    const head = redactedLines(body)!;
+    expect(head[1]).toBe(`token = env(S3_ACCESS_KEY)`);
+    expect(head[2]).toBe(`${NAME}: env(${NAME})`);
+  });
+});
