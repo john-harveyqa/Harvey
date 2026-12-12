@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { statSafe } from "../fs-walk.js";
 import { tmpdir } from "node:os";
@@ -47,9 +47,9 @@ chmodSync(join(bin, "glab"), 0o755);
 // launch guard allows (so the CLI itself starts), and the nested-session marker.
 const PLANTED = { HARVEY_ENGAGEMENT_TOKEN: "planted-harvey", GITLAB_TOKEN: "planted-gitlab", GLAB_TOKEN: "planted-glab", NODE_OPTIONS: "--max-old-space-size=3072", CLAUDECODE: "1", ANTHROPIC_API_KEY: "sk-ant-replaytest-0123456789abcdefghijkl", ANTHROPIC_CUSTOM_HEADERS: MULTILINE_HEADERS };
 
-function run(args: string[], binDir = bin): Promise<{ code: number | null; stdout: string; stderr: string }> {
+function run(args: string[], binDir = bin, extraEnv: Record<string, string> = {}): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((done) => {
-    execFile(process.execPath, ["--import", "tsx", join(REPO_ROOT, "src/cli/review-replay.ts"), ...args], { cwd: REPO_ROOT, encoding: "utf8", env: { ...process.env, ...PLANTED, PATH: `${binDir}:${process.env.PATH ?? ""}` } }, (error, stdout, stderr) => {
+    execFile(process.execPath, ["--import", "tsx", join(REPO_ROOT, "src/cli/review-replay.ts"), ...args], { cwd: REPO_ROOT, encoding: "utf8", env: { ...process.env, ...PLANTED, ...extraEnv, PATH: `${binDir}:${process.env.PATH ?? ""}` } }, (error, stdout, stderr) => {
       done({ code: error ? (typeof error.code === "number" ? error.code : null) : 0, stdout, stderr });
     });
   });
@@ -249,12 +249,90 @@ describe("review-replay --execute when a work directory is left behind (GitLab #
     mkdirSync(leftBin, { recursive: true });
     writeFileSync(join(leftBin, "claude"), `#!/bin/sh\ncase_dir=$(cd .. && pwd -P)\nmkdir "$case_dir/locked"\necho x > "$case_dir/locked/f"\nchmod 555 "$case_dir/locked"\necho "$case_dir/locked" > "${lockedFile}"\n(cd ../.. && pwd -P) > "${workFile2}"\ncat "${answer}"\n`);
     chmodSync(join(leftBin, "claude"), 0o755);
+    // A stand-in lsof answers the same canned holder for every directory, so the row holds on a host with no lsof and the line it prints is checked.
+    writeFileSync(join(leftBin, "lsof"), `#!/bin/sh\nprintf 'p4242\\ncfakeholder\\nfcwd\\n'\n`);
+    chmodSync(join(leftBin, "lsof"), 0o755);
     const leftOut = join(left, "out");
     const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", leftOut, "--timeout-min", "1"], leftBin);
     expect(r.stdout).toContain("neg-1560-eperm-cleanup defect negative: CLEAN");
     expect(readFileSync(join(leftOut, "neg-1560-eperm-cleanup.score.json"), "utf8")).toContain('"outcome": "clean"');
     expect(readFileSync(join(leftOut, "summary.json"), "utf8")).toContain("neg-1560-eperm-cleanup");
     expect(r.stderr).toMatch(/directories left behind \(not removed\): .*harvey-review-replay-/);
+    // GitLab#2850: a directory that cannot be removed is reported with what holds it.
+    expect(r.stderr).toMatch(/could not remove \S+harvey-review-replay-\S+: [^\n]*; pid 4242 \(fakeholder, working directory\)/);
+    expect(r.code).toBe(1);
+  });
+});
+
+// GitLab#2850: a process the reviewer starts in another process group is not signalled; it is found and named after the case, and the run exits 1.
+// The sleeper is started detached with the reviewer's working directory, and ends when the file it polls appears; the test then ends it by its recorded pid.
+describe.skipIf(spawnSync("lsof", ["-v"], { stdio: "ignore" }).error !== undefined)("review-replay --execute when a reviewer's descendant is in another process group (GitLab#2850)", () => {
+  const dir = join(scratch, "detached");
+  const pidFile = join(dir, "sleeper.pid");
+  const stopFile = join(dir, "stop");
+  afterAll(() => {
+    writeFileSync(stopFile, "");
+    try { process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL"); } catch { /* already gone */ }
+  });
+
+  it("names the process, does not signal it, and exits 1", async () => {
+    const detBin = join(dir, "bin");
+    mkdirSync(detBin, { recursive: true });
+    const sleeper = join(dir, "sleeper.cjs");
+    writeFileSync(sleeper, `const fs = require("node:fs");\nfs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\nwhile (!fs.existsSync(${JSON.stringify(stopFile)})) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);\n`);
+    writeFileSync(join(detBin, "claude"), `#!/bin/sh\n"${process.execPath}" -e 'const { spawn } = require("node:child_process"); spawn(process.execPath, [process.argv[1]], { detached: true, stdio: "ignore" }).unref()' "${sleeper}"\nwhile [ ! -s "${pidFile}" ]; do sleep 0.05; done\ncat "${answer}"\n`);
+    chmodSync(join(detBin, "claude"), 0o755);
+    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", join(dir, "out"), "--timeout-min", "1"], detBin);
+    const pid = Number(readFileSync(pidFile, "utf8"));
+    expect(r.stdout).toContain("neg-1560-eperm-cleanup defect negative: CLEAN");
+    expect(r.stderr).toContain(`pid ${pid} (`);
+    expect(r.stderr).toContain("not signalled");
+    expect(r.code).toBe(1);
+    // Not signalled: the process is still there for the test to end.
+    expect(() => process.kill(pid, 0)).not.toThrow();
+  });
+});
+
+// GitLab#2850 leftover (b): a case directory that cannot be removed at first and is removed by the final cleanup is one "could not remove" line and exit 0.
+// The first fake reviewer locks a directory in its case directory (read-only, holding a file), the second unlocks it, by a path the first recorded. No timed wait.
+describe("review-replay --execute when a locked case directory is unlocked by a later case (GitLab#2850)", () => {
+  const dir = join(scratch, "transient");
+  const lockedFile = join(dir, "locked.txt");
+  afterAll(() => {
+    try { chmodSync(readFileSync(lockedFile, "utf8").trim(), 0o755); } catch { /* not recorded */ }
+  });
+
+  it.skipIf(process.getuid?.() === 0)("exits 0, prints one could-not-remove line and no left-behind line", async () => {
+    const tBin = join(dir, "bin");
+    mkdirSync(tBin, { recursive: true });
+    writeFileSync(join(tBin, "claude"), `#!/bin/sh\ncase_dir=$(cd .. && pwd -P)\nif [ -s "${lockedFile}" ]; then chmod 755 "$(cat "${lockedFile}")"; else\n  mkdir "$case_dir/locked"; echo x > "$case_dir/locked/f"; chmod 555 "$case_dir/locked"; echo "$case_dir/locked" > "${lockedFile}"\nfi\ncat "${answer}"\n`);
+    chmodSync(join(tBin, "claude"), 0o755);
+    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--case", "neg-1507-barrier-budget", "--out", join(dir, "out"), "--timeout-min", "1"], tBin);
+    expect(r.stderr.match(/could not remove /g)).toHaveLength(1);
+    expect(r.stderr).not.toContain("left behind");
+    expect(r.code).toBe(0);
+  });
+});
+
+// GitLab#2850 leftover (a): the end-of-run check reads a path it cannot look at as still there. The reviewer removes search permission from the
+// temporary folder holding the work directory, so neither removal can succeed and neither path can be looked at; existsSync reads that as absent and exited 0.
+describe("review-replay --execute when the temporary folder cannot be searched (GitLab#2850)", () => {
+  const dir = join(scratch, "unsearchable");
+  const tmpRoot = join(dir, "tmp");
+  afterAll(() => {
+    chmodSync(tmpRoot, 0o755);
+    rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  it.skipIf(process.getuid?.() === 0)("still names the directory left behind and exits 1", async () => {
+    const uBin = join(dir, "bin");
+    mkdirSync(uBin, { recursive: true });
+    mkdirSync(tmpRoot);
+    writeFileSync(join(uBin, "claude"), `#!/bin/sh\nchmod 000 "$(cd ../../.. && pwd -P)"\ncat "${answer}"\n`);
+    chmodSync(join(uBin, "claude"), 0o755);
+    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", join(dir, "out"), "--timeout-min", "1"], uBin, { TMPDIR: tmpRoot });
+    expect(r.stdout).toContain("neg-1560-eperm-cleanup defect negative: CLEAN");
+    expect(r.stderr).toMatch(/directories left behind \(not removed\): /);
     expect(r.code).toBe(1);
   });
 });

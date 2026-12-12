@@ -23,12 +23,18 @@ import "./sync-stdio.js";
 // Its glab finds an empty config directory unless it unsets the variable, and a score lists the GitLab
 // commands the run tried (GitLab #2004; see replayEnv for what stays open).
 //
+// Descendants (GitLab#2850): the reviewer's own process group is killed and then waited for, up to GROUP_WAIT_MS, and the run says so when
+// a member is still there. A process the reviewer started in another group (anything detached) is not signalled: the run cannot prove
+// it started it, and a session- or tree-wide kill could reach a re-used pid. It is detected instead: after each case, `lsof +D` names the
+// calling user's processes whose working directory or open files are under the case directory, and the run exits 1 naming them. A
+// directory that cannot be removed gets the same list, or the reason none can be given (no lsof; another user's processes are never listed).
+//
 // Exit: 0 every selected case ran and was scored (the score itself is a measurement, not a gate);
 // 1 a case could not run or produced no verdict, a work directory is still on disk when the run ends (the scores are still
-// written and printed, and the directories left behind are named), or --escapes found an escape with no case;
-// 2 bad flags or an invalid case set.
+// written and printed, and the directories left behind are named), a process was still running under a case directory after
+// the case, or --escapes found an escape with no case; 2 bad flags or an invalid case set.
 import { spawn, spawnSync, execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,7 +42,8 @@ import { arg, assertKnownFlags } from "./args.js";
 import { readBugIssues, summarizeBugs } from "../escape-rate.js";
 import { GITHUB_REPO, githubApi } from "../github-read.js";
 import { blockingSleep, retryOnRateLimit } from "../rate-limit-retry.js";
-import { signalOwnedGroup } from "../process-group-signal.js";
+import { describeHolders, holdersOf } from "../path-holders.js";
+import { signalOwnedGroup, waitForGroupGone } from "../process-group-signal.js";
 import { redactConfiguredSecrets, redactJsonStrings, redactSecrets } from "../secret-redact.js";
 import { agentDefinition, asReviewer, briefFor, citations, escapesWithoutCase, extractVerdict, formatScores, gitlabReads, keptCredentialForms, parseCaseSet, REVIEWERS, replayEnv, runCost, scoreCase, type CaseScore, type ReplayCase } from "../review-replay.js";
 
@@ -107,6 +114,9 @@ const writeCapture = (path: string, text: string): void => writeOwnerOnly(path, 
 /** A score file this CLI builds: its parsed string values are redacted before serializing. */
 const writeScore = (path: string, value: unknown): void => writeOwnerOnly(path, JSON.stringify(redactJsonStrings(value, keptCredentials), null, 2));
 
+/** How long a case waits for its reviewer's process group to be gone after the SIGKILL, before it says so and goes on. */
+const GROUP_WAIT_MS = 10_000;
+
 /** Set by a forwarded SIGINT/SIGTERM/SIGHUP: the current case ends and no further case starts. */
 let stopRequested = false;
 
@@ -122,9 +132,14 @@ function runReviewer(args: string[], cwd: string, timeoutMs: number, glabConfigD
     const forward = (signal: NodeJS.Signals) => (): void => { stopRequested = true; end(signal); setTimeout(() => end("SIGKILL"), 10_000).unref(); };
     const handlers = (["SIGINT", "SIGTERM", "SIGHUP"] as const).map((s) => [s, forward(s)] as const);
     for (const [s, h] of handlers) process.on(s, h);
-    const settle = (): Promise<unknown> => { clearTimeout(timer); for (const [s, h] of handlers) process.off(s, h); return end("SIGKILL"); };
+    const waitForGroup = async (): Promise<void> => {
+      if (!child.pid) return;
+      const answer = await waitForGroupGone(child.pid, GROUP_WAIT_MS).catch((e: unknown) => `could not be probed (${e instanceof Error ? e.message : String(e)})`);
+      if (answer !== "gone") console.error(`reviewer process group ${child.pid} still had members ${GROUP_WAIT_MS / 1000} s after SIGKILL (${answer}); the case goes on and its directory may not be removable`);
+    };
+    const settle = async (): Promise<void> => { clearTimeout(timer); for (const [s, h] of handlers) process.off(s, h); await end("SIGKILL"); await waitForGroup(); };
     child.once("error", (e) => { void settle(); fail(e); });
-    // The SIGKILL goes out as before; waiting for it only lets signalOwnedGroup's bounded EPERM settle finish before the result is returned.
+    // The result is returned once signalOwnedGroup's bounded EPERM settle has finished and the group's members have exited, or the bound is reached.
     child.once("close", (status) => { void settle().then(() => done({ stdout, stderr, status, timedOut })); });
   });
 }
@@ -186,6 +201,7 @@ async function execute(c: ReplayCase, work: string, out: string, timeoutMs: numb
   } catch (e) {
     return { score: { id: c.id, reviewer: c.reviewer, kind: c.kind, outcome: "error", matched: [], knownOther: [], falseReports: [], cited: citations(c, profiles), gitlabReads: [], note: e instanceof Error ? e.message : String(e) }, cost: null };
   } finally {
+    noteSurvivors(dir);
     if (added) { try { git(["worktree", "remove", "--force", checkout], ROOT); } catch (e) { console.error(`could not remove worktree ${checkout}: ${String(e)}`); } }
     removeTree(dir);
   }
@@ -195,9 +211,22 @@ async function execute(c: ReplayCase, work: string, out: string, timeoutMs: numb
 function removeTree(path: string): void {
   try { rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch (e) {
     leftBehind.push(path);
-    console.error(`could not remove ${path}: ${e instanceof Error ? e.message : String(e)}`);
+    console.error(`could not remove ${path}: ${e instanceof Error ? e.message : String(e)}; ${describeHolders(holdersOf(path, replayEnv(process.env)))}`);
   }
 }
+/** Processes found running under a case directory after the case ended: they are named and not signalled (GitLab#2850). */
+const survivors: string[] = [];
+function noteSurvivors(dir: string): void {
+  const found = holdersOf(dir, replayEnv(process.env));
+  if (found.status !== "found") return;
+  const line = `${describeHolders(found)} still hold ${dir} after its case ended (not signalled: they are not in the reviewer's process group)`;
+  survivors.push(line);
+  console.error(line);
+}
+/** True unless the path is known to be absent: only ENOENT reads as gone, so a path that cannot be looked at still counts as left behind. */
+const stillThere = (path: string): boolean => {
+  try { lstatSync(path); return true; } catch (e) { return (e as NodeJS.ErrnoException).code !== "ENOENT"; }
+};
 /** Directories removeTree failed to remove: the run ends with exit 1 and names them. */
 const leftBehind: string[] = [];
 
@@ -272,9 +301,10 @@ if (process.argv.includes("--execute")) {
   writeScore(join(out, "summary.json"), rows);
   printScores(rows);
   console.log(`transcripts and scores: ${out}`);
-  const remaining = leftBehind.filter((p) => existsSync(p));
+  const remaining = leftBehind.filter(stillThere);
   if (remaining.length) console.error(`directories left behind (not removed): ${remaining.join(", ")}`);
-  process.exit(stopRequested || remaining.length || rows.some((r) => r.score.outcome === "error") ? 1 : 0);
+  if (survivors.length) console.error(`processes still running under a case directory (named above, not signalled): ${survivors.length} case(s)`);
+  process.exit(stopRequested || remaining.length || survivors.length || rows.some((r) => r.score.outcome === "error") ? 1 : 0);
 }
 
 if (process.argv.includes("--json")) console.log(JSON.stringify(selected, null, 2));
