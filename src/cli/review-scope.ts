@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { posix, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { storedObjectsGit } from "../client-git.js";
 import { statSafe } from "../fs-walk.js";
@@ -446,7 +446,8 @@ function verifiedBaseFiles(mainSha: string, code: RuleCode, base: string): Map<s
  * any other import resolves as this file's own does, from this checkout's packages. `release` removes the hooks.
  */
 async function loadRules(files: ReadonlyMap<string, string>): Promise<{ rules: RuleSet; release: () => void }> {
-  const prefix = `file:///harvey-review-scope-base/${randomUUID()}/`;
+  const root = posix.join("/harvey-review-scope-base", randomUUID());
+  const prefix = `${pathToFileURL(root).href}/`;
   const hooks = registerHooks({
     resolve(specifier, context, next) {
       if (specifier.startsWith(prefix)) return { url: specifier, shortCircuit: true };
@@ -466,8 +467,8 @@ async function loadRules(files: ReadonlyMap<string, string>): Promise<{ rules: R
     },
   });
   try {
-    const library = (await import(`${prefix}src/review-scope.ts`)) as Record<string, unknown>;
-    const verify = (await import(`${prefix}src/local-verify.ts`)) as Record<string, unknown>;
+    const library = (await import(pathToFileURL(posix.join(root, "src", "review-scope.ts")).href)) as Record<string, unknown>;
+    const verify = (await import(pathToFileURL(posix.join(root, "src", "local-verify.ts")).href)) as Record<string, unknown>;
     const rules = { parseUnifiedDiff: library.parseUnifiedDiff, reviewAnswer: library.reviewAnswer, parseTreeListing: library.parseTreeListing, underLink: library.underLink, isFocusedLocalVerificationPath: verify.isFocusedLocalVerificationPath };
     const missing = Object.entries(rules).filter(([, value]) => typeof value !== "function").map(([name]) => name);
     if (missing.length > 0) throw new Error(`its modules export no function ${missing.join(", ")}`);
