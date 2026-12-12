@@ -19,6 +19,13 @@ const GITHUB_VENUES = [
   ".github/workflows/acceptance-selftest.yml",
   ".github/workflows/acceptance.yml",
   ".github/workflows/ci.yml",
+  // GitLab #2852: the six jobs moved from .gitlab-ci.yml, each a reviewed workflow of its own.
+  ".github/workflows/coverage-light.yml",
+  ".github/workflows/freshness.yml",
+  ".github/workflows/osv-staleness.yml",
+  ".github/workflows/semantic-freshness.yml",
+  ".github/workflows/semgrep-fixture-drift.yml",
+  ".github/workflows/site-smoke.yml",
 ];
 
 /** The CI tree the census must account for, in full. A new file under ci/gitlab/ is added here on review. */

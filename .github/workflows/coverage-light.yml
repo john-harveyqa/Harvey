@@ -1,0 +1,59 @@
+# GitLab #2852: schedule:coverage-light moved from GitLab (.gitlab-ci.yml) to a weekly hosted run (GitLab #1121):
+# Harvey's own light-suite code coverage and its measured ratchet (docs/design/coverage-ratchets.md). It runs the
+# full light collection under coverage, never in a pull request, so it blocks no merge. The body is the GitLab
+# job's, gate for gate: each gate runs even after an earlier one fails, and the two seeded controls must fail on
+# the file they seeded (exit 1), never for an unrelated reason.
+name: coverage-light
+
+on:
+  schedule:
+    - cron: "41 4 * * 3"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coverage-light-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  AS_NODE: env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STATE -u GITHUB_STEP_SUMMARY ci/gitlab/run-unprivileged.sh
+
+jobs:
+  coverage-light:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container:
+      image: node:24.19.0-bookworm
+      options: --init
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      - name: Light-suite coverage and ratchet
+        run: |
+          $AS_NODE bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+          source ci/gitlab/independent-gates.sh
+          gate coverage-run pnpm coverage:light
+          gate coverage-receipt tools/harvey-tsx src/cli/coverage-ratchet.ts receipt --consumer light
+          gate coverage-ratchet tools/harvey-tsx src/cli/coverage-ratchet.ts check --consumer light
+          gate coverage-seeded-regression ci/gitlab/expect-failure.sh --exit 1 "seeded coverage threshold regression" tools/harvey-tsx src/cli/coverage-ratchet.ts check --consumer light --seed regression
+          gate coverage-seeded-denominator-deletion ci/gitlab/expect-failure.sh --exit 1 "seeded coverage denominator deletion" tools/harvey-tsx src/cli/coverage-ratchet.ts check --consumer light --seed denominator-deletion
+          if [ -f coverage/light/receipt.json ]; then cp coverage.baseline.json coverage/light/baseline.next.json; fi
+          if [ -f coverage/light/receipt.json ]; then tools/harvey-tsx src/cli/coverage-ratchet.ts update --consumer light --baseline coverage/light/baseline.next.json || rm -f coverage/light/baseline.next.json; fi
+          gates_verdict coverage-run coverage-receipt coverage-ratchet coverage-seeded-regression coverage-seeded-denominator-deletion
+          HARVEY_CI_SCRIPT
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: coverage-light-${{ github.sha }}
+          path: coverage/
+          retention-days: 30
+          if-no-files-found: ignore

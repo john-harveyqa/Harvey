@@ -431,16 +431,16 @@ describe("#1510 — a schedule-only job is dead unless the workflow admits its s
     expect(checkScoredGates(venue(both), gate({ cadence: manual }), [], [])).toEqual([]);
   });
 
-  it("reads the real schedule:freshness job as scheduled by HARVEY_SCHEDULE_KIND=freshness", () => {
-    const real = { file: VENUE, job: "schedule:freshness" };
-    expect(startsOnDemand(REAL.workflows, { ...real, when: "daily" })).toBe(false);
+  it("reads the real hosted semantic-freshness workflow as on demand, and refuses a row that says it is scheduled (GitLab #2852)", () => {
+    const real = { file: ".github/workflows/semantic-freshness.yml", job: "semantic-freshness" };
+    expect(startsOnDemand(REAL.workflows, { ...real, when: "on demand only" })).toBe(true);
     // The fake gate has no package.json script; only the alarm's start verdict is under test here.
     expect(checkScoredGates(REAL, [
-      { id: "validate-x", script: "validate:x", measures: "x", cadence: { kind: "none", issue: 1, alarmedBy: { ...real, when: "daily pipeline schedule, HARVEY_SCHEDULE_KIND=freshness" } } },
-    ], [], []).filter((v) => v.includes("schedule:freshness"))).toEqual([]);
-    expect(checkScoredGates(REAL, [
       { id: "validate-x", script: "validate:x", measures: "x", cadence: { kind: "none", issue: 1, alarmedBy: { ...real, when: "on demand only" } } },
-    ], [], []).join("\n")).toContain("its staleness alarm .gitlab-ci.yml job schedule:freshness runs only on a pipeline schedule (HARVEY_SCHEDULE_KIND=freshness)");
+    ], [], []).filter((v) => v.includes("semantic-freshness.yml"))).toEqual([]);
+    expect(checkScoredGates(REAL, [
+      { id: "validate-x", script: "validate:x", measures: "x", cadence: { kind: "none", issue: 1, alarmedBy: { ...real, when: "daily scheduled workflow" } } },
+    ], [], []).join("\n")).toContain("its staleness alarm .github/workflows/semantic-freshness.yml job semantic-freshness runs only on demand");
   });
 });
 

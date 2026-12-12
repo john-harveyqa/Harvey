@@ -2,7 +2,7 @@
 // See https://docs.gitlab.com/ci/yaml/ and https://docs.gitlab.com/ci/jobs/job_rules/.
 import { isDeepStrictEqual } from "node:util";
 
-const stages = ["validate", "test", "heavy", "campaign", "deploy"];
+const stages = ["validate", "test", "heavy", "campaign"];
 const sitePaths = ["site/**/*", "src/**/*", ".nvmrc", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".gitlab-ci.yml", "ci/gitlab/**/*"];
 // #1503 ruling (c): the runtime table's date gate blocks only a merge request touching these files.
 const runtimePaths = ["src/scan/runtime-version.ts", "src/scan/runtime-feeds.ts", "src/cli/runtime-feed-staleness.ts"];
@@ -24,11 +24,6 @@ const selectors = {
   "heavy:dry-run-drift": "dry-run-drift",
   "heavy:prisma-cli-e2e": "prisma-cli-e2e",
   "heavy:connected": "connected",
-  "manual:semantic-freshness": "semantic-freshness",
-  "manual:osv-staleness": "osv-staleness",
-  "manual:site-smoke": "site-smoke",
-  "schedule:coverage-light": "coverage-light",
-  "schedule:semgrep-fixture-drift": "semgrep-fixture-drift",
   "manual:supervised-declines-selftest": "supervised-declines-selftest",
   "security:semgrep-ast": "semgrep-ast",
   "dependency:renovate": "renovate",
@@ -46,10 +41,9 @@ const gatedByReady = new Set(["light:verify", "light:delivery", "light:site-buil
 // ci:ready, so they never wait for it. Merge requests only: main's light:verify runs the same files in the full suite.
 const pushGates = new Set(["light:push-gates", "light:push-digest"]);
 // Jobs routed to the 1 CPU / 1200m owned-light runner (GitLab #1481); everything else keeps default.tags.
-const lightRunnerJobs = new Set(["ci:migration-contract", "ci:ready", "policy:disclosure-and-conditional-scans", "light:site-build", "light:runtime-freshness", "light:push-gates", "schedule:freshness"]);
+const lightRunnerJobs = new Set(["ci:migration-contract", "ci:ready", "policy:disclosure-and-conditional-scans", "light:site-build", "light:runtime-freshness", "light:push-gates"]);
 // Test-stage jobs start with the pipeline, not behind the validate stage (GitLab #1492); none consumes a validate artifact.
-// schedule:coverage-light (GitLab #1121) also starts at once: it measures beside light:verify, not after it.
-const noStageWait = new Set(["ci:ready", "light:verify", "light:delivery", "policy:disclosure-and-conditional-scans", "light:site-build", "light:push-gates", "light:push-digest", "schedule:coverage-light", "schedule:semgrep-fixture-drift"]);
+const noStageWait = new Set(["ci:ready", "light:verify", "light:delivery", "policy:disclosure-and-conditional-scans", "light:site-build", "light:push-gates", "light:push-digest"]);
 const globalVariables = { GIT_DEPTH: "0", PNPM_STORE_DIR: "$CI_PROJECT_DIR/node_modules/.cache/pnpm" };
 const setup = ["ci/gitlab/bootstrap-runtime.sh", "export COREPACK_HOME=/opt/harvey-corepack", "corepack enable pnpm", "corepack prepare pnpm@11.1.3 --activate", 'test "$(realpath "$(command -v yarn)")" = /opt/yarn-v1.22.22/bin/yarn', 'test "$(yarn --version)" = 1.22.22', "ci/gitlab/prepare-unprivileged.sh", 'ci/gitlab/run-unprivileged.sh pnpm config set store-dir "$PNPM_STORE_DIR"', 'ci/gitlab/run-unprivileged.sh git config --global url."https://gitlab-ci-token:${CI_JOB_TOKEN}@gitlab.com/harvieux-enterprises-group/ci-infrastructure.git".insteadOf "https://gitlab.com/harvieux-enterprises-group/ci-infrastructure.git"', "MALLOC_MMAP_THRESHOLD_=65536 ci/gitlab/run-unprivileged.sh pnpm install --frozen-lockfile"];
 // A stable key, not the lockfile hash: a lockfile change must restore the previous store, not start empty (GitLab #1523).
@@ -61,10 +55,6 @@ const binariesCache = {
   paths: [".harvey-tools/downloads/"], policy: "pull-push",
 };
 const sourcesMechanicalBinaries = (script) => script.some((entry) => /^source ci\/gitlab\/install-mechanical-binaries\.sh$/m.test(entry));
-const deployNeeds = [
-  { job: "ci:migration-contract" }, { job: "light:verify" }, { job: "light:delivery" },
-  { job: "policy:disclosure-and-conditional-scans" }, { job: "light:site-build", optional: true },
-];
 const artifact = (expire_in, paths) => ({ when: "always", expire_in, paths });
 const extras = {
   // GitLab #1688: the generated verification artifacts (census, census diff, test-deps manifest) are
@@ -107,22 +97,12 @@ const extras = {
     services: [{ name: "docker:28.5.1-dind-rootless", alias: "docker" }],
     variables: { ...globalVariables, DOCKER_HOST: "tcp://docker:2375", DOCKER_TLS_CERTDIR: "", HARVEY_CONNECTED_DB_HOST: "docker" },
   },
-  "manual:osv-staleness": { artifacts: artifact("14 days", ["osv-staleness.log"]) },
-  "schedule:freshness": { artifacts: artifact("30 days", ["osv-staleness.log", "runtime-feed-staleness.log"]) },
   // GitLab #1036: the daily live-OSV observation keeps its receipt and the live-built family for the refresh-rate series.
   "schedule:dry-run-advisory": { timeout: "20m", artifacts: artifact("30 days", [".dry-run-advisory/"]) },
-  // GitLab #1121: every coverage artifact (raw map, summary, LCOV, HTML, receipt, ratchet report) under a head-named archive.
-  "schedule:coverage-light": { timeout: "60m", artifacts: { name: "coverage-light-$CI_COMMIT_SHORT_SHA", ...artifact("30 days", ["coverage/"]) } },
-  "schedule:semgrep-fixture-drift": { timeout: "20m" },
   "dependency:renovate": { image: "renovate/renovate:44.88.0@sha256:3fd0987719c6c7a59c5e6d74f77735b6f3e1d1f657a8208c83bdf0935e94cf84", tags: ["owned-build-4g"], before_script: [], cache: [], environment: { name: "dependency-maintenance", action: "verify" } },
   "macos:arm64-capability-preflight": { image: undefined, tags: ["harvey-macos-arm64"], before_script: [], cache: [] },
   // GitLab #2456: the macOS sandbox tests, on the same shell runner tag, weekly on main.
   "macos:sandbox-tests": { image: undefined, tags: ["harvey-macos-arm64"], before_script: [], cache: [], timeout: "45m", artifacts: artifact("30 days", [".macos-sandbox-tests/"]) },
-  "deploy:production": {
-    image: undefined, tags: ["harvey-production"], before_script: [], cache: [], resource_group: "harvey-production",
-    environment: { name: "production", url: "https://harvey-qa.com" }, needs: deployNeeds,
-    manual_confirmation: "Deploy this exact default-branch commit to Harvey production?",
-  },
 };
 const executionKeys = ["stage", "image", "tags", "interruptible", "before_script", "script", "after_script", "cache", "variables", "timeout", "parallel", "artifacts", "resource_group", "environment", "needs", "manual_confirmation", "services"];
 const rawJobKeys = new Set([...executionKeys, "extends", "inherit", "rules", "when", "allow_failure"]);
@@ -205,7 +185,6 @@ const atomDomains = {
   CI_PIPELINE_SOURCE: sources,
   CI_COMMIT_REF_PROTECTED: ["true", "false", ""],
   HARVEY_RUN_JOB: ["", ...Object.values(selectors), "unknown"],
-  HARVEY_DEPLOY: ["", "true", "false"],
   HARVEY_SCHEDULE_KIND: ["", "dependencies", "freshness", "heavy", "connected", "light", "macos-sandbox", "unknown"],
 };
 function compileCondition(expression) {
@@ -290,7 +269,7 @@ function stageFor(name) {
   if (name === "ci:migration-contract") return "validate";
   if (automatic.has(name) || Object.hasOwn(changeDomains, name) || name === readyGate || pushGates.has(name)) return "test";
   if (name.startsWith("heavy:") || name === "security:semgrep-ast") return "heavy";
-  return name === "deploy:production" ? "deploy" : "campaign";
+  return "campaign";
 }
 export function validateEffectivePipeline(config, scripts) {
   equal(config.stages, stages, "stage order");
@@ -314,14 +293,14 @@ export function validateEffectivePipeline(config, scripts) {
   const pathCases = [null, "site/index.ts", "site/components/button.tsx", "src/index.ts", "src/nested/check.ts", "ci/gitlab/check.mjs", ...sitePaths.filter((path) => !path.includes("*")), ...runtimePaths, "src/scan/runtime-version.test.ts", "docs/unrelated.md", "site-other/file.ts"];
   let scenarios = 0;
   for (const defaultBranch of ["main", "trunk"]) for (const source of sources) for (const branch of [defaultBranch, "topic", ""]) {
-    for (const protectedRef of atomDomains.CI_COMMIT_REF_PROTECTED) for (const selector of atomDomains.HARVEY_RUN_JOB) for (const deploy of atomDomains.HARVEY_DEPLOY) for (const scheduleKind of atomDomains.HARVEY_SCHEDULE_KIND) for (const path of pathCases) {
-      const vars = { CI_DEFAULT_BRANCH: defaultBranch, CI_PIPELINE_SOURCE: source, CI_COMMIT_BRANCH: source === "merge_request_event" ? "" : branch, CI_COMMIT_REF_PROTECTED: protectedRef, HARVEY_RUN_JOB: selector, HARVEY_DEPLOY: deploy, HARVEY_SCHEDULE_KIND: scheduleKind };
+    for (const protectedRef of atomDomains.CI_COMMIT_REF_PROTECTED) for (const selector of atomDomains.HARVEY_RUN_JOB) for (const scheduleKind of atomDomains.HARVEY_SCHEDULE_KIND) for (const path of pathCases) {
+      const vars = { CI_DEFAULT_BRANCH: defaultBranch, CI_PIPELINE_SOURCE: source, CI_COMMIT_BRANCH: source === "merge_request_event" ? "" : branch, CI_COMMIT_REF_PROTECTED: protectedRef, HARVEY_RUN_JOB: selector, HARVEY_SCHEDULE_KIND: scheduleKind };
       const defaultRef = vars.CI_COMMIT_BRANCH === defaultBranch;
       const selected = ["web", "api"].includes(source);
       const scheduled = source === "schedule";
       // Only the six reviewed schedule kinds may run; every other schedule is inert.
       const admitted = scheduled ? ["dependencies", "freshness", "heavy", "connected", "light", "macos-sandbox"].includes(scheduleKind) : (source === "merge_request_event" || defaultRef || selected);
-      const label = `${source}/${vars.CI_COMMIT_BRANCH}/${defaultBranch}/${protectedRef}/${selector}/${deploy}/${scheduleKind}/${path}`;
+      const label = `${source}/${vars.CI_COMMIT_BRANCH}/${defaultBranch}/${protectedRef}/${selector}/${scheduleKind}/${path}`;
       const actualWorkflow = workflow(vars, path);
       if ((actualWorkflow.when !== "never") !== admitted || actualWorkflow.allowFailure) fail(`workflow first-match mismatch: ${label}`);
       // GitLab #1740: only scheduled and API pipelines opt out of redundant-pipeline auto-cancel, whatever the branch.
@@ -342,13 +321,8 @@ export function validateEffectivePipeline(config, scripts) {
         if (name === "light:runtime-freshness" && source === "merge_request_event" && changedIn(runtimePaths, path)) expected = "on_success";
         // GitLab #1613: the weekly full light suite, on main only, from its own schedule kind.
         if (name === "light:verify" && scheduled && scheduleKind === "light" && defaultRef) expected = "on_success";
-        if (name === "schedule:freshness" && scheduled && scheduleKind === "freshness" && defaultRef) expected = "on_success";
         // GitLab #1036: the live-OSV measurement against the dry-run's pinned snapshot rides the same daily schedule.
         if (name === "schedule:dry-run-advisory" && scheduled && scheduleKind === "freshness" && defaultRef) expected = "on_success";
-        // GitLab #1121: the coverage ratchet rides the weekly light schedule beside light:verify, on main only.
-        if (name === "schedule:coverage-light" && scheduled && scheduleKind === "light" && defaultRef) expected = "on_success";
-        // GitLab #1676: the full Semgrep corpus drift rebuild rides the same weekly light schedule, on main only.
-        if (name === "schedule:semgrep-fixture-drift" && scheduled && scheduleKind === "light" && defaultRef) expected = "on_success";
         if (name === "heavy:cli" && scheduled && scheduleKind === "heavy" && defaultRef) expected = "on_success";
         // GitLab #1041: the render-seam check over a real deliverable rides the same nightly schedule.
         if (name === "heavy:render-fidelity" && scheduled && scheduleKind === "heavy" && defaultRef) expected = "on_success";
@@ -364,16 +338,8 @@ export function validateEffectivePipeline(config, scripts) {
         // GitLab #2456: the macOS sandbox tests have a schedule kind of their own, on main only.
         if (name === "macos:sandbox-tests" && scheduled && scheduleKind === "macos-sandbox" && defaultRef) expected = "on_success";
         if (name === "dependency:renovate" && scheduled && scheduleKind === "dependencies" && defaultRef && protectedRef === "true") expected = "on_success";
-        if (name === "deploy:production" && selected && defaultRef && protectedRef === "true" && deploy === "true") expected = "manual";
         const actual = evaluate(vars, path); outcomes.set(name, actual);
         if (actual.when !== expected || actual.allowFailure) fail(`${name} first-match mismatch: expected blocking ${expected} for ${label}`);
-      }
-      if (outcomes.get("deploy:production").when !== "never") {
-        for (const need of deployNeeds) {
-          const gate = outcomes.get(need.job);
-          const siteRequired = need.job !== "light:site-build" || !["push", "merge_request_event"].includes(source) || siteChanged(path);
-          if ((siteRequired && gate.when !== "on_success") || gate.allowFailure || stages.indexOf(jobs.get(need.job).stage) >= stages.indexOf(jobs.get("deploy:production").stage)) fail(`deployment can bypass ${need.job}: ${label}`);
-        }
       }
     }
   }

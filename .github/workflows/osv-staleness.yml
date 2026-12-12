@@ -1,0 +1,46 @@
+# GitLab #2852: manual:osv-staleness moved from GitLab (.gitlab-ci.yml) to a dispatch-only hosted run. The body
+# is the GitLab job's: the real OSV comparison, its log kept as an artifact. The daily check is freshness.yml.
+name: osv-staleness
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: osv-staleness-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  AS_NODE: env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STATE -u GITHUB_STEP_SUMMARY ci/gitlab/run-unprivileged.sh
+
+jobs:
+  osv-staleness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container:
+      image: node:24.19.0-bookworm
+      options: --init
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      - name: OSV staleness
+        run: |
+          $AS_NODE bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+          set -o pipefail; pnpm osv-staleness 2>&1 | tee osv-staleness.log
+          HARVEY_CI_SCRIPT
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: osv-staleness-log
+          path: osv-staleness.log
+          retention-days: 14
+          if-no-files-found: ignore

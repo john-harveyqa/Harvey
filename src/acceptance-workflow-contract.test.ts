@@ -27,6 +27,12 @@ const REVIEWED_WORKFLOWS: ReadonlyMap<string, string> = new Map([
   ["acceptance-selftest.yml", "the acceptance gate's negative control, from the pull request's code, no secret (GitLab #2724)"],
   ["acceptance.yml", "the acceptance gate, from main's code only, holding the read-only GitLab token (GitLab #2724)"],
   ["ci.yml", "the light checks, each mirroring a GitLab job (GitLab #2721, pinned by src/hosted-workflow-contract.test.ts)"],
+  ["coverage-light.yml", "the weekly light-suite coverage ratchet, moved from GitLab's schedule:coverage-light, read-only, no secret (GitLab #2852)"],
+  ["freshness.yml", "the daily advisory and runtime-feed freshness check, moved from GitLab's schedule:freshness, read-only, no secret (GitLab #2852)"],
+  ["osv-staleness.yml", "the on-demand OSV staleness check, moved from GitLab's manual:osv-staleness, dispatch only, no secret (GitLab #2852)"],
+  ["semantic-freshness.yml", "the on-demand semantic recall freshness gate, moved from GitLab's manual:semantic-freshness, dispatch only, no secret (GitLab #2852)"],
+  ["semgrep-fixture-drift.yml", "the weekly Semgrep corpus rebuild comparison, moved from GitLab's schedule:semgrep-fixture-drift, read-only, no secret (GitLab #2852)"],
+  ["site-smoke.yml", "the on-demand production smoke check, moved from GitLab's manual:site-smoke, dispatch only, no secret (GitLab #2852)"],
 ]);
 
 const CHECKOUT = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1";
