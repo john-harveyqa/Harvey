@@ -535,7 +535,9 @@ describe("GitLab#2773 (a long hex value prints as its first 12 characters) and G
       "lts/gallium", "v3.0.0-alpha.12", "pre-release", "ReleaseCandidate", "Release-1.0", "v0.0.0-20241015123456", "feature/ABC-1/some-description", "user/name/feature_branch_with_underscores_long", "backport-1234-to-release-1.x", "gh-pages", "wip/refactor-the-authentication-middleware",
       // A camel case word after a slash or a hyphen (GitLab#2789): a branch name main printed whole.
       "feature/addMultiTenantSupport", "feature/fixLoginRedirectBug", "fix/handleNullPointerException", "bugfix/updateDependencyVersions", "users/jdoe/refactorAuthMiddleware", "feature/supportReact19", "renovate/eslintPluginReactHooks", "feature/JIRA-12345-AddNewFeatureFlag", "feat/newDashboardLayoutV2", "topic/improvePerformanceOfQueries",
-      "feature/addUserProfilePage", "fix/resolveMergeConflicts", "hotfix/patchSecurityVulnerability", "chore/bumpTypescriptVersion", "feature/PROJ-42-implementDarkMode", "fix/PROJ-7-handleEmptyResponse", "release/prepareVersionTwo", "users/asmith/tryNewCacheLayer", "feature/migrateToPostgres16", "docs/updateReadmeInstructions", "refactor/extractSharedUtilities", "bugfix/JIRA-1234-FixNullPointerException"];
+      "feature/addUserProfilePage", "fix/resolveMergeConflicts", "hotfix/patchSecurityVulnerability", "chore/bumpTypescriptVersion", "feature/PROJ-42-implementDarkMode", "fix/PROJ-7-handleEmptyResponse", "release/prepareVersionTwo", "users/asmith/tryNewCacheLayer", "feature/migrateToPostgres16", "docs/updateReadmeInstructions", "refactor/extractSharedUtilities", "bugfix/JIRA-1234-FixNullPointerException",
+      // A fragment the rule of the previous head printed whole (43-R4-1): every part a word, a version, a number or a short hex value.
+      "refs/pull/12345/head", "refs/pull/1234/merge", "bugfix/Authentication", "feature/team/Dashboard", "users/jdoe/Experiment", "dependabot/npm_and_yarn/Lodash", "release/candidate/20241015", "snyk-upgrade/4a5b6c7d8e9f", "feature/node20x/thing", "users/jdoe/v12345678", "20241015/feature-branch-x", "4a5b6c7d9e/branch-name-here", "v12345678/feature-branch-x", "Release/2024/final-thing"];
     expect(names.length).toBeGreaterThanOrEqual(50);
     const hidden: string[] = [];
     for (const name of names) {
@@ -547,6 +549,52 @@ describe("GitLab#2773 (a long hex value prints as its first 12 characters) and G
       if (name.startsWith("semver:")) expect(lockfileSourceForReport(`github:acme/lib#${name}`), name).toBe(`github:acme/lib#${name}`);
     }
     expect(hidden).toEqual([]);
+  });
+
+  it("hides a mixed-case non-word after a slash that the whole-name rule also hides, so the allowance for camel case words after a slash cannot be widened to any camel case shape (43-R4-2)", () => {
+    expect(redactDependencyRange("github:acme/x#feature/xKqzvbnmwrtpLsdfghjkQwer")).toBe("github:acme/x#redacted");
+    const next = randomness(4344);
+    const lower = "abcdefghijklmnopqrstuvwxyz";
+    const upper = lower.toUpperCase();
+    const printed: string[] = [];
+    let rows = 0;
+    for (let i = 0; i < 4000 && rows < 300; i++) {
+      // Runs of letters that alternate in case, so the word has few case changes: the shape a camel case check admits.
+      let word = "";
+      for (let run = 0, runs = 2 + (next() % 4); run < runs; run++) word += draw(next, 1 + (next() % (run % 2 === 0 ? 9 : 3)), run % 2 === 0 ? lower : upper) + (run % 2 === 0 ? "" : draw(next, 1 + (next() % 7), lower));
+      const letters = word.length;
+      const changes = word.match(/[a-z](?=[A-Z])/g)?.length ?? 0;
+      const capitals = word.match(/[A-Z]/g)?.length ?? 0;
+      // Camel case in shape (20 to 31 letters, at most four changes, at most 35 per cent capitals), but no word built of humps of three or more lower case letters, and no single Capitalised word.
+      if (letters < 20 || letters > 31 || changes > 4 || capitals * 100 > letters * 35 || /^(?:[a-z]{2,}|[A-Z][a-z]{1,})(?:[A-Z][a-z]{2,})+$/.test(word) || /^[A-Z][a-z]+$/.test(word)) continue;
+      for (const prefix of ["feature/", "fix/team/"]) {
+        rows++;
+        const body = `github:acme/x#${prefix}${word}`;
+        if (redactDependencyRange(body) !== "github:acme/x#redacted") printed.push(body);
+      }
+    }
+    expect(rows).toBeGreaterThanOrEqual(200);
+    expect(printed.slice(0, 3)).toEqual([]);
+  });
+
+  it("prints whatever the whole-name rule of main prints, over a grid of names of one to four parts: a part after a slash only adds names, never hides one (43-R4-1)", () => {
+    const next = randomness(2790);
+    const words = ["feature", "fix", "bugfix", "hotfix", "users", "jdoe", "release", "candidate", "Authentication", "Dashboard", "Lodash", "Experiment", "node20x", "thing", "refs", "pull", "head", "merge", "dependabot", "npm_and_yarn", "snyk-upgrade", "final-thing", "branch-name-here", "feature-branch-x",
+      "addMultiTenantSupport", "JIRA-12345-AddNewFeatureFlag", "20241015", "2024", "v12345678", "4a5b6c7d8e9f", "4a5b6c7d9e", "1234", "12345", "Release", "team", "main", "v1.2.3", "x", "lts", "gallium", "wip", "refactor-the-authentication-middleware", "chore", "bump-eslint-plugin-react-hooks-to-5", "updateDependencyVersions", "handleNullPointerException", "Of", "pre-release", "PROJ-42-implementDarkMode"];
+    let rows = 0;
+    let printedByMain = 0;
+    const moved: string[] = [];
+    for (let i = 0; i < 6000; i++) {
+      const name = Array.from({ length: 1 + (next() % 4) }, () => words[next() % words.length]!).join(next() % 7 === 0 ? "-" : "/");
+      rows++;
+      if (refHidden(name, "")) continue;
+      printedByMain++;
+      const body = `github:acme/x#${name}`;
+      if (redactDependencyRange(body) !== body) moved.push(body);
+    }
+    expect(rows).toBe(6000);
+    expect(printedByMain).toBeGreaterThan(1500);
+    expect(moved.slice(0, 3)).toEqual([]);
   });
 
   it("prints a credential-free URL written as a fragment as a source of its own: unchanged when it holds no token, with the token hidden when it does", () => {

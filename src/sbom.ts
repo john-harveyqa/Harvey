@@ -228,7 +228,7 @@ function mainSegmentTokenLike(part: string, previous: string, local = false, fra
   if (/^[0-9a-f]{32,64}$/i.test(stem) || /^\d{20,}$/.test(stem)) return !((hashContext || local) && extension !== "" && extension.toLowerCase() !== ".git");
   if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(stem)) return true;
   const archiveName = extension !== "" && extension.toLowerCase() !== ".git";
-  return !(text.length <= MAX_NAME_CHARS && (fragment ? nameShapedByPart(stem, archiveName) : nameShaped(stem, archiveName)));
+  return !(text.length <= MAX_NAME_CHARS && (nameShaped(stem, archiveName) || (fragment && nameShapedByPart(stem, archiveName))));
 }
 
 /**
