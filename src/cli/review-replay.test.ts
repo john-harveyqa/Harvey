@@ -233,7 +233,7 @@ for (let i = 0; i < 20000; i++) {
   });
 });
 
-// A directory the run cannot remove must not end in exit 0: the scores are still written and printed, the directory is named, and the status is 1.
+// A directory the run fails to remove ends in exit 1: the scores are still written and printed, and the directory is named.
 // A read-only directory holding a file is the deterministic case (macOS answers ENOTEMPTY, Linux as a non-root user EACCES); root removes it, so the row skips there.
 describe("review-replay --execute when a work directory is left behind (GitLab #2842)", () => {
   const left = join(scratch, "left");
