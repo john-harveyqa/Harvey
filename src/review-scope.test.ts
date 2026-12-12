@@ -4385,6 +4385,8 @@ describe("the redaction rules read code, not data (GitLab #2846)", () => {
     expect(reason).toEqual([expect.stringContaining("a redaction input: the predicate that decides which credential-named paths")]);
     expect(tierWith(INPUTS, diff, () => "export const x = 1;\n")).toMatchObject({ tier: "high", operatorSignoff: "not-required" });
     expect(securityRedactionInputs().has("src/credential-name.ts")).toBe(true);
+    // A rename of a listed file would otherwise drop the rule without a failure, as for the guard and deciding paths.
+    for (const path of securityRedactionInputs().keys()) expect(existsSync(join(ROOT, path)), path).toBe(true);
   });
 
   it("still names the audited spawn policy by path, whatever redaction text its JSON holds", () => {
