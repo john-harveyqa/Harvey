@@ -33,9 +33,13 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/prepare
       - name: OSV staleness
+        # GitLab #2863: the job's own read-only token, on this step only, as in freshness.yml. With a credential in
+        # the environment the CLI starts through tools/harvey-tsx rather than pnpm (CLAUDE.md, "Shell commands").
+        env:
+          HARVEY_GITHUB_ADVISORY_TOKEN: ${{ github.token }}
         run: |
           $AS_NODE bash -euo pipefail <<'HARVEY_CI_SCRIPT'
-          set -o pipefail; pnpm osv-staleness 2>&1 | tee osv-staleness.log
+          set -o pipefail; tools/harvey-tsx src/cli/osv-staleness.ts 2>&1 | tee osv-staleness.log
           HARVEY_CI_SCRIPT
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

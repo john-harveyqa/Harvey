@@ -1,6 +1,7 @@
 # GitLab #2852: schedule:freshness moved from GitLab (.gitlab-ci.yml) to a daily hosted run. The body is the
-# GitLab job's, command for command: both CLIs are called directly, never through pnpm, because pnpm 11
-# rewrites a script exit 127 to 1 and 127 is their "could not check, not stale" signal (GitLab #1503). Every
+# GitLab job's, command for command, except that the runtime-feed check runs without the advisory token
+# (GitLab #2863): both CLIs are called directly, never through pnpm, because pnpm 11 rewrites a script exit
+# 127 to 1 and 127 is their "could not check, not stale" signal (GitLab #1503). Every
 # check runs even when an earlier one fails; the run exits 1 if any check said stale, else the other status.
 # A scheduled run starts on the default branch only; a failed run is GitHub's own alert to the workflow's last
 # editor, as GitLab's pipeline-failure email was. Dispatch on any branch to measure the same command.
@@ -39,12 +40,17 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/prepare
       - name: Advisory and runtime feed freshness
+        # GitLab #2863: the job's own read-only token lifts api.github.com's unauthenticated limit of 60 requests an
+        # hour per runner address, which hosted runners share. It is set on this step only, reaches the OSV check
+        # alone (the runtime-feed check runs without it) and is never printed: the CLI logs only whether it is set.
+        env:
+          HARVEY_GITHUB_ADVISORY_TOKEN: ${{ github.token }}
         run: |
           $AS_NODE bash -euo pipefail <<'HARVEY_CI_SCRIPT'
           osv=0
           runtime=0
           tools/harvey-tsx src/cli/osv-staleness.ts 2>&1 | tee osv-staleness.log || osv=$?
-          tools/harvey-tsx src/cli/runtime-feed-staleness.ts 2>&1 | tee runtime-feed-staleness.log || runtime=$?
+          env -u HARVEY_GITHUB_ADVISORY_TOKEN tools/harvey-tsx src/cli/runtime-feed-staleness.ts 2>&1 | tee runtime-feed-staleness.log || runtime=$?
           if [ "$osv" -eq 1 ] || [ "$runtime" -eq 1 ]; then status=1; elif [ "$osv" -ne 0 ]; then status=$osv; else status=$runtime; fi
           exit "$status"
           HARVEY_CI_SCRIPT
