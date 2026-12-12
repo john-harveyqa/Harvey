@@ -3,7 +3,8 @@
 // (src/sbom.ts, maskSourceTokens), judged per whole part. Main's redaction runs first and this only hides more.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { redactDependencyRange } from "./findings.js";
+import { redactDependencyRange, validateFindings } from "./findings.js";
+import { checkNonRegistryDependencies } from "./scan/supply-chain.js";
 import { declaredSpecForReport, lockfileSourceForReport, maskSourceTokens } from "./sbom.js";
 import { redactSecrets } from "./secret-redact.js";
 
@@ -54,6 +55,10 @@ const T1 = "Zq8Lm3Xv9Rt2Kp7Wd4Ns6Yh1";
 const T2 = "zq8lm3xv9rt2kp7wd4ns6yh1";
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 const SHA64 = `${SHA}0123456789abcdef01234567`;
+const SHORT = `${SHA.slice(0, 12)}…`;
+// GitLab#2773 (operator ruling 2026-12-10): main printed a commit whole; a hex value of 13 or more characters after a hash mark,
+// a commit route or a version folder now prints as its first 12 characters and an ellipsis, and nothing else about a row changes.
+const ruled = (text: string): string => text.replace(/(#(?:commit=)?|\/)([0-9a-f]{13,64})(?=(?:\.(?:tar\.gz|zip|tgz))?$)/gi, (_all, lead: string, hex: string) => `${lead}${hex.slice(0, 12)}…`);
 const ALNUM = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 const URLSAFE = `${ALNUM}-_`;
 
@@ -188,7 +193,7 @@ describe("the ruled positions: a token as the last path segment or a host label 
 });
 
 describe("what a client needs prints as on main: a name, a commit, a tag, a host (22-R1-1, 22-R1-2)", () => {
-  it("prints a tag or a branch after the hash mark exactly as main does in the range of the non-registry finding, and a hexadecimal fragment as main does", () => {
+  it("prints a tag or a branch after the hash mark exactly as main does in the range of the non-registry finding, and a hexadecimal fragment as its first 12 characters (GitLab#2773)", () => {
     const rows: [string, string][] = [
       ["github:lodash/lodash#main", "github:lodash/lodash#main"],
       ["github:lodash/lodash#4.17.11", "github:lodash/lodash#4.17.11"],
@@ -198,7 +203,7 @@ describe("what a client needs prints as on main: a name, a commit, a tag, a host
       ["https://github.com/acme/lib.git#v1.0.0", "https://github.com/acme/lib.git#v1.0.0"],
       ["git+https://gitlab.com/acme-group/ci-infrastructure.git#v1.0.1", "git+https://gitlab.com/acme-group/ci-infrastructure.git#v1.0.1"],
       ["github:lodash/lodash", "github:lodash/lodash"],
-      [`github:acme/x#${SHA}`, `github:acme/x#${SHA}`],
+      [`github:acme/x#${SHA}`, `github:acme/x#${SHORT}`],
       ["github:acme/x#0123456", "github:acme/x#0123456"],
     ];
     for (const [body, printed] of rows) expect(redactDependencyRange(body), body).toBe(printed);
@@ -248,7 +253,7 @@ describe("what a client needs prints as on main: a name, a commit, a tag, a host
     const different: string[] = [];
     for (const body of corpus) {
       const printed = lockfileSourceForReport(body);
-      const main = mainLockfileSource(body);
+      const main = ruled(mainLockfileSource(body));
       // The one change to an ordinary row: a URL with no path printed `/…/` after its host and now prints `/`.
       if (printed !== main && !(/^https?:\/\/[^/?#]*\/?(?:[?#]|$)/.test(body) && printed === `${main.replace(/\/…\/$/, "/")}`)) different.push(`${body} main ${main} head ${printed}`);
       expect(declaredSpecForReport(body), body).toBe(lockfileSourceForReport(body));
@@ -264,7 +269,7 @@ describe("what a client needs prints as on main: a name, a commit, a tag, a host
       const tarball = /^(https?:\/\/[^/?#]+)(\/[^?#]*)(.*)$/.exec(projected);
       const segments = tarball?.[2]!.split("/").filter((segment) => segment !== "") ?? [];
       const expected = tarball && !/\.git(?:[#?]|$)/.test(projected) && segments.length >= 2 ? `${tarball[1]}/…/${segments.at(-1)}${tarball[3]}` : projected;
-      expect(redactDependencyRange(body), body).toBe(expected);
+      expect(redactDependencyRange(body), body).toBe(ruled(expected));
     }
   });
 
@@ -272,8 +277,8 @@ describe("what a client needs prints as on main: a name, a commit, a tag, a host
     const rows: [string, string][] = [
       [`https://gitlab.com/acme/lib/-/archive/${SHA}/lib-${SHA}.tar.gz`, `https://gitlab.com/…/lib-${SHA}.tar.gz`],
       [`https://cdn.example.com/dist/app.${SHA}.tgz`, `https://cdn.example.com/…/app.${SHA}.tgz`],
-      [`https://github.com/acme/lib/archive/${SHA}.tar.gz`, `https://github.com/…/${SHA}.tar.gz`],
-      [`https://npm.pkg.github.com/download/@acme/lib/1.0.0/${SHA}`, `https://npm.pkg.github.com/…/${SHA}`],
+      [`https://github.com/acme/lib/archive/${SHA}.tar.gz`, `https://github.com/…/${SHORT}.tar.gz`],
+      [`https://npm.pkg.github.com/download/@acme/lib/1.0.0/${SHA}`, `https://npm.pkg.github.com/…/${SHORT}`],
       ["https://contosobuildartifacts01.blob.core.windows.net/npm/lib-1.0.0.tgz", "https://contosobuildartifacts01.blob.core.windows.net/…/lib-1.0.0.tgz"],
       ["https://my-domain-123456789012.d.codeartifact.us-east-1.amazonaws.com/npm/x/lib-1.0.0.tgz", "https://my-domain-123456789012.d.codeartifact.us-east-1.amazonaws.com/…/lib-1.0.0.tgz"],
       ["https://github.com/acme/WebGLRenderingPipelineUtilsXYZ.git", "https://github.com/acme/WebGLRenderingPipelineUtilsXYZ.git"],
@@ -331,19 +336,19 @@ describe("round 2: the tarball address prints in the strip's form, a helper's wo
       expect(lockfileSourceForReport(`https://reg.example/dl/${caps()}-${caps()}-${caps()}-${caps()}-${caps()}`)).toBe("https://reg.example/…/redacted");
     }
     // After a commit route or a version folder a hex archive stem is a hash the client needs.
-    expect(lockfileSourceForReport(`https://github.com/acme/lib/archive/${SHA}.tar.gz`)).toBe(`https://github.com/…/${SHA}.tar.gz`);
-    expect(lockfileSourceForReport(`https://reg.example/lib/1.2.3/${SHA64}.tgz`)).toBe(`https://reg.example/…/${SHA64}.tgz`);
+    expect(lockfileSourceForReport(`https://github.com/acme/lib/archive/${SHA}.tar.gz`)).toBe(`https://github.com/…/${SHORT}.tar.gz`);
+    expect(lockfileSourceForReport(`https://reg.example/lib/1.2.3/${SHA64}.tgz`)).toBe(`https://reg.example/…/${SHORT}.tgz`);
   });
 
-  it("keeps a commit readable after each documented commit or archive route word, and a vendored file: archive named by its commit (22-R3-1)", () => {
+  it("prints a commit as its first 12 characters after each documented commit or archive route word, and a vendored file: archive named by its commit whole (22-R3-1, GitLab#2773)", () => {
     const rows: [string, string][] = [
-      [`https://github.com/acme/lib/archive/${SHA}.tar.gz`, `https://github.com/…/${SHA}.tar.gz`],
-      [`https://codeload.github.com/acme/lib/tar.gz/${SHA}`, `https://codeload.github.com/…/${SHA}`],
-      [`https://codeload.github.com/acme/lib/zip/${SHA}`, `https://codeload.github.com/…/${SHA}`],
-      [`https://bitbucket.org/acme/lib/get/${SHA}.tar.gz`, `https://bitbucket.org/…/${SHA}.tar.gz`],
-      [`https://bitbucket.org/acme/lib/get/${SHA}.zip`, `https://bitbucket.org/…/${SHA}.zip`],
-      [`https://gitea.example.com/acme/lib/archive/${SHA}.tar.gz`, `https://gitea.example.com/…/${SHA}.tar.gz`],
-      [`https://git.sr.ht/~acme/lib/archive/${SHA}.tar.gz`, `https://git.sr.ht/…/${SHA}.tar.gz`],
+      [`https://github.com/acme/lib/archive/${SHA}.tar.gz`, `https://github.com/…/${SHORT}.tar.gz`],
+      [`https://codeload.github.com/acme/lib/tar.gz/${SHA}`, `https://codeload.github.com/…/${SHORT}`],
+      [`https://codeload.github.com/acme/lib/zip/${SHA}`, `https://codeload.github.com/…/${SHORT}`],
+      [`https://bitbucket.org/acme/lib/get/${SHA}.tar.gz`, `https://bitbucket.org/…/${SHORT}.tar.gz`],
+      [`https://bitbucket.org/acme/lib/get/${SHA}.zip`, `https://bitbucket.org/…/${SHORT}.zip`],
+      [`https://gitea.example.com/acme/lib/archive/${SHA}.tar.gz`, `https://gitea.example.com/…/${SHORT}.tar.gz`],
+      [`https://git.sr.ht/~acme/lib/archive/${SHA}.tar.gz`, `https://git.sr.ht/…/${SHORT}.tar.gz`],
       [`file:./vendor/${SHA}.tgz`, `file:./vendor/${SHA}.tgz`],
       [`link:../shared/${SHA}.tar.gz`, `link:../shared/${SHA}.tar.gz`],
     ];
@@ -357,9 +362,9 @@ describe("round 2: the tarball address prints in the strip's form, a helper's wo
     expect(lockfileSourceForReport(`file:./vendor/${SHA}`)).toBe("file:./vendor/redacted");
   });
 
-  it("prints as main does what GitLab#2773 leaves to the operator: 40 or 64 hex after a commit route or a version folder, and a run of 20 to 40 lower-case letters", () => {
-    expect(lockfileSourceForReport(`https://codeload.github.com/acme/lib/tar.gz/${SHA}`)).toBe(`https://codeload.github.com/…/${SHA}`);
-    expect(lockfileSourceForReport(`https://npm.pkg.github.com/download/@acme/lib/1.0.0/${SHA64}`)).toBe(`https://npm.pkg.github.com/…/${SHA64}`);
+  it("prints a run of 20 to 40 lower-case letters as a last segment whole (GitLab#2773 ruling 2), and a long hex value as its prefix only", () => {
+    expect(lockfileSourceForReport(`https://codeload.github.com/acme/lib/tar.gz/${SHA}`)).toBe(`https://codeload.github.com/…/${SHORT}`);
+    expect(lockfileSourceForReport(`https://npm.pkg.github.com/download/@acme/lib/1.0.0/${SHA64}`)).toBe(`https://npm.pkg.github.com/…/${SHORT}`);
     expect(lockfileSourceForReport(`https://reg.example/dl/${"abcdefghij".repeat(3)}`)).toBe(`https://reg.example/…/${"abcdefghij".repeat(3)}`);
   });
 
@@ -377,9 +382,9 @@ describe("the strip is idempotent, and the three changes to main's own outputs a
     const schemes = ["https://", "http://", "ssh://", "git://", "file:", "github:", "link:", "workspace:", "npm:", "//", "HTTPS://", "https:/"];
     const auths = ["", "user@", `user:${T1}@`, "git@"];
     const hosts = ["h.example", "H.EXAMPLE", `${T2}.example.com`, `${T1}.example.com`, "h.example:8443", "[::1]", "a", ""];
-    const paths = ["", "/", "/a/b", "/a/b.git", "/a//b", "/a b/c", `/${T1}`, `/${T1}.git`, `/a/${T1}/b.tgz`, "/…/b", "/a/b/", `/tar.gz/${SHA}`, "/%41%42", "/x#y"];
+    const paths = ["", "/", "/a/b", "/a/b.git", "/a//b", "/a b/c", `/${T1}`, `/${T1}.git`, `/a/${T1}/b.tgz`, "/…/b", "/a/b/", `/tar.gz/${SHA}`, "/%41%42", "/x#y", `/tar.gz/${SHA.slice(0, 32)}`, `/1.2.3/${SHA.slice(0, 16)}.tgz`, `/…/${SHA.slice(0, 16)}`, `/archive/${SHA}.tar.gz`];
     const queries = ["", "?token=abc"];
-    const fragments = ["", "#0123456", `#${T1}`, "#semver:^1.2.0", "#v1.2.3", "#"];
+    const fragments = ["", "#0123456", `#${T1}`, "#semver:^1.2.0", "#v1.2.3", "#", `#${SHA}`, `#${SHA.slice(0, 13)}`, `#commit=${SHA}`, `#semver:${T1}`, "#semver:>=1.0.0 <2.0.0", "#https://example.invalid/repo"];
     let index = 0;
     let rows = 0;
     for (const prefix of prefixes) for (const scheme of schemes) for (const auth of auths) for (const host of hosts) for (const path of paths) for (const query of queries) for (const fragment of fragments) {
@@ -397,7 +402,7 @@ describe("the strip is idempotent, and the three changes to main's own outputs a
   it("lists the rows where this changes main's own output: a repository URL with no .git keeps git+, a URL with no path has no ellipsis, an npm: alias with a junk or token-word range is read as the kind or the alias", () => {
     const rows: [string, string, string][] = [
       ["git+https://example.invalid/org/repo", "https://example.invalid/org/repo", "git+https://example.invalid/org/repo"],
-      [`git+https://example.invalid/org/repo#${SHA}`, `https://example.invalid/org/repo#${SHA}`, `git+https://example.invalid/org/repo#${SHA}`],
+      [`git+https://example.invalid/org/repo#${SHA}`, `https://example.invalid/org/repo#${SHA}`, `git+https://example.invalid/org/repo#${SHORT}`],
       ["https://h.example", "https://h.example/…/", "https://h.example/"],
       ["https://h.example?token=abc#main", "https://h.example/…/", "https://h.example/"],
       [`npm:lodash@${T2}.example.com`, `npm:lodash@${T2}.example.com`, "npm:lodash@a source that is not a URL"],
@@ -425,5 +430,303 @@ describe("the strip is idempotent, and the three changes to main's own outputs a
       }
     }
     expect(maskSourceTokens(`https://h.example/${"a/".repeat(50_000)}`, "multi")).toBe("https://h.example/…/a");
+  });
+});
+
+describe("GitLab#2773 (a long hex value prints as its first 12 characters) and GitLab#2789 (a token-shaped fragment is hidden whole)", () => {
+  const HEX = "0123456789abcdef";
+  const LOWER_DIGITS = "abcdefghijklmnopqrstuvwxyz0123456789";
+  const ROUTES = ["tar.gz", "zip", "tarball", "zipball", "archive", "get", "commit", "commits"];
+  const VERSIONS = ["1.2.3", "v1.2.3", "2024.10", "v2", "10.0.1", "0.28.2"];
+  const OWNER_REPOS = ["github:acme/x", "acme/lib", "gitlab:acme/lib", "git+https://github.com/acme/lib.git", "https://gitlab.com/acme/lib.git", "git+ssh://host.example/acme/lib.git"];
+
+  it("prints no more than the first 12 characters of a random 32, 40 or 64 character hex value in a fragment, after each commit route and after a version folder, in every helper, and prints that prefix again unchanged", () => {
+    const next = randomness(2773);
+    let rows = 0;
+    const printedLong: string[] = [];
+    const notShortened: string[] = [];
+    const notFixed: string[] = [];
+    for (const length of [32, 40, 64]) {
+      for (let i = 0; i < 120; i++) {
+        const hex = draw(next, length, HEX);
+        const bodies = [...OWNER_REPOS.map((repo) => `${repo}#${hex}`), ...ROUTES.flatMap((route) => [`https://h.example/acme/lib/${route}/${hex}`, `https://h.example/acme/lib/${route}/${hex}.tar.gz`, `https://h.example/acme/lib/${route}/${hex}.zip`]),
+          ...VERSIONS.flatMap((version) => [`https://h.example/dl/lib/${version}/${hex}`, `https://h.example/dl/lib/${version}/${hex}.tgz`])];
+        for (const body of bodies) {
+          for (const [helper, print] of HELPERS) {
+            rows++;
+            const printed = print(body);
+            if (ngrams(hex, 13).some((gram) => printed.includes(gram))) printedLong.push(`${helper} ${body}`);
+            // The strip keeps a fragment only up to 40 characters; a longer one is dropped whole, which prints nothing of it.
+            // Main hid a bare 32-character key after a route or a version folder, and still does (43-S1-1); every other row main printed whole prints as its prefix.
+            const hiddenByMain = length === 32 && !body.includes("#") && !/\.(?:tar\.gz|zip|tgz)$/.test(body);
+            if ((helper === "range" || length <= 40 || !body.includes("#")) && (hiddenByMain ? !printed.includes("redacted") : !printed.includes(`${hex.slice(0, 12)}…`))) notShortened.push(`${helper} ${body} -> ${printed}`);
+            if (print(printed) !== printed) notFixed.push(`${helper} ${body}`);
+          }
+        }
+      }
+    }
+    expect(rows).toBeGreaterThan(30_000);
+    expect({ printedLong: printedLong.slice(0, 3), notShortened: notShortened.slice(0, 3), notFixed: notFixed.slice(0, 3) }).toEqual({ printedLong: [], notShortened: [], notFixed: [] });
+  });
+
+  it("prints a commit pin as its prefix and an ellipsis in the SBOM and range forms, so it still reads as a commit and a 7 to 12 character commit prints whole", () => {
+    for (const hex of [SHA.slice(0, 7), SHA.slice(0, 12)]) {
+      for (const [, print] of HELPERS) expect(print(`github:acme/x#${hex}`)).toBe(`github:acme/x#${hex}`);
+    }
+    for (const length of [13, 20, 40]) for (const [, print] of HELPERS) expect(print(`github:acme/x#${SHA.slice(0, length)}`)).toBe(`github:acme/x#${SHORT}`);
+    expect(lockfileSourceForReport(`git+ssh://git@github.com/acme/lib.git#commit=${SHA}`)).toBe(`ssh://github.com/acme/lib.git#commit=${SHORT}`);
+    // Upper case hex is a commit too.
+    expect(redactDependencyRange(`github:acme/x#${SHA.toUpperCase()}`)).toBe(`github:acme/x#${SHA.slice(0, 12).toUpperCase()}…`);
+  });
+
+  it("reads a version folder as a version, not as any digits: a hex value after a folder of digits only, or of no version, is hidden whole (22-S3-3)", () => {
+    for (const folder of ["20240101", "123456", "1", "20241015123456", "abc", "1..2", "1.2.3.4.5"]) {
+      expect(lockfileSourceForReport(`https://reg.example/dl/${folder}/${SHA}`), folder).toBe("https://reg.example/…/redacted");
+      expect(lockfileSourceForReport(`https://reg.example/dl/${folder}/${SHA}.tgz`), folder).toBe("https://reg.example/…/redacted.tgz");
+    }
+    for (const folder of ["1.2.3", "v1.2.3", "2024.10", "v2", "10.0.1", "0.28.2"]) {
+      expect(lockfileSourceForReport(`https://reg.example/dl/${folder}/${SHA}`), folder).toBe(`https://reg.example/…/${SHORT}`);
+      expect(lockfileSourceForReport(`https://reg.example/dl/${folder}/${SHA}.tgz`), folder).toBe(`https://reg.example/…/${SHORT}.tgz`);
+    }
+    // The ellipsis that stands for a dropped middle is no route: a printed 13 to 19 character hex after it is printed as it was written.
+    expect(lockfileSourceForReport(`https://reg.example/…/${SHA.slice(0, 16)}`)).toBe(`https://reg.example/…/${SHA.slice(0, 16)}`);
+  });
+
+  it("leaves a hash written inside a longer name and a vendored file: archive named by its commit as they were (whole parts, not shortened)", () => {
+    expect(lockfileSourceForReport(`https://github.com/acme/lib/releases/download/v1.0.0/lib-${SHA64}.zip`)).toBe(`https://github.com/…/lib-${SHA64}.zip`);
+    expect(lockfileSourceForReport(`file:./vendor/${SHA}.tgz`)).toBe(`file:./vendor/${SHA}.tgz`);
+  });
+
+  it("hides whole a random non-hex token of 32, 40, 43 or 64 characters after the hash mark of a git or shorthand specifier, and after semver:, in the range and the strip; none whole, none in part", () => {
+    const next = randomness(2789);
+    let rows = 0;
+    const whole: string[] = [];
+    const partial: string[] = [];
+    const notFixed: string[] = [];
+    for (const length of [32, 40, 43, 64]) {
+      for (const alphabet of [URLSAFE, ALNUM, LOWER_DIGITS]) {
+        for (let i = 0; i < 60; i++) {
+          const token = draw(next, length, alphabet);
+          if (/^[0-9a-f]+$/i.test(token)) continue;
+          for (const body of [...OWNER_REPOS.map((repo) => `${repo}#${token}`), `github:acme/x#semver:${token}`, `acme/lib#semver:^${token}`, `https://h.example/a/b.git#${token}`, `github:acme/x#feature/${token}`, `acme/lib#fix/team/${token}`, `https://h.example/a/b.git#users/jdoe/${token}`]) {
+            for (const [helper, print] of HELPERS) {
+              rows++;
+              const printed = print(body);
+              if (printed.includes(token)) whole.push(`${helper} ${body}`);
+              else if (ngrams(token, 8).some((gram) => printed.includes(gram))) partial.push(`${helper} ${body}`);
+              if (print(printed) !== printed) notFixed.push(`${helper} ${body}`);
+            }
+          }
+        }
+      }
+    }
+    expect(rows).toBeGreaterThan(10_000);
+    expect({ whole: whole.slice(0, 3), partial: partial.slice(0, 3), notFixed: notFixed.slice(0, 3) }).toEqual({ whole: [], partial: [], notFixed: [] });
+    expect(redactDependencyRange(`github:acme/x#${T1}`)).toBe("github:acme/x#redacted");
+    expect(redactDependencyRange(`github:acme/x#${T2}-${T2}`)).toBe("github:acme/x#redacted");
+    expect(lockfileSourceForReport(`github:acme/x#semver:${T1}`)).toBe("github:acme/x#semver:redacted");
+  });
+
+  it("prints an ordinary tag, branch or semver range after the hash mark exactly as written: zero hidden over real tag and branch names, in every repository form", () => {
+    const names = ["v1.2.3", "1.2.3", "v1.2.3-beta.1", "v10.20.30-rc.1+build.5", "release-2024.10", "release/2024.10", "2024-10-15", "2024.10.15", "v2024.10.15-hotfix", "main", "master", "develop", "next", "latest", "canary", "stable",
+      "feature/long-descriptive-branch-name-here", "feature/add-multi-tenant-support", "bugfix/JIRA-1234-fix-null-pointer-exception", "dependabot/npm_and_yarn/lodash-4.17.21", "dependabot/npm_and_yarn/types/node-20.1.0", "dependabot/npm_and_yarn/@types/node-20.1.0",
+      "renovate/major-typescript-monorepo", "release-candidate-2024.10.15.rc1", "hotfix/urgent-security-patch-2024", "users/jdoe/experimental-branch-for-testing", "v4.17.11", "4.17.11", "semver:^1.2.0", "semver:~4.17.0", "semver:^1.2.3||^2.0.0", "release/v1.2.x", "v1.x", "1.x",
+      "node-20-support", "greenkeeper/webpack-5.0.0", "snyk-fix-4a5b6c7d", "refs/tags/v1.2.3", "tags/v1.2.3", "heads/main", "feature/PROJ-12345-implement-the-thing", "fix/memory-leak-in-event-emitter-handler", "chore/bump-eslint-plugin-react-hooks-to-5",
+      "lts/gallium", "v3.0.0-alpha.12", "pre-release", "ReleaseCandidate", "Release-1.0", "v0.0.0-20241015123456", "feature/ABC-1/some-description", "user/name/feature_branch_with_underscores_long", "backport-1234-to-release-1.x", "gh-pages", "wip/refactor-the-authentication-middleware",
+      // A camel case word after a slash or a hyphen (GitLab#2789): a branch name main printed whole.
+      "feature/addMultiTenantSupport", "feature/fixLoginRedirectBug", "fix/handleNullPointerException", "bugfix/updateDependencyVersions", "users/jdoe/refactorAuthMiddleware", "feature/supportReact19", "renovate/eslintPluginReactHooks", "feature/JIRA-12345-AddNewFeatureFlag", "feat/newDashboardLayoutV2", "topic/improvePerformanceOfQueries",
+      "feature/addUserProfilePage", "fix/resolveMergeConflicts", "hotfix/patchSecurityVulnerability", "chore/bumpTypescriptVersion", "feature/PROJ-42-implementDarkMode", "fix/PROJ-7-handleEmptyResponse", "release/prepareVersionTwo", "users/asmith/tryNewCacheLayer", "feature/migrateToPostgres16", "docs/updateReadmeInstructions", "refactor/extractSharedUtilities", "bugfix/JIRA-1234-FixNullPointerException",
+      // A fragment the rule of the previous head printed whole (43-R4-1): every part a word, a version, a number or a short hex value.
+      "refs/pull/12345/head", "refs/pull/1234/merge", "bugfix/Authentication", "feature/team/Dashboard", "users/jdoe/Experiment", "dependabot/npm_and_yarn/Lodash", "release/candidate/20241015", "snyk-upgrade/4a5b6c7d8e9f", "feature/node20x/thing", "users/jdoe/v12345678", "feature/oauth2provider", "20241015/feature-branch-x", "4a5b6c7d9e/branch-name-here", "v12345678/feature-branch-x", "Release/2024/final-thing"];
+    expect(names.length).toBeGreaterThanOrEqual(50);
+    const hidden: string[] = [];
+    for (const name of names) {
+      for (const repo of OWNER_REPOS.filter((r) => !r.includes("ssh"))) {
+        const body = `${repo}#${name}`;
+        const printed = redactDependencyRange(body);
+        if (printed !== body) hidden.push(`${body} -> ${printed}`);
+      }
+      if (name.startsWith("semver:")) expect(lockfileSourceForReport(`github:acme/lib#${name}`), name).toBe(`github:acme/lib#${name}`);
+    }
+    expect(hidden).toEqual([]);
+  });
+
+  it("hides a mixed-case non-word after a slash that the whole-name rule also hides, so the allowance for camel case words after a slash cannot be widened to any camel case shape (43-R4-2)", () => {
+    expect(redactDependencyRange("github:acme/x#feature/xKqzvbnmwrtpLsdfghjkQwer")).toBe("github:acme/x#redacted");
+    // A stem whose first part holds no word is a one-word stem, judged by the whole-name rule: a long hex value after it is hidden (43-S6-1).
+    for (const hex of ["9f86d081884c7d659a2feaa0c55ad015a3bf4f1b", "9f86d081884c7d659a2feaa0c55ad015", "9F86D081884C7D659A2FEAA0C55AD015A3BF4F1B"]) {
+      for (const lead of ["/", "-/", "./", "//", "path:/"]) {
+        for (const [helper, print] of [...HELPERS, ["mask", maskSourceTokens]] as const) expect(print(`github:acme/x#${lead}${hex}`).toLowerCase(), `${helper} ${lead}${hex}`).not.toContain(hex.slice(0, 12).toLowerCase());
+      }
+    }
+    for (const name of ["feature/xQwtrZkpLmvbHtrqw-", "feature/-xQwtrZkpLmvbHtrqw", "feature/xQwtrZkpLmvbHtrqw.", "feature/xQwtrZkpLmvbHtrqw@", "feature/ukRIZvashzKohwzwWC+"]) expect(redactDependencyRange(`github:acme/x#${name}`), name).toBe("github:acme/x#redacted");
+    const next = randomness(4344);
+    const lower = "abcdefghijklmnopqrstuvwxyz";
+    const upper = lower.toUpperCase();
+    const printed: string[] = [];
+    let rows = 0;
+    for (let i = 0; i < 4000 && rows < 300; i++) {
+      // Runs of letters that alternate in case, so the word has few case changes: the shape a camel case check admits.
+      let word = "";
+      for (let run = 0, runs = 2 + (next() % 4); run < runs; run++) word += draw(next, 1 + (next() % (run % 2 === 0 ? 9 : 3)), run % 2 === 0 ? lower : upper) + (run % 2 === 0 ? "" : draw(next, 1 + (next() % 7), lower));
+      const letters = word.length;
+      const changes = word.match(/[a-z](?=[A-Z])/g)?.length ?? 0;
+      const capitals = word.match(/[A-Z]/g)?.length ?? 0;
+      // Camel case in shape (20 to 31 letters, at most four changes, at most 35 per cent capitals), but no word built of humps of three or more lower case letters, and no single Capitalised word.
+      if (letters < 20 || letters > 31 || changes > 4 || capitals * 100 > letters * 35 || /^(?:[a-z]{2,}|[A-Z][a-z]{1,})(?:[A-Z][a-z]{2,})+$/.test(word) || /^[A-Z][a-z]+$/.test(word)) continue;
+      // The word is judged with no separator at either end: a trailing or leading `-`, `_`, `.`, `+`, `~` or `@` is no part of it (43-S5-1).
+      for (const [prefix, lead, trail] of [["feature/", "", ""], ["fix/team/", "", ""], ["feature/", "", "-"], ["feature/", "", "_"], ["feature/", "", "."], ["feature/", "", "+"], ["feature/", "", "~"], ["feature/", "", "@"], ["feature/", "-", ""], ["feature/", "_", ""], ["feature/", "@", ""]] as const) {
+        rows++;
+        const body = `github:acme/x#${prefix}${lead}${word}${trail}`;
+        if (redactDependencyRange(body) !== "github:acme/x#redacted") printed.push(body);
+      }
+    }
+    expect(rows).toBeGreaterThanOrEqual(200);
+    expect(printed.slice(0, 3)).toEqual([]);
+  });
+
+  it("prints whatever the whole-name rule of main prints, over a grid of names of one to four parts: a part after a slash only adds names, never hides one (43-R4-1)", () => {
+    const next = randomness(2790);
+    const words = ["feature", "fix", "bugfix", "hotfix", "users", "jdoe", "release", "candidate", "Authentication", "Dashboard", "Lodash", "Experiment", "node20x", "thing", "refs", "pull", "head", "merge", "dependabot", "npm_and_yarn", "snyk-upgrade", "final-thing", "branch-name-here", "feature-branch-x",
+      "addMultiTenantSupport", "JIRA-12345-AddNewFeatureFlag", "20241015", "2024", "v12345678", "4a5b6c7d8e9f", "4a5b6c7d9e", "1234", "12345", "Release", "team", "main", "v1.2.3", "x", "lts", "gallium", "wip", "refactor-the-authentication-middleware", "chore", "bump-eslint-plugin-react-hooks-to-5", "updateDependencyVersions", "handleNullPointerException", "Of", "pre-release", "PROJ-42-implementDarkMode"];
+    let rows = 0;
+    let printedByMain = 0;
+    const moved: string[] = [];
+    for (let i = 0; i < 6000; i++) {
+      const name = Array.from({ length: 1 + (next() % 4) }, () => words[next() % words.length]!).join(next() % 7 === 0 ? "-" : "/");
+      rows++;
+      if (refHidden(name, "")) continue;
+      printedByMain++;
+      const body = `github:acme/x#${name}`;
+      if (redactDependencyRange(body) !== body) moved.push(body);
+    }
+    expect(rows).toBe(6000);
+    expect(printedByMain).toBeGreaterThan(1500);
+    expect(moved.slice(0, 3)).toEqual([]);
+  });
+
+  it("prints a credential-free URL written as a fragment as a source of its own: unchanged when it holds no token, with the token hidden when it does", () => {
+    expect(redactDependencyRange("https://safe.invalid/repo#https://example.invalid/repo")).toBe("https://safe.invalid/repo#https://example.invalid/repo");
+    expect(redactDependencyRange(`https://safe.invalid/repo#https://example.invalid/dl/${T1}`)).toBe("https://safe.invalid/repo#https://example.invalid/…/redacted");
+    expect(redactDependencyRange(`https://safe.invalid/repo#https://${T2}.example.invalid/repo`)).toBe("https://safe.invalid/repo#https://redacted.example.invalid/repo");
+    for (const body of [`https://safe.invalid/repo#https://example.invalid/dl/${T1}`, "https://safe.invalid/repo#https://example.invalid/repo"]) {
+      const printed = redactDependencyRange(body);
+      expect(redactDependencyRange(printed)).toBe(printed);
+    }
+  });
+
+  // Main's part rule (merge of GitHub pull request 22), frozen: the head may hide more than this, and show less, never the reverse.
+  const REF_ARCHIVE = /(?:\.tar\.gz|\.tar\.bz2|\.tar\.xz|\.tgz|\.tar|\.zip|\.whl|\.jar|\.gem|\.nupkg|\.crate|\.git)$/i;
+  const REF_ROUTES = new Set(["tar.gz", "zip", "tarball", "zipball", "archive", "get", "commit", "commits", "…", "%e2%80%a6"]);
+  const REF_WORDS = [/^[a-z]{1,24}$/, /^[a-z][a-z0-9]{0,15}$/, /^[a-z0-9]{1,8}$/, /^[A-Z][a-z]{1,23}$/, /^[A-Z][a-z0-9]{1,8}$/, /^[A-Z0-9]{2,12}$/, /^v?\d{1,12}$/];
+  const refIsWord = (t: string): boolean => REF_WORDS.some((w) => w.test(t)) && (t.match(/\d/g)?.length ?? 0) <= (/^v?\d+$/.test(t) ? 12 : /^[a-z0-9]{1,8}$/.test(t) ? 8 : 4);
+  const refGrouped = (stem: string): boolean => {
+    const g = stem.split(/[-_]/);
+    return (g.length >= 3 && g.every((x) => /^[0-9a-f]{4,}$/i.test(x)) && /\d/.test(stem)) || (g.length >= 4 && g.every((x) => /^[A-Z0-9]{4,}$/.test(x)));
+  };
+  const refCamel = (word: string): boolean => {
+    if (!/^[A-Za-z]+\d{0,4}$/.test(word)) return false;
+    const letters = word.replace(/\d/g, "");
+    if (letters === letters.toLowerCase() || letters === letters.toUpperCase()) return word.length <= 40;
+    return word.length <= 31 && (letters.match(/[a-z](?=[A-Z])/g)?.length ?? 0) <= 4 && (letters.match(/[A-Z]/g)?.length ?? 0) * 100 <= letters.length * 35;
+  };
+  const refNameShaped = (stem: string, archive: boolean): boolean => {
+    const tokens = stem.split(/[-_.+~@/]/).filter((t) => t !== "");
+    if (tokens.length === 0) return true;
+    if (!/^[A-Za-z0-9._+~@/-]+$/.test(stem) || refGrouped(stem)) return false;
+    if (tokens.length === 1) return (archive && /^[0-9a-f]{7,31}$/i.test(tokens[0]!) && !/^\d{20,}$/.test(tokens[0]!)) || refCamel(tokens[0]!);
+    return tokens.every((t, i) => /^[0-9a-f]{7,64}$/i.test(t) || refIsWord(t) || (i === 0 && refCamel(t)));
+  };
+  const refHidden = (text: string, previous: string): boolean => {
+    if (text.length < 20) return false;
+    const hashContext = REF_ROUTES.has(previous.toLowerCase()) || /^v?\d+(?:\.\d+)*$/.test(previous);
+    if (/^[0-9a-f]{40,64}$/i.test(text)) return !hashContext;
+    const extension = REF_ARCHIVE.exec(text)?.[0] ?? "";
+    const stem = text.slice(0, text.length - extension.length);
+    if (/^[0-9a-f]{32,64}$/i.test(stem) || /^\d{20,}$/.test(stem)) return !(hashContext && extension !== "" && extension.toLowerCase() !== ".git");
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(stem)) return true;
+    return !(text.length <= 128 && refNameShaped(stem, extension !== "" && extension.toLowerCase() !== ".git"));
+  };
+
+  it("never shows more of a hex part than main does, over a grid of lengths, extensions and preceding folders: where main hides it the head hides it whole, where main prints it whole the head prints it whole or as its first 12 characters (43-S1-1)", () => {
+    const next = randomness(4343);
+    const folders = ["get", "commit", "commits", "tar.gz", "zip", "archive", "tarball", "zipball", "dl", "20240101", "123456", "1", "1.2.3", "v1.2.3", "2024.10", "v2", "1.0.0-rc1", "1.0.0-rc.1", "1.0.0-abcdefabcdefabcdef", "1.0.0-x", "1.2.3+1", "1.2.3.4.5", "abc", "…"];
+    const extensions = ["", ".tgz", ".tar.gz", ".zip", ".git"];
+    let rows = 0;
+    const violations: string[] = [];
+    for (const length of [7, 12, 13, 16, 19, 20, 24, 31, 32, 39, 40, 50, 64]) {
+      for (let i = 0; i < 6; i++) {
+        const hex = draw(next, length, HEX);
+        for (const folder of folders) for (const extension of extensions) {
+          const part = `${hex}${extension}`;
+          const body = `https://h.example/dl/${folder}/${part}`;
+          for (const [helper, print] of HELPERS) {
+            rows++;
+            const last = print(body).split("/").at(-1)!;
+            const archive = extension !== "" && extension !== ".git";
+            const shownHex = hex.slice(0, 12);
+            if (refHidden(part, folder)) {
+              if (last !== `redacted${extension}`) violations.push(`${helper} main hides ${folder}/${length}${extension}: ${last.slice(0, 20)}`);
+            } else if (last !== part && last !== `${shownHex}…${extension}` && !(length >= 32 && last === `redacted${extension}`)) {
+              violations.push(`${helper} main prints ${folder}/${length}${extension}: ${last.slice(0, 20)}`);
+            }
+            // A hex of 12 characters or fewer, or the archive of one, is never changed; the shortened form is never longer than the part.
+            if (last.length > part.length) violations.push(`${helper} longer ${folder}/${length}${extension}`);
+            if (length <= 12 && !archive && last !== part) violations.push(`${helper} short hex changed ${folder}/${length}${extension}`);
+          }
+        }
+      }
+    }
+    expect(rows).toBeGreaterThan(20_000);
+    expect(violations.slice(0, 5)).toEqual([]);
+  });
+
+  it("hides a 32-character key after a route word, a 40 or 64 character hex value after a pre-release folder with free text, and after a pre-release folder, as main did (43-S1-1)", () => {
+    const hex32 = SHA.slice(0, 32);
+    for (const route of ["get", "commit", "commits", "archive", "1.2.3", "2024.10"]) expect(lockfileSourceForReport(`https://reg.example/dl/${route}/${hex32}`), route).toBe("https://reg.example/…/redacted");
+    for (const route of ["get", "commit", "commits", "archive"]) expect(lockfileSourceForReport(`https://reg.example/dl/${route}/${SHA.slice(0, 24)}`), route).toBe("https://reg.example/…/redacted");
+    for (const folder of ["1.0.0-abcdefabcdefabcdef", "1.0.0-x", "1.0.0-rc1-extra-words", "1.2.3+abcdef", "1.0.0-rc1", "1.0.0-rc.1", "2.0.0-beta.2", "1.2.3+1"]) {
+      expect(lockfileSourceForReport(`https://reg.example/dl/${folder}/${SHA}`), folder).toBe("https://reg.example/…/redacted");
+      expect(lockfileSourceForReport(`https://reg.example/dl/${folder}/${SHA64}`), folder).toBe("https://reg.example/…/redacted");
+    }
+  });
+
+  it("masks a deep nest of URLs written as fragments in bounded time and without overflowing the stack, and hides what the second level holds (43-S1-2)", () => {
+    const started = Date.now();
+    for (const unit of ["https://a.example/x#", `https://a.example/${T1}#`, "git+https://a.example/x.git#"]) {
+      for (const depth of [2, 3, 50, 2000, 5000]) {
+        const body = `https://safe.invalid/repo#${unit.repeat(depth)}end`;
+        for (const [helper, print] of HELPERS) {
+          const printed = print(body);
+          expect(printed.length, `${helper} ${depth}`).toBeLessThan(body.length + 100);
+          expect(printed.includes(T1), `${helper} ${depth}`).toBe(false);
+          expect(print(printed), `${helper} twice ${depth}`).toBe(printed);
+        }
+      }
+    }
+    expect(redactDependencyRange(`https://safe.invalid/repo#https://a.example/x#${"https://a.example/x#".repeat(2000)}`)).toContain("#redacted");
+    expect(Date.now() - started).toBeLessThan(10_000);
+  });
+
+  it("does not skip the masking of a source when its fragment holds a space (a semver range), in every helper", () => {
+    for (const [, print] of HELPERS) {
+      const printed = print(`github:acme/${T1}#semver:>=1.0.0 <2.0.0`);
+      expect(printed.includes(T1)).toBe(false);
+      expect(print(printed)).toBe(printed);
+    }
+  });
+
+  it("makes the stored range a fixed point: the validator rejects a range that still holds a token fragment or a whole commit, and accepts the printed forms", () => {
+    const example = JSON.parse(readFileSync(new URL("../report-template/findings.atc.json", import.meta.url), "utf8"));
+    const [finding] = checkNonRegistryDependencies([{ manifest: "package.json", name: "fixture", range: `github:acme/x#${T1}` }, { manifest: "package.json", name: "pin", range: `github:acme/x#${SHA}` }]);
+    const edges = finding!.dependencyRangeEvidence!.edges;
+    expect(edges.map((edge) => edge.range).sort()).toEqual([`github:acme/x#${SHORT}`, "github:acme/x#redacted"].sort());
+    expect(validateFindings({ ...example, findings: [finding] }).errors).toEqual([]);
+    for (const range of [`github:acme/x#${T1}`, `github:acme/x#${SHA}`, `github:acme/x#${SHA.slice(0, 13)}`]) {
+      const broken = { ...finding!.dependencyRangeEvidence!, edges: [{ ...edges[0]!, range }] };
+      const result = validateFindings({ ...example, findings: [{ ...finding, dependencyRangeEvidence: broken }] });
+      expect(result.ok, range).toBe(false);
+      expect(result.errors.join("\n"), range).toContain("dependencyRangeEvidence");
+    }
   });
 });

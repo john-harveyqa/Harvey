@@ -39,7 +39,7 @@ const SHAPES = [
   { name: "user-token-pkg", shape: "username-only token", source: "git+https://lettersonlytokenvalue@github.com/acme/user-token-pkg.git#abc1234", canary: "lettersonlytokenvalue", printed: "npm:user-token-pkg@https://github.com/acme/user-token-pkg.git#abc1234" },
   { name: "query-pkg", shape: "query token", source: "https://host.example.com/query-pkg.tgz?token=querytokencanaryvalue", canary: "querytokencanaryvalue", printed: "npm:query-pkg@https://host.example.com/…/query-pkg.tgz" },
   { name: "path-pkg", shape: "token in a path segment", source: "https://npm-proxy.fury.io/pathsegmenttokenvalue/acme/path-pkg/-/path-pkg-1.0.0.tgz", canary: "pathsegmenttokenvalue", printed: "npm:path-pkg@https://npm-proxy.fury.io/…/path-pkg-1.0.0.tgz" },
-  { name: "ssh-pkg", shape: "ssh user", source: "git+ssh://sshusercanaryvalue@github.com/acme/ssh-pkg.git#0123456789abcdef", canary: "sshusercanaryvalue", printed: "npm:ssh-pkg@ssh://github.com/acme/ssh-pkg.git#0123456789abcdef" },
+  { name: "ssh-pkg", shape: "ssh user", source: "git+ssh://sshusercanaryvalue@github.com/acme/ssh-pkg.git#0123456789abcdef", canary: "sshusercanaryvalue", printed: "npm:ssh-pkg@ssh://github.com/acme/ssh-pkg.git#0123456789ab…" },
   { name: "scp-pkg", shape: "scp-like address that does not parse", source: "scpusercanaryvalue@github.com:acme/scp-pkg.git", canary: "scpusercanaryvalue", printed: "npm:scp-pkg@a git source" },
   // GitLab #2708: the token is the kept part of the source (the last path segment, a host label), so it is masked.
   { name: "seg-pkg", shape: "token as the last path segment", source: "https://dl.corp.example/download/Zq8Lm3Xv9Rt2Kp7Wd4Ns6Yh1", canary: "Zq8Lm3Xv9Rt2Kp7Wd4Ns6Yh1", printed: "npm:seg-pkg@https://dl.corp.example/…/redacted" },
@@ -343,7 +343,7 @@ describe("a credential in a lockfile source reaches no delivered output (#2688)"
     { name: "alias-dep", spec: "npm:real@https://deploy:aliascanaryhh@host.example.com/real/-/real-1.0.0.tgz", canary: "aliascanaryhh", printed: "npm:real@https://host.example.com/…/real-1.0.0.tgz" },
     // Curated names, so the curated tables read the same declaration in the same run.
     { name: "undici", spec: "https://deploy:curatedcanaryii@host.example.com/undici/-/undici-5.0.0.tgz", canary: "curatedcanaryii", printed: "https://host.example.com/…/undici-5.0.0.tgz" },
-    { name: "jsonwebtoken", spec: "git+ssh://sshcanaryjj@github.com/auth0/node-jsonwebtoken.git#0123456789abcdef", canary: "sshcanaryjj", printed: "ssh://github.com/auth0/node-jsonwebtoken.git#0123456789abcdef" },
+    { name: "jsonwebtoken", spec: "git+ssh://sshcanaryjj@github.com/auth0/node-jsonwebtoken.git#0123456789abcdef", canary: "sshcanaryjj", printed: "ssh://github.com/auth0/node-jsonwebtoken.git#0123456789ab…" },
   ] as const;
   // Registry ranges and a dist-tag, printed as declared and never sent as a version.
   const RANGES: Record<string, string> = { lodash: ">=1 <2 || >=3", ms: "1.x", chalk: "latest", debug: "~4.3.0", semver: "^7.5.4" };
@@ -419,11 +419,22 @@ describe("a credential in a lockfile source reaches no delivered output (#2688)"
   // GitLab #2708 and #2709: a token that is the last path segment, a host label, a `file:` path segment or a fragment is
   // masked by the one rule of src/sbom.ts, in every row that prints the declaration. A separate manifest, because the
   // DEP-OSVQ-00 list shows twelve items and the shapes above fill it.
+  // Obviously fake values, put together here and never written whole.
+  const FRAGMENT_TOKEN = ["Qm4Rt8", "Wx2Lp6Zk9Vd3", "Bn7Hs5Yc1"].join("");
+  const SEMVER_TOKEN = ["Jd3Fg7", "Kl1Mn5Pq9Rs2", "Tv6Xz8Ab4"].join("");
+  const FRAGMENT_COMMIT = ["4f9c2a7e1b3d", "8a60c5d9e2f1", "7b3a4c5d6e7f", "8091a2b3"].join("").slice(0, 40);
+  const ROUTE_COMMIT = ["c3d5e7f9a1b2", "d4e6f8a0b2c4", "e5f7a9b1c3d5", "f6a8b0c2"].join("").slice(0, 40);
   const TOKEN_SPECS = [
     // `printed` is the lockfile strip's form (the SBOM, the license and metadata rows); `shown` is what SUP-NON-REGISTRY prints.
     { name: "seg-dep", spec: "https://dl.corp.example/download/Zq8Lm3Xv9Rt2Kp7Wd4Ns6Yh1", canary: "Zq8Lm3Xv9Rt2Kp7Wd4Ns6Yh1", printed: "https://dl.corp.example/…/redacted", shown: "https://dl.corp.example/…/redacted" },
     { name: "host-dep", spec: "https://zq8lm3xv9rt2kp7wd4ns6yh1.pkgs.example.com/host-dep/-/host-dep-1.0.0.tgz", canary: "zq8lm3xv9rt2kp7wd4ns6yh1", printed: "https://redacted.pkgs.example.com/…/host-dep-1.0.0.tgz", shown: "https://redacted.pkgs.example.com/…/host-dep-1.0.0.tgz" },
     { name: "file-dep", spec: "file:./vendor/Qw7Er5Ty3Ui1Op9As8Df6Gh4", canary: "Qw7Er5Ty3Ui1Op9As8Df6Gh4", printed: "file:./vendor/redacted", shown: "file:./vendor/redacted" },
+    // GitLab #2789: a token after the hash mark. The strip keeps no tag or branch, so the SBOM form drops it; the range form hides it.
+    { name: "frag-dep", spec: `github:acme/frag-dep#${FRAGMENT_TOKEN}`, canary: FRAGMENT_TOKEN, printed: "github:acme/frag-dep", shown: "github:acme/frag-dep#redacted" },
+    { name: "semver-dep", spec: `github:acme/semver-dep#semver:${SEMVER_TOKEN}`, canary: SEMVER_TOKEN, printed: "github:acme/semver-dep#semver:redacted", shown: "github:acme/semver-dep#semver:redacted" },
+    // GitLab #2773: a commit prints as its first 12 characters and an ellipsis; the canary is what follows them.
+    { name: "hex-dep", spec: `github:acme/hex-dep#${FRAGMENT_COMMIT}`, canary: FRAGMENT_COMMIT.slice(13), printed: `github:acme/hex-dep#${FRAGMENT_COMMIT.slice(0, 12)}…`, shown: `github:acme/hex-dep#${FRAGMENT_COMMIT.slice(0, 12)}…` },
+    { name: "route-dep", spec: `https://codeload.github.com/acme/route-dep/tar.gz/${ROUTE_COMMIT}`, canary: ROUTE_COMMIT.slice(13), printed: `https://codeload.github.com/…/${ROUTE_COMMIT.slice(0, 12)}…`, shown: `https://codeload.github.com/…/${ROUTE_COMMIT.slice(0, 12)}…` },
   ] as const;
   it("#2708 and #2709: a token in a last path segment, host label or file: segment is masked in the rows, the document, the page, the SARIF export, the SBOM and the requests", async () => {
     const declare = (specs: readonly (typeof TOKEN_SPECS)[number][]): string => JSON.stringify({ name: "t", dependencies: { ...Object.fromEntries(specs.map((shape) => [shape.name, shape.spec])), lodash: "^4.17.0" } });

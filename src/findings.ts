@@ -746,6 +746,18 @@ const sourceParts = (value: string): string[] => value.split(SOURCE_PART_SEPARAT
 
 interface StoredChange { stored: string; printed: string; where: string }
 
+const HEX_RUN = /(?<![0-9a-f])[0-9a-f]{13,64}(?![0-9a-f])/gi;
+const shortHexPrefix = (run: string): string => `${run.slice(0, 12)}\u2026`;
+/** The hex runs of the stored values that the printer shows as their 12-character prefix and an ellipsis, in lower case. */
+function shortenedHexRuns(changes: readonly StoredChange[]): Set<string> {
+  const runs = new Set<string>();
+  for (const { stored, printed } of changes) {
+    const shown = printed.toLowerCase();
+    for (const run of stored.match(HEX_RUN) ?? []) if (shown.includes(shortHexPrefix(run).toLowerCase())) runs.add(run.toLowerCase());
+  }
+  return runs;
+}
+
 /**
  * The parts of a stored value the current printer no longer prints: host labels, path segments, userinfo, query and fragment
  * pieces. A part the printed value still holds (a package name in its file name) is not one.
@@ -943,6 +955,11 @@ function reprintStoredDocument(data: Record<string, unknown>): { document: Recor
   // Then every other exact copy of a stored value, in any string of the document.
   const replacer = new ExactReplacer(new Map(changes.map(({ stored, printed }) => [stored, printed])));
   document = mapStrings(document, (text) => replacer.replace(text)) as Record<string, unknown>;
+  // A commit the printer now shortens also stands whole in another row's own wording of the source (the metadata and licence
+  // rows print it without `git+`), which is no exact copy of the stored value. Only a whole run of the same hex is printed as
+  // the prefix; a cut of it, or a longer run holding it, is no copy and is left for the residue check below.
+  const shortened = shortenedHexRuns(changes);
+  if (shortened.size > 0) document = mapStrings(document, (text) => text.replace(HEX_RUN, (run) => (shortened.has(run.toLowerCase()) ? shortHexPrefix(run) : run))) as Record<string, unknown>;
   // A finding whose content changed keeps an origin bound to its content.
   const original = new Map(listsOf(data));
   for (const [name, list] of listsOf(document)) {

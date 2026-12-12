@@ -7,13 +7,14 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { admitStoredFindings, quotedDeclaration, redactDependencyRange, reprintStoredFindings, validateFindings, type AuditContext, type Finding, type FindingsDocument } from "./findings.js";
+import { admitStoredFindings, quotedDeclaration, redactDependencyRange, reprintBaselineFindings, reprintStoredFindings, validateFindings, type AuditContext, type Finding, type FindingsDocument } from "./findings.js";
 import { applyBaseline, diffAgainstBaseline } from "./audit-diff.js";
 import { readBaselinePrior } from "./audit-replay-delivery.js";
 import { intake } from "./fix/pipeline.js";
 import { toSarif } from "./sarif.js";
-import { dependencyRangeEdge } from "./sbom.js";
-import { checkNonRegistryDependencies, type DeclaredDependency } from "./scan/supply-chain.js";
+import { assembleEngagementDocument } from "./audit-report.js";
+import { dependencyRangeEdge, licenseScope } from "./sbom.js";
+import { checkLicenseCompliance, checkNonRegistryDependencies, type DeclaredDependency } from "./scan/supply-chain.js";
 import { admitStoredReport, buildHtml } from "../report-template/render.mjs";
 import { populationSummary, prepareFindings } from "../report-template/dispositions.mjs";
 
@@ -198,6 +199,68 @@ describe("a findings document written before the current source printer (GitLab 
     const origin = (admission.document as FindingsDocument).findings[0]!.origin!;
     expect(origin.contentKey).not.toBe(bound.origin!.contentKey);
     expect(origin.occurrenceKey).toBe(`${origin.contentKey}:1`);
+  });
+
+  // GitLab#2773: a git source pinned to a full commit is stored whole by a document written before the 12-character prefix.
+  it("admits a document that stores a git source pinned to a full commit, printing the 12-character prefix", () => {
+    const commit = "0123456789abcdef0123456789abcdef01234567";
+    const doc = documentOf(nonRegistry([direct("pinned-pkg", `git+https://example.invalid/acme/pinned-pkg.git#${commit}`)]));
+    expect(JSON.stringify(doc)).toContain(commit);
+    expect(validateFindings(doc).ok).toBe(false);
+    const admission = admitStoredFindings(doc);
+    expect(admission.errors).toEqual([]);
+    expect(admission.changed).toBe(1);
+    const text = JSON.stringify(admission.document);
+    expect(text).not.toContain(commit);
+    expect(text).toContain("#0123456789ab…");
+  });
+
+  // GitLab#2773: the metadata and licence rows print the same commit in their own wording (no `git+`), which is no exact copy of
+  // the stored range. What main wrote then is rebuilt here from today's producers by putting the whole commit back where the
+  // prefix now prints, in every row.
+  const COMMIT = "4f9c2a7e1b3d8a60c5d9e2f17b3a4c5d6e7f8091";
+  const PREFIX = `${COMMIT.slice(0, 12)}…`;
+  const PINNED = `git+ssh://git@github.com/acme/x.git#${COMMIT}`;
+  const LOCKS: Record<string, Record<string, string>> = {
+    "no lockfile": {},
+    "npm v1": { "package-lock.json": JSON.stringify({ name: "t", lockfileVersion: 1, dependencies: { x: { version: PINNED, from: PINNED } } }) },
+    "npm v3": { "package-lock.json": JSON.stringify({ name: "t", lockfileVersion: 3, packages: { "": { name: "t", dependencies: { x: PINNED } }, "node_modules/x": { version: "1.0.0", resolved: PINNED } } }) },
+    "yarn v1": { "yarn.lock": `# yarn lockfile v1\n\n"x@${PINNED}":\n  version "1.0.0"\n  resolved "${PINNED}"\n` },
+    "pnpm": { "pnpm-lock.yaml": `lockfileVersion: '9.0'\n\nimporters:\n  .:\n    dependencies:\n      x:\n        specifier: ${PINNED}\n        version: https://codeload.github.com/acme/x/tar.gz/${COMMIT}\n\npackages:\n\n  x@https://codeload.github.com/acme/x/tar.gz/${COMMIT}:\n    resolution: {tarball: https://codeload.github.com/acme/x/tar.gz/${COMMIT}}\n    version: 1.0.0\n\nsnapshots:\n\n  x@https://codeload.github.com/acme/x/tar.gz/${COMMIT}: {}\n` },
+  };
+  async function commitPinnedDocument(lock: Record<string, string>): Promise<FindingsDocument> {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-pinned-commit-"));
+    try {
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "t", dependencies: { x: PINNED } }));
+      for (const [name, text] of Object.entries(lock)) writeFileSync(join(dir, name), text);
+      const declared: DeclaredDependency = { manifest: "package.json", name: "x", range: PINNED,
+        edge: dependencyRangeEdge({ source: "package.json", format: "package-json", sourceVersion: "unversioned", ownerPath: "package.json", ownerName: "t", name: "x", range: PINNED, section: "dependencies", direct: true }) };
+      const findings = [...checkNonRegistryDependencies([declared]), ...await checkLicenseCompliance(licenseScope(dir), { skipRegistry: true, emitAssessment: true })];
+      const fresh = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, findings, META);
+      return JSON.parse(JSON.stringify(fresh).split(PREFIX).join(COMMIT)) as FindingsDocument;
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+
+  it.each(Object.keys(LOCKS))("admits a stored document of a commit-pinned git dependency (%s) and prints the prefix in every row", async (shape) => {
+    const doc = await commitPinnedDocument(LOCKS[shape]!);
+    expect(JSON.stringify(doc)).toContain(COMMIT);
+    expect(validateFindings(doc).ok).toBe(false);
+    const admission = admitStoredFindings(doc);
+    expect(admission.errors).toEqual([]);
+    const text = JSON.stringify(admission.document);
+    expect(text).not.toContain(COMMIT);
+    expect(text).toContain(PREFIX);
+    expect(validateFindings(admission.document).errors).toEqual([]);
+    const baseline = reprintBaselineFindings(doc.findings);
+    expect(baseline.withheld).toEqual([]);
+    expect(JSON.stringify(baseline.findings)).not.toContain(COMMIT);
+  });
+
+  it.each([["a 30-character cut of the commit", COMMIT.slice(5, 35)], ["the last 20 characters of the commit", COMMIT.slice(20)], ["a longer hex run holding it", `${COMMIT}ab`]])("still refuses %s left in a sibling row", async (_label, leftover) => {
+    const doc = await commitPinnedDocument(LOCKS["no lockfile"]!);
+    const withSibling = { ...doc, findings: [...doc.findings, sibling("SIB-COMMIT", `see ${leftover}`)] };
+    expect(admitStoredFindings(withSibling).errors.some((error) => error.includes("still holds a part"))).toBe(true);
+    expect(reprintBaselineFindings(withSibling.findings).withheld).toContain(withSibling.findings.length - 1);
   });
 });
 
