@@ -231,7 +231,7 @@ for (let i = 0; Date.now() < stop; i++) {
     expect(r.code).toBe(1);
     expect(r.stderr).toContain("review-replay --execute stopped by an error inside the case loop: EISDIR");
     expect(r.stderr).not.toContain("node:fs");
-  }, 60_000);
+  });
 });
 
 describe("review-replay --escapes against GitLab's rate limit (GitLab #2004)", () => {

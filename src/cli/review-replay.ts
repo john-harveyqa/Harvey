@@ -190,7 +190,7 @@ async function execute(c: ReplayCase, work: string, out: string, timeoutMs: numb
   }
 }
 
-/** Remove a directory the reviewer worked in. A child that outlives its group's signal may still be writing, so a non-empty directory is retried; a failure is printed and never thrown, so it cannot replace the error that ended the run (GitLab#2842). */
+/** Remove a directory the reviewer worked in (GitLab#2842): a non-empty one is retried, and a failure is printed and not thrown, so the error that ended the run stays the one reported. */
 function removeTree(path: string): void {
   try { rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch (e) { console.error(`could not remove ${path}: ${e instanceof Error ? e.message : String(e)}`); }
 }
