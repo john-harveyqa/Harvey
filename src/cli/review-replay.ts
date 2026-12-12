@@ -116,14 +116,15 @@ function runReviewer(args: string[], cwd: string, timeoutMs: number, glabConfigD
     let stdout = "", stderr = "", timedOut = false;
     child.stdout.on("data", (chunk: Buffer) => { stdout += chunk; });
     child.stderr.on("data", (chunk: Buffer) => { stderr += chunk; });
-    const end = (signal: NodeJS.Signals): void => { if (child.pid) signalOwnedGroup(child.pid, signal).catch(() => undefined); };
+    const end = (signal: NodeJS.Signals): Promise<unknown> => (child.pid ? signalOwnedGroup(child.pid, signal).catch(() => undefined) : Promise.resolve());
     const timer = setTimeout(() => { timedOut = true; end("SIGTERM"); setTimeout(() => end("SIGKILL"), 10_000).unref(); }, timeoutMs);
     const forward = (signal: NodeJS.Signals) => (): void => { stopRequested = true; end(signal); setTimeout(() => end("SIGKILL"), 10_000).unref(); };
     const handlers = (["SIGINT", "SIGTERM", "SIGHUP"] as const).map((s) => [s, forward(s)] as const);
     for (const [s, h] of handlers) process.on(s, h);
-    const settle = (): void => { clearTimeout(timer); for (const [s, h] of handlers) process.off(s, h); end("SIGKILL"); };
-    child.once("error", (e) => { settle(); fail(e); });
-    child.once("close", (status) => { settle(); done({ stdout, stderr, status, timedOut }); });
+    const settle = (): Promise<unknown> => { clearTimeout(timer); for (const [s, h] of handlers) process.off(s, h); return end("SIGKILL"); };
+    child.once("error", (e) => { void settle(); fail(e); });
+    // The group is signalled before the caller removes the directory the reviewer worked in (GitLab#2842).
+    child.once("close", (status) => { void settle().then(() => done({ stdout, stderr, status, timedOut })); });
   });
 }
 
@@ -185,8 +186,13 @@ async function execute(c: ReplayCase, work: string, out: string, timeoutMs: numb
     return { score: { id: c.id, reviewer: c.reviewer, kind: c.kind, outcome: "error", matched: [], knownOther: [], falseReports: [], cited: citations(c, profiles), gitlabReads: [], note: e instanceof Error ? e.message : String(e) }, cost: null };
   } finally {
     if (added) { try { git(["worktree", "remove", "--force", checkout], ROOT); } catch (e) { console.error(`could not remove worktree ${checkout}: ${String(e)}`); } }
-    rmSync(dir, { recursive: true, force: true });
+    removeTree(dir);
   }
+}
+
+/** Remove a directory the reviewer worked in. A child that outlives its group's signal may still be writing, so a non-empty directory is retried; a failure is printed and never thrown, so it cannot replace the error that ended the run (GitLab#2842). */
+function removeTree(path: string): void {
+  try { rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch (e) { console.error(`could not remove ${path}: ${e instanceof Error ? e.message : String(e)}`); }
 }
 
 const originOf = (t: { mr: number | null; pr: number | null }): string => (t.mr === null ? `PR #${t.pr}` : `!${t.mr}`);
@@ -246,6 +252,7 @@ if (process.argv.includes("--execute")) {
   chmodSync(out, 0o700);
   const work = mkdtempSync(join(tmpdir(), "harvey-review-replay-"));
   const rows: { score: CaseScore; cost: ReturnType<typeof runCost> | null }[] = [];
+  let failure: unknown;
   try {
     for (const c of selected) {
       if (stopRequested) { console.error(`stopped by a signal before ${c.id}; no further case runs`); break; }
@@ -254,7 +261,8 @@ if (process.argv.includes("--execute")) {
       writeScore(join(out, `${stem(c)}.score.json`), row);
       rows.push(row);
     }
-  } finally { rmSync(work, { recursive: true, force: true }); }
+  } catch (e) { failure = e; } finally { removeTree(work); }
+  if (failure !== undefined) { console.error(`review-replay --execute stopped by an error inside the case loop: ${failure instanceof Error ? failure.message : String(failure)}`); process.exit(1); }
   writeScore(join(out, "summary.json"), rows);
   printScores(rows);
   console.log(`transcripts and scores: ${out}`);

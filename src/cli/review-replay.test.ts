@@ -47,9 +47,9 @@ chmodSync(join(bin, "glab"), 0o755);
 // launch guard allows (so the CLI itself starts), and the nested-session marker.
 const PLANTED = { HARVEY_ENGAGEMENT_TOKEN: "planted-harvey", GITLAB_TOKEN: "planted-gitlab", GLAB_TOKEN: "planted-glab", NODE_OPTIONS: "--max-old-space-size=3072", CLAUDECODE: "1", ANTHROPIC_API_KEY: "sk-ant-replaytest-0123456789abcdefghijkl", ANTHROPIC_CUSTOM_HEADERS: MULTILINE_HEADERS };
 
-function run(args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
+function run(args: string[], binDir = bin): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((done) => {
-    execFile(process.execPath, ["--import", "tsx", join(REPO_ROOT, "src/cli/review-replay.ts"), ...args], { cwd: REPO_ROOT, encoding: "utf8", env: { ...process.env, ...PLANTED, PATH: `${bin}:${process.env.PATH ?? ""}` } }, (error, stdout, stderr) => {
+    execFile(process.execPath, ["--import", "tsx", join(REPO_ROOT, "src/cli/review-replay.ts"), ...args], { cwd: REPO_ROOT, encoding: "utf8", env: { ...process.env, ...PLANTED, PATH: `${binDir}:${process.env.PATH ?? ""}` } }, (error, stdout, stderr) => {
       done({ code: error ? (typeof error.code === "number" ? error.code : null) : 0, stdout, stderr });
     });
   });
@@ -194,6 +194,44 @@ describe("review-replay --execute (the shipping spawn)", () => {
     expect(r.code).toBe(2);
     expect(r.stderr).toContain("not recorded as clean for the acceptance reviewer");
   });
+});
+
+// GitLab #2842: a run died on its first case with the work-directory cleanup's ENOTEMPTY, which replaced the error that had stopped the loop. The
+// fake reviewer starts a writer in its own process group (so the group's SIGKILL does not reach it) that keeps adding entries under the work
+// directory, and the score file's path is a directory, so saving the first case's score throws inside the case loop.
+describe("review-replay --execute when the case loop fails while a child still writes under the work directory (GitLab #2842)", () => {
+  const stray = join(scratch, "stray");
+  const strayBin = join(stray, "bin");
+  const pidFile = join(stray, "writer.pid");
+  const workFile = join(stray, "work.txt");
+  const writer = join(stray, "writer.cjs");
+  afterAll(() => {
+    // Only the writer this test started is signalled, by the pid it recorded.
+    try { process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL"); } catch { /* already gone */ }
+    try { rmSync(readFileSync(workFile, "utf8"), { recursive: true, force: true }); } catch { /* not recorded */ }
+  });
+
+  it("prints the error that stopped the loop, exits 1, and does not let the cleanup's error replace it", async () => {
+    mkdirSync(strayBin, { recursive: true });
+    writeFileSync(writer, `const fs = require("node:fs"), path = require("node:path");
+const work = path.resolve(process.argv[2], "..", "..");
+fs.writeFileSync(${JSON.stringify(workFile)}, work);
+fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+const stop = Date.now() + 20000;
+for (let i = 0; Date.now() < stop; i++) {
+  try { fs.mkdirSync(path.join(work, "late-" + i)); fs.writeFileSync(path.join(work, "late-" + i, "f"), "x"); } catch { /* the work directory is gone */ }
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
+}
+`);
+    writeFileSync(join(strayBin, "claude"), `#!/bin/sh\n"${process.execPath}" -e 'const { spawn } = require("node:child_process"); spawn(process.execPath, [process.argv[1], process.cwd()], { detached: true, stdio: "ignore" }).unref()' "${writer}"\nwhile [ ! -s "${workFile}" ]; do sleep 0.05; done\ncat "${answer}"\n`);
+    chmodSync(join(strayBin, "claude"), 0o755);
+    const failOut = join(stray, "out");
+    mkdirSync(join(failOut, "neg-1560-eperm-cleanup.score.json"), { recursive: true });
+    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", failOut, "--timeout-min", "1"], strayBin);
+    expect(r.code).toBe(1);
+    expect(r.stderr).toContain("review-replay --execute stopped by an error inside the case loop: EISDIR");
+    expect(r.stderr).not.toContain("node:fs");
+  }, 60_000);
 });
 
 describe("review-replay --escapes against GitLab's rate limit (GitLab #2004)", () => {
