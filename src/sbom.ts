@@ -195,6 +195,8 @@ function nameShaped(stem: string, archive: boolean): boolean {
 const HUMPED = /^(?:[a-z]{2,}|[A-Z][a-z]{1,})(?:(?:[A-Z][a-z]{2,}|(?:Of|To|In|On|As|Or|By|At|Is|It)(?![a-z])){1,4})[A-Z]?\d{0,4}$/;
 function nameShapedByPart(stem: string, archive: boolean): boolean {
   if (!/^[A-Za-z0-9._+~@/-]+$/.test(stem) || groupedKey(stem)) return false;
+  // A stem of one word, whatever its slashes, is left to the whole-name rule.
+  if (stem.split(/[-_.+~@/]/).filter((token) => token !== "").length < 2) return false;
   return stem.split("/").every((part, index) => {
     if (part === "") return true;
     if (index === 0) return nameShaped(part, archive);

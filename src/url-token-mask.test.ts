@@ -553,6 +553,10 @@ describe("GitLab#2773 (a long hex value prints as its first 12 characters) and G
 
   it("hides a mixed-case non-word after a slash that the whole-name rule also hides, so the allowance for camel case words after a slash cannot be widened to any camel case shape (43-R4-2)", () => {
     expect(redactDependencyRange("github:acme/x#feature/xKqzvbnmwrtpLsdfghjkQwer")).toBe("github:acme/x#redacted");
+    // A stem whose first part holds no word is a one-word stem, judged by the whole-name rule: a long hex value after it is hidden (43-S6-1).
+    for (const hex of ["9f86d081884c7d659a2feaa0c55ad015a3bf4f1b", "9f86d081884c7d659a2feaa0c55ad015", "9F86D081884C7D659A2FEAA0C55AD015A3BF4F1B"]) {
+      for (const lead of ["/", "-/", "./", "//", "path:/"]) expect(redactDependencyRange(`github:acme/x#${lead}${hex}`), `${lead}${hex}`).toBe(lead === "path:/" ? "github:acme/x#path:redacted" : "github:acme/x#redacted");
+    }
     for (const name of ["feature/xQwtrZkpLmvbHtrqw-", "feature/-xQwtrZkpLmvbHtrqw", "feature/xQwtrZkpLmvbHtrqw.", "feature/xQwtrZkpLmvbHtrqw@", "feature/ukRIZvashzKohwzwWC+"]) expect(redactDependencyRange(`github:acme/x#${name}`), name).toBe("github:acme/x#redacted");
     const next = randomness(4344);
     const lower = "abcdefghijklmnopqrstuvwxyz";
