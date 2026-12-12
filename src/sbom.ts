@@ -191,6 +191,21 @@ function nameShaped(stem: string, archive: boolean): boolean {
   return tokens.every((token, index) => /^[0-9a-f]{7,64}$/i.test(token) || isNameWord(token) || (index === 0 && camelName(token)));
 }
 
+// A fragment is a branch or tag name, and a branch name is written as `topic/camelCaseWords` (GitLab#2789). The part before the first slash is judged as main judges a name. A part after a slash is a name of its own: a word of it may be in camel case only when it is built of words (humps of a capital and a lower case run of three or more letters, or a short word such as Of), which a random token is not. Never used for a path segment or a host label, whose rule stays as it was.
+const HUMPED = /^(?:[a-z]{2,}|[A-Z][a-z]{1,})(?:(?:[A-Z][a-z]{2,}|(?:Of|To|In|On|As|Or|By|At|Is|It)(?![a-z])){1,4})[A-Z]?\d{0,4}$/;
+function nameShapedByPart(stem: string, archive: boolean): boolean {
+  if (!/^[A-Za-z0-9._+~@/-]+$/.test(stem) || groupedKey(stem)) return false;
+  return stem.split("/").every((part, index) => {
+    if (part === "") return true;
+    if (index === 0) return nameShaped(part, archive);
+    const tokens = part.split(/[-_.+~@]/).filter((token) => token !== "");
+    const humped = (token: string): boolean => camelName(token) && HUMPED.test(token);
+    // A part of one word: a word of one case or a name of words as before, never a mixed case word that is no hump of words.
+    if (tokens.length === 1) return humped(part) || (nameShaped(part, archive) && (!camelName(part) || /^(?:[a-z]+|[A-Z]+)\d{0,4}$/.test(part)));
+    return tokens.every((token) => /^[0-9a-f]{7,64}$/i.test(token) || isNameWord(token) || humped(token));
+  });
+}
+
 // A name written in camel case: letters and at most four trailing digits, one case up to 40 characters, mixed case up to 31 with at most four lower-to-upper changes and at most 35 per cent capitals.
 function camelName(word: string): boolean {
   if (!/^[A-Za-z]+\d{0,4}$/.test(word)) return false;
@@ -202,7 +217,7 @@ function camelName(word: string): boolean {
 type SegmentVerdict = "print" | "mask" | "short";
 
 // Main's rule (GitLab#2708, #2709), kept whole: is the part hidden? `local` is a path on the client's own disk (`file:`, `link:`): an archive named by its commit there is a vendored copy, not a credential.
-function mainSegmentTokenLike(part: string, previous: string, local = false): boolean {
+function mainSegmentTokenLike(part: string, previous: string, local = false, fragment = false): boolean {
   const text = percentDecoded(part);
   if (text.length < 20) return false;
   const route = percentDecoded(previous).toLowerCase();
@@ -212,7 +227,8 @@ function mainSegmentTokenLike(part: string, previous: string, local = false): bo
   const stem = text.slice(0, text.length - extension.length);
   if (/^[0-9a-f]{32,64}$/i.test(stem) || /^\d{20,}$/.test(stem)) return !((hashContext || local) && extension !== "" && extension.toLowerCase() !== ".git");
   if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(stem)) return true;
-  return !(text.length <= MAX_NAME_CHARS && nameShaped(stem, extension !== "" && extension.toLowerCase() !== ".git"));
+  const archiveName = extension !== "" && extension.toLowerCase() !== ".git";
+  return !(text.length <= MAX_NAME_CHARS && (fragment ? nameShapedByPart(stem, archiveName) : nameShaped(stem, archiveName)));
 }
 
 /**
@@ -277,7 +293,7 @@ function fragmentPiece(written: string, nested: boolean): string {
   if (/^[0-9a-f]{13,}$/i.test(value)) return `${label}${shortHex(value)}`;
   const tokenLike = value.split("||").some((range) => {
     const core = range.replace(/^[\^~<>=]+/, "");
-    return /^[0-9a-f]{13,}$/i.test(core) ? true : !SHORT_HEX.test(core) && mainSegmentTokenLike(core, "");
+    return /^[0-9a-f]{13,}$/i.test(core) ? true : !SHORT_HEX.test(core) && mainSegmentTokenLike(core, "", false, true);
   });
   return tokenLike ? `${label}${TOKEN_MASK}` : piece;
 }

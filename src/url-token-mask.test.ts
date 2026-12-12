@@ -508,7 +508,7 @@ describe("GitLab#2773 (a long hex value prints as its first 12 characters) and G
         for (let i = 0; i < 60; i++) {
           const token = draw(next, length, alphabet);
           if (/^[0-9a-f]+$/i.test(token)) continue;
-          for (const body of [...OWNER_REPOS.map((repo) => `${repo}#${token}`), `github:acme/x#semver:${token}`, `acme/lib#semver:^${token}`, `https://h.example/a/b.git#${token}`]) {
+          for (const body of [...OWNER_REPOS.map((repo) => `${repo}#${token}`), `github:acme/x#semver:${token}`, `acme/lib#semver:^${token}`, `https://h.example/a/b.git#${token}`, `github:acme/x#feature/${token}`, `acme/lib#fix/team/${token}`, `https://h.example/a/b.git#users/jdoe/${token}`]) {
             for (const [helper, print] of HELPERS) {
               rows++;
               const printed = print(body);
@@ -532,7 +532,10 @@ describe("GitLab#2773 (a long hex value prints as its first 12 characters) and G
       "feature/long-descriptive-branch-name-here", "feature/add-multi-tenant-support", "bugfix/JIRA-1234-fix-null-pointer-exception", "dependabot/npm_and_yarn/lodash-4.17.21", "dependabot/npm_and_yarn/types/node-20.1.0", "dependabot/npm_and_yarn/@types/node-20.1.0",
       "renovate/major-typescript-monorepo", "release-candidate-2024.10.15.rc1", "hotfix/urgent-security-patch-2024", "users/jdoe/experimental-branch-for-testing", "v4.17.11", "4.17.11", "semver:^1.2.0", "semver:~4.17.0", "semver:^1.2.3||^2.0.0", "release/v1.2.x", "v1.x", "1.x",
       "node-20-support", "greenkeeper/webpack-5.0.0", "snyk-fix-4a5b6c7d", "refs/tags/v1.2.3", "tags/v1.2.3", "heads/main", "feature/PROJ-12345-implement-the-thing", "fix/memory-leak-in-event-emitter-handler", "chore/bump-eslint-plugin-react-hooks-to-5",
-      "lts/gallium", "v3.0.0-alpha.12", "pre-release", "ReleaseCandidate", "Release-1.0", "v0.0.0-20241015123456", "feature/ABC-1/some-description", "user/name/feature_branch_with_underscores_long", "backport-1234-to-release-1.x", "gh-pages", "wip/refactor-the-authentication-middleware"];
+      "lts/gallium", "v3.0.0-alpha.12", "pre-release", "ReleaseCandidate", "Release-1.0", "v0.0.0-20241015123456", "feature/ABC-1/some-description", "user/name/feature_branch_with_underscores_long", "backport-1234-to-release-1.x", "gh-pages", "wip/refactor-the-authentication-middleware",
+      // A camel case word after a slash or a hyphen (GitLab#2789): a branch name main printed whole.
+      "feature/addMultiTenantSupport", "feature/fixLoginRedirectBug", "fix/handleNullPointerException", "bugfix/updateDependencyVersions", "users/jdoe/refactorAuthMiddleware", "feature/supportReact19", "renovate/eslintPluginReactHooks", "feature/JIRA-12345-AddNewFeatureFlag", "feat/newDashboardLayoutV2", "topic/improvePerformanceOfQueries",
+      "feature/addUserProfilePage", "fix/resolveMergeConflicts", "hotfix/patchSecurityVulnerability", "chore/bumpTypescriptVersion", "feature/PROJ-42-implementDarkMode", "fix/PROJ-7-handleEmptyResponse", "release/prepareVersionTwo", "users/asmith/tryNewCacheLayer", "feature/migrateToPostgres16", "docs/updateReadmeInstructions", "refactor/extractSharedUtilities", "bugfix/JIRA-1234-FixNullPointerException"];
     expect(names.length).toBeGreaterThanOrEqual(50);
     const hidden: string[] = [];
     for (const name of names) {
