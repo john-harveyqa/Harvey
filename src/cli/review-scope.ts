@@ -39,8 +39,9 @@ import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 //     the reviews and the operator's sign-off (GitLab #2833; `ratedAnswer`); otherwise it exits 1 naming the files and
 //     the difference. Not compared: the
 //     launcher, package.json, the lockfile and node_modules (the packages it imports and tsx itself), the .pnpmfile.mjs
-//     guard, and the Node binary. Run it from a clean checkout of main at the MR's base and name the MR's checkout with
-//     --repo. `ruleCode` reports which checkout's rule code answered; the code that ran writes it, so it is
+//     guard, and the Node binary. Run it from a clean checkout of main, at the MR's base or ahead of it on main's
+//     first-parent history, and name the MR's checkout with --repo. `ruleCode` reports which checkout's rule code
+//     answered, and whether the base's rule set was applied beside it; the code that ran writes it, so it is
 //     not proof of where the tool ran. Started from the MR's own checkout, a tsconfig `paths` entry there that hands an
 //     import to the MR's own file runs that file before any of these checks, so that run's answer, refusal or not, proves nothing.
 //
