@@ -62,4 +62,4 @@ You file nothing. For each defect you want tracked, give the supervisor a propos
 
 ## Efficiency
 
-Run probes on single functions, never a test: no vitest, `pnpm verify` or `pnpm test:file` on this Mac (GitLab #2721). Keep at most one probe process running at a time. Never end your turn waiting on anything. Nobody resumes you.
+Prefer probes on single functions. Run a test locally only where it adds value to the review (a changed test file, reproducing a hosted failure, a failing-direction check), one test process at a time, as `taskpolicy -b pnpm test:file <file>`; read the PR's hosted `verify` rather than re-running the full suite, `pnpm verify` or `pnpm verify:changed`, and run no mutation run (GitLab #2721; operator ruling 2026-12-11). Keep at most one probe or test process running at a time. Never end your turn waiting on anything. Nobody resumes you.
