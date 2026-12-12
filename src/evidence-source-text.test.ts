@@ -1138,8 +1138,8 @@ function entryPoint(row: string): string {
 // 63-R1-1: a reason that names a GitLab issue makes its row that issue's work (above REASONS), so it is given only to
 // rows whose entry carries the value the issue is about, and to the bare rows of a route that names no entry. These are
 // the entry points each such reason was given to when it was chosen. A row with one of these reasons and any other
-// entry point fails, so a regenerated or hand-edited list cannot hand an issue's reason to a route it does not
-// describe. Giving a reason to a new entry point is an edit here, made after reading what that entry carries.
+// entry point fails: a regenerated or hand-edited list that hands an issue's reason to a route it does not describe
+// is caught here. Giving a reason to a new entry point is an edit here, made after reading what that entry carries.
 const ISSUE_REASON_ENTRIES: Partial<Record<Reason, readonly string[]>> = {
   keyParts: [""],
   pnpmVersion: [
