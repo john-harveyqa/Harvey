@@ -59,18 +59,60 @@ const standsAsWritten = (match: RegExpMatchArray): boolean =>
 // to the ASCII letter they pass for, so that a swapped letter does not part a hidden value from the name.
 const LOOKALIKES: Record<string, string> = { "\u0430": "a", "\u0435": "e", "\u043e": "o", "\u0440": "p", "\u0441": "c", "\u0445": "x", "\u0443": "y", "\u0456": "i", "\u0455": "s", "\u0458": "j", "\u0131": "i", "\u03bf": "o", "\u03b1": "a" };
 const fold = (text: string): string =>
-  text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[\u0131\u03b1\u03bf\u0430\u0435\u043e\u0440\u0441\u0445\u0443\u0456\u0455\u0458]/g, (c) => LOOKALIKES[c]!).replace(/[^a-z0-9]/g, "");
+  text.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[\u0131\u03b1\u03bf\u0430\u0435\u043e\u0440\u0441\u0445\u0443\u0456\u0455\u0458]/g, (c) => LOOKALIKES[c]!).replace(/[01345]/g, (c) => LEET[c]!).replace(/[^a-z0-9]/g, "");
 /** What the whole-file redaction hid: the folded runs, and whether some line with hidden text could not be placed in its raw line. */
 interface Hidden {
   runs: string[];
   unplaced: boolean;
+  verdicts?: Map<string, boolean>;
 }
-// A hidden run that shares a stretch of at least max(4, half the name) with the folded name spells the name, whatever else
-// the redactor hid around it (a URL's user part, a query parameter's name, a prefix) and however a letter was swapped.
+// Digits that stand in for a letter (leet) are read as that letter, in the name and in what was hidden alike.
+const LEET: Record<string, string> = { "0": "o", "1": "i", "3": "e", "4": "a", "5": "s" };
+// Within two edits (a letter dropped, added or swapped) of `name`: read with a band of two, so a pair costs at most 5 cells a row.
+const withinTwoEdits = (a: string, b: string): boolean => {
+  if (Math.abs(a.length - b.length) > 2) return false;
+  let previous = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const row = [i];
+    let least = i;
+    for (let j = 1; j <= b.length; j++) {
+      row[j] = Math.min(previous[j]! + 1, row[j - 1]! + 1, previous[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
+      least = Math.min(least, row[j]!);
+    }
+    if (least > 2) return false;
+    previous = row;
+  }
+  return previous[b.length]! <= 2;
+};
+// A hidden run spells the name when it is a piece of it (3 or more characters) or holds it; shares a stretch of at least
+// max(4, min(8, (n-1)/2)) with it, whatever else the redactor hid around it (a URL's user part, a query parameter's name,
+// a prefix); or holds a stretch of about its length within two edits of it. A name with two edits has one of its three
+// parts whole, so only the places where a part occurs are measured.
 const overlapsName = (key: string, run: string): boolean => {
-  const length = Math.max(4, Math.ceil(key.length / 2));
+  if ((run.length >= 3 && key.includes(run)) || run.includes(key)) return true;
+  const length = Math.max(4, Math.min(8, Math.floor((key.length - 1) / 2)));
   for (let at = 0; at + length <= key.length; at++) if (run.includes(key.slice(at, at + length))) return true;
+  const third = Math.max(2, Math.floor(key.length / 3));
+  for (const start of [0, third, 2 * third]) {
+    const part = key.slice(start, start + third);
+    for (let found = run.indexOf(part); found >= 0; found = run.indexOf(part, found + 1)) {
+      for (let from = found - start - 2; from <= found - start + 2; from++) {
+        for (let size = key.length - 2; size <= key.length + 2; size++) {
+          if (from >= 0 && from + size <= run.length && withinTwoEdits(run.slice(from, from + size), key)) return true;
+        }
+      }
+    }
+  }
   return false;
+};
+const spelledByHidden = (key: string, hidden: Hidden): boolean => {
+  hidden.verdicts ??= new Map();
+  let verdict = hidden.verdicts.get(key);
+  if (verdict === undefined) {
+    verdict = hidden.runs.some((run) => overlapsName(key, run));
+    hidden.verdicts.set(key, verdict);
+  }
+  return verdict;
 };
 // How often each folded name is written as a reference in `context`, read once per context.
 const referencesRead: { context?: string; counts?: Map<string, number>; tokens?: Set<string>; folded?: string } = {};
@@ -83,7 +125,7 @@ const referencesRead: { context?: string; counts?: Map<string, number>; tokens?:
 // its raw line, nothing in the file is shown.
 function nameIsFree(name: string, context: string, hidden: Hidden): boolean {
   const key = fold(name);
-  if (hidden.unplaced || hidden.runs.some((run) => overlapsName(key, run))) return false;
+  if (hidden.unplaced || spelledByHidden(key, hidden)) return false;
   if (referencesRead.context !== context || referencesRead.counts === undefined) {
     const counts = new Map<string, number>();
     for (const match of context.matchAll(REFERENCE)) counts.set(fold(nameOf(match)), (counts.get(fold(nameOf(match))) ?? 0) + 1);

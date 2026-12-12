@@ -362,3 +362,55 @@ describe("a hidden region wider than the value, an unplaced line and a swapped l
     expect(head[2]).toBe(`${NAME}: env(${NAME})`);
   });
 });
+
+describe("a long name's fragment, a middle swap, two swaps and leet digits still block a reference (GitLab #2854, review round 2)", () => {
+  const holds = (body: string): void => {
+    const head = redactedLines(body)!;
+    const main = mainRedact(body).split("\n");
+    expect(head.length).toBe(main.length);
+    head.forEach((line, i) => expect(shownInside(line, main[i]!), `line ${i + 1} shows what main hides: ${line}`).toBe(true));
+    snippetFor(head, 1)!.lines.forEach((line, i) => expect(shownInside(line, main[i]!), `clipped line ${i + 1} shows what main hides: ${line}`).toBe(true));
+  };
+  const both = (name: string, value: string): void => {
+    const refs = [`token = env(${name})`, `api_key: env(${name}),`];
+    for (const hiddenLine of [`password = ${value}`, `secret: '${value}'`]) {
+      for (const ref of refs) {
+        for (const order of [[hiddenLine, ref], [ref, hiddenLine]]) {
+          it(`hides what main hides in ${JSON.stringify(order)}`, () => holds(order.join("\n")));
+        }
+      }
+    }
+  };
+  const mixed = (text: string): string => [...text].map((c, i) => (i % 2 === 0 ? c.toUpperCase() : c)).join("");
+
+  // A 28-letter name: fragments of 8, 11 and 13 letters, lowercase, mixed case and separated.
+  const LONG = "GOOGLE_APPLICATION_" + "CREDENTIALS";
+  const longFolded = LONG.replaceAll("_", "").toLowerCase();
+  for (const size of [8, 11, 13]) {
+    const fragment = longFolded.slice(0, size);
+    both(LONG, fragment);
+    both(LONG, mixed(fragment));
+    both(LONG, LONG.toLowerCase().replaceAll("_", "-").slice(0, size + 1));
+    both(LONG, longFolded.slice(-size));
+  }
+  const AZURE = "AZURE_STORAGE_ACCOUNT_ACCESS_" + "KEY";
+  both(AZURE, AZURE.toLowerCase().replaceAll("_", "").slice(5, 17));
+
+  // A 15-letter name with its middle letter swapped: an ASCII letter, and look-alikes the fold does not map.
+  const MIDDLE = "STRIPE_SECRET_" + "KEY";
+  const middleFolded = MIDDLE.replaceAll("_", "").toLowerCase();
+  for (const swap of ["x", "ɩ", "ӏ"]) {
+    const value = middleFolded.slice(0, 7) + swap + middleFolded.slice(8);
+    both(MIDDLE, value);
+    both(MIDDLE, `${middleFolded.slice(0, 6)}-${middleFolded.slice(6, 7)}${swap}${middleFolded.slice(8)}`);
+  }
+
+  // The 14-letter name with two swaps, and with digits for letters.
+  const NAME = "SENDGRID_API_" + "KEY";
+  both(NAME, "sexdgridapxkey");
+  both(NAME, "sendgrqdapqkey");
+  both(NAME, "s3ndgr1dap1key");
+  both(NAME, "S3NDGR1D_4P1_K3Y");
+  both(NAME, "s3ndgridapikey");
+  both(NAME, "sendgrid4pikey");
+});
