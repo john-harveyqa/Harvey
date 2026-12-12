@@ -36,9 +36,9 @@ function clipAs(text: string, restore: boolean): string {
   return bounded(restore ? showReferences(redacted, raw) : redacted);
 }
 
-// GitLab #2767: a reference to a credential, not a credential: `env(NAME)` (quoted or not) and an angle-bracket placeholder
-// (`<YOUR_PRIVATE_KEY>`), read narrowly so that no credential is shown. The name is two or more words of capitals joined
-// by `_` (by `_` or `-` in a placeholder); a word is letters only, or at most 3 characters starting with a letter that may
+// GitLab #2767: a reference to a credential, not a credential: `env(NAME)` (quoted or not), read narrowly so that no
+// credential is shown. An angle-bracket placeholder is not restored: it stays hidden as the redactor leaves it (GitLab
+// #2851). The name is two or more words of capitals joined by `_`; a word is letters only, or at most 3 characters starting with a letter that may
 // hold digits (`S3`); and at least one word is one of REFERENCE_WORDS. A run of random capitals and digits, however it is
 // chunked, is none of these. Even then it is put back only where
 // - the redactor, run on the name and on the whole reference alone, leaves them as written;
@@ -50,8 +50,8 @@ function clipAs(text: string, restore: boolean): string {
 // combination of the first REFERENCE_LIMIT is tried; more are left hidden.
 const REFERENCE_WORDS = new Set(["KEY", "KEYS", "SECRET", "TOKEN", "PASSWORD", "PASS", "PWD", "AUTH", "API", "ACCESS", "CREDENTIAL", "CREDENTIALS", "PRIVATE", "CLIENT", "ID"]);
 const NAME_WORD = String.raw`(?:[A-Z]+|[A-Z][A-Z0-9]{1,2})`;
-const REFERENCE = new RegExp(String.raw`(?<=^|[\s"'\`=:(,])((?:env\((["']?)(${NAME_WORD}(?:_${NAME_WORD})+)\2\)|<(${NAME_WORD}(?:[_-]${NAME_WORD})+)>))([,;)\]}]{0,3})`, "g");
-const nameOf = (match: RegExpMatchArray): string => (match[3] ?? match[4])!;
+const REFERENCE = new RegExp(String.raw`(?<=^|[\s"'\`=:(,])(env\((["']?)(${NAME_WORD}(?:_${NAME_WORD})+)\2\))([,;)\]}]{0,3})`, "g");
+const nameOf = (match: RegExpMatchArray): string => match[3]!;
 const standsAsWritten = (match: RegExpMatchArray): boolean =>
   nameOf(match).split(/[_-]/).some((word) => REFERENCE_WORDS.has(word)) && redactSecrets(match[1]!) === match[1] && redactSecrets(nameOf(match)) === nameOf(match);
 // How often each name is written as a reference in `context`, read once per context.
@@ -76,7 +76,7 @@ function nameIsFree(name: string, context: string): boolean {
   const folded = context.toLowerCase();
   let occurrences = 0;
   for (let at = folded.indexOf(lower); at >= 0; at = folded.indexOf(lower, at + 1)) occurrences++;
-  const self = new RegExp(String.raw`(?<![\w-])${name}[ \t]*[:=][ \t]*["']?(?:env\((["']?)${name}\1\)|<${name}>)`, "gi");
+  const self = new RegExp(String.raw`(?<![\w-])${name}[ \t]*[:=][ \t]*["']?env\((["']?)${name}\1\)`, "gi");
   return occurrences === (referencesRead.counts.get(name) ?? 0) + [...context.matchAll(self)].length;
 }
 const REFERENCE_LIMIT = 6;

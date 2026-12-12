@@ -38,6 +38,10 @@ const REFERENCES: [string, string][] = [
   [`const key = { api_key: env(STRIPE_API_KEY) }`, `env(STRIPE_API_KEY)`],
   [`password: env(DB_PASSWORD),`, `env(DB_PASSWORD)`],
   [`secret_token = env(WEBHOOK_SECRET_TOKEN)`, `env(WEBHOOK_SECRET_TOKEN)`],
+];
+
+// Angle-bracket placeholders stay as main leaves them (GitLab #2851 owns showing them).
+const PLACEHOLDERS: [string, string][] = [
   [`private_key: '<YOUR_PRIVATE_KEY>'`, `<YOUR_PRIVATE_KEY>`],
   [`password = <ACCOUNT_PASSWORD>`, `<ACCOUNT_PASSWORD>`],
   [`token: <ACCESS-TOKEN>`, `<ACCESS-TOKEN>`],
@@ -117,9 +121,23 @@ describe("a reference after a credential's name stays readable in an excerpt (Gi
   });
 
   it("shows several references in one line", () => {
-    const line = `password: env(DB_PASSWORD), api_key: <YOUR_API_KEY>`;
+    const line = `password: env(DB_PASSWORD), api_key: env(STRIPE_API_KEY)`;
     expect(redactedLines(line)).toEqual([line]);
   });
+});
+
+describe("an angle-bracket placeholder is hidden exactly as main hides it (GitLab #2767, GitLab #2851)", () => {
+  for (const [line, placeholder] of PLACEHOLDERS) {
+    it(`treats ${placeholder} in ${line} as main does`, () => {
+      const main = mainRedact(line);
+      expect(main, "main hides it").not.toContain(placeholder);
+      const [head] = redactedLines(line)!;
+      expect(head).not.toContain(placeholder);
+      expect(shownInside(head!, main)).toBe(true);
+      expect(snippetFor([head!], 1)!.lines[0]).not.toContain(placeholder);
+      expect(clip(line)).not.toContain(placeholder);
+    });
+  }
 });
 
 describe("a literal value stays hidden wherever main hid it (GitLab #2767, differential against main)", () => {
