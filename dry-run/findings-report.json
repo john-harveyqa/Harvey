@@ -3,7 +3,7 @@
     "client": "Calibration target (internal dry run — GitLab #31)",
     "subtitle": "PARTIAL — mechanical scan + M1 detect-deeper only; no live DB/Docker in this pass",
     "date": "Undated calibration snapshot",
-    "commit": "Retained target tree d1626579ab842e5ccfeb13a5dd63a3b1a1f0e388",
+    "commit": "Retained target tree 581911d821254b8c90641acad4e94ab6d231fde8",
     "auditor": "Harvey dry-run harness (src/cli/dry-run.ts)",
     "confidential": false,
     "overallHealth": 0,
@@ -118476,7 +118476,7 @@
       "taxonomy": "Non-registry dependency source",
       "location": "package-lock.json (third-party declaration ranges)",
       "status": "Open",
-      "evidence": "Third-party non-registry: @0-harvey/source-child@git+https://example.invalid/harvey-range-source.git#0123456789abcdef0123456789abcdef01234567 (package-lock.json#node_modules/uid, dependencies). 1 matching declarations in 1 distinct name/range specifications; showing 1 specifications. The complete sorted matching-edge artifact, including owner paths and sections, is retained in this finding's dependencyRangeEvidence in findings JSON; URL credentials and query values are redacted.",
+      "evidence": "Third-party non-registry: @0-harvey/source-child@git+https://example.invalid/harvey-range-source.git#0123456789ab… (package-lock.json#node_modules/uid, dependencies). 1 matching declarations in 1 distinct name/range specifications; showing 1 specifications. The complete sorted matching-edge artifact, including owner paths and sections, is retained in this finding's dependencyRangeEvidence in findings JSON; URL credentials and query values are redacted.",
       "impact": "A git/url/file dependency bypasses the npm registry's auditing and integrity checks and is unpinned by default — a compromised or rewritten upstream lands in installs without review.",
       "fix": "Review the owning dependency's source choice and update or override that dependency if needed; do not hand-edit generated lockfile ranges. Require immutable commit references for intentional git sources.",
       "value": 3,
@@ -118500,10 +118500,10 @@
             "ownerName": "uid",
             "ownerVersion": "0.0.0-synthetic",
             "name": "@0-harvey/source-child",
-            "range": "git+https://example.invalid/harvey-range-source.git#0123456789abcdef0123456789abcdef01234567",
+            "range": "git+https://example.invalid/harvey-range-source.git#0123456789ab…",
             "section": "dependencies",
             "direct": false,
-            "redacted": false
+            "redacted": true
           }
         ]
       }
@@ -151228,8 +151228,8 @@
   ],
   "artifactLinkage": {
     "schemaVersion": 1,
-    "rawSha256": "058075ce80aa072b5ee8f9bb25e89cfae677d37444ddb34394931211d9145c76",
-    "targetTree": "d1626579ab842e5ccfeb13a5dd63a3b1a1f0e388",
+    "rawSha256": "05a7eb3c5b01be90d3bd71458d1027fa468ebe02360988d76ceb7368932685d9",
+    "targetTree": "581911d821254b8c90641acad4e94ab6d231fde8",
     "dynamicSha256": "c3d0ebf9a25a35dd8be1071bfb1c591f6034fc603da3bec48d19c4f83fd26b32",
     "semgrepRegistryIdentity": "3f8e0777b76ae28a0d1673cbd54cac3f828e94041cecb5e7c438012eca70a647"
   }

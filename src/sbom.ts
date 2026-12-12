@@ -243,7 +243,7 @@ function hostLabelTokenLike(label: string): boolean {
 
 /** GitLab #2807: whether the rule above would hide this part whole, as a path segment or as a host label. */
 export function sourcePartTokenLike(part: string): boolean {
-  return segmentTokenLike(part, "") || hostLabelTokenLike(part);
+  return segmentVerdict(part, "") !== "print" || hostLabelTokenLike(part);
 }
 
 function maskLastSegment(path: string, local = false): string {

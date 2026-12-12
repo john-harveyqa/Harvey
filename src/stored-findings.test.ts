@@ -199,6 +199,20 @@ describe("a findings document written before the current source printer (GitLab 
     expect(origin.contentKey).not.toBe(bound.origin!.contentKey);
     expect(origin.occurrenceKey).toBe(`${origin.contentKey}:1`);
   });
+
+  // GitLab#2773: a git source pinned to a full commit is stored whole by a document written before the 12-character prefix.
+  it("admits a document that stores a git source pinned to a full commit, printing the 12-character prefix", () => {
+    const commit = "0123456789abcdef0123456789abcdef01234567";
+    const doc = documentOf(nonRegistry([direct("pinned-pkg", `git+https://example.invalid/acme/pinned-pkg.git#${commit}`)]));
+    expect(JSON.stringify(doc)).toContain(commit);
+    expect(validateFindings(doc).ok).toBe(false);
+    const admission = admitStoredFindings(doc);
+    expect(admission.errors).toEqual([]);
+    expect(admission.changed).toBe(1);
+    const text = JSON.stringify(admission.document);
+    expect(text).not.toContain(commit);
+    expect(text).toContain("#0123456789ab…");
+  });
 });
 
 // 49-R2-1: a re-audit never stops on its baseline. A prior finding that still holds a hidden part is carried reduced to its
