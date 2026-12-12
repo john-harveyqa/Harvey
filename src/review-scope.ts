@@ -338,6 +338,18 @@ export function securityGuardPaths(): ReadonlyMap<string, string> {
   return GUARD_PATHS;
 }
 
+// GitLab #2846 (review 75-S2-1): code that decides what a redaction hides without declaring a redactor by name, so the
+// declaration rule never reads it. Like the deciding paths below, these are not guards: their exports are not followed as
+// guard names and a change to one needs no operator sign-off; any change to the file takes the security pass.
+const REDACTION_INPUTS: ReadonlyMap<string, string> = new Map([
+  ["src/credential-name.ts", "the predicate that decides which credential-named paths a client clone-evidence preview hides (GitLab #2459, review 415-S1-1)"],
+]);
+
+/** The redaction inputs the rule names by path, with why (GitLab #2846); `--list` prints them too. */
+export function securityRedactionInputs(): ReadonlyMap<string, string> {
+  return REDACTION_INPUTS;
+}
+
 /** The paths the launch, test-selection and test-routing rules name, with why (GitLab #2613, #2662, #2674); `--list` prints them too. */
 export function securityDecidingPaths(): ReadonlyMap<string, string> {
   return new Map([[LAUNCH_CONFIG, LAUNCH_CONFIG_REASON], ...TEST_SELECTION_REASONS, ...TEST_ROUTING_REASONS]);
@@ -1423,7 +1435,7 @@ type SecurityKind = "guard" | "policy" | "isolation" | "redactor" | "child-proce
 type SecurityReason = SecurityMatch & { kind: SecurityKind };
 
 /** Every reason one changed file is in the security pass's scope, strongest first. */
-function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, source: string | undefined, guardExports: ReadonlyMap<string, string> = new Map(), guardMethods: ReadonlyMap<string, ReadonlySet<string>> = new Map(), launchConfig: ReadonlyMap<string, string> = new Map(), testSelection: ReadonlyMap<string, string> = new Map(), twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set(), testRouting: ReadonlyMap<string, string> = TEST_ROUTING_REASONS, manifests?: ManifestVerdicts, routingUnplaced: readonly string[] = [], verifyChain?: VerifyChain): SecurityReason[] {
+function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, source: string | undefined, guardExports: ReadonlyMap<string, string> = new Map(), guardMethods: ReadonlyMap<string, ReadonlySet<string>> = new Map(), launchConfig: ReadonlyMap<string, string> = new Map(), testSelection: ReadonlyMap<string, string> = new Map(), twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set(), testRouting: ReadonlyMap<string, string> = TEST_ROUTING_REASONS, manifests?: ManifestVerdicts, routingUnplaced: readonly string[] = [], verifyChain?: VerifyChain, diffPaths: ReadonlySet<string> = new Set()): SecurityReason[] {
   const paths = file.oldPath ? [file.path, file.oldPath] : [file.path];
   const reasons: SecurityReason[] = [];
   // GitLab #2677: every path rule below that raises a file matches through `foldedKey`, so a spelling a case-insensitive
@@ -1436,6 +1448,8 @@ function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, 
     const why = key === LAUNCH_CONFIG ? LAUNCH_CONFIG_REASON : launchConfig.has(key) ? `a TypeScript configuration \`${launchConfig.get(key)}\` extends, so tsx reads it with ${LAUNCH_CONFIG} for every Harvey CLI tools/harvey-tsx starts` : testSelection.get(key)!;
     reasons.push({ kind: "guard", path: deciding.path, reason: `${why}${variantOf(deciding.path, key)}` });
   }
+  const redactionInput = ruleMatch(REDACTION_INPUTS, paths);
+  if (redactionInput) reasons.push({ kind: "guard", path: redactionInput.path, reason: `a redaction input: ${REDACTION_INPUTS.get(redactionInput.key)!}${variantOf(redactionInput.path, redactionInput.key)}` });
   const routing = ruleMatch(testRouting, paths);
   if (routing) reasons.push({ kind: "guard", path: routing.path, reason: `${testRouting.get(routing.key)!}${variantOf(routing.path, routing.key)}` });
   // 511-R2-1: with a routing import placed nowhere in this tree, the file the suite loads for it may be any file (an
@@ -1498,7 +1512,7 @@ function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, 
   // calls nothing (its keys and strings are data); a TypeScript or JavaScript test file's string literals are fixtures and
   // expected values. Anything else, a test's identifiers and every non-test source included, is read as before.
   const data = paths.every((p) => JSON_FILE.test(p));
-  const testCode = !data && paths.every((p) => CODE_PATH.test(p) && isTestSource(p));
+  const testCode = !data && paths.every((p) => CODE_PATH.test(p) && isTestSource(p)) && !(source !== undefined && (REDACTOR_DECLARATION.test(source) || file.lines.some((l) => SENSITIVE_LINE[1]![0].test(l))) && importsChangedModule(file.path, source, diffPaths));
   // Blanking only removes text, so a source the rule does not match as written is not parsed at all.
   const redactorSource = data ? undefined : testCode && source !== undefined && REDACTOR_DECLARATION.test(source) ? withoutStringLiterals(file.path, source) : source;
   const redactor = redactorSource === undefined ? undefined : REDACTOR_DECLARATION.exec(redactorSource);
@@ -1540,6 +1554,17 @@ function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, 
 
 const CODE_PATH = /\.[cm]?[jt]sx?$/;
 const JSON_FILE = /\.json$/i;
+
+/** Every path a diff changes, both paths of a rename. */
+const changedPathSet = (files: readonly FileDiff[]): ReadonlySet<string> => new Set(files.flatMap((f) => (f.oldPath ? [f.path, f.oldPath] : [f.path])));
+
+/**
+ * Whether a test file imports, directly, a non-test module the same diff changes (GitLab #2846, review 75-S2-1): the
+ * expected output of a redaction changed together with the code that produces it, so its strings are read as written.
+ */
+function importsChangedModule(path: string, source: string, diffPaths: ReadonlySet<string>): boolean {
+  return moduleImports(path, source).some((target) => diffPaths.has(target) && !isTestSource(target));
+}
 
 // GitLab #2846: a test file's string literals are fixtures and expected values, except where one NAMES code. A literal that is
 // a bare identifier (`vi.spyOn(report, "redactArtifact")`, `Reflect.get(o, "redactBody")`), a property name or quoted key
@@ -1696,8 +1721,8 @@ function guardUse(path: string, source: string, guardExports: ReadonlyMap<string
  * `headSource` returns a changed file's content at the diff's head, or undefined when it has none
  * (a deletion); the CLI checks each against the diff's own post-image blob id before passing it.
  */
-export function securityScope(files: readonly FileDiff[], spawnPolicyPaths: ReadonlySet<string>, headSource: (file: FileDiff) => string | undefined, guards: Pick<TierInputs, "guardExports" | "guardMethods"> & Partial<Pick<TierInputs, "launchConfig" | "testSelection" | "testRouting" | "testRoutingUnplaced">> = { guardExports: new Map(), guardMethods: new Map() }, twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set(), manifests?: ManifestVerdicts, verifyChain?: VerifyChain): SecurityMatch[] {
-  return files.flatMap((file) => securityReasons(file, spawnPolicyPaths, headSource(file), guards.guardExports, guards.guardMethods, guards.launchConfig, guards.testSelection, twins, headLinks, guards.testRouting, manifests, guards.testRoutingUnplaced, verifyChain).slice(0, 1).map(({ path, reason }) => ({ path, reason })));
+export function securityScope(files: readonly FileDiff[], spawnPolicyPaths: ReadonlySet<string>, headSource: (file: FileDiff) => string | undefined, guards: Pick<TierInputs, "guardExports" | "guardMethods"> & Partial<Pick<TierInputs, "launchConfig" | "testSelection" | "testRouting" | "testRoutingUnplaced">> = { guardExports: new Map(), guardMethods: new Map() }, twins: ReadonlyMap<string, readonly string[]> = new Map(), headLinks: ReadonlySet<string> = new Set(), manifests?: ManifestVerdicts, verifyChain?: VerifyChain, diffPaths: ReadonlySet<string> = changedPathSet(files)): SecurityMatch[] {
+  return files.flatMap((file) => securityReasons(file, spawnPolicyPaths, headSource(file), guards.guardExports, guards.guardMethods, guards.launchConfig, guards.testSelection, twins, headLinks, guards.testRouting, manifests, guards.testRoutingUnplaced, verifyChain, diffPaths).slice(0, 1).map(({ path, reason }) => ({ path, reason })));
 }
 
 // ---- risk tiers (GitLab #1921) -----------------------------------------------------------------
@@ -2218,7 +2243,7 @@ export function riskTier(files: readonly FileDiff[], inputs: TierInputs, headSou
   const paths: PathTier[] = [];
   const signOff: { path: string; reason: string }[] = [];
   for (const file of files) {
-    const security = securityReasons(file, inputs.spawnPolicyPaths, headSource(file), inputs.guardExports, inputs.guardMethods, inputs.launchConfig, inputs.testSelection, twins, headLinks, inputs.testRouting, manifests, inputs.testRoutingUnplaced, verifyChain);
+    const security = securityReasons(file, inputs.spawnPolicyPaths, headSource(file), inputs.guardExports, inputs.guardMethods, inputs.launchConfig, inputs.testSelection, twins, headLinks, inputs.testRouting, manifests, inputs.testRoutingUnplaced, verifyChain, changedPathSet(files));
     for (const path of file.oldPath ? [file.path, file.oldPath] : [file.path]) {
       const verdicts = security.map((reason) => ({ reason, high: securityHigh(reason, path, file, restampOnly) }));
       const high = verdicts.find((v) => v.high === true);
@@ -2327,7 +2352,7 @@ export function reviewAnswer(files: readonly FileDiff[], trusted: readonly [Tier
   const verifyChain = verifyChainUnion([...trusted, head].map(({ label, reader }) => ({ label, chain: verifyChainOf(reader) })));
   const rated = [...trusted, head].map(({ label, reader }) => {
     const { inputs, reads } = tierInputs(reader);
-    return { label, inputs, reads, answer: riskTier(files, inputs, headSource, focusedProse, twins, headLinks, manifests, verifyChain), matches: files.map((file) => securityScope([file], inputs.spawnPolicyPaths, headSource, inputs, twins, headLinks, manifests, verifyChain)) };
+    return { label, inputs, reads, answer: riskTier(files, inputs, headSource, focusedProse, twins, headLinks, manifests, verifyChain), matches: files.map((file) => securityScope([file], inputs.spawnPolicyPaths, headSource, inputs, twins, headLinks, manifests, verifyChain, changedPathSet(files))) };
   });
   const base = rated[0]!;
   const own = rated.at(-1)!;

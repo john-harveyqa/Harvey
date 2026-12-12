@@ -10,7 +10,7 @@ import { storedObjectsGit } from "./client-git.js";
 import { readNamesSafe } from "./fs-walk.js";
 import { isFocusedLocalVerificationPath } from "./local-verify.js";
 import { foldPath } from "./path-fold.js";
-import { importClosure, launchConfigChain, parseTreeListing, parseUnifiedDiff, policyPaths, readBlobs, reviewAnswer, reviewBinding, riskTier, securityDecidingPaths, securityGuardPaths, securityScope, tierInputs, underLink, type Binding, type FileDiff, type Git, type TierSource, type TreeReader } from "./review-scope.js";
+import { importClosure, launchConfigChain, parseTreeListing, parseUnifiedDiff, policyPaths, readBlobs, reviewAnswer, reviewBinding, riskTier, securityDecidingPaths, securityRedactionInputs, securityGuardPaths, securityScope, tierInputs, underLink, type Binding, type FileDiff, type Git, type TierSource, type TreeReader } from "./review-scope.js";
 
 // GitLab #1920: the security pass's trigger, and the review profiles that depend on it.
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -4356,6 +4356,35 @@ describe("the redaction rules read code, not data (GitLab #2846)", () => {
       expect(tierWith(INPUTS, diff, source).tier).toBe("high");
     }
     for (const diff of [data + list.diff, list.diff + data]) expect(tierWith(INPUTS, diff, source).tier).not.toBe("high");
+  });
+
+  // Review 75-S2-1: GitLab merge request 415 narrowed src/credential-name.ts and changed the expected "[REDACTED]" rows of the
+  // test that imports it; no rule named the predicate, so the test's string was the only trigger.
+  describe("a test whose imported module changes in the same diff", () => {
+    const MASK_TEST = "src/x/mask.test.ts";
+    const maskTest = addedAt(MASK_TEST, 3, ['import { mask } from "./mask.js";', "const out = mask(x);"], ['expect(out).toBe("[REDACTED]");']);
+    const maskModule = diffOf("src/x/mask.ts", "+  return text.slice(1);");
+    const reasons = (diff: string) => securityScope(parseUnifiedDiff(diff), INPUTS.spawnPolicyPaths, (f) => (f.path === MASK_TEST ? maskTest.source : "export const mask = (t: string) => t;\n"), INPUTS).map((m) => `${m.path}: ${m.reason}`);
+
+    it("reads the test's added strings as written, in either order of the diff", () => {
+      for (const diff of [maskTest.diff + maskModule, maskModule + maskTest.diff]) {
+        expect(reasons(diff)).toEqual([`${MASK_TEST}: changes a redaction call or rule`]);
+        expect(tierWith(INPUTS, diff, (f) => (f.path === MASK_TEST ? maskTest.source : "export const mask = (t: string) => t;\n")).tier).toBe("high");
+      }
+    });
+
+    it("still drops the same expected value when the module it imports is not in the diff", () => {
+      expect(reasons(maskTest.diff)).toEqual([]);
+      expect(reasons(maskTest.diff + diffOf("src/x/other.ts", "+  return 1;"))).toEqual([]);
+    });
+  });
+
+  it("names src/credential-name.ts as a redaction input by path, whatever its tests contain", () => {
+    const diff = diffOf("src/credential-name.ts", "+// a neutral change");
+    const reason = securityScope(parseUnifiedDiff(diff), INPUTS.spawnPolicyPaths, () => "export const x = 1;\n", INPUTS).map((m) => m.reason);
+    expect(reason).toEqual([expect.stringContaining("a redaction input: the predicate that decides which credential-named paths")]);
+    expect(tierWith(INPUTS, diff, () => "export const x = 1;\n")).toMatchObject({ tier: "high", operatorSignoff: "not-required" });
+    expect(securityRedactionInputs().has("src/credential-name.ts")).toBe(true);
   });
 
   it("still names the audited spawn policy by path, whatever redaction text its JSON holds", () => {
