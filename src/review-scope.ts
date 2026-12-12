@@ -1547,9 +1547,14 @@ function withoutStringLiterals(path: string, source: string): string {
     ts.forEachChild(n, walk);
   };
   walk(file);
-  let out = source;
-  for (const [from, to] of spans) out = out.slice(0, from) + out.slice(from, to).replace(/[^\r\n]/g, " ") + out.slice(to);
-  return out;
+  const pieces: string[] = [];
+  let at = 0;
+  for (const [from, to] of spans) {
+    pieces.push(source.slice(at, from), source.slice(from, to).replace(/[^\r\n]/g, " "));
+    at = to;
+  }
+  pieces.push(source.slice(at));
+  return pieces.join("");
 }
 
 function isSpecifier(n: ts.Node): boolean {
