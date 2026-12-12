@@ -4360,5 +4360,21 @@
     "approvedAt": "2026-12-11",
     "appliedAt": "2026-12-11",
     "appliedHash": "9a655fd7db112c508faeb1cd8b9d4151162d1b8ff25fdf7d3a32d3b562b75bdd"
+  },
+  {
+    "id": "DD-0276",
+    "file": "CLAUDE.md",
+    "anchor": "No Harvey test runs on this Mac (operator rule 2026-12-09, GitLab #2721): no vitest, no `pnpm verify`, `pnpm verify:changed`, `pnpm test` or `pnpm test:file`, and no mutation run.",
+    "recommended": "Hosted GitHub CI is the test evidence for every PR. Local test runs, including `pnpm verify` and re-checking a hosted result, are fine whenever they add value; what is not wanted is routine duplication, such as pushing branches to GitLab (which starts local-runner jobs) or re-running locally everything hosted CI already runs.",
+    "claim": "The 2026-12-09 rule bans every local test; the operator clarified on 2026-12-11 that only routine duplication of hosted CI was to stop",
+    "provenance": "MEASURED 2026-12-11 — operator in chat: 'Anything that actually adds value is fine'",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-12",
+    "status": "applied",
+    "approvedWording": "Hosted GitHub CI is the test evidence for every PR. Local test runs, including `pnpm verify` and re-checking a hosted result, are fine whenever they add value; what is not wanted is routine duplication, such as pushing branches to GitLab (which starts local-runner jobs) or re-running locally everything hosted CI already runs.",
+    "approvedBy": "operator",
+    "approvedAt": "2026-12-12",
+    "appliedAt": "2026-12-12",
+    "appliedHash": "9f75e5bf98527e7b9062f31015b04d8286b48bdfa45f9a45e5df7a127939a356"
   }
 ]
