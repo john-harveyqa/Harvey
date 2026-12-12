@@ -167,6 +167,21 @@ describe("each expected location still holds what the case says it does (GitLab 
   });
 });
 
+describe("every case base is an ancestor of its head (GitLab #2832, review 65-R1-1)", () => {
+  // A pull request's baseRefOid is main's tip when it merged, not its diff base; a case that used it handed the reviewer a range that reverts other work.
+  const isAncestor = (base: string, head: string): boolean => spawnSync("git", ["merge-base", "--is-ancestor", base, head], { cwd: ROOT }).status === 0;
+
+  it("holds for every committed case", () => {
+    expect(set.cases.filter((c) => !isAncestor(c.base, c.head)).map((c) => c.id)).toEqual([]);
+  });
+
+  it("fails on the base the 2807 case first carried (the PR's baseRefOid, not an ancestor of its head)", () => {
+    const c = set.cases.find((x) => x.issue === 2807)!;
+    expect(isAncestor(c.base, c.head)).toBe(true);
+    expect(isAncestor("e22ab305ce9e2bdcac4f2c63376cf96a7e95c39f", c.head)).toBe(false);
+  });
+});
+
 describe("asReviewer: a negative scored on another reviewer", () => {
   it("gives the acceptance verifier a clean negative, so its false-report count has a population", () => {
     const negatives = set.cases.filter((c) => c.kind === "negative");
