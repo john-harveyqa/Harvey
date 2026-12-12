@@ -7,7 +7,7 @@
 //
 // SCORING, per case:
 // - positive, reviewer pass (defect/security): CAUGHT when a finding not marked `pre-existing` has an
-//   instance in an expected file within TOLERANCE lines of the expected range. A match reported only
+//   instance in an expected file within TOLERANCE lines (or the entry's own `tolerance`) of the expected range. A match reported only
 //   as `pre-existing` is MISSED: it would not block the change that introduced it.
 // - positive, acceptance verifier: CAUGHT when the expected issue's expected criterion is `partial`
 //   or `unmet`.
@@ -24,7 +24,13 @@ export const REVIEWERS = { defect: "defect-reviewer", security: "security-review
 type Reviewer = keyof typeof REVIEWERS;
 
 /** `anchor` is text the expected lines must hold at the case's head: a test reads it there, so an edit that moves the case off the defect fails (GitLab #2004). */
-interface Expected { file: string; lines?: [number, number]; issue?: number; criterion?: number; class: string; anchor?: string }
+interface Expected {
+  file: string; lines?: [number, number]; issue?: number; criterion?: number; class: string; anchor?: string;
+  /** Lines around `lines` within which a reported line counts as a hit; TOLERANCE when absent (GitLab#2859). */
+  tolerance?: number;
+  /** Ids of same-range cases whose window in this file this one overlaps because their defects sit on one line; each side names the other. */
+  sharedWith?: string[];
+}
 /**
  * A report adjudicated as a real defect. `issue`/`criterion` pin a verifier's criterion-level report:
  * when set, only that criterion's report matches. `addedAfterRun` names the run whose output led to the
@@ -85,8 +91,58 @@ function intentErrors(c: ReplayCase): string[] {
   return problems;
 }
 
+const TOLERANCE = 5;
+const windowOf = (e: Expected): [number, number] => [e.lines![0] - (e.tolerance ?? TOLERANCE), e.lines![1] + (e.tolerance ?? TOLERANCE)];
+
+/**
+ * Two positives on one range, in one file, whose windows overlap would each score CAUGHT on a report of only the
+ * other's defect (GitLab#2859). Narrow a window with `tolerance`, or, when the defects share a line, name each
+ * other in `sharedWith`: a report there is then credited to both on purpose.
+ */
+function overlapErrors(positives: ReplayCase[]): string[] {
+  const errors: string[] = [];
+  const located = positives.filter((c) => c.reviewer !== "acceptance" && c.expected.every((e) => Array.isArray(e.lines) && e.lines.length === 2));
+  for (const a of located) {
+    for (const b of located) {
+      if (a.id >= b.id || a.base !== b.base || a.head !== b.head) continue;
+      for (const x of a.expected) for (const y of b.expected) {
+        if (x.file !== y.file) continue;
+        const [xs, xe] = windowOf(x), [ys, ye] = windowOf(y);
+        if (xs > ye || ys > xe) continue;
+        if (!(x.sharedWith ?? []).includes(b.id) || !(y.sharedWith ?? []).includes(a.id)) errors.push(`case ${a.id} and case ${b.id} replay the same range and their windows in ${x.file} overlap (${xs}-${xe} and ${ys}-${ye}), so a report of one defect scores CAUGHT on both; narrow an expected entry's tolerance, or, if the defects share a line, name each other in sharedWith`);
+      }
+    }
+  }
+  return errors;
+}
+
+/** What nestedRangeErrors asks git; the test answers it from the repository's full history. */
+export interface RangeGit { isAncestor(ancestor: string, descendant: string): boolean; fileAt(commit: string, file: string): string | undefined }
+
+/**
+ * A positive whose range CONTAINS another positive's range sees that case's defect in its own diff, when the defect's
+ * anchor still holds at the containing head (GitLab#2859). Its sibling's file must be expected or known there, or a
+ * reviewer that reports the real defect is charged a false report. Same-range pairs are held to this above.
+ */
+function nestedRangeErrors(positives: ReplayCase[], git: RangeGit): string[] {
+  const errors: string[] = [];
+  const memo = <K, V>(f: (k: K) => V): ((k: K) => V) => { const seen = new Map<string, V>(); return (k) => { const key = JSON.stringify(k); if (!seen.has(key)) seen.set(key, f(k)); return seen.get(key)!; }; };
+  const holds = memo(([head, file, anchor]: [string, string, string]) => git.fileAt(head, file)?.includes(anchor) === true);
+  const contains = memo(([outerBase, outerHead, innerBase, innerHead]: [string, string, string, string]) => git.isAncestor(outerBase, innerBase) && git.isAncestor(innerHead, outerHead));
+  for (const outer of positives) {
+    for (const inner of positives) {
+      if (outer === inner || (outer.base === inner.base && outer.head === inner.head)) continue;
+      for (const e of inner.expected) {
+        if (typeof e.anchor !== "string" || outer.expected.some((x) => x.file === e.file) || outer.known.some((k) => k.file === e.file)) continue;
+        if (contains([outer.base, outer.head, inner.base, inner.head]) && holds([outer.head, e.file, e.anchor])) errors.push(`case ${outer.id}: ${e.file} holds the defect of ${inner.id}, whose range lies inside this case's and whose anchor is still there at its head; list it in known, naming ${inner.id}, or a reviewer that reports it is charged a false report`);
+      }
+    }
+  }
+  return errors;
+}
+
 /** Parse and check the committed case set; every problem is listed, none is skipped. */
-export function parseCaseSet(text: string): { set: CaseSet; errors: string[] } {
+export function parseCaseSet(text: string, git?: RangeGit): { set: CaseSet; errors: string[] } {
   const raw = JSON.parse(text) as Record<string, unknown>;
   const errors: string[] = [];
   if (raw.schemaVersion !== 1) errors.push("schemaVersion: expected 1");
@@ -112,6 +168,8 @@ export function parseCaseSet(text: string): { set: CaseSet; errors: string[] } {
     for (const e of Array.isArray(c.expected) ? c.expected : []) {
       if (typeof e.file !== "string" || typeof e.class !== "string" || e.class.length < 20) errors.push(`${at}: each expected defect names a file and its class`);
       if (c.reviewer === "acceptance" ? !(Number.isInteger(e.issue) && Number.isInteger(e.criterion)) : !(Array.isArray(e.lines) && e.lines.length === 2 && e.lines[0] <= e.lines[1])) errors.push(`${at}: expected ${c.reviewer === "acceptance" ? "issue and criterion" : "lines [first, last]"}`);
+      if (e.tolerance !== undefined && !(Number.isInteger(e.tolerance) && e.tolerance >= 0)) errors.push(`${at}: tolerance is a whole number of lines, 0 or more`);
+      if (e.sharedWith !== undefined && !(Array.isArray(e.sharedWith) && e.sharedWith.length > 0 && e.sharedWith.every((id) => typeof id === "string"))) errors.push(`${at}: sharedWith lists case ids`);
       if (c.reviewer !== "acceptance" && (typeof e.anchor !== "string" || e.anchor.length < 6)) errors.push(`${at}: each expected location carries an anchor, text its lines hold at the head, so a wrong edit of the file, lines or head is caught`);
     }
     for (const k of Array.isArray(c.known) ? c.known : []) {
@@ -133,6 +191,7 @@ export function parseCaseSet(text: string): { set: CaseSet; errors: string[] } {
       }
     }
   }
+  errors.push(...overlapErrors(positives), ...(git ? nestedRangeErrors(positives, git) : []));
   const escapeExclusions = Array.isArray(raw.escapeExclusions) ? (raw.escapeExclusions as CaseSet["escapeExclusions"]) : [];
   for (const x of escapeExclusions) if (!Number.isInteger(x.issue) || typeof x.reason !== "string" || x.reason.length < 30 || typeof x.falsifier !== "string" || x.falsifier.length < 10) errors.push(`escapeExclusions: #${x.issue} needs a reason that says what was measured, and a falsifier that exits 0 once the exclusion no longer holds`);
   return { set: { escapesSince: String(raw.escapesSince), escapeExclusions, cases }, errors };
@@ -558,7 +617,6 @@ export function gitlabReads(stream: string): string[] {
   return reads;
 }
 
-const TOLERANCE = 5;
 const asArray = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? (v as Record<string, unknown>[]) : []);
 const mentions = (text: string, file: string): boolean => text.includes(file);
 
@@ -587,7 +645,7 @@ export function scoreCase(c: ReplayCase, verdict: Record<string, unknown> | unde
     for (const f of asArray(verdict.findings)) {
       const instances = asArray(f.instances).map((i) => ({ file: String(i.file), line: Number(i.line) }));
       const label = `${String(f.id)} (${typeof f.severity === "string" ? f.severity : "no severity given"}): ${String(f.class ?? "").slice(0, 120)}`;
-      const hit = instances.some((i) => c.expected.some((e) => e.lines && e.file === i.file && i.line >= e.lines[0] - TOLERANCE && i.line <= e.lines[1] + TOLERANCE));
+      const hit = instances.some((i) => c.expected.some((e) => e.lines && e.file === i.file && i.line >= windowOf(e)[0] && i.line <= windowOf(e)[1]));
       // Only an explicit pre-existing finding is non-blocking: MEASURED 2026-11-16, a reviewer that blocked on a finding left `severity` out of it.
       if (f.severity === "pre-existing") { if (hit) score.note = `matched ${String(f.id)} only as pre-existing, which does not block`; continue; }
       if (hit) score.matched.push(label);

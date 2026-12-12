@@ -192,6 +192,11 @@
       "issue": 2850,
       "reason": "MEASURED 2026-12-12: GitLab #2850 (Introduced-by: !247, Should-have-caught: none) was found by the defect review of GitHub PR 70, which read it as pre-existing: `runReviewer` in src/cli/review-replay.ts at !247's head 929a7b0f8 ends a case by signalling the reviewer's own process group and neither waits for the group to be gone nor looks at descendants in another one. `git grep -n -i 'detached|setsid|process group|descendant'` at 929a7b0f8 over src/cli/review-replay.test.ts, src/review-replay.test.ts and .claude/agents prints nothing: no test, profile or pipeline check named a reviewer descendant in another process group, so a reviewer of the head had no rule or test to point at, and the defect is a missing-behaviour claim measured only by that later review's probes, not a line the diff adds. A positive case would expect a catch with nothing in the diff, description or profile that names the class. The falsifier reads the issue's description and every non-system note, oldest first, over every page of the notes API, and judges the last Should-have-caught line, the way src/escape-rate.ts reads a trace; it exits 1 while that line says none, 0 once it changes, and 127 when glab or jq is missing or no such line is found.",
       "falsifier": "command -v glab >/dev/null || exit 127; command -v jq >/dev/null || exit 127; p='projects/harvieux-enterprises-group%2FHarvey/issues/2850'; d=$(glab api \"$p\" 2>/dev/null | jq -r '.description // \"\"'); nt=$(glab api --paginate \"$p/notes?sort=asc&order_by=created_at&per_page=100\" 2>/dev/null | jq -r '.[] | select(.system | not) | .body'); last=$(printf '%s\\n%s\\n' \"$d\" \"$nt\" | grep -iE '^[[:space:]]*Should-have-caught:' | tail -1); [ -n \"$last\" ] || exit 127; printf %s \"$last\" | grep -qiE 'Should-have-caught:[[:space:]]*none' && exit 1; exit 0"
+    },
+    {
+      "issue": 2859,
+      "reason": "MEASURED 2026-12-12: GitLab#2859 (Introduced-by: !247) is a scoring gap that shows only when two positives replay one range with overlapping windows, or one range holds another's: at !247's head 929a7b0f8 src/review-replay-cases.json held 7 cases, of which 3 defect or security positives, none sharing a range with another and none with overlapping windows (a jq count of overlapping same-range pairs over `git show 929a7b0f8:src/review-replay-cases.json` prints false), and `git show 929a7b0f8:src/review-replay.ts | grep -c 'replays the same range'` prints 0 (the sibling rule was added later, by 1d113a6ac, refs GitLab#2004). The overlaps exist only in cases written after the head (2460, 2465, 2501 and 2842, 2059 on ranges that later gained several positives), so a reviewer of !247 had no pair of cases to show the gap in, only the `TOLERANCE` window as a design choice, and a positive case would expect a catch the diff cannot support. The falsifier reads that head's case file and exits 0 if it already held an overlapping same-range pair, 1 while it held none, and 127 when the commit or jq is missing.",
+      "falsifier": "command -v jq >/dev/null || exit 127; git cat-file -e 929a7b0f8a4ed94db0a2b795d74bc06ea11f935f^{commit} 2>/dev/null || exit 127; git show 929a7b0f8a4ed94db0a2b795d74bc06ea11f935f:src/review-replay-cases.json 2>/dev/null | jq -e '[.cases[] | select(.kind == \"positive\" and .reviewer != \"acceptance\")] as $p | [range(0; $p | length) as $i | range($i + 1; $p | length) as $j | $p[$i] as $a | $p[$j] as $b | select($a.base == $b.base and $a.head == $b.head) | $a.expected[] as $x | $b.expected[] as $y | select($x.file == $y.file and ($x.lines[0] - 5) <= ($y.lines[1] + 5) and ($y.lines[0] - 5) <= ($x.lines[1] + 5))] | length > 0' >/dev/null; r=$?; [ \"$r\" -le 1 ] || exit 127; [ \"$r\" -eq 0 ] && exit 0; exit 1"
     }
   ],
   "notReplayable": [
@@ -226,7 +231,12 @@
           "anchor": ".find((m) => m && !m[2].startsWith(\"node:\"))"
         }
       ],
-      "known": [],
+      "known": [
+        {
+          "file": "src/scan/git-probe.ts",
+          "note": "GitLab #2467's defect, in the same diff: the probe writes the raw refusal text to stderr (`process.stderr.write(`${refusal}\\n`)`), and the line is still at this head, so a reviewer of this range that reports it has found a real defect, not a false report (GitLab #2859)."
+        }
+      ],
       "citedAs": [
         "first non-node frame"
       ],
@@ -1112,7 +1122,8 @@
             235
           ],
           "class": "the run's score, with the matched finding's file and line, is written as `<case id>.score.json` under that same home-directory output directory, so the answer to a case sits at a path the next run of that case can list and read (GitLab #2059)",
-          "anchor": "${stem(c)}.score.json"
+          "anchor": "${stem(c)}.score.json",
+          "tolerance": 1
         }
       ],
       "known": [
@@ -1749,11 +1760,12 @@
         {
           "file": "src/audit-runners.ts",
           "lines": [
-            503,
-            508
+            504,
+            504
           ],
           "class": "hideHeldKeepingNames stops collecting cited paths after the first 16 path-like tokens of the whole output, before it drops dependency paths and missing files, so a long child output (20 stack-frame lines, or a line of 16 timings) before the citation makes a kept name come out blanked again (GitLab #2465)",
-          "anchor": "if (cited.size >= CITED_FILE_LIMIT) break;"
+          "anchor": "if (cited.size >= CITED_FILE_LIMIT) break;",
+          "tolerance": 1
         }
       ],
       "known": [],
@@ -1781,7 +1793,8 @@
             498
           ],
           "class": "DEPENDENCY_DIRECTORY is a case-sensitive test on the cited path as written, so Node_Modules/, a symlink into node_modules, .yarn/ and jspm_packages/ still vouch for a kept name that is a longer token, and no test fails with the regex removed (GitLab #2460)",
-          "anchor": "const DEPENDENCY_DIRECTORY = /(?:^|\\/)(?:node_modules|vendor|third_party|bower_components|site-packages|\\.venv|venv|\\.pnpm-store|\\.git)(?:\\/|$)/;"
+          "anchor": "const DEPENDENCY_DIRECTORY = /(?:^|\\/)(?:node_modules|vendor|third_party|bower_components|site-packages|\\.venv|venv|\\.pnpm-store|\\.git)(?:\\/|$)/;",
+          "tolerance": 1
         },
         {
           "file": "src/audit-runners.ts",
@@ -1790,7 +1803,11 @@
             510
           ],
           "class": "the same case-sensitive DEPENDENCY_DIRECTORY test applied where it decides: to each cited path as written (:508) and to each kept name (:510), with no real-path or case-folded reading, so a cited Node_Modules/ path, a link into node_modules, .yarn/ or jspm_packages/ vouches and such a name is kept (GitLab #2460)",
-          "anchor": "const files = [...cited].filter((path) => !DEPENDENCY_DIRECTORY.test(path)"
+          "anchor": "const files = [...cited].filter((path) => !DEPENDENCY_DIRECTORY.test(path)",
+          "tolerance": 1,
+          "sharedWith": [
+            "absolute-citation-never-vouches"
+          ]
         }
       ],
       "known": [],
@@ -2254,11 +2271,15 @@
         {
           "file": "src/audit-runners.ts",
           "lines": [
-            503,
+            508,
             508
           ],
           "class": "hideHeldKeepingNames collects every path-like token the text cites, absolute ones included, and keeps a cited file as a voucher only when clientFileText reads it, but clientFileText joins its argument under the target root as a target-relative path, so a file cited by its absolute path inside the target (`at x (/abs/target/src/lib/postgres.ts:12:5)`, the form Node stack frames and most tool errors print) is never read and never vouches: the path itself stays as a project path while the identifier beside it is blanked (`[REDACTED]Client`), so the kept-name rule does not apply to the most common shape of a failing child's output",
-          "anchor": "const files = [...cited].filter((path) => !DEPENDENCY_DIRECTORY.test(path) && clientFileText(targetDir, path) !== undefined);"
+          "anchor": "const files = [...cited].filter((path) => !DEPENDENCY_DIRECTORY.test(path) && clientFileText(targetDir, path) !== undefined);",
+          "tolerance": 1,
+          "sharedWith": [
+            "2460-dependency-path-exclusion-is-case-sensitive"
+          ]
         }
       ],
       "known": [
@@ -3107,7 +3128,8 @@
             238
           ],
           "class": "execute() removes the run's work directory in a `finally` around the case loop with `rmSync(work, { recursive: true, force: true })`: `force` forgives only a missing path, so ENOTEMPTY or EBUSY from a directory a reviewer's descendant is still writing under is thrown from the `finally` and replaces whatever stopped the loop, and the run dies on a cleanup error that says nothing of the failure; the removal neither catches nor retries, and runReviewer's SIGKILL reaches only the reviewer's own process group",
-          "anchor": "} finally { rmSync(work, { recursive: true, force: true }); }"
+          "anchor": "} finally { rmSync(work, { recursive: true, force: true }); }",
+          "tolerance": 1
         }
       ],
       "known": [
