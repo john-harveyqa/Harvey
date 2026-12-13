@@ -189,6 +189,56 @@ const fewLongValues = (bytes: number): string => {
   return lines.join("\n");
 };
 
+// Reference names that are each a suffix of the next once folded (AAA, AAAA, ...), half the file, and a line of the same letter
+// for the other half: at each position of that line the name matcher matches as many names as are shorter (GitLab #2874). The
+// names stay under the budget of name characters, so the file is read.
+const nestedNames = (bytes: number): string => {
+  const lines = [`password = "qzxwvuts"`];
+  let size = 0;
+  for (let k = 3; size < bytes / 2; k++) {
+    const line = `token = env(A_${"A".repeat(k - 1)})`;
+    lines.push(line);
+    size += line.length + 1;
+  }
+  lines.push(`# ${"A".repeat(Math.max(0, bytes - size))}`);
+  return lines.join("\n");
+};
+
+// Two long hidden values holding two-edit copies of some names (only a third of the name is whole in them), then the references:
+// the references that are copies are spelled through the index at the places the matcher recorded, the others are shown.
+const plantedCopies = (bytes: number): string => {
+  const next = rng(515);
+  const caps = (n: number): string => Array.from({ length: n }, () => String.fromCharCode(65 + Math.floor(next() * 26))).join("");
+  const names = Array.from({ length: Math.floor(bytes / 24) }, () => `${caps(4 + Math.floor(next() * 4))}_${caps(4 + Math.floor(next() * 5))}_${["KEY", "ID", "TOKEN"][Math.floor(next() * 3)]}`);
+  const copies = names.filter(() => next() < 0.15).map((name) => {
+    const folded = name.replaceAll("_", "").toLowerCase();
+    const third = Math.floor(folded.length / 3);
+    const kind = Math.floor(next() * 3);
+    if (kind === 0) return folded.slice(0, third) + "q" + folded.slice(third + 1, 2 * third + 1) + folded.slice(2 * third + 2);
+    if (kind === 1) return folded.slice(0, third) + folded.slice(third + 1, 2 * third) + "q" + folded.slice(2 * third + 1);
+    return folded.slice(0, third + 1) + folded.slice(third + 2, 2 * third + 3) + folded.slice(2 * third + 4);
+  });
+  const value = (mine: string[]): string => mine.map((copy) => caps(Math.floor(bytes / 4 / (mine.length + 1))).toLowerCase() + copy).join("");
+  const half = Math.ceil(copies.length / 2);
+  return [`password = "${value(copies.slice(0, half))}"`, `secret = "${value(copies.slice(half))}"`, ...names.map((name) => `token = env(${name})`)].join("\n");
+};
+
+// Every set into a Map is a trie node or an index entry: counted, not timed.
+const mapSets = (run: () => void): number => {
+  const { set } = Map.prototype;
+  let sets = 0;
+  Map.prototype.set = function (this: Map<unknown, unknown>, key: unknown, value: unknown) {
+    sets++;
+    return set.call(this, key, value);
+  };
+  try {
+    run();
+  } finally {
+    Map.prototype.set = set;
+  }
+  return sets;
+};
+
 // Work, not wall time (docs/runbooks/flaky-test-policy.md, "Growth (linearity) rows"): a stand-in for RegExp.prototype.exec and
 // the string searches charges each call the characters it scanned, and the work per input character may grow at most 1.5
 // times when the file doubles. The rescans of #2861 (the whole file per reference, every hidden run per name) grow it twice.
@@ -269,21 +319,6 @@ describe("a file of long names is read within a budget (GitLab #2861)", () => {
     }
     return lines.join("\n");
   };
-  // Every set into a Map is a trie node or an index entry: counted, not timed.
-  const mapSets = (run: () => void): number => {
-    const { set } = Map.prototype;
-    let sets = 0;
-    Map.prototype.set = function (this: Map<unknown, unknown>, key: unknown, value: unknown) {
-      sets++;
-      return set.call(this, key, value);
-    };
-    try {
-      run();
-    } finally {
-      Map.prototype.set = set;
-    }
-    return sets;
-  };
   it.each([
     ["names of 195 characters, one hidden value (the names pass the budget)", 2_000_000, 195, 1],
     ["names of 100 characters, 40 hidden values (the pieces of the names pass the budget)", 400_000, 100, 40],
@@ -326,6 +361,15 @@ describe("an excerpt is built in proportion to the file (GitLab #2861)", () => {
       expect(head, `${head.toFixed(2)} ms against main's ${main.toFixed(2)} ms of CPU at ${bytes} bytes`).toBeLessThan(6 * main + 10);
     }
   });
+  it("takes no more than six times main's redaction plus 10 ms for names that are each a suffix of the next, at 400 kB and the 2 MB cap (GitLab #2874)", () => {
+    for (const bytes of [400_000, 2_000_000]) {
+      const text = nestedNames(bytes);
+      // One pass each: the counting before the change takes seconds a pass here, and the bound is several times above what this tree takes.
+      const head = cpuMsPerPass(() => void redactedLines(text));
+      const main = cpuMsPerPass(() => void mainRedact(text));
+      expect(head, `${head.toFixed(2)} ms against main's ${main.toFixed(2)} ms of CPU at ${text.length} bytes`).toBeLessThan(6 * main + 10);
+    }
+  });
   it("shows the references of those files (the timed work is the work that decides)", () => {
     for (const make of [manyReferences, alternating]) {
       const text = make(20_000);
@@ -334,5 +378,46 @@ describe("an excerpt is built in proportion to the file (GitLab #2861)", () => {
       const shown = out.filter((line, i) => line === raw[i] && line.includes("env(")).length;
       expect(shown, "most references are shown").toBeGreaterThan(raw.length / 4);
     }
+  });
+  // GitLab #2881: the references the code before the change shows, the file with two long hidden values shows too, at the sizes
+  // the review measured (files of 200 kB and 400 kB). The counts are what the pinned code shows on these generated files,
+  // measured by running it (3,092 and 6,340); a change that hid every reference, or the later ones, fails them.
+  it.each([
+    [100_000, 3_092],
+    [200_000, 6_340],
+  ] as const)("shows every reference the code before the change shows: two long hidden values, %i characters of the file's text in each (GitLab #2881)", (bytes, shownBefore) => {
+    const text = fewLongValues(bytes);
+    const raw = text.split("\n");
+    const out = redactedLines(text)!;
+    const shown = out.filter((line, i) => line === raw[i] && line.includes("env(")).length;
+    expect(shown, "references shown in a file of two long hidden values").toBe(shownBefore);
+  });
+  // The same shape small enough to run the pinned code beside this tree's (a few seconds): the lines are the same, in the order
+  // written and reversed, and for values that hold two-edit copies of names (the check at the places the index recorded).
+  it.each([
+    ["two long hidden values", fewLongValues, [8_000, 16_000]],
+    ["two long hidden values holding two-edit copies of names", plantedCopies, [10_000, 20_000]],
+  ] as const)("gives the lines of the code before the change, in both orders: %s (GitLab #2881)", (_name, make, sizes) => {
+    const tally = { same: 0, hiddenMore: 0, shown: 0, hiddenBoth: 0 };
+    for (const bytes of sizes) {
+      const text = make(bytes);
+      for (const order of [text, text.split("\n").reverse().join("\n")]) {
+        expect(redactedLines(order)).toEqual(before(order));
+        compare(order, tally);
+      }
+    }
+    expect(tally.hiddenMore).toBe(0);
+    expect(tally.shown, "references are shown").toBeGreaterThan(100);
+    expect(tally.hiddenBoth, "references are hidden by the values").toBeGreaterThan(20);
+  });
+});
+
+describe("names that are each a suffix of the next are counted in proportion to the file (GitLab #2874)", () => {
+  // The old matcher put one entry into a map for each name it matched at each position of a text: names times text. Now the
+  // visits of each node are summed once, so the entries put into maps stay near the number of names.
+  it("puts fewer entries into maps than the file has characters", () => {
+    const text = nestedNames(100_000);
+    const sets = mapSets(() => void redactedLines(text));
+    expect(sets, "entries put into maps").toBeLessThan(text.length);
   });
 });
