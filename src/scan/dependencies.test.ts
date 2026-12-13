@@ -234,6 +234,18 @@ describe("ws GHSA-rx28-c24h-x234 and GHSA-w7p6-25gg-jppr, curated while OSV carr
     }
   });
 
+  // 82-R1-1: each advisory attaches a version condition to its workaround; a fix text without it tells a client the
+  // workaround helps where it does not.
+  it("words each interim workaround with the version condition its advisory attaches", () => {
+    const fix = (id: string) => checkKnownDependencyCVEs({ ws: "8.22.1" }).find((f) => f.id === `DEP-${id}`)?.fix ?? "";
+    const rx28 = fix("GHSA-rx28-c24h-x234");
+    expect(rx28).toContain("5.2.5, 6.2.4, 7.5.11 and 8.21.0");
+    expect(rx28).toContain("older versions ignore the option");
+    const w7p6 = fix("GHSA-w7p6-25gg-jppr");
+    expect(w7p6).toContain("outside ws 8.17.0 to 8.23.1");
+    expect(w7p6).toContain("does not prevent the crash");
+  });
+
   it("restates every release line as a claim against its repository advisory", () => {
     const lines = (id: string) => CURATED_CLAIMS.filter((claim) => claim.advisory === id);
     expect(lines("GHSA-rx28-c24h-x234").map((claim) => [claim.introduced, claim.fixed])).toEqual([["0", "5.2.9"], ["6.0.0", "6.2.8"], ["7.0.0", "7.5.15"], ["8.0.0", "8.23.2"]]);
