@@ -8,7 +8,10 @@
 # Fail safe (review round 1, 88-S1-1, 88-R1-1, 88-R1-2): auto-merge is turned on only when this run can prove, from
 # what the pull request contains, that it is a pure Dependabot minor or patch update of the manifests and lockfiles of
 # a directory .github/dependabot.yml scans. Anything else leaves it for review, printing why, and turns OFF any
-# auto-merge an earlier run of this workflow turned on:
+# auto-merge that a person did not turn on (review round 2, 88-S2-1): the enabler is read with GraphQL
+# (`enabledBy { __typename login }`), not `gh pr view`, whose export prints a bot as `app/<login>`; auto-merge stays on
+# only when `__typename` is `User`, and is turned off for a Bot (this workflow's token is the Bot `github-actions`), for
+# any other type, and when the enabler cannot be read (then the job also fails). The cases are:
 # - the metadata job did not succeed, or this run's actor is not dependabot[bot] (a person or an agent pushed);
 # - any commit of the pull request is not authored by dependabot[bot], committed by GitHub (web-flow) and verified,
 #   the commit list cannot be read, or its count or last commit does not match the event (a re-run keeps its first
@@ -16,8 +19,9 @@
 # - the update type is not semver minor or patch, or the update moves ajv (its exact pin is tied to the SARIF receipt
 #   test, src/sarif.test.ts);
 # - any changed file is not one of the manifests and lockfiles below, is not a plain modification, has no patch in the
-#   API answer (a diff too large to show), or adds a line naming a non-registry source (tarball, git, repo, commit,
-#   file or link); the file list cannot be read or its count does not match the event;
+#   API answer (a diff too large to show) or a patch whose added and removed lines differ from the API's additions and
+#   deletions (a cut patch), or adds a line naming a non-registry source (tarball, git, repo, commit, file or link);
+#   the file list cannot be read or its count does not match the event;
 # - any changed file is under epic-builder-web/ while main does not require the epic-builder-web build
 #   (.github/workflows/epic-builder-web.yml). The scope comes from the changed files, not fetch-metadata's `directory`,
 #   which is read from the branch name and names only the first directory of a group that spans two.
@@ -99,17 +103,20 @@ jobs:
         run: |
           set -euo pipefail
           printf 'actor: %s\nhead: %s\nmetadata: %s\nupdate type: %s\ndependencies: %s\ngroup: %s\n' "$ACTOR" "$HEAD_SHA" "$METADATA_RESULT" "$UPDATE_TYPE" "$DEPENDENCY_NAMES" "$DEPENDENCY_GROUP"
-          # Turns off auto-merge this workflow turned on; when the state cannot be read, turns it off anyway and fails.
+          # Turns off auto-merge unless a person turned it on; when the enabler cannot be read, turns it off and fails.
           disarm() {
-            if ! enabled_by=$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest.enabledBy.login // ""' </dev/null); then
-              gh pr merge --disable-auto "$PR_URL" </dev/null || true
-              echo "Could not read the auto-merge state; asked GitHub to turn auto-merge off."
-              exit 1
+            if ! enabler=$(gh api graphql -f query='query($u:URI!){resource(url:$u){__typename ... on PullRequest{autoMergeRequest{enabledBy{__typename login}}}}}' -f u="$PR_URL" --jq 'if .data.resource.__typename != "PullRequest" then "unreadable" elif .data.resource.autoMergeRequest == null then "none" else "\(.data.resource.autoMergeRequest.enabledBy.__typename) \(.data.resource.autoMergeRequest.enabledBy.login)" end' </dev/null); then
+              enabler=unreadable
             fi
-            if [[ "$enabled_by" == github-actions || "$enabled_by" == 'github-actions[bot]' ]]; then
-              gh pr merge --disable-auto "$PR_URL" </dev/null
-              echo "Turned off the auto-merge an earlier run of this workflow turned on."
-            fi
+            case "$enabler" in
+              none) echo "Auto-merge is off." ;;
+              "User "?*) echo "Auto-merge was turned on by the person ${enabler#User }; left on, as a person's decision." ;;
+              *)
+                gh pr merge --disable-auto "$PR_URL" </dev/null || { echo "Could not turn off auto-merge enabled by '$enabler'."; exit 1; }
+                echo "Turned off auto-merge enabled by '$enabler', which is not a person."
+                [[ "$enabler" != unreadable ]] || { echo "Could not read who turned auto-merge on; failing the job."; exit 1; }
+                ;;
+            esac
           }
           leave() {
             printf 'Left for review: %s\n' "$1"
@@ -140,11 +147,11 @@ jobs:
             last="$sha"
           done <<<"$commits"
           [[ "$last" == "$HEAD_SHA" ]] || leave "the pull request's last commit is $last, not the event's head $HEAD_SHA"
-          files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" --jq '.[] | [.filename, .status, (has("patch") | tostring)] | @tsv') || leave "the pull request's files could not be read"
+          files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" --jq '.[] | [.filename, .status, (has("patch") | tostring), (.additions | tostring), (.deletions | tostring), ((.patch // "") | split("\n") | map(select(startswith("+"))) | length | tostring), ((.patch // "") | split("\n") | map(select(startswith("-"))) | length | tostring)] | @tsv') || leave "the pull request's files could not be read"
           [[ -n "$files" ]] || leave "the pull request's file list is empty"
           (( $(grep -c . <<<"$files") == CHANGED_FILES )) || leave "the file list does not hold the event's $CHANGED_FILES changed file(s)"
           epic=no
-          while IFS=$'\t' read -r path status patched; do
+          while IFS=$'\t' read -r path status patched additions deletions added removed; do
             case "$path" in
               package.json | pnpm-lock.yaml | site/package.json) ;;
               epic-builder-web/package.json | epic-builder-web/pnpm-lock.yaml) epic=yes ;;
@@ -152,6 +159,7 @@ jobs:
             esac
             [[ "$status" == modified ]] || leave "$path is $status, not modified"
             [[ "$patched" == true ]] || leave "$path has no patch in the API answer (a diff too large to show)"
+            [[ -n "$additions" && "$added" == "$additions" && "$removed" == "$deletions" ]] || leave "$path's patch shows $added added and $removed removed lines where the API counts $additions and $deletions (a cut patch)"
           done <<<"$files"
           patches=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" --jq '.[] | .patch // empty') || leave "the pull request's patches could not be read"
           found=0

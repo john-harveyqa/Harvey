@@ -116,7 +116,7 @@ const DEPENDABOT_AUTHORED = "github.event.pull_request.user.login == 'dependabot
 const FETCH_METADATA = "dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98";
 /** The head commit the decision read, the only commit auto-merge may be turned on for (88-S1-1). */
 const EVENT_HEAD = "${{ github.event.pull_request.head.sha }}";
-const AUTOMERGE_SCRIPT = new ScriptPin("116a888c18987ebfb4a9db84ede15fe9b856b1da19b78ffb56860392375fbe5e");
+const AUTOMERGE_SCRIPT = new ScriptPin("e663d8d3e358d3685957eaa0cea22be5f4f1b91eb6be28aeb525ca3a50af3b53");
 const EPIC_BUILD_SCRIPT = new ScriptPin("709416c51f624b78dc8aed9e7d04957c8408c808f85fb4ec47c3ac8c4fa856ca");
 const WATCH_SCRIPT = new ScriptPin("f1d590345596fb955343ac6b81378c1d713a849ab5bc2025eba5e597aa6045bc");
 
@@ -502,7 +502,7 @@ describe("the hosted workflows are a reviewed list, and the acceptance workflows
     ["the decision job skipped when the metadata job fails", () => [withFile("dependabot-automerge.yml", mutate(AUTOMERGE, `    if: "!cancelled() && github.event`, `    if: "github.event`)), ACTION_TEXT], /dependabot-automerge\.yml differs from its reviewed shape at `jobs\.automerge\.if`/],
     ["auto-merge turned on without --match-head-commit", () => [withFile("dependabot-automerge.yml", mutate(AUTOMERGE, 'gh pr merge --auto --merge --match-head-commit "$HEAD_SHA" "$PR_URL"', 'gh pr merge --auto --merge "$PR_URL"')), ACTION_TEXT], /job automerge turns on auto-merge without --match-head-commit "\$HEAD_SHA": `gh pr merge --auto --merge "\$PR_URL"`/],
     ["the head pinned to another commit than the event's head", () => [withFile("dependabot-automerge.yml", mutate(AUTOMERGE, "HEAD_SHA: ${{ github.event.pull_request.head.sha }}", "HEAD_SHA: ${{ github.sha }}")), ACTION_TEXT], /job automerge turns on auto-merge, and its step's HEAD_SHA is not/],
-    ["the turn-off path removed", () => [withFile("dependabot-automerge.yml", mutate(mutate(AUTOMERGE, 'gh pr merge --disable-auto "$PR_URL" </dev/null || true', "true"), 'gh pr merge --disable-auto "$PR_URL" </dev/null\n', "true\n")), ACTION_TEXT], /job automerge runs gh pr merge and can never turn auto-merge off/],
+    ["the turn-off path removed", () => [withFile("dependabot-automerge.yml", mutate(AUTOMERGE, 'gh pr merge --disable-auto "$PR_URL" </dev/null || {', "true || {")), ACTION_TEXT], /job automerge runs gh pr merge and can never turn auto-merge off/],
     ["the automerge moved to pull_request_target", () => [withFile("dependabot-automerge.yml", mutate(AUTOMERGE, "on:\n  pull_request:\n", "on:\n  pull_request_target:\n")), ACTION_TEXT], /dependabot-automerge\.yml differs[^\n]*on\.pull_request[^]*dependabot-automerge\.yml runs on pull_request_target; only acceptance\.yml may/],
     ["a checkout of the pull request's head in the automerge job", () => [withFile("dependabot-automerge.yml", mutate(AUTOMERGE, "    steps:\n      - name: Turn on", `    steps:\n      - uses: ${CHECKOUT}\n        with:\n          ref: \${{ github.event.pull_request.head.sha }}\n      - name: Turn on`)), ACTION_TEXT], /dependabot-automerge\.yml differs from its reviewed shape at `jobs\.automerge\.steps \(2 entries, the reviewed shape has 1\)`[^]*job automerge runs gh pr merge beside a `uses:` step/],
     ["fetch-metadata on a movable tag", () => [withFile("dependabot-automerge.yml", mutate(AUTOMERGE, `${FETCH_METADATA} # v3.1.0`, "dependabot/fetch-metadata@v3")), ACTION_TEXT], /jobs\.metadata\.steps\.0\.uses`[^]*`jobs\.metadata\.steps\.0\.uses` uses `dependabot\/fetch-metadata@v3`, which is not pinned by a full commit sha/],
