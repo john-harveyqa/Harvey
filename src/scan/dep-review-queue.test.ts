@@ -724,3 +724,158 @@ export const d = (s: string) => _.toNumber(s);
     expect(row.dependencyReviewQueue!.groups.find((g) => g.id === "GHSA-p6mc-m468-83gw")!.functionData).toEqual({ source: "harvey-curated-advisory-functions", symbols: ["lodash.pick", "lodash.set", "lodash.setWith", "lodash.update", "lodash.updateWith", "lodash.zipObjectDeep"], citation: "https://osv.dev/vulnerability/GHSA-p6mc-m468-83gw" });
   });
 });
+
+// GitLab #2870: a package the project's own manifest declares is not "present transitively".
+describe("#2870: declared-directly versus lockfile-only packages in the review queue", () => {
+  const DIRECT_LOCK = {
+    name: "fixture", lockfileVersion: 3,
+    packages: {
+      "": { name: "fixture", dependencies: { ws: "7.4.5", cookie: "0.5.0" } },
+      "node_modules/ws": { version: "7.4.5" },
+      "node_modules/cookie": { version: "0.5.0" },
+      "node_modules/fast-uri": { version: "3.1.3" },
+      "node_modules/dep/node_modules/qs": { version: "6.0.0" },
+      "node_modules/qs": { version: "6.9.0" },
+    },
+  };
+  const advisoryRows = (entries: Array<[string, string, string] | [string, string, string, string]>): Promise<Finding[]> => parseOsvFindings({
+    results: [...new Set(entries.map((entry) => entry[3] ?? "package-lock.json"))].map((path) => ({
+      source: { path },
+      packages: entries.filter((entry) => (entry[3] ?? "package-lock.json") === path).map(([name, version, id]) => ({ package: { name, version, ecosystem: "npm" }, vulnerabilities: [osv(name, id, "99.0.0")] })),
+    })),
+  }, () => JSON.stringify(DIRECT_LOCK), { unavailable: "this test supplies no npm registry" });
+  const NO_IMPORTS = { "src/index.ts": "export const x = 1;\n" };
+  const withManifest = (manifest: unknown) => target(DIRECT_LOCK, { ...NO_IMPORTS, "package.json": JSON.stringify(manifest) });
+  const verdictOf = (groups: AdvisoryGroup[], id: string) => group(groups, id).scopes.production;
+
+  it("says a manifest-declared, unimported package is declared directly, and keeps the transitive wording for a lockfile-only one", async () => {
+    const root = withManifest({ name: "fixture", dependencies: { ws: "7.4.5" } });
+    const groups = queue(root, await advisoryRows([["ws", "7.4.5", "GHSA-ws00-0000-0000"], ["fast-uri", "3.1.3", "GHSA-fu00-0000-0000"]]));
+    const direct = verdictOf(groups, "GHSA-ws00-0000-0000");
+    expect(direct.reason).toContain("ws is declared directly in the project's own manifest, but no first-party production file imports it.");
+    expect(direct.reason).not.toContain("present transitively");
+    expect(direct.missingEvidence).not.toContain("depends on");
+    expect(direct.test).not.toContain("pnpm why");
+    const lockOnly = verdictOf(groups, "GHSA-fu00-0000-0000");
+    expect(lockOnly.reason).toContain("No first-party production file imports fast-uri; it is present transitively.");
+    expect(lockOnly.missingEvidence).toContain("which installed package depends on fast-uri");
+    expect(lockOnly.test).toContain("pnpm why fast-uri");
+  });
+
+  it("covers devDependencies and optionalDependencies, in either row order, and mixes both kinds in one group", async () => {
+    for (const section of ["devDependencies", "optionalDependencies"]) {
+      const root = withManifest({ name: "fixture", [section]: { ws: "7.4.5" } });
+      const groups = queue(root, await advisoryRows([["ws", "7.4.5", "GHSA-ws00-0000-0000"]]));
+      expect(verdictOf(groups, "GHSA-ws00-0000-0000").reason).toContain("ws is declared directly");
+    }
+    for (const order of [[["ws", "7.4.5"], ["fast-uri", "3.1.3"]], [["fast-uri", "3.1.3"], ["ws", "7.4.5"]]] as const) {
+      const root = withManifest({ name: "fixture", dependencies: { ws: "7.4.5" } });
+      const groups = queue(root, await advisoryRows(order.map(([name, version]) => [name, version, "GHSA-mix0-0000-0000"] as [string, string, string])));
+      const verdict = verdictOf(groups, "GHSA-mix0-0000-0000");
+      expect(verdict.reason).toContain("ws@7.4.5 [package-lock.json] is declared directly");
+      expect(verdict.reason).toContain("No first-party production file imports fast-uri@3.1.3 [package-lock.json] either; it is present transitively.");
+      expect(verdict.test).toContain("pnpm why fast-uri");
+    }
+  });
+
+  it("keeps the transitive wording when directness is not provable", async () => {
+    // Declared directly, but the instance is another version of the name than the root resolves.
+    const nested = withManifest({ name: "fixture", dependencies: { qs: "6.9.0" } });
+    expect(verdictOf(queue(nested, await advisoryRows([["qs", "6.0.0", "GHSA-qs00-0000-0000"]])), "GHSA-qs00-0000-0000").reason).toContain("present transitively");
+    // No manifest beside the lockfile, and a manifest that does not list the name.
+    const none = target(DIRECT_LOCK, NO_IMPORTS);
+    expect(verdictOf(queue(none, await advisoryRows([["ws", "7.4.5", "GHSA-ws00-0000-0000"]])), "GHSA-ws00-0000-0000").reason).toContain("present transitively");
+    const other = withManifest({ name: "fixture", dependencies: { cookie: "0.5.0" } });
+    expect(verdictOf(queue(other, await advisoryRows([["ws", "7.4.5", "GHSA-ws00-0000-0000"]])), "GHSA-ws00-0000-0000").reason).toContain("present transitively");
+  });
+
+  const lockWith = (packages: Record<string, unknown>) => ({ name: "fixture", lockfileVersion: 3, packages: { "": { name: "fixture" }, ...packages } });
+  const id = "GHSA-same-0000-0000";
+  const bothOrders = <T,>(rows: T[]): T[][] => [rows, [...rows].reverse()];
+
+  it("decides directness per copy: a declared copy and a nested copy of one name in one lockfile read differently", async () => {
+    const lock = lockWith({ "node_modules/ws": { version: "7.4.5" }, "node_modules/dep/node_modules/ws": { version: "6.2.1" } });
+    for (const order of bothOrders([["ws", "7.4.5", id], ["ws", "6.2.1", id]] as Array<[string, string, string]>)) {
+      const root = target(lock, { ...NO_IMPORTS, "package.json": JSON.stringify({ dependencies: { ws: "7.4.5" } }) });
+      const verdict = verdictOf(queue(root, await advisoryRows(order)), id);
+      expect(verdict.reason).toContain("ws@7.4.5 [package-lock.json] is declared directly");
+      expect(verdict.reason).toContain("imports ws@6.2.1 [package-lock.json] either; it is present transitively.");
+      expect(verdict.missingEvidence).toContain("which installed package depends on it");
+      expect(verdict.test).toContain("pnpm why ws");
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("decides directness per copy across projects: declared in one lockfile's manifest, transitive in another", async () => {
+    const lock = lockWith({ "node_modules/ws": { version: "7.4.5" } });
+    for (const order of bothOrders([["ws", "7.4.5", id, "package-lock.json"], ["ws", "7.4.5", id, "sub/package-lock.json"]] as Array<[string, string, string, string]>)) {
+      const root = target(lock, { ...NO_IMPORTS, "package.json": JSON.stringify({ dependencies: { ws: "7.4.5" } }), "sub/package-lock.json": JSON.stringify(lock), "sub/package.json": JSON.stringify({ dependencies: { other: "1.0.0" } }) });
+      const verdict = verdictOf(queue(root, await advisoryRows(order)), id);
+      expect(verdict.reason).toContain("ws@7.4.5 [package-lock.json] is declared directly");
+      expect(verdict.reason).toContain("imports ws@7.4.5 [sub/package-lock.json] either; it is present transitively.");
+      expect(verdict.test).toContain("pnpm why ws");
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps main's wording unless the copy is provably the plain declared package: aliases, git, file and link specifiers", async () => {
+    const cases: Array<[string, unknown, Record<string, unknown>]> = [
+      ["an npm: alias whose real package nests elsewhere", "npm:ws-fork@7.4.5", { "node_modules/ws": { name: "ws-fork", version: "7.4.5" }, "node_modules/dep/node_modules/ws": { version: "7.4.5" } }],
+      ["a lockfile entry named for another package", "7.4.5", { "node_modules/ws": { name: "ws-fork", version: "7.4.5" } }],
+      ["a git specifier", "git+https://example.com/ws.git#v7.4.5", { "node_modules/ws": { version: "7.4.5" } }],
+      ["a file specifier", "file:../ws", { "node_modules/ws": { version: "7.4.5" } }],
+      ["a workspace specifier", "workspace:*", { "node_modules/ws": { version: "7.4.5" } }],
+      ["a linked entry", "7.4.5", { "node_modules/ws": { version: "7.4.5", link: true } }],
+    ];
+    for (const [what, specifier, packages] of cases) {
+      for (const order of bothOrders([["ws", "7.4.5", id], ["fast-uri", "3.1.3", id]] as Array<[string, string, string]>)) {
+        const root = target(lockWith(packages), { ...NO_IMPORTS, "package.json": JSON.stringify({ dependencies: { ws: specifier } }) });
+        const verdict = verdictOf(queue(root, await advisoryRows(order)), id);
+        expect(verdict.reason, what).not.toContain("declared directly");
+        expect(verdict.reason, what).toContain("present transitively");
+        expect(verdict.test, what).toContain("pnpm why");
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  });
+
+  // The OSV declared-range query locates the project's own declaration `<manifest> (<name>)`; its transitive query
+  // locates a copy beneath a declared package `<manifest> (<declared> > <child>)`.
+  const manifestRow = (rowId: string, location: string, dependency: string, version: string): Finding => mechanicalFinding({
+    id: `DEP-OSVQ-${rowId}-${location}`, title: `${dependency}@${version} (pinned, no lockfile) allows ${rowId}: summary`, severity: "High", category: "Dependency CVE", taxonomy: "Known-vulnerable dependency",
+    location, dependency, fixedBoundaries: [{ package: dependency, version: "99.0.0" }],
+    evidence: `OSV query matched ${rowId} against the declared ${dependency}@${version}. Advisory: https://github.com/advisories/${rowId}.`,
+    impact: "impact", fix: "Declare a fixed version.", precisionTier: "review",
+  });
+
+  it("treats a manifest row as direct only when it is the project's own declaration, never a chain beneath a declared package", () => {
+    const manifest = { name: "app", dependencies: { next: "15.1.0", sharp: "0.34.5" } };
+    const chain = manifestRow("GHSA-chain-0000-0000", "package.json (next > sharp)", "sharp", "0.34.5");
+    const own = manifestRow("GHSA-chain-0000-0000", "package.json (sharp)", "sharp", "0.34.5");
+    for (const order of bothOrders([chain, own])) {
+      const root = target(lockWith({}), { ...NO_IMPORTS, "package.json": JSON.stringify(manifest) });
+      const verdict = verdictOf(queue(root, order), "GHSA-chain-0000-0000");
+      expect(verdict.reason).toContain("sharp@0.34.5 [package.json] is declared directly");
+      expect(verdict.reason).toContain("either; it is present transitively.");
+      expect(verdict.test).toContain("pnpm why sharp");
+      rmSync(root, { recursive: true, force: true });
+    }
+    const alone = target(lockWith({}), { ...NO_IMPORTS, "package.json": JSON.stringify(manifest) });
+    const aloneVerdict = verdictOf(queue(alone, [chain]), "GHSA-chain-0000-0000");
+    expect(aloneVerdict.reason).not.toContain("declared directly");
+    expect(aloneVerdict.reason).toContain("present transitively");
+    expect(aloneVerdict.test).toContain("pnpm why sharp");
+    // An alias key's row names the real package, not the declared key; a row at another version is not the manifest's own.
+    const aliased = manifestRow("GHSA-alias-0000-0000", "package.json (sharp)", "sharp-fork", "0.34.5");
+    expect(verdictOf(queue(alone, [aliased]), "GHSA-alias-0000-0000").reason).not.toContain("declared directly");
+    const otherVersion = manifestRow("GHSA-other-0000-0000", "package.json (sharp)", "sharp", "0.30.0");
+    expect(verdictOf(queue(alone, [otherVersion]), "GHSA-other-0000-0000").reason).not.toContain("declared directly");
+  });
+
+  it("does not call an imported direct dependency unimported", async () => {
+    const root = target(DIRECT_LOCK, { "src/index.ts": 'import WebSocket from "ws";\nnew WebSocket("x");\n', "package.json": JSON.stringify({ dependencies: { ws: "7.4.5" } }) });
+    const verdict = verdictOf(queue(root, await advisoryRows([["ws", "7.4.5", "GHSA-ws00-0000-0000"]])), "GHSA-ws00-0000-0000");
+    expect(verdict.reason).not.toContain("declared directly");
+    expect(verdict.importers).toEqual(["src/index.ts"]);
+  });
+});
