@@ -75,8 +75,12 @@ const TOKEN_AT: readonly string[] = [
 const WORKFLOW_TOKEN = "${{ github.token }}";
 /** An expression that reads the token: `github.token` in any case or spacing, `github['token']`, or the whole context, as in `toJSON(github)`. */
 const READS_TOKEN = /(?<![\w./-])github\b(?!\s*\.\s*(?!token\b)[a-z_])/i;
-/** The expressions in one YAML string; an `if:` value is an expression whether or not it is wrapped. */
-const expressionsIn = (path: string, text: string): string[] => /\.if$/.test(path) ? [text] : [...text.matchAll(/\$\{\{([^]*?)\}\}/g)].map((m) => m[1] ?? "");
+/**
+ * The expression text of one YAML string: everything from its first `${{` to the end. It is not cut at a `}}`, because
+ * the runner skips one inside a quoted literal (`${{ '}}' && github.token }}`), so cutting there would hide the read
+ * after it (81-S1-1). An `if:` value is an expression whether or not it is wrapped.
+ */
+const expressionsIn = (path: string, text: string): string[] => /\.if$/.test(path) ? [text] : text.includes("${{") ? [text.slice(text.indexOf("${{"))] : [];
 
 const REVIEWED: Readonly<Record<string, unknown>> = {
   "acceptance.yml": {
@@ -294,6 +298,9 @@ describe("the hosted workflows are a reviewed list, and the acceptance workflows
     ["the token in index spelling", () => [smokeReading("${{ github['token'] }}"), ACTION_TEXT], /site-smoke\.yml: jobs\.site-smoke\.steps\.2\.env\.LEAK reads the job's own token/],
     ["the token in upper case without spaces", () => [smokeReading("${{GITHUB.TOKEN}}"), ACTION_TEXT], /site-smoke\.yml: jobs\.site-smoke\.steps\.2\.env\.LEAK reads the job's own token/],
     ["the whole github context serialised", () => [smokeReading("${{ toJSON(github) }}"), ACTION_TEXT], /site-smoke\.yml: jobs\.site-smoke\.steps\.2\.env\.LEAK reads the job's own token/],
+    // 81-S1-1: the runner does not end an expression at a `}}` inside a quoted literal, so the read after one counts.
+    ["the token after a quoted `}}` literal", () => [smokeReading("${{ '}}' && github.token }}"), ACTION_TEXT], /site-smoke\.yml: jobs\.site-smoke\.steps\.2\.env\.LEAK reads the job's own token/],
+    ["the token formatted through a brace-pair format string", () => [smokeReading("${{ format('{{ {0} }}', github.token) }}"), ACTION_TEXT], /site-smoke\.yml: jobs\.site-smoke\.steps\.2\.env\.LEAK reads the job's own token/],
     ["the token read by a step condition", () => [withFile("site-smoke.yml", mutate(WORKFLOWS.get("site-smoke.yml")!, "      - name: Production smoke\n", "      - name: Production smoke\n        if: github.token != ''\n")), ACTION_TEXT], /site-smoke\.yml: jobs\.site-smoke\.steps\.2\.if reads the job's own token/],
   ];
 

@@ -15,6 +15,7 @@ import { parse } from "yaml";
 interface Upload {
   readonly name: string;
   readonly path: string;
+  readonly retention: number;
 }
 
 interface Row {
@@ -40,6 +41,11 @@ const UPLOAD = "actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
 // limit for the two advisory checks, on their command step only. src/acceptance-workflow-contract.test.ts holds
 // every place any workflow reads the token.
 const ADVISORY_ENV = { HARVEY_GITHUB_ADVISORY_TOKEN: "${{ github.token }}" };
+// 81-R1-1: the checkout step exactly. With persist-credentials true or absent, actions/checkout stores the job's token as
+// a git credential that every later step can read, with no `github.token` expression for any contract to see.
+const CHECKOUT_STEP = { uses: CHECKOUT, with: { "fetch-depth": 0, "persist-credentials": false } };
+/** JSON with every mapping's keys sorted, so two values compare equal whatever order their keys were written in. */
+const canonical = (value: unknown): string => JSON.stringify(value, (_k, v: unknown) => (v !== null && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b))) : v));
 
 const ROWS: readonly Row[] = [
   {
@@ -56,7 +62,7 @@ const ROWS: readonly Row[] = [
       'if [ "$osv" -eq 1 ] || [ "$runtime" -eq 1 ]; then status=1; elif [ "$osv" -ne 0 ]; then status=$osv; else status=$runtime; fi',
       'exit "$status"',
     ],
-    upload: { name: "freshness-logs", path: "osv-staleness.log\nruntime-feed-staleness.log\n" },
+    upload: { name: "freshness-logs", path: "osv-staleness.log\nruntime-feed-staleness.log\n", retention: 30 },
     env: ADVISORY_ENV,
   },
   {
@@ -76,7 +82,7 @@ const ROWS: readonly Row[] = [
       "if [ -f coverage/light/receipt.json ]; then tools/harvey-tsx src/cli/coverage-ratchet.ts update --consumer light --baseline coverage/light/baseline.next.json || rm -f coverage/light/baseline.next.json; fi",
       "gates_verdict coverage-run coverage-receipt coverage-ratchet coverage-seeded-regression coverage-seeded-denominator-deletion",
     ],
-    upload: { name: "coverage-light-${{ github.sha }}", path: "coverage/" },
+    upload: { name: "coverage-light-${{ github.sha }}", path: "coverage/", retention: 30 },
     env: null,
   },
   {
@@ -111,7 +117,7 @@ const ROWS: readonly Row[] = [
     timeout: 20,
     cron: null,
     body: ["set -o pipefail; tools/harvey-tsx src/cli/osv-staleness.ts 2>&1 | tee osv-staleness.log"],
-    upload: { name: "osv-staleness-log", path: "osv-staleness.log" },
+    upload: { name: "osv-staleness-log", path: "osv-staleness.log", retention: 14 },
     env: ADVISORY_ENV,
   },
   {
@@ -161,7 +167,7 @@ function problems(text: string, row: Row): string[] {
   const steps = Array.isArray(job.steps) ? job.steps.map(obj) : [];
   if (steps.length !== (row.upload ? 4 : 3)) { out.push(`the job has ${steps.length} steps, expected ${row.upload ? 4 : 3}`); return out; }
   steps.forEach((step, i) => { if (i !== 2 && "env" in step) out.push(`step ${i + 1} carries env`); });
-  if (typeof steps[0]?.uses !== "string" || !steps[0].uses.startsWith(CHECKOUT)) out.push("step 1 is not the pinned checkout");
+  if (canonical(steps[0]) !== canonical(CHECKOUT_STEP)) out.push(`step 1 is not exactly ${canonical(CHECKOUT_STEP)}`);
   if (steps[1]?.uses !== "./.github/actions/prepare") out.push("step 2 is not the prepare action");
   const run = steps[2] ?? {};
   if (run.name !== row.step) out.push(`step 3 is not "${row.step}"`);
@@ -179,6 +185,8 @@ function problems(text: string, row: Row): string[] {
     if (up.if !== "always()") out.push("the artifact upload does not run always()");
     if (withs.name !== row.upload.name) out.push(`the artifact is not named ${row.upload.name}`);
     if (typeof withs.path !== "string" || withs.path !== row.upload.path) out.push(`the artifact path is not ${JSON.stringify(row.upload.path)}`);
+    const wanted = { uses: UPLOAD, if: "always()", with: { name: row.upload.name, path: row.upload.path, "retention-days": row.upload.retention, "if-no-files-found": "ignore" } };
+    if (canonical(up) !== canonical(wanted)) out.push(`step 4 is not exactly ${canonical(wanted)}`);
   }
   return out;
 }
@@ -347,6 +355,39 @@ describe("the six workflows moved from GitLab (GitLab #2852)", () => {
       it("the runtime-feed check handed the token", () => {
         const row = byFile("freshness.yml");
         expect(problems(plant(row, "env -u HARVEY_GITHUB_ADVISORY_TOKEN tools/harvey-tsx", "tools/harvey-tsx"), row).join("\n")).toContain("heredoc body differs");
+      });
+    });
+
+    describe("the checkout keeps no credential, and the upload step is pinned whole (81-R1-1)", () => {
+      const ROW_FILES = ["coverage-light.yml", "freshness.yml", "osv-staleness.yml", "semantic-freshness.yml", "semgrep-fixture-drift.yml", "site-smoke.yml"];
+
+      it("persist-credentials flipped to true, in every workflow in turn", () => {
+        for (const file of ROW_FILES) {
+          const row = byFile(file);
+          expect(problems(plant(row, "persist-credentials: false", "persist-credentials: true"), row).join("\n"), file).toContain("step 1 is not exactly");
+        }
+      });
+
+      it("the persist-credentials line removed, in every workflow in turn", () => {
+        for (const file of ROW_FILES) {
+          const row = byFile(file);
+          expect(problems(plant(row, "          persist-credentials: false\n", ""), row).join("\n"), file).toContain("step 1 is not exactly");
+        }
+      });
+
+      it("a token handed to checkout, and the checkout made conditional", () => {
+        const row = byFile("site-smoke.yml");
+        expect(problems(plant(row, "          persist-credentials: false\n", "          persist-credentials: false\n          token: ${{ github.token }}\n"), row).join("\n")).toContain("step 1 is not exactly");
+        expect(problems(plant(row, "      - uses: actions/checkout@", "      - if: false\n        uses: actions/checkout@"), row).join("\n")).toContain("step 1 is not exactly");
+      });
+
+      it("the upload's retention, missing-file policy and an added input", () => {
+        const fresh = byFile("freshness.yml");
+        expect(problems(plant(fresh, "retention-days: 30", "retention-days: 90"), fresh).join("\n")).toContain("step 4 is not exactly");
+        const osv = byFile("osv-staleness.yml");
+        expect(problems(plant(osv, "if-no-files-found: ignore", "if-no-files-found: warn"), osv).join("\n")).toContain("step 4 is not exactly");
+        const cov = byFile("coverage-light.yml");
+        expect(problems(plant(cov, "          if-no-files-found: ignore\n", "          if-no-files-found: ignore\n          include-hidden-files: true\n"), cov).join("\n")).toContain("step 4 is not exactly");
       });
     });
 
