@@ -400,7 +400,8 @@ describe("review-replay --execute when the reviewer's process group still has me
     chmodSync(join(zBin, "lsof"), 0o755);
     const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", join(dir, "out"), "--timeout-min", "1", "--group-wait-ms", "300"], zBin);
     expect(r.stdout).toContain("neg-1560-eperm-cleanup defect negative: CLEAN");
-    expect(r.stderr).toContain("still had members");
+    // The per-case line itself (the end-of-run count line also says "still had members", so a bare substring would not prove it).
+    expect(r.stderr).toMatch(/reviewer process group \d+ still had members 0\.3 s after SIGKILL/);
     expect(r.stderr).toContain("reviewer process groups that still had members after the wait (named above): 1");
     expect(r.code).toBe(1);
   });
