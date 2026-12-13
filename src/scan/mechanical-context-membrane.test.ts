@@ -186,6 +186,36 @@ describe("GitLab #1143: every registered producer is invoked on the shared scan 
   });
 });
 
+// GitLab #2872: the live registries once held a method-call consumer and other shapes that these rules
+// have a branch for; after the registry edits of GitLab #2115 and #2116 they held none, and the coverage
+// ratchet saw the branches unreached. The rows add the shapes to a live registry's text, so the rules are
+// held to what they say about them and not to what the registries happen to contain.
+describe("GitLab #2872: the membrane rules on grant and input shapes the live registries no longer hold", () => {
+  const REGISTRY = "src/scan/mechanical-configuration-registry.ts";
+  const appended = (snippet: string) => withSource(REGISTRY, (text) => `${text}\n${snippet}\n`);
+  const keysOf = (problems: readonly string[]): string[] => problems.map((problem) => problem.slice(0, problem.indexOf(": "))).sort();
+
+  it("names the consumer of a root grant by its method, as computed, or as its own property when a producer object has no string id", () => {
+    const read = appended([
+      "declare const context: any;",
+      "declare const helpers: Record<string, (root: string) => void>;",
+      "helpers.check(context.legacyAdapterRoot());",
+      "helpers[\"check\"](context.legacyAdapterRoot());",
+      "const holder = { id: 7, invoke: () => helpers.other(context.legacyAdapterRoot()) };",
+    ].join("\n"));
+    expect(keysOf(validateContextMembrane(repoRoot, read))).toEqual([
+      `${REGISTRY}#(module)->(computed)`,
+      `${REGISTRY}#(module)->check`,
+      `${REGISTRY}#(module)->other`,
+    ].sort());
+  });
+
+  it("reads a phase input's text fields through a parenthesised type and skips members it cannot name", () => {
+    const read = appended("interface ProbeInput { untyped; [computedKey]: string; method(): void; wrapped: (string); }");
+    expect(keysOf(validateContextMembrane(repoRoot, read))).toEqual([`${REGISTRY}#ProbeInput.wrapped`]);
+  });
+});
+
 // Review finding 292-R1-1, variant (a) and every spelling the static rules do not see: what a
 // producer does in its own implementation file is decided when it runs. The registries run each
 // producer inside context.asProducer, and the context refuses the root to one that is not declared.

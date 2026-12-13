@@ -517,3 +517,31 @@ describe("a baseline file loads only when the schema and the registry both accep
     expect(() => acme((file) => { Object.assign(file.modules.M4, { counted: 0, fpFloor: true, floorClaimDisposition: "retired" }); })).toThrow("modules.M4.floorClaimDisposition: a flagged floor is not an unflagged floor claim");
   });
 });
+
+// GitLab #2872: with every registered target carrying a row for every module (tanstack-com's M10 became a
+// not-assessed row under GitLab #2079), no real target reaches the branches below; only a constants set
+// with a hole or a stray entry does. The constants parameter is the production seam, and these rows give it those shapes.
+describe("the parity comparison and the file generator on constants that have a hole or a stray entry", () => {
+  it("skips a module the constants do not list, so the generated file carries no row for it", () => {
+    const subject = firstRow(files, "finding-count");
+    const target = EXTERNAL_CORPUS.find((candidate) => candidate.slug === subject.slug)!;
+    const rest = Object.fromEntries(Object.entries(target.modules).filter(([module]) => module !== subject.module));
+    const holed = { ...target, modules: rest } as ExternalTarget;
+    const generated = baselineFileFromConstants(holed, undefined, () => "2026-11-21");
+    expect(Object.keys(generated.modules)).not.toContain(subject.module);
+    expect(Object.keys(generated.modules)).toHaveLength(Object.keys(rest).length);
+    expect(Object.keys(baselineFileFromConstants(target, undefined, () => "2026-11-21").modules)).toContain(subject.module);
+  });
+
+  it("names a free-tier expectation with no file and a floor-claim disposition for a row the constants do not list", () => {
+    const constants = {
+      corpus: EXTERNAL_CORPUS,
+      freeTier: [...FREE_TIER_EXPECTATIONS, { ...FREE_TIER_EXPECTATIONS[0]!, slug: "no-such-target" }],
+      floorTriage: [...FLOOR_CLAIM_TRIAGE, { key: "no-such-target:M4", disposition: "kept" }],
+    };
+    const { differences } = corpusBaselineParity(files, constants);
+    expect(differences).toContain("no-such-target: a free-tier expectation with no baseline file to hold it");
+    expect(differences).toContain("no-such-target:M4: a floor-claim disposition for a row the constants do not list");
+    expect(corpusBaselineParity(files).differences).toEqual([]);
+  });
+});
