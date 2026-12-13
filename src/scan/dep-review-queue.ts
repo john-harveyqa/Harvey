@@ -30,8 +30,6 @@ type ScopeState = "proven-reachable" | "proven-out-of-scope" | "unresolved";
 
 export interface AdvisoryInstance {
   findingId: string;
-  /** The row's own location, which says whether it is about the project's own declaration or a chain beneath it. */
-  location: string;
   package: string;
   version: string;
   /** Lockfile or manifest the version was read from. */
@@ -709,7 +707,8 @@ type NpmRoot = Record<string, { version?: string; name?: string; link?: boolean 
 // A plain registry range or tag: no scheme, path or alias marker.
 const plainSpecifier = (specifier: unknown): boolean => typeof specifier === "string" && /^[\s0-9A-Za-z.*^~<>=|,+-]*$/.test(specifier);
 
-function directnessOf(read: (path: string) => string | undefined): (instance: AdvisoryInstance) => boolean {
+// `location` is the finding's own, which says whether the row is the project's own declaration or a chain beneath it.
+function directnessOf(read: (path: string) => string | undefined): (instance: AdvisoryInstance, location: string) => boolean {
   const cache = new Map<string, unknown>();
   const once = (path: string, how: (text: string) => unknown): unknown => {
     if (!cache.has(path)) {
@@ -727,7 +726,7 @@ function directnessOf(read: (path: string) => string | undefined): (instance: Ad
     }
     return cache.get(path);
   };
-  return (instance) => {
+  return (instance, location) => {
     const slash = instance.source.lastIndexOf("/");
     const dir = slash < 0 ? "" : instance.source.slice(0, slash + 1);
     const file = instance.source.slice(slash + 1);
@@ -742,7 +741,7 @@ function directnessOf(read: (path: string) => string | undefined): (instance: Ad
       // both locate the row `<manifest> (<name>)` for the project's own declaration, and the OSV transitive query,
       // which locates it `<manifest> (<declared> > <child>)`: a copy beneath a declared package, never the project's own.
       // Only the exact own-declaration shape counts; an alias key, a chain or any other shape is main's wording.
-      if (instance.location !== `${instance.source} (${instance.package})`) return false;
+      if (location !== `${instance.source} (${instance.package})`) return false;
       return instance.version === "unknown" || specifiers.some((specifier) => typeof specifier === "string" && specifier.trim().replace(/^[=v]+/, "") === instance.version);
     }
     if (file === "package-lock.json" || file === "npm-shrinkwrap.json") {
@@ -798,7 +797,7 @@ export function buildDependencyReviewQueue(findings: readonly Finding[], sources
       const source = instanceSource(f);
       const boundaries = fixedBoundaries(f);
       return {
-        findingId: f.id, location: f.location, package: f.dependency!, version, source,
+        findingId: f.id, package: f.dependency!, version, source,
         advisoryDatabase: advisoryDatabase(f), fixedBoundaries: boundaries,
         fixCompatibility: fixCompatibility(version, boundaries),
         remediation: f.fix,
@@ -809,7 +808,7 @@ export function buildDependencyReviewQueue(findings: readonly Finding[], sources
     const packages = [...new Set(instances.map((i) => i.package))];
     const symbolsFor = TRIGGER_SPECS.find((s) => s.ids.some((id) => advisories.includes(id)) && packages.includes(s.package));
     const functions = symbolsFor ? undefined : advisoryFunctions(advisories, packages, members);
-    const direct = new Set(instances.filter(isDirect));
+    const direct = new Set(instances.filter((instance, at) => isDirect(instance, members[at]!.location)));
     const scopes = Object.fromEntries(SCOPES.map((scope) => [scope, traceScope(scope, packages, instances, symbolsFor, sources, key, direct, functions)])) as Record<Scope, ScopeVerdict>;
     return { key, advisories, instances, scopes, ...(symbolsFor ? { trigger: symbolsFor } : {}), ...(functions ? { functions } : {}) };
   }).sort((a, b) => a.key.localeCompare(b.key));
