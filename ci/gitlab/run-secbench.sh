@@ -8,7 +8,12 @@ set -euo pipefail
 
 root="${CI_PROJECT_DIR:-$PWD}/.monthly-measurements/secbench"
 rm -rf "$root"
-mkdir -p "$root/tarball"
+# Every tree is built in a directory outside the checkout: Semgrep skips git-ignored files, and this checkout's
+# .gitignore names node_modules/, so a source tree under it reads as empty (defect review 87-R1-1). Only the log and
+# the receipts stay under the checkout, for the artifact.
+work_root=$(mktemp -d "${TMPDIR:-/tmp}/harvey-secbench.XXXXXX")
+trap 'rm -rf "$work_root"' EXIT
+mkdir -p "$root" "$work_root/tarball"
 export HARVEY_LIVENESS_RECEIPT="$root/liveness.receipt"
 log="$root/secbench-recall.log"
 
@@ -21,25 +26,25 @@ if [ -z "${SECBENCH_REPO:-}" ] || [ -z "${SECBENCH_PIN:-}" ]; then
 fi
 printf 'Pin: %s @ %s\n' "$SECBENCH_REPO" "$SECBENCH_PIN"
 # Downloaded to a file first, so a failed fetch fails the job instead of handing tar a truncated stream.
-curl -sSfL -o "$root/secbench.tar.gz" "https://codeload.github.com/$SECBENCH_REPO/tar.gz/$SECBENCH_PIN"
-tar -xzf "$root/secbench.tar.gz" -C "$root/tarball"
-mv "$root/tarball/"*-"$SECBENCH_PIN" "$root/checkout"
+curl -sSfL -o "$work_root/secbench.tar.gz" "https://codeload.github.com/$SECBENCH_REPO/tar.gz/$SECBENCH_PIN"
+tar -xzf "$work_root/secbench.tar.gz" -C "$work_root/tarball"
+mv "$work_root/tarball/"*-"$SECBENCH_PIN" "$work_root/checkout"
 
-pnpm secbench-tree --dir "$root/checkout" --out "$root/work" --concurrency 12
+pnpm secbench-tree --dir "$work_root/checkout" --out "$work_root/work" --concurrency 12
 
 # osv-scanner exits 1 when it finds vulnerabilities, which on this corpus is the success case: every entry pins a
 # known-vulnerable version. Only 0 and 1 are accepted; any other status is a tool failure and must not become an
 # empty report, which would score as a total recall collapse and read as a detector regression.
 osv_status=0
-osv-scanner --format json -r "$root/work" > "$root/osv-report.json" || osv_status=$?
+osv-scanner --format json -r "$work_root/work" > "$work_root/osv-report.json" || osv_status=$?
 if [ "$osv_status" -gt 1 ]; then
   printf 'osv-scanner exited %s (not 0 or 1); refusing to score against its report\n' "$osv_status" >&2
   exit "$osv_status"
 fi
 
-pnpm secbench-tree --dir "$root/checkout" --out "$root/src" --mode source --concurrency 12
+pnpm secbench-tree --dir "$work_root/checkout" --out "$work_root/src" --mode source --concurrency 12
 
-set -- --dir "$root/checkout" --osv-report "$root/osv-report.json" --lockfile-tree "$root/work" --library-source-tree "$root/src"
+set -- --dir "$work_root/checkout" --osv-report "$work_root/osv-report.json" --lockfile-tree "$work_root/work" --library-source-tree "$work_root/src"
 
 # The measured SCA recall at the pin is 72.9% (2026-07-30, four runs); the 65% floor leaves slack for OSV's database
 # and catches the SCA pathway breaking. The second gate is the planted failure: the same scoring against a floor

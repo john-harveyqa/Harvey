@@ -57,9 +57,9 @@ function shim(script: string): string {
   return dir;
 }
 
-function run(shimDir: string, dir = corpus, cwd?: string, extraEnv: NodeJS.ProcessEnv = {}): Promise<{ code: number | null; out: string }> {
+function run(shimDir: string, dir = corpus, cwd?: string, extraEnv: NodeJS.ProcessEnv = {}, extraArgs: string[] = []): Promise<{ code: number | null; out: string }> {
   return new Promise((resolve) => {
-    const args = [CLI, "--dir", dir, "--osv-report", osvReport, "--lockfile-tree", lockTree];
+    const args = [CLI, "--dir", dir, "--osv-report", osvReport, "--lockfile-tree", lockTree, ...extraArgs];
     // From another working directory, tsx is started by path: pnpm would look for this workspace from there.
     const child = spawn(
       cwd ? join(process.cwd(), "node_modules", ".bin", "tsx") : "pnpm",
@@ -145,6 +145,42 @@ exit 0
       for (const cls of SECBENCH_CLASSES) expect(argv).toContain(`/${cls}`);
       expect(argv).not.toContain(checkout);
       expect(readFileSync(marker, "utf8")).toBe("");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120000);
+});
+
+// GitLab #1455 (defect review 87-R1-1): a library-source tree built inside a git checkout that ignores node_modules/ is read by
+// Semgrep as empty: exit 0, no result, `paths.scanned` empty. The gate counted such an entry as scanned and printed a recall of 0.
+describe("the SecBench library-source pass refuses an entry whose scan read no file", () => {
+  const answer = (scanned: string) => `#!/bin/bash\nif [ "$1" = "--version" ]; then echo "1.164.0"; exit 0; fi\necho '{"version":"1.164.0","results":[],"errors":[],"paths":{"scanned":${scanned},"skipped":[]}}'\nexit 0\n`;
+  let libTree: string;
+  beforeAll(() => {
+    libTree = join(root, "lib-source");
+    for (const cls of SECBENCH_CLASSES) mkdirSync(join(libTree, cls, "CVE-2020-0001", "node_modules", "some-pkg"), { recursive: true });
+  });
+
+  it("exits 2 naming the entry when Semgrep scanned no path, and prints no library recall table", async () => {
+    const dir = shim(answer("[]"));
+    try {
+      const { code, out } = await run(dir, corpus, undefined, {}, ["--library-source-tree", libTree]);
+      expect(out).toContain("SCAN DID NOT RUN");
+      expect(out).toContain("library-source pass over");
+      expect(out).not.toContain("Library-internal SOURCE pathway");
+      expect(code).toBe(2);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120000);
+
+  it("CONTROL — the same tree with a scanned path scores the library pathway and exits 0", async () => {
+    const dir = shim(answer('["pkg/index.js"]'));
+    try {
+      const { code, out } = await run(dir, corpus, undefined, {}, ["--library-source-tree", libTree]);
+      expect(out).not.toContain("SCAN DID NOT RUN");
+      expect(out).toContain("Library-internal SOURCE pathway");
+      expect(code).toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

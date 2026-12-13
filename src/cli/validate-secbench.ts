@@ -73,7 +73,7 @@ if (entries.length === 0 || missingClasses.length) {
 // --- Source-pattern (semgrep) pathway ---------------------------------------------------------
 // The full mechanical semgrep config (harvey-* custom rules + the registry security packs), the
 // same set runMechanicalScan runs. Read a precomputed JSON if given, else run it live.
-interface SemgrepJson { results?: { check_id?: string; path?: string }[] }
+interface SemgrepJson { results?: { check_id?: string; path?: string }[]; paths?: { scanned?: string[] } }
 
 // #1756 — a gate must never SCORE a scan that did not run. The two semgrep invocations in this file
 // carried the pre-#1664 swallow (`if (e.stdout.length > 0) out = e.stdout`), so a semgrep-core crash
@@ -215,6 +215,17 @@ if (libTree && existsSync(libTree)) {
     // entry as SCANNED, so swallowing it would put a crashed entry in the recall denominator as a
     // measured miss. Same refusal as the sweep above.
     const json = semgrepOrDie(["--config", libRules, "--exclude", "node_modules", "--json", "--quiet", pkgDir], `the library-source pass over ${e.key}`, 128);
+    // Zero examined units is invalid: Semgrep skips git-ignored files and matches --exclude against the project-relative
+    // path, so a work tree inside a git checkout whose .gitignore names node_modules/ is read as empty and exits 0 (GitLab
+    // #1455, defect review 87-R1-1). An entry counted as scanned must have had a file scanned.
+    if ((json.paths?.scanned ?? []).length === 0) {
+      console.error(
+        `✗ SCAN DID NOT RUN — the library-source pass over ${e.key}: semgrep exited 0 but scanned no file under ${pkgDir}.\n` +
+          `  Counting this entry as scanned would score a scan that read nothing as a recall miss. Build the --library-source-tree\n` +
+          `  outside any git checkout whose ignore rules cover node_modules/, then re-run the gate.`,
+      );
+      process.exit(2);
+    }
     const rules = [...new Set((json.results ?? []).map((r) => (r.check_id ?? "").split(".").pop() ?? "").filter(Boolean))];
     if (rules.length > 0) libHits.set(e.key, rules);
   }
