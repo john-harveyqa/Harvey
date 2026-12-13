@@ -26,7 +26,7 @@ import type { Finding } from "../findings.js";
 
 // Extension → display name. Anything else (including the JS/TS-family extensions load-sources.ts
 // DOES load) is ignored here.
-const SFC_LANGUAGES: Record<string, string> = {
+export const SFC_LANGUAGES: Record<string, string> = {
   ".svelte": "Svelte",
   ".vue": "Vue",
   ".astro": "Astro",

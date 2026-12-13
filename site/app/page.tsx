@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import SiteHeader from "./components/SiteHeader";
 import SiteFooter from "./components/SiteFooter";
 import { SUPPORT_EMAIL } from "./lib/constants";
+import { SUPPORTED_STACKS, type StackStatus } from "../../src/supported-stacks";
 
 type Status = "crit" | "rev" | "pass";
 
@@ -29,7 +30,7 @@ const MODULES: { n: string; h: string; p: string }[] = [
   { n: "06", h: "Maintainability", p: "Hand-rolled code with a better replacement." },
   { n: "07", h: "Performance", p: "N+1 queries, missing indexes, Core Web Vitals." },
   { n: "08", h: "Test quality", p: "Which of your tests can't actually catch a bug." },
-  { n: "09", h: "Server→client boundaries", p: "Server→client leaks, server-action auth. Next.js, Remix, React Router 7, TanStack Start." },
+  { n: "09", h: "Server→client boundaries", p: "Server→client leaks, server-action auth. Next.js in full; Remix, React Router 7 and TanStack Start for the core checks." },
   { n: "10", h: "Data classification", p: "Every piece of PII / PHI / PCI, and where it lives." },
 ];
 
@@ -42,6 +43,15 @@ function Check() {
 }
 
 const capStyle = { color: "var(--faint)", fontSize: "14px", margin: "16px 0 0", fontFamily: "var(--mono)" } as const;
+
+// The per-stack summary reads the same registry as the full table on /the-audit (GitLab #2895).
+const STACK_SUMMARY_CATEGORIES = ["languages", "data-layers", "boundary-frameworks"];
+function stackNames(status: StackStatus): string {
+  return SUPPORTED_STACKS.categories
+    .filter((c) => STACK_SUMMARY_CATEGORIES.includes(c.id))
+    .flatMap((c) => c.items.filter((item) => item.status === status).map((item) => item.name))
+    .join(", ");
+}
 
 export default function Home() {
   const [mounted, setMounted] = useState(false);
@@ -358,8 +368,10 @@ export default function Home() {
             <span className="eyebrow">Built for your stack</span>
             <h2>What we check, specific to how you built it.</h2>
             <p>
-              The ten modules apply to any codebase. On the stacks AI tools generate most, Harvey goes deeper — a
-              sample of the stack-specific checks:
+              All ten modules run on JavaScript and TypeScript codebases. A repository in another language still
+              gets hotspot analysis, duplication checks and secret scanning, and the report names every file and
+              framework our own rules do not read. On the stacks AI tools generate most, Harvey goes deeper — a sample
+              of the stack-specific checks:
             </p>
           </div>
           <div className="wrap cols-4">
@@ -393,9 +405,9 @@ export default function Home() {
             <div className="card stack">
               <h3>Prisma / Drizzle / Postgres</h3>
               <ul>
-                <li>Tenant-scope &amp; BOLA detection on Prisma and Drizzle queries</li>
+                <li>Tenant-scope &amp; BOLA detection on Prisma queries and Drizzle&apos;s query builder</li>
                 <li>No RLS safety net — isolation lives entirely in app code</li>
-                <li>Live cross-tenant pen-test on a seeded Postgres instance</li>
+                <li>Live cross-tenant pen-test for Prisma apps on a seeded Postgres copy</li>
                 <li>PII/PHI/PCI mapped straight from schema.prisma</li>
               </ul>
             </div>
@@ -404,16 +416,22 @@ export default function Home() {
             <p style={{ color: "var(--muted)", fontSize: "17px", margin: "22px 0 0" }}>
               <b style={{ color: "var(--text)" }}>Prisma and Drizzle apps have no RLS to fall back on.</b> There&apos;s
               no database-level tenant enforcement — the boundary between customers is whatever your query code
-              enforces, or it isn&apos;t enforced at all. Harvey audits exactly that: static detectors that catch a
-              query missing its tenant scope, plus a live pen-test that stands up Postgres, seeds two tenants, and
-              tries to cross between them through your app — detection-gated, and proven end-to-end on a real Prisma
-              codebase.
+              enforces, or it isn&apos;t enforced at all. Harvey audits exactly that. For Prisma: static detectors
+              that catch a query missing its tenant scope, plus a live pen-test that stands up Postgres, seeds two
+              tenants, and tries to cross between them through your app — detection-gated, and proven end-to-end on a
+              real Prisma codebase. For Drizzle, the static checks read the query-builder chain; its relational query
+              API, raw SQL and a live pen-test are not covered yet, and the report says so.
             </p>
             <p style={{ color: "var(--muted)", fontSize: "17px", margin: "18px 0 0" }}>
-              Harvey also recognises Kysely, TypeORM, Sequelize, Knex, Mongoose and raw SQL drivers, and routes them
-              the same way. Where we don&apos;t yet have a dedicated tenant-scope detector for your query layer, the
-              report says so by name rather than reporting silence as clean — the same rule that governs everything
-              below.
+              Harvey also recognises Kysely, TypeORM, Sequelize, Knex, Mongoose and raw SQL drivers. Raw SQL through
+              the pg driver in Express handlers is checked; where we don&apos;t yet have a dedicated tenant-scope
+              detector for your query layer, the report says so by name rather than reporting silence as clean — the
+              same rule that governs everything below.
+            </p>
+            <p style={{ color: "var(--muted)", fontSize: "17px", margin: "18px 0 0" }}>
+              <b style={{ color: "var(--text)" }}>Supported stacks.</b> In full: {stackNames("full")}. Partly covered:{" "}
+              {stackNames("partial")}. Everything else Harvey recognises is named in your report as not assessed.{" "}
+              <a href="/the-audit#supported-stacks">See every stack, row by row →</a>
             </p>
           </div>
         </section>
@@ -429,7 +447,7 @@ export default function Home() {
               <h3>Point us at your repo</h3>
               <p>
                 Read-only access with git history, or a code archive. No database, no keys, no production contact.
-                Same-day turnaround.
+                Your report within one business day.
               </p>
             </div>
             <div className="step">
@@ -646,7 +664,7 @@ export default function Home() {
               <ul>
                 <li><Check />Source-only, no credentials</li>
                 <li><Check />Static findings + a ten-module coverage ledger</li>
-                <li><Check />Same-day, yours to keep</li>
+                <li><Check />Within one business day, yours to keep</li>
               </ul>
               <a href="#scan" className="btn btn-ghost">
                 Run the free scan

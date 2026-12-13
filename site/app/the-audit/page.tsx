@@ -2,6 +2,11 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import SiteHeader from "../components/SiteHeader";
 import SiteFooter from "../components/SiteFooter";
+import { sampleModules } from "../sample-report/sample-data";
+import { STACK_STATUS_LABELS, SUPPORTED_STACKS, type StackStatus } from "../../../src/supported-stacks";
+
+const STACK_PILL: Record<StackStatus, string> = { full: "ran", partial: "part", "named-not-assessed": "named" };
+const LEDGER_PILL = { ran: "ran", partial: "part", "requires-live-run": "notrun" } as const;
 
 export const metadata: Metadata = {
   title: "The Audit — Harvey's ten-module methodology",
@@ -21,19 +26,19 @@ const MODULES: { n: string; h: string; p: string; tier: string }[] = [
   {
     n: "M1",
     h: "Multi-tenant security & access control",
-    p: "Who can read and write what. We review auth boundaries, Row-Level Security policy semantics (not just on/off), service-role key exposure, IDOR, over-fetching API routes, and cross-tenant isolation — the class of flaw that lets one user reach another's data.",
+    p: "Who can read and write what. We review auth boundaries, Row-Level Security policy semantics (not just on/off), service-role key exposure, IDOR, over-fetching API routes, and cross-tenant isolation — the class of flaw that lets one user reach another's data. We also check for missing security headers, including ones your hosting config (Netlify, Vercel) is meant to set.",
     tier: "Free (mechanical) → Connected (live RLS) → Full (semantic review)",
   },
   {
     n: "M2",
     h: "Live pen-test",
-    p: "We stand up a copy of your stack locally, seed two tenants and two users, and actually try to cross the boundary — reading tenant B's rows as tenant A, probing auth attacks, session lifecycle, endpoints, storage objects, invitations and share links, data left behind after a delete, and service seams. A finding here isn't a warning; it's the row we should never have been able to read. Every run also records what it stood up, and every access path it did not exercise, with the reason.",
+    p: "We stand up a copy of your stack locally, seed two tenants and two users, and actually try to cross the boundary — reading tenant B's rows as tenant A, probing auth attacks, session lifecycle, endpoints, storage objects, invitations and share links, data left behind after a delete, and service seams. On Supabase that includes the GraphQL API beside the REST one, Realtime channels when you opt in, a guest or third role, API tokens, race conditions, business-logic abuse and file uploads. A finding here isn't a warning; it's the row we should never have been able to read. Every run also records what it stood up, and every access path it did not exercise, with the reason.",
     tier: "Full audit only (stands up your stack)",
   },
   {
     n: "M3",
     h: "Hotspot analysis",
-    p: "Where complexity and change collide. We rank files by churn × complexity to find the few files that concentrate most of your bug risk — the ones that keep breaking every time you touch them.",
+    p: "Where complexity and change collide. We rank files by churn × complexity to find the few files that concentrate most of your bug risk — the ones that keep breaking every time you touch them — and add co-change coupling (files that always change together) and knowledge risk (code only one person has worked on).",
     tier: "Free (source)",
   },
   {
@@ -63,13 +68,13 @@ const MODULES: { n: string; h: string; p: string; tier: string }[] = [
   {
     n: "M8",
     h: "Test quality",
-    p: "Which of your tests can't actually catch a bug. We run mutation testing — deliberately break your code and report which tests still pass anyway. A green suite that can't fail is worse than no suite, because it's trusted.",
+    p: "Which of your tests can't actually catch a bug. We run mutation testing — deliberately break your code and report which tests still pass anyway. A green suite that can't fail is worse than no suite, because it's trusted. Journey Coverage grades the end-to-end suites you already have (Playwright, Cypress, WebdriverIO, Vitest Browser): which user journeys they reach, and whether each passes, fails, flakes or asserts too little.",
     tier: "Free (test-intent) → Full (mutation run)",
   },
   {
     n: "M9",
     h: "Server→client boundaries",
-    p: "Server→client data leaks, environment variables reachable from the browser, and server actions missing auth or input validation — the ways a boundary quietly becomes public. Analysed on Next.js, Remix, React Router 7 and TanStack Start; a framework we don't yet model is named in the ledger as not assessed, never run on a false premise.",
+    p: "Server→client data leaks, environment variables reachable from the browser, and server actions missing auth or input validation — the ways a boundary quietly becomes public. Analysed in full on Next.js, and for the core checks on Remix, React Router 7 and TanStack Start; a framework we don't yet model is named in the ledger as not assessed, never run on a false premise.",
     tier: "Free (source)",
   },
   {
@@ -149,31 +154,63 @@ export default function TheAudit() {
           </div>
           <div className="wrap narrow">
             <div className="ledger">
-              <div className="ledger-row">
-                <span className="m">M1 · Access control &amp; data security</span>
-                <span className="why">RLS + auth reviewed</span>
-                <span className="pill ran">Ran</span>
-              </div>
-              <div className="ledger-row">
-                <span className="m">M8 · Test quality</span>
-                <span className="why">mutation run complete</span>
-                <span className="pill ran">Ran</span>
-              </div>
-              <div className="ledger-row">
-                <span className="m">M7 · Performance (DB advisors)</span>
-                <span className="why">needs a connected database</span>
-                <span className="pill part">Not run</span>
-              </div>
-              <div className="ledger-row">
-                <span className="m">M2 · Live pen-test</span>
-                <span className="why">Full-audit tier — not in this engagement</span>
-                <span className="pill part">Not run</span>
-              </div>
+              {sampleModules.map((m) => (
+                <div className="ledger-row" key={m.module}>
+                  <span className="m">
+                    {m.module} · {m.name}
+                    {m.reason && <span className="why ledger-reason">{m.reason}</span>}
+                  </span>
+                  <span className={`pill ${LEDGER_PILL[m.status]}`}>{m.statusLabel}</span>
+                </div>
+              ))}
             </div>
             <p style={{ color: "var(--faint)", fontSize: "14px", fontFamily: "var(--mono)", marginTop: "16px" }}>
-              A real ledger from a real report. The two &quot;Not run&quot; rows tell you precisely what a deeper tier
-              would add.
+              The ledger from our <Link href="/sample-report">sample report</Link>: a source-only run over a synthetic
+              app Harvey wrote to test itself. Every module that did not run in full says why.
             </p>
+          </div>
+        </section>
+
+        <section id="supported-stacks" data-stacks-version={SUPPORTED_STACKS.version}>
+          <div className="wrap sec-head">
+            <span className="eyebrow">Supported stacks</span>
+            <h2>What Harvey can test, stack by stack.</h2>
+            <p>
+              <b>{STACK_STATUS_LABELS.full}</b> means Harvey&apos;s checks for it run. <b>{STACK_STATUS_LABELS.partial}</b>{" "}
+              means some do, and the report names the rest. <b>{STACK_STATUS_LABELS["named-not-assessed"]}</b> means
+              Harvey recognises it and your report says plainly that it was not assessed, so a gap never reads as a
+              clean result.
+            </p>
+          </div>
+          <div className="wrap">
+            {SUPPORTED_STACKS.categories.map((c) => (
+              <div className="stack-cat" key={c.id} id={`stacks-${c.id}`}>
+                <h3>{c.title}</h3>
+                <p>{c.summary}</p>
+                <div className="table-scroll">
+                  <table className="cmp stacks">
+                    <thead>
+                      <tr>
+                        <th>Stack</th>
+                        <th>Status</th>
+                        <th>What you get</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {c.items.map((item) => (
+                        <tr key={item.name}>
+                          <td>{item.name}</td>
+                          <td>
+                            <span className={`pill ${STACK_PILL[item.status]}`}>{STACK_STATUS_LABELS[item.status]}</span>
+                          </td>
+                          <td>{item.note}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ))}
           </div>
         </section>
 
@@ -201,8 +238,10 @@ export default function TheAudit() {
                 </li>
                 <li>
                   <b>We try to cross the boundary.</b> Signed in as user A, Harvey runs the cross-tenant matrix against
-                  your live PostgREST API and app routes, plus auth-attack and service-seam probes — attempting to read
-                  and write data that belongs to user B.
+                  your live REST and GraphQL APIs and your app&apos;s API routes, plus auth-attack and service-seam
+                  probes — attempting to read and write data that belongs to user B. API routes are found from your
+                  source on Next.js; on any other framework, Harvey attacks the routes in an OpenAPI description you
+                  provide.
                 </li>
                 <li>
                   <b>The finding is the evidence.</b> If the boundary holds, we record that it holds. If it doesn&apos;t,

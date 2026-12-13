@@ -18,7 +18,7 @@ import type { Finding } from "../findings.js";
 
 // Server-side languages a second service in a multi-tenant repo is plausibly written in. Extension
 // → display name; anything else (including .js/.ts, which M1 does analyse) is ignored.
-const LANGUAGES: Record<string, string> = {
+export const UNANALYSED_LANGUAGES: Record<string, string> = {
   ".py": "Python",
   ".go": "Go",
   ".rb": "Ruby",
@@ -49,7 +49,7 @@ function countUnanalysedLanguages(dir: string): Map<string, LanguageHits> {
         if (!EXCLUDED_DIR.test(entry) && walked.enter(item)) walk(full);
         continue;
       }
-      const language = LANGUAGES[extname(entry)];
+      const language = UNANALYSED_LANGUAGES[extname(entry)];
       if (!language) continue;
       const hit = byLanguage.get(language);
       if (hit) hit.files += 1;

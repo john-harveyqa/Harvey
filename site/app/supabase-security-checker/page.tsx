@@ -673,8 +673,8 @@ export default function Checker() {
               <div>
                 <h3>Get the checks this tool can&apos;t do.</h3>
                 <p>
-                  The free scan reads your source across all ten modules; the Full audit stands up a copy of your stack
-                  and proves — live — whether one tenant can read another.
+                  The free scan runs every module your source alone can run and reports on all ten; the Full audit
+                  stands up a copy of your stack and proves — live — whether one tenant can read another.
                 </p>
               </div>
               <div className="btns">

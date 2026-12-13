@@ -102,7 +102,7 @@ export default function Pricing() {
                 </li>
                 <li>
                   <Check />
-                  Same-day, yours to keep
+                  Within one business day, yours to keep
                 </li>
               </ul>
               <Link href="/#scan" className="btn btn-ghost">

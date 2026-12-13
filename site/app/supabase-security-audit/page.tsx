@@ -223,7 +223,7 @@ CREATE POLICY "users can read" ON documents
               </p>
               <ul>
                 <li>
-                  <b>Free scan — $0.</b> Source-only, no credentials, same-day. Static findings from every module
+                  <b>Free scan — $0.</b> Source-only, no credentials, within one business day. Static findings from every module
                   source alone can run, plus the ten-module coverage ledger, yours to keep.
                 </li>
                 <li>
@@ -257,7 +257,7 @@ CREATE POLICY "users can read" ON documents
             <div className="cta-band">
               <div>
                 <h3>Run the free scan on your Supabase app.</h3>
-                <p>Source-only, no credentials, same-day. If it finds nothing worth going deeper on, don&apos;t buy a thing.</p>
+                <p>Source-only, no credentials, within one business day. If it finds nothing worth going deeper on, don&apos;t buy a thing.</p>
               </div>
               <div className="btns">
                 <Link href="/#scan" className="btn btn-primary">

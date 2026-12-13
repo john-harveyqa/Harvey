@@ -1,0 +1,279 @@
+// The stacks Harvey can test, as the public site states them (GitLab #2895). site/app/the-audit/page.tsx renders this
+// list, site/app/page.tsx summarises it and site/public/llms.txt restates it; site/app/the-audit/supported-stacks.test.ts
+// holds the page and llms.txt to it, and src/supported-stacks.test.ts holds every row to the scanner code it describes,
+// so a code set that gains or loses a member fails there until this list says so.
+//
+// Plain data with no imports, on purpose: the site build compiles everything this module imports, and the code sets
+// it describes live in modules that read the filesystem and load the TypeScript compiler.
+
+/** `full`: Harvey's checks for this item run. `partial`: some run and the report names the rest. */
+export type StackStatus = "full" | "partial" | "named-not-assessed";
+
+export interface StackItem {
+  /** The scanner's own identifiers this row stands for (an ORM key, a framework key, a language id). Never rendered. */
+  readonly keys: readonly string[];
+  readonly name: string;
+  readonly status: StackStatus;
+  readonly note: string;
+}
+
+export interface StackCategory {
+  readonly id: string;
+  readonly title: string;
+  readonly summary: string;
+  readonly items: readonly StackItem[];
+}
+
+export const STACK_STATUS_LABELS: Readonly<Record<StackStatus, string>> = {
+  full: "Supported",
+  partial: "Partly covered",
+  "named-not-assessed": "Named in the report, not assessed",
+};
+
+const OTHER_LANGUAGE_NOTE =
+  "Files are counted. Hotspot analysis, duplication and secret scanning still run; none of Harvey's own quality or tenant-isolation rules reads this code.";
+
+export const SUPPORTED_STACKS: { readonly version: 1; readonly categories: readonly StackCategory[] } = {
+  version: 1,
+  categories: [
+    {
+      id: "languages",
+      title: "Languages",
+      summary:
+        "Harvey's deepest analysis reads JavaScript and TypeScript, where all ten modules run. A codebase in another language still gets hotspot analysis, duplication checks and secret scanning, and every file Harvey's own rules do not read is counted and named in the report.",
+      items: [
+        {
+          keys: ["javascript/typescript", "ts", "tsx", "jsx", "js", "mjs", "cjs", "mts", "cts"],
+          name: "JavaScript and TypeScript",
+          status: "full",
+          note: "All ten modules, including React components written in JSX.",
+        },
+        {
+          keys: ["python", "Python"],
+          name: "Python",
+          status: "partial",
+          note: "A small set of quality rules, plus hotspots, duplication and secret scanning. Tenant-isolation checks do not read Python, and the report says so.",
+        },
+        {
+          keys: ["go", "Go"],
+          name: "Go",
+          status: "partial",
+          note: "A small set of quality rules, plus hotspots, duplication and secret scanning. Tenant-isolation checks do not read Go, and the report says so.",
+        },
+        {
+          keys: ["rust", "Rust"],
+          name: "Rust",
+          status: "partial",
+          note: "A small set of quality rules, plus hotspots, duplication and secret scanning. Tenant-isolation checks do not read Rust, and the report says so.",
+        },
+        {
+          keys: ["csharp", "c", "cpp", "C#"],
+          name: "C#, C and C++",
+          status: "named-not-assessed",
+          note: OTHER_LANGUAGE_NOTE,
+        },
+        {
+          keys: ["Ruby", "Java", "Kotlin", "PHP", "Elixir", "Scala"],
+          name: "Ruby, Java, Kotlin, PHP, Elixir and Scala",
+          status: "named-not-assessed",
+          note: OTHER_LANGUAGE_NOTE,
+        },
+        {
+          keys: ["Svelte", "Vue", "Astro"],
+          name: "Svelte, Vue and Astro component files",
+          status: "named-not-assessed",
+          note: "Files are counted. The checks that read JavaScript and TypeScript do not parse these component files.",
+        },
+      ],
+    },
+    {
+      id: "data-layers",
+      title: "Data layers and databases",
+      summary:
+        "Database-level checks (row-level security, grants, the live schema) are for PostgreSQL. MySQL, SQLite and MongoDB get no database-level checks. Where tenant isolation lives in your query code, Harvey reads the query layers below.",
+      items: [
+        {
+          keys: ["supabase"],
+          name: "Supabase",
+          status: "full",
+          note: "What each row-level security policy actually allows, exposed schemas, storage and auth settings, and the live pen-test on a local copy.",
+        },
+        {
+          keys: ["prisma"],
+          name: "Prisma",
+          status: "full",
+          note: "Checks for a query missing its tenant or owner filter, and personal data mapped from your Prisma schema.",
+        },
+        {
+          keys: ["drizzle"],
+          name: "Drizzle",
+          status: "partial",
+          note: "Tenant checks read Drizzle's query-builder chains. Its relational query API and raw SQL are not read, and the report says so.",
+        },
+        {
+          keys: ["raw-sql"],
+          name: "Raw SQL",
+          status: "partial",
+          note: "Tenant checks cover Express handlers that query PostgreSQL through the pg driver. Queries written any other way are named in the report as not assessed.",
+        },
+        {
+          keys: ["kysely", "typeorm", "sequelize", "knex", "mongoose"],
+          name: "Kysely, TypeORM, Sequelize, Knex and Mongoose",
+          status: "named-not-assessed",
+          note: "Recognised, but no tenant check reads these query layers yet. The rest of the audit still runs.",
+        },
+      ],
+    },
+    {
+      id: "boundary-frameworks",
+      title: "App frameworks (server-to-client boundary checks)",
+      summary:
+        "The server-to-client boundary module reads each framework's own way of sending data to the browser. A framework it does not model is named in the report as not assessed, never run on a false premise.",
+      items: [
+        {
+          keys: ["next"],
+          name: "Next.js",
+          status: "full",
+          note: "App Router and Pages Router: every boundary check, including caching and rendering configuration.",
+        },
+        {
+          keys: ["remix", "react-router"],
+          name: "Remix and React Router 7",
+          status: "partial",
+          note: "Data leaks from loaders, action authorization and input validation, browser-only code on the server render path, and data-fetching waterfalls. The Next.js-specific checks are named as not assessed.",
+        },
+        {
+          keys: ["tanstack-start"],
+          name: "TanStack Start",
+          status: "partial",
+          note: "The same five checks, read through server functions. The Next.js-specific checks are named as not assessed.",
+        },
+        {
+          keys: ["vite"],
+          name: "Vite single-page apps",
+          status: "partial",
+          note: "No server rendering, so the boundary checks do not apply and the report says so. The one check that does apply, a missing root error boundary, runs.",
+        },
+        {
+          keys: ["astro", "sveltekit", "nuxt"],
+          name: "Astro, SvelteKit and Nuxt",
+          status: "named-not-assessed",
+          note: "Recognised, but the boundary checks do not read these frameworks yet.",
+        },
+      ],
+    },
+    {
+      id: "live-pen-test",
+      title: "Live pen-test: what Harvey stands up, and how it finds routes",
+      summary:
+        "On the Full audit Harvey stands up a local copy of your stack and never touches your production system. It finds the routes to attack from your source on Next.js; on any other framework it attacks the routes in an OpenAPI description you provide.",
+      items: [
+        {
+          keys: ["supabase"],
+          name: "Supabase, run locally",
+          status: "full",
+          note: "Your migrations applied, two tenants seeded, then the REST and GraphQL APIs, storage, auth and sessions attacked; Realtime channels too when you opt in.",
+        },
+        {
+          keys: ["prisma"],
+          name: "Prisma on PostgreSQL",
+          status: "partial",
+          note: "Harvey runs its own PostgreSQL, applies your Prisma migrations, seeds two tenants and tries to cross between them through your app's routes. Auth attacks, injection-exploit confirmation and deleted-data checks do not run on this path; the report lists each as not probed.",
+        },
+        {
+          keys: ["drizzle", "kysely", "typeorm", "sequelize", "knex", "mongoose", "raw-sql"],
+          name: "Any other data layer",
+          status: "named-not-assessed",
+          note: "No stand-up yet. The live pen-test is reported as not run, with the reason.",
+        },
+        {
+          keys: ["app", "pages"],
+          name: "Next.js API routes",
+          status: "full",
+          note: "App Router route handlers and Pages Router API routes are found from your source.",
+        },
+        {
+          keys: ["openapi"],
+          name: "An OpenAPI description",
+          status: "full",
+          note: "For any other server framework, the routes come from an OpenAPI description you supply.",
+        },
+      ],
+    },
+    {
+      id: "mutation-runners",
+      title: "Mutation testing (test quality)",
+      summary:
+        "Mutation testing breaks your code on purpose and reports which tests still pass. Harvey sets the run up itself for the test runners below, outside your tree; a project that ships its own JSON Stryker configuration is run under it.",
+      items: [
+        { keys: ["vitest"], name: "Vitest", status: "full", note: "Harvey writes the mutation-testing setup for your suite and runs it." },
+        { keys: ["jest"], name: "Jest", status: "full", note: "Harvey writes the mutation-testing setup for your suite and runs it." },
+        { keys: ["mocha"], name: "Mocha", status: "full", note: "Harvey writes the mutation-testing setup for your suite and runs it." },
+        {
+          keys: ["ava", "tape", "jasmine", "karma", "uvu", "tap", "@japa/runner"],
+          name: "AVA, tape, Jasmine, Karma, uvu, node-tap and Japa",
+          status: "named-not-assessed",
+          note: "Harvey does not set up a mutation run for these. The report says the mutation score was not measured, and why.",
+        },
+      ],
+    },
+    {
+      id: "end-to-end",
+      title: "End-to-end suites graded (Journey Coverage)",
+      summary:
+        "Journey Coverage grades the end-to-end tests you already have: which user journeys they reach, and whether each one passes, fails, flakes or asserts too little. A suite is run only when your engagement authorises it; otherwise each test is reported as not run.",
+      items: [
+        { keys: ["playwright"], name: "Playwright", status: "full", note: "Suites discovered, mapped to journeys and graded." },
+        { keys: ["cypress"], name: "Cypress", status: "full", note: "Suites discovered, mapped to journeys and graded." },
+        { keys: ["webdriverio"], name: "WebdriverIO", status: "full", note: "Suites discovered, mapped to journeys and graded." },
+        { keys: ["vitest-browser"], name: "Vitest Browser", status: "full", note: "Suites discovered, mapped to journeys and graded." },
+        {
+          keys: ["nightwatch.conf.js", "testcafe.config.js", "karma.conf.js", "jest-puppeteer.config.js", "puppeteer.config.js"],
+          name: "Nightwatch, TestCafe, Karma and Puppeteer",
+          status: "named-not-assessed",
+          note: "Recognised as an end-to-end suite and reported as not graded.",
+        },
+      ],
+    },
+    {
+      id: "lockfiles",
+      title: "Dependency lockfiles (known vulnerabilities)",
+      summary:
+        "Known-vulnerability checks read the exact versions your lockfile pins. A lockfile Harvey does not read is listed in the report as not checked, so a missing finding never reads as a clean dependency tree.",
+      items: [
+        { keys: ["package-lock.json"], name: "npm", status: "full", note: "Every pinned package checked against the public vulnerability database." },
+        { keys: ["pnpm-lock.yaml"], name: "pnpm", status: "full", note: "Every pinned package checked against the public vulnerability database." },
+        { keys: ["yarn.lock"], name: "Yarn", status: "full", note: "Every pinned package checked against the public vulnerability database." },
+        {
+          keys: ["bun.lockb", "bun.lock", "npm-shrinkwrap.json"],
+          name: "Bun, and npm shrinkwrap files",
+          status: "named-not-assessed",
+          note: "Not checked for known vulnerabilities.",
+        },
+        {
+          keys: ["requirements.txt", "pyproject.toml", "poetry.lock", "go.mod", "Cargo.toml", "Cargo.lock", "pom.xml", "composer.json", "composer.lock", "Gemfile", "Gemfile.lock", "pubspec.yaml"],
+          name: "Python, Go, Rust, Java, PHP, Ruby and Dart dependency files",
+          status: "named-not-assessed",
+          note: "Not checked for known vulnerabilities.",
+        },
+      ],
+    },
+    {
+      id: "infrastructure",
+      title: "Infrastructure code",
+      summary:
+        "Infrastructure code is outside the audit by design. Harvey finds it, counts the files and says plainly that they were not assessed, so their absence from the findings never reads as a clean result.",
+      items: [
+        { keys: ["Container image (Dockerfile)"], name: "Dockerfiles", status: "named-not-assessed", note: "Files are counted; their contents are not analysed." },
+        { keys: ["Container orchestration (Compose)"], name: "Docker Compose files", status: "named-not-assessed", note: "Files are counted; their contents are not analysed." },
+        { keys: ["Terraform / OpenTofu"], name: "Terraform and OpenTofu", status: "named-not-assessed", note: "Files are counted; their contents are not analysed." },
+        {
+          keys: ["Kubernetes manifest", "Kubernetes (Helm chart)"],
+          name: "Kubernetes manifests and Helm charts",
+          status: "named-not-assessed",
+          note: "Files are counted; their contents are not analysed.",
+        },
+      ],
+    },
+  ],
+};
