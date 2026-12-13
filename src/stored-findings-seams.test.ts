@@ -59,8 +59,10 @@ const VALIDATES_AS_WRITTEN: Record<string, { calls: number; reason: string }> = 
 
 // Every reader of a stored findings document and the seam calls it loads through. render.mjs defines admitStoredReport over
 // admitStoredFindings; audit-replay-delivery.ts defines readBaselinePrior over reprintBaselineFindings, and run-audit reads its
-// --baseline with it before the audit starts.
+// --baseline with it before the audit starts. The investor summary (GitLab #2900) reads its document and its --baseline through
+// the same two.
 const STORED_SEAMS: Record<string, Partial<Record<Exclude<SeamFunction, "validateFindings">, number>>> = {
+  "src/investor-summary-command.ts": { admitStoredReport: 1, readBaselinePrior: 1 },
   "report-template/render.mjs": { admitStoredFindings: 1, admitStoredReport: 1 },
   "src/cli/validate-findings.ts": { admitStoredFindings: 1 },
   "src/dry-run-artifacts.ts": { admitStoredFindings: 1 },
