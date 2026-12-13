@@ -149,7 +149,7 @@ const PIECE_CHARS = 1_500_000;
 const DIRECT_RUNS = 16;
 const DIRECT_WORK = 2_000_000;
 // What one file may spend on the places the index recorded: a run read for a name and a two-edit check each cost one. Past it a name stays hidden.
-const EDIT_CHECKS = 10_000_000;
+const EDIT_CHECKS = 5_000_000;
 const CODES = 65536;
 
 // Aho-Corasick over distinct non-empty patterns: `scan` reports every pattern that ends at each position, overlaps included.
