@@ -104,19 +104,25 @@ describe("waitForGroupGone (GitLab#2850)", () => {
 
   it("returns gone only once the kernel answers ESRCH, probing with signal 0 and never signalling", async () => {
     const { kill, calls } = scriptedKill(["OK", "EPERM", "OK", "ESRCH"]);
-    await expect(waitForGroupGone(4242, 1_000, kill, clock(), noSleep)).resolves.toBe("gone");
+    await expect(waitForGroupGone(4242, 1_000, 0, kill, clock(), noSleep)).resolves.toBe("gone");
     expect(calls).toEqual([[-4242, 0], [-4242, 0], [-4242, 0], [-4242, 0]]);
+  });
+
+  it("signals the group again on every iteration while members remain, and stops once the kernel answers ESRCH", async () => {
+    const { kill, calls } = scriptedKill(["OK", "EPERM", "OK", "ESRCH"]);
+    await expect(waitForGroupGone(4242, 1_000, "SIGKILL", kill, clock(), noSleep)).resolves.toBe("gone");
+    expect(calls).toEqual([[-4242, "SIGKILL"], [-4242, "SIGKILL"], [-4242, "SIGKILL"], [-4242, "SIGKILL"]]);
   });
 
   it("answers timeout, and does not throw, when members remain past the bound", async () => {
     const { kill, calls } = scriptedKill(["OK"]);
-    await expect(waitForGroupGone(4242, 350, kill, clock(), noSleep)).resolves.toBe("timeout");
+    await expect(waitForGroupGone(4242, 350, 0, kill, clock(), noSleep)).resolves.toBe("timeout");
     expect(calls.length).toBeGreaterThan(1);
     expect(calls.every(([, signal]) => signal === 0)).toBe(true);
   });
 
   it("does not hide an error other than ESRCH and EPERM, and refuses the broadcast groups", async () => {
-    await expect(waitForGroupGone(4242, 1_000, scriptedKill(["EINVAL"]).kill, clock(), noSleep)).rejects.toMatchObject({ code: "EINVAL" });
+    await expect(waitForGroupGone(4242, 1_000, 0, scriptedKill(["EINVAL"]).kill, clock(), noSleep)).rejects.toMatchObject({ code: "EINVAL" });
     for (const pid of [0, 1, -1]) await expect(waitForGroupGone(pid, 1_000)).rejects.toThrow("refusing to probe");
   });
 });

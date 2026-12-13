@@ -2,10 +2,10 @@ import { describe, expect, it } from "vitest";
 import { describeHolders, holdersOf, parseHolders } from "./path-holders.js";
 
 describe("path holders (GitLab#2850)", () => {
-  const out = "p100\ncnode\nfcwd\nf4\np200\ncsh\nf3\np300\ncself\nfcwd\n";
+  const out = "p100\ng90\ncnode\nfcwd\nf4\np200\ng91\ncsh\nf3\np300\ng92\ncself\nfcwd\n";
 
-  it("parses lsof -F output into pid, command and whether it is the working directory, leaving out the excluded pids", () => {
-    expect(parseHolders(out, new Set([300]))).toEqual([{ pid: 100, command: "node", cwd: true }, { pid: 200, command: "sh", cwd: false }]);
+  it("parses lsof -F output into pid, process group, command and whether it is the working directory, leaving out the excluded pids", () => {
+    expect(parseHolders(out, new Set([300]))).toEqual([{ pid: 100, pgid: 90, command: "node", cwd: true }, { pid: 200, pgid: 91, command: "sh", cwd: false }]);
   });
 
   it("names the holders found, and leaves out the calling process and lsof itself", () => {

@@ -7,27 +7,28 @@
 import { spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 
-interface Holder { pid: number; command: string; cwd: boolean }
+interface Holder { pid: number; command: string; cwd: boolean; pgid: number | undefined }
 type Holders = { status: "found"; holders: Holder[] } | { status: "none" } | { status: "unavailable"; reason: string };
 
 /** What the lsof child answered; a test injects this instead of starting lsof. */
 interface LsofRun { error?: NodeJS.ErrnoException; status: number | null; stdout: string; stderr: string; pid?: number }
 
 const runLsof = (dir: string, env: NodeJS.ProcessEnv): LsofRun => {
-  const r = spawnSync("lsof", ["-w", "-n", "-P", "-F", "pcf", "+D", dir], { encoding: "utf8", env, timeout: 20_000 });
+  const r = spawnSync("lsof", ["-w", "-n", "-P", "-F", "pgcf", "+D", dir], { encoding: "utf8", env, timeout: 20_000 });
   return { ...(r.error ? { error: r.error as NodeJS.ErrnoException } : {}), status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "", ...(r.pid ? { pid: r.pid } : {}) };
 };
 
-/** Parse `lsof -F pcf` output: `p<pid>`, `c<command>`, then `f<fd>` lines (`fcwd` is a working directory). The calling process and lsof itself are not holders. */
+/** Parse `lsof -F pgcf` output: `p<pid>`, `g<process group>`, `c<command>` (the command NAME: lsof prints no command line, and none is ever printed or stored here), then `f<fd>` lines (`fcwd` is a working directory). The calling process and lsof itself are not holders. */
 export function parseHolders(stdout: string, exclude: ReadonlySet<number>): Holder[] {
   const holders: Holder[] = [];
   let current: Holder | undefined;
   for (const line of stdout.split("\n")) {
     if (line.startsWith("p")) {
       const pid = Number(line.slice(1));
-      current = Number.isSafeInteger(pid) && !exclude.has(pid) ? { pid, command: "", cwd: false } : undefined;
+      current = Number.isSafeInteger(pid) && !exclude.has(pid) ? { pid, command: "", cwd: false, pgid: undefined } : undefined;
       if (current) holders.push(current);
-    } else if (current && line.startsWith("c")) current.command = line.slice(1);
+    } else if (current && line.startsWith("g")) current.pgid = Number(line.slice(1));
+    else if (current && line.startsWith("c")) current.command = line.slice(1);
     else if (current && line === "fcwd") current.cwd = true;
   }
   return holders;

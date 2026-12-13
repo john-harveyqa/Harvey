@@ -38,6 +38,9 @@ const leakyVerdict = (key: string): string => JSON.stringify({ verdict: "block",
 const MULTILINE_HEADERS = "X-Fake-Auth: fake-header-0123456789\nX-Fake-Org: fake-org-9876543210";
 writeFileSync(join(bin, "claude"), `#!/bin/sh\nenv > "${dump}"\necho "$*" > "${argsFile}"\nls -A "$GLAB_CONFIG_DIR" | wc -l | tr -d " " > "${glabEntries}"\nls -A "$GH_CONFIG_DIR" | wc -l | tr -d " " > "${ghEntries}"\necho "{\\"type\\":\\"user\\",\\"tool_result\\":\\"ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY\\"}"\n"${process.execPath}" -e 'console.log(JSON.stringify({ type: "user", tool_result: process.env.ANTHROPIC_CUSTOM_HEADERS }))'\necho "child env: $ANTHROPIC_API_KEY" >&2\ncase "$*" in *0e26ffed9a8f215fbfe196e843fb45e6370d01e7*) cat "${leakyAnswer}";; *) cat "${answer}";; esac\n`);
 chmodSync(join(bin, "claude"), 0o755);
+// A stand-in lsof that finds no holder, so a run's stderr does not depend on whether the host has lsof (the survivor check prints a line when it has none).
+writeFileSync(join(bin, "lsof"), "#!/bin/sh\nexit 1\n");
+chmodSync(join(bin, "lsof"), 0o755);
 // A fake glab for --escapes: the first two calls answer HTTP 429 as GitLab's free plan does past 100 requests a minute, then an empty issue list.
 const glabCalls = join(scratch, "glab-calls.txt");
 writeFileSync(join(bin, "glab"), `#!/bin/sh\nn=$(cat "${glabCalls}" 2>/dev/null || echo 0)\nn=$((n+1))\necho $n > "${glabCalls}"\nif [ "$n" -le 2 ]; then echo "glab: HTTP 429" >&2; exit 1; fi\necho '[]'\n`);
@@ -266,7 +269,7 @@ describe("review-replay --execute when a work directory is left behind (GitLab #
 
 // GitLab#2850: a process the reviewer starts in another process group is not signalled; it is found and named after the case, and the run exits 1.
 // The sleeper is started detached with the reviewer's working directory, and ends when the file it polls appears; the test then ends it by its recorded pid.
-describe.skipIf(spawnSync("lsof", ["-v"], { stdio: "ignore" }).error !== undefined)("review-replay --execute when a reviewer's descendant is in another process group (GitLab#2850)", () => {
+describe("review-replay --execute when a reviewer's descendant is in another process group (GitLab#2850)", () => {
   const dir = join(scratch, "detached");
   const pidFile = join(dir, "sleeper.pid");
   const stopFile = join(dir, "stop");
@@ -275,21 +278,129 @@ describe.skipIf(spawnSync("lsof", ["-v"], { stdio: "ignore" }).error !== undefin
     try { process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL"); } catch { /* already gone */ }
   });
 
-  it("names the process, does not signal it, and exits 1", async () => {
-    const detBin = join(dir, "bin");
+  const endSleeper = (): void => {
+    writeFileSync(stopFile, "");
+    try { process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL"); } catch { /* already gone */ }
+    rmSync(pidFile, { force: true });
+    rmSync(stopFile, { force: true });
+  };
+  // `lsofScript` is the stand-in lsof's body; undefined leaves the real lsof on PATH.
+  const detached = async (name: string, lsofScript: string | undefined): Promise<{ r: { code: number | null; stdout: string; stderr: string }; pid: number }> => {
+    const detBin = join(dir, `bin-${name}`);
     mkdirSync(detBin, { recursive: true });
     const sleeper = join(dir, "sleeper.cjs");
     writeFileSync(sleeper, `const fs = require("node:fs");\nfs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\nwhile (!fs.existsSync(${JSON.stringify(stopFile)})) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);\n`);
     writeFileSync(join(detBin, "claude"), `#!/bin/sh\n"${process.execPath}" -e 'const { spawn } = require("node:child_process"); spawn(process.execPath, [process.argv[1]], { detached: true, stdio: "ignore" }).unref()' "${sleeper}"\nwhile [ ! -s "${pidFile}" ]; do sleep 0.05; done\ncat "${answer}"\n`);
     chmodSync(join(detBin, "claude"), 0o755);
-    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", join(dir, "out"), "--timeout-min", "1"], detBin);
-    const pid = Number(readFileSync(pidFile, "utf8"));
+    if (lsofScript !== undefined) { writeFileSync(join(detBin, "lsof"), lsofScript); chmodSync(join(detBin, "lsof"), 0o755); }
+    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", join(dir, `out-${name}`), "--timeout-min", "1"], detBin);
+    return { r, pid: Number(readFileSync(pidFile, "utf8")) };
+  };
+
+  // A stand-in lsof answering the recorded sleeper's pid, so the wiring and the exit status hold on a host with no lsof (hosted CI has none, GitLab#2850 review 77-R1-2).
+  it("names the process, does not signal it, and exits 1 (stand-in lsof, every host)", async () => {
+    const { r, pid } = await detached("stub", `#!/bin/sh\nprintf 'p%s\\ng1\\ncsleeper\\nfcwd\\n' "$(cat "${pidFile}")"\n`);
     expect(r.stdout).toContain("neg-1560-eperm-cleanup defect negative: CLEAN");
-    expect(r.stderr).toContain(`pid ${pid} (`);
-    expect(r.stderr).toContain("not signalled");
+    expect(r.stderr).toContain(`pid ${pid} (sleeper, working directory)`);
+    expect(r.stderr).toContain("not signalled: not in the reviewer's process group");
     expect(r.code).toBe(1);
     // Not signalled: the process is still there for the test to end.
     expect(() => process.kill(pid, 0)).not.toThrow();
+    endSleeper();
+  });
+
+  it.skipIf(spawnSync("lsof", ["-v"], { stdio: "ignore" }).error !== undefined)("the real lsof names the detached process too", async () => {
+    const { r, pid } = await detached("real", undefined);
+    expect(r.stderr).toContain(`pid ${pid} (`);
+    expect(r.code).toBe(1);
+    expect(() => process.kill(pid, 0)).not.toThrow();
+    endSleeper();
+  });
+});
+
+// GitLab#2850, review 77-R1-1: one group SIGKILL races a fork, so a member forked while it is delivered stays in the reviewer's group. The fake reviewer leaves a fork loop
+// in its own group and exits; the CLI must end the whole group before it returns (it kills again on every poll), name no "still had members" line and exit 0.
+describe("review-replay --execute when a reviewer leaves a fork loop in its own process group (GitLab#2850)", () => {
+  const dir = join(scratch, "forkloop");
+  const pgidFile = join(dir, "pgid");
+  const marker = join(dir, "forking");
+  afterAll(() => {
+    // Only the group this test's fake reviewer led is signalled, by the pid it recorded.
+    try { process.kill(-Number(readFileSync(pgidFile, "utf8")), "SIGKILL"); } catch { /* already gone */ }
+  });
+
+  it("leaves no process alive in the reviewer's group when it returns", async () => {
+    const fBin = join(dir, "bin");
+    mkdirSync(fBin, { recursive: true });
+    writeFileSync(join(fBin, "claude"), `#!/bin/sh\necho $$ > "${pgidFile}"\n( while :; do sleep 30 & [ -e "${marker}" ] || : > "${marker}"; done ) > /dev/null 2>&1 &\nwhile [ ! -e "${marker}" ]; do sleep 0.05; done\ncat "${answer}"\n`);
+    chmodSync(join(fBin, "claude"), 0o755);
+    writeFileSync(join(fBin, "lsof"), "#!/bin/sh\nexit 1\n");
+    chmodSync(join(fBin, "lsof"), 0o755);
+    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", join(dir, "out"), "--timeout-min", "1"], fBin);
+    const pgid = Number(readFileSync(pgidFile, "utf8"));
+    expect(r.stderr).not.toContain("still had members");
+    let alive: string | undefined;
+    try { process.kill(-pgid, 0); alive = "members remain"; } catch (e) { alive = (e as NodeJS.ErrnoException).code; }
+    expect(alive).toBe("ESRCH");
+    expect(r.code).toBe(0);
+  });
+});
+
+// A holder in the reviewer's own group is named as such; where lsof gives no answer the case says the check did not run, and the run ends with a line saying so, with exit 0.
+describe("review-replay --execute survivor check wording (GitLab#2850)", () => {
+  const dir = join(scratch, "wording");
+  const pgidFile = join(dir, "pgid");
+
+  it("calls a holder in the reviewer's own process group by that name, and exits 1", async () => {
+    const wBin = join(dir, "bin-group");
+    mkdirSync(wBin, { recursive: true });
+    writeFileSync(join(wBin, "claude"), `#!/bin/sh\necho $$ > "${pgidFile}"\ncat "${answer}"\n`);
+    chmodSync(join(wBin, "claude"), 0o755);
+    writeFileSync(join(wBin, "lsof"), `#!/bin/sh\nprintf 'p4242\\ng%s\\ncfake\\nfcwd\\n' "$(cat "${pgidFile}")"\n`);
+    chmodSync(join(wBin, "lsof"), 0o755);
+    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", join(dir, "out-group"), "--timeout-min", "1"], wBin);
+    expect(r.stderr).toContain("pid 4242 (fake, working directory) still hold");
+    expect(r.stderr).toContain("in the reviewer's own process group");
+    expect(r.stderr).not.toContain("not in the reviewer's process group");
+    expect(r.code).toBe(1);
+  });
+
+  it("prints survivor check not run per case and at the end when lsof gives no answer, and exits 0", async () => {
+    const wBin = join(dir, "bin-unavailable");
+    mkdirSync(wBin, { recursive: true });
+    writeFileSync(join(wBin, "claude"), `#!/bin/sh\ncat "${answer}"\n`);
+    chmodSync(join(wBin, "claude"), 0o755);
+    writeFileSync(join(wBin, "lsof"), "#!/bin/sh\necho 'lsof: boom' >&2\nexit 1\n");
+    chmodSync(join(wBin, "lsof"), 0o755);
+    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", join(dir, "out-unavailable"), "--timeout-min", "1"], wBin);
+    expect(r.stderr).toContain("survivor check not run: lsof could not look: lsof: boom");
+    expect(r.stderr).toContain("survivor check not run for 1 case(s)");
+    expect(r.code).toBe(0);
+  });
+});
+
+// GitLab#2850, review 77-S1-1: the helper children (lsof, git) get none of the reviewer's model credentials. PLANTED carries an ANTHROPIC_* key the run's own environment holds.
+describe("review-replay --execute helper children's environment (GitLab#2850)", () => {
+  const dir = join(scratch, "helperenv");
+  const lsofEnvFile = join(dir, "lsof-env.txt");
+  const gitEnvFile = join(dir, "git-env.txt");
+
+  it("gives lsof and git no ANTHROPIC_* or CLAUDE_* variable, and keeps PATH", async () => {
+    const hBin = join(dir, "bin");
+    mkdirSync(hBin, { recursive: true });
+    const realGit = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+    writeFileSync(join(hBin, "claude"), `#!/bin/sh\ncat "${answer}"\n`);
+    chmodSync(join(hBin, "claude"), 0o755);
+    writeFileSync(join(hBin, "lsof"), `#!/bin/sh\nenv >> "${lsofEnvFile}"\nexit 1\n`);
+    chmodSync(join(hBin, "lsof"), 0o755);
+    writeFileSync(join(hBin, "git"), `#!/bin/sh\nenv >> "${gitEnvFile}"\nexec "${realGit}" "$@"\n`);
+    chmodSync(join(hBin, "git"), 0o755);
+    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", join(dir, "out"), "--timeout-min", "1"], hBin);
+    expect(r.code).toBe(0);
+    for (const file of [lsofEnvFile, gitEnvFile]) {
+      const names = readFileSync(file, "utf8").split("\n").filter((l) => l.includes("=")).map((l) => l.slice(0, l.indexOf("=")));
+      expect({ file: file.slice(dir.length), model: names.filter((n) => /^(ANTHROPIC_|CLAUDE_)/.test(n)), path: names.includes("PATH") }).toEqual({ file: file.slice(dir.length), model: [], path: true });
+    }
   });
 });
 
