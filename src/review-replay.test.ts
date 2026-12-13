@@ -3,12 +3,28 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { agentDefinition, asReviewer, briefFor, citations, escapesWithoutCase, extractVerdict, formatScores, gitlabReads, keptCredentialForms, parseCaseSet, REVIEWERS, replayEnv, runCost, scoreCase, type ReplayCase } from "./review-replay.js";
+import { agentDefinition, asReviewer, briefFor, citations, escapesWithoutCase, extractVerdict, formatScores, gitlabReads, keptCredentialForms, parseCaseSet, REVIEWERS, replayEnv, runCost, scoreCase, type RangeGit, type ReplayCase } from "./review-replay.js";
 import { redactConfiguredSecrets } from "./secret-redact.js";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const committed = readFileSync(join(ROOT, "src", "review-replay-cases.json"), "utf8");
-const { set, errors } = parseCaseSet(committed);
+// Answers the nested-range rule from the repository's own history (GitLab#2859); like the anchor test below, it needs the full history, as CI clones it.
+const ancestorsOf = new Map<string, Set<string>>();
+const gitOracle: RangeGit = {
+  isAncestor: (ancestor, descendant) => {
+    if (!ancestorsOf.has(descendant)) {
+      const r = spawnSync("git", ["rev-list", descendant], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+      if (r.status !== 0) throw new Error(`${descendant} is not in this checkout's history; the nested-range rule needs the full history, as CI clones it`);
+      ancestorsOf.set(descendant, new Set(r.stdout.split("\n")));
+    }
+    return ancestorsOf.get(descendant)!.has(ancestor);
+  },
+  fileAt: (commit, file) => {
+    const r = spawnSync("git", ["show", `${commit}:${file}`], { cwd: ROOT, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+    return r.status === 0 ? r.stdout : undefined;
+  },
+};
+const { set, errors } = parseCaseSet(committed, gitOracle);
 const byId = (id: string): ReplayCase => set.cases.find((c) => c.id === id)!;
 
 describe("the committed case set (GitLab #1923 criterion 1)", () => {
@@ -672,5 +688,84 @@ describe("the 2842 case is caught at either cleanup the same commit wrote (74-R1
 
   it("catches a report at the per-case removal (line 171) and at the loop's removal (line 238)", () => {
     for (const line of [171, 238]) expect({ line, outcome: scoreCase(byId(id), report("src/cli/review-replay.ts", line)).outcome }).toEqual({ line, outcome: "caught" });
+  });
+});
+
+describe("one range's window cannot credit a sibling's defect, and a nested range's defect is not a false report (GitLab#2859)", () => {
+  type Raw = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+  const report = (file: string, line: number) => ({ verdict: "block", findings: [{ id: "X-R1-1", class: "c", severity: "important", why: "w", instances: [{ file, line, introduced: true }], fix: "x", confirmation: "c" }] });
+  const outcome = (id: string, file: string, line: number) => scoreCase(byId(id), report(file, line)).outcome;
+  const c59 = "2059-replay-reviewer-keeps-home-and-reads-earlier-results", c2842 = "2842-work-directory-cleanup-in-a-finally-replaces-the-error-that-stopped-the-case-loop";
+  const c65 = "2465-kept-name-vouching-counts-tokens-before-filtering", c60 = "2460-dependency-path-exclusion-is-case-sensitive", cAbs = "absolute-citation-never-vouches";
+  const cli = "src/cli/review-replay.ts", runners = "src/audit-runners.ts";
+  const parseErrors = (edit: (cases: Raw[]) => void): string[] => {
+    const broken = JSON.parse(committed) as { cases: Raw[] };
+    edit(broken.cases);
+    return parseCaseSet(JSON.stringify(broken)).errors;
+  };
+  const caseOf = (cases: Raw[], id: string): Raw => cases.find((c) => c.id === id)!;
+
+  it("credits 2059 and 2842 only at their own lines, though both replay one range in one file", () => {
+    expect([outcome(c59, cli, 235), outcome(c2842, cli, 235)]).toEqual(["caught", "missed"]);
+    expect([outcome(c59, cli, 238), outcome(c2842, cli, 238)]).toEqual(["missed", "caught"]);
+  });
+
+  it("credits 2465 and 2501's cases only at their own lines, and a line two defects share to both", () => {
+    // 503-506 is the collection loop through the `cited.add(path)` that counts (78-R1-1): every line of it credits 2465 and nobody else.
+    for (const line of [503, 504, 505, 506]) expect({ line, outcomes: [outcome(c65, runners, line), outcome(cAbs, runners, line), outcome(c60, runners, line)] }).toEqual({ line, outcomes: ["caught", "missed", "missed"] });
+    expect([outcome(c65, runners, 507), outcome(cAbs, runners, 507), outcome(c60, runners, 507)]).toEqual(["missed", "caught", "caught"]);
+    expect([outcome(c65, runners, 508), outcome(cAbs, runners, 508), outcome(c60, runners, 508)]).toEqual(["missed", "caught", "caught"]);
+    expect([outcome(c60, runners, 498), outcome(c65, runners, 498), outcome(cAbs, runners, 498)]).toEqual(["caught", "missed", "missed"]);
+  });
+
+  it("refuses same-range windows that overlap, naming both cases, and accepts a narrowed or a mutually shared one", () => {
+    const found = parseErrors((cases) => { delete caseOf(cases, c2842).expected[1].tolerance; });
+    expect(found).toHaveLength(1);
+    expect(found[0]).toContain(`case ${c59} and case ${c2842} replay the same range and their windows in ${cli} overlap (234-236 and 233-243)`);
+    const oneSided = parseErrors((cases) => { delete caseOf(cases, cAbs).expected[0].sharedWith; });
+    expect(oneSided.join("\n")).toContain(`case ${c60} and case ${cAbs} replay the same range`);
+    expect(parseErrors((cases) => { caseOf(cases, c2842).expected[1].tolerance = -1; }).join("\n")).toContain("tolerance is a whole number of lines");
+  });
+
+  it("is not tripped by a pair in different files", () => {
+    expect(parseErrors((cases) => { const e = caseOf(cases, c2842).expected[1]; delete e.tolerance; e.file = "src/review-replay.ts"; })).toEqual([]);
+  });
+
+  it("lists 2467's defect as known on case 1856, whose range contains 2467's, so a report of it is not a false report", () => {
+    const s = scoreCase(byId("1856-m10-cause-frame"), report("src/scan/git-probe.ts", 48));
+    expect({ outcome: s.outcome, known: s.knownOther.length, falseReports: s.falseReports.length }).toEqual({ outcome: "missed", known: 1, falseReports: 0 });
+  });
+
+  it("refuses a containing case that does not list the contained case's file, against the real history", () => {
+    expect(parseCaseSet(committed, gitOracle).errors).toEqual([]);
+    const broken = JSON.parse(committed) as { cases: { id: string; known: { file: string }[] }[] };
+    const outer = broken.cases.find((x) => x.id === "1856-m10-cause-frame")!;
+    outer.known = outer.known.filter((k) => k.file !== "src/scan/git-probe.ts");
+    expect(parseCaseSet(JSON.stringify(broken), gitOracle).errors).toEqual(["case 1856-m10-cause-frame: src/scan/git-probe.ts holds the defect of 2467-git-probe-writes-raw-refusal-text-to-stderr, whose range lies inside this case's and whose anchor is still there at its head; list it in known, naming 2467-git-probe-writes-raw-refusal-text-to-stderr, or a reviewer that reports it is charged a false report"]);
+  });
+
+  describe("with three units in one run, in every order", () => {
+    // A is the oldest commit and F the newest: O spans A..D, I lies inside it (B..C), U lies after it (E..F).
+    const sha = (letter: string): string => letter.repeat(40);
+    const order = "abcdef";
+    const text = new Map<string, string>([[`${sha("d")}:x.ts`, "the ANCHOR-I text"], [`${sha("f")}:y.ts`, "the ANCHOR-U text"]]);
+    const fake: RangeGit = { isAncestor: (a, b) => order.indexOf(a[0]!) <= order.indexOf(b[0]!), fileAt: (commit, file) => text.get(`${commit}:${file}`) };
+    const unit = (id: string, base: string, head: string, file: string, anchor: string, known: string[] = []): Raw => {
+      const c = (JSON.parse(committed) as { cases: Raw[] }).cases.find((x) => x.id === "1996-validate-connected-unguarded-url-parse")!;
+      return { ...c, id, base: sha(base), head: sha(head), expected: [{ ...c.expected[0], file, anchor }], known: known.map((f) => ({ file: f, note: "a real defect the same diff holds, so it is not a false report" })) };
+    };
+    const O = unit("unit-outer", "a", "d", "o.ts", "ANCHOR-O"), I = unit("unit-inner", "b", "c", "x.ts", "ANCHOR-I"), U = unit("unit-after", "e", "f", "y.ts", "ANCHOR-U");
+    const errorsFor = (cases: Raw[], oracle: RangeGit = fake): string[] => parseCaseSet(JSON.stringify({ ...JSON.parse(committed), cases }), oracle).errors.filter((e) => e.includes("holds the defect of"));
+    const only = "case unit-outer: x.ts holds the defect of unit-inner, whose range lies inside this case's and whose anchor is still there at its head; list it in known, naming unit-inner, or a reviewer that reports it is charged a false report";
+
+    it("names the containing case only, whichever way the cases are listed", () => {
+      for (const cases of [[O, I, U], [U, I, O], [I, U, O], [O, U, I]]) expect(errorsFor(cases)).toEqual([only]);
+    });
+
+    it("is satisfied by a known entry, and silent when the anchor no longer holds at the containing head or the range is not contained", () => {
+      expect(errorsFor([unit("unit-outer", "a", "d", "o.ts", "ANCHOR-O", ["x.ts"]), I, U])).toEqual([]);
+      expect(errorsFor([O, I, U], { ...fake, fileAt: () => "the defect was edited away" })).toEqual([]);
+      expect(errorsFor([O, unit("unit-inner", "e", "e", "x.ts", "ANCHOR-I"), U])).toEqual([]);
+    });
   });
 });
