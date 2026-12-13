@@ -175,6 +175,68 @@ const alternating = (bytes: number): string => {
   return lines.join("\n");
 };
 
+// Work, not wall time (docs/runbooks/flaky-test-policy.md, "Growth (linearity) rows"): a stand-in for RegExp.prototype.exec and
+// the string searches charges each call the characters it scanned, and the work per input character may grow at most 1.5
+// times when the file doubles. The rescans of #2861 (the whole file per reference, every hidden run per name) grow it twice.
+describe("the string searches grow in proportion to the file (GitLab #2861)", () => {
+  const scannedBy = (run: () => void): number => {
+    const { exec } = RegExp.prototype;
+    const { indexOf, lastIndexOf, includes } = String.prototype;
+    let scanned = 0;
+    RegExp.prototype.exec = function (this: RegExp, text: string) {
+      const from = this.global || this.sticky ? this.lastIndex : 0;
+      const match = exec.call(this, text);
+      scanned += 1 + (match ? match.index + match[0].length - from : this.sticky ? 0 : text.length - from);
+      return match;
+    };
+    String.prototype.indexOf = function (this: string, search: string, position?: number) {
+      const from = Math.max(0, position ?? 0);
+      const at = indexOf.call(this, search, position);
+      scanned += 1 + (at >= 0 ? at + search.length - from : this.length - from);
+      return at;
+    };
+    String.prototype.includes = function (this: string, search: string, position?: number) {
+      const from = Math.max(0, position ?? 0);
+      const at = indexOf.call(this, search, position);
+      scanned += 1 + (at >= 0 ? at + search.length - from : this.length - from);
+      return at >= 0;
+    };
+    String.prototype.lastIndexOf = function (this: string, search: string, position?: number) {
+      const from = Math.max(0, Math.min(position ?? this.length, this.length));
+      const at = lastIndexOf.call(this, search, position);
+      scanned += 1 + (at >= 0 ? from - at : from);
+      return at;
+    };
+    try {
+      run();
+    } finally {
+      RegExp.prototype.exec = exec;
+      String.prototype.indexOf = indexOf;
+      String.prototype.lastIndexOf = lastIndexOf;
+      String.prototype.includes = includes;
+    }
+    return scanned;
+  };
+  const SIZES = [6_000, 12_000, 24_000] as const;
+  const growth = (make: (bytes: number) => string, run: (text: string) => void): number => {
+    const perByte = SIZES.map((bytes) => {
+      const text = make(bytes);
+      return scannedBy(() => run(text)) / text.length;
+    });
+    return Math.max(...perByte.slice(1).map((work, i) => work / perByte[i]!));
+  };
+  const SHAPES = [
+    ["line pairs of distinct reference names", manyReferences],
+    ["alternating hidden values and distinct references", alternating],
+  ] as const;
+  it.each(SHAPES)("reads each byte a bounded number of times: %s", (_name, make) => {
+    expect(growth(make, (text) => void redactedLines(text))).toBeLessThan(1.5);
+  });
+  it.each(SHAPES)("counts the code before the change as growing (the instrument's own failing direction): %s", (_name, make) => {
+    expect(growth(make, (text) => void before(text))).toBeGreaterThan(1.5);
+  });
+});
+
 describe("an excerpt is built in proportion to the file (GitLab #2861)", () => {
   // CPU time of this thread, least of three, head and main's redactor taken alternately, as src/secret-redact-wide-shapes.test.ts.
   const ATTEMPTS = 3;
