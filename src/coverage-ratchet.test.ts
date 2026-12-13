@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { Census } from "./coverage-census.js";
 import {
@@ -349,6 +350,32 @@ describe("planUpdate: a baseline update never blesses a loss silently", () => {
     unchangedLoss.totals.statements.covered = 1110;
     const plan = planUpdate(unchangedLoss, base, tracked, undefined, "test");
     expect("refused" in plan && plan.refused).toEqual(["threshold regression light src/b.ts statements: covered 100 -> 99 of 200", "aggregate light statements fell from 1111/1350 (82.30%) to 1110/1350 (82.22%)"]);
+  });
+
+  it("marks a control-plane and an unchanged-source loss apart from an edited one, behind an identity change too", () => {
+    const base2 = baselineFrom(before, { "src/b.ts": "the gate itself" });
+    const lossy = structuredClone(after);
+    lossy.files["src/b.ts"]!.statements.covered = 90;
+    lossy.files["src/a.ts"]!.blob = "blob-src/a.ts";
+    lossy.files["src/a.ts"]!.statements.covered = 1001;
+    lossy.totals.statements = { covered: 1091, total: 1350 };
+    const unchanged = "decrease light src/a.ts statements (unchanged source): covered 1011/1150 -> 1001/1150, uncovered 139 -> 149";
+    const control = "decrease light src/b.ts statements (control-plane, unchanged source): covered 100/200 -> 90/200, uncovered 100 -> 110";
+    const moved = { ...lossy, platform: "linux-arm64" };
+    const refused = planUpdate(moved, base2, tracked, undefined, "test");
+    expect("refused" in refused && refused.refused).toContain(control);
+    expect("refused" in refused && refused.refused).toContain(unchanged);
+    const plan = planUpdate(moved, base2, tracked, "re-baseline", "test");
+    if (!("baseline" in plan)) throw new Error(plan.refused.join("\n"));
+    expect(plan.baseline.lastUpdate?.acceptedRegressions).toEqual(expect.arrayContaining([control, unchanged]));
+    const edited = planUpdate({ ...structuredClone(after), platform: "linux-arm64" }, base2, tracked, undefined, "test");
+    expect("refused" in edited && edited.refused).toContain(decrease);
+  });
+
+  it("still parses and validates the baseline as committed", () => {
+    const committed = parseBaseline(readFileSync(new URL("../coverage.baseline.json", import.meta.url), "utf8"));
+    expect(Array.isArray(committed.lastUpdate?.acceptedRegressions ?? [])).toBe(true);
+    expect(baselineProblems(committed)).toEqual(expect.any(Array));
   });
 
   it("lists a lost or swapped test file", () => {
