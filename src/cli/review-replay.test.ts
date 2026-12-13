@@ -2,7 +2,7 @@ import { execFile, spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { statSafe } from "../fs-walk.js";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -458,21 +458,33 @@ describe("review-replay --execute when a locked case directory is unlocked by a 
 describe("review-replay --execute when the temporary folder cannot be searched (GitLab#2850)", () => {
   const dir = join(scratch, "unsearchable");
   const tmpRoot = join(dir, "tmp");
-  afterAll(() => {
-    chmodSync(tmpRoot, 0o755);
+  const checkoutFile = join(dir, "checkout.txt");
+  const listedUnder = (): string[] => spawnSync("git", ["worktree", "list", "--porcelain"], { cwd: REPO_ROOT, encoding: "utf8" }).stdout.split("\n").filter((line) => line.startsWith("worktree ") && line.includes(basename(scratch)));
+  const cleanUp = (): void => {
+    try { chmodSync(tmpRoot, 0o755); } catch { /* never made */ }
+    // The CLI's own removal failed (that is the row), so the repository still lists the checkout: remove that entry, and only that one.
+    let checkout = "";
+    try { checkout = readFileSync(checkoutFile, "utf8").trim(); } catch { /* the reviewer did not run */ }
+    if (checkout !== "") spawnSync("git", ["worktree", "remove", "--force", checkout], { cwd: REPO_ROOT });
     rmSync(tmpRoot, { recursive: true, force: true });
-  });
+  };
+  afterAll(cleanUp);
 
   it.skipIf(process.getuid?.() === 0)("still names the directory left behind and exits 1", async () => {
     const uBin = join(dir, "bin");
     mkdirSync(uBin, { recursive: true });
     mkdirSync(tmpRoot);
-    writeFileSync(join(uBin, "claude"), `#!/bin/sh\nchmod 000 "$(cd ../../.. && pwd -P)"\ncat "${answer}"\n`);
+    writeFileSync(join(uBin, "claude"), `#!/bin/sh\npwd -P > "${checkoutFile}"\nchmod 000 "$(cd ../../.. && pwd -P)"\ncat "${answer}"\n`);
     chmodSync(join(uBin, "claude"), 0o755);
     const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", join(dir, "out"), "--timeout-min", "1"], uBin, { TMPDIR: tmpRoot });
     expect(r.stdout).toContain("neg-1560-eperm-cleanup defect negative: CLEAN");
     expect(r.stderr).toMatch(/directories left behind \(not removed\): /);
     expect(r.code).toBe(1);
+  });
+
+  it.skipIf(process.getuid?.() === 0)("leaves no git worktree entry under its folder once the row has cleaned up", () => {
+    cleanUp();
+    expect(listedUnder(), "worktree entries left under the test's folder").toEqual([]);
   });
 });
 

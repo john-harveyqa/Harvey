@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { EventEmitter } from "node:events";
 import { statSafe } from "../fs-walk.js";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
@@ -417,13 +417,21 @@ describe("review-replay --execute in-process, through a fake reviewer (GitLab#28
   it.skipIf(process.getuid?.() === 0)("still names the directory left behind when the temporary folder cannot be searched, and exits 1", async () => {
     const tmpRoot = join(scratch, "unsearchable-tmp");
     mkdirSync(tmpRoot);
+    const checkoutFile = join(scratch, "unsearchable-checkout.txt");
     try {
-      const r = await run([...LIGHT, "--execute", "--case", ID, "--out", join(scratch, "out-unsearchable")], { bin: fakeBin("unsearchable", `chmod 000 "$(cd ../../.. && pwd -P)"\ncat "${answer}"`), env: { TMPDIR: tmpRoot } });
+      const r = await run([...LIGHT, "--execute", "--case", ID, "--out", join(scratch, "out-unsearchable")], { bin: fakeBin("unsearchable", `pwd -P > "${checkoutFile}"\nchmod 000 "$(cd ../../.. && pwd -P)"\ncat "${answer}"`), env: { TMPDIR: tmpRoot } });
       expect(r.out).toContain(`${ID} defect negative: CLEAN`);
       expect(r.err).toMatch(/directories left behind \(not removed\): /);
       expect(r.code).toBe(1);
     } finally {
       chmodSync(tmpRoot, 0o755);
+      // The CLI's own removal failed (that is the row), so the repository still lists the checkout: remove that entry, and only that one.
+      let checkout = "";
+      try { checkout = readFileSync(checkoutFile, "utf8").trim(); } catch { /* the reviewer did not run */ }
+      if (checkout !== "") spawnSync("git", ["worktree", "remove", "--force", checkout], { cwd: REPO_ROOT });
+      rmSync(tmpRoot, { recursive: true, force: true });
     }
+    const listed = spawnSync("git", ["worktree", "list", "--porcelain"], { cwd: REPO_ROOT, encoding: "utf8" }).stdout;
+    expect(listed.split("\n").filter((line) => line.startsWith("worktree ") && line.includes(basename(scratch))), "worktree entries left under the test's folder").toEqual([]);
   });
 });
