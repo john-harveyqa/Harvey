@@ -32,7 +32,7 @@ describe("a name whose thirds are in more runs than the index follows stays hidd
   });
 });
 
-// GitLab#2887: the budgets of the index itself. A reference the index cannot afford stays hidden, so each row shows a file just under a budget and the same file
+// GitLab#2887: the budgets of the index itself. A reference the index has no room for stays hidden, so each row shows a file just under a budget and the same file
 // one step over it, with the same reference shown in the first and hidden in the second. `shows` reads the one reference the file is built around.
 const CAPITALS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const TARGET = "SENDGRID_API_" + "KEY";
