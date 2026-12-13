@@ -133,6 +133,23 @@ describe("the credential mask reads the secret scanners' own location shapes", (
     }
   });
 
+  // GitLab#2875: the row above leaves a neighbour with no excerpt to begin with. A Semgrep row arrives with its own excerpt and trace, and in a withheld file
+  // the excerpt is dropped from the finding, not left as the producer wrote it, and every trace line is replaced.
+  it("drops the excerpt a producer attached, and hides every trace line, when the whole file is withheld", () => {
+    const attached = row("SEM-9", "lib/notify.js:4", {
+      category: "Code injection",
+      sourceSnippet: { startLine: 1, highlight: 4, lines: notify.split("\n").slice(0, 5) },
+      taintTrace: { source: { line: 3, text: `const hook = "${SLACK}";` }, intermediates: [{ line: 2, text: "// config" }], sink: { line: 4, text: "export const url = 'https://api.example.com/v1';" } },
+    });
+    const [, next] = attachSourceExcerpts([truffle("lib/notify.js"), attached], readNotify);
+    expect("sourceSnippet" in next!).toBe(false);
+    expect(next!.taintTrace).toEqual({ source: { line: 3, text: WITHHELD_LINE }, intermediates: [{ line: 2, text: WITHHELD_LINE }], sink: { line: 4, text: WITHHELD_LINE } });
+    expect(JSON.stringify(next)).not.toContain(SLACK);
+    // The same row in a file nothing withheld keeps the excerpt it came with.
+    const [kept] = attachSourceExcerpts([attached], readNotify);
+    expect(kept!.sourceSnippet).toEqual(attached.sourceSnippet);
+  });
+
   it("reads a history row as no line of the current file: it neither masks nor gets an excerpt", () => {
     const history = gitleaks("lib/notify.js", 3, "0123456789abcdef");
     expect(history.location).toBe("[git-history] lib/notify.js:3 (commit 0123456789ab)");

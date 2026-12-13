@@ -14,11 +14,13 @@ const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 const DEFECT = committed.cases.find((c) => c.id === "1938-tracer-node-options")!;
 const ACCEPTANCE = committed.cases.find((c) => c.id === "807-library-only-round-trip")!;
 
+/** A case as a row edits it: any field may be replaced with a wrong shape. */
+interface Loose { [field: string]: unknown; expected: Record<string, unknown>[]; known: Record<string, unknown>[] }
 /** A case file of the given cases, the way the CLI reads one. */
 const fileOf = (cases: unknown, extra: Record<string, unknown> = {}): string => JSON.stringify({ schemaVersion: 1, escapesSince: "2026-01-01T00:00:00Z", cases, ...extra });
 /** The errors parseCaseSet reports for one case after `patch` edited a copy of `base`. */
-const errorsOf = (base: Record<string, unknown>, patch: (c: Record<string, any>) => void): string[] => {
-  const c = clone(base) as Record<string, any>;
+const errorsOf = (base: Record<string, unknown>, patch: (c: Loose) => void): string[] => {
+  const c = clone(base) as Loose;
   patch(c);
   return parseCaseSet(fileOf([c])).errors;
 };
@@ -36,27 +38,27 @@ describe("parseCaseSet refuses a malformed case file (GitLab#2882)", () => {
     expect(parseCaseSet(JSON.stringify({ schemaVersion: 1, cases: [] })).errors).toEqual(["escapesSince: expected an ISO date", "cases: expected a non-empty array"]);
   });
 
-  const rows: [string, Record<string, unknown>, (c: Record<string, any>) => void, string][] = [
+  const rows: [string, Record<string, unknown>, (c: Loose) => void, string][] = [
     ["an id that is not lowercase words", DEFECT, (c) => { c.id = "Bad Id"; }, "case Bad Id: id must be lowercase words joined by '-'"],
     ["a case with no id", DEFECT, (c) => { delete c.id; }, "case ?: id must be lowercase words joined by '-'"],
     ["a kind that is neither positive nor negative", DEFECT, (c) => { c.kind = "maybe"; }, "kind must be positive or negative"],
     ["a reviewer that does not exist", DEFECT, (c) => { c.reviewer = "nobody"; }, "reviewer must be one of defect, security, acceptance"],
     ["an issue that is not a whole number", DEFECT, (c) => { c.issue = "1938"; }, "issue must be the GitLab iid that recorded it"],
     ["an mr that is neither a number nor null", DEFECT, (c) => { c.mr = "!83"; }, "mr must be a merge request iid or null"],
-    ["expected, known and citedAs that are not arrays", DEFECT, (c) => { c.expected = "src/x.ts"; c.known = 3; }, "expected, known and citedAs must be arrays"],
-    ["an expected defect with too short a class", DEFECT, (c) => { c.expected[0].class = "short"; }, "each expected defect names a file and its class"],
-    ["an expected defect with no file", DEFECT, (c) => { delete c.expected[0].file; }, "each expected defect names a file and its class"],
-    ["lines that run backwards", DEFECT, (c) => { c.expected[0].lines = [9, 1]; }, "expected lines [first, last]"],
-    ["a tolerance that is negative", DEFECT, (c) => { c.expected[0].tolerance = -1; }, "tolerance is a whole number of lines, 0 or more"],
-    ["a tolerance that is fractional", DEFECT, (c) => { c.expected[0].tolerance = 1.5; }, "tolerance is a whole number of lines, 0 or more"],
-    ["a sharedWith that is empty", DEFECT, (c) => { c.expected[0].sharedWith = []; }, "sharedWith lists case ids"],
-    ["a sharedWith naming a number", DEFECT, (c) => { c.expected[0].sharedWith = [7]; }, "sharedWith lists case ids"],
-    ["an anchor too short to hold", DEFECT, (c) => { c.expected[0].anchor = "abc"; }, "each expected location carries an anchor"],
+    ["expected, known and citedAs that are not arrays", DEFECT, (c) => { Object.assign(c, { expected: "src/x.ts", known: 3 }); }, "expected, known and citedAs must be arrays"],
+    ["an expected defect with too short a class", DEFECT, (c) => { c.expected[0]!.class = "short"; }, "each expected defect names a file and its class"],
+    ["an expected defect with no file", DEFECT, (c) => { delete c.expected[0]!.file; }, "each expected defect names a file and its class"],
+    ["lines that run backwards", DEFECT, (c) => { c.expected[0]!.lines = [9, 1]; }, "expected lines [first, last]"],
+    ["a tolerance that is negative", DEFECT, (c) => { c.expected[0]!.tolerance = -1; }, "tolerance is a whole number of lines, 0 or more"],
+    ["a tolerance that is fractional", DEFECT, (c) => { c.expected[0]!.tolerance = 1.5; }, "tolerance is a whole number of lines, 0 or more"],
+    ["a sharedWith that is empty", DEFECT, (c) => { c.expected[0]!.sharedWith = []; }, "sharedWith lists case ids"],
+    ["a sharedWith naming a number", DEFECT, (c) => { c.expected[0]!.sharedWith = [7]; }, "sharedWith lists case ids"],
+    ["an anchor too short to hold", DEFECT, (c) => { c.expected[0]!.anchor = "abc"; }, "each expected location carries an anchor"],
     ["a known defect with a short note", DEFECT, (c) => { c.known = [{ file: "src/a.ts", note: "short" }]; }, "each known defect names a file and says why it is real"],
     ["a known addedAfterRun with no date", DEFECT, (c) => { c.known = [{ file: "src/a.ts", note: "A note long enough to say why this defect is real, here.", addedAfterRun: "last week" }]; }, "addedAfterRun starts with the run's date and names the run"],
     ["a known criterion pin on a defect case", DEFECT, (c) => { c.known = [{ file: "src/a.ts", note: "A note long enough to say why this defect is real, here.", criterion: 2 }]; }, "a known entry pins a criterion only on an acceptance case"],
-    ["a known criterion pin that is not a number, on an acceptance case", ACCEPTANCE, (c) => { c.known[0].criterion = "three"; }, "a known entry pins a criterion only on an acceptance case"],
-    ["an acceptance expectation with no issue", ACCEPTANCE, (c) => { delete c.expected[0].issue; }, "expected issue and criterion"],
+    ["a known criterion pin that is not a number, on an acceptance case", ACCEPTANCE, (c) => { c.known[0]!.criterion = "three"; }, "a known entry pins a criterion only on an acceptance case"],
+    ["an acceptance expectation with no issue", ACCEPTANCE, (c) => { delete c.expected[0]!.issue; }, "expected issue and criterion"],
     ["a provenance too short to explain the case", DEFECT, (c) => { c.provenance = "short"; }, "provenance must say why the case is what it claims"],
     ["a baseline with an outcome that does not exist", DEFECT, (c) => { c.baseline = { outcome: "great", evidence: "e" }; }, "baseline needs an outcome and its evidence"],
     ["a baseline with no evidence", DEFECT, (c) => { c.baseline = { outcome: "caught" }; }, "baseline needs an outcome and its evidence"],
