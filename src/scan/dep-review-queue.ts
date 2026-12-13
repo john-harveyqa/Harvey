@@ -546,7 +546,7 @@ function importsPackage(text: string, pkg: string): boolean {
   return new RegExp(`(?:\\bfrom\\s*|\\bimport\\s*\\(?\\s*|\\brequire\\s*\\(\\s*)["'\`]${spec}["'\`]`).test(text);
 }
 
-function traceScope(scope: Scope, packages: string[], instances: AdvisoryInstance[], symbolsFor: TriggerSpec | undefined, sources: readonly SourceFile[], advisory: string, functions?: AdvisoryFunctions): ScopeVerdict {
+function traceScope(scope: Scope, packages: string[], instances: AdvisoryInstance[], symbolsFor: TriggerSpec | undefined, sources: readonly SourceFile[], advisory: string, direct: ReadonlySet<string>, functions?: AdvisoryFunctions): ScopeVerdict {
   const importing = sources.filter((f) => sourceScope(f.path) === scope && packages.some((p) => importsPackage(f.text, p)));
   const importers = importing.map((f) => f.path);
   const named = packages.join(", ");
@@ -555,6 +555,19 @@ function traceScope(scope: Scope, packages: string[], instances: AdvisoryInstanc
       return { state: "proven-out-of-scope", importers, reason: `The lockfile records every instance (${instances.map((i) => `${i.package}@${i.version}`).join(", ")}) as reachable only through devDependencies, and no production source imports ${named}.` };
     }
     const devNote = instances.some((i) => i.devOnly === "unknown") ? " The lockfile does not let Harvey prove dev-only status." : instances.every((i) => i.devOnly === true) ? " It is dev-only, so it runs inside dev tooling this pass does not trace." : " It is in the production dependency graph.";
+    const declared = packages.filter((p) => direct.has(p));
+    const transitive = packages.filter((p) => !direct.has(p));
+    if (declared.length > 0) {
+      // GitLab #2870: a package the project's own manifest declares is not "present transitively".
+      const declaredNamed = declared.join(", ");
+      const transitiveNamed = transitive.join(", ");
+      return {
+        state: "unresolved", importers,
+        reason: `${declaredNamed} ${declared.length === 1 ? "is" : "are"} declared directly in the project's own manifest, but no first-party ${scope} file imports ${declared.length === 1 ? "it" : "them"}.${transitive.length > 0 ? ` No first-party ${scope} file imports ${transitiveNamed} either; it is present transitively.` : ""}${devNote} A declared dependency that is not imported is not exploitation.`,
+        missingEvidence: `where ${declaredNamed} is used outside the imports Harvey traces (a config file, a script, a dynamic require or a loader), and whether that use invokes the code ${advisory} affects${transitive.length > 0 ? `; for ${transitiveNamed}, which installed package depends on it in the ${scope} path` : ""}`,
+        test: `Search the project for uses of ${declared[0]} that are not static imports, then add a ${scope === "production" ? "request-level test that drives that use" : `${scope} run that exercises that use`} with the advisory's trigger input, and re-run it after upgrading to the fixed boundary${transitive.length > 0 ? `. For ${transitiveNamed}, run \`pnpm why ${transitive[0]}\` (or \`npm ls ${transitive[0]}\`) to name the dependent` : ""}.`,
+      };
+    }
     return {
       state: "unresolved", importers,
       reason: `No first-party ${scope} file imports ${named}; it is present transitively.${devNote} Transitive presence is not exploitation.`,
@@ -678,6 +691,46 @@ function advisoryFunctions(advisories: string[], packages: string[], members: re
 
 const isQueueRow = (f: Finding): boolean => f.category === "Dependency CVE" && f.taxonomy === "Known-vulnerable dependency" && !!f.dependency;
 
+// GitLab #2870: the packages the project's own manifest PROVABLY declares directly, so the queue never
+// calls one "present transitively". The manifest is the one beside the instance's lockfile (the root a
+// nested lockfile belongs to), or the instance's own source when the row came from the manifest. Any
+// doubt (no manifest, an unsupported lockfile, a lockfile that resolves another version of the name,
+// a workspace member's manifest) leaves the package out and the existing wording stands.
+const DIRECT_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies"] as const;
+type PnpmImporter = Record<string, Record<string, { version?: string } | string> | undefined>;
+
+function directPackages(instances: readonly AdvisoryInstance[], read: (path: string) => string | undefined): Set<string> {
+  const direct = new Set<string>();
+  const parse = <T>(path: string, how: (text: string) => T): T | undefined => {
+    try { const text = read(path); return text === undefined ? undefined : how(text); } catch { return undefined; }
+  };
+  for (const instance of instances) {
+    const slash = instance.source.lastIndexOf("/");
+    const dir = slash < 0 ? "" : instance.source.slice(0, slash + 1);
+    const file = instance.source.slice(slash + 1);
+    const manifest = parse(`${dir}package.json`, (text) => JSON.parse(text) as Record<string, unknown>);
+    const declares = DIRECT_SECTIONS.some((section) => {
+      const names = manifest?.[section];
+      return typeof names === "object" && names !== null && Object.prototype.hasOwnProperty.call(names, instance.package);
+    });
+    if (!declares) continue;
+    if (file === "package.json") { direct.add(instance.package); continue; }
+    let resolved: string | undefined;
+    if (file === "package-lock.json" || file === "npm-shrinkwrap.json") {
+      resolved = parse(instance.source, (text) => (JSON.parse(text) as { packages?: Record<string, { version?: string } | undefined> }).packages?.[`node_modules/${instance.package}`]?.version);
+    } else if (file === "pnpm-lock.yaml") {
+      const importer = parse(instance.source, (text) => (parseYaml(text) as { importers?: Record<string, PnpmImporter | undefined> }).importers?.["."]);
+      for (const section of DIRECT_SECTIONS) {
+        const dep = importer?.[section]?.[instance.package];
+        const version = typeof dep === "string" ? dep : dep?.version;
+        if (version) { resolved = stripPeers(version); break; }
+      }
+    }
+    if (resolved === instance.version) direct.add(instance.package);
+  }
+  return direct;
+}
+
 export function buildDependencyReviewQueue(findings: readonly Finding[], sources: readonly SourceFile[], readLockfile: (path: string) => string | undefined): AdvisoryGroup[] {
   const rows = findings.filter(isQueueRow);
   const devCache = new Map<string, Set<string> | undefined>();
@@ -725,7 +778,8 @@ export function buildDependencyReviewQueue(findings: readonly Finding[], sources
     const packages = [...new Set(instances.map((i) => i.package))];
     const symbolsFor = TRIGGER_SPECS.find((s) => s.ids.some((id) => advisories.includes(id)) && packages.includes(s.package));
     const functions = symbolsFor ? undefined : advisoryFunctions(advisories, packages, members);
-    const scopes = Object.fromEntries(SCOPES.map((scope) => [scope, traceScope(scope, packages, instances, symbolsFor, sources, key, functions)])) as Record<Scope, ScopeVerdict>;
+    const direct = directPackages(instances, readLockfile);
+    const scopes = Object.fromEntries(SCOPES.map((scope) => [scope, traceScope(scope, packages, instances, symbolsFor, sources, key, direct, functions)])) as Record<Scope, ScopeVerdict>;
     return { key, advisories, instances, scopes, ...(symbolsFor ? { trigger: symbolsFor } : {}), ...(functions ? { functions } : {}) };
   }).sort((a, b) => a.key.localeCompare(b.key));
 }
