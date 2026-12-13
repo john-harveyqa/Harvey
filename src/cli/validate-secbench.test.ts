@@ -158,7 +158,7 @@ describe("the SecBench library-source pass discloses an entry whose scan read no
   const FIRST = SECBENCH_CLASSES[0]!;
   // `emptyWhen` is a shell case pattern over the package directory (the last argument of the call); a matching call answers an empty list.
   const answer = (emptyWhen: string) =>
-    `#!/bin/bash\nif [ "$1" = "--version" ]; then echo "1.164.0"; exit 0; fi\nfor a in "$@"; do :; done\nscanned='["pkg/index.js"]'\ncase "$a" in ${emptyWhen}) scanned='[]';; esac\necho '{"version":"1.164.0","results":[],"errors":[],"paths":{"scanned":'"$scanned"',"skipped":[]}}'\nexit 0\n`;
+    `#!/bin/bash\nif [ "$1" = "--version" ]; then echo "1.164.0"; exit 0; fi\nfor a in "$@"; do :; done\ncase "$*" in *library-taint.yml*) case "$*" in *"--project-root $a --max-target-bytes 0 "*) ;; *) echo "stand-in: argv lacks --project-root <pkgDir> --max-target-bytes 0" >&2; exit 3;; esac; [ -f "$a/.semgrepignore" ] || { echo "stand-in: no .semgrepignore in the package" >&2; exit 3; };; esac\nscanned='["pkg/index.js"]'\ncase "$a" in ${emptyWhen}) scanned='[]';; esac\necho '{"version":"1.164.0","results":[],"errors":[],"paths":{"scanned":'"$scanned"',"skipped":[]}}'\nexit 0\n`;
   let corpus14: string;
   let libTree: string;
   beforeAll(() => {
@@ -174,6 +174,8 @@ describe("the SecBench library-source pass discloses an entry whose scan read no
       }
     }
   });
+  // The SCA table above also has an ALL row; only the library table's counts are the ones under test.
+  const libraryTable = (out: string) => out.slice(out.indexOf("Library-internal SOURCE pathway"));
   const gate = (emptyWhen: string, receipt?: string) => {
     const dir = shim(answer(emptyWhen));
     return run(dir, corpus14, undefined, receipt ? { HARVEY_LIVENESS_RECEIPT: receipt } : {}, ["--library-source-tree", libTree]).finally(() => rmSync(dir, { recursive: true, force: true }));
@@ -185,7 +187,7 @@ describe("the SecBench library-source pass discloses an entry whose scan read no
     expect(out).toContain("1/15 entries NOT ASSESSED");
     expect(out).toContain(`${FIRST}/CVE-2020-0002`);
     // The ALL row counts the fourteen scanned entries, not fifteen.
-    expect(out).toMatch(/── ALL ──\s+14\s/);
+    expect(libraryTable(out)).toMatch(/── ALL ──\s+14\s/);
     expect(code).toBe(0);
   }, 120000);
 
@@ -195,7 +197,7 @@ describe("the SecBench library-source pass discloses an entry whose scan read no
     // The run reached its measuring phase: the gate-liveness receipt (#1509) is written after the library pass.
     expect(readFileSync(receipt, "utf8")).toContain("gate=secbench-recall status=measured");
     expect(out).not.toContain("NOT ASSESSED");
-    expect(out).toMatch(/── ALL ──\s+15\s/);
+    expect(libraryTable(out)).toMatch(/── ALL ──\s+15\s/);
     expect(code).toBe(0);
   }, 120000);
 
