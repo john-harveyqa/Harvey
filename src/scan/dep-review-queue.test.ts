@@ -839,6 +839,39 @@ describe("#2870: declared-directly versus lockfile-only packages in the review q
     }
   });
 
+  // The OSV declared-range query locates the project's own declaration `<manifest> (<name>)`; its transitive query
+  // locates a copy beneath a declared package `<manifest> (<declared> > <child>)`.
+  const manifestRow = (rowId: string, location: string, dependency: string, version: string): Finding => mechanicalFinding({
+    id: `DEP-OSVQ-${rowId}-${location}`, title: `${dependency}@${version} (pinned, no lockfile) allows ${rowId}: summary`, severity: "High", category: "Dependency CVE", taxonomy: "Known-vulnerable dependency",
+    location, dependency, fixedBoundaries: [{ package: dependency, version: "99.0.0" }],
+    evidence: `OSV query matched ${rowId} against the declared ${dependency}@${version}. Advisory: https://github.com/advisories/${rowId}.`,
+    impact: "impact", fix: "Declare a fixed version.", precisionTier: "review",
+  });
+
+  it("treats a manifest row as direct only when it is the project's own declaration, never a chain beneath a declared package", () => {
+    const manifest = { name: "app", dependencies: { next: "15.1.0", sharp: "0.34.5" } };
+    const chain = manifestRow("GHSA-chain-0000-0000", "package.json (next > sharp)", "sharp", "0.34.5");
+    const own = manifestRow("GHSA-chain-0000-0000", "package.json (sharp)", "sharp", "0.34.5");
+    for (const order of bothOrders([chain, own])) {
+      const root = target(lockWith({}), { ...NO_IMPORTS, "package.json": JSON.stringify(manifest) });
+      const verdict = verdictOf(queue(root, order), "GHSA-chain-0000-0000");
+      expect(verdict.reason).toContain("sharp@0.34.5 [package.json] is declared directly");
+      expect(verdict.reason).toContain("either; it is present transitively.");
+      expect(verdict.test).toContain("pnpm why sharp");
+      rmSync(root, { recursive: true, force: true });
+    }
+    const alone = target(lockWith({}), { ...NO_IMPORTS, "package.json": JSON.stringify(manifest) });
+    const aloneVerdict = verdictOf(queue(alone, [chain]), "GHSA-chain-0000-0000");
+    expect(aloneVerdict.reason).not.toContain("declared directly");
+    expect(aloneVerdict.reason).toContain("present transitively");
+    expect(aloneVerdict.test).toContain("pnpm why sharp");
+    // An alias key's row names the real package, not the declared key; a row at another version is not the manifest's own.
+    const aliased = manifestRow("GHSA-alias-0000-0000", "package.json (sharp)", "sharp-fork", "0.34.5");
+    expect(verdictOf(queue(alone, [aliased]), "GHSA-alias-0000-0000").reason).not.toContain("declared directly");
+    const otherVersion = manifestRow("GHSA-other-0000-0000", "package.json (sharp)", "sharp", "0.30.0");
+    expect(verdictOf(queue(alone, [otherVersion]), "GHSA-other-0000-0000").reason).not.toContain("declared directly");
+  });
+
   it("does not call an imported direct dependency unimported", async () => {
     const root = target(DIRECT_LOCK, { "src/index.ts": 'import WebSocket from "ws";\nnew WebSocket("x");\n', "package.json": JSON.stringify({ dependencies: { ws: "7.4.5" } }) });
     const verdict = verdictOf(queue(root, await advisoryRows([["ws", "7.4.5", "GHSA-ws00-0000-0000"]])), "GHSA-ws00-0000-0000");

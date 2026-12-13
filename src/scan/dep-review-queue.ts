@@ -30,6 +30,8 @@ type ScopeState = "proven-reachable" | "proven-out-of-scope" | "unresolved";
 
 export interface AdvisoryInstance {
   findingId: string;
+  /** The row's own location, which says whether it is about the project's own declaration or a chain beneath it. */
+  location: string;
   package: string;
   version: string;
   /** Lockfile or manifest the version was read from. */
@@ -735,7 +737,14 @@ function directnessOf(read: (path: string) => string | undefined): (instance: Ad
       return typeof names === "object" && names !== null && Object.prototype.hasOwnProperty.call(names, instance.package) ? [(names as Record<string, unknown>)[instance.package]] : [];
     });
     if (specifiers.length === 0 || !specifiers.every(plainSpecifier)) return false;
-    if (file === "package.json") return true;
+    if (file === "package.json") {
+      // Manifest-sourced rows come from three producers: the curated table and the OSV declared-range query, which
+      // both locate the row `<manifest> (<name>)` for the project's own declaration, and the OSV transitive query,
+      // which locates it `<manifest> (<declared> > <child>)`: a copy beneath a declared package, never the project's own.
+      // Only the exact own-declaration shape counts; an alias key, a chain or any other shape is main's wording.
+      if (instance.location !== `${instance.source} (${instance.package})`) return false;
+      return instance.version === "unknown" || specifiers.some((specifier) => typeof specifier === "string" && specifier.trim().replace(/^[=v]+/, "") === instance.version);
+    }
     if (file === "package-lock.json" || file === "npm-shrinkwrap.json") {
       const entry = (json(instance.source) as { packages?: NpmRoot } | undefined)?.packages?.[`node_modules/${instance.package}`];
       return !!entry && !entry.link && (entry.name === undefined || entry.name === instance.package) && entry.version === instance.version;
@@ -789,7 +798,7 @@ export function buildDependencyReviewQueue(findings: readonly Finding[], sources
       const source = instanceSource(f);
       const boundaries = fixedBoundaries(f);
       return {
-        findingId: f.id, package: f.dependency!, version, source,
+        findingId: f.id, location: f.location, package: f.dependency!, version, source,
         advisoryDatabase: advisoryDatabase(f), fixedBoundaries: boundaries,
         fixCompatibility: fixCompatibility(version, boundaries),
         remediation: f.fix,
