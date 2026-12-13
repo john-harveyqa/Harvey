@@ -711,7 +711,9 @@ describe("one range's window cannot credit a sibling's defect, and a nested rang
   });
 
   it("credits 2465 and 2501's cases only at their own lines, and a line two defects share to both", () => {
-    expect([outcome(c65, runners, 504), outcome(cAbs, runners, 504)]).toEqual(["caught", "missed"]);
+    // 503-506 is the collection loop through the `cited.add(path)` that counts (78-R1-1): every line of it credits 2465 and nobody else.
+    for (const line of [503, 504, 505, 506]) expect({ line, outcomes: [outcome(c65, runners, line), outcome(cAbs, runners, line), outcome(c60, runners, line)] }).toEqual({ line, outcomes: ["caught", "missed", "missed"] });
+    expect([outcome(c65, runners, 507), outcome(cAbs, runners, 507), outcome(c60, runners, 507)]).toEqual(["missed", "caught", "caught"]);
     expect([outcome(c65, runners, 508), outcome(cAbs, runners, 508), outcome(c60, runners, 508)]).toEqual(["missed", "caught", "caught"]);
     expect([outcome(c60, runners, 498), outcome(c65, runners, 498), outcome(cAbs, runners, 498)]).toEqual(["caught", "missed", "missed"]);
   });
