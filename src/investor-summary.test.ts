@@ -25,8 +25,10 @@ const sample = (): FindingsDocument => JSON.parse(text(SAMPLE_FILES.findings)) a
 
 interface RenderedGap { module: string; kind: string; instance: string | undefined; sentence: string }
 const renderedGaps = (html: string): RenderedGap[] =>
-  [...html.matchAll(/<div class="gap" data-gap="([^"]*)" data-gap-kind="([^"]*)"(?: data-gap-instance="([^"]*)")?>[\s\S]*?<span data-gap-sentence>([^<]*)<\/span><\/div>/g)]
+  [...html.matchAll(/<div class="gap" data-gap="([^"]*)" data-gap-kind="([^"]*)"(?: data-gap-claim="[^"]*")?(?: data-gap-instance="([^"]*)")?>[\s\S]*?<span data-gap-sentence>([^<]*)<\/span><\/div>/g)]
     .map((match) => ({ module: match[1]!, kind: match[2]!, instance: match[3], sentence: match[4]! }));
+const STRONG = /^The (.+) was not carried out on this engagement, so this audit says nothing about that area\. /;
+const SAYS_NOTHING = /says nothing about that area|was not carried out on this engagement/;
 const REASON_POINTER = "The technical reason is in the same row of the full report's Module coverage table.";
 
 /**
@@ -163,7 +165,8 @@ describe("every module and every coverage gap reaches the summary", () => {
     // The rows' own reasons stay in the full report; each row gets the summary's sentence for its module and status.
     expect(html).not.toMatch(/were not reachable|No database was named|gave no schema/);
     expect(renderedGaps(html).filter((gap) => gap.module === "M10").map((gap) => [gap.instance, gap.sentence])).toEqual(["db-a", "db-b"].sort((a, b) => (flip ? b.localeCompare(a) : a.localeCompare(b))).map((instance) =>
-      [instance, `The inventory of personal, health and payment data was not carried out on this engagement, so this audit says nothing about that area. ${REASON_POINTER}`]));
+      [instance, `The inventory of personal, health and payment data was not carried out in full on this engagement. The findings listed for this module above are those the audit did record for it, and they are not the whole picture. ${REASON_POINTER}`]));
+    expect(renderedGaps(html).find((gap) => gap.instance === "apps/admin")!.sentence).toBe(`For this part of the module, the review of patterns that slow the application down was not carried out in full. Other parts of the module were examined at least in part, so the module is shown above as partly examined, and what is listed for it is not the whole picture. ${REASON_POINTER}`);
     expect(renderedGaps(html).find((gap) => gap.instance === "apps/web")!.sentence).toBe(`Only part of the review of patterns that slow the application down was carried out on this engagement, so the findings in this area are not the whole picture. ${REASON_POINTER}`);
     // One fully examined row does not make the module fully examined, and two not-run rows do not make it partly so.
     expect(html).toContain('<tr data-module="M7" data-module-status="partly">');
@@ -398,20 +401,105 @@ describe("a real engagement's internal wording does not reach the buyer", () => 
     expect(internalWording(html.replace(/(data-gap="M5"[\s\S]*?<span data-gap-sentence>)[^<]*/, `$1${esc(m5.reason!)}`))).toContain("a backtick");
   });
 
-  it("gives every module the same two sentences, differing only in what the module's work is called", () => {
-    const document = sample();
-    const lines = (status: CoverageRow["status"]): string[] => {
-      document.coverage = AUDIT_MODULES.map((module) => row({ module, status, reason: "r" }));
+  it("gives every module the same sentences, differing only in what the module's work is called", () => {
+    const lines = (rows: (module: string) => CoverageRow[], findings: boolean): string[] => {
+      const document = sample();
+      if (!findings) document.findings = [];
+      else for (const module of AUDIT_MODULES) document.findings.push({ ...clone(document.findings[0]!), id: `X-${module}`, module });
+      document.coverage = AUDIT_MODULES.flatMap(rows);
       return renderedGaps(buildInvestorSummaryHtml(document)).map((gap) => gap.sentence);
     };
-    for (const [status, frame] of [["partial", /^Only part of the (.+) was carried out on this engagement, so the findings in this area are not the whole picture\. /], ["requires-live-run", /^The (.+) was not carried out on this engagement, so this audit says nothing about that area\. /]] as const) {
-      const sentences = lines(status);
-      expect(sentences).toHaveLength(AUDIT_MODULES.length);
+    const frames: [RegExp, string[]][] = [
+      [/^Only part of the (.+) was carried out on this engagement, so the findings in this area are not the whole picture\. /, lines((module) => [row({ module, status: "partial", reason: "r" })], true)],
+      [STRONG, lines((module) => [row({ module, status: "requires-live-run", reason: "r" })], false)],
+      [/^The (.+) was not carried out in full on this engagement\. The findings listed for this module above are those the audit did record for it, and they are not the whole picture\. /, lines((module) => [row({ module, status: "requires-live-run", reason: "r" })], true)],
+      [/^For this part of the module, the (.+) was not carried out in full\. Other parts of the module were examined at least in part, so the module is shown above as partly examined, and what is listed for it is not the whole picture\. /, lines((module) => [row({ module, status: "ran", instance: "a" }), row({ module, status: "requires-live-run", instance: "b", reason: "r" })], true)],
+    ];
+    for (const [frame, sentences] of frames) {
+      expect(sentences, String(frame)).toHaveLength(AUDIT_MODULES.length);
       const work = sentences.map((sentence) => frame.exec(sentence)?.[1]);
-      expect(work.every((phrase) => phrase && phrase.length > 15), work.join(" | ")).toBe(true);
+      expect(work.every((phrase) => phrase && phrase.length > 15), `${String(frame)}: ${sentences[0]}`).toBe(true);
       expect(new Set(work).size).toBe(AUDIT_MODULES.length);
       for (const word of ["low-stakes", "maintainability-only", "cosmetic", "just a nit", "noise", "secondary", "minor", "nice-to-have", "merely", "only a "]) expect(sentences.join(" ").toLowerCase(), word).not.toContain(word);
     }
+  });
+});
+
+// 100-R3-1. "Was not carried out on this engagement, so this audit says nothing about that area" is true of a row that
+// did not run only when nothing of its module ran and the document holds no finding for the module. A sibling row can
+// have run (one row per database or per app), and a row that did not run can keep findings of its own.
+describe("a row that did not run claims no more than its module's rows and findings show", () => {
+  const one = (module: string, rows: CoverageRow[], findings: number): { html: string; gaps: RenderedGap[]; document: FindingsDocument } => {
+    const document = sample();
+    document.findings = document.findings.filter((finding) => finding.module !== module);
+    const template = sample().findings[0]!;
+    for (let at = 0; at < findings; at += 1) document.findings.push({ ...clone(template), id: `X-${at}`, module });
+    document.coverage = [...(document.coverage ?? []).filter((entry) => entry.module !== module), ...rows];
+    const html = buildInvestorSummaryHtml(document);
+    return { html, gaps: renderedGaps(html).filter((gap) => gap.module === module), document };
+  };
+
+  it("scopes the line to the part when a sibling row of the module ran: one database examined, one not", () => {
+    const { html, gaps, document } = one("M10", [row({ module: "M10", status: "ran", instance: "db-a" }), row({ module: "M10", status: "requires-live-run", instance: "db-b", reason: "r" })], 2);
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0]).toMatchObject({ instance: "db-b", kind: "not" });
+    expect(gaps[0]!.sentence).not.toMatch(SAYS_NOTHING);
+    expect(gaps[0]!.sentence).toBe(`For this part of the module, the inventory of personal, health and payment data was not carried out in full. Other parts of the module were examined at least in part, so the module is shown above as partly examined, and what is listed for it is not the whole picture. ${REASON_POINTER}`);
+    // The line says the module is shown as partly examined, and it is: in its module line and in the headline.
+    expect(html).toContain('<tr data-module="M10" data-module-status="partly">');
+    expect(headline(html)).toContain("M10 (partly examined)");
+    expect(conservationProblems(document, html)).toEqual([]);
+  });
+
+  it("does not say the audit says nothing about a module whose only row did not run and which has findings", () => {
+    const { html, gaps, document } = one("M1", [row({ module: "M1", status: "requires-live-run", reason: "r" })], 2);
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0]!.sentence).not.toMatch(SAYS_NOTHING);
+    expect(gaps[0]!.sentence).toBe(`The review of how customers' data is kept apart was not carried out in full on this engagement. The findings listed for this module above are those the audit did record for it, and they are not the whole picture. ${REASON_POINTER}`);
+    expect(html).toMatch(/<tr data-module="M1" data-module-status="not">[\s\S]*?<span data-figure="module:M1">2<\/span> in the full report/);
+    expect(conservationProblems(document, html)).toEqual([]);
+  });
+
+  it("keeps the plain statement for a module whose only row did not run and which has no findings", () => {
+    const { html, gaps } = one("M2", [row({ module: "M2", status: "requires-live-run", reason: "r" })], 0);
+    expect(gaps.map((gap) => gap.sentence)).toEqual([`The live test of crossing from one customer's account into another's was not carried out on this engagement, so this audit says nothing about that area. ${REASON_POINTER}`]);
+    expect(html).toMatch(/<tr data-module="M2" data-module-status="not">[\s\S]*?<span data-figure="module:M2">0<\/span> findings recorded/);
+  });
+
+  it("states the section's rule so that it holds when a row that did not run has findings in its module", () => {
+    const { html } = one("M1", [row({ module: "M1", status: "requires-live-run", reason: "r" })], 2);
+    expect(html).not.toContain("produced no findings because it did not run");
+    expect(html).toContain("Where a module, or a part of one, was not examined, an absence of findings there means only that it did not run. That is not a clean result.");
+  });
+
+  // Every mix of sibling statuses, in every order, with and without findings: several rows share one module in one run,
+  // which is where a sentence chosen from the row's own status goes wrong.
+  const STATUSES = ["ran", "partial", "requires-live-run"] as const;
+  const mixes: (typeof STATUSES[number])[][] = [
+    ...STATUSES.map((a) => [a]),
+    ...STATUSES.flatMap((a) => STATUSES.map((b) => [a, b])),
+    ...STATUSES.flatMap((a) => STATUSES.flatMap((b) => STATUSES.map((c) => [a, b, c]))),
+  ];
+  const cases = mixes.flatMap((mix) => [0, 1].map((findings) => [mix.join(" + "), findings, mix] as const));
+
+  it("has the population it claims: mixes of one, two and three rows, each with and without findings", () => {
+    expect(cases).toHaveLength((3 + 9 + 27) * 2);
+    expect(cases.filter(([, findings, mix]) => findings === 0 && mix.every((status) => status === "requires-live-run"))).toHaveLength(3);
+  });
+
+  it.each(cases)("rows %s with %i finding(s): the plain statement appears only when no row ran and nothing was found", (_name, findings, mix) => {
+    const rows = mix.map((status, at) => row({ module: "M7", status, ...(mix.length > 1 ? { instance: `app-${at}` } : {}), ...(status === "ran" ? {} : { reason: "r" }) }));
+    const { html, gaps, document } = one("M7", rows, findings);
+    const provable = findings === 0 && mix.every((status) => status === "requires-live-run");
+    const notRun = gaps.filter((gap) => gap.kind === "not");
+    expect(notRun).toHaveLength(mix.filter((status) => status === "requires-live-run").length);
+    for (const gap of notRun) expect(SAYS_NOTHING.test(gap.sentence), gap.sentence).toBe(provable);
+    for (const gap of gaps) expect(gap.sentence.endsWith(REASON_POINTER)).toBe(true);
+    // What a line says of the module agrees with the module's own line.
+    const status = /<tr data-module="M7" data-module-status="(\w+)">/.exec(html)![1];
+    for (const gap of notRun) if (gap.sentence.includes("shown above as partly examined")) expect(status).toBe("partly");
+    for (const gap of notRun) if (SAYS_NOTHING.test(gap.sentence)) expect(status).toBe("not");
+    expect(conservationProblems(document, html)).toEqual([]);
   });
 });
 

@@ -55,6 +55,16 @@ const EXAMINES: Record<AuditModule, string> = {
 
 type ModuleStatus = "fully" | "partly" | "not";
 type GapKind = "partly" | "not" | "no-row";
+/**
+ * What a row that did not run lets the summary say (100-R3-1). The row's status alone does not show that nothing of the
+ * module was examined: a sibling row of the same module can have run (one row per database or per app), and a row that
+ * did not run can keep findings of its own. So the sentence is chosen from what the summary can check: the statuses of
+ * every row of the module, and the module's count of findings in the document.
+ *   - `nothing`: every row of the module did not run and the document holds no finding for the module.
+ *   - `part`: another row of the module ran or partly ran.
+ *   - `not-in-full`: every row did not run, yet the document holds findings for the module.
+ */
+type NotRunClaim = "nothing" | "part" | "not-in-full";
 
 // What each module's work is called in a sentence about it not running. One phrase per module, used in the same two
 // sentences for all ten, so no module's gap is worded as weightier or lighter than another's.
@@ -71,10 +81,13 @@ const WORK: Record<AuditModule, string> = {
   M10: "inventory of personal, health and payment data",
 };
 const WHERE_THE_REASON_IS = "The technical reason is in the same row of the full report's Module coverage table.";
-/** The summary's own sentence for a ledger row that is not `ran`, by module and by how far the row got. */
-const NOT_EXAMINED: Record<Exclude<GapKind, "no-row">, (module: AuditModule) => string> = {
-  partly: (module) => `Only part of the ${WORK[module]} was carried out on this engagement, so the findings in this area are not the whole picture.`,
-  not: (module) => `The ${WORK[module]} was not carried out on this engagement, so this audit says nothing about that area.`,
+/** The summary's own sentence for a ledger row that partly ran. It claims only that the module's work is incomplete, which one such row shows. */
+const PARTLY_EXAMINED = (module: AuditModule): string => `Only part of the ${WORK[module]} was carried out on this engagement, so the findings in this area are not the whole picture.`;
+/** The summary's own sentence for a ledger row that did not run, by what the module's rows and findings show. */
+const NOT_EXAMINED: Record<NotRunClaim, (module: AuditModule) => string> = {
+  nothing: (module) => `The ${WORK[module]} was not carried out on this engagement, so this audit says nothing about that area.`,
+  part: (module) => `For this part of the module, the ${WORK[module]} was not carried out in full. Other parts of the module were examined at least in part, so the module is shown above as partly examined, and what is listed for it is not the whole picture.`,
+  "not-in-full": (module) => `The ${WORK[module]} was not carried out in full on this engagement. The findings listed for this module above are those the audit did record for it, and they are not the whole picture.`,
 };
 const STEP_BLOCKED = "One step of it was blocked while another step ran.";
 const NO_LEDGER_ROW = "The full report's Module coverage table holds no row for this module, so nothing shows that it was examined.";
@@ -106,7 +119,7 @@ interface ModuleLine {
 interface InvestorSummaryModel {
   modules: ModuleLine[];
   /** Every ledger row that is not `ran`, plus one stated row for each module the ledger does not hold. */
-  gaps: { module: AuditModule; kind: GapKind; instance?: string; blocked: boolean }[];
+  gaps: { module: AuditModule; kind: GapKind; claim?: NotRunClaim; instance?: string; blocked: boolean }[];
   severities: string[];
   populations: Population[];
   unattributed: string[];
@@ -151,8 +164,11 @@ function investorSummaryModel(data: FindingsDocument): InvestorSummaryModel {
 
   const stray = ledger.filter((row) => !isModule(row.module));
   if (stray.length) throw new Error(`Invalid summary: the coverage ledger holds a row for ${stray.map((row) => row.module).join(", ")}, which is not one of the audit's modules`);
+  const notRunClaim = (module: string): NotRunClaim =>
+    ledger.some((row) => row.module === module && (row.status === "ran" || row.status === "partial")) ? "part"
+      : all.some((finding) => findingModule(finding) === module) ? "not-in-full" : "nothing";
   const gaps: InvestorSummaryModel["gaps"] = ledger.filter((row) => row.status !== "ran").map((row) => ({
-    module: row.module as AuditModule, kind: row.status === "partial" ? "partly" : "not", ...(row.instance ? { instance: row.instance } : {}), blocked: row.subStatus === "sub-step-blocked",
+    module: row.module as AuditModule, ...(row.status === "partial" ? { kind: "partly" as const } : { kind: "not" as const, claim: notRunClaim(row.module) }), ...(row.instance ? { instance: row.instance } : {}), blocked: row.subStatus === "sub-step-blocked",
   }));
   const modules = AUDIT_MODULES.map((module): ModuleLine => {
     const rows = ledger.filter((row) => row.module === module);
@@ -279,8 +295,8 @@ export function buildInvestorSummaryHtml(data: FindingsDocument, options: { samp
   // The row is named by its module and, where the ledger gives one, its instance: the one piece of the row's own text
   // printed, because without it two rows of one module could not be told apart.
   const gapRows = model.gaps.map((gap) => {
-    const sentence = gap.kind === "no-row" ? NO_LEDGER_ROW : `${NOT_EXAMINED[gap.kind](gap.module)}${gap.blocked ? ` ${STEP_BLOCKED}` : ""} ${WHERE_THE_REASON_IS}`;
-    return `<div class="gap" data-gap="${gap.module}" data-gap-kind="${gap.kind}"${gap.instance ? ` data-gap-instance="${attr(gap.instance)}"` : ""}><b>${gap.module} ${esc(MODULES[gap.module].name)}${gap.instance ? ` · ${esc(gap.instance)}` : ""}: ${STATUS_LABEL[gap.kind === "partly" ? "partly" : "not"]}.</b> <span data-gap-sentence>${esc(sentence)}</span></div>`;
+    const sentence = gap.kind === "no-row" ? NO_LEDGER_ROW : `${gap.kind === "partly" ? PARTLY_EXAMINED(gap.module) : NOT_EXAMINED[gap.claim!](gap.module)}${gap.blocked ? ` ${STEP_BLOCKED}` : ""} ${WHERE_THE_REASON_IS}`;
+    return `<div class="gap" data-gap="${gap.module}" data-gap-kind="${gap.kind}"${gap.claim ? ` data-gap-claim="${gap.claim}"` : ""}${gap.instance ? ` data-gap-instance="${attr(gap.instance)}"` : ""}><b>${gap.module} ${esc(MODULES[gap.module].name)}${gap.instance ? ` · ${esc(gap.instance)}` : ""}: ${STATUS_LABEL[gap.kind === "partly" ? "partly" : "not"]}.</b> <span data-gap-sentence>${esc(sentence)}</span></div>`;
   }).join("\n");
 
   const baseline = data.baseline;
@@ -329,7 +345,7 @@ export function buildInvestorSummaryHtml(data: FindingsDocument, options: { samp
     ${baselineHtml}
 
     <section data-summary="coverage-gaps"><h2>Module coverage: what was not fully examined, and why</h2>
-      ${model.gaps.length ? `<div class="note">A module that was not examined produced no findings because it did not run. That is not a clean result. Each line below says in plain words what was left out; the engagement's own technical reason for it is in the full report.</div>${gapRows}` : "<div>Every module row in the coverage ledger was fully examined.</div>"}
+      ${model.gaps.length ? `<div class="note">Where a module, or a part of one, was not examined, an absence of findings there means only that it did not run. That is not a clean result. Each line below says in plain words what was left out; the engagement's own technical reason for it is in the full report.</div>${gapRows}` : "<div>Every module row in the coverage ledger was fully examined.</div>"}
       ${model.figures.has("population:not-applicable") ? `<div class="note" data-summary="scope-notes">The full report also lists ${n("population:not-applicable")} narrower scope statements under "Checked &amp; ruled out", each with its reason: ${refs("population:not-applicable")}.</div>` : ""}
     </section>
 
