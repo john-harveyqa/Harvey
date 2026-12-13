@@ -15,8 +15,9 @@ M10) a current score. Re-measuring free-scan recall (GitLab #2879) is P1.
 
 **Why.**
 - The free scan is a door-opener, not the proof of value. Against five outside answer
-  keys it graded 15 of 57 known bugs and surfaced 44 of 57 as indicators (measured
-  2026-07-30/31 in `docs/design/free-tier-recall-measurement.md`; not re-measured since).
+  keys it graded 15 of 57 listed bugs and surfaced 44 of 57 as indicators (measured
+  2026-07-30 in `docs/design/free-tier-recall-measurement.md`, on answer keys that a
+  2026-09-03 audit later cut from 57 rows to 43; not re-measured since).
 - The paid tiers carry the differentiator and have no current score: the effectiveness
   report run on 2026-12-13 marks M1 connected, M1 semantic, M2 dynamic, M7 connected,
   M7 dynamic, M10 connected and M10 paid as not assessed.
