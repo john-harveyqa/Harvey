@@ -237,6 +237,55 @@ describe("the string searches grow in proportion to the file (GitLab #2861)", ()
   });
 });
 
+// GitLab #2861, security review 83-S1-1: a file near the 2 MB cap whose lines each name a long reference. The tries over the
+// names and over their pieces are held to a budget of characters; past it the file's references are left hidden and nothing throws.
+describe("a file of long names is read within a budget (GitLab #2861)", () => {
+  const caps = (next: () => number, n: number): string => Array.from({ length: n }, () => String.fromCharCode(65 + Math.floor(next() * 26))).join("");
+  const longNames = (bytes: number, length: number, hiddenLines: number): string => {
+    const next = rng(83);
+    const lines = [...Array.from({ length: hiddenLines }, (_, i) => `password = "Zq9wX7vB${i}n${caps(next, 6)}"`), `token = env(${"SENDGRID_API_" + "KEY"})`];
+    for (let size = 0; size < bytes; ) {
+      const line = `x = env(${caps(next, length)}_KEY)`;
+      lines.push(line);
+      size += line.length + 1;
+    }
+    return lines.join("\n");
+  };
+  // Every set into a Map is a trie node or an index entry: counted, not timed.
+  const mapSets = (run: () => void): number => {
+    const { set } = Map.prototype;
+    let sets = 0;
+    Map.prototype.set = function (this: Map<unknown, unknown>, key: unknown, value: unknown) {
+      sets++;
+      return set.call(this, key, value);
+    };
+    try {
+      run();
+    } finally {
+      Map.prototype.set = set;
+    }
+    return sets;
+  };
+  it.each([
+    ["names of 195 characters, one hidden value (the names pass the budget)", 2_000_000, 195, 1],
+    ["names of 100 characters, 40 hidden values (the pieces of the names pass the budget)", 400_000, 100, 40],
+  ] as const)("hides the reference, builds a bounded index and takes no more than six times main's redaction plus 10 ms: %s", (_name, bytes, length, hiddenLines) => {
+    const text = longNames(bytes, length, hiddenLines);
+    const at = text.split("\n").findIndex((line) => line.startsWith("token = env("));
+    expect(before(text)![at], "the code before the change shows it").toContain("env(");
+    let out: string[] | undefined;
+    const sets = mapSets(() => void (out = redactedLines(text)));
+    expect(out![at], "past the budget the reference is hidden, not shown").not.toContain("env(");
+    expect(sets, "entries put into maps").toBeLessThan(3_500_000);
+    const least: [number, number] = [Infinity, Infinity];
+    for (let attempt = 0; attempt < 3; attempt++) {
+      least[0] = Math.min(least[0], cpuMsPerPass(() => void redactedLines(text)));
+      least[1] = Math.min(least[1], cpuMsPerPass(() => void mainRedact(text)));
+    }
+    expect(least[0], `${least[0].toFixed(2)} ms against main's ${least[1].toFixed(2)} ms of CPU`).toBeLessThan(6 * least[1] + 10);
+  });
+});
+
 describe("an excerpt is built in proportion to the file (GitLab #2861)", () => {
   // CPU time of this thread, least of three, head and main's redactor taken alternately, as src/secret-redact-wide-shapes.test.ts.
   const ATTEMPTS = 3;

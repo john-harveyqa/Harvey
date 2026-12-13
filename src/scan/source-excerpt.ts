@@ -65,7 +65,7 @@ interface Hidden {
   runs: string[];
   unplaced: boolean;
   verdicts?: Map<string, boolean>;
-  index?: HiddenIndex;
+  index?: HiddenIndex | null;
 }
 // Digits that stand in for a letter (leet) are read as that letter, in the name and in what was hidden alike.
 const LEET: Record<string, string> = { "0": "o", "1": "i", "3": "e", "4": "a", "5": "s" };
@@ -140,6 +140,13 @@ const overlapsName = (key: string, run: string): boolean => {
 // candidate hidden runs pass RUN_LIMIT are left hidden: a shortcut that does not decide hides the reference.
 const MAX_NAME = 200;
 const RUN_LIMIT = 1024;
+// The characters a trie may hold: the folded names of a file, and the pieces of those names. Past either, the file's
+// references are left hidden and no trie is built. A name of 195 characters in each of 9,500 lines is the shape that sets them.
+const NAME_CHARS = 1_000_000;
+const PIECE_CHARS = 1_500_000;
+// With this few hidden runs, and names times runs under DIRECT_PAIRS, each name is read against each run as overlapsName always did.
+const DIRECT_RUNS = 16;
+const DIRECT_PAIRS = 100_000;
 const CODES = 65536;
 
 // Aho-Corasick over distinct non-empty patterns: `scan` reports every pattern that ends at each position, overlaps included.
@@ -216,13 +223,15 @@ interface HiddenIndex {
   pieces: Map<string, number[]>;
   hits: (number[] | null)[];
 }
-function indexHidden(hidden: Hidden, names: readonly string[]): HiddenIndex {
+function indexHidden(hidden: Hidden, names: readonly string[]): HiddenIndex | null {
   const runs = [...new Set(hidden.runs)];
   const ids = new Map<string, number>();
   const patterns: string[] = [];
+  let chars = 0;
   const idOf = (piece: string): number => {
     let id = ids.get(piece);
     if (id === undefined) {
+      chars += piece.length;
       id = patterns.length;
       ids.set(piece, id);
       patterns.push(piece);
@@ -232,6 +241,7 @@ function indexHidden(hidden: Hidden, names: readonly string[]): HiddenIndex {
   const pieces = new Map<string, number[]>();
   for (const key of names) {
     if (key.length < 2 || key.length > MAX_NAME) continue;
+    if (chars > PIECE_CHARS) return null;
     const mine = new Set<number>();
     const third = thirdOf(key);
     for (const start of [0, third, 2 * third]) {
@@ -242,6 +252,7 @@ function indexHidden(hidden: Hidden, names: readonly string[]): HiddenIndex {
     for (let at = 0; at + length <= key.length; at++) mine.add(idOf(key.slice(at, at + length)));
     pieces.set(key, [...mine]);
   }
+  if (chars > PIECE_CHARS) return null;
   const hits: (number[] | null)[] = patterns.map(() => []);
   const last = new Int32Array(patterns.length).fill(-1);
   const matcher = new Matcher(patterns);
@@ -269,8 +280,10 @@ const spelledByHidden = (key: string, hidden: Hidden, info: ContextInfo): boolea
 };
 function spelled(key: string, hidden: Hidden, info: ContextInfo): boolean {
   if (hidden.runs.length === 0) return false;
-  hidden.index ??= indexHidden(hidden, info.names);
+  if (hidden.runs.length <= DIRECT_RUNS && hidden.runs.length * info.names.length <= DIRECT_PAIRS) return hidden.runs.some((run) => overlapsName(key, run));
+  if (hidden.index === undefined) hidden.index = indexHidden(hidden, info.names);
   const index = hidden.index;
+  if (index === null) return true;
   const mine = index.pieces.get(key);
   if (mine === undefined) return true;
   // A run of 3 or more characters that is a piece of the name.
@@ -316,7 +329,7 @@ function readContext(context: string): ContextInfo {
   }
   const names = [...written.keys()].filter((key) => key !== "");
   const occurrences = new Map<string, number>();
-  if (names.length > 0) {
+  if (names.length > 0 && names.reduce((total, key) => total + key.length, 0) <= NAME_CHARS) {
     const counts = new Map<number, number>();
     new Matcher(names).scan(fold(context), (id) => void counts.set(id, (counts.get(id) ?? 0) + 1));
     names.forEach((key, id) => occurrences.set(key, counts.get(id) ?? 0));
