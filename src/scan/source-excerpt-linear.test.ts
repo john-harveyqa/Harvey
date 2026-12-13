@@ -175,6 +175,20 @@ const alternating = (bytes: number): string => {
   return lines.join("\n");
 };
 
+// Two long hidden values (as long as the references that follow them together) and many distinct hidden reference lines: the
+// few runs take the direct path, whose work is names times the characters of the runs (security review 83-R2-1).
+const fewLongValues = (bytes: number): string => {
+  const next = rng(2874);
+  const long = (n: number): string => Array.from({ length: n }, () => ALNUM[Math.floor(next() * ALNUM.length)]).join("");
+  const lines = [`password = "${long(bytes / 2)}"`, `secret = "${long(bytes / 2)}"`, `token = env(${"SENDGRID_API_" + "KEY"})`];
+  for (let size = 0, i = 0; size < bytes; i++) {
+    const line = `token = env(${nameFor(i)})`;
+    lines.push(line);
+    size += line.length + 1;
+  }
+  return lines.join("\n");
+};
+
 // Work, not wall time (docs/runbooks/flaky-test-policy.md, "Growth (linearity) rows"): a stand-in for RegExp.prototype.exec and
 // the string searches charges each call the characters it scanned, and the work per input character may grow at most 1.5
 // times when the file doubles. The rescans of #2861 (the whole file per reference, every hidden run per name) grow it twice.
@@ -218,8 +232,8 @@ describe("the string searches grow in proportion to the file (GitLab #2861)", ()
     return scanned;
   };
   const SIZES = [6_000, 12_000, 24_000] as const;
-  const growth = (make: (bytes: number) => string, run: (text: string) => void): number => {
-    const perByte = SIZES.map((bytes) => {
+  const growth = (make: (bytes: number) => string, run: (text: string) => void, sizes: readonly number[] = SIZES): number => {
+    const perByte = sizes.map((bytes) => {
       const text = make(bytes);
       return scannedBy(() => run(text)) / text.length;
     });
@@ -231,6 +245,10 @@ describe("the string searches grow in proportion to the file (GitLab #2861)", ()
   ] as const;
   it.each(SHAPES)("reads each byte a bounded number of times: %s", (_name, make) => {
     expect(growth(make, (text) => void redactedLines(text))).toBeLessThan(1.5);
+  });
+  // The direct path (a few runs) does names times run characters of work up to DIRECT_WORK, so the sizes start past it.
+  it("reads each byte a bounded number of times: two long hidden values and distinct references", () => {
+    expect(growth(fewLongValues, (text) => void redactedLines(text), [100_000, 200_000, 400_000])).toBeLessThan(1.5);
   });
   it.each(SHAPES)("counts the code before the change as growing (the instrument's own failing direction): %s", (_name, make) => {
     expect(growth(make, (text) => void before(text))).toBeGreaterThan(1.5);
@@ -300,6 +318,7 @@ describe("an excerpt is built in proportion to the file (GitLab #2861)", () => {
   it.each([
     ["line pairs of distinct reference names", manyReferences],
     ["alternating hidden values and distinct references", alternating],
+    ["two long hidden values and distinct references", fewLongValues],
   ] as const)("takes no more than six times main's redaction plus 10 ms, at 100 and 200 kB: %s", (_name, make) => {
     for (const bytes of [100_000, 200_000]) {
       const text = make(bytes);

@@ -66,6 +66,7 @@ interface Hidden {
   unplaced: boolean;
   verdicts?: Map<string, boolean>;
   index?: HiddenIndex | null;
+  work?: number;
 }
 // Digits that stand in for a letter (leet) are read as that letter, in the name and in what was hidden alike.
 const LEET: Record<string, string> = { "0": "o", "1": "i", "3": "e", "4": "a", "5": "s" };
@@ -144,9 +145,10 @@ const RUN_LIMIT = 1024;
 // references are left hidden and no trie is built. A name of 195 characters in each of 9,500 lines is the shape that sets them.
 const NAME_CHARS = 1_000_000;
 const PIECE_CHARS = 1_500_000;
-// With this few hidden runs, and names times runs under DIRECT_PAIRS, each name is read against each run as overlapsName always did.
+// With this few hidden runs, and names times the characters of the runs under DIRECT_WORK, each name is read against each run as overlapsName always did.
 const DIRECT_RUNS = 16;
-const DIRECT_PAIRS = 100_000;
+const DIRECT_WORK = 2_000_000;
+const INDEX_WORK = 100_000_000;
 const CODES = 65536;
 
 // Aho-Corasick over distinct non-empty patterns: `scan` reports every pattern that ends at each position, overlaps included.
@@ -280,7 +282,7 @@ const spelledByHidden = (key: string, hidden: Hidden, info: ContextInfo): boolea
 };
 function spelled(key: string, hidden: Hidden, info: ContextInfo): boolean {
   if (hidden.runs.length === 0) return false;
-  if (hidden.runs.length <= DIRECT_RUNS && hidden.runs.length * info.names.length <= DIRECT_PAIRS) return hidden.runs.some((run) => overlapsName(key, run));
+  if (hidden.runs.length <= DIRECT_RUNS && info.names.length * hidden.runs.reduce((total, run) => total + run.length, 0) <= DIRECT_WORK) return hidden.runs.some((run) => overlapsName(key, run));
   if (hidden.index === undefined) hidden.index = indexHidden(hidden, info.names);
   const index = hidden.index;
   if (index === null) return true;
@@ -298,7 +300,12 @@ function spelled(key: string, hidden: Hidden, info: ContextInfo): boolean {
     for (const at of list) near.add(at);
     if (near.size > RUN_LIMIT) return true;
   }
-  for (const at of near) if (overlapsName(key, index.runs[at]!)) return true;
+  // A long run that holds a piece of many names is read in full for each; the file's total is held to INDEX_WORK, past which the name stays hidden.
+  for (const at of near) {
+    const run = index.runs[at]!;
+    hidden.work = (hidden.work ?? 0) + run.length * key.length;
+    if (hidden.work > INDEX_WORK || overlapsName(key, run)) return true;
+  }
   return false;
 }
 
