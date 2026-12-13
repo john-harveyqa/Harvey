@@ -101,6 +101,8 @@ function harveyOwnCheckout(): string | undefined {
 const PATTERN_FLAGS = new Set([
   "--include", "--exclude", "--exclude-rule", "-j", "--jobs", "--timeout", "--timeout-threshold", "--interfile-timeout",
   "--max-memory", "--max-target-bytes", "--max-lines-per-finding", "--max-chars-per-line", "--metrics",
+  // validate-secbench names the package it also hands over as the target operand, which is judged (GitLab #1455, 87-R2-1).
+  "--project-root",
 ]);
 
 /**
