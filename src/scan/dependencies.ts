@@ -608,6 +608,38 @@ const CURATED_DEP_CVES: CuratedDepCve[] = [
     source: "https://github.com/nodejs/undici/security/advisories/GHSA-w33r-f3gw-3gch",
     repoAdvisory: "https://github.com/nodejs/undici/security/advisories/GHSA-w33r-f3gw-3gch",
   },
+  // GitLab #2856: two ws advisories published by websockets/ws on 2026-12-09, no CVE id yet. Ranges are each
+  // repository advisory's own `vulnerable_version_range`, verbatim (MEASURED 2026-12-12,
+  // api.github.com/repos/websockets/ws/security-advisories): GHSA-rx28-c24h-x234 "< 5.2.9, >= 6.0.0 < 6.2.8,
+  // >= 7.0.0 < 7.5.15, >= 8.0.0 < 8.23.2" and GHSA-w7p6-25gg-jppr ">= 5.0.0 < 5.2.9, >= 6.0.0 < 6.2.8,
+  // >= 7.0.0 < 7.5.15, >= 8.0.0 < 8.23.2"; both patched 5.2.9, 6.2.8, 7.5.15 and 8.23.2; both high, CVSS 3.1 7.5
+  // (network, no privileges, availability high). Kept `osv-missing`: neither was in OSV on 2026-12-12 and a
+  // waiver (which must name an advisory OSV delivers) would hide two High advisories from every client.
+  // Retire each once OSV serves it; osv-staleness fails the entry the day it does.
+  {
+    name: "ws",
+    ranges: [{ introduced: "0", fixed: "5.2.9" }, { introduced: "6.0.0", fixed: "6.2.8" }, { introduced: "7.0.0", fixed: "7.5.15" }, { introduced: "8.0.0", fixed: "8.23.2" }],
+    id: "GHSA-rx28-c24h-x234",
+    severity: "High",
+    tier: "high",
+    kept: "osv-missing",
+    summary: "Memory exhaustion denial of service via retained backing buffers (GHSA-rx28-c24h-x234, CVSS 7.5): a peer sends an incomplete message in fragments, each a small view into a much larger backing buffer of which only a few bytes count toward `maxPayload`, so the receiver keeps every one of those buffers alive until the message completes or memory is exhausted. Affects ws below 5.2.9, 6.x below 6.2.8, 7.x below 7.5.15 and 8.x below 8.23.2.",
+    fix: "Upgrade ws to >= 8.23.2 (or >= 7.5.15 on the 7.x line, >= 6.2.8 on 6.x, >= 5.2.9 on 5.x). Until then set the `maxFragments` option to a limit, and never to 0, which removes the limit.",
+    source: "https://github.com/websockets/ws/security/advisories/GHSA-rx28-c24h-x234",
+    repoAdvisory: "https://github.com/websockets/ws/security/advisories/GHSA-rx28-c24h-x234",
+  },
+  {
+    name: "ws",
+    ranges: [{ introduced: "5.0.0", fixed: "5.2.9" }, { introduced: "6.0.0", fixed: "6.2.8" }, { introduced: "7.0.0", fixed: "7.5.15" }, { introduced: "8.0.0", fixed: "8.23.2" }],
+    id: "GHSA-w7p6-25gg-jppr",
+    severity: "High",
+    tier: "high",
+    kept: "osv-missing",
+    summary: "Denial of service via an uncaught TypeError when parsing WebSocket frames (GHSA-w7p6-25gg-jppr, CVSS 7.5): a peer can crash the other peer's process by sending properly timed frames, for example a compressed text frame followed by one with invalid UTF-8, that trigger a bug resulting in an uncaught `TypeError`. Affects ws 5.x below 5.2.9 (from 5.0.0), 6.x below 6.2.8, 7.x below 7.5.15 and 8.x below 8.23.2.",
+    fix: "Upgrade ws to >= 8.23.2 (or >= 7.5.15 on the 7.x line, >= 6.2.8 on 6.x, >= 5.2.9 on 5.x). Until then disable the `permessage-deflate` extension, which a server leaves off by default.",
+    source: "https://github.com/websockets/ws/security/advisories/GHSA-w7p6-25gg-jppr",
+    repoAdvisory: "https://github.com/websockets/ws/security/advisories/GHSA-w7p6-25gg-jppr",
+  },
   // GitLab #1553 retired the five High undici advisories GitLab #1503 added here as `osv-missing`
   // (CVE-2026-109383, -109829, -109855, -87018, -109869; fixed in 6.29.1, 7.30.1 and 8.12.2). OSV
   // ingested every one on 2026-10-23/27 with the same SEMVER ranges and a HIGH rating (MEASURED
