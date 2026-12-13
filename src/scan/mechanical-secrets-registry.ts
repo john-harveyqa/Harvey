@@ -1,5 +1,5 @@
 import type { Finding } from "../findings.js";
-import { bundleScanSkippedFinding, resolveBundleScan, scanSecrets } from "./secrets.js";
+import { bundleScanSkippedFinding, resolveBundleScan, scanSecrets, type SecretVerificationTier } from "./secrets.js";
 import { producerAssurance } from "./mechanical-registry-assurance.js";
 import { routeTreeFramework } from "./route-tree-evidence.js";
 import {
@@ -17,6 +17,8 @@ interface SecretsInput {
   bundleDir?: string;
   skipBundleScan?: boolean;
   secretCandidateIdentity?: string;
+  /** GitLab #2909: only "paid" lets TruffleHog test a credential by connecting to a host the scanned code names. */
+  secretVerificationTier?: SecretVerificationTier;
   unitsExamined: number;
   context: MechanicalScanContext;
 }
@@ -46,6 +48,7 @@ function runSecretsEngine(input: SecretsInput): Finding[] {
   findings.push(...scanSecrets(input.context.legacyAdapterRoot(), input.originalDir, bundle.bundleDir, {
     ...(input.secretCandidateIdentity ? { providerVerification: "deterministic-candidates" as const, candidateIdentity: input.secretCandidateIdentity } : {}),
     ...(input.scopeGitRefusal !== undefined ? { scopeGitRefusal: input.scopeGitRefusal } : {}),
+    ...(input.secretVerificationTier !== undefined ? { verificationTier: input.secretVerificationTier } : {}),
     // GitLab #1993: framework configuration for route trees, read through the context's admitted files once per scan.
     routeTrees: routeTreeFramework(input.context),
   }));

@@ -882,6 +882,10 @@ for (const target of targets) {
         }
       } : undefined,
       secretCandidateIdentity,
+      // GitLab #2909: the corpus baselines were measured with every credential verified; the free scan's
+      // found-not-tested rows would move them. Whether the corpus should stop testing connection credentials too
+      // is GitLab #2912.
+      secretVerificationTier: "paid",
       phaseCache,
     }) : undefined;
     if (mechanicalRun) {

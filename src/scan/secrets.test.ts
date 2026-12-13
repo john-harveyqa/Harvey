@@ -48,7 +48,10 @@ import {
   NON_SHIPPING_CREDENTIAL_TAXONOMY,
   parseGitleaksFindings,
   parseTruffleHogFindings,
+  parseUntestedTruffleHogFindings,
   placeholderMarker,
+  reportedUriCredentialLines,
+  untestedNotesByLine,
   resolveBundleScan,
   scanSecrets,
   secretScanScopeFinding,
@@ -58,6 +61,8 @@ import {
   type TruffleHogResult,
 } from "./secrets.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
+import { buildQuickScanReport } from "../quick-scan.js";
+import { connectToHostDetectors, FREE_SCAN_CREDENTIAL_TESTING } from "./trufflehog-verification-policy.js";
 import { routeTreeFramework } from "./route-tree-evidence.js";
 
 // Real `gitleaks 8.30.1` output against Harvey's OWN custom ruleset, captured from a planted-secret
@@ -402,12 +407,138 @@ describe("allowlist suppressions are scoped to the value and counted (#1078)", (
 // `--only-verified` (0 results) — production's flags cannot see it.
 describe("secretScanScopeFinding (#1078)", () => {
   it("names both halves of the gap: verified-only, and history is not pattern-scanned", () => {
-    const f = secretScanScopeFinding();
+    const f = secretScanScopeFinding("paid");
     expect(f.severity).toBe("Info");
     expect(f.evidence).toContain("--only-verified");
     expect(f.evidence).toContain("--no-git");
     expect(f.impact).toContain("only in git history");
     expect(f.fix).toContain("--results=unverified");
+  });
+
+  // GitLab #2909: the free scan's sweep tests fewer credentials and reports more, and the scope row says which.
+  it("free: names the connection credentials that are found and not tested, and why", () => {
+    const f = secretScanScopeFinding("free");
+    expect(f.title).toContain("found but not tested");
+    expect(f.evidence).toContain("--no-verification");
+    expect(f.evidence).toContain("does not contact hosts named in your code");
+    expect(f.evidence).not.toContain("--only-verified on all three passes");
+    expect(f.evidence).toContain("--no-git");
+    for (const group of FREE_SCAN_CREDENTIAL_TESTING.reportedFoundNotTested) expect(f.evidence).toContain(group.label);
+  });
+});
+
+// GitLab #2909 (operator ruling 2026-12-13): the free scan reports database-style credentials as found, not tested,
+// and never lets TruffleHog connect to a host the scanned code names. The fake below answers each TruffleHog run by
+// its argv: a run with --no-verification is the connect-to-host run, and returns one PostgreSQL hit.
+describe("free-scan credential testing (GitLab #2909)", () => {
+  const URI_LINE = 3;
+  const truffleHogCalls = (): string[][] => vi.mocked(spawnSync).mock.calls.filter(([bin]) => bin === "trufflehog").map(([, args]) => [...(args as string[])]);
+  const postgresHit = (file: string): TruffleHogResult => ({
+    DetectorName: "Postgres",
+    Verified: false,
+    Redacted: "",
+    Raw: "SENTINEL-RAW-VALUE",
+    SourceMetadata: { Data: { Filesystem: { file, line: URI_LINE } } },
+  });
+  const withTree = (run: (dir: string, file: string) => void): void => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-secrets-untested-"));
+    const file = join(dir, "server", "db.js");
+    mkdirSync(join(dir, "server"));
+    writeFileSync(file, ["const { Pool } = require(\"pg\");", "", "const url = process.env.DB_URL;", ""].join("\n"));
+    const moduleFake = vi.mocked(spawnSync).getMockImplementation()!;
+    vi.mocked(spawnSync).mockClear();
+    vi.mocked(spawnSync).mockImplementation(((bin: string, args: string[], opts?: unknown) => {
+      if (bin !== "trufflehog") return moduleFake(bin, args, opts as never);
+      const stdout = args.includes("--no-verification") ? `${JSON.stringify(postgresHit(file))}\n` : "";
+      return { status: 0, signal: null, stdout, stderr: "", pid: 1, output: [] };
+    }) as never);
+    try {
+      run(dir, file);
+    } finally {
+      vi.mocked(spawnSync).mockImplementation(moduleFake);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+
+  it("a scan that names no tier runs free: no verifying TruffleHog run includes a connect-to-host detector", () => {
+    withTree((dir) => {
+      scanSecrets(dir, dir);
+      const connect = new Set(connectToHostDetectors());
+      const calls = truffleHogCalls();
+      expect(calls.length).toBeGreaterThan(0);
+      for (const args of calls.filter((a) => !a.includes("--no-verification"))) {
+        const include = args.find((a) => a.startsWith("--include-detectors="));
+        expect(include, args.slice(0, 3).join(" ")).toBeDefined();
+        expect(include!.slice("--include-detectors=".length).split(",").filter((name) => connect.has(name))).toEqual([]);
+      }
+    });
+  });
+
+  it("only an explicit \"paid\" verifies connect-to-host detectors; any other value runs free", () => {
+    withTree((dir) => {
+      scanSecrets(dir, dir, undefined, { verificationTier: "PAID" as never });
+      expect(truffleHogCalls().some((args) => args.includes("--no-verification"))).toBe(true);
+      vi.mocked(spawnSync).mockClear();
+      scanSecrets(dir, dir, undefined, { verificationTier: "paid" });
+      expect(truffleHogCalls()).toEqual([["--no-update", "filesystem", "--only-verified", "--json", dir]]);
+    });
+  });
+
+  it("free: a connect-to-host hit is a labelled found-not-tested finding that never quotes the raw value", () => {
+    withTree((dir, file) => {
+      const findings = scanSecrets(dir, dir);
+      const row = findings.find((f) => f.id === "SEC-TH-UNTESTED-source-1");
+      expect(row?.title).toBe("Credential found, not tested: Postgres");
+      expect(row?.severity).toBe("High");
+      expect(row?.precisionTier).toBe("high");
+      expect(row?.taxonomy).toBe("Committed credential");
+      expect(row?.location).toBe(`[source] ${file}:${URI_LINE}`);
+      expect(row?.evidence).toContain("Found, not tested: the free scan does not contact hosts named in your code");
+      expect(row?.evidence).toContain("neither confirmed live nor confirmed dead");
+      expect(row?.evidence).not.toContain("verified");
+      expect(JSON.stringify(row)).not.toContain("SENTINEL-RAW-VALUE");
+      // Delivered, not only produced: the free report grades it under the title that says it was not tested.
+      const free = buildQuickScanReport(findings);
+      expect(free.findings.find((f) => f.id === "SEC-TH-UNTESTED-source-1")).toMatchObject({ title: "Credential found, not tested: Postgres", severity: "High" });
+      expect(JSON.stringify(free)).not.toContain("SENTINEL-RAW-VALUE");
+    });
+  });
+
+  it("paid: the same tree produces no found-not-tested row", () => {
+    withTree((dir) => {
+      expect(scanSecrets(dir, dir, undefined, { verificationTier: "paid" }).some((f) => f.id.startsWith("SEC-TH-UNTESTED-"))).toBe(false);
+    });
+  });
+});
+
+describe("found-not-tested rows and gitleaks connection-URI rows report one string once (GitLab #2909)", () => {
+  const hit = (file: string, line: number, detector = "Postgres"): TruffleHogResult => ({ DetectorName: detector, Redacted: "", SourceMetadata: { Data: { Filesystem: { file, line } } } });
+  const uriRow = (file: string, line: number, rule = "harvey-db-uri-credentials"): GitleaksResult => ({ RuleID: rule, Description: "Database URI with credentials", File: file, StartLine: line, Match: "postgres://app:[secret]@db.example.test/app", Secret: "[secret]" });
+
+  it("drops the TruffleHog row on a line a gitleaks URI row reports, and that row carries the note", () => {
+    const untested = [hit("/t/a.js", 4), hit("/t/a.js", 9, "URI")];
+    const gitleaks = [uriRow("/t/a.js", 4)];
+    const glRows = parseGitleaksFindings(gitleaks, "source", "/t", undefined, untestedNotesByLine(untested));
+    const thRows = parseUntestedTruffleHogFindings(untested, "source", reportedUriCredentialLines(gitleaks), undefined, "/t");
+    expect(glRows[0]?.evidence).toContain("Found, not tested: TruffleHog's Postgres detector also matched this line");
+    expect(thRows.map((r) => r.location)).toEqual(["[source] /t/a.js:9"]);
+  });
+
+  it("keeps both on different lines, and a non-URI gitleaks rule on the same line merges nothing", () => {
+    const untested = [hit("/t/a.js", 4)];
+    const gitleaks = [{ ...uriRow("/t/a.js", 4), RuleID: "generic-api-key" }];
+    expect(parseUntestedTruffleHogFindings(untested, "source", reportedUriCredentialLines(gitleaks))).toHaveLength(1);
+    expect(parseGitleaksFindings(gitleaks, "source", "/t", undefined, untestedNotesByLine(untested))[0]?.evidence).not.toContain("Found, not tested");
+  });
+
+  it("with no gitleaks result to merge into (gitleaks did not run), every hit is its own row", () => {
+    expect(parseUntestedTruffleHogFindings([hit("/t/a.js", 4), hit("/t/b.js", 4)], "source", undefined)).toHaveLength(2);
+  });
+
+  it("lowers a hit in test code to Low, as a gitleaks match there is", () => {
+    const [row] = parseUntestedTruffleHogFindings([hit("/t/test/fixtures/db.js", 2)], "source", undefined, undefined, "/t");
+    expect(row?.severity).toBe("Low");
+    expect(row?.taxonomy).toBe(NON_SHIPPING_CREDENTIAL_TAXONOMY);
   });
 });
 
@@ -1032,7 +1163,9 @@ describe("an incomplete trufflehog run is never a complete secret report (#1754)
     }) as never);
     const dir = mkdtempSync(join(tmpdir(), "harvey-secrets-crash-"));
     try {
-      return scanSecrets(dir, dir);
+      // GitLab #2909: the paid argv is the one-run argv these shapes were measured with; the free scan's second
+      // run would meet the module's absent-binary fake and add its own SEC-TH-00.
+      return scanSecrets(dir, dir, undefined, { verificationTier: "paid" });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

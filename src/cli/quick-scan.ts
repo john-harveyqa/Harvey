@@ -7,7 +7,12 @@
 //   pnpm quick-scan --dir <path> [--bundle <path>] [--tenant-key <column>]
 //                    [--tenant-mode per-tenant|per-user] [--json] [--out <file>]
 //                    [--findings-out <file>] [--sarif-out <file>] [--sbom-out <file>]
-//                    [--semgrep-registry-dir <restored-snapshot>]
+//                    [--semgrep-registry-dir <restored-snapshot>] [--engagement-tier free|paid]
+//
+// --engagement-tier (GitLab #2909, operator ruling 2026-12-13): `free`, the default, never lets TruffleHog test a
+// credential by connecting to a host named in the scanned code (database, FTP and URL logins and the rest of
+// src/scan/trufflehog-verification-policy.ts); those are reported as "found, not tested". Only `paid`, which the
+// full audit (src/audit-runners.ts) passes, tests them.
 //
 // --sbom-out (#887): a CycloneDX 1.5 SBOM of the target's dependencies — the procurement artifact
 // buyers ask for contractually. Built from the target's lockfile (src/sbom.ts); when the tree
@@ -26,8 +31,10 @@
 //
 // Privacy: the scan runs locally and NO SOURCE CODE leaves the machine. Two mechanical
 // checks make network calls that send non-source data only — TruffleHog (--only-verified)
-// sends secret hashes to verify liveness, OSV sends dependency coordinates to match CVEs.
-// Neither uploads your code. The DEEP scan (paid) is the only tier that needs code egress.
+// uses each credential it finds against the service that issued it to test whether it is live,
+// and OSV is sent dependency coordinates to match CVEs. Neither uploads your code. In the free
+// tier TruffleHog contacts only vendor-run services, never a host named in the scanned code
+// (GitLab #2909). The DEEP scan (paid) is the only tier that needs code egress.
 //
 // --tenant-key / --tenant-mode (#280): the same declaration detect-deeper.ts (connected tier)
 // accepts, so the static RLS-tenancy review (SB-RLS-TENANCY-MODEL) can be told the app's tenancy
@@ -136,7 +143,14 @@ const FLAGS = [
   "--semgrep-registry-identity",
   "--tenant-key",
   "--tenant-mode",
+  "--engagement-tier",
 ] as const;
+
+function engagementTier(raw: string | undefined): "free" | "paid" {
+  if (raw === undefined || raw === "free" || raw === "paid") return raw ?? "free";
+  console.error(`--engagement-tier must be "free" or "paid", got "${raw}"`);
+  process.exit(2);
+}
 
 function tenantMode(raw: string | undefined): "per-tenant" | "per-user" | undefined {
   if (raw === undefined || raw === "per-tenant" || raw === "per-user") return raw;
@@ -650,6 +664,7 @@ async function main(): Promise<void> {
   const bundle = arg("--bundle");
   const tenantKey = arg("--tenant-key");
   const mode = tenantMode(arg("--tenant-mode"));
+  const secretVerificationTier = engagementTier(arg("--engagement-tier"));
   const tenancyOverride = tenantKey || mode ? { tenantKey, mode } : undefined;
   // #933: runMechanicalScan walks a scratch copy of the target (src/scan/scan-scope.ts, #101),
   // so every raw location carries that run's mkdtemp `harvey-scan-scope-*` prefix. Relativized
@@ -657,7 +672,7 @@ async function main(): Promise<void> {
   // SARIF) — quick-scan is the client-facing free report; a per-run/per-machine scratch path in
   // front of every finding location is unreadable and looks like a leaked internal path.
   // GitLab #2617: a directory-link loop stops the mechanical scan before it starts; the run goes on and says so.
-  const mechanical = await runMechanicalScanOrDiscloseLoop({ dir, bundleDir: bundle, tenancyOverride, handrolledIndicators: true, ...(semgrepRegistry ? { semgrepRegistry } : {}) });
+  const mechanical = await runMechanicalScanOrDiscloseLoop({ dir, bundleDir: bundle, tenancyOverride, handrolledIndicators: true, secretVerificationTier, ...(semgrepRegistry ? { semgrepRegistry } : {}) });
   const unstaged = "notAssessed" in mechanical ? mechanical.notAssessed : undefined;
   const absDir = resolve(dir);
   // GitLab !481 481-S1-2: past the logical-tree budget the in-place passes would read each file many times over, so none
