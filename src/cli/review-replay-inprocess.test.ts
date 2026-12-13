@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { EventEmitter } from "node:events";
+import { statSafe } from "../fs-walk.js";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Readable } from "node:stream";
@@ -244,8 +245,8 @@ describe("review-replay --execute in-process, through a fake reviewer (GitLab#28
     expect(readFileSync(join(out, `${ID}.stderr.txt`), "utf8")).not.toContain(KEY);
     expect(readFileSync(join(out, `${ID}.score.json`), "utf8")).toContain('"outcome": "clean"');
     expect(JSON.parse(readFileSync(join(out, "summary.json"), "utf8"))).toHaveLength(1);
-    expect((statSync(join(out, "summary.json")).mode & 0o777).toString(8)).toBe("600");
-    expect((statSync(out).mode & 0o777).toString(8)).toBe("700");
+    expect(((statSafe(join(out, "summary.json"))?.mode ?? 0) & 0o777).toString(8)).toBe("600");
+    expect(((statSafe(out)?.mode ?? 0) & 0o777).toString(8)).toBe("700");
   });
 
   it("scores a case as an error and exits 1 when the reviewer cannot be started", async () => {
