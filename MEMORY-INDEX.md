@@ -11,6 +11,7 @@ as an exact move, keeping this startup view bounded.
 
 ## Entries
 
+- D-008 — 2026-12-13 — Freeze free-scan features; score the paid tiers
 - D-007 — 2026-12-11 — Decline off-machine copies of migration leftovers
 - D-006 — 2026-12-03 — Run the macOS sandbox tests weekly on a Mac runner
 - D-005 — 2026-11-10 — OWASP Next.js corpus: independent despite operator authorship

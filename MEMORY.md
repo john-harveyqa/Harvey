@@ -6,6 +6,34 @@ and search this file only when a relevant index line points here.
 
 ---
 
+## D-008 — 2026-12-13 — Freeze free-scan features; score the paid tiers
+
+**Decision.** Free-scan feature work is frozen: the only free-scan work is the two
+free-report trust bugs, GitLab #2898 and GitLab #2637. Engineering goes into giving the
+paid tiers (the M2 pen-test, the M1 semantic pass, and the connected tiers of M1, M7 and
+M10) a current score. Re-measuring free-scan recall (GitLab #2879) is P1.
+
+**Why.**
+- The free scan is a door-opener, not the proof of value. Against five outside answer
+  keys it graded 15 of 57 known bugs and surfaced 44 of 57 as indicators (measured
+  2026-07-30/31 in `docs/design/free-tier-recall-measurement.md`; not re-measured since).
+- The paid tiers carry the differentiator and have no current score: the effectiveness
+  report run on 2026-12-13 marks M1 connected, M1 semantic, M2 dynamic, M7 connected,
+  M7 dynamic, M10 connected and M10 paid as not assessed.
+- The two trust bugs are statements a client reads in the free report, so they stay in
+  scope while the freeze holds.
+
+**Rejected.**
+- *Keep investing in free-scan detection.* Its ceiling is structural: it finds only what
+  it has a rule for.
+- *Drop the free scan.* It works, is honestly framed, and is the no-credentials way in.
+
+**Related artifacts.** `docs/free-tier-scope.md`,
+`docs/design/free-tier-recall-measurement.md`, GitLab #2879, #1592, #1874, #1457, #1118,
+#995, #2898, #2637, #1726, #2561, [[D-003]].
+
+---
+
 ## D-007 — 2026-12-11 — Decline off-machine copies of migration leftovers
 
 **Decision.** Harvey keeps no encrypted off-machine copy of the migration recovery package (`migration-handoff/2026-09-30/` and the 2026-10-11 issue database) and makes no per-engagement inventory or encrypted copy of `audit-runs/`. Items 1 and 4 of GitLab #1381 are declined.
