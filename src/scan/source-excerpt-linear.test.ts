@@ -404,6 +404,66 @@ describe("an excerpt is built in proportion to the file (GitLab #2861)", () => {
     const shown = out.filter((line, i) => line === raw[i] && line.includes("env(")).length;
     expect(shown, "references shown in a 2 MB file of two long hidden values").toBe(31_020);
   });
+  // GitLab #2889: the two-edit checks a file may make are held to 16 for each character of its hidden values (never over 7,500,000),
+  // so a small file does not get the budget of a large one. Hidden values that each hold 64 copies of a 23-character name with a
+  // letter changed at offsets 7, 15 and 22 (only the first third whole, three edits, so no check returns true), and names that
+  // share all three thirds, send every place through 25 checks, so a file of this shape spends the whole of a fixed budget.
+  const nearCopies = (runs: number, copies: number, names: number): string => {
+    const copy = "keyabcdZfghijklYnopqrmX";
+    const lines = Array.from({ length: runs }, (_, r) => `password = "${copy.repeat(copies)}${r.toString(36)}"`);
+    for (let i = 0; i < names; i++) lines.push(`token = env(KEY_ABCDEFGHIJKLMNOPQR_${LETTERS[i % 26]}${LETTERS[Math.floor(i / 26) % 26]})`);
+    return lines.join("\n");
+  };
+  // Counted, not timed: each two-edit check slices the run once. This file may make 16 checks for each character of its hidden
+  // values; with the fixed budget of 7,500,000 it makes more than five times as many slices.
+  it("makes two-edit checks in proportion to the size of the file, not up to the one budget (GitLab #2889)", () => {
+    const text = nearCopies(56, 64, 676);
+    expect(text.length, "about 100 kB").toBeLessThan(115_000);
+    const { slice } = String.prototype;
+    let slices = 0;
+    String.prototype.slice = function (this: string, ...args: [number?, number?]) {
+      slices++;
+      return slice.apply(this, args);
+    };
+    try {
+      redactedLines(text);
+    } finally {
+      String.prototype.slice = slice;
+    }
+    expect(slices, "slices of the text, one for each two-edit check and some for the rest").toBeLessThan(2_000_000);
+  });
+  // The references past the budget are hidden, not shown, in the order written and reversed: the pinned code shows them all, so
+  // each hidden one is a line the old decision showed (compare allows that direction only) and the ones the budget reached are shown.
+  it("hides the references past the budget of a small file and shows the ones before it (GitLab #2889)", () => {
+    // More than DIRECT_RUNS values: the references are decided through the index, where the budget is read.
+    const text = nearCopies(17, 16, 24);
+    const names = text.split("\n").slice(17);
+    for (const [order, lines] of [["written", text.split("\n")], ["reversed", text.split("\n").reverse()]] as const) {
+      const joined = lines.join("\n");
+      const tally = { same: 0, hiddenMore: 0, shown: 0, hiddenBoth: 0 };
+      compare(joined, tally);
+      expect(tally.shown, `references shown before the budget ran out, ${order}`).toBeGreaterThan(5);
+      expect(tally.hiddenMore, `references hidden past the budget that the pinned code shows, ${order}`).toBeGreaterThan(5);
+      expect(tally.hiddenBoth, `the pinned code shows every reference, ${order}`).toBe(0);
+      expect(tally.shown + tally.hiddenMore, `every reference is counted, ${order}`).toBe(names.length);
+    }
+    // In the order written the budget runs out on the way: the last reference, which the pinned code shows, is past it.
+    const lines = text.split("\n");
+    expect(redactedLines(text)![lines.length - 1], "past the budget it is hidden, not shown").not.toContain("env(");
+  });
+  // GitLab #2881 (the review of the budget before it was scaled): the file with the most references the budget lets through. Every
+  // name's thirds occur 21 times in each of 1,024 hidden values; the pinned code shows 880 of the 1,000, the budget of 7,500,000
+  // shows 70 and one of 5,000,000 shows 40. Scaling the budget to the file keeps the 7,500,000 here: a rule that took less shows fewer.
+  it("shows no fewer references than the budget of 7,500,000 shows, on a file that spends all of it (GitLab #2889)", () => {
+    const lines: string[] = [];
+    const thirds = ["keyabc", "defghi", "jklmno"];
+    for (let r = 0; r < 1024; r++) lines.push(`password = "${Array.from({ length: 21 }, (_, k) => thirds.map((t) => `${t}${"zyxw"[k % 4]}${"vuts"[(k + r) % 4]}${"2678"[r % 4]}`).join("")).join("")}${r.toString(36)}"`);
+    for (let i = 0; i < 1000; i++) lines.push(`token = env(KEY_ABCDEFGHIJKLMNO_${"PQRSTUVWXY"[i % 10]}${"PQRSTUVWXY"[Math.floor(i / 10) % 10]})`);
+    const text = lines.join("\n");
+    expect(text.length).toBe(632_955);
+    const out = redactedLines(text)!;
+    expect(out.filter((line, i) => line === lines[i] && line.includes("env(")).length, "references shown on the file that spends the whole budget").toBe(70);
+  });
   // The same shape small enough to run the pinned code beside this tree's (a few seconds): the lines are the same, in the order
   // written and reversed, and for values that hold two-edit copies of names (the check at the places the index recorded).
   it.each([
