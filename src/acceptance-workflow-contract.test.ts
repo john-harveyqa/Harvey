@@ -5,7 +5,7 @@
 // from another repository or into a branch other than the default one (522-S2-1) are exact values here: a change
 // to any of them fails until it is reviewed and written below. src/hosted-workflow-contract.test.ts holds ci.yml to the GitLab jobs it mirrors;
 // this file holds which workflows exist at all, which delivers the "refuse an unknown workflow file" half of
-// GitLab #2733, and where a secret may appear in any of them.
+// GitLab #2733, where a secret may appear in any of them, and where the job's own token may be read (GitLab #2863).
 //
 // The rules, read from every file under .github/workflows/ on every run:
 //   1. Every workflow file is on REVIEWED_WORKFLOWS, and every entry there exists.
@@ -14,6 +14,9 @@
 //      of acceptance.yml's gate step.
 //   4. No `run:` script of any workflow or of the prepare action interpolates a `${{ }}` expression: event text
 //      (a title, a body, a branch name) reaches a script only through env.
+//   5. The job's own token (`github.token` in any spelling, or the whole `github` context) is read at exactly the
+//      places on TOKEN_AT, each as one step's env value `${{ github.token }}`: never in a workflow or job env, never
+//      on another step, never in a script.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -28,8 +31,8 @@ const REVIEWED_WORKFLOWS: ReadonlyMap<string, string> = new Map([
   ["acceptance.yml", "the acceptance gate, from main's code only, holding the read-only GitLab token (GitLab #2724)"],
   ["ci.yml", "the light checks, each mirroring a GitLab job (GitLab #2721, pinned by src/hosted-workflow-contract.test.ts)"],
   ["coverage-light.yml", "the weekly light-suite coverage ratchet, moved from GitLab's schedule:coverage-light, read-only, no secret (GitLab #2852)"],
-  ["freshness.yml", "the daily advisory and runtime-feed freshness check, moved from GitLab's schedule:freshness, read-only, no secret (GitLab #2852)"],
-  ["osv-staleness.yml", "the on-demand OSV staleness check, moved from GitLab's manual:osv-staleness, dispatch only, no secret (GitLab #2852)"],
+  ["freshness.yml", "the daily advisory and runtime-feed freshness check, moved from GitLab's schedule:freshness, read-only, no secret; the job's own token on its check step (GitLab #2852, #2863)"],
+  ["osv-staleness.yml", "the on-demand OSV staleness check, moved from GitLab's manual:osv-staleness, dispatch only, no secret; the job's own token on its check step (GitLab #2852, #2863)"],
   ["semantic-freshness.yml", "the on-demand semantic recall freshness gate, moved from GitLab's manual:semantic-freshness, dispatch only, no secret (GitLab #2852)"],
   ["semgrep-fixture-drift.yml", "the weekly Semgrep corpus rebuild comparison, moved from GitLab's schedule:semgrep-fixture-drift, read-only, no secret (GitLab #2852)"],
   ["site-smoke.yml", "the on-demand production smoke check, moved from GitLab's manual:site-smoke, dispatch only, no secret (GitLab #2852)"],
@@ -58,6 +61,26 @@ const REFUSAL_ENV = {
 /** The one place a secret may be named, as a path into acceptance.yml. */
 const SECRET_AT = "acceptance.yml: jobs.acceptance.steps.3.env.GITLAB_TOKEN";
 const SECRET = "${{ secrets.HARVEY_GITLAB_READ_TOKEN }}";
+/**
+ * Every place the job's own token may be read, as a path into its workflow. The two GITHUB_TOKEN rows call the GitHub
+ * API for the acceptance gate and for verify's manifest fetch; the two HARVEY_GITHUB_ADVISORY_TOKEN rows lift
+ * api.github.com's unauthenticated limit for the advisory checks (operator ruling 2026-12-12, GitLab #2863).
+ */
+const TOKEN_AT: readonly string[] = [
+  "acceptance.yml: jobs.acceptance.steps.3.env.GITHUB_TOKEN",
+  "ci.yml: jobs.verify.steps.2.env.GITHUB_TOKEN",
+  "freshness.yml: jobs.freshness.steps.2.env.HARVEY_GITHUB_ADVISORY_TOKEN",
+  "osv-staleness.yml: jobs.osv-staleness.steps.2.env.HARVEY_GITHUB_ADVISORY_TOKEN",
+];
+const WORKFLOW_TOKEN = "${{ github.token }}";
+/** An expression that reads the token: `github.token` in any case or spacing, `github['token']`, or the whole context, as in `toJSON(github)`. */
+const READS_TOKEN = /(?<![\w./-])github\b(?!\s*\.\s*(?!token\b)[a-z_])/i;
+/**
+ * The expression text of one YAML string: everything from its first `${{` to the end. It is not cut at a `}}`, because
+ * the runner skips one inside a quoted literal (`${{ '}}' && github.token }}`), so cutting there would hide the read
+ * after it (81-S1-1). An `if:` value is an expression whether or not it is wrapped.
+ */
+const expressionsIn = (path: string, text: string): string[] => /\.if$/.test(path) ? [text] : text.includes("${{") ? [text.slice(text.indexOf("${{"))] : [];
 
 const REVIEWED: Readonly<Record<string, unknown>> = {
   "acceptance.yml": {
@@ -173,14 +196,21 @@ function workflowProblems(workflows: ReadonlyMap<string, string>, action: string
   }
   const documents: [string, unknown][] = [...parsed, [ACTION, parse(action)]];
   const secretAt: string[] = [];
+  const tokenAt: [string, string][] = [];
   for (const [name, doc] of documents) {
     for (const [path, text] of strings(doc, "")) {
       if (/secrets/i.test(text)) secretAt.push(`${name}: ${path}`);
+      if (expressionsIn(path, text).some((e) => READS_TOKEN.test(e))) tokenAt.push([`${name}: ${path}`, text]);
       if (/\.run$/.test(path) && text.includes("${{")) problems.push(`${name}: \`${path}\` interpolates a \${{ }} expression into a script; pass the value through env and validate it in the command`);
     }
   }
   const allowed = secretAt.length === 1 && secretAt[0] === SECRET_AT && isMapping(parsed.get("acceptance.yml")) && strings(parsed.get("acceptance.yml"), "").some(([p, v]) => `acceptance.yml: ${p}` === SECRET_AT && v === SECRET);
   if (!allowed) problems.push(`a secret may be named at exactly one place, ${SECRET_AT}; found it at ${secretAt.length === 0 ? "none" : secretAt.join(", ")}`);
+  for (const [at, text] of tokenAt) {
+    if (!TOKEN_AT.includes(at)) problems.push(`${at} reads the job's own token; it may be read only at ${TOKEN_AT.join(", ")} (GitLab #2863)`);
+    else if (text !== WORKFLOW_TOKEN) problems.push(`${at} reads the job's own token as \`${text}\`, not exactly ${WORKFLOW_TOKEN}`);
+  }
+  for (const at of TOKEN_AT) if (!tokenAt.some(([found]) => found === at)) problems.push(`${at} is a reviewed place for the job's own token but does not read it`);
   return problems;
 }
 
@@ -199,6 +229,12 @@ const SELFTEST = WORKFLOWS.get("acceptance-selftest.yml") ?? "";
 const withFile = (name: string, text: string): Map<string, string> => new Map([...WORKFLOWS, [name, text]]);
 const GATE_ENV = "          GITHUB_TOKEN: ${{ github.token }}\n          GITLAB_TOKEN: ${{ secrets.HARVEY_GITLAB_READ_TOKEN }}\n";
 const GATE_ENV_WITHOUT_SECRET = "          GITHUB_TOKEN: ${{ github.token }}\n";
+const FRESHNESS = WORKFLOWS.get("freshness.yml") ?? "";
+const OSV_STALENESS = WORKFLOWS.get("osv-staleness.yml") ?? "";
+const ADVISORY_ENV = "        env:\n          HARVEY_GITHUB_ADVISORY_TOKEN: ${{ github.token }}\n";
+const FRESHNESS_WITHOUT_TOKEN = (): string => mutate(FRESHNESS, ADVISORY_ENV, "");
+/** site-smoke.yml with `value` read into its check step's env: a workflow that holds no token. */
+const smokeReading = (value: string): Map<string, string> => withFile("site-smoke.yml", mutate(WORKFLOWS.get("site-smoke.yml")!, "      - name: Production smoke\n", `      - name: Production smoke\n        env:\n          LEAK: ${value}\n`));
 
 describe("the hosted workflows are a reviewed list, and the acceptance workflows are pinned (GitLab #2724, 522-S1-2)", () => {
   it("the real files agree", () => {
@@ -208,6 +244,14 @@ describe("the hosted workflows are a reviewed list, and the acceptance workflows
   it("reads a population: every reviewed workflow, and the secret at its one place", () => {
     expect([...WORKFLOWS.keys()]).toEqual([...REVIEWED_WORKFLOWS.keys()].sort());
     expect(ACCEPTANCE).toContain(SECRET);
+    expect(FRESHNESS).toContain(ADVISORY_ENV);
+    expect(OSV_STALENESS).toContain(ADVISORY_ENV);
+  });
+
+  it("does not count another github property as the token", () => {
+    for (const value of ["${{ github.ref }}", "${{ github.event.pull_request.number }}", "${{ github.tokenless }}", "${{ hashFiles('.github/workflows/ci.yml') }}"]) {
+      expect(workflowProblems(smokeReading(value), ACTION_TEXT), value).toEqual([]);
+    }
   });
 
   const cases: [string, () => [Map<string, string>, string], RegExp][] = [
@@ -243,6 +287,21 @@ describe("the hosted workflows are a reviewed list, and the acceptance workflows
     ["event text interpolated into a script", () => [withFile("acceptance.yml", mutate(ACCEPTANCE, '--github-pr "$PR_NUMBER"', '--github-pr ${{ github.event.pull_request.number }}')), ACTION_TEXT], /acceptance\.yml: `jobs\.acceptance\.steps\.3\.run` interpolates a \$\{\{ \}\} expression/],
     ["a pull request title in a ci.yml script", () => [withFile("ci.yml", mutate(WORKFLOWS.get("ci.yml")!, "run: $AS_NODE pnpm verify </dev/null", 'run: echo "${{ github.event.pull_request.title }}"; $AS_NODE pnpm verify </dev/null')), ACTION_TEXT], /ci\.yml: `jobs\.verify\.steps\.\d+\.run` interpolates/],
     ["the self-test given the secret's trigger", () => [withFile("acceptance-selftest.yml", mutate(SELFTEST, "  pull_request:\n", "  pull_request_target:\n")), ACTION_TEXT], /acceptance-selftest\.yml differs from its reviewed shape at `on\.pull_request_target \(an unreviewed key\)`/],
+    // GitLab #2863: the advisory checks' token is read on their one step each, and nowhere else.
+    ["the advisory token on a third workflow's step", () => [withFile("semgrep-fixture-drift.yml", mutate(WORKFLOWS.get("semgrep-fixture-drift.yml")!, "      - name: Semgrep corpus rebuild compared in full\n", `      - name: Semgrep corpus rebuild compared in full\n${ADVISORY_ENV}`)), ACTION_TEXT], /semgrep-fixture-drift\.yml: jobs\.semgrep-fixture-drift\.steps\.2\.env\.HARVEY_GITHUB_ADVISORY_TOKEN reads the job's own token; it may be read only at/],
+    ["the advisory token moved to the freshness workflow env", () => [withFile("freshness.yml", mutate(FRESHNESS_WITHOUT_TOKEN(), "env:\n  AS_NODE:", "env:\n  HARVEY_GITHUB_ADVISORY_TOKEN: ${{ github.token }}\n  AS_NODE:")), ACTION_TEXT], /freshness\.yml: env\.HARVEY_GITHUB_ADVISORY_TOKEN reads the job's own token[^]*freshness\.yml: jobs\.freshness\.steps\.2\.env\.HARVEY_GITHUB_ADVISORY_TOKEN is a reviewed place for the job's own token but does not read it/],
+    ["the advisory token moved to the freshness job env", () => [withFile("freshness.yml", mutate(FRESHNESS_WITHOUT_TOKEN(), "    runs-on: ubuntu-24.04\n", "    env:\n      HARVEY_GITHUB_ADVISORY_TOKEN: ${{ github.token }}\n    runs-on: ubuntu-24.04\n")), ACTION_TEXT], /freshness\.yml: jobs\.freshness\.env\.HARVEY_GITHUB_ADVISORY_TOKEN reads the job's own token/],
+    ["the advisory token also on the freshness install step", () => [withFile("freshness.yml", mutate(FRESHNESS, "      - uses: ./.github/actions/prepare\n", `      - uses: ./.github/actions/prepare\n${ADVISORY_ENV}`)), ACTION_TEXT], /freshness\.yml: jobs\.freshness\.steps\.1\.env\.HARVEY_GITHUB_ADVISORY_TOKEN reads the job's own token/],
+    ["the advisory token interpolated into the freshness script", () => [withFile("freshness.yml", mutate(FRESHNESS, "          tools/harvey-tsx src/cli/osv-staleness.ts", "          HARVEY_GITHUB_ADVISORY_TOKEN=${{ github.token }} tools/harvey-tsx src/cli/osv-staleness.ts")), ACTION_TEXT], /freshness\.yml: `jobs\.freshness\.steps\.2\.run` interpolates[^]*freshness\.yml: jobs\.freshness\.steps\.2\.run reads the job's own token/],
+    ["the advisory token dropped from osv-staleness", () => [withFile("osv-staleness.yml", mutate(OSV_STALENESS, ADVISORY_ENV, "")), ACTION_TEXT], /osv-staleness\.yml: jobs\.osv-staleness\.steps\.2\.env\.HARVEY_GITHUB_ADVISORY_TOKEN is a reviewed place for the job's own token but does not read it/],
+    ["the advisory token read through another expression at its reviewed place", () => [withFile("osv-staleness.yml", mutate(OSV_STALENESS, "HARVEY_GITHUB_ADVISORY_TOKEN: ${{ github.token }}", "HARVEY_GITHUB_ADVISORY_TOKEN: ${{ github.token || 'none' }}")), ACTION_TEXT], /osv-staleness\.yml: jobs\.osv-staleness\.steps\.2\.env\.HARVEY_GITHUB_ADVISORY_TOKEN reads the job's own token as `\$\{\{ github\.token \|\| 'none' \}\}`, not exactly/],
+    ["the token in index spelling", () => [smokeReading("${{ github['token'] }}"), ACTION_TEXT], /site-smoke\.yml: jobs\.site-smoke\.steps\.2\.env\.LEAK reads the job's own token/],
+    ["the token in upper case without spaces", () => [smokeReading("${{GITHUB.TOKEN}}"), ACTION_TEXT], /site-smoke\.yml: jobs\.site-smoke\.steps\.2\.env\.LEAK reads the job's own token/],
+    ["the whole github context serialised", () => [smokeReading("${{ toJSON(github) }}"), ACTION_TEXT], /site-smoke\.yml: jobs\.site-smoke\.steps\.2\.env\.LEAK reads the job's own token/],
+    // 81-S1-1: the runner does not end an expression at a `}}` inside a quoted literal, so the read after one counts.
+    ["the token after a quoted `}}` literal", () => [smokeReading("${{ '}}' && github.token }}"), ACTION_TEXT], /site-smoke\.yml: jobs\.site-smoke\.steps\.2\.env\.LEAK reads the job's own token/],
+    ["the token formatted through a brace-pair format string", () => [smokeReading("${{ format('{{ {0} }}', github.token) }}"), ACTION_TEXT], /site-smoke\.yml: jobs\.site-smoke\.steps\.2\.env\.LEAK reads the job's own token/],
+    ["the token read by a step condition", () => [withFile("site-smoke.yml", mutate(WORKFLOWS.get("site-smoke.yml")!, "      - name: Production smoke\n", "      - name: Production smoke\n        if: github.token != ''\n")), ACTION_TEXT], /site-smoke\.yml: jobs\.site-smoke\.steps\.2\.if reads the job's own token/],
   ];
 
   it.each(cases)("a planted %s is reported", (_name, apply, expected) => {
@@ -266,6 +325,24 @@ describe("the hosted workflows are a reviewed list, and the acceptance workflows
       expect(found).toMatch(/acceptance\.yml differs[^\n]*pull-requests/);
       expect(found).toMatch(/acceptance-selftest\.yml differs[^\n]*steps\.2\.env/);
       expect(found).toMatch(/found it at[^\n]*acceptance-selftest\.yml/);
+    }
+  });
+
+  it("names every misplaced token read when several are planted in one run, whichever order they are planted in (GitLab #2863)", () => {
+    const planted: [string, string][] = [
+      ["semgrep-fixture-drift.yml", mutate(WORKFLOWS.get("semgrep-fixture-drift.yml")!, "      - name: Semgrep corpus rebuild compared in full\n", `      - name: Semgrep corpus rebuild compared in full\n${ADVISORY_ENV}`)],
+      ["freshness.yml", mutate(FRESHNESS_WITHOUT_TOKEN(), "env:\n  AS_NODE:", "env:\n  HARVEY_GITHUB_ADVISORY_TOKEN: ${{ github.token }}\n  AS_NODE:")],
+      ["osv-staleness.yml", mutate(OSV_STALENESS, "      - name: OSV staleness\n", "      - name: OSV staleness\n        if: github.token != ''\n")],
+    ];
+    for (const order of [planted, [...planted].reverse()]) {
+      const files = new Map(WORKFLOWS);
+      for (const [name, text] of order) files.set(name, text);
+      const found = workflowProblems(files, ACTION_TEXT).join("\n");
+      expect(found).toMatch(/semgrep-fixture-drift\.yml: jobs\.semgrep-fixture-drift\.steps\.2\.env\.HARVEY_GITHUB_ADVISORY_TOKEN reads/);
+      expect(found).toMatch(/freshness\.yml: env\.HARVEY_GITHUB_ADVISORY_TOKEN reads/);
+      expect(found).toMatch(/freshness\.yml: jobs\.freshness\.steps\.2\.env\.HARVEY_GITHUB_ADVISORY_TOKEN is a reviewed place[^\n]*does not read it/);
+      expect(found).toMatch(/osv-staleness\.yml: jobs\.osv-staleness\.steps\.2\.if reads/);
+      expect(found).not.toMatch(/osv-staleness\.yml: jobs\.osv-staleness\.steps\.2\.env[^\n]*does not read it/);
     }
   });
 });

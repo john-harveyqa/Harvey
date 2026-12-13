@@ -181,7 +181,7 @@ describe("a piped CI command keeps its first stage's exit code (#1422)", () => {
   it("the rule has a live population — piped commands exist in both venues and are guarded", () => {
     const piped = realScripts().filter((script) => shellLines(script.text).some((line) => PIPELINE.test(line)));
     expect(piped.map((s) => s.file)).toEqual(expect.arrayContaining([".gitlab-ci.yml", "ci/gitlab/install-supabase-cli.sh"]));
-    expect(piped.find((s) => s.file === ".github/workflows/osv-staleness.yml")?.text).toContain("pnpm osv-staleness 2>&1 | tee osv-staleness.log");
+    expect(piped.find((s) => s.file === ".github/workflows/osv-staleness.yml")?.text).toContain("tools/harvey-tsx src/cli/osv-staleness.ts 2>&1 | tee osv-staleness.log");
     expect(piped.length).toBeGreaterThan(3);
   });
 
