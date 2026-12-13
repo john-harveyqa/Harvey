@@ -372,10 +372,35 @@ describe("planUpdate: a baseline update never blesses a loss silently", () => {
     expect("refused" in edited && edited.refused).toContain(decrease);
   });
 
+  it("marks a control-plane loss on the same platform, where check's own message is the one listed", () => {
+    const base2 = baselineFrom(before, { "src/b.ts": "the gate itself" });
+    const lossy = structuredClone(before);
+    lossy.files["src/b.ts"]!.statements.covered = 90;
+    lossy.totals.statements = { covered: 1101, total: 1350 };
+    const refused = planUpdate(lossy, base2, tracked, undefined, "test");
+    expect("refused" in refused && refused.refused).toContain("threshold regression light src/b.ts (control-plane) statements: covered 100 -> 90 of 200");
+    const denominator = structuredClone(before);
+    denominator.files["src/b.ts"]!.statements.total = 210;
+    const d = planUpdate(denominator, base2, tracked, undefined, "test");
+    expect("refused" in d && d.refused).toContain("denominator changed for unchanged source src/b.ts (control-plane) statements: total 200 -> 210");
+    const gone = structuredClone(before);
+    delete gone.files["src/b.ts"];
+    const g = planUpdate(gone, base2, tracked, undefined, "test");
+    expect("refused" in g && g.refused).toContain("denominator shrink: src/b.ts (control-plane) carried 200 statements and left the measured set while still tracked");
+  });
+
+  it("marks a removed control-plane row in the listed loss", () => {
+    const base2 = baselineFrom(before, { "src/b.ts": "the gate itself" });
+    const gone = { ...structuredClone(before), platform: "linux-arm64" };
+    delete gone.files["src/b.ts"];
+    const refused = planUpdate(gone, base2, tracked, undefined, "test");
+    expect("refused" in refused && refused.refused).toContainEqual(expect.stringMatching(/^removed row light src\/b\.ts \(control-plane\): still tracked, no longer measured/));
+  });
+
   it("still parses and validates the baseline as committed", () => {
     const committed = parseBaseline(readFileSync(new URL("../coverage.baseline.json", import.meta.url), "utf8"));
     expect(Array.isArray(committed.lastUpdate?.acceptedRegressions ?? [])).toBe(true);
-    expect(baselineProblems(committed)).toEqual(expect.any(Array));
+    expect(baselineProblems(committed)).toEqual([]);
   });
 
   it("lists a lost or swapped test file", () => {

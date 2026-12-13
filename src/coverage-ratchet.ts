@@ -383,7 +383,7 @@ export function compareToBaseline(receipt: CoverageReceiptV1, baseline: Coverage
     const now = receipt.files[path];
     if (now) continue;
     fail("stale", isTracked(path) ? `baseline row ${path} is still tracked but no longer measured (reclassified); review the census change and update the baseline` : `baseline row ${path} names a source that no longer exists (deleted or renamed); update the baseline`, path);
-    if (isTracked(path) && old.statements.total > 0) fail("regression", `denominator shrink: ${path} carried ${old.statements.total} statements and left the measured set while still tracked`, path);
+    if (isTracked(path) && old.statements.total > 0) fail("regression", `denominator shrink: ${path}${path in baseline.controlPlane ? " (control-plane)" : ""} carried ${old.statements.total} statements and left the measured set while still tracked`, path);
   }
 
   for (const [path, now] of Object.entries(receipt.files)) {
@@ -402,8 +402,8 @@ export function compareToBaseline(receipt: CoverageReceiptV1, baseline: Coverage
       const o = old[metric];
       const n = now[metric];
       if (unchanged) {
-        if (n.total !== o.total) fail("regression", `denominator changed for unchanged source ${path} ${metric}: total ${o.total} -> ${n.total}`, path, metric);
-        else if (n.covered < o.covered) fail("regression", `threshold regression ${consumer} ${path} ${metric}: covered ${o.covered} -> ${n.covered} of ${n.total}`, path, metric);
+        if (n.total !== o.total) fail("regression", `denominator changed for unchanged source ${path}${strict ? " (control-plane)" : ""} ${metric}: total ${o.total} -> ${n.total}`, path, metric);
+        else if (n.covered < o.covered) fail("regression", `threshold regression ${consumer} ${path}${strict ? " (control-plane)" : ""} ${metric}: covered ${o.covered} -> ${n.covered} of ${n.total}`, path, metric);
         else if (n.covered > o.covered) improved(`${path} ${metric} improved ${o.covered} -> ${n.covered} of ${n.total}; update tightens the baseline row`, path, metric);
       } else if (strict) {
         if (uncovered(n) > uncovered(o)) fail("regression", `control-plane regression ${consumer} ${path} ${metric}: uncovered ${uncovered(o)} -> ${uncovered(n)} (covered ${o.covered}/${o.total} -> ${n.covered}/${n.total})`, path, metric);
