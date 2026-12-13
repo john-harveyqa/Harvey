@@ -347,7 +347,7 @@ const uncovered = (c: Count) => c.total - c.covered;
 
 /** A file with executable statements and none executed. */
 const isNewUncovered = (row: ReceiptFile) => row.statements.total > 0 && row.statements.covered === 0;
-const newUncoveredMessage = (consumer: string, path: string, row: ReceiptFile) => `new uncovered production file ${path}: ${row.statements.total} statements, none executed by ${consumer}`;
+const newUncoveredMessage = (consumer: string, path: string, row: ReceiptFile, strict: boolean) => `new uncovered production file ${path}${strict ? " (control-plane)" : ""}: ${row.statements.total} statements, none executed by ${consumer}`;
 
 /** covered/total of `a` is strictly below `b`, compared without division. */
 const ratioBelow = (a: Count, b: Count) => a.covered * b.total < b.covered * a.total;
@@ -382,7 +382,8 @@ export function compareToBaseline(receipt: CoverageReceiptV1, baseline: Coverage
   for (const [path, old] of Object.entries(base.files)) {
     const now = receipt.files[path];
     if (now) continue;
-    fail("stale", isTracked(path) ? `baseline row ${path} is still tracked but no longer measured (reclassified); review the census change and update the baseline` : `baseline row ${path} names a source that no longer exists (deleted or renamed); update the baseline`, path);
+    const cp = path in baseline.controlPlane ? " (control-plane)" : "";
+    fail("stale", isTracked(path) ? `baseline row ${path}${cp} is still tracked but no longer measured (reclassified); review the census change and update the baseline` : `baseline row ${path}${cp} names a source that no longer exists (deleted or renamed); update the baseline`, path);
     if (isTracked(path) && old.statements.total > 0) fail("regression", `denominator shrink: ${path}${path in baseline.controlPlane ? " (control-plane)" : ""} carried ${old.statements.total} statements and left the measured set while still tracked`, path);
   }
 
@@ -390,7 +391,7 @@ export function compareToBaseline(receipt: CoverageReceiptV1, baseline: Coverage
     const old = base.files[path];
     const strict = path in baseline.controlPlane;
     if (!old) {
-      if (isNewUncovered(now)) fail("regression", newUncoveredMessage(consumer, path, now), path);
+      if (isNewUncovered(now)) fail("regression", newUncoveredMessage(consumer, path, now, strict), path);
       else findings.push({ kind: "edited", failing: false, consumer, file: path, message: `new file ${path} is not in the baseline yet (${display(now.statements)} statements)` });
       continue;
     }
@@ -477,7 +478,7 @@ function losses(receipt: CoverageReceiptV1, base: BaselineConsumer, controlPlane
   // `check` returns at an identity change before any row is compared, and an offsetting gain elsewhere
   // would otherwise let `update` write a never-executed file into the baseline unnamed.
   for (const [path, now] of Object.entries(receipt.files)) {
-    if (!(path in base.files) && isNewUncovered(now)) out.push({ file: path, message: newUncoveredMessage(consumer, path, now) });
+    if (!(path in base.files) && isNewUncovered(now)) out.push({ file: path, message: newUncoveredMessage(consumer, path, now, path in controlPlane) });
   }
   for (const metric of METRICS) {
     if (lost(base.totals[metric], receipt.totals[metric])) out.push({ metric, message: `decrease ${consumer} aggregate ${metric}: ${counts(base.totals[metric], receipt.totals[metric])}` });
