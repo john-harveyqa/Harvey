@@ -24,7 +24,7 @@ const { GroupCpuMeter } = await import("./process-group-cpu.js");
 
 const errno = (code: string): NodeJS.ErrnoException => Object.assign(new Error(code), { code });
 // "pid (comm) S ppid pgrp session tty tpgid flags minflt cminflt majflt cmajflt utime stime cutime cstime"
-const stat = (pgrp: number, utime: number, stime: number) => `1 (x) S 1 ${pgrp} 1 0 0 0 0 0 0 0 ${utime} ${stime} 0 0`;
+const procStat = (pgrp: number, utime: number, stime: number) => `1 (x) S 1 ${pgrp} 1 0 0 0 0 0 0 0 ${utime} ${stime} 0 0`;
 
 describe("process-group CPU sampler on /proc entries that vanish (GitLab #2860)", () => {
   const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
@@ -35,10 +35,10 @@ describe("process-group CPU sampler on /proc entries that vanish (GitLab #2860)"
 
   const sampleWith = async (second: NodeJS.ErrnoException | null) => {
     Object.defineProperty(process, "platform", { value: "linux" });
-    reads.outcomes.set("/proc/100/stat", stat(7, 10, 5));
+    reads.outcomes.set("/proc/100/stat", procStat(7, 10, 5));
     reads.outcomes.set("/proc/101/stat", errno("ENOENT"));
     reads.outcomes.set("/proc/102/stat", second ?? errno("ESRCH"));
-    reads.outcomes.set("/proc/103/stat", stat(8, 99, 99));
+    reads.outcomes.set("/proc/103/stat", procStat(8, 99, 99));
     const meter = new GroupCpuMeter(7);
     const gained = await meter.advance();
     return { gained, members: meter.members };
