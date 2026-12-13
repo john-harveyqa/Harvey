@@ -179,7 +179,8 @@ describe("/data-handling names everyone who receives client-derived data (ruling
       "Anthropic receives the source code under review",
       "The OSV vulnerability database and the npm registry",
       "the names and versions of your dependencies",
-      "tests it against the service that issued it, so that service receives the credential",
+      "tests it against the vendor that issued it, so that vendor receives the key or token",
+      "The server your code names",
       "Supabase's management API for your own project",
       "Your issue tracker",
       "Resend",
@@ -190,6 +191,55 @@ describe("/data-handling names everyone who receives client-derived data (ruling
     ]) expect(text, phrase).toContain(phrase);
     // The claim this replaced: only the email provider and the site host received anything.
     expect(text).not.toMatch(/today it is the email provider|sub-processor that receives your code/i);
+  });
+});
+
+describe("/data-handling states which credentials each tier tests (operator ruling on GitLab #2909)", () => {
+  const text = (): string => collapse(page("/data-handling").visible.join(" "));
+
+  it("says the free scan tests API keys and tokens and opens no connection to a server your code names", () => {
+    for (const phrase of [
+      "When the free scan finds an API key or token, it tests it against the vendor that issued it",
+      "When it finds a database, FTP or other login written into a connection string, it does not test it and reports it as \"found, not tested\"",
+      "the free scan opens no connection to a server named in your code",
+      "The free scan does not test these logins; it reports them as \"found, not tested\"",
+    ]) expect(text(), phrase).toContain(phrase);
+  });
+
+  it("says paid audits test those logins by connecting to the server your code names, which can be production", () => {
+    for (const phrase of [
+      "The server your code names — on paid audits only",
+      "Harvey tests it by connecting to the server the connection string names with that login, so that server receives the login. It can be your own production database or another party's server.",
+      "On both paid tiers, a database, FTP or other login written into a connection string in your code is tested by connecting to the server the code names",
+      "Paid audits do test those logins, by connecting to the server your code names, which can be your own production database.",
+    ]) expect(text(), phrase).toContain(phrase);
+    // The claims this replaced: every credential went to "the service that issued it", the Full audit "never
+    // contacted" production, and the free scan read the code and nothing more.
+    expect(text()).not.toMatch(/service that issued|never stood up, never attacked, and never contacted|that's all/);
+  });
+
+  it("keeps \"no production contact\" to sentences about the free scan", () => {
+    const offenders = pages.flatMap((p) =>
+      p.visible.filter((node) => /no production contact|no contact with your production/i.test(node) && !/free scan|Source-only/i.test(node)).map((node) => `${p.route}: ${node}`),
+    );
+    // Each of these is scoped by its surroundings, read on 2026-12-13: the homepage step is the first of "Start free"
+    // and names the free report's turnaround; the /data-handling bullet's bold label is "Free scan — source only.";
+    // the /the-audit step is the pen-test's stand-up, which is not the paid audits' login test.
+    expect(offenders).toEqual([
+      "/data-handling: You give us read access to your repository (or a code archive). No database, no API keys, no production contact. We read the code, and send out only what is listed under \"Who receives your data\" below.",
+      "/: Read-only access with git history, or a code archive. No database, no keys, no production contact. Your report within one business day.",
+      "/the-audit: Harvey provisions its own local Supabase — or plain Postgres for a Prisma app — applies your migrations, and boots your app. The stand-up makes no contact with your production environment.",
+    ]);
+  });
+
+  // TEST HOOK (GitLab #2909): the scanner change exports which credential kinds the free scan tests. When it has
+  // merged, import that export here and assert the page names exactly those kinds; until then this asserts the
+  // page text alone.
+  it("names the credential kinds the free scan tests, as the scanner states them", () => {
+    const FREE_SCAN_TESTS = ["API key or token"];
+    const FREE_SCAN_DOES_NOT_TEST = ["database, FTP or other login written into a connection string"];
+    for (const kind of FREE_SCAN_TESTS) expect(text()).toContain(`When the free scan finds an ${kind}, it tests it`);
+    for (const kind of FREE_SCAN_DOES_NOT_TEST) expect(text()).toContain(`When it finds a ${kind}, it does not test it`);
   });
 });
 

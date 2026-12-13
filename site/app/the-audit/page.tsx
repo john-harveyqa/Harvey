@@ -251,8 +251,8 @@ export default function TheAudit() {
               <ol>
                 <li>
                   <b>We stand up a copy of your stack.</b> Harvey provisions its own local Supabase — or plain
-                  Postgres for a Prisma app — applies your migrations, and boots your app. No contact with your
-                  production environment.
+                  Postgres for a Prisma app — applies your migrations, and boots your app. The stand-up makes no contact
+                  with your production environment.
                 </li>
                 <li>
                   <b>We seed two tenants and two users.</b> Two separate accounts with separate data, exactly like two
