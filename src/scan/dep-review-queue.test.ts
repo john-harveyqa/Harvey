@@ -738,8 +738,11 @@ describe("#2870: declared-directly versus lockfile-only packages in the review q
       "node_modules/qs": { version: "6.9.0" },
     },
   };
-  const advisoryRows = (entries: Array<[string, string, string]>): Promise<Finding[]> => parseOsvFindings({
-    results: [{ source: { path: "package-lock.json" }, packages: entries.map(([name, version, id]) => ({ package: { name, version, ecosystem: "npm" }, vulnerabilities: [osv(name, id, "99.0.0")] })) }],
+  const advisoryRows = (entries: Array<[string, string, string] | [string, string, string, string]>): Promise<Finding[]> => parseOsvFindings({
+    results: [...new Set(entries.map((entry) => entry[3] ?? "package-lock.json"))].map((path) => ({
+      source: { path },
+      packages: entries.filter((entry) => (entry[3] ?? "package-lock.json") === path).map(([name, version, id]) => ({ package: { name, version, ecosystem: "npm" }, vulnerabilities: [osv(name, id, "99.0.0")] })),
+    })),
   }, () => JSON.stringify(DIRECT_LOCK), { unavailable: "this test supplies no npm registry" });
   const NO_IMPORTS = { "src/index.ts": "export const x = 1;\n" };
   const withManifest = (manifest: unknown) => target(DIRECT_LOCK, { ...NO_IMPORTS, "package.json": JSON.stringify(manifest) });
@@ -769,8 +772,8 @@ describe("#2870: declared-directly versus lockfile-only packages in the review q
       const root = withManifest({ name: "fixture", dependencies: { ws: "7.4.5" } });
       const groups = queue(root, await advisoryRows(order.map(([name, version]) => [name, version, "GHSA-mix0-0000-0000"] as [string, string, string])));
       const verdict = verdictOf(groups, "GHSA-mix0-0000-0000");
-      expect(verdict.reason).toContain("ws is declared directly");
-      expect(verdict.reason).toContain("No first-party production file imports fast-uri either; it is present transitively.");
+      expect(verdict.reason).toContain("ws@7.4.5 [package-lock.json] is declared directly");
+      expect(verdict.reason).toContain("No first-party production file imports fast-uri@3.1.3 [package-lock.json] either; it is present transitively.");
       expect(verdict.test).toContain("pnpm why fast-uri");
     }
   });
@@ -784,6 +787,56 @@ describe("#2870: declared-directly versus lockfile-only packages in the review q
     expect(verdictOf(queue(none, await advisoryRows([["ws", "7.4.5", "GHSA-ws00-0000-0000"]])), "GHSA-ws00-0000-0000").reason).toContain("present transitively");
     const other = withManifest({ name: "fixture", dependencies: { cookie: "0.5.0" } });
     expect(verdictOf(queue(other, await advisoryRows([["ws", "7.4.5", "GHSA-ws00-0000-0000"]])), "GHSA-ws00-0000-0000").reason).toContain("present transitively");
+  });
+
+  const lockWith = (packages: Record<string, unknown>) => ({ name: "fixture", lockfileVersion: 3, packages: { "": { name: "fixture" }, ...packages } });
+  const id = "GHSA-same-0000-0000";
+  const bothOrders = <T,>(rows: T[]): T[][] => [rows, [...rows].reverse()];
+
+  it("decides directness per copy: a declared copy and a nested copy of one name in one lockfile read differently", async () => {
+    const lock = lockWith({ "node_modules/ws": { version: "7.4.5" }, "node_modules/dep/node_modules/ws": { version: "6.2.1" } });
+    for (const order of bothOrders([["ws", "7.4.5", id], ["ws", "6.2.1", id]] as Array<[string, string, string]>)) {
+      const root = target(lock, { ...NO_IMPORTS, "package.json": JSON.stringify({ dependencies: { ws: "7.4.5" } }) });
+      const verdict = verdictOf(queue(root, await advisoryRows(order)), id);
+      expect(verdict.reason).toContain("ws@7.4.5 [package-lock.json] is declared directly");
+      expect(verdict.reason).toContain("imports ws@6.2.1 [package-lock.json] either; it is present transitively.");
+      expect(verdict.missingEvidence).toContain("which installed package depends on it");
+      expect(verdict.test).toContain("pnpm why ws");
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("decides directness per copy across projects: declared in one lockfile's manifest, transitive in another", async () => {
+    const lock = lockWith({ "node_modules/ws": { version: "7.4.5" } });
+    for (const order of bothOrders([["ws", "7.4.5", id, "package-lock.json"], ["ws", "7.4.5", id, "sub/package-lock.json"]] as Array<[string, string, string, string]>)) {
+      const root = target(lock, { ...NO_IMPORTS, "package.json": JSON.stringify({ dependencies: { ws: "7.4.5" } }), "sub/package-lock.json": JSON.stringify(lock), "sub/package.json": JSON.stringify({ dependencies: { other: "1.0.0" } }) });
+      const verdict = verdictOf(queue(root, await advisoryRows(order)), id);
+      expect(verdict.reason).toContain("ws@7.4.5 [package-lock.json] is declared directly");
+      expect(verdict.reason).toContain("imports ws@7.4.5 [sub/package-lock.json] either; it is present transitively.");
+      expect(verdict.test).toContain("pnpm why ws");
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps main's wording unless the copy is provably the plain declared package: aliases, git, file and link specifiers", async () => {
+    const cases: Array<[string, unknown, Record<string, unknown>]> = [
+      ["an npm: alias whose real package nests elsewhere", "npm:ws-fork@7.4.5", { "node_modules/ws": { name: "ws-fork", version: "7.4.5" }, "node_modules/dep/node_modules/ws": { version: "7.4.5" } }],
+      ["a lockfile entry named for another package", "7.4.5", { "node_modules/ws": { name: "ws-fork", version: "7.4.5" } }],
+      ["a git specifier", "git+https://example.com/ws.git#v7.4.5", { "node_modules/ws": { version: "7.4.5" } }],
+      ["a file specifier", "file:../ws", { "node_modules/ws": { version: "7.4.5" } }],
+      ["a workspace specifier", "workspace:*", { "node_modules/ws": { version: "7.4.5" } }],
+      ["a linked entry", "7.4.5", { "node_modules/ws": { version: "7.4.5", link: true } }],
+    ];
+    for (const [what, specifier, packages] of cases) {
+      for (const order of bothOrders([["ws", "7.4.5", id], ["fast-uri", "3.1.3", id]] as Array<[string, string, string]>)) {
+        const root = target(lockWith(packages), { ...NO_IMPORTS, "package.json": JSON.stringify({ dependencies: { ws: specifier } }) });
+        const verdict = verdictOf(queue(root, await advisoryRows(order)), id);
+        expect(verdict.reason, what).not.toContain("declared directly");
+        expect(verdict.reason, what).toContain("present transitively");
+        expect(verdict.test, what).toContain("pnpm why");
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
   });
 
   it("does not call an imported direct dependency unimported", async () => {
