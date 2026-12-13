@@ -70,7 +70,7 @@ interface Hidden {
 // Digits that stand in for a letter (leet) are read as that letter, in the name and in what was hidden alike.
 const LEET: Record<string, string> = { "0": "o", "1": "i", "3": "e", "4": "a", "5": "s" };
 // Within two edits (a letter dropped, added or swapped) of `b`: a table of the cells within two of the diagonal, which an
-// alignment of two edits cannot leave, that stops at the first row whose least cell is over two. Cells over two read as 3.
+// alignment of two edits stays within, that stops at the first row whose least cell is over two. Cells over two read as 3.
 // The two rows are scratch space shared by every call: the check is made for many starts in many runs.
 const OUT = 3;
 const scratch: [Int32Array, Int32Array] = [new Int32Array(64), new Int32Array(64)];
@@ -137,7 +137,7 @@ const overlapsName = (key: string, run: string): boolean => {
 };
 // GitLab #2861: the checks below run once per name in a file of many references, so each reads an index built once per
 // file instead of the whole file. A name longer than MAX_NAME characters, a name the index does not know, and a name whose
-// candidate hidden runs pass RUN_LIMIT are left hidden: the shortcut that cannot decide hides the reference.
+// candidate hidden runs pass RUN_LIMIT are left hidden: a shortcut that does not decide hides the reference.
 const MAX_NAME = 200;
 const RUN_LIMIT = 1024;
 const CODES = 65536;
@@ -208,7 +208,7 @@ class Matcher {
 
 // What a name needs from the hidden runs, read once per file: the runs that could be one of its pieces, and for each name
 // the runs that hold a piece of it (the whole name, a window of sharedLength, or a third) so that overlapsName is asked of
-// those runs alone. A run that holds none of those cannot make overlapsName true: each of its four branches needs one.
+// those runs alone. Each of the four branches of overlapsName needs one of those in the run.
 interface HiddenIndex {
   runs: string[];
   runSet: Set<string>;
@@ -317,9 +317,9 @@ function readContext(context: string): ContextInfo {
   const names = [...references.keys()].filter((key) => key !== "");
   const occurrences = new Map<string, number>();
   if (names.length > 0) {
-    const counts = names.map(() => 0);
-    new Matcher(names).scan(fold(context), (id) => void counts[id]!++);
-    names.forEach((key, id) => occurrences.set(key, counts[id]!));
+    const counts = new Map<number, number>();
+    new Matcher(names).scan(fold(context), (id) => void counts.set(id, (counts.get(id) ?? 0) + 1));
+    names.forEach((key, id) => occurrences.set(key, counts.get(id) ?? 0));
   }
   const selfForms = new Map<string, number>();
   for (const match of context.matchAll(SELF_FORM)) {

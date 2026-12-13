@@ -13,7 +13,7 @@ import { redactedLines } from "./source-excerpt.js";
 // Two things are held here.
 //  - The verdicts did not change. The source-excerpt.ts of main 26e26556e, the one before the change, is pinned byte for
 //    byte and run beside this tree's on generated files; a line the old code showed may only be hidden by the new one
-//    (the shortcuts that cannot decide hide), a line the old code hid is never shown.
+//    (a shortcut that does not decide hides), a line the old code hid is never shown.
 //  - The work is in proportion to the file, timed against main's own redactor over the same text (the row of
 //    src/secret-redact-wide-shapes.test.ts): six times main's CPU plus 10 ms.
 const BEFORE_BLOB = "227f46f29f42dff9c1e485ddcd5cb7543aba250f";
