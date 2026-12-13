@@ -256,6 +256,41 @@ describe("ws GHSA-rx28-c24h-x234 and GHSA-w7p6-25gg-jppr, curated while OSV carr
   });
 });
 
+// GitLab #2871: each axios and undici fix text names the condition its repository advisory's Workarounds section
+// attaches. One finding per advisory is read at a version inside its range; a workaround worded without its condition
+// tells a client it mitigates where it does not (82-R1-1 found this on the ws rows).
+describe("curated axios and undici interim workarounds carry their advisory's condition", () => {
+  const rows: [string, string, string, string[]][] = [
+    ["GHSA-37m8-qm4g-gxcg", "axios", "0.34.0", ["`HTTP_PROXY` and `NO_PROXY`", "proxy dependency in use read", "known not to apply Node's native environment proxying"]],
+    ["GHSA-g987-ghpm-49w8", "axios", "1.20.0", ["ASCII/Punycode", "compressed form", "does not apply Node's native environment proxying"]],
+    ["GHSA-wwgw-vggh-5g74", "axios", "1.20.0", ["on a process that depends on `proxy: false`"]],
+    ["GHSA-96x6-9jq2-jqcp", "axios", "1.20.0", ["hand-set", "on a request that follows redirects"]],
+    ["GHSA-6746-99mh-37fc", "axios", "1.20.0", ["fetch adapter with `config.signal`"]],
+    ["GHSA-2m9r-3c99-8x45", "axios", "1.20.0", ["large numeric path components"]],
+    ["GHSA-hxh7-q3v4-r388", "axios", "1.20.0", ["untrusted object"]],
+    ["GHSA-r7r7-378m-mqq3", "axios", "1.20.0", ["every nonzero `maxRate` component", "0 disables throttling"]],
+    ["CVE-2026-137980", "undici", "8.12.3", ["requests to untrusted origins"]],
+    ["CVE-2026-138000", "undici", "8.12.3", ["array of pairs"]],
+    ["CVE-2026-139849", "undici", "8.12.3", ["`Agent` (direct routes)", "`ProxyAgent` (proxied routes)"]],
+    ["CVE-2026-141996", "undici", "8.12.3", ["requests that follow redirects"]],
+    ["CVE-2026-139829", "undici", "8.12.3", ["untrusted HTTP/2 servers"]],
+    ["CVE-2026-133890", "undici", "8.12.3", ["redirect-capable requests"]],
+    ["CVE-2026-137987", "undici", "8.12.3", ["`allowH2: false`"]],
+  ];
+
+  it.each(rows)("%s names its workaround conditions", (id, pkg, version, conditions) => {
+    const finding = checkKnownDependencyCVEs({ [pkg]: version }).find((f) => f.id === `DEP-${id}`);
+    expect(finding, `${id} fires at ${pkg}@${version}`).toBeDefined();
+    for (const condition of conditions) expect(finding?.fix, `${id}: ${condition}`).toContain(condition);
+  });
+
+  it("states no interim workaround where the advisory says there is none", () => {
+    const fix = checkKnownDependencyCVEs({ undici: "8.4.0" }).find((f) => f.id === "DEP-CVE-2026-141997")?.fix ?? "";
+    expect(fix).toContain("There is no workaround.");
+    expect(fix).not.toContain("Until then");
+  });
+});
+
 // GitLab #2248 and #2387: eight axios advisories (CVSS 4.0 8.2 or 8.3), High, no CVE id, OSV answered 404.
 // Without these entries no target's OSV pass reports them and a client on an old axios is told nothing.
 describe("axios repository advisories, curated while OSV carries no record", () => {
