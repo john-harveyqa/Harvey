@@ -1,6 +1,29 @@
 <!-- host-era: mixed -->
 # Current handoff
 
+## 2026-12-13 16:30 CST (22:30Z) (Mac session, issue sweep): WRAPPED UP at the operator's request; no sweep pull request of this session is open; no agent is running; the sweep queue is CLOSED by operator ruling
+
+This block stands beside the older blocks below. This session was the primary supervisor of the sweep on the operator's Mac from 2026-12-12 to 2026-12-13. The working ledger `issue-sweep-ledger.json` stays in the primary checkout, key `session_20261212`; the operator's rulings are in its `operator_rulings` list. Verdicts, gate results and saved logs are under `~/.cache/claude-raw-logs/Harvey/review-pr<N>/`. Another session was merging its own pull requests over the same two days; this block lists only this session's work.
+
+- **Merged this session (GitHub pull requests; main's `ci` push run read green after each, or covered by the next one):** 64, 63, 43, 67, 68, 70, 65, 71, 74, 75, 78, 77, 56, 87, 88. Main was green at `3ceb5d1e6` (run 49161362263) when this was written.
+- **Closed on GitLab, each with a per-criterion note:** #2833, #2801, #2773, #2789 (split to #2843), #2832, #2837 (split to #2849), #2836, #2842, #2848, #2853, #2846 (split to #2862), #2859 (split to #2869), #2850, #2849 (operator ruling: keep the rule), #1703, #1673 (split to #2880), #1455 (split to #2879).
+- **Filed this session, open when written:** GitLab #2862, #2869, #2873, #2876, #2877, #2878, #2879 (P1), #2880, #2883, #2884, #2885, #2893 (P1), #2899, #2905; the full list is the ledger's `filed`.
+- **Operator rulings of this session:**
+  - 2026-12-12: finish only the work in flight; the sweep queue stays closed until the operator reopens it.
+  - Pull request 56 merges; GitLab #2849 keeps the rule.
+  - Dependabot: bring back the auto-merge the earlier project had, for minor and patch updates only, with a real build of `epic-builder-web` first (GitLab #2876; pull request 88).
+  - 2026-12-13: sign-off for pull requests 87 and 88 ("both"), then "and make the setting changes".
+- **Repository settings changed 2026-12-13 on the operator's instruction, in this order, each read back:** `epic-builder-web` added to main's required checks (eleven when read), then `allow_auto_merge` turned on. A pull request last pushed before the `epic-builder-web` workflow existed has no such check and stays blocked until its next push.
+- **Next steps for the next session, in this order:**
+  1. **Dependabot pull request 32** (minor and patch, `epic-builder-web`): green and mergeable at head `71e500565`, auto-merge not armed, because the auto-merge workflow last ran before the settings existed. `@dependabot rebase` was asked at 21:11Z and had no answer an hour later. If it has rebased, read whether the workflow armed auto-merge and whether it merged, then read main's push run. If it is still silent, merge it by hand through the gate and take the proof from the next Dependabot pull request. Record the result on GitLab #2876, which stays open for that proof and for the decision on GitLab merge request 394.
+  2. **The four new GitLab jobs of pull request 87**, after the nightly mirror has carried `main` to GitLab (GitLab's `main` was at `7a1f552a2` when written; it must contain `7ff83971b`): create the pipeline schedule `HARVEY_SCHEDULE_KIND=scored-monthly`, cron `7 5 1 * *`, on `main`; start each job once, one heavy run at a time (`HARVEY_RUN_JOB=migration-contract-cpu`, `secbench`, `free-recall`, `genai-census`); record the results and the planted-failure exit codes on GitLab #2879 and #2880.
+  3. **GitLab #2893 (P1)**: the survivor check of pull request 77 makes every real `review-replay` run exit 1, measured on 21 of 22 cases. It has no executor; it is the first item when the queue reopens.
+  4. **Owed replay cases**: run `tools/harvey-tsx src/cli/review-replay.ts --escapes` and re-measure; not done this session.
+- **Left alone on purpose:** Dependabot pull request 33 (five major updates; its `epic-builder-web` build fails; review by hand), pull request 103 (the pinned `ajv` group, which the workflow leaves for review by design), and the other session's pull requests 100, 102 and 104.
+- **Waiting on the operator:** whether to reopen the sweep queue; the doc sentences of GitLab #2804, #2824, #2883 and #2905; GitLab #2878 (the deploy author is not on the Vercel team); the two profile sentences of pull request 56 shown after its merge.
+- **Measured and worth knowing:** the review-replay scores for pull request 56 moved by less than run-to-run variation (defect 22 to 19 of 66; a second sample of the 11 dropped cases caught 5), so one run per case per side is weak evidence. GitLab's Renovate schedule 4528743 is switched off. Four merged worktrees (issues 2832, 2848, 2850, 2859) stayed locked by this session's agents and can be removed once this session has ended; fourteen detached worktrees of unknown owner were left in place.
+- **Not done, said plainly:** the first run of the auto-merge workflow with the settings in place has not happened; none of the four new GitLab jobs has run. The session-limit timer is session-only and ends with this session; the next session arms its own.
+
 ## 2026-12-11 17:30 CST (23:30Z) (Mac session, issue sweep): WRAPPED UP for the session at the operator's request; one sweep pull request is open and parked; no agent is running
 
 This block stands beside the cloud session's block below; neither supersedes the other. This session was the primary supervisor of the normal-backlog sweep on the operator's Mac from 2026-12-10 to 2026-12-11. The working ledger `issue-sweep-ledger.json` stays in the primary checkout; the operator's rulings of this session are in its `operator_rulings_20261210` list word for word. Verdicts, gate results and saved logs are under `~/.cache/claude-raw-logs/Harvey/review-pr<N>/`.
