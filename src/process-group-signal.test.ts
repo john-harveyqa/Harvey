@@ -126,3 +126,29 @@ describe("waitForGroupGone (GitLab#2850)", () => {
     for (const pid of [0, 1, -1]) await expect(waitForGroupGone(pid, 1_000)).rejects.toThrow("refusing to probe");
   });
 });
+
+// GitLab#2882: the rows above script the kernel, the clock and the sleep, so the defaults the review-replay CLI relies on ran in
+// no test. These rows leave all three at their defaults and use a real detached group: nothing is stubbed, and a default that stopped
+// signalling, stopped reading the clock or stopped sleeping changes the answer.
+describe("waitForGroupGone (GitLab#2882) — the real kernel, clock and sleep", () => {
+  const liveGroup = async (): Promise<number> => {
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { detached: true, stdio: "ignore" });
+    await new Promise((done) => child.once("spawn", done));
+    leaders.push(child.pid!);
+    return child.pid!;
+  };
+
+  it("ends a live group with the default kill, sleeping between probes, and answers gone once the kernel says no member is left", async () => {
+    const pid = await liveGroup();
+    await expect(waitForGroupGone(pid, 10_000, "SIGKILL")).resolves.toBe("gone");
+    expect(() => process.kill(-pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+  });
+
+  it("answers timeout after the bound on the default clock when probing with signal 0, and leaves the group alive", async () => {
+    const pid = await liveGroup();
+    const started = performance.now();
+    await expect(waitForGroupGone(pid, 120)).resolves.toBe("timeout");
+    expect(performance.now() - started).toBeGreaterThanOrEqual(120);
+    expect(() => process.kill(-pid, 0)).not.toThrow();
+  });
+});
