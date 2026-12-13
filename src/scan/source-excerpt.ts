@@ -292,7 +292,7 @@ function spelled(key: string, hidden: Hidden, info: ContextInfo): boolean {
 /** What one context holds, read once: how often each folded name is written as a reference, the capital tokens, how often each folded name occurs, and the self-referential forms. */
 interface ContextInfo {
   names: string[];
-  references: Map<string, number>;
+  written: Map<string, number>;
   occurrences: Map<string, number>;
   selfForms: Map<string, number>;
   tokens: Set<string>;
@@ -306,15 +306,15 @@ const TOKEN = /[A-Z0-9_-]{6,}/g;
 const referencesRead: { context?: string; info?: ContextInfo } = {};
 function readContext(context: string): ContextInfo {
   if (referencesRead.context === context && referencesRead.info !== undefined) return referencesRead.info;
-  const references = new Map<string, number>();
+  const written = new Map<string, number>();
   const keys = new Map<string, string>();
   for (const match of context.matchAll(REFERENCE)) {
     const name = nameOf(match);
     let key = keys.get(name);
     if (key === undefined) keys.set(name, (key = fold(name)));
-    references.set(key, (references.get(key) ?? 0) + 1);
+    written.set(key, (written.get(key) ?? 0) + 1);
   }
-  const names = [...references.keys()].filter((key) => key !== "");
+  const names = [...written.keys()].filter((key) => key !== "");
   const occurrences = new Map<string, number>();
   if (names.length > 0) {
     const counts = new Map<number, number>();
@@ -328,7 +328,7 @@ function readContext(context: string): ContextInfo {
   }
   const tokens = new Set(context.match(TOKEN));
   const tokenLengths = [...new Set([...tokens].map((token) => token.length))].sort((a, b) => a - b);
-  referencesRead.info = { names, references, occurrences, selfForms, tokens, tokenLengths, keys, stands: new Map() };
+  referencesRead.info = { names, written, occurrences, selfForms, tokens, tokenLengths, keys, stands: new Map() };
   referencesRead.context = context;
   return referencesRead.info;
 }
@@ -351,7 +351,7 @@ function nameIsFree(name: string, context: string, hidden: Hidden): boolean {
     if (length >= name.length) break;
     for (let at = 0; at + length <= name.length; at++) if (info.tokens.has(name.slice(at, at + length))) return false;
   }
-  return occurrences === (info.references.get(key) ?? 0) + (info.selfForms.get(name) ?? 0);
+  return occurrences === (info.written.get(key) ?? 0) + (info.selfForms.get(name) ?? 0);
 }
 // The folded runs of `raw` that `rendered` hides: the characters outside the visible pieces, placed both as early and as
 // late as the pieces fit, so that a piece which also occurs inside a hidden value leaves the run whole. A line whose
