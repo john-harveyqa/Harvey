@@ -71,7 +71,8 @@ describe("CURATED_CLAIMS (the OSV-verifiable restatement of the curated corpus)"
     // GitLab #1776 added the first live osv-missing entry: undici GHSA-mqg3-3v4r-cm32, which OSV lists under no package.
     // GitLab #1944 added the second, ws GHSA-37g9-w4hg-h9qr; GitLab #2462 retired it once OSV carried it.
     // GitLab #2248 added the third package: three axios advisories OSV did not carry on 2026-11-27.
-    expect(new Set(CURATED_CLAIMS.map((claim) => `${claim.pkg} ${claim.kept}`))).toEqual(new Set(["jsonwebtoken severity-divergence", "undici osv-missing", "axios osv-missing"]));
+    // GitLab #2856 added ws again: two advisories published 2026-12-09 that OSV did not carry on 2026-12-12.
+    expect(new Set(CURATED_CLAIMS.map((claim) => `${claim.pkg} ${claim.kept}`))).toEqual(new Set(["jsonwebtoken severity-divergence", "undici osv-missing", "axios osv-missing", "ws osv-missing"]));
     expect(CURATED_CLAIMS.some((claim) => claim.advisory === "GHSA-qwph-4952-7xr6")).toBe(true);
   });
 
@@ -203,8 +204,54 @@ describe("undici GHSA-mqg3-3v4r-cm32 (CVE-2026-116592), curated while OSV lists 
 describe("ws GHSA-37g9-w4hg-h9qr, retired from the curated table once OSV carried it", () => {
   it("curates no row for it, on any release line", () => {
     expect(CURATED_CLAIMS.filter((claim) => claim.advisory === "GHSA-37g9-w4hg-h9qr" || claim.id === "GHSA-37g9-w4hg-h9qr")).toEqual([]);
+    // GitLab #2856: the two ws advisories of 2026-12-09 are curated, so they are the only rows a ws in range draws.
     for (const version of ["5.2.7", "6.2.6", "7.4.6", "7.5.13", "8.22.9"]) {
-      expect(checkKnownDependencyCVEs({ ws: version }).map((f) => f.id), version).toEqual([]);
+      expect(checkKnownDependencyCVEs({ ws: version }).map((f) => f.id).sort(), version).toEqual(["DEP-GHSA-rx28-c24h-x234", "DEP-GHSA-w7p6-25gg-jppr"]);
+    }
+  });
+});
+
+// GitLab #2856: two ws advisories published 2026-12-09, High (CVSS 3.1 7.5), no CVE id, OSV answered 404.
+describe("ws GHSA-rx28-c24h-x234 and GHSA-w7p6-25gg-jppr, curated while OSV carries no record of them", () => {
+  const flagged = (v: string, id: string) => checkKnownDependencyCVEs({ ws: v }).some((f) => f.id === `DEP-${id}`);
+
+  it.each([
+    // rx28 opens at 0, w7p6 at 5.0.0: 4.x is inside only the first.
+    ["4.9.9", true, false], ["5.0.0", true, true], ["5.2.8", true, true], ["5.2.9", false, false],
+    ["6.2.7", true, true], ["6.2.8", false, false], ["7.5.14", true, true], ["7.5.15", false, false],
+    ["8.22.1", true, true], ["8.23.1", true, true], ["8.23.2", false, false],
+  ])("ws@%s flagged: rx28 %s, w7p6 %s", (version, rx28, w7p6) => {
+    expect(flagged(version, "GHSA-rx28-c24h-x234")).toBe(rx28);
+    expect(flagged(version, "GHSA-w7p6-25gg-jppr")).toBe(w7p6);
+  });
+
+  it("reaches the report at high tier with the advisory's own fix text", () => {
+    for (const id of ["GHSA-rx28-c24h-x234", "GHSA-w7p6-25gg-jppr"]) {
+      const row = checkKnownDependencyCVEs({ ws: "8.22.1" }).find((f) => f.id === `DEP-${id}`);
+      expect(row?.precisionTier, id).toBe("high");
+      expect(row?.severity, id).toBe("High");
+      expect(row?.fix, id).toContain("8.23.2");
+    }
+  });
+
+  // 82-R1-1: each advisory attaches a version condition to its workaround; a fix text without it tells a client the
+  // workaround helps where it does not.
+  it("words each interim workaround with the version condition its advisory attaches", () => {
+    const fix = (id: string) => checkKnownDependencyCVEs({ ws: "8.22.1" }).find((f) => f.id === `DEP-${id}`)?.fix ?? "";
+    const rx28 = fix("GHSA-rx28-c24h-x234");
+    expect(rx28).toContain("5.2.5, 6.2.4, 7.5.11 and 8.21.0");
+    expect(rx28).toContain("older versions ignore the option");
+    const w7p6 = fix("GHSA-w7p6-25gg-jppr");
+    expect(w7p6).toContain("outside ws 8.17.0 to 8.23.1");
+    expect(w7p6).toContain("does not prevent the crash");
+  });
+
+  it("restates every release line as a claim against its repository advisory", () => {
+    const lines = (id: string) => CURATED_CLAIMS.filter((claim) => claim.advisory === id);
+    expect(lines("GHSA-rx28-c24h-x234").map((claim) => [claim.introduced, claim.fixed])).toEqual([["0", "5.2.9"], ["6.0.0", "6.2.8"], ["7.0.0", "7.5.15"], ["8.0.0", "8.23.2"]]);
+    expect(lines("GHSA-w7p6-25gg-jppr").map((claim) => [claim.introduced, claim.fixed])).toEqual([["5.0.0", "5.2.9"], ["6.0.0", "6.2.8"], ["7.0.0", "7.5.15"], ["8.0.0", "8.23.2"]]);
+    for (const claim of [...lines("GHSA-rx28-c24h-x234"), ...lines("GHSA-w7p6-25gg-jppr")]) {
+      expect(claim.kept === "osv-missing" && claim.repoAdvisory?.endsWith(`/${claim.advisory}`), claim.note).toBe(true);
     }
   });
 });
@@ -285,8 +332,8 @@ describe("checkKnownDependencyCVEs", () => {
   });
 
   // ws@7.4.5 drew the retired CVE-2021-32640 row; GitLab #2462 retired the 2026 memory-exhaustion row too.
-  it("curates nothing for ws@7.4.5, neither the retired CVE-2021-32640 nor the OSV-served 2026 advisory", async () => {
-    expect(checkKnownDependencyCVEs({ ws: "7.4.5" }).map((f) => f.id)).toEqual([]);
+  it("curates for ws@7.4.5 only the two 2026-12-09 advisories, neither the retired CVE-2021-32640 nor the OSV-served GHSA-37g9", async () => {
+    expect(checkKnownDependencyCVEs({ ws: "7.4.5" }).map((f) => f.id).sort()).toEqual(["DEP-GHSA-rx28-c24h-x234", "DEP-GHSA-w7p6-25gg-jppr"]);
   });
 
   it("strips a caret/tilde range prefix before matching", async () => {

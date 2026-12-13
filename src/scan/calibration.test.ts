@@ -634,6 +634,8 @@ describe("Batch B10 dependency-CVE corpus (recorded osv-scanner output + real cu
     // GitLab #2248: axios@1.8.2 clears GHSA-jr5f-v2jv-69x6 but is inside the 1.x ranges of two axios advisories
     // published 2026-11-24 (fixed 1.21.0, curated because OSV had no record), so they are later advisories too.
     // GitLab #2387: five more axios advisories published 2026-11-28 (fixed 1.21.0), all with 1.8.2 inside a 1.x range.
+    // GitLab #2856: ws@7.4.6 is inside the 7.x range of two ws advisories published 2026-12-09 (fixed 7.5.15, curated
+    // because OSV had no record): GHSA-rx28-c24h-x234 and GHSA-w7p6-25gg-jppr.
     // GitLab #2646: undici@6.29.1 clears the two 2026-10 undici clusters but sits inside the 6.x ranges of three advisories
     // published 2026-12-04 (fixed 6.29.2, curated because OSV had no record): EnvHttpProxyAgent TLS options (6.14.0),
     // servername on redirects (6.8.0) and the HTTP/1.1 parser assertion (6.26.0).
@@ -647,6 +649,8 @@ describe("Batch B10 dependency-CVE corpus (recorded osv-scanner output + real cu
       "DEP-GHSA-g987-ghpm-49w8#fixtures/b10-patched-deps/package.json",
       "DEP-GHSA-hxh7-q3v4-r388#fixtures/b10-patched-deps/package.json",
       "DEP-GHSA-r7r7-378m-mqq3#fixtures/b10-patched-deps/package.json",
+      "DEP-GHSA-rx28-c24h-x234#fixtures/b10-patched-deps/package.json",
+      "DEP-GHSA-w7p6-25gg-jppr#fixtures/b10-patched-deps/package.json",
       "DEP-GHSA-wwgw-vggh-5g74#fixtures/b10-patched-deps/package.json",
     ]);
     expect(findings.filter((f) => f.location.includes("b10-patched-deps/package-lock.json")).map((f) => f.id).sort()).toEqual([
