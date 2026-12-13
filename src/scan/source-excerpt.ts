@@ -65,22 +65,41 @@ interface Hidden {
   runs: string[];
   unplaced: boolean;
   verdicts?: Map<string, boolean>;
+  index?: HiddenIndex | null;
+  work?: number;
 }
 // Digits that stand in for a letter (leet) are read as that letter, in the name and in what was hidden alike.
 const LEET: Record<string, string> = { "0": "o", "1": "i", "3": "e", "4": "a", "5": "s" };
-// Within two edits (a letter dropped, added or swapped) of `b`: a plain table that stops at the first row whose least cell is over two.
+// Within two edits (a letter dropped, added or swapped) of `b`: a table of the cells within two of the diagonal, which an
+// alignment of two edits stays within, that stops at the first row whose least cell is over two. Cells over two read as 3.
+// The two rows are scratch space shared by every call: the check is made for many starts in many runs.
+const OUT = 3;
+const scratch: [Int32Array, Int32Array] = [new Int32Array(64), new Int32Array(64)];
 const withinTwoEdits = (a: string, b: string): boolean => {
   if (Math.abs(a.length - b.length) > 2) return false;
-  let previous = Array.from({ length: b.length + 1 }, (_, j) => j);
+  if (b.length + 1 > scratch[0].length) {
+    scratch[0] = new Int32Array(b.length + 1);
+    scratch[1] = new Int32Array(b.length + 1);
+  }
+  let [previous, row] = scratch;
+  previous.fill(OUT, 0, b.length + 1);
+  for (let j = 0; j <= Math.min(2, b.length); j++) previous[j] = j;
   for (let i = 1; i <= a.length; i++) {
-    const row = [i];
-    let least = i;
-    for (let j = 1; j <= b.length; j++) {
-      row[j] = Math.min(previous[j]! + 1, row[j - 1]! + 1, previous[j - 1]! + (a[i - 1] === b[j - 1] ? 0 : 1));
-      least = Math.min(least, row[j]!);
+    const low = Math.max(1, i - 2);
+    const high = Math.min(b.length, i + 2);
+    let least = OUT;
+    if (i <= 2) {
+      row[0] = i;
+      least = i;
+    } else row[low - 1] = OUT;
+    for (let j = low; j <= high; j++) {
+      const value = Math.min(previous[j]! + 1, row[j - 1]! + 1, previous[j - 1]! + (a.charCodeAt(i - 1) === b.charCodeAt(j - 1) ? 0 : 1), OUT);
+      row[j] = value;
+      if (value < least) least = value;
     }
+    if (high < b.length) row[high + 1] = OUT;
     if (least > 2) return false;
-    previous = row;
+    [previous, row] = [row, previous];
   }
   return previous[b.length]! <= 2;
 };
@@ -89,13 +108,15 @@ const withinTwoEdits = (a: string, b: string): boolean => {
 // a prefix); or holds a stretch of about its length within two edits of it. A name with two edits has one of its three
 // parts whole, so only the places where a part occurs are measured.
 const ANCHORS = 64;
+const sharedLength = (key: string): number => Math.max(4, Math.min(8, Math.floor((key.length - 1) / 2)));
+const thirdOf = (key: string): number => Math.max(2, Math.floor(key.length / 3));
 const overlapsName = (key: string, run: string): boolean => {
   if ((run.length >= 3 && key.includes(run)) || run.includes(key)) return true;
-  const length = Math.max(4, Math.min(8, Math.floor((key.length - 1) / 2)));
+  const length = sharedLength(key);
   for (let at = 0; at + length <= key.length; at++) if (run.includes(key.slice(at, at + length))) return true;
   // A name of 4 or fewer characters is left to the two checks above; two edits are half of it.
   if (key.length <= 4) return false;
-  const third = Math.max(2, Math.floor(key.length / 3));
+  const third = thirdOf(key);
   const tried = new Set<number>();
   let anchors = 0;
   for (const start of [0, third, 2 * third]) {
@@ -115,17 +136,222 @@ const overlapsName = (key: string, run: string): boolean => {
   }
   return false;
 };
-const spelledByHidden = (key: string, hidden: Hidden): boolean => {
+// GitLab #2861: the checks below run once per name in a file of many references, so each reads an index built once per
+// file instead of the whole file. A name longer than MAX_NAME characters, a name the index does not know, and a name whose
+// candidate hidden runs pass RUN_LIMIT are left hidden: a shortcut that does not decide hides the reference.
+const MAX_NAME = 200;
+const RUN_LIMIT = 1024;
+// The characters a trie may hold: the folded names of a file, and the pieces of those names. Past either, the file's
+// references are left hidden and no trie is built. A name of 195 characters in each of 9,500 lines is the shape that sets them.
+const NAME_CHARS = 1_000_000;
+const PIECE_CHARS = 1_500_000;
+// With this few hidden runs, and names times the characters of the runs under DIRECT_WORK, each name is read against each run as overlapsName always did.
+const DIRECT_RUNS = 16;
+const DIRECT_WORK = 2_000_000;
+const INDEX_WORK = 100_000_000;
+const CODES = 65536;
+
+// Aho-Corasick over distinct non-empty patterns: `scan` reports every pattern that ends at each position, overlaps included.
+class Matcher {
+  private readonly step = new Map<number, number>();
+  private readonly fail: number[] = [0];
+  private readonly end: number[] = [-1];
+  private readonly link: number[] = [0];
+
+  constructor(patterns: readonly string[]) {
+    const parent: number[] = [0];
+    const code: number[] = [0];
+    const depth: number[] = [0];
+    patterns.forEach((pattern, id) => {
+      let node = 0;
+      for (let i = 0; i < pattern.length; i++) {
+        const at = node * CODES + pattern.charCodeAt(i);
+        let child = this.step.get(at);
+        if (child === undefined) {
+          child = this.fail.length;
+          this.step.set(at, child);
+          this.fail.push(0);
+          this.end.push(-1);
+          this.link.push(0);
+          parent.push(node);
+          code.push(pattern.charCodeAt(i));
+          depth.push(depth[node]! + 1);
+        }
+        node = child;
+      }
+      this.end[node] = id;
+    });
+    // Shallow nodes first, so that the failure of a node's parent is known when its own is read.
+    const levels: number[][] = [];
+    for (let node = 1; node < depth.length; node++) (levels[depth[node]!] ??= []).push(node);
+    for (const node of levels.flat()) {
+      const above = parent[node]!;
+      if (above !== 0) {
+        let from = this.fail[above]!;
+        for (;;) {
+          const found = this.step.get(from * CODES + code[node]!);
+          if (found !== undefined) { this.fail[node] = found; break; }
+          if (from === 0) break;
+          from = this.fail[from]!;
+        }
+      }
+      const via = this.fail[node]!;
+      this.link[node] = this.end[via]! >= 0 ? via : this.link[via]!;
+    }
+  }
+
+  scan(text: string, found: (id: number) => void): void {
+    let node = 0;
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i);
+      let next = this.step.get(node * CODES + c);
+      while (next === undefined && node !== 0) {
+        node = this.fail[node]!;
+        next = this.step.get(node * CODES + c);
+      }
+      node = next ?? 0;
+      for (let hit = this.end[node]! >= 0 ? node : this.link[node]!; hit !== 0; hit = this.link[hit]!) found(this.end[hit]!);
+    }
+  }
+}
+
+// What a name needs from the hidden runs, read once per file: the runs that could be one of its pieces, and for each name
+// the runs that hold a piece of it (the whole name, a window of sharedLength, or a third) so that overlapsName is asked of
+// those runs alone. Each of the four branches of overlapsName needs one of those in the run.
+interface HiddenIndex {
+  runs: string[];
+  runSet: Set<string>;
+  lengths: number[];
+  pieces: Map<string, number[]>;
+  hits: (number[] | null)[];
+}
+function indexHidden(hidden: Hidden, names: readonly string[]): HiddenIndex | null {
+  const runs = [...new Set(hidden.runs)];
+  const ids = new Map<string, number>();
+  const patterns: string[] = [];
+  let chars = 0;
+  const idOf = (piece: string): number => {
+    let id = ids.get(piece);
+    if (id === undefined) {
+      chars += piece.length;
+      id = patterns.length;
+      ids.set(piece, id);
+      patterns.push(piece);
+    }
+    return id;
+  };
+  const pieces = new Map<string, number[]>();
+  for (const key of names) {
+    if (key.length < 2 || key.length > MAX_NAME) continue;
+    if (chars > PIECE_CHARS) return null;
+    const mine = new Set<number>();
+    const third = thirdOf(key);
+    for (const start of [0, third, 2 * third]) {
+      const part = key.slice(start, start + third);
+      if (part !== "") mine.add(idOf(part));
+    }
+    const length = sharedLength(key);
+    for (let at = 0; at + length <= key.length; at++) mine.add(idOf(key.slice(at, at + length)));
+    pieces.set(key, [...mine]);
+  }
+  if (chars > PIECE_CHARS) return null;
+  const hits: (number[] | null)[] = patterns.map(() => []);
+  const last = new Int32Array(patterns.length).fill(-1);
+  const matcher = new Matcher(patterns);
+  runs.forEach((run, at) =>
+    matcher.scan(run, (id) => {
+      if (last[id] === at) return;
+      last[id] = at;
+      const list = hits[id];
+      if (list === null || list === undefined) return;
+      if (list.length >= RUN_LIMIT) hits[id] = null;
+      else list.push(at);
+    }),
+  );
+  const lengths = [...new Set(runs.filter((run) => run.length >= 3 && run.length <= MAX_NAME).map((run) => run.length))].sort((a, b) => a - b);
+  return { runs, runSet: new Set(runs), lengths, pieces, hits };
+}
+const spelledByHidden = (key: string, hidden: Hidden, info: ContextInfo): boolean => {
   hidden.verdicts ??= new Map();
   let verdict = hidden.verdicts.get(key);
   if (verdict === undefined) {
-    verdict = hidden.runs.some((run) => overlapsName(key, run));
+    verdict = spelled(key, hidden, info);
     hidden.verdicts.set(key, verdict);
   }
   return verdict;
 };
-// How often each folded name is written as a reference in `context`, read once per context.
-const referencesRead: { context?: string; counts?: Map<string, number>; tokens?: Set<string>; folded?: string } = {};
+function spelled(key: string, hidden: Hidden, info: ContextInfo): boolean {
+  if (hidden.runs.length === 0) return false;
+  if (hidden.runs.length <= DIRECT_RUNS && info.names.length * hidden.runs.reduce((total, run) => total + run.length, 0) <= DIRECT_WORK) return hidden.runs.some((run) => overlapsName(key, run));
+  if (hidden.index === undefined) hidden.index = indexHidden(hidden, info.names);
+  const index = hidden.index;
+  if (index === null) return true;
+  const mine = index.pieces.get(key);
+  if (mine === undefined) return true;
+  // A run of 3 or more characters that is a piece of the name.
+  for (const length of index.lengths) {
+    if (length > key.length) break;
+    for (let at = 0; at + length <= key.length; at++) if (index.runSet.has(key.slice(at, at + length))) return true;
+  }
+  const near = new Set<number>();
+  for (const id of mine) {
+    const list = index.hits[id];
+    if (list === null || list === undefined) return true;
+    for (const at of list) near.add(at);
+    if (near.size > RUN_LIMIT) return true;
+  }
+  // A long run that holds a piece of many names is read in full for each; the file's total is held to INDEX_WORK, past which the name stays hidden.
+  for (const at of near) {
+    const run = index.runs[at]!;
+    hidden.work = (hidden.work ?? 0) + run.length * key.length;
+    if (hidden.work > INDEX_WORK || overlapsName(key, run)) return true;
+  }
+  return false;
+}
+
+/** What one context holds, read once: how often each folded name is written as a reference, the capital tokens, how often each folded name occurs, and the self-referential forms. */
+interface ContextInfo {
+  names: string[];
+  written: Map<string, number>;
+  occurrences: Map<string, number>;
+  selfForms: Map<string, number>;
+  tokens: Set<string>;
+  tokenLengths: number[];
+  keys: Map<string, string>;
+  stands: Map<string, boolean>;
+}
+// The one self-referential form, `NAME: env(NAME)` or `NAME = <NAME>`-style at the start of a line: the key and the name inside the reference are the same.
+const SELF_FORM = /^[ \t]*([A-Za-z0-9_]+)[ \t]*[:=][ \t]*["']?env\((["']?)\1\2\)/gim;
+const TOKEN = /[A-Z0-9_-]{6,}/g;
+const referencesRead: { context?: string; info?: ContextInfo } = {};
+function readContext(context: string): ContextInfo {
+  if (referencesRead.context === context && referencesRead.info !== undefined) return referencesRead.info;
+  const written = new Map<string, number>();
+  const keys = new Map<string, string>();
+  for (const match of context.matchAll(REFERENCE)) {
+    const name = nameOf(match);
+    let key = keys.get(name);
+    if (key === undefined) keys.set(name, (key = fold(name)));
+    written.set(key, (written.get(key) ?? 0) + 1);
+  }
+  const names = [...written.keys()].filter((key) => key !== "");
+  const occurrences = new Map<string, number>();
+  if (names.length > 0 && names.reduce((total, key) => total + key.length, 0) <= NAME_CHARS) {
+    const counts = new Map<number, number>();
+    new Matcher(names).scan(fold(context), (id) => void counts.set(id, (counts.get(id) ?? 0) + 1));
+    names.forEach((key, id) => occurrences.set(key, counts.get(id) ?? 0));
+  }
+  const selfForms = new Map<string, number>();
+  for (const match of context.matchAll(SELF_FORM)) {
+    const key = match[1]!.toUpperCase();
+    selfForms.set(key, (selfForms.get(key) ?? 0) + 1);
+  }
+  const tokens = new Set(context.match(TOKEN));
+  const tokenLengths = [...new Set([...tokens].map((token) => token.length))].sort((a, b) => a - b);
+  referencesRead.info = { names, written, occurrences, selfForms, tokens, tokenLengths, keys, stands: new Map() };
+  referencesRead.context = context;
+  return referencesRead.info;
+}
 // The name occurs nowhere in `context`, case and separators set aside, as a plain substring (inside a longer token too),
 // except inside a reference of the same form and in the one self-referential form, `NAME: env(NAME)` or `NAME = <NAME>`,
 // where the first NAME is the key at the start of its line. A credential hidden elsewhere that is the name in any
@@ -134,23 +360,18 @@ const referencesRead: { context?: string; counts?: Map<string, number>; tokens?:
 // overlaps the name (overlapsName) spells it, so the name is not free; and when a line with hidden text was not placed in
 // its raw line, nothing in the file is shown.
 function nameIsFree(name: string, context: string, hidden: Hidden): boolean {
-  const key = fold(name);
-  if (hidden.unplaced || spelledByHidden(key, hidden)) return false;
-  if (referencesRead.context !== context || referencesRead.counts === undefined) {
-    const counts = new Map<string, number>();
-    for (const match of context.matchAll(REFERENCE)) counts.set(fold(nameOf(match)), (counts.get(fold(nameOf(match))) ?? 0) + 1);
-    referencesRead.counts = counts;
-    referencesRead.tokens = new Set(context.match(/[A-Z0-9_-]{6,}/g));
-    referencesRead.folded = fold(context);
-    referencesRead.context = context;
-  }
+  if (hidden.unplaced || name.length > MAX_NAME || !/^[A-Z0-9_]+$/.test(name)) return false;
+  const info = readContext(context);
+  const key = info.keys.get(name) ?? fold(name);
+  const occurrences = info.occurrences.get(key);
+  if (occurrences === undefined || spelledByHidden(key, hidden, info)) return false;
   // A token in capitals that is part of the name (the name with a few characters taken off) is as telling; a lower-case
-  // `password` key is a word of the name's own kind and is not one.
-  for (const token of referencesRead.tokens!) if (token !== name && name.includes(token)) return false;
-  let occurrences = 0;
-  for (let at = referencesRead.folded!.indexOf(key); at >= 0; at = referencesRead.folded!.indexOf(key, at + 1)) occurrences++;
-  const self = new RegExp(String.raw`^[ \t]*${name}[ \t]*[:=][ \t]*["']?env\((["']?)${name}\1\)`, "gim");
-  return occurrences === (referencesRead.counts.get(key) ?? 0) + [...context.matchAll(self)].length;
+  // `password` key is a word of the name's own kind and is not one. A token as long as the name is the name.
+  for (const length of info.tokenLengths) {
+    if (length >= name.length) break;
+    for (let at = 0; at + length <= name.length; at++) if (info.tokens.has(name.slice(at, at + length))) return false;
+  }
+  return occurrences === (info.written.get(key) ?? 0) + (info.selfForms.get(name) ?? 0);
 }
 // The folded runs of `raw` that `rendered` hides: the characters outside the visible pieces, placed both as early and as
 // late as the pieces fit, so that a piece which also occurs inside a hidden value leaves the run whole. A line whose
@@ -207,7 +428,15 @@ const HIDDEN = "[REDACTED]";
 function showReferences(rendered: string, raw: string, context = raw, hiddenRunsOf: () => Hidden = () => hiddenRuns(rendered, raw)): string {
   // A line that holds neither shape is not read again: a 100 kB line is held to 100 ms in src/secret-redact-wide-shapes.test.ts.
   if (!rendered.includes(HIDDEN) || raw.includes("\n") || (!raw.includes("env(") && !raw.includes("<"))) return rendered;
-  const found = [...raw.matchAll(REFERENCE)].filter((match) => standsAsWritten(match) && nameIsFree(nameOf(match), context, hiddenRunsOf()));
+  const matches = [...raw.matchAll(REFERENCE)];
+  const stands = matches.length === 0 ? undefined : readContext(context).stands;
+  // A reference is the same string wherever it is written, so what the redactor does to it is asked once per context.
+  const standing = (match: RegExpMatchArray): boolean => {
+    let verdict = stands!.get(match[1]!);
+    if (verdict === undefined) stands!.set(match[1]!, (verdict = standsAsWritten(match)));
+    return verdict;
+  };
+  const found = matches.filter((match) => standing(match) && nameIsFree(nameOf(match), context, hiddenRunsOf()));
   if (found.length === 0 || found.length > REFERENCE_LIMIT) return rendered;
   // Each reference is shown (0), hidden alone (1) or hidden with the punctuation after it (2).
   for (let combination = 3 ** found.length - 1; combination > 0; combination--) {
