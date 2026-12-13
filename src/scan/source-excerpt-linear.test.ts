@@ -405,7 +405,7 @@ describe("an excerpt is built in proportion to the file (GitLab #2861)", () => {
     expect(shown, "references shown in a 2 MB file of two long hidden values").toBe(31_020);
   });
   // GitLab #2889: the two-edit checks a file may make are held to 16 for each character of its hidden values (never over 7,500,000),
-  // so a small file cannot spend the budget of a large one. Hidden values that each hold 64 copies of a 23-character name with a
+  // so a small file does not get the budget of a large one. Hidden values that each hold 64 copies of a 23-character name with a
   // letter changed at offsets 7, 15 and 22 (only the first third whole, three edits, so no check returns true), and names that
   // share all three thirds, send every place through 25 checks, so a file of this shape spends the whole of a fixed budget.
   const nearCopies = (runs: number, copies: number, names: number): string => {
