@@ -81,17 +81,17 @@
     },
     {
       "source": ".github/workflows/free-recall.yml",
-      "status": "blocked",
-      "replacementJobs": [],
-      "reason": "No GitLab job runs the free-recall scorer, and workflow rules admit no schedule but the dependency cadence, so the monthly measurement has no venue (#1455). Re-tested 2026-10-21: the inputs are not the blocker; all five answer-keyed repos answered git ls-remote with no credential (5/5). What is missing is a job, an operator cadence decision, and failure alerting.",
-      "falsifier": "A GitLab job fetches all five pins, runs the real mechanical scan with all four binaries, turns red when a recall floor is raised above the measured value, and retains a nonempty report artifact."
+      "status": "partial",
+      "replacementJobs": ["heavy:free-recall"],
+      "reason": "heavy:free-recall (GitLab #1455) clones the five answer-keyed repos with ci/gitlab/run-free-recall.sh, scores the FREE mechanical tier with all four binaries installed, runs a planted failure (scoring a directory with no clone must exit 1), asserts gate liveness and keeps the score log for 90 days. It runs on demand (HARVEY_RUN_JOB=free-recall) and monthly from a HARVEY_SCHEDULE_KIND=scored-monthly schedule on main that the operator creates. Partial: no run of the job has been observed yet, and the GitHub workflow's tracking issue on failure has no GitLab adapter, so GitLab's pipeline-failure email to the schedule owner is the alert.",
+      "falsifier": "The job does not fetch all five pins, does not run the real scan with all four binaries, the planted empty-directory control exits zero, or no log artifact is retained. The first scheduled or on-demand run's job log under heavy:free-recall shows 'GATES PASSED' and a MEASURED liveness row for free-recall."
     },
     {
       "source": ".github/workflows/genai-census.yml",
-      "status": "blocked",
-      "replacementJobs": [],
-      "reason": "No GitLab job runs the admission census, and workflow rules admit no schedule but the dependency cadence, so the monthly measurement has no venue (#1455). Re-tested 2026-10-21: the earlier reason, that the census depends on authenticated private corpus clones, is false. The census ran to exit 0 with no credential over all 18 repos: 16 public fetches, plus the two private-mirror rows (flori-web, effective), which are captured-history rows that fetch nothing. What is missing is a job, an operator cadence decision, and failure alerting.",
-      "falsifier": "A GitLab job runs the census over the complete 18-repo population and retains a nonempty provenance-bound artifact, and a planted unreachable pin turns it red."
+      "status": "partial",
+      "replacementJobs": ["heavy:genai-census"],
+      "reason": "heavy:genai-census (GitLab #1455) runs ci/gitlab/run-genai-census.sh over the complete 18-repo pinned population with no credential (16 public fetches plus two captured-history rows, MEASURED 2026-10-21), asserts gate liveness and keeps the census log for 90 days. It runs on demand (HARVEY_RUN_JOB=genai-census) and monthly from a HARVEY_SCHEDULE_KIND=scored-monthly schedule on main that the operator creates. Partial: no run of the job has been observed yet, it has no planted-failure control (the census has no cheap one: an unreachable pin needs a change to the pinned corpus), and GitLab's pipeline-failure email to the schedule owner is the alert, since the GitHub tracking issue has no adapter.",
+      "falsifier": "The job does not run the census over all 18 repos, or retains no log artifact, or a dead upstream does not turn it red. The first scheduled or on-demand run's job log under heavy:genai-census shows 'GATES PASSED' and a MEASURED liveness row for genai-admission-census."
     },
     {
       "source": ".github/workflows/issue-1799-hosted-preflight.yml",
@@ -123,10 +123,10 @@
     },
     {
       "source": ".github/workflows/secbench.yml",
-      "status": "blocked",
-      "replacementJobs": [],
-      "reason": "No GitLab job runs the SecBench chain (pinned fetch, per-entry lockfile generation, osv-scanner, installed-package tree, scoring), and workflow rules admit no schedule but the dependency cadence, so the monthly measurement has no venue (#1455). Re-tested 2026-10-21: the pinned input still answers (codeload.github.com cristianstaicu/SecBench.js at bc315621, HTTP 200, no credential). The scored chain itself was not re-run. What is missing is the job as one provenance graph, an operator cadence decision, and failure alerting.",
-      "falsifier": "The pinned source is hash-bound, tree completeness stays within its floor, real scanners run, SCA recall gates red below threshold, and the report artifact is retained."
+      "status": "partial",
+      "replacementJobs": ["heavy:secbench"],
+      "reason": "heavy:secbench (GitLab #1455) runs ci/gitlab/run-secbench.sh: the pinned SecBench.js fetch, the per-entry lockfile tree, osv-scanner (statuses above 1 refused), the installed-package tree, the scoring with a 65% SCA recall floor, a planted failure (the same scoring with a floor of 101 must exit 1), a gate-liveness assert and a 90-day log. It runs on demand (HARVEY_RUN_JOB=secbench) and monthly from a HARVEY_SCHEDULE_KIND=scored-monthly schedule on main that the operator creates. Partial: no run of the job has been observed yet, and GitLab's pipeline-failure email to the schedule owner is the alert, since the GitHub tracking issue has no adapter.",
+      "falsifier": "The pinned source is not fetched by its pin, tree completeness is not enforced, osv-scanner or semgrep do not run, SCA recall does not gate red below the floor, the floor-101 control exits zero, or no log artifact is retained. The first scheduled or on-demand run's job log under heavy:secbench shows 'GATES PASSED' and a MEASURED liveness row for secbench-recall."
     },
     {
       "source": ".github/workflows/semantic-freshness.yml",
@@ -162,6 +162,16 @@
       "job": "heavy:cli",
       "purpose": "Scheduled heavy shards on the default branch (#1323): the source ci.yml ran heavy-cli on main and on a schedule, and the heavy suite holds pins no merge-request pipeline checks, such as the effectiveness inventory digest.",
       "activation": "Create a pipeline schedule on the default branch with the variable HARVEY_SCHEDULE_KIND=heavy, owned by the account that should receive GitLab's pipeline-failure email. The five shards share the owned-linux runner with merge-request light jobs, so schedule it outside working hours."
+    },
+    {
+      "job": "heavy:migration-contract-cpu",
+      "purpose": "The 52 s CPU test of the migration-contract runner (ci/gitlab/validate-migration-cpu.test.mjs, GitLab #1673), moved out of the per-change migration-contract job so a loaded host costs a long nightly job instead of a slow merge.",
+      "activation": "None; it rides the existing HARVEY_SCHEDULE_KIND=heavy schedule (see heavy:cli) and runs on demand with HARVEY_RUN_JOB=migration-contract-cpu."
+    },
+    {
+      "job": "heavy:secbench, heavy:free-recall, heavy:genai-census",
+      "purpose": "The three monthly scored measurements whose GitHub workflows stopped executing with the suspension (GitLab #1455): SecBench.js recall, FREE recall against five independent answer keys, and the self-admitted-GenAI population census. Each runs only from its own schedule kind, on demand with HARVEY_RUN_JOB=secbench, free-recall or genai-census, and never in a merge request.",
+      "activation": "Create a monthly pipeline schedule on the default branch with the variable HARVEY_SCHEDULE_KIND=scored-monthly (for example cron '7 5 1 * *', the minute and hour the GitHub workflow used), owned by the account that should receive GitLab's pipeline-failure email. The three jobs share the owned-linux runner, so schedule it outside working hours."
     },
     {
       "job": "heavy:journey-runners",

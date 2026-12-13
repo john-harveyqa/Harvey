@@ -8,7 +8,9 @@ workflow:
     # runs heavy:connected, the live-tier corpus gate (#887), on main, and HARVEY_SCHEDULE_KIND=light
     # runs light:verify, the full light suite with no test selection, weekly on main (#1613), and
     # HARVEY_SCHEDULE_KIND=macos-sandbox runs macos:sandbox-tests, the client-code sandbox tests that hosted
-    # Linux skips, weekly on this Mac's runner (#2456). Any other schedule is inert. The daily advisory freshness, the weekly coverage ratchet and the
+    # Linux skips, weekly on this Mac's runner (#2456), and HARVEY_SCHEDULE_KIND=scored-monthly runs
+    # heavy:secbench, heavy:free-recall and heavy:genai-census, the three monthly scored measurements, on main (#1455).
+    # Any other schedule is inert. The daily advisory freshness, the weekly coverage ratchet and the
     # weekly Semgrep corpus rebuild are GitHub workflows now (GitLab #2852).
     #
     # Scheduled and API-triggered pipelines opt out of redundant-pipeline auto-cancel (#1740). The
@@ -37,6 +39,9 @@ workflow:
       auto_cancel:
         on_new_commit: none
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "macos-sandbox"'
+      auto_cancel:
+        on_new_commit: none
+    - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "scored-monthly"'
       auto_cancel:
         on_new_commit: none
     - if: '$CI_PIPELINE_SOURCE == "schedule"'
@@ -506,6 +511,93 @@ heavy:cli:
   rules:
     - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "heavy-cli"'
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "heavy"'
+
+# GitLab #1673: the 52 s CPU test of the migration-contract runner (ci/gitlab/validate-migration-cpu.test.mjs). It ran in
+# every change's migration-contract job and took 198 s there under host load; here a loaded host costs a long job on the
+# nightly heavy schedule and no one's merge. It rides the heavy schedule on main and runs on demand
+# (HARVEY_RUN_JOB=migration-contract-cpu); GitLab's pipeline-failure email to the schedule owner is the alert.
+heavy:migration-contract-cpu:
+  extends: .manual-controlled-compute
+  stage: heavy
+  timeout: 15m
+  script:
+    - |-
+      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+      node --test ci/gitlab/validate-migration-cpu.test.mjs
+      HARVEY_CI_SCRIPT
+  rules:
+    - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "migration-contract-cpu"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "heavy"'
+
+# GitLab #1455: the three scored measurements whose monthly GitHub workflows stopped executing with the suspension. Each runs
+# from the monthly HARVEY_SCHEDULE_KIND=scored-monthly schedule on main (the operator creates it; it is a cadence, which a
+# manual job is not) and on demand from a web or API pipeline on any ref with its own HARVEY_RUN_JOB. None is in a
+# merge-request pipeline. A red run fails the scheduled pipeline, and GitLab's pipeline-failure email to the schedule owner
+# is the alert (the GitHub workflows opened a tracking issue; there is no GitLab adapter, see the alert-paths row of the
+# migration map). Each helper records gate liveness, so a run that dies before it scores reads red, not as a quiet month,
+# and carries a planted failure where the measurement has a cheap one. Inputs need no credential (MEASURED 2026-10-21).
+heavy:secbench:
+  extends:
+    - .manual-controlled-compute
+    - .mechanical-binaries-cache
+  stage: heavy
+  timeout: 60m
+  script:
+    - |-
+      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+      source ci/gitlab/install-mechanical-binaries.sh
+      ci/gitlab/run-secbench.sh
+      HARVEY_CI_SCRIPT
+  artifacts:
+    when: always
+    expire_in: 90 days
+    paths:
+      - .monthly-measurements/secbench/secbench-recall.log
+      - .monthly-measurements/secbench/liveness.receipt
+  rules:
+    - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "secbench"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "scored-monthly"'
+
+heavy:free-recall:
+  extends:
+    - .manual-controlled-compute
+    - .mechanical-binaries-cache
+  stage: heavy
+  timeout: 30m
+  script:
+    - |-
+      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+      source ci/gitlab/install-mechanical-binaries.sh
+      ci/gitlab/run-free-recall.sh
+      HARVEY_CI_SCRIPT
+  artifacts:
+    when: always
+    expire_in: 90 days
+    paths:
+      - .monthly-measurements/free-recall/free-recall.log
+      - .monthly-measurements/free-recall/liveness.receipt
+  rules:
+    - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "free-recall"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "scored-monthly"'
+
+heavy:genai-census:
+  extends: .manual-controlled-compute
+  stage: heavy
+  timeout: 45m
+  script:
+    - |-
+      ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+      ci/gitlab/run-genai-census.sh
+      HARVEY_CI_SCRIPT
+  artifacts:
+    when: always
+    expire_in: 90 days
+    paths:
+      - .monthly-measurements/genai-census/genai-census.log
+      - .monthly-measurements/genai-census/liveness.receipt
+  rules:
+    - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "genai-census"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "scored-monthly"'
 
 heavy:calibration-and-recall:
   extends:

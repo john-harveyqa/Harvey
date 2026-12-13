@@ -22,6 +22,10 @@ const selectors = {
   "heavy:render-fidelity": "render-fidelity",
   "heavy:journey-runners": "journey-runners",
   "heavy:dry-run-drift": "dry-run-drift",
+  "heavy:migration-contract-cpu": "migration-contract-cpu",
+  "heavy:secbench": "secbench",
+  "heavy:free-recall": "free-recall",
+  "heavy:genai-census": "genai-census",
   "heavy:prisma-cli-e2e": "prisma-cli-e2e",
   "heavy:connected": "connected",
   "manual:supervised-declines-selftest": "supervised-declines-selftest",
@@ -36,6 +40,7 @@ const automatic = new Set(["ci:migration-contract", "light:verify", "light:deliv
 // lets the gated jobs start at once there. A blocked pipeline is never `success`, so it cannot satisfy
 // only_allow_merge_if_pipeline_succeeds with only the cheap jobs run.
 const readyGate = "ci:ready";
+const scoredMonthly = new Set(["heavy:secbench", "heavy:free-recall", "heavy:genai-census"]);
 const gatedByReady = new Set(["light:verify", "light:delivery", "light:site-build"]);
 // GitLab #2595: the whole-tree gate tests and the effectiveness digest run on every merge-request push, before
 // ci:ready, so they never wait for it. Merge requests only: main's light:verify runs the same files in the full suite.
@@ -84,6 +89,12 @@ const extras = {
     cache: [cache, { key: "journey-runners", paths: [".journey-runners/"], policy: "pull-push" }],
   },
   "heavy:dry-run-drift": { timeout: "20m", artifacts: artifact("14 days", [".dry-run-regen/"]) },
+  // GitLab #1673: the 52 s CPU test moved out of the per-change migration-contract job.
+  "heavy:migration-contract-cpu": { timeout: "15m" },
+  // GitLab #1455: the three monthly scored measurements keep their score log and liveness receipt for 90 days.
+  "heavy:secbench": { timeout: "60m", artifacts: artifact("90 days", [".monthly-measurements/secbench/secbench-recall.log", ".monthly-measurements/secbench/liveness.receipt"]) },
+  "heavy:free-recall": { timeout: "30m", artifacts: artifact("90 days", [".monthly-measurements/free-recall/free-recall.log", ".monthly-measurements/free-recall/liveness.receipt"]) },
+  "heavy:genai-census": { timeout: "45m", artifacts: artifact("90 days", [".monthly-measurements/genai-census/genai-census.log", ".monthly-measurements/genai-census/liveness.receipt"]) },
   // The two jobs with a service: the runner allowlists exactly this privileged dind-rootless image.
   "heavy:prisma-cli-e2e": {
     timeout: "20m", artifacts: artifact("14 days", [".vitest-prisma-cli.json"]),
@@ -185,7 +196,7 @@ const atomDomains = {
   CI_PIPELINE_SOURCE: sources,
   CI_COMMIT_REF_PROTECTED: ["true", "false", ""],
   HARVEY_RUN_JOB: ["", ...Object.values(selectors), "unknown"],
-  HARVEY_SCHEDULE_KIND: ["", "dependencies", "freshness", "heavy", "connected", "light", "macos-sandbox", "unknown"],
+  HARVEY_SCHEDULE_KIND: ["", "dependencies", "freshness", "heavy", "connected", "light", "macos-sandbox", "scored-monthly", "unknown"],
 };
 function compileCondition(expression) {
   if (typeof expression !== "string") fail("rule condition must be a string");
@@ -298,8 +309,8 @@ export function validateEffectivePipeline(config, scripts) {
       const defaultRef = vars.CI_COMMIT_BRANCH === defaultBranch;
       const selected = ["web", "api"].includes(source);
       const scheduled = source === "schedule";
-      // Only the six reviewed schedule kinds may run; every other schedule is inert.
-      const admitted = scheduled ? ["dependencies", "freshness", "heavy", "connected", "light", "macos-sandbox"].includes(scheduleKind) : (source === "merge_request_event" || defaultRef || selected);
+      // Only the seven reviewed schedule kinds may run; every other schedule is inert.
+      const admitted = scheduled ? ["dependencies", "freshness", "heavy", "connected", "light", "macos-sandbox", "scored-monthly"].includes(scheduleKind) : (source === "merge_request_event" || defaultRef || selected);
       const label = `${source}/${vars.CI_COMMIT_BRANCH}/${defaultBranch}/${protectedRef}/${selector}/${scheduleKind}/${path}`;
       const actualWorkflow = workflow(vars, path);
       if ((actualWorkflow.when !== "never") !== admitted || actualWorkflow.allowFailure) fail(`workflow first-match mismatch: ${label}`);
@@ -328,6 +339,10 @@ export function validateEffectivePipeline(config, scripts) {
         if (name === "heavy:render-fidelity" && scheduled && scheduleKind === "heavy" && defaultRef) expected = "on_success";
         // GitLab #1867: the real-framework journey cases ride the same nightly heavy schedule, on main only.
         if (name === "heavy:journey-runners" && scheduled && scheduleKind === "heavy" && defaultRef) expected = "on_success";
+        // GitLab #1673: the 52 s CPU test rides the same nightly heavy schedule, on main only.
+        if (name === "heavy:migration-contract-cpu" && scheduled && scheduleKind === "heavy" && defaultRef) expected = "on_success";
+        // GitLab #1455: the three monthly scored measurements have a schedule kind of their own, on main only.
+        if (scoredMonthly.has(name) && scheduled && scheduleKind === "scored-monthly" && defaultRef) expected = "on_success";
         // GitLab #887: the live-tier corpus gate has a schedule kind of its own, on main only.
         if (name === "heavy:connected" && scheduled && scheduleKind === "connected" && defaultRef) expected = "on_success";
         if (selectors[name] === selector && selected) {

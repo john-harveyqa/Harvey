@@ -446,6 +446,20 @@ coverage.baseline.json and two seeded controls; docs/design/coverage-ratchets.md
 weekly; manual:semantic-freshness, manual:osv-staleness and manual:site-smoke are dispatch-only workflows of the same
 names. deploy:production is retired: no runner carries harvey-production and the site is deployed by hand.
 The weekly HARVEY_SCHEDULE_KIND=light schedule runs light:verify.
+The monthly HARVEY_SCHEDULE_KIND=scored-monthly schedule (GitLab #1455) runs heavy:secbench, heavy:free-recall and
+heavy:genai-census on main: the three scored measurements whose GitHub workflows (secbench.yml, free-recall.yml,
+genai-census.yml) stopped executing with the suspension. Each runs through its own helper (ci/gitlab/run-secbench.sh,
+run-free-recall.sh, run-genai-census.sh), which fetches its public inputs with no credential, runs its gates through
+independent-gates.sh, asserts gate liveness, prints its log and keeps it for 90 days under .monthly-measurements/. The
+SecBench and free-recall helpers add a planted failure (a recall floor of 101 must exit 1; scoring a directory with no
+clone must exit 1); the census has none, because an unreachable pin needs a change to the pinned corpus. Each job also
+runs on demand (HARVEY_RUN_JOB=secbench, free-recall or genai-census) and never in a merge-request pipeline. The
+operator creates the schedule (for example cron "7 5 1 * *", the GitHub workflow's minute and hour); GitLab's
+pipeline-failure email to the schedule owner is the alert, since the GitHub tracking issue has no GitLab adapter. A green
+run of each shows GATES PASSED and a MEASURED gate-liveness row in its job log.
+heavy:migration-contract-cpu (GitLab #1673) runs ci/gitlab/validate-migration-cpu.test.mjs, the one 52 s CPU test of the
+migration-contract runner, on the nightly HARVEY_SCHEDULE_KIND=heavy schedule and on demand
+(HARVEY_RUN_JOB=migration-contract-cpu); the per-change migration-contract job no longer runs it.
 The weekly night HARVEY_SCHEDULE_KIND=macos-sandbox schedule runs macos:sandbox-tests (#2456) on the macOS
 ARM64 shell runner tagged harvey-macos-arm64. It runs every test file under src/ that imports a sandbox module or
 calls a sandbox gate (clientSandbox(), detectKnipSandbox(), detectClientSandbox(), SEATBELT, seatbeltProfile), which
