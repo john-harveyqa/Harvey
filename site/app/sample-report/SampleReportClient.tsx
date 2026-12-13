@@ -6,6 +6,7 @@ import SiteHeader from "../components/SiteHeader";
 import SiteFooter from "../components/SiteFooter";
 import { sampleMeta, sampleCounts, sampleModules, sampleSource } from "./sample-data";
 import { SUPPORT_EMAIL } from "../lib/constants";
+import { ClaimFootnotes, Paid } from "../components/ClaimMarks";
 
 const PILL = { ran: "ran", partial: "part", "requires-live-run": "notrun" } as const;
 
@@ -53,8 +54,9 @@ export default function SampleReportClient() {
             </span>
             <h1>A Harvey report, front to back.</h1>
             <p className="lede">
-              Every finding with where it is, why it matters, and how to fix it, across all ten modules, plus the
-              coverage ledger that tells you what we didn&apos;t check. This is the shape of what lands in your inbox.
+              Every finding with where it is, why it matters, and how to fix it
+              <Paid />, across all ten modules, plus the coverage ledger that tells you what we didn&apos;t check. This
+              is the shape of a paid report.
             </p>
             <div style={{ marginTop: "22px" }}>
               <span className="sample-banner">
@@ -80,7 +82,10 @@ export default function SampleReportClient() {
                   </div>
                 </div>
                 <div className="rc-verdict">
-                  <div className="lbl">Verdict</div>
+                  <div className="lbl">
+                    Verdict
+                    <Paid />
+                  </div>
                   <div className="grade" style={{ marginTop: "6px" }}>
                     {sampleMeta.verdict}
                   </div>
@@ -144,6 +149,7 @@ export default function SampleReportClient() {
             <h2>
               {sampleSource.findingsShown} of the run&apos;s {sampleSource.findingsInRun.toLocaleString("en-US")} findings,
               each with its fix.
+              <Paid />
             </h2>
             <p>
               A selection, grouped by module in module order, because the ten modules carry equal weight. The PDF
@@ -240,8 +246,10 @@ export default function SampleReportClient() {
             </span>
             <h2 style={{ marginTop: "16px" }}>Want this for your codebase?</h2>
             <p style={{ color: "var(--muted)", fontSize: "17px", maxWidth: "560px", margin: "14px auto 0" }}>
-              The free scan returns a real ten-module report on your source — same shape, your findings. Point us at your
-              repo and we&apos;ll send it within one business day.
+              The free scan returns a real report on your source: findings from every module source alone can run,
+              each with where it is and why it matters, and the coverage ledger for all ten. The fixes shown above come
+              with a paid report; the free report names dependency upgrades and works one finding through to its fix.
+              Point us at your repo and we&apos;ll send it within one business day.
             </p>
             <div className="hero-cta">
               <Link href="/#scan" className="btn btn-primary">
@@ -254,6 +262,8 @@ export default function SampleReportClient() {
             <p className="trust">Source-only, no credentials, yours to keep.</p>
           </div>
         </section>
+
+        <ClaimFootnotes paid />
       </main>
       <SiteFooter />
     </>

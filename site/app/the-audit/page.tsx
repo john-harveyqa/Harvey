@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import SiteHeader from "../components/SiteHeader";
 import SiteFooter from "../components/SiteFooter";
+import { ClaimFootnotes, PiiMark } from "../components/ClaimMarks";
 import { sampleModules } from "../sample-report/sample-data";
 import { STACK_STATUS_LABELS, SUPPORTED_STACKS, type StackStatus } from "../../../src/supported-stacks";
 
@@ -22,12 +23,13 @@ export const metadata: Metadata = {
   },
 };
 
-const MODULES: { n: string; h: string; p: string; tier: string }[] = [
+// `pii` puts the PII headline's dagger after `p`; `after` is the text that follows the mark.
+const MODULES: { n: string; h: string; p: string; pii?: boolean; after?: string; tier: string }[] = [
   {
     n: "M1",
     h: "Multi-tenant security & access control",
     p: "Who can read and write what. We review auth boundaries, Row-Level Security policy semantics (not just on/off), service-role key exposure, IDOR, over-fetching API routes, and cross-tenant isolation — the class of flaw that lets one user reach another's data. We also check for missing security headers, including ones your hosting config (Netlify, Vercel) is meant to set.",
-    tier: "Free (mechanical) → Connected (live RLS) → Full (semantic review)",
+    tier: "Free (mechanical) → Connected and Full (live RLS, semantic review)",
   },
   {
     n: "M2",
@@ -57,7 +59,7 @@ const MODULES: { n: string; h: string; p: string; tier: string }[] = [
     n: "M6",
     h: "Maintainability / simplification",
     p: "Hand-rolled code that has a safer, standard replacement. We flag reinvented auth, ad-hoc parsers, and fragile custom logic, then — on the paid tiers — name the specific library or pattern to replace it with.",
-    tier: "Free (indicators) → Full (named replacement)",
+    tier: "Free (indicators) → Connected and Full (named replacement)",
   },
   {
     n: "M7",
@@ -80,7 +82,9 @@ const MODULES: { n: string; h: string; p: string; tier: string }[] = [
   {
     n: "M10",
     h: "Data classification",
-    p: "Every column holding PII, PHI, or PCI data, and whether it's protected. Mapped from your schema for free, and verified against your live database on the connected tier.",
+    p: "Every column holding PII, PHI, or PCI data, and whether it's protected. Mapped from your schema for free, and verified against your live database on the connected tier",
+    pii: true,
+    after: ".",
     tier: "Free (schema) → Connected (live)",
   },
 ];
@@ -121,7 +125,7 @@ export default function TheAudit() {
             <h2>The ten modules.</h2>
             <p>
               No module is the headline. The deliverable is the true state of your codebase across all ten — one
-              readiness verdict. Each module runs at the tier its data allows; nothing runs at a shallower depth than
+              readiness report. Each module runs at the tier its data allows; nothing runs at a shallower depth than
               your engagement supports.
             </p>
           </div>
@@ -132,7 +136,11 @@ export default function TheAudit() {
                   <span className="n">{m.n}</span>
                   <h3>{m.h}</h3>
                   <div>
-                    <p>{m.p}</p>
+                    <p>
+                      {m.p}
+                      {m.pii && <PiiMark />}
+                      {m.after}
+                    </p>
                     <span className="tier">Runs at: {m.tier}</span>
                   </div>
                 </div>
@@ -280,6 +288,8 @@ export default function TheAudit() {
             <p className="trust">Source-only, no credentials, yours to keep.</p>
           </div>
         </section>
+
+        <ClaimFootnotes pii />
       </main>
       <SiteFooter />
     </>

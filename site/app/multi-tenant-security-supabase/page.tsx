@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import SiteHeader from "../components/SiteHeader";
 import SiteFooter from "../components/SiteFooter";
+import { ClaimFootnotes, Paid } from "../components/ClaimMarks";
 
 export const metadata: Metadata = {
   title: "Multi-tenant security in Supabase: how tenant data actually leaks",
@@ -158,7 +159,8 @@ CREATE POLICY "read" ON documents
                 </li>
               </ol>
               <p>
-                This cross-tenant test is exactly what Harvey&apos;s live pen-test automates: it stands up a copy of your
+                This cross-tenant test is exactly what Harvey&apos;s live pen-test
+                <Paid /> automates: it stands up a copy of your
                 stack, seeds two tenants, and runs the read-and-write matrix across your REST and GraphQL APIs and your
                 app&apos;s API routes (found from source on Next.js, or taken from an OpenAPI description you provide),
                 then probes the paths a matrix alone misses — anon-callable privileged functions, storage
@@ -198,6 +200,8 @@ CREATE POLICY "read" ON documents
             </div>
           </div>
         </section>
+
+        <ClaimFootnotes paid />
       </main>
       <SiteFooter />
     </>

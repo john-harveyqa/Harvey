@@ -244,6 +244,11 @@ table.cmp.stacks td:nth-child(2) { white-space: nowrap; width: 1%; }
 .cite-note { font-family: var(--mono); font-size: 12px; color: var(--faint); margin: 14px 0 0; }
 .cite-note a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
 
+/* ---- claim markers and their footnotes ---- */
+.claim-mark { font-size: .7em; line-height: 0; margin-left: 1px; color: var(--faint); font-weight: 600; }
+.claim-notes { padding-top: 28px; padding-bottom: 8px; }
+.claim-notes p { font-family: var(--mono); font-size: 12.5px; color: var(--faint); margin: 0 0 8px; max-width: 760px; }
+
 /* ---- pricing add-on ---- */
 .addons { display: flex; gap: 14px; align-items: flex-start; background: var(--surface); border: 1px dashed var(--line-strong); border-radius: 12px; padding: 18px 20px; margin-top: 22px; }
 .addon-tag { font-family: var(--mono); font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--accent); background: var(--accent-wash); padding: 4px 9px; border-radius: 6px; white-space: nowrap; margin-top: 2px; }

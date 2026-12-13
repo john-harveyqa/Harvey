@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import SiteHeader from "../components/SiteHeader";
 import SiteFooter from "../components/SiteFooter";
+import { ClaimFootnotes, Paid } from "../components/ClaimMarks";
 
 export const metadata: Metadata = {
   title: "Why do you keep fixing the same three files?",
@@ -113,7 +114,8 @@ export default function ReFixingPillar() {
                 This is the felt version of the entire code-health half of Harvey&apos;s audit in one pain: Hotspots
                 (M3) ranks files by churn × complexity, Duplication (M4) finds the copies a fix missed, Maintainability
                 (M6) flags the fragile hand-rolled code sitting in those same files, and Test quality (M8) runs mutation
-                testing — deliberately breaking your code — to report which of your tests would actually catch the
+                testing
+                <Paid /> — deliberately breaking your code — to report which of your tests would actually catch the
                 regression coming back.
               </p>
             </div>
@@ -134,6 +136,8 @@ export default function ReFixingPillar() {
             </div>
           </div>
         </section>
+
+        <ClaimFootnotes paid />
       </main>
       <SiteFooter />
     </>

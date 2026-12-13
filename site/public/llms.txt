@@ -2,7 +2,7 @@
 
 > Codebase QA for AI-generated apps — a senior quality leader in a box. (Also: AI-generated
 > code review, vibe-coded app audit.) Harvey runs a ten-module audit across security, tests,
-> performance, data, and maintainability, and returns one readiness verdict. It goes deepest
+> performance, data, and maintainability, and returns one readiness report. It goes deepest
 > on the stacks AI tools generate most: Supabase, Next.js, and Vite. Built for founders who
 > shipped fast (often with AI tools like Cursor, Claude, Lovable, Bolt, or v0) and have no QA
 > team.
@@ -12,7 +12,7 @@
 Harvey is a productized codebase audit for AI-generated apps — an independent review of the
 code your AI wrote. It is not a single-issue security scanner. It reviews the whole codebase
 the way a senior quality/QA leader would and hands the founder a plain-English readiness
-verdict. Security is one of ten equally weighted modules. All ten modules run on JavaScript
+report. Security is one of ten equally weighted modules. All ten modules run on JavaScript
 and TypeScript codebases, deepest on Supabase and Next.js. A codebase in another language
 still gets hotspot analysis, duplication checks and secret scanning, and every file,
 framework or query layer Harvey's own rules do not read is named in the report as not
@@ -28,13 +28,13 @@ nothing is silently omitted.
 ## The ten modules
 
 1. Multi-tenant security — cross-tenant isolation, Row-Level Security, auth boundaries.
-2. Live pen-test — a real attack on a stood-up copy of the stack (proves flaws, not flags).
+2. Live pen-test* — a real attack on a stood-up copy of the stack (proves flaws, not flags).
 3. Hotspot analysis — where code complexity and churn collide.
 4. Duplication — copy-pasted logic that drifts out of sync.
 5. Dead code — shipped but never run.
 6. Maintainability — hand-rolled code with a better replacement.
-7. Performance — N+1 queries, missing indexes, Core Web Vitals, scalability.
-8. Test quality — which tests cannot actually catch a bug (mutation-tested), and how well
+7. Performance — N+1 queries, missing indexes, Core Web Vitals*, scalability.
+8. Test quality — which tests cannot actually catch a bug (mutation-tested)*, and how well
    your existing end-to-end suites cover your user journeys (Journey Coverage).
 9. Server-to-client boundaries — server-to-client leaks, server-action auth. Every check
    runs on Next.js with Supabase. With another data layer three checks that read Supabase
@@ -151,3 +151,5 @@ users and no dedicated QA or security function.
 ## Contact
 
 Website: https://harvey-qa.com
+
+* Paid report only.
