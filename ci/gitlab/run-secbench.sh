@@ -20,7 +20,9 @@ if [ -z "${SECBENCH_REPO:-}" ] || [ -z "${SECBENCH_PIN:-}" ]; then
   exit 1
 fi
 printf 'Pin: %s @ %s\n' "$SECBENCH_REPO" "$SECBENCH_PIN"
-curl -sSfL "https://codeload.github.com/$SECBENCH_REPO/tar.gz/$SECBENCH_PIN" | tar -xz -C "$root/tarball"
+# Downloaded to a file first, so a failed fetch fails the job instead of handing tar a truncated stream.
+curl -sSfL -o "$root/secbench.tar.gz" "https://codeload.github.com/$SECBENCH_REPO/tar.gz/$SECBENCH_PIN"
+tar -xzf "$root/secbench.tar.gz" -C "$root/tarball"
 mv "$root/tarball/"*-"$SECBENCH_PIN" "$root/checkout"
 
 pnpm secbench-tree --dir "$root/checkout" --out "$root/work" --concurrency 12

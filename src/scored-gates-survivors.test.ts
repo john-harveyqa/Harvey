@@ -391,8 +391,11 @@ describe("the registries — every row says what it measures and where it runs (
   });
 
   it("names exactly the disclosed no-cadence gaps, the measured rows outside discovery and the stand-in tests", () => {
-    expect(SCORED_GATES.filter((g) => g.cadence.kind === "none").map((g) => g.id)).toEqual(["validate-secbench", "validate-free-recall", "validate-connected", "validate-semantic"]);
+    expect(SCORED_GATES.filter((g) => g.cadence.kind === "none").map((g) => g.id)).toEqual(["validate-connected", "validate-semantic"]);
     expect(MEASURED_OUTSIDE_DISCOVERY.map((g) => g.id)).toEqual(["genai-admission-census"]);
+    // GitLab #1455: the three monthly measurements run in their own GitLab jobs, not on a "no cadence" row.
+    const jobOf = (g: { cadence: { kind: string; job?: string } }) => (g.cadence.kind === "workflow" ? g.cadence.job : g.cadence.kind);
+    expect([...SCORED_GATES, ...MEASURED_OUTSIDE_DISCOVERY].filter((g) => ["validate-secbench", "validate-free-recall", "genai-admission-census"].includes(g.id)).map(jobOf)).toEqual(["heavy:secbench", "heavy:free-recall", "heavy:genai-census"]);
     expect(Object.fromEntries(NOT_SCORED.filter((n) => n.verificationTest).map((n) => [n.id, n.verificationTest]))).toEqual({
       "validate-m9-taxonomy-docs": "src/detectors/m9-taxonomy-docs.test.ts",
       "validate-memory": "src/memory-repository.test.ts",

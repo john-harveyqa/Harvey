@@ -380,7 +380,7 @@ describe("#1420 — a declared venue must start the way its row says", () => {
     const run = (args: string[]) => spawnSync(process.execPath, ["--import", "tsx", "src/cli/validate-scored-gates.ts", ...args], { encoding: "utf8" });
     const green = run([]);
     expect(green.status, green.stdout + green.stderr).toBe(0);
-    expect(green.stdout).toContain("ON DEMAND ONLY — 2 of 7 scored gates");
+    expect(green.stdout).toContain("ON DEMAND ONLY — 4 of 7 scored gates");
     const red = run(["--seed-dead-venue"]);
     expect(red.status).toBe(1);
     expect(red.stdout).toContain("validate-calibration: .gitlab-ci.yml job heavy:calibration-and-recall has rules that admit no pipeline");
