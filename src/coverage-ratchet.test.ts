@@ -397,6 +397,23 @@ describe("planUpdate: a baseline update never blesses a loss silently", () => {
     expect("refused" in refused && refused.refused).toContainEqual(expect.stringMatching(/^removed row light src\/b\.ts \(control-plane\): still tracked, no longer measured/));
   });
 
+  it("marks a control-plane file's new-uncovered notice, which update refuses while the baseline has no row for it", () => {
+    const base2 = structuredClone(baselineFrom(before, { "src/b.ts": "the gate itself" }));
+    delete base2.consumers.light!.files["src/b.ts"];
+    const uncovered = structuredClone(before);
+    uncovered.files["src/b.ts"]!.statements.covered = 0;
+    const refused = planUpdate(uncovered, base2, tracked, undefined, "test");
+    expect("refused" in refused && refused.refused).toContain("new uncovered production file src/b.ts (control-plane): 200 statements, none executed by light");
+  });
+
+  it("marks a control-plane row's stale notice, which update prints and never saves to the baseline", () => {
+    const base2 = baselineFrom(before, { "src/b.ts": "the gate itself" });
+    const gone = structuredClone(before);
+    delete gone.files["src/b.ts"];
+    const plan = planUpdate(gone, base2, tracked, undefined, "test");
+    expect(plan.findings.filter((f) => f.kind === "stale").map((f) => f.message)).toEqual(["baseline row src/b.ts (control-plane) is still tracked but no longer measured (reclassified); review the census change and update the baseline"]);
+  });
+
   it("still parses and validates the baseline as committed", () => {
     const committed = parseBaseline(readFileSync(new URL("../coverage.baseline.json", import.meta.url), "utf8"));
     expect(Array.isArray(committed.lastUpdate?.acceptedRegressions ?? [])).toBe(true);
