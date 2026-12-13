@@ -1,0 +1,64 @@
+# GitLab#2876 (3d): main's head always gets a ci run, and a red one turns this job red. After a merge the supervisor
+# reads main's ci push run; an update .github/workflows/dependabot-automerge.yml merges has no supervisor watching,
+# and its merge commit is pushed by the workflow token, for which GitHub starts no push run (GitHub's "Triggering a
+# workflow" reference: events the workflow token causes start no run, workflow_dispatch excepted). So, hourly:
+# - main's head has no ci run of event push or workflow_dispatch and is older than 15 minutes (a human merge's push
+#   run registers well within that): start one with workflow_dispatch, which also publishes main's test-dependency
+#   manifest, as a push run does (src/test-deps.ts publishReason);
+# - the newest such run concluded failure, timed_out or startup_failure: fail, naming it. GitHub mails a failed
+#   scheduled run to whoever last changed its cron line, and the failure stays on this workflow's run list until
+#   main is green again;
+# - otherwise print what it read and pass.
+# No checkout, no secret; the job's own token, on its one step, reads runs and commits and starts ci.yml. Its shape is
+# pinned by src/acceptance-workflow-contract.test.ts and its script by src/dependabot-automerge-workflow.test.ts.
+name: main-ci-watch
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: main-ci-watch
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  main-ci-watch:
+    name: main's head has a ci run, and it is not red
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: Read main's ci run, and start one when none exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          age=$(gh api "repos/$GITHUB_REPOSITORY/commits/$head" --jq '(now - (.commit.committer.date | fromdateiso8601)) | floor')
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&head_sha=$head&per_page=20" --jq '[.workflow_runs[] | select(.event == "push" or .event == "workflow_dispatch")] | if length == 0 then "none" else (.[0] | "\(.status) \(.conclusion // "none") \(.html_url)") end')
+          if [[ "$latest" == none ]]; then
+            if (( age < 900 )); then
+              echo "main's head $head is ${age}s old and has no ci run yet; its push run may still be registering, so the next hour reads it."
+              exit 0
+            fi
+            gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref main
+            echo "main's head $head had no ci run ${age}s after its commit; started one (workflow_dispatch)."
+            exit 0
+          fi
+          read -r status conclusion url <<<"$latest"
+          case "$conclusion" in
+            failure | timed_out | startup_failure)
+              echo "main's head $head is red: ci run $url ended $conclusion."
+              exit 1
+              ;;
+          esac
+          echo "main's head $head: ci run $url is $status, conclusion $conclusion."

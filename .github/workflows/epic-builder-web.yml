@@ -1,0 +1,75 @@
+# GitLab#2876 (3a): a real install, typecheck, test and build of epic-builder-web on every pull request that can
+# change what that app compiles. epic-builder-web is its own pnpm workspace root with its own lockfile, so no
+# other hosted job installs it: before this workflow, green checks on a pull request that changed only its
+# package.json and lockfile (Dependabot's, for one) were not evidence that the update builds.
+#
+# A required check that skips: the job always starts on a pull request and decides from the merge commit's own
+# diff inside its script, printing SKIPPED when no path below changed, as ci.yml's runtime-freshness does. No
+# `paths:` filter and no job-level `if:`: a workflow a path filter leaves out never reports, and a required check
+# that never reports blocks the merge. So a pull request that touches none of the paths is not blocked, and one
+# that does cannot merge while the build is red once the job's name is a required check of main.
+# The paths are the app, this file, the shared setup action, and the Harvey sources the app compiles: the app
+# imports src/epic-builder/ and src/trackers/, which import src/fs-walk.ts and src/secret-redact.ts.
+# src/dependabot-automerge-workflow.test.ts walks that import closure on every run and fails when it reaches a file
+# the list below leaves out, and runs this script against merge commits that do and do not touch the list. Those
+# sources import no package (the same test checks it), so a root dependency update does not reach the app.
+#
+# No secret and no token: the job reads nothing over GitHub's API. The app's own scripts run here through pnpm in
+# its own directory, where the root .pnpmfile.mjs launch guard does not apply (GitLab#1477); the job holds nothing
+# that guard protects. Its shape is pinned by src/acceptance-workflow-contract.test.ts.
+name: epic-builder-web
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: epic-builder-web-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  AS_NODE: env -u GITHUB_OUTPUT -u GITHUB_ENV -u GITHUB_PATH -u GITHUB_STATE -u GITHUB_STEP_SUMMARY ci/gitlab/run-unprivileged.sh
+
+jobs:
+  epic-builder-web:
+    name: epic-builder-web
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container:
+      image: node:24.19.0-bookworm
+      options: --init
+    steps:
+      # Depth 2: a pull request's checkout is its merge commit, whose first parent is the base it merges into.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: ./.github/actions/prepare
+      - name: Install, typecheck, test and build epic-builder-web
+        env:
+          NEXT_TELEMETRY_DISABLED: "1"
+        run: |
+          $AS_NODE bash -euo pipefail <<'HARVEY_CI_SCRIPT'
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            changed=$(git diff --name-only --no-renames HEAD^1 HEAD -- epic-builder-web src/epic-builder src/trackers src/fs-walk.ts src/secret-redact.ts .github/workflows/epic-builder-web.yml .github/actions/prepare/action.yml)
+            if [[ -z "$changed" ]]; then
+              echo "epic-builder-web: SKIPPED, not built: this change touches nothing the app compiles"
+              exit 0
+            fi
+            echo "epic-builder-web: building, changed: ${changed//$'\n'/, }"
+          else
+            echo "epic-builder-web: building, event: $GITHUB_EVENT_NAME"
+          fi
+          cd epic-builder-web
+          pnpm install --frozen-lockfile
+          pnpm run typecheck
+          pnpm test
+          pnpm run build
+          HARVEY_CI_SCRIPT

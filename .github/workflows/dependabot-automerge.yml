@@ -1,0 +1,113 @@
+# GitLab#2876 (3b): turn on GitHub auto-merge, with a merge commit, for a Dependabot pull request whose update is a
+# semver minor or patch, so it merges once main's required checks are green (operator ruling 2026-12-12: minor and
+# patch merge automatically, majors stay reviewed by hand). Nothing here merges at once: GitHub merges later, and
+# only when every required check of main has passed on the pull request's head.
+#
+# Left for review, with the reason printed: a major update, an update type the metadata does not name, any update
+# that moves ajv (its exact pin is tied to the SARIF receipt test, src/sarif.test.ts), a directory other than the
+# two .github/dependabot.yml scans, and an epic-builder-web update while main does not require the epic-builder-web
+# build (.github/workflows/epic-builder-web.yml): the step reads main's required checks before it turns anything on.
+# When a later push leaves a pull request outside that scope, auto-merge this workflow turned on is turned off again.
+#
+# Trigger: pull_request, not pull_request_target. A run Dependabot starts on pull_request gets a read-only token and
+# Dependabot's secrets only; the `permissions` key raises the token (GitHub's workflow syntax reference, "Permissions
+# for workflow runs triggered by Dependabot"), so pull_request_target, which runs with the base branch's write token
+# beside the pull request's data, is not needed, and Actions policy 28317 (pull_request_target for acceptance.yml)
+# needs no change. A pull request from a fork gets a read-only token whatever this file asks for.
+# Safety, each pinned by src/acceptance-workflow-contract.test.ts and the decision script by
+# src/dependabot-automerge-workflow.test.ts:
+# - both jobs run only when the pull request's author AND the run's actor are dependabot[bot], the head branch is in
+#   this repository and the base is the default branch;
+# - no job checks out or runs anything from the pull request; the only third-party action, dependabot/fetch-metadata,
+#   is pinned by full commit sha and runs in a job whose token can only read (it also refuses a pull request with a
+#   commit Dependabot did not make);
+# - the write token reaches one step, through its env, and that step runs only `gh`; no secret is named;
+# - event text (dependency names, the group, the URL) reaches the script only through env.
+# An automerged update's merge commit is pushed by the workflow token, and GitHub starts no workflow run for a push
+# that token makes, so main's ci push run does not start for it: .github/workflows/main-ci-watch.yml starts the run.
+name: dependabot-automerge
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions: {}
+
+concurrency:
+  group: dependabot-automerge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  metadata:
+    name: read the Dependabot update
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.actor == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      update-type: ${{ steps.metadata.outputs.update-type }}
+      dependency-names: ${{ steps.metadata.outputs.dependency-names }}
+      dependency-group: ${{ steps.metadata.outputs.dependency-group }}
+      directory: ${{ steps.metadata.outputs.directory }}
+    steps:
+      - id: metadata
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+
+  automerge:
+    name: auto-merge a minor or patch Dependabot update
+    needs: metadata
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.actor == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Turn on auto-merge for a minor or patch update, or leave it for review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          UPDATE_TYPE: ${{ needs.metadata.outputs.update-type }}
+          DEPENDENCY_NAMES: ${{ needs.metadata.outputs.dependency-names }}
+          DEPENDENCY_GROUP: ${{ needs.metadata.outputs.dependency-group }}
+          DIRECTORY: ${{ needs.metadata.outputs.directory }}
+        run: |
+          set -euo pipefail
+          printf 'update type: %s\ndependencies: %s\ngroup: %s\ndirectory: %s\n' "$UPDATE_TYPE" "$DEPENDENCY_NAMES" "$DEPENDENCY_GROUP" "$DIRECTORY"
+          leave() {
+            printf 'Left for review: %s\n' "$1"
+            enabled_by=$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest.enabledBy.login // ""')
+            if [[ "$enabled_by" == github-actions || "$enabled_by" == 'github-actions[bot]' ]]; then
+              gh pr merge --disable-auto "$PR_URL"
+              echo "Turned off the auto-merge an earlier run of this workflow turned on."
+            fi
+            exit 0
+          }
+          case "$UPDATE_TYPE" in
+            version-update:semver-minor | version-update:semver-patch) ;;
+            *) leave "the update type is '$UPDATE_TYPE'; only a semver minor or patch update merges automatically" ;;
+          esac
+          [[ -n "$DEPENDENCY_NAMES" ]] || leave "the metadata names no dependency"
+          [[ "$DEPENDENCY_GROUP" != ajv-sarif-validator-pin ]] || leave "the ajv group: its exact pin is tied to the SARIF receipt test"
+          IFS=',' read -ra names <<<"$DEPENDENCY_NAMES"
+          for name in "${names[@]}"; do
+            name="${name//[[:space:]]/}"
+            [[ "$name" != ajv ]] || leave "the update moves ajv: its exact pin is tied to the SARIF receipt test"
+          done
+          case "$DIRECTORY" in
+            /) ;;
+            /epic-builder-web)
+              required=$(gh api "repos/$GITHUB_REPOSITORY/branches/$BASE_REF" --jq '.protection.required_status_checks.contexts[]')
+              grep -Fxq epic-builder-web <<<"$required" || leave "an epic-builder-web update, and $BASE_REF does not require the epic-builder-web build"
+              ;;
+            *) leave "the directory '$DIRECTORY' is not one .github/dependabot.yml scans" ;;
+          esac
+          gh pr merge --auto --merge "$PR_URL"
+          echo "Auto-merge is on: GitHub merges this pull request with a merge commit once main's required checks pass."

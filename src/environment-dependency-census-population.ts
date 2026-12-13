@@ -21,7 +21,11 @@ const GITHUB_VENUES = [
   ".github/workflows/ci.yml",
   // GitLab #2852: the six jobs moved from .gitlab-ci.yml, each a reviewed workflow of its own.
   ".github/workflows/coverage-light.yml",
+  // GitLab#2876: Dependabot minor and patch automerge, the epic-builder-web build it waits on, and main's ci watch.
+  ".github/workflows/dependabot-automerge.yml",
+  ".github/workflows/epic-builder-web.yml",
   ".github/workflows/freshness.yml",
+  ".github/workflows/main-ci-watch.yml",
   ".github/workflows/osv-staleness.yml",
   ".github/workflows/semantic-freshness.yml",
   ".github/workflows/semgrep-fixture-drift.yml",
