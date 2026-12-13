@@ -421,3 +421,75 @@ describe("names that are each a suffix of the next are counted in proportion to 
     expect(sets, "entries put into maps").toBeLessThan(text.length);
   });
 });
+
+// The places the hidden-run index records for each third of a name are held to a total for the file (GitLab #2881, defect review
+// 89-R1-1, security review 89-S1-1). Two files near the 2 MB cap put tens of millions of places into the index without it.
+const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+const cycle = (phase: number, length: number): string => Array.from({ length }, (_, i) => LETTERS[(phase + i) % 26]).join("");
+// Names L...L_ID whose first two thirds are L repeated t times, and a thousand hidden values per letter that hold L a hundred and thirty times.
+const nestedRuns = (bytes: number): string => {
+  const lines: string[] = [];
+  let size = 0;
+  for (const letter of "BCDEFGHJKLMNOPRTUVWXYZ") {
+    if (size >= bytes) break;
+    for (let t = 2; 3 * t <= 200; t++) {
+      const line = `token = env(${letter.repeat(3 * t - 2)}_ID)`;
+      lines.push(line);
+      size += line.length + 1;
+    }
+    for (let r = 0; r < 1024 && size < bytes; r++) {
+      const line = `password = "${letter.toLowerCase().repeat(130)}Q${r.toString(36)}"`;
+      lines.push(line);
+      size += line.length + 1;
+    }
+  }
+  return lines.join("\n");
+};
+// A thousand hidden values that are stretches of one cycle of letters, and names that are stretches of the same cycle: every cyclic third of 2 to 66 characters is registered.
+const cyclicStretches = (): string => {
+  const lines = ["token = env(SENDGRID_API_KEY)"];
+  for (let k = 2; k <= 66; k++) for (let phase = 0; phase < 26; phase++) lines.push(`x = env(${cycle(phase, 3 * k).replace(/^(.)/, "$1_")})`);
+  for (let i = 0; i < 1000; i++) lines.push(`password = "${cycle(i % 26, 1700 + Math.floor(i / 26)).toLowerCase()}"`);
+  return lines.join("\n");
+};
+describe("the places the hidden-run index records are bounded for the file (GitLab #2881)", () => {
+  // Each place is a push into an array: counted, not timed. The code without the total pushes tens of millions.
+  const pushes = (run: () => void): number => {
+    const { push } = Array.prototype;
+    let count = 0;
+    Array.prototype.push = function (this: unknown[], ...items: unknown[]) {
+      count += items.length;
+      return push.apply(this, items);
+    };
+    try {
+      run();
+    } finally {
+      Array.prototype.push = push;
+    }
+    return count;
+  };
+  it.each([
+    ["nested thirds in a thousand hidden values per letter", () => nestedRuns(2_000_000)],
+    ["every cyclic third of 2 to 66 characters", cyclicStretches],
+  ] as const)("holds the entries put into arrays for %s near the number of lines", (_name, make) => {
+    const text = make();
+    const count = pushes(() => void redactedLines(text));
+    expect(count, `${count} entries pushed into arrays, for ${text.split("\n").length} lines`).toBeLessThan(3_000_000);
+  });
+  it("leaves a name hidden whose third did not fit, and shows it in a file where it fits", () => {
+    // A name whose first third is in one run of a file, with no two-edit copy of it: the code before the change shows it.
+    const trigger = "QWERTYUIOPAS_ZXCVBN_KEY";
+    const small = [
+      ...Array.from({ length: 20 }, (_, i) => `password = "zz${"x7q9".repeat(10 + i)}"`),
+      `password = "mm4qwertyuww8k"`,
+      `token = env(${trigger})`,
+    ].join("\n");
+    const at = small.split("\n").length - 1;
+    expect(before(small)![at], "the code before the change shows it").toContain("env(");
+    expect(redactedLines(small)![at], "it fits in a small file").toContain("env(");
+    // The same lines after enough nested runs to fill the index's total: the third is left over and the name stays hidden.
+    const flooded = [nestedRuns(2_000_000), ...small.split("\n")].join("\n");
+    const out = redactedLines(flooded)!;
+    expect(out[out.length - 1], "past the total the reference is hidden, not shown").not.toContain("env(");
+  });
+});

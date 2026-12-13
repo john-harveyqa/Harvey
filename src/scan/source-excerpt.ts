@@ -67,6 +67,7 @@ interface Hidden {
   verdicts?: Map<string, boolean>;
   index?: HiddenIndex | null;
   edits?: number;
+  handed?: number;
 }
 // Digits that stand in for a letter (leet) are read as that letter, in the name and in what was hidden alike.
 const LEET: Record<string, string> = { "0": "o", "1": "i", "3": "e", "4": "a", "5": "s" };
@@ -148,7 +149,10 @@ const PIECE_CHARS = 1_500_000;
 // With this few hidden runs, and names times the characters of the runs under DIRECT_WORK, each name is read against each run as overlapsName always did.
 const DIRECT_RUNS = 16;
 const DIRECT_WORK = 2_000_000;
-// What one file may spend on the places the index recorded: a run read for a name and a two-edit check each cost one. Past it a name stays hidden.
+// The numbers (runs and places) the index of one file may hold in all; a third that does not fit is left over, and the names that need it stay hidden.
+const POSITION_CAP = 1_500_000;
+// What one file may spend, past which a name stays hidden: the numbers of the lists handed to names (HANDED), and the two-edit checks made on them.
+const HANDED = 20_000_000;
 const EDIT_CHECKS = 5_000_000;
 const CODES = 65536;
 
@@ -255,10 +259,10 @@ interface HiddenIndex {
   hit: Uint8Array;
   // Per third, as [run, count, end, end, ...] entries: the end of at most ANCHORS + 1 of its occurrences in each run.
   spots: (number[] | undefined)[];
-  // A third that occurs in more than RUN_LIMIT runs.
+  // A third that occurs in more than RUN_LIMIT runs, or whose places the file's POSITION_CAP could not hold.
   over: Uint8Array;
-  // The runs each third occurs in.
-  runsHit: Int32Array;
+  // The numbers a third's list holds.
+  placed: Int32Array;
 }
 function indexHidden(hidden: Hidden, names: readonly string[]): HiddenIndex | null {
   const runs = [...new Set(hidden.runs)];
@@ -303,6 +307,8 @@ function indexHidden(hidden: Hidden, names: readonly string[]): HiddenIndex | nu
   const last = new Int32Array(patterns.length).fill(-1);
   const head = new Int32Array(patterns.length);
   const runsHit = new Int32Array(patterns.length);
+  const placed = new Int32Array(patterns.length);
+  let recorded = 0;
   const matcher = new Matcher(patterns);
   runs.forEach((run, at) =>
     matcher.scan(run, (id, end) => {
@@ -310,24 +316,34 @@ function indexHidden(hidden: Hidden, names: readonly string[]): HiddenIndex | nu
       if (isThird[id] !== 1 || over[id] === 1) return;
       const list = (spots[id] ??= []);
       if (last[id] !== at) {
-        if (runsHit[id]! >= RUN_LIMIT) {
+        if (runsHit[id]! >= RUN_LIMIT || recorded + 2 > POSITION_CAP) {
           over[id] = 1;
+          spots[id] = undefined;
           return;
         }
         runsHit[id] = runsHit[id]! + 1;
         last[id] = at;
         head[id] = list.length;
         list.push(at, 0);
+        recorded += 2;
+        placed[id] = placed[id]! + 2;
       }
       const place = head[id]!;
       if (list[place + 1]! <= ANCHORS) {
+        if (recorded + 1 > POSITION_CAP) {
+          over[id] = 1;
+          spots[id] = undefined;
+          return;
+        }
         list.push(end);
         list[place + 1] = list[place + 1]! + 1;
+        recorded++;
+        placed[id] = placed[id]! + 1;
       }
     }),
   );
   const lengths = [...new Set(runs.filter((run) => run.length >= 3 && run.length <= MAX_NAME).map((run) => run.length))].sort((a, b) => a - b);
-  return { runs, runSet: new Set(runs), lengths, pieces, hit, spots, over, runsHit };
+  return { runs, runSet: new Set(runs), lengths, pieces, hit, spots, over, placed };
 }
 const spelledByHidden = (key: string, hidden: Hidden, info: ContextInfo): boolean => {
   hidden.verdicts ??= new Map();
@@ -355,8 +371,8 @@ function spelled(key: string, hidden: Hidden, info: ContextInfo): boolean {
   if (mine.thirds.length === 0) return false;
   // The runs and places read for each name are charged to the file's EDIT_CHECKS, past which the name stays hidden.
   if (mine.thirds.some((id) => id >= 0 && index.over[id] === 1)) return true;
-  for (const id of mine.thirds) if (id >= 0) hidden.edits = (hidden.edits ?? 0) + index.runsHit[id]!;
-  if ((hidden.edits ?? 0) > EDIT_CHECKS) return true;
+  for (const id of mine.thirds) if (id >= 0) hidden.handed = (hidden.handed ?? 0) + index.placed[id]!;
+  if ((hidden.handed ?? 0) > HANDED) return true;
   // The places where a third of the name occurs, by run.
   const third = thirdOf(key);
   const byRun = new Map<number, { anchors: number; places: { start: number; part: string; ends: number[] }[] }>();
