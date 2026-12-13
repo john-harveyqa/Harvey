@@ -162,6 +162,10 @@ function installCalls(files: readonly string[]): Map<string, number> {
 
 // Why a row's calls read no tracked lockfile.
 const ROOT_INSTALL = ".";
+// GitLab#2876: workspace roots outside targets/ and the test fixtures, installed where they are. src/review-scope.ts
+// rates their pnpm-lock.yaml and package.json by the root's rules already (namedFile matches the file name anywhere
+// outside those two), so a row may read one with no INSTALLED_DIRECTORIES entry.
+const OWN_WORKSPACES: ReadonlySet<string> = new Set(["epic-builder-web"]);
 const RUN_TIME_TARGET = "installs or runs a checkout named at run time (a client's, a corpus target's or a benchmark's), in the client sandbox or a run copy, never a tracked directory of this repository unless an operator names one";
 const TEMPORARY = "a test that installs or runs a project it writes into a temporary directory, with no tracked lockfile copied in";
 const LOCKFILE_ONLY = "a test that writes a lockfile in a temporary project with `--package-lock-only` or `--lockfile-only`, which fetches and runs no package";
@@ -178,6 +182,8 @@ const REVIEWED: Readonly<Record<string, Row>> = {
   // The CI setup: corepack prepares pnpm, `yarn --version` and `command -v yarn` check the runner's yarn, and the root install.
   ".github/actions/prepare/action.yml": { calls: 4, reads: ROOT_INSTALL },
   ".github/workflows/ci.yml": { calls: 1, none: "`pnpm exec playwright install chromium` downloads Playwright's browser, not a lockfile's packages" },
+  // GitLab#2876: the frozen install of epic-builder-web, its own workspace root, in the job that builds it.
+  ".github/workflows/epic-builder-web.yml": { calls: 1, reads: "epic-builder-web" },
   // As the action above, per job, and `pnpm exec playwright install chromium`.
   ".gitlab-ci.yml": { calls: 14, reads: ROOT_INSTALL },
   "ci/gitlab/empty-store-install-falsifier.sh": { calls: 1, none: "a grep of an earlier install's log for its phase line; it installs nothing" },
@@ -252,7 +258,11 @@ function tableProblems(found: ReadonlyMap<string, number>, reviewed: Readonly<Re
   }
   for (const path of Object.keys(reviewed)) if (!found.has(path)) problems.push(`${path} has a reviewed row and no install call: remove the row`);
   const named = new Set(Object.values(reviewed).flatMap((row) => ("reads" in row ? [row.reads] : [])));
-  for (const dir of named) if (dir !== ROOT_INSTALL && !installed.has(dir)) problems.push(`a row reads ${dir}, which src/review-scope.ts does not list as installed, so a change to its lockfile is rated as a fixture's`);
+  for (const dir of named) {
+    if (OWN_WORKSPACES.has(dir)) {
+      if (!lockfileDirs.includes(dir)) problems.push(`a row reads the workspace ${dir}, and the tree holds no lockfile there`);
+    } else if (dir !== ROOT_INSTALL && !installed.has(dir)) problems.push(`a row reads ${dir}, which src/review-scope.ts does not list as installed, so a change to its lockfile is rated as a fixture's`);
+  }
   for (const dir of installed.keys()) {
     if (!named.has(dir)) problems.push(`src/review-scope.ts lists ${dir} as installed, and no row's install reads it`);
     const pattern = new RegExp(`^${dir.split("*").map((part) => part.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]+")}$`);
@@ -309,6 +319,13 @@ describe("the lockfiles Harvey's own tooling installs from (GitLab #2757)", () =
       expect.stringMatching(/^a row reads targets\/other, which src\/review-scope\.ts does not list as installed/),
       "src/review-scope.ts lists src/__fixtures__/zz/* as installed, and the tree holds no lockfile there",
     ]));
+  });
+
+  it("lets a row read epic-builder-web, a workspace the root rules rate, only while its lockfile is there, and no other unlisted directory (GitLab#2876)", () => {
+    const own: Record<string, Row> = { "ci.yml": { calls: 1, reads: "epic-builder-web" } };
+    expect(tableProblems(new Map([["ci.yml", 1]]), own, new Map(), ["epic-builder-web"])).toEqual([]);
+    expect(tableProblems(new Map([["ci.yml", 1]]), own, new Map(), [])).toEqual(["a row reads the workspace epic-builder-web, and the tree holds no lockfile there"]);
+    expect(tableProblems(new Map([["ci.yml", 1]]), { "ci.yml": { calls: 1, reads: "site" } }, new Map(), ["site"])).toEqual([expect.stringMatching(/^a row reads site, which src\/review-scope\.ts does not list as installed/)]);
   });
 
   it("accounts for every install call in the tree, and every installed directory src/review-scope.ts lists", () => {

@@ -3,11 +3,13 @@
 #
 # Rules with only a nearest Dependabot setting:
 #   - Majors gated on a dashboard approval: Dependabot has no dashboard. Majors open as their own
-#     grouped pull request, never in the minor/patch group; nothing automerges, so review is the gate.
+#     grouped pull request, never in the minor/patch group, and never merge automatically, so review is
+#     the gate (operator ruling 2026-12-10, GitLab#2727, kept by the 2026-12-12 ruling, GitLab#2876).
 #   - 0.x packages gated and grouped apart: groups cannot match on the current version, so a 0.x
 #     minor travels in the minor/patch group like any other minor.
 #   - ajv (exact pin tied to src/sarif.test.ts's receipt): its own group, first in order so no other
-#     group takes it; it opens, and must not merge unless the SARIF receipt test passes.
+#     group takes it; it opens, is never merged automatically, and must not merge unless the SARIF
+#     receipt test passes.
 #   - The bump range strategy for packages the root and site/ declare with different ranges:
 #     versioning-strategy "increase" edits the declared ranges for every package instead.
 #   - Never bump the packageManager field: Dependabot has no switch for it; the first update
@@ -15,7 +17,12 @@
 #   - Dependency dashboard, node/pnpm constraints, ignorePaths: no equivalent; only the two
 #     directories below are scanned. site/ is a member of the root pnpm workspace, so "/" covers it;
 #     epic-builder-web is its own workspace root with its own lockfile.
-# No automerge: Dependabot never merges on its own and no workflow here enables it.
+# Automerge, minor and patch only (operator ruling 2026-12-12, GitLab#2876): Dependabot merges nothing
+# itself. .github/workflows/dependabot-automerge.yml turns on GitHub auto-merge, with a merge commit, for
+# a pull request whose update is a semver minor or patch, so it merges once main's required checks pass.
+# It leaves for review every major, the ajv group, and an epic-builder-web update while main does not
+# require the epic-builder-web build (.github/workflows/epic-builder-web.yml). Schedule, cooldown and
+# groups are as ruled on GitLab#2727.
 version: 2
 updates:
   - package-ecosystem: "npm"

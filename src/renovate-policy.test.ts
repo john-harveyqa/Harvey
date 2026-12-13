@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
+import { readNamesSafe } from "./fs-walk.js";
 
 // GitLab #1382 — the Renovate policy must not drift from the toolchain pins it protects.
 //
@@ -17,7 +19,9 @@ const policy = JSON.parse(read(".gitlab/renovate.json")) as {
 
 // GitLab #2727 — the same policy opened on GitHub by Dependabot (.github/dependabot.yml). The checked rules are
 // the ones the issue names: grouped minor and patch updates, a seven-day cooldown at every semver level, majors
-// in a group of their own, no automerge. The rules with only a nearest Dependabot setting are listed in the config's header.
+// in a group of their own. The rules with only a nearest Dependabot setting are listed in the config's header.
+// GitLab#2876 (operator ruling 2026-12-12): minor and patch updates merge automatically through one reviewed
+// workflow; majors and the ajv group stay reviewed by hand.
 type DependabotUpdate = Record<string, unknown> & { "package-ecosystem": string; directories?: string[]; groups?: Record<string, unknown>; cooldown?: unknown };
 const dependabot = parseYaml(read(".github/dependabot.yml")) as { version?: number; updates: DependabotUpdate[] };
 
@@ -59,11 +63,23 @@ describe("Dependabot policy (GitLab #2727)", () => {
     expect(Object.keys(npm[0] ?? {}).sort()).toEqual(["commit-message", "cooldown", "directories", "groups", "open-pull-requests-limit", "package-ecosystem", "schedule", "versioning-strategy"]);
   });
 
-  it("never merges by itself: no automerge key and no workflow merging a pull request", () => {
+  // What the automerge script does is run in src/dependabot-automerge-workflow.test.ts; this holds the policy's shape.
+  it("merges minor and patch only, through one workflow, with a merge commit (GitLab#2876)", () => {
     expect(JSON.stringify(dependabot).toLowerCase()).not.toContain("automerge");
-    for (const file of ["ci.yml", "acceptance.yml", "acceptance-selftest.yml"]) {
-      expect(read(`.github/workflows/${file}`)).not.toMatch(/gh pr merge|--auto\b|automerge|auto-merge/i);
-    }
+    const merging = readNamesSafe(fileURLToPath(new URL("../.github/workflows", import.meta.url))).filter((f) => /gh pr merge|--auto\b|enablePullRequestAutoMerge/.test(read(`.github/workflows/${f}`)));
+    expect(merging).toEqual(["dependabot-automerge.yml"]);
+    const automerge = read(".github/workflows/dependabot-automerge.yml");
+    expect(automerge.match(/gh pr merge --auto[^\n]*/g)).toEqual(['gh pr merge --auto --merge --match-head-commit "$HEAD_SHA" "$PR_URL"']);
+    expect(automerge.match(/^\s*(version-update:[^)]*)\)/m)?.[1]?.split("|").map((t) => t.trim()).sort()).toEqual(["version-update:semver-minor", "version-update:semver-patch"]);
+    expect(automerge).toContain("ajv-sarif-validator-pin");
+    expect(Object.keys(npm[0]?.groups ?? {})).toContain("ajv-sarif-validator-pin");
+  });
+
+  it("says so in the config's header, where it once said nothing automerges", () => {
+    const header = read(".github/dependabot.yml").split("\nversion:")[0]!;
+    expect(header).not.toMatch(/No automerge|nothing automerges/i);
+    expect(header).toMatch(/Automerge, minor and patch only \(operator ruling 2026-12-12, GitLab#2876\)/);
+    expect(header).toContain(".github/workflows/dependabot-automerge.yml");
   });
 });
 
