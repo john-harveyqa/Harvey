@@ -394,8 +394,9 @@ describe("GitLab #1143: what the in-process producers open, measured on a plante
     expect(Object.keys(producers).filter((id) => MECHANICAL_DETECTORS.some((definition) => definition.id === id))).toHaveLength(MECHANICAL_DETECTORS.length);
   });
 
-  it("normalization opens only the admitted lockfile, through the context", async () => {
-    expect((await measured()).opened.normalization).toEqual(["package-lock.json"]);
+  // GitLab #2870: the review queue also reads the manifest beside the lockfile, to tell a declared dependency from a transitive one.
+  it("normalization opens only the admitted lockfile and the manifest beside it, through the context", async () => {
+    expect((await measured()).opened.normalization).toEqual(["package-lock.json", "package.json"]);
   });
 
   // GitLab #2115: the planted target has no .git, like a scan copy. productSourceInventoryForTarget

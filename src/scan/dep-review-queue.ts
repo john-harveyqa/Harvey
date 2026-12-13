@@ -701,6 +701,9 @@ type PnpmImporter = Record<string, Record<string, { version?: string } | string>
 
 function directPackages(instances: readonly AdvisoryInstance[], read: (path: string) => string | undefined): Set<string> {
   const direct = new Set<string>();
+  const readJson = (path: string): unknown => {
+    try { const text = read(path); return text === undefined ? undefined : JSON.parse(text); } catch { return undefined; }
+  };
   const parse = <T>(path: string, how: (text: string) => T): T | undefined => {
     try { const text = read(path); return text === undefined ? undefined : how(text); } catch { return undefined; }
   };
@@ -708,7 +711,7 @@ function directPackages(instances: readonly AdvisoryInstance[], read: (path: str
     const slash = instance.source.lastIndexOf("/");
     const dir = slash < 0 ? "" : instance.source.slice(0, slash + 1);
     const file = instance.source.slice(slash + 1);
-    const manifest = parse(`${dir}package.json`, (text) => JSON.parse(text) as Record<string, unknown>);
+    const manifest = readJson(`${dir}package.json`) as Record<string, unknown> | undefined;
     const declares = DIRECT_SECTIONS.some((section) => {
       const names = manifest?.[section];
       return typeof names === "object" && names !== null && Object.prototype.hasOwnProperty.call(names, instance.package);
@@ -717,7 +720,7 @@ function directPackages(instances: readonly AdvisoryInstance[], read: (path: str
     if (file === "package.json") { direct.add(instance.package); continue; }
     let resolved: string | undefined;
     if (file === "package-lock.json" || file === "npm-shrinkwrap.json") {
-      resolved = parse(instance.source, (text) => (JSON.parse(text) as { packages?: Record<string, { version?: string } | undefined> }).packages?.[`node_modules/${instance.package}`]?.version);
+      resolved = (readJson(instance.source) as { packages?: Record<string, { version?: string } | undefined> } | undefined)?.packages?.[`node_modules/${instance.package}`]?.version;
     } else if (file === "pnpm-lock.yaml") {
       const importer = parse(instance.source, (text) => (parseYaml(text) as { importers?: Record<string, PnpmImporter | undefined> }).importers?.["."]);
       for (const section of DIRECT_SECTIONS) {
