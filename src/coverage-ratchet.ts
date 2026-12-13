@@ -383,7 +383,7 @@ export function compareToBaseline(receipt: CoverageReceiptV1, baseline: Coverage
     const now = receipt.files[path];
     if (now) continue;
     fail("stale", isTracked(path) ? `baseline row ${path} is still tracked but no longer measured (reclassified); review the census change and update the baseline` : `baseline row ${path} names a source that no longer exists (deleted or renamed); update the baseline`, path);
-    if (isTracked(path) && old.statements.total > 0) fail("regression", `denominator shrink: ${path} carried ${old.statements.total} statements and left the measured set while still tracked`, path);
+    if (isTracked(path) && old.statements.total > 0) fail("regression", `denominator shrink: ${path}${path in baseline.controlPlane ? " (control-plane)" : ""} carried ${old.statements.total} statements and left the measured set while still tracked`, path);
   }
 
   for (const [path, now] of Object.entries(receipt.files)) {
@@ -402,8 +402,8 @@ export function compareToBaseline(receipt: CoverageReceiptV1, baseline: Coverage
       const o = old[metric];
       const n = now[metric];
       if (unchanged) {
-        if (n.total !== o.total) fail("regression", `denominator changed for unchanged source ${path} ${metric}: total ${o.total} -> ${n.total}`, path, metric);
-        else if (n.covered < o.covered) fail("regression", `threshold regression ${consumer} ${path} ${metric}: covered ${o.covered} -> ${n.covered} of ${n.total}`, path, metric);
+        if (n.total !== o.total) fail("regression", `denominator changed for unchanged source ${path}${strict ? " (control-plane)" : ""} ${metric}: total ${o.total} -> ${n.total}`, path, metric);
+        else if (n.covered < o.covered) fail("regression", `threshold regression ${consumer} ${path}${strict ? " (control-plane)" : ""} ${metric}: covered ${o.covered} -> ${n.covered} of ${n.total}`, path, metric);
         else if (n.covered > o.covered) improved(`${path} ${metric} improved ${o.covered} -> ${n.covered} of ${n.total}; update tightens the baseline row`, path, metric);
       } else if (strict) {
         if (uncovered(n) > uncovered(o)) fail("regression", `control-plane regression ${consumer} ${path} ${metric}: uncovered ${uncovered(o)} -> ${uncovered(n)} (covered ${o.covered}/${o.total} -> ${n.covered}/${n.total})`, path, metric);
@@ -454,7 +454,7 @@ interface Loss {
  * file rather than failing it, so this is what keeps `update` from writing such a loss into the
  * baseline unseen.
  */
-function losses(receipt: CoverageReceiptV1, base: BaselineConsumer, isTracked: (path: string) => boolean): Loss[] {
+function losses(receipt: CoverageReceiptV1, base: BaselineConsumer, controlPlane: Record<string, string>, isTracked: (path: string) => boolean): Loss[] {
   const consumer = receipt.consumer;
   const out: Loss[] = [];
   const lost = (o: Count, n: Count) => n.covered < o.covered || uncovered(n) > uncovered(o);
@@ -464,12 +464,13 @@ function losses(receipt: CoverageReceiptV1, base: BaselineConsumer, isTracked: (
   for (const [path, old] of Object.entries(base.files)) {
     const now = receipt.files[path];
     if (!now) {
-      if (isTracked(path)) out.push({ file: path, message: `removed row ${consumer} ${path}: still tracked, no longer measured (statements ${display(old.statements)})` });
+      if (isTracked(path)) out.push({ file: path, message: `removed row ${consumer} ${path}${path in controlPlane ? " (control-plane)" : ""}: still tracked, no longer measured (statements ${display(old.statements)})` });
       continue;
     }
-    const edited = old.blob === "" || old.blob !== now.blob ? " (edited source)" : "";
+    // A control-plane or unchanged-source loss is the stricter kind, so its label must never read as an edited file's.
+    const marker = ` (${[...(path in controlPlane ? ["control-plane"] : []), old.blob === "" || old.blob !== now.blob ? "edited source" : "unchanged source"].join(", ")})`;
     for (const metric of METRICS) {
-      if (lost(old[metric], now[metric])) out.push({ file: path, metric, message: `decrease ${consumer} ${path} ${metric}${edited}: ${counts(old[metric], now[metric])}` });
+      if (lost(old[metric], now[metric])) out.push({ file: path, metric, message: `decrease ${consumer} ${path} ${metric}${marker}: ${counts(old[metric], now[metric])}` });
     }
   }
   // The same rule `check` applies to a file the baseline has no row for. It is repeated here because
@@ -501,7 +502,7 @@ export function planUpdate(receipt: CoverageReceiptV1, baseline: CoverageBaselin
   // A first measurement has nothing to regress from, so its missing-row identity finding blocks nothing.
   const blocking = findings.filter((f) => f.failing && f.kind !== "stale" && !(f.kind === "identity" && !old));
   const named = (l: Loss) => findings.some((f) => f.failing && f.kind === "regression" && f.file === l.file && f.metric === l.metric);
-  const items = [...blocking.map((f) => f.message), ...(old ? losses(receipt, old, isTracked).filter((l) => !named(l)).map((l) => l.message) : [])];
+  const items = [...blocking.map((f) => f.message), ...(old ? losses(receipt, old, baseline.controlPlane, isTracked).filter((l) => !named(l)).map((l) => l.message) : [])];
   if (items.length > 0 && !accept) return { findings, refused: items };
   const tightened = findings.filter((f) => f.kind === "improved").map((f) => f.message);
   return {
