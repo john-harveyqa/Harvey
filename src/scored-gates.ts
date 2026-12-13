@@ -96,24 +96,6 @@
 // and a bare match would read that alarm as the scoring cadence it is explicitly NOT — a reason
 // retiring itself on the arrival of its own consolation prize.
 
-// REASON: validate-secbench has no cadence on the active forge — its monthly venue .github/workflows/secbench.yml stopped executing with the GitHub suspension, ci/gitlab/migration-map.json records it blocked with 0 replacement jobs, and .gitlab-ci.yml admits no schedule but the dependency one
-// KIND: empirical
-// PROVENANCE: MEASURED 2026-10-21 — `git grep -nE 'secbench' -- .gitlab-ci.yml ci/gitlab` matches only the migration-map row; the pinned input still answers (`curl` of codeload.github.com/cristianstaicu/SecBench.js/tar.gz/bc315621 returned HTTP 200, 3137860 bytes), so what is missing is a job and a cadence decision, not the input (#1455)
-// FALSIFIER: test -f .gitlab-ci.yml || exit 127; git grep -qE 'validate-secbench\.ts|validate:secbench' -- .gitlab-ci.yml 'ci/gitlab/*.sh'
-// TOUCHES: src/cli/validate-secbench.ts .gitlab-ci.yml ci/gitlab
-
-// REASON: validate-free-recall has no cadence on the active forge — its monthly venue .github/workflows/free-recall.yml stopped executing with the GitHub suspension, ci/gitlab/migration-map.json records it blocked with 0 replacement jobs, and .gitlab-ci.yml admits no schedule but the dependency one
-// KIND: empirical
-// PROVENANCE: MEASURED 2026-10-21 — `git grep -nE 'free-recall' -- .gitlab-ci.yml ci/gitlab` matches only the migration-map row; all five answer-keyed repos answer `git ls-remote` with no credential (5/5), so what is missing is a job and a cadence decision, not the input (#1455)
-// FALSIFIER: test -f .gitlab-ci.yml || exit 127; git grep -qE 'validate-free-recall\.ts|validate:free-recall' -- .gitlab-ci.yml 'ci/gitlab/*.sh'
-// TOUCHES: src/cli/validate-free-recall.ts .gitlab-ci.yml ci/gitlab
-
-// REASON: genai-admission-census has no cadence on the active forge — its monthly venue .github/workflows/genai-census.yml stopped executing with the GitHub suspension, ci/gitlab/migration-map.json records it blocked with 0 replacement jobs, and .gitlab-ci.yml admits no schedule but the dependency one
-// KIND: empirical
-// PROVENANCE: MEASURED 2026-10-21 — `git grep -nE 'genai' -- .gitlab-ci.yml ci/gitlab` matches only the migration-map row; `env GIT_TERMINAL_PROMPT=0 GIT_ASKPASS=/usr/bin/false SSH_AUTH_SOCK= tools/harvey-tsx src/cli/genai-admission-census.ts` exited 0 over all 18 repos with no credential — 16 public fetches, and the two private-mirror rows (flori-web, effective) are captured-history rows that fetch nothing — so the deploy key the GitHub workflow configured is not an input of the census (#1455)
-// FALSIFIER: test -f .gitlab-ci.yml || exit 127; git grep -q 'genai-admission-census' -- .gitlab-ci.yml 'ci/gitlab/*.sh'
-// TOUCHES: src/cli/genai-admission-census.ts .gitlab-ci.yml ci/gitlab
-
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -198,8 +180,9 @@ export const SCORED_GATES: readonly ScoredGate[] = [
     // read (#879). Measured 2026-07-28 on this machine: clone 3s, 594/600 lockfiles in 39s at
     // concurrency 12, osv 3.4s, score 5.5s. Cheap enough to run, too external to run per-PR — what
     // moves it is OSV's advisory database, which no diff in this repo touches. Its monthly venue was
-    // .github/workflows/secbench.yml; that no longer executes (reason in this file's header).
-    cadence: { kind: "none", issue: 1455 },
+    // .github/workflows/secbench.yml, which stopped executing with the GitHub suspension; heavy:secbench
+    // (GitLab #1455) is the GitLab venue, on demand and on the monthly scored-monthly schedule.
+    cadence: { kind: "workflow", file: ".gitlab-ci.yml", job: "heavy:secbench", when: "on demand — a Maintainer starts a web or API pipeline with HARVEY_RUN_JOB=secbench; the operator-created monthly HARVEY_SCHEDULE_KIND=scored-monthly schedule on main also starts it" },
   },
   {
     id: "validate-free-recall",
@@ -210,9 +193,9 @@ export const SCORED_GATES: readonly ScoredGate[] = [
     // the harness covers. MEASURED 2026-07-30 on the authoring machine: five clones in 12s, then
     // 60s to run quick-scan + detect-static over all five and score them. It is the only gate whose
     // answer keys were written by people outside this repo, so a miss here is evidence in a way a
-    // miss on our own fixtures is not. Its monthly venue was .github/workflows/free-recall.yml; that
-    // no longer executes (reason in this file's header).
-    cadence: { kind: "none", issue: 1455 },
+    // miss on our own fixtures is not. Its monthly venue was .github/workflows/free-recall.yml, which
+    // stopped executing with the GitHub suspension; heavy:free-recall (GitLab #1455) is the GitLab venue.
+    cadence: { kind: "workflow", file: ".gitlab-ci.yml", job: "heavy:free-recall", when: "on demand — a Maintainer starts a web or API pipeline with HARVEY_RUN_JOB=free-recall; the operator-created monthly HARVEY_SCHEDULE_KIND=scored-monthly schedule on main also starts it" },
   },
   {
     id: "validate-connected",
@@ -264,9 +247,9 @@ export const MEASURED_OUTSIDE_DISCOVERY: readonly ScoredGate[] = [
     id: "genai-admission-census",
     script: "genai-admission-census",
     measures: "POPULATION available to a commit-level self-admitted-GenAI comparison over the pinned corpus (#1600)",
-    // Its monthly venue was .github/workflows/genai-census.yml; that no longer executes (reason in
-    // this file's header).
-    cadence: { kind: "none", issue: 1455 },
+    // Its monthly venue was .github/workflows/genai-census.yml, which stopped executing with the GitHub
+    // suspension; heavy:genai-census (GitLab #1455) is the GitLab venue.
+    cadence: { kind: "workflow", file: ".gitlab-ci.yml", job: "heavy:genai-census", when: "on demand — a Maintainer starts a web or API pipeline with HARVEY_RUN_JOB=genai-census; the operator-created monthly HARVEY_SCHEDULE_KIND=scored-monthly schedule on main also starts it" },
   },
 ];
 

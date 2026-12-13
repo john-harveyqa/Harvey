@@ -35,6 +35,8 @@ const GITLAB_VENUES = [
   "ci/gitlab/bootstrap-runtime.sh",
   // #1872: the container's own memory figures, printed after light:site-build.
   "ci/gitlab/cgroup-memory-readout.sh",
+  // GitLab #1673: the CPU-progress runner the migration-contract tests share.
+  "ci/gitlab/cpu-bounded-runner.mjs",
   "ci/gitlab/deploy-production.sh",
   // #1873: daily Docker garbage collection inside the CI VMs.
   "ci/gitlab/docker-gc.sh",
@@ -63,12 +65,17 @@ const GITLAB_VENUES = [
   "ci/gitlab/push-time-gates.json",
   "ci/gitlab/replay-before-script.mjs",
   "ci/gitlab/run-connected-gate.sh",
+  // GitLab #1455: the three monthly scored measurements.
+  "ci/gitlab/run-free-recall.sh",
+  "ci/gitlab/run-genai-census.sh",
   "ci/gitlab/run-heavy-shard.sh",
   "ci/gitlab/run-macos-sandbox-tests.sh",
   "ci/gitlab/run-push-time-gates.sh",
   "ci/gitlab/run-scored-source-gates.sh",
+  "ci/gitlab/run-secbench.sh",
   "ci/gitlab/run-unprivileged.sh",
   "ci/gitlab/semantic-freshness-negative-control.sh",
+  "ci/gitlab/validate-migration-cpu.test.mjs",
   "ci/gitlab/validate-migration.mjs",
   "ci/gitlab/validate-migration.test.mjs",
 ];

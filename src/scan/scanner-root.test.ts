@@ -310,6 +310,12 @@ describe("the refusal reads a relative path where Semgrep would", () => {
       expect(scannerPathRefusal(["-j", "9", client.repo])).toContain("GitLab #2422");
       expect(scannerPathRefusal(["--metrics=off", scratch(), "--config=off"])).toContain("GitLab #2422"); // a flag that is not listed is still judged
       expect(scannerPathRefusal(["--config=" + client.repo])).toContain("GitLab #2422");
+      // GitLab #1455, 87-S3-1: --project-root names a directory Semgrep reads, so its value is judged like a path operand, in both spellings.
+      expect(scannerPathRefusal(["--project-root", client.repo, scratch()])).toContain("GitLab #2422");
+      expect(scannerPathRefusal(["--project-root=" + client.repo, scratch()])).toContain("GitLab #2422");
+      // validate-secbench's call (the package directory as project root and as target) stays allowed for a package under a temp directory.
+      const pkg = scratch();
+      expect(scannerPathRefusal(["--project-root", pkg, "--max-target-bytes", "0", "--json", "--quiet", pkg])).toBeUndefined();
     } finally {
       process.chdir(before);
     }
@@ -676,7 +682,8 @@ describe("every spawn of a scanner that starts git is reviewed and isolated (Git
 // `--config`'s path nor the array's last element is reported, because it looks the same as a value.
 const FLAG = /^-(?:-[A-Za-z][A-Za-z0-9-]*|[A-Za-z])$/;
 const ARGV_MARKERS = new Set(["--config", "--json", "--x-parmap", "--metrics=off"]);
-const PATH_OPTIONS = new Set(["--config"]);
+// --project-root names a directory Semgrep reads (GitLab #1455, 87-S3-1), so it is judged like --config.
+const PATH_OPTIONS = new Set(["--config", "--project-root"]);
 
 /** The value-taking options of every Semgrep argv array in `text`. */
 function valueTakingOptions(path: string, text: string): string[] {

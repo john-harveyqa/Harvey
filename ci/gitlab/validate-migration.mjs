@@ -270,6 +270,12 @@ const exactScripts = new Map([
     'tools/harvey-tsx src/cli/dry-run.ts --target targets/calibration --out "$CI_PROJECT_DIR/.dry-run-regen"',
     'tools/harvey-tsx src/cli/dry-run-drift.ts compare --committed dry-run --fresh "$CI_PROJECT_DIR/.dry-run-regen"',
   ]],
+  // GitLab #1673: the 52 s CPU test of the migration-contract runner, moved out of the per-change job.
+  ["heavy:migration-contract-cpu", ["node --test ci/gitlab/validate-migration-cpu.test.mjs"]],
+  // GitLab #1455: the three monthly scored measurements; each helper holds its gates, its planted failure and its liveness assert.
+  ["heavy:secbench", ["source ci/gitlab/install-mechanical-binaries.sh", "ci/gitlab/run-secbench.sh"]],
+  ["heavy:free-recall", ["source ci/gitlab/install-mechanical-binaries.sh", "ci/gitlab/run-free-recall.sh"]],
+  ["heavy:genai-census", ["ci/gitlab/run-genai-census.sh"]],
   ["heavy:prisma-cli-e2e", [
     "source ci/gitlab/install-docker-cli.sh",
     'HARVEY_PRISMA_CLI_E2E=1 pnpm exec vitest run src/pentest/prisma-v7-cli.test.ts --reporter=default --reporter=json --outputFile.json="$CI_PROJECT_DIR/.vitest-prisma-cli.json"',
@@ -375,6 +381,7 @@ function validate(config, map, sourceWorkflows) {
     { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "connected"', auto_cancel: { on_new_commit: "none" } },
     { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"', auto_cancel: { on_new_commit: "none" } },
     { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "macos-sandbox"', auto_cancel: { on_new_commit: "none" } },
+    { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "scored-monthly"', auto_cancel: { on_new_commit: "none" } },
     { if: '$CI_PIPELINE_SOURCE == "schedule"', when: "never" },
     { if: '$CI_PIPELINE_SOURCE == "api"', auto_cancel: { on_new_commit: "none" } },
     { if: '$CI_PIPELINE_SOURCE == "merge_request_event"' },
@@ -660,7 +667,7 @@ expectRejected("source-match consumer removed", config, map, sourceWorkflows, (c
 expectRejected("any schedule admitted", config, map, sourceWorkflows, (c) => { c.workflow.rules[0].if = '$CI_PIPELINE_SOURCE == "schedule"'; });
 // GitLab #1740: a scheduled or API pipeline waiting for the runner must survive the next push to main.
 expectRejected("schedule auto-cancel exemption removed", config, map, sourceWorkflows, (c) => { delete c.workflow.rules[3].auto_cancel; });
-expectRejected("api auto-cancel exemption removed", config, map, sourceWorkflows, (c) => { delete c.workflow.rules[7].auto_cancel; });
+expectRejected("api auto-cancel exemption removed", config, map, sourceWorkflows, (c) => { delete c.workflow.rules[8].auto_cancel; });
 expectRejected("scheduled pipeline runs the required gates", config, map, sourceWorkflows, (c) => { c[".automatic"].rules.shift(); });
 expectRejected("scheduled Renovate leaves the protected default branch", config, map, sourceWorkflows, (c) => { c["dependency:renovate"].rules[1].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "dependencies"'; });
 expectRejected("provider control disappears", config, map, sourceWorkflows, (_c, m) => { m.providerControls.pop(); });
@@ -688,6 +695,18 @@ expectRejected("connected schedule leaves the default branch", config, map, sour
 expectRejected("light schedule kind dropped from the workflow", config, map, sourceWorkflows, (c) => { c.workflow.rules.splice(4, 1); });
 // GitLab #2456: the macOS sandbox job runs only from its own schedule kind on main, never in a merge request, and skips nothing.
 expectRejected("macos-sandbox schedule kind dropped from the workflow", config, map, sourceWorkflows, (c) => { c.workflow.rules.splice(5, 1); });
+// GitLab #1455 and #1673: the monthly scored measurements run only from their own schedule kind on main, never in a merge request, and keep their gates; the CPU test rides the heavy schedule.
+expectRejected("scored-monthly schedule kind dropped from the workflow", config, map, sourceWorkflows, (c) => { c.workflow.rules.splice(6, 1); });
+for (const job of ["heavy:secbench", "heavy:free-recall", "heavy:genai-census"]) {
+  expectRejected(`${job} runs from any schedule kind`, config, map, sourceWorkflows, (c) => { c[job].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; });
+  expectRejected(`${job} runs on merge requests`, config, map, sourceWorkflows, (c) => { c[job].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); });
+  expectRejected(`${job} leaves the default branch on its schedule`, config, map, sourceWorkflows, (c) => { c[job].rules[1].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "scored-monthly"'; });
+  expectRejected(`${job} is allowed to fail`, config, map, sourceWorkflows, (c) => { c[job].allow_failure = true; });
+  expectRejected(`${job} stops running its helper`, config, map, sourceWorkflows, (c) => { c[job].script = [c[job].script[0].replace(/ci\/gitlab\/run-[a-z-]+\.sh\n/, "true\n")]; });
+}
+expectRejected("the CPU test no longer rides the heavy schedule", config, map, sourceWorkflows, (c) => { c["heavy:migration-contract-cpu"].rules.pop(); });
+expectRejected("the CPU test runs on merge requests", config, map, sourceWorkflows, (c) => { c["heavy:migration-contract-cpu"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); });
+expectRejected("the CPU test stops running", config, map, sourceWorkflows, (c) => { c["heavy:migration-contract-cpu"].script = [c["heavy:migration-contract-cpu"].script[0].replace("node --test ci/gitlab/validate-migration-cpu.test.mjs", "true")]; });
 expectRejected("macos sandbox tests run from any schedule kind", config, map, sourceWorkflows, (c) => { c["macos:sandbox-tests"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; });
 expectRejected("macos sandbox tests run on merge requests", config, map, sourceWorkflows, (c) => { c["macos:sandbox-tests"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); });
 expectRejected("macos sandbox tests stop running the checker", config, map, sourceWorkflows, (c) => { c["macos:sandbox-tests"].script = [macosInstallLine, "true"]; });

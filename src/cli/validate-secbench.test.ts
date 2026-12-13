@@ -57,9 +57,9 @@ function shim(script: string): string {
   return dir;
 }
 
-function run(shimDir: string, dir = corpus, cwd?: string, extraEnv: NodeJS.ProcessEnv = {}): Promise<{ code: number | null; out: string }> {
+function run(shimDir: string, dir = corpus, cwd?: string, extraEnv: NodeJS.ProcessEnv = {}, extraArgs: string[] = []): Promise<{ code: number | null; out: string }> {
   return new Promise((resolve) => {
-    const args = [CLI, "--dir", dir, "--osv-report", osvReport, "--lockfile-tree", lockTree];
+    const args = [CLI, "--dir", dir, "--osv-report", osvReport, "--lockfile-tree", lockTree, ...extraArgs];
     // From another working directory, tsx is started by path: pnpm would look for this workspace from there.
     const child = spawn(
       cwd ? join(process.cwd(), "node_modules", ".bin", "tsx") : "pnpm",
@@ -148,5 +148,70 @@ exit 0
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  }, 120000);
+});
+
+// GitLab #1455 (defect reviews 87-R1-1, 87-R2-1): a library-source scan that reads no file is not a measured miss. An entry whose
+// answer has an empty `paths.scanned` is left out of the denominator and disclosed; the run stops only when too many read nothing
+// (a mis-placed tree empties every entry). Fifteen entries (three per class) so one empty entry is under the 10% share.
+describe("the SecBench library-source pass discloses an entry whose scan read no file", () => {
+  const FIRST = SECBENCH_CLASSES[0]!;
+  // `emptyWhen` is a shell case pattern over the package directory (the last argument of the call); a matching call answers an empty list.
+  const answer = (emptyWhen: string) =>
+    `#!/bin/bash\nif [ "$1" = "--version" ]; then echo "1.164.0"; exit 0; fi\nfor a in "$@"; do :; done\ncase "$*" in *library-taint.yml*) case "$*" in *"--project-root $a --max-target-bytes 0 "*) ;; *) echo "stand-in: argv lacks --project-root <pkgDir> --max-target-bytes 0" >&2; exit 3;; esac; [ -f "$a/.semgrepignore" ] || { echo "stand-in: no .semgrepignore in the package" >&2; exit 3; };; esac\nscanned='["pkg/index.js"]'\ncase "$a" in ${emptyWhen}) scanned='[]';; esac\necho '{"version":"1.164.0","results":[],"errors":[],"paths":{"scanned":'"$scanned"',"skipped":[]}}'\nexit 0\n`;
+  let corpus14: string;
+  let libTree: string;
+  beforeAll(() => {
+    corpus14 = join(root, "corpus14");
+    libTree = join(root, "lib-source");
+    for (const cls of SECBENCH_CLASSES) {
+      for (const id of ["CVE-2020-0001", "CVE-2020-0002", "CVE-2020-0003"]) {
+        const slug = join(corpus14, cls, id);
+        mkdirSync(slug, { recursive: true });
+        writeFileSync(join(slug, "package.json"), JSON.stringify({ id, dependencies: { "some-pkg": "1.0.0" } }));
+        writeFileSync(join(slug, "exploit.js"), "require('some-pkg')('x');\n");
+        mkdirSync(join(libTree, cls, id, "node_modules", "some-pkg"), { recursive: true });
+      }
+    }
+  });
+  // The SCA table above also has an ALL row; only the library table's counts are the ones under test.
+  const libraryTable = (out: string) => out.slice(out.indexOf("Library-internal SOURCE pathway"));
+  const gate = (emptyWhen: string, receipt?: string) => {
+    const dir = shim(answer(emptyWhen));
+    return run(dir, corpus14, undefined, receipt ? { HARVEY_LIVENESS_RECEIPT: receipt } : {}, ["--library-source-tree", libTree]).finally(() => rmSync(dir, { recursive: true, force: true }));
+  };
+
+  it("one empty entry of fifteen exits 0, is named as NOT ASSESSED and is out of the denominator", async () => {
+    const { code, out } = await gate(`*"/${FIRST}/CVE-2020-0002/"*`);
+    expect(out).not.toContain("SCAN DID NOT RUN");
+    expect(out).toContain("1/15 entries NOT ASSESSED");
+    expect(out).toContain(`${FIRST}/CVE-2020-0002`);
+    // The ALL row counts the fourteen scanned entries, not fifteen.
+    expect(libraryTable(out)).toMatch(/── ALL ──\s+14\s/);
+    expect(code).toBe(0);
+  }, 120000);
+
+  it("CONTROL — every entry read a file: nothing is disclosed, the ALL row counts fifteen, exit 0", async () => {
+    const receipt = join(root, "liveness.receipt");
+    const { code, out } = await gate("__never__", receipt);
+    // The run reached its measuring phase: the gate-liveness receipt (#1509) is written after the library pass.
+    expect(readFileSync(receipt, "utf8")).toContain("gate=secbench-recall status=measured");
+    expect(out).not.toContain("NOT ASSESSED");
+    expect(libraryTable(out)).toMatch(/── ALL ──\s+15\s/);
+    expect(code).toBe(0);
+  }, 120000);
+
+  it("every entry empty exits 2 and prints no library recall table", async () => {
+    const { code, out } = await gate("*");
+    expect(out).toContain("SCAN DID NOT RUN");
+    expect(out).toContain("15 of 15 entries");
+    expect(out).not.toContain("Library-internal SOURCE pathway");
+    expect(code).toBe(2);
+  }, 120000);
+
+  it("three empty entries of fifteen (over the 10% share) exit 2", async () => {
+    const { code, out } = await gate(`*"/${FIRST}/CVE-2020-0002/"*|*"/${SECBENCH_CLASSES[1]}/CVE-2020-0002/"*|*"/${SECBENCH_CLASSES[2]}/CVE-2020-0002/"*`);
+    expect(out).toContain("3 of 15 entries");
+    expect(code).toBe(2);
   }, 120000);
 });

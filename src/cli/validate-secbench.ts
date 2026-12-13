@@ -16,7 +16,7 @@
 
 import "./sync-stdio.js";
 import { arg, assertKnownFlags } from "./args.js";
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import type { OsvScanResult } from "../scan/dependencies.js";
 import { fileURLToPath } from "node:url";
@@ -73,7 +73,7 @@ if (entries.length === 0 || missingClasses.length) {
 // --- Source-pattern (semgrep) pathway ---------------------------------------------------------
 // The full mechanical semgrep config (harvey-* custom rules + the registry security packs), the
 // same set runMechanicalScan runs. Read a precomputed JSON if given, else run it live.
-interface SemgrepJson { results?: { check_id?: string; path?: string }[] }
+interface SemgrepJson { results?: { check_id?: string; path?: string }[]; paths?: { scanned?: string[] } }
 
 // #1756 — a gate must never SCORE a scan that did not run. The two semgrep invocations in this file
 // carried the pre-#1664 swallow (`if (e.stdout.length > 0) out = e.stdout`), so a semgrep-core crash
@@ -206,17 +206,52 @@ if (libTree && existsSync(libTree)) {
   // to know WHICH rule, so a command-injection rule firing inside a ReDoS package is not counted as
   // ReDoS recall (#1275 — see LIB_RULE_FOR_CLASS for the 20 real entries this separates).
   const libHits = new Map<string, string[]>();
+  let attempted = 0;
+  const notAssessed: string[] = [];
   for (const e of entries) {
     if (!e.pkg) continue; // multi-dep entries have no single target-package source to scope to
     const pkgDir = join(libTree, e.cls, e.slug, "node_modules", ...e.pkg.split("/"));
     if (!existsSync(pkgDir)) continue;
+    attempted += 1;
+    // Semgrep's default ignore list (dist/, build/, vendor/, test/, *.min.js) and its 1 MB per-file cap would leave a package
+    // that ships its code only under dist/ or build/ unread (GitLab #1455, defect review 87-R2-1). An empty .semgrepignore at
+    // the package root, with the package as the project root, replaces that list; --max-target-bytes 0 lifts the size cap.
+    // Writing into the installed package is fine: the tree is a throwaway under the job's temp directory. Verified with
+    // Semgrep 1.173.0 on one synthetic package (dist/, *.min.js and a 1.3 MB file): 0 files read with the old flags, 2 with
+    // the ignore file and project root, 3 with the size cap lifted.
+    writeFileSync(join(pkgDir, ".semgrepignore"), "");
+    // Per-entry, so a crash here is arguably survivable, but swallowing it would score a crashed entry as a measured miss.
+    // Same refusal as the sweep above.
+    const json = semgrepOrDie(
+      ["--config", libRules, "--exclude", "node_modules", "--project-root", pkgDir, "--max-target-bytes", "0", "--json", "--quiet", pkgDir],
+      `the library-source pass over ${e.key}`,
+      128,
+    );
+    // Zero examined units is not a scored unit: an entry whose scan read no file is not assessed, and is left out of the
+    // denominator and disclosed below, never counted as a recall miss.
+    if ((json.paths?.scanned ?? []).length === 0) {
+      notAssessed.push(e.key);
+      continue;
+    }
     scannedKeys.add(e.key);
-    // Per-entry, so a crash here is arguably survivable — but `scannedKeys` has already counted this
-    // entry as SCANNED, so swallowing it would put a crashed entry in the recall denominator as a
-    // measured miss. Same refusal as the sweep above.
-    const json = semgrepOrDie(["--config", libRules, "--exclude", "node_modules", "--json", "--quiet", pkgDir], `the library-source pass over ${e.key}`, 128);
     const rules = [...new Set((json.results ?? []).map((r) => (r.check_id ?? "").split(".").pop() ?? "").filter(Boolean))];
     if (rules.length > 0) libHits.set(e.key, rules);
+  }
+  // A tree that is mis-placed (inside a git checkout whose .gitignore names node_modules/, 87-R1-1) empties EVERY entry. The
+  // share is 10%: the pinned corpus's dist-only packages were about 4% before the ignore list was replaced (24 to 26 of 588
+  // in the reviewer's count), and a mis-placed tree reads 100%, so 10% leaves headroom for the real ones and stops the rest.
+  const NOT_ASSESSED_LIMIT = 0.1;
+  if (notAssessed.length > 0) {
+    console.log(`\nLibrary-source pass: ${notAssessed.length}/${attempted} entries NOT ASSESSED (semgrep read no file under the installed package; left out of the denominator below, never scored as a miss):`);
+    for (const key of notAssessed) console.log(`  ${key} — no file read by semgrep after the default ignore list and size cap were lifted`);
+  }
+  if (attempted > 0 && (scannedKeys.size === 0 || notAssessed.length / attempted > NOT_ASSESSED_LIMIT)) {
+    console.error(
+      `✗ SCAN DID NOT RUN — the library-source pass read no file for ${notAssessed.length} of ${attempted} entries (limit ${NOT_ASSESSED_LIMIT * 100}%).\n` +
+        `  That is a mis-placed or empty --library-source-tree, not a corpus property. Build it outside any git checkout whose\n` +
+        `  ignore rules cover node_modules/, then re-run the gate.`,
+    );
+    process.exit(2);
   }
   const lib = scoreLibrarySource(entries, scannedKeys, libHits);
   console.log(`\nLibrary-internal SOURCE pathway (#946) — harvey-lib-* parameter-sourced taint over each entry's INSTALLED target-package source:`);

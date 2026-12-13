@@ -1,80 +1,16 @@
 import assert from "node:assert/strict";
-import { execFile, spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { performance } from "node:perf_hooks";
-import { clearInterval, setInterval } from "node:timers";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { parse, stringify } from "yaml";
+import { runCpuBounded } from "./cpu-bounded-runner.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const original = parse(readFileSync(join(root, ".gitlab-ci.yml"), "utf8"));
 const validator = join(root, "ci/gitlab/validate-migration.mjs");
-// GitLab #1635 and #1669: the validator is a CPU-bound child, so a wall-clock timeout measures host
-// load, not the validator. It is bounded by CPU progress instead: a child whose process group makes no
-// CPU progress for STALL_MS is hung. Total CPU is NOT a bound: inside the gitlab-light VM, host
-// contention is charged to the guest as CPU (steal reads 0), so the validator's ~13 s of CPU read as
-// ~123 s under host load (MEASURED 2026-10-31, 2026-10-31-sweep-1669-vm-measure.log), and a 120 s
-// CPU budget fired on healthy runs. A child that spins forever still makes CPU progress, so it is
-// caught by WALL_CEILING_MS instead: a backstop far above any healthy run (the slowest healthy run
-// observed took 241 s of wall time, in the VM under 80 host spinners), not a measure of speed.
-const STALL_MS = 30_000;
-const WALL_CEILING_MS = 1_200_000;
-const CPU_SAMPLE_MS = 250;
-/** Cumulative user+system CPU in ms of each live member of process group `pgid`. */
-async function groupCpuMs(pgid) {
-  const members = new Map();
-  if (process.platform === "linux") {
-    for (const entry of readdirSync("/proc")) {
-      if (!/^\d+$/.test(entry)) continue;
-      let stat;
-      try { stat = readFileSync(`/proc/${entry}/stat`, "utf8"); } catch (error) { if (error.code === "ENOENT" || error.code === "ESRCH") continue; throw error; }
-      // After the parenthesised name: state, ppid, pgrp, ..., then utime, stime, cutime, cstime (fields 11-14) in 100 Hz ticks.
-      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-      if (Number(fields[2]) !== pgid) continue;
-      members.set(Number(entry), fields.slice(11, 15).reduce((sum, ticks) => sum + Number(ticks), 0) * 10);
-    }
-    return members;
-  }
-  const stdout = await new Promise((done, fail) => execFile("ps", ["-Ao", "pid=,pgid=,time="], { encoding: "utf8", timeout: 5_000 }, (error, out) => (error ? fail(error) : done(out))));
-  for (const line of stdout.split("\n")) {
-    const match = /^\s*(\d+)\s+(\d+)\s+([\d:.]+)\s*$/.exec(line);
-    if (match === null || Number(match[2]) !== pgid) continue;
-    members.set(Number(match[1]), Math.round(match[3].split(":").reduce((total, part) => total * 60 + Number(part), 0) * 1000));
-  }
-  return members;
-}
-/** Runs a command in its own process group, bounded by CPU progress. `killed` names why it was stopped, else null. */
-function runCpuBounded(command, args, { cwd, stallMs = STALL_MS, wallCeilingMs = WALL_CEILING_MS, sampleMs = CPU_SAMPLE_MS }) {
-  return new Promise((resolvePromise, reject) => {
-    const child = spawn(command, args, { cwd, detached: true, stdio: ["ignore", "pipe", "pipe"] });
-    let stdout = ""; let stderr = ""; let killed = null; let totalCpuMs = 0; const started = performance.now(); let lastProgress = started; let sampling = false;
-    const last = new Map();
-    child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
-    child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
-    const stop = (reason) => { killed = reason; try { process.kill(-child.pid, "SIGKILL"); } catch { child.kill("SIGKILL"); } };
-    const sampler = setInterval(() => {
-      if (sampling || killed) return;
-      sampling = true;
-      groupCpuMs(child.pid).then((members) => {
-        let gained = 0;
-        for (const [pid, cpuMs] of members) { gained += Math.max(0, cpuMs - (last.get(pid) ?? 0)); last.set(pid, cpuMs); }
-        totalCpuMs += gained;
-        if (gained > 0) lastProgress = performance.now();
-        if (performance.now() - started > wallCeilingMs) stop("wall-ceiling");
-        else if (performance.now() - lastProgress > stallMs) stop("stall");
-      }).catch(reject).finally(() => { sampling = false; });
-    }, sampleMs);
-    child.once("error", (error) => { clearInterval(sampler); reject(error); });
-    child.once("close", (status, signal) => {
-      clearInterval(sampler);
-      try { process.kill(-child.pid, "SIGKILL"); } catch { /* group already gone */ }
-      resolvePromise({ status, signal, stdout, stderr, killed, cpuMs: totalCpuMs });
-    });
-  });
-}
 async function check(config) {
   const temporary = mkdtempSync(join(tmpdir(), "harvey-gitlab-cli-test-"));
   try {
@@ -98,8 +34,8 @@ function mutation(label, mutate, diagnostic) {
 test("real validator CLI accepts the reviewed pipeline and runs its existing controls", async () => {
   const result = await check(original);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /20 workflows \(5 translated, 5 partial, 10 blocked\)/);
-  assert.match(result.stdout, /199 configuration and 22 functional negative\/positive controls passed/);
+  assert.match(result.stdout, /20 workflows \(5 translated, 8 partial, 7 blocked\)/);
+  assert.match(result.stdout, /218 configuration and 22 functional negative\/positive controls passed/);
   assert.match(result.stdout, /[1-9][0-9]* effective event\/path scenarios checked/);
   // GitLab #1105: the no-op disclosure names every path-filtered job and says light:verify is not one.
   assert.match(result.stdout, /Path-filtered automatic jobs \(GitLab #1105\).*light:site-build \[.*light:runtime-freshness \[.*light:verify and every other automatic job run on every merge-request and default-branch pipeline/);
@@ -215,9 +151,9 @@ mutation("unknown inheritance target", (c) => { c["light:verify"].extends = ".mi
 mutation("any schedule admitted alongside freshness", (c) => { c.workflow.rules[1].if = '$CI_PIPELINE_SOURCE == "schedule"'; }, /workflow rules must exactly preserve/);
 // GitLab #1740: auto-cancel is read per source, so the effective-pipeline scenarios (not only the ordered rule list) must catch each of these.
 mutation("schedule pipelines lose the auto-cancel exemption (#1740)", (c) => { for (const rule of c.workflow.rules) if (rule.if?.includes('"schedule"')) delete rule.auto_cancel; }, /workflow rules must exactly preserve|auto-cancel/);
-mutation("api pipelines lose the auto-cancel exemption (#1740)", (c) => { delete c.workflow.rules[7].auto_cancel; }, /workflow rules must exactly preserve|auto-cancel/);
-mutation("api rule moved behind the default-branch rule (#1740)", (c) => { const [api] = c.workflow.rules.splice(7, 1); c.workflow.rules.splice(9, 0, api); }, /workflow rules must exactly preserve|auto-cancel/);
-mutation("merge-request pipelines stop auto-cancelling (#1740)", (c) => { c.workflow.rules[8].auto_cancel = { on_new_commit: "none" }; }, /workflow rules must exactly preserve|auto-cancel/);
+mutation("api pipelines lose the auto-cancel exemption (#1740)", (c) => { delete c.workflow.rules[8].auto_cancel; }, /workflow rules must exactly preserve|auto-cancel/);
+mutation("api rule moved behind the default-branch rule (#1740)", (c) => { const [api] = c.workflow.rules.splice(8, 1); c.workflow.rules.splice(10, 0, api); }, /workflow rules must exactly preserve|auto-cancel/);
+mutation("merge-request pipelines stop auto-cancelling (#1740)", (c) => { c.workflow.rules[9].auto_cancel = { on_new_commit: "none" }; }, /workflow rules must exactly preserve|auto-cancel/);
 mutation("auto-cancel weakened to interruptible-only (#1740)", (c) => { c.workflow.rules[0].auto_cancel = { on_new_commit: "interruptible" }; }, /workflow rules must exactly preserve|auto-cancel/);
 mutation("runtime table gate calls its 127-signalling CLI through pnpm", (c) => { c["light:runtime-freshness"].script = [c["light:runtime-freshness"].script[0].replace("tools/harvey-tsx src/cli/runtime-feed-staleness.ts", "pnpm runtime-feed-staleness")]; }, /light:runtime-freshness invokes runtime-feed-staleness through pnpm/);
 mutation("runtime table gate loses its table path", (c) => { c["light:runtime-freshness"].rules[0].changes.shift(); }, /light:runtime-freshness change domains/);
@@ -240,6 +176,11 @@ mutation("connected schedule leaves the default branch (#887)", (c) => { c["heav
 // GitLab #1613: the weekly full light suite. Each mutation removes or widens the one rule that makes light:verify run on the light kind.
 mutation("light schedule kind dropped from the workflow (#1613)", (c) => { c.workflow.rules.splice(4, 1); }, /workflow rules must exactly preserve/);
 mutation("macos-sandbox schedule kind dropped from the workflow (#2456)", (c) => { c.workflow.rules.splice(5, 1); }, /workflow rules must exactly preserve/);
+// GitLab #1455 and #1673: the monthly scored measurements have their own schedule kind, and the 52 s CPU test rides the heavy schedule. The validator's own controls cover every job; these pin the three that matter through its CLI.
+mutation("scored-monthly schedule kind dropped from the workflow (#1455)", (c) => { c.workflow.rules.splice(6, 1); }, /workflow rules must exactly preserve/);
+mutation("secbench runs from any schedule kind (#1455)", (c) => { c["heavy:secbench"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; }, /heavy:secbench first-match/);
+mutation("free recall stops running its helper (#1455)", (c) => { c["heavy:free-recall"].script = [c["heavy:free-recall"].script[0].replace("ci/gitlab/run-free-recall.sh\n", "true\n")]; }, /heavy:free-recall\.script/);
+mutation("the CPU test stops riding the heavy schedule (#1673)", (c) => { c["heavy:migration-contract-cpu"].rules.pop(); }, /heavy:migration-contract-cpu first-match/);
 mutation("macos sandbox tests run from any schedule kind (#2456)", (c) => { c["macos:sandbox-tests"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; }, /macos:sandbox-tests/);
 mutation("macos sandbox tests run on merge requests (#2456)", (c) => { c["macos:sandbox-tests"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); }, /macos:sandbox-tests/);
 mutation("macos sandbox tests allowed to fail (#2456)", (c) => { c["macos:sandbox-tests"].allow_failure = true; }, /macos:sandbox-tests/);
@@ -432,9 +373,10 @@ test("CPU-bounded runner lets a child that is slow but still computing finish", 
   assert.equal(result.status, 0);
   assert.match(result.stdout, /done/);
 });
-// The two tests below pass `cpuBudgetMs`, the option the pre-#1669 runner honoured as a total-CPU kill.
-// The current runner ignores it on purpose: that is what makes each test go red when the old design is
-// restored, instead of passing because its child burns less than the old default of 120 s.
+// This test and the 52 s one in ci/gitlab/validate-migration-cpu.test.mjs (heavy:migration-contract-cpu, GitLab #1673)
+// pass `cpuBudgetMs`, the option the pre-#1669 runner honoured as a total-CPU kill. The current runner ignores it on
+// purpose: that is what makes each test go red when the old design is restored, instead of passing because its child
+// burns less than the old default of 120 s.
 test("CPU-bounded runner does not treat total CPU as a bound (#1669)", async () => {
   // About 3 s of CPU against a 1 s budget: total CPU alone must never stop a child that keeps making
   // progress, since a VM guest over-reports CPU.
@@ -442,14 +384,4 @@ test("CPU-bounded runner does not treat total CPU as a bound (#1669)", async () 
   assert.equal(result.killed, null);
   assert.equal(result.status, 0);
   assert.ok(result.cpuMs >= 2000, `expected the child's CPU to be counted, got ${result.cpuMs} ms`);
-});
-test("CPU-bounded runner lets work finish at 4x the validator's measured quiet-host CPU (#1669)", async () => {
-  // MEASURED 2026-10-31 in the gitlab-light VM with the host as it was: 12 to 15 s of validator CPU.
-  // 4x the 13 s midpoint is 52 s of CPU against a budget of 13 s, the figure the old runner would have
-  // enforced at the measured CPU. Slow-but-progressing work must pass, since the gitlab-light VM
-  // reports host contention as guest CPU (about 10x under host load).
-  const result = await runCpuBounded(process.execPath, ["-e", "const end = process.cpuUsage().user + 52_000_000; while (process.cpuUsage().user < end); console.log('done')"], { cwd: root, stallMs: 5_000, cpuBudgetMs: 13_000 });
-  assert.equal(result.killed, null);
-  assert.equal(result.status, 0);
-  assert.ok(result.cpuMs >= 50_000, `expected about 52 s of CPU, got ${result.cpuMs} ms`);
 });
