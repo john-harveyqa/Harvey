@@ -1,0 +1,92 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Audit summary for investors and acquirers</title><style>
+  :root{--ink:#0f172a;--muted:#64748b;--line:#e5e7eb}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;color:var(--ink);font-size:10.5px;line-height:1.4}
+  .cover-band{height:6px;background:linear-gradient(90deg,#0f172a,#2563eb)}
+  .page{padding:26px 44px}
+  h1{font-size:21px;margin:0 0 2px}
+  h2{font-size:12.5px;margin:14px 0 6px;padding-bottom:3px;border-bottom:2px solid var(--ink)}
+  .sub{color:var(--muted);font-size:11px}
+  .conf{display:inline-block;margin-top:6px;font-size:9px;letter-spacing:2px;color:#b3261e;border:1px solid #b3261e;border-radius:3px;padding:1px 7px;font-weight:700}
+  .headline{background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:8px 12px;margin-top:10px;font-size:11px}
+  .headline b{color:#15803d}
+  .note{color:var(--muted);margin:4px 0}
+  .stats{display:flex;gap:10px;margin-top:8px}
+  .stat{flex:1;border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+  .stat .n{font-size:20px;font-weight:800;line-height:1.1}
+  table{width:100%;border-collapse:collapse}
+  th,td{text-align:left;padding:4px 6px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{background:#f8fafc;color:var(--muted);font-size:9px;text-transform:uppercase;letter-spacing:.4px}
+  tr{page-break-inside:avoid}
+  .b{font-weight:800;white-space:nowrap}
+  .id{font-family:ui-monospace,Menlo,monospace;font-size:9px;overflow-wrap:anywhere}
+  .gap{border-left:3px solid #f59e0b;background:#fffbeb;padding:5px 9px;margin:5px 0;overflow-wrap:anywhere;page-break-inside:avoid}
+  .terms{font-size:9px;color:#334155}
+  .terms p{margin:4px 0;white-space:pre-wrap}
+  [data-figure]{font-weight:800}</style></head><body>
+  <div class="cover-band"></div>
+  <div class="page">
+    <h1>Audit summary for investors and acquirers</h1>
+    <div class="sub">Harvey calibration app (sample) · 2026-11-11 · targets/calibration at content:9fa95c375e57 · Prepared by Harvey (harvey-qa.com)</div>
+    
+    <div class="gap" data-sample-notice>Sample. This summary is generated from Harvey's public sample report, a source-only run against a synthetic application that Harvey wrote with defects planted on purpose. A client's summary is produced for a Full engagement only, which also runs the connected and live parts that this sample run did not.</div>
+    <div class="note">This summary is drawn from the full audit report of the same engagement and adds nothing to it. Every number below is a count of entries in that report, and the identifiers beside a number are the entries to look up there. The audit covers ten areas of codebase health, each reported below on the same footing.</div>
+
+    <section data-summary="headline">
+      <div class="headline" style="background:#fef2f2;border-color:#fecaca">
+    <b style="color:#b3261e">Partial audit — 3/10 modules fully assessed.</b>
+    Not fully run: M1 (partial), M2 (requires-live-run), M5 (partial), M6 (partial), M7 (partial), M8 (partial), M10 (partial). See Module coverage below for reasons.</div>
+      <div class="stats">
+        <div class="stat"><div class="n"><span data-figure="actionable">14</span></div>findings to act on: High <span data-figure="severity:High">4</span>, Medium <span data-figure="severity:Medium">3</span>, Low <span data-figure="severity:Low">3</span>, Perf <span data-figure="severity:Perf">2</span>, Info <span data-figure="severity:Info">1</span>, Watch <span data-figure="severity:Watch">1</span>.</div>
+        <div class="stat"><div class="n"><span data-figure="modules:fully">3</span> of 10</div>modules fully examined; <span data-figure="modules:partly">6</span> partly examined; <span data-figure="modules:not">1</span> not examined.</div>
+        <div class="stat"><div class="n"><span data-figure="total">16</span></div>rows the full report accounts for: Confirmed defects <span data-figure="population:confirmed">2</span>, Current health findings <span data-figure="population:actionable">12</span>, Data inventory <span data-figure="population:inventory">2</span>.</div>
+      </div>
+    </section>
+
+    <section data-summary="modules"><h2>The ten modules</h2>
+      <table><tr><th>Module</th><th>What it looks at</th><th>How far it ran</th><th>What was found</th></tr>
+      <tr data-module="M1" data-module-status="partly"><td class="b">M1</td><td><b>Multi-tenant security</b><br>Whether one customer's data can be reached by another customer: access rules, sign-in checks and the handling of secrets.</td>
+      <td><b>Partly examined</b><br>Examined: <span data-examined>973 application source files</span></td><td data-module-found><span data-figure="module:M1">2</span> in the full report: Confirmed defects <span data-figure="module:M1:confirmed">2</span> (High <span data-figure="module:M1:confirmed:High">2</span>). Look up <span class="id">SB-RLS-POLICY-public.documents.documents_select_all</span>, <span class="id">AUTH-unscoped-write-pages-api-profile-update-js</span>.</td></tr>
+<tr data-module="M2" data-module-status="not"><td class="b">M2</td><td><b>Local pen-test (dynamic)</b><br>A live test against a running copy of the application that tries to cross from one customer's account into another's.</td>
+      <td><b>Not examined</b></td><td data-module-found><span data-figure="module:M2">0</span> findings recorded. This is not a clean result: the module was not fully examined, for the reason given below.</td></tr>
+<tr data-module="M3" data-module-status="fully"><td class="b">M3</td><td><b>Hotspot analysis</b><br>Which files change most often and are hardest to change safely, and where knowledge of the code sits with one person.</td>
+      <td><b>Fully examined</b><br>Examined: <span data-examined>6 ranked source files</span></td><td data-module-found><span data-figure="module:M3">1</span> in the full report: Current health findings <span data-figure="module:M3:actionable">1</span> (Watch <span data-figure="module:M3:actionable:Watch">1</span>). Look up <span class="id">M3-TRUCKFACTOR-targets/calibration/src/owasp-react/prop-spread-rest-shadow-block-scoped.tsx</span>.</td></tr>
+<tr data-module="M4" data-module-status="fully"><td class="b">M4</td><td><b>Duplication</b><br>Code that exists as more than one copy, so that a fix made in one copy can miss the others.</td>
+      <td><b>Fully examined</b><br>Examined: <span data-examined>19319 source lines compared by jscpd</span></td><td data-module-found><span data-figure="module:M4">2</span> in the full report: Current health findings <span data-figure="module:M4:actionable">2</span> (Medium <span data-figure="module:M4:actionable:Medium">1</span>, Low <span data-figure="module:M4:actionable:Low">1</span>). Look up <span class="id">M4-01</span>, <span class="id">M4-02</span>.</td></tr>
+<tr data-module="M5" data-module-status="partly"><td class="b">M5</td><td><b>Slop / dead code</b><br>Code and dependencies that are no longer used by anything.</td>
+      <td><b>Partly examined</b><br>Examined: <span data-examined>1 workspace scopes analysed by knip</span></td><td data-module-found><span data-figure="module:M5">2</span> in the full report: Current health findings <span data-figure="module:M5:actionable">2</span> (Low <span data-figure="module:M5:actionable:Low">2</span>). Look up <span class="id">M5-01</span>, <span class="id">M5-09</span>.</td></tr>
+<tr data-module="M6" data-module-status="partly"><td class="b">M6</td><td><b>Simplification / maintainability</b><br>Places where the code rebuilds something a standard, maintained component already provides.</td>
+      <td><b>Partly examined</b><br>Examined: <span data-examined>973 product source files</span></td><td data-module-found><span data-figure="module:M6">1</span> in the full report: Current health findings <span data-figure="module:M6:actionable">1</span> (Info <span data-figure="module:M6:actionable:Info">1</span>). Look up <span class="id">M6IND-01</span>.</td></tr>
+<tr data-module="M7" data-module-status="partly"><td class="b">M7</td><td><b>Performance</b><br>Code and database patterns that slow the application down as its data and traffic grow.</td>
+      <td><b>Partly examined</b><br>Examined: <span data-examined>973 product source files</span></td><td data-module-found><span data-figure="module:M7">2</span> in the full report: Current health findings <span data-figure="module:M7:actionable">2</span> (Perf <span data-figure="module:M7:actionable:Perf">2</span>). Look up <span class="id">M7C-02</span>, <span class="id">M7C-06</span>.</td></tr>
+<tr data-module="M8" data-module-status="partly"><td class="b">M8</td><td><b>Test quality</b><br>Whether the automated tests would notice if the code they cover stopped working.</td>
+      <td><b>Partly examined</b><br>Examined: <span data-examined>993 source files (test-intent tier, tests included)</span></td><td data-module-found><span data-figure="module:M8">2</span> in the full report: Current health findings <span data-figure="module:M8:actionable">2</span> (Medium <span data-figure="module:M8:actionable:Medium">2</span>). Look up <span class="id">TESTINT-01</span>, <span class="id">TESTINT-02</span>.</td></tr>
+<tr data-module="M9" data-module-status="fully"><td class="b">M9</td><td><b>App Router boundary/rendering</b><br>Whether server-only data and logic stay on the server in the web framework's page structure.</td>
+      <td><b>Fully examined</b><br>Examined: <span data-examined>973 product source files</span></td><td data-module-found><span data-figure="module:M9">2</span> in the full report: Current health findings <span data-figure="module:M9:actionable">2</span> (High <span data-figure="module:M9:actionable:High">2</span>). Look up <span class="id">M9-07</span>, <span class="id">M9-33</span>.</td></tr>
+<tr data-module="M10" data-module-status="partly"><td class="b">M10</td><td><b>Data classification (PII/PHI/PCI)</b><br>What personal, health and payment data the application stores, and where it is held.</td>
+      <td><b>Partly examined</b><br>Examined: <span data-examined>223 database columns (parsed from schema DDL)</span></td><td data-module-found><span data-figure="module:M10">2</span> in the full report: Data inventory <span data-figure="module:M10:inventory">2</span>. Look up <span class="id">M10-01</span>, <span class="id">M10-09</span>.</td></tr>
+      </table>
+      
+    </section>
+
+    
+
+    <section data-summary="coverage-gaps"><h2>Module coverage: what was not fully examined, and why</h2>
+      <div class="note">A module that was not examined produced no findings because it did not run. That is not a clean result. Each reason below is the engagement's own record.</div><div class="gap" data-gap="M1"><b>M1 Multi-tenant security: Partly examined.</b> <span data-gap-reason>Mechanical tier only. The semantic review, the live policy review and the connected Supabase pass left no record of having run, so their findings are not collected here, which is not the same as clean. The git-history secret scan also did not run, because the target is a subdirectory and not a git repository root, so secrets in commit history were not assessed</span></div>
+<div class="gap" data-gap="M2"><b>M2 Local pen-test (dynamic): Not examined.</b> <span data-gap-reason>No local Supabase stack was in scope for this run. The pen-test probes a running two-tenant stack, so no pen-test findings are collected here</span></div>
+<div class="gap" data-gap="M5"><b>M5 Slop / dead code: Partly examined.</b> <span data-gap-reason>The target has no installed dependencies, so the dead-code pass ran from source alone against an inferred entry graph and its file-level findings are review-tier, not confirmed. Python, Go and Rust files were examined by a bounded rule set only. The C#, C and C++ files were not assessed</span></div>
+<div class="gap" data-gap="M6"><b>M6 Simplification / maintainability: Partly examined.</b> <span data-gap-reason>The free indicator layer ran. The paid review that decides which indicators are genuine reinventions, and names the replacement, was not in scope. Python, Go, Rust, C#, C and C++ files were not assessed</span></div>
+<div class="gap" data-gap="M7"><b>M7 Performance: Partly examined.</b> <span data-gap-reason>Code tier only. The database advisors were not invoked because no connected database was requested, and the Lighthouse pass was not run, so Core Web Vitals were not measured</span></div>
+<div class="gap" data-gap="M8"><b>M8 Test quality: Partly examined.</b> <span data-gap-reason>Mutation coverage is incomplete: the target's test runner, Vitest, is not installed in the target, so related-test discovery did not run and no mutation score was produced. The test-intent tier ran</span></div>
+<div class="gap" data-gap="M10"><b>M10 Data classification (PII/PHI/PCI): Partly examined.</b> <span data-gap-reason>Schema tier only. Columns were classified by name and type from the migration SQL; row values were not sampled and PII protection was not verified. Column grants, row policies, encryption and masking need a connected database and a review</span></div>
+      
+    </section>
+
+    <section data-summary="terms" class="terms"><h2>Limitations &amp; liability</h2>
+      <div class="note">Engagement terms as supplied for this engagement — no approver recorded.</div><p>SAMPLE REPORT: SYNTHETIC EXAMPLES GENERATED BY HARVEY.
+
+The code audited here is a synthetic application that Harvey wrote to test its own scanners, with defects planted on purpose. The findings are real output of Harvey's audit pipeline run against that synthetic code. This document is not a client engagement, it describes no client's code, and it is not evidence about any live or deployed system.
+
+It illustrates the format and depth of a Harvey audit report. It is not a professional-services deliverable and it creates no engagement relationship, warranty or liability of any kind between Harvey and the reader. A real engagement's report carries that engagement's own terms in this section.</p>
+    </section>
+  </div></body></html>

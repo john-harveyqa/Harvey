@@ -1,0 +1,414 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { applyBaseline } from "./audit-diff.js";
+import { AUDIT_MODULES } from "./audit-coverage.js";
+import type { AuditContext, CoverageRow, Finding, FindingsDocument } from "./findings.js";
+import { runInvestorSummary } from "./investor-summary-command.js";
+import {
+  buildInvestorSummaryHtml, fullTierRefusal, sampleSummaryOutputs, summaryFigures, SAMPLE_SUMMARY_FILES,
+} from "./investor-summary.js";
+import { SAMPLE_FILES } from "./sample-report.js";
+import { assessmentFor, findingModule } from "../report-template/dispositions.mjs";
+import { DRAFT_NOTICE, DRAFT_TERMS, esc } from "../report-template/sections.mjs";
+
+// The investor-ready summary (GitLab #2900). It is a second reading of one engagement's findings document, so each guard
+// here holds it to that document: every module and every coverage gap reaches it, and every number in it is a count of
+// findings that an independent count agrees with. Each guard is exercised in its failing direction as well.
+
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const text = (path: string): string => readFileSync(join(ROOT, path), "utf8");
+const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+const sample = (): FindingsDocument => JSON.parse(text(SAMPLE_FILES.findings)) as FindingsDocument;
+
+interface RenderedGap { module: string; instance: string | undefined; reason: string }
+const renderedGaps = (html: string): RenderedGap[] =>
+  [...html.matchAll(/<div class="gap" data-gap="([^"]*)"(?: data-gap-instance="([^"]*)")?>[\s\S]*?<span data-gap-reason>([^<]*)<\/span><\/div>/g)]
+    .map((match) => ({ module: match[1]!, instance: match[2], reason: match[3]! }));
+
+/** Why a rendered summary does not carry every module and every not-fully-examined ledger row of its document. */
+function conservationProblems(document: FindingsDocument, html: string): string[] {
+  const problems: string[] = [];
+  const rows = [...html.matchAll(/<tr data-module="(M\d+)" data-module-status="(fully|partly|not)">/g)].map((match) => match[1]);
+  if (rows.join(",") !== AUDIT_MODULES.join(",")) problems.push(`module lines are ${rows.join(",") || "absent"}, not M1 to M10 once each in order`);
+  const delivered = renderedGaps(html);
+  const ledger = document.coverage ?? [];
+  const owed = [
+    ...ledger.filter((row) => row.status !== "ran").map((row) => ({ module: row.module, instance: row.instance, reason: esc(row.reason ?? "") })),
+    ...AUDIT_MODULES.filter((module) => !ledger.some((row) => row.module === module)).map((module) => ({ module, instance: undefined, reason: undefined })),
+  ];
+  for (const gap of owed) {
+    const at = delivered.findIndex((row) => row.module === gap.module && row.instance === (gap.instance === undefined ? undefined : esc(gap.instance)) && (gap.reason === undefined || row.reason === gap.reason));
+    if (at < 0) problems.push(`${gap.module}${gap.instance ? ` (${gap.instance})` : ""}: the row and its reason did not reach the summary`);
+    else delivered.splice(at, 1);
+  }
+  for (const extra of delivered) problems.push(`${extra.module}: the summary states a gap the ledger does not hold`);
+  return problems;
+}
+
+const renderedFigures = (html: string): [string, number][] => [...html.matchAll(/data-figure="([^"]+)">(\d+)</g)].map((match) => [match[1]!.replace(/&amp;/g, "&"), Number(match[2])]);
+
+/** The count a figure key stands for, taken from the document with plain filters: the oracle the renderer is held to. */
+function independentCount(document: FindingsDocument, key: string): number {
+  const rows = document.findings.map((finding) => ({ finding, disposition: assessmentFor(finding).disposition, module: findingModule(finding) }));
+  const population = (row: (typeof rows)[number]): string => (row.finding.reviewFlagOnly && ["confirmed", "actionable"].includes(row.disposition) ? "review-flag" : row.disposition);
+  const actionable = rows.filter((row) => ["confirmed", "actionable"].includes(population(row)));
+  const ledger = document.coverage ?? [];
+  const moduleState = (module: string): string => {
+    const states = new Set(ledger.filter((row) => row.module === module).map((row) => row.status));
+    if (states.size === 0 || (states.size === 1 && states.has("requires-live-run"))) return "not";
+    return states.size === 1 && states.has("ran") ? "fully" : "partly";
+  };
+  const parts = key.split(":");
+  switch (parts[0]) {
+    case "total": return rows.length;
+    case "actionable": return actionable.length;
+    case "severity": return actionable.filter((row) => row.finding.severity === parts[1]).length;
+    case "population": return rows.filter((row) => population(row) === parts[1]).length;
+    case "modules": return AUDIT_MODULES.filter((module) => moduleState(module) === parts[1]).length;
+    case "unattributed": return rows.filter((row) => !(AUDIT_MODULES as readonly string[]).includes(row.module ?? "")).length;
+    case "module": return rows.filter((row) => row.module === parts[1] && (parts[2] === undefined || population(row) === parts[2]) && (parts[3] === undefined || row.finding.severity === parts[3])).length;
+    case "baseline": return document.baseline!.counts[parts[1] as "resolved" | "persistent" | "new"];
+    default: throw new Error(`no independent count for ${key}`);
+  }
+}
+
+/** Why a rendered number is not the document's: each one is checked against the oracle and against the ids it names. */
+function figureProblems(document: FindingsDocument, html: string): string[] {
+  const problems: string[] = [];
+  const named = new Map(summaryFigures(document).figures.map((figure) => [figure.key, figure]));
+  const known = new Set([...document.findings.map((finding) => finding.id), ...(document.baseline?.resolved ?? []).map((finding) => finding.id), ...AUDIT_MODULES]);
+  const rendered = renderedFigures(html);
+  if (rendered.length === 0) problems.push("the summary renders no figure");
+  for (const [key, shown] of rendered) {
+    const figure = named.get(key);
+    if (!figure) { problems.push(`${key}: rendered with no figure record`); continue; }
+    if (shown !== independentCount(document, key)) problems.push(`${key}: the summary says ${shown} and the document holds ${independentCount(document, key)}`);
+    if (figure.count !== shown || figure.ids.length !== shown) problems.push(`${key}: the figure record names ${figure.ids.length} id(s) for a rendered ${shown}`);
+    if (figure.ids.some((id) => !known.has(id)) || new Set(figure.ids).size !== figure.ids.length) problems.push(`${key}: the figure record names an id the full report does not hold, or one twice`);
+  }
+  return problems;
+}
+
+const row = (over: Partial<CoverageRow> & Pick<CoverageRow, "module" | "status">): CoverageRow => ({ name: `${over.module} area`, ...over });
+
+describe("every module and every coverage gap reaches the summary", () => {
+  it("carries M1 to M10 once each, in order, and every not-fully-examined row of the sample with its reason", () => {
+    const document = sample();
+    expect((document.coverage ?? []).filter((entry) => entry.status !== "ran").length, "the sample has gaps to conserve").toBeGreaterThan(1);
+    expect(conservationProblems(document, buildInvestorSummaryHtml(document))).toEqual([]);
+  });
+
+  it("gives every module a line of the same shape, with no module set apart", () => {
+    const html = buildInvestorSummaryHtml(sample());
+    const lines = [...html.matchAll(/<tr data-module="(M\d+)"[^>]*>([\s\S]*?)<\/tr>/g)];
+    expect(lines.map((line) => line[1])).toEqual([...AUDIT_MODULES]);
+    // The cells of a line, with their text taken out: what was found differs by module, how it is laid out does not.
+    const shape = (body: string): string => body.replace(/<td data-module-found>[\s\S]*?<\/td>/, "<td data-module-found></td>").replace(/<br>Examined: <span data-examined>[^<]*<\/span>/, "").replace(/>[^<]+</g, "><");
+    for (const line of lines) {
+      expect(shape(line[2]!), line[1]).toBe(shape(lines[0]![2]!));
+      expect(line[2]).toMatch(/<td data-module-found>[\s\S]*data-figure="module:M\d+"/);
+    }
+    // Each line says in its own words what the module looks at: ten different descriptions, none left empty.
+    const looksAt = lines.map((line) => /<\/b><br>([^<]+)<\/td>/.exec(line[2]!)?.[1] ?? "");
+    expect(looksAt.every((description) => description.length > 40) && new Set(looksAt).size === AUDIT_MODULES.length, looksAt.join(" | ")).toBe(true);
+    for (const word of ["low-stakes", "maintainability-only", "cosmetic", "just a nit", "noise", "secondary", "minor", "nice-to-have"]) expect(html.toLowerCase(), word).not.toContain(word);
+  });
+
+  // Rows that share one run: a monorepo's ledger holds several rows for one module, and a rule that kept one row per
+  // module, or the first status it saw, passes every single-row case. Both orders, so neither position is the lucky one.
+  it.each([["partial first", 0], ["not-run first", 1]] as const)("carries every row of a module that has several, %s", (_name, flip) => {
+    const document = sample();
+    const several = [
+      row({ module: "M7", status: "partial", instance: "apps/web", reason: "The advisors for apps/web were not reachable & the code tier ran" }),
+      row({ module: "M7", status: "requires-live-run", instance: "apps/admin", reason: "No database was named for apps/admin" }),
+      row({ module: "M7", status: "ran", instance: "apps/docs", detail: "pnpm detect-static [examined 12 product source files]" }),
+      row({ module: "M10", status: "requires-live-run", instance: "db-a", reason: "db-a gave no schema" }),
+      row({ module: "M10", status: "requires-live-run", instance: "db-b", reason: "db-b gave no schema" }),
+    ];
+    document.coverage = [...(document.coverage ?? []).filter((entry) => !["M7", "M10"].includes(entry.module)), ...(flip ? [...several].reverse() : several)];
+    const html = buildInvestorSummaryHtml(document);
+    expect(conservationProblems(document, html)).toEqual([]);
+    expect(renderedGaps(html).filter((gap) => gap.module === "M7").map((gap) => gap.instance).sort()).toEqual(["apps/admin", "apps/web"]);
+    expect(html).toContain("The advisors for apps/web were not reachable &amp; the code tier ran");
+    // One fully examined row does not make the module fully examined, and two not-run rows do not make it partly so.
+    expect(html).toContain('<tr data-module="M7" data-module-status="partly">');
+    expect(html).toContain('<tr data-module="M10" data-module-status="not">');
+    expect(html).toContain("12 product source files (apps/docs)");
+    expect(figureProblems(document, html)).toEqual([]);
+  });
+
+  it("states a module the ledger does not hold as not examined, with zero findings that are not a clean result", () => {
+    const document = sample();
+    document.coverage = (document.coverage ?? []).filter((entry) => entry.module !== "M4");
+    document.findings = document.findings.filter((finding) => findingModule(finding) !== "M4");
+    const html = buildInvestorSummaryHtml(document);
+    expect(conservationProblems(document, html)).toEqual([]);
+    expect(html).toContain('<tr data-module="M4" data-module-status="not">');
+    expect(/<tr data-module="M4"[\s\S]*?<\/tr>/.exec(html)![0]).toContain("This is not a clean result");
+    expect(renderedGaps(html).find((gap) => gap.module === "M4")!.reason).toContain("holds no row for this module");
+  });
+
+  it("is a check that fails: a dropped gap, a dropped module line and a changed reason are each named", () => {
+    const document = sample();
+    const html = buildInvestorSummaryHtml(document);
+    const m5 = (document.coverage ?? []).find((entry) => entry.module === "M5")!;
+    expect(conservationProblems(document, html.replace(/<div class="gap" data-gap="M5">[\s\S]*?<\/div>/, ""))).toEqual(["M5: the row and its reason did not reach the summary"]);
+    expect(conservationProblems(document, html.replace(/<tr data-module="M3"[\s\S]*?<\/tr>/, ""))).toEqual(["module lines are M1,M2,M4,M5,M6,M7,M8,M9,M10, not M1 to M10 once each in order"]);
+    expect(conservationProblems(document, html.replace(esc(m5.reason!), "It ran."))).toEqual(["M5: the row and its reason did not reach the summary", "M5: the summary states a gap the ledger does not hold"]);
+  });
+
+  it("refuses a document with no coverage ledger, where the full report renders without one", () => {
+    const document = sample();
+    delete document.coverage;
+    expect(() => buildInvestorSummaryHtml(document)).toThrow(/no coverage ledger/);
+  });
+});
+
+describe("every number in the summary is derived from the findings document", () => {
+  it("renders, for the sample, only counts an independent count agrees with, each naming its ids", () => {
+    const document = sample();
+    const html = buildInvestorSummaryHtml(document);
+    expect(figureProblems(document, html)).toEqual([]);
+    const keys = new Set(renderedFigures(html).map(([key]) => key));
+    for (const key of ["total", "actionable", "modules:fully", "modules:partly", "modules:not", ...AUDIT_MODULES.map((module) => `module:${module}`)]) expect(keys, key).toContain(key);
+    // No digit run in the reader-facing copy stands outside a figure, a quoted ledger statement or the fixed "of 10".
+    const copy = html.replace(/<style>[\s\S]*?<\/style>/, "").replace(/<span data-figure="[^"]*">\d+<\/span>/g, "")
+      .replace(/<span data-examined>[^<]*<\/span>|<span data-gap-reason>[^<]*<\/span>|<span class="id">[^<]*<\/span>|<div class="sub">[^<]*<\/div>|<td class="b">M\d+<\/td>|<b>[^<]*<\/b>|data-[a-z-]+="[^"]*"/g, "")
+      .replace(/<section data-summary="terms"[\s\S]*?<\/section>/, "").replace(/<div class="headline"[\s\S]*?<\/div>/, "").replace(/<[^>]+>/g, " ");
+    expect(copy.match(/\d+/g)).toEqual(["10"]);
+  });
+
+  it("moves with the findings: a removed finding, a changed severity and an unattributed row each change the numbers", () => {
+    const base = sample();
+    const before = new Map(renderedFigures(buildInvestorSummaryHtml(base)));
+
+    const removed = clone(base);
+    const gone = removed.findings.find((finding) => findingModule(finding) === "M9")!;
+    removed.findings = removed.findings.filter((finding) => finding !== gone);
+    const afterRemoval = new Map(renderedFigures(buildInvestorSummaryHtml(removed)));
+    expect(afterRemoval.get("total")).toBe(before.get("total")! - 1);
+    expect(afterRemoval.get("module:M9")).toBe(before.get("module:M9")! - 1);
+    expect(afterRemoval.get(`severity:${gone.severity}`)).toBe(before.get(`severity:${gone.severity}`)! - 1);
+    expect(figureProblems(removed, buildInvestorSummaryHtml(removed))).toEqual([]);
+
+    const rerated = clone(base);
+    rerated.findings.find((finding) => finding.id === "M4-02")!.severity = "Critical";
+    const reratedHtml = buildInvestorSummaryHtml(rerated);
+    expect(new Map(renderedFigures(reratedHtml)).get("severity:Critical")).toBe(1);
+    expect(before.has("severity:Critical")).toBe(false);
+    expect(figureProblems(rerated, reratedHtml)).toEqual([]);
+
+    const unattributed = clone(base);
+    const stray: Finding = { ...clone(unattributed.findings.find((finding) => finding.id === "M4-01")!), id: "STRAY-01", taxonomy: "Dependency advisory", category: "Reliability" };
+    delete stray.module;
+    unattributed.findings.push(stray);
+    const strayHtml = buildInvestorSummaryHtml(unattributed);
+    expect(new Map(renderedFigures(strayHtml)).get("unattributed")).toBe(1);
+    expect(strayHtml).toContain('<span class="id">STRAY-01</span>');
+    expect(figureProblems(unattributed, strayHtml)).toEqual([]);
+  });
+
+  it("is a check that fails: a typed number is named against the document's count", () => {
+    const document = sample();
+    const html = buildInvestorSummaryHtml(document);
+    const typed = html.replace(/(<span data-figure="actionable">)\d+</, "$13<");
+    expect(figureProblems(document, typed)[0]).toMatch(/^actionable: the summary says 3 and the document holds \d+$/);
+    // The summary of one document held against another document's findings: the stale case the criterion names.
+    const changed = clone(document);
+    changed.findings.pop();
+    expect(figureProblems(changed, html).length).toBeGreaterThan(0);
+  });
+
+  it("names at most a few ids on a line and states the rest as a count, with every id in the figures file", () => {
+    const document = sample();
+    const template = document.findings.find((finding) => finding.id === "M5-01")!;
+    for (let i = 0; i < 40; i++) document.findings.push({ ...clone(template), id: `M5-BULK-${i}`, location: `src/bulk-${i}.ts:1` });
+    const html = buildInvestorSummaryHtml(document);
+    const line = /<tr data-module="M5"[\s\S]*?<\/tr>/.exec(html)![0];
+    expect(line.match(/<span class="id">/g)).toHaveLength(3);
+    expect(line).toContain("and 39 more, each listed in the full report");
+    expect(summaryFigures(document).figures.find((figure) => figure.key === "module:M5")!.ids).toHaveLength(42);
+    expect(figureProblems(document, html)).toEqual([]);
+  });
+});
+
+const context = (revision: string): AuditContext => ({ engagementId: revision, kind: "client-audit", target: { id: "fixture-target", revision }, producerVersions: { scanner: "1" }, schemaVersion: "1", assessedScope: ["source"], scopeComplete: true });
+const compared = (): FindingsDocument => {
+  const current: FindingsDocument = { ...sample(), auditContext: context("current") };
+  const prior: FindingsDocument = { ...sample(), auditContext: context("prior") };
+  // The prior audit lacked one current finding and held one the current audit no longer has.
+  prior.findings = prior.findings.filter((finding) => finding.id !== "M9-07");
+  prior.findings.push({ ...clone(prior.findings.find((finding) => finding.id === "M4-01")!), id: "M4-FIXED", taxonomy: "M4 — Duplication (removed family)", location: "src/fixed-since.ts:10", title: "A clone that was removed" });
+  return applyBaseline(current, prior, "2026-08-01 @ prior");
+};
+
+describe("the comparison with a prior audit", () => {
+  it("renders resolved, persistent and new from the existing diff, each a count of named findings", () => {
+    const document = compared();
+    const counts = document.baseline!.counts;
+    expect([counts.resolved > 0, counts.persistent > 0, counts.new > 0], JSON.stringify(counts)).toEqual([true, true, true]);
+    const html = buildInvestorSummaryHtml(document);
+    const figures = new Map(renderedFigures(html));
+    expect([figures.get("baseline:resolved"), figures.get("baseline:persistent"), figures.get("baseline:new")]).toEqual([counts.resolved, counts.persistent, counts.new]);
+    expect(html).toContain('<span class="id">M4-FIXED</span>');
+    expect(html).toContain('<span class="id">M9-07</span>');
+    expect(html).toContain("2026-08-01 @ prior");
+    for (const limitation of document.baseline!.comparison!.limitations) expect(html).toContain(esc(limitation));
+    expect(figureProblems(document, html)).toEqual([]);
+  });
+
+  it("has no comparison section without a baseline, and refuses a comparison whose counts the document does not hold", () => {
+    expect(buildInvestorSummaryHtml(sample())).not.toContain('data-summary="baseline"');
+    const document = compared();
+    document.findings.find((finding) => finding.baselineStatus === "persistent")!.baselineStatus = "unresolved";
+    expect(() => buildInvestorSummaryHtml(document)).toThrow(/Invalid (baseline|summary)/);
+  });
+});
+
+describe("limitations wording is the full report's own", () => {
+  it("prints the draft terms and their notice verbatim when no approved text is supplied, and the approved text when one is", () => {
+    const draft = sample();
+    delete draft.legalTerms;
+    const html = buildInvestorSummaryHtml(draft);
+    expect(html).toContain(DRAFT_NOTICE);
+    for (const [heading, paragraph] of DRAFT_TERMS) { expect(html).toContain(esc(heading)); expect(html).toContain(esc(paragraph)); }
+    const approved = buildInvestorSummaryHtml(sample());
+    expect(approved).toContain(esc(sample().legalTerms!.text));
+    expect(approved).not.toContain(DRAFT_NOTICE);
+  });
+
+  it("carries no grade, health score or typed headline", () => {
+    const document = sample();
+    document.meta.headline = "TYPED-HEADLINE-MARKER";
+    document.meta.tenantIsolation = "TYPED-ISOLATION-MARKER";
+    document.meta.overallHealth = 7;
+    const html = buildInvestorSummaryHtml(document);
+    expect(html).not.toMatch(/TYPED-(HEADLINE|ISOLATION)-MARKER|\/ 10 health|grade/i);
+    expect(html).toBe(buildInvestorSummaryHtml(sample()));
+  });
+});
+
+describe("the command: a Full engagement only", () => {
+  const run = async (args: string[]): Promise<{ code: number; out: string[]; err: string[] }> => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runInvestorSummary(args, { root: ROOT, log: (line) => out.push(line), error: (line) => err.push(line) });
+    return { code, out, err };
+  };
+  const staged = <T>(body: (dir: string, input: string) => Promise<T>): Promise<T> => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-investor-summary-"));
+    const input = join(dir, "findings.json");
+    writeFileSync(input, text(SAMPLE_FILES.findings));
+    return body(dir, input).finally(() => rmSync(dir, { recursive: true, force: true }));
+  };
+
+  it("names the missing tier flag for every lower tier and accepts only both", () => {
+    expect(fullTierRefusal({ connected: true, dynamic: true })).toBeUndefined();
+    expect(fullTierRefusal({ connected: true, dynamic: false })).toMatch(/Full engagement only.*declared without --dynamic\./);
+    expect(fullTierRefusal({ connected: false, dynamic: true })).toMatch(/declared without --connected\./);
+    expect(fullTierRefusal({ connected: false, dynamic: false })).toMatch(/declared without --connected and --dynamic\./);
+  });
+
+  it.each([[["--connected"]], [["--dynamic", "--llm"]], [[]]])("refuses a lower tier %j with the reason, exit 1, and writes nothing", (flags) => staged(async (dir, input) => {
+    const out = join(dir, "out");
+    const result = await run([input, out, "--html-only", ...flags]);
+    expect(result.code).toBe(1);
+    expect(result.err.join("\n")).toMatch(/^REFUSED: the investor-ready summary is produced for a Full engagement only/);
+    expect(existsSync(out)).toBe(false);
+  }));
+
+  it("writes the summary and its figures beside the report for a Full engagement, from the document as the report admits it", () => staged(async (dir, input) => {
+    const out = join(dir, "out");
+    const result = await run([input, out, "--connected", "--dynamic", "--html-only"]);
+    expect(result, result.err.join("\n")).toMatchObject({ code: 0 });
+    const html = readFileSync(join(out, "investor-summary.html"), "utf8");
+    expect(html).toBe(buildInvestorSummaryHtml(sample()));
+    expect(JSON.parse(readFileSync(join(out, "investor-summary.figures.json"), "utf8"))).toEqual(JSON.parse(JSON.stringify(summaryFigures(sample()))));
+    expect(conservationProblems(sample(), html)).toEqual([]);
+  }));
+
+  it("refuses an inadmissible document and removes an earlier run's summary", () => staged(async (dir, input) => {
+    const out = join(dir, "out");
+    expect((await run([input, out, "--connected", "--dynamic", "--html-only"])).code).toBe(0);
+    writeFileSync(input, JSON.stringify({ meta: {}, findings: "none" }));
+    const result = await run([input, out, "--connected", "--dynamic", "--html-only"]);
+    expect(result.code).toBe(1);
+    expect(result.err.at(-1)).toMatch(/^REFUSED: .* is not an admissible findings document; no summary was written/);
+    expect(existsSync(join(out, "investor-summary.html"))).toBe(false);
+  }));
+
+  it("takes --baseline through the existing diff, and refuses it with no prior named or on a document already compared", () => staged(async (dir, input) => {
+    const flags = ["--connected", "--dynamic", "--html-only"];
+    expect((await run([input, join(dir, "out"), ...flags, "--baseline"])).err).toEqual(["--baseline needs the prior engagement\u0027s findings document."]);
+    const prior = join(dir, "prior.json");
+    writeFileSync(prior, text(SAMPLE_FILES.findings));
+    const first = await run([input, join(dir, "out"), ...flags, "--baseline", prior]);
+    expect(first, first.err.join("\n")).toMatchObject({ code: 0 });
+    expect(readFileSync(join(dir, "out", "investor-summary.html"), "utf8")).toContain('data-summary="baseline"');
+    writeFileSync(input, JSON.stringify(compared()));
+    const again = await run([input, join(dir, "out"), ...flags, "--baseline", prior]);
+    expect(again.code).toBe(1);
+    expect(again.err.at(-1)).toMatch(/already carries a comparison with a prior audit/);
+    const carried = await run([input, join(dir, "out"), ...flags]);
+    expect(carried, carried.err.join("\n")).toMatchObject({ code: 0 });
+    expect(readFileSync(join(dir, "out", "investor-summary.html"), "utf8")).toContain('<span class="id">M4-FIXED</span>');
+  }));
+});
+
+describe("the synthetic sample and the site's claim", () => {
+  it("commits exactly what the committed sample report generates, and a changed findings document no longer does", () => {
+    const generated = sampleSummaryOutputs(sample());
+    expect(text(SAMPLE_SUMMARY_FILES.html)).toBe(generated.html);
+    expect(text(SAMPLE_SUMMARY_FILES.figures)).toBe(generated.figures);
+    const changed = sample();
+    changed.findings.pop();
+    const stale = sampleSummaryOutputs(changed);
+    expect(stale.html).not.toBe(text(SAMPLE_SUMMARY_FILES.html));
+    expect(stale.figures).not.toBe(text(SAMPLE_SUMMARY_FILES.figures));
+  });
+
+  it("reports drift from the command when the committed sample is not the generated one", async () => {
+    const err: string[] = [];
+    expect(await runInvestorSummary(["sample", "--check"], { root: ROOT, log: () => undefined, error: (line) => err.push(line) })).toBe(0);
+    const root = mkdtempSync(join(tmpdir(), "harvey-investor-sample-"));
+    try {
+      mkdirSync(join(root, "report-template"));
+      for (const path of [SAMPLE_FILES.findings, SAMPLE_SUMMARY_FILES.html, SAMPLE_SUMMARY_FILES.figures]) {
+        writeFileSync(join(root, path), path === SAMPLE_SUMMARY_FILES.html ? text(path).replace("Audit summary", "Edited summary") : text(path));
+      }
+      expect(await runInvestorSummary(["sample", "--check"], { root, log: () => undefined, error: (line) => err.push(line) })).toBe(1);
+      expect(err).toEqual([`\u2717 ${SAMPLE_SUMMARY_FILES.html} is not what ${SAMPLE_FILES.findings} generates`, "DRIFT: regenerate with `tools/harvey-tsx src/cli/investor-summary.ts sample`."]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  // The claim, as the site makes it: "a buyer-facing document for fundraise or acquisition diligence, non-technical to
+  // read, defensible under technical scrutiny", on the Full tier. Each part is held to the committed sample.
+  it("is what the site sells: buyer-facing, plain to read, traceable, and for the Full tier", () => {
+    const claims = ["site/app/pricing/page.tsx", "site/app/page.tsx", "site/app/supabase-security-audit/page.tsx"].map(text).filter((page) => /investor-ready summary/i.test(page));
+    expect(claims.length, "the site still makes the claim this sample is checked against").toBeGreaterThan(0);
+    const html = text(SAMPLE_SUMMARY_FILES.html);
+    const document = sample();
+    // Buyer-facing: it says who it is for, and names the sample as synthetic.
+    expect(html).toContain("<h1>Audit summary for investors and acquirers</h1>");
+    expect(html).toContain("data-sample-notice");
+    // Non-technical to read: the wording this document adds names no tool, command, file or code construct. What it
+    // quotes from the engagement's record (ids, reasons, examined units, the report's identity line) is marked as quoted.
+    const added = html.replace(/<style>[\s\S]*?<\/style>/, "")
+      .replace(/<span data-examined>[^<]*<\/span>|<span data-gap-reason>[^<]*<\/span>|<span class="id">[^<]*<\/span>|<div class="sub">[^<]*<\/div>|<b>[^<]*<\/b>/g, "")
+      .replace(/<section data-summary="terms"[\s\S]*?<\/section>/, "").replace(/<[^>]+>/g, " ");
+    expect(added).not.toMatch(/\b(pnpm|npm|semgrep|knip|jscpd|stryker|AST|RLS|SQL|CWE|OWASP|regex|src\/|\.tsx?|\.json|API|JWT)\b/i);
+    // Defensible under technical scrutiny: every number traces to finding ids the full sample report holds.
+    expect(figureProblems(document, html)).toEqual([]);
+    const reportIds = new Set(document.findings.map((finding) => finding.id));
+    const shown = [...html.matchAll(/<span class="id">([^<]*)<\/span>/g)].map((match) => match[1]!);
+    expect(shown.length).toBeGreaterThan(AUDIT_MODULES.length);
+    expect(shown.filter((id) => !reportIds.has(id.replace(/&amp;/g, "&")))).toEqual([]);
+    expect(conservationProblems(document, html)).toEqual([]);
+    // On the Full tier: every page that names a tier for it names Full, and the command refuses the tiers below it.
+    for (const page of claims) for (const tier of page.match(/investor-ready summary[\s\S]{0,400}?Available on the (\w+) tier/gi) ?? []) expect(tier).toMatch(/Available on the Full tier$/);
+    expect(fullTierRefusal({ connected: true, dynamic: false })).toBeDefined();
+  });
+});
