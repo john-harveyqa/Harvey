@@ -416,7 +416,7 @@
       "decrease light aggregate functions: covered 14292/17033 -> 17674/20818, uncovered 2741 -> 3144",
       "decrease light aggregate lines: covered 56168/70552 -> 72706/88924, uncovered 14384 -> 16218"
     ],
-    "reason": "Re-baseline for issue 2860: hosted coverage-light measures on linux-x64 and the committed row was measured on linux-arm64 (IDENTITY). Receipt from dispatched run 49035998268 at 37179f058. Per-file movements are source growth since the previous row plus platform-specific branches."
+    "reason": "Re-baseline for issue 2860: hosted coverage-light measures on linux-x64 and the committed row was measured on linux-arm64 (IDENTITY). Receipt from dispatched run 49035998268 at 37179f058. Most per-file decreases are uncovered statements added by source edits since the previous row. Control-plane files that lost coverage as new untested code, not a platform effect: src/acceptance-conservation.ts (uncovered statements 0 to 12, branches 1 to 23, functions 0 to 2, lines 0 to 7) and src/scored-gates.ts (uncovered statements 8 to 10, branches 9 to 13, functions 0 to 1); tests for them tracked in issue 2866. Decreases on src/scan/corpus-baseline-parity.ts and src/scan/mechanical-context-membrane.ts (source unchanged) come from changed tests, also tracked in issue 2866."
   },
   "consumers": {
     "light": {
