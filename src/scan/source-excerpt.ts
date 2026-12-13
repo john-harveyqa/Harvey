@@ -66,7 +66,8 @@ interface Hidden {
   unplaced: boolean;
   verdicts?: Map<string, boolean>;
   index?: HiddenIndex | null;
-  work?: number;
+  edits?: number;
+  handed?: number;
 }
 // Digits that stand in for a letter (leet) are read as that letter, in the name and in what was hidden alike.
 const LEET: Record<string, string> = { "0": "o", "1": "i", "3": "e", "4": "a", "5": "s" };
@@ -148,7 +149,11 @@ const PIECE_CHARS = 1_500_000;
 // With this few hidden runs, and names times the characters of the runs under DIRECT_WORK, each name is read against each run as overlapsName always did.
 const DIRECT_RUNS = 16;
 const DIRECT_WORK = 2_000_000;
-const INDEX_WORK = 100_000_000;
+// The numbers (runs and places) the index of one file may hold in all; a third that does not fit is left over, and the names that need it stay hidden.
+const POSITION_CAP = 1_500_000;
+// What one file may spend, past which a name stays hidden: the numbers of the lists handed to names (HANDED), and the two-edit checks made on them.
+const HANDED = 20_000_000;
+const EDIT_CHECKS = 5_000_000;
 const CODES = 65536;
 
 // Aho-Corasick over distinct non-empty patterns: `scan` reports every pattern that ends at each position, overlaps included.
@@ -157,6 +162,7 @@ class Matcher {
   private readonly fail: number[] = [0];
   private readonly end: number[] = [-1];
   private readonly link: number[] = [0];
+  private readonly order: Int32Array;
 
   constructor(patterns: readonly string[]) {
     const parent: number[] = [0];
@@ -184,7 +190,9 @@ class Matcher {
     // Shallow nodes first, so that the failure of a node's parent is known when its own is read.
     const levels: number[][] = [];
     for (let node = 1; node < depth.length; node++) (levels[depth[node]!] ??= []).push(node);
-    for (const node of levels.flat()) {
+    const order = levels.flat();
+    this.order = Int32Array.from(order);
+    for (const node of order) {
       const above = parent[node]!;
       if (above !== 0) {
         let from = this.fail[above]!;
@@ -200,7 +208,7 @@ class Matcher {
     }
   }
 
-  scan(text: string, found: (id: number) => void): void {
+  scan(text: string, found: (id: number, end: number) => void): void {
     let node = 0;
     for (let i = 0; i < text.length; i++) {
       const c = text.charCodeAt(i);
@@ -210,27 +218,59 @@ class Matcher {
         next = this.step.get(node * CODES + c);
       }
       node = next ?? 0;
-      for (let hit = this.end[node]! >= 0 ? node : this.link[node]!; hit !== 0; hit = this.link[hit]!) found(this.end[hit]!);
+      for (let hit = this.end[node]! >= 0 ? node : this.link[node]!; hit !== 0; hit = this.link[hit]!) found(this.end[hit]!, i);
     }
+  }
+
+  // How often each pattern occurs in `text`, overlaps included: the visits of each node are summed up the failure links
+  // once, so a text over nested patterns (each a suffix of the next) costs its length and not its length times the nesting.
+  counts(text: string): Int32Array {
+    const visits = new Int32Array(this.fail.length);
+    let node = 0;
+    for (let i = 0; i < text.length; i++) {
+      const c = text.charCodeAt(i);
+      let next = this.step.get(node * CODES + c);
+      while (next === undefined && node !== 0) {
+        node = this.fail[node]!;
+        next = this.step.get(node * CODES + c);
+      }
+      node = next ?? 0;
+      visits[node]!++;
+    }
+    for (let k = this.order.length - 1; k >= 0; k--) {
+      const at = this.order[k]!;
+      visits[this.fail[at]!]! += visits[at]!;
+    }
+    const total = new Int32Array(this.end.reduce((most, id) => Math.max(most, id + 1), 0));
+    for (let at = 1; at < this.end.length; at++) if (this.end[at]! >= 0) total[this.end[at]!] = visits[at]!;
+    return total;
   }
 }
 
-// What a name needs from the hidden runs, read once per file: the runs that could be one of its pieces, and for each name
-// the runs that hold a piece of it (the whole name, a window of sharedLength, or a third) so that overlapsName is asked of
-// those runs alone. Each of the four branches of overlapsName needs one of those in the run.
+// What a name needs from the hidden runs, read once per file. Each of the four branches of overlapsName needs a piece of the
+// name in the run: the run is a piece (runSet), the name or a window of sharedLength of it is in the run (a window hit decides
+// at once, `hit`), or a third of it is in the run, and then the two-edit check is made only at the places the matcher
+// recorded for that third (`spots`), never over the whole run.
 interface HiddenIndex {
   runs: string[];
   runSet: Set<string>;
   lengths: number[];
-  pieces: Map<string, number[]>;
-  hits: (number[] | null)[];
+  pieces: Map<string, { windows: number[]; thirds: number[] }>;
+  hit: Uint8Array;
+  // Per third, as [run, count, end, end, ...] entries: the end of at most ANCHORS + 1 of its occurrences in each run.
+  spots: (number[] | undefined)[];
+  // A third that occurs in more than RUN_LIMIT runs, or whose places the file's POSITION_CAP could not hold.
+  over: Uint8Array;
+  // The numbers a third's list holds.
+  placed: Int32Array;
 }
 function indexHidden(hidden: Hidden, names: readonly string[]): HiddenIndex | null {
   const runs = [...new Set(hidden.runs)];
   const ids = new Map<string, number>();
   const patterns: string[] = [];
+  const isThird: number[] = [];
   let chars = 0;
-  const idOf = (piece: string): number => {
+  const idOf = (piece: string, third: boolean): number => {
     let id = ids.get(piece);
     if (id === undefined) {
       chars += piece.length;
@@ -238,38 +278,72 @@ function indexHidden(hidden: Hidden, names: readonly string[]): HiddenIndex | nu
       ids.set(piece, id);
       patterns.push(piece);
     }
+    if (third) isThird[id] = 1;
     return id;
   };
-  const pieces = new Map<string, number[]>();
+  const pieces = new Map<string, { windows: number[]; thirds: number[] }>();
   for (const key of names) {
     if (key.length < 2 || key.length > MAX_NAME) continue;
     if (chars > PIECE_CHARS) return null;
-    const mine = new Set<number>();
-    const third = thirdOf(key);
-    for (const start of [0, third, 2 * third]) {
-      const part = key.slice(start, start + third);
-      if (part !== "") mine.add(idOf(part));
-    }
     const length = sharedLength(key);
-    for (let at = 0; at + length <= key.length; at++) mine.add(idOf(key.slice(at, at + length)));
-    pieces.set(key, [...mine]);
+    const windows = new Set<number>();
+    // A name shorter than its window is a piece of a run only whole.
+    if (key.length < length) windows.add(idOf(key, false));
+    for (let at = 0; at + length <= key.length; at++) windows.add(idOf(key.slice(at, at + length), false));
+    const thirds: number[] = [];
+    if (key.length > 4) {
+      const third = thirdOf(key);
+      for (const start of [0, third, 2 * third]) {
+        const part = key.slice(start, start + third);
+        thirds.push(part === "" ? -1 : idOf(part, true));
+      }
+    }
+    pieces.set(key, { windows: [...windows], thirds });
   }
   if (chars > PIECE_CHARS) return null;
-  const hits: (number[] | null)[] = patterns.map(() => []);
+  const hit = new Uint8Array(patterns.length);
+  const over = new Uint8Array(patterns.length);
+  const spots: (number[] | undefined)[] = new Array<number[] | undefined>(patterns.length);
   const last = new Int32Array(patterns.length).fill(-1);
+  const head = new Int32Array(patterns.length);
+  const runsHit = new Int32Array(patterns.length);
+  const placed = new Int32Array(patterns.length);
+  let recorded = 0;
   const matcher = new Matcher(patterns);
   runs.forEach((run, at) =>
-    matcher.scan(run, (id) => {
-      if (last[id] === at) return;
-      last[id] = at;
-      const list = hits[id];
-      if (list === null || list === undefined) return;
-      if (list.length >= RUN_LIMIT) hits[id] = null;
-      else list.push(at);
+    matcher.scan(run, (id, end) => {
+      hit[id] = 1;
+      if (isThird[id] !== 1 || over[id] === 1) return;
+      const list = (spots[id] ??= []);
+      if (last[id] !== at) {
+        if (runsHit[id]! >= RUN_LIMIT || recorded + 2 > POSITION_CAP) {
+          over[id] = 1;
+          spots[id] = undefined;
+          return;
+        }
+        runsHit[id] = runsHit[id]! + 1;
+        last[id] = at;
+        head[id] = list.length;
+        list.push(at, 0);
+        recorded += 2;
+        placed[id] = placed[id]! + 2;
+      }
+      const place = head[id]!;
+      if (list[place + 1]! <= ANCHORS) {
+        if (recorded + 1 > POSITION_CAP) {
+          over[id] = 1;
+          spots[id] = undefined;
+          return;
+        }
+        list.push(end);
+        list[place + 1] = list[place + 1]! + 1;
+        recorded++;
+        placed[id] = placed[id]! + 1;
+      }
     }),
   );
   const lengths = [...new Set(runs.filter((run) => run.length >= 3 && run.length <= MAX_NAME).map((run) => run.length))].sort((a, b) => a - b);
-  return { runs, runSet: new Set(runs), lengths, pieces, hits };
+  return { runs, runSet: new Set(runs), lengths, pieces, hit, spots, over, placed };
 }
 const spelledByHidden = (key: string, hidden: Hidden, info: ContextInfo): boolean => {
   hidden.verdicts ??= new Map();
@@ -293,18 +367,47 @@ function spelled(key: string, hidden: Hidden, info: ContextInfo): boolean {
     if (length > key.length) break;
     for (let at = 0; at + length <= key.length; at++) if (index.runSet.has(key.slice(at, at + length))) return true;
   }
-  const near = new Set<number>();
-  for (const id of mine) {
-    const list = index.hits[id];
-    if (list === null || list === undefined) return true;
-    for (const at of list) near.add(at);
-    if (near.size > RUN_LIMIT) return true;
-  }
-  // A long run that holds a piece of many names is read in full for each; the file's total is held to INDEX_WORK, past which the name stays hidden.
-  for (const at of near) {
+  for (const id of mine.windows) if (index.hit[id] === 1) return true;
+  if (mine.thirds.length === 0) return false;
+  // The runs and places read for each name are charged to the file's EDIT_CHECKS, past which the name stays hidden.
+  if (mine.thirds.some((id) => id >= 0 && index.over[id] === 1)) return true;
+  for (const id of mine.thirds) if (id >= 0) hidden.handed = (hidden.handed ?? 0) + index.placed[id]!;
+  if ((hidden.handed ?? 0) > HANDED) return true;
+  // The places where a third of the name occurs, by run.
+  const third = thirdOf(key);
+  const byRun = new Map<number, { anchors: number; places: { start: number; part: string; ends: number[] }[] }>();
+  mine.thirds.forEach((id, which) => {
+    if (id < 0) return;
+    const start = which * third;
+    const part = key.slice(start, start + third);
+    const list = index.spots[id];
+    if (list === undefined) return;
+    for (let at = 0; at < list.length; at += 2 + list[at + 1]!) {
+      const found = byRun.get(list[at]!) ?? { anchors: 0, places: [] };
+      found.anchors += list[at + 1]!;
+      found.places.push({ start, part, ends: list.slice(at + 2, at + 2 + list[at + 1]!) });
+      byRun.set(list[at]!, found);
+    }
+  });
+  if (byRun.size > RUN_LIMIT) return true;
+  for (const [at, found] of byRun) {
+    // Past ANCHORS places the run is taken as spelling the name, as overlapsName takes it.
+    if (found.anchors > ANCHORS) return true;
     const run = index.runs[at]!;
-    hidden.work = (hidden.work ?? 0) + run.length * key.length;
-    if (hidden.work > INDEX_WORK || overlapsName(key, run)) return true;
+    const tried = new Set<number>();
+    for (const { start, part, ends } of found.places) {
+      for (const end of ends) {
+        const place = end - part.length + 1;
+        for (let from = place - start - 2; from <= place - start + 2; from++) {
+          if (from < 0 || tried.has(from)) continue;
+          tried.add(from);
+          for (let size = key.length - 2; size <= key.length + 2; size++) {
+            if (from + size > run.length) continue;
+            if ((hidden.edits = (hidden.edits ?? 0) + 1) > EDIT_CHECKS || withinTwoEdits(run.slice(from, from + size), key)) return true;
+          }
+        }
+      }
+    }
   }
   return false;
 }
@@ -337,9 +440,8 @@ function readContext(context: string): ContextInfo {
   const names = [...written.keys()].filter((key) => key !== "");
   const occurrences = new Map<string, number>();
   if (names.length > 0 && names.reduce((total, key) => total + key.length, 0) <= NAME_CHARS) {
-    const counts = new Map<number, number>();
-    new Matcher(names).scan(fold(context), (id) => void counts.set(id, (counts.get(id) ?? 0) + 1));
-    names.forEach((key, id) => occurrences.set(key, counts.get(id) ?? 0));
+    const counts = new Matcher(names).counts(fold(context));
+    names.forEach((key, id) => occurrences.set(key, counts[id] ?? 0));
   }
   const selfForms = new Map<string, number>();
   for (const match of context.matchAll(SELF_FORM)) {
