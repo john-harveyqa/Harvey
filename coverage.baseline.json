@@ -22,7 +22,7 @@
       "decrease light src/scan/source-excerpt.ts branches (edited source): covered 152/157 -> 216/226, uncovered 5 -> 10",
       "decrease light src/scan/source-excerpt.ts lines (edited source): covered 136/137 -> 223/225, uncovered 1 -> 2"
     ],
-    "reason": "edited source whose added code no test reaches yet, merged since the baseline head 37179f05 (PR 78, refs GitLab#2854 and GitLab#2859); the control-plane files and the aggregate improved, and GitLab#2875 files the tests",
+    "reason": "edited source whose added code no test reaches yet, merged since the baseline head 37179f05: src/review-replay.ts from PR 78 (refs GitLab#2859) and src/scan/source-excerpt.ts from PR 76 (refs GitLab#2854); the control-plane files and the aggregate improved, and GitLab#2875 files the tests",
     "tightened": [
       "src/acceptance-conservation.ts statements improved 1234 -> 1246 of 1246; update tightens the baseline row",
       "src/acceptance-conservation.ts branches improved 993 -> 1013 of 1016; update tightens the baseline row",
