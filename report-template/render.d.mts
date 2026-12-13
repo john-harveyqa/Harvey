@@ -9,6 +9,8 @@ import type { ReadinessDeliveryV1 } from "../src/audit-readiness-delivery.js";
 export declare function buildHtml(data: FindingsDocument, validationContext?: FindingsValidationContext): string;
 export declare function admitStoredReport(raw: unknown): Promise<{ ok: boolean; errors: string[]; document: unknown; changed: number; notice?: string; data?: FindingsDocument }>;
 export declare function renderReport(data: FindingsDocument, options?: { htmlPath?: string; pdfPath?: string; screenshotPath?: string; validationContext?: FindingsValidationContext }): Promise<void>;
+/** `footer` is HTML: escape it before passing it, as footerLabel does. */
+export declare function printHtml(html: string, options: { pdfPath?: string; screenshotPath?: string; footer: string }): Promise<void>;
 export declare function reconcileBuiltBundleFindingsHtml(original: ReadinessBuiltBundleDocumentV1, readiness: ReadinessDeliveryV1 | undefined, findings: Finding[], html: string): { ok: boolean; errors: string[] };
 export declare function healthGauge(v: number): string;
 export declare function severityDonut(counts: Record<string, number>): string;

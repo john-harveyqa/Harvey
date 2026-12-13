@@ -900,11 +900,18 @@ function canonicalPath(file) {
   try { return fs.realpathSync(file); } catch { return path.resolve(file); }
 }
 const isMain = Boolean(process.argv[1]) && canonicalPath(fileURLToPath(import.meta.url)) === canonicalPath(process.argv[1]);
-/** Rendering permits only its own Chromium process; remote assets and scripts cannot run. */
 export async function renderReport(data, { htmlPath, pdfPath, screenshotPath, validationContext = {} } = {}) {
   const html = buildHtml(data, validationContext);
   if (htmlPath) fs.writeFileSync(htmlPath, html);
   if (!pdfPath && !screenshotPath) return;
+  await printHtml(html, { pdfPath, screenshotPath, footer: footerLabel(data.meta) });
+}
+
+/**
+ * Rendering permits only its own Chromium process; remote assets and scripts cannot run. Every document of an
+ * engagement is printed through here: the report above and its buyer-facing summary (GitLab #2900).
+ */
+export async function printHtml(html, { pdfPath, screenshotPath, footer }) {
   // Loaded only when a browser is needed: an HTML-only render (every run-audit export) does not pay
   // Playwright's module load, MEASURED 2026-10-21 at ~0.55 s CPU under `--import tsx` (GitLab #1408).
   const { chromium } = await import("playwright");
@@ -920,7 +927,7 @@ export async function renderReport(data, { htmlPath, pdfPath, screenshotPath, va
       path: pdfPath, format: "A4", printBackground: true,
       margin: { top: "0", bottom: "26px", left: "0", right: "0" },
       displayHeaderFooter: true, headerTemplate: "<div></div>",
-      footerTemplate: `<div style="width:100%;font-size:8px;color:#94a3b8;padding:0 54px;display:flex;justify-content:space-between"><span>${footerLabel(data.meta)}</span><span class="pageNumber"></span></div>`,
+      footerTemplate: `<div style="width:100%;font-size:8px;color:#94a3b8;padding:0 54px;display:flex;justify-content:space-between"><span>${footer}</span><span class="pageNumber"></span></div>`,
     });
     if (screenshotPath) {
       await page.setViewportSize({ width: 880, height: 1100 });
