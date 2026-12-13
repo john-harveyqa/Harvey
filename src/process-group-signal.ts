@@ -30,3 +30,30 @@ export async function signalOwnedGroup(
     await new Promise((done) => setTimeout(done, 5));
   }
 }
+
+// Wait until no member of an owned group is left (GitLab#2850). One group SIGKILL races a fork: a member forked while
+// the kill is delivered survives in the group, so each iteration signals the group again with `resend` (SIGKILL in
+// production) and that same call is the probe: ESRCH means gone, EPERM (macOS, zombie members) and success mean members
+// remain. Re-signalling is as safe as the first kill: a process group id is not reused while any member holds it,
+// and every iteration has answered "members remain" since the one before, so the group is the one the caller owns.
+// Signal 0 only probes. Past `boundMs` the answer is "timeout", never a throw, so the caller can record it.
+export async function waitForGroupGone(
+  pid: number, boundMs: number, resend: NodeJS.Signals | 0 = 0,
+  kill: (target: number, signal: NodeJS.Signals | 0) => void = (target, sent) => { process.kill(target, sent); },
+  now: () => number = () => performance.now(),
+  sleep: () => Promise<unknown> = () => new Promise((done) => setTimeout(done, 25)),
+): Promise<"gone" | "timeout"> {
+  if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error(`refusing to probe process group ${pid}`);
+  const deadline = now() + boundMs;
+  for (;;) {
+    try {
+      kill(-pid, resend);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ESRCH") return "gone";
+      if (code !== "EPERM") throw error;
+    }
+    if (now() >= deadline) return "timeout";
+    await sleep();
+  }
+}

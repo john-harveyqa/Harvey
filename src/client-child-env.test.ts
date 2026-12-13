@@ -157,6 +157,7 @@ const NOT_CLIENT_CODE: Record<string, string> = {
   "src/cli/review-replay.ts#git": HARVEY_REPO,
   "src/cli/review-replay.ts#glab": FORGE,
   "src/cli/review-replay.ts#runReviewer.<callback:Promise:0>": "claude on a checkout of Harvey's own repository",
+  "src/path-holders.ts#runLsof": "lsof on a temporary directory the replay itself created: no client file or script",
   "src/cli/secbench-tree.ts#build": "npm with Harvey-written package.json and --ignore-scripts or --package-lock-only: no client file or script",
   "src/cli/superseded-acceptance-census.ts#<module>": FORGE,
   "src/cli/test-deps.ts#git": HARVEY_REPO,

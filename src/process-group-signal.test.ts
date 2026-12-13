@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { afterEach, describe, expect, it } from "vitest";
-import { signalOwnedGroup } from "./process-group-signal.js";
+import { signalOwnedGroup, waitForGroupGone } from "./process-group-signal.js";
 import { rawProbe, zombieGroup } from "./cli/process-group-zombie-test-support.js";
 
 const leaders: number[] = [];
@@ -94,5 +94,35 @@ describe("signalOwnedGroup (#1333/#1389) — boundaries", () => {
     await new Promise((done) => child.once("close", done));
     await expect(signalOwnedGroup(child.pid!, "SIGKILL")).resolves.toBe("gone");
     for (const pid of [0, 1, -1]) await expect(signalOwnedGroup(pid, "SIGKILL")).rejects.toThrow("refusing to signal");
+  });
+});
+
+// GitLab#2850: a case's directory is removed only once the reviewer's group is gone. The clock is scripted, so no row waits on elapsed time.
+describe("waitForGroupGone (GitLab#2850)", () => {
+  const clock = () => { let t = 0; return () => (t += 100); };
+  const noSleep = () => Promise.resolve();
+
+  it("returns gone only once the kernel answers ESRCH, probing with signal 0 and never signalling", async () => {
+    const { kill, calls } = scriptedKill(["OK", "EPERM", "OK", "ESRCH"]);
+    await expect(waitForGroupGone(4242, 1_000, 0, kill, clock(), noSleep)).resolves.toBe("gone");
+    expect(calls).toEqual([[-4242, 0], [-4242, 0], [-4242, 0], [-4242, 0]]);
+  });
+
+  it("signals the group again on every iteration while members remain, and stops once the kernel answers ESRCH", async () => {
+    const { kill, calls } = scriptedKill(["OK", "EPERM", "OK", "ESRCH"]);
+    await expect(waitForGroupGone(4242, 1_000, "SIGKILL", kill, clock(), noSleep)).resolves.toBe("gone");
+    expect(calls).toEqual([[-4242, "SIGKILL"], [-4242, "SIGKILL"], [-4242, "SIGKILL"], [-4242, "SIGKILL"]]);
+  });
+
+  it("answers timeout, and does not throw, when members remain past the bound", async () => {
+    const { kill, calls } = scriptedKill(["OK"]);
+    await expect(waitForGroupGone(4242, 350, 0, kill, clock(), noSleep)).resolves.toBe("timeout");
+    expect(calls.length).toBeGreaterThan(1);
+    expect(calls.every(([, signal]) => signal === 0)).toBe(true);
+  });
+
+  it("does not hide an error other than ESRCH and EPERM, and refuses the broadcast groups", async () => {
+    await expect(waitForGroupGone(4242, 1_000, 0, scriptedKill(["EINVAL"]).kill, clock(), noSleep)).rejects.toMatchObject({ code: "EINVAL" });
+    for (const pid of [0, 1, -1]) await expect(waitForGroupGone(pid, 1_000)).rejects.toThrow("refusing to probe");
   });
 });
