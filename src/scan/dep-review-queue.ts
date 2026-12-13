@@ -699,13 +699,46 @@ const isQueueRow = (f: Finding): boolean => f.category === "Dependency CVE" && f
 // directly. The rule is main's "present transitively" wording unless a copy is provably simple: the manifest beside
 // the lockfile lists the name under a section with a plain registry range (no npm: alias, git, file, link,
 // workspace or URL specifier), and the lockfile's root entry for that name is a real install of that name at the
-// copy's version. Anything else (no manifest, another lockfile format, an aliased or linked entry, another
-// version, a workspace member's manifest) is not direct.
+// copy's version. GitLab #2892 adds two proofs: a yarn classic or berry lockfile that resolves the manifest's own
+// descriptor to the copy's version, and an npm lockfile whose root entry and installed copy both record the manifest's
+// tarball URL. Anything else (no manifest, another lockfile format, an aliased or linked entry, a git, file or
+// workspace specifier, another version, a workspace member's manifest) is not direct.
 const DIRECT_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies"] as const;
 type PnpmImporter = Record<string, Record<string, { version?: string } | string> | undefined>;
-type NpmRoot = Record<string, { version?: string; name?: string; link?: boolean } | undefined>;
+type NpmRoot = Record<string, { version?: string; name?: string; link?: boolean; resolved?: string } | undefined>;
 // A plain registry range or tag: no scheme, path or alias marker.
 const plainSpecifier = (specifier: unknown): boolean => typeof specifier === "string" && /^[\s0-9A-Za-z.*^~<>=|,+-]*$/.test(specifier);
+
+// A tarball URL specifier. Only an npm lockfile that records this exact URL as the copy's `resolved` proves it.
+const tarballSpecifier = (specifier: unknown): boolean => typeof specifier === "string" && /^https?:\/\/\S+$/.test(specifier);
+
+// GitLab #2892: the version a yarn lockfile resolves the manifest's declared descriptor to, or undefined. Yarn records
+// one entry per descriptor, so a descriptor the manifest declares names exactly one installed copy. Anything this does
+// not recognise (another lockfile revision, a repeated descriptor, an entry with no readable version) is undefined.
+function yarnResolvedVersion(text: string, name: string, specifier: string): string | undefined {
+  const versions: string[] = [];
+  if (/^# yarn lockfile v1$/m.test(text)) {
+    const descriptor = `${name}@${specifier}`;
+    let keys: string[] = [];
+    for (const line of text.split(/\r?\n/)) {
+      if (line === "" || line.startsWith("#")) continue;
+      if (!line.startsWith(" ")) {
+        keys = line.endsWith(":") ? line.slice(0, -1).split(",").map((key) => key.trim().replace(/^"(.*)"$/, "$1")) : [];
+        continue;
+      }
+      const version = /^ {2}version "([^"]+)"$/.exec(line)?.[1];
+      if (version && keys.includes(descriptor)) versions.push(version);
+    }
+  } else if (/^__metadata:/m.test(text)) {
+    const descriptor = `${name}@npm:${specifier}`;
+    let lock: Record<string, { version?: unknown } | null> | null;
+    try { lock = parseYaml(text) as typeof lock; } catch { return undefined; }
+    for (const [key, entry] of Object.entries(lock ?? {})) {
+      if (key !== "__metadata" && key.split(",").map((part) => part.trim()).includes(descriptor) && typeof entry?.version === "string") versions.push(entry.version);
+    }
+  }
+  return versions.length === 1 ? versions[0] : undefined;
+}
 
 // `location` is the finding's own, which says whether the row is the project's own declaration or a chain beneath it.
 function directnessOf(read: (path: string) => string | undefined): (instance: AdvisoryInstance, location: string) => boolean {
@@ -735,7 +768,9 @@ function directnessOf(read: (path: string) => string | undefined): (instance: Ad
       const names = manifest?.[section];
       return typeof names === "object" && names !== null && Object.prototype.hasOwnProperty.call(names, instance.package) ? [(names as Record<string, unknown>)[instance.package]] : [];
     });
-    if (specifiers.length === 0 || !specifiers.every(plainSpecifier)) return false;
+    // A URL specifier is provable only in an npm lockfile (below), and only when every declaration spells the same URL.
+    const tarball = file === "package-lock.json" && specifiers.length > 0 && specifiers.every((specifier) => tarballSpecifier(specifier) && specifier === specifiers[0]);
+    if (specifiers.length === 0 || !(tarball || specifiers.every(plainSpecifier))) return false;
     if (file === "package.json") {
       // Manifest-sourced rows come from three producers: the curated table and the OSV declared-range query, which
       // both locate the row `<manifest> (<name>)` for the project's own declaration, and the OSV transitive query,
@@ -745,8 +780,18 @@ function directnessOf(read: (path: string) => string | undefined): (instance: Ad
       return instance.version === "unknown" || specifiers.some((specifier) => typeof specifier === "string" && specifier.trim().replace(/^[=v]+/, "") === instance.version);
     }
     if (file === "package-lock.json" || file === "npm-shrinkwrap.json") {
-      const entry = (json(instance.source) as { packages?: NpmRoot } | undefined)?.packages?.[`node_modules/${instance.package}`];
-      return !!entry && !entry.link && (entry.name === undefined || entry.name === instance.package) && entry.version === instance.version;
+      const packages = (json(instance.source) as { packages?: NpmRoot } | undefined)?.packages;
+      const entry = packages?.[`node_modules/${instance.package}`];
+      if (!entry || entry.link || (entry.name !== undefined && entry.name !== instance.package) || entry.version !== instance.version) return false;
+      if (!tarball) return true;
+      // A URL specifier: the lockfile's root entry records the same URL and the copy was fetched from it.
+      const root = packages?.[""] as Record<string, Record<string, unknown> | undefined> | undefined;
+      return entry.resolved === specifiers[0] && DIRECT_SECTIONS.some((section) => root?.[section]?.[instance.package] === specifiers[0]);
+    }
+    if (file === "yarn.lock") {
+      const text = read(instance.source);
+      if (text === undefined) return false;
+      return specifiers.some((specifier) => yarnResolvedVersion(text, instance.package, specifier as string) === instance.version);
     }
     if (file === "pnpm-lock.yaml") {
       const importer = once(instance.source, (text) => (parseYaml(text) as { importers?: Record<string, PnpmImporter | undefined> }).importers?.["."]) as PnpmImporter | undefined;
