@@ -5,7 +5,9 @@
 //
 //   1. Nothing in it is typed for the engagement. Every number is a count of findings in the document, and it is recorded as
 //      a figure with the ids it counts (summaryFigures), so a reader can look each one up in the full report. The document
-//      carries no grade, no health score and none of the operator's free-text headline.
+//      carries no grade, no health score and none of the operator's free-text headline. Its completeness statement is
+//      counted in modules, from the same ten lines it prints: the full report's banner counts ledger rows, which are fewer
+//      than ten when a module has no row and more when a module has several, so it is not reused here (100-R1-1).
 //   2. All ten modules get one line of the same shape, in module order, and a module that did not fully run says so on its
 //      line. Every coverage-ledger row that is not `ran` is printed with its own reason: a summary that dropped one would
 //      read as a clean result.
@@ -17,7 +19,6 @@
 import { AUDIT_MODULES, MODULES, type AuditModule } from "./audit-coverage.js";
 import type { CoverageRow, FindingDisposition, FindingsDocument } from "./findings.js";
 import { baselineIntegrityErrors, DISPOSITION_LABELS, DISPOSITIONS, findingModule, prepareFindings } from "../report-template/dispositions.mjs";
-import { completenessBanner } from "../report-template/render.mjs";
 import { DRAFT_NOTICE, DRAFT_TERMS, draftTermsBadge, esc } from "../report-template/sections.mjs";
 
 /** The tier flags an engagement was run with, as run-audit and file-findings take them. */
@@ -47,6 +48,7 @@ const EXAMINES: Record<AuditModule, string> = {
 };
 
 type ModuleStatus = "fully" | "partly" | "not";
+const NO_LEDGER_ROW = "The full report's coverage table holds no row for this module, so nothing shows that it was examined.";
 const STATUS_LABEL: Record<ModuleStatus, string> = { fully: "Fully examined", partly: "Partly examined", not: "Not examined" };
 const ROW_STATUS: Record<CoverageRow["status"], ModuleStatus> = { ran: "fully", partial: "partly", "requires-live-run": "not" };
 const SEVERITY_ORDER = ["Critical", "High", "Medium", "Low", "Perf", "Info", "Watch"];
@@ -109,6 +111,10 @@ function investorSummaryModel(data: FindingsDocument): InvestorSummaryModel {
     figures.set(key, { key, label, count: ids.length, counts, ids });
   };
   const ids = (rows: Prepared[]): string[] => rows.map((row) => row.id);
+  // "and N more" is a number too: the ids a list leaves out are recorded under the list's key.
+  const unlisted = (key: string, listed: string[], counts: SummaryFigure["counts"] = "findings"): void => {
+    if (listed.length > IDS_SHOWN) figure(`${key}:more`, `${figures.get(key)!.label}, beyond the ${IDS_SHOWN} named`, listed.slice(IDS_SHOWN), counts);
+  };
   const actionable = all.filter((finding) => ACTIONABLE.has(populationOf(finding)));
 
   figure("total", "Rows the full report accounts for", ids(all));
@@ -121,11 +127,14 @@ function investorSummaryModel(data: FindingsDocument): InvestorSummaryModel {
   const gaps: CoverageRow[] = ledger.filter((row) => row.status !== "ran");
   const modules = AUDIT_MODULES.map((module): ModuleLine => {
     const rows = ledger.filter((row) => row.module === module);
-    if (rows.length === 0) gaps.push({ module, name: MODULES[module].name, status: "requires-live-run", reason: "The engagement's coverage ledger holds no row for this module, so nothing shows that it was examined." });
+    if (rows.length === 0) gaps.push({ module, name: MODULES[module].name, status: "requires-live-run", reason: NO_LEDGER_ROW });
     const states = new Set(rows.map((row) => ROW_STATUS[row.status] ?? "not"));
     const status: ModuleStatus = rows.length === 0 ? "not" : states.size === 1 ? [...states][0]! : "partly";
     const found = all.filter((finding) => findingModule(finding) === module);
     figure(`module:${module}`, `${module} rows in the full report`, ids(found));
+    // The ids a line names lead with what a buyer acts on first: population order, then severity, then document order.
+    const order = ids([...found].sort((a, b) => POPULATIONS.indexOf(populationOf(a)) - POPULATIONS.indexOf(populationOf(b)) || severityRank(a.severity) - severityRank(b.severity)));
+    unlisted(`module:${module}`, order);
     const linePopulations = POPULATIONS.filter((population) => found.some((finding) => populationOf(finding) === population)).map((population) => {
       const members = found.filter((finding) => populationOf(finding) === population);
       figure(`module:${module}:${population}`, `${module} ${POPULATION_LABELS[population]}`, ids(members));
@@ -133,18 +142,18 @@ function investorSummaryModel(data: FindingsDocument): InvestorSummaryModel {
       for (const severity of rated) figure(`module:${module}:${population}:${severity}`, `${module} ${POPULATION_LABELS[population]} rated ${severity}`, ids(members.filter((finding) => finding.severity === severity)));
       return { population, severities: rated };
     });
-    // The ids a line names lead with what a buyer acts on first: population order, then severity, then document order.
-    const order = [...found].sort((a, b) => POPULATIONS.indexOf(populationOf(a)) - POPULATIONS.indexOf(populationOf(b)) || severityRank(a.severity) - severityRank(b.severity));
     return {
       module, name: rows[0]?.name ?? MODULES[module].name, status,
       examined: rows.flatMap((row) => { const units = examinedUnits(row); return units ? [row.instance ? `${units} (${row.instance})` : units] : []; }),
-      total: found.length, populations: linePopulations, shown: ids(order).slice(0, IDS_SHOWN),
+      total: found.length, populations: linePopulations, shown: order.slice(0, IDS_SHOWN),
     };
   });
+  figure("modules:total", "Modules of the audit", modules.map((line) => line.module), "modules");
   for (const status of ["fully", "partly", "not"] as const) figure(`modules:${status}`, `Modules: ${STATUS_LABEL[status].toLowerCase()}`, modules.filter((line) => line.status === status).map((line) => line.module), "modules");
 
   const unattributed = all.filter((finding) => !isModule(findingModule(finding)));
   figure("unattributed", "Rows not attributed to one of the ten modules", ids(unattributed));
+  unlisted("unattributed", ids(unattributed));
 
   const baseline = data.baseline;
   if (baseline?.comparison) {
@@ -153,7 +162,13 @@ function investorSummaryModel(data: FindingsDocument): InvestorSummaryModel {
     figure("baseline:new", "New since the prior audit", ids(all.filter((finding) => finding.baselineStatus === "new")));
     for (const key of ["resolved", "persistent", "new"] as const) {
       if (figures.get(`baseline:${key}`)!.count !== baseline.counts[key]) throw new Error(`Invalid summary: the comparison counts ${baseline.counts[key]} ${key} finding(s) and the document holds ${figures.get(`baseline:${key}`)!.count}`);
+      unlisted(`baseline:${key}`, figures.get(`baseline:${key}`)!.ids, key === "resolved" ? "prior-findings" : "findings");
     }
+    const compared = new Set<string | undefined>(["persistent", "checkpoint", "new"]);
+    figure("baseline:unmatched-prior", "Prior rows matched neither way", (baseline.unresolved ?? []).map((finding) => finding.id), "prior-findings");
+    figure("baseline:unmatched-current", "Current rows matched neither way", ids(all.filter((finding) => !compared.has(finding.baselineStatus))));
+    const denominators = baseline.comparison.denominators;
+    if (figures.get("baseline:unmatched-prior")!.count !== denominators.unresolvedPrior || figures.get("baseline:unmatched-current")!.count !== denominators.unresolvedCurrent) throw new Error("Invalid summary: the comparison's unmatched counts are not the document's");
   }
 
   // Each row is counted once on a module line or as unattributed, and once in a population: the summary's totals are the
@@ -192,6 +207,8 @@ const STYLE = `
   .conf{display:inline-block;margin-top:6px;font-size:9px;letter-spacing:2px;color:#b3261e;border:1px solid #b3261e;border-radius:3px;padding:1px 7px;font-weight:700}
   .headline{background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:8px 12px;margin-top:10px;font-size:11px}
   .headline b{color:#15803d}
+  .headline.partial{background:#fef2f2;border-color:#fecaca}
+  .headline.partial b{color:#b3261e}
   .note{color:var(--muted);margin:4px 0}
   .stats{display:flex;gap:10px;margin-top:8px}
   .stat{flex:1;border:1px solid var(--line);border-radius:8px;padding:8px 10px}
@@ -216,17 +233,20 @@ export function buildInvestorSummaryHtml(data: FindingsDocument, options: { samp
     if (!found) throw new Error(`Invalid summary: no figure ${key}`);
     return `<span data-figure="${attr(key)}">${found.count}</span>`;
   };
-  const idList = (ids: string[], total: number): string => {
-    const rest = total - ids.length;
-    return `${ids.map((id) => `<span class="id">${esc(id)}</span>`).join(", ")}${rest > 0 ? ` and ${rest} more, each listed in the full report` : ""}`;
-  };
-  const refs = (key: string): string => { const found = model.figures.get(key)!; return idList(found.ids.slice(0, IDS_SHOWN), found.count); };
+  const idList = (key: string, ids: string[]): string =>
+    `${ids.map((id) => `<span class="id">${esc(id)}</span>`).join(", ")}${model.figures.has(`${key}:more`) ? ` and ${n(`${key}:more`)} more, each listed in the full report` : ""}`;
+  const refs = (key: string): string => idList(key, model.figures.get(key)!.ids.slice(0, IDS_SHOWN));
+  // Counted in modules, from the lines printed below: "all examined" is said only when every one of the ten is.
+  const short = model.modules.filter((line) => line.status !== "fully");
+  const completeness = short.length === 0 && model.gaps.length === 0
+    ? `<div class="headline" data-completeness="full"><b>Full audit: all ${n("modules:total")} modules fully examined.</b></div>`
+    : `<div class="headline partial" data-completeness="partial"><b>Partial audit: ${n("modules:fully")} of ${n("modules:total")} modules fully examined.</b> Not fully examined: ${short.map((line) => `<span data-module-ref>${line.module}</span> (${STATUS_LABEL[line.status].toLowerCase()})`).join(", ")}. The reasons are under Module coverage below.</div>`;
 
   const moduleRows = model.modules.map((line) => {
     const found = line.total === 0
       ? `${n(`module:${line.module}`)} findings recorded.${line.status === "fully" ? "" : " This is not a clean result: the module was not fully examined, for the reason given below."}`
       : `${n(`module:${line.module}`)} in the full report: ${line.populations.map(({ population, severities }) =>
-        `${esc(POPULATION_LABELS[population])} ${n(`module:${line.module}:${population}`)}${severities.length ? ` (${severities.map((severity) => `${esc(severity)} ${n(`module:${line.module}:${population}:${severity}`)}`).join(", ")})` : ""}`).join("; ")}. Look up ${idList(line.shown, line.total)}.`;
+        `${esc(POPULATION_LABELS[population])} ${n(`module:${line.module}:${population}`)}${severities.length ? ` (${severities.map((severity) => `${esc(severity)} ${n(`module:${line.module}:${population}:${severity}`)}`).join(", ")})` : ""}`).join("; ")}. Look up ${idList(`module:${line.module}`, line.shown)}.`;
     return `<tr data-module="${line.module}" data-module-status="${line.status}"><td class="b">${line.module}</td><td><b>${esc(line.name)}</b><br>${esc(EXAMINES[line.module])}</td>
       <td><b>${STATUS_LABEL[line.status]}</b>${line.examined.length ? `<br>Examined: <span data-examined>${line.examined.map(esc).join("; ")}</span>` : ""}</td><td data-module-found>${found}</td></tr>`;
   }).join("\n");
@@ -235,7 +255,7 @@ export function buildInvestorSummaryHtml(data: FindingsDocument, options: { samp
 
   const baseline = data.baseline;
   const comparison = baseline?.comparison;
-  const baselineHtml = !baseline ? "" : `<section data-summary="baseline"><h2>Since the prior audit</h2>${!comparison
+  const baselineHtml = !baseline ? '<div class="note" data-summary="no-baseline">No comparison with a prior audit is recorded in the full report, so this summary states none.</div>' : `<section data-summary="baseline"><h2>Since the prior audit</h2>${!comparison
     ? "<div><b>Uncomparable legacy baseline</b>: engagement, source, producer and scope provenance are missing. Prior summary counts are withheld; they do not establish remediation or regression.</div>"
     : `<div class="note" data-comparison-kind="${attr(comparison.kind)}">Comparison: ${esc(COMPARISON_LABEL[comparison.kind])}${baseline.priorLabel ? ` (${esc(baseline.priorLabel)})` : ""}. Only findings in scope that both audits examined in the same way are counted as resolved or new.</div>
     <div class="stats">
@@ -243,7 +263,7 @@ export function buildInvestorSummaryHtml(data: FindingsDocument, options: { samp
       <div class="stat"><div class="n">${n("baseline:persistent")}</div>Persistent: in the prior audit and still present.${baseline.counts.persistent ? ` Look up ${refs("baseline:persistent")}.` : ""}</div>
       <div class="stat"><div class="n" style="color:#b3261e">${n("baseline:new")}</div>New: not in the prior audit.${baseline.counts.new ? ` Look up ${refs("baseline:new")}.` : ""}</div>
     </div>
-    <div class="note">${comparison.denominators.unresolvedPrior} prior and ${comparison.denominators.unresolvedCurrent} current rows were not matched either way and count as neither resolved nor new.</div>
+    <div class="note">${n("baseline:unmatched-prior")} prior and ${n("baseline:unmatched-current")} current rows were not matched either way and count as neither resolved nor new.</div>
     ${comparison.limitations.map((reason) => `<div class="gap" data-comparison-limit>${esc(reason)}</div>`).join("")}`}</section>`;
 
   const approved = data.legalTerms?.text;
@@ -258,13 +278,13 @@ export function buildInvestorSummaryHtml(data: FindingsDocument, options: { samp
     <div class="sub">${esc(m.client)} · ${esc(m.date)} · ${esc(m.commit)} · Prepared by ${esc(m.auditor)}</div>
     ${m.confidential ? '<div class="conf">CONFIDENTIAL</div>' : ""}${draftTermsBadge(data)}
     ${options.sampleNotice ? `<div class="gap" data-sample-notice>${esc(options.sampleNotice)}</div>` : ""}
-    <div class="note">This summary is drawn from the full audit report of the same engagement and adds nothing to it. Every number below is a count of entries in that report, and the identifiers beside a number are the entries to look up there. The audit covers ten areas of codebase health, each reported below on the same footing.</div>
+    <div class="note">Every fact in this summary comes from the full audit report of the same engagement. The summary adds only a plain description of what each module looks at. Every number below is a count of entries in that report, or of the audit's modules, and the identifiers beside a number are the entries to look up there. The modules are areas of codebase health, each reported below on the same footing.</div>
 
     <section data-summary="headline">
-      ${completenessBanner(data.coverage)}
+      ${completeness}
       <div class="stats">
         <div class="stat"><div class="n">${n("actionable")}</div>findings to act on${model.severities.length ? `: ${model.severities.map((severity) => `${esc(severity)} ${n(`severity:${severity}`)}`).join(", ")}` : ""}.</div>
-        <div class="stat"><div class="n">${n("modules:fully")} of ${model.modules.length}</div>modules fully examined; ${n("modules:partly")} partly examined; ${n("modules:not")} not examined.</div>
+        <div class="stat"><div class="n">${n("modules:fully")} of ${n("modules:total")}</div>modules fully examined; ${n("modules:partly")} partly examined; ${n("modules:not")} not examined.</div>
         <div class="stat"><div class="n">${n("total")}</div>rows the full report accounts for: ${model.populations.map((population) => `${esc(POPULATION_LABELS[population])} ${n(`population:${population}`)}`).join(", ")}.</div>
       </div>
     </section>
@@ -279,7 +299,7 @@ export function buildInvestorSummaryHtml(data: FindingsDocument, options: { samp
     ${baselineHtml}
 
     <section data-summary="coverage-gaps"><h2>Module coverage: what was not fully examined, and why</h2>
-      ${model.gaps.length ? `<div class="note">A module that was not examined produced no findings because it did not run. That is not a clean result. Each reason below is the engagement's own record.</div>${gapRows}` : "<div>Every module row in the coverage ledger was fully examined.</div>"}
+      ${model.gaps.length ? `<div class="note">A module that was not examined produced no findings because it did not run. That is not a clean result. Each reason below is quoted from the engagement's record; a module with no record is stated as that.</div>${gapRows}` : "<div>Every module row in the coverage ledger was fully examined.</div>"}
       ${model.scopeNotes.length ? `<div class="note" data-summary="scope-notes">The full report also lists ${n("population:not-applicable")} narrower scope statements under "Checked &amp; ruled out", each with its reason: ${model.scopeNotes.map((row) => `<span class="id">${esc(row.id)}</span> ${esc(row.title)}`).join("; ")}.</div>` : ""}
     </section>
 

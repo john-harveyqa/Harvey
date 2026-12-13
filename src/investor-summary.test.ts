@@ -61,16 +61,21 @@ function independentCount(document: FindingsDocument, key: string): number {
     if (states.size === 0 || (states.size === 1 && states.has("requires-live-run"))) return "not";
     return states.size === 1 && states.has("ran") ? "fully" : "partly";
   };
+  // "and N more" after a list of named ids: what the list's own count leaves once the named ones are taken off.
+  if (key.endsWith(":more")) return independentCount(document, key.slice(0, -":more".length)) - 3;
   const parts = key.split(":");
   switch (parts[0]) {
     case "total": return rows.length;
     case "actionable": return actionable.length;
     case "severity": return actionable.filter((row) => row.finding.severity === parts[1]).length;
     case "population": return rows.filter((row) => population(row) === parts[1]).length;
-    case "modules": return AUDIT_MODULES.filter((module) => moduleState(module) === parts[1]).length;
+    case "modules": return parts[1] === "total" ? 10 : AUDIT_MODULES.filter((module) => moduleState(module) === parts[1]).length;
     case "unattributed": return rows.filter((row) => !(AUDIT_MODULES as readonly string[]).includes(row.module ?? "")).length;
     case "module": return rows.filter((row) => row.module === parts[1] && (parts[2] === undefined || population(row) === parts[2]) && (parts[3] === undefined || row.finding.severity === parts[3])).length;
-    case "baseline": return document.baseline!.counts[parts[1] as "resolved" | "persistent" | "new"];
+    case "baseline":
+      if (parts[1] === "unmatched-prior") return document.baseline!.unresolved!.length;
+      if (parts[1] === "unmatched-current") return document.findings.filter((finding) => !["persistent", "checkpoint", "new"].includes(finding.baselineStatus ?? "")).length;
+      return document.baseline!.counts[parts[1] as "resolved" | "persistent" | "new"];
     default: throw new Error(`no independent count for ${key}`);
   }
 }
@@ -79,7 +84,7 @@ function independentCount(document: FindingsDocument, key: string): number {
 function figureProblems(document: FindingsDocument, html: string): string[] {
   const problems: string[] = [];
   const named = new Map(summaryFigures(document).figures.map((figure) => [figure.key, figure]));
-  const known = new Set([...document.findings.map((finding) => finding.id), ...(document.baseline?.resolved ?? []).map((finding) => finding.id), ...AUDIT_MODULES]);
+  const known = new Set([...document.findings.map((finding) => finding.id), ...(document.baseline?.resolved ?? []).map((finding) => finding.id), ...(document.baseline?.unresolved ?? []).map((finding) => finding.id), ...AUDIT_MODULES]);
   const rendered = renderedFigures(html);
   if (rendered.length === 0) problems.push("the summary renders no figure");
   for (const [key, shown] of rendered) {
@@ -91,6 +96,9 @@ function figureProblems(document: FindingsDocument, html: string): string[] {
   }
   return problems;
 }
+
+/** The completeness statement at the head of the summary, as a reader sees it. */
+const headline = (html: string): string => /<div class="headline[^>]*>([\s\S]*?)<\/div>/.exec(html)![1]!.replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
 
 const row = (over: Partial<CoverageRow> & Pick<CoverageRow, "module" | "status">): CoverageRow => ({ name: `${over.module} area`, ...over });
 
@@ -137,6 +145,9 @@ describe("every module and every coverage gap reaches the summary", () => {
     expect(html).toContain('<tr data-module="M7" data-module-status="partly">');
     expect(html).toContain('<tr data-module="M10" data-module-status="not">');
     expect(html).toContain("12 product source files (apps/docs)");
+    // 100-R1-1: thirteen ledger rows are still ten modules, and the headline counts what the lines below it count.
+    expect(document.coverage).toHaveLength(13);
+    expect(headline(html)).toBe("Partial audit: 3 of 10 modules fully examined. Not fully examined: M1 (partly examined), M2 (not examined), M5 (partly examined), M6 (partly examined), M7 (partly examined), M8 (partly examined), M10 (not examined). The reasons are under Module coverage below.");
     expect(figureProblems(document, html)).toEqual([]);
   });
 
@@ -149,6 +160,30 @@ describe("every module and every coverage gap reaches the summary", () => {
     expect(html).toContain('<tr data-module="M4" data-module-status="not">');
     expect(/<tr data-module="M4"[\s\S]*?<\/tr>/.exec(html)![0]).toContain("This is not a clean result");
     expect(renderedGaps(html).find((gap) => gap.module === "M4")!.reason).toContain("holds no row for this module");
+  });
+
+  // 100-R1-1: the full report's banner counts ledger rows. With no M4 row and nine rows that ran it reads "Full 9-module
+  // audit — all modules assessed", above a line that marks M4 not examined.
+  it("never says all modules were examined unless all ten were: a ledger of nine rows that ran is a partial audit", () => {
+    const document = sample();
+    const ran = (module: string): CoverageRow => row({ module, status: "ran", detail: `scan [examined 5 files of ${module}]` });
+    document.coverage = AUDIT_MODULES.filter((module) => module !== "M4").map(ran);
+    document.findings = document.findings.filter((finding) => findingModule(finding) !== "M4");
+    const html = buildInvestorSummaryHtml(document);
+    expect(headline(html)).toBe("Partial audit: 9 of 10 modules fully examined. Not fully examined: M4 (not examined). The reasons are under Module coverage below.");
+    expect(html).toContain('data-completeness="partial"');
+    expect(html).not.toMatch(/Full audit|all modules assessed|9-module/);
+    expect(conservationProblems(document, html)).toEqual([]);
+    expect(figureProblems(document, html)).toEqual([]);
+
+    // All ten, each fully examined, is the one case that reads as a full audit; a second row that fell short ends it.
+    document.coverage = AUDIT_MODULES.map(ran);
+    const full = buildInvestorSummaryHtml(document);
+    expect(headline(full)).toBe("Full audit: all 10 modules fully examined.");
+    expect(full).toContain("Every module row in the coverage ledger was fully examined.");
+    expect(figureProblems(document, full)).toEqual([]);
+    document.coverage = [...AUDIT_MODULES.map(ran), row({ module: "M7", status: "partial", instance: "apps/admin", reason: "No database was named for apps/admin" })];
+    expect(headline(buildInvestorSummaryHtml(document))).toBe("Partial audit: 9 of 10 modules fully examined. Not fully examined: M7 (partly examined). The reasons are under Module coverage below.");
   });
 
   it("is a check that fails: a dropped gap, a dropped module line and a changed reason are each named", () => {
@@ -174,11 +209,12 @@ describe("every number in the summary is derived from the findings document", ()
     expect(figureProblems(document, html)).toEqual([]);
     const keys = new Set(renderedFigures(html).map(([key]) => key));
     for (const key of ["total", "actionable", "modules:fully", "modules:partly", "modules:not", ...AUDIT_MODULES.map((module) => `module:${module}`)]) expect(keys, key).toContain(key);
-    // No digit run in the reader-facing copy stands outside a figure, a quoted ledger statement or the fixed "of 10".
+    // No digit run in the reader-facing copy stands outside a figure or a quoted ledger statement, the headline included.
     const copy = html.replace(/<style>[\s\S]*?<\/style>/, "").replace(/<span data-figure="[^"]*">\d+<\/span>/g, "")
-      .replace(/<span data-examined>[^<]*<\/span>|<span data-gap-reason>[^<]*<\/span>|<span class="id">[^<]*<\/span>|<div class="sub">[^<]*<\/div>|<td class="b">M\d+<\/td>|<b>[^<]*<\/b>|data-[a-z-]+="[^"]*"/g, "")
-      .replace(/<section data-summary="terms"[\s\S]*?<\/section>/, "").replace(/<div class="headline"[\s\S]*?<\/div>/, "").replace(/<[^>]+>/g, " ");
-    expect(copy.match(/\d+/g)).toEqual(["10"]);
+      .replace(/<span data-examined>[^<]*<\/span>|<span data-gap-reason>[^<]*<\/span>|<span class="id">[^<]*<\/span>|<div class="sub">[^<]*<\/div>|<td class="b">M\d+<\/td>|<span data-module-ref>M\d+<\/span>|<div class="gap"[^>]*><b>[^<]*<\/b>|<td><b>[^<]*<\/b>|data-[a-z-]+="[^"]*"/g, "")
+      .replace(/<section data-summary="terms"[\s\S]*?<\/section>/, "").replace(/<[^>]+>/g, " ");
+    expect(copy).toContain("Partial audit:");
+    expect(copy.match(/\d+/g)).toBeNull();
   });
 
   it("moves with the findings: a removed finding, a changed severity and an unattributed row each change the numbers", () => {
@@ -229,7 +265,7 @@ describe("every number in the summary is derived from the findings document", ()
     const html = buildInvestorSummaryHtml(document);
     const line = /<tr data-module="M5"[\s\S]*?<\/tr>/.exec(html)![0];
     expect(line.match(/<span class="id">/g)).toHaveLength(3);
-    expect(line).toContain("and 39 more, each listed in the full report");
+    expect(line).toContain('and <span data-figure="module:M5:more">39</span> more, each listed in the full report');
     expect(summaryFigures(document).figures.find((figure) => figure.key === "module:M5")!.ids).toHaveLength(42);
     expect(figureProblems(document, html)).toEqual([]);
   });
@@ -261,7 +297,10 @@ describe("the comparison with a prior audit", () => {
   });
 
   it("has no comparison section without a baseline, and refuses a comparison whose counts the document does not hold", () => {
-    expect(buildInvestorSummaryHtml(sample())).not.toContain('data-summary="baseline"');
+    const none = buildInvestorSummaryHtml(sample());
+    expect(none).not.toContain('data-summary="baseline"');
+    expect(none).toContain('<div class="note" data-summary="no-baseline">No comparison with a prior audit is recorded in the full report, so this summary states none.</div>');
+    expect(buildInvestorSummaryHtml(compared())).not.toContain('data-summary="no-baseline"');
     const document = compared();
     document.findings.find((finding) => finding.baselineStatus === "persistent")!.baselineStatus = "unresolved";
     expect(() => buildInvestorSummaryHtml(document)).toThrow(/Invalid (baseline|summary)/);
@@ -340,21 +379,30 @@ describe("the command: a Full engagement only", () => {
     expect(existsSync(join(out, "investor-summary.html"))).toBe(false);
   }));
 
-  it("takes --baseline through the existing diff, and refuses it with no prior named or on a document already compared", () => staged(async (dir, input) => {
+  // 100-R1-2: a comparison made by this command would be in the summary and not in the full report rendered from the same
+  // findings file, and it was made without the target root run-audit matches locations under.
+  it.each([[["--baseline", "prior.json"]], [["--baseline=prior.json"]], [["--baseline"]]])("refuses %j with how to record a comparison, and writes nothing", (flag) => staged(async (dir, input) => {
+    writeFileSync(join(dir, "prior.json"), text(SAMPLE_FILES.findings));
+    const out = join(dir, "out");
+    const result = await run([input, out, "--connected", "--dynamic", "--html-only", ...flag.map((part) => part.replace("prior.json", join(dir, "prior.json")))]);
+    expect(result.code).toBe(1);
+    expect(result.err).toHaveLength(1);
+    expect(result.err[0]).toMatch(/^REFUSED: this command takes no --baseline\. A comparison made here would be in the summary and not in the full report\. Run the audit with `tools\/harvey-tsx src\/cli\/run-audit\.ts <target> --baseline <prior-findings\.json> --findings-out <findings\.json>`/);
+    expect(existsSync(out)).toBe(false);
+  }));
+
+  it("prints the comparison the findings document carries, and says so when it carries none", () => staged(async (dir, input) => {
     const flags = ["--connected", "--dynamic", "--html-only"];
-    expect((await run([input, join(dir, "out"), ...flags, "--baseline"])).err).toEqual(["--baseline needs the prior engagement\u0027s findings document."]);
-    const prior = join(dir, "prior.json");
-    writeFileSync(prior, text(SAMPLE_FILES.findings));
-    const first = await run([input, join(dir, "out"), ...flags, "--baseline", prior]);
-    expect(first, first.err.join("\n")).toMatchObject({ code: 0 });
-    expect(readFileSync(join(dir, "out", "investor-summary.html"), "utf8")).toContain('data-summary="baseline"');
+    const plain = await run([input, join(dir, "out"), ...flags]);
+    expect(plain.out.filter((line) => line.startsWith("NOTE: the findings document records no comparison with a prior audit"))).toHaveLength(1);
+    expect(readFileSync(join(dir, "out", "investor-summary.html"), "utf8")).toContain('data-summary="no-baseline"');
     writeFileSync(input, JSON.stringify(compared()));
-    const again = await run([input, join(dir, "out"), ...flags, "--baseline", prior]);
-    expect(again.code).toBe(1);
-    expect(again.err.at(-1)).toMatch(/already carries a comparison with a prior audit/);
     const carried = await run([input, join(dir, "out"), ...flags]);
     expect(carried, carried.err.join("\n")).toMatchObject({ code: 0 });
-    expect(readFileSync(join(dir, "out", "investor-summary.html"), "utf8")).toContain('<span class="id">M4-FIXED</span>');
+    expect(carried.out.some((line) => line.startsWith("NOTE:"))).toBe(false);
+    const html = readFileSync(join(dir, "out", "investor-summary.html"), "utf8");
+    expect(html).toContain('data-summary="baseline"');
+    expect(html).toContain('<span class="id">M4-FIXED</span>');
   }));
 });
 

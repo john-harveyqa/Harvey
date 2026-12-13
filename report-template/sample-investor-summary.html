@@ -10,6 +10,8 @@
   .conf{display:inline-block;margin-top:6px;font-size:9px;letter-spacing:2px;color:#b3261e;border:1px solid #b3261e;border-radius:3px;padding:1px 7px;font-weight:700}
   .headline{background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;padding:8px 12px;margin-top:10px;font-size:11px}
   .headline b{color:#15803d}
+  .headline.partial{background:#fef2f2;border-color:#fecaca}
+  .headline.partial b{color:#b3261e}
   .note{color:var(--muted);margin:4px 0}
   .stats{display:flex;gap:10px;margin-top:8px}
   .stat{flex:1;border:1px solid var(--line);border-radius:8px;padding:8px 10px}
@@ -30,15 +32,13 @@
     <div class="sub">Harvey calibration app (sample) · 2026-11-11 · targets/calibration at content:9fa95c375e57 · Prepared by Harvey (harvey-qa.com)</div>
     
     <div class="gap" data-sample-notice>Sample. This summary is generated from Harvey's public sample report, a source-only run against a synthetic application that Harvey wrote with defects planted on purpose. A client's summary is produced for a Full engagement only, which also runs the connected and live parts that this sample run did not.</div>
-    <div class="note">This summary is drawn from the full audit report of the same engagement and adds nothing to it. Every number below is a count of entries in that report, and the identifiers beside a number are the entries to look up there. The audit covers ten areas of codebase health, each reported below on the same footing.</div>
+    <div class="note">Every fact in this summary comes from the full audit report of the same engagement. The summary adds only a plain description of what each module looks at. Every number below is a count of entries in that report, or of the audit's modules, and the identifiers beside a number are the entries to look up there. The modules are areas of codebase health, each reported below on the same footing.</div>
 
     <section data-summary="headline">
-      <div class="headline" style="background:#fef2f2;border-color:#fecaca">
-    <b style="color:#b3261e">Partial audit — 3/10 modules fully assessed.</b>
-    Not fully run: M1 (partial), M2 (requires-live-run), M5 (partial), M6 (partial), M7 (partial), M8 (partial), M10 (partial). See Module coverage below for reasons.</div>
+      <div class="headline partial" data-completeness="partial"><b>Partial audit: <span data-figure="modules:fully">3</span> of <span data-figure="modules:total">10</span> modules fully examined.</b> Not fully examined: <span data-module-ref>M1</span> (partly examined), <span data-module-ref>M2</span> (not examined), <span data-module-ref>M5</span> (partly examined), <span data-module-ref>M6</span> (partly examined), <span data-module-ref>M7</span> (partly examined), <span data-module-ref>M8</span> (partly examined), <span data-module-ref>M10</span> (partly examined). The reasons are under Module coverage below.</div>
       <div class="stats">
         <div class="stat"><div class="n"><span data-figure="actionable">14</span></div>findings to act on: High <span data-figure="severity:High">4</span>, Medium <span data-figure="severity:Medium">3</span>, Low <span data-figure="severity:Low">3</span>, Perf <span data-figure="severity:Perf">2</span>, Info <span data-figure="severity:Info">1</span>, Watch <span data-figure="severity:Watch">1</span>.</div>
-        <div class="stat"><div class="n"><span data-figure="modules:fully">3</span> of 10</div>modules fully examined; <span data-figure="modules:partly">6</span> partly examined; <span data-figure="modules:not">1</span> not examined.</div>
+        <div class="stat"><div class="n"><span data-figure="modules:fully">3</span> of <span data-figure="modules:total">10</span></div>modules fully examined; <span data-figure="modules:partly">6</span> partly examined; <span data-figure="modules:not">1</span> not examined.</div>
         <div class="stat"><div class="n"><span data-figure="total">16</span></div>rows the full report accounts for: Confirmed defects <span data-figure="population:confirmed">2</span>, Current health findings <span data-figure="population:actionable">12</span>, Data inventory <span data-figure="population:inventory">2</span>.</div>
       </div>
     </section>
@@ -69,10 +69,10 @@
       
     </section>
 
-    
+    <div class="note" data-summary="no-baseline">No comparison with a prior audit is recorded in the full report, so this summary states none.</div>
 
     <section data-summary="coverage-gaps"><h2>Module coverage: what was not fully examined, and why</h2>
-      <div class="note">A module that was not examined produced no findings because it did not run. That is not a clean result. Each reason below is the engagement's own record.</div><div class="gap" data-gap="M1"><b>M1 Multi-tenant security: Partly examined.</b> <span data-gap-reason>Mechanical tier only. The semantic review, the live policy review and the connected Supabase pass left no record of having run, so their findings are not collected here, which is not the same as clean. The git-history secret scan also did not run, because the target is a subdirectory and not a git repository root, so secrets in commit history were not assessed</span></div>
+      <div class="note">A module that was not examined produced no findings because it did not run. That is not a clean result. Each reason below is quoted from the engagement's record; a module with no record is stated as that.</div><div class="gap" data-gap="M1"><b>M1 Multi-tenant security: Partly examined.</b> <span data-gap-reason>Mechanical tier only. The semantic review, the live policy review and the connected Supabase pass left no record of having run, so their findings are not collected here, which is not the same as clean. The git-history secret scan also did not run, because the target is a subdirectory and not a git repository root, so secrets in commit history were not assessed</span></div>
 <div class="gap" data-gap="M2"><b>M2 Local pen-test (dynamic): Not examined.</b> <span data-gap-reason>No local Supabase stack was in scope for this run. The pen-test probes a running two-tenant stack, so no pen-test findings are collected here</span></div>
 <div class="gap" data-gap="M5"><b>M5 Slop / dead code: Partly examined.</b> <span data-gap-reason>The target has no installed dependencies, so the dead-code pass ran from source alone against an inferred entry graph and its file-level findings are review-tier, not confirmed. Python, Go and Rust files were examined by a bounded rule set only. The C#, C and C++ files were not assessed</span></div>
 <div class="gap" data-gap="M6"><b>M6 Simplification / maintainability: Partly examined.</b> <span data-gap-reason>The free indicator layer ran. The paid review that decides which indicators are genuine reinventions, and names the replacement, was not in scope. Python, Go, Rust, C#, C and C++ files were not assessed</span></div>

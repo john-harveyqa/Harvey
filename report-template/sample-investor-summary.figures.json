@@ -424,6 +424,24 @@
       ]
     },
     {
+      "key": "modules:total",
+      "label": "Modules of the audit",
+      "count": 10,
+      "counts": "modules",
+      "ids": [
+        "M1",
+        "M2",
+        "M3",
+        "M4",
+        "M5",
+        "M6",
+        "M7",
+        "M8",
+        "M9",
+        "M10"
+      ]
+    },
+    {
       "key": "modules:fully",
       "label": "Modules: fully examined",
       "count": 3,

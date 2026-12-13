@@ -3,15 +3,17 @@
 
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { applyBaseline } from "./audit-diff.js";
-import { readBaselinePrior } from "./audit-replay-delivery.js";
 import type { FindingsDocument } from "./findings.js";
 import { buildInvestorSummaryHtml, fullTierRefusal, sampleSummaryOutputs, summaryFigures, SAMPLE_SUMMARY_FILES } from "./investor-summary.js";
 import { readPdfText, SAMPLE_FILES } from "./sample-report.js";
 import { admitStoredReport, printHtml } from "../report-template/render.mjs";
 import { footerLabel } from "../report-template/sections.mjs";
 
-const INVESTOR_SUMMARY_USAGE = "usage: investor-summary.ts <findings.json> [outDir] --connected --dynamic [--baseline prior-findings.json] [--html-only] | sample [--check]";
+const INVESTOR_SUMMARY_USAGE = "usage: investor-summary.ts <findings.json> [outDir] --connected --dynamic [--html-only] | sample [--check]";
+
+const HOW_TO_COMPARE = "Run the audit with `tools/harvey-tsx src/cli/run-audit.ts <target> --baseline <prior-findings.json> --findings-out <findings.json>`: it writes the comparison into the findings document, and the full report and this summary both print it from there.";
+const BASELINE_REFUSAL = `REFUSED: this command takes no --baseline. A comparison made here would be in the summary and not in the full report. ${HOW_TO_COMPARE} Nothing was read or written.`;
+const NO_COMPARISON_NOTE = `NOTE: the findings document records no comparison with a prior audit, so the summary states none. ${HOW_TO_COMPARE}`;
 
 class Refusal extends Error {
   constructor(readonly lines: string[], verdict: string) { super(verdict); }
@@ -19,9 +21,10 @@ class Refusal extends Error {
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 async function run(args: string[], root: string, log: (line: string) => void): Promise<void> {
-  const baselineAt = args.indexOf("--baseline");
-  const baselinePath = baselineAt >= 0 ? args[baselineAt + 1] : undefined;
-  const positional = args.filter((arg, i) => !arg.startsWith("--") && (baselineAt < 0 || i !== baselineAt + 1));
+  // The comparison with a prior audit belongs to the findings document, where the full report reads it too. Made here it
+  // would reach the summary alone, and without the target root run-audit matches locations under (100-R1-2).
+  if (args.some((arg) => arg === "--baseline" || arg.startsWith("--baseline="))) throw new Refusal([], BASELINE_REFUSAL);
+  const positional = args.filter((arg) => !arg.startsWith("--"));
 
   if (positional[0] === "sample") {
     const sample = JSON.parse(readFileSync(join(root, SAMPLE_FILES.findings), "utf8")) as FindingsDocument;
@@ -40,7 +43,6 @@ async function run(args: string[], root: string, log: (line: string) => void): P
 
   const [findingsPath, outDirArg] = positional;
   if (!findingsPath) throw new Refusal([], INVESTOR_SUMMARY_USAGE);
-  if (baselineAt >= 0 && (!baselinePath || baselinePath.startsWith("--"))) throw new Refusal([], "--baseline needs the prior engagement's findings document.");
 
   // The tier is decided before the engagement's files are opened: a lower tier gets a reason, not a thinner document.
   const refusal = fullTierRefusal({ connected: args.includes("--connected"), dynamic: args.includes("--dynamic") });
@@ -55,16 +57,8 @@ async function run(args: string[], root: string, log: (line: string) => void): P
   const admission = await admitStoredReport(JSON.parse(readFileSync(findingsPath, "utf8")));
   if (admission.notice) log(admission.notice);
   if (!admission.ok || !admission.data) throw new Refusal(admission.errors, `REFUSED: ${findingsPath} is not an admissible findings document; no summary was written to ${outDir}.`);
-  let data = admission.data;
-
-  if (baselinePath) {
-    if (data.baseline) throw new Refusal([], `REFUSED: ${findingsPath} already carries a comparison with a prior audit; run without --baseline to summarize that one.`);
-    try {
-      const baseline = readBaselinePrior(baselinePath);
-      const priorLabel = [baseline.prior.meta?.date, baseline.prior.meta?.commit].filter(Boolean).join(" @ ") || undefined;
-      data = applyBaseline(data, baseline.prior, priorLabel, { withheldPrior: baseline.withheld });
-    } catch (error) { throw new Refusal([message(error)], `REFUSED: the comparison with ${baselinePath} could not be made; no summary was written to ${outDir}.`); }
-  }
+  const data = admission.data;
+  if (!data.baseline) log(NO_COMPARISON_NOTE);
 
   let html: string;
   let figures: string;
