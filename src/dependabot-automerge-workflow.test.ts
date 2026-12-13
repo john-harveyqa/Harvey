@@ -2,9 +2,11 @@
 // bash with a stand-in `gh` (and `pnpm`) that records its calls. src/acceptance-workflow-contract.test.ts pins each
 // script's text by sha256 and the rest of each workflow key for key; this file is where a change to a script is
 // re-read before it is re-pinned there.
-//   - .github/workflows/dependabot-automerge.yml: auto-merge with a merge commit for a semver minor or patch update
-//     only; a major, an unnamed type, ajv, an unknown directory, and epic-builder-web while main does not require its
-//     build are left for review, and auto-merge an earlier run turned on is turned off again.
+//   - .github/workflows/dependabot-automerge.yml: auto-merge with a merge commit, for the event's head commit only, when
+//     the pull request is a pure Dependabot semver minor or patch update of the manifests and lockfiles of a scanned
+//     directory; everything else (another actor, a failed metadata job, a foreign or unverified commit, a file outside
+//     that set, an API answer it cannot read, epic-builder-web while main does not require its build) is left for
+//     review, and auto-merge an earlier run turned on is turned off (review round 1: 88-S1-1, 88-R1-1, 88-R1-2).
 //   - .github/workflows/main-ci-watch.yml: start main's ci run when its head has none, fail while it is red.
 //   - .github/workflows/epic-builder-web.yml: build when the merge commit changes what the app compiles, skip
 //     otherwise; and the paths it reads cover the app's whole import closure into src/.
@@ -31,9 +33,12 @@ const EPIC = workflow("epic-builder-web.yml").jobs["epic-builder-web"]!.steps[2]
 const GH = `#!/bin/bash
 printf '%s\\n' "$*" >> "$STUB_LOG"
 case "$*" in
-  "pr view "*) printf '%s\\n' "\${STUB_ENABLED_BY-}" ;;
+  "pr view "*) [[ -z "\${STUB_VIEW_EXIT-}" ]] || exit "$STUB_VIEW_EXIT"; printf '%s\\n' "\${STUB_ENABLED_BY-}" ;;
   "pr merge "*) exit "\${STUB_MERGE_EXIT:-0}" ;;
-  "api repos/"*"/branches/"*) printf '%s\\n' "\${STUB_REQUIRED-}" ;;
+  "api --paginate repos/"*"/pulls/"*"/commits?"*) [[ -z "\${STUB_COMMITS_EXIT-}" ]] || exit "$STUB_COMMITS_EXIT"; printf '%s\\n' "\${STUB_COMMITS-}" ;;
+  "api --paginate repos/"*"/pulls/"*"/files?"*"@tsv") [[ -z "\${STUB_FILES_EXIT-}" ]] || exit "$STUB_FILES_EXIT"; printf '%s\\n' "\${STUB_FILES-}" ;;
+  "api --paginate repos/"*"/pulls/"*"/files?"*".patch // empty") [[ -z "\${STUB_PATCHES_EXIT-}" ]] || exit "$STUB_PATCHES_EXIT"; printf '%s\\n' "\${STUB_PATCHES-}" ;;
+  "api repos/"*"/branches/"*) [[ -z "\${STUB_BRANCHES_EXIT-}" ]] || exit "$STUB_BRANCHES_EXIT"; printf '%s\\n' "\${STUB_REQUIRED-}" ;;
   "api repos/"*"/commits/main "*) printf '%s\\n' "$STUB_HEAD" ;;
   "api repos/"*"/commits/"*) printf '%s\\n' "$STUB_AGE" ;;
   "api repos/"*"/actions/workflows/ci.yml/runs"*) printf '%s\\n' "$STUB_LATEST" ;;
@@ -69,18 +74,43 @@ function run(script: string, env: Record<string, string>, cwd = scratch): Run {
 }
 
 const PR = "https://github.com/o/r/pull/7";
-const automerge = (env: Record<string, string>): Run => run(AUTOMERGE, { PR_URL: PR, BASE_REF: "main", UPDATE_TYPE: "version-update:semver-patch", DEPENDENCY_NAMES: "vitest, yaml", DEPENDENCY_GROUP: "npm-minor-and-patch", DIRECTORY: "/", ...env });
-const MERGE = `pr merge --auto --merge ${PR}`;
+const SHA = "1111111111111111111111111111111111111111";
+const OTHER = "2222222222222222222222222222222222222222";
+const tsv = (...rows: string[][]): string => rows.map((r) => r.join("\t")).join("\n");
+const DEPENDABOT_COMMIT = [SHA, "dependabot[bot]", "web-flow", "true"];
+const ROOT_FILES = tsv(["package.json", "modified", "true"], ["pnpm-lock.yaml", "modified", "true"]);
+const PATCH = "@@ -1,3 +1,3 @@\n-      version: 1.2.3\n+      version: 1.2.4\n-    resolution: {integrity: sha512-old}\n+    resolution: {integrity: sha512-new}";
+/** The script as GitHub runs it for Dependabot's own patch update at the root, then `env` on top. */
+const automerge = (env: Record<string, string>): Run => run(AUTOMERGE, {
+  PR_URL: PR, PR_NUMBER: "7", HEAD_SHA: SHA, COMMIT_COUNT: "1", CHANGED_FILES: "2", BASE_REF: "main",
+  ACTOR: "dependabot[bot]", METADATA_RESULT: "success",
+  UPDATE_TYPE: "version-update:semver-patch", DEPENDENCY_NAMES: "vitest, yaml", DEPENDENCY_GROUP: "npm-minor-and-patch",
+  STUB_COMMITS: tsv(DEPENDABOT_COMMIT), STUB_FILES: ROOT_FILES, STUB_PATCHES: PATCH, STUB_ENABLED_BY: "",
+  ...env,
+});
+const MERGE = `pr merge --auto --merge --match-head-commit ${SHA} ${PR}`;
 const DISABLE = `pr merge --disable-auto ${PR}`;
+const merges = (r: Run): string[] => r.calls.filter((c) => c.startsWith("pr merge"));
 
-describe("dependabot-automerge.yml turns on auto-merge for a minor or patch update only (GitLab#2876)", () => {
-  it.each(["version-update:semver-patch", "version-update:semver-minor"])("%s at the root: auto-merge on, with a merge commit", (type) => {
+describe("dependabot-automerge.yml turns on auto-merge only for a pure Dependabot minor or patch update (GitLab#2876)", () => {
+  it.each(["version-update:semver-patch", "version-update:semver-minor"])("%s at the root: auto-merge on for the event's head, with a merge commit", (type) => {
     const r = automerge({ UPDATE_TYPE: type });
     expect(r.status, r.out).toBe(0);
-    expect(r.calls).toEqual([MERGE]);
-    expect(r.out).toContain("Auto-merge is on");
+    expect(r.calls).toEqual([
+      "api --paginate repos/o/r/pulls/7/commits?per_page=100 --jq .[] | [.sha, (.author.login // \"-\"), (.committer.login // \"-\"), (.commit.verification.verified | tostring)] | @tsv",
+      "api --paginate repos/o/r/pulls/7/files?per_page=100 --jq .[] | [.filename, .status, (has(\"patch\") | tostring)] | @tsv",
+      "api --paginate repos/o/r/pulls/7/files?per_page=100 --jq .[] | .patch // empty",
+      MERGE,
+    ]);
+    expect(r.out).toContain(`Auto-merge is on for ${SHA}`);
   });
 
+  it("several Dependabot commits and the root workspace's site/package.json still arm", () => {
+    const r = automerge({ COMMIT_COUNT: "2", HEAD_SHA: OTHER, STUB_COMMITS: tsv(DEPENDABOT_COMMIT, [OTHER, "dependabot[bot]", "web-flow", "true"]), CHANGED_FILES: "3", STUB_FILES: `${ROOT_FILES}\n${tsv(["site/package.json", "modified", "true"])}` });
+    expect(merges(r), r.out).toEqual([`pr merge --auto --merge --match-head-commit ${OTHER} ${PR}`]);
+  });
+
+  // Each row is left for review, and auto-merge an earlier run of this workflow turned on is turned off.
   const leftForReview: [string, Record<string, string>, RegExp][] = [
     ["a major", { UPDATE_TYPE: "version-update:semver-major" }, /the update type is 'version-update:semver-major'/],
     ["no update type", { UPDATE_TYPE: "" }, /the update type is ''/],
@@ -88,41 +118,85 @@ describe("dependabot-automerge.yml turns on auto-merge for a minor or patch upda
     ["no dependency named", { DEPENDENCY_NAMES: "" }, /names no dependency/],
     ["the ajv group", { DEPENDENCY_GROUP: "ajv-sarif-validator-pin", DEPENDENCY_NAMES: "ajv" }, /the ajv group/],
     ["ajv moved by another group", { DEPENDENCY_NAMES: "vitest, ajv,yaml" }, /the update moves ajv/],
-    ["a directory dependabot.yml does not scan", { DIRECTORY: "/site" }, /the directory '\/site' is not one/],
-    ["no directory", { DIRECTORY: "" }, /the directory '' is not one/],
-    ["epic-builder-web while main does not require its build", { DIRECTORY: "/epic-builder-web", STUB_REQUIRED: "verify\ndelivery" }, /an epic-builder-web update, and main does not require the epic-builder-web build/],
-    ["epic-builder-web while main requires only a check whose name starts the same", { DIRECTORY: "/epic-builder-web", STUB_REQUIRED: "verify\nepic-builder-web-lint" }, /does not require the epic-builder-web build/],
+    // 88-S1-1, 88-R1-2: who pushed, and whose commits the pull request holds.
+    ["a run another actor started (a person or an agent pushed)", { ACTOR: "john-harveyqa" }, /this run's actor is 'john-harveyqa', not dependabot\[bot\]/],
+    ["a failed metadata job", { METADATA_RESULT: "failure", UPDATE_TYPE: "" }, /the metadata job ended 'failure'/],
+    ["a skipped metadata job", { METADATA_RESULT: "skipped", UPDATE_TYPE: "" }, /the metadata job ended 'skipped'/],
+    ["a foreign second commit (a re-run keeps the actor dependabot[bot])", { COMMIT_COUNT: "2", HEAD_SHA: OTHER, STUB_COMMITS: tsv(DEPENDABOT_COMMIT, [OTHER, "john-harveyqa", "john-harveyqa", "true"]) }, /commit 2{40} is by 'john-harveyqa'/],
+    ["an unverified Dependabot commit", { STUB_COMMITS: tsv([SHA, "dependabot[bot]", "web-flow", "false"]) }, /verified 'false': not a verified Dependabot commit/],
+    ["a commit with Dependabot's author but another committer", { STUB_COMMITS: tsv([SHA, "dependabot[bot]", "john-harveyqa", "true"]) }, /committed by 'john-harveyqa'/],
+    ["a commit with no linked author", { STUB_COMMITS: tsv([SHA, "-", "web-flow", "true"]) }, /commit 1{40} is by '-'/],
+    ["a commit list that cannot be read", { STUB_COMMITS_EXIT: "1" }, /commits could not be read/],
+    ["an empty commit list", { STUB_COMMITS: "" }, /commit list is empty/],
+    ["a commit list shorter than the event's count", { COMMIT_COUNT: "2" }, /does not hold the event's 2 commit\(s\)/],
+    ["a head that moved after the event", { HEAD_SHA: OTHER }, /last commit is 1{40}, not the event's head 2{40}/],
+    ["an event with no head commit", { HEAD_SHA: "" }, /names no head commit/],
+    ["an event with no file count", { CHANGED_FILES: "" }, /names no commit or file count/],
+    // 88-R1-1: the scope comes from the files the pull request changes.
+    ["a root-named group whose files include epic-builder-web, while main does not require its build", { CHANGED_FILES: "4", STUB_FILES: `${ROOT_FILES}\n${tsv(["epic-builder-web/package.json", "modified", "true"], ["epic-builder-web/pnpm-lock.yaml", "modified", "true"])}`, STUB_REQUIRED: "verify\ndelivery" }, /a change under epic-builder-web\/, and main does not require the epic-builder-web build/],
+    ["epic-builder-web while main requires only a check whose name starts the same", { STUB_FILES: tsv(["epic-builder-web/package.json", "modified", "true"], ["epic-builder-web/pnpm-lock.yaml", "modified", "true"]), STUB_REQUIRED: "verify\nepic-builder-web-lint" }, /does not require the epic-builder-web build/],
+    ["main's required checks that cannot be read", { STUB_FILES: tsv(["epic-builder-web/package.json", "modified", "true"], ["epic-builder-web/pnpm-lock.yaml", "modified", "true"]), STUB_BRANCHES_EXIT: "1" }, /required checks could not be read/],
+    ["a workflow edit riding on the branch", { CHANGED_FILES: "3", STUB_FILES: `${ROOT_FILES}\n${tsv([".github/workflows/ci.yml", "modified", "true"])}` }, /\.github\/workflows\/ci\.yml is not a manifest or lockfile/],
+    ["a source edit riding on the branch", { CHANGED_FILES: "1", STUB_FILES: tsv(["src/findings.ts", "modified", "true"]) }, /src\/findings\.ts is not a manifest or lockfile/],
+    ["the workspace settings (allowBuilds)", { CHANGED_FILES: "1", STUB_FILES: tsv(["pnpm-workspace.yaml", "modified", "true"]) }, /pnpm-workspace\.yaml is not a manifest or lockfile/],
+    ["epic-builder-web's workspace settings", { CHANGED_FILES: "1", STUB_FILES: tsv(["epic-builder-web/pnpm-workspace.yaml", "modified", "true"]) }, /epic-builder-web\/pnpm-workspace\.yaml is not a manifest or lockfile/],
+    ["a lockfile added rather than modified", { STUB_FILES: tsv(["package.json", "modified", "true"], ["pnpm-lock.yaml", "added", "true"]) }, /pnpm-lock\.yaml is added, not modified/],
+    ["a lockfile whose diff is too large to show", { STUB_FILES: tsv(["package.json", "modified", "true"], ["pnpm-lock.yaml", "modified", "false"]) }, /pnpm-lock\.yaml has no patch/],
+    ["a file list that cannot be read", { STUB_FILES_EXIT: "1" }, /files could not be read/],
+    ["an empty file list", { STUB_FILES: "" }, /file list is empty/],
+    ["a file list shorter than the event's count (truncated)", { CHANGED_FILES: "3" }, /does not hold the event's 3 changed file\(s\)/],
+    ["patches that cannot be read", { STUB_PATCHES_EXIT: "1" }, /patches could not be read/],
+    ...["tarball: https://x.example/p.tgz", "git+https://x.example/p.git", "repo: https://x.example/p", "commit: 0123abc", "file:../p", "link:../p"].map((added): [string, Record<string, string>, RegExp] => [`an added line naming ${added.split(/[:+]/)[0]}`, { STUB_PATCHES: `${PATCH}\n+    resolution: {${added}}` }, /an added line names a non-registry source/]),
   ];
-  it.each(leftForReview)("%s: left for review, nothing turned on", (_name, env, reason) => {
-    const r = automerge(env);
+  it.each(leftForReview)("%s: left for review, and auto-merge this workflow turned on is turned off", (_name, env, reason) => {
+    const r = automerge({ ...env, STUB_ENABLED_BY: "github-actions" });
     expect(r.status, r.out).toBe(0);
     expect(r.out).toMatch(reason);
-    expect(r.calls.filter((c) => c.startsWith("pr merge"))).toEqual([]);
+    expect(merges(r)).toEqual([DISABLE]);
   });
 
-  it("a package whose name only contains ajv merges like any other", () => {
-    expect(automerge({ DEPENDENCY_NAMES: "ajv-formats, ajv-cli" }).calls).toEqual([MERGE]);
+  it("a removed line naming a non-registry source, and a package whose name only contains ajv, still arm", () => {
+    expect(merges(automerge({ STUB_PATCHES: `${PATCH}\n-    resolution: {tarball: https://x.example/p.tgz}` }))).toEqual([MERGE]);
+    expect(merges(automerge({ DEPENDENCY_NAMES: "ajv-formats, ajv-cli" }))).toEqual([MERGE]);
   });
 
   it("epic-builder-web once main requires its build: auto-merge on, after reading main's required checks", () => {
-    const r = automerge({ DIRECTORY: "/epic-builder-web", STUB_REQUIRED: "verify\nepic-builder-web\ndelivery" });
+    const r = automerge({ STUB_FILES: tsv(["epic-builder-web/package.json", "modified", "true"], ["epic-builder-web/pnpm-lock.yaml", "modified", "true"]), STUB_REQUIRED: "verify\nepic-builder-web\ndelivery" });
     expect(r.status, r.out).toBe(0);
-    expect(r.calls).toEqual(["api repos/o/r/branches/main --jq .protection.required_status_checks.contexts[]", MERGE]);
+    expect(r.calls.slice(-2)).toEqual(["api repos/o/r/branches/main --jq .protection.required_status_checks.contexts[]", MERGE]);
   });
 
-  it("turns off auto-merge this workflow turned on earlier, and leaves alone one a person turned on", () => {
+  it("turns off only auto-merge this workflow turned on, and leaves alone one a person turned on", () => {
     for (const by of ["github-actions", "github-actions[bot]"]) {
-      expect(automerge({ UPDATE_TYPE: "version-update:semver-major", STUB_ENABLED_BY: by }).calls, by).toContain(DISABLE);
+      expect(merges(automerge({ ACTOR: "john-harveyqa", STUB_ENABLED_BY: by })), by).toEqual([DISABLE]);
     }
     for (const by of ["", "john-harveyqa", "dependabot[bot]"]) {
-      expect(automerge({ UPDATE_TYPE: "version-update:semver-major", STUB_ENABLED_BY: by }).calls, by).not.toContain(DISABLE);
+      expect(merges(automerge({ ACTOR: "john-harveyqa", STUB_ENABLED_BY: by })), by).toEqual([]);
     }
+  });
+
+  it("asks GitHub to turn auto-merge off and fails the job when the auto-merge state cannot be read", () => {
+    const r = automerge({ ACTOR: "john-harveyqa", STUB_VIEW_EXIT: "1" });
+    expect(r.status).toBe(1);
+    expect(merges(r)).toEqual([DISABLE]);
+    expect(r.out).toContain("Could not read the auto-merge state");
   });
 
   it("fails the job, not passes it, when gh cannot turn auto-merge on", () => {
     const r = automerge({ STUB_MERGE_EXIT: "1" });
     expect(r.status).not.toBe(0);
     expect(r.out).not.toContain("Auto-merge is on");
+  });
+
+  it("allows exactly the manifests and lockfiles of the directories .github/dependabot.yml scans", () => {
+    const allowed = [...AUTOMERGE.matchAll(/^\s*([\w./| -]+)\)(?: epic=yes)? ;;$/gm)].flatMap((m) => m[1]!.split("|").map((p) => p.trim())).sort();
+    const dirs = (parse(readFileSync(join(ROOT, ".github/dependabot.yml"), "utf8")) as { updates: { directories: string[] }[] }).updates[0]!.directories;
+    const members = (parse(readFileSync(join(ROOT, "pnpm-workspace.yaml"), "utf8")) as { packages: string[] }).packages;
+    const expected = dirs.flatMap((d) => {
+      const at = d === "/" ? "" : `${d.slice(1)}/`;
+      return [`${at}package.json`, `${at}pnpm-lock.yaml`, ...(d === "/" ? members.map((m) => `${m}/package.json`) : [])];
+    }).sort();
+    expect(allowed).toEqual(expected);
   });
 });
 

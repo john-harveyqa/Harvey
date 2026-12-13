@@ -69,7 +69,7 @@ describe("Dependabot policy (GitLab #2727)", () => {
     const merging = readNamesSafe(fileURLToPath(new URL("../.github/workflows", import.meta.url))).filter((f) => /gh pr merge|--auto\b|enablePullRequestAutoMerge/.test(read(`.github/workflows/${f}`)));
     expect(merging).toEqual(["dependabot-automerge.yml"]);
     const automerge = read(".github/workflows/dependabot-automerge.yml");
-    expect(automerge.match(/gh pr merge --auto[^\n]*/g)).toEqual(['gh pr merge --auto --merge "$PR_URL"']);
+    expect(automerge.match(/gh pr merge --auto[^\n]*/g)).toEqual(['gh pr merge --auto --merge --match-head-commit "$HEAD_SHA" "$PR_URL"']);
     expect(automerge.match(/^\s*(version-update:[^)]*)\)/m)?.[1]?.split("|").map((t) => t.trim()).sort()).toEqual(["version-update:semver-minor", "version-update:semver-patch"]);
     expect(automerge).toContain("ajv-sarif-validator-pin");
     expect(Object.keys(npm[0]?.groups ?? {})).toContain("ajv-sarif-validator-pin");

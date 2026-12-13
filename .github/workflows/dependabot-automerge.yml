@@ -1,13 +1,27 @@
 # GitLab#2876 (3b): turn on GitHub auto-merge, with a merge commit, for a Dependabot pull request whose update is a
 # semver minor or patch, so it merges once main's required checks are green (operator ruling 2026-12-12: minor and
-# patch merge automatically, majors stay reviewed by hand). Nothing here merges at once: GitHub merges later, and
-# only when every required check of main has passed on the pull request's head.
+# patch merge automatically, majors stay reviewed by hand). Nothing here merges at once: GitHub merges later, once
+# every required check of main has passed. `--match-head-commit` makes GitHub refuse to turn auto-merge on when the
+# head moved after this run read it; a push after that starts this workflow again, for any pusher, and that run turns
+# auto-merge off unless the new head passes every condition below.
 #
-# Left for review, with the reason printed: a major update, an update type the metadata does not name, any update
-# that moves ajv (its exact pin is tied to the SARIF receipt test, src/sarif.test.ts), a directory other than the
-# two .github/dependabot.yml scans, and an epic-builder-web update while main does not require the epic-builder-web
-# build (.github/workflows/epic-builder-web.yml): the step reads main's required checks before it turns anything on.
-# When a later push leaves a pull request outside that scope, auto-merge this workflow turned on is turned off again.
+# Fail safe (review round 1, 88-S1-1, 88-R1-1, 88-R1-2): auto-merge is turned on only when this run can prove, from
+# what the pull request contains, that it is a pure Dependabot minor or patch update of the manifests and lockfiles of
+# a directory .github/dependabot.yml scans. Anything else leaves it for review, printing why, and turns OFF any
+# auto-merge an earlier run of this workflow turned on:
+# - the metadata job did not succeed, or this run's actor is not dependabot[bot] (a person or an agent pushed);
+# - any commit of the pull request is not authored by dependabot[bot], committed by GitHub (web-flow) and verified,
+#   the commit list cannot be read, or its count or last commit does not match the event (a re-run keeps its first
+#   actor but reads the commits as they are now, so a re-run on a mixed head leaves too);
+# - the update type is not semver minor or patch, or the update moves ajv (its exact pin is tied to the SARIF receipt
+#   test, src/sarif.test.ts);
+# - any changed file is not one of the manifests and lockfiles below, is not a plain modification, has no patch in the
+#   API answer (a diff too large to show), or adds a line naming a non-registry source (tarball, git, repo, commit,
+#   file or link); the file list cannot be read or its count does not match the event;
+# - any changed file is under epic-builder-web/ while main does not require the epic-builder-web build
+#   (.github/workflows/epic-builder-web.yml). The scope comes from the changed files, not fetch-metadata's `directory`,
+#   which is read from the branch name and names only the first directory of a group that spans two.
+# fetch-metadata checks only the FIRST commit of a pull request, so the commit check above is this workflow's own.
 #
 # Trigger: pull_request, not pull_request_target. A run Dependabot starts on pull_request gets a read-only token and
 # Dependabot's secrets only; the `permissions` key raises the token (GitHub's workflow syntax reference, "Permissions
@@ -16,13 +30,13 @@
 # needs no change. A pull request from a fork gets a read-only token whatever this file asks for.
 # Safety, each pinned by src/acceptance-workflow-contract.test.ts and the decision script by
 # src/dependabot-automerge-workflow.test.ts:
-# - both jobs run only when the pull request's author AND the run's actor are dependabot[bot], the head branch is in
-#   this repository and the base is the default branch;
+# - both jobs run for every opened, synchronize and reopened event of a pull request dependabot[bot] opened from a
+#   branch of this repository into the default branch, WHOEVER the actor is, so a push by anyone else reaches the
+#   turn-off path; the decision job runs whether or not the metadata job succeeded (`!cancelled()`);
 # - no job checks out or runs anything from the pull request; the only third-party action, dependabot/fetch-metadata,
-#   is pinned by full commit sha and runs in a job whose token can only read (it also refuses a pull request with a
-#   commit Dependabot did not make);
+#   is pinned by full commit sha and runs in a job whose token can only read;
 # - the write token reaches one step, through its env, and that step runs only `gh`; no secret is named;
-# - event text (dependency names, the group, the URL) reaches the script only through env.
+# - event text (dependency names, the group, the URL, the actor) reaches the script only through env.
 # An automerged update's merge commit is pushed by the workflow token, and GitHub starts no workflow run for a push
 # that token makes, so main's ci push run does not start for it: .github/workflows/main-ci-watch.yml starts the run.
 name: dependabot-automerge
@@ -44,7 +58,7 @@ defaults:
 jobs:
   metadata:
     name: read the Dependabot update
-    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.actor == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == github.event.repository.default_branch
+    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == github.event.repository.default_branch
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -54,7 +68,6 @@ jobs:
       update-type: ${{ steps.metadata.outputs.update-type }}
       dependency-names: ${{ steps.metadata.outputs.dependency-names }}
       dependency-group: ${{ steps.metadata.outputs.dependency-group }}
-      directory: ${{ steps.metadata.outputs.directory }}
     steps:
       - id: metadata
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
@@ -62,34 +75,51 @@ jobs:
   automerge:
     name: auto-merge a minor or patch Dependabot update
     needs: metadata
-    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.actor == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == github.event.repository.default_branch
+    if: "!cancelled() && github.event.pull_request.user.login == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == github.event.repository.default_branch"
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: write
       pull-requests: write
     steps:
-      - name: Turn on auto-merge for a minor or patch update, or leave it for review
+      - name: Turn on auto-merge for a pure minor or patch update, or leave it for review and turn auto-merge off
         env:
           GH_TOKEN: ${{ github.token }}
           PR_URL: ${{ github.event.pull_request.html_url }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          COMMIT_COUNT: ${{ github.event.pull_request.commits }}
+          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
           BASE_REF: ${{ github.event.pull_request.base.ref }}
+          ACTOR: ${{ github.actor }}
+          METADATA_RESULT: ${{ needs.metadata.result }}
           UPDATE_TYPE: ${{ needs.metadata.outputs.update-type }}
           DEPENDENCY_NAMES: ${{ needs.metadata.outputs.dependency-names }}
           DEPENDENCY_GROUP: ${{ needs.metadata.outputs.dependency-group }}
-          DIRECTORY: ${{ needs.metadata.outputs.directory }}
         run: |
           set -euo pipefail
-          printf 'update type: %s\ndependencies: %s\ngroup: %s\ndirectory: %s\n' "$UPDATE_TYPE" "$DEPENDENCY_NAMES" "$DEPENDENCY_GROUP" "$DIRECTORY"
-          leave() {
-            printf 'Left for review: %s\n' "$1"
-            enabled_by=$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest.enabledBy.login // ""')
+          printf 'actor: %s\nhead: %s\nmetadata: %s\nupdate type: %s\ndependencies: %s\ngroup: %s\n' "$ACTOR" "$HEAD_SHA" "$METADATA_RESULT" "$UPDATE_TYPE" "$DEPENDENCY_NAMES" "$DEPENDENCY_GROUP"
+          # Turns off auto-merge this workflow turned on; when the state cannot be read, turns it off anyway and fails.
+          disarm() {
+            if ! enabled_by=$(gh pr view "$PR_URL" --json autoMergeRequest --jq '.autoMergeRequest.enabledBy.login // ""' </dev/null); then
+              gh pr merge --disable-auto "$PR_URL" </dev/null || true
+              echo "Could not read the auto-merge state; asked GitHub to turn auto-merge off."
+              exit 1
+            fi
             if [[ "$enabled_by" == github-actions || "$enabled_by" == 'github-actions[bot]' ]]; then
-              gh pr merge --disable-auto "$PR_URL"
+              gh pr merge --disable-auto "$PR_URL" </dev/null
               echo "Turned off the auto-merge an earlier run of this workflow turned on."
             fi
+          }
+          leave() {
+            printf 'Left for review: %s\n' "$1"
+            disarm
             exit 0
           }
+          [[ "$METADATA_RESULT" == success ]] || leave "the metadata job ended '$METADATA_RESULT'"
+          [[ "$ACTOR" == 'dependabot[bot]' ]] || leave "this run's actor is '$ACTOR', not dependabot[bot]"
+          [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || leave "the event names no head commit"
+          [[ "$COMMIT_COUNT" =~ ^[0-9]+$ && "$CHANGED_FILES" =~ ^[0-9]+$ ]] || leave "the event names no commit or file count"
           case "$UPDATE_TYPE" in
             version-update:semver-minor | version-update:semver-patch) ;;
             *) leave "the update type is '$UPDATE_TYPE'; only a semver minor or patch update merges automatically" ;;
@@ -101,13 +131,35 @@ jobs:
             name="${name//[[:space:]]/}"
             [[ "$name" != ajv ]] || leave "the update moves ajv: its exact pin is tied to the SARIF receipt test"
           done
-          case "$DIRECTORY" in
-            /) ;;
-            /epic-builder-web)
-              required=$(gh api "repos/$GITHUB_REPOSITORY/branches/$BASE_REF" --jq '.protection.required_status_checks.contexts[]')
-              grep -Fxq epic-builder-web <<<"$required" || leave "an epic-builder-web update, and $BASE_REF does not require the epic-builder-web build"
-              ;;
-            *) leave "the directory '$DIRECTORY' is not one .github/dependabot.yml scans" ;;
-          esac
-          gh pr merge --auto --merge "$PR_URL"
-          echo "Auto-merge is on: GitHub merges this pull request with a merge commit once main's required checks pass."
+          commits=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/commits?per_page=100" --jq '.[] | [.sha, (.author.login // "-"), (.committer.login // "-"), (.commit.verification.verified | tostring)] | @tsv') || leave "the pull request's commits could not be read"
+          [[ -n "$commits" ]] || leave "the pull request's commit list is empty"
+          (( $(grep -c . <<<"$commits") == COMMIT_COUNT )) || leave "the commit list does not hold the event's $COMMIT_COUNT commit(s)"
+          last=""
+          while IFS=$'\t' read -r sha author committer verified; do
+            [[ "$author" == 'dependabot[bot]' && "$committer" == web-flow && "$verified" == true ]] || leave "commit $sha is by '$author', committed by '$committer', verified '$verified': not a verified Dependabot commit"
+            last="$sha"
+          done <<<"$commits"
+          [[ "$last" == "$HEAD_SHA" ]] || leave "the pull request's last commit is $last, not the event's head $HEAD_SHA"
+          files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" --jq '.[] | [.filename, .status, (has("patch") | tostring)] | @tsv') || leave "the pull request's files could not be read"
+          [[ -n "$files" ]] || leave "the pull request's file list is empty"
+          (( $(grep -c . <<<"$files") == CHANGED_FILES )) || leave "the file list does not hold the event's $CHANGED_FILES changed file(s)"
+          epic=no
+          while IFS=$'\t' read -r path status patched; do
+            case "$path" in
+              package.json | pnpm-lock.yaml | site/package.json) ;;
+              epic-builder-web/package.json | epic-builder-web/pnpm-lock.yaml) epic=yes ;;
+              *) leave "$path is not a manifest or lockfile of a directory .github/dependabot.yml scans" ;;
+            esac
+            [[ "$status" == modified ]] || leave "$path is $status, not modified"
+            [[ "$patched" == true ]] || leave "$path has no patch in the API answer (a diff too large to show)"
+          done <<<"$files"
+          patches=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/files?per_page=100" --jq '.[] | .patch // empty') || leave "the pull request's patches could not be read"
+          found=0
+          grep -q -E '^\+.*(tarball:|git\+|repo:|commit:|file:|link:)' <<<"$patches" || found=$?
+          (( found == 1 )) || leave "an added line names a non-registry source (tarball, git, repo, commit, file or link), or the patches could not be searched"
+          if [[ "$epic" == yes ]]; then
+            required=$(gh api "repos/$GITHUB_REPOSITORY/branches/$BASE_REF" --jq '.protection.required_status_checks.contexts[]') || leave "main's required checks could not be read"
+            grep -Fxq epic-builder-web <<<"$required" || leave "a change under epic-builder-web/, and $BASE_REF does not require the epic-builder-web build"
+          fi
+          gh pr merge --auto --merge --match-head-commit "$HEAD_SHA" "$PR_URL"
+          echo "Auto-merge is on for $HEAD_SHA: GitHub merges this pull request with a merge commit once main's required checks pass, and not if the head moves."

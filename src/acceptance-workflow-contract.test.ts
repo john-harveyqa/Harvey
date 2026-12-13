@@ -21,6 +21,8 @@
 //      event and says nothing of other files, so this rule is the half that keeps every other workflow off it.
 //   7. Every action a workflow or the prepare action uses is local (`./`) or pinned by a full 40-hex commit sha
 //      (GitLab#2876): a tag or branch can be moved to other code after review.
+//   8. A job that runs `gh pr merge` turns auto-merge on only for the event's head commit (`--match-head-commit`), can
+//      turn it off, holds no `uses:` step, and has no actor test in its condition (GitLab#2876, 88-S1-1, 88-R1-2).
 // The workflows GitLab#2876 added (Dependabot automerge, the epic-builder-web build, main's ci watch) are pinned key for
 // key too; their run scripts are pinned by sha256 (ScriptPin), and what each script does is tested by running it in
 // src/dependabot-automerge-workflow.test.ts.
@@ -104,10 +106,17 @@ class ScriptPin {
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 /** An action pinned by a full commit sha; a local action is `./`. */
 const PINNED_ACTION = /^[\w.-]+\/[\w./-]+@[0-9a-f]{40}$/;
-/** GitLab#2876: both automerge jobs run only for Dependabot's own pull request, from a branch here, into the default branch. */
-const DEPENDABOT_ONLY = "github.event.pull_request.user.login == 'dependabot[bot]' && github.actor == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == github.event.repository.default_branch";
+/**
+ * GitLab#2876: both automerge jobs run for a pull request Dependabot opened, from a branch here, into the default branch,
+ * WHOEVER the run's actor is (88-S1-1, 88-R1-2): a push by anyone else must reach the decision job's turn-off path, so
+ * the actor is tested inside its script, never in a job condition. The decision job also runs when the metadata job
+ * failed (`!cancelled()`), for the same reason.
+ */
+const DEPENDABOT_AUTHORED = "github.event.pull_request.user.login == 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == github.event.repository.default_branch";
 const FETCH_METADATA = "dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98";
-const AUTOMERGE_SCRIPT = new ScriptPin("510df7ddc31fd2653b62f84e8b6a50b3054fdea0a826d06c6a91a4b120258d66");
+/** The head commit the decision read, the only commit auto-merge may be turned on for (88-S1-1). */
+const EVENT_HEAD = "${{ github.event.pull_request.head.sha }}";
+const AUTOMERGE_SCRIPT = new ScriptPin("116a888c18987ebfb4a9db84ede15fe9b856b1da19b78ffb56860392375fbe5e");
 const EPIC_BUILD_SCRIPT = new ScriptPin("709416c51f624b78dc8aed9e7d04957c8408c808f85fb4ec47c3ac8c4fa856ca");
 const WATCH_SCRIPT = new ScriptPin("f1d590345596fb955343ac6b81378c1d713a849ab5bc2025eba5e597aa6045bc");
 
@@ -171,7 +180,7 @@ const REVIEWED: Readonly<Record<string, unknown>> = {
     jobs: {
       metadata: {
         name: "read the Dependabot update",
-        if: DEPENDABOT_ONLY,
+        if: DEPENDABOT_AUTHORED,
         "runs-on": "ubuntu-24.04",
         "timeout-minutes": 5,
         permissions: { contents: "read", "pull-requests": "read" },
@@ -179,28 +188,32 @@ const REVIEWED: Readonly<Record<string, unknown>> = {
           "update-type": "${{ steps.metadata.outputs.update-type }}",
           "dependency-names": "${{ steps.metadata.outputs.dependency-names }}",
           "dependency-group": "${{ steps.metadata.outputs.dependency-group }}",
-          directory: "${{ steps.metadata.outputs.directory }}",
         },
         steps: [{ id: "metadata", uses: FETCH_METADATA }],
       },
       automerge: {
         name: "auto-merge a minor or patch Dependabot update",
         needs: "metadata",
-        if: DEPENDABOT_ONLY,
+        if: `!cancelled() && ${DEPENDABOT_AUTHORED}`,
         "runs-on": "ubuntu-24.04",
         "timeout-minutes": 5,
         permissions: { contents: "write", "pull-requests": "write" },
         steps: [
           {
-            name: "Turn on auto-merge for a minor or patch update, or leave it for review",
+            name: "Turn on auto-merge for a pure minor or patch update, or leave it for review and turn auto-merge off",
             env: {
               GH_TOKEN: "${{ github.token }}",
               PR_URL: "${{ github.event.pull_request.html_url }}",
+              PR_NUMBER: "${{ github.event.pull_request.number }}",
+              HEAD_SHA: EVENT_HEAD,
+              COMMIT_COUNT: "${{ github.event.pull_request.commits }}",
+              CHANGED_FILES: "${{ github.event.pull_request.changed_files }}",
               BASE_REF: "${{ github.event.pull_request.base.ref }}",
+              ACTOR: "${{ github.actor }}",
+              METADATA_RESULT: "${{ needs.metadata.result }}",
               UPDATE_TYPE: "${{ needs.metadata.outputs.update-type }}",
               DEPENDENCY_NAMES: "${{ needs.metadata.outputs.dependency-names }}",
               DEPENDENCY_GROUP: "${{ needs.metadata.outputs.dependency-group }}",
-              DIRECTORY: "${{ needs.metadata.outputs.directory }}",
             },
             run: AUTOMERGE_SCRIPT,
           },
@@ -302,6 +315,37 @@ function strings(value: unknown, path: string, out: [string, string][] = []): [s
   return out;
 }
 
+/**
+ * Rule 8 (GitLab#2876, 88-S1-1, 88-R1-2), over every job of every workflow whose script runs `gh pr merge`, apart from
+ * the key-for-key pin: each `gh pr merge --auto` names `--match-head-commit "$HEAD_SHA"` with HEAD_SHA the event's head;
+ * the job holds no `uses:` step (no checkout, no action) beside its write token; its condition has no actor test, so a
+ * push by anyone reaches it; and its script can turn auto-merge off.
+ */
+function autoMergeProblems(parsed: ReadonlyMap<string, unknown>): string[] {
+  const problems: string[] = [];
+  for (const [name, doc] of parsed) {
+    const jobs = isMapping(doc) && isMapping(doc.jobs) ? doc.jobs : {};
+    for (const [id, job] of Object.entries(jobs)) {
+      const steps = isMapping(job) && Array.isArray(job.steps) ? job.steps.filter(isMapping) : [];
+      const merging = steps.filter((s) => typeof s.run === "string" && /gh pr merge\b/.test(s.run));
+      if (merging.length === 0) continue;
+      const at = `${DIR}/${name} job ${id}`;
+      for (const step of merging) {
+        const run = step.run as string;
+        for (const line of run.split("\n").filter((l) => /gh pr merge\b/.test(l) && /--auto\b/.test(l))) {
+          if (!line.includes('--match-head-commit "$HEAD_SHA"')) problems.push(`${at} turns on auto-merge without --match-head-commit "$HEAD_SHA": \`${line.trim()}\``);
+        }
+        if (/--auto\b/.test(run) && !(isMapping(step.env) && step.env.HEAD_SHA === EVENT_HEAD)) problems.push(`${at} turns on auto-merge, and its step's HEAD_SHA is not ${EVENT_HEAD}`);
+        if (!run.includes("--disable-auto")) problems.push(`${at} runs gh pr merge and can never turn auto-merge off`);
+      }
+      if (steps.some((s) => "uses" in s)) problems.push(`${at} runs gh pr merge beside a \`uses:\` step; the job holding the write token checks out and runs nothing but gh`);
+      const condition = isMapping(job) && typeof job.if === "string" ? job.if : "";
+      if (/github\s*\.\s*actor|triggering_actor/i.test(condition)) problems.push(`${at} tests the actor in its condition, so a push by anyone else skips the job that turns auto-merge off`);
+    }
+  }
+  return problems;
+}
+
 /** Every way the workflow files leave their reviewed shape, one sentence each. Empty when they agree. */
 function workflowProblems(workflows: ReadonlyMap<string, string>, action: string): string[] {
   const problems: string[] = [];
@@ -349,6 +393,7 @@ function workflowProblems(workflows: ReadonlyMap<string, string>, action: string
       if (/(?:^|\.)uses$/.test(path) && !text.startsWith("./") && !PINNED_ACTION.test(text)) problems.push(`${name}: \`${path}\` uses \`${text}\`, which is not pinned by a full commit sha (GitLab#2876)`);
     }
   }
+  problems.push(...autoMergeProblems(parsed));
   return problems;
 }
 
@@ -452,14 +497,19 @@ describe("the hosted workflows are a reviewed list, and the acceptance workflows
     ["the token read by a step condition", () => [withFile("site-smoke.yml", mutate(WORKFLOWS.get("site-smoke.yml")!, "      - name: Production smoke\n", "      - name: Production smoke\n        if: github.token != ''\n")), ACTION_TEXT], /site-smoke\.yml: jobs\.site-smoke\.steps\.2\.if reads the job's own token/],
     // GitLab#2876: the safety properties of the Dependabot automerge, the epic-builder-web build and main's ci watch.
     ["the automerge author check dropped", () => [withFile("dependabot-automerge.yml", mutate(AUTOMERGE, "    name: read the Dependabot update\n    if: github.event.pull_request.user.login == 'dependabot[bot]' && ", "    name: read the Dependabot update\n    if: ")), ACTION_TEXT], /dependabot-automerge\.yml differs from its reviewed shape at `jobs\.metadata\.if`/],
-    ["the automerge actor check dropped", () => [withFile("dependabot-automerge.yml", mutate(AUTOMERGE, "    needs: metadata\n    if: github.event.pull_request.user.login == 'dependabot[bot]' && github.actor == 'dependabot[bot]' && ", "    needs: metadata\n    if: github.event.pull_request.user.login == 'dependabot[bot]' && ")), ACTION_TEXT], /dependabot-automerge\.yml differs from its reviewed shape at `jobs\.automerge\.if`/],
+    // 88-S1-1, 88-R1-2: a push by anyone, and a failed metadata job, must still reach the turn-off path.
+    ["an actor test put back in the decision job's condition", () => [withFile("dependabot-automerge.yml", mutate(AUTOMERGE, `    if: "!cancelled() && github.event.pull_request.user.login`, `    if: "!cancelled() && github.actor == 'dependabot[bot]' && github.event.pull_request.user.login`)), ACTION_TEXT], /job automerge tests the actor in its condition, so a push by anyone else skips the job that turns auto-merge off/],
+    ["the decision job skipped when the metadata job fails", () => [withFile("dependabot-automerge.yml", mutate(AUTOMERGE, `    if: "!cancelled() && github.event`, `    if: "github.event`)), ACTION_TEXT], /dependabot-automerge\.yml differs from its reviewed shape at `jobs\.automerge\.if`/],
+    ["auto-merge turned on without --match-head-commit", () => [withFile("dependabot-automerge.yml", mutate(AUTOMERGE, 'gh pr merge --auto --merge --match-head-commit "$HEAD_SHA" "$PR_URL"', 'gh pr merge --auto --merge "$PR_URL"')), ACTION_TEXT], /job automerge turns on auto-merge without --match-head-commit "\$HEAD_SHA": `gh pr merge --auto --merge "\$PR_URL"`/],
+    ["the head pinned to another commit than the event's head", () => [withFile("dependabot-automerge.yml", mutate(AUTOMERGE, "HEAD_SHA: ${{ github.event.pull_request.head.sha }}", "HEAD_SHA: ${{ github.sha }}")), ACTION_TEXT], /job automerge turns on auto-merge, and its step's HEAD_SHA is not/],
+    ["the turn-off path removed", () => [withFile("dependabot-automerge.yml", mutate(mutate(AUTOMERGE, 'gh pr merge --disable-auto "$PR_URL" </dev/null || true', "true"), 'gh pr merge --disable-auto "$PR_URL" </dev/null\n', "true\n")), ACTION_TEXT], /job automerge runs gh pr merge and can never turn auto-merge off/],
     ["the automerge moved to pull_request_target", () => [withFile("dependabot-automerge.yml", mutate(AUTOMERGE, "on:\n  pull_request:\n", "on:\n  pull_request_target:\n")), ACTION_TEXT], /dependabot-automerge\.yml differs[^\n]*on\.pull_request[^]*dependabot-automerge\.yml runs on pull_request_target; only acceptance\.yml may/],
-    ["a checkout of the pull request's head in the automerge job", () => [withFile("dependabot-automerge.yml", mutate(AUTOMERGE, "    steps:\n      - name: Turn on", `    steps:\n      - uses: ${CHECKOUT}\n        with:\n          ref: \${{ github.event.pull_request.head.sha }}\n      - name: Turn on`)), ACTION_TEXT], /dependabot-automerge\.yml differs from its reviewed shape at `jobs\.automerge\.steps \(2 entries, the reviewed shape has 1\)`/],
+    ["a checkout of the pull request's head in the automerge job", () => [withFile("dependabot-automerge.yml", mutate(AUTOMERGE, "    steps:\n      - name: Turn on", `    steps:\n      - uses: ${CHECKOUT}\n        with:\n          ref: \${{ github.event.pull_request.head.sha }}\n      - name: Turn on`)), ACTION_TEXT], /dependabot-automerge\.yml differs from its reviewed shape at `jobs\.automerge\.steps \(2 entries, the reviewed shape has 1\)`[^]*job automerge runs gh pr merge beside a `uses:` step/],
     ["fetch-metadata on a movable tag", () => [withFile("dependabot-automerge.yml", mutate(AUTOMERGE, `${FETCH_METADATA} # v3.1.0`, "dependabot/fetch-metadata@v3")), ACTION_TEXT], /jobs\.metadata\.steps\.0\.uses`[^]*`jobs\.metadata\.steps\.0\.uses` uses `dependabot\/fetch-metadata@v3`, which is not pinned by a full commit sha/],
     ["the metadata job's token given write", () => [withFile("dependabot-automerge.yml", mutate(AUTOMERGE, "      pull-requests: read\n", "      pull-requests: write\n")), ACTION_TEXT], /dependabot-automerge\.yml differs from its reviewed shape at `jobs\.metadata\.permissions\.pull-requests`/],
     ["the automerge workflow's permissions widened", () => [withFile("dependabot-automerge.yml", mutate(AUTOMERGE, "permissions: {}\n", "permissions: write-all\n")), ACTION_TEXT], /dependabot-automerge\.yml differs from its reviewed shape at `permissions`/],
     ["the write token handed to the third-party action's job", () => [withFile("dependabot-automerge.yml", mutate(AUTOMERGE, "      - id: metadata\n", "      - id: metadata\n        env:\n          GH_TOKEN: ${{ github.token }}\n")), ACTION_TEXT], /dependabot-automerge\.yml: jobs\.metadata\.steps\.0\.env\.GH_TOKEN reads the job's own token/],
-    ["the merge commit swapped for a squash", () => [withFile("dependabot-automerge.yml", mutate(AUTOMERGE, 'gh pr merge --auto --merge "$PR_URL"', 'gh pr merge --auto --squash "$PR_URL"')), ACTION_TEXT], /dependabot-automerge\.yml differs from its reviewed shape at `jobs\.automerge\.steps\.0\.run \(its sha256 is/],
+    ["the merge commit swapped for a squash", () => [withFile("dependabot-automerge.yml", mutate(AUTOMERGE, 'gh pr merge --auto --merge --match-head-commit "$HEAD_SHA"', 'gh pr merge --auto --squash --match-head-commit "$HEAD_SHA"')), ACTION_TEXT], /dependabot-automerge\.yml differs from its reviewed shape at `jobs\.automerge\.steps\.0\.run \(its sha256 is/],
     ["a major let through", () => [withFile("dependabot-automerge.yml", mutate(AUTOMERGE, "version-update:semver-minor | version-update:semver-patch)", "version-update:semver-major | version-update:semver-minor | version-update:semver-patch)")), ACTION_TEXT], /dependabot-automerge\.yml differs from its reviewed shape at `jobs\.automerge\.steps\.0\.run \(its sha256 is/],
     ["the epic-builder-web build given a paths filter", () => [withFile("epic-builder-web.yml", mutate(EPIC, "on:\n  pull_request:\n", "on:\n  pull_request:\n    paths: [epic-builder-web/**]\n")), ACTION_TEXT], /epic-builder-web\.yml differs from its reviewed shape at `on\.pull_request`/],
     ["the epic-builder-web build given a job-level if", () => [withFile("epic-builder-web.yml", mutate(EPIC, "    runs-on: ubuntu-24.04\n", "    if: github.event_name == 'workflow_dispatch'\n    runs-on: ubuntu-24.04\n")), ACTION_TEXT], /epic-builder-web\.yml differs from its reviewed shape at `jobs\.epic-builder-web\.if \(an unreviewed key\)`/],
