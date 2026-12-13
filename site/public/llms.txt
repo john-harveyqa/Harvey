@@ -36,8 +36,10 @@ nothing is silently omitted.
 7. Performance — N+1 queries, missing indexes, Core Web Vitals, scalability.
 8. Test quality — which tests cannot actually catch a bug (mutation-tested), and how well
    your existing end-to-end suites cover your user journeys (Journey Coverage).
-9. Server-to-client boundaries — server-to-client leaks, server-action auth. Analysed in
-   full on Next.js, and for the core checks on Remix, React Router 7 and TanStack Start.
+9. Server-to-client boundaries — server-to-client leaks, server-action auth. Every check
+   runs on Next.js with Supabase. With another data layer three checks that read Supabase
+   query shapes are named as not assessed, and Remix, React Router 7 and TanStack Start get
+   the core checks.
 10. Data classification — every piece of PII/PHI/PCI, and where it lives.
 
 ## Supported stacks
@@ -49,7 +51,7 @@ https://harvey-qa.com/the-audit#supported-stacks.
 
 ### Languages
 
-Harvey's deepest analysis reads JavaScript and TypeScript, where all ten modules run. A codebase in another language still gets hotspot analysis, duplication checks and secret scanning, and every file Harvey's own rules do not read is counted and named in the report.
+Harvey's deepest analysis reads JavaScript and TypeScript, where all ten modules run, as far as your data layer and framework below allow. A codebase in another language still gets hotspot analysis, duplication checks and secret scanning, and every file Harvey's own rules do not read is counted and named in the report.
 
 - JavaScript and TypeScript: Supported. All ten modules, including React components written in JSX.
 - Python: Partly covered. A small set of quality rules, plus hotspots, duplication and secret scanning. Tenant-isolation checks do not read Python, and the report says so.
@@ -61,7 +63,7 @@ Harvey's deepest analysis reads JavaScript and TypeScript, where all ten modules
 
 ### Data layers and databases
 
-Database-level checks (row-level security, grants, the live schema) are for PostgreSQL. MySQL, SQLite and MongoDB get no database-level checks. Where tenant isolation lives in your query code, Harvey reads the query layers below.
+Database-level checks (row-level security, grants, the live schema) run only on Supabase projects. Every other data layer, PostgreSQL included, gets no database-level checks: tenant isolation lives in your query code, and Harvey reads the query layers below. A Prisma schema is also read for missing indexes and personal data.
 
 - Supabase: Supported. What each row-level security policy actually allows, exposed schemas, storage and auth settings, and the live pen-test on a local copy.
 - Prisma: Supported. Checks for a query missing its tenant or owner filter, and personal data mapped from your Prisma schema.
@@ -71,11 +73,12 @@ Database-level checks (row-level security, grants, the live schema) are for Post
 
 ### App frameworks (server-to-client boundary checks)
 
-The server-to-client boundary module reads each framework's own way of sending data to the browser. A framework it does not model is named in the report as not assessed, never run on a false premise.
+The server-to-client boundary module reads each framework's own way of sending data to the browser. Three of its checks read Supabase query shapes, so how far it goes also depends on your data layer. A framework or check it does not model is named in the report as not assessed, never run on a false premise.
 
-- Next.js: Supported. App Router and Pages Router: every boundary check, including caching and rendering configuration.
-- Remix and React Router 7: Partly covered. Data leaks from loaders, action authorization and input validation, browser-only code on the server render path, and data-fetching waterfalls. The Next.js-specific checks are named as not assessed.
-- TanStack Start: Partly covered. The same five checks, read through server functions. The Next.js-specific checks are named as not assessed.
+- Next.js with Supabase: Supported. Every boundary check runs, here and when Harvey recognises no data layer at all. On the Pages Router the checks built on App Router features (Client Components, Server Actions, server-only imports, route caching and segment settings) have nothing to read; data returned whole from getServerSideProps or getStaticProps, browser-only code on the render path and retry loops in API routes are checked.
+- Next.js with any other data layer: Partly covered. Three checks read Supabase query shapes and are named in the report as not assessed: a full database row passed to a Client Component, cache configuration on data-fetching routes, and data-fetching waterfalls. A row returned whole from a Server Action, getServerSideProps or getStaticProps is still checked, and so are the other boundary checks.
+- Remix and React Router 7: Partly covered. Action authorization and input validation, and browser-only code on the server render path, on every data layer. Data leaks from loaders and data-fetching waterfalls are checked with Supabase; with another data layer the report names those two as not assessed. The Next.js-specific checks are named as not assessed.
+- TanStack Start: Partly covered. The same checks as Remix, read through server functions, with the same dependence on your data layer. The Next.js-specific checks are named as not assessed.
 - Vite single-page apps: Partly covered. No server rendering, so the boundary checks do not apply and the report says so. The one check that does apply, a missing root error boundary, runs.
 - Astro, SvelteKit and Nuxt: Named in the report, not assessed. Recognised, but the boundary checks do not read these frameworks yet.
 
@@ -91,7 +94,7 @@ On the Full audit Harvey stands up a local copy of your stack and never touches 
 
 ### Mutation testing (test quality)
 
-Mutation testing breaks your code on purpose and reports which tests still pass. Harvey sets the run up itself for the test runners below, outside your tree; a project that ships its own JSON Stryker configuration is run under it.
+Mutation testing breaks your code on purpose and reports which tests still pass. Harvey sets the run up itself for the test runners below, outside your tree; a project that ships its own JSON Stryker configuration is run under it. A Stryker configuration written as JavaScript is not run, because reading it means running your code, and the report says so with the fix.
 
 - Vitest: Supported. Harvey writes the mutation-testing setup for your suite and runs it.
 - Jest: Supported. Harvey writes the mutation-testing setup for your suite and runs it.
@@ -112,9 +115,9 @@ Journey Coverage grades the end-to-end tests you already have: which user journe
 
 Known-vulnerability checks read the exact versions your lockfile pins. A lockfile Harvey does not read is listed in the report as not checked, so a missing finding never reads as a clean dependency tree.
 
-- npm: Supported. Every pinned package checked against the public vulnerability database.
-- pnpm: Supported. Every pinned package checked against the public vulnerability database.
-- Yarn: Supported. Every pinned package checked against the public vulnerability database.
+- npm: Supported. The versions it pins are checked against the public vulnerability database.
+- pnpm: Supported. The versions it pins are checked against the public vulnerability database.
+- Yarn: Supported. The versions it pins are checked against the public vulnerability database.
 - Bun, and npm shrinkwrap files: Named in the report, not assessed. Not checked for known vulnerabilities.
 - Python, Go, Rust, Java, PHP, Ruby and Dart dependency files: Named in the report, not assessed. Not checked for known vulnerabilities.
 

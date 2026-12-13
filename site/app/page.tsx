@@ -30,7 +30,7 @@ const MODULES: { n: string; h: string; p: string }[] = [
   { n: "06", h: "Maintainability", p: "Hand-rolled code with a better replacement." },
   { n: "07", h: "Performance", p: "N+1 queries, missing indexes, Core Web Vitals." },
   { n: "08", h: "Test quality", p: "Which of your tests can't actually catch a bug." },
-  { n: "09", h: "Server→client boundaries", p: "Server→client leaks, server-action auth. Next.js in full; Remix, React Router 7 and TanStack Start for the core checks." },
+  { n: "09", h: "Server→client boundaries", p: "Server→client leaks, server-action auth. Every check on Next.js with Supabase; the core checks with another data layer, and on Remix, React Router 7 and TanStack Start." },
   { n: "10", h: "Data classification", p: "Every piece of PII / PHI / PCI, and where it lives." },
 ];
 
@@ -429,7 +429,7 @@ export default function Home() {
               same rule that governs everything below.
             </p>
             <p style={{ color: "var(--muted)", fontSize: "17px", margin: "18px 0 0" }}>
-              <b style={{ color: "var(--text)" }}>Supported stacks.</b> In full: {stackNames("full")}. Partly covered:{" "}
+              <b style={{ color: "var(--text)" }}>Supported stacks.</b> Supported: {stackNames("full")}. Partly covered:{" "}
               {stackNames("partial")}. Everything else Harvey recognises is named in your report as not assessed.{" "}
               <a href="/the-audit#supported-stacks">See every stack, row by row →</a>
             </p>

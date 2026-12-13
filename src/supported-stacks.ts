@@ -15,6 +15,11 @@ export interface StackItem {
   readonly name: string;
   readonly status: StackStatus;
   readonly note: string;
+  /**
+   * The data layers (ORM keys, `unknown` for none recognised) this row's status and note hold for, where they depend
+   * on the data layer. Absent: the row holds on every data layer. Never rendered; the name says it in words.
+   */
+  readonly dataLayers?: readonly string[];
 }
 
 export interface StackCategory {
@@ -40,7 +45,7 @@ export const SUPPORTED_STACKS: { readonly version: 1; readonly categories: reado
       id: "languages",
       title: "Languages",
       summary:
-        "Harvey's deepest analysis reads JavaScript and TypeScript, where all ten modules run. A codebase in another language still gets hotspot analysis, duplication checks and secret scanning, and every file Harvey's own rules do not read is counted and named in the report.",
+        "Harvey's deepest analysis reads JavaScript and TypeScript, where all ten modules run, as far as your data layer and framework below allow. A codebase in another language still gets hotspot analysis, duplication checks and secret scanning, and every file Harvey's own rules do not read is counted and named in the report.",
       items: [
         {
           keys: ["javascript/typescript", "ts", "tsx", "jsx", "js", "mjs", "cjs", "mts", "cts"],
@@ -90,7 +95,7 @@ export const SUPPORTED_STACKS: { readonly version: 1; readonly categories: reado
       id: "data-layers",
       title: "Data layers and databases",
       summary:
-        "Database-level checks (row-level security, grants, the live schema) are for PostgreSQL. MySQL, SQLite and MongoDB get no database-level checks. Where tenant isolation lives in your query code, Harvey reads the query layers below.",
+        "Database-level checks (row-level security, grants, the live schema) run only on Supabase projects. Every other data layer, PostgreSQL included, gets no database-level checks: tenant isolation lives in your query code, and Harvey reads the query layers below. A Prisma schema is also read for missing indexes and personal data.",
       items: [
         {
           keys: ["supabase"],
@@ -128,25 +133,33 @@ export const SUPPORTED_STACKS: { readonly version: 1; readonly categories: reado
       id: "boundary-frameworks",
       title: "App frameworks (server-to-client boundary checks)",
       summary:
-        "The server-to-client boundary module reads each framework's own way of sending data to the browser. A framework it does not model is named in the report as not assessed, never run on a false premise.",
+        "The server-to-client boundary module reads each framework's own way of sending data to the browser. Three of its checks read Supabase query shapes, so how far it goes also depends on your data layer. A framework or check it does not model is named in the report as not assessed, never run on a false premise.",
       items: [
         {
           keys: ["next"],
-          name: "Next.js",
+          dataLayers: ["supabase", "unknown"],
+          name: "Next.js with Supabase",
           status: "full",
-          note: "App Router and Pages Router: every boundary check, including caching and rendering configuration.",
+          note: "Every boundary check runs, here and when Harvey recognises no data layer at all. On the Pages Router the checks built on App Router features (Client Components, Server Actions, server-only imports, route caching and segment settings) have nothing to read; data returned whole from getServerSideProps or getStaticProps, browser-only code on the render path and retry loops in API routes are checked.",
+        },
+        {
+          keys: ["next"],
+          dataLayers: ["prisma", "drizzle", "kysely", "typeorm", "sequelize", "knex", "mongoose", "raw-sql"],
+          name: "Next.js with any other data layer",
+          status: "partial",
+          note: "Three checks read Supabase query shapes and are named in the report as not assessed: a full database row passed to a Client Component, cache configuration on data-fetching routes, and data-fetching waterfalls. A row returned whole from a Server Action, getServerSideProps or getStaticProps is still checked, and so are the other boundary checks.",
         },
         {
           keys: ["remix", "react-router"],
           name: "Remix and React Router 7",
           status: "partial",
-          note: "Data leaks from loaders, action authorization and input validation, browser-only code on the server render path, and data-fetching waterfalls. The Next.js-specific checks are named as not assessed.",
+          note: "Action authorization and input validation, and browser-only code on the server render path, on every data layer. Data leaks from loaders and data-fetching waterfalls are checked with Supabase; with another data layer the report names those two as not assessed. The Next.js-specific checks are named as not assessed.",
         },
         {
           keys: ["tanstack-start"],
           name: "TanStack Start",
           status: "partial",
-          note: "The same five checks, read through server functions. The Next.js-specific checks are named as not assessed.",
+          note: "The same checks as Remix, read through server functions, with the same dependence on your data layer. The Next.js-specific checks are named as not assessed.",
         },
         {
           keys: ["vite"],
@@ -204,7 +217,7 @@ export const SUPPORTED_STACKS: { readonly version: 1; readonly categories: reado
       id: "mutation-runners",
       title: "Mutation testing (test quality)",
       summary:
-        "Mutation testing breaks your code on purpose and reports which tests still pass. Harvey sets the run up itself for the test runners below, outside your tree; a project that ships its own JSON Stryker configuration is run under it.",
+        "Mutation testing breaks your code on purpose and reports which tests still pass. Harvey sets the run up itself for the test runners below, outside your tree; a project that ships its own JSON Stryker configuration is run under it. A Stryker configuration written as JavaScript is not run, because reading it means running your code, and the report says so with the fix.",
       items: [
         { keys: ["vitest"], name: "Vitest", status: "full", note: "Harvey writes the mutation-testing setup for your suite and runs it." },
         { keys: ["jest"], name: "Jest", status: "full", note: "Harvey writes the mutation-testing setup for your suite and runs it." },
@@ -241,9 +254,9 @@ export const SUPPORTED_STACKS: { readonly version: 1; readonly categories: reado
       summary:
         "Known-vulnerability checks read the exact versions your lockfile pins. A lockfile Harvey does not read is listed in the report as not checked, so a missing finding never reads as a clean dependency tree.",
       items: [
-        { keys: ["package-lock.json"], name: "npm", status: "full", note: "Every pinned package checked against the public vulnerability database." },
-        { keys: ["pnpm-lock.yaml"], name: "pnpm", status: "full", note: "Every pinned package checked against the public vulnerability database." },
-        { keys: ["yarn.lock"], name: "Yarn", status: "full", note: "Every pinned package checked against the public vulnerability database." },
+        { keys: ["package-lock.json"], name: "npm", status: "full", note: "The versions it pins are checked against the public vulnerability database." },
+        { keys: ["pnpm-lock.yaml"], name: "pnpm", status: "full", note: "The versions it pins are checked against the public vulnerability database." },
+        { keys: ["yarn.lock"], name: "Yarn", status: "full", note: "The versions it pins are checked against the public vulnerability database." },
         {
           keys: ["bun.lockb", "bun.lock", "npm-shrinkwrap.json"],
           name: "Bun, and npm shrinkwrap files",

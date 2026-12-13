@@ -119,23 +119,47 @@ describe("data layers: ORM_LABELS and the M1-ARCH rows", () => {
       expect(statusOf(layers, orm), orm).toBe(status);
     }
   });
+
+  it("says database-level checks run only where the architecture rows leave the RLS tier in place", () => {
+    // Each recognised data layer but Supabase is routed to the app-layer tier, with a row saying it has no DB-level RLS.
+    const databaseLevel = orms.filter((orm) => !architectureFindings(orm).some((row) => /no DB-level RLS/.test(row.taxonomy)));
+    expect(layers.summary).toContain(`run only on ${databaseLevel.map((orm) => ORM_LABELS[orm]).join(" and ")} projects`);
+    expect(layers.summary).toContain("PostgreSQL included, gets no database-level checks");
+  });
 });
 
 describe("app frameworks: FRAMEWORK_LABELS and the M9 boundary pass", () => {
   const frameworks = category("boundary-frameworks");
   const recognised = (Object.keys(FRAMEWORK_LABELS) as TargetFramework[]).filter((framework) => framework !== "other");
 
+  // Every data layer the pass can be handed: each recognised ORM, `unknown`, and none at all (tests, legacy callers).
+  const dataLayers = [...Object.keys(ORM_LABELS), "unknown"] as TargetOrm[];
+  const passStatus = (framework: TargetFramework, orm: TargetOrm | undefined): StackStatus => {
+    const taxonomies = detectAppRouterFindings([], framework, [], orm).map((row) => row.taxonomy);
+    if (taxonomies.includes("M9 — Not assessed (framework unsupported)")) return "named-not-assessed";
+    return taxonomies.some((taxonomy) => / — not assessed(?: \(|$)|Not applicable/.test(taxonomy)) ? "partial" : "full";
+  };
+  const RANK: StackStatus[] = ["named-not-assessed", "partial", "full"];
+  const weakest = (statuses: StackStatus[]): StackStatus => RANK[Math.min(...statuses.map((status) => RANK.indexOf(status)))]!;
+
   it("lists exactly the recognised frameworks", () => {
     expect(keysOf(frameworks)).toEqual(sorted(recognised));
   });
 
-  it("gives each framework the status the M9 pass reports for it", () => {
+  it("splits a framework's rows by data layer so that every data layer falls in exactly one of them", () => {
     for (const framework of recognised) {
-      const taxonomies = detectAppRouterFindings([], framework).map((row) => row.taxonomy);
-      const status: StackStatus = taxonomies.includes("M9 — Not assessed (framework unsupported)")
-        ? "named-not-assessed"
-        : taxonomies.some((taxonomy) => / — not assessed \(|Not applicable/.test(taxonomy)) ? "partial" : "full";
-      expect(statusOf(frameworks, framework), framework).toBe(status);
+      const covered = frameworks.items.filter((item) => item.keys.includes(framework)).flatMap((item) => item.dataLayers ?? dataLayers);
+      expect([...covered].sort(), framework).toEqual([...dataLayers].sort());
+    }
+  });
+
+  it("gives each row the weakest status the M9 pass reports over every data layer it covers", () => {
+    for (const item of frameworks.items) {
+      for (const framework of item.keys as TargetFramework[]) {
+        const orms = (item.dataLayers ?? dataLayers) as TargetOrm[];
+        const statuses = [...orms, ...(orms.includes("unknown") ? [undefined] : [])].map((orm) => passStatus(framework, orm));
+        expect(item.status, `${item.name} (${framework})`).toBe(weakest(statuses));
+      }
     }
   });
 });

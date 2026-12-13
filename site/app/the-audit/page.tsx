@@ -32,7 +32,7 @@ const MODULES: { n: string; h: string; p: string; tier: string }[] = [
   {
     n: "M2",
     h: "Live pen-test",
-    p: "We stand up a copy of your stack locally, seed two tenants and two users, and actually try to cross the boundary — reading tenant B's rows as tenant A, probing auth attacks, session lifecycle, endpoints, storage objects, invitations and share links, data left behind after a delete, and service seams. On Supabase that includes the GraphQL API beside the REST one, Realtime channels when you opt in, a guest or third role, API tokens, race conditions, business-logic abuse and file uploads. A finding here isn't a warning; it's the row we should never have been able to read. Every run also records what it stood up, and every access path it did not exercise, with the reason.",
+    p: "On Supabase we stand up a copy of your stack locally, seed two tenants and two users, and actually try to cross the boundary — reading tenant B's rows as tenant A, probing auth attacks, session lifecycle, endpoints, storage objects, invitations and share links, data left behind after a delete, and service seams, plus the GraphQL API beside the REST one, Realtime channels when you opt in, a guest or third role, API tokens, race conditions, business-logic abuse and file uploads. On Prisma we stand up PostgreSQL with your migrations and try to cross between tenants through your app's own routes; auth and session attacks, injection confirmation and deleted-data checks are listed as not probed. Any other data layer has no stand-up yet, and the report says so. A finding here isn't a warning; it's the row we should never have been able to read. Every run also records what it stood up, and every access path it did not exercise, with the reason.",
     tier: "Full audit only (stands up your stack)",
   },
   {
@@ -74,7 +74,7 @@ const MODULES: { n: string; h: string; p: string; tier: string }[] = [
   {
     n: "M9",
     h: "Server→client boundaries",
-    p: "Server→client data leaks, environment variables reachable from the browser, and server actions missing auth or input validation — the ways a boundary quietly becomes public. Analysed in full on Next.js, and for the core checks on Remix, React Router 7 and TanStack Start; a framework we don't yet model is named in the ledger as not assessed, never run on a false premise.",
+    p: "Server→client data leaks, environment variables reachable from the browser, and server actions missing auth or input validation — the ways a boundary quietly becomes public. Every check runs on Next.js with Supabase. With another data layer, the three checks that read Supabase query shapes (a full database row passed to a Client Component, cache configuration, data-fetching waterfalls) are named in the ledger as not assessed; a row returned whole from a Server Action or a page's props loader is still checked. Remix, React Router 7 and TanStack Start get the core checks, and a framework we don't yet model is named in the ledger as not assessed, never run on a false premise.",
     tier: "Free (source)",
   },
   {
