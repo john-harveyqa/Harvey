@@ -23,30 +23,50 @@ const text = (path: string): string => readFileSync(join(ROOT, path), "utf8");
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 const sample = (): FindingsDocument => JSON.parse(text(SAMPLE_FILES.findings)) as FindingsDocument;
 
-interface RenderedGap { module: string; instance: string | undefined; reason: string }
+interface RenderedGap { module: string; kind: string; instance: string | undefined; sentence: string }
 const renderedGaps = (html: string): RenderedGap[] =>
-  [...html.matchAll(/<div class="gap" data-gap="([^"]*)"(?: data-gap-instance="([^"]*)")?>[\s\S]*?<span data-gap-reason>([^<]*)<\/span><\/div>/g)]
-    .map((match) => ({ module: match[1]!, instance: match[2], reason: match[3]! }));
+  [...html.matchAll(/<div class="gap" data-gap="([^"]*)" data-gap-kind="([^"]*)"(?: data-gap-instance="([^"]*)")?>[\s\S]*?<span data-gap-sentence>([^<]*)<\/span><\/div>/g)]
+    .map((match) => ({ module: match[1]!, kind: match[2]!, instance: match[3], sentence: match[4]! }));
+const REASON_POINTER = "The technical reason is in the same row of the full report's Module coverage table.";
 
-/** Why a rendered summary does not carry every module and every not-fully-examined ledger row of its document. */
+/**
+ * Why a rendered summary does not carry every module and every not-fully-examined ledger row of its document. A row has
+ * reached it when a line names its module and instance, says how far it got, and gives a reason sentence that sends the
+ * reader to the full report's row (GitLab #2908: the ledger's own reason text is not printed).
+ */
 function conservationProblems(document: FindingsDocument, html: string): string[] {
   const problems: string[] = [];
   const rows = [...html.matchAll(/<tr data-module="(M\d+)" data-module-status="(fully|partly|not)">/g)].map((match) => match[1]);
   if (rows.join(",") !== AUDIT_MODULES.join(",")) problems.push(`module lines are ${rows.join(",") || "absent"}, not M1 to M10 once each in order`);
   const delivered = renderedGaps(html);
   const ledger = document.coverage ?? [];
-  const owed = [
-    ...ledger.filter((row) => row.status !== "ran").map((row) => ({ module: row.module, instance: row.instance, reason: esc(row.reason ?? "") })),
-    ...AUDIT_MODULES.filter((module) => !ledger.some((row) => row.module === module)).map((module) => ({ module, instance: undefined, reason: undefined })),
+  const owed: { module: string; instance: string | undefined; kind: string }[] = [
+    ...ledger.filter((row) => row.status !== "ran").map((row) => ({ module: row.module, instance: row.instance, kind: row.status === "partial" ? "partly" : "not" })),
+    ...AUDIT_MODULES.filter((module) => !ledger.some((row) => row.module === module)).map((module) => ({ module, instance: undefined, kind: "no-row" })),
   ];
   for (const gap of owed) {
-    const at = delivered.findIndex((row) => row.module === gap.module && row.instance === (gap.instance === undefined ? undefined : esc(gap.instance)) && (gap.reason === undefined || row.reason === gap.reason));
+    const at = delivered.findIndex((row) => row.module === gap.module && row.kind === gap.kind && row.instance === (gap.instance === undefined ? undefined : esc(gap.instance))
+      && row.sentence.length > 60 && (gap.kind === "no-row" || row.sentence.endsWith(esc(REASON_POINTER))));
     if (at < 0) problems.push(`${gap.module}${gap.instance ? ` (${gap.instance})` : ""}: the row and its reason did not reach the summary`);
     else delivered.splice(at, 1);
   }
   for (const extra of delivered) problems.push(`${extra.module}: the summary states a gap the ledger does not hold`);
   return problems;
 }
+
+/**
+ * What a buyer reads: the document's text without the finding identifiers and the report's identity line, which name the
+ * entries and the report to look up. Everything else is held to plain wording, the lines about coverage gaps included.
+ */
+const readerText = (html: string): string => html.replace(/<style>[\s\S]*?<\/style>/, "").replace(/<span class="id">[^<]*<\/span>|<div class="sub">[^<]*<\/div>/g, "").replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&");
+const INTERNAL_WORDING: [string, RegExp][] = [
+  ["a command line", /\b(?:pnpm|npm|npx|yarn|tsx|node)\b|(?:^|\s)--[a-z]/],
+  ["a tracker reference", /#\d/],
+  ["a MEASURED / TRIED / ASSUMED / falsifier tag", /\b(?:MEASURED|TRIED|ASSUMED)\b|falsifier/i],
+  ["a file name", /\b[\w-]+\.(?:md|ts|tsx|js|mjs|json|sql|ya?ml)\b/],
+  ["a backtick", /`/],
+];
+const internalWording = (html: string): string[] => INTERNAL_WORDING.filter(([, pattern]) => pattern.test(readerText(html))).map(([what]) => what);
 
 const renderedFigures = (html: string): [string, number][] => [...html.matchAll(/data-figure="([^"]+)">(\d+)</g)].map((match) => [match[1]!.replace(/&amp;/g, "&"), Number(match[2])]);
 
@@ -114,7 +134,7 @@ describe("every module and every coverage gap reaches the summary", () => {
     const lines = [...html.matchAll(/<tr data-module="(M\d+)"[^>]*>([\s\S]*?)<\/tr>/g)];
     expect(lines.map((line) => line[1])).toEqual([...AUDIT_MODULES]);
     // The cells of a line, with their text taken out: what was found differs by module, how it is laid out does not.
-    const shape = (body: string): string => body.replace(/<td data-module-found>[\s\S]*?<\/td>/, "<td data-module-found></td>").replace(/<br>Examined: <span data-examined>[^<]*<\/span>/, "").replace(/>[^<]+</g, "><");
+    const shape = (body: string): string => body.replace(/<td data-module-found>[\s\S]*?<\/td>/, "<td data-module-found></td>").replace(/>[^<]+</g, "><");
     for (const line of lines) {
       expect(shape(line[2]!), line[1]).toBe(shape(lines[0]![2]!));
       expect(line[2]).toMatch(/<td data-module-found>[\s\S]*data-figure="module:M\d+"/);
@@ -140,11 +160,15 @@ describe("every module and every coverage gap reaches the summary", () => {
     const html = buildInvestorSummaryHtml(document);
     expect(conservationProblems(document, html)).toEqual([]);
     expect(renderedGaps(html).filter((gap) => gap.module === "M7").map((gap) => gap.instance).sort()).toEqual(["apps/admin", "apps/web"]);
-    expect(html).toContain("The advisors for apps/web were not reachable &amp; the code tier ran");
+    // The rows' own reasons stay in the full report; each row gets the summary's sentence for its module and status.
+    expect(html).not.toMatch(/were not reachable|No database was named|gave no schema/);
+    expect(renderedGaps(html).filter((gap) => gap.module === "M10").map((gap) => [gap.instance, gap.sentence])).toEqual(["db-a", "db-b"].sort((a, b) => (flip ? b.localeCompare(a) : a.localeCompare(b))).map((instance) =>
+      [instance, `The inventory of personal, health and payment data was not carried out on this engagement, so this audit says nothing about that area. ${REASON_POINTER}`]));
+    expect(renderedGaps(html).find((gap) => gap.instance === "apps/web")!.sentence).toBe(`Only part of the review of patterns that slow the application down was carried out on this engagement, so the findings in this area are not the whole picture. ${REASON_POINTER}`);
     // One fully examined row does not make the module fully examined, and two not-run rows do not make it partly so.
     expect(html).toContain('<tr data-module="M7" data-module-status="partly">');
     expect(html).toContain('<tr data-module="M10" data-module-status="not">');
-    expect(html).toContain("12 product source files (apps/docs)");
+    expect(html).not.toContain("12 product source files");
     // 100-R1-1: thirteen ledger rows are still ten modules, and the headline counts what the lines below it count.
     expect(document.coverage).toHaveLength(13);
     expect(headline(html)).toBe("Partial audit: 3 of 10 modules fully examined. Not fully examined: M1 (partly examined), M2 (not examined), M5 (partly examined), M6 (partly examined), M7 (partly examined), M8 (partly examined), M10 (not examined). The reasons are under Module coverage below.");
@@ -159,7 +183,7 @@ describe("every module and every coverage gap reaches the summary", () => {
     expect(conservationProblems(document, html)).toEqual([]);
     expect(html).toContain('<tr data-module="M4" data-module-status="not">');
     expect(/<tr data-module="M4"[\s\S]*?<\/tr>/.exec(html)![0]).toContain("This is not a clean result");
-    expect(renderedGaps(html).find((gap) => gap.module === "M4")!.reason).toContain("holds no row for this module");
+    expect(renderedGaps(html).find((gap) => gap.module === "M4")).toMatchObject({ kind: "no-row", sentence: "The full report&apos;s Module coverage table holds no row for this module, so nothing shows that it was examined.".replace("&apos;", "'") });
   });
 
   // 100-R1-1: the full report's banner counts ledger rows. With no M4 row and nine rows that ran it reads "Full 9-module
@@ -186,13 +210,22 @@ describe("every module and every coverage gap reaches the summary", () => {
     expect(headline(buildInvestorSummaryHtml(document))).toBe("Partial audit: 9 of 10 modules fully examined. Not fully examined: M7 (partly examined). The reasons are under Module coverage below.");
   });
 
-  it("is a check that fails: a dropped gap, a dropped module line and a changed reason are each named", () => {
+  it("is a check that fails: a dropped gap, a dropped module line, a wrong status and a missing reason sentence are each named", () => {
     const document = sample();
     const html = buildInvestorSummaryHtml(document);
-    const m5 = (document.coverage ?? []).find((entry) => entry.module === "M5")!;
-    expect(conservationProblems(document, html.replace(/<div class="gap" data-gap="M5">[\s\S]*?<\/div>/, ""))).toEqual(["M5: the row and its reason did not reach the summary"]);
+    expect(conservationProblems(document, html.replace(/<div class="gap" data-gap="M5"[\s\S]*?<\/div>/, ""))).toEqual(["M5: the row and its reason did not reach the summary"]);
     expect(conservationProblems(document, html.replace(/<tr data-module="M3"[\s\S]*?<\/tr>/, ""))).toEqual(["module lines are M1,M2,M4,M5,M6,M7,M8,M9,M10, not M1 to M10 once each in order"]);
-    expect(conservationProblems(document, html.replace(esc(m5.reason!), "It ran."))).toEqual(["M5: the row and its reason did not reach the summary", "M5: the summary states a gap the ledger does not hold"]);
+    const lost = ["M5: the row and its reason did not reach the summary", "M5: the summary states a gap the ledger does not hold"];
+    expect(conservationProblems(document, html.replace('data-gap="M5" data-gap-kind="partly"', 'data-gap="M5" data-gap-kind="not"'))).toEqual(lost);
+    expect(conservationProblems(document, html.replace(/(data-gap="M5"[\s\S]*?<span data-gap-sentence>)[^<]*/, "$1It ran."))).toEqual(lost);
+  });
+
+  it("marks a row whose step was blocked, in the summary's own words", () => {
+    const document = sample();
+    document.coverage = (document.coverage ?? []).map((entry) => (entry.module === "M8" ? { ...entry, subStatus: "sub-step-blocked" as const } : entry));
+    const html = buildInvestorSummaryHtml(document);
+    expect(renderedGaps(html).find((gap) => gap.module === "M8")!.sentence).toBe(`Only part of the assessment of whether the automated tests would notice breakage was carried out on this engagement, so the findings in this area are not the whole picture. One step of it was blocked while another step ran. ${REASON_POINTER}`);
+    expect(conservationProblems(document, html)).toEqual([]);
   });
 
   it("refuses a document with no coverage ledger, where the full report renders without one", () => {
@@ -211,7 +244,7 @@ describe("every number in the summary is derived from the findings document", ()
     for (const key of ["total", "actionable", "modules:fully", "modules:partly", "modules:not", ...AUDIT_MODULES.map((module) => `module:${module}`)]) expect(keys, key).toContain(key);
     // No digit run in the reader-facing copy stands outside a figure or a quoted ledger statement, the headline included.
     const copy = html.replace(/<style>[\s\S]*?<\/style>/, "").replace(/<span data-figure="[^"]*">\d+<\/span>/g, "")
-      .replace(/<span data-examined>[^<]*<\/span>|<span data-gap-reason>[^<]*<\/span>|<span class="id">[^<]*<\/span>|<div class="sub">[^<]*<\/div>|<td class="b">M\d+<\/td>|<span data-module-ref>M\d+<\/span>|<div class="gap"[^>]*><b>[^<]*<\/b>|<td><b>[^<]*<\/b>|data-[a-z-]+="[^"]*"/g, "")
+      .replace(/<span class="id">[^<]*<\/span>|<div class="sub">[^<]*<\/div>|<td class="b">M\d+<\/td>|<span data-module-ref>M\d+<\/span>|<div class="gap"[^>]*><b>[^<]*<\/b>|<td><b>[^<]*<\/b>|data-[a-z-]+="[^"]*"/g, "")
       .replace(/<section data-summary="terms"[\s\S]*?<\/section>/, "").replace(/<[^>]+>/g, " ");
     expect(copy).toContain("Partial audit:");
     expect(copy.match(/\d+/g)).toBeNull();
@@ -272,8 +305,9 @@ describe("every number in the summary is derived from the findings document", ()
 });
 
 const context = (revision: string): AuditContext => ({ engagementId: revision, kind: "client-audit", target: { id: "fixture-target", revision }, producerVersions: { scanner: "1" }, schemaVersion: "1", assessedScope: ["source"], scopeComplete: true });
-const compared = (): FindingsDocument => {
+const compared = (extra: Finding[] = []): FindingsDocument => {
   const current: FindingsDocument = { ...sample(), auditContext: context("current") };
+  current.findings = [...current.findings, ...extra];
   const prior: FindingsDocument = { ...sample(), auditContext: context("prior") };
   // The prior audit lacked one current finding and held one the current audit no longer has.
   prior.findings = prior.findings.filter((finding) => finding.id !== "M9-07");
@@ -292,7 +326,9 @@ describe("the comparison with a prior audit", () => {
     expect(html).toContain('<span class="id">M4-FIXED</span>');
     expect(html).toContain('<span class="id">M9-07</span>');
     expect(html).toContain("2026-08-01 @ prior");
-    for (const limitation of document.baseline!.comparison!.limitations) expect(html).toContain(esc(limitation));
+    // The comparison's limits are the full report's to state; the summary says they exist and where.
+    for (const limitation of document.baseline!.comparison!.limitations) expect(html).not.toContain(esc(limitation));
+    expect(html).toContain("<div class=\"gap\" data-comparison-limit>The full report states the limits of this comparison beside the same counts. Read them there before relying on these numbers.</div>");
     expect(figureProblems(document, html)).toEqual([]);
   });
 
@@ -304,6 +340,78 @@ describe("the comparison with a prior audit", () => {
     const document = compared();
     document.findings.find((finding) => finding.baselineStatus === "persistent")!.baselineStatus = "unresolved";
     expect(() => buildInvestorSummaryHtml(document)).toThrow(/Invalid (baseline|summary)/);
+  });
+});
+
+// GitLab #2908. The committed sample reads plainly because its coverage reasons were reworded by hand in the sample
+// manifest. A real engagement's ledger is the captured one: command lines, tracker numbers, an instruction file's name and
+// MEASURED / falsifier tags. So is the free text a comparison and a scope row carry.
+describe("a real engagement's internal wording does not reach the buyer", () => {
+  const capture = JSON.parse(text(SAMPLE_FILES.capture)) as { coverage: CoverageRow[] };
+  const realShaped = (): FindingsDocument => {
+    const template = sample().findings.find((finding) => finding.id === "M5-01")!;
+    const scopeRow: Finding = { ...clone(template), id: "SEM-00", confidence: "N/A", title: "Semgrep pass did not run — see CLAUDE.md and `pnpm semgrep-scan` (#1397)", assessment: { disposition: "not-applicable", evidenceKind: "scope", reviewStatus: "unreviewed", sourceScope: "unknown", reason: "The pass timed out" } };
+    const document = compared([scopeRow]);
+    document.coverage = clone(capture.coverage);
+    document.baseline!.comparison!.limitations.push("Producer versions differ (#1146); re-run `pnpm exec tsx src/cli/run-audit.ts --baseline prior.json` [MEASURED; falsifier: versions match]");
+    return document;
+  };
+
+  it("has the population it claims: the captured ledger carries every kind of internal wording the check names", () => {
+    const raw = capture.coverage.map((entry) => `${entry.reason ?? ""} ${entry.detail ?? ""}`).join(" ");
+    expect(INTERNAL_WORDING.filter(([, pattern]) => pattern.test(raw)).map(([what]) => what)).toEqual(INTERNAL_WORDING.map(([what]) => what));
+  });
+
+  it("prints no command line, tracker reference, evidence tag, file name or backtick, and still carries every row", () => {
+    const document = realShaped();
+    const html = buildInvestorSummaryHtml(document);
+    expect(internalWording(html)).toEqual([]);
+    for (const entry of capture.coverage) for (const raw of [entry.reason, entry.detail]) if (raw) expect(html, raw.slice(0, 40)).not.toContain(esc(raw));
+    expect(conservationProblems(document, html)).toEqual([]);
+    expect(renderedGaps(html)).toHaveLength(capture.coverage.filter((entry) => entry.status !== "ran").length);
+    expect(figureProblems(document, html)).toEqual([]);
+    expect(html).toContain('<span class="id">SEM-00</span>');
+    // The draft terms are read by the buyer too.
+    delete document.legalTerms;
+    expect(internalWording(buildInvestorSummaryHtml(document))).toEqual([]);
+  });
+
+  it("holds through the command: the file it writes for that document carries none of it", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-investor-real-"));
+    try {
+      writeFileSync(join(dir, "findings.json"), JSON.stringify(realShaped()));
+      const err: string[] = [];
+      const code = await runInvestorSummary([join(dir, "findings.json"), join(dir, "out"), "--connected", "--dynamic", "--html-only"], { root: ROOT, log: () => undefined, error: (line) => err.push(line) });
+      expect(code, err.join("\\n")).toBe(0);
+      const html = readFileSync(join(dir, "out", "investor-summary.html"), "utf8");
+      expect(internalWording(html)).toEqual([]);
+      expect(renderedGaps(html)).toHaveLength(capture.coverage.filter((entry) => entry.status !== "ran").length);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it("is a check that fails: the raw reason of one row, printed again, is named for what it carries", () => {
+    const html = buildInvestorSummaryHtml(realShaped());
+    const m2 = capture.coverage.find((entry) => entry.module === "M2")!;
+    const printed = html.replace(/(data-gap="M2"[\s\S]*?<span data-gap-sentence>)[^<]*/, `$1${esc(m2.reason!)}`);
+    expect(internalWording(printed)).toEqual(["a command line", "a tracker reference", "a MEASURED / TRIED / ASSUMED / falsifier tag", "a file name"]);
+    const m5 = capture.coverage.find((entry) => entry.module === "M5")!;
+    expect(internalWording(html.replace(/(data-gap="M5"[\s\S]*?<span data-gap-sentence>)[^<]*/, `$1${esc(m5.reason!)}`))).toContain("a backtick");
+  });
+
+  it("gives every module the same two sentences, differing only in what the module's work is called", () => {
+    const document = sample();
+    const lines = (status: CoverageRow["status"]): string[] => {
+      document.coverage = AUDIT_MODULES.map((module) => row({ module, status, reason: "r" }));
+      return renderedGaps(buildInvestorSummaryHtml(document)).map((gap) => gap.sentence);
+    };
+    for (const [status, frame] of [["partial", /^Only part of the (.+) was carried out on this engagement, so the findings in this area are not the whole picture\. /], ["requires-live-run", /^The (.+) was not carried out on this engagement, so this audit says nothing about that area\. /]] as const) {
+      const sentences = lines(status);
+      expect(sentences).toHaveLength(AUDIT_MODULES.length);
+      const work = sentences.map((sentence) => frame.exec(sentence)?.[1]);
+      expect(work.every((phrase) => phrase && phrase.length > 15), work.join(" | ")).toBe(true);
+      expect(new Set(work).size).toBe(AUDIT_MODULES.length);
+      for (const word of ["low-stakes", "maintainability-only", "cosmetic", "just a nit", "noise", "secondary", "minor", "nice-to-have", "merely", "only a "]) expect(sentences.join(" ").toLowerCase(), word).not.toContain(word);
+    }
   });
 });
 
@@ -442,10 +550,10 @@ describe("the synthetic sample and the site's claim", () => {
     // Buyer-facing: it says who it is for, and names the sample as synthetic.
     expect(html).toContain("<h1>Audit summary for investors and acquirers</h1>");
     expect(html).toContain("data-sample-notice");
-    // Non-technical to read: the wording this document adds names no tool, command, file or code construct. What it
-    // quotes from the engagement's record (ids, reasons, examined units, the report's identity line) is marked as quoted.
+    // Non-technical to read: outside the finding identifiers, the module names and the report's identity line, the text
+    // names no tool, command, file or code construct. The coverage-gap lines are held to this too (GitLab #2908).
     const added = html.replace(/<style>[\s\S]*?<\/style>/, "")
-      .replace(/<span data-examined>[^<]*<\/span>|<span data-gap-reason>[^<]*<\/span>|<span class="id">[^<]*<\/span>|<div class="sub">[^<]*<\/div>|<b>[^<]*<\/b>/g, "")
+      .replace(/<span class="id">[^<]*<\/span>|<div class="sub">[^<]*<\/div>|<b>[^<]*<\/b>/g, "")
       .replace(/<section data-summary="terms"[\s\S]*?<\/section>/, "").replace(/<[^>]+>/g, " ");
     expect(added).not.toMatch(/\b(pnpm|npm|semgrep|knip|jscpd|stryker|AST|RLS|SQL|CWE|OWASP|regex|src\/|\.tsx?|\.json|API|JWT)\b/i);
     // Defensible under technical scrutiny: every number traces to finding ids the full sample report holds.
@@ -455,6 +563,7 @@ describe("the synthetic sample and the site's claim", () => {
     expect(shown.length).toBeGreaterThan(AUDIT_MODULES.length);
     expect(shown.filter((id) => !reportIds.has(id.replace(/&amp;/g, "&")))).toEqual([]);
     expect(conservationProblems(document, html)).toEqual([]);
+    expect(internalWording(html)).toEqual([]);
     // On the Full tier: every page that names a tier for it names Full, and the command refuses the tiers below it.
     for (const page of claims) for (const tier of page.match(/investor-ready summary[\s\S]{0,400}?Available on the (\w+) tier/gi) ?? []) expect(tier).toMatch(/Available on the Full tier$/);
     expect(fullTierRefusal({ connected: true, dynamic: false })).toBeDefined();

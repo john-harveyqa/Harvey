@@ -12,6 +12,12 @@
 //      line. Every coverage-ledger row that is not `ran` is printed with its own reason: a summary that dropped one would
 //      read as a clean result.
 //   3. The limitations wording is the full report's own (report-template/sections.mjs), draft notice included.
+//   4. No free text of the engagement's record is printed (GitLab #2908). A coverage-ledger reason, a row's examined-unit
+//      statement, a comparison limitation and a scope row's title are written by producers for an engineer: they carry
+//      command lines, tracker numbers and MEASURED / falsifier tags. A ledger row carries no reason code, only its module,
+//      status and sub-status, so the summary prints its own sentence chosen by those (NOT_EXAMINED) and sends the reader
+//      to the full report for the technical reason. Nothing is cleaned and printed: text that is not the summary's own,
+//      an identifier, or the report's identity line and terms is left out.
 //
 // What each module looks at (EXAMINES) is product copy, the same for every engagement, like the renderer's
 // MODULE_LIMITATIONS. It describes the module, never this engagement's result.
@@ -48,7 +54,30 @@ const EXAMINES: Record<AuditModule, string> = {
 };
 
 type ModuleStatus = "fully" | "partly" | "not";
-const NO_LEDGER_ROW = "The full report's coverage table holds no row for this module, so nothing shows that it was examined.";
+type GapKind = "partly" | "not" | "no-row";
+
+// What each module's work is called in a sentence about it not running. One phrase per module, used in the same two
+// sentences for all ten, so no module's gap is worded as weightier or lighter than another's.
+const WORK: Record<AuditModule, string> = {
+  M1: "review of how customers' data is kept apart",
+  M2: "live test of crossing from one customer's account into another's",
+  M3: "analysis of which files are riskiest to change",
+  M4: "search for code that exists as more than one copy",
+  M5: "search for code and dependencies that are no longer used",
+  M6: "review of code that rebuilds standard components",
+  M7: "review of patterns that slow the application down",
+  M8: "assessment of whether the automated tests would notice breakage",
+  M9: "review of what stays on the server",
+  M10: "inventory of personal, health and payment data",
+};
+const WHERE_THE_REASON_IS = "The technical reason is in the same row of the full report's Module coverage table.";
+/** The summary's own sentence for a ledger row that is not `ran`, by module and by how far the row got. */
+const NOT_EXAMINED: Record<Exclude<GapKind, "no-row">, (module: AuditModule) => string> = {
+  partly: (module) => `Only part of the ${WORK[module]} was carried out on this engagement, so the findings in this area are not the whole picture.`,
+  not: (module) => `The ${WORK[module]} was not carried out on this engagement, so this audit says nothing about that area.`,
+};
+const STEP_BLOCKED = "One step of it was blocked while another step ran.";
+const NO_LEDGER_ROW = "The full report's Module coverage table holds no row for this module, so nothing shows that it was examined.";
 const STATUS_LABEL: Record<ModuleStatus, string> = { fully: "Fully examined", partly: "Partly examined", not: "Not examined" };
 const ROW_STATUS: Record<CoverageRow["status"], ModuleStatus> = { ran: "fully", partial: "partly", "requires-live-run": "not" };
 const SEVERITY_ORDER = ["Critical", "High", "Medium", "Low", "Perf", "Info", "Watch"];
@@ -69,8 +98,6 @@ interface ModuleLine {
   module: AuditModule;
   name: string;
   status: ModuleStatus;
-  /** The examined-unit statements the ledger rows carry, in ledger order. */
-  examined: string[];
   total: number;
   populations: { population: Population; severities: string[] }[];
   shown: string[];
@@ -79,12 +106,11 @@ interface ModuleLine {
 interface InvestorSummaryModel {
   modules: ModuleLine[];
   /** Every ledger row that is not `ran`, plus one stated row for each module the ledger does not hold. */
-  gaps: CoverageRow[];
+  gaps: { module: AuditModule; kind: GapKind; instance?: string; blocked: boolean }[];
   severities: string[];
   populations: Population[];
   unattributed: string[];
   /** Rows the full report lists under "Checked & ruled out": scope statements, not defects. */
-  scopeNotes: { id: string; title: string }[];
   figures: Map<string, SummaryFigure>;
 }
 
@@ -95,8 +121,6 @@ const bySeverity = (a: string, b: string): number => severityRank(a) - severityR
 const populationOf = (finding: Prepared): Population =>
   finding.reviewFlagOnly && ACTIONABLE.has(finding.assessment.disposition) ? REVIEW_FLAG : finding.assessment.disposition;
 const isModule = (value: string | undefined): value is AuditModule => (AUDIT_MODULES as readonly string[]).includes(value ?? "");
-/** `[examined 973 application source files]`, as src/audit-runner.ts closes a ledger row's detail. */
-const examinedUnits = (row: CoverageRow): string | undefined => /\[examined ([^\]]+)\]\s*$/.exec(row.detail ?? "")?.[1];
 
 /** The summary's content as data. Throws, as the full report's renderer does, on a document whose counts do not reconcile. */
 function investorSummaryModel(data: FindingsDocument): InvestorSummaryModel {
@@ -123,11 +147,16 @@ function investorSummaryModel(data: FindingsDocument): InvestorSummaryModel {
   for (const severity of severities) figure(`severity:${severity}`, `Findings to act on rated ${severity}`, ids(actionable.filter((finding) => finding.severity === severity)));
   const populations = POPULATIONS.filter((population) => all.some((finding) => populationOf(finding) === population));
   for (const population of populations) figure(`population:${population}`, POPULATION_LABELS[population], ids(all.filter((finding) => populationOf(finding) === population)));
+  unlisted("population:not-applicable", figures.get("population:not-applicable")?.ids ?? []);
 
-  const gaps: CoverageRow[] = ledger.filter((row) => row.status !== "ran");
+  const stray = ledger.filter((row) => !isModule(row.module));
+  if (stray.length) throw new Error(`Invalid summary: the coverage ledger holds a row for ${stray.map((row) => row.module).join(", ")}, which is not one of the audit's modules`);
+  const gaps: InvestorSummaryModel["gaps"] = ledger.filter((row) => row.status !== "ran").map((row) => ({
+    module: row.module as AuditModule, kind: row.status === "partial" ? "partly" : "not", ...(row.instance ? { instance: row.instance } : {}), blocked: row.subStatus === "sub-step-blocked",
+  }));
   const modules = AUDIT_MODULES.map((module): ModuleLine => {
     const rows = ledger.filter((row) => row.module === module);
-    if (rows.length === 0) gaps.push({ module, name: MODULES[module].name, status: "requires-live-run", reason: NO_LEDGER_ROW });
+    if (rows.length === 0) gaps.push({ module, kind: "no-row", blocked: false });
     const states = new Set(rows.map((row) => ROW_STATUS[row.status] ?? "not"));
     const status: ModuleStatus = rows.length === 0 ? "not" : states.size === 1 ? [...states][0]! : "partly";
     const found = all.filter((finding) => findingModule(finding) === module);
@@ -143,8 +172,7 @@ function investorSummaryModel(data: FindingsDocument): InvestorSummaryModel {
       return { population, severities: rated };
     });
     return {
-      module, name: rows[0]?.name ?? MODULES[module].name, status,
-      examined: rows.flatMap((row) => { const units = examinedUnits(row); return units ? [row.instance ? `${units} (${row.instance})` : units] : []; }),
+      module, name: MODULES[module].name, status,
       total: found.length, populations: linePopulations, shown: order.slice(0, IDS_SHOWN),
     };
   });
@@ -177,10 +205,7 @@ function investorSummaryModel(data: FindingsDocument): InvestorSummaryModel {
   const perPopulation = populations.reduce((sum, population) => sum + figures.get(`population:${population}`)!.count, 0);
   if (perModule + unattributed.length !== all.length || perPopulation !== all.length) throw new Error("Invalid summary: the per-module and per-population counts do not add up to the document's findings");
 
-  return {
-    modules, gaps, severities, populations, unattributed: ids(unattributed), figures,
-    scopeNotes: all.filter((finding) => finding.assessment.disposition === "not-applicable").map((finding) => ({ id: finding.id, title: finding.title })),
-  };
+  return { modules, gaps, severities, populations, unattributed: ids(unattributed), figures };
 }
 
 /** Every figure of the summary with the ids it counts: the file a reader traces a number through. */
@@ -248,10 +273,15 @@ export function buildInvestorSummaryHtml(data: FindingsDocument, options: { samp
       : `${n(`module:${line.module}`)} in the full report: ${line.populations.map(({ population, severities }) =>
         `${esc(POPULATION_LABELS[population])} ${n(`module:${line.module}:${population}`)}${severities.length ? ` (${severities.map((severity) => `${esc(severity)} ${n(`module:${line.module}:${population}:${severity}`)}`).join(", ")})` : ""}`).join("; ")}. Look up ${idList(`module:${line.module}`, line.shown)}.`;
     return `<tr data-module="${line.module}" data-module-status="${line.status}"><td class="b">${line.module}</td><td><b>${esc(line.name)}</b><br>${esc(EXAMINES[line.module])}</td>
-      <td><b>${STATUS_LABEL[line.status]}</b>${line.examined.length ? `<br>Examined: <span data-examined>${line.examined.map(esc).join("; ")}</span>` : ""}</td><td data-module-found>${found}</td></tr>`;
+      <td><b>${STATUS_LABEL[line.status]}</b></td><td data-module-found>${found}</td></tr>`;
   }).join("\n");
 
-  const gapRows = model.gaps.map((row) => `<div class="gap" data-gap="${attr(row.module)}"${row.instance ? ` data-gap-instance="${attr(row.instance)}"` : ""}><b>${esc(row.module)} ${esc(row.name)}${row.instance ? ` · ${esc(row.instance)}` : ""}: ${STATUS_LABEL[ROW_STATUS[row.status] ?? "not"]}${row.subStatus === "sub-step-blocked" ? " (one step was blocked)" : ""}.</b> <span data-gap-reason>${esc(row.reason?.trim() ? row.reason : "No reason was recorded for this row.")}</span></div>`).join("\n");
+  // The row is named by its module and, where the ledger gives one, its instance: the one piece of the row's own text
+  // printed, because without it two rows of one module could not be told apart.
+  const gapRows = model.gaps.map((gap) => {
+    const sentence = gap.kind === "no-row" ? NO_LEDGER_ROW : `${NOT_EXAMINED[gap.kind](gap.module)}${gap.blocked ? ` ${STEP_BLOCKED}` : ""} ${WHERE_THE_REASON_IS}`;
+    return `<div class="gap" data-gap="${gap.module}" data-gap-kind="${gap.kind}"${gap.instance ? ` data-gap-instance="${attr(gap.instance)}"` : ""}><b>${gap.module} ${esc(MODULES[gap.module].name)}${gap.instance ? ` · ${esc(gap.instance)}` : ""}: ${STATUS_LABEL[gap.kind === "partly" ? "partly" : "not"]}.</b> <span data-gap-sentence>${esc(sentence)}</span></div>`;
+  }).join("\n");
 
   const baseline = data.baseline;
   const comparison = baseline?.comparison;
@@ -264,7 +294,7 @@ export function buildInvestorSummaryHtml(data: FindingsDocument, options: { samp
       <div class="stat"><div class="n" style="color:#b3261e">${n("baseline:new")}</div>New: not in the prior audit.${baseline.counts.new ? ` Look up ${refs("baseline:new")}.` : ""}</div>
     </div>
     <div class="note">${n("baseline:unmatched-prior")} prior and ${n("baseline:unmatched-current")} current rows were not matched either way and count as neither resolved nor new.</div>
-    ${comparison.limitations.map((reason) => `<div class="gap" data-comparison-limit>${esc(reason)}</div>`).join("")}`}</section>`;
+    <div class="gap" data-comparison-limit>The full report states the limits of this comparison beside the same counts. Read them there before relying on these numbers.</div>`}</section>`;
 
   const approved = data.legalTerms?.text;
   const terms = approved
@@ -278,7 +308,7 @@ export function buildInvestorSummaryHtml(data: FindingsDocument, options: { samp
     <div class="sub">${esc(m.client)} · ${esc(m.date)} · ${esc(m.commit)} · Prepared by ${esc(m.auditor)}</div>
     ${m.confidential ? '<div class="conf">CONFIDENTIAL</div>' : ""}${draftTermsBadge(data)}
     ${options.sampleNotice ? `<div class="gap" data-sample-notice>${esc(options.sampleNotice)}</div>` : ""}
-    <div class="note">Every fact in this summary comes from the full audit report of the same engagement. The summary adds only a plain description of what each module looks at. Every number below is a count of entries in that report, or of the audit's modules, and the identifiers beside a number are the entries to look up there. The modules are areas of codebase health, each reported below on the same footing.</div>
+    <div class="note">Every fact in this summary comes from the full audit report of the same engagement. The wording is the summary's own: a plain description of what each module looks at, and a plain statement of what was not examined, with the technical reason left in the full report. Every number below is a count of entries in that report, or of the audit's modules, and the identifiers beside a number are the entries to look up there. The modules are areas of codebase health, each reported below on the same footing.</div>
 
     <section data-summary="headline">
       ${completeness}
@@ -299,8 +329,8 @@ export function buildInvestorSummaryHtml(data: FindingsDocument, options: { samp
     ${baselineHtml}
 
     <section data-summary="coverage-gaps"><h2>Module coverage: what was not fully examined, and why</h2>
-      ${model.gaps.length ? `<div class="note">A module that was not examined produced no findings because it did not run. That is not a clean result. Each reason below is quoted from the engagement's record; a module with no record is stated as that.</div>${gapRows}` : "<div>Every module row in the coverage ledger was fully examined.</div>"}
-      ${model.scopeNotes.length ? `<div class="note" data-summary="scope-notes">The full report also lists ${n("population:not-applicable")} narrower scope statements under "Checked &amp; ruled out", each with its reason: ${model.scopeNotes.map((row) => `<span class="id">${esc(row.id)}</span> ${esc(row.title)}`).join("; ")}.</div>` : ""}
+      ${model.gaps.length ? `<div class="note">A module that was not examined produced no findings because it did not run. That is not a clean result. Each line below says in plain words what was left out; the engagement's own technical reason for it is in the full report.</div>${gapRows}` : "<div>Every module row in the coverage ledger was fully examined.</div>"}
+      ${model.figures.has("population:not-applicable") ? `<div class="note" data-summary="scope-notes">The full report also lists ${n("population:not-applicable")} narrower scope statements under "Checked &amp; ruled out", each with its reason: ${refs("population:not-applicable")}.</div>` : ""}
     </section>
 
     <section data-summary="terms" class="terms"><h2>Limitations &amp; liability</h2>
