@@ -1037,23 +1037,27 @@ export function hideQuotedValues(rendered: string, text: string, context = text,
   // GitLab #2756: a heredoc body or a value on the next line lies on other lines than its name, so these are read on the whole
   // context, once per context a caller asks about line by line.
   const wide = quotedPass.read ? wideRangesOf(context, at, at + text.length) : [];
-  return withExtraHidden(rendered, text, [...readQuotedOnly(context), ...assigned, ...wide].map(([from, to]) => [from - at, to - at]));
+  // GitLab #2861: the quoted values are read once per context too, and only those that reach this line are carried to it.
+  const quoted = readQuotedFor(context, at, at + text.length);
+  return withExtraHidden(rendered, text, [...quoted, ...assigned, ...wide].map(([from, to]) => [from - at, to - at]));
 }
 // The context's ranges, joined where they meet and in order, read once per context; for each line a caller asks about,
 // only those that reach it (a heredoc body is a range per line).
-const wideRangesRead: { context?: string; ranges?: [number, number][] } = {};
-function wideRangesOf(context: string, from: number, to: number): [number, number][] {
-  if (wideRangesRead.context !== context || wideRangesRead.ranges === undefined) {
+interface RangesRead { context?: string; ranges?: [number, number][] }
+const wideRangesRead: RangesRead = {};
+const quotedRangesRead: RangesRead = {};
+function reachingRanges(cache: RangesRead, context: string, read: (context: string) => [number, number][], from: number, to: number): [number, number][] {
+  if (cache.context !== context || cache.ranges === undefined) {
     const joined: [number, number][] = [];
-    for (const [a, b] of wideValueRanges(context).sort((x, y) => x[0] - y[0])) {
+    for (const [a, b] of read(context).sort((x, y) => x[0] - y[0])) {
       const last = joined.at(-1);
       if (last !== undefined && a <= last[1]) last[1] = Math.max(last[1], b);
       else joined.push([a, b]);
     }
-    wideRangesRead.ranges = joined;
-    wideRangesRead.context = context;
+    cache.ranges = joined;
+    cache.context = context;
   }
-  const ranges = wideRangesRead.ranges;
+  const ranges = cache.ranges;
   let low = 0;
   let high = ranges.length;
   while (low < high) {
@@ -1065,6 +1069,8 @@ function wideRangesOf(context: string, from: number, to: number): [number, numbe
   for (let i = low; i < ranges.length && ranges[i]![0] < to; i++) reaching.push(ranges[i]!);
   return reaching;
 }
+const wideRangesOf = (context: string, from: number, to: number): [number, number][] => reachingRanges(wideRangesRead, context, wideValueRanges, from, to);
+const readQuotedFor = (context: string, from: number, to: number): [number, number][] => reachingRanges(quotedRangesRead, context, readQuotedOnly, from, to);
 
 /**
  * GitLab #2495 (461-S2-1's rule): `shape` (a length cut, an excerpt) applied to main's redaction of `text`, so where the

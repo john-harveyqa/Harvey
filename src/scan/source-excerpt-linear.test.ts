@@ -1,0 +1,208 @@
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { redactSecrets } from "../secret-redact.js";
+import { cpuMsPerPass } from "../cli/thread-cpu-test-support.js";
+import { redactedLines } from "./source-excerpt.js";
+
+// GitLab #2861: building an excerpt for a file of many `env(NAME)` references was quadratic: nameIsFree read the whole file
+// once per reference line, and the hidden-run check (spelledByHidden) put every distinct name against every hidden run.
+// Two things are held here.
+//  - The verdicts did not change. The source-excerpt.ts of main 26e26556e, the one before the change, is pinned byte for
+//    byte and run beside this tree's on generated files; a line the old code showed may only be hidden by the new one
+//    (the shortcuts that cannot decide hide), a line the old code hid is never shown.
+//  - The work is in proportion to the file, timed against main's own redactor over the same text (the row of
+//    src/secret-redact-wide-shapes.test.ts): six times main's CPU plus 10 ms.
+const BEFORE_BLOB = "227f46f29f42dff9c1e485ddcd5cb7543aba250f";
+const HERE = dirname(fileURLToPath(import.meta.url));
+const FIXTURES = join(HERE, "..", "__fixtures__");
+const gitBlobId = (bytes: Buffer): string => createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+
+let before: typeof redactedLines;
+let mainRedact: typeof redactSecrets;
+let workDir: string;
+beforeAll(async () => {
+  workDir = mkdtempSync(join(tmpdir(), "harvey-excerpt-linear-"));
+  const pinned = readFileSync(join(FIXTURES, "source-excerpt-before-2861", "source-excerpt.ts.pinned"));
+  expect(gitBlobId(pinned), "the pinned copy is not main 26e26556e's source-excerpt.ts byte for byte").toBe(BEFORE_BLOB);
+  writeFileSync(
+    join(workDir, "source-excerpt.ts"),
+    pinned.toString("utf8")
+      .replace(/from "\.\.\/([^"]+)"/g, (_m, path: string) => `from "${join(HERE, "..", path)}"`)
+      .replace(/from "\.\/([^"]+)"/g, (_m, path: string) => `from "${join(HERE, path)}"`),
+  );
+  before = ((await import(join(workDir, "source-excerpt.ts"))) as { redactedLines: typeof redactedLines }).redactedLines;
+  const main = readFileSync(join(FIXTURES, "secret-redact-main-9f33cc921", "secret-redact.ts.pinned"));
+  expect(gitBlobId(main), "the pinned redactor is not main's").toBe("af883891da807a5d9c6c354631833c83a35f9e2c");
+  writeFileSync(join(workDir, "secret-redact.ts"), main);
+  mainRedact = ((await import(join(workDir, "secret-redact.ts"))) as { redactSecrets: typeof redactSecrets }).redactSecrets;
+});
+afterAll(() => {
+  rmSync(workDir, { recursive: true, force: true });
+});
+
+// A small deterministic generator: the same files on every run.
+const rng = (seed: number) => () => {
+  seed = (seed + 0x6d2b79f5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+};
+const WORDS = ["SENDGRID", "STRIPE", "WEBHOOK", "DATABASE", "GITHUB", "SLACK", "TWILIO", "MAILGUN", "AWS", "S3", "DB", "GH", "X", "SERVICE", "PAYMENT", "ANALYTICS"];
+const TAILS = ["API_KEY", "SECRET_TOKEN", "PASSWORD", "ACCESS_KEY", "CLIENT_SECRET", "AUTH_TOKEN", "ID", "KEY", "PRIVATE_KEY", "CREDENTIALS"];
+const ALNUM = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
+function generate(next: () => number, lineCount: number): string {
+  const pick = <T>(list: readonly T[]): T => list[Math.floor(next() * list.length)]!;
+  const random = (n: number): string => Array.from({ length: n }, () => pick([...ALNUM])).join("");
+  const names: string[] = [];
+  const nameOf = (): string => {
+    const name = next() < 0.15 && names.length > 0 ? pick(names) : `${pick(WORDS)}_${next() < 0.3 ? `${pick(WORDS)}_` : ""}${pick(TAILS)}`;
+    names.push(name);
+    return name;
+  };
+  // A value that is, or is close to, the folded name: whole, a piece, two edits, leet, padded, or one that repeats a third of it.
+  const near = (name: string): string => {
+    const folded = name.replaceAll("_", "").toLowerCase();
+    switch (Math.floor(next() * 9)) {
+      case 0: return folded;
+      case 1: return folded.slice(Math.floor(next() * 4), folded.length - Math.floor(next() * 4));
+      case 2: return random(Math.floor(next() * 5)) + folded + random(Math.floor(next() * 5));
+      case 3: { const at = Math.floor(next() * folded.length); return folded.slice(0, at) + folded.slice(at + 1); }
+      case 4: { const at = Math.floor(next() * folded.length); return folded.slice(0, at) + pick([...ALNUM]) + folded.slice(at + 1); }
+      case 5: return folded.replace(/[aeios]/g, (c) => ({ a: "4", e: "3", i: "1", o: "0", s: "5" })[c]!);
+      case 6: return folded.slice(0, Math.max(2, Math.floor(folded.length / 3))).repeat(8 + Math.floor(next() * 90));
+      case 7: return `${random(4)}${folded.slice(2, 2 + Math.max(4, Math.floor(folded.length / 2)))}${random(6)}`;
+      default: return random(8 + Math.floor(next() * 20));
+    }
+  };
+  const lines: string[] = [];
+  for (let i = 0; i < lineCount; i++) {
+    const roll = next();
+    const name = nameOf();
+    if (roll < 0.3) lines.push(`${pick(["password", "secret", "api_key"])} = "${next() < 0.5 ? near(name) : random(8 + Math.floor(next() * 20))}"`);
+    else if (roll < 0.65) lines.push(`${pick(["token", "password", "api_key", "secret"])}${pick([": ", " = ", "="])}env(${name})${pick(["", ",", ";"])}`);
+    else if (roll < 0.75) lines.push(`${name}: env(${name})`);
+    else if (roll < 0.82) lines.push(`# ${pick([name, name.toLowerCase(), name.slice(2), name.replaceAll("_", "")])} is read at start`);
+    else if (roll < 0.9) lines.push(`password = env(${pick(["DB_ID", "X_KEY", "GH_ID", "S3_ID", "DB_KEY", "AB_ID"])})`);
+    else lines.push(`const x${i} = ${random(5)};`);
+  }
+  return lines.join("\n");
+}
+
+const compare = (text: string, tally: { same: number; hiddenMore: number; shown: number; hiddenBoth: number }): void => {
+  const raw = text.split("\n");
+  const old = before(text)!;
+  const now = redactedLines(text)!;
+  expect(now.length).toBe(old.length);
+  now.forEach((line, i) => {
+    if (line === old[i]) {
+      tally.same++;
+      if (old[i] === raw[i] && raw[i]!.includes("env(")) tally.shown++;
+      else if (raw[i]!.includes("env(") && old[i]!.includes("[REDACTED]")) tally.hiddenBoth++;
+      return;
+    }
+    // Only one direction is allowed: the old code showed the reference and this tree hides it.
+    expect(old[i], `line ${i + 1} is shown here and hidden by the code before the change: ${line}`).toBe(raw[i]);
+    tally.hiddenMore++;
+  });
+};
+
+describe("the verdicts are the verdicts of the code before the change (GitLab #2861)", () => {
+  it("agrees on generated files of references and hidden values, in the order written and reversed", () => {
+    const tally = { same: 0, hiddenMore: 0, shown: 0, hiddenBoth: 0 };
+    const next = rng(2861);
+    for (let i = 0; i < 900; i++) {
+      const text = generate(next, 2 + Math.floor(next() * 14));
+      compare(text, tally);
+      compare(text.split("\n").reverse().join("\n"), tally);
+    }
+    for (let i = 0; i < 40; i++) compare(generate(next, 60 + Math.floor(next() * 80)), tally);
+    // The rows are not trivially equal: the generated files show references and hide others, and nothing here is hidden that the old code showed.
+    expect(tally.shown).toBeGreaterThan(500);
+    expect(tally.hiddenBoth).toBeGreaterThan(500);
+    expect(tally.hiddenMore).toBe(0);
+  });
+});
+
+describe("a reference that cannot be decided cheaply stays hidden (GitLab #2861)", () => {
+  // Every hidden run holds the first piece of the name: past 1024 runs the check is not made run by run, and the reference
+  // is left hidden. The code before the change reads each of them and shows it, so the only difference is the safe one.
+  const NAME = "SENDGRID_API_" + "KEY";
+  const file = (runs: number): string => [...Array.from({ length: runs }, (_, i) => `password = "x${"send"}y${i.toString(36)}Q7${"z".repeat(i % 5)}"`), `token = env(${NAME})`].join("\n");
+  it.each([[50, true], [1200, false]] as const)("with %i hidden runs that hold a piece of the name, the reference is shown: %s", (runs, shown) => {
+    const text = file(runs);
+    const raw = text.split("\n");
+    const last = raw.length - 1;
+    expect(before(text)![last], "the code before the change shows it").toBe(raw[last]);
+    expect(redactedLines(text)![last] === raw[last]).toBe(shown);
+    const tally = { same: 0, hiddenMore: 0, shown: 0, hiddenBoth: 0 };
+    compare(text, tally);
+    expect(tally.hiddenMore).toBe(shown ? 0 : 1);
+  });
+});
+
+// A file of line pairs, each pair its own name: the shape the review measured.
+const encode = (n: number): string => {
+  let out = "";
+  for (let rest = n + 1; rest > 0; rest = Math.floor((rest - 1) / 26)) out = String.fromCharCode(65 + ((rest - 1) % 26)) + out;
+  return out;
+};
+const nameFor = (i: number): string => `${encode(i * 7 + 3)}_${encode(i)}_API_KEY`;
+const valueFor = (i: number): string => {
+  const next = rng(i + 1);
+  return Array.from({ length: 24 }, () => ALNUM[Math.floor(next() * ALNUM.length)]).join("");
+};
+const manyReferences = (bytes: number): string => {
+  const lines: string[] = [];
+  for (let size = 0, i = 0; size < bytes; i++) {
+    const pair = [`password = env(${nameFor(i)})`, `api_key: env(${nameFor(i)})`];
+    lines.push(...pair);
+    size += pair.join("\n").length + 2;
+  }
+  return lines.join("\n");
+};
+const alternating = (bytes: number): string => {
+  const lines: string[] = [];
+  for (let size = 0, i = 0; size < bytes; i++) {
+    const pair = [`password = "${valueFor(i)}"`, `api_key: env(${nameFor(i)})`];
+    lines.push(...pair);
+    size += pair.join("\n").length + 2;
+  }
+  return lines.join("\n");
+};
+
+describe("an excerpt is built in proportion to the file (GitLab #2861)", () => {
+  // CPU time of this thread, least of three, head and main's redactor taken alternately, as src/secret-redact-wide-shapes.test.ts.
+  const ATTEMPTS = 3;
+  const cpu = (text: string): [number, number] => {
+    const least: [number, number] = [Infinity, Infinity];
+    for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
+      least[0] = Math.min(least[0], cpuMsPerPass(() => void redactedLines(text)));
+      least[1] = Math.min(least[1], cpuMsPerPass(() => void mainRedact(text)));
+    }
+    return least;
+  };
+  it.each([
+    ["line pairs of distinct reference names", manyReferences],
+    ["alternating hidden values and distinct references", alternating],
+  ] as const)("takes no more than six times main's redaction plus 10 ms, at 100 and 200 kB: %s", (_name, make) => {
+    for (const bytes of [100_000, 200_000]) {
+      const text = make(bytes);
+      const [head, main] = cpu(text);
+      expect(head, `${head.toFixed(2)} ms against main's ${main.toFixed(2)} ms of CPU at ${bytes} bytes`).toBeLessThan(6 * main + 10);
+    }
+  });
+  it("shows the references of those files (the timed work is the work that decides)", () => {
+    for (const make of [manyReferences, alternating]) {
+      const text = make(20_000);
+      const raw = text.split("\n");
+      const out = redactedLines(text)!;
+      const shown = out.filter((line, i) => line === raw[i] && line.includes("env(")).length;
+      expect(shown, "most references are shown").toBeGreaterThan(raw.length / 4);
+    }
+  });
+});
