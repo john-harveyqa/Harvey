@@ -4,8 +4,8 @@
 // re-read before it is re-pinned there.
 //   - .github/workflows/dependabot-automerge.yml: auto-merge with a merge commit, for the event's head commit only, when
 //     the pull request is a pure Dependabot semver minor or patch update of the manifests and lockfiles of a scanned
-//     directory; everything else (another actor, a failed metadata job, a foreign or unverified commit, a file outside
-//     that set, an API answer it cannot read, epic-builder-web while main does not require its build) is left for
+//     directory; everything else (another actor, a failed metadata job, a commit Dependabot did not sign, a file outside
+//     that set, an unreadable or short API answer, epic-builder-web while main does not require its build) is left for
 //     review, and auto-merge an earlier run turned on is turned off (review round 1: 88-S1-1, 88-R1-1, 88-R1-2).
 //   - .github/workflows/main-ci-watch.yml: start main's ci run when its head has none, fail while it is red.
 //   - .github/workflows/epic-builder-web.yml: build when the merge commit changes what the app compiles, skip
