@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import SiteHeader from "../components/SiteHeader";
 import SiteFooter from "../components/SiteFooter";
-import { ClaimFootnotes, PiiMark } from "../components/ClaimMarks";
+import { ClaimFootnotes, Paid, PaidText, PiiMark } from "../components/ClaimMarks";
 import { sampleModules } from "../sample-report/sample-data";
 import { STACK_STATUS_LABELS, SUPPORTED_STACKS, type StackStatus } from "../../../src/supported-stacks";
 
@@ -23,8 +23,9 @@ export const metadata: Metadata = {
   },
 };
 
-// `pii` puts the PII headline's dagger after `p`; `after` is the text that follows the mark.
-const MODULES: { n: string; h: string; p: string; pii?: boolean; after?: string; tier: string }[] = [
+// `paidHeading` and `paid` (clauses of `p`) carry the paid mark; `pii` puts the PII headline's dagger after `p`, and
+// `after` is the text that follows it.
+const MODULES: { n: string; h: string; paidHeading?: boolean; p: string; paid?: string[]; pii?: boolean; after?: string; tier: string }[] = [
   {
     n: "M1",
     h: "Multi-tenant security & access control",
@@ -34,6 +35,7 @@ const MODULES: { n: string; h: string; p: string; pii?: boolean; after?: string;
   {
     n: "M2",
     h: "Live pen-test",
+    paidHeading: true,
     p: "On Supabase we stand up a copy of your stack locally, seed two tenants and two users, and actually try to cross the boundary — reading tenant B's rows as tenant A, probing auth attacks, session lifecycle, endpoints, storage objects, invitations and share links, data left behind after a delete, and service seams, plus the GraphQL API beside the REST one, Realtime channels when you opt in, a guest or third role, API tokens, race conditions, business-logic abuse and file uploads. On Prisma we stand up PostgreSQL with your migrations and try to cross between tenants through your app's own routes; auth and session attacks, injection confirmation and deleted-data checks are listed as not probed. Any other data layer has no stand-up yet, and the report says so. A finding here isn't a warning; it's the row we should never have been able to read. Every run also records what it stood up, and every access path it did not exercise, with the reason.",
     tier: "Full audit only (stands up your stack)",
   },
@@ -65,12 +67,14 @@ const MODULES: { n: string; h: string; p: string; pii?: boolean; after?: string;
     n: "M7",
     h: "Performance",
     p: "N+1 queries, missing indexes, render-time fetch waterfalls, RLS policies that re-evaluate per row, and Core Web Vitals. What will get slow — and what will fall over — when traffic scales.",
+    paid: ["and Core Web Vitals"],
     tier: "Free (code) → Connected (DB advisors) → local Lighthouse",
   },
   {
     n: "M8",
     h: "Test quality",
     p: "Which of your tests can't actually catch a bug. We run mutation testing — deliberately break your code and report which tests still pass anyway. A green suite that can't fail is worse than no suite, because it's trusted. Journey Coverage grades the end-to-end suites you already have (Playwright, Cypress, WebdriverIO, Vitest Browser): which user journeys they reach, and whether each passes, fails, flakes or asserts too little.",
+    paid: ["We run mutation testing", "and whether each passes, fails, flakes or asserts too little"],
     tier: "Free (test-intent) → Full (mutation run)",
   },
   {
@@ -105,7 +109,8 @@ export default function TheAudit() {
             <h1>What a Harvey audit actually does.</h1>
             <p className="lede">
               Ten modules, equal weight — a senior quality leader&apos;s read across your whole codebase, not a
-              single-issue scan. Here is exactly what runs, how we prove it, and how we tell you what we didn&apos;t
+              single-issue scan. Here is exactly what runs, how we prove it
+              <Paid />, and how we tell you what we didn&apos;t
               check.
             </p>
             <div className="hero-cta">
@@ -134,10 +139,13 @@ export default function TheAudit() {
               {MODULES.map((m) => (
                 <div className="method-mod" key={m.n}>
                   <span className="n">{m.n}</span>
-                  <h3>{m.h}</h3>
+                  <h3>
+                    {m.h}
+                    {m.paidHeading && <Paid />}
+                  </h3>
                   <div>
                     <p>
-                      {m.p}
+                      <PaidText text={m.p} paid={m.paid} />
                       {m.pii && <PiiMark />}
                       {m.after}
                     </p>
@@ -193,8 +201,12 @@ export default function TheAudit() {
           <div className="wrap">
             {SUPPORTED_STACKS.categories.map((c) => (
               <div className="stack-cat" key={c.id} id={`stacks-${c.id}`}>
-                <h3>{c.title}</h3>
-                <p>{c.summary}</p>
+                <h3>
+                  <PaidText text={c.title} paid={c.paidTitle} />
+                </h3>
+                <p>
+                  <PaidText text={c.summary} paid={c.paidSummary} />
+                </p>
                 <div className="table-scroll">
                   <table className="cmp stacks">
                     <thead>
@@ -211,7 +223,9 @@ export default function TheAudit() {
                           <td>
                             <span className={`pill ${STACK_PILL[item.status]}`}>{STACK_STATUS_LABELS[item.status]}</span>
                           </td>
-                          <td>{item.note}</td>
+                          <td>
+                            <PaidText text={item.note} paid={item.paidNote} />
+                          </td>
                         </tr>
                       ))}
                     </tbody>
@@ -289,7 +303,7 @@ export default function TheAudit() {
           </div>
         </section>
 
-        <ClaimFootnotes pii />
+        <ClaimFootnotes paid pii />
       </main>
       <SiteFooter />
     </>

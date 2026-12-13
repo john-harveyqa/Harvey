@@ -84,8 +84,18 @@ describe("paid-only claims carry an asterisk and the page carries the footnote (
     expect(mismatched).toEqual([]);
     // The pages the rulings name as carrying paid-only claims; the convention must not pass on zero pages.
     expect(pages.filter((p) => p.html.includes(PAID_MARK)).map((p) => p.route)).toEqual(
-      expect.arrayContaining(["/", "/sample-report", "/supabase-security-audit"]),
+      expect.arrayContaining(["/", "/sample-report", "/supabase-security-audit", "/the-audit"]),
     );
+  });
+
+  it("marks the paid-only clauses of the module list on /the-audit", () => {
+    // The live pen-test and mutation run are the Full audit; Core Web Vitals is the Lighthouse run; grading a run of
+    // your end-to-end suites needs the suite run. The rest of each module card runs on the free scan.
+    const html = page("/the-audit").html;
+    expect(html).toContain(`<h3>Live pen-test${PAID_MARK}</h3>`);
+    for (const clause of ["how we prove it", "and Core Web Vitals", "We run mutation testing", "whether each passes, fails, flakes or asserts too little"]) {
+      expect(html, clause).toContain(`${clause}${PAID_MARK}`);
+    }
   });
 
   it("places the footnote after the last marked claim", () => {
@@ -127,10 +137,12 @@ describe("paid-only claims carry an asterisk and the page carries the footnote (
     for (const p of pages) if (p.jsonLd.some((text) => text.includes("*"))) expect(p.html, p.route).toContain(paidNote);
   });
 
-  it("ends llms.txt with the footnote exactly when it marks a claim", () => {
-    const body = LLMS.replace(/^\* Paid report only\.$/m, "");
-    expect(body.includes("*")).toBe(true);
-    expect(LLMS.trimEnd().endsWith("* Paid report only.")).toBe(true);
+  it("ends llms.txt with the footnote exactly when it marks a claim, on a line Markdown does not read as a bullet", () => {
+    const footnote = "Claims marked * are delivered by the paid report only.";
+    expect(LLMS.replace(footnote, "").includes("*")).toBe(true);
+    expect(LLMS.trimEnd().split("\n").at(-1)).toBe(footnote);
+    // A line that starts with an asterisk is a Markdown list item, not a footnote.
+    expect(LLMS.split("\n").filter((line) => /^\s*\*/.test(line))).toEqual([]);
   });
 });
 

@@ -12,7 +12,7 @@
 Harvey is a productized codebase audit for AI-generated apps — an independent review of the
 code your AI wrote. It is not a single-issue security scanner. It reviews the whole codebase
 the way a senior quality/QA leader would and hands the founder a plain-English readiness
-report. Security is one of ten equally weighted modules. All ten modules run on JavaScript
+report. Security is one of ten equally weighted modules. All ten modules run* on JavaScript
 and TypeScript codebases, deepest on Supabase and Next.js. A codebase in another language
 still gets hotspot analysis, duplication checks and secret scanning, and every file,
 framework or query layer Harvey's own rules do not read is named in the report as not
@@ -51,9 +51,9 @@ https://harvey-qa.com/the-audit#supported-stacks.
 
 ### Languages
 
-Harvey's deepest analysis reads JavaScript and TypeScript, where all ten modules run, as far as your data layer and framework below allow. A codebase in another language still gets hotspot analysis, duplication checks and secret scanning, and every file Harvey's own rules do not read is counted and named in the report.
+Harvey's deepest analysis reads JavaScript and TypeScript, where all ten modules run*, as far as your data layer and framework below allow. A codebase in another language still gets hotspot analysis, duplication checks and secret scanning, and every file Harvey's own rules do not read is counted and named in the report.
 
-- JavaScript and TypeScript: Supported. All ten modules, including React components written in JSX.
+- JavaScript and TypeScript: Supported. All ten modules*, including React components written in JSX.
 - Python: Partly covered. A small set of quality rules, plus hotspots, duplication and secret scanning. Tenant-isolation checks do not read Python, and the report says so.
 - Go: Partly covered. A small set of quality rules, plus hotspots, duplication and secret scanning. Tenant-isolation checks do not read Go, and the report says so.
 - Rust: Partly covered. A small set of quality rules, plus hotspots, duplication and secret scanning. Tenant-isolation checks do not read Rust, and the report says so.
@@ -63,9 +63,9 @@ Harvey's deepest analysis reads JavaScript and TypeScript, where all ten modules
 
 ### Data layers and databases
 
-Database-level checks (row-level security, grants, the live schema) run only on Supabase projects. Every other data layer, PostgreSQL included, gets no database-level checks: tenant isolation lives in your query code, and Harvey reads the query layers below. A Prisma schema is also read for missing indexes and personal data.
+Database-level checks (row-level security, grants, the live schema*) run only on Supabase projects. Every other data layer, PostgreSQL included, gets no database-level checks: tenant isolation lives in your query code, and Harvey reads the query layers below. A Prisma schema is also read for missing indexes and personal data.
 
-- Supabase: Supported. What each row-level security policy actually allows, exposed schemas, storage and auth settings, and the live pen-test on a local copy.
+- Supabase: Supported. What each row-level security policy actually allows, exposed schemas, storage and auth settings*, and the live pen-test on a local copy*.
 - Prisma: Supported. Checks for a query missing its tenant or owner filter, and personal data mapped from your Prisma schema.
 - Drizzle: Partly covered. Tenant checks read Drizzle's query-builder chains. Its relational query API and raw SQL are not read, and the report says so.
 - Raw SQL: Partly covered. Tenant checks cover Express handlers that query PostgreSQL through the pg driver. Queries written any other way are named in the report as not assessed.
@@ -82,7 +82,7 @@ The server-to-client boundary module reads each framework's own way of sending d
 - Vite single-page apps: Partly covered. No server rendering, so the boundary checks do not apply and the report says so. The one check that does apply, a missing root error boundary, runs.
 - Astro, SvelteKit and Nuxt: Named in the report, not assessed. Recognised, but the boundary checks do not read these frameworks yet.
 
-### Live pen-test: what Harvey stands up, and how it finds routes
+### Live pen-test*: what Harvey stands up, and how it finds routes
 
 On the Full audit Harvey stands up a local copy of your stack and never touches your production system. It finds the routes to attack from your source on Next.js; on any other framework it attacks the routes in an OpenAPI description you provide.
 
@@ -92,7 +92,7 @@ On the Full audit Harvey stands up a local copy of your stack and never touches 
 - Next.js API routes: Supported. App Router route handlers and Pages Router API routes are found from your source.
 - An OpenAPI description: Supported. For any other server framework, the routes come from an OpenAPI description you supply.
 
-### Mutation testing (test quality)
+### Mutation testing* (test quality)
 
 Mutation testing breaks your code on purpose and reports which tests still pass. Harvey sets the run up itself for the test runners below, outside your tree; a project that ships its own JSON Stryker configuration is run under it. A Stryker configuration written as JavaScript is not run, because reading it means running your code, and the report says so with the fix.
 
@@ -103,12 +103,12 @@ Mutation testing breaks your code on purpose and reports which tests still pass.
 
 ### End-to-end suites graded (Journey Coverage)
 
-Journey Coverage grades the end-to-end tests you already have: which user journeys they reach, and whether each one passes, fails, flakes or asserts too little. A suite is run only when your engagement authorises it; otherwise each test is reported as not run.
+Journey Coverage grades the end-to-end tests you already have: which user journeys they reach, and whether each one passes, fails, flakes or asserts too little*. A suite is run only when your engagement authorises it; otherwise each test is reported as not run.
 
-- Playwright: Supported. Suites discovered, mapped to journeys and graded.
-- Cypress: Supported. Suites discovered, mapped to journeys and graded.
-- WebdriverIO: Supported. Suites discovered, mapped to journeys and graded.
-- Vitest Browser: Supported. Suites discovered, mapped to journeys and graded.
+- Playwright: Supported. Suites discovered, mapped to journeys and graded*.
+- Cypress: Supported. Suites discovered, mapped to journeys and graded*.
+- WebdriverIO: Supported. Suites discovered, mapped to journeys and graded*.
+- Vitest Browser: Supported. Suites discovered, mapped to journeys and graded*.
 - Nightwatch, TestCafe, Karma and Puppeteer: Named in the report, not assessed. Recognised as an end-to-end suite and reported as not graded.
 
 ### Dependency lockfiles (known vulnerabilities)
@@ -152,4 +152,4 @@ users and no dedicated QA or security function.
 
 Website: https://harvey-qa.com
 
-* Paid report only.
+Claims marked * are delivered by the paid report only.

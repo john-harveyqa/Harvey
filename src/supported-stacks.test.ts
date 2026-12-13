@@ -64,6 +64,15 @@ describe("supported-stacks registry shape", () => {
       }
     }
   });
+
+  it("names each paid clause exactly once in the text whose mark it places", () => {
+    const once = (text: string, clause: string): number => text.split(clause).length - 1;
+    for (const entry of SUPPORTED_STACKS.categories) {
+      for (const clause of entry.paidTitle ?? []) expect(once(entry.title, clause), `${entry.id}: ${clause}`).toBe(1);
+      for (const clause of entry.paidSummary ?? []) expect(once(entry.summary, clause), `${entry.id}: ${clause}`).toBe(1);
+      for (const item of entry.items) for (const clause of item.paidNote ?? []) expect(once(item.note, clause), `${item.name}: ${clause}`).toBe(1);
+    }
+  });
 });
 
 describe("languages: the loader, the M5 population receipt, M1-LANG-00 and M1-SFC-00", () => {
