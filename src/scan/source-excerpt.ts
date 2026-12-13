@@ -152,8 +152,11 @@ const DIRECT_WORK = 2_000_000;
 // The numbers (runs and places) the index of one file may hold in all; a third that does not fit is left over, and the names that need it stay hidden.
 const POSITION_CAP = 1_500_000;
 // What one file may spend, past which a name stays hidden: the numbers of the lists handed to names (HANDED), and the two-edit checks made on them.
+// The checks are held to EDIT_PER_CHAR for each character of the hidden runs they read (GitLab #2889), never under EDIT_FLOOR and never over EDIT_CHECKS.
 const HANDED = 20_000_000;
 const EDIT_CHECKS = 7_500_000;
+const EDIT_PER_CHAR = 16;
+const EDIT_FLOOR = 100_000;
 const CODES = 65536;
 
 // Aho-Corasick over distinct non-empty patterns: `scan` reports every pattern that ends at each position, overlaps included.
@@ -263,6 +266,8 @@ interface HiddenIndex {
   over: Uint8Array;
   // The numbers a third's list holds.
   placed: Int32Array;
+  // The two-edit checks the file may make.
+  editBudget: number;
 }
 function indexHidden(hidden: Hidden, names: readonly string[]): HiddenIndex | null {
   const runs = [...new Set(hidden.runs)];
@@ -343,7 +348,8 @@ function indexHidden(hidden: Hidden, names: readonly string[]): HiddenIndex | nu
     }),
   );
   const lengths = [...new Set(runs.filter((run) => run.length >= 3 && run.length <= MAX_NAME).map((run) => run.length))].sort((a, b) => a - b);
-  return { runs, runSet: new Set(runs), lengths, pieces, hit, spots, over, placed };
+  const editBudget = Math.min(EDIT_CHECKS, Math.max(EDIT_FLOOR, EDIT_PER_CHAR * runs.reduce((total, run) => total + run.length, 0)));
+  return { runs, runSet: new Set(runs), lengths, pieces, hit, spots, over, placed, editBudget };
 }
 const spelledByHidden = (key: string, hidden: Hidden, info: ContextInfo): boolean => {
   hidden.verdicts ??= new Map();
@@ -369,7 +375,7 @@ function spelled(key: string, hidden: Hidden, info: ContextInfo): boolean {
   }
   for (const id of mine.windows) if (index.hit[id] === 1) return true;
   if (mine.thirds.length === 0) return false;
-  // The runs and places read for each name are charged to the file's EDIT_CHECKS, past which the name stays hidden.
+  // The runs and places read for each name are charged to the file's editBudget, past which the name stays hidden.
   if (mine.thirds.some((id) => id >= 0 && index.over[id] === 1)) return true;
   for (const id of mine.thirds) if (id >= 0) hidden.handed = (hidden.handed ?? 0) + index.placed[id]!;
   if ((hidden.handed ?? 0) > HANDED) return true;
@@ -403,7 +409,7 @@ function spelled(key: string, hidden: Hidden, info: ContextInfo): boolean {
           tried.add(from);
           for (let size = key.length - 2; size <= key.length + 2; size++) {
             if (from + size > run.length) continue;
-            if ((hidden.edits = (hidden.edits ?? 0) + 1) > EDIT_CHECKS || withinTwoEdits(run.slice(from, from + size), key)) return true;
+            if ((hidden.edits = (hidden.edits ?? 0) + 1) > index.editBudget || withinTwoEdits(run.slice(from, from + size), key)) return true;
           }
         }
       }
