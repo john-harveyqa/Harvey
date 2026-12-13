@@ -872,6 +872,51 @@ describe("#2870: declared-directly versus lockfile-only packages in the review q
     expect(verdictOf(queue(alone, [otherVersion]), "GHSA-other-0000-0000").reason).not.toContain("declared directly");
   });
 
+  it("uses the plural wording for several declared packages in one group and for several transitive copies", async () => {
+    const both = target(DIRECT_LOCK, { ...NO_IMPORTS, "package.json": JSON.stringify({ dependencies: { ws: "7.4.5", cookie: "0.5.0" } }) });
+    const declaredOnly = verdictOf(queue(both, await advisoryRows([["ws", "7.4.5", id], ["cookie", "0.5.0", id]])), id);
+    expect(declaredOnly.reason).toContain("are declared directly in the project's own manifest, but no first-party production file imports them.");
+    expect(declaredOnly.reason).not.toContain("present transitively");
+    const lock = lockWith({ "node_modules/ws": { version: "7.4.5" }, "node_modules/dep/node_modules/ws": { version: "6.2.1" }, "node_modules/other/node_modules/ws": { version: "6.2.2" } });
+    for (const order of bothOrders([["ws", "7.4.5", id], ["ws", "6.2.1", id], ["ws", "6.2.2", id]] as Array<[string, string, string]>)) {
+      const root = target(lock, { ...NO_IMPORTS, "package.json": JSON.stringify({ dependencies: { ws: "7.4.5" } }) });
+      const verdict = verdictOf(queue(root, await advisoryRows(order)), id);
+      expect(verdict.reason).toContain("ws@7.4.5 [package-lock.json] is declared directly");
+      expect(verdict.reason).toContain("either; they are present transitively.");
+      expect(verdict.missingEvidence).toContain("which installed package depends on them");
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  describe("manifest and pnpm lockfile shapes", () => {
+    const pnpmRow = async (): Promise<Finding[]> => advisoryRows([["ws", "7.4.5", id, "pnpm-lock.yaml"]]);
+    const pnpmRoot = (pnpmLock: string | undefined, manifest: string = JSON.stringify({ dependencies: { ws: "7.4.5" } })) =>
+      target(DIRECT_LOCK, { ...NO_IMPORTS, "package.json": manifest, ...(pnpmLock === undefined ? {} : { "pnpm-lock.yaml": pnpmLock }) });
+
+    it("reads a pnpm importer that records the version as a plain string", async () => {
+      const root = pnpmRoot("lockfileVersion: 5.4\nimporters:\n  .:\n    specifiers:\n      ws: 7.4.5\n    dependencies:\n      ws: 7.4.5\n");
+      expect(verdictOf(queue(root, await pnpmRow()), id).reason).toContain("ws is declared directly");
+      const other = pnpmRoot("lockfileVersion: 5.4\nimporters:\n  .:\n    dependencies:\n      ws: 7.4.4\n");
+      expect(verdictOf(queue(other, await pnpmRow()), id).reason).not.toContain("declared directly");
+    });
+
+    it("keeps main's wording, without throwing, for a manifest that is not JSON", async () => {
+      const root = target(DIRECT_LOCK, { ...NO_IMPORTS, "package.json": "{ not json" });
+      const verdict = verdictOf(queue(root, await advisoryRows([["ws", "7.4.5", id]])), id);
+      expect(verdict.reason).not.toContain("declared directly");
+      expect(verdict.reason).toContain("present transitively");
+    });
+
+    it("keeps main's wording, without throwing, for a pnpm lockfile that does not parse or is not on disk", async () => {
+      const broken = pnpmRoot("importers: [unclosed\n  .: {");
+      expect(verdictOf(queue(broken, await pnpmRow()), id).reason).not.toContain("declared directly");
+      const missing = pnpmRoot(undefined);
+      const verdict = verdictOf(queue(missing, await pnpmRow()), id);
+      expect(verdict.reason).not.toContain("declared directly");
+      expect(verdict.reason).toContain("present transitively");
+    });
+  });
+
   it("does not call an imported direct dependency unimported", async () => {
     const root = target(DIRECT_LOCK, { "src/index.ts": 'import WebSocket from "ws";\nnew WebSocket("x");\n', "package.json": JSON.stringify({ dependencies: { ws: "7.4.5" } }) });
     const verdict = verdictOf(queue(root, await advisoryRows([["ws", "7.4.5", "GHSA-ws00-0000-0000"]])), "GHSA-ws00-0000-0000");
