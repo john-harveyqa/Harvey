@@ -125,6 +125,14 @@ describe("the credential mask reads the secret scanners' own location shapes", (
     expect(next!.sourceSnippet!.lines.filter((line) => line === WITHHELD_LINE)).toHaveLength(1);
   });
 
+  // GitLab#2887: with no root at all an absolute path is placed nowhere, and the file is withheld just as when a root does not hold it.
+  it("fails closed when no root is given and a credential row names an absolute path", () => {
+    const [own, next] = attachSourceExcerpts([truffle("/elsewhere/checkout/lib/notify.js", 3), neighbour], readNotify);
+    expect(own!.sourceSnippet).toBeUndefined();
+    expect(next!.sourceSnippet).toBeUndefined();
+    expect(JSON.stringify([own, next])).not.toContain(SLACK);
+  });
+
   it("fails closed: a credential row with no line, or a path the root does not place, withholds the whole file", () => {
     expect(truffle("lib/notify.js").location).toBe("[source] lib/notify.js:?");
     for (const credential of [truffle("lib/notify.js"), gitleaks("lib/notify.js"), truffle("/elsewhere/checkout/lib/notify.js", 3)]) {
@@ -325,5 +333,25 @@ describe("redactedLines hides a quoted value after a PEM block at its own place"
     const lines = redactedLines(`${KEY}\n${GREETING}\nconst db = { password: "ab cd efgh ijkl" };`)!;
     expect(lines[3]).toBe(GREETING);
     expect(lines[4]).toBe(`const db = { password: "[REDACTED]" };`);
+  });
+});
+
+// GitLab#2887: a reference the redactor hid is put back only when the line, read with each of its references shown or hidden, comes out as the redacted line.
+describe("redactedLines puts back references only where the redacted line is reproduced exactly (GitLab#2887)", () => {
+  const FIRST = "STRIPE_API_" + "KEY";
+  const SECOND = "MAILER_API_" + "KEY";
+
+  it("puts back a line of two references of which the redactor hid one, so that one is shown beside the other", () => {
+    const line = `password = env(${FIRST}) other = env(${SECOND})`;
+    expect(redactSecrets(line), "the redactor hides the first reference and leaves the second").toContain(`other = env(${SECOND})`);
+    expect(redactSecrets(line)).not.toContain(`env(${FIRST})`);
+    expect(redactedLines(line)).toEqual([line]);
+  });
+
+  it("leaves a reference hidden when the redactor rewrote text before the first hidden place, which no choice of shown references reproduces", () => {
+    const rewritten = `https://h.example/x#a password = env(${FIRST})`;
+    expect(redactedLines(rewritten)).toEqual([`https://h.example/x?[REDACTED] password = [REDACTED]`]);
+    // The same line without the fragment is put back.
+    expect(redactedLines(`https://h.example/x password = env(${FIRST})`)).toEqual([`https://h.example/x password = env(${FIRST})`]);
   });
 });
