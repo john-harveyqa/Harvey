@@ -4488,5 +4488,53 @@
     "approvedAt": "2026-12-12",
     "appliedAt": "2026-12-12",
     "appliedHash": "0f356bfb6d49e3d47b5982096ace11836e6ba15712c316ab73d4e3f3de619fdf"
+  },
+  {
+    "id": "DD-0284",
+    "file": "MEMORY.md",
+    "anchor": "## D-007 — 2026-12-11 — Decline off-machine copies of migration leftovers",
+    "recommended": "## D-008 — 2026-12-13 — Freeze free-scan features; score the paid tiers\n\n**Decision.** Free-scan feature work is frozen: the only free-scan work is the two\nfree-report trust bugs, GitLab #2898 and GitLab #2637. Engineering goes into giving the\npaid tiers (the M2 pen-test, the M1 semantic pass, and the connected tiers of M1, M7 and\nM10) a current score. Re-measuring free-scan recall (GitLab #2879) is P1.\n\n**Why.**\n- The free scan is a door-opener, not the proof of value. Against five outside answer\n  keys it graded 15 of 57 known bugs and surfaced 44 of 57 as indicators (measured\n  2026-07-30/31 in `docs/design/free-tier-recall-measurement.md`; not re-measured since).\n- The paid tiers carry the differentiator and have no current score: the effectiveness\n  report run on 2026-12-13 marks M1 connected, M1 semantic, M2 dynamic, M7 connected,\n  M7 dynamic, M10 connected and M10 paid as not assessed.\n- The two trust bugs are statements a client reads in the free report, so they stay in\n  scope while the freeze holds.\n\n**Rejected.**\n- *Keep investing in free-scan detection.* Its ceiling is structural: it finds only what\n  it has a rule for.\n- *Drop the free scan.* It works, is honestly framed, and is the no-credentials way in.\n\n**Related artifacts.** `docs/free-tier-scope.md`,\n`docs/design/free-tier-recall-measurement.md`, GitLab #2879, #1592, #1874, #1457, #1118,\n#995, #2898, #2637, #1726, #2561, [[D-003]].\n\n---\n\n## D-007 — 2026-12-11 — Decline off-machine copies of migration leftovers",
+    "claim": "The operator decided on 2026-12-13 to freeze free-scan feature work and put engineering into scoring the paid tiers; the decision log has no entry for it",
+    "provenance": "MEASURED 2026-12-13 — operator approval in session of the exact D-008 wording; tools/harvey-tsx src/cli/effectiveness-result.ts for the not-assessed cells",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-13",
+    "status": "applied",
+    "approvedWording": "## D-008 — 2026-12-13 — Freeze free-scan features; score the paid tiers\n\n**Decision.** Free-scan feature work is frozen: the only free-scan work is the two\nfree-report trust bugs, GitLab #2898 and GitLab #2637. Engineering goes into giving the\npaid tiers (the M2 pen-test, the M1 semantic pass, and the connected tiers of M1, M7 and\nM10) a current score. Re-measuring free-scan recall (GitLab #2879) is P1.\n\n**Why.**\n- The free scan is a door-opener, not the proof of value. Against five outside answer\n  keys it graded 15 of 57 known bugs and surfaced 44 of 57 as indicators (measured\n  2026-07-30/31 in `docs/design/free-tier-recall-measurement.md`; not re-measured since).\n- The paid tiers carry the differentiator and have no current score: the effectiveness\n  report run on 2026-12-13 marks M1 connected, M1 semantic, M2 dynamic, M7 connected,\n  M7 dynamic, M10 connected and M10 paid as not assessed.\n- The two trust bugs are statements a client reads in the free report, so they stay in\n  scope while the freeze holds.\n\n**Rejected.**\n- *Keep investing in free-scan detection.* Its ceiling is structural: it finds only what\n  it has a rule for.\n- *Drop the free scan.* It works, is honestly framed, and is the no-credentials way in.\n\n**Related artifacts.** `docs/free-tier-scope.md`,\n`docs/design/free-tier-recall-measurement.md`, GitLab #2879, #1592, #1874, #1457, #1118,\n#995, #2898, #2637, #1726, #2561, [[D-003]].\n\n---\n\n## D-007 — 2026-12-11 — Decline off-machine copies of migration leftovers",
+    "approvedBy": "operator (in session, 2026-12-13)",
+    "approvedAt": "2026-12-13",
+    "appliedAt": "2026-12-13",
+    "appliedHash": "c368ae1bb7d331d456c2c1d0566e7e6785a9e96c74998a38e61e3486264ca137"
+  },
+  {
+    "id": "DD-0285",
+    "file": "MEMORY-INDEX.md",
+    "anchor": "- D-007 — 2026-12-11 — Decline off-machine copies of migration leftovers",
+    "recommended": "- D-008 — 2026-12-13 — Freeze free-scan features; score the paid tiers\n- D-007 — 2026-12-11 — Decline off-machine copies of migration leftovers",
+    "claim": "MEMORY-INDEX.md has no line for D-008, which every MEMORY.md entry needs",
+    "provenance": "MEASURED 2026-12-13 — operator approval in session of the exact D-008 wording",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-13",
+    "status": "applied",
+    "approvedWording": "- D-008 — 2026-12-13 — Freeze free-scan features; score the paid tiers\n- D-007 — 2026-12-11 — Decline off-machine copies of migration leftovers",
+    "approvedBy": "operator (in session, 2026-12-13)",
+    "approvedAt": "2026-12-13",
+    "appliedAt": "2026-12-13",
+    "appliedHash": "c95aacbdcb55f9388b99273ffde3394bc7cd051990bd5e7b86865edc2164194b"
+  },
+  {
+    "id": "DD-0286",
+    "file": "MEMORY.md",
+    "anchor": "- The free scan is a door-opener, not the proof of value. Against five outside answer\n  keys it graded 15 of 57 known bugs and surfaced 44 of 57 as indicators (measured\n  2026-07-30/31 in `docs/design/free-tier-recall-measurement.md`; not re-measured since).",
+    "recommended": "- The free scan is a door-opener, not the proof of value. Against five outside answer\n  keys it graded 15 of 57 listed bugs and surfaced 44 of 57 as indicators (measured\n  2026-07-30 in `docs/design/free-tier-recall-measurement.md`, on answer keys that a\n  2026-09-03 audit later cut from 57 rows to 43; not re-measured since).",
+    "claim": "D-008 calls all 57 answer-key rows known bugs; the recall document marks 15/57 and 44/57 as a pre-audit count, and the 2026-09-03 audit cut the keys to 43 rows",
+    "provenance": "MEASURED 2026-12-13 — docs/design/free-tier-recall-measurement.md lines 8-14 and the section 2a table; found by the acceptance verifier on PR 98 before merge",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-13",
+    "status": "applied",
+    "approvedWording": "- The free scan is a door-opener, not the proof of value. Against five outside answer\n  keys it graded 15 of 57 listed bugs and surfaced 44 of 57 as indicators (measured\n  2026-07-30 in `docs/design/free-tier-recall-measurement.md`, on answer keys that a\n  2026-09-03 audit later cut from 57 rows to 43; not re-measured since).",
+    "approvedBy": "operator (in session, 2026-12-13)",
+    "approvedAt": "2026-12-13",
+    "appliedAt": "2026-12-13",
+    "appliedHash": "2d9074aa2760dcc9bbde125ce458912df98def661b7d0c90f4edcdb0a3631fde"
   }
 ]
