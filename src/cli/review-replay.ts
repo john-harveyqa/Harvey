@@ -5,7 +5,7 @@ import "./sync-stdio.js";
 //   tools/harvey-tsx src/cli/review-replay.ts                      list the cases and their baseline
 //   tools/harvey-tsx src/cli/review-replay.ts --dry-run [--case id]   print each brief; runs nothing
 //   tools/harvey-tsx src/cli/review-replay.ts --execute --case id [--case id ...] [--out dir]
-//        [--timeout-min 30] [--max-budget-usd 15] [--profiles .claude/agents | --profiles-ref origin/main]
+//        [--timeout-min 30] [--max-budget-usd 15] [--group-wait-ms 10000] [--profiles .claude/agents | --profiles-ref origin/main]
 //   tools/harvey-tsx src/cli/review-replay.ts --rescore <out dir> [--case id]   re-score saved transcripts
 //   tools/harvey-tsx src/cli/review-replay.ts --escapes [--since ISO]  traced escapes with no case
 //
@@ -52,7 +52,7 @@ import { signalOwnedGroup, waitForGroupGone } from "../process-group-signal.js";
 import { redactConfiguredSecrets, redactJsonStrings, redactSecrets } from "../secret-redact.js";
 import { agentDefinition, asReviewer, briefFor, citations, escapesWithoutCase, extractVerdict, formatScores, gitlabReads, keptCredentialForms, parseCaseSet, REVIEWERS, replayEnv, runCost, scoreCase, type CaseScore, type ReplayCase } from "../review-replay.js";
 
-const FLAGS = ["--cases", "--profiles", "--profiles-ref", "--reviewer", "--case", "--dry-run", "--execute", "--escapes", "--rescore", "--since", "--out", "--timeout-min", "--max-budget-usd", "--json"] as const;
+const FLAGS = ["--cases", "--profiles", "--profiles-ref", "--reviewer", "--case", "--dry-run", "--execute", "--escapes", "--rescore", "--since", "--out", "--timeout-min", "--max-budget-usd", "--group-wait-ms", "--json"] as const;
 assertKnownFlags(FLAGS, process.argv.slice(2), { repeatable: ["--case"] });
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -125,7 +125,7 @@ const writeCapture = (path: string, text: string): void => writeOwnerOnly(path, 
 const writeScore = (path: string, value: unknown): void => writeOwnerOnly(path, JSON.stringify(redactJsonStrings(value, keptCredentials), null, 2));
 
 /** How long a case waits for its reviewer's process group to be gone after the SIGKILL, before it says so and goes on. */
-const GROUP_WAIT_MS = 10_000;
+const GROUP_WAIT_MS = number("--group-wait-ms", 10_000);
 
 /** Set by a forwarded SIGINT/SIGTERM/SIGHUP: the current case ends and no further case starts. */
 let stopRequested = false;

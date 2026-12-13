@@ -379,6 +379,33 @@ describe("review-replay --execute survivor check wording (GitLab#2850)", () => {
   });
 });
 
+// GitLab#2850, review 77-R2-1: the bound-reached branch. The stand-in reviewer's descendant (perl) forks a child that exits at once, then leaves the reviewer's group
+// without reaping it and stays alive: the child's zombie keeps the group present, which the kernel answers with EPERM (macOS) or success (Linux) on every poll, so the
+// wait reaches its bound on both. The bound is passed in (--group-wait-ms) so the test stays well inside the test timeout. perl is in the node:bookworm image (perl-base).
+describe("review-replay --execute when the reviewer's process group still has members at the wait bound (GitLab#2850)", () => {
+  const dir = join(scratch, "zombiegroup");
+  const parentPidFile = join(dir, "perl.pid");
+  afterAll(() => {
+    // Only the perl process this test's stand-in started is signalled, by the pid it recorded; its zombie child goes with it.
+    try { process.kill(Number(readFileSync(parentPidFile, "utf8")), "SIGKILL"); } catch { /* already gone */ }
+  });
+
+  it("prints the still-had-members line and the end-of-run count, and exits 1", async () => {
+    const zBin = join(dir, "bin");
+    mkdirSync(zBin, { recursive: true });
+    const perl = `my $p = fork(); if (!$p) { POSIX::_exit(0) } setpgrp(0, 0); select(undef, undef, undef, 0.1); open(F, ">${parentPidFile}"); print F $$; close F; sleep 600;`;
+    writeFileSync(join(zBin, "claude"), `#!/bin/sh\nperl -MPOSIX -e '${perl}' > /dev/null 2>&1 &\nwhile [ ! -s "${parentPidFile}" ]; do sleep 0.05; done\ncat "${answer}"\n`);
+    chmodSync(join(zBin, "claude"), 0o755);
+    writeFileSync(join(zBin, "lsof"), "#!/bin/sh\nexit 1\n");
+    chmodSync(join(zBin, "lsof"), 0o755);
+    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", join(dir, "out"), "--timeout-min", "1", "--group-wait-ms", "300"], zBin);
+    expect(r.stdout).toContain("neg-1560-eperm-cleanup defect negative: CLEAN");
+    expect(r.stderr).toContain("still had members");
+    expect(r.stderr).toContain("reviewer process groups that still had members after the wait (named above): 1");
+    expect(r.code).toBe(1);
+  });
+});
+
 // GitLab#2850, review 77-S1-1: the helper children (lsof, git) get none of the reviewer's model credentials. PLANTED carries an ANTHROPIC_* key the run's own environment holds.
 describe("review-replay --execute helper children's environment (GitLab#2850)", () => {
   const dir = join(scratch, "helperenv");
