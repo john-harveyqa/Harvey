@@ -4456,5 +4456,37 @@
     "approvedAt": "2026-12-12",
     "appliedAt": "2026-12-12",
     "appliedHash": "8c039fdb304677f2d023c83dd84af3169b56166ea1830b8ba2d35f81eeeddd71"
+  },
+  {
+    "id": "DD-0282",
+    "file": "CLAUDE.md",
+    "anchor": "Harvey's own light-suite code coverage runs on GitLab's weekly light schedule against GitLab's copy of `main`, or on demand with `HARVEY_RUN_JOB=coverage-light`, and never in a merge-request or PR run; GitHub has no coverage job yet (GitLab #2728).",
+    "recommended": "Harvey's own light-suite code coverage runs weekly on GitHub as the `coverage-light` workflow (`.github/workflows/coverage-light.yml`), or on demand with `gh workflow run coverage-light.yml -R john-harveyqa/Harvey`, and never in a PR run (GitLab #2852).",
+    "claim": "coverage-light runs as a hosted GitHub workflow since PR 73",
+    "provenance": "MEASURED: .github/workflows/coverage-light.yml on main at 37179f05; run 49035998268",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-12",
+    "status": "applied",
+    "approvedWording": "Harvey's own light-suite code coverage runs weekly on GitHub as the `coverage-light` workflow (`.github/workflows/coverage-light.yml`), or on demand with `gh workflow run coverage-light.yml -R john-harveyqa/Harvey`, and never in a PR run (GitLab #2852).",
+    "approvedBy": "operator",
+    "approvedAt": "2026-12-12",
+    "appliedAt": "2026-12-12",
+    "appliedHash": "8db3eb2ff77b495625ea4052b085e897270f78d0bd06a3e999827077ce402173"
+  },
+  {
+    "id": "DD-0283",
+    "file": "docs/runbooks/sweep-supervisor-checks.md",
+    "anchor": "The daily `schedule:freshness` pipeline (`HARVEY_SCHEDULE_KIND=freshness`) is the advisory-freshness alarm (GitLab #1503).",
+    "recommended": "The daily hosted `freshness` workflow (`.github/workflows/freshness.yml`) is the advisory-freshness alarm (GitLab #1503, moved under GitLab #2852); read its last run with `gh run list -R john-harveyqa/Harvey --workflow freshness --limit 1`.",
+    "claim": "the freshness alarm runs as a hosted GitHub workflow since PR 73",
+    "provenance": "MEASURED: .github/workflows/freshness.yml on main at 37179f05; run 49035996415",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-12",
+    "status": "applied",
+    "approvedWording": "The daily hosted `freshness` workflow (`.github/workflows/freshness.yml`) is the advisory-freshness alarm (GitLab #1503, moved under GitLab #2852); read its last run with `gh run list -R john-harveyqa/Harvey --workflow freshness --limit 1`.",
+    "approvedBy": "operator",
+    "approvedAt": "2026-12-12",
+    "appliedAt": "2026-12-12",
+    "appliedHash": "0f356bfb6d49e3d47b5982096ace11836e6ba15712c316ab73d4e3f3de619fdf"
   }
 ]
