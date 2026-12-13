@@ -153,6 +153,7 @@ const REVIEWED_NAMES: Review = {
   "src/scan/external-corpus.ts": { count: 1, reason: `a corpus baseline note; ${DATA}` },
   "src/scan/fixture-drift-contracts.ts": { count: 1, reason: `a drift failure hint naming seed.py; ${DATA}` },
   "src/scan/semgrep-pin.ts": { count: 2, reason: "the remediation text printed for the operator to run by hand (`python3 -m venv ...`, `.../bin/pip install semgrep==...`) when the pinned Semgrep is missing; Harvey does not run it" },
+  "src/supported-stacks.ts": { count: 1, reason: `the language id \`python\` that keys the public site's Python row to src/detectors/load-sources.ts; ${DATA}` },
   "src/unstructured-claims-baseline.ts": { count: 1, reason: `a recorded claim citing vitals_cli.py; ${DATA}` },
   "tools/report-pdf-acceptance.mjs": { count: 4, reason: "the PDF acceptance gate's interpreter (`python3`, or the CI venv's HARVEY_PDF_PYTHON) and tools/report-pdf-inspect.py, run by `run` (rule 3) from Harvey's root on PDFs rendered from the committed src/__fixtures__/report-navigation.json; the program, its working directory and its import path are Harvey's, so no client file can be imported. Not moved behind the launcher: it needs the CI venv's interpreter (pypdf), which the launcher's fixed python3 is not" },
 };
