@@ -76,7 +76,7 @@ const WORKFLOW_TOKEN = "${{ github.token }}";
 /** An expression that reads the token: `github.token` in any case or spacing, `github['token']`, or the whole context, as in `toJSON(github)`. */
 const READS_TOKEN = /(?<![\w./-])github\b(?!\s*\.\s*(?!token\b)[a-z_])/i;
 /** The expressions in one YAML string; an `if:` value is an expression whether or not it is wrapped. */
-const expressionsIn = (path: string, text: string): string[] => /\.if$/.test(path) ? [text] : [...text.matchAll(/\$\{\{([^]*?)\}\}/g)].map((m) => m[1]);
+const expressionsIn = (path: string, text: string): string[] => /\.if$/.test(path) ? [text] : [...text.matchAll(/\$\{\{([^]*?)\}\}/g)].map((m) => m[1] ?? "");
 
 const REVIEWED: Readonly<Record<string, unknown>> = {
   "acceptance.yml": {
