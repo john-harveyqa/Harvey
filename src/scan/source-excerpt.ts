@@ -153,7 +153,7 @@ const DIRECT_WORK = 2_000_000;
 const POSITION_CAP = 1_500_000;
 // What one file may spend, past which a name stays hidden: the numbers of the lists handed to names (HANDED), and the two-edit checks made on them.
 const HANDED = 20_000_000;
-const EDIT_CHECKS = 5_000_000;
+const EDIT_CHECKS = 7_500_000;
 const CODES = 65536;
 
 // Aho-Corasick over distinct non-empty patterns: `scan` reports every pattern that ends at each position, overlaps included.

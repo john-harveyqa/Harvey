@@ -392,6 +392,18 @@ describe("an excerpt is built in proportion to the file (GitLab #2861)", () => {
     const shown = out.filter((line, i) => line === raw[i] && line.includes("env(")).length;
     expect(shown, "references shown in a file of two long hidden values").toBe(shownBefore);
   });
+  // GitLab #2886: at the 2 MB cap (two values of 1,000,000 characters and the references after them, 2,000,063 characters) the
+  // file shows every reference its decision shows with no budget: 31,020, measured by lifting EDIT_CHECKS. At 5,000,000 checks
+  // the budget was reached and 24,206 were shown. The row counts, it does not time: a budget that hides references again fails it.
+  it("shows every reference at the 2 MB cap: two long hidden values (GitLab #2886)", () => {
+    const text = fewLongValues(1_000_000);
+    expect(text.length, "the file is at the cap").toBeGreaterThan(2_000_000);
+    expect(text.length).toBeLessThan(2_100_000);
+    const raw = text.split("\n");
+    const out = redactedLines(text)!;
+    const shown = out.filter((line, i) => line === raw[i] && line.includes("env(")).length;
+    expect(shown, "references shown in a 2 MB file of two long hidden values").toBe(31_020);
+  });
   // The same shape small enough to run the pinned code beside this tree's (a few seconds): the lines are the same, in the order
   // written and reversed, and for values that hold two-edit copies of names (the check at the places the index recorded).
   it.each([
