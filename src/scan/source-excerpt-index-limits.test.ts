@@ -31,3 +31,58 @@ describe("a name whose thirds are in more runs than the index follows stays hidd
     expect(flooded[flooded.length - 1], "1,200 runs hold a third: past the limit the reference is hidden, not judged").not.toContain("env(");
   });
 });
+
+// GitLab#2887: the budgets of the index itself. A reference the index cannot afford stays hidden, so each row shows a file just under a budget and the same file
+// one step over it, with the same reference shown in the first and hidden in the second. `shows` reads the one reference the file is built around.
+const CAPITALS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+const TARGET = "SENDGRID_API_" + "KEY";
+const shows = (lines: readonly string[], target: string): boolean => {
+  const at = lines.findIndex((line) => line.startsWith(`token = env(${target})`));
+  return redactedLines(lines.join("\n"))![at]!.includes("env(");
+};
+
+describe("what the index may hold is counted in characters (GitLab#2887)", () => {
+  // Forty hidden values put the file on the index; the names after the target are filler, each its own distinct string of capitals, so each adds the characters of its pieces.
+  const file = (names: number, folded: number): string[] => {
+    const next = seeded(11);
+    const lines = Array.from({ length: 40 }, (_, i) => `password = "Zq9wX7vB${i}n${draw(next, CAPITALS, 6)}"`);
+    lines.push(`token = env(${TARGET})`);
+    for (let i = 0; i < names; i++) lines.push(`x = env(${draw(next, CAPITALS, folded - 3)}_KEY)`);
+    return lines;
+  };
+
+  it("hides the reference when the last name is the one that passes the budget of piece characters, and shows it one name before", () => {
+    // 1,779 names of 100 characters fit; the 1,780th is the one the budget stops at, after the loop over the names has read it.
+    expect(shows(file(1779, 100), TARGET), "1,779 names are within the budget").toBe(true);
+    expect(shows(file(1780, 100), TARGET), "the 1,780th name passes it").toBe(false);
+  });
+
+  it("leaves a name of over 200 characters out of the index, so its pieces are not counted", () => {
+    // The same 1,000 names: at 200 folded characters each one is indexed and together their pieces pass the budget; at 201 each is left out and the reference is shown.
+    expect(shows(file(1000, 200), TARGET), "names of 200 characters are indexed").toBe(false);
+    expect(shows(file(1000, 201), TARGET), "names of 201 characters are not").toBe(true);
+  });
+});
+
+describe("the lists handed to names are counted across the file (GitLab#2887)", () => {
+  // Every name starts with the same third (`qwertyu`, shorter than the window of 8, so no window of a name is in a run) and that third is in 1,000 runs, 70 times in each,
+  // so each name is handed the 67,000 numbers of that third's list and is then hidden for the 65 places it holds in the first run. A last name whose own thirds are in
+  // no run has nothing to be handed: it is hidden only when what the names before it were handed has passed the file's budget.
+  const FILLER = "26789";
+  const LAST = "MNBVCXZLKJHGPLOIUY_KEY";
+  const file = (names: number): string[] => {
+    const next = seeded(5);
+    const lines = Array.from({ length: 1000 }, () => `password = "${Array.from({ length: 70 }, () => `qwertyu${draw(next, FILLER, 3)}`).join("")}"`);
+    for (let i = 0; i < names; i++) {
+      const tail = [Math.floor(i / 676), Math.floor(i / 26) % 26, i % 26].map((n) => CAPITALS[n]).join("");
+      lines.push(`token = env(QWERTYU${tail}ZZZZ_ABCD_KEY)`);
+    }
+    lines.push(`token = env(${LAST})`);
+    return lines;
+  };
+
+  it("shows a reference after 250 names that were handed 16,750,000 numbers, and hides it after 320 that were handed 21,440,000", () => {
+    expect(shows(file(250), LAST), "under the budget the reference is judged and free").toBe(true);
+    expect(shows(file(320), LAST), "past it the reference is hidden, not judged").toBe(false);
+  });
+});
