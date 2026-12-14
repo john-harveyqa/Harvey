@@ -644,6 +644,47 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
       expect(() => buildPacket(BRIEF, repo, [join(repo, "src", "a.ts")], [], [join(away, "pkg", "package.json")])).toThrow(/resolves outside the scanned target/);
     });
 
+    // GitLab #2920: the refused links reach the M6 row and the rendered report, not only the sidecar, stderr and packet.
+    const probeRows: [string, (repo: string, away: string) => void, string[]][] = [
+      ["a file link", (repo, away) => symlinkSync(join(away, "leak.js"), join(repo, "src", "leak.js")), ["src/leak.js"]],
+      ["a folder link", (repo, away) => symlinkSync(join(away, "pkg"), join(repo, "linked")), ["linked/"]],
+      ["a folder link and a file link together, folder name sorting last", (repo, away) => {
+        symlinkSync(join(away, "pkg"), join(repo, "z-linked"));
+        symlinkSync(join(away, "leak.js"), join(repo, "src", "a-leak.ts"));
+      }, ["src/a-leak.ts", "z-linked/"]],
+      ["a folder link and a file link together, folder name sorting first", (repo, away) => {
+        symlinkSync(join(away, "pkg"), join(repo, "a-linked"));
+        symlinkSync(join(away, "leak.js"), join(repo, "src", "z-leak.ts"));
+      }, ["a-linked/", "src/z-leak.ts"]],
+    ];
+    for (const [label, plant, refused] of probeRows) {
+      it(`${label}: the M6 reason, the M6-ALIAS-00 row and the rendered report name each link`, async () => {
+        const repo = target();
+        plant(repo, outside());
+        const { reason, findings, html } = await probe(repo);
+        const many = refused.length !== 1;
+        expect(reason).toContain(`${refused.length} symbolic link${many ? "s" : ""} (${refused.join(", ")}) ${many ? "resolve" : "resolves"} outside the scanned target, so simplify-scan did not follow ${many ? "them" : "it"} and ${many ? "they were" : "it was"} not in the packet (M6-ALIAS-00)`);
+        const row = findings.find((finding) => finding.id === "M6-ALIAS-00");
+        expect(row?.title).toBe(many ? `${refused.length} symbolic links that leave the scanned tree not assessed` : "1 symbolic link that leaves the scanned tree not assessed");
+        expect(row?.evidence).toContain(refused.join("; "));
+        expect(row?.evidence).toContain("reads the target in place");
+        expect(row?.evidence).not.toContain("scratch copy");
+        expect(findings.some((finding) => finding.id === "M6-UNREAD-00" || finding.id === "M6-UNREAD-01")).toBe(false);
+        for (const name of refused) expect(html).toContain(name);
+        expect(html).toContain("not assessed, not clean");
+        for (const canary of [FILE_CANARY, FOLDER_CANARY, SOURCE_CANARY]) expect(html, canary).not.toContain(canary);
+        expect(html).not.toContain(repo);
+      });
+    }
+
+    it("adds no M6-ALIAS-00 row when a link stays inside the target", async () => {
+      const repo = target();
+      symlinkSync("a.ts", join(repo, "src", "same.ts"));
+      const { reason, findings } = await probe(repo);
+      expect(findings.some((finding) => finding.id === "M6-ALIAS-00")).toBe(false);
+      expect(reason).not.toContain("M6-ALIAS-00");
+    });
+
     // A folder link back to a folder the walk is inside listed each file again at every level of `self/self/...`.
     it("puts each file in the packet once when a folder links back to itself", () => {
       const repo = target();

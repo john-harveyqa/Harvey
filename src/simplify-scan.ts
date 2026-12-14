@@ -121,6 +121,31 @@ export function notRegularFileFinding(paths: readonly string[]): Finding[] {
   }];
 }
 
+// The M6 row for links whose real path leaves the target (GitLab #2920). simplify-scan reads the target in place, not a
+// scratch copy, so this does not reuse checkUnassessedAliases, whose wording says a scratch copy. A name ending in / is a folder.
+export function outsideTargetLinkFinding(paths: readonly string[]): Finding[] {
+  if (paths.length === 0) return [];
+  const many = paths.length !== 1;
+  const shown = [...paths].sort().slice(0, 10).map(encodedTargetPath).join("; ") + (paths.length > 10 ? `; and ${paths.length - 10} more` : "");
+  return [{
+    id: "M6-ALIAS-00",
+    title: many ? `${paths.length} symbolic links that leave the scanned tree not assessed` : "1 symbolic link that leaves the scanned tree not assessed",
+    severity: "Info",
+    confidence: "N/A",
+    category: "Coverage",
+    taxonomy: "Coverage — symbolic link outside the scanned tree not assessed",
+    location: "(repo-wide)",
+    status: "Open",
+    evidence: `simplify-scan reads the target in place and never follows a symbolic link whose real path leaves it. ${many ? "These links were" : "This link was"} present but not followed, so what ${many ? "they point" : "it points"} to is not in the review packet: ${shown}. A name ending in / is a folder link.`,
+    impact: "No content behind these links was put before the M6 reviewers, so an absence of M6 flags there is not assessed, not clean.",
+    fix: "Bring the linked content inside the repository (or scan it as a target of its own) and rerun the audit.",
+    value: 1,
+    ease: 4,
+    safety: 5,
+    mechanical: true,
+  }];
+}
+
 // hotspots: M3 hotspot ranking (repo-relative paths, hottest first — the same newline list M8's
 // `pnpm mutation-scan --hotspots` consumes). When supplied, files that are hotspots lead the packet
 // in rank order (#442) so the reviewer starts on the highest-churn×complexity code — the prime
