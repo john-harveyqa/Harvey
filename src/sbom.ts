@@ -193,6 +193,20 @@ function nameShaped(stem: string, archive: boolean): boolean {
 
 // A fragment is a branch or tag name, and a branch name is written as `topic/camelCaseWords` (GitLab#2789). The part before the first slash is judged as main judges a name. A part after a slash is a name of its own: a word of it may be in camel case only when it is built of words (humps of a capital and a lower case run of three or more letters, or a short word such as Of), which a random token is not. Never used for a path segment or a host label, whose rule stays as it was.
 const HUMPED = /^(?:[a-z]{2,}|[A-Z][a-z]{1,})(?:(?:[A-Z][a-z]{2,}|(?:Of|To|In|On|As|Or|By|At|Is|It)(?![a-z])){1,4})[A-Z]?\d{0,4}$/;
+// GitLab#2843: a word of a branch name after a slash that is built of components a random token almost never is made of. Each
+// component is a hump (a capital and a lower case run of three or more letters, or a short word such as Of), an acronym from a fixed list
+// (OAuth, JSON, SSO, QL in GraphQL), a fixed token (iOS, IPv6, a11y, v2) or a number of up
+// to three digits. The first component is a lower case run of two or more letters or a hump. At most eight components, 48 characters
+// and four digits; every run is bounded, so the rule stays linear.
+const HUMP = String.raw`(?:[A-Z][a-z]{2,23}|(?:Of|To|In|On|As|Or|By|At|Is|It)(?![a-z]))`;
+const FIXED_WORD = String.raw`(?:iOS|IPv[46]|a11y|i18n|l10n|[vV]\d{1,2})`;
+const ACRONYM = String.raw`(?:JSON|HTTPS?|API|SSO|OAuth|CICD|CI|CD|UI|UX|URL|SQL|XML|HTML|CSS|JWT|SDK|CLI|MFA|TLS|SSL|DNS|AWS|GCP|OS|ID|IO|PR|DB|JS|TS|QA|QL|UTF8)(?![a-z])`;
+const COMPONENT = String.raw`(?:${HUMP}|${ACRONYM}|${FIXED_WORD}|\d{1,3})`;
+const COMPOSED_WORD = new RegExp(String.raw`^(?:[a-z]{2,24}|[A-Z][a-z]{2,23}|${FIXED_WORD})${COMPONENT}{1,7}$`);
+function composedWord(token: string): boolean {
+  return token.length <= 48 && (token.match(/\d/g)?.length ?? 0) <= 4 && COMPOSED_WORD.test(token);
+}
+
 function nameShapedByPart(stem: string, archive: boolean): boolean {
   if (!/^[A-Za-z0-9._+~@/-]+$/.test(stem) || groupedKey(stem)) return false;
   // A stem of one word, whatever its slashes, is left to the whole-name rule.
@@ -201,7 +215,7 @@ function nameShapedByPart(stem: string, archive: boolean): boolean {
     if (part === "") return true;
     if (index === 0) return nameShaped(part, archive);
     const tokens = part.split(/[-_.+~@]/).filter((token) => token !== "");
-    const humped = (token: string): boolean => camelName(token) && HUMPED.test(token);
+    const humped = (token: string): boolean => (camelName(token) && HUMPED.test(token)) || composedWord(token);
     // Each word is judged, never the part with its separators: a separator at either end of a part is no part of the word.
     return tokens.every((token) => /^[0-9a-f]{7,64}$/i.test(token) || isNameWord(token) || humped(token));
   });
@@ -218,6 +232,11 @@ function camelName(word: string): boolean {
 type SegmentVerdict = "print" | "mask" | "short";
 
 // Main's rule (GitLab#2708, #2709), kept whole: is the part hidden? `local` is a path on the client's own disk (`file:`, `link:`): an archive named by its commit there is a vendored copy, not a credential.
+// GitLab#2844: a value the shared redactor takes for a vendor key (an AWS access-key id, a fixed-prefix token) is never printed, whatever its shape as a name.
+function vendorKeyShaped(text: string): boolean {
+  return redactSecrets(text) !== text;
+}
+
 function mainSegmentTokenLike(part: string, previous: string, local = false, fragment = false): boolean {
   const text = percentDecoded(part);
   if (text.length < 20) return false;
@@ -243,7 +262,7 @@ function segmentVerdict(part: string, previous: string, local = false): SegmentV
   const extension = ARCHIVE_EXTENSION.exec(text)?.[0] ?? "";
   const stem = text.slice(0, text.length - extension.length);
   if (SHORT_HEX.test(stem)) return "print";
-  if (mainSegmentTokenLike(part, previous, local)) return "mask";
+  if (mainSegmentTokenLike(part, previous, local) || vendorKeyShaped(text)) return "mask";
   const archive = extension !== "" && extension.toLowerCase() !== ".git";
   const hex = /^[0-9a-f]{13,64}$/i.test(text) ? text : archive && /^[0-9a-f]{13,64}$/i.test(stem) ? stem : "";
   if (hex === "" || local) return "print";
@@ -292,6 +311,7 @@ function fragmentPiece(written: string, nested: boolean): string {
   const label = FRAGMENT_LABEL.exec(piece)?.[0] ?? "";
   const value = piece.slice(label.length);
   if (/^[0-9a-f]{13,}$/i.test(value)) return `${label}${shortHex(value)}`;
+  if (vendorKeyShaped(percentDecoded(value))) return `${label}${TOKEN_MASK}`;
   const tokenLike = value.split("||").some((range) => {
     const core = range.replace(/^[\^~<>=]+/, "");
     return /^[0-9a-f]{13,}$/i.test(core) ? true : !SHORT_HEX.test(core) && mainSegmentTokenLike(core, "", false, true);
