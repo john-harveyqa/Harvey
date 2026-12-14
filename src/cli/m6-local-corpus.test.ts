@@ -227,6 +227,25 @@ describe("M6 local corpus reporting (#2105/#2103)", () => {
     expect(result.stdout).toContain("...not self-admitted                 : 7");
   });
 
+  it("exits 3 with its own message when no commit in the history declares GenAI involvement (the heavy:genai-census planted failure, GitLab #2879)", async () => {
+    const root = makeSourceTree();
+    const git = async (...args: string[]) => { await runIgnored("git", args, root); };
+    await git("init", "-q");
+    await git("config", "user.email", "fixture@example.test");
+    await git("config", "user.name", "Fixture");
+    await git("add", join("src", "shape.ts"));
+    await git("commit", "-q", "-m", "feat: add ts shape");
+
+    const result = await runLocal(ADMISSION_CLI, root);
+    expect(result.status, result.stderr).toBe(3);
+    expect(result.stderr).toContain("0 of 1 commits register as self-admitted across all 1 repos");
+    expect(result.stderr).toContain("Refusing to exit 0.");
+    // The same shape as the job's control history: a commit that touches product source and names no assistant, so
+    // the zero is the classifier's answer and not an empty history.
+    expect(result.stdout).toContain("touching product source              : 1");
+    expect(result.stdout).toContain("...not self-admitted                 : 1");
+  });
+
   // One test per command line: each spawns a real CLI whose cost is module loading, which scales with
   // host load (about 5 s at load 12 against about 1 s idle). Seven of them in one test were bounded by
   // one 30 s budget, so the test measured the host (#1615); each now owns a budget for one child.
