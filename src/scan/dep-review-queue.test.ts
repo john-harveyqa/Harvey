@@ -996,6 +996,54 @@ describe("#2870: declared-directly versus lockfile-only packages in the review q
       });
     }
 
+    // Security review 107-S1-1: the lockfile is read and parsed once per run, however many declared packages are flagged.
+    it("reads a yarn lockfile a fixed number of times however many declared packages are flagged", async () => {
+      const names = ["ws", "cookie", "qs", "tar"];
+      const lock = yarnV1(...names.map((name) => v1Entry(`${name}@1.0.0`, "1.0.0")));
+      const root = target(DIRECT_LOCK, { ...NO_IMPORTS, "package.json": JSON.stringify({ dependencies: Object.fromEntries(names.map((name) => [name, "1.0.0"])) }), "yarn.lock": lock });
+      const reads = async (flagged: string[]): Promise<{ reads: number; verdict: string }> => {
+        const read = lockfileUnder(root);
+        let count = 0;
+        const rowsFor = await advisoryRows(flagged.map((name) => [name, "1.0.0", id, "yarn.lock"] as [string, string, string, string]));
+        const groups = buildDependencyReviewQueue(rowsFor, [], (path) => { if (path === "yarn.lock") count += 1; return read(path); });
+        return { reads: count, verdict: verdictOf(groups, id).reason };
+      };
+      const one = await reads(["ws"]);
+      const four = await reads(names);
+      expect(four.verdict).toContain("ws, cookie, qs, tar are declared directly");
+      expect(four.reads).toBe(one.reads);
+      expect(four.reads).toBeLessThanOrEqual(2);
+    });
+
+    // A classic entry with very many descriptors followed by very many version lines: the old scan compared every
+    // version line against every descriptor. The row asserts main's wording (a second version line makes the entry
+    // ambiguous) and completes inside the default 30 s test timeout, which the old per-descriptor scan did not
+    // (MEASURED 1023 s at 100000 descriptors and 50000 version lines, before the lockfile was parsed once); it is a work bound by timeout, not a timing assertion.
+    it("keeps main's wording, in linear work, for a classic entry with 80000 descriptors and 40000 version lines", async () => {
+      const descriptors = Array.from({ length: 80_000 }, (_, at) => `ws@^1.${at}.0`).join(", ");
+      const crafted = `${descriptors}:\n${'  version "1.0.0"\n'.repeat(40_000)}`;
+      expect(crafted.length).toBeGreaterThan(1_500_000);
+      for (const order of bothOrders(["ws", "fast-uri"])) {
+        const root = target(DIRECT_LOCK, { ...NO_IMPORTS, "package.json": JSON.stringify({ dependencies: { ws: "^1.79999.0" } }), "yarn.lock": yarnV1(crafted) });
+        const entries = order.map((name) => (name === "ws" ? ["ws", "1.0.0", id, "yarn.lock"] : ["fast-uri", "3.1.3", id]) as [string, string, string, string]);
+        const verdict = verdictOf(queue(root, await advisoryRows(entries)), id);
+        expect(verdict.reason).toContain(`No first-party production file imports ${order.join(", ")}; it is present transitively.`);
+        expect(verdict.reason).not.toContain("declared directly");
+      }
+    });
+
+    it("keeps main's wording for a yarn lockfile over the size bound, and proves the same lockfile under it", async () => {
+      const entry = v1Entry("ws@7.4.5", "7.4.5");
+      const small = yarnV1(entry);
+      const big = yarnV1(entry, `# ${"x".repeat(8 * 1024 * 1024)}`);
+      for (const [text, direct] of [[small, true], [big, false]] as const) {
+        const root = target(DIRECT_LOCK, { ...NO_IMPORTS, "package.json": JSON.stringify({ dependencies: { ws: "7.4.5" } }), "yarn.lock": text });
+        const verdict = verdictOf(queue(root, await advisoryRows([["ws", "7.4.5", id, "yarn.lock"]])), id);
+        expect(verdict.reason.includes("declared directly")).toBe(direct);
+        expect(verdict.reason.includes("present transitively")).toBe(!direct);
+      }
+    });
+
     it("reads the committed minimist shapes: a yarn classic mirror and a yarn berry lockfile are declared directly", async () => {
       const fixtures = join(__dirname, "../../targets/calibration/fixtures");
       for (const name of ["b30-lock-mirror-yarn", "b30-lock-yarn-berry"]) {

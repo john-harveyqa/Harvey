@@ -712,32 +712,43 @@ const plainSpecifier = (specifier: unknown): boolean => typeof specifier === "st
 // A tarball URL specifier. Only an npm lockfile that records this exact URL as the copy's `resolved` proves it.
 const tarballSpecifier = (specifier: unknown): boolean => typeof specifier === "string" && /^https?:\/\/\S+$/.test(specifier);
 
-// GitLab #2892: the version a yarn lockfile resolves the manifest's declared descriptor to, or undefined. Yarn records
-// one entry per descriptor, so a descriptor the manifest declares names exactly one installed copy. Anything this does
-// not recognise (another lockfile revision, a repeated descriptor, an entry with no readable version) is undefined.
-function yarnResolvedVersion(text: string, name: string, specifier: string): string | undefined {
-  const versions: string[] = [];
-  if (/^# yarn lockfile v1$/m.test(text)) {
-    const descriptor = `${name}@${specifier}`;
-    let keys: string[] = [];
-    for (const line of text.split(/\r?\n/)) {
-      if (line === "" || line.startsWith("#")) continue;
-      if (!line.startsWith(" ")) {
-        keys = line.endsWith(":") ? line.slice(0, -1).split(",").map((key) => key.trim().replace(/^"(.*)"$/, "$1")) : [];
-        continue;
-      }
-      const version = /^ {2}version "([^"]+)"$/.exec(line)?.[1];
-      if (version && keys.includes(descriptor)) versions.push(version);
+// GitLab #2892: a yarn lockfile read once into descriptor -> the version its single entry resolves to, with `null` for a
+// descriptor that is ambiguous (repeated across entries, or on an entry with two version lines). One linear pass over
+// the lines for both revisions: nothing is rescanned per descriptor or per version line. A lockfile over the bound below,
+// another revision, or a line this does not recognise gives no entry, which is main's wording. The scan context puts no
+// size limit on an admitted file, so the bound is this pass's own (MEASURED on this code: a 2 MB classic lockfile parses
+// in tens of milliseconds, so 8 MB leaves a wide margin and no real lockfile comes near it).
+const YARN_LOCK_MAX_BYTES = 8 * 1024 * 1024;
+const YARN_VERSION = /^[0-9A-Za-z.+-]+$/;
+function yarnLookup(text: string): { npmPrefix: string; versions: Map<string, string | null> } | undefined {
+  if (text.length > YARN_LOCK_MAX_BYTES) return undefined;
+  const classic = /^# yarn lockfile v1$/m.test(text);
+  if (!classic && !/^__metadata:/m.test(text)) return undefined;
+  const lookup = new Map<string, string | null>();
+  let keys: string[] = [];
+  let version: string | undefined;
+  let twice = false;
+  const flush = (): void => {
+    if (version !== undefined) for (const key of keys) lookup.set(key, lookup.has(key) || twice ? null : version);
+    keys = []; version = undefined; twice = false;
+  };
+  for (const line of text.split(/\r?\n/)) {
+    if (line === "" || line.startsWith("#")) continue;
+    if (!line.startsWith(" ")) {
+      flush();
+      if (!line.endsWith(":") || line === "__metadata:") continue;
+      const header = line.slice(0, -1);
+      keys = classic ? header.split(",").map((key) => key.trim().replace(/^"(.*)"$/, "$1"))
+        : /^".*"$/.test(header) ? header.slice(1, -1).split(",").map((key) => key.trim()) : [];
+      continue;
     }
-  } else if (/^__metadata:/m.test(text)) {
-    const descriptor = `${name}@npm:${specifier}`;
-    let lock: Record<string, { version?: unknown } | null> | null;
-    try { lock = parseYaml(text) as typeof lock; } catch { return undefined; }
-    for (const [key, entry] of Object.entries(lock ?? {})) {
-      if (key !== "__metadata" && key.split(",").map((part) => part.trim()).includes(descriptor) && typeof entry?.version === "string") versions.push(entry.version);
-    }
+    const own = (classic ? /^ {2}version "([^"]+)"$/ : /^ {2}version: "?([^"\s]+)"?$/).exec(line)?.[1];
+    if (own === undefined) continue;
+    if (version !== undefined || !YARN_VERSION.test(own)) twice = true;
+    else version = own;
   }
-  return versions.length === 1 ? versions[0] : undefined;
+  flush();
+  return { npmPrefix: classic ? "" : "npm:", versions: lookup };
 }
 
 // `location` is the finding's own, which says whether the row is the project's own declaration or a chain beneath it.
@@ -789,9 +800,9 @@ function directnessOf(read: (path: string) => string | undefined): (instance: Ad
       return entry.resolved === specifiers[0] && DIRECT_SECTIONS.some((section) => root?.[section]?.[instance.package] === specifiers[0]);
     }
     if (file === "yarn.lock") {
-      const text = read(instance.source);
-      if (text === undefined) return false;
-      return specifiers.some((specifier) => yarnResolvedVersion(text, instance.package, specifier as string) === instance.version);
+      const lookup = once(instance.source, yarnLookup) as ReturnType<typeof yarnLookup>;
+      if (!lookup) return false;
+      return specifiers.some((specifier) => lookup.versions.get(`${instance.package}@${lookup.npmPrefix}${specifier as string}`) === instance.version);
     }
     if (file === "pnpm-lock.yaml") {
       const importer = once(instance.source, (text) => (parseYaml(text) as { importers?: Record<string, PnpmImporter | undefined> }).importers?.["."]) as PnpmImporter | undefined;
