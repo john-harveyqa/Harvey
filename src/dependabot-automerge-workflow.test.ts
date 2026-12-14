@@ -229,7 +229,7 @@ describe("dependabot-automerge.yml turns on auto-merge only for a pure Dependabo
 
   it("allows exactly the manifests and lockfiles of the directories .github/dependabot.yml scans", () => {
     const allowed = [...AUTOMERGE.matchAll(/^\s*([\w./| -]+)\)(?: epic=yes)? ;;$/gm)].flatMap((m) => m[1]!.split("|").map((p) => p.trim())).sort();
-    const dirs = (parse(readFileSync(join(ROOT, ".github/dependabot.yml"), "utf8")) as { updates: { directories: string[] }[] }).updates[0]!.directories;
+    const dirs = (parse(readFileSync(join(ROOT, ".github/dependabot.yml"), "utf8")) as { updates: { directory: string }[] }).updates.map((u) => u.directory);
     const members = (parse(readFileSync(join(ROOT, "pnpm-workspace.yaml"), "utf8")) as { packages: string[] }).packages;
     const expected = dirs.flatMap((d) => {
       const at = d === "/" ? "" : `${d.slice(1)}/`;
