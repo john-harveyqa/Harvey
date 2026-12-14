@@ -341,8 +341,22 @@ export function securityGuardPaths(): ReadonlyMap<string, string> {
 // GitLab #2846 (review 75-S2-1): code that decides what a redaction hides without declaring a redactor by name, so the
 // declaration rule never reads it. Like the deciding paths below, these are not guards: their exports are not followed as
 // guard names and a change to one needs no operator sign-off; any change to the file takes the security pass.
+// GitLab #2858: the same map holds the reviewed row lists a guard reads to let something through. A row added or changed
+// in one approves one more quote of client source text, one more child that runs client code, one more git, psql, scanner or
+// package-manager call, or one more Python mention, and holds nothing the redaction or spawn rules match. The same goes for
+// the ratchet that reads the evidence rows. A removal is High too: these files are edited by hand. Every tracked JSON file and
+// every test file that declares a reviewed table is classified in src/review-scope.test.ts, which fails on a new unclassified one.
 const REDACTION_INPUTS: ReadonlyMap<string, string> = new Map([
-  ["src/credential-name.ts", "the predicate that decides which credential-named paths a client clone-evidence preview hides (GitLab #2459, review 415-S1-1)"],
+  ["src/credential-name.ts", "a redaction input: the predicate that decides which credential-named paths a client clone-evidence preview hides (GitLab #2459, review 415-S1-1)"],
+  ["src/evidence-source-text-rows.json", "a reviewed allowlist: the rows of the evidence source-text ratchet, each a raw quote of client source text that may reach client-facing evidence without the shared redaction step (GitLab #2858)"],
+  ["src/client-child-env.test.ts", "a reviewed allowlist: the reviewed tables of children that run client code, and the environment each is granted (GitLab #2858)"],
+  ["src/python-child.test.ts", "a reviewed allowlist: the reviewed list of first-party Python mentions, counted per file, beside the isolated Python launcher (GitLab #2858)"],
+  ["src/client-git.test.ts", "a reviewed allowlist: REVIEWED_CODE and REVIEWED_TEXT, the git children approved outside src/client-git.ts (GitLab #2858, review 113-S1-1)"],
+  ["src/psql-no-psqlrc.test.ts", "a reviewed allowlist: REVIEWED_PSQL_PROSE, the psql mentions approved without -X, which keeps a psqlrc and its shell escapes out (GitLab #2858, review 113-S1-1)"],
+  ["src/scan/scanner-root.test.ts", "a reviewed allowlist: REVIEWED, the scanner spawns whose kind skips the scanner path refusal and child environment checks (GitLab #2858, review 113-S1-1)"],
+  ["src/installed-lockfiles.test.ts", "a reviewed allowlist: REVIEWED, whose `none` rows say a file's package-manager calls install nothing, so its directory needs no entry in the installed directories (GitLab #2858, review 113-S1-1)"],
+  ["src/launcher-diagnostics.test.ts", "a reviewed allowlist: RECORDED_COMMANDS, the lines allowed to name an unguarded launch command (GitLab #2858, found by the discovery test)"],
+  ["src/evidence-source-text.test.ts", "a reviewed allowlist: the ratchet that reads src/evidence-source-text-rows.json; its producer directories, strip steps and rows path decide which quotes of client source text it checks (GitLab #2858, reviews 113-S1-1, 113-R1-1)"],
 ]);
 
 /** The redaction inputs the rule names by path, with why (GitLab #2846); `--list` prints them too. */
@@ -1449,7 +1463,7 @@ function securityReasons(file: FileDiff, spawnPolicyPaths: ReadonlySet<string>, 
     reasons.push({ kind: "guard", path: deciding.path, reason: `${why}${variantOf(deciding.path, key)}` });
   }
   const redactionInput = ruleMatch(REDACTION_INPUTS, paths);
-  if (redactionInput) reasons.push({ kind: "guard", path: redactionInput.path, reason: `a redaction input: ${REDACTION_INPUTS.get(redactionInput.key)!}${variantOf(redactionInput.path, redactionInput.key)}` });
+  if (redactionInput) reasons.push({ kind: "guard", path: redactionInput.path, reason: `${REDACTION_INPUTS.get(redactionInput.key)!}${variantOf(redactionInput.path, redactionInput.key)}` });
   const routing = ruleMatch(testRouting, paths);
   if (routing) reasons.push({ kind: "guard", path: routing.path, reason: `${testRouting.get(routing.key)!}${variantOf(routing.path, routing.key)}` });
   // 511-R2-1: with a routing import placed nowhere in this tree, the file the suite loads for it may be any file (an
