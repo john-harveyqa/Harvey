@@ -132,6 +132,17 @@ describe("a migrations source that is a link out of the audited tree is refused,
     expectNothingFromOutside(run);
   });
 
+  it("names a refused folder relative to the tree and encoded, so a newline, escape or list separator in it stays inert", () => {
+    const dir = repo("encoded-name");
+    mkdirSync(join(dir, "apps"));
+    symlinkSync(join(outside, "project"), join(dir, "apps", "web, x\n\u001b[31m"));
+    const run = standUp(dir);
+    expect(run.applied).toEqual([]);
+    expect(run.record).toContain(`${NOTE}apps/web%2C%20x%0A%1B%5B31m/ (${LINK_OUT}).`);
+    expect(run.record).not.toContain("\u001b");
+    expectNothingFromOutside(run);
+  });
+
   it("a standalone schema file is not applied in place of a refused migrations folder", () => {
     const dir = repo("migrations-link-with-schema");
     mkdirSync(join(dir, "supabase"));
