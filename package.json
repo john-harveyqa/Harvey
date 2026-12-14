@@ -99,14 +99,14 @@
     "guard-mutation-census": "tools/harvey-tsx src/cli/guard-mutation-census.ts"
   },
   "devDependencies": {
-    "@electric-sql/pglite": "0.5.8",
+    "@electric-sql/pglite": "0.6.2",
     "@eslint/js": "^9.30.0",
     "@harvieux/verify-guard": "link:vendor/verify-guard",
-    "@puppeteer/browsers": "^3.0.6",
+    "@puppeteer/browsers": "^3.3.1",
     "@stryker-mutator/core": "^9.6.1",
     "@stryker-mutator/vitest-runner": "^9.6.1",
     "@supabase/ssr": "0.12.7",
-    "@supabase/supabase-js": "^2.119.0",
+    "@supabase/supabase-js": "^2.120.0",
     "@types/node": "^24.19.2",
     "@vitest/browser": "3.2.7",
     "@vitest/coverage-istanbul": "3.2.7",
@@ -117,20 +117,20 @@
     "knip": "^5.61.0",
     "next-auth-v4": "npm:next-auth@4.24.15",
     "next-auth-v5": "npm:next-auth@5.0.0-beta.32",
-    "playwright": "^1.53.0",
+    "playwright": "^1.65.2",
     "postgres": "^3.4.5",
     "supabase-ssr-0-3": "npm:@supabase/ssr@0.3.0",
     "tsx": "^4.20.0",
     "typescript": "^5.8.0",
-    "typescript-eslint": "^8.74.0",
+    "typescript-eslint": "^8.75.0",
     "unpdf": "2.2.1",
     "vitest": "^3.2.0",
     "yaml": "^2.9.0"
   },
   "dependencies": {
     "chrome-launcher": "^1.2.1",
-    "lighthouse": "^13.4.0",
-    "postcss": "^8.5.16",
+    "lighthouse": "^13.7.0",
+    "postcss": "^8.5.34",
     "spdx-expression-parse": "4.0.0"
   }
 }
