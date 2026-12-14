@@ -1290,7 +1290,8 @@ async function columnsFromPrismaSchema(schemaPath) {
 // client's file name cannot hold a line break, a control character or a token a reader would parse, a folder with a
 // trailing `/`, on stdout as `Not assessed: ...` and one `M10-SCHEMA-REFUSED: <name>` stderr line each. The rule is
 // readFileInside's (src/fs-walk.ts); GitLab #2921 unifies the copies of the inside-the-target predicate.
-const refusedLinks = new Map();
+const refusedLinks = new Set();
+const refusedSpecial = new Set();
 
 function containmentRoot(own) {
   const given = flagPath("--root");
@@ -1311,7 +1312,7 @@ function refuse(root, path, folder = false, kind = "outside") {
   const rel = relative(resolve(root), resolve(path));
   const outside = rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
   const shown = (outside ? basename(path) : rel.split(sep).join("/")) + (folder ? "/" : "");
-  refusedLinks.set(encodedTargetPath(shown), kind);
+  (kind === "outside" ? refusedLinks : refusedSpecial).add(encodedTargetPath(shown));
 }
 
 const refusalKind = (error) => (/regular file/.test(error.message) ? "not-regular" : "outside");
@@ -1401,8 +1402,8 @@ async function classifyFromSchema() {
   const columns = results.flatMap((r) => r.columns);
   const unknownType = results.flatMap((r) => r.unknownType);
   const all = [...columns, ...unknownType];
-  if (refusedLinks.size) {
-    const named = [...refusedLinks].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  if (refusedLinks.size || refusedSpecial.size) {
+    const named = [...[...refusedLinks].map((name) => [name, "outside"]), ...[...refusedSpecial].map((name) => [name, "not-regular"])].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
     const of = (kind) => named.filter(([, k]) => k === kind).map(([name]) => name);
     if (of("outside").length) console.log(`Not assessed: ${of("outside").length} schema path(s) not read, because their real path leaves the audited tree: ${of("outside").join("; ")}.`);
     if (of("not-regular").length) console.log(`Not assessed: ${of("not-regular").length} schema path(s) not opened, because they are not regular files (a FIFO, a socket or a device): ${of("not-regular").join("; ")}.`);
