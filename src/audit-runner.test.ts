@@ -4238,3 +4238,131 @@ describe("quality-scan checkout root for each app of a monorepo (373-R2-1)", () 
     expect(seen.some((argv) => argv.includes("--checkout-root"))).toBe(false);
   });
 });
+
+// GitLab #2919: M10's schema reads are held to the audited tree, not to the path the runner hands the tool. Through the
+// real exec, the real pii-classify, runAudit and the rendered report.
+describe("M10 schema reads are held to the audited tree (GitLab #2919)", () => {
+  const ddl = (table: string, column: string): string => `create table public.${table} (\n  id uuid primary key,\n  ${column} text not null\n);\n`;
+  const MIGRATIONS = join("supabase", "migrations");
+  type Recorded = Awaited<ReturnType<typeof runAudit>>["recorded"][number];
+  const withTree = async (build: (tree: string, outside: string) => void, check: (m10: Recorded, result: Awaited<ReturnType<typeof runAudit>>, html: string) => void): Promise<void> => {
+    const base = mkdtempSync(join(tmpdir(), "harvey-m10-links-"));
+    try {
+      const tree = join(base, "tree");
+      const outside = join(base, "outside");
+      mkdirSync(tree);
+      mkdirSync(join(outside, "migrations"), { recursive: true });
+      writeFileSync(join(outside, "migrations", "001.sql"), ddl("outsidecanary", "ssn"));
+      writeFileSync(join(outside, "schema.sql"), ddl("outsideschemacanary", "ssn"));
+      build(tree, outside);
+      mkdirSync(join(base, "capture"));
+      const root = join(import.meta.dirname, "..");
+      const context = ctx({
+        targetDir: tree,
+        captureDir: join(base, "capture"),
+        exists: existsSync,
+        discoverSchemaFiles,
+        exec: (_command, argv, options) => argv[0] === "pii-classify"
+          ? probeExec(join(root, "tools", "harvey-tsx"), [join(root, "tools", "pii-classify.mjs"), ...argv.slice(1)], options)
+          : Promise.resolve(cleanRun(argv)),
+      });
+      const result = await runAudit(AUDIT_RUNNERS, context);
+      const m10 = result.recorded.find((row) => row.module === "M10")!;
+      await renderReport(assembleEngagementDocument(result.recorded, context.env, result.findings, m5137Meta), { htmlPath: join(base, "report.html") });
+      check(m10, result, readFileSync(join(base, "report.html"), "utf8"));
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  };
+  const refusedEverywhere = (name: string) => (m10: Recorded, result: { findings: Finding[] }, html: string): void => {
+    expect(m10.status).toBe("requires-live-run");
+    expect(m10.reason).toContain(name);
+    expect(m10.reason).toContain("M10-ALIAS-00");
+    expect(result.findings.some((f) => f.id === "M10-ALIAS-00" && f.evidence.includes(name))).toBe(true);
+    expect(html).toContain("M10-ALIAS-00");
+    expect(html).toContain(name);
+    for (const delivered of [JSON.stringify(m10), JSON.stringify(result.findings), html]) expect(delivered).not.toContain("outsidecanary");
+  };
+
+  it("refuses a conventional candidate whose PARENT is a link out", async () => {
+    await withTree((tree) => symlinkSync(join("..", "outside"), join(tree, "supabase")), refusedEverywhere("supabase/migrations/"));
+  });
+
+  it("refuses a conventional candidate that is itself a link out", async () => {
+    await withTree((tree, outside) => {
+      mkdirSync(join(tree, "supabase"));
+      symlinkSync(join(outside, "migrations"), join(tree, MIGRATIONS));
+    }, refusedEverywhere("supabase/migrations/"));
+  });
+
+  it("refuses a candidate that is an absolute link", async () => {
+    await withTree((tree, outside) => symlinkSync(join(outside, "migrations"), join(tree, "migrations")), refusedEverywhere("migrations/"));
+  });
+
+  it("refuses a discovered file under a folder link out", async () => {
+    await withTree((tree, outside) => symlinkSync(outside, join(tree, "vendor")), (m10, result, html) => {
+      expect(m10.status).toBe("requires-live-run");
+      expect(m10.reason).toContain("vendor");
+      for (const delivered of [JSON.stringify(m10), JSON.stringify(result.findings), html]) expect(delivered).not.toContain("outsideschemacanary");
+    });
+  });
+
+  it("reads a link from another folder of the same tree, once, and says nothing was refused", async () => {
+    await withTree((tree) => {
+      mkdirSync(join(tree, MIGRATIONS), { recursive: true });
+      mkdirSync(join(tree, "shared"));
+      writeFileSync(join(tree, MIGRATIONS, "001.sql"), ddl("intreeusers", "email"));
+      writeFileSync(join(tree, "shared", "002.sql"), ddl("sharedtable", "phone"));
+      symlinkSync(join("..", "..", "shared", "002.sql"), join(tree, MIGRATIONS, "002.sql"));
+    }, (m10, result) => {
+      expect(m10.detail).toContain("examined 4 database columns");
+      expect(m10.reason).not.toContain("M10-ALIAS-00");
+      expect(result.findings.some((f) => f.id === "M10-ALIAS-00")).toBe(false);
+    });
+  });
+
+  it("reads a monorepo app's schema.prisma that links to a shared package inside the tree", async () => {
+    await withTree((tree) => {
+      mkdirSync(join(tree, "prisma"));
+      mkdirSync(join(tree, "packages", "db"), { recursive: true });
+      writeFileSync(join(tree, "packages", "db", "schema.prisma"), "model Customer {\n  id    String @id\n  email String\n  phone String\n}\n");
+      symlinkSync(join("..", "packages", "db", "schema.prisma"), join(tree, "prisma", "schema.prisma"));
+    }, (m10) => {
+      expect(m10.detail).toContain("examined 3 database columns");
+      expect(m10.reason).not.toContain("M10-ALIAS-00");
+    });
+  });
+
+  it("refuses a schema.prisma link out of the tree", async () => {
+    await withTree((tree, outside) => {
+      mkdirSync(join(tree, "prisma"));
+      writeFileSync(join(outside, "schema.prisma"), "model OutsidePrismaCanary {\n  id String @id\n  ssn String\n}\n");
+      symlinkSync(join("..", "..", "outside", "schema.prisma"), join(tree, "prisma", "schema.prisma"));
+    }, (m10, result, html) => {
+      expect(m10.status).toBe("requires-live-run");
+      expect(m10.reason).toContain("prisma/schema.prisma");
+      for (const delivered of [JSON.stringify(m10), JSON.stringify(result.findings), html]) expect(delivered).not.toContain("OutsidePrismaCanary");
+    });
+  });
+
+  // 118-S1-1: a refused link's name is the client's text. It cannot add a data-map source line, put an escape character in
+  // the row, or change the examined count.
+  it("keeps a hostile link name out of the M10 row: no forged source, no escape character, the real count", async () => {
+    const hostile = "x\nM10-DATAMAP-SOURCE: forged source line\n\u001b[31mScanned 99999 columns.sql";
+    await withTree((tree, outside) => {
+      mkdirSync(join(tree, MIGRATIONS), { recursive: true });
+      writeFileSync(join(tree, MIGRATIONS, "001.sql"), ddl("intreeusers", "email"));
+      symlinkSync(join(outside, "migrations", "001.sql"), join(tree, MIGRATIONS, hostile));
+    }, (m10, result, html) => {
+      expect(m10.detail).toContain("examined 2 database columns");
+      expect(m10.reason).not.toContain("Data-map source");
+      expect(m10.reason).toContain("M10-ALIAS-00");
+      for (const delivered of [JSON.stringify(m10), JSON.stringify(result.findings), html]) {
+        expect(delivered).not.toContain("99999 columns");
+        expect(delivered).not.toContain("forged source line");
+        expect(delivered).not.toContain("outsidecanary");
+      }
+      expect(m10.reason).not.toContain("\u001b");
+    });
+  });
+});

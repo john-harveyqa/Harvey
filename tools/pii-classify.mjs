@@ -11,6 +11,8 @@
 //   pnpm pii-classify --schema supabase/migrations           # static schema, no DB needed (#250)
 //   pnpm pii-classify --schema before/schema.sql init.sql    # multiple targets (#770), concatenated
 //   pnpm pii-classify --schema prisma/schema.prisma          # Prisma DSL, not SQL (#758)
+//   pnpm pii-classify --schema <path> --root <audited tree>   # hold every read to that tree (GitLab #2919); without
+//                                                            # --root each path is its own tree (a direct operator run)
 //
 // PAID opt-in semantic layer (#855): add `--semantic` AND set ANTHROPIC_API_KEY to run an LLM
 // pass over the columns the name dictionary could not resolve (names/types/table context only —
@@ -50,6 +52,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { fileURLToPath } from "node:url";
 import { clientChildEnv } from "../src/client-child-env.js";
 import { readEntriesSafe, readFileInside, RefusedTargetFileError, statSafe, WalkedFolders } from "../src/fs-walk.js";
+import { encodedTargetPath } from "../src/scan/target-path-identity.js";
 import { parseClassifiableColumns } from "../src/migration-sql-parse.js";
 import { piiProtectionFindings, piiProtectionScope } from "../src/pii-protection-review.js";
 import { loadProtectionCatalog, reviewSourceEncryptionBoundaries } from "../src/pii-protection-review-catalog.js";
@@ -1252,8 +1255,9 @@ const SCHEMA_REFUSED_PREFIX = "M10-SCHEMA-REFUSED: ";
 // shape a SQL-schema target's columns already have, in the {columns, unknownType} envelope.
 async function columnsFromPrismaSchema(schemaPath) {
   // GitLab #2919: a schema.prisma link that leaves the project is neither read nor handed to the target's Prisma CLI.
-  if (!realPathInside(prismaProjectRoot(resolve(schemaPath)), schemaPath)) {
-    refusedLinks.add(`${basename(schemaPath)} (a link that resolves outside the project)`);
+  const root = containmentRoot(prismaProjectRoot(resolve(schemaPath)));
+  if (!realPathInside(root, schemaPath)) {
+    refuse(root, schemaPath);
     return { columns: [], unknownType: [] };
   }
   const { sql, failure } = await prismaSchemaToSql(schemaPath);
@@ -1267,7 +1271,7 @@ async function columnsFromPrismaSchema(schemaPath) {
     const tail = childOutputExcerpt(redactSecrets(stripTerminalControls(failure.stderr), environmentCredentialValues(process.env)), 240, prismaProjectRoot(schemaPath));
     console.error(`${DATA_MAP_SOURCE_PREFIX}the data map for ${basename(schemaPath)} was built by Harvey's schema.prisma parser, not the target's own Prisma CLI, which failed: ${tail ? `${failure.how}: ${tail}` : failure.how}. That CLI runs with an allowlisted environment (GitLab #2391) from a folder Harvey made, so it reads no prisma.config.ts or .env of the project; the schema diff connects to nothing and needs no database URL or other credential, so do not pass one: what the CLI reads can reach this report. A setting that is not a credential, such as an engine path, can be passed by naming it in HARVEY_CLIENT_ENV_PASSTHROUGH. ${failure.sandboxed ? "It also runs under the client-code sandbox (GitLab #2523): it reads the project folder (not its .git folder or .env files), the Prisma packages and the toolchain, writes only its own run folder and has no network." : ""}`.trimEnd());
   }
-  return { columns: parsePrismaSchema(readFileInside(prismaProjectRoot(resolve(schemaPath)), schemaPath)), unknownType: [] };
+  return { columns: parsePrismaSchema(readFileInside(root, schemaPath)), unknownType: [] };
 }
 
 // Reads every *.sql file under `target` (sorted, so migrations apply in filename order) if it's a
@@ -1277,13 +1281,21 @@ async function columnsFromPrismaSchema(schemaPath) {
 // not supabase/migrations/<timestamp>.sql flat) — a non-recursive readdir silently finds nothing
 // there and a Prisma target reads as "no schema input" instead of "found 0 columns", which is a
 // different, worse failure than the parser under-extracting.
-// GitLab #2919 (the class of #2596): a schema file or folder that is a link leaving the target is never read or
-// descended, so no table name from outside the client's tree reaches the findings or the data map. Each refusal is named
-// (relative to its target, a folder with a trailing `/`) on stderr as M10-SCHEMA-REFUSED and on stdout. The root of a
-// folder target is the folder, of a single file its folder, of a schema.prisma its project: a link that stays inside is
-// still read. Anything not provably inside is not read. The rule is readFileInside's (src/fs-walk.ts); GitLab #2921
-// unifies the copies of the inside-the-target predicate.
+// GitLab #2919 (the class of #2596): a schema file or folder that leaves the audited tree is never read or descended, so
+// no table name from outside the client's tree reaches the findings or the data map. The tree is the real path of
+// `--root <dir>` (the runner passes the audited target); a target, and every folder and file under it, is judged against
+// it, so a target that is itself a link out, or sits below a folder that is, is refused too. Without --root (a direct run
+// by an operator) each target is its own tree: a folder target the folder, a single file its folder, a schema.prisma its
+// project. Anything not provably inside is not read. Each refusal is named relative to the tree, percent-encoded so a
+// client's file name cannot hold a line break, a control character or a token a reader would parse, a folder with a
+// trailing `/`, on stdout as `Not assessed: ...` and one `M10-SCHEMA-REFUSED: <name>` stderr line each. The rule is
+// readFileInside's (src/fs-walk.ts); GitLab #2921 unifies the copies of the inside-the-target predicate.
 const refusedLinks = new Set();
+
+function containmentRoot(own) {
+  const given = flagPath("--root");
+  return given ? resolve(given) : own;
+}
 
 function realPathInside(root, path) {
   try {
@@ -1294,28 +1306,41 @@ function realPathInside(root, path) {
   }
 }
 
+function refuse(root, path, folder = false) {
+  const rel = relative(resolve(root), resolve(path));
+  const outside = rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
+  const shown = (outside ? basename(path) : rel.split(sep).join("/")) + (folder ? "/" : "");
+  refusedLinks.add(encodedTargetPath(shown));
+}
+
 function readSchemaSql(target) {
   const st = statSafe(target);
-  if (!st) throw new Error(`pii-classify: ${target} does not resolve — missing path or dangling symlink`);
+  if (!st) throw new Error(`pii-classify: ${encodedTargetPath(target)} does not resolve — missing path or dangling symlink`);
   if (st.isFile()) {
+    const root = containmentRoot(dirname(resolve(target)));
     try {
-      return readFileInside(dirname(resolve(target)), target);
+      return readFileInside(root, target);
     } catch (error) {
       if (!(error instanceof RefusedTargetFileError)) throw error;
-      refusedLinks.add(`${basename(target)} (${error.message.replace(/^not read: /, "")})`);
+      refuse(root, target);
       return "";
     }
   }
-  const name = basename(resolve(target));
+  const own = resolve(target);
+  const root = containmentRoot(own);
+  if (!realPathInside(root, target)) {
+    refuse(root, target, true);
+    return "";
+  }
   const files = [];
   const walked = new WalkedFolders(target);
   const walk = (dir, prefix) => {
     for (const entry of readEntriesSafe(dir).entries) {
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
       if (entry.isDirectory) {
-        // A folder link whose real path leaves the target is not descended; a directory named `*.sql` (a Prisma
+        // A folder link whose real path leaves the tree is not descended; a directory named `*.sql` (a Prisma
         // migration folder, #1717) is walked, never read as a file.
-        if (entry.isLink && !realPathInside(target, entry.path)) refusedLinks.add(`${name}/${rel}/ (a link that resolves outside the target)`);
+        if (entry.isLink && !realPathInside(root, entry.path)) refuse(root, entry.path, true);
         else if (walked.enter(entry)) walk(entry.path, rel);
       } else if (entry.name.endsWith(".sql")) files.push(rel);
     }
@@ -1325,10 +1350,10 @@ function readSchemaSql(target) {
     .sort()
     .map((f) => {
       try {
-        return readFileInside(target, join(target, f));
+        return readFileInside(root, join(target, f));
       } catch (error) {
         if (!(error instanceof RefusedTargetFileError)) throw error;
-        refusedLinks.add(`${name}/${f} (${error.message.replace(/^not read: /, "")})`);
+        refuse(root, join(target, f));
         return undefined;
       }
     })
@@ -1364,8 +1389,8 @@ async function classifyFromSchema() {
   const targets = schemaTargets();
   const missing = targets.filter((t) => !existsSync(t));
   if (targets.length === 0 || missing.length) {
-    const detail = missing.length ? ` — ${missing.join(", ")} does not exist` : "";
-    console.error(`Usage: pii-classify --schema <path> [<path> ...] (each a supabase/migrations dir, a single .sql file, or a schema.prisma file)${detail}`);
+    const detail = missing.length ? ` — ${missing.map(encodedTargetPath).join(", ")} does not exist` : "";
+    console.error(`Usage: pii-classify --schema <path> [<path> ...] [--root <audited tree>; without it each path is its own tree] (each a supabase/migrations dir, a single .sql file, or a schema.prisma file)${detail}`);
     process.exit(1);
   }
   const results = [];
@@ -1374,12 +1399,12 @@ async function classifyFromSchema() {
   const unknownType = results.flatMap((r) => r.unknownType);
   const all = [...columns, ...unknownType];
   if (refusedLinks.size) {
-    const named = [...refusedLinks].sort().join("; ");
-    console.log(`Not assessed: ${refusedLinks.size} schema link(s) not read: ${named}.`);
-    console.error(`${SCHEMA_REFUSED_PREFIX}${refusedLinks.size} schema link(s) not read, so the columns they declare are not classified: ${named}`);
+    const named = [...refusedLinks].sort();
+    console.log(`Not assessed: ${named.length} schema path(s) not read, because their real path leaves the audited tree: ${named.join("; ")}.`);
+    for (const name of named) console.error(`${SCHEMA_REFUSED_PREFIX}${name}`);
   }
   if (all.length === 0) {
-    console.error(`No columns found via ${targets.join(", ")} — check the path(s) (expects supabase/migrations/*.sql shape, a standalone schema.sql with CREATE TABLE, or a schema.prisma with model declarations).`);
+    console.error(`No columns found via ${targets.map(encodedTargetPath).join(", ")} — check the path(s) (expects supabase/migrations/*.sql shape, a standalone schema.sql with CREATE TABLE, or a schema.prisma with model declarations).`);
     process.exit(1);
   }
   await classifyReportAndEmit(all, { tier: "schema", unknownType });
