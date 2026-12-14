@@ -282,3 +282,97 @@ describe("fix round 1 (GitLab#2843, GitLab#2844): a composed word beside a secre
   });
 });
 
+describe("fix round 2 (GitLab#2843, GitLab#2844): no enumeration of secret shapes, and one start rule for every vendor pattern", () => {
+  const example = JSON.parse(readFileSync(new URL("../report-template/findings.atc.json", import.meta.url), "utf8"));
+  const ALPHABETS_BY_NAME: [string, string][] = [["lower hex", "0123456789abcdef"], ["mixed hex", "0123456789abcdefABCDEF"], ["upper and digits", `${UPPER}${DIGITS}`], ["base32", `${UPPER}234567`], ["licence key", `${UPPER}${DIGITS}`]];
+  const COMPOSED = ["addOAuth", "parseJSONResponse", "useHTTPClient", "v2ApiMigration"];
+  const SEPARATORS = [".", "+", "/", "-", "_"];
+  const compact = (text: string): string => text.replace(/[^A-Za-z0-9]/g, "").toLowerCase();
+
+  it("hides every secret-shaped neighbour of a composed word: five alphabets, five separators, four group sizes, two group counts, both orders", () => {
+    const next = randomness(28432);
+    let rows = 0;
+    const printed: string[] = [];
+    const bodies: { body: string; probe: string; label: string }[] = [];
+    for (const [alphabetName, alphabet] of ALPHABETS_BY_NAME) for (const separator of SEPARATORS) for (const size of [3, 5, 8, 12]) for (const count of [2, 4]) {
+      let groups: string[];
+      // A secret made only of numbers of up to three digits is a version number by the rule, so it is drawn again.
+      do groups = Array.from({ length: count }, () => draw(next, size, alphabet)); while (groups.every((group) => size <= 3 && /^\d+$/.test(group)));
+      const secret = groups.join(separator);
+      for (const word of COMPOSED) for (const joiner of SEPARATORS) for (const body of [`feature/${word}${joiner}${secret}`, `feature/${secret}${joiner}${word}`]) {
+        rows++;
+        bodies.push({ body: `${REPO}#${body}`, probe: compact(secret).slice(0, 6), label: `${alphabetName} ${JSON.stringify(separator)} ${size}x${count} ${body}` });
+      }
+    }
+    for (const { body, probe, label } of bodies) if (compact(redactDependencyRange(body)).includes(probe)) printed.push(label);
+    expect(rows).toBe(5 * 5 * 4 * 2 * 4 * 5 * 2);
+    expect(printed.slice(0, 3)).toEqual([]);
+    // The same bodies in one run, in two orders, through the finding and the validator.
+    const unique = bodies.filter((_, i) => i % 40 === 0);
+    for (const ordered of [unique, [...unique].reverse()]) {
+      const findings = checkNonRegistryDependencies(ordered.map((row, i) => ({ manifest: "package.json", name: `lib${i}`, range: row.body })));
+      const text = compact(JSON.stringify(findings));
+      expect(ordered.filter((row) => text.includes(row.probe)).map((row) => row.label).slice(0, 3)).toEqual([]);
+      expect(validateFindings({ ...example, findings }).errors).toEqual([]);
+    }
+  });
+
+  it("still prints the composed names that stand beside plain words, a number or a version", () => {
+    for (const name of ["feature/addOAuthProviderSupport", "feature/addOAuth/login-flow", "feature/parseJSONResponse-fix", "feature/team/useHTTPClient/v2", "fix/v2ApiMigration/Dashboard", "feature/addOAuth.login.flow", "release/addGraphQLSubscriptions-14"]) {
+      expect(redactDependencyRange(`${REPO}#${name}`), name).toBe(`${REPO}#${name}`);
+    }
+  });
+
+  // Each vendor shape of the redactor's older patterns without a left boundary, built at run time: its prefix, and a body that makes it a key.
+  const next = randomness(28433);
+  const KEYS: [string, string, (n: () => number) => string][] = [
+    ["chat app token", ["xa", "pp-"].join(""), (n) => draw(n, 24, `${LOWER}${DIGITS}-`)], ["chat bot token", ["xo", "xb-"].join(""), (n) => draw(n, 24, `${DIGITS}-${LOWER}`)],
+    ["code host token", ["gh", "p_"].join(""), (n) => draw(n, 36, `${LOWER}${UPPER}${DIGITS}`)], ["code host user token", ["gh", "u_"].join(""), (n) => draw(n, 36, `${LOWER}${UPPER}${DIGITS}`)],
+    ["cloud key id", ["AK", "IA"].join(""), (n) => draw(n, 16, `${UPPER}${DIGITS}`)], ["web token", ["ey", "J"].join(""), (n) => `${draw(n, 14, `${LOWER}${UPPER}${DIGITS}`)}.${["ey", "J"].join("")}${draw(n, 14, `${LOWER}${DIGITS}`)}.${draw(n, 14, `${LOWER}${DIGITS}`)}`],
+    ["model key", ["sk", "-"].join(""), (n) => draw(n, 24, `${LOWER}${UPPER}${DIGITS}`)],
+  ];
+
+  it("keeps an ordinary kebab-case name readable that holds a vendor prefix inside a word, in a fragment, a last segment and a middle segment", () => {
+    const unread: string[] = [];
+    let rows = 0;
+    for (const [label, prefix] of KEYS) {
+      // Only prefixes whose key body can be a lower-case word are written into a lower-case name (main hides a long capital run whatever is in it).
+      if (/[A-Z]/.test(prefix) || prefix.startsWith("ey")) continue;
+      const tail = prefix.endsWith("_") ? "dashboardfrontendclient" : "dashboard-frontend-client";
+      for (const stem of ["inbo", "flu", "ta", "di"]) {
+        const name = `${stem}${prefix}${tail}`;
+        for (const body of [`${REPO}#feature/${name}`, `${REPO}#${name}`, `https://github.com/org/${name}.git`, `https://example.com/org/${name}/lib.git`, `file:../${name}`]) {
+          rows++;
+          if (redactDependencyRange(body) !== body) unread.push(`${label}: ${body} -> ${redactDependencyRange(body)}`);
+        }
+      }
+    }
+    expect(rows).toBe(5 * 4 * 5);
+    expect(unread).toEqual([]);
+  });
+
+  it("hides the same prefix after a separator with a key-shaped tail, in a fragment, a last segment and a middle segment, and a key glued onto a letter prints as on main", () => {
+    const leaked: string[] = [];
+    let rows = 0;
+    for (const [label, prefix, body] of KEYS) for (const separator of ["-", "_", ".", "/"]) {
+      const key = `${prefix}${body(next)}`;
+      const probe = key.slice(prefix.length + 3, prefix.length + 13);
+      for (const range of [`${REPO}#feature${separator}${key}`, `https://github.com/org/team${separator}${key}.git`, `https://example.com/org/team${separator}${key}/lib.git`]) {
+        rows++;
+        if (redactDependencyRange(range).includes(probe)) leaked.push(`${label} ${separator} ${range.slice(0, 48)}`);
+      }
+    }
+    expect(rows).toBe(7 * 4 * 3);
+    expect(leaked).toEqual([]);
+  });
+
+  it("hides a vendor-shaped value of 15 characters, the redactor's shortest fixed-prefix match, bare, after a slash and as a repository path segment", () => {
+    const next2 = randomness(28434);
+    for (const prefix of [["xo", "xb-"].join(""), ["xa", "pp-"].join("")]) for (let i = 0; i < 20; i++) {
+      const key = `${prefix}${draw(next2, 10, DIGITS)}`;
+      expect(key).toHaveLength(15);
+      for (const body of [`${REPO}#${key}`, `${REPO}#feature/${key}`, `https://example.com/org/${key}/lib.git`, `https://example.com/org/team/${key}`]) expect(redactDependencyRange(body), body).not.toContain(key.slice(5));
+    }
+  });
+});
+

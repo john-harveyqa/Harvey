@@ -204,17 +204,18 @@ const ACRONYM = String.raw`(?:JSON|HTTPS?|API|SSO|OAuth|CICD|CI|CD|UI|UX|URL|SQL
 const COMPONENT = String.raw`(?:${HUMP}|${ACRONYM}|${FIXED_WORD}|\d{1,3})`;
 const COMPOSED_WORD = new RegExp(String.raw`^(?:[a-z]{2,24}|[A-Z][a-z]{2,23}|${FIXED_WORD})${COMPONENT}{1,7}$`);
 function composedWord(token: string): boolean {
-  return token.length <= 48 && (token.match(/\d/g)?.length ?? 0) <= 4 && COMPOSED_WORD.test(token);
+  // A capital after the first letter: a lower case word and a number alone is no hump (it is how a short hex group reads).
+  return token.length <= 48 && (token.match(/\d/g)?.length ?? 0) <= 4 && /[A-Z]/.test(token.slice(1)) && COMPOSED_WORD.test(token);
 }
 
-// GitLab#2843: a composed word is accepted only beside words that are no secret in a name's clothes. A hex run of 13 or more characters, a UUID, or any run of the hyphen or underscore groups of a part that reads as a grouped key (a digest in parts, a licence key) makes the stem main's: the fragment stays as hidden as main hid it, because main did not take the composed word for a name.
-function secretNeighbour(stem: string): boolean {
-  if (stem.split(/[-_.+~@/]/).some((token) => /^[0-9a-f]{13,}$/i.test(token))) return true;
-  return stem.split("/").some((part) => {
-    const groups = part.split(/[-_]/);
-    if (groups.length > 32) return true;
-    for (let from = 0; from < groups.length; from++) for (let to = from + 3; to <= groups.length; to++) if (groupedKey(groups.slice(from, to).join("-"))) return true;
-    return false;
+// GitLab#2843: a composed word is accepted only when every word of the stem is provably ordinary; anything else in the stem leaves main's answer for the whole fragment (main did not take the composed word for a name). Ordinary is a word of letters only (lower case, or a capital and lower case; never one made only of the letters a to f, which is how a hex value reads), a plain number of up to three digits (one in the stem), a version token such as v2, or a word that is itself built of humps.
+function ordinaryStem(stem: string): boolean {
+  let numbers = 0;
+  return stem.split(/[-_.+~@/]/).filter((token) => token !== "").every((token) => {
+    if (/^\d{1,3}$/.test(token)) return ++numbers <= 1;
+    if (/^[vV]\d{1,3}$/.test(token)) return true;
+    if (/^(?:[a-z]{1,24}|[A-Z][a-z]{1,23})$/.test(token)) return !/^[a-f]+$/i.test(token);
+    return (camelName(token) && HUMPED.test(token)) || composedWord(token);
   });
 }
 
@@ -222,12 +223,12 @@ function nameShapedByPart(stem: string, archive: boolean): boolean {
   if (!/^[A-Za-z0-9._+~@/-]+$/.test(stem) || groupedKey(stem)) return false;
   // A stem of one word, whatever its slashes, is left to the whole-name rule.
   if (stem.split(/[-_.+~@/]/).filter((token) => token !== "").length < 2) return false;
-  let neighbour: boolean | undefined;
+  let ordinary: boolean | undefined;
   return stem.split("/").every((part, index) => {
     if (part === "") return true;
     if (index === 0) return nameShaped(part, archive);
     const tokens = part.split(/[-_.+~@]/).filter((token) => token !== "");
-    const humped = (token: string): boolean => (camelName(token) && HUMPED.test(token)) || (composedWord(token) && !(neighbour ??= secretNeighbour(stem)));
+    const humped = (token: string): boolean => (camelName(token) && HUMPED.test(token)) || (composedWord(token) && (ordinary ??= ordinaryStem(stem)));
     // Each word is judged, never the part with its separators: a separator at either end of a part is no part of the word.
     return tokens.every((token) => /^[0-9a-f]{7,64}$/i.test(token) || isNameWord(token) || humped(token));
   });
@@ -244,7 +245,7 @@ function camelName(word: string): boolean {
 type SegmentVerdict = "print" | "mask" | "short";
 
 // GitLab#2844: a value the shared redactor takes for a vendor key (an AWS access-key id, a fixed-prefix token) is never printed, whatever its shape as a name.
-// A match of `sk-` counts only where a key may start: at the start of the part or after a character that is no letter or digit, as the redactor's own start rule has it (its older `sk-` pattern has no left boundary and would take the end of `task`, `disk` or `ask` for the start of a key). Any other pattern counts wherever it matches.
+// GitLab#2844: a match counts only where a key may start, the redactor's own start rule: at the start of the part or after a character that is no letter or digit. A key after a hyphen, underscore, dot or slash is hidden; one glued onto a letter or digit prints, as on main. Several of the redactor's older patterns have no left boundary and would otherwise take the end of `task`, `disk` or `inbox-app` for the start of a key.
 function vendorKeyStarts(part: string): boolean {
   let text = part;
   // Each pass moves past a match that began inside a word; a part that holds more of them than this is hidden.
@@ -253,16 +254,19 @@ function vendorKeyStarts(part: string): boolean {
     if (redacted === text) return false;
     let at = 0;
     while (text[at] === redacted[at]) at++;
-    if (at === 0 || !/[A-Za-z0-9]/.test(text[at - 1]!) || !text.startsWith("sk-", at)) return true;
+    if (at === 0 || !/[A-Za-z0-9]/.test(text[at - 1]!)) return true;
     text = `${"a".repeat(at + 1)}${text.slice(at + 1)}`;
   }
   return true;
 }
 
+// The redactor's shortest fixed-prefix match is 15 characters (a five-character prefix and ten more: the chat bot and app tokens), read from its patterns in src/secret-redact.ts, so a shorter part is no key.
+const MIN_KEY_CHARS = 15;
+
 // Judged per part between separators. Where main judges the part itself (a last segment, a fragment, a host label) a part over MAX_NAME_CHARS is hidden whole already, so only 16 to MAX_NAME_CHARS characters are looked at, and the cost does not grow with a nested fragment. A middle segment of a path is never judged by main, so there (`anyLength`) a long part is looked at too, and a part of more than 4096 characters is hidden whole.
 function vendorKeyShaped(text: string, anyLength = false): boolean {
   return text.split(/[/#?&=|\s]/).some((part) => {
-    if (part.length < 16) return false;
+    if (part.length < MIN_KEY_CHARS) return false;
     if (part.length <= MAX_NAME_CHARS) return vendorKeyStarts(part);
     return anyLength && (part.length > 4096 || vendorKeyStarts(part));
   });
