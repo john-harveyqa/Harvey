@@ -2,7 +2,7 @@
 // imported) because the defect lived in its top-level control flow: the Prisma branch exited before
 // the flags were read, and a malformed contracts file escaped as an uncaught throw.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -163,6 +163,7 @@ describe("dynamic-validate admits seed files before any clone or stand-up", () =
     expect(r.status).toBe(1);
     expect(r.stdout).toContain("verdict:  NO-GO (none)");
     expect(r.stdout).toContain("  not read: supabase/migrations/ (present, a link that leaves the audited tree, not read)\n");
+    expect(existsSync(join(out, "M2.not-assessed.json"))).toBe(true);
     const record = JSON.parse(readFileSync(join(out, "M2.not-assessed.json"), "utf8")) as { reason: string };
     expect(record.reason).toContain("supabase/migrations/ (present, a link that leaves the audited tree, not read)");
     expect(`${r.stdout}${record.reason}`).not.toContain("outside_canary_rows");
