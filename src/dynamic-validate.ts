@@ -110,119 +110,35 @@ function refusedFileCause(tree: string, path: string): string | undefined {
   return stat?.isDirectory() ? FOLDER : NOT_REGULAR;
 }
 
-// 127-R1-2 / 127-R2-1: a standalone schema file is applied with `psql -f`, and psql runs a backslash command wherever it
-// sits outside a string, a comment or COPY data: after a statement on the same line, after a form feed or a byte-order mark,
-// as well as at the start of a line. psqlScriptRefusal reads the text the way psql's lexer does, FAIL SAFE: it follows
-// single-quoted strings (doubled quotes), E'' strings (backslash escapes), quoted identifiers, dollar-quoted bodies (by tag),
-// line comments (ended by a CR or an LF, as psql ends them) and nested block comments, and treats the data of a
-// COPY ... FROM stdin statement as data up to its `\.` line. Outside those, any backslash is a client command. Exactly two
-// are let through, each only alone on its own line at a statement boundary: pg_dump's `\restrict <key>` and
-// `\unrestrict <key>` markers, which psql accepts and which change nothing on the stack; the file is applied as written.
-// Anything it does not classify is refused: an unterminated string, identifier, body or comment, a COPY block with no end
-// line, a NUL byte, text that is not valid UTF-8 (psql's lexer would read an invalid lead byte as swallowing what follows),
-// and a standard_conforming_strings setting other than on (it changes how psql reads every later string). Migration files
-// are not scanned: Supabase applies them itself, with no client-tool command processing, so a backslash line there is a
-// real failure to apply, which is the M2-PROVISION-MIGRATE finding.
-const RESTRICT_MARKER = /^\\(?:restrict|unrestrict) [A-Za-z0-9]+$/;
-const SCS_ON = /^set\s+(?:session\s+|local\s+)?standard_conforming_strings\s*(?:=|to)\s*'?on'?$/i;
-const COPY_FROM_STDIN = /^copy\b[\s\S]*\bfrom\s+stdin\b/i;
-const IDENT_CHAR = /[A-Za-z0-9_$\u0080-￿]/;
-const DOLLAR_TAG = /^\$(?:[A-Za-z_\u0080-￿][A-Za-z0-9_\u0080-￿]*)?\$/;
-const CLIENT_COMMAND = "a backslash command outside a string, a comment or COPY data";
+// 127-R1-2 / 127-R2-1 / 127-S3-1: a standalone schema file is applied with `psql -f`, and psql runs a backslash command from
+// it (an include resolved beside Harvey's copy, a shell escape on the operator's host). How psql reads a backslash depends on
+// its lexer and on server state the file itself can change (the string-escape setting, the client encoding, whether COPY
+// mode started), so no reading from outside can say which backslash psql would run. psql runs no command from a file that
+// holds no backslash at all, whatever its state. So the file is applied only when its BYTES hold no backslash (0x5C) except
+// on a line that is, in full, one of pg_dump's two marker lines (`\restrict <key>` or `\unrestrict <key>`, one space, a key
+// of ASCII letters and digits, nothing else; lines split on LF, one trailing CR allowed), and no NUL byte. The bytes are not
+// decoded, so a Latin-1 comment is applied as written. The cost, by design until GitLab #2962 replaces the apply path: a dump
+// with table data in COPY form (its null markers and end lines are backslashes) and a schema with a backslash in a string,
+// a comment or a function body are NOT ASSESSED. Migration files are not checked: Supabase applies them itself, with no
+// client-tool command processing, so a backslash there is a real failure to apply, which is the M2-PROVISION-MIGRATE finding.
+const MARKER_LINE = /^\\(?:restrict|unrestrict) [A-Za-z0-9]+$/;
+const BACKSLASH_CAUSE = "uses a backslash, which the database client can read as one of its own commands; the audit applies a standalone schema file only when it holds none (the two pg_dump marker lines apart)";
 
-/** Why psql would not read `bytes` as plain SQL, as a phrase for client text, or undefined when it would (see above). */
-export function psqlScriptRefusal(bytes: Buffer): string | undefined {
-  const unclassified = (what: string): string => `was not classified the way the database client reads it (${what})`;
-  if (bytes.includes(0)) return unclassified("a NUL byte");
-  let text: string;
-  try {
-    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-  } catch {
-    return unclassified("text that is not valid UTF-8");
-  }
-  const lineEnd = (from: number): number => {
-    const at = text.indexOf("\n", from);
-    return at < 0 ? text.length : at;
-  };
-  let statement = "";
-  let depth = 0;
-  let i = 0;
-  while (i < text.length) {
-    const c = text[i]!;
-    const next = text[i + 1];
-    const prev = i > 0 ? text[i - 1]! : "";
-    if (c === "-" && next === "-") {
-      while (i < text.length && text[i] !== "\n" && text[i] !== "\r") i++;
-      continue;
+/** Why a standalone schema file is not applied, as a phrase for client text, or undefined when it may be (see above). */
+export function schemaFileRefusal(bytes: Buffer): string | undefined {
+  if (bytes.includes(0)) return "holds a NUL byte, so it is not schema text the audit applies";
+  if (!bytes.includes(0x5c)) return undefined;
+  let start = 0;
+  while (start <= bytes.length) {
+    const lf = bytes.indexOf(0x0a, start);
+    const end = lf < 0 ? bytes.length : lf;
+    const line = bytes.subarray(start, end);
+    if (line.includes(0x5c)) {
+      const body = line.length && line[line.length - 1] === 0x0d ? line.subarray(0, line.length - 1) : line;
+      if (!MARKER_LINE.test(body.toString("latin1"))) return BACKSLASH_CAUSE;
     }
-    if (c === "/" && next === "*") {
-      let nest = 1;
-      i += 2;
-      while (i < text.length && nest > 0) {
-        if (text[i] === "/" && text[i + 1] === "*") { nest++; i += 2; } else if (text[i] === "*" && text[i + 1] === "/") { nest--; i += 2; } else i++;
-      }
-      if (nest > 0) return unclassified("a block comment that does not end");
-      statement += " ";
-      continue;
-    }
-    if (c === "'" || c === '"') {
-      const escapes = c === "'" && /[eE]/.test(prev) && !IDENT_CHAR.test(i > 1 ? text[i - 2]! : "");
-      let j = i + 1;
-      for (;;) {
-        if (j >= text.length) return unclassified(c === "'" ? "a quoted string that does not end" : "a quoted identifier that does not end");
-        if (escapes && text[j] === "\\") { j += 2; continue; }
-        if (text[j] === c) {
-          if (text[j + 1] === c) { j += 2; continue; }
-          break;
-        }
-        j++;
-      }
-      statement += text.slice(i, j + 1);
-      i = j + 1;
-      continue;
-    }
-    if (c === "$" && !IDENT_CHAR.test(prev)) {
-      const tag = DOLLAR_TAG.exec(text.slice(i, i + 256))?.[0];
-      if (tag) {
-        const close = text.indexOf(tag, i + tag.length);
-        if (close < 0) return unclassified("a dollar-quoted body that does not end");
-        statement += " ";
-        i = close + tag.length;
-        continue;
-      }
-    }
-    if (c === "\\") {
-      const start = text.lastIndexOf("\n", i - 1) + 1;
-      const end = lineEnd(i);
-      const line = text.slice(start, end).replace(/\r$/, "");
-      if (start === i && statement.trim() === "" && RESTRICT_MARKER.test(line)) {
-        i = end;
-        continue;
-      }
-      return `uses client-tool commands the audit does not run (${CLIENT_COMMAND})`;
-    }
-    if (c === "(") depth++;
-    if (c === ")") depth = Math.max(0, depth - 1);
-    if (c === ";" && depth === 0) {
-      const done = statement.trim();
-      statement = "";
-      i++;
-      if (/standard_conforming_strings/i.test(done) && !SCS_ON.test(done)) return unclassified("a standard_conforming_strings setting other than on");
-      if (COPY_FROM_STDIN.test(done)) {
-        const end = lineEnd(i);
-        if (text.slice(i, end).trim() !== "") return unclassified("text after a COPY ... FROM stdin statement on its line");
-        let at = end + 1;
-        for (;;) {
-          if (at > text.length) return unclassified("a COPY data block with no end line");
-          const stop = lineEnd(at);
-          if (text.slice(at, stop).replace(/\r$/, "") === "\\.") { i = stop; break; }
-          at = stop + 1;
-        }
-      }
-      continue;
-    }
-    statement += c;
-    i++;
+    if (lf < 0) break;
+    start = lf + 1;
   }
   return undefined;
 }
@@ -331,7 +247,7 @@ export function discoverSchemaFiles(targetDir: string, maxDepth = 3, scope?: { t
     let cause = refusedFileCause(scope.tree, p);
     if (cause === FOLDER) return false;
     if (!cause && declaresTable(p, scope.tree)) {
-      const refusal = psqlScriptRefusal(readBytesInside(scope.tree, p));
+      const refusal = schemaFileRefusal(readBytesInside(scope.tree, p));
       if (refusal) cause = `present, ${refusal}, not applied`;
     }
     if (cause) scope.refused.push({ text: `${targetRelativeName(scope.tree, p)} (${cause})`, migrations: false });
