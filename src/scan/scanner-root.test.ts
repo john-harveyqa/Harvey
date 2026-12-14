@@ -456,14 +456,19 @@ describe("singleFileScanRoot", () => {
 });
 
 describe("TruffleHog and the git it starts see no HARVEY_* variable (GitLab #2422)", () => {
-  it("the filesystem and git passes, through scanSecrets", async () => {
+  // A paid scan runs TruffleHog once per pass; a free one twice, its connection-credential detectors in a run that
+  // tests nothing (GitLab #2909). Every run is held to the same isolation.
+  it.each([
+    ["paid", ["filesystem", "git"]],
+    ["free", ["filesystem", "filesystem", "git", "git"]],
+  ] as const)("the filesystem and git passes, through scanSecrets, %s tier", async (verificationTier, runs) => {
     const client = plantClient();
     const { bin, calls } = standInBin(client.root);
     const source = scratch();
     writeFileSync(join(source, "a.ts"), "export const a = 1;\n");
-    await withEnv({ PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, HARVEY_FAKE: FAKE, HTTPS_PROXY: "http://proxy.invalid:3128" }, () => scanSecrets(source, client.repo));
+    await withEnv({ PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, HARVEY_FAKE: FAKE, HTTPS_PROXY: "http://proxy.invalid:3128" }, () => scanSecrets(source, client.repo, undefined, { verificationTier }));
     const truffle = calls().filter((call) => call.tool === "trufflehog");
-    expect(truffle.map((call) => call.argv.includes("git") ? "git" : "filesystem").sort()).toEqual(["filesystem", "git"]);
+    expect(truffle.map((call) => call.argv.includes("git") ? "git" : "filesystem").sort()).toEqual(runs);
     for (const call of truffle) expect(call.harveyFake).toBeNull();
     expect(client.ran()).toEqual([]);
   });
