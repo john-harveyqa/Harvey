@@ -10182,6 +10182,7 @@
     ["src/scan/secrets.ts#parseGitleaksFindings <- runGitleaks: file.read: readFileSync(reportPath, \"utf8\") [wider walk]", "unread"],
     ["src/scan/secrets.ts#parseGitleaksFindings <- runTruffleHogJson: file.read: spawnSync(\"trufflehog\", args, { encoding: \"utf8\", env: scann [wider walk]", "unread"],
     ["src/scan/secrets.ts#parseTruffleHogFindings <- runTruffleHogJson: file.read: spawnSync(\"trufflehog\", args, { encoding: \"utf8\", env: scann [wider walk]", "unread"],
+    ["src/scan/secrets.ts#parseUntestedTruffleHogFindings <- runTruffleHogJson: file.read: spawnSync(\"trufflehog\", args, { encoding: \"utf8\", env: scann [wider walk]", "unread"],
     ["src/scan/secrets.ts#truffleHogUnavailableFinding <- runTruffleHogJson: file.read: spawnSync(\"trufflehog\", args, { encoding: \"utf8\", env: scann [wider walk]", "unread"],
     ["src/scan/semgrep-evidence.ts#step <- runGitleaks: file.read: readFileSync(reportPath, \"utf8\") [wider walk]", "unread"],
     ["src/scan/semgrep-evidence.ts#step <- runTruffleHogJson: file.read: spawnSync(\"trufflehog\", args, { encoding: \"utf8\", env: scann [wider walk]", "unread"],

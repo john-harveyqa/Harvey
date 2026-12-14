@@ -120,21 +120,17 @@ export function placeholderMarker(line: string | undefined, value?: string): str
 // A history finding's line belongs to another revision, and a line over 4 KiB (minified code) is no
 // hand-written placeholder, so neither is read.
 function matchedLine(r: GitleaksResult, lines: Map<string, string[] | undefined>): string | undefined {
-  return r.Commit ? undefined : workingTreeLine(r.File, r.StartLine, lines);
-}
-
-function workingTreeLine(file: string, lineNumber: number | undefined, lines: Map<string, string[] | undefined>): string | undefined {
-  if (!lineNumber) return undefined;
-  if (!lines.has(file)) {
+  if (r.Commit || !r.StartLine) return undefined;
+  if (!lines.has(r.File)) {
     let text: string | undefined;
     try {
-      text = readFileSync(file, "utf8");
+      text = readFileSync(r.File, "utf8");
     } catch {
       text = undefined;
     }
-    lines.set(file, text?.split("\n"));
+    lines.set(r.File, text?.split("\n"));
   }
-  const line = lines.get(file)?.[lineNumber - 1];
+  const line = lines.get(r.File)?.[r.StartLine - 1];
   return line !== undefined && line.length <= 4096 ? line : undefined;
 }
 
@@ -351,9 +347,13 @@ export function parseTruffleHogFindings(results: TruffleHogResult[], scope: stri
 // GitLab #2909 (operator ruling 2026-12-13): what the free scan's connect-to-host detectors find is reported as
 // "found, not tested". Nothing confirmed the credential works or that it does not, so the row says neither; it is
 // a committed credential of the shape the detector parsed, graded High rather than the Critical a verified hit
-// gets, and lowered to Low on the same docs/example, non-shipping and placeholder rules as a gitleaks match.
+// gets, and lowered to Low on the docs/example and non-shipping rules a verified TruffleHog row reads, and on a
+// replace-me value.
 // A hit on a line where a gitleaks connection-URI row is reported is the same string, so it is not a second row:
-// that gitleaks row carries the "found, not tested" note instead (`untestedNotesByLine`).
+// that gitleaks row carries the "found, not tested" note instead (`untestedHitLines`).
+// The row quotes nothing from the scanned file: no matched value (TruffleHog's Redacted form of a URL keeps its host
+// and user), no source line and no path beyond its location, and it names the detector only from Harvey's reviewed
+// list (GitLab #1959: a producer's finding text quotes source only through the shared step).
 const UNTESTED_REASON = "the free scan does not contact hosts named in your code";
 // The gitleaks rules whose match is a whole scheme://user:password@host URL, the string a connect-to-host
 // detector also parses on that line.
@@ -363,46 +363,47 @@ function hitKey(file: string, line: number | undefined): string {
   return `${resolve(file)}:${line ?? 0}`;
 }
 
-/** Each working-tree line a found-not-tested TruffleHog hit sits on, with the detectors that matched there. */
-export function untestedNotesByLine(results: readonly TruffleHogResult[]): Map<string, string[]> {
-  const notes = new Map<string, string[]>();
+/** Each working-tree line a found-not-tested TruffleHog hit sits on. */
+export function untestedHitLines(results: readonly TruffleHogResult[]): Set<string> {
+  const lines = new Set<string>();
   for (const r of results) {
     const at = r.SourceMetadata?.Data?.Filesystem;
-    if (!at?.file) continue;
-    const key = hitKey(at.file, at.line);
-    const names = notes.get(key) ?? [];
-    const name = r.DetectorName ?? "unknown";
-    if (!names.includes(name)) names.push(name);
-    notes.set(key, names);
+    if (at?.file) lines.add(hitKey(at.file, at.line));
   }
-  return notes;
+  return lines;
 }
 
-/** `root` is the directory the pass scanned, `mergedLines` the lines a gitleaks connection-URI row already reports. */
-export function parseUntestedTruffleHogFindings(results: TruffleHogResult[], scope: string, mergedLines: ReadonlySet<string> = new Set(), routeTrees?: RouteTreeFramework, root?: string): Finding[] {
-  const lines = new Map<string, string[] | undefined>();
-  const installTimePatch = root !== undefined ? installTimePatchResolver(root) : (): boolean => false;
+function untestedSortKey(r: TruffleHogResult): string {
+  const at = r.SourceMetadata?.Data?.Filesystem ?? r.SourceMetadata?.Data?.Git;
+  return `${at?.file ?? ""}\0${String(at?.line ?? 0).padStart(9, "0")}\0${r.DetectorName ?? ""}`;
+}
+
+/** `mergedLines` are the lines a gitleaks connection-URI row already reports (reportedUriCredentialLines). */
+export function parseUntestedTruffleHogFindings(results: TruffleHogResult[], scope: string, mergedLines: ReadonlySet<string> = new Set(), routeTrees?: RouteTreeFramework): Finding[] {
+  const reviewed = connectToHostDetectors();
   return results
     .filter((r) => {
       const at = r.SourceMetadata?.Data?.Filesystem;
       return !(at?.file && mergedLines.has(hitKey(at.file, at.line)));
     })
+    // TruffleHog streams results in the order its workers finish (two calibration dry-runs swapped them), so the ids
+    // are numbered in location order to keep the committed dry-run artifact reproducible.
+    .sort((a, b) => untestedSortKey(a).localeCompare(untestedSortKey(b)))
     .map((r, i) => {
-      const working = r.SourceMetadata?.Data?.Filesystem;
-      const file = working?.file ?? r.SourceMetadata?.Data?.Git?.file;
-      const relPath = file === undefined ? undefined : root !== undefined && working?.file !== undefined ? relative(root, working.file) : relativizeScanScope(file);
+      const file = r.SourceMetadata?.Data?.Filesystem?.file ?? r.SourceMetadata?.Data?.Git?.file;
+      const relPath = file === undefined ? undefined : relativizeScanScope(file);
       const docContext = relPath !== undefined && isDocExamplePath(relPath);
-      const nonShipping = scope !== "bundle" && relPath !== undefined && !docContext && downgradesAsNonShipping(relPath, installTimePatch(relPath), routeTrees);
-      const marker = !docContext && !nonShipping && working?.file !== undefined ? placeholderMarker(workingTreeLine(working.file, working.line, lines), r.Raw) : undefined;
-      const detector = r.DetectorName ?? "unknown detector";
+      const nonShipping = scope !== "bundle" && relPath !== undefined && !docContext && downgradesAsNonShipping(relPath, false, routeTrees);
+      const placeholder = !docContext && !nonShipping && placeholderMarker(undefined, r.Raw) !== undefined;
+      const detector = reviewed.find((name) => name === r.DetectorName) ?? "connection-credential";
       const context = docContext
         ? " Reported at Low: the file sits in documentation or example-deployment content, where a credential is usually a shipped placeholder (GitLab #546)."
         : nonShipping
-          ? ` Reported at Low: ${relPath} is test, fixture, seed or dev-tooling code that does not ship in the deployed application (GitLab #1715).`
-          : marker !== undefined
-            ? ` Reported at Low: the matched line marks the value as a placeholder to replace ("${marker}") (GitLab #1715).`
+          ? " Reported at Low: the file is test, fixture, seed or dev-tooling code that does not ship in the deployed application (GitLab #1715)."
+          : placeholder
+            ? " Reported at Low: the value is a replace-me placeholder (GitLab #1715)."
             : "";
-      const low = docContext || nonShipping || marker !== undefined;
+      const low = docContext || nonShipping || placeholder;
       return mechanicalFinding({
         id: `SEC-TH-UNTESTED-${scope}-${i + 1}`,
         title: `Credential found, not tested: ${detector}`,
@@ -410,7 +411,7 @@ export function parseUntestedTruffleHogFindings(results: TruffleHogResult[], sco
         category: "Secret exposure",
         taxonomy: docContext ? DOC_CONTEXT_CREDENTIAL_TAXONOMY : low ? NON_SHIPPING_CREDENTIAL_TAXONOMY : "Committed credential",
         location: `[${scope}] ${location(r)}`,
-        evidence: `TruffleHog detector "${detector}" found this credential: ${r.Redacted || "(value withheld)"}. Found, not tested: ${UNTESTED_REASON}, so whether it still works is unknown; it is neither confirmed live nor confirmed dead.${truffleHogProvenance(r)}${context}`,
+        evidence: `TruffleHog's ${detector} detector found a credential here (value withheld). Found, not tested: ${UNTESTED_REASON}, so whether it still works is unknown; it is neither confirmed live nor confirmed dead.${truffleHogProvenance(r)}${context}`,
         impact: "A committed credential for a service your code connects to. Anyone with repository access can read it. This scan did not check whether it still works, so treat it as live until you have rotated it.",
         fix: "Rotate the credential, remove it from source (and from git history if it was committed), and load it from the environment at runtime. A paid audit tests credentials of this kind by connecting to the host your code names.",
         precisionTier: "high",
@@ -707,17 +708,17 @@ export function reportedUriCredentialLines(results: GitleaksResult[]): Set<strin
   return new Set(reportedGitleaksResults(results).filter((r) => URI_CREDENTIAL_RULES.has(r.RuleID) && !r.Commit).map((r) => hitKey(r.File, r.StartLine)));
 }
 
-// `untested` (GitLab #2909): the lines a free-scan connect-to-host detector also matched, from untestedNotesByLine;
+// `untested` (GitLab #2909): the lines a free-scan connect-to-host detector also matched, from untestedHitLines;
 // a connection-URI row on one of them says the credential was found and not tested.
-export function parseGitleaksFindings(results: GitleaksResult[], scope: string, root?: string, routeTrees?: RouteTreeFramework, untested?: ReadonlyMap<string, readonly string[]>): Finding[] {
+export function parseGitleaksFindings(results: GitleaksResult[], scope: string, root?: string, routeTrees?: RouteTreeFramework, untested?: ReadonlySet<string>): Finding[] {
   const testIdpFiles = new Set(results.filter((r) => r.RuleID === "harvey-test-idp-marker").map((r) => r.File));
   const lines = new Map<string, string[] | undefined>();
   const installTimePatch = root !== undefined ? installTimePatchResolver(root) : (): boolean => false;
 
   return reportedGitleaksResults(results)
     .map((r, i) => {
-      const untestedBy = URI_CREDENTIAL_RULES.has(r.RuleID) && !r.Commit ? untested?.get(hitKey(r.File, r.StartLine)) : undefined;
-      const untestedNote = untestedBy === undefined ? "" : ` Found, not tested: TruffleHog's ${untestedBy.join(" and ")} detector${untestedBy.length > 1 ? "s" : ""} also matched this line, and ${UNTESTED_REASON}, so whether the credential still works is unknown.`;
+      const untestedHere = URI_CREDENTIAL_RULES.has(r.RuleID) && !r.Commit && untested?.has(hitKey(r.File, r.StartLine)) === true;
+      const untestedNote = untestedHere ? ` Found, not tested: a TruffleHog connection-credential detector also matched this line, and ${UNTESTED_REASON}, so whether the credential still works is unknown.` : "";
       const testIdpPrivateKey = r.RuleID === "private-key" && CI_WORKFLOW_PATH.test(r.File) && testIdpFiles.has(r.File);
       const generatedPrivateKeyFixture = generatedPrivateKeyFixtureProvenance(r);
       const unresolvedKeyTemplate = r.RuleID === "private-key" && !generatedPrivateKeyFixture && (r.Match ?? "").includes("${");
@@ -847,7 +848,7 @@ interface TruffleHogPass {
  * connect-to-host ones (src/scan/trufflehog-verification-policy.ts) with --no-verification, whose hits are reported as
  * found, not tested. A detector neither list names, such as one a newer TruffleHog adds, does not run in the free scan.
  */
-export function truffleHogPasses(source: "filesystem" | "git", target: string, tier: SecretVerificationTier): TruffleHogPass[] {
+export function truffleHogPasses(target: string, source: "filesystem" | "git", tier: SecretVerificationTier): TruffleHogPass[] {
   const operand = source === "git" ? `file://${target}` : target;
   if (tier === "paid") return [{ untested: false, args: ["--no-update", source, "--only-verified", "--json", operand] }];
   return [
@@ -864,14 +865,16 @@ interface TruffleHogPassResults {
 
 // A failed run stops the passes after it; results from a run that completed before it are kept, and the failure is
 // still disclosed (SEC-TH-00), so a partial sweep never reads as a complete one.
-function runTruffleHogPasses(source: "filesystem" | "git", target: string, tier: SecretVerificationTier): TruffleHogPassResults {
-  const out: TruffleHogPassResults = { verified: [], untested: [] };
-  for (const pass of truffleHogPasses(source, target, tier)) {
+function runTruffleHogPasses(target: string, source: "filesystem" | "git", tier: SecretVerificationTier): TruffleHogPassResults {
+  const verified: TruffleHogResult[] = [];
+  const untested: TruffleHogResult[] = [];
+  for (const pass of truffleHogPasses(target, source, tier)) {
     const run = runTruffleHogJson(pass.args);
-    if (run.failure) return { ...out, failure: run.failure };
-    (pass.untested ? out.untested : out.verified).push(...run.results);
+    if (run.failure) return { verified, untested, failure: run.failure };
+    if (pass.untested) untested.push(...run.results);
+    else verified.push(...run.results);
   }
-  return out;
+  return { verified, untested };
 }
 
 // trufflehog's git pass clones the target as a repo, so it only works when the scan target is a
@@ -1146,7 +1149,7 @@ export function scanSecrets(
   // Found-not-tested source hits wait for the source gitleaks pass, which reports a connection-URI line once.
   let untestedSource: TruffleHogResult[] = [];
   if (liveProviderVerification) {
-    const fsScan = runTruffleHogPasses("filesystem", sourceDir, tier);
+    const fsScan = runTruffleHogPasses(sourceDir, "filesystem", tier);
     if (fsScan.failure) truffleHogFailure = fsScan.failure;
     findings.push(...parseTruffleHogFindings(fsScan.verified, "source", options.routeTrees));
     untestedSource = fsScan.untested;
@@ -1169,7 +1172,7 @@ export function scanSecrets(
     // Running `trufflehog git` by hand on the same git would run the client's program, so the row says what to change.
     if (lazyFetch) findings.push(gitHistorySecretsUnavailableFinding(`${lazyFetch}; TruffleHog's clone was not started, so git history was not scanned`, "Re-run the scan on a machine whose git carries the CVE-2024-32465 fix (2.39.4, 2.40.2, 2.41.1, 2.42.2, 2.43.4, 2.44.1, 2.45.1 or later), or deliver a full clone rather than a partial one."));
     else {
-      const ghScan = runTruffleHogPasses("git", historyDir, tier);
+      const ghScan = runTruffleHogPasses(historyDir, "git", tier);
       if (ghScan.failure) truffleHogFailure = ghScan.failure;
       findings.push(...parseTruffleHogFindings(ghScan.verified, "git-history"));
       findings.push(...parseUntestedTruffleHogFindings(ghScan.untested, "git-history"));
@@ -1180,14 +1183,14 @@ export function scanSecrets(
   if (glScan.failure) gitleaksFailure = glScan.failure;
   else {
     collectSuppressions(glScan.results);
-    findings.push(...parseGitleaksFindings(glScan.results, "source", sourceDir, options.routeTrees, untestedNotesByLine(untestedSource)));
+    findings.push(...parseGitleaksFindings(glScan.results, "source", sourceDir, options.routeTrees, untestedHitLines(untestedSource)));
   }
-  findings.push(...parseUntestedTruffleHogFindings(untestedSource, "source", glScan.failure ? undefined : reportedUriCredentialLines(glScan.results), options.routeTrees, sourceDir));
+  findings.push(...parseUntestedTruffleHogFindings(untestedSource, "source", glScan.failure ? undefined : reportedUriCredentialLines(glScan.results), options.routeTrees));
 
   if (bundleDir) {
     let untestedBundle: TruffleHogResult[] = [];
     if (liveProviderVerification && !truffleHogFailure) {
-      const bundleTh = runTruffleHogPasses("filesystem", bundleDir, tier);
+      const bundleTh = runTruffleHogPasses(bundleDir, "filesystem", tier);
       if (bundleTh.failure) truffleHogFailure = bundleTh.failure;
       findings.push(...parseTruffleHogFindings(bundleTh.verified, "bundle"));
       untestedBundle = bundleTh.untested;
@@ -1198,11 +1201,11 @@ export function scanSecrets(
       if (bundleGl.failure) gitleaksFailure = bundleGl.failure;
       else {
         collectSuppressions(bundleGl.results);
-        findings.push(...parseGitleaksFindings(bundleGl.results, "bundle", undefined, undefined, untestedNotesByLine(untestedBundle)));
+        findings.push(...parseGitleaksFindings(bundleGl.results, "bundle", undefined, undefined, untestedHitLines(untestedBundle)));
         bundleUriLines = reportedUriCredentialLines(bundleGl.results);
       }
     }
-    findings.push(...parseUntestedTruffleHogFindings(untestedBundle, "bundle", bundleUriLines, undefined, bundleDir));
+    findings.push(...parseUntestedTruffleHogFindings(untestedBundle, "bundle", bundleUriLines));
   }
 
   const allowlistRow = gitleaksAllowlistDisclosure(suppressed);

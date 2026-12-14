@@ -59,12 +59,12 @@ describe("TruffleHog argv per engagement tier (GitLab #2909)", () => {
   const dir = "/scan/target";
 
   it("paid: the source, history and bundle argv every scan ran before GitLab #2909, unchanged", () => {
-    expect(truffleHogPasses("filesystem", dir, "paid")).toEqual([{ untested: false, args: ["--no-update", "filesystem", "--only-verified", "--json", dir] }]);
-    expect(truffleHogPasses("git", dir, "paid")).toEqual([{ untested: false, args: ["--no-update", "git", "--only-verified", "--json", `file://${dir}`] }]);
+    expect(truffleHogPasses(dir, "filesystem", "paid")).toEqual([{ untested: false, args: ["--no-update", "filesystem", "--only-verified", "--json", dir] }]);
+    expect(truffleHogPasses(dir, "git", "paid")).toEqual([{ untested: false, args: ["--no-update", "git", "--only-verified", "--json", `file://${dir}`] }]);
   });
 
   it.each(["filesystem", "git"] as const)("free %s: no run that may verify includes a connect-to-host detector", (source) => {
-    const passes = truffleHogPasses(source, dir, "free");
+    const passes = truffleHogPasses(dir, source, "free");
     const connect = new Set(connectToHostDetectors());
     for (const pass of passes.filter((p) => verifies(p.args))) {
       const included = includeList(pass.args);
@@ -76,7 +76,7 @@ describe("TruffleHog argv per engagement tier (GitLab #2909)", () => {
   });
 
   it.each(["filesystem", "git"] as const)("free %s: the connect-to-host detectors still run, without verification, and are reported untested", (source) => {
-    const passes = truffleHogPasses(source, dir, "free");
+    const passes = truffleHogPasses(dir, source, "free");
     const untested = passes.filter((p) => p.untested);
     expect(untested).toHaveLength(1);
     expect(untested[0]!.args).toEqual(expect.arrayContaining(["--no-update", source, "--no-verification", "--results=unverified", "--json"]));
@@ -101,7 +101,7 @@ describe("FREE_SCAN_CREDENTIAL_TESTING, the fact the site's production-contact w
   });
 
   it("counts the vendor-verified detectors the free scan's argv names", () => {
-    expect(FREE_SCAN_CREDENTIAL_TESTING.testedDetectorCount).toBe(includeList(truffleHogPasses("filesystem", "/d", "free").find((p) => !p.untested)!.args)!.length);
+    expect(FREE_SCAN_CREDENTIAL_TESTING.testedDetectorCount).toBe(includeList(truffleHogPasses("/d", "filesystem", "free").find((p) => !p.untested)!.args)!.length);
     expect(FREE_SCAN_CREDENTIAL_TESTING.trufflehogVersion).toBe(TRUFFLEHOG_PINNED_VERSION);
   });
 });

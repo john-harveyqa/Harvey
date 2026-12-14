@@ -51,7 +51,7 @@ import {
   parseUntestedTruffleHogFindings,
   placeholderMarker,
   reportedUriCredentialLines,
-  untestedNotesByLine,
+  untestedHitLines,
   resolveBundleScan,
   scanSecrets,
   secretScanScopeFinding,
@@ -494,6 +494,7 @@ describe("free-scan credential testing (GitLab #2909)", () => {
       expect(row?.taxonomy).toBe("Committed credential");
       expect(row?.location).toBe(`[source] ${file}:${URI_LINE}`);
       expect(row?.evidence).toContain("Found, not tested: the free scan does not contact hosts named in your code");
+      expect(row?.evidence).toContain("TruffleHog's Postgres detector found a credential here (value withheld)");
       expect(row?.evidence).toContain("neither confirmed live nor confirmed dead");
       expect(row?.evidence).not.toContain("verified");
       expect(JSON.stringify(row)).not.toContain("SENTINEL-RAW-VALUE");
@@ -518,9 +519,9 @@ describe("found-not-tested rows and gitleaks connection-URI rows report one stri
   it("drops the TruffleHog row on a line a gitleaks URI row reports, and that row carries the note", () => {
     const untested = [hit("/t/a.js", 4), hit("/t/a.js", 9, "URI")];
     const gitleaks = [uriRow("/t/a.js", 4)];
-    const glRows = parseGitleaksFindings(gitleaks, "source", "/t", undefined, untestedNotesByLine(untested));
-    const thRows = parseUntestedTruffleHogFindings(untested, "source", reportedUriCredentialLines(gitleaks), undefined, "/t");
-    expect(glRows[0]?.evidence).toContain("Found, not tested: TruffleHog's Postgres detector also matched this line");
+    const glRows = parseGitleaksFindings(gitleaks, "source", "/t", undefined, untestedHitLines(untested));
+    const thRows = parseUntestedTruffleHogFindings(untested, "source", reportedUriCredentialLines(gitleaks));
+    expect(glRows[0]?.evidence).toContain("Found, not tested: a TruffleHog connection-credential detector also matched this line");
     expect(thRows.map((r) => r.location)).toEqual(["[source] /t/a.js:9"]);
   });
 
@@ -528,7 +529,12 @@ describe("found-not-tested rows and gitleaks connection-URI rows report one stri
     const untested = [hit("/t/a.js", 4)];
     const gitleaks = [{ ...uriRow("/t/a.js", 4), RuleID: "generic-api-key" }];
     expect(parseUntestedTruffleHogFindings(untested, "source", reportedUriCredentialLines(gitleaks))).toHaveLength(1);
-    expect(parseGitleaksFindings(gitleaks, "source", "/t", undefined, untestedNotesByLine(untested))[0]?.evidence).not.toContain("Found, not tested");
+    expect(parseGitleaksFindings(gitleaks, "source", "/t", undefined, untestedHitLines(untested))[0]?.evidence).not.toContain("Found, not tested");
+  });
+
+  it("numbers rows in location order whatever order TruffleHog streamed them in", () => {
+    const rows = parseUntestedTruffleHogFindings([hit("/t/b.js", 2), hit("/t/a.js", 10), hit("/t/a.js", 9)], "source", undefined);
+    expect(rows.map((r) => `${r.id} ${r.location}`)).toEqual(["SEC-TH-UNTESTED-source-1 [source] /t/a.js:9", "SEC-TH-UNTESTED-source-2 [source] /t/a.js:10", "SEC-TH-UNTESTED-source-3 [source] /t/b.js:2"]);
   });
 
   it("with no gitleaks result to merge into (gitleaks did not run), every hit is its own row", () => {
@@ -536,9 +542,15 @@ describe("found-not-tested rows and gitleaks connection-URI rows report one stri
   });
 
   it("lowers a hit in test code to Low, as a gitleaks match there is", () => {
-    const [row] = parseUntestedTruffleHogFindings([hit("/t/test/fixtures/db.js", 2)], "source", undefined, undefined, "/t");
+    const [row] = parseUntestedTruffleHogFindings([hit("test/fixtures/db.js", 2)], "source", undefined);
     expect(row?.severity).toBe("Low");
     expect(row?.taxonomy).toBe(NON_SHIPPING_CREDENTIAL_TAXONOMY);
+  });
+
+  it("names only a detector on the reviewed list, and quotes neither the value nor TruffleHog's redacted form", () => {
+    const [row] = parseUntestedTruffleHogFindings([{ ...hit("app/db.js", 2, "SomethingNew"), Redacted: "SENTINEL-REDACTED-FORM", Raw: "SENTINEL-RAW" }], "source", undefined);
+    expect(row?.title).toBe("Credential found, not tested: connection-credential");
+    expect(JSON.stringify(row)).not.toMatch(/SENTINEL|SomethingNew/);
   });
 });
 
