@@ -189,7 +189,7 @@ describe("checkDigest", () => {
 describe("the job reads the list and keeps its fail-loud rules", () => {
   const read = (path: string): string => readFileSync(join(ROOT, path), "utf8");
 
-  it("runs both scripts from .gitlab-ci.yml on merge requests only, starting with the pipeline and not behind ci:ready", () => {
+  it("keeps both scripts in .gitlab-ci.yml as moved jobs that no pipeline creates, and runs them in the hosted push-gates and push-digest jobs (GitLab #2922)", () => {
     const yaml = read(".gitlab-ci.yml");
     for (const [name, script] of [["light:push-gates", "ci/gitlab/run-push-time-gates.sh"], ["light:push-digest", "ci/gitlab/effectiveness-digest-gate.sh"]] as const) {
       const start = yaml.indexOf(`\n${name}:\n`);
@@ -199,9 +199,13 @@ describe("the job reads the list and keeps its fail-loud rules", () => {
       expect(job, name).toContain(script);
       expect(job, name).toContain("needs: []");
       expect(job, name).not.toMatch(/job: ci:ready/);
-      expect(job, name).toContain("rules:\n    - if: '$CI_PIPELINE_SOURCE == \"merge_request_event\"'\n");
+      expect(job, name).toContain("extends: .moved-to-github\n");
+      expect(job, name).not.toContain("rules:");
       expect(job, name).not.toContain("allow_failure");
     }
+    const hosted = read(".github/workflows/ci.yml");
+    expect(hosted).toContain("ci/gitlab/run-push-time-gates.sh");
+    expect(hosted).toContain("ci/gitlab/effectiveness-digest-gate.sh");
   });
 
   it("takes its files from the list through the CLI and claims every gate in the verdict", () => {

@@ -35,17 +35,17 @@ test("real validator CLI accepts the reviewed pipeline and runs its existing con
   const result = await check(original);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /20 workflows \(5 translated, 8 partial, 7 blocked\)/);
-  assert.match(result.stdout, /218 configuration and 22 functional negative\/positive controls passed/);
-  assert.match(result.stdout, /[1-9][0-9]* effective event\/path scenarios checked/);
-  // GitLab #1105: the no-op disclosure names every path-filtered job and says light:verify is not one.
-  assert.match(result.stdout, /Path-filtered automatic jobs \(GitLab #1105\).*light:site-build \[.*light:runtime-freshness \[.*light:verify and every other automatic job run on every merge-request and default-branch pipeline/);
+  assert.match(result.stdout, /259 configuration and 22 functional negative\/positive controls passed/);
+  assert.match(result.stdout, /[1-9][0-9]* effective event scenarios checked/);
+  // GitLab #2922: the disclosure names every moved job, so an absent light or delivery job reads as moved and not as skipped.
+  assert.match(result.stdout, /Jobs moved to GitHub \(GitLab #2922\), created by no GitLab pipeline of any source: ci:migration-contract, ci:ready, light:verify, light:delivery, light:site-build, light:runtime-freshness, policy:disclosure-and-conditional-scans, light:push-gates, light:push-digest\./);
 });
 
 test("real validator CLI resolves multilevel and ordered multiple inheritance", async () => {
   const candidate = globalThis.structuredClone(original);
   // A later parent replaces the earlier parent's array, while maps deep-merge.
   candidate[".earlier"] = { script: ["exit 0"], variables: { PNPM_STORE_DIR: "$CI_PROJECT_DIR/node_modules/.cache/pnpm" } };
-  candidate[".reviewed-verify"] = { extends: ".automatic", script: candidate["light:verify"].script };
+  candidate[".reviewed-verify"] = { extends: ".moved-to-github", script: candidate["light:verify"].script };
   candidate[".middle"] = { extends: [".earlier", ".reviewed-verify"] };
   delete candidate["light:verify"].script;
   candidate["light:verify"].extends = ".middle";
@@ -54,28 +54,22 @@ test("real validator CLI resolves multilevel and ordered multiple inheritance", 
   assert.equal(result.status, 0, result.stderr);
 });
 
-test("real validator CLI accepts equivalent first-match expressions and irrelevant absent site jobs", async () => {
+test("real validator CLI accepts a moved-job template written as several rules that never fire", async () => {
   const candidate = globalThis.structuredClone(original);
-  candidate["light:site-build"].rules[2].changes.reverse();
-  const first = candidate[".automatic"].rules[1].if;
-  const second = candidate[".automatic"].rules[2].if;
-  candidate[".automatic"].rules = [candidate[".automatic"].rules[0], { if: `(${first}) || (${second})`, when: "on_success", allow_failure: false }];
+  candidate[".moved-to-github"].rules = [{ if: '$CI_PIPELINE_SOURCE == "api" || $CI_PIPELINE_SOURCE == "web"', when: "never" }, { when: "never" }];
   const result = await check(candidate);
   assert.equal(result.status, 0, result.stderr);
 });
 
-mutation("site rules disabled by their matching when", (c) => { for (const rule of c["light:site-build"].rules) rule.when = "never"; }, /light:site-build first-match/);
 mutation("site allowed failure", (c) => { c["light:site-build"].allow_failure = true; }, /light:site-build must block every failure/);
-mutation("both site path domains silently replaced", (c) => { for (const rule of c["light:site-build"].rules) rule.changes = ["nonexistent/**/*"]; }, /change domains/);
-mutation("inherited automatic allowed failure", (c) => { c[".automatic"].allow_failure = true; }, /must block every failure/);
+mutation("inherited automatic allowed failure", (c) => { c[".moved-to-github"].allow_failure = true; }, /must block every failure/);
 mutation("verification exits before its required command", (c) => { c["light:verify"].before_script = ["exit 0"]; }, /light:verify.before_script/);
 mutation("job-level allow_failure exit-code array", (c) => { c["light:verify"].allow_failure = { exit_codes: [1] }; }, /light:verify must block every failure/);
 mutation("job-level allow_failure scalar exit code", (c) => { c["light:verify"].allow_failure = { exit_codes: 1 }; }, /light:verify must block every failure/);
 mutation("inherited controlled allowed failure", (c) => { c[".manual-controlled-compute"].allow_failure = true; }, /must block every failure/);
-mutation("multilevel inherited allowed failure", (c) => { c[".middle"] = { extends: ".automatic", allow_failure: { exit_codes: [1, 2] } }; c["light:verify"].extends = ".middle"; }, /light:verify must block every failure/);
-mutation("multiple-parent inherited early success", (c) => { c[".early-exit"] = { before_script: ["exit 0"] }; c["light:verify"].extends = [".automatic", ".early-exit"]; }, /light:verify.before_script/);
+mutation("multilevel inherited allowed failure", (c) => { c[".middle"] = { extends: ".moved-to-github", allow_failure: { exit_codes: [1, 2] } }; c["light:verify"].extends = ".middle"; }, /light:verify must block every failure/);
+mutation("multiple-parent inherited early success", (c) => { c[".early-exit"] = { before_script: ["exit 0"] }; c["light:verify"].extends = [".moved-to-github", ".early-exit"]; }, /light:verify.before_script/);
 mutation("light:verify moved to the 1 CPU owned-light runner", (c) => { c["light:verify"].tags = ["owned-light"]; }, /light:verify.tags/);
-mutation("small job dropped back to default tags", (c) => { delete c["ci:migration-contract"].tags; }, /ci:migration-contract.tags/);
 mutation("gate wrapper removed", (c) => { c["light:verify"].script = ["pnpm verify"]; }, /light:verify.script/);
 mutation("nonroot setup removed", (c) => { c.default.before_script = c.default.before_script.filter((line) => !line.includes("prepare-unprivileged")); }, /before_script/);
 mutation("dependency install restored to root", (c) => { c.default.before_script[c.default.before_script.findIndex((line) => line.includes("pnpm install"))] = "pnpm install --frozen-lockfile"; }, /before_script/);
@@ -93,30 +87,19 @@ mutation("Yarn version pin removed", (c) => { c.default.before_script = c.defaul
 mutation("delivery retains its separate unseeded Yarn shim", (c) => { c["light:delivery"].before_script[c["light:delivery"].before_script.indexOf("corepack enable pnpm")] = "corepack enable"; }, /before_script/);
 mutation("package cache reenters the source tree", (c) => { c.variables.PNPM_STORE_DIR = "$CI_PROJECT_DIR/.pnpm-store"; }, /global variables/);
 mutation("default early success before every gate", (c) => { c.default.before_script.unshift("exit 0"); }, /before_script/);
-mutation("inherited shell function replacing the gate", (c) => { c[".automatic"].before_script = ["pnpm() { return 0; }"]; }, /before_script/);
+mutation("inherited shell function replacing the gate", (c) => { c[".moved-to-github"].before_script = ["pnpm() { return 0; }"]; }, /before_script/);
 mutation("after-script destruction of retained evidence", (c) => { c["heavy:cli"].after_script = ["rm -f .heavy-shard-*.provenance.json"]; }, /after_script/);
 mutation("default after-script destruction", (c) => { c.default.after_script = ["rm -rf test-results"]; }, /after_script/);
-mutation("inherited script replacing the required gate", (c) => { delete c["light:verify"].script; c[".automatic"].script = ["exit 0"]; }, /light:verify.script/);
-mutation("site becomes manual", (c) => { c["light:site-build"].rules[1].when = "manual"; }, /light:site-build first-match/);
-mutation("first matching site rule shadows later valid ones", (c) => { c["light:site-build"].rules.unshift({ when: "never" }); }, /light:site-build first-match/);
-mutation("default-branch-only site omission", (c) => { c["light:site-build"].rules.pop(); }, /light:site-build first-match/);
-mutation("site path domain removed from one branch", (c) => { c["light:site-build"].rules[2].changes.pop(); }, /change domains/);
-mutation("site runs for irrelevant paths", (c) => { delete c["light:site-build"].rules[1].changes; }, /light:site-build first-match/);
-mutation("site rule allowed failure", (c) => { c["light:site-build"].rules[1].allow_failure = true; }, /rule must block every failure/);
-mutation("rule-level allow_failure object", (c) => { c["light:site-build"].rules[1].allow_failure = { exit_codes: [1] }; }, /rule must block every failure/);
-mutation("job-level when suppresses inherited automatic rules", (c) => { c["light:verify"].when = "never"; }, /light:verify first-match/);
+mutation("inherited script replacing the required gate", (c) => { delete c["light:verify"].script; c[".moved-to-github"].script = ["exit 0"]; }, /light:verify.script/);
 // GitLab #1105: the light suite reads CI config, so a path filter on it is a green no-op for CI-only diffs.
 mutation("light suite path-filtered to a source domain (#1105)", (c) => { c["light:verify"].rules = [{ if: '$CI_PIPELINE_SOURCE == "schedule"', when: "never" }, { if: '$CI_PIPELINE_SOURCE == "merge_request_event"', changes: ["src/**/*"] }, { if: "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH" }]; }, /light:verify has unreviewed change paths/);
 mutation("controlled selector omitted", (c) => { c["heavy:cli"].rules = [{ if: '$CI_PIPELINE_SOURCE == "web"' }]; }, /heavy:cli first-match/);
 mutation("controlled job weakened only on the API path", (c) => { c["heavy:cli"].rules.unshift({ if: '$CI_PIPELINE_SOURCE == "api"', when: "never" }); }, /heavy:cli first-match/);
 mutation("selector bypass through unsupported expression", (c) => { c["heavy:cli"].rules[0].if = '$UNREVIEWED_VARIABLE == "true"'; }, /finite event contract/);
 mutation("unmodeled selector literal shadowing a valid release", (c) => { c["heavy:cli"].rules.unshift({ if: '$HARVEY_RUN_JOB == "release"', when: "never" }); }, /finite event contract/);
-mutation("unmodeled branch literal", (c) => { c[".automatic"].rules.unshift({ if: '$CI_COMMIT_BRANCH == "release"', when: "never" }); }, /finite event contract/);
-mutation("unmodeled event literal", (c) => { c[".automatic"].rules.unshift({ if: '$CI_PIPELINE_SOURCE == "release"', when: "never" }); }, /finite event contract/);
-mutation("unmodeled variable equality", (c) => { c[".automatic"].rules.unshift({ if: '$CI_PIPELINE_SOURCE == $HARVEY_RUN_JOB', when: "never" }); }, /finite event contract/);
-mutation("unexamined conditional needs", (c) => { c["light:site-build"].rules[1].needs = []; }, /unsupported key needs/);
-mutation("unexamined exists condition", (c) => { c["light:site-build"].rules[1].exists = ["nonexistent"]; }, /unsupported key exists/);
-mutation("unexamined compare_to changes condition", (c) => { c["light:site-build"].rules[1].changes = { paths: ["site/**/*"], compare_to: "$CI_COMMIT_SHA" }; }, /unreviewed change paths/);
+mutation("unmodeled branch literal", (c) => { c[".moved-to-github"].rules.unshift({ if: '$CI_COMMIT_BRANCH == "release"', when: "never" }); }, /finite event contract/);
+mutation("unmodeled event literal", (c) => { c[".moved-to-github"].rules.unshift({ if: '$CI_PIPELINE_SOURCE == "release"', when: "never" }); }, /finite event contract/);
+mutation("unmodeled variable equality", (c) => { c[".moved-to-github"].rules.unshift({ if: '$CI_PIPELINE_SOURCE == $HARVEY_RUN_JOB', when: "never" }); }, /finite event contract/);
 mutation("dependency stages reversed", (c) => { c.stages.reverse(); }, /stage order/);
 mutation("acceptance gate moved to the last stage", (c) => { c["light:verify"].stage = "campaign"; }, /light:verify.stage/);
 for (const job of ["light:verify", "light:delivery", "policy:disclosure-and-conditional-scans", "light:site-build"]) {
@@ -127,11 +110,11 @@ mutation("test-stage job needs the validate stage explicitly", (c) => { c["light
 mutation("matrix silently loses a heavy shard", (c) => { c["heavy:cli"].parallel.matrix[0].SHARD.pop(); }, /heavy:cli.parallel/);
 mutation("unreviewed runtime environment", (c) => { c.default.image = { name: c.default.image, entrypoint: ["sh", "-c", "exit 0"] }; }, /image/);
 mutation("global environment disables execution", (c) => { c.variables.NODE_OPTIONS = "--import=./skip.mjs"; }, /global variables/);
-mutation("inherited job variable bypass", (c) => { c[".automatic"].variables = { HARVEY_SKIP_CHECKS: "1" }; }, /variables/);
+mutation("inherited job variable bypass", (c) => { c[".moved-to-github"].variables = { HARVEY_SKIP_CHECKS: "1" }; }, /variables/);
 mutation("unreviewed runner hook", (c) => { c.default.hooks = { pre_get_sources_script: ["exit 0"] }; }, /unsupported key hooks/);
 mutation("external include can rewrite effective jobs", (c) => { c.include = [{ local: "other.yml" }]; }, /include must be a mapping/);
 mutation("unreviewed destination job", (c) => { c["alternate:deploy"] = { script: ["true"], rules: [{ when: "manual" }] }; }, /destination job population/);
-mutation("default inheritance omitted", (c) => { c["light:verify"].inherit = { default: false }; }, /light:verify.image/);
+mutation("default inheritance omitted", (c) => { c["light:verify"].inherit = { default: false }; }, /light:verify.(image|tags)/);
 // GitLab #1809: every job that sources the mechanical-binaries installer carries the download cache.
 for (const job of ["security:semgrep-ast", "heavy:cli", "heavy:calibration-and-recall", "heavy:conservation", "heavy:render-fidelity", "heavy:dry-run-drift", "schedule:dry-run-advisory"]) {
   mutation(`${job} loses the mechanical-binaries download cache`, (c) => { c[job].extends = ".manual-controlled-compute"; }, new RegExp(`${job}.cache`));
@@ -145,21 +128,17 @@ mutation("site build drops the memory readout", (c) => { c["light:site-build"].s
 // GitLab #2145: light:verify keeps verify's exit status and prints the container's memory figures after it.
 mutation("light:verify swallows verify's exit status", (c) => { c["light:verify"].script[0] = c["light:verify"].script[0].replace('exit "$status"', "exit 0"); }, /light:verify.script/);
 mutation("light:verify drops the memory readout", (c) => { c["light:verify"].script[0] = c["light:verify"].script[0].replace(/ci\/gitlab\/cgroup-memory-readout\.sh report [^\n]*\n/, ""); }, /light:verify.script/);
-mutation("circular inheritance", (c) => { c[".automatic"].extends = ".loop"; c[".loop"] = { extends: ".automatic" }; }, /invalid extends chain/);
+mutation("circular inheritance", (c) => { c[".moved-to-github"].extends = ".loop"; c[".loop"] = { extends: ".moved-to-github" }; }, /invalid extends chain/);
 mutation("unknown inheritance target", (c) => { c["light:verify"].extends = ".missing"; }, /unknown extends target/);
 // #1503: the merge-request-only runtime table gate (ruling (c)); the daily freshness run moved to GitHub (GitLab #2852).
 mutation("any schedule admitted alongside freshness", (c) => { c.workflow.rules[1].if = '$CI_PIPELINE_SOURCE == "schedule"'; }, /workflow rules must exactly preserve/);
 // GitLab #1740: auto-cancel is read per source, so the effective-pipeline scenarios (not only the ordered rule list) must catch each of these.
 mutation("schedule pipelines lose the auto-cancel exemption (#1740)", (c) => { for (const rule of c.workflow.rules) if (rule.if?.includes('"schedule"')) delete rule.auto_cancel; }, /workflow rules must exactly preserve|auto-cancel/);
-mutation("api pipelines lose the auto-cancel exemption (#1740)", (c) => { delete c.workflow.rules[8].auto_cancel; }, /workflow rules must exactly preserve|auto-cancel/);
-mutation("api rule moved behind the default-branch rule (#1740)", (c) => { const [api] = c.workflow.rules.splice(8, 1); c.workflow.rules.splice(10, 0, api); }, /workflow rules must exactly preserve|auto-cancel/);
-mutation("merge-request pipelines stop auto-cancelling (#1740)", (c) => { c.workflow.rules[9].auto_cancel = { on_new_commit: "none" }; }, /workflow rules must exactly preserve|auto-cancel/);
+mutation("api pipelines lose the auto-cancel exemption (#1740)", (c) => { delete c.workflow.rules[7].auto_cancel; }, /workflow rules must exactly preserve|auto-cancel/);
+mutation("api rule moved behind the default-branch rule (#1740)", (c) => { const [api] = c.workflow.rules.splice(7, 1); c.workflow.rules.splice(9, 0, api); }, /workflow rules must exactly preserve|auto-cancel/);
+mutation("merge-request pipelines stop auto-cancelling (#1740)", (c) => { c.workflow.rules[8].auto_cancel = { on_new_commit: "none" }; }, /workflow rules must exactly preserve|auto-cancel/);
 mutation("auto-cancel weakened to interruptible-only (#1740)", (c) => { c.workflow.rules[0].auto_cancel = { on_new_commit: "interruptible" }; }, /workflow rules must exactly preserve|auto-cancel/);
 mutation("runtime table gate calls its 127-signalling CLI through pnpm", (c) => { c["light:runtime-freshness"].script = [c["light:runtime-freshness"].script[0].replace("tools/harvey-tsx src/cli/runtime-feed-staleness.ts", "pnpm runtime-feed-staleness")]; }, /light:runtime-freshness invokes runtime-feed-staleness through pnpm/);
-mutation("runtime table gate loses its table path", (c) => { c["light:runtime-freshness"].rules[0].changes.shift(); }, /light:runtime-freshness change domains/);
-mutation("runtime table gate runs on default-branch pushes", (c) => { c["light:runtime-freshness"].rules.push({ if: "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH" }); }, /light:runtime-freshness first-match/);
-mutation("runtime table gate allowed to fail", (c) => { c["light:runtime-freshness"].rules[0].allow_failure = true; }, /rule must block every failure/);
-mutation("site build claims the runtime path domain", (c) => { c["light:site-build"].rules[1].changes = [...c["light:runtime-freshness"].rules[0].changes]; }, /light:site-build change domains/);
 // #1323: the heavy:cli schedule on main, admitted by its own schedule kind only.
 mutation("heavy schedule kind dropped from the workflow", (c) => { c.workflow.rules.splice(2, 1); }, /workflow rules must exactly preserve/);
 mutation("heavy:cli loses its main schedule", (c) => { c["heavy:cli"].rules.pop(); }, /heavy:cli first-match/);
@@ -173,11 +152,9 @@ mutation("Renovate loses the scoped maintenance environment", (c) => { delete c[
 mutation("connected schedule kind dropped from the workflow (#887)", (c) => { c.workflow.rules.splice(3, 1); }, /workflow rules must exactly preserve/);
 mutation("connected job runs from any schedule kind (#887)", (c) => { c["heavy:connected"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; }, /heavy:connected first-match/);
 mutation("connected schedule leaves the default branch (#887)", (c) => { c["heavy:connected"].rules[1].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "connected"'; }, /heavy:connected first-match/);
-// GitLab #1613: the weekly full light suite. Each mutation removes or widens the one rule that makes light:verify run on the light kind.
-mutation("light schedule kind dropped from the workflow (#1613)", (c) => { c.workflow.rules.splice(4, 1); }, /workflow rules must exactly preserve/);
-mutation("macos-sandbox schedule kind dropped from the workflow (#2456)", (c) => { c.workflow.rules.splice(5, 1); }, /workflow rules must exactly preserve/);
+mutation("macos-sandbox schedule kind dropped from the workflow (#2456)", (c) => { c.workflow.rules.splice(4, 1); }, /workflow rules must exactly preserve/);
 // GitLab #1455 and #1673: the monthly scored measurements have their own schedule kind, and the 52 s CPU test rides the heavy schedule. The validator's own controls cover every job; these pin the three that matter through its CLI.
-mutation("scored-monthly schedule kind dropped from the workflow (#1455)", (c) => { c.workflow.rules.splice(6, 1); }, /workflow rules must exactly preserve/);
+mutation("scored-monthly schedule kind dropped from the workflow (#1455)", (c) => { c.workflow.rules.splice(5, 1); }, /workflow rules must exactly preserve/);
 mutation("secbench runs from any schedule kind (#1455)", (c) => { c["heavy:secbench"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; }, /heavy:secbench first-match/);
 mutation("free recall stops running its helper (#1455)", (c) => { c["heavy:free-recall"].script = [c["heavy:free-recall"].script[0].replace("ci/gitlab/run-free-recall.sh\n", "true\n")]; }, /heavy:free-recall\.script/);
 mutation("the CPU test stops riding the heavy schedule (#1673)", (c) => { c["heavy:migration-contract-cpu"].rules.pop(); }, /heavy:migration-contract-cpu first-match/);
@@ -188,9 +165,6 @@ mutation("macos sandbox tests stop running the checker (#2456)", (c) => { c["mac
 mutation("macos sandbox install loses its process-local credential helper (430-S1-2)", (c) => { c["macos:sandbox-tests"].script[0] = c["macos:sandbox-tests"].script[0].replace(/ GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=\S+ GIT_CONFIG_VALUE_0='[^']*'/, ""); }, /macos:sandbox-tests/);
 mutation("macos sandbox install writes the global git configuration (430-S1-2)", (c) => { c["macos:sandbox-tests"].script.unshift("git config --global url.x.insteadOf y"); }, /macos:sandbox-tests/);
 mutation("macos sandbox install runs from the inherited environment (430-S1-1)", (c) => { c["macos:sandbox-tests"].script[0] = c["macos:sandbox-tests"].script[0].replace("env -i ", "env "); }, /macos:sandbox-tests/);
-mutation("light:verify stops running on the light schedule (#1613)", (c) => { c["light:verify"].rules.shift(); }, /light:verify first-match/);
-mutation("light:verify runs from any schedule kind (#1613)", (c) => { c["light:verify"].rules[0].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; }, /light:verify first-match/);
-mutation("light schedule leaves the default branch (#1613)", (c) => { c["light:verify"].rules[0].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"'; }, /light:verify first-match/);
 mutation("connected schedule never reaches heavy:connected (#887)", (c) => { c["heavy:connected"].rules.pop(); }, /heavy:connected first-match/);
 mutation("connected job runs on merge requests (#887)", (c) => { c["heavy:connected"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); }, /heavy:connected first-match/);
 mutation("connected job allowed to fail (#887)", (c) => { c["heavy:connected"].allow_failure = true; }, /heavy:connected must block every failure/);
@@ -202,7 +176,6 @@ mutation("dry-run advisory observation runs on merge requests (#1036)", (c) => {
 mutation("dry-run advisory observation stops observing live OSV (#1036)", (c) => { c["schedule:dry-run-advisory"].script = [c["schedule:dry-run-advisory"].script[0].replace(/ --observe-live-osv "[^"]+"/, "")]; }, /schedule:dry-run-advisory.script/);
 mutation("dry-run advisory observation allowed to fail (#1036)", (c) => { c["schedule:dry-run-advisory"].allow_failure = true; }, /schedule:dry-run-advisory must block every failure/);
 mutation("dry-run advisory receipt not retained (#1036)", (c) => { c["schedule:dry-run-advisory"].artifacts.paths = []; }, /schedule:dry-run-advisory.artifacts/);
-mutation("dry-run advisory observation rides the light schedule (#1036/#1613)", (c) => { c["schedule:dry-run-advisory"].rules[0].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"'; }, /schedule:dry-run-advisory first-match/);
 // GitLab #1867: the real-framework journey cases ride the nightly heavy schedule on main only and must run the lane with the cache and libraries they need.
 mutation("journey-runners runs from any schedule kind (#1867)", (c) => { c["heavy:journey-runners"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; }, /heavy:journey-runners first-match/);
 mutation("journey-runners runs on merge requests (#1867)", (c) => { c["heavy:journey-runners"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); }, /heavy:journey-runners first-match/);
@@ -385,3 +358,17 @@ test("CPU-bounded runner does not treat total CPU as a bound (#1669)", async () 
   assert.equal(result.status, 0);
   assert.ok(result.cpuMs >= 2000, `expected the child's CPU to be counted, got ${result.cpuMs} ms`);
 });
+
+// GitLab #2922: a job that moved to GitHub is created by no pipeline, and no job needs the paused owned-light runner.
+const movedJobs = ["ci:migration-contract", "ci:ready", "light:verify", "light:delivery", "light:site-build", "light:runtime-freshness", "policy:disclosure-and-conditional-scans", "light:push-gates", "light:push-digest"];
+for (const job of movedJobs) {
+  mutation(`${job} given a default-branch rule, where an API pipeline on main lands (#2922)`, (c) => { c[job].rules = [{ if: "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH" }]; }, new RegExp(`${job} moved to GitHub but a GitLab pipeline creates it`));
+  mutation(`${job} given the owned-light tag again (#2922)`, (c) => { c[job].tags = ["owned-light"]; }, new RegExp(`${job}.tags names a paused runner`));
+}
+mutation("the moved-job template starts jobs on API pipelines (#2922)", (c) => { c[".moved-to-github"].rules = [{ if: '$CI_PIPELINE_SOURCE == "api"' }]; }, /moved to GitHub but a GitLab pipeline creates it/);
+mutation("the retired light schedule kind is admitted again (#2922)", (c) => { c.workflow.rules.splice(4, 0, { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"', auto_cancel: { on_new_commit: "none" } }); }, /workflow rules must exactly preserve/);
+mutation("an on-demand heavy job takes the paused runner's tag (#2922)", (c) => { c["heavy:connected"].tags = ["owned-light"]; }, /heavy:connected.tags names a paused runner/);
+mutation("a job takes a tag no runner has (#2922)", (c) => { c["heavy:cli"].tags = ["owned-nowhere"]; }, /heavy:cli.tags \(owned-nowhere\) is not the tag set of an active runner/);
+mutation("an on-demand pipeline for one heavy job also creates a second (#2922)", (c) => { c["heavy:dry-run-drift"].rules.push({ if: '$CI_PIPELINE_SOURCE == "api" && $HARVEY_RUN_JOB == "migration-contract-cpu"' }); }, /heavy:dry-run-drift first-match/);
+mutation("a moved job allowed to fail through its rule (#2922)", (c) => { c["light:site-build"].rules = [{ when: "never", allow_failure: true }]; }, /rule must block every failure/);
+mutation("a moved job reads changed paths again (#2922)", (c) => { c["light:site-build"].rules = [{ if: '$CI_PIPELINE_SOURCE == "merge_request_event"', changes: ["site/**/*"] }]; }, /light:site-build has unreviewed change paths/);

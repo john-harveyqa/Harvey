@@ -25,10 +25,41 @@ These tests call the actual validator CLI against mutated YAML, exercise valid i
 and demonstrate an early shell exit suppressing a failing production command. The original
 configuration controls and heavy/liveness/checkout functional controls continue to run in the CLI.
 
+Jobs moved to GitHub and the owned-light runner (GitLab #2922)
+---------------------------------------------------------------
+
+Since the move to GitHub (GitLab #2721, operator rulings 2026-12-08, 2026-12-09 and 2026-12-12) the light checks run on
+GitHub-hosted runners, as the jobs of .github/workflows/ci.yml: ci:migration-contract is `migration-contract`,
+light:verify is `verify`, light:delivery is `delivery`, light:site-build is `site-build`,
+policy:disclosure-and-conditional-scans is `policy`, light:runtime-freshness is `runtime-freshness`, light:push-gates is
+`push-gates` and light:push-digest is `push-digest`. ci:ready has no hosted counterpart: hosted runs start every job with
+the push. The GitLab definitions of these nine jobs stay in .gitlab-ci.yml only because src/hosted-workflow-contract.test.ts
+holds each hosted job to the command of the GitLab job it mirrors. They extend `.moved-to-github`, whose only rule is
+`when: never`, so no GitLab pipeline of any source (merge request, push, web, API or schedule) creates them, and
+ci/gitlab/pipeline-semantics.mjs, run by `node ci/gitlab/validate-migration.mjs` (the hosted `migration-contract` job),
+evaluates every source, branch, selector and schedule kind and fails on a moved job that can start.
+
+The owned-light runner (57528452, the only runner with the tag owned-light) is PAUSED ON PURPOSE (operator ruling
+2026-12-12, GitLab #2721): every job that carried its tag now runs on a hosted runner. Its registration and VM stay, and
+it is resumed only by an operator decision that also gives a job the tag back. The validator rejects any job whose tags are
+not the tag set of an active runner: owned-linux + linux + docker, owned-build-4g (dependency:renovate), or
+harvey-macos-arm64 (the two macOS jobs). An on-demand pipeline (HARVEY_RUN_JOB=<selector> on a web or API pipeline) starts
+the job its selector names and no other job, so a requested heavy job no longer waits behind light jobs for a runner that
+does not take them. The same run also stopped light:verify and light:delivery duplicating the hosted checks on the
+owned-linux runner.
+
+Schedule kinds: the weekly HARVEY_SCHEDULE_KIND=light schedule (4522730, light:verify) is retired, and the workflow rules
+treat that kind as inert. A push to main runs the full light suite on GitHub (a push has no pull-request base, so the hosted `verify` job selects no tests
+on main: src/verify-artifacts.ts), and the weekly coverage ratchet and the Semgrep fixture drift are the GitHub workflows coverage-light and
+semgrep-fixture-drift (GitLab #2852). The schedule should be deactivated by its owner; until then it creates no pipeline.
+
+The sections below that describe merge-request pipelines, ci:ready and owned-light routing record how the moved jobs ran on
+GitLab and the reasons for their shape; they describe no running job.
+
 Execution posture
 -----------------
 
-Merge requests and default-branch pushes automatically run the migration-contract check, the full
+Merge requests and default-branch pushes automatically ran the migration-contract check, the full
 light suite, shipping HTML/PDF acceptance, disclosure/conditional-scan gates with negative controls,
 and the site build when relevant paths change; on a merge request the light suite, the acceptance
 and the site build wait for the manual ci:ready job (below, GitLab #2375). Git history is complete (GIT_DEPTH=0), Node and pnpm
@@ -424,7 +455,7 @@ ci-infrastructure dependency first, failing loudly if the token cannot read it; 
 update for @harvieux/verify-guard died on a credentials prompt (GitLab #1382, !136). They remain partial until planted-failure and merge-request-creation acceptance runs close the
 provider-equivalence gaps recorded in migration-map.json.
 
-Five schedule kinds are admitted: dependencies and freshness below, light (light:verify, the full light suite with no test selection, weekly on Wednesday on the default branch, #1613; operator-created, alert is the pipeline-failure email), heavy (heavy:cli's five shards,
+Six schedule kinds are admitted (the retired light kind, #1613, is inert since GitLab #2922): dependencies and freshness below, heavy (heavy:cli's five shards,
 heavy:render-fidelity and heavy:journey-runners on main, #1323, #1041 and #1867), and connected (heavy:connected, the live-tier
 corpus gate against a Supabase stack stood up inside the dind service, #887; its schedule is
 operator-created, daily, on the default branch, carrying HARVEY_SCHEDULE_KIND=connected, and its
@@ -445,7 +476,7 @@ schedule:coverage-light (#1121, the full light collection under coverage, its re
 coverage.baseline.json and two seeded controls; docs/design/coverage-ratchets.md) is .github/workflows/coverage-light.yml,
 weekly; manual:semantic-freshness, manual:osv-staleness and manual:site-smoke are dispatch-only workflows of the same
 names. deploy:production is retired: no runner carries harvey-production and the site is deployed by hand.
-The weekly HARVEY_SCHEDULE_KIND=light schedule runs light:verify.
+The retired HARVEY_SCHEDULE_KIND=light schedule (4522730) ran light:verify weekly; it creates no pipeline now (GitLab #2922).
 The monthly HARVEY_SCHEDULE_KIND=scored-monthly schedule (GitLab #1455) runs heavy:secbench, heavy:free-recall and
 heavy:genai-census on main: the three scored measurements whose GitHub workflows (secbench.yml, free-recall.yml,
 genai-census.yml) stopped executing with the suspension. Each runs through its own helper (ci/gitlab/run-secbench.sh,
@@ -508,16 +539,16 @@ identity binding, mutation behavior, and negative controls.
 Runner and project setup
 ------------------------
 
-1. Register both owned Docker Linux runners, and do not allow untagged jobs on either.
+1. Register the owned Docker Linux runner owned-linux (owned-light, step b, stays paused), and do not allow untagged jobs on either.
    a. owned-linux carries the three tags owned-linux, linux, and docker. It takes every automatic job
       that no other runner is routed, so it needs outbound HTTPS, Bash, Git, curl, jq, Python 3 with
       venv, and enough disk for browser and scanner artifacts. Size it for the heaviest job (the
       full light suite) and keep it to one job at a time.
-   b. owned-light carries the single tag owned-light. ci:migration-contract,
-      policy:disclosure-and-conditional-scans, light:site-build, and light:runtime-freshness require only that tag, so
-      without this runner those jobs, and therefore the validate stage and everything gated behind
-      it, sit pending forever. It needs the same outbound HTTPS and image access as owned-linux, runs
-      2 jobs at a time at 1 CPU / 1200m each with no swap, and allows no job services.
+   b. owned-light carried the single tag owned-light and is PAUSED ON PURPOSE (runner 57528452, operator ruling
+      2026-12-12, GitLab #2721; see "Jobs moved to GitHub and the owned-light runner" above): the jobs that required
+      its tag run on GitHub-hosted runners, so no job requires it and registering or resuming it is not part of
+      setup. It ran 2 jobs at a time at 1 CPU / 1200m each with no swap and no job services. Do not give a job its
+      tag again while it is paused: the validator fails on it, and such a job would wait for ever.
 2. Register a protected macOS ARM64 shell runner tagged harvey-macos-arm64 before using the capability
    preflight or macos:sandbox-tests (#2456). A shell executor runs a job as the user who started the runner and
    hands it that runner's environment, so these are prerequisites, not suggestions (430-S1-1):

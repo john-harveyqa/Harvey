@@ -5,13 +5,13 @@ workflow:
     # dependency:renovate (#1382), HARVEY_SCHEDULE_KIND=freshness runs schedule:dry-run-advisory, the
     # daily live-OSV measurement against the dry-run's pinned snapshot (#1036), HARVEY_SCHEDULE_KIND=heavy runs the five heavy:cli
     # shards (#1323), heavy:render-fidelity (#1041) and heavy:journey-runners (#1867) on main, and HARVEY_SCHEDULE_KIND=connected
-    # runs heavy:connected, the live-tier corpus gate (#887), on main, and HARVEY_SCHEDULE_KIND=light
-    # runs light:verify, the full light suite with no test selection, weekly on main (#1613), and
+    # runs heavy:connected, the live-tier corpus gate (#887), on main, and
     # HARVEY_SCHEDULE_KIND=macos-sandbox runs macos:sandbox-tests, the client-code sandbox tests that hosted
     # Linux skips, weekly on this Mac's runner (#2456), and HARVEY_SCHEDULE_KIND=scored-monthly runs
     # heavy:secbench, heavy:free-recall and heavy:genai-census, the three monthly scored measurements, on main (#1455).
-    # Any other schedule is inert. The daily advisory freshness, the weekly coverage ratchet and the
-    # weekly Semgrep corpus rebuild are GitHub workflows now (GitLab #2852).
+    # Any other schedule is inert, the retired HARVEY_SCHEDULE_KIND=light (the weekly light:verify, #1613) included:
+    # a push to main runs the full light suite on GitHub (GitLab #2922). The daily advisory freshness, the weekly
+    # coverage ratchet and the weekly Semgrep corpus rebuild are GitHub workflows now (GitLab #2852).
     #
     # Scheduled and API-triggered pipelines opt out of redundant-pipeline auto-cancel (#1740). The
     # project setting auto_cancel_pending_pipelines is disabled since 2026-11-29 (operator ruling,
@@ -33,9 +33,6 @@ workflow:
       auto_cancel:
         on_new_commit: none
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "connected"'
-      auto_cancel:
-        on_new_commit: none
-    - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"'
       auto_cancel:
         on_new_commit: none
     - if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "macos-sandbox"'
@@ -103,12 +100,16 @@ default:
       - node_modules/.cache/pnpm/
     policy: pull-push
 
-.automatic:
+# GitLab #2922: the nine jobs that extend this template moved to GitHub-hosted runners (the jobs of
+# .github/workflows/ci.yml; ci/gitlab/migration-map.json). Their definitions stay because
+# src/hosted-workflow-contract.test.ts holds each hosted job to the command of the GitLab job it mirrors,
+# but no GitLab pipeline of any source creates them: an API or web pipeline that names a heavy job through
+# HARVEY_RUN_JOB used to create them too, and the ones tagged for the paused owned-light runner waited for ever
+# in front of it. ci/gitlab/pipeline-semantics.mjs evaluates every pipeline source against this and fails on a
+# moved job that can start, and on a job that needs a runner tag no active runner has.
+.moved-to-github:
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "schedule"'
-      when: never
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - when: never
 
 .manual-controlled-compute:
   interruptible: false
@@ -137,9 +138,7 @@ default:
       policy: pull-push
 
 ci:migration-contract:
-  extends: .automatic
-  tags:
-    - owned-light
+  extends: .moved-to-github
   stage: validate
   script:
     - |-
@@ -150,47 +149,27 @@ ci:migration-contract:
       gates_verdict migration-contract migration-contract-tests
       HARVEY_CI_SCRIPT
 
-# GitLab #2375: a merge request no longer starts the full pipeline on every push. The hosted runners
-# share one Mac with local agents, and on 2026-11-28 ten hosted checks failed on load alone while
-# review-round pushes each started a full light:verify. On a merge request only the cheap jobs run on
-# push (ci:migration-contract, policy:disclosure-and-conditional-scans, light:runtime-freshness);
-# light:verify, light:delivery and light:site-build need this manual job, which the supervisor plays
-# once the reviews are clean. It is a BLOCKING manual job (allow_failure: false), so until it is
-# played and every job after it passes, the pipeline's status is `manual` ("Blocked"), never `success`, and
-# only_allow_merge_if_pipeline_succeeds keeps the merge request unmergeable: a pipeline of cheap jobs
-# alone cannot merge anything. Main, schedules and Web/API pipelines have no ci:ready, and the
-# optional need lets their jobs start at once, as before.
+# GitLab #2375: a merge request no longer started the full pipeline on every push; light:verify, light:delivery
+# and light:site-build waited for this blocking manual job. Since the move to GitHub (GitLab #2922) none of
+# the jobs from here to light:push-digest is created in any GitLab pipeline, and hosted runs have no ci:ready.
 ci:ready:
+  extends: .moved-to-github
   stage: test
-  tags:
-    - owned-light
   needs: []
   before_script: []
   cache: []
   script:
     - 'echo "ci:ready played; light:verify, light:delivery and light:site-build now run on $CI_COMMIT_SHA (GitLab #2375)"'
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-      when: manual
-      allow_failure: false
 
 # light:verify, light:delivery and light:site-build need only the optional ci:ready (GitLab #2375), and
 # policy:disclosure-and-conditional-scans carries needs: [] (GitLab #1492): none consumes a validate-stage
-# artifact, so they start with the pipeline (on a merge request, once ci:ready is played) instead of
-# queueing behind ci:migration-contract. light:runtime-freshness is also test-stage but
-# keeps the default stage ordering. Pipeline success still needs every job.
-# light:verify also runs on main from a HARVEY_SCHEDULE_KIND=light weekly schedule (#1613): the test
-# selector (src/test-deps.ts) returns FULL on schedule pipelines, so this is the merge-independent
-# backstop behind merge-request test selection (#1603). Its rules restate .automatic and add that kind.
+# artifact. light:runtime-freshness is also test-stage but keeps the default stage ordering.
+# light:verify also ran on main from a HARVEY_SCHEDULE_KIND=light weekly schedule (#1613), the merge-independent
+# backstop behind merge-request test selection (#1603). A push to main now runs the full suite in the hosted
+# verify job, so the light kind is inert (workflow rules above) and schedule 4522730 has nothing left to run.
 light:verify:
-  extends: .automatic
+  extends: .moved-to-github
   stage: test
-  rules:
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"'
-    - if: '$CI_PIPELINE_SOURCE == "schedule"'
-      when: never
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
   needs:
     - job: ci:ready
       optional: true
@@ -232,7 +211,7 @@ light:verify:
       - .harvey-verify/
 
 light:delivery:
-  extends: .automatic
+  extends: .moved-to-github
   stage: test
   needs:
     - job: ci:ready
@@ -278,9 +257,7 @@ light:delivery:
 # site/next.config.mjs now runs webpack in a worker that exits first (experimental.webpackBuildWorker), and
 # the script below prints the container's memory figures after the build whatever its result.
 light:site-build:
-  extends: .automatic
-  tags:
-    - owned-light
+  extends: .moved-to-github
   stage: test
   needs:
     - job: ci:ready
@@ -297,55 +274,23 @@ light:site-build:
       ci/gitlab/cgroup-memory-readout.sh report light:site-build "$peak_file" "$status"
       exit "$status"
       HARVEY_CI_SCRIPT
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "schedule"'
-      when: never
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-      changes:
-        - site/**/*
-        - src/**/*
-        - .nvmrc
-        - package.json
-        - pnpm-lock.yaml
-        - pnpm-workspace.yaml
-        - .gitlab-ci.yml
-        - ci/gitlab/**/*
-    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
-      changes:
-        - site/**/*
-        - src/**/*
-        - .nvmrc
-        - package.json
-        - pnpm-lock.yaml
-        - pnpm-workspace.yaml
-        - .gitlab-ci.yml
-        - ci/gitlab/**/*
 
 # The runtime advisory table's staleness gate (#1498), moved out of `pnpm verify` by the operator's
-# ruling on #1503 (option (c)): it blocks only a merge request that touches the table or its check.
-# The daily freshness workflow on GitHub (.github/workflows/freshness.yml, GitLab #2852) runs the same check
-# on main for everything else.
+# ruling on #1503 (option (c)): it blocked only a merge request that touched the table or its check. The hosted
+# runtime-freshness job decides from the diff inside the job (src/hosted-workflow-contract.test.ts holds its
+# paths), and the daily freshness workflow on GitHub (.github/workflows/freshness.yml, GitLab #2852) runs the
+# same check on main for everything else.
 light:runtime-freshness:
-  extends: .automatic
-  tags:
-    - owned-light
+  extends: .moved-to-github
   stage: test
   script:
     - |-
       ci/gitlab/run-unprivileged.sh bash -euo pipefail <<'HARVEY_CI_SCRIPT'
       tools/harvey-tsx src/cli/runtime-feed-staleness.ts
       HARVEY_CI_SCRIPT
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
-      changes:
-        - src/scan/runtime-version.ts
-        - src/scan/runtime-feeds.ts
-        - src/cli/runtime-feed-staleness.ts
 
 policy:disclosure-and-conditional-scans:
-  extends: .automatic
-  tags:
-    - owned-light
+  extends: .moved-to-github
   stage: test
   needs: []
   script:
@@ -360,21 +305,17 @@ policy:disclosure-and-conditional-scans:
       HARVEY_CI_SCRIPT
 
 # GitLab #2595 (operator ruling 2026-12-06): the whole-tree gate tests and the effectiveness inventory
-# digest run on every merge-request push, before ci:ready and before any review. A whole-tree test reads the
-# entire source tree, so a changed-file run misses it, and executors on a busy host either waited an hour to
-# run them locally or pushed without them; the miss then cost a review round and a hosted light:verify
-# (about 20 minutes of the single owned-linux lane). The list is ci/gitlab/push-time-gates.json, the one
-# home the sweep executor profile and these jobs both read. Merge requests only: main's light:verify runs
-# the same files in the full suite, so a main push would run them twice. needs: [] starts both with the
-# pipeline instead of behind validate.
+# digest run on every pull-request push, before any review. A whole-tree test reads the entire source tree,
+# so a changed-file run misses it, and executors on a busy host either waited an hour to run them locally or
+# pushed without them. The list is ci/gitlab/push-time-gates.json, the one home the sweep executor profile
+# and the hosted push-gates and push-digest jobs both read. Pull requests only: main's full run covers the
+# same files. needs: [] started both with the pipeline instead of behind validate.
 #
 # light:push-gates runs each listed test file in its own vitest process as an independent gate
 # (ci/gitlab/run-push-time-gates.sh) and fails on a missing listed file, an empty list or a file that did
-# not run. It sits on owned-light with the other cheap jobs, so it does not queue behind light:verify or a
-# heavy run on owned-linux (limit = 1).
+# not run.
 light:push-gates:
-  tags:
-    - owned-light
+  extends: .moved-to-github
   stage: test
   needs: []
   timeout: 30m
@@ -390,16 +331,13 @@ light:push-gates:
       ci/gitlab/cgroup-memory-readout.sh report light:push-gates "$peak_file" "$status"
       exit "$status"
       HARVEY_CI_SCRIPT
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
 
 # light:push-digest builds the full effectiveness inventory and compares its sha256 with the pin
 # (ci/gitlab/effectiveness-digest-gate.sh), the comparison the heavy effectiveness-delivery test makes only
-# on the nightly schedule. The build holds more memory than owned-light's 1200m container, so this job
-# keeps the default owned-linux tags and takes a turn of that single lane. It runs on every merge-request
-# push except one whose changed paths are all outside what the census reads, and then it still starts and
-# prints `effectiveness digest: SKIPPED` with the reason, so a skip is never silent.
+# on the nightly schedule. It skips only a push whose changed paths are all outside what the census reads,
+# and then it still starts and prints `effectiveness digest: SKIPPED` with the reason, so a skip is never silent.
 light:push-digest:
+  extends: .moved-to-github
   stage: test
   needs: []
   timeout: 30m
@@ -415,8 +353,6 @@ light:push-digest:
       ci/gitlab/cgroup-memory-readout.sh report light:push-digest "$peak_file" "$status"
       exit "$status"
       HARVEY_CI_SCRIPT
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
 
 security:semgrep-ast:
   extends:

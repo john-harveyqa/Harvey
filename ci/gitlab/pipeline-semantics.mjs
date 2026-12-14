@@ -3,17 +3,6 @@
 import { isDeepStrictEqual } from "node:util";
 
 const stages = ["validate", "test", "heavy", "campaign"];
-const sitePaths = ["site/**/*", "src/**/*", ".nvmrc", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".gitlab-ci.yml", "ci/gitlab/**/*"];
-// #1503 ruling (c): the runtime table's date gate blocks only a merge request touching these files.
-const runtimePaths = ["src/scan/runtime-version.ts", "src/scan/runtime-feeds.ts", "src/cli/runtime-feed-staleness.ts"];
-const changeDomains = { "light:site-build": sitePaths, "light:runtime-freshness": runtimePaths };
-// GitLab #1105: the only automatic jobs a merge request can omit, with the domains that decide it.
-// validate-migration.mjs prints them so an absent job reads as path-filtered, never as a green
-// no-op. light:verify is deliberately not among them: the light suite reads .gitlab-ci.yml and
-// ci/gitlab/** (MEASURED 2026-10-27, 14 test files), so no diff is irrelevant to it.
-export function pathFilteredJobs() {
-  return Object.entries(changeDomains).map(([job, paths]) => ({ job, paths }));
-}
 const sources = ["merge_request_event", "push", "web", "api", "schedule", "parent_pipeline", "trigger", "pipeline", "external", "unknown"];
 const selectors = {
   "heavy:cli": "heavy-cli",
@@ -34,19 +23,18 @@ const selectors = {
   "macos:arm64-capability-preflight": "macos-arm64-preflight",
   "macos:sandbox-tests": "macos-sandbox",
 };
-const automatic = new Set(["ci:migration-contract", "light:verify", "light:delivery", "policy:disclosure-and-conditional-scans"]);
-// GitLab #2375: on a merge request the full pipeline waits for this blocking manual job, which the supervisor
-// plays once the reviews are clean. Main, schedules and Web/API pipelines have no gate, so the optional need
-// lets the gated jobs start at once there. A blocked pipeline is never `success`, so it cannot satisfy
-// only_allow_merge_if_pipeline_succeeds with only the cheap jobs run.
+// GitLab #2922: the jobs that moved to GitHub-hosted runners (the jobs of .github/workflows/ci.yml). No GitLab pipeline of
+// any source creates them. src/hosted-workflow-contract.test.ts still reads their commands as the reference each hosted
+// job is held to, so their definitions stay and their rules are the template's single `when: never`.
+const movedToGitHub = new Set(["ci:migration-contract", "ci:ready", "light:verify", "light:delivery", "light:site-build", "light:runtime-freshness", "policy:disclosure-and-conditional-scans", "light:push-gates", "light:push-digest"]);
+// The tag sets of the runners that take jobs today. owned-light (runner 57528452) has been paused on purpose since 2026-12-12
+// (operator ruling on GitLab #2721): no job may require its tag, whether or not a rule can create the job. The state is
+// recorded in ci/gitlab/README.txt.
+const activeRunnerTags = [["owned-linux", "linux", "docker"], ["owned-build-4g"], ["harvey-macos-arm64"]];
+const pausedRunnerTags = ["owned-light"];
 const readyGate = "ci:ready";
 const scoredMonthly = new Set(["heavy:secbench", "heavy:free-recall", "heavy:genai-census"]);
 const gatedByReady = new Set(["light:verify", "light:delivery", "light:site-build"]);
-// GitLab #2595: the whole-tree gate tests and the effectiveness digest run on every merge-request push, before
-// ci:ready, so they never wait for it. Merge requests only: main's light:verify runs the same files in the full suite.
-const pushGates = new Set(["light:push-gates", "light:push-digest"]);
-// Jobs routed to the 1 CPU / 1200m owned-light runner (GitLab #1481); everything else keeps default.tags.
-const lightRunnerJobs = new Set(["ci:migration-contract", "ci:ready", "policy:disclosure-and-conditional-scans", "light:site-build", "light:runtime-freshness", "light:push-gates"]);
 // Test-stage jobs start with the pipeline, not behind the validate stage (GitLab #1492); none consumes a validate artifact.
 const noStageWait = new Set(["ci:ready", "light:verify", "light:delivery", "policy:disclosure-and-conditional-scans", "light:site-build", "light:push-gates", "light:push-digest"]);
 const globalVariables = { GIT_DEPTH: "0", PNPM_STORE_DIR: "$CI_PROJECT_DIR/node_modules/.cache/pnpm" };
@@ -255,30 +243,22 @@ function compileRules(rules, job, name) {
       if (rule.auto_cancel.on_new_commit !== "none") fail(`${name}.rule.auto_cancel.on_new_commit must be none`);
     }
     blocking(rule.allow_failure, `${name}.rule`); when(rule.when, `${name}.rule`);
-    if (rule.changes !== undefined) {
-      if (!Object.hasOwn(changeDomains, name) || !Array.isArray(rule.changes)) fail(`${name} has unreviewed change paths`);
-      equal([...rule.changes].sort(), [...changeDomains[name]].sort(), `${name} change domains`);
-    }
+    // GitLab #2922: the only jobs that read changed paths moved to GitHub, so no rule is allowed to.
+    if (rule.changes !== undefined) fail(`${name} has unreviewed change paths`);
     return { ...rule, condition: rule.if === undefined ? () => true : compileCondition(rule.if) };
   });
-  return (vars, path) => {
+  return (vars) => {
     for (const rule of compiled) {
       if (!rule.condition(vars)) continue;
-      if (rule.changes && ["push", "merge_request_event"].includes(vars.CI_PIPELINE_SOURCE) && !changedIn(changeDomains[name], path)) continue;
       const defaultFailure = rule.when === "manual" ? false : job.when === "manual";
       return { autoCancel: rule.auto_cancel?.on_new_commit, when: rule.when ?? job.when ?? "on_success", allowFailure: rule.allow_failure ?? job.allow_failure ?? defaultFailure };
     }
     return { when: "never", allowFailure: false };
   };
 }
-// A `dir/**/*` glob matches every path under dir/; any other entry matches exactly one path.
-function changedIn(domain, path) {
-  return path !== null && domain.some((glob) => (glob.endsWith("/**/*") ? path.startsWith(glob.slice(0, -"**/*".length)) : path === glob));
-}
-const siteChanged = (path) => changedIn(sitePaths, path);
 function stageFor(name) {
   if (name === "ci:migration-contract") return "validate";
-  if (automatic.has(name) || Object.hasOwn(changeDomains, name) || name === readyGate || pushGates.has(name)) return "test";
+  if (movedToGitHub.has(name)) return "test";
   if (name.startsWith("heavy:") || name === "security:semgrep-ast") return "heavy";
   return "campaign";
 }
@@ -290,9 +270,14 @@ export function validateEffectivePipeline(config, scripts) {
   equal([...jobs.keys()].sort(), [...scripts.keys()].sort(), "destination job population");
   const evaluators = new Map();
   for (const [name, job] of jobs) {
+    // GitLab #2922: a job needs a tag some active runner has. This reads every job, created or not, so a moved job cannot keep a
+    // tag nothing serves, and an on-demand job cannot wait for ever on a paused runner.
+    const tags = job.tags ?? [];
+    if (tags.some((tag) => pausedRunnerTags.includes(tag))) fail(`${name}.tags names a paused runner (${tags.join(", ")}): no active runner takes it`);
+    if (!activeRunnerTags.some((set) => isDeepStrictEqual(tags, set))) fail(`${name}.tags (${tags.join(", ")}) is not the tag set of an active runner`);
     const expected = {
-      stage: stageFor(name), image: "node:24.19.0-bookworm", tags: lightRunnerJobs.has(name) ? ["owned-light"] : ["owned-linux", "linux", "docker"],
-      interruptible: automatic.has(name) || Object.hasOwn(changeDomains, name) || name === readyGate || pushGates.has(name), before_script: setup,
+      stage: stageFor(name), image: "node:24.19.0-bookworm", tags: ["owned-linux", "linux", "docker"],
+      interruptible: movedToGitHub.has(name), before_script: setup,
       script: scripts.get(name), after_script: [], cache, variables: globalVariables, ...extras[name],
     };
     if (sourcesMechanicalBinaries(scripts.get(name))) expected.cache = [cache, binariesCache];
@@ -301,37 +286,26 @@ export function validateEffectivePipeline(config, scripts) {
     evaluators.set(name, compileRules(job.rules, job, name));
   }
   const workflow = compileRules(config.workflow.rules, {}, "workflow");
-  const pathCases = [null, "site/index.ts", "site/components/button.tsx", "src/index.ts", "src/nested/check.ts", "ci/gitlab/check.mjs", ...sitePaths.filter((path) => !path.includes("*")), ...runtimePaths, "src/scan/runtime-version.test.ts", "docs/unrelated.md", "site-other/file.ts"];
   let scenarios = 0;
   for (const defaultBranch of ["main", "trunk"]) for (const source of sources) for (const branch of [defaultBranch, "topic", ""]) {
-    for (const protectedRef of atomDomains.CI_COMMIT_REF_PROTECTED) for (const selector of atomDomains.HARVEY_RUN_JOB) for (const scheduleKind of atomDomains.HARVEY_SCHEDULE_KIND) for (const path of pathCases) {
+    for (const protectedRef of atomDomains.CI_COMMIT_REF_PROTECTED) for (const selector of atomDomains.HARVEY_RUN_JOB) for (const scheduleKind of atomDomains.HARVEY_SCHEDULE_KIND) {
       const vars = { CI_DEFAULT_BRANCH: defaultBranch, CI_PIPELINE_SOURCE: source, CI_COMMIT_BRANCH: source === "merge_request_event" ? "" : branch, CI_COMMIT_REF_PROTECTED: protectedRef, HARVEY_RUN_JOB: selector, HARVEY_SCHEDULE_KIND: scheduleKind };
       const defaultRef = vars.CI_COMMIT_BRANCH === defaultBranch;
       const selected = ["web", "api"].includes(source);
       const scheduled = source === "schedule";
-      // Only the seven reviewed schedule kinds may run; every other schedule is inert.
-      const admitted = scheduled ? ["dependencies", "freshness", "heavy", "connected", "light", "macos-sandbox", "scored-monthly"].includes(scheduleKind) : (source === "merge_request_event" || defaultRef || selected);
-      const label = `${source}/${vars.CI_COMMIT_BRANCH}/${defaultBranch}/${protectedRef}/${selector}/${scheduleKind}/${path}`;
-      const actualWorkflow = workflow(vars, path);
+      // Only the six reviewed schedule kinds may run; every other schedule is inert, the retired `light` kind (GitLab #2922) included.
+      const admitted = scheduled ? ["dependencies", "freshness", "heavy", "connected", "macos-sandbox", "scored-monthly"].includes(scheduleKind) : (source === "merge_request_event" || defaultRef || selected);
+      const label = `${source}/${vars.CI_COMMIT_BRANCH}/${defaultBranch}/${protectedRef}/${selector}/${scheduleKind}`;
+      const actualWorkflow = workflow(vars);
       if ((actualWorkflow.when !== "never") !== admitted || actualWorkflow.allowFailure) fail(`workflow first-match mismatch: ${label}`);
       // GitLab #1740: only scheduled and API pipelines opt out of redundant-pipeline auto-cancel, whatever the branch.
       if (admitted && actualWorkflow.autoCancel !== (scheduled || source === "api" ? "none" : undefined)) fail(`workflow auto-cancel mismatch: ${label}`);
       scenarios++;
       if (!admitted) continue;
-      const automaticEvent = source === "merge_request_event" || (defaultRef && !scheduled);
       const outcomes = new Map();
       for (const [name, evaluate] of evaluators) {
         let expected = "never";
-        if (automatic.has(name) && automaticEvent) expected = "on_success";
-        // GitLab #2375: blocking manual on every merge request, absent everywhere else.
-        if (name === readyGate && source === "merge_request_event") expected = "manual";
-        // GitLab #2595: the push-time gates run on every merge-request push and nowhere else.
-        if (pushGates.has(name) && source === "merge_request_event") expected = "on_success";
-        if (name === "light:site-build" && automaticEvent && (!["push", "merge_request_event"].includes(source) || siteChanged(path))) expected = "on_success";
-        // Merge requests only, and only those touching the runtime table or its check (#1503 ruling (c)).
-        if (name === "light:runtime-freshness" && source === "merge_request_event" && changedIn(runtimePaths, path)) expected = "on_success";
-        // GitLab #1613: the weekly full light suite, on main only, from its own schedule kind.
-        if (name === "light:verify" && scheduled && scheduleKind === "light" && defaultRef) expected = "on_success";
+        // GitLab #2922: a job that moved to GitHub is created by no pipeline of any source, so it stays "never" whatever else is true.
         // GitLab #1036: the live-OSV measurement against the dry-run's pinned snapshot rides the same daily schedule.
         if (name === "schedule:dry-run-advisory" && scheduled && scheduleKind === "freshness" && defaultRef) expected = "on_success";
         if (name === "heavy:cli" && scheduled && scheduleKind === "heavy" && defaultRef) expected = "on_success";
@@ -353,10 +327,21 @@ export function validateEffectivePipeline(config, scripts) {
         // GitLab #2456: the macOS sandbox tests have a schedule kind of their own, on main only.
         if (name === "macos:sandbox-tests" && scheduled && scheduleKind === "macos-sandbox" && defaultRef) expected = "on_success";
         if (name === "dependency:renovate" && scheduled && scheduleKind === "dependencies" && defaultRef && protectedRef === "true") expected = "on_success";
-        const actual = evaluate(vars, path); outcomes.set(name, actual);
+        const actual = evaluate(vars); outcomes.set(name, actual);
+        if (movedToGitHub.has(name) && actual.when !== "never") fail(`${name} moved to GitHub but a GitLab pipeline creates it: ${label}`);
         if (actual.when !== expected || actual.allowFailure) fail(`${name} first-match mismatch: expected blocking ${expected} for ${label}`);
+      }
+      // GitLab #2922: an on-demand pipeline starts the job it names and nothing else, so no other job (a hosted one, or one for a
+      // paused runner) can hold the selected job back in an earlier stage.
+      if (selected && selector !== "") {
+        const extra = [...outcomes].filter(([name, outcome]) => outcome.when !== "never" && selectors[name] !== selector).map(([name]) => name);
+        if (extra.length > 0) fail(`a ${source} pipeline for HARVEY_RUN_JOB=${selector} also creates ${extra.join(", ")}: ${label}`);
       }
     }
   }
   return scenarios;
+}
+
+export function movedToGitHubJobs() {
+  return [...movedToGitHub];
 }

@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseDocument } from "yaml";
-import { pathFilteredJobs, validateEffectivePipeline } from "./pipeline-semantics.mjs";
+import { movedToGitHubJobs, validateEffectivePipeline } from "./pipeline-semantics.mjs";
 
 const frozenCommit = "c432bb45a230b668d9ab0238eea61daead6704eb";
 // GitLab #2456, 430-S1-1 and 430-S1-2: the macOS job's install runs from an allowlisted environment, with the git
@@ -379,7 +379,6 @@ function validate(config, map, sourceWorkflows) {
     { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "freshness"', auto_cancel: { on_new_commit: "none" } },
     { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "heavy"', auto_cancel: { on_new_commit: "none" } },
     { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "connected"', auto_cancel: { on_new_commit: "none" } },
-    { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"', auto_cancel: { on_new_commit: "none" } },
     { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "macos-sandbox"', auto_cancel: { on_new_commit: "none" } },
     { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "scored-monthly"', auto_cancel: { on_new_commit: "none" } },
     { if: '$CI_PIPELINE_SOURCE == "schedule"', when: "never" },
@@ -655,11 +654,6 @@ const scenarios = validate(config, map, sourceWorkflows);
 expectRejected("comment-only command", config, map, sourceWorkflows, (c) => { c["light:verify"].script = ["# pnpm verify"]; });
 expectRejected("echoed command", config, map, sourceWorkflows, (c) => { c["light:verify"].script = ["true", "echo pnpm verify"]; });
 expectRejected("failure swallowed", config, map, sourceWorkflows, (c) => { c["light:verify"].script = ["pnpm verify || true"]; });
-expectRejected("automatic rules shadowed", config, map, sourceWorkflows, (c) => { c[".automatic"].rules.unshift({ when: "never" }); });
-expectRejected("required job disabled", config, map, sourceWorkflows, (c) => { c["light:verify"].rules = [{ if: '$CI_PIPELINE_SOURCE == "merge_request_event"', when: "never" }]; });
-// GitLab #1105: the light suite reads .gitlab-ci.yml and ci/gitlab/** (14 test files, MEASURED
-// 2026-10-27), so a path filter on it would let a CI-only diff merge with those tests never run.
-expectRejected("light suite path-filtered to a source domain", config, map, sourceWorkflows, (c) => { c["light:verify"].rules = [{ if: '$CI_PIPELINE_SOURCE == "schedule"', when: "never" }, { if: '$CI_PIPELINE_SOURCE == "merge_request_event"', changes: ["src/**/*"] }, { if: "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH" }]; });
 expectRejected("required job allowed to fail", config, map, sourceWorkflows, (c) => { c["light:verify"].allow_failure = true; });
 expectRejected("controlled job allowed to fail", config, map, sourceWorkflows, (c) => { c["heavy:cli"].allow_failure = true; });
 expectRejected("heavy job stops executing tests", config, map, sourceWorkflows, (c) => { c["heavy:cli"].script[1] = 'pnpm exec tsx src/cli/heavy-shard.ts --shard "$SHARD" --of 5'; });
@@ -667,13 +661,11 @@ expectRejected("source-match consumer removed", config, map, sourceWorkflows, (c
 expectRejected("any schedule admitted", config, map, sourceWorkflows, (c) => { c.workflow.rules[0].if = '$CI_PIPELINE_SOURCE == "schedule"'; });
 // GitLab #1740: a scheduled or API pipeline waiting for the runner must survive the next push to main.
 expectRejected("schedule auto-cancel exemption removed", config, map, sourceWorkflows, (c) => { delete c.workflow.rules[3].auto_cancel; });
-expectRejected("api auto-cancel exemption removed", config, map, sourceWorkflows, (c) => { delete c.workflow.rules[8].auto_cancel; });
-expectRejected("scheduled pipeline runs the required gates", config, map, sourceWorkflows, (c) => { c[".automatic"].rules.shift(); });
+expectRejected("api auto-cancel exemption removed", config, map, sourceWorkflows, (c) => { delete c.workflow.rules[7].auto_cancel; });
 expectRejected("scheduled Renovate leaves the protected default branch", config, map, sourceWorkflows, (c) => { c["dependency:renovate"].rules[1].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "dependencies"'; });
 expectRejected("provider control disappears", config, map, sourceWorkflows, (_c, m) => { m.providerControls.pop(); });
 // #1503: the merge-request-only runtime table gate. The daily freshness run moved to GitHub (GitLab #2852) and its body is held by hostedFreshnessBody.
 expectRejected("runtime table gate calls its 127-signalling CLI through pnpm", config, map, sourceWorkflows, (c) => { c["light:runtime-freshness"].script = [c["light:runtime-freshness"].script[0].replace("tools/harvey-tsx src/cli/runtime-feed-staleness.ts", "pnpm runtime-feed-staleness")]; });
-expectRejected("runtime table gate blocks every merge request", config, map, sourceWorkflows, (c) => { delete c["light:runtime-freshness"].rules[0].changes; });
 expectRejected("scheduled Renovate runs on the freshness schedule", config, map, sourceWorkflows, (c) => { c["dependency:renovate"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_COMMIT_REF_PROTECTED == "true" && $CI_PIPELINE_SOURCE == "schedule"'; });
 // GitLab #1036: the live-OSV measurement rides the freshness schedule on main only, never a merge request, and must observe live.
 expectRejected("dry-run advisory observation runs from any schedule kind", config, map, sourceWorkflows, (c) => { c["schedule:dry-run-advisory"].rules[0].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; });
@@ -681,8 +673,6 @@ expectRejected("dry-run advisory observation leaves the default branch", config,
 expectRejected("dry-run advisory observation blocks merge requests", config, map, sourceWorkflows, (c) => { c["schedule:dry-run-advisory"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); });
 expectRejected("dry-run advisory observation stops observing live OSV", config, map, sourceWorkflows, (c) => { c["schedule:dry-run-advisory"].script = [c["schedule:dry-run-advisory"].script[0].replace(/ --observe-live-osv "[^"]+"/, "")]; });
 expectRejected("dry-run advisory observation drops its receipt artifact", config, map, sourceWorkflows, (c) => { c["schedule:dry-run-advisory"].artifacts.paths = []; });
-// The `light` kind (#1613) runs light:verify only; the OSV observation must not ride it.
-expectRejected("dry-run advisory observation rides the light schedule", config, map, sourceWorkflows, (c) => { c["schedule:dry-run-advisory"].rules[0].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"'; });
 // #1323: the heavy schedule runs heavy:cli on main only, and only from its own schedule kind.
 expectRejected("heavy schedule runs heavy:cli off the default branch", config, map, sourceWorkflows, (c) => { c["heavy:cli"].rules[1].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "heavy"'; });
 expectRejected("heavy:cli runs from any schedule kind", config, map, sourceWorkflows, (c) => { c["heavy:cli"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; });
@@ -691,12 +681,10 @@ expectRejected("heavy schedule never reaches heavy:cli", config, map, sourceWork
 expectRejected("connected schedule kind dropped from the workflow", config, map, sourceWorkflows, (c) => { c.workflow.rules.splice(3, 1); });
 expectRejected("connected job runs from any schedule kind", config, map, sourceWorkflows, (c) => { c["heavy:connected"].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; });
 expectRejected("connected schedule leaves the default branch", config, map, sourceWorkflows, (c) => { c["heavy:connected"].rules[1].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "connected"'; });
-// GitLab #1613: the weekly full light suite has its own schedule kind, and light:verify must keep running on it.
-expectRejected("light schedule kind dropped from the workflow", config, map, sourceWorkflows, (c) => { c.workflow.rules.splice(4, 1); });
 // GitLab #2456: the macOS sandbox job runs only from its own schedule kind on main, never in a merge request, and skips nothing.
-expectRejected("macos-sandbox schedule kind dropped from the workflow", config, map, sourceWorkflows, (c) => { c.workflow.rules.splice(5, 1); });
+expectRejected("macos-sandbox schedule kind dropped from the workflow", config, map, sourceWorkflows, (c) => { c.workflow.rules.splice(4, 1); });
 // GitLab #1455 and #1673: the monthly scored measurements run only from their own schedule kind on main, never in a merge request, and keep their gates; the CPU test rides the heavy schedule.
-expectRejected("scored-monthly schedule kind dropped from the workflow", config, map, sourceWorkflows, (c) => { c.workflow.rules.splice(6, 1); });
+expectRejected("scored-monthly schedule kind dropped from the workflow", config, map, sourceWorkflows, (c) => { c.workflow.rules.splice(5, 1); });
 for (const job of ["heavy:secbench", "heavy:free-recall", "heavy:genai-census"]) {
   expectRejected(`${job} runs from any schedule kind`, config, map, sourceWorkflows, (c) => { c[job].rules[1].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; });
   expectRejected(`${job} runs on merge requests`, config, map, sourceWorkflows, (c) => { c[job].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); });
@@ -714,9 +702,6 @@ expectRejected("macos sandbox install loses its process-local credential helper"
 expectRejected("macos sandbox install writes the global git configuration", config, map, sourceWorkflows, (c) => { c["macos:sandbox-tests"].script.unshift("git config --global url.x.insteadOf y"); });
 expectRejected("macos sandbox install runs from the inherited environment", config, map, sourceWorkflows, (c) => { c["macos:sandbox-tests"].script[0] = c["macos:sandbox-tests"].script[0].replace("env -i ", "env "); });
 expectRejected("macos sandbox install shares its git configuration with the test phase", config, map, sourceWorkflows, (c) => { c["macos:sandbox-tests"].script.unshift("export GIT_CONFIG_GLOBAL=/dev/null"); });
-expectRejected("light:verify stops running on the light schedule", config, map, sourceWorkflows, (c) => { c["light:verify"].rules.shift(); });
-expectRejected("light:verify runs from any schedule kind", config, map, sourceWorkflows, (c) => { c["light:verify"].rules[0].if = '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE == "schedule"'; });
-expectRejected("light schedule leaves the default branch", config, map, sourceWorkflows, (c) => { c["light:verify"].rules[0].if = '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"'; });
 expectRejected("connected schedule never reaches heavy:connected", config, map, sourceWorkflows, (c) => { c["heavy:connected"].rules.pop(); });
 expectRejected("connected job runs on merge requests", config, map, sourceWorkflows, (c) => { c["heavy:connected"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); });
 expectRejected("connected job skips the psql install", config, map, sourceWorkflows, (c) => { c["heavy:connected"].script.shift(); });
@@ -730,23 +715,35 @@ expectRejected("journey-runners runs from any schedule kind", config, map, sourc
 expectRejected("journey-runners blocks merge requests", config, map, sourceWorkflows, (c) => { c["heavy:journey-runners"].rules.push({ if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }); });
 expectRejected("journey-runners stops running the lane", config, map, sourceWorkflows, (c) => { c["heavy:journey-runners"].script = [c["heavy:journey-runners"].script[0].replace(" pnpm test:journey-runners", " pnpm test:journey-browser")]; });
 expectRejected("journey-runners loses its browser libraries", config, map, sourceWorkflows, (c) => { c["heavy:journey-runners"].before_script.pop(); });
-// GitLab #2375: a merge request's full pipeline waits for the blocking manual ci:ready, so cheap jobs alone never read `success`.
+// GitLab #2922: each job that moved to GitHub is created by no pipeline, whichever rule is put back on it, and none may need the paused runner.
+const movedJobs = movedToGitHubJobs();
+const startRules = [
+  ["on a merge request", { if: '$CI_PIPELINE_SOURCE == "merge_request_event"' }],
+  ["on the default branch, where an API or web pipeline also lands", { if: "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH" }],
+  ["on an API pipeline", { if: '$CI_PIPELINE_SOURCE == "api"' }],
+  ["on a web pipeline", { if: '$CI_PIPELINE_SOURCE == "web"' }],
+];
+for (const job of movedJobs) {
+  for (const [label, rule] of startRules) {
+    expectRejected(`${job} starts again ${label}`, config, map, sourceWorkflows, (c) => { c[job].rules = [rule]; });
+  }
+  expectRejected(`${job} drops the moved-job template`, config, map, sourceWorkflows, (c) => { delete c[job].extends; delete c[job].rules; });
+  expectRejected(`${job} requires the paused owned-light runner`, config, map, sourceWorkflows, (c) => { c[job].tags = ["owned-light"]; });
+}
+expectRejected("the moved-job template starts jobs on an API pipeline", config, map, sourceWorkflows, (c) => { c[".moved-to-github"].rules = [{ if: '$CI_PIPELINE_SOURCE == "api"' }]; });
+expectRejected("the light schedule kind is admitted again", config, map, sourceWorkflows, (c) => { c.workflow.rules.splice(4, 0, { if: '$CI_PIPELINE_SOURCE == "schedule" && $HARVEY_SCHEDULE_KIND == "light"', auto_cancel: { on_new_commit: "none" } }); });
+expectRejected("an on-demand heavy job requires the paused runner", config, map, sourceWorkflows, (c) => { c["heavy:connected"].tags = ["owned-light"]; });
+expectRejected("a selected on-demand job is joined by a second job in the same pipeline", config, map, sourceWorkflows, (c) => { c["heavy:dry-run-drift"].rules.push({ if: '$CI_PIPELINE_SOURCE == "api" && $HARVEY_RUN_JOB == "migration-contract-cpu"' }); });
+// GitLab #2375: the optional need on the blocking manual job is part of each moved job's reviewed shape.
 for (const job of ["light:verify", "light:delivery", "light:site-build"]) {
   expectRejected(`${job} starts on every merge-request push again`, config, map, sourceWorkflows, (c) => { c[job].needs = []; });
 }
-expectRejected("ready gate allowed to fail, so a pipeline of cheap jobs reads success", config, map, sourceWorkflows, (c) => { c["ci:ready"].rules[0].allow_failure = true; });
-expectRejected("ready gate runs by itself on push", config, map, sourceWorkflows, (c) => { delete c["ci:ready"].rules[0].when; });
 expectRejected("ready gate removed", config, map, sourceWorkflows, (c) => { delete c["ci:ready"]; });
-expectRejected("ready gate reaches main", config, map, sourceWorkflows, (c) => { c["ci:ready"].rules.push({ if: "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH", when: "manual", allow_failure: false }); });
 // GitLab #2595: the push-time gates run on every merge-request push and nowhere else, before ci:ready, and keep their runner and script.
 expectRejected("push-time gates wait for ci:ready", config, map, sourceWorkflows, (c) => { c["light:push-gates"].needs = [{ job: "ci:ready", optional: true }]; });
-expectRejected("push-time gates stop running on a merge request", config, map, sourceWorkflows, (c) => { c["light:push-gates"].rules = []; });
-expectRejected("push-time gates also run on main", config, map, sourceWorkflows, (c) => { c["light:push-gates"].rules.push({ if: "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH" }); });
 expectRejected("push-time gates are allowed to fail", config, map, sourceWorkflows, (c) => { c["light:push-gates"].allow_failure = true; });
 expectRejected("push-time gates stop running their script", config, map, sourceWorkflows, (c) => { c["light:push-gates"].script = [c["light:push-gates"].script[0].replace("ci/gitlab/run-push-time-gates.sh", "true")]; });
 expectRejected("push digest waits for ci:ready", config, map, sourceWorkflows, (c) => { c["light:push-digest"].needs = [{ job: "ci:ready", optional: true }]; });
-expectRejected("push digest also runs on main", config, map, sourceWorkflows, (c) => { c["light:push-digest"].rules.push({ if: "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH" }); });
-expectRejected("push digest moves to the 1200m runner it does not fit", config, map, sourceWorkflows, (c) => { c["light:push-digest"].tags = ["owned-light"]; });
 expectRejected("push digest stops running its script", config, map, sourceWorkflows, (c) => { c["light:push-digest"].script = [c["light:push-digest"].script[0].replace("ci/gitlab/effectiveness-digest-gate.sh", "true")]; });
 expectRejected("light:verify loses its resource group", config, map, sourceWorkflows, (c) => { delete c["light:verify"].resource_group; });
 // GitLab #1042: every job with independent gates keeps the `gate <id>` wrapper on each of them and
@@ -915,8 +912,6 @@ for (const [label, mutate, expected] of scriptMutations) {
 }
 functionalControls();
 const counts = Object.fromEntries(["translated", "partial", "blocked"].map((status) => [status, map.workflows.filter((row) => row.status === status).length]));
-console.log(`GitLab migration contract valid: ${map.workflows.length} workflows (${counts.translated} translated, ${counts.partial} partial, ${counts.blocked} blocked); ${configurationControls} configuration and 22 functional negative/positive controls passed; ${scenarios} effective event/path scenarios checked`);
-// GitLab #1105: say which automatic jobs a pipeline may lack and why, so their absence is read as a
-// path filter and not as a suite that ran. Every other automatic job runs on every merge-request
-// and default-branch pipeline whatever the diff touches; light:verify has no skip path.
-console.log(`Path-filtered automatic jobs (GitLab #1105), absent from a pipeline whose diff misses their domain and never a green no-op: ${pathFilteredJobs().map(({ job, paths }) => `${job} [${paths.join(", ")}]`).join("; ")}. light:verify and every other automatic job run on every merge-request and default-branch pipeline. On a merge request, light:verify, light:delivery and light:site-build start only once the blocking manual ci:ready job is played (GitLab #2375).`);
+console.log(`GitLab migration contract valid: ${map.workflows.length} workflows (${counts.translated} translated, ${counts.partial} partial, ${counts.blocked} blocked); ${configurationControls} configuration and 22 functional negative/positive controls passed; ${scenarios} effective event scenarios checked`);
+// GitLab #2922: say which jobs a GitLab pipeline will never create, so an absent light or delivery job reads as moved and not as skipped.
+console.log(`Jobs moved to GitHub (GitLab #2922), created by no GitLab pipeline of any source: ${movedJobs.join(", ")}. The tag of the paused owned-light runner is required by no job.`);
