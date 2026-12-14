@@ -10,6 +10,7 @@ import { basename, join, sep } from "node:path";
 import { CONFIG_FILE, SOURCE_FILE } from "../detectors/load-sources.js";
 import type { Finding } from "../findings.js";
 import { statSafe } from "../fs-walk.js";
+import type { SecretVerificationTier } from "./secrets.js";
 import { assertOsvExecution, type OsvAssessment, type OsvExecutionReceipt, type OsvScanResult } from "./dependencies.js";
 import { resolveScanScope } from "./scan-scope.js";
 import type { TenancyOverride } from "./supabase-static.js";
@@ -105,6 +106,9 @@ interface MechanicalScanOptions {
   advisoryFindingChangeDisposition?: "throw" | "record";
   onAdvisoryObservation?: (receipt: CorpusAdvisoryComparisonReceipt) => void;
   secretCandidateIdentity?: string;
+  /** GitLab #2909: the engagement's tier for credential verification. Unset is the free scan: TruffleHog does not
+   *  connect to hosts named in the scanned code, and reports what those detectors find as found, not tested. */
+  secretVerificationTier?: SecretVerificationTier;
 }
 
 /** Input availability measured on the owned, filtered context; not a producer execution count. */
@@ -173,7 +177,7 @@ export function discoverMechanicalCorpusOwnership(
 }
 
 export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Promise<MechanicalScanResult> {
-  const { dir, bundleDir, tenancyOverride, handrolledIndicators, skipNetworkChecks, skipBundleScan, advisorySnapshot, advisoryParitySnapshot, secretCandidateIdentity, semgrepRegistry } = opts;
+  const { dir, bundleDir, tenancyOverride, handrolledIndicators, skipNetworkChecks, skipBundleScan, advisorySnapshot, advisoryParitySnapshot, secretCandidateIdentity, secretVerificationTier, semgrepRegistry } = opts;
   if (advisorySnapshot && !skipNetworkChecks) throw new Error("an immutable advisory snapshot requires skipNetworkChecks so live registry fallbacks cannot masquerade as deterministic input");
 
   // Scope the walk to what should actually be scanned (issue #101): git-tracked files only
@@ -244,7 +248,7 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
 
     // Secrets — source, git history, and built bundle (auto-detected .next/static or dist/, #588).
     const secrets = await runPhase("secrets-history", allUnits, () => {
-      const result = runRegisteredSecretsEngines({ originalDir: dir, scopeGitRefusal: gitRefusal, bundleDir, skipBundleScan, secretCandidateIdentity, unitsExamined: allUnits, context });
+      const result = runRegisteredSecretsEngines({ originalDir: dir, scopeGitRefusal: gitRefusal, bundleDir, skipBundleScan, secretCandidateIdentity, secretVerificationTier, unitsExamined: allUnits, context });
       return { findings: result.findings, producers: result.records, scope: { unitsExamined: allUnits, description: secretCandidateIdentity
         ? `pinned working-tree secret candidates under identity ${secretCandidateIdentity}; provider verification belongs to the live lane`
         : "tracked source tree, pinned git history, and discovered built bundle" } };
