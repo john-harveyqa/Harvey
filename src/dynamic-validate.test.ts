@@ -391,7 +391,8 @@ describe("runDynamicValidation (#450 orchestration + #448 emit + #508/#514)", ()
     const scope = written.findings.find((f) => f.id === "M2-SCOPE-RECONSTRUCTION");
     expect(scope, "M2 artifact must carry the scope disclosure").toBeDefined();
     expect(scope!.evidence).toContain("PRODUCTION CONFIGURATION WAS NOT OBSERVED");
-    expect(scope!.evidence).toContain("/repo/supabase/migrations");
+    expect(scope!.evidence).toContain("replayed:   supabase/migrations"); // tree-relative, GitLab #2966
+    expect(scope!.evidence).not.toContain("/repo/supabase/migrations");
     expect(r.limitations.join("\n")).toMatch(/RECONSTRUCTION/);
   });
 
