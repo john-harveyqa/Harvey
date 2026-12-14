@@ -346,7 +346,7 @@ while running it and writes the manifest; the hosted verify job uploads it as an
 Until GitLab #2922 the same run also published it gzipped to the project's generic package registry
 (PUT /projects/:id/packages/generic/test-deps-manifest/main/test-deps-manifest.json.gz by job
 token), and a merge-request pipeline downloaded that file by job token before selecting; no GitLab pipeline does either now.
-Trust rule for that registry path (GitLab #2647, unused since GitLab #2922): any job token of this project, a merge-request pipeline's included, can
+Trust rule for that registry path (GitLab #2647; no GitLab pipeline reads or writes it since GitLab #2922, and a local fetch still does, under the same rule): any job token of this project, a merge-request pipeline's included, can
 PUT to that package and version (no package protection rule exists, and merge-request and main
 pipelines run as the same owner, so an access-level rule would not tell them apart; MEASURED
 2026-12-07: `packages/protection/rules` is empty, and MR !131's pipeline PUT a probe version of the
