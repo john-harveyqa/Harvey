@@ -13,6 +13,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { loadSources } from "../detectors/load-sources.js";
 import { measureCodebaseSize } from "../scan/codebase-size.js";
+import { pathLeavesTarget } from "../scan/folder-link-outside-target.js";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -70,6 +71,20 @@ describe.skipIf(IS_ROOT)("free-scan walks past a link out of the target (#2618)"
     const paths = loadSources(f.target).map((source) => source.path).sort();
     expect(paths).toEqual(["lib/shared.ts", "package.json", "src/main.ts"]);
     expect(paths.some((path) => path.startsWith(link))).toBe(false);
+  });
+
+  // The schema reader's two placements (quick-scan.ts readSchemaSql): supabase/migrations itself a link out, or below one.
+  it("judges supabase/migrations by its real path: a link out, a path below it and a look-alike sibling are outside; an in-tree link is not", () => {
+    const f = fixture();
+    mkdirSync(join(f.target, "supabase"), { recursive: true });
+    symlinkSync(join(f.parent, "outside"), join(f.target, "supabase", "migrations"));
+    expect(pathLeavesTarget(f.target, join(f.target, "supabase", "migrations"))).toBe(true);
+    expect(pathLeavesTarget(f.target, join(f.target, "supabase", "migrations", "readable"))).toBe(true);
+    symlinkSync(join(f.parent, "app-evil"), join(f.target, "evil"));
+    expect(pathLeavesTarget(f.target, join(f.target, "evil"))).toBe(true);
+    symlinkSync("../lib", join(f.target, "src", "inside"));
+    expect(pathLeavesTarget(f.target, join(f.target, "src", "inside"))).toBe(false);
+    expect(pathLeavesTarget(f.target, join(f.target, "src"))).toBe(false);
   });
 
   it("still reads a link that stays inside the target, once under its own path", () => {

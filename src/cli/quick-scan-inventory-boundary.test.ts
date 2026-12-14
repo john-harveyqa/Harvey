@@ -455,15 +455,23 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
     // The schema reader's own placement: a link out inside supabase/migrations (GitLab #2618, fix round 1).
     put(join(repo, "supabase", "migrations", "001.sql"), "create table t (id int);\n");
     symlinkSync(join(parent, "outside"), join(repo, "supabase", "migrations", "linked"));
+    // The same, one level up: a second tree whose supabase/migrations is itself the link out.
+    const second = join(parent, "app2");
+    put(join(second, "package.json"), JSON.stringify({ name: "y", version: "1.0.0" }));
+    put(join(second, "src", "main.ts"), body("main"));
+    mkdirSync(join(second, "supabase"), { recursive: true });
+    symlinkSync(join(parent, "outside"), join(second, "supabase", "migrations"));
     symlinkSync(join(parent, "outside"), join(repo, "src", "out"));
     symlinkSync(join(parent, "outside", "canary.ts"), join(repo, "src", "out.ts"));
     chmodSync(join(parent, "outside", "locked"), 0);
+    const secondFindings = join(parent, "raw2.json");
     const jsonOut = join(parent, "quick.json");
     const textOut = join(parent, "quick.txt");
     const findingsOut = join(parent, "raw.json");
     try {
       await run([CLI, "--dir", repo, "--json", "--out", jsonOut, "--findings-out", findingsOut]);
       await run([CLI, "--dir", repo, "--out", textOut]);
+      await run([CLI, "--dir", second, "--json", "--out", join(parent, "quick2.json"), "--findings-out", secondFindings]);
     } finally {
       chmodSync(join(parent, "outside", "locked"), 0o755);
     }
@@ -472,6 +480,8 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
     expect(alias?.evidence).toContain("supabase/migrations/linked (Source alias supabase/migrations/linked resolves outside the selected source tree");
     expect(alias?.evidence).toContain("src/out.ts (Source alias src/out.ts resolves outside the selected source tree");
     expect((JSON.parse(readFileSync(jsonOut, "utf8")) as { size: { files: number } }).size.files).toBe(1);
+    const alias2 = (JSON.parse(readFileSync(secondFindings, "utf8")) as Finding[]).find((finding) => finding.id === "M1-ALIAS-00");
+    expect(alias2?.evidence).toContain("supabase/migrations (Source alias supabase/migrations resolves outside the selected source tree");
     const text = readFileSync(textOut, "utf8");
     expect(text).toContain("M1-ALIAS-00");
     expect(text).toContain("src/out");

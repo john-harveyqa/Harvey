@@ -9,13 +9,17 @@ import { realpathSync } from "node:fs";
 import { isAbsolute, relative, sep } from "node:path";
 import type { SafeDirEntry } from "../fs-walk.js";
 
-/** True for a folder link outside `root`; one that does not resolve counts as outside. */
-export function folderLinkLeavesTarget(root: string, entry: SafeDirEntry): boolean {
-  if (!entry.isLink) return false;
+/** True for a path whose real path is outside `root`; one that does not resolve counts as outside. */
+export function pathLeavesTarget(root: string, path: string): boolean {
   try {
-    const rel = relative(realpathSync.native(root), realpathSync.native(entry.path));
+    const rel = relative(realpathSync.native(root), realpathSync.native(path));
     return rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
   } catch {
     return true;
   }
+}
+
+/** True for a folder link outside `root`; one that does not resolve counts as outside. */
+export function folderLinkLeavesTarget(root: string, entry: SafeDirEntry): boolean {
+  return entry.isLink === true && pathLeavesTarget(root, entry.path);
 }

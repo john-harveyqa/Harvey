@@ -46,7 +46,7 @@ import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { arg, assertKnownFlags, targetDir } from "./args.js";
 import { classifyMigrationSql, classifyPrismaSchema } from "../../tools/pii-classify.mjs";
-import { folderLinkLeavesTarget } from "../scan/folder-link-outside-target.js";
+import { folderLinkLeavesTarget, pathLeavesTarget } from "../scan/folder-link-outside-target.js";
 import { isTestSourcePath, loadSourceInventory, loadSourcesScreened, sourceLanguage, unwalkableUnion } from "../detectors/load-sources.js";
 import { isPermissionError, readEntriesLstatSafe, readEntriesSafe, readFileInside, RefusedTargetFileError, WalkedFolders } from "../fs-walk.js";
 import { measureCodebaseSize } from "../scan/codebase-size.js";
@@ -193,6 +193,8 @@ const JSCPD_TIMEOUT_MS = 60_000;
 function readSchemaSql(dir: string, disclosed: Disclosed): string {
   const migrations = join(dir, "supabase", "migrations");
   if (!existsSync(migrations)) return "";
+  // GitLab #2618: `supabase/migrations` (or `supabase`) itself a link out of the scanned tree: nothing is listed; the inventory names it.
+  if (pathLeavesTarget(dir, migrations)) return "";
   const prefix = "supabase/migrations/";
   // GitLab #2618: readRecursiveSafe's walk, with one more check: a folder link out of the scanned tree is not descended
   // (the inventory names it in M1-ALIAS-00). The check is held to `dir`, the scanned tree, not to `supabase/migrations`.
