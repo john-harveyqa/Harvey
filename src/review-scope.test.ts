@@ -4390,7 +4390,10 @@ describe("the redaction rules read code, not data (GitLab #2846)", () => {
   });
 
   // GitLab #2858: a row added to a list a guard reads to let something through carries no text a content rule matches.
-  const ALLOWLISTS = ["src/evidence-source-text-rows.json", "src/client-child-env.test.ts", "src/python-child.test.ts"];
+  const ALLOWLISTS = ["src/evidence-source-text-rows.json", "src/evidence-source-text.test.ts", "src/client-child-env.test.ts", "src/python-child.test.ts", "src/client-git.test.ts", "src/psql-no-psqlrc.test.ts", "src/scan/scanner-root.test.ts", "src/installed-lockfiles.test.ts", "src/launcher-diagnostics.test.ts"];
+  it("lists every reviewed allowlist the rule names", () => {
+    expect([...securityRedactionInputs()].filter(([, why]) => why.startsWith("a reviewed allowlist: ")).map(([path]) => path).sort()).toEqual([...ALLOWLISTS].sort());
+  });
   it.each(ALLOWLISTS)("sends a change to the reviewed allowlist %s to the security pass at High, whatever the row says", (path) => {
     for (const diff of [diffOf(path, '+  "src/new-route.ts": [["sink#x", "a neutral reason"]],'), diffOf(path, '-  "src/old-route.ts": [["sink#x", "a neutral reason"]],'), renameOf("src/elsewhere.json", path)]) {
       expect(tierWith(INPUTS, diff)).toMatchObject({ tier: "high", reviews: ["defect", "security", "acceptance"], operatorSignoff: "not-required" });
@@ -4452,6 +4455,65 @@ describe("the redaction rules read code, not data (GitLab #2846)", () => {
     }
     expect({ unclassified, staleEntries }).toEqual({ unclassified: [], staleEntries: [] });
     for (const dir of Object.keys(NOT_AN_ALLOWLIST_TREES)) expect(tracked.some((p) => p.startsWith(dir)), dir).toBe(true);
+  });
+
+  // GitLab #2858, reviews 113-S1-1 and 113-R1-1: the same question for the reviewed tables guard tests keep inline. The shape is
+  // read from the code: a top-level `const NAME` of a tracked *.test.ts is a reviewed table when (A) NAME starts with REVIEWED
+  // (python-child, client-git, psql-no-psqlrc, scanner-root, installed-lockfiles, secret-spawn-guard), or (B) its type names a
+  // `reason`, `why` or `runs` field and the file names a child-process primitive (client-child-env, whose tables are not
+  // called REVIEWED). A file with the first shape is a reviewed table by its own name, and one with the second is one by its
+  // type, so a table renamed or retyped would need to dodge both. evidence-source-text.test.ts has neither shape, and is
+  // found through the reader rule below. A file that matches is High by a rule, or is listed with the reason its table is
+  // not an exemption.
+  const TABLE_DECLARATION = /^(?:export )?const ([A-Z][A-Z0-9_]*)\s*(?::\s*([^=\n]+?))?\s*=/gm;
+  const CHILD_PRIMITIVE = /\b(?:spawn|spawnSync|execFile|execFileSync|execSync|fork)\b/;
+  const reviewedTables = (text: string): string[] =>
+    [...text.matchAll(TABLE_DECLARATION)].flatMap(([, name, type = ""]) => (name!.startsWith("REVIEWED") ? [name!] : /\b(?:reason|why|runs)\s*:/.test(type) && CHILD_PRIMITIVE.test(text) ? [name!] : []));
+  const NOT_AN_EXEMPTION: Record<string, string> = {
+    "src/acceptance-workflow-contract.test.ts": "pins the workflow files; every workflow it pins is High by path (.github/**), and its REVIEWED tables only describe them",
+    "src/scan/install-script-redaction.test.ts": "REVIEWED holds install-script bodies whose secrets the test requires to be masked: cases the redaction must pass, not calls a guard skips",
+    "src/stored-findings-seams.test.ts": "VALIDATES_AS_WRITTEN counts calls that validate stored findings as written: a schema seam, with no spawn, launch or redaction guard involved",
+    "src/typecheck-parts.test.ts": "OUTSIDE_ROOT_TYPECHECK lists files the root type-check leaves out: a type-check scope, not a spawn, launch or redaction guard",
+  };
+  it("rates every test file with a reviewed table High by a rule, or lists it with the reason its table is no exemption (GitLab #2858)", () => {
+    const tracked = spawnSync("git", ["ls-files", "-z", "--", "*.test.ts"], { cwd: ROOT, encoding: "utf8" }).stdout.split("\0").filter((p) => p !== "");
+    const found = tracked.filter((path) => reviewedTables(read(path)).length > 0);
+    // The shapes find every table named above that is not a reader of the rows file.
+    for (const known of ["src/python-child.test.ts", "src/client-child-env.test.ts", "src/client-git.test.ts", "src/psql-no-psqlrc.test.ts", "src/scan/scanner-root.test.ts", "src/installed-lockfiles.test.ts", "src/secret-spawn-guard.test.ts"]) expect(found, known).toContain(known);
+    const problems: string[] = [];
+    for (const path of found) {
+      const tier = tierWith(INPUTS, diffOf(path, '+  "x": "a neutral row",'), checkoutSource).tier;
+      if (path in NOT_AN_EXEMPTION) {
+        if (tier === "high") problems.push(`${path} is rated High by a rule now: drop its entry`);
+      } else if (tier !== "high") problems.push(`${path} declares ${reviewedTables(read(path)).join(", ")} and rates ${tier}: add it to REDACTION_INPUTS in src/review-scope.ts, or list it with the reason its table is no exemption`);
+    }
+    for (const [path, reason] of Object.entries(NOT_AN_EXEMPTION)) {
+      if (!found.includes(path)) problems.push(`${path} no longer declares a reviewed table: drop its entry`);
+      if (reason.length < 20) problems.push(`${path} has no reason`);
+    }
+    expect(problems).toEqual([]);
+  });
+
+  // A reader of a data file that REDACTION_INPUTS names decides what its rows mean: repointing it at another file, or
+  // narrowing what it walks, has the effect of adding a row. Found by the file's name in every tracked source file.
+  it("rates every reader of a reviewed data file High (GitLab #2858)", () => {
+    const tracked = spawnSync("git", ["ls-files", "-z", "--", "*.ts", "*.mjs", "*.json"], { cwd: ROOT, encoding: "utf8" }).stdout.split("\0").filter((p) => p !== "" && !p.startsWith("docs/") && !p.startsWith("targets/"));
+    const data = [...securityRedactionInputs().keys()].filter((p) => p.endsWith(".json"));
+    expect(data).toContain("src/evidence-source-text-rows.json");
+    const readers: string[] = [];
+    const problems: string[] = [];
+    for (const dataPath of data) {
+      const name = dataPath.slice(dataPath.lastIndexOf("/") + 1, -".json".length);
+      for (const path of tracked) {
+        // This file names the data file as the rule's own fixture and reads none of its rows.
+        if (path === dataPath || path === "src/review-scope.test.ts" || !read(path).includes(name)) continue;
+        readers.push(path);
+        const tier = tierWith(INPUTS, diffOf(path, '+  "x": "a neutral row",'), checkoutSource).tier;
+        if (tier !== "high") problems.push(`${path} names ${dataPath} and rates ${tier}: add it to REDACTION_INPUTS`);
+      }
+    }
+    expect(readers).toContain("src/evidence-source-text.test.ts");
+    expect(problems).toEqual([]);
   });
 
   it("still names the audited spawn policy by path, whatever redaction text its JSON holds", () => {
