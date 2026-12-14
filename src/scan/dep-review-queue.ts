@@ -719,8 +719,8 @@ const tarballSpecifier = (specifier: unknown): boolean => typeof specifier === "
 // value, a block scalar, beside a second spelling of `version`) would prove a copy direct that Yarn resolves elsewhere.
 // A line outside the whitelist, a duplicated field, a second `version`, a top-level line that is not a key line, a tab, a
 // control character or a BOM past the start gives NO lookup at all, which is main's wording for every package: a line
-// this pass cannot read could also make Yarn refuse the file or swallow the entries after it, so marking only the one
-// entry would be unsound. The scan context puts no size limit on an admitted file, so the bound below is this pass's own
+// this pass does not recognise could also make Yarn refuse the file or swallow the entries after it, so marking only the
+// one entry would be unsound. The scan context puts no size limit on an admitted file, so the bound below is this pass's own
 // (MEASURED: a 2 MB lockfile parses in tens of milliseconds, so 8 MB leaves a wide margin and no real lockfile comes near it).
 const YARN_LOCK_MAX_BYTES = 8 * 1024 * 1024;
 const YARN_VERSION = /^[0-9A-Za-z.+-]+$/;
