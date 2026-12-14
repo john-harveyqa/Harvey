@@ -713,39 +713,167 @@ const plainSpecifier = (specifier: unknown): boolean => typeof specifier === "st
 const tarballSpecifier = (specifier: unknown): boolean => typeof specifier === "string" && /^https?:\/\/\S+$/.test(specifier);
 
 // GitLab #2892: a yarn lockfile read once into descriptor -> the version its single entry resolves to, with `null` for a
-// descriptor that is ambiguous (repeated across entries, or on an entry with two version lines). One linear pass over
-// the lines for both revisions: nothing is rescanned per descriptor or per version line. A lockfile over the bound below,
-// another revision, or a line this does not recognise gives no entry, which is main's wording. The scan context puts no
-// size limit on an admitted file, so the bound is this pass's own (MEASURED on this code: a 2 MB classic lockfile parses
-// in tens of milliseconds, so 8 MB leaves a wide margin and no real lockfile comes near it).
+// descriptor that is ambiguous (listed twice, on one entry or on two). One linear pass over the lines for both revisions,
+// and it ACCEPTS a lockfile shape instead of skipping what it does not know: every line of the file must be one of the
+// plain forms Yarn itself writes, because a version line read from a place Yarn would not read it (inside a multi-line
+// value, a block scalar, beside a second spelling of `version`) would prove a copy direct that Yarn resolves elsewhere.
+// A line outside the whitelist, a duplicated field, a second `version`, a top-level line that is not a key line, a tab, a
+// control character or a BOM past the start gives NO lookup at all, which is main's wording for every package: a line
+// this pass cannot read could also make Yarn refuse the file or swallow the entries after it, so marking only the one
+// entry would be unsound. The scan context puts no size limit on an admitted file, so the bound below is this pass's own
+// (MEASURED: a 2 MB lockfile parses in tens of milliseconds, so 8 MB leaves a wide margin and no real lockfile comes near it).
 const YARN_LOCK_MAX_BYTES = 8 * 1024 * 1024;
 const YARN_VERSION = /^[0-9A-Za-z.+-]+$/;
-function yarnLookup(text: string): { npmPrefix: string; versions: Map<string, string | null> } | undefined {
-  if (text.length > YARN_LOCK_MAX_BYTES) return undefined;
-  const classic = /^# yarn lockfile v1$/m.test(text);
-  if (!classic && !/^__metadata:/m.test(text)) return undefined;
+const YARN_FIELD = /^[A-Za-z]+$/;
+const YARN_PLAIN_START = /^[^\s"'#&*|>{}[\]!%@`?,-]/;
+const YARN_PLAIN_BAD = /[#"']|: |:$/;
+const YARN_PLAIN_KEY = /^[^\s"'#&*|>{}[\]!%@`?,:-][^\s"'#:]*$/;
+const YARN_FIELDS = {
+  classic: { scalars: new Set(["version", "uid", "resolved", "integrity"]), maps: new Set(["dependencies", "optionalDependencies"]), meta: new Set<string>() },
+  berry: { scalars: new Set(["version", "resolution", "checksum", "languageName", "linkType", "conditions"]), maps: new Set(["dependencies", "optionalDependencies", "peerDependencies", "peerDependenciesMeta", "dependenciesMeta", "bin"]), meta: new Set(["peerDependenciesMeta", "dependenciesMeta"]) },
+  metadata: { scalars: new Set(["version", "cacheKey", "checksumBehavior"]), maps: new Set<string>(), meta: new Set<string>() },
+};
+
+// One closed one-line scalar: double-quoted with no escape and no inner quote, or plain with no `#`, quote, `: ` or leading indicator.
+function yarnScalar(value: string): string | undefined {
+  if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+    const inner = value.slice(1, -1);
+    return inner.includes('"') || inner.includes("\\") ? undefined : inner;
+  }
+  return YARN_PLAIN_START.test(value) && !YARN_PLAIN_BAD.test(value) ? value : undefined;
+}
+
+// `key<sep>value` as Yarn writes a row: a plain or simply double-quoted key, then `: value` (berry; the value may be empty
+// for a map header) or one space and a value (classic).
+function yarnRow(text: string, berry: boolean): { key: string; quotedKey: boolean; value: string | undefined } | undefined {
+  let key: string;
+  let after: string;
+  const quotedKey = text.startsWith('"');
+  if (quotedKey) {
+    const close = text.indexOf('"', 1);
+    if (close < 0) return undefined;
+    key = text.slice(1, close);
+    if (key.includes("\\")) return undefined;
+    after = text.slice(close + 1);
+  } else {
+    const end = text.indexOf(berry ? ":" : " ");
+    if (end < 0) return undefined;
+    key = text.slice(0, end);
+    if (!YARN_PLAIN_KEY.test(key)) return undefined;
+    after = text.slice(end);
+  }
+  if (berry) {
+    if (!after.startsWith(":")) return undefined;
+    const rest = after.slice(1);
+    if (rest === "") return { key, quotedKey, value: undefined };
+    const value = rest.startsWith(" ") ? yarnScalar(rest.slice(1)) : undefined;
+    return value === undefined ? undefined : { key, quotedKey, value };
+  }
+  const value = after.startsWith(" ") ? yarnScalar(after.slice(1)) : undefined;
+  return value === undefined ? undefined : { key, quotedKey, value };
+}
+
+// A line of plain printable text only: no tab or other control character, no BOM, no trailing blank.
+function yarnPlainLine(line: string): boolean {
+  for (let at = 0; at < line.length; at += 1) {
+    const code = line.charCodeAt(at);
+    if (code < 0x20 || code === 0x7f || code === 0xfeff) return false;
+  }
+  return line === line.trimEnd();
+}
+
+// The descriptors of a key line, an empty list for berry's `__metadata:`, or undefined when it is not a key line Yarn writes.
+function yarnKeyLine(line: string, berry: boolean): string[] | undefined {
+  if (!line.endsWith(":") || line.length < 3) return undefined;
+  const body = line.slice(0, -1);
+  let pieces: string[];
+  if (berry) {
+    if (body === "__metadata") return [];
+    if (!body.startsWith('"') || !body.endsWith('"') || body.length < 3) return undefined;
+    const inner = body.slice(1, -1);
+    if (inner.includes('"') || inner.includes("\\")) return undefined;
+    pieces = inner.split(", ");
+  } else {
+    pieces = body.split(", ").map((piece) => (piece.length >= 2 && piece.startsWith('"') && piece.endsWith('"') ? piece.slice(1, -1) : piece));
+    if (pieces.some((piece) => piece.includes('"') || piece.includes("\\") || piece.includes(":") || piece.includes(" "))) return undefined;
+  }
+  return pieces.every((piece) => piece.indexOf("@", 1) > 0 && piece === piece.trim() && !piece.includes(",")) ? pieces : undefined;
+}
+
+function yarnLookup(source: string): { npmPrefix: string; versions: Map<string, string | null> } | undefined {
+  if (source.length > YARN_LOCK_MAX_BYTES) return undefined;
+  const text = source.startsWith("﻿") ? source.slice(1) : source;
+  const lines = text.split(/\r?\n/);
+  if (lines[lines.length - 1] === "") lines.pop();
+  const classic = lines.includes("# yarn lockfile v1");
+  const berry = lines.includes("__metadata:");
+  if (classic === berry) return undefined;
   const lookup = new Map<string, string | null>();
-  let keys: string[] = [];
+  let descriptors: string[] | undefined;
+  let kind: "metadata" | "classic" | "berry" = classic ? "classic" : "berry";
+  let seen = new Set<string>();
   let version: string | undefined;
-  let twice = false;
+  let map: string | undefined;
+  let deepOpen = false;
+  let metadataSeen = false;
   const flush = (): void => {
-    if (version !== undefined) for (const key of keys) lookup.set(key, lookup.has(key) || twice ? null : version);
-    keys = []; version = undefined; twice = false;
+    if (descriptors && version !== undefined) for (const descriptor of descriptors) lookup.set(descriptor, lookup.has(descriptor) ? null : version);
+    descriptors = undefined; version = undefined; seen = new Set(); map = undefined; deepOpen = false;
   };
-  for (const line of text.split(/\r?\n/)) {
-    if (line === "" || line.startsWith("#")) continue;
-    if (!line.startsWith(" ")) {
+  for (const line of lines) {
+    if (!yarnPlainLine(line)) return undefined;
+    if (line === "") continue;
+    const indent = line.length - line.trimStart().length;
+    if (line.charAt(indent) === "#") continue;
+    if (indent === 0) {
       flush();
-      if (!line.endsWith(":") || line === "__metadata:") continue;
-      const header = line.slice(0, -1);
-      keys = classic ? header.split(",").map((key) => key.trim().replace(/^"(.*)"$/, "$1"))
-        : /^".*"$/.test(header) ? header.slice(1, -1).split(",").map((key) => key.trim()) : [];
+      const keys = yarnKeyLine(line, berry);
+      if (!keys) return undefined;
+      if (keys.length === 0) {
+        if (metadataSeen) return undefined;
+        metadataSeen = true;
+        kind = "metadata";
+      } else kind = classic ? "classic" : "berry";
+      descriptors = keys;
       continue;
     }
-    const own = (classic ? /^ {2}version "([^"]+)"$/ : /^ {2}version: "?([^"\s]+)"?$/).exec(line)?.[1];
-    if (own === undefined) continue;
-    if (version !== undefined || !YARN_VERSION.test(own)) twice = true;
-    else version = own;
+    if (descriptors === undefined) return undefined;
+    const allowed = YARN_FIELDS[kind];
+    if (indent === 2) {
+      map = undefined; deepOpen = false;
+      if (classic && line.endsWith(":") && !line.slice(2).includes(" ")) {
+        const field = line.slice(2, -1);
+        if (!allowed.maps.has(field) || seen.has(field)) return undefined;
+        seen.add(field); map = field;
+        continue;
+      }
+      const row = yarnRow(line.slice(2), berry);
+      if (!row || row.quotedKey || !YARN_FIELD.test(row.key) || seen.has(row.key)) return undefined;
+      seen.add(row.key);
+      if (row.value === undefined) {
+        if (!allowed.maps.has(row.key)) return undefined;
+        map = row.key;
+        continue;
+      }
+      if (!allowed.scalars.has(row.key)) return undefined;
+      if (row.key === "version") {
+        // Classic writes the version double-quoted; berry writes it plain or double-quoted.
+        if (classic && !line.startsWith('  version "')) return undefined;
+        if (!YARN_VERSION.test(row.value)) return undefined;
+        version = row.value;
+      }
+      continue;
+    }
+    // A deeper row belongs to the map field above it and is a plain `key: value` row, or in the Meta maps one more level.
+    if (map === undefined || (indent !== 4 && indent !== 6)) return undefined;
+    if (indent === 6 && !deepOpen) return undefined;
+    const row = yarnRow(line.slice(indent), berry);
+    if (!row) return undefined;
+    if (indent === 4) deepOpen = false;
+    if (row.value === undefined) {
+      if (indent !== 4 || !allowed.meta.has(map)) return undefined;
+      deepOpen = true;
+    }
   }
   flush();
   return { npmPrefix: classic ? "" : "npm:", versions: lookup };

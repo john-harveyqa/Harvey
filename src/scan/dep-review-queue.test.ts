@@ -972,6 +972,62 @@ describe("#2870: declared-directly versus lockfile-only packages in the review q
       { what: "npm lockfile, a non-http URL specifier", spec: "ftp://example.com/ws.tgz", lockFile: "package-lock.json", npm: npmWith({ version: "7.4.5", resolved: "ftp://example.com/ws.tgz" }, { ws: "ftp://example.com/ws.tgz" }), direct: false },
     ];
 
+    // Defect review 107-R2-1: a version line Yarn would not read as the entry's own must not prove a copy direct. Each
+    // body below declares ws@^7.4.0, has a sibling entry "ws@npm:7.4.5" (the copy another package pulls in, which is the
+    // row's ws@7.4.5), and must read exactly as main did. The file is accepted by whitelist: one line outside the plain
+    // forms Yarn writes gives no proof for any package, since Yarn could refuse the file or read the lines after it otherwise.
+    const SIBLING = berryEntry("ws@npm:7.4.5", "7.4.5");
+    const berryBody = (extra: string, own = "  version: 7.4.5\n"): string => berry(`"ws@npm:^7.4.0":\n${own}${extra}\n`, SIBLING);
+    const hardened: Shape[] = [
+      // The reviewer's 12 reproducing bodies.
+      { what: "berry: duplicate version key with extra spaces, last wins", spec: "^7.4.0", lockFile: "yarn.lock", lock: berryBody("  version:  7.4.6"), direct: false },
+      { what: "berry: duplicate version key with a quoted key", spec: "^7.4.0", lockFile: "yarn.lock", lock: berryBody('  "version": 7.4.6'), direct: false },
+      { what: "berry: duplicate version key with a space before the colon", spec: "^7.4.0", lockFile: "yarn.lock", lock: berryBody("  version : 7.4.6"), direct: false },
+      { what: "berry: a multi-line quoted value whose continuation looks like a version", spec: "^7.4.0", lockFile: "yarn.lock", lock: berry(`"ws@npm:^7.4.0":\n  resolution: "ws@npm:7.4.6\n  version: 7.4.5"\n`, SIBLING), direct: false },
+      { what: "berry: the same with a preceding non-canonical version line", spec: "^7.4.0", lockFile: "yarn.lock", lock: berry(`"ws@npm:^7.4.0":\n  version:  7.4.6\n  resolution: "ws@npm:7.4.6\n  version: 7.4.5"\n`, SIBLING), direct: false },
+      { what: "berry: the descriptor in two entries, the later one's version spelled with a comment", spec: "^7.4.0", lockFile: "yarn.lock", lock: berry('"ws@npm:^7.4.0, ws@npm:7.4.5":\n  version: 7.4.5\n', '"ws@npm:^7.0.0, ws@npm:^7.4.0":\n  version: 7.4.6 # c\n'), direct: false },
+      { what: "berry: a repeated identical key whose second copy is non-canonical", spec: "^7.4.0", lockFile: "yarn.lock", lock: berry(`"ws@npm:^7.4.0":\n  version: 7.4.5\n`, `"ws@npm:^7.4.0":\n  version: 7.4.6 # c\n`, SIBLING), direct: false },
+      { what: "berry: an unterminated quote on the version line", spec: "^7.4.0", lockFile: "yarn.lock", lock: berry(`"ws@npm:^7.4.0":\n  version: "7.4.5\n`, SIBLING), direct: false },
+      { what: "berry: an unclosed flow map in another entry", spec: "^7.4.0", lockFile: "yarn.lock", lock: berry(berryEntry("ws@npm:^7.4.0", "7.4.5"), SIBLING, '"other@npm:1.0.0":\n  version: 1.0.0\n  dependencies: {a: 1\n'), direct: false },
+      { what: "classic: a quoted second version key", spec: "^7.4.0", lockFile: "yarn.lock", lock: yarnV1('"ws@^7.4.0":\n  version "7.4.5"\n  "version" "7.4.6"\n', v1Entry("ws@7.4.5", "7.4.5")), direct: false },
+      { what: "classic: a second version line with two spaces", spec: "^7.4.0", lockFile: "yarn.lock", lock: yarnV1('"ws@^7.4.0":\n  version "7.4.5"\n  version  "7.4.6"\n', v1Entry("ws@7.4.5", "7.4.5")), direct: false },
+      { what: "classic: a second unquoted version line", spec: "^7.4.0", lockFile: "yarn.lock", lock: yarnV1('"ws@^7.4.0":\n  version "7.4.5"\n  version 7.4.6\n', v1Entry("ws@7.4.5", "7.4.5")), direct: false },
+      // One row per whitelist rule.
+      { what: "berry whitelist: tab indentation", spec: "^7.4.0", lockFile: "yarn.lock", lock: berryBody("\tlinkType: hard"), direct: false },
+      { what: "berry whitelist: a quote that does not close on its line", spec: "^7.4.0", lockFile: "yarn.lock", lock: berryBody('  resolution: "ws@npm:7.4.5'), direct: false },
+      { what: "berry whitelist: a block scalar", spec: "^7.4.0", lockFile: "yarn.lock", lock: berryBody("  checksum: |\n    abc"), direct: false },
+      { what: "berry whitelist: a folded block scalar", spec: "^7.4.0", lockFile: "yarn.lock", lock: berryBody("  checksum: >\n    abc"), direct: false },
+      { what: "berry whitelist: an anchor", spec: "^7.4.0", lockFile: "yarn.lock", lock: berryBody("  languageName: &a node"), direct: false },
+      { what: "berry whitelist: an alias", spec: "^7.4.0", lockFile: "yarn.lock", lock: berryBody("  linkType: *a"), direct: false },
+      { what: "berry whitelist: a flow mapping", spec: "^7.4.0", lockFile: "yarn.lock", lock: berryBody("  dependencies: {a: 1}"), direct: false },
+      { what: "berry whitelist: a flow sequence", spec: "^7.4.0", lockFile: "yarn.lock", lock: berryBody("  checksum: [a]"), direct: false },
+      { what: "berry whitelist: a complex key", spec: "^7.4.0", lockFile: "yarn.lock", lock: berryBody("  ? linkType"), direct: false },
+      { what: "berry whitelist: a duplicated field", spec: "^7.4.0", lockFile: "yarn.lock", lock: berryBody("  linkType: hard\n  linkType: hard"), direct: false },
+      { what: "berry whitelist: a line at an unexpected indent", spec: "^7.4.0", lockFile: "yarn.lock", lock: berryBody("   linkType: hard"), direct: false },
+      { what: "berry whitelist: a trailing comment", spec: "^7.4.0", lockFile: "yarn.lock", lock: berryBody("  linkType: hard # c"), direct: false },
+      { what: "berry whitelist: a BOM inside the file", spec: "^7.4.0", lockFile: "yarn.lock", lock: berryBody("  linkType: \ufeffhard"), direct: false },
+      { what: "berry whitelist: a field Yarn does not write", spec: "^7.4.0", lockFile: "yarn.lock", lock: berryBody("  mystery: x"), direct: false },
+      { what: "berry whitelist: a scalar's continuation line at a deeper indent", spec: "^7.4.0", lockFile: "yarn.lock", lock: berryBody("  languageName: node\n    more"), direct: false },
+      { what: "berry whitelist: trailing whitespace", spec: "^7.4.0", lockFile: "yarn.lock", lock: berryBody("  linkType: hard "), direct: false },
+      { what: "berry whitelist: a top-level line that is not a key line", spec: "^7.4.0", lockFile: "yarn.lock", lock: berryBody("").replace("\n\n", "\nstray: 1\n\n"), direct: false },
+      { what: "berry whitelist: a version line only at a deeper indent", spec: "^7.4.0", lockFile: "yarn.lock", lock: berryBody("  languageName: node", "  dependencies:\n    version: 7.4.5\n"), direct: false },
+      { what: "berry whitelist: a bad line in the metadata block", spec: "^7.4.0", lockFile: "yarn.lock", lock: berryBody("").replace("cacheKey: 10c0", 'cacheKey: "10c0'), direct: false },
+      { what: "berry: the descriptor on two clean entries is ambiguous", spec: "^7.4.0", lockFile: "yarn.lock", lock: berry(`"ws@npm:^7.4.0":\n  version: 7.4.5\n`, `"ws@npm:^7.4.0, ws@npm:^7.0.0":\n  version: 7.4.5\n`, SIBLING), direct: false },
+      { what: "berry: the descriptor listed twice on one entry is ambiguous", spec: "^7.4.0", lockFile: "yarn.lock", lock: berry(`"ws@npm:^7.4.0, ws@npm:^7.4.0":\n  version: 7.4.5\n`, SIBLING), direct: false },
+      { what: "classic whitelist: tab indentation", spec: "^7.4.0", lockFile: "yarn.lock", lock: yarnV1('"ws@^7.4.0":\n  version "7.4.5"\n\tuid x\n', v1Entry("ws@7.4.5", "7.4.5")), direct: false },
+      { what: "classic whitelist: a trailing comment", spec: "^7.4.0", lockFile: "yarn.lock", lock: yarnV1('"ws@^7.4.0":\n  version "7.4.5"\n  integrity sha512-abc # c\n', v1Entry("ws@7.4.5", "7.4.5")), direct: false },
+      { what: "classic whitelist: a quote that does not close on its line", spec: "^7.4.0", lockFile: "yarn.lock", lock: yarnV1('"ws@^7.4.0":\n  version "7.4.5"\n  resolved "https://x\n', v1Entry("ws@7.4.5", "7.4.5")), direct: false },
+      { what: "classic whitelist: a duplicated field", spec: "^7.4.0", lockFile: "yarn.lock", lock: yarnV1('"ws@^7.4.0":\n  version "7.4.5"\n  uid a\n  uid b\n', v1Entry("ws@7.4.5", "7.4.5")), direct: false },
+      { what: "classic whitelist: a line at an unexpected indent", spec: "^7.4.0", lockFile: "yarn.lock", lock: yarnV1('"ws@^7.4.0":\n  version "7.4.5"\n   uid a\n', v1Entry("ws@7.4.5", "7.4.5")), direct: false },
+      { what: "classic whitelist: a field Yarn does not write", spec: "^7.4.0", lockFile: "yarn.lock", lock: yarnV1('"ws@^7.4.0":\n  version "7.4.5"\n  mystery x\n', v1Entry("ws@7.4.5", "7.4.5")), direct: false },
+      { what: "classic whitelist: a top-level line that is not a key line", spec: "^7.4.0", lockFile: "yarn.lock", lock: yarnV1('"ws@^7.4.0":\n  version "7.4.5"\nstray\n', v1Entry("ws@7.4.5", "7.4.5")), direct: false },
+      { what: "classic: the descriptor on two clean entries is ambiguous", spec: "^7.4.0", lockFile: "yarn.lock", lock: yarnV1('"ws@^7.4.0":\n  version "7.4.5"\n', '"ws@^7.4.0", "ws@^7.0.0":\n  version "7.4.5"\n', v1Entry("ws@7.4.5", "7.4.5")), direct: false },
+      // Every whitelisted form together stays proven (Yarn writes each of these).
+      { what: "berry: every whitelisted line form (comments, blanks, CRLF-free maps, meta maps, a BOM at the start)", spec: "^7.4.0", lockFile: "yarn.lock", lock: `\ufeff${berry(`# note\n"ws@npm:^7.4.0, ws@npm:^7.0.0":\n  version: "7.4.5"\n  resolution: "ws@npm:7.4.5"\n  dependencies:\n    "@a/b": "npm:^1.0.0"\n    c: ^2.0.0\n  peerDependencies:\n    d: "*"\n  peerDependenciesMeta:\n    d:\n      optional: true\n  bin:\n    ws: bin/ws.js\n  checksum: 10c0/abc==\n  conditions: os=linux\n  languageName: node\n  linkType: hard\n\n`, SIBLING)}`, direct: true },
+      { what: "classic: every whitelisted line form (comments, uid, integrity, both maps)", spec: "^7.4.0", lockFile: "yarn.lock", lock: yarnV1('# note\n"@a/b@^1.0.0", ws@^7.4.0:\n  version "7.4.5"\n  uid abc\n  resolved "https://r/ws-7.4.5.tgz#abc"\n  integrity sha512-abc==\n  dependencies:\n    "@a/b" "^1.0.0"\n    c ^2.0.0\n  optionalDependencies:\n    d "^1.0.0"\n', v1Entry("ws@7.4.5", "7.4.5")), direct: true },
+    ];
+    shapes.push(...hardened);
+
     for (const shape of shapes) {
       it(`${shape.what}: ${shape.direct ? "declared directly" : "main's wording"}, in both row orders beside a lockfile-only copy`, async () => {
         for (const order of bothOrders(["ws", "fast-uri"])) {
