@@ -193,15 +193,42 @@ function nameShaped(stem: string, archive: boolean): boolean {
 
 // A fragment is a branch or tag name, and a branch name is written as `topic/camelCaseWords` (GitLab#2789). The part before the first slash is judged as main judges a name. A part after a slash is a name of its own: a word of it may be in camel case only when it is built of words (humps of a capital and a lower case run of three or more letters, or a short word such as Of), which a random token is not. Never used for a path segment or a host label, whose rule stays as it was.
 const HUMPED = /^(?:[a-z]{2,}|[A-Z][a-z]{1,})(?:(?:[A-Z][a-z]{2,}|(?:Of|To|In|On|As|Or|By|At|Is|It)(?![a-z])){1,4})[A-Z]?\d{0,4}$/;
+// GitLab#2843: a word of a branch name after a slash that is built of components a random token almost never is made of. Each
+// component is a hump (a capital and a lower case run of three or more letters, or a short word such as Of), an acronym from a fixed list
+// (OAuth, JSON, SSO, QL in GraphQL), a fixed token (iOS, IPv6, a11y, v2) or a number of up
+// to three digits. The first component is a lower case run of two or more letters or a hump. At most eight components, 48 characters
+// and four digits; every run is bounded, so the rule stays linear.
+const HUMP = String.raw`(?:[A-Z][a-z]{2,23}|(?:Of|To|In|On|As|Or|By|At|Is|It)(?![a-z]))`;
+const FIXED_WORD = String.raw`(?:iOS|IPv[46]|a11y|i18n|l10n|2FA|[vV]\d{1,2})`;
+const ACRONYM = String.raw`(?:JSON|HTTPS?|API|SSO|OAuth|CICD|CI|CD|UI|UX|URL|SQL|XML|HTML|CSS|JWT|SDK|CLI|MFA|TLS|SSL|DNS|AWS|GCP|OS|ID|IO|PR|DB|JS|TS|QA|QL|UTF8)(?![a-z])`;
+const COMPONENT = String.raw`(?:${HUMP}|${ACRONYM}|${FIXED_WORD}|\d{1,3})`;
+const COMPOSED_WORD = new RegExp(String.raw`^(?:[a-z]{2,24}|[A-Z][a-z]{2,23}|${FIXED_WORD})${COMPONENT}{1,7}$`);
+function composedWord(token: string): boolean {
+  // A capital after the first letter: a lower case word and a number alone is no hump (it is how a short hex group reads).
+  return token.length <= 48 && (token.match(/\d/g)?.length ?? 0) <= 4 && /[A-Z]/.test(token.slice(1)) && COMPOSED_WORD.test(token);
+}
+
+// GitLab#2843: a composed word is accepted only when every word of the stem is provably ordinary; anything else in the stem leaves main's answer for the whole fragment (main did not take the composed word for a name). Ordinary is a word of letters only (lower case, or a capital and lower case; never one made only of the letters a to f, which is how a hex value reads), a plain number of up to three digits (one in the stem), a version token such as v2, or a word that is itself built of humps.
+function ordinaryStem(stem: string): boolean {
+  let numbers = 0;
+  return stem.split(/[-_.+~@/]/).filter((token) => token !== "").every((token) => {
+    if (/^\d{1,3}$/.test(token)) return ++numbers <= 1;
+    if (/^[vV]\d{1,3}$/.test(token)) return true;
+    if (/^(?:[a-z]{1,24}|[A-Z][a-z]{1,23})$/.test(token)) return !/^[a-f]+$/i.test(token);
+    return (camelName(token) && HUMPED.test(token)) || composedWord(token);
+  });
+}
+
 function nameShapedByPart(stem: string, archive: boolean): boolean {
   if (!/^[A-Za-z0-9._+~@/-]+$/.test(stem) || groupedKey(stem)) return false;
   // A stem of one word, whatever its slashes, is left to the whole-name rule.
   if (stem.split(/[-_.+~@/]/).filter((token) => token !== "").length < 2) return false;
+  let ordinary: boolean | undefined;
   return stem.split("/").every((part, index) => {
     if (part === "") return true;
     if (index === 0) return nameShaped(part, archive);
     const tokens = part.split(/[-_.+~@]/).filter((token) => token !== "");
-    const humped = (token: string): boolean => camelName(token) && HUMPED.test(token);
+    const humped = (token: string): boolean => (camelName(token) && HUMPED.test(token)) || (composedWord(token) && (ordinary ??= ordinaryStem(stem)));
     // Each word is judged, never the part with its separators: a separator at either end of a part is no part of the word.
     return tokens.every((token) => /^[0-9a-f]{7,64}$/i.test(token) || isNameWord(token) || humped(token));
   });
@@ -216,6 +243,34 @@ function camelName(word: string): boolean {
 }
 
 type SegmentVerdict = "print" | "mask" | "short";
+
+// GitLab#2844: a value the shared redactor takes for a vendor key (an AWS access-key id, a fixed-prefix token) is never printed, whatever its shape as a name.
+// GitLab#2844: a match counts only where a key may start, the redactor's own start rule: at the start of the part or after a character that is no letter or digit. A key after a hyphen, underscore, dot or slash is hidden; one glued onto a letter or digit prints, as on main. Several of the redactor's older patterns have no left boundary and would otherwise take the end of `task`, `disk` or `inbox-app` for the start of a key.
+function vendorKeyStarts(part: string): boolean {
+  let text = part;
+  // Each pass moves past a match that began inside a word; a part that holds more of them than this is hidden.
+  for (let pass = 0; pass < 8; pass++) {
+    const redacted = redactSecrets(text);
+    if (redacted === text) return false;
+    let at = 0;
+    while (text[at] === redacted[at]) at++;
+    if (at === 0 || !/[A-Za-z0-9]/.test(text[at - 1]!)) return true;
+    text = `${"a".repeat(at + 1)}${text.slice(at + 1)}`;
+  }
+  return true;
+}
+
+// The redactor's shortest fixed-prefix match is 15 characters (a five-character prefix and ten more: the chat bot and app tokens), read from its patterns in src/secret-redact.ts, so a shorter part is no key.
+const MIN_KEY_CHARS = 15;
+
+// Judged per part between separators. Where main judges the part itself (a last segment, a fragment, a host label) a part over MAX_NAME_CHARS is hidden whole already, so only 16 to MAX_NAME_CHARS characters are looked at, and the cost does not grow with a nested fragment. A middle segment of a path is never judged by main, so there (`anyLength`) a long part is looked at too, and a part of more than 4096 characters is hidden whole.
+function vendorKeyShaped(text: string, anyLength = false): boolean {
+  return text.split(/[/#?&=|\s]/).some((part) => {
+    if (part.length < MIN_KEY_CHARS) return false;
+    if (part.length <= MAX_NAME_CHARS) return vendorKeyStarts(part);
+    return anyLength && (part.length > 4096 || vendorKeyStarts(part));
+  });
+}
 
 // Main's rule (GitLab#2708, #2709), kept whole: is the part hidden? `local` is a path on the client's own disk (`file:`, `link:`): an archive named by its commit there is a vendored copy, not a credential.
 function mainSegmentTokenLike(part: string, previous: string, local = false, fragment = false): boolean {
@@ -243,7 +298,7 @@ function segmentVerdict(part: string, previous: string, local = false): SegmentV
   const extension = ARCHIVE_EXTENSION.exec(text)?.[0] ?? "";
   const stem = text.slice(0, text.length - extension.length);
   if (SHORT_HEX.test(stem)) return "print";
-  if (mainSegmentTokenLike(part, previous, local)) return "mask";
+  if (mainSegmentTokenLike(part, previous, local) || vendorKeyShaped(text)) return "mask";
   const archive = extension !== "" && extension.toLowerCase() !== ".git";
   const hex = /^[0-9a-f]{13,64}$/i.test(text) ? text : archive && /^[0-9a-f]{13,64}$/i.test(stem) ? stem : "";
   if (hex === "" || local) return "print";
@@ -255,7 +310,7 @@ function segmentVerdict(part: string, previous: string, local = false): SegmentV
 
 // A label is judged as it was written: a host name is written in lower case, so a label with a capital in it is not a name.
 function hostLabelTokenLike(label: string): boolean {
-  return label.length >= 20 && !(label.length <= 63 && label.split("-").every((word) => word === "" || /^(?:[a-z]{1,24}\d{0,12}|\d{1,12})$/.test(word)));
+  return (label.length >= 20 && !(label.length <= 63 && label.split("-").every((word) => word === "" || /^(?:[a-z]{1,24}\d{0,12}|\d{1,12})$/.test(word)))) || vendorKeyShaped(label);
 }
 
 /** GitLab #2807: whether the rule above would hide this part whole, as a path segment or as a host label. */
@@ -270,6 +325,8 @@ function maskLastSegment(path: string, local = false): string {
   if (last < 0) return path;
   let before = last - 1;
   while (before >= 0 && segments[before] === "") before--;
+  // A vendor-shaped key is hidden in any segment of the path, not only the last one that is judged.
+  for (let at = 0; at < last; at++) if (vendorKeyShaped(percentDecoded(segments[at]!), true)) segments[at] = TOKEN_MASK;
   const verdict = segmentVerdict(segments[last]!, before >= 0 ? segments[before]! : "", local);
   const decoded = percentDecoded(segments[last]!);
   const extension = ARCHIVE_EXTENSION.exec(decoded)?.[0] ?? "";
@@ -292,6 +349,7 @@ function fragmentPiece(written: string, nested: boolean): string {
   const label = FRAGMENT_LABEL.exec(piece)?.[0] ?? "";
   const value = piece.slice(label.length);
   if (/^[0-9a-f]{13,}$/i.test(value)) return `${label}${shortHex(value)}`;
+  if (vendorKeyShaped(percentDecoded(value))) return `${label}${TOKEN_MASK}`;
   const tokenLike = value.split("||").some((range) => {
     const core = range.replace(/^[\^~<>=]+/, "");
     return /^[0-9a-f]{13,}$/i.test(core) ? true : !SHORT_HEX.test(core) && mainSegmentTokenLike(core, "", false, true);
