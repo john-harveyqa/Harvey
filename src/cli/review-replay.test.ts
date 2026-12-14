@@ -73,7 +73,7 @@ describe("review-replay --execute (the shipping spawn)", () => {
   let ghEntriesAtSpawn: string;
   beforeAll(async () => {
     mkdirSync(out, { mode: 0o755 });
-    r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", out, "--timeout-min", "1"]);
+    r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", out, "--timeout-min", "1", "--survivor-wait-ms", "300"]);
     env = Object.fromEntries(readFileSync(dump, "utf8").split("\n").filter((l) => l.includes("=")).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
     childArgs = readFileSync(argsFile, "utf8");
     glabEntriesAtSpawn = readFileSync(glabEntries, "utf8").trim();
@@ -155,7 +155,7 @@ describe("review-replay --execute (the shipping spawn)", () => {
 
   it("the score files the CLI builds carry no kept credential a reviewer's report quoted", async () => {
     const leakyOut = join(scratch, "out-leaky");
-    const r2 = await run(["--execute", "--case", "neg-1507-barrier-budget", "--out", leakyOut, "--timeout-min", "1"]);
+    const r2 = await run(["--execute", "--case", "neg-1507-barrier-budget", "--out", leakyOut, "--timeout-min", "1", "--survivor-wait-ms", "300"]);
     expect(r2.code).toBe(0);
     expect(r2.stdout).toContain("neg-1507-barrier-budget defect negative: FALSE-REPORT");
     for (const name of ["neg-1507-barrier-budget.score.json", "summary.json"]) {
@@ -229,7 +229,7 @@ for (let i = 0; i < 20000; i++) {
     chmodSync(join(strayBin, "claude"), 0o755);
     const failOut = join(stray, "out");
     mkdirSync(join(failOut, "neg-1560-eperm-cleanup.score.json"), { recursive: true });
-    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", failOut, "--timeout-min", "1"], strayBin);
+    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", failOut, "--timeout-min", "1", "--survivor-wait-ms", "300"], strayBin);
     expect(r.code).toBe(1);
     expect(r.stderr).toContain("review-replay --execute stopped by an error inside the case loop: EISDIR");
     expect(r.stderr).not.toContain("node:fs");
@@ -256,7 +256,7 @@ describe("review-replay --execute when a work directory is left behind (GitLab #
     writeFileSync(join(leftBin, "lsof"), `#!/bin/sh\nprintf 'p4242\\ncfakeholder\\nfcwd\\n'\n`);
     chmodSync(join(leftBin, "lsof"), 0o755);
     const leftOut = join(left, "out");
-    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", leftOut, "--timeout-min", "1"], leftBin);
+    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", leftOut, "--timeout-min", "1", "--survivor-wait-ms", "300"], leftBin);
     expect(r.stdout).toContain("neg-1560-eperm-cleanup defect negative: CLEAN");
     expect(readFileSync(join(leftOut, "neg-1560-eperm-cleanup.score.json"), "utf8")).toContain('"outcome": "clean"');
     expect(readFileSync(join(leftOut, "summary.json"), "utf8")).toContain("neg-1560-eperm-cleanup");
@@ -293,7 +293,7 @@ describe("review-replay --execute when a reviewer's descendant is in another pro
     writeFileSync(join(detBin, "claude"), `#!/bin/sh\n"${process.execPath}" -e 'const { spawn } = require("node:child_process"); spawn(process.execPath, [process.argv[1]], { detached: true, stdio: "ignore" }).unref()' "${sleeper}"\nwhile [ ! -s "${pidFile}" ]; do sleep 0.05; done\ncat "${answer}"\n`);
     chmodSync(join(detBin, "claude"), 0o755);
     if (lsofScript !== undefined) { writeFileSync(join(detBin, "lsof"), lsofScript); chmodSync(join(detBin, "lsof"), 0o755); }
-    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", join(dir, `out-${name}`), "--timeout-min", "1"], detBin);
+    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", join(dir, `out-${name}`), "--timeout-min", "1", "--survivor-wait-ms", "300"], detBin);
     return { r, pid: Number(readFileSync(pidFile, "utf8")) };
   };
 
@@ -336,7 +336,7 @@ describe("review-replay --execute when a reviewer leaves a fork loop in its own 
     chmodSync(join(fBin, "claude"), 0o755);
     writeFileSync(join(fBin, "lsof"), "#!/bin/sh\nexit 1\n");
     chmodSync(join(fBin, "lsof"), 0o755);
-    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", join(dir, "out"), "--timeout-min", "1"], fBin);
+    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", join(dir, "out"), "--timeout-min", "1", "--survivor-wait-ms", "300"], fBin);
     const pgid = Number(readFileSync(pgidFile, "utf8"));
     expect(r.stderr).not.toContain("still had members");
     let alive: string | undefined;
@@ -358,7 +358,7 @@ describe("review-replay --execute survivor check wording (GitLab#2850)", () => {
     chmodSync(join(wBin, "claude"), 0o755);
     writeFileSync(join(wBin, "lsof"), `#!/bin/sh\nprintf 'p4242\\ng%s\\ncfake\\nfcwd\\n' "$(cat "${pgidFile}")"\n`);
     chmodSync(join(wBin, "lsof"), 0o755);
-    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", join(dir, "out-group"), "--timeout-min", "1"], wBin);
+    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", join(dir, "out-group"), "--timeout-min", "1", "--survivor-wait-ms", "300"], wBin);
     expect(r.stderr).toContain("pid 4242 (fake, working directory) still hold");
     expect(r.stderr).toContain("in the reviewer's own process group");
     expect(r.stderr).not.toContain("not in the reviewer's process group");
@@ -372,7 +372,7 @@ describe("review-replay --execute survivor check wording (GitLab#2850)", () => {
     chmodSync(join(wBin, "claude"), 0o755);
     writeFileSync(join(wBin, "lsof"), "#!/bin/sh\necho 'lsof: boom' >&2\nexit 1\n");
     chmodSync(join(wBin, "lsof"), 0o755);
-    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", join(dir, "out-unavailable"), "--timeout-min", "1"], wBin);
+    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", join(dir, "out-unavailable"), "--timeout-min", "1", "--survivor-wait-ms", "300"], wBin);
     expect(r.stderr).toContain("survivor check not run: lsof could not look: lsof: boom");
     expect(r.stderr).toContain("survivor check not run for 1 case(s)");
     expect(r.code).toBe(0);
@@ -398,7 +398,7 @@ describe("review-replay --execute when the reviewer's process group still has me
     chmodSync(join(zBin, "claude"), 0o755);
     writeFileSync(join(zBin, "lsof"), "#!/bin/sh\nexit 1\n");
     chmodSync(join(zBin, "lsof"), 0o755);
-    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", join(dir, "out"), "--timeout-min", "1", "--group-wait-ms", "300"], zBin);
+    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", join(dir, "out"), "--timeout-min", "1", "--survivor-wait-ms", "300", "--group-wait-ms", "300"], zBin);
     expect(r.stdout).toContain("neg-1560-eperm-cleanup defect negative: CLEAN");
     // The per-case line itself (the end-of-run count line also says "still had members", so a bare substring would not prove it).
     expect(r.stderr).toMatch(/reviewer process group \d+ still had members 0\.3 s after SIGKILL/);
@@ -423,7 +423,7 @@ describe("review-replay --execute helper children's environment (GitLab#2850)", 
     chmodSync(join(hBin, "lsof"), 0o755);
     writeFileSync(join(hBin, "git"), `#!/bin/sh\nenv >> "${gitEnvFile}"\nexec "${realGit}" "$@"\n`);
     chmodSync(join(hBin, "git"), 0o755);
-    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", join(dir, "out"), "--timeout-min", "1"], hBin);
+    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", join(dir, "out"), "--timeout-min", "1", "--survivor-wait-ms", "300"], hBin);
     expect(r.code).toBe(0);
     for (const file of [lsofEnvFile, gitEnvFile]) {
       const names = readFileSync(file, "utf8").split("\n").filter((l) => l.includes("=")).map((l) => l.slice(0, l.indexOf("=")));
@@ -446,7 +446,7 @@ describe("review-replay --execute when a locked case directory is unlocked by a 
     mkdirSync(tBin, { recursive: true });
     writeFileSync(join(tBin, "claude"), `#!/bin/sh\ncase_dir=$(cd .. && pwd -P)\nif [ -s "${lockedFile}" ]; then chmod 755 "$(cat "${lockedFile}")"; else\n  mkdir "$case_dir/locked"; echo x > "$case_dir/locked/f"; chmod 555 "$case_dir/locked"; echo "$case_dir/locked" > "${lockedFile}"\nfi\ncat "${answer}"\n`);
     chmodSync(join(tBin, "claude"), 0o755);
-    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--case", "neg-1507-barrier-budget", "--out", join(dir, "out"), "--timeout-min", "1"], tBin);
+    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--case", "neg-1507-barrier-budget", "--out", join(dir, "out"), "--timeout-min", "1", "--survivor-wait-ms", "300"], tBin);
     expect(r.stderr.match(/could not remove /g)).toHaveLength(1);
     expect(r.stderr).not.toContain("left behind");
     expect(r.code).toBe(0);
@@ -476,7 +476,7 @@ describe("review-replay --execute when the temporary folder cannot be searched (
     mkdirSync(tmpRoot);
     writeFileSync(join(uBin, "claude"), `#!/bin/sh\npwd -P > "${checkoutFile}"\nchmod 000 "$(cd ../../.. && pwd -P)"\ncat "${answer}"\n`);
     chmodSync(join(uBin, "claude"), 0o755);
-    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", join(dir, "out"), "--timeout-min", "1"], uBin, { TMPDIR: tmpRoot });
+    const r = await run(["--execute", "--case", "neg-1560-eperm-cleanup", "--out", join(dir, "out"), "--timeout-min", "1", "--survivor-wait-ms", "300"], uBin, { TMPDIR: tmpRoot });
     expect(r.stdout).toContain("neg-1560-eperm-cleanup defect negative: CLEAN");
     expect(r.stderr).toMatch(/directories left behind \(not removed\): /);
     expect(r.code).toBe(1);

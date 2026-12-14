@@ -5,7 +5,7 @@ import "./sync-stdio.js";
 //   tools/harvey-tsx src/cli/review-replay.ts                      list the cases and their baseline
 //   tools/harvey-tsx src/cli/review-replay.ts --dry-run [--case id]   print each brief; runs nothing
 //   tools/harvey-tsx src/cli/review-replay.ts --execute --case id [--case id ...] [--out dir]
-//        [--timeout-min 30] [--max-budget-usd 15] [--group-wait-ms 10000] [--profiles .claude/agents | --profiles-ref origin/main]
+//        [--timeout-min 30] [--max-budget-usd 15] [--group-wait-ms 10000] [--survivor-wait-ms 60000] [--profiles .claude/agents | --profiles-ref origin/main]
 //   tools/harvey-tsx src/cli/review-replay.ts --rescore <out dir> [--case id]   re-score saved transcripts
 //   tools/harvey-tsx src/cli/review-replay.ts --escapes [--since ISO]  traced escapes with no case
 //
@@ -26,8 +26,10 @@ import "./sync-stdio.js";
 // Descendants (GitLab#2850): the reviewer's own process group is killed, and then killed again on every poll of a wait of up to
 // GROUP_WAIT_MS until the kernel says no member is left (one group kill races a fork: a member forked while it is delivered survives it).
 // A group that still has members when the bound is reached is a failure: it is named and the run exits 1. A process the reviewer started in
-// another group (anything detached) is not signalled: the run has no proof it started it, and a session- or tree-wide kill could reach a
-// re-used pid. It is detected instead: after each case, `lsof +D` names the calling user's processes whose working directory or open files
+// another group (anything detached) is not signalled (decision, GitLab#2893: left to exit): the run has no proof it started it, and a
+// session- or tree-wide kill could reach a re-used pid. A reviewer's shell, plugin server or scanner is often still exiting right after the
+// group kill, so it is detected, not killed: after each case, `lsof +D` is re-read every SURVIVOR_POLL_MS for up to SURVIVOR_WAIT_MS, and only
+// what still holds the directory at the end of that wait is named (a helper that exits by itself in time is not a survivor). `lsof +D` names the calling user's processes whose working directory or open files
 // are under the case directory (pid, command NAME and process group only: never a command line, which can carry a token), and the run exits
 // 1 naming them. Where lsof gives no answer (not installed, a timeout, an error) the case prints "survivor check not run: <reason>" and the
 // run ends with a line saying so; that does not change the exit status, because it is a disclosure that a check did not run, not a finding.
@@ -52,7 +54,7 @@ import { signalOwnedGroup, waitForGroupGone } from "../process-group-signal.js";
 import { redactConfiguredSecrets, redactJsonStrings, redactSecrets } from "../secret-redact.js";
 import { agentDefinition, asReviewer, briefFor, citations, escapesWithoutCase, extractVerdict, formatScores, gitlabReads, keptCredentialForms, parseCaseSet, REVIEWERS, replayEnv, runCost, scoreCase, type CaseScore, type ReplayCase } from "../review-replay.js";
 
-const FLAGS = ["--cases", "--profiles", "--profiles-ref", "--reviewer", "--case", "--dry-run", "--execute", "--escapes", "--rescore", "--since", "--out", "--timeout-min", "--max-budget-usd", "--group-wait-ms", "--json"] as const;
+const FLAGS = ["--cases", "--profiles", "--profiles-ref", "--reviewer", "--case", "--dry-run", "--execute", "--escapes", "--rescore", "--since", "--out", "--timeout-min", "--max-budget-usd", "--group-wait-ms", "--survivor-wait-ms", "--json"] as const;
 assertKnownFlags(FLAGS, process.argv.slice(2), { repeatable: ["--case"] });
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -126,9 +128,13 @@ const writeScore = (path: string, value: unknown): void => writeOwnerOnly(path, 
 
 /** How long a case waits for its reviewer's process group to be gone after the SIGKILL, before it says so and goes on. */
 const GROUP_WAIT_MS = number("--group-wait-ms", 10_000);
+/** How long after a case, in total, a holder of its directory outside the group may take to exit by itself before it is named as a survivor (GitLab#2893). */
+const SURVIVOR_WAIT_MS = number("--survivor-wait-ms", 60_000);
+const SURVIVOR_POLL_MS = 250;
 
 /** Set by a forwarded SIGINT/SIGTERM/SIGHUP: the current case ends and no further case starts. */
 let stopRequested = false;
+const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
 /** Run the reviewer as the leader of its own process group; the group is ended on timeout, on a forwarded signal, and after the leader exits. */
 function runReviewer(args: string[], cwd: string, timeoutMs: number, glabConfigDir: string, ghConfigDir: string): Promise<{ stdout: string; stderr: string; status: number | null; timedOut: boolean; pgid: number | undefined }> {
@@ -140,7 +146,7 @@ function runReviewer(args: string[], cwd: string, timeoutMs: number, glabConfigD
     const end = (signal: NodeJS.Signals): Promise<unknown> => (child.pid ? signalOwnedGroup(child.pid, signal).catch(() => undefined) : Promise.resolve());
     const timer = setTimeout(() => { timedOut = true; end("SIGTERM"); setTimeout(() => end("SIGKILL"), 10_000).unref(); }, timeoutMs);
     const forward = (signal: NodeJS.Signals) => (): void => { stopRequested = true; end(signal); setTimeout(() => end("SIGKILL"), 10_000).unref(); };
-    const handlers = (["SIGINT", "SIGTERM", "SIGHUP"] as const).map((s) => [s, forward(s)] as const);
+    const handlers = STOP_SIGNALS.map((s) => [s, forward(s)] as const);
     for (const [s, h] of handlers) process.on(s, h);
     const waitForGroup = async (): Promise<void> => {
       if (!child.pid) return;
@@ -192,6 +198,10 @@ async function execute(c: ReplayCase, work: string, out: string, timeoutMs: numb
   mkdirSync(underTest);
   for (const [file, text] of Object.entries(profiles)) writeFileSync(join(underTest, file), text);
   let added = false, reviewerPgid: number | undefined;
+  // Held for the whole case, the survivor wait and the cleanup included (GitLab#2893): runReviewer's own handlers end with the reviewer, and a signal after that
+  // would otherwise end the process before the worktree and the directory are removed. It only records the request; the wait ends early and the run stops after this case.
+  const stop = (): void => { stopRequested = true; };
+  for (const s of STOP_SIGNALS) process.on(s, stop);
   try {
     for (const sha of [c.base, c.head]) git(["cat-file", "-e", `${sha}^{commit}`], ROOT);
     const fixed = { GIT_AUTHOR_NAME: "review-replay", GIT_AUTHOR_EMAIL: "review-replay@example.invalid", GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z", GIT_COMMITTER_NAME: "review-replay", GIT_COMMITTER_EMAIL: "review-replay@example.invalid", GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z" };
@@ -215,9 +225,10 @@ async function execute(c: ReplayCase, work: string, out: string, timeoutMs: numb
   } catch (e) {
     return { score: { id: c.id, reviewer: c.reviewer, kind: c.kind, outcome: "error", matched: [], knownOther: [], falseReports: [], cited: citations(c, profiles), gitlabReads: [], note: e instanceof Error ? e.message : String(e) }, cost: null };
   } finally {
-    noteSurvivors(dir, reviewerPgid);
+    await noteSurvivors(dir, reviewerPgid);
     if (added) { try { git(["worktree", "remove", "--force", checkout], ROOT); } catch (e) { console.error(`could not remove worktree ${checkout}: ${String(e)}`); } }
     removeTree(dir);
+    for (const s of STOP_SIGNALS) process.off(s, stop);
   }
 }
 
@@ -235,8 +246,19 @@ const groupFailures: string[] = [];
 /** Cases whose survivor check could not run (no lsof, a timeout, an error), with the reason: disclosed at the end of the run, not an exit status. */
 const survivorChecksNotRun: string[] = [];
 /** Holder lines carry a pid and a command NAME only, never a command line (`ps` output can carry a token on an unrelated process). */
-function noteSurvivors(dir: string, reviewerPgid: number | undefined): void {
-  const found = holdersOf(dir, lsofEnv());
+async function noteSurvivors(dir: string, reviewerPgid: number | undefined): Promise<void> {
+  let found = holdersOf(dir, lsofEnv());
+  // The last answer that named holders: a later "unavailable" read (a timeout under load) must not erase what an earlier read saw, so the check is never weaker than one read.
+  let seen = found.status === "found" ? found : undefined;
+  for (const deadline = Date.now() + SURVIVOR_WAIT_MS; (found.status === "found" || (found.status === "unavailable" && seen)) && !stopRequested && Date.now() < deadline;) {
+    await new Promise((done) => setTimeout(done, SURVIVOR_POLL_MS));
+    found = holdersOf(dir, lsofEnv());
+    if (found.status === "found") seen = found;
+  }
+  if (found.status === "unavailable" && seen) {
+    console.error(`survivor check: the last re-read of ${dir} gave no answer (${found.reason}); the holders an earlier read named are reported`);
+    found = seen;
+  }
   if (found.status === "unavailable") {
     survivorChecksNotRun.push(found.reason);
     console.error(`survivor check not run: ${found.reason}`);

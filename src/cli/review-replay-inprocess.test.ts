@@ -289,8 +289,9 @@ describe("review-replay --execute in-process, through a fake reviewer (GitLab#28
     const running = run([...LIGHT, "--execute", "--case", ID, "--case", OTHER, "--out", join(scratch, "out-signal"), "--timeout-min", "1"], { bin: fakeBin("signal", `: > "${marker}"\nexec sleep 30`) });
     for (let waited = 0; !existsSync(marker) && waited < 400; waited++) await new Promise((done) => setTimeout(done, 50));
     expect(existsSync(marker)).toBe(true);
-    expect(handlers).toHaveLength(1);
-    handlers[0]!();
+    // The case's own stop handler (held through the survivor wait, GitLab#2893) and the reviewer's forwarding handler.
+    expect(handlers).toHaveLength(2);
+    for (const handler of handlers) handler();
     const r = await running;
     const [first, second] = caseIds.filter((id) => id === ID || id === OTHER);
     expect(r.code).toBe(1);
@@ -336,7 +337,7 @@ describe("review-replay --execute in-process, through a fake reviewer (GitLab#28
       outside: /pid 12 \(outside, open file\) still hold \S+ after its case ended \(not signalled: not in the reviewer's process group\)/,
     };
     for (const [name, holders, lines] of [["both", () => [inside(), outside], 2], ["inside", () => [inside()], 1], ["outside", () => [outside], 1]] as const) {
-      const r = await run([...LIGHT, "--execute", "--case", ID, "--out", join(scratch, `out-survivors-${name}`)], {
+      const r = await run([...LIGHT, "--execute", "--case", ID, "--out", join(scratch, `out-survivors-${name}`), "--survivor-wait-ms", "300"], {
         bin,
         setup: () => {
           vi.doMock("../path-holders.js", async (importOriginal) => ({ ...(await importOriginal<typeof import("../path-holders.js")>()), holdersOf: () => ({ status: "found", holders: holders() }) }));
@@ -347,6 +348,81 @@ describe("review-replay --execute in-process, through a fake reviewer (GitLab#28
       expect({ inside: named.inside.test(r.err), outside: named.outside.test(r.err) }).toEqual({ inside: ids.includes(11), outside: ids.includes(12) });
       expect(r.err).toContain(`processes still running under a case directory (named above): ${lines} line(s)`);
     }
+  });
+
+  it("does not name a holder that exits by itself shortly after the case, and still names one that never exits (GitLab#2893)", async () => {
+    const bin = fakeBin("survivor-wait", answering);
+    const holder = { pid: 21, command: "helper", cwd: true, pgid: 1 };
+    // The stand-in answers by call count, not by clock: the first reads still find the helper, a later one finds the directory free.
+    const exitsAfter = (reads: number) => (): void => {
+      let calls = 0;
+      vi.doMock("../path-holders.js", async (importOriginal) => ({ ...(await importOriginal<typeof import("../path-holders.js")>()), holdersOf: () => (++calls > reads ? { status: "none" } : { status: "found", holders: [holder] }) }));
+    };
+    const exits = await run([...LIGHT, "--execute", "--case", ID, "--out", join(scratch, "out-exits"), "--survivor-wait-ms", "20000"], { bin, setup: exitsAfter(3) });
+    expect({ code: exits.code, err: exits.err }).toEqual({ code: 0, err: "" });
+    const stays = await run([...LIGHT, "--execute", "--case", ID, "--out", join(scratch, "out-stays"), "--survivor-wait-ms", "600"], { bin, setup: exitsAfter(Number.MAX_SAFE_INTEGER) });
+    expect(stays.code).toBe(1);
+    expect(stays.err).toContain("pid 21 (helper, working directory) still hold");
+    expect(stays.err).toContain("processes still running under a case directory (named above): 1 line(s)");
+  });
+
+  it("keeps what an earlier read named when a later read gives no answer, and still names it at the end (GitLab#2893)", async () => {
+    const bin = fakeBin("survivor-unavailable", answering);
+    const holder = { pid: 31, command: "helper", cwd: true, pgid: 1 };
+    // Answers by call count: `script` is the list of answers in order, and the last one repeats.
+    const answers = (script: ("found" | "unavailable" | "none")[]) => (): void => {
+      let calls = 0;
+      vi.doMock("../path-holders.js", async (importOriginal) => ({
+        ...(await importOriginal<typeof import("../path-holders.js")>()),
+        holdersOf: () => {
+          const a = script[Math.min(calls++, script.length - 1)]!;
+          return a === "found" ? { status: "found", holders: [holder] } : a === "none" ? { status: "none" } : { status: "unavailable", reason: "lsof did not run: ETIMEDOUT" };
+        },
+      }));
+    };
+    // The loop always makes one re-read after a first 'found' (the deadline is checked before the sleep, not before the read), so 'unavailable' from the second read on needs no later read to land inside the bound.
+    const lost = await run([...LIGHT, "--execute", "--case", ID, "--out", join(scratch, "out-lost"), "--survivor-wait-ms", "600"], { bin, setup: answers(["found", "unavailable"]) });
+    expect(lost.code).toBe(1);
+    expect(lost.err).toContain("pid 31 (helper, working directory) still hold");
+    expect(lost.err).toContain("gave no answer (lsof did not run: ETIMEDOUT)");
+    expect(lost.err).not.toContain("survivor check not run");
+    const recovered = await run([...LIGHT, "--execute", "--case", ID, "--out", join(scratch, "out-recovered"), "--survivor-wait-ms", "20000"], { bin, setup: answers(["found", "unavailable", "none"]) });
+    expect({ code: recovered.code, err: recovered.err }).toEqual({ code: 0, err: "" });
+  });
+
+  it("ends the survivor wait on a forwarded signal, removes the worktree and directory, and exits 1 (GitLab#2893)", async () => {
+    const marker = join(scratch, "wait-started");
+    const handlers: (() => void)[] = [];
+    const realOn = process.on.bind(process);
+    vi.spyOn(process, "on").mockImplementation(((event: string, handler: () => void) => {
+      if (event === "SIGTERM") handlers.push(handler);
+      return realOn(event as NodeJS.Signals, handler);
+    }) as never);
+    // The wait is 60 s and the row's own timeout is shorter, so a wait that ignored the signal fails the row by timing out.
+    const running = run([...LIGHT, "--execute", "--case", ID, "--out", join(scratch, "out-wait-signal"), "--survivor-wait-ms", "60000"], {
+      bin: fakeBin("wait-signal", answering),
+      setup: () => {
+        let calls = 0;
+        vi.doMock("../path-holders.js", async (importOriginal) => ({
+          ...(await importOriginal<typeof import("../path-holders.js")>()),
+          holdersOf: () => {
+            if (++calls === 2) writeFileSync(marker, "");
+            return { status: "found", holders: [{ pid: 41, command: "helper", cwd: true, pgid: 1 }] };
+          },
+        }));
+      },
+    });
+    for (let waited = 0; !existsSync(marker) && waited < 400; waited++) await new Promise((done) => setTimeout(done, 50));
+    expect(existsSync(marker)).toBe(true);
+    // Only a handler still installed answers a signal: the reviewer's forwarding handler was removed when the reviewer ended.
+    const live = handlers.filter((handler) => process.listeners("SIGTERM").includes(handler));
+    expect(live).toHaveLength(1);
+    live[0]!();
+    const r = await running;
+    expect(r.code).toBe(1);
+    const dir = /still hold (\S+) after its case ended/.exec(r.err)?.[1];
+    expect(dir).toBeDefined();
+    expect(existsSync(dir!)).toBe(false);
   });
 
   it("says a case's survivor check did not run when lsof gave no answer, once at the end, and does not fail the run for it", async () => {
