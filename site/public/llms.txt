@@ -84,7 +84,7 @@ The server-to-client boundary module reads each framework's own way of sending d
 
 ### Live pen-test*: what Harvey stands up, and how it finds routes
 
-On the Full audit Harvey stands up a local copy of your stack and never touches your production system. It finds the routes to attack from your source on Next.js; on any other framework it attacks the routes in an OpenAPI description you provide.
+On the Full audit the live pen-test runs against a local copy of your stack that Harvey stands up, never against your production system. It finds the routes to attack from your source on Next.js; on any other framework it attacks the routes in an OpenAPI description you provide.
 
 - Supabase, run locally: Supported. Your migrations applied, two tenants seeded, then the REST and GraphQL APIs, storage, auth and sessions attacked; Realtime channels too when you opt in.
 - Prisma on PostgreSQL: Partly covered. Harvey runs its own PostgreSQL, applies your Prisma migrations, seeds two tenants and tries to cross between them through your app's routes. Auth attacks, injection-exploit confirmation and deleted-data checks do not run on this path; the report lists each as not probed.

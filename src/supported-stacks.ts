@@ -196,7 +196,7 @@ export const SUPPORTED_STACKS: { readonly version: 1; readonly categories: reado
       // The whole section is the Full audit's pen-test; the mark on its title covers every row.
       paidTitle: ["Live pen-test"],
       summary:
-        "On the Full audit Harvey stands up a local copy of your stack and never touches your production system. It finds the routes to attack from your source on Next.js; on any other framework it attacks the routes in an OpenAPI description you provide.",
+        "On the Full audit the live pen-test runs against a local copy of your stack that Harvey stands up, never against your production system. It finds the routes to attack from your source on Next.js; on any other framework it attacks the routes in an OpenAPI description you provide.",
       items: [
         {
           keys: ["supabase"],

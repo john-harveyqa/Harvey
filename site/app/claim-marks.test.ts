@@ -220,17 +220,30 @@ describe("/data-handling states which credentials each tier tests (operator ruli
     expect(text()).not.toMatch(/service that issued|never stood up, never attacked, and never contacted|that's all/);
   });
 
-  it("keeps \"no production contact\" to sentences about the free scan", () => {
-    const offenders = pages.flatMap((p) =>
-      p.visible.filter((node) => /no production contact|no contact with your production/i.test(node) && !/free scan|Source-only/i.test(node)).map((node) => `${p.route}: ${node}`),
+  it("keeps every no-production-contact claim to the free scan or the pen-test, on every page and in llms.txt", () => {
+    // Paid audits test the credentials found in your code against the server the code names, which can be
+    // production, so a "never touches / never contacts / no contact" claim about production holds only for the free
+    // scan or the pen-test's stand-up. Read per sentence, within each heading, paragraph, list item or cell of a page,
+    // and within each paragraph, heading or list item of llms.txt, so a heading's scope does not leak into the text
+    // below it.
+    const sentences = (blocks: string[]): string[] =>
+      blocks.flatMap((block) => collapse(block).split(/(?<=[.!?])\s+(?=[A-Z"])/)).filter(Boolean);
+    const pageBlocks = (html: string): string[] =>
+      decode(html.replace(/<script[\s\S]*?<\/script>/g, " ").replace(/<\/(?:h[1-6]|p|li|td|th|div|ul|ol)>/g, "\n").replace(/<[^>]+>/g, " ")).split("\n");
+    const llmsBlocks = LLMS.split(/\n\s*\n|\n(?=#|- |\d+\. )/);
+    const claim = /\b(?:never\s+(?:touch|touches|touched|contact|contacts|contacted)|no\s+(?:production\s+)?contact)\b/i;
+    const scoped = /free scan|source-only|pen-test|stand-up/i;
+    const texts = [...pages.map((p) => ({ route: p.route, blocks: pageBlocks(p.html) })), { route: "llms.txt", blocks: llmsBlocks }];
+    const offenders = texts.flatMap(({ route, blocks }) =>
+      sentences(blocks).filter((sentence) => claim.test(sentence) && /production/i.test(sentence) && !scoped.test(sentence)).map((sentence) => `${route}: ${sentence}`),
     );
-    // Each of these is scoped by its surroundings, read on 2026-12-13: the homepage step is the first of "Start free"
-    // and names the free report's turnaround; the /data-handling bullet's bold label is "Free scan — source only.";
-    // the /the-audit step is the pen-test's stand-up, which is not the paid audits' login test.
+    // Each of these is scoped by its surroundings, read on 2026-12-14: the homepage step is the first of "Start free"
+    // and names the free report's turnaround; the form note sits under "Run the free scan" and follows "Source-only.";
+    // the /data-handling bullet's bold label is "Free scan — source only.".
     expect(offenders).toEqual([
-      "/data-handling: You give us read access to your repository (or a code archive). No database, no API keys, no production contact. We read the code, and send out only what is listed under \"Who receives your data\" below.",
-      "/: Read-only access with git history, or a code archive. No database, no keys, no production contact. Your report within one business day.",
-      "/the-audit: Harvey provisions its own local Supabase — or plain Postgres for a Prisma app — applies your migrations, and boots your app. The stand-up makes no contact with your production environment.",
+      "/data-handling: No database, no API keys, no production contact.",
+      "/: No database, no keys, no production contact.",
+      "/: No database, no credentials, no production contact.",
     ]);
   });
 
