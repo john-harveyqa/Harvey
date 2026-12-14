@@ -66,14 +66,14 @@ describe.skipIf(NOT_ROOT)("free-scan walks past a link out of the target (#2618)
     // main.ts and shared.ts only: no canary, no evil file, and no EACCES from outside/locked.
     expect(size).toMatchObject({ files: 2, loc: 6 });
     const paths = loadSources(f.target).map((source) => source.path).sort();
-    expect(paths).toEqual(["lib/shared.ts", "src/main.ts"]);
+    expect(paths).toEqual(["lib/shared.ts", "package.json", "src/main.ts"]);
     expect(paths.some((path) => path.startsWith(link))).toBe(false);
   });
 
   it("still reads a link that stays inside the target, once under its own path", () => {
     const f = fixture();
     symlinkSync("../lib", join(f.target, "src", "inside"));
-    expect(loadSources(f.target).map((source) => source.path).sort()).toEqual(["lib/shared.ts", "src/inside/shared.ts", "src/main.ts"]);
+    expect(loadSources(f.target).map((source) => source.path).sort()).toEqual(["lib/shared.ts", "package.json", "src/inside/shared.ts", "src/main.ts"]);
     expect(measureCodebaseSize(f.target)).toMatchObject({ files: 3, loc: 9 });
   });
 });
