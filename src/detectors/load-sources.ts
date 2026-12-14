@@ -184,6 +184,7 @@ function loadTree(root: string, include: (entry: string) => boolean, scope?: Sou
     for (const item of listing.entries) {
       const { name: entry, path: full, isDirectory } = item;
       const path = relative(root, full).split(sep).join("/");
+      // GitLab #2618, defensive: the inventory exclusion already skips such a link, so this check is the loader's own guard if that changes.
       if (isDirectory) {
         if (!inventory.excludedDirectoryFor(path) && !folderLinkLeavesTarget(root, item) && walked.enter(item)) walk(full);
       } else if (include(entry)) {

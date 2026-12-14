@@ -3,8 +3,10 @@
 // exit 1, at src/scan/codebase-size.ts, the first walk past the mechanical scan that descends a folder link). Two walks
 // do that, the size measure and the source loader; neither may list a folder whose real path is outside the target.
 // The seam rows run those two walks on each link shape; the real-CLI row, to the rendered free report, is in quick-scan-inventory-boundary.test.ts.
-// Failing direction: with the walks' check reverted the unreadable-entry rows throw EACCES and the readable-folder rows
-// count the outside files; nothing outside the target is opened for the check, only the link is resolved.
+// Failing direction: with the size measure's check reverted, the unreadable-entry row and the link-chain row throw EACCES
+// (src/scan/codebase-size.ts). The readable-folder, file-link, look-alike and stays-inside rows also pass on main: they
+// guard the boundary against over-skipping and against a later regression. The loader's check in load-sources.ts is
+// defensive: main's loader already skips these links through the inventory exclusion, so no row here pins that line.
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -18,7 +20,7 @@ afterEach(() => {
 });
 
 const fn = (name: string) => `export function ${name}(a: number): number {\n  return a + 1;\n}\n`;
-const NOT_ROOT = process.getuid?.() === 0;
+const IS_ROOT = process.getuid?.() === 0;
 
 interface Fixture { parent: string; target: string }
 
@@ -58,7 +60,7 @@ const linkShapes: Array<[string, (f: Fixture) => string]> = [
   ["a relative link to the look-alike sibling folder app-evil", (f) => { symlinkSync("../../app-evil", join(f.target, "src", "out")); return "src/out"; }],
 ];
 
-describe.skipIf(NOT_ROOT)("free-scan walks past a link out of the target (#2618)", () => {
+describe.skipIf(IS_ROOT)("free-scan walks past a link out of the target (#2618)", () => {
   it.each(linkShapes)("the size measure and the source loader leave out %s and open nothing beyond it", (_label, make) => {
     const f = fixture();
     const link = make(f);

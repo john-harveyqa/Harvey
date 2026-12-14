@@ -452,6 +452,9 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
     put(join(repo, "src", "main.ts"), body("main"));
     put(join(parent, "outside", "canary.ts"), body("canaryOutside"));
     put(join(parent, "outside", "locked", "hidden.ts"), body("hiddenOutside"));
+    // The schema reader's own placement: a link out inside supabase/migrations (GitLab #2618, fix round 1).
+    put(join(repo, "supabase", "migrations", "001.sql"), "create table t (id int);\n");
+    symlinkSync(join(parent, "outside"), join(repo, "supabase", "migrations", "linked"));
     symlinkSync(join(parent, "outside"), join(repo, "src", "out"));
     symlinkSync(join(parent, "outside", "canary.ts"), join(repo, "src", "out.ts"));
     chmodSync(join(parent, "outside", "locked"), 0);
@@ -466,6 +469,7 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
     }
     const alias = (JSON.parse(readFileSync(findingsOut, "utf8")) as Finding[]).find((finding) => finding.id === "M1-ALIAS-00");
     expect(alias?.evidence).toContain("src/out (Source alias src/out resolves outside the selected source tree");
+    expect(alias?.evidence).toContain("supabase/migrations/linked (Source alias supabase/migrations/linked resolves outside the selected source tree");
     expect(alias?.evidence).toContain("src/out.ts (Source alias src/out.ts resolves outside the selected source tree");
     expect((JSON.parse(readFileSync(jsonOut, "utf8")) as { size: { files: number } }).size.files).toBe(1);
     const text = readFileSync(textOut, "utf8");

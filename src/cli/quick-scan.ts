@@ -46,8 +46,9 @@ import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { arg, assertKnownFlags, targetDir } from "./args.js";
 import { classifyMigrationSql, classifyPrismaSchema } from "../../tools/pii-classify.mjs";
+import { folderLinkLeavesTarget } from "../scan/folder-link-outside-target.js";
 import { isTestSourcePath, loadSourceInventory, loadSourcesScreened, sourceLanguage, unwalkableUnion } from "../detectors/load-sources.js";
-import { isPermissionError, readEntriesLstatSafe, readFileInside, readRecursiveSafe, RefusedTargetFileError } from "../fs-walk.js";
+import { isPermissionError, readEntriesLstatSafe, readEntriesSafe, readFileInside, RefusedTargetFileError, WalkedFolders } from "../fs-walk.js";
 import { measureCodebaseSize } from "../scan/codebase-size.js";
 import { isJscpdRuleFile, jscpdFailureReason, jscpdOperatorLine, literalIgnoreGlobs, runJscpd } from "../scan/duplication.js";
 import { detectOrm, detectTargetFramework, nonNextWorkspaces } from "../scan/framework-detect.js";
@@ -186,16 +187,34 @@ const JSCPD_TIMEOUT_MS = 60_000;
 
 // A recursive read, matching src/cli/dry-run.ts's: a Prisma migration lives one directory deeper
 // than Supabase's flat layout, so a non-recursive readdir silently reads as "no schema".
-// Through readRecursiveSafe, not a raw readdirSync (#1451): a client repo with a committed dangling
+// Through readEntriesSafe (the walk of readRecursiveSafe), not a raw readdirSync (#1451): a client repo with a committed dangling
 // symlink under supabase/migrations would otherwise throw HERE — at the very end of a free scan,
 // discarding a completed pass, which is the crash shape that guard exists to stop.
 function readSchemaSql(dir: string, disclosed: Disclosed): string {
   const migrations = join(dir, "supabase", "migrations");
   if (!existsSync(migrations)) return "";
   const prefix = "supabase/migrations/";
-  return readRecursiveSafe(migrations, (path) => {
-    if (!disclosed.has(`${prefix}${path}`)) throw new Error(`EACCES: the audit was not permitted to list ${prefix}${path}`);
-  })
+  // GitLab #2618: readRecursiveSafe's walk, with one more check: a folder link out of the scanned tree is not descended
+  // (the inventory names it in M1-ALIAS-00). The check is held to `dir`, the scanned tree, not to `supabase/migrations`.
+  const walked = new WalkedFolders(migrations);
+  const found: string[] = [];
+  const walk = (current: string, rel: string): void => {
+    let listing: ReturnType<typeof readEntriesSafe>;
+    try {
+      listing = readEntriesSafe(current);
+    } catch (error) {
+      if (!isPermissionError(error)) throw error;
+      if (!disclosed.has(`${prefix}${rel}/`)) throw new Error(`EACCES: the audit was not permitted to list ${prefix}${rel}/`);
+      return;
+    }
+    for (const entry of listing.entries) {
+      const path = rel ? `${rel}/${entry.name}` : entry.name;
+      found.push(path);
+      if (entry.isDirectory && !folderLinkLeavesTarget(dir, entry) && walked.enter(entry)) walk(entry.path, path);
+    }
+  };
+  walk(migrations, "");
+  return found
     .filter((f) => f.endsWith(".sql"))
     .sort()
     .flatMap((f) => readTargetText(dir, `${prefix}${f}`, disclosed) ?? [])
