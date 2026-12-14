@@ -2,7 +2,9 @@
 # Harvey's own light-suite code coverage and its measured ratchet (docs/design/coverage-ratchets.md). It runs the
 # full light collection under coverage, never in a pull request, so it blocks no merge. The body is the GitLab
 # job's, gate for gate: each gate runs even after an earlier one fails, and the two seeded controls must fail on
-# the file they seeded (exit 1), never for an unrelated reason.
+# the file they seeded (exit 1), never for an unrelated reason. When the run or the receipt step failed there is no
+# receipt: the ratchet row and the two controls then print NOT EVALUATED instead of a failure that reads as a broken
+# control, and the failed run or receipt gate keeps the job red (GitLab#2944).
 name: coverage-light
 
 on:
@@ -43,9 +45,10 @@ jobs:
           source ci/gitlab/independent-gates.sh
           gate coverage-run pnpm coverage:light
           gate coverage-receipt tools/harvey-tsx src/cli/coverage-ratchet.ts receipt --consumer light
-          gate coverage-ratchet tools/harvey-tsx src/cli/coverage-ratchet.ts check --consumer light
-          gate coverage-seeded-regression ci/gitlab/expect-failure.sh --exit 1 "seeded coverage threshold regression" tools/harvey-tsx src/cli/coverage-ratchet.ts check --consumer light --seed regression
-          gate coverage-seeded-denominator-deletion ci/gitlab/expect-failure.sh --exit 1 "seeded coverage denominator deletion" tools/harvey-tsx src/cli/coverage-ratchet.ts check --consumer light --seed denominator-deletion
+          with_receipt='if [ ! -f coverage/light/receipt.json ]; then printf "%s: NOT EVALUATED: no light receipt at coverage/light/receipt.json (the coverage run or the receipt step failed first, and that failed gate keeps this job red)\n" "$1"; exit 0; fi; shift; exec "$@"'
+          gate coverage-ratchet bash -c "$with_receipt" _ coverage-ratchet tools/harvey-tsx src/cli/coverage-ratchet.ts check --consumer light
+          gate coverage-seeded-regression bash -c "$with_receipt" _ coverage-seeded-regression ci/gitlab/expect-failure.sh --exit 1 "seeded coverage threshold regression" tools/harvey-tsx src/cli/coverage-ratchet.ts check --consumer light --seed regression
+          gate coverage-seeded-denominator-deletion bash -c "$with_receipt" _ coverage-seeded-denominator-deletion ci/gitlab/expect-failure.sh --exit 1 "seeded coverage denominator deletion" tools/harvey-tsx src/cli/coverage-ratchet.ts check --consumer light --seed denominator-deletion
           if [ -f coverage/light/receipt.json ]; then cp coverage.baseline.json coverage/light/baseline.next.json; fi
           if [ -f coverage/light/receipt.json ]; then tools/harvey-tsx src/cli/coverage-ratchet.ts update --consumer light --baseline coverage/light/baseline.next.json || rm -f coverage/light/baseline.next.json; fi
           gates_verdict coverage-run coverage-receipt coverage-ratchet coverage-seeded-regression coverage-seeded-denominator-deletion

@@ -7,7 +7,9 @@
 // The checker is a pure function of a workflow's text, so the negative controls below plant each mutation in
 // the real text and require the checker to name it.
 
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -47,6 +49,10 @@ const CHECKOUT_STEP = { uses: CHECKOUT, with: { "fetch-depth": 0, "persist-crede
 /** JSON with every mapping's keys sorted, so two values compare equal whatever order their keys were written in. */
 const canonical = (value: unknown): string => JSON.stringify(value, (_k, v: unknown) => (v !== null && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b))) : v));
 
+// GitLab#2944: the ratchet row and the two seeded controls run only when the receipt exists (a failed run or receipt
+// step leaves none), and otherwise print NOT EVALUATED; the failed run or receipt gate keeps the job red.
+const WITH_RECEIPT_LINE = `with_receipt='if [ ! -f coverage/light/receipt.json ]; then printf "%s: NOT EVALUATED: no light receipt at coverage/light/receipt.json (the coverage run or the receipt step failed first, and that failed gate keeps this job red)\\n" "$1"; exit 0; fi; shift; exec "$@"'`;
+
 const ROWS: readonly Row[] = [
   {
     file: "freshness.yml",
@@ -75,9 +81,10 @@ const ROWS: readonly Row[] = [
       "source ci/gitlab/independent-gates.sh",
       "gate coverage-run pnpm coverage:light",
       "gate coverage-receipt tools/harvey-tsx src/cli/coverage-ratchet.ts receipt --consumer light",
-      "gate coverage-ratchet tools/harvey-tsx src/cli/coverage-ratchet.ts check --consumer light",
-      'gate coverage-seeded-regression ci/gitlab/expect-failure.sh --exit 1 "seeded coverage threshold regression" tools/harvey-tsx src/cli/coverage-ratchet.ts check --consumer light --seed regression',
-      'gate coverage-seeded-denominator-deletion ci/gitlab/expect-failure.sh --exit 1 "seeded coverage denominator deletion" tools/harvey-tsx src/cli/coverage-ratchet.ts check --consumer light --seed denominator-deletion',
+      WITH_RECEIPT_LINE,
+      'gate coverage-ratchet bash -c "$with_receipt" _ coverage-ratchet tools/harvey-tsx src/cli/coverage-ratchet.ts check --consumer light',
+      'gate coverage-seeded-regression bash -c "$with_receipt" _ coverage-seeded-regression ci/gitlab/expect-failure.sh --exit 1 "seeded coverage threshold regression" tools/harvey-tsx src/cli/coverage-ratchet.ts check --consumer light --seed regression',
+      'gate coverage-seeded-denominator-deletion bash -c "$with_receipt" _ coverage-seeded-denominator-deletion ci/gitlab/expect-failure.sh --exit 1 "seeded coverage denominator deletion" tools/harvey-tsx src/cli/coverage-ratchet.ts check --consumer light --seed denominator-deletion',
       "if [ -f coverage/light/receipt.json ]; then cp coverage.baseline.json coverage/light/baseline.next.json; fi",
       "if [ -f coverage/light/receipt.json ]; then tools/harvey-tsx src/cli/coverage-ratchet.ts update --consumer light --baseline coverage/light/baseline.next.json || rm -f coverage/light/baseline.next.json; fi",
       "gates_verdict coverage-run coverage-receipt coverage-ratchet coverage-seeded-regression coverage-seeded-denominator-deletion",
@@ -210,7 +217,7 @@ describe("the six workflows moved from GitLab (GitLab #2852)", () => {
 
     it("a gate stripped from coverage-light", () => {
       const row = byFile("coverage-light.yml");
-      const text = plant(row, "          gate coverage-ratchet tools/harvey-tsx src/cli/coverage-ratchet.ts check --consumer light\n", "");
+      const text = plant(row, "          gate coverage-ratchet bash -c \"$with_receipt\" _ coverage-ratchet tools/harvey-tsx src/cli/coverage-ratchet.ts check --consumer light\n", "");
       expect(problems(text, row).join("\n")).toContain("heredoc body differs");
     });
 
@@ -399,5 +406,75 @@ describe("the six workflows moved from GitLab (GitLab #2852)", () => {
         }
       }
     });
+  });
+});
+
+// GitLab#2944: run the real coverage-light step body against stand-in pnpm and harvey-tsx, with and without a receipt.
+describe("coverage-light with and without a receipt (GitLab#2944)", () => {
+  const ROOT = join(import.meta.dirname, "..");
+  // Stand-ins that behave as the real commands do on the points the body depends on: the receipt step writes the file
+  // only when the run left something to read, and check exits 2 without a receipt (src/cli/coverage-ratchet.ts) and 1
+  // under a seed.
+  const TSX = [
+    "#!/bin/bash",
+    'echo "$*" >> "$STUB_LOG"',
+    'case "$*" in',
+    '  *"receipt --consumer"*) [ "$FAKE_RECEIPT" = 1 ] || exit 2; mkdir -p coverage/light; echo "{}" > coverage/light/receipt.json ;;',
+    '  *"check --consumer"*) [ -f coverage/light/receipt.json ] || { echo "coverage ratchet: NOT EVALUATED: no light receipt"; exit 2; }; case "$*" in *--seed*) exit 1 ;; esac ;;',
+    "esac",
+    "",
+  ].join("\n");
+
+  function runBody(text: string, receipt: boolean): { status: number | null; out: string; log: string } {
+    const dir = mkdtempSync(join(tmpdir(), "coverage-light-"));
+    try {
+      mkdirSync(join(dir, "bin"));
+      mkdirSync(join(dir, "tools"));
+      mkdirSync(join(dir, "ci", "gitlab"), { recursive: true });
+      for (const f of ["independent-gates.sh", "expect-failure.sh"]) copyFileSync(join(ROOT, "ci", "gitlab", f), join(dir, "ci", "gitlab", f));
+      writeFileSync(join(dir, "bin", "pnpm"), receipt ? "#!/bin/bash\nexit 0\n" : "#!/bin/bash\nexit 1\n");
+      writeFileSync(join(dir, "tools", "harvey-tsx"), TSX);
+      writeFileSync(join(dir, "coverage.baseline.json"), "{}");
+      for (const f of [join(dir, "bin", "pnpm"), join(dir, "tools", "harvey-tsx"), join(dir, "ci", "gitlab", "expect-failure.sh")]) chmodSync(f, 0o755);
+      const steps = (parse(text) as { jobs: { "coverage-light": { steps: { run?: string }[] } } }).jobs["coverage-light"].steps;
+      const lines = (steps[2]?.run ?? "").trimEnd().split("\n");
+      writeFileSync(join(dir, "body.sh"), `${lines.slice(1, -1).join("\n")}\n`);
+      const log = join(dir, "calls.log");
+      writeFileSync(log, "");
+      const r = spawnSync("bash", ["--noprofile", "--norc", "-euo", "pipefail", join(dir, "body.sh")], {
+        cwd: dir,
+        encoding: "utf8",
+        env: { PATH: `${join(dir, "bin")}:/usr/bin:/bin`, HOME: dir, STUB_LOG: log, FAKE_RECEIPT: receipt ? "1" : "0" },
+      });
+      return { status: r.status, out: `${r.stdout}${r.stderr}`, log: readFileSync(log, "utf8") };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  const current = read("coverage-light.yml");
+
+  it("a healthy run is unchanged: the ratchet runs and both seeded controls fire", () => {
+    const r = runBody(current, true);
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).not.toContain("NOT EVALUATED");
+    expect(r.out).toContain("Negative control fired as required: seeded coverage threshold regression");
+    expect(r.out).toContain("Negative control fired as required: seeded coverage denominator deletion");
+    expect(r.log).toContain("check --consumer light --seed regression");
+    expect(r.out).toContain("GATES PASSED: all 5 independent gate(s)");
+  });
+
+  it("a failed run leaves no receipt: the three gates say NOT EVALUATED, run no check, and the job still ends red", () => {
+    const r = runBody(current, false);
+    expect(r.status, r.out).toBe(1);
+    for (const id of ["coverage-ratchet", "coverage-seeded-regression", "coverage-seeded-denominator-deletion"]) expect(r.out).toContain(`${id}: NOT EVALUATED`);
+    expect(r.out).not.toContain("failed with exit");
+    expect(r.log).not.toContain("check --consumer");
+    expect(r.out).toContain("GATES FAILED: coverage-run coverage-receipt");
+  });
+
+  it("the body before GitLab#2944 printed the control failures this change removes", () => {
+    const before = current.replace(/with_receipt=.*\n/, "").replace(/bash -c "\$with_receipt" _ \S+ /g, "");
+    expect(runBody(before, false).out).toContain("Negative control failed with exit 2, not the expected 1");
   });
 });
