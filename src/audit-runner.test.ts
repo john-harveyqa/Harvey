@@ -2829,7 +2829,7 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
       expect(m2?.detail).toContain(refused("apps/b/"));
       for (const text of [document, html]) {
         expect(text).toContain(refused("apps/b/"));
-        expect(text).toContain("schema sources found and not read");
+        expect(text).toContain("folders or files found and not read");
         expect(text).not.toContain("outside_canary_rows");
         expect(text).not.toContain(outside);
       }

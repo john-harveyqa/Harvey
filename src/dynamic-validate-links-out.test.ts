@@ -17,7 +17,8 @@ const OUTSIDE_SQL = `create table tenants (\n  id uuid primary key\n);\ncreate t
 const LINK_OUT = "present, a link that leaves the audited tree, not read";
 const NOT_REGULAR = "present, not a regular file (a FIFO, socket or device), not read";
 const MISSING_ONE = "so supabase/migrations/ was not applied: a schema missing one of its migrations is not the project's";
-const NOTE = "schema source(s) found and not read, so nothing behind them was applied to the local stack, seeded or probed: ";
+const NOTE = "folders or files found and not read, so nothing behind them was applied to the local stack, seeded or probed: ";
+const CLIENT_TOOL = "present, uses client-tool commands the audit does not run (a line starting with a backslash), not applied";
 
 let base: string;
 let outside: string;
@@ -143,6 +144,44 @@ describe("a migrations source that is a link out of the audited tree is refused,
     expectNothingFromOutside(run);
   });
 
+  // 127-R1-2: psql would run a line starting with a backslash as a client-tool command; the file is refused and named, never
+  // applied, and the M2 row is NOT ASSESSED with that reason rather than "migrations do not apply".
+  it("a schema file with a line starting with a backslash is refused, named, and nothing is applied", () => {
+    const dir = repo("schema-backslash");
+    put(join(dir, "schema.sql"), `${insideSql("schema_docs")}\\ir child.sql\n`);
+    put(join(dir, "child.sql"), "select 1;\n");
+    const run = standUp(dir);
+    expect(run.applied).toEqual([]);
+    expect(run.record).toContain(`${NOTE}schema.sql (${CLIENT_TOOL}).`);
+    expect(run.record).not.toContain("do not apply");
+  });
+
+  // 127-R1-3: a folder at a schema path is no schema file, as on main, never "a FIFO, socket or device"; a package.json that is
+  // a folder is named as a folder; a folder named *.sql inside a migrations folder is not read as a migration.
+  it("treats a folder at a schema path as no schema file, not as a special file", () => {
+    const dir = repo("schema-folder");
+    mkdirSync(join(dir, "db", "schema.sql"), { recursive: true });
+    const layout = readRepoLayout(dir);
+    expect(layout.refusedSources).toBeUndefined();
+    expect(assessStandUpAbility(layout).reason).toMatch(/^no schema to apply to a local stack/);
+  });
+
+  it("names a package.json that is a folder as a folder", () => {
+    const dir = join(base, "manifest-folder");
+    mkdirSync(join(dir, "package.json"), { recursive: true });
+    put(join(dir, "supabase", "migrations", "0001_init.sql"), insideSql("inside_docs"));
+    expect(readRepoLayout(dir).manifestNote).toBe("package.json is present, a folder, not a file, not read, so its dev/build/start scripts and dependencies were not read");
+  });
+
+  it("skips a folder named *.sql inside a migrations folder, as discovery does", () => {
+    const dir = repo("migration-folder-entry");
+    put(join(dir, "supabase", "migrations", "0001_init.sql"), insideSql("inside_docs"));
+    mkdirSync(join(dir, "supabase", "migrations", "0002_dir.sql"));
+    const run = standUp(dir);
+    expect(run.applied).toHaveLength(1);
+    expect(run.applied[0]!.seed.tablesSpec).toContain("inside_docs");
+  });
+
   it("a standalone schema file is not applied in place of a refused migrations folder", () => {
     const dir = repo("migrations-link-with-schema");
     mkdirSync(join(dir, "supabase"));
@@ -181,7 +220,7 @@ describe("a migrations source that is a link out of the audited tree is refused,
     expect(run.applied[0]!.seed.tablesSpec).toContain("inside_a_docs");
     expect(run.summary).toContain(`${NOTE}apps/b/ (${LINK_OUT})`);
     const scope = run.findings.find((f) => f.id.startsWith("M2-SCOPE-RECONSTRUCTION"));
-    expect(scope?.evidence).toContain(`[not probed] schema sources found and not read — ${NOTE}apps/b/ (${LINK_OUT})`);
+    expect(scope?.evidence).toContain(`[not probed] folders or files found and not read — ${NOTE}apps/b/ (${LINK_OUT})`);
     expect(run.limitations).toContain(`${NOTE}apps/b/ (${LINK_OUT})`);
     expectNothingFromOutside(run);
   });
@@ -202,15 +241,29 @@ describe("a link that stays inside the audited tree is still read, once", () => 
     expect(run.summary).not.toContain(NOTE);
   });
 
-  it("two paths to one real migrations folder are stood up once", () => {
+  // 127-R1-1: apps that share one schema folder through links are different projects (each app is built, booted and probed
+  // from its own folder), so each is stood up, as on main; only a second path to the SAME project is stood up once, and named.
+  it("two apps that share one schema folder through links are each stood up with their own app folder", () => {
     const dir = repo("in-repo-alias");
     put(join(dir, "packages", "db", "supabase", "migrations", "0001_shared.sql"), insideSql("shared_docs"));
-    mkdirSync(join(dir, "apps", "web"), { recursive: true });
-    symlinkSync(join(dir, "packages", "db", "supabase"), join(dir, "apps", "web", "supabase"));
+    for (const app of ["admin", "web"]) {
+      mkdirSync(join(dir, "apps", app), { recursive: true });
+      symlinkSync(join(dir, "packages", "db", "supabase"), join(dir, "apps", app, "supabase"));
+    }
     const run = standUp(dir);
-    expect(run.applied).toHaveLength(1);
-    expect(run.applied[0]!.migrationDirs).toEqual([join(dir, "apps", "web", "supabase", "migrations")]);
-    expect(readSchemaSql(readRepoLayout(dir), dir).split("create table shared_docs")).toHaveLength(2);
+    expect(run.applied.map((plan) => plan.projectRoot)).toEqual([join(dir, "apps", "admin"), join(dir, "apps", "web"), join(dir, "packages", "db")]);
+    for (const plan of run.applied) expect(plan.seed.tablesSpec).toContain("shared_docs");
+    expect(run.summary).not.toContain("folders stood up once");
+  });
+
+  it("a second path to the same project is stood up once and named on the M2 row", () => {
+    const dir = repo("same-project-alias");
+    put(join(dir, "apps", "web", "supabase", "migrations", "0001_init.sql"), insideSql("web_docs"));
+    symlinkSync(join(dir, "apps", "web"), join(dir, "apps", "web2"));
+    const run = standUp(dir);
+    // One project left, so it is stood up as main stands up any repository with one Supabase project (splitLayoutByProject).
+    expect(run.applied.map((plan) => plan.migrationDirs)).toEqual([[join(dir, "apps", "web", "supabase", "migrations")]]);
+    expect(run.summary).toContain("folders stood up once under another path to the same project: apps/web2/supabase/migrations/ (a second path to the project at apps/web/, stood up once there)");
   });
 
   it("a link loop back into the tree does not stand the same migrations up again", () => {

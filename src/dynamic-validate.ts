@@ -19,7 +19,7 @@
 
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
-import { readEntriesSafe, readFileInside, readNamesSafe, RefusedTargetFileError, type SafeDirEntry, statSafe, WalkedFolders } from "./fs-walk.js";
+import { readBytesInside, readEntriesSafe, readFileInside, RefusedTargetFileError, type SafeDirEntry, statSafe, WalkedFolders } from "./fs-walk.js";
 import { targetRelativeName } from "./pentest/target-links.js";
 import { parseJsonObject } from "./workspaces.js";
 import { buildPassArtifact, writeNotAssessedRecord, writePassArtifact } from "./audit-pass-artifact.js";
@@ -44,6 +44,8 @@ export interface RepoLayout {
   // GitLab #2954: the schema sources found but not read (a folder or file whose real path leaves the audited tree, or a file
   // that is not a regular file), each already client text: the name relative to the audited tree and encoded, then the cause.
   refusedSources?: string[];
+  // 127-R1-1: a second path to a project already found (the same real app folder and migrations folder), stood up once.
+  aliasedSources?: string[];
 }
 
 // Deps that imply a SEPARATE backend service the app calls — cross-service seam probes need it, and
@@ -64,10 +66,11 @@ interface StandUpVerdict {
 }
 
 // GitLab #2954: the schema the stand-up applies, seeds from and describes is read only from inside the AUDITED TREE (the
-// root the runner audits: the checkout root, else the target), never from the folder handed in. A folder or file whose real
-// path leaves that tree, or whose real path does not resolve, is not followed or read, and neither is a file that is not a
-// regular file (a FIFO would block the read). Each is named as found, relative to the tree and encoded, with its true cause,
-// so a refused `supabase/migrations` reads as present and not read, never as a project with no migrations.
+// root the runner audits: the checkout root, else the target), never from the folder handed in. A listed folder or file whose
+// real path leaves that tree, or whose real path is not computed, is not followed or read, and neither is a file that is not
+// a regular file (a FIFO would block the read). Each is named as found, relative to the tree and encoded, with its true cause,
+// so a refused `supabase/migrations` reads as present and not read, never as a project with no migrations. A link that does
+// not resolve at all is not listed by readEntriesSafe and still reads as absent (GitLab #2963).
 interface RefusedSource {
   text: string;
   migrations: boolean; // a refused Supabase migrations source: the standalone schema-file fallback must not stand in for it
@@ -90,19 +93,28 @@ const CAUSE: Record<Exclude<Containment, "inside">, string> = {
   unresolved: "present, its real path could not be resolved, not read",
 };
 const NOT_REGULAR = "present, not a regular file (a FIFO, socket or device), not read";
+// 127-R1-3: a folder is not a FIFO, socket or device; a caller that looks for a file treats one as no file at all.
+const FOLDER = "present, a folder, not a file, not read";
 
 // Why the file at `path` is not read, or undefined when it is a regular file inside the tree. Nothing is opened here.
 function refusedFileCause(tree: string, path: string): string | undefined {
   const where = containment(tree, path);
   if (where !== "inside") return CAUSE[where];
-  let regular = false;
+  let stat;
   try {
-    regular = statSafe(path)?.isFile() ?? false;
+    stat = statSafe(path);
   } catch {
     return CAUSE.unresolved;
   }
-  return regular ? undefined : NOT_REGULAR;
+  if (stat?.isFile()) return undefined;
+  return stat?.isDirectory() ? FOLDER : NOT_REGULAR;
 }
+
+// 127-R1-2: a standalone schema file is applied by psql, which runs a line starting with a backslash as a client-tool command
+// (an include resolved beside the file, a shell escape) rather than SQL. Such a file is not applied, and is named as that.
+const CLIENT_TOOL_COMMAND = /^[ \t]*\\/m;
+const CLIENT_TOOL_CAUSE = "present, uses client-tool commands the audit does not run (a line starting with a backslash), not applied";
+export const usesClientToolCommands = (sql: Buffer): boolean => CLIENT_TOOL_COMMAND.test(sql.toString("latin1"));
 
 const isMigrationsDir = (dir: string): boolean => basename(dir) === "migrations" && basename(dirname(dir)) === "supabase";
 
@@ -120,10 +132,12 @@ function realOrSelf(path: string): string {
 // capped because a Supabase project's migrations are near the app root, never buried deep.
 // GitLab #2954: `tree` is the audited tree (default: `targetDir`). A folder link that leaves it is named in `refused` and
 // not descended; a migrations folder holding a .sql file that is refused is not applied at all, because a schema missing
-// one of its migrations is not the project's; a link back into the walk (a loop) is not descended twice (WalkedFolders),
-// and two paths to one real migrations folder are applied once.
-export function discoverMigrationDirs(targetDir: string, opts: { tree?: string; refused?: RefusedSource[]; maxDepth?: number } = {}): string[] {
-  const { tree = targetDir, refused = [], maxDepth = 5 } = opts;
+// one of its migrations is not the project's; a link back into the walk (a loop) is not descended twice (WalkedFolders).
+// 127-R1-1: two paths are one only when they are the same PROJECT, the real app folder with the real migrations folder, so
+// two apps that share one schema folder through links are each stood up with their own app folder; a second path to the same
+// project is stood up once and named in `aliased`.
+export function discoverMigrationDirs(targetDir: string, opts: { tree?: string; refused?: RefusedSource[]; aliased?: string[]; maxDepth?: number } = {}): string[] {
+  const { tree = targetDir, refused = [], aliased = [], maxDepth = 5 } = opts;
   const found: string[] = [];
   const walked = new WalkedFolders(targetDir);
   const walk = (dir: string, depth: number): void => {
@@ -157,12 +171,16 @@ export function discoverMigrationDirs(targetDir: string, opts: { tree?: string; 
     }
   };
   walk(targetDir, 0);
-  const seen = new Set<string>();
+  const seen = new Map<string, string>();
   return found.sort().filter((dir) => {
-    const real = realOrSelf(dir);
-    if (seen.has(real)) return false;
-    seen.add(real);
-    return true;
+    const project = `${realOrSelf(join(dir, "..", ".."))}\0${realOrSelf(dir)}`;
+    const first = seen.get(project);
+    if (first === undefined) {
+      seen.set(project, dir);
+      return true;
+    }
+    aliased.push(`${targetRelativeName(tree, dir)}/ (a second path to the project at ${targetRelativeName(tree, join(first, "..", ".."))}/, stood up once there)`);
+    return false;
   });
 }
 
@@ -196,8 +214,12 @@ function declaresTable(file: string, tree?: string): boolean {
 // link back into the walk (a loop) is descended once either way (WalkedFolders).
 export function discoverSchemaFiles(targetDir: string, maxDepth = 3, scope?: { tree: string; refused: RefusedSource[] }): { files: string[]; probed: string[] } {
   const probed: string[] = [...SCHEMA_FILE_CANDIDATES];
+  // 127-R1-3: a folder at a schema path is no schema file, as before; 127-R1-2: neither is a file psql would run commands from.
   const admitted = (p: string): boolean => {
-    const cause = scope && refusedFileCause(scope.tree, p);
+    if (!scope) return true;
+    let cause = refusedFileCause(scope.tree, p);
+    if (cause === FOLDER) return false;
+    if (!cause && declaresTable(p, scope.tree) && usesClientToolCommands(readBytesInside(scope.tree, p))) cause = CLIENT_TOOL_CAUSE;
     if (cause) scope.refused.push({ text: `${targetRelativeName(scope.tree, p)} (${cause})`, migrations: false });
     return !cause;
   };
@@ -234,18 +256,28 @@ export function discoverSchemaFiles(targetDir: string, maxDepth = 3, scope?: { t
   return { files: found.sort(), probed };
 }
 
-// GitLab #2954: the one sentence naming every schema source that was found and not read, for the M2 row and scope ledger.
+// GitLab #2954: the one sentence naming every folder or file that was found and not read, for the M2 row and scope ledger.
 const REFUSED_NAMED = 10;
+const named = (items: readonly string[]): string => `${items.slice(0, REFUSED_NAMED).join("; ")}${items.length > REFUSED_NAMED ? `; +${items.length - REFUSED_NAMED} more` : ""}`;
 function refusedSourcesNote(refused: readonly string[]): string {
-  const named = refused.slice(0, REFUSED_NAMED).join("; ");
-  return `schema source(s) found and not read, so nothing behind them was applied to the local stack, seeded or probed: ${named}${refused.length > REFUSED_NAMED ? `; +${refused.length - REFUSED_NAMED} more` : ""}`;
+  return `folders or files found and not read, so nothing behind them was applied to the local stack, seeded or probed: ${named(refused)}`;
+}
+
+// What the M2 row carries about the layout's sources beyond what was stood up: the refused ones, and (127-R1-1) a second path
+// to a project that was stood up once under its first path.
+function sourcesNote(layout: RepoLayout): string | undefined {
+  const parts = [
+    ...(layout.refusedSources?.length ? [refusedSourcesNote(layout.refusedSources)] : []),
+    ...(layout.aliasedSources?.length ? [`folders stood up once under another path to the same project: ${named(layout.aliasedSources)}`] : []),
+  ];
+  return parts.length ? parts.join("; ") : undefined;
 }
 
 // The scope ledger row (M2-SCOPE-RECONSTRUCTION) for those sources on a run that did stand up: the reconstruction it
 // describes is missing them, so the statement says so beside what was replayed.
 function refusedSourcesRows(layout: RepoLayout): ScopeRow[] {
   const refused = layout.refusedSources ?? [];
-  return refused.length ? [{ surface: "schema sources found and not read", status: "not probed", detail: refusedSourcesNote(refused) }] : [];
+  return refused.length ? [{ surface: "folders or files found and not read", status: "not probed", detail: refusedSourcesNote(refused) }] : [];
 }
 
 // The decision: given a repo's layout, can we stand it up, and how fully?
@@ -320,24 +352,29 @@ export function readRepoLayout(targetDir: string, tree: string = targetDir): Rep
   // schema file (#574), so the two are never both applied.
   // GitLab #2954: nor does a schema file stand in for a migrations source that was found and refused.
   const refused: RefusedSource[] = [];
-  const migrationDirs = discoverMigrationDirs(targetDir, { tree, refused });
+  const aliasedSources: string[] = [];
+  const migrationDirs = discoverMigrationDirs(targetDir, { tree, refused, aliased: aliasedSources });
   const schemaFiles = migrationDirs.length === 0 && !refused.some((r) => r.migrations) ? discoverSchemaFiles(targetDir, 3, { tree, refused }).files : [];
   const refusedSources = [...new Set(refused.map((r) => r.text))];
-  return { migrationDirs, schemaFiles, scripts, externalSeamDeps: deps.filter((d) => EXTERNAL_SEAM_DEP.test(d)), ...(manifestNote ? { manifestNote } : {}), ...(refusedSources.length ? { refusedSources } : {}) };
+  return { migrationDirs, schemaFiles, scripts, externalSeamDeps: deps.filter((d) => EXTERNAL_SEAM_DEP.test(d)), ...(manifestNote ? { manifestNote } : {}), ...(refusedSources.length ? { refusedSources } : {}), ...(aliasedSources.length ? { aliasedSources } : {}) };
 }
 
 // Concatenate every discovered migration dir's SQL, in dir + filename order, so the seed derivation
 // (buildTwoTenantSeed) sees the whole schema. Deterministic ordering keeps the seed stable.
 // GitLab #2954: each file is read through readFileInside held to the audited tree, so one swapped for a link out or a FIFO
 // after discovery throws instead of being read.
+// 127-R1-3: the files are listed as discovery lists them, a folder named *.sql left out (migrationSqlFiles).
 function readMigrationSql(migrationDirs: string[], tree: string): string {
   const parts: string[] = [];
   for (const dir of migrationDirs) {
-    for (const f of readNamesSafe(dir).filter((n) => n.endsWith(".sql")).sort()) {
-      parts.push(readFileInside(tree, join(dir, f)));
-    }
+    for (const f of migrationSqlFiles(dir)) parts.push(readFileInside(tree, join(dir, f)));
   }
   return parts.join("\n");
+}
+
+/** The .sql names in a migrations folder that are not folders, sorted: the listing discovery, the seed and the stand-up's copy share. */
+export function migrationSqlFiles(dir: string): string[] {
+  return readEntriesSafe(dir).entries.filter((e) => !e.isDirectory && e.name.endsWith(".sql")).map((e) => e.name).sort();
 }
 
 // The concatenated schema for a layout: its migrations if it has them, else its standalone schema
@@ -780,7 +817,7 @@ export function runDynamicValidation(opts: {
   if (primaryFailure && cleanupFailure) throw new AggregateError([primaryFailure, cleanupFailure], `dynamic validation failed: ${errorText(primaryFailure)}; cleanup also failed: ${errorText(cleanupFailure)}`);
   if (cleanupFailure) throw new Error(`dynamic validation cleanup failed after probing ${targetDir}: ${errorText(cleanupFailure)}`, { cause: cleanupFailure });
   if (primaryFailure) throw primaryFailure;
-  return emitDynamicPass(probed!, targetDir, artifactsDir, now, writeArtifact, credentialValues, layout.refusedSources?.length ? refusedSourcesNote(layout.refusedSources) : undefined);
+  return emitDynamicPass(probed!, targetDir, artifactsDir, now, writeArtifact, credentialValues, sourcesNote(layout));
 }
 
 // GitLab #2954: the refused schema sources reach the M2 row whatever the outcome: the not-assessed reason when no pass is
@@ -860,7 +897,7 @@ export function splitLayoutByProject(targetDir: string, layout: RepoLayout): Pro
     return {
       label: relative(targetDir, appDir) || basename(appDir),
       appDir,
-      layout: { migrationDirs: [dir], schemaFiles: [], scripts: layout.scripts, externalSeamDeps: layout.externalSeamDeps, ...(layout.manifestNote ? { manifestNote: layout.manifestNote } : {}), ...(layout.refusedSources ? { refusedSources: layout.refusedSources } : {}) },
+      layout: { migrationDirs: [dir], schemaFiles: [], scripts: layout.scripts, externalSeamDeps: layout.externalSeamDeps, ...(layout.manifestNote ? { manifestNote: layout.manifestNote } : {}), ...(layout.refusedSources ? { refusedSources: layout.refusedSources } : {}), ...(layout.aliasedSources ? { aliasedSources: layout.aliasedSources } : {}) },
     };
   });
 }
@@ -967,7 +1004,7 @@ export function runMultiProjectDynamicValidation(opts: {
     for (const n of r.notes) notes.push(`${prefix}${n}`);
   }
 
-  const refusedNote = layout.refusedSources?.length ? refusedSourcesNote(layout.refusedSources) : undefined;
+  const refusedNote = sourcesNote(layout);
   if (refusedNote) limitations.push(refusedNote);
   const producedEvidence = results.some((r) => r.producedEvidence);
   const coverage = rollUpCoverage(results);
