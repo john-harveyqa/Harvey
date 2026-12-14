@@ -647,7 +647,7 @@ const URI_USERINFO_RE = /^[a-z][a-z0-9+.-]*:\/\/[^:@/\s]*:([^@/\s]*)@([^:/?#,\s]
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1"]);
 const URI_MIN_SECRET_LENGTH = 6;
 
-export function untestedSuppression(r: TruffleHogResult): GitleaksSuppression | undefined {
+function untestedSuppression(r: TruffleHogResult): GitleaksSuppression | undefined {
   const at = r.SourceMetadata?.Data?.Filesystem ?? r.SourceMetadata?.Data?.Git;
   if (!at?.file) return undefined;
   const rule = `TruffleHog ${connectToHostDetectors().find((name) => name === r.DetectorName) ?? "connection-credential"}, not tested`;
