@@ -98,9 +98,9 @@ const BARE_COMPARISON_STILL_TO_FIX = [
   "mechanical-scope.ts", "path-scope-census.ts", "pentest.ts", "run-journeys.ts", "scan.ts", "validate-alert-paths.ts", "verify-sync-stdio.ts",
 ];
 
-// The one reviewed hand-written form: test-deps.ts resolves both sides itself (GitLab #2695). Named by file and text,
+// The one reviewed hand-written form: the test-deps entry resolves both sides itself (GitLab #2695). Named by file and text,
 // not by a substring anywhere in a file.
-const REVIEWED_REALPATH_FORM = { file: "test-deps.ts", condition: "process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))" };
+const SANCTIONED_REALPATH_FORM = { stem: "test-deps", condition: "process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))" };
 
 // The text of each `if (...)` condition in `source`, found by counting parentheses; one that never closes runs to the end.
 function ifConditions(source: string): string[] {
@@ -131,7 +131,7 @@ function hasBareEntryComparison(source: string, file = ""): boolean {
   const usesArgv = /\bprocess\s*(\??\.)\s*argv\b|\bprocess\s*\[\s*["']argv["']\s*\]/.test(source);
   return places.some((place) => {
     if (place.includes("isCliEntryPoint(")) return false;
-    if (file === REVIEWED_REALPATH_FORM.file && place.replace(/\s+/g, " ").includes(REVIEWED_REALPATH_FORM.condition)) return false;
+    if (file === SANCTIONED_REALPATH_FORM.stem && place.replace(/\s+/g, " ").includes(SANCTIONED_REALPATH_FORM.condition)) return false;
     return usesArgv;
   });
 }
@@ -156,10 +156,10 @@ describe("hasBareEntryComparison", () => {
     expect(hasBareEntryComparison(`const root = fileURLToPath(new URL("../..", ${URL_TEXT}));\nconst x = process.argv.slice(2);`)).toBe(false);
   });
 
-  it("passes the reviewed realpath form only in test-deps.ts", () => {
+  it("passes the reviewed realpath form only in the test-deps entry", () => {
     const reviewed = `if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(${URL_TEXT}))) {\n  main();\n}`;
-    expect(hasBareEntryComparison(reviewed, "test-deps.ts")).toBe(false);
-    expect(hasBareEntryComparison(reviewed, "other.ts")).toBe(true);
+    expect(hasBareEntryComparison(reviewed, "test-deps")).toBe(false);
+    expect(hasBareEntryComparison(reviewed, "other")).toBe(true);
   });
 });
 
@@ -167,7 +167,7 @@ describe("src/cli entry checks", () => {
   it("the flagged entries are exactly the known list: a new bare comparison fails, and so does a fixed file left on it", () => {
     const bare = readEntriesSafe(join(ROOT, "src", "cli")).entries
       .filter((entry) => entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts"))
-      .filter((entry) => hasBareEntryComparison(readFileSync(entry.path, "utf8"), entry.name))
+      .filter((entry) => hasBareEntryComparison(readFileSync(entry.path, "utf8"), entry.name.replace(/\.ts$/, "")))
       .map((entry) => entry.name)
       .sort();
     expect(bare).toEqual([...BARE_COMPARISON_STILL_TO_FIX].sort());
