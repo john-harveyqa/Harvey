@@ -150,7 +150,7 @@ function printTotals(receipt: CoverageReceiptV1): void {
 
 function loadReceipt(consumer: string, path = join(ROOT, "coverage", consumer, "receipt.json")): CoverageReceiptV1 {
   // No receipt means the run or the receipt step failed first: say so, so exit 2 is not read as a coverage loss (GitLab#2940).
-  if (!existsSync(path)) throw new Error(`coverage ratchet: NOT EVALUATED: no ${consumer} receipt at ${path}; the coverage run or the receipt step failed before producing one, which is a failed run and not a coverage regression`);
+  if (!existsSync(path)) throw new Error(`coverage ratchet: NOT EVALUATED: no ${consumer} receipt at ${path}; the coverage run or the receipt step usually failed before producing one, which is a failed run and not a coverage regression`);
   const receipt = parseReceipt(readFileSync(path, "utf8"));
   // The baseline row is keyed by --consumer and the comparison by the receipt's own name; they must agree.
   if (receipt.consumer !== consumer) throw new Error(`${path} is a ${receipt.consumer} receipt, not ${consumer}`);
