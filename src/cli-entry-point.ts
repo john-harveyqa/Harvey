@@ -2,7 +2,7 @@
 // `fileURLToPath(import.meta.url)` compares two spellings of one file: Node resolves the module URL through links while
 // argv[1] keeps the spelling it was started with, so a start through a linked folder (macOS reaches its temporary folder
 // through one) never matched and the CLI exited 0 having run nothing. Both sides are resolved to real paths here. A path
-// that cannot be resolved throws: a CLI that cannot tell whether it was started must say so, not exit 0 silently.
+// that does not resolve throws: a CLI with no answer to "was I started?" says so instead of exiting 0 having done nothing.
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 

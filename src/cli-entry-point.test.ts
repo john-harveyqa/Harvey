@@ -1,5 +1,5 @@
 // GitLab #2948: a CLI started through a path that contains a link compared two spellings of its own file, found them
-// different, and exited 0 having run nothing. The helper compares real paths and throws when it cannot resolve one.
+// different, and exited 0 having run nothing. The helper compares real paths and throws when one does not resolve.
 // Failing direction: with the helper's comparison reverted to `resolve(argv1) === fileURLToPath(moduleUrl)`, the
 // "linked prefix" rows and the real-CLI row fail (the CLI exits 0 with empty stderr instead of 2 with the flag error).
 import { spawnSync } from "node:child_process";
