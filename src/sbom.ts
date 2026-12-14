@@ -435,12 +435,12 @@ function maskFragment(fragment: string, nested = false): string {
 export function maskSourceTokens(text: string, ellipsis: "always" | "multi" = "multi", nested = false): string {
   const hash = text.indexOf("#");
   const body = hash === -1 ? text : text.slice(0, hash);
-  // GitLab#2933: prose has no segments to judge, so the shared redactor reads the whole text, where a credential word and its value stand together.
+  // GitLab#2933: prose has no segments to judge, so the shared redactor reads the whole body, where a credential word and its value stand together.
   if (/\s/.test(body)) {
-    // A marker an earlier strip wrote (`?[redacted]`) is no credential, so it is read in the redactor's own spelling and a text it leaves alone is returned as written.
-    // Every decoded form is asked, and a body the redactor changes in any of them prints as one fixed mask, never as the redactor's partial output (that is no source when printed again).
+    // A marker an earlier strip wrote (`?[redacted]`) is no credential, so it is read in the redactor's own spelling.
+    // Every decoded form is judged by the rule a middle segment gets (a match at a word start, or inside a word whose span is no name): a body that fails it in any form prints as one fixed mask, never as the redactor's partial output (that is no source when printed again); a body whose match sits inside an ordinary name prints as written.
     const { forms, settled } = decodedForms(body.replace(/\[redacted\]/gi, "[REDACTED]"));
-    return settled && forms.every((form) => redactSecrets(form) === form) ? text : `${TOKEN_MASK}${text.slice(body.length)}`;
+    return settled && !forms.some(credentialStarts) ? text : `${TOKEN_MASK}${text.slice(body.length)}`;
   }
   const fragment = hash === -1 ? "" : maskFragment(text.slice(hash), nested);
   const url = /^((?:git\+)*(?:[a-z][a-z0-9+.-]*:)?)\/\/([^/?]*)([^?]*)(\?[\s\S]*)?$/i.exec(body);

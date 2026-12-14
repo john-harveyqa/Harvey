@@ -235,7 +235,7 @@ describe("GitLab#2933 fix round 1: decoding never gives up, and a whitespace bod
       const [finding] = checkNonRegistryDependencies([{ manifest: "package.json", name: "lib", range }]);
       const label = `${formLabel} ${wsLabel} ${word}`;
       expect(finding, label).toBeDefined();
-      // With user info the URL parser deletes a tab or line break before any segment is read (a pre-existing gap on main, outside this change), so only the stability rows judge that form.
+      // refs GitLab#2971: with user info, a query or a keyed fragment the URL parser deletes a tab or line break before any segment is read (a pre-existing gap on main, outside this change), so only the stability rows judge that form.
       if (!(formLabel === "ssh" && ws !== " ")) expect(JSON.stringify(finding), label).not.toContain(value);
       expect(validateFindings({ ...example, findings: [finding] }).errors, label).toEqual([]);
       const once = redactDependencyRange(range);
@@ -243,6 +243,27 @@ describe("GitLab#2933 fix round 1: decoding never gives up, and a whitespace bod
       expect(maskSourceTokens(maskSourceTokens(range)), `mask twice ${label}`).toBe(maskSourceTokens(range));
     }
     expect(rows).toBe(FORMS.length * WHITESPACE.length * 3);
+  });
+
+  it("prints an ordinary glued name unchanged, and stable, in a source whose body also holds a space", () => {
+    const bodies: [string, (name: string) => string][] = [
+      ["file path through a folder with a space", (n) => `file:../my folder/${n}/lib`], ["git url with a space in the organisation", (n) => `git+https://example.com/my org/${n}/lib.git`],
+      ["file path, name before the space", (n) => `file:../${n}/my folder/lib`], ["tarball with a space", (n) => `https://example.com/my dir/${n}/x/lib.tgz`],
+    ];
+    const unread: string[] = [];
+    let rows = 0;
+    for (const name of GLUED_NAMES) for (const [label, build] of bodies) {
+      const range = build(name);
+      rows++;
+      const once = redactDependencyRange(range);
+      if (label !== "tarball with a space" && once !== range) unread.push(`${label} ${name} -> ${once}`);
+      if (redactDependencyRange(once) !== once) unread.push(`twice ${label} ${name}`);
+      const [finding] = checkNonRegistryDependencies([{ manifest: "package.json", name: "lib", range }]);
+      if (finding === undefined || validateFindings({ ...example, findings: [finding] }).errors.length > 0) unread.push(`finding ${label} ${name}`);
+      else if (label !== "tarball with a space" && !JSON.stringify(finding).includes(name)) unread.push(`name hidden in finding ${label} ${name}`);
+    }
+    expect(rows).toBe(GLUED_NAMES.length * bodies.length);
+    expect(unread.slice(0, 5)).toEqual([]);
   });
 
   it("prints twice to the same text over a seeded fuzz of credential-shaped ranges", () => {
