@@ -7,12 +7,14 @@
 // (src/scan/codebase-size.ts). The readable-folder, file-link, look-alike and stays-inside rows also pass on main: they
 // guard the boundary against over-skipping and against a later regression. The loader's check in load-sources.ts is
 // defensive: main's loader already skips these links through the inventory exclusion, so no row here pins that line.
+import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { classifySchema } from "./quick-scan.js";
 import { loadSources } from "../detectors/load-sources.js";
+import { productSourceInventoryForTarget } from "../source-inventory.js";
 import { measureCodebaseSize } from "../scan/codebase-size.js";
 import { pathLeavesTarget } from "../scan/folder-link-outside-target.js";
 
@@ -130,10 +132,38 @@ describe.skipIf(IS_ROOT)("free-scan walks past a link out of the target (#2618)"
 
     it("names a link below migrations when every .sql file sits behind it", () => {
       const f = fixture();
-      put(join(f.parent, "outside", "sql", "o.sql"), sql("accounts"));
+      put(join(f.parent, "outside", "o.sql"), sql("accounts"));
       mkdirSync(join(f.target, "supabase", "migrations"), { recursive: true });
-      symlinkSync(join(f.parent, "outside", "sql"), join(f.target, "supabase", "migrations", "linked"));
+      // The link points at the folder that also holds the mode-000 entry (GitLab#2953): listing it would end the scan with EACCES.
+      symlinkSync(join(f.parent, "outside"), join(f.target, "supabase", "migrations", "linked"));
       expect(gapOf(f.target)).toBe(`supabase/migrations/linked is a link that${ONE}`);
+    });
+
+    it("names the migrations folder, not supabase, when an in-tree supabase link leads to a migrations folder that links out", () => {
+      const f = fixture();
+      put(join(f.parent, "outside", "sql", "o.sql"), sql("accounts"));
+      mkdirSync(join(f.target, "packages", "db", "supabase"), { recursive: true });
+      symlinkSync(join(f.parent, "outside", "sql"), join(f.target, "packages", "db", "supabase", "migrations"));
+      symlinkSync("packages/db/supabase", join(f.target, "supabase"));
+      const gap = gapOf(f.target);
+      expect(gap).toBe(`supabase/migrations is a link that${ONE}`);
+      // supabase itself stays inside the tree, so it is not the path named; the inventory names the link out beneath it.
+      const aliases = productSourceInventoryForTarget(f.target).unresolvedConfigurations.filter((gapRow) => gapRow.kind === "source-alias").map((gapRow) => gapRow.path);
+      expect(aliases.some((path) => path.endsWith("supabase/migrations"))).toBe(true);
+      expect(aliases).not.toContain("supabase");
+    });
+
+    it("keeps the plain sentence for a directory named x.sql, which is not a link", () => {
+      const f = fixture();
+      mkdirSync(join(f.target, "supabase", "migrations", "x.sql"), { recursive: true });
+      expect(gapOf(f.target)).toBe("No SQL migrations under supabase/migrations and no prisma/schema.prisma were found, so there was no schema to classify.");
+    });
+
+    it.skipIf(process.platform === "win32")("keeps the plain sentence for a FIFO named x.sql, which is not a link and is never opened", () => {
+      const f = fixture();
+      mkdirSync(join(f.target, "supabase", "migrations"), { recursive: true });
+      execFileSync("mkfifo", [join(f.target, "supabase", "migrations", "x.sql")]);
+      expect(gapOf(f.target)).toBe("No SQL migrations under supabase/migrations and no prisma/schema.prisma were found, so there was no schema to classify.");
     });
 
     it("names a .sql file link out when it is the only migration", () => {

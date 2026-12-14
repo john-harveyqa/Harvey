@@ -41,7 +41,7 @@
 // convention instead of only inferring it from a fixed candidate-column list.
 
 import "./sync-stdio.js";
-import { accessSync, constants as fsConstants, existsSync, lstatSync, writeFileSync } from "node:fs";
+import { accessSync, constants as fsConstants, existsSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { arg, assertKnownFlags, targetDir } from "./args.js";
@@ -199,7 +199,7 @@ function readSchemaSql(dir: string, disclosed: Disclosed): { sql: string; refuse
   if (!existsSync(migrations)) return { sql: "", refused };
   // GitLab #2618: `supabase/migrations` (or `supabase`) itself a link out of the scanned tree: nothing is listed; the inventory names it.
   if (pathLeavesTarget(dir, migrations)) {
-    refused.push(lstatSync(join(dir, "supabase")).isSymbolicLink() ? "supabase" : "supabase/migrations");
+    refused.push(pathLeavesTarget(dir, join(dir, "supabase")) ? "supabase" : "supabase/migrations");
     return { sql: "", refused };
   }
   const prefix = "supabase/migrations/";
@@ -229,7 +229,7 @@ function readSchemaSql(dir: string, disclosed: Disclosed): { sql: string; refuse
     .sort()
     .flatMap((f) => {
       const text = readTargetText(dir, `${prefix}${f}`, disclosed);
-      if (text === undefined && !disclosed.has(`${prefix}${f}`)) refused.push(`${prefix}${f}`);
+      if (text === undefined && !disclosed.has(`${prefix}${f}`) && pathLeavesTarget(dir, join(dir, `${prefix}${f}`))) refused.push(`${prefix}${f}`);
       return text ?? [];
     })
     .join("\n\n");
