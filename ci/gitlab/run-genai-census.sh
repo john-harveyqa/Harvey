@@ -6,7 +6,7 @@
 # The census exits non-zero on zero admissions corpus-wide (a broken classifier) and on a dead upstream: it refuses
 # to drop a repo from the denominator. No mechanical binaries are involved.
 # The planted failure (GitLab #2879): the same census over a one-commit local history that admits nothing must exit
-# 3, the census's own status for "zero admissions" (a crash exits 1, so it cannot satisfy the control). It reads no
+# 3, the census's own status for "zero admissions" (a crash exits 1 and fails the control). It reads no
 # network and no pinned corpus, and it records its liveness in a receipt of its own, so the real count stays one.
 set -euo pipefail
 
