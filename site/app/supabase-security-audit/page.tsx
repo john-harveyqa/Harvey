@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import SiteHeader from "../components/SiteHeader";
 import SiteFooter from "../components/SiteFooter";
+import { ClaimFootnotes, Paid } from "../components/ClaimMarks";
 
 export const metadata: Metadata = {
   title: "Supabase Security Audit — a real audit, not a scanner",
@@ -39,7 +40,7 @@ const faq = [
   },
   {
     q: "Do you need access to my database?",
-    a: "Not for the free scan — it runs on source only, no credentials. Only the Connected and Full tiers read your production database, and only read-only. The Full-tier pen-test runs against a copy Harvey stands up on its own machines, never against your production.",
+    a: "Not for the free scan — it runs on source only, no credentials. Only the Connected and Full tiers read your production database, and only read-only. The Full-tier pen-test runs against a copy Harvey stands up on its own machines, never against your production. Paid audits also test any database or other login found in your code by connecting to the server it names; the data-handling page (harvey-qa.com/data-handling) lists what each tier contacts.",
   },
   {
     q: "What if my app was built with Lovable, Bolt, Cursor, or v0?",
@@ -47,9 +48,14 @@ const faq = [
   },
   {
     q: "Will you help me fix what you find?",
-    a: "Every finding comes with a fix. The audit includes a free re-verification of the critical findings after you ship the fixes.",
+    a: "Every finding comes with a fix.",
+    paidMark: true,
+    rest: " The audit includes a free re-verification of the critical findings after you ship the fixes.",
   },
 ];
+
+// The visible answer and the structured-data copy carry the same text, asterisk included.
+const answerText = (f: (typeof faq)[number]): string => (f.paidMark ? `${f.a}*${f.rest}` : f.a);
 
 const faqJsonLd = {
   "@context": "https://schema.org",
@@ -57,7 +63,7 @@ const faqJsonLd = {
   mainEntity: faq.map((f) => ({
     "@type": "Question",
     name: f.q,
-    acceptedAnswer: { "@type": "Answer", text: f.a },
+    acceptedAnswer: { "@type": "Answer", text: answerText(f) },
   })),
 };
 
@@ -81,6 +87,7 @@ export default function SupabaseSecurityAudit() {
               guards, and multi-tenant boundaries — to find where users can access data they shouldn&apos;t. Automated
               scanners can&apos;t do this reliably, because the flaws live in your code&apos;s logic, not its syntax.
               Harvey reads the logic and then proves it against a live copy of your stack.
+              <Paid />
             </div>
             <div className="hero-cta">
               <Link href="/#scan" className="btn btn-primary">
@@ -138,12 +145,12 @@ CREATE POLICY "users can read" ON documents
                   <tr>
                     <td>Understands <i>your</i> authorization logic</td>
                     <td className="c"><span className="no">—</span></td>
-                    <td className="c hl"><span className="yes">✓</span></td>
+                    <td className="c hl"><span className="yes">✓</span><Paid /></td>
                   </tr>
                   <tr>
                     <td>Tests whether tenant A can read tenant B&apos;s data</td>
                     <td className="c"><span className="no">—</span></td>
-                    <td className="c hl"><span className="yes">✓</span> live</td>
+                    <td className="c hl"><span className="yes">✓</span> live<Paid /></td>
                   </tr>
                   <tr>
                     <td>Reviews RLS policy <i>semantics</i>, not just presence</td>
@@ -153,7 +160,7 @@ CREATE POLICY "users can read" ON documents
                   <tr>
                     <td>Proves a finding is actually exploitable</td>
                     <td className="c"><span className="no">—</span></td>
-                    <td className="c hl"><span className="yes">✓</span> pen-test</td>
+                    <td className="c hl"><span className="yes">✓</span> pen-test<Paid /></td>
                   </tr>
                   <tr>
                     <td>Covers code health, not just security</td>
@@ -189,6 +196,7 @@ CREATE POLICY "users can read" ON documents
                 <li>
                   <b>Live cross-tenant pen-test</b> — we seed two tenants on a local copy of your stack and try to read
                   across the boundary. Proof, not a warning.
+                  <Paid />
                 </li>
                 <li>
                   <b>App Router boundaries</b> — server→client data leaks, Server Action auth and validation.
@@ -205,12 +213,18 @@ CREATE POLICY "users can read" ON documents
               <h2>What you get</h2>
               <ul>
                 <li>A findings report in plain English, ranked by blast radius — written for a founder, not a pentester.</li>
-                <li>For each finding: what it is, where it is, why it matters, and how to fix it.</li>
+                <li>
+                  For each finding: what it is, where it is, why it matters, and how to fix it.
+                  <Paid />
+                </li>
                 <li>
                   A <b>coverage ledger</b>: exactly what we checked and what we didn&apos;t, with reasons. No silent
                   gaps.
                 </li>
-                <li>A re-audit credit: when you ship the fixes, we re-verify the critical findings once at no extra charge, if requested within 30 days of the original audit. Additional re-audits within that window are a paid add-on at 50% of the original audit price.</li>
+                <li>
+                  A re-audit credit: when you ship the fixes, we re-verify the critical findings once at no extra charge, if requested within 30 days of the original audit. Additional re-audits within that window are a paid add-on at 50% of the original audit price.
+                  <Paid />
+                </li>
                 <li>
                   Optional <b>investor-ready summary</b>: a buyer-facing document for fundraise or acquisition diligence.
                 </li>
@@ -249,7 +263,15 @@ CREATE POLICY "users can read" ON documents
               {faq.map((f) => (
                 <div className="faq-item" key={f.q}>
                   <h3>{f.q}</h3>
-                  <p>{f.a}</p>
+                  <p>
+                    {f.a}
+                    {f.paidMark && (
+                      <>
+                        <Paid />
+                        {f.rest}
+                      </>
+                    )}
+                  </p>
                 </div>
               ))}
             </div>
@@ -270,6 +292,8 @@ CREATE POLICY "users can read" ON documents
             </div>
           </div>
         </section>
+
+        <ClaimFootnotes paid />
       </main>
       <SiteFooter />
     </>

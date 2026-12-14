@@ -4,32 +4,37 @@ import { useEffect, useState } from "react";
 import SiteHeader from "./components/SiteHeader";
 import SiteFooter from "./components/SiteFooter";
 import { SUPPORT_EMAIL } from "./lib/constants";
+import { ClaimFootnotes, Paid, PiiMark } from "./components/ClaimMarks";
 import { SUPPORTED_STACKS, type StackStatus } from "../../src/supported-stacks";
 
 type Status = "crit" | "rev" | "pass";
 
-const SCORECARD: { n: string; mod: string; fnd: string; st: Status; label: string }[] = [
-  { n: "01", mod: "Access control & data security", fnd: "user can read others' private data", st: "crit", label: "Critical" },
-  { n: "02", mod: "Live pen-test", fnd: "boundary crossed, 2 tenants", st: "crit", label: "Critical" },
+// The hero scorecard illustrates a paid report: `paid` marks the rows only a paid tier produces
+// (a confirmed cross-tenant read, the live pen-test, a named replacement, the mutation run, and
+// column protection read from the live database).
+const SCORECARD: { n: string; mod: string; fnd: string; st: Status; label: string; paid?: boolean }[] = [
+  { n: "01", mod: "Access control & data security", fnd: "user can read others' private data", st: "crit", label: "Critical", paid: true },
+  { n: "02", mod: "Live pen-test", fnd: "boundary crossed, 2 tenants", st: "crit", label: "Critical", paid: true },
   { n: "03", mod: "Hotspots", fnd: "3 files hold 60% of churn", st: "rev", label: "Review" },
   { n: "04", mod: "Duplication", fnd: "8% duplicated logic", st: "rev", label: "Review" },
   { n: "05", mod: "Dead code", fnd: "14 unused exports", st: "pass", label: "Clean" },
-  { n: "06", mod: "Maintainability", fnd: "hand-rolled auth, use a library", st: "rev", label: "Review" },
+  { n: "06", mod: "Maintainability", fnd: "hand-rolled auth, use a library", st: "rev", label: "Review", paid: true },
   { n: "07", mod: "Performance", fnd: "2 N+1 queries, 1 missing index", st: "crit", label: "Critical" },
-  { n: "08", mod: "Test quality", fnd: "41% of tests can't actually fail", st: "rev", label: "Review" },
+  { n: "08", mod: "Test quality", fnd: "41% of tests can't actually fail", st: "rev", label: "Review", paid: true },
   { n: "09", mod: "Server→client boundaries", fnd: "server env reachable from client", st: "rev", label: "Review" },
-  { n: "10", mod: "Data classification", fnd: "PII in 3 unprotected columns", st: "rev", label: "Review" },
+  { n: "10", mod: "Data classification", fnd: "PII in 3 unprotected columns", st: "rev", label: "Review", paid: true },
 ];
 
-const MODULES: { n: string; h: string; p: string }[] = [
+// `paid` puts the asterisk after `p`; `after` is the text that follows the mark.
+const MODULES: { n: string; h: string; p: string; paid?: boolean; after?: string }[] = [
   { n: "01", h: "Access control & data security", p: "Who can read and write what — auth boundaries, RLS, and cross-tenant isolation for multi-tenant apps." },
-  { n: "02", h: "Live pen-test", p: "A real attack on a live copy of your stack." },
+  { n: "02", h: "Live pen-test", p: "A real attack on a live copy of your stack.", paid: true },
   { n: "03", h: "Hotspot analysis", p: "Where complexity and change collide." },
   { n: "04", h: "Duplication", p: "Copy-pasted logic that drifts out of sync." },
   { n: "05", h: "Dead code", p: "What's shipped but never runs." },
   { n: "06", h: "Maintainability", p: "Hand-rolled code with a better replacement." },
-  { n: "07", h: "Performance", p: "N+1 queries, missing indexes, Core Web Vitals." },
-  { n: "08", h: "Test quality", p: "Which of your tests can't actually catch a bug." },
+  { n: "07", h: "Performance", p: "N+1 queries, missing indexes, Core Web Vitals", paid: true, after: "." },
+  { n: "08", h: "Test quality", p: "Which of your tests can't actually catch a bug.", paid: true },
   { n: "09", h: "Server→client boundaries", p: "Server→client leaks, server-action auth. Every check on Next.js with Supabase; the core checks with another data layer, and on Remix, React Router 7 and TanStack Start." },
   { n: "10", h: "Data classification", p: "Every piece of PII / PHI / PCI, and where it lives." },
 ];
@@ -100,7 +105,7 @@ export default function Home() {
               </h1>
               <p className="lede">
                 Harvey checks your whole app — security, tests, performance, data, maintainability — and hands you
-                one readiness verdict you can act on. It&apos;s the senior quality review you can&apos;t yet justify
+                one readiness report you can act on. It&apos;s the senior quality review you can&apos;t yet justify
                 hiring for.
               </p>
               <div className="hero-cta">
@@ -115,11 +120,11 @@ export default function Home() {
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
                   <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
                 </svg>
-                No database, no credentials, no production contact. Just point us at your repo.
+                The free scan: no database, no credentials, no production contact. Just point us at your repo.
               </p>
             </div>
 
-            {/* the thesis: one readiness verdict across the whole codebase */}
+            {/* the thesis: one readiness report across the whole codebase; the verdict line is a paid report's */}
             <figure className="scorecard" style={{ margin: 0 }}>
               <div className="sc-top">
                 <div>
@@ -127,7 +132,10 @@ export default function Home() {
                   <div className="repo">your-saas · main</div>
                 </div>
                 <div className="sc-verdict">
-                  <span className="lbl">Verdict</span>
+                  <span className="lbl">
+                    Verdict
+                    <Paid />
+                  </span>
                   <span className="grade">Not ready to scale</span>
                 </div>
               </div>
@@ -141,7 +149,10 @@ export default function Home() {
                     <span className="n">{r.n}</span>
                     <span>
                       <span className="mod">{r.mod}</span>
-                      <span className="fnd">{r.fnd}</span>
+                      <span className="fnd">
+                        {r.fnd}
+                        {r.paid && <Paid />}
+                      </span>
                     </span>
                     <span className={`st ${r.st}`}>{r.label}</span>
                   </div>
@@ -183,7 +194,7 @@ export default function Home() {
         <section id="audit">
           <div className="wrap sec-head">
             <span className="eyebrow">One audit vs. ten tools</span>
-            <h2>A scanner gives you noise. Harvey gives you a verdict.</h2>
+            <h2>A scanner gives you noise. Harvey gives you a readiness report.</h2>
             <p>
               You could buy a security scanner, a coverage tool, a perf monitor, and a linter — and still not know if
               you&apos;re ready. Harvey is the senior read that runs all of it and tells you what actually matters for{" "}
@@ -202,7 +213,7 @@ export default function Home() {
               </h3>
               <p>
                 Ten dimensions in one audit — security, tests, performance, data, maintainability — rolled into a
-                single readiness verdict, not ten disconnected dashboards.
+                single readiness report, not ten disconnected dashboards.
               </p>
             </div>
             <div className="card">
@@ -218,6 +229,7 @@ export default function Home() {
               <p>
                 Ranked by what matters for your codebase — a senior read, not four thousand linter warnings
                 you&apos;ll ignore. Every finding comes with the fix.
+                <Paid />
               </p>
             </div>
             <div className="card">
@@ -228,6 +240,7 @@ export default function Home() {
                   </svg>
                 </span>
                 We prove it, live
+                <Paid />
               </h3>
               <p>
                 Where it counts, we don&apos;t just flag — we stand up a copy of your stack and prove it. A
@@ -281,7 +294,7 @@ export default function Home() {
                   <tr>
                     <td>CodeRabbit</td>
                     <td>AI review of the code your AI wrote</td>
-                    <td className="c hl"><span className="yes">✓</span></td>
+                    <td className="c hl"><span className="yes">✓</span><Paid /></td>
                   </tr>
                 </tbody>
               </table>
@@ -300,12 +313,12 @@ export default function Home() {
                   <tr>
                     <td>Which of my tests can&apos;t actually catch a bug?</td>
                     <td className="c"><span className="no">—</span></td>
-                    <td className="c hl"><span className="yes">✓</span></td>
+                    <td className="c hl"><span className="yes">✓</span><Paid /></td>
                   </tr>
                   <tr>
                     <td>Can one user read another&apos;s private data?</td>
                     <td className="c"><span className="no">—</span></td>
-                    <td className="c hl"><span className="yes">✓</span> proven live</td>
+                    <td className="c hl"><span className="yes">✓</span> proven live<Paid /></td>
                   </tr>
                   <tr>
                     <td>What will fall over when traffic scales?</td>
@@ -315,10 +328,10 @@ export default function Home() {
                   <tr>
                     <td>Where is unprotected PII sitting?</td>
                     <td className="c"><span className="no">—</span></td>
-                    <td className="c hl"><span className="yes">✓</span></td>
+                    <td className="c hl"><span className="yes">✓</span><Paid /></td>
                   </tr>
                   <tr>
-                    <td>One verdict across the whole codebase</td>
+                    <td>One readiness report across the whole codebase</td>
                     <td className="c"><span className="no">—</span></td>
                     <td className="c hl"><span className="yes">✓</span> 10 modules</td>
                   </tr>
@@ -343,8 +356,8 @@ export default function Home() {
             <span className="eyebrow">Ten modules · equal weight</span>
             <h2>Everything Harvey checks before you scale.</h2>
             <p>
-              No module is the headline. The deliverable is the true state of your codebase across all ten — a
-              readiness verdict, not a single-issue report.
+              No module is the headline. The deliverable is the true state of your codebase across all ten — one
+              readiness report, not a single-issue scan.
             </p>
           </div>
           <div className="wrap">
@@ -354,7 +367,11 @@ export default function Home() {
                   <span className="n">{m.n}</span>
                   <div>
                     <h3>{m.h}</h3>
-                    <p>{m.p}</p>
+                    <p>
+                      {m.p}
+                      {m.paid && <Paid />}
+                      {m.after}
+                    </p>
                   </div>
                 </div>
               ))}
@@ -381,7 +398,10 @@ export default function Home() {
                 <li>Row-Level Security policy semantics — not just on/off</li>
                 <li>service_role keys on client-reachable paths</li>
                 <li>Storage bucket &amp; auth configuration</li>
-                <li>Postgres advisors, exposed schemas, function security</li>
+                <li>
+                  Exposed schemas, function security &amp; Postgres advisors
+                  <Paid />
+                </li>
               </ul>
             </div>
             <div className="card stack">
@@ -390,7 +410,10 @@ export default function Home() {
                 <li>App Router server → client data leaks</li>
                 <li>Server Action auth &amp; input validation</li>
                 <li>Middleware &amp; route-handler authorization</li>
-                <li>Env-var leakage, bundle size &amp; Core Web Vitals</li>
+                <li>
+                  Env-var leakage, bundle size &amp; Core Web Vitals
+                  <Paid />
+                </li>
               </ul>
             </div>
             <div className="card stack">
@@ -407,7 +430,10 @@ export default function Home() {
               <ul>
                 <li>Tenant-scope &amp; BOLA detection on Prisma queries and Drizzle&apos;s query builder</li>
                 <li>No RLS safety net — isolation lives entirely in app code</li>
-                <li>Live cross-tenant pen-test for Prisma apps on a seeded Postgres copy</li>
+                <li>
+                  Live cross-tenant pen-test for Prisma apps on a seeded Postgres copy
+                  <Paid />
+                </li>
                 <li>PII/PHI/PCI mapped straight from schema.prisma</li>
               </ul>
             </div>
@@ -417,7 +443,8 @@ export default function Home() {
               <b style={{ color: "var(--text)" }}>Prisma and Drizzle apps have no RLS to fall back on.</b> There&apos;s
               no database-level tenant enforcement — the boundary between customers is whatever your query code
               enforces, or it isn&apos;t enforced at all. Harvey audits exactly that. For Prisma: static detectors
-              that catch a query missing its tenant scope, plus a live pen-test that stands up Postgres, seeds two
+              that catch a query missing its tenant scope, plus a live pen-test
+              <Paid /> that stands up Postgres, seeds two
               tenants, and tries to cross between them through your app — detection-gated, and proven end-to-end on a
               real Prisma codebase. For Drizzle, the static checks read the query-builder chain; its relational query
               API, raw SQL and a live pen-test are not covered yet, and the report says so.
@@ -453,8 +480,8 @@ export default function Home() {
             <div className="step">
               <h3>Get your readiness report</h3>
               <p>
-                All ten modules over your source, in plain English, ranked by what matters — a read on what your code
-                indicates, yours to keep whether or not you buy.
+                Findings from every module source alone can run, and a coverage ledger for all ten, in plain English,
+                ranked by what matters — a read on what your code indicates, yours to keep whether or not you buy.
               </p>
             </div>
             <div className="step">
@@ -611,7 +638,10 @@ export default function Home() {
                     <td className="dot feat"><span className="on">●</span></td>
                   </tr>
                   <tr>
-                    <td className="cap">PII protection verified in production</td>
+                    <td className="cap">
+                      PII protection verified in production
+                      <PiiMark />
+                    </td>
                     <td className="dot"><span className="off">—</span></td>
                     <td className="dot"><span className="on">●</span></td>
                     <td className="dot feat"><span className="on">●</span></td>
@@ -641,7 +671,8 @@ export default function Home() {
               </table>
             </div>
             <p style={capStyle}>
-              The free scan is a real ten-module read of your source. Connected adds your live database; Full adds
+              The free scan is a real read of your source by every module that source alone can run, with all ten
+              accounted for in its ledger. Connected adds your live database; Full adds
               standing up and attacking a running copy — the only way to prove a flaw instead of flagging it.
             </p>
           </div>
@@ -678,8 +709,8 @@ export default function Home() {
               <ul>
                 <li><Check />All ten modules, reviewed with real verdicts</li>
                 <li><Check />Live database: RLS, Supabase advisors, prod-vs-migration drift</li>
-                <li><Check />PII protection verified in production</li>
-                <li><Check />Read-only access — nothing stood up</li>
+                <li><Check />PII protection verified in production<PiiMark /></li>
+                <li><Check />Read-only access — nothing stood up; logins found in your code are tested (<a href="/data-handling#who-receives-your-data">what that contacts</a>)</li>
               </ul>
               <a href="#scan" className="btn btn-ghost">
                 Start with a free scan
@@ -778,12 +809,18 @@ export default function Home() {
             <div className="ledger">
               <div className="ledger-row">
                 <span className="m">M8 · Test quality</span>
-                <span className="why">mutation run complete</span>
+                <span className="why">
+                  mutation run complete
+                  <Paid />
+                </span>
                 <span className="pill ran">Ran</span>
               </div>
               <div className="ledger-row">
                 <span className="m">M1 · Access control &amp; data security</span>
-                <span className="why">RLS + auth reviewed</span>
+                <span className="why">
+                  RLS + auth reviewed
+                  <Paid />
+                </span>
                 <span className="pill ran">Ran</span>
               </div>
               <div className="ledger-row">
@@ -826,6 +863,8 @@ export default function Home() {
             </p>
           </div>
         </section>
+
+        <ClaimFootnotes paid pii />
       </main>
 
       <SiteFooter />

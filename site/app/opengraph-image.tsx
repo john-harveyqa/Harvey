@@ -35,7 +35,7 @@ export default function OpengraphImage() {
             The QA leader your codebase never had.
           </div>
           <div style={{ display: "flex", fontSize: "30px", color: "#99A3B0", marginTop: "26px", lineHeight: 1.35, maxWidth: "980px" }}>
-            One ten-module audit across security, tests, performance, data, and maintainability — one readiness verdict.
+            One ten-module audit across security, tests, performance, data, and maintainability — one readiness report.
           </div>
         </div>
 

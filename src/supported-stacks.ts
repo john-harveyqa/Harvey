@@ -16,6 +16,11 @@ export interface StackItem {
   readonly status: StackStatus;
   readonly note: string;
   /**
+   * Clauses of `note` that only a paid audit delivers (the connected or Full tier), each exactly as `note` writes it.
+   * The site puts its paid mark after each one, on /the-audit and in llms.txt.
+   */
+  readonly paidNote?: readonly string[];
+  /**
    * The data layers (ORM keys, `unknown` for none recognised) this row's status and note hold for, where they depend
    * on the data layer. Absent: the row holds on every data layer. Never rendered; the name says it in words.
    */
@@ -26,6 +31,9 @@ export interface StackCategory {
   readonly id: string;
   readonly title: string;
   readonly summary: string;
+  /** Clauses of `title`, and of `summary`, that only a paid audit delivers; as `StackItem.paidNote`. */
+  readonly paidTitle?: readonly string[];
+  readonly paidSummary?: readonly string[];
   readonly items: readonly StackItem[];
 }
 
@@ -46,12 +54,15 @@ export const SUPPORTED_STACKS: { readonly version: 1; readonly categories: reado
       title: "Languages",
       summary:
         "Harvey's deepest analysis reads JavaScript and TypeScript, where all ten modules run, as far as your data layer and framework below allow. A codebase in another language still gets hotspot analysis, duplication checks and secret scanning, and every file Harvey's own rules do not read is counted and named in the report.",
+      // The live pen-test (M2) runs on the Full audit only, so all ten run only on a paid audit.
+      paidSummary: ["where all ten modules run"],
       items: [
         {
           keys: ["javascript/typescript", "ts", "tsx", "jsx", "js", "mjs", "cjs", "mts", "cts"],
           name: "JavaScript and TypeScript",
           status: "full",
           note: "All ten modules, including React components written in JSX.",
+          paidNote: ["All ten modules"],
         },
         {
           keys: ["python", "Python"],
@@ -96,12 +107,16 @@ export const SUPPORTED_STACKS: { readonly version: 1; readonly categories: reado
       title: "Data layers and databases",
       summary:
         "Database-level checks (row-level security, grants, the live schema) run only on Supabase projects. Every other data layer, PostgreSQL included, gets no database-level checks: tenant isolation lives in your query code, and Harvey reads the query layers below. A Prisma schema is also read for missing indexes and personal data.",
+      // Row-level security and grants are read from your migrations on the free scan; the live schema needs the connected tier.
+      paidSummary: ["the live schema"],
       items: [
         {
           keys: ["supabase"],
           name: "Supabase",
           status: "full",
           note: "What each row-level security policy actually allows, exposed schemas, storage and auth settings, and the live pen-test on a local copy.",
+          // The live policy review and the Supabase configuration pass are connected-tier; the pen-test is the Full audit.
+          paidNote: ["What each row-level security policy actually allows, exposed schemas, storage and auth settings", "the live pen-test on a local copy"],
         },
         {
           keys: ["prisma"],
@@ -178,8 +193,10 @@ export const SUPPORTED_STACKS: { readonly version: 1; readonly categories: reado
     {
       id: "live-pen-test",
       title: "Live pen-test: what Harvey stands up, and how it finds routes",
+      // The whole section is the Full audit's pen-test; the mark on its title covers every row.
+      paidTitle: ["Live pen-test"],
       summary:
-        "On the Full audit Harvey stands up a local copy of your stack and never touches your production system. It finds the routes to attack from your source on Next.js; on any other framework it attacks the routes in an OpenAPI description you provide.",
+        "On the Full audit the live pen-test runs against a local copy of your stack that Harvey stands up, never against your production system. It finds the routes to attack from your source on Next.js; on any other framework it attacks the routes in an OpenAPI description you provide.",
       items: [
         {
           keys: ["supabase"],
@@ -216,6 +233,8 @@ export const SUPPORTED_STACKS: { readonly version: 1; readonly categories: reado
     {
       id: "mutation-runners",
       title: "Mutation testing (test quality)",
+      // The free scan reads tests statically; running the suite against mutated code is the Full audit.
+      paidTitle: ["Mutation testing"],
       summary:
         "Mutation testing breaks your code on purpose and reports which tests still pass. Harvey sets the run up itself for the test runners below, outside your tree; a project that ships its own JSON Stryker configuration is run under it. A Stryker configuration written as JavaScript is not run, because reading it means running your code, and the report says so with the fix.",
       items: [
@@ -235,11 +254,13 @@ export const SUPPORTED_STACKS: { readonly version: 1; readonly categories: reado
       title: "End-to-end suites graded (Journey Coverage)",
       summary:
         "Journey Coverage grades the end-to-end tests you already have: which user journeys they reach, and whether each one passes, fails, flakes or asserts too little. A suite is run only when your engagement authorises it; otherwise each test is reported as not run.",
+      // Finding the suites and the journeys they reach reads source; passing, failing and flaking need the suite run.
+      paidSummary: ["whether each one passes, fails, flakes or asserts too little"],
       items: [
-        { keys: ["playwright"], name: "Playwright", status: "full", note: "Suites discovered, mapped to journeys and graded." },
-        { keys: ["cypress"], name: "Cypress", status: "full", note: "Suites discovered, mapped to journeys and graded." },
-        { keys: ["webdriverio"], name: "WebdriverIO", status: "full", note: "Suites discovered, mapped to journeys and graded." },
-        { keys: ["vitest-browser"], name: "Vitest Browser", status: "full", note: "Suites discovered, mapped to journeys and graded." },
+        { keys: ["playwright"], name: "Playwright", status: "full", note: "Suites discovered, mapped to journeys and graded.", paidNote: ["and graded"] },
+        { keys: ["cypress"], name: "Cypress", status: "full", note: "Suites discovered, mapped to journeys and graded.", paidNote: ["and graded"] },
+        { keys: ["webdriverio"], name: "WebdriverIO", status: "full", note: "Suites discovered, mapped to journeys and graded.", paidNote: ["and graded"] },
+        { keys: ["vitest-browser"], name: "Vitest Browser", status: "full", note: "Suites discovered, mapped to journeys and graded.", paidNote: ["and graded"] },
         {
           keys: ["nightwatch.conf.js", "testcafe.config.js", "karma.conf.js", "jest-puppeteer.config.js", "puppeteer.config.js"],
           name: "Nightwatch, TestCafe, Karma and Puppeteer",

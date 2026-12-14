@@ -4,6 +4,20 @@ import SiteHeader from "../components/SiteHeader";
 import SiteFooter from "../components/SiteFooter";
 import { AUDIT_PREREQUISITES } from "../../../src/audit-prerequisites";
 
+// The credential kinds the free scan reports as "found, not tested" without testing them, in the scanner's own words
+// (freeScanCredentialTesting() in src/scan/trufflehog-verification-policy.ts). Written out here rather than imported,
+// so a change to what the scanner tests fails site/app/claim-marks.test.ts until this page is re-read.
+const FREE_SCAN_UNTESTED = [
+  "database connection strings and logins",
+  "message-queue (AMQP) logins",
+  "FTP logins",
+  "LDAP directory logins",
+  "web addresses that carry a username and password",
+  "tokens for a server whose address your code names (self-hosted Atlassian, Vault, Portainer, Metabase, container registries)",
+  "credentials whose test fetches an address written inside them (JSON Web Tokens, Google Cloud credential files)",
+  "vendor keys whose address pattern also accepts a host outside the vendor's domain",
+];
+
 export const metadata: Metadata = {
   title: "Data Handling — Harvey",
   description:
@@ -36,7 +50,7 @@ export default function DataHandling() {
               and trust needs specifics. Here is exactly what each tier can touch, what we keep, and how to get it
               deleted.
             </p>
-            <p className="policy-meta">Last updated: 2026-11-10</p>
+            <p className="policy-meta">Last updated: 2026-12-13</p>
           </div>
         </div>
 
@@ -46,7 +60,13 @@ export default function DataHandling() {
               The free scan needs only read access to your source — no database, no credentials, no contact with your
               production environment. Paid tiers add a <b>read-only</b> connection to your database; nothing Harvey does
               writes to, modifies, or takes your production systems offline. The live pen-test runs against a copy Harvey
-              stands up on its own machines, never against your production.
+              stands up on its own machines, never against your production. Every scan, the free one included, does
+              send some data out: your dependency names and versions to public vulnerability and package databases,
+              and any API key or token it finds in your code to the vendor that issued it, to test whether it works.
+              The free scan does not test a database login, or any other credential whose test would connect to a
+              server named in your code, and opens no connection to such a server. Paid audits do test those
+              credentials, by connecting to the server your code names, which can be your own production database.
+              Who receives what is listed below.
             </div>
 
             <div className="prose" style={{ marginTop: "34px" }}>
@@ -55,11 +75,13 @@ export default function DataHandling() {
               <ul>
                 <li>
                   <b>Free scan — source only.</b> You give us read access to your repository (or a code archive). No
-                  database, no API keys, no production contact. We read the code; that&apos;s all.
+                  database, no API keys, no production contact. We read the code, and send out only what is listed
+                  under &quot;Who receives your data&quot; below.
                 </li>
                 <li>
                   <b>Connected audit — adds a read-only database connection.</b> To verify live state (RLS behavior,
-                  Supabase advisors, drift between your deployed schema and your committed migrations, PII protection)
+                  Supabase advisors, drift between your deployed schema and your committed migrations, who can read your
+                  personal-data columns)
                   we connect to your database <b>read-only</b>.
                   We run queries that read; we never write, alter schema, or change data. If you decline this access, the
                   database-dependent checks are recorded as &quot;not run — no access&quot; in your coverage ledger and
@@ -68,9 +90,14 @@ export default function DataHandling() {
                 <li>
                   <b>Full audit — adds a local stand-up.</b> The live pen-test needs a running app to attack, so Harvey
                   provisions <b>its own local copy</b> of your stack from your code and migrations, seeds test data, and
-                  attacks that copy. Your production environment is never stood up, never attacked, and never contacted.
+                  attacks that copy. The pen-test never stands up, attacks or contacts your production environment.
                 </li>
               </ul>
+              <p>
+                On both paid tiers, every credential found in your code is tested, database and other logins included,
+                which means connecting to the server the code names with the credential found there. That server can be
+                your own production database or another party&apos;s server. The free scan does not test these logins.
+              </p>
 
               <div id="audit-prerequisites" data-requirements-version={AUDIT_PREREQUISITES.version}>
                 <h2>Inputs and permissions we agree before the audit</h2>
@@ -111,8 +138,9 @@ export default function DataHandling() {
                 </li>
               </ul>
               <p>
-                We do not use your code or data to train models, we do not sell it, and we do not share it with any third
-                party outside the tightly-scoped service providers below.
+                Harvey does not use your code or data to train models and does not sell it. We share it only with the
+                recipients listed under &quot;Who receives your data&quot; below, and each receives only the part named
+                there.
               </p>
 
               <h2>Findings are built to avoid your raw data in the first place</h2>
@@ -125,27 +153,81 @@ export default function DataHandling() {
                   <b>Data classification (PII/PHI/PCI).</b> By default this check looks at column <i>names, types, and
                   table context</i> — it never reads or stores actual cell values, and the finding it produces records
                   only the column name and inferred category (e.g. &quot;<code>email</code> — PII, high confidence&quot;),
-                  never real customer data. A deeper mode that samples real values to classify free-text or generic
-                  columns exists as a design only — we have deliberately not built it until there is a clear consent
-                  model for sampling your data, so it cannot run against your engagement today.
+                  never real customer data. A deeper mode, <b>value sampling</b>, is off by default; runs only with
+                  your written opt-in. When it is on, on a Connected or Full audit, it reads a bounded sample of values
+                  (20 rows per column unless you agree another number) from the columns whose names did not identify
+                  them, matches each value in-process on our machine against patterns for email addresses, phone
+                  numbers, US Social Security numbers, card numbers and IP addresses, and records only the category
+                  and how many sampled values matched. The values themselves are not sent anywhere, stored or logged.
                 </li>
                 <li>
-                  <b>Credential/secret scanning.</b> When a check finds something that looks like a live credential, the
+                  <b>Credential/secret scanning.</b> When the free scan finds an API key or token, it tests it against
+                  the vendor that issued it (see below). It does not test a credential whose test would connect to a
+                  server your code names, or to an address written in the credential itself; it reports each one as
+                  &quot;found, not tested&quot;, and the free scan opens no connection to a server named in your code.
+                  The free scan does not test:
+                  <ul data-free-scan-untested>
+                    {FREE_SCAN_UNTESTED.map((kind) => (
+                      <li key={kind}>{kind}</li>
+                    ))}
+                  </ul>
+                  On a paid audit those are tested too, by connecting to the server your code names with the credential
+                  found, which can be your own production database or another party&apos;s server. Either way the
                   finding stores a redacted excerpt (a short prefix plus a length, e.g.{" "}
                   <code>sk_live_51Q…[redacted, 44 chars]</code>) — enough to confirm and locate the match, never the
                   usable secret itself.
                 </li>
               </ul>
 
-              <h2>Where it lives</h2>
+              <h2 id="who-receives-your-data">Who receives your data</h2>
               <p>
-                Scan requests and sample-report PDF requests are delivered by email through <b>Resend</b>, our
-                transactional email provider, which processes the address to send the message. The
-                audit itself runs on controlled machines under our operator&apos;s direct control. The list of
-                sub-processors is small and will be published here as it is finalized; today it is the email provider
-                (Resend) and the site host (Vercel). We will not add a sub-processor that receives your code or data
-                without updating this page.
+                The audit&apos;s tools run on machines under our operator&apos;s direct control, and your code stays there
+                except for the parts listed here. This is everyone outside Harvey that receives data from your
+                engagement, and what each receives:
               </p>
+              <ul>
+                <li>
+                  <b>Anthropic (Claude)</b> — on paid audits, the AI review pass runs in Claude, so Anthropic receives
+                  the source code under review. If your engagement uses the optional AI step of data classification,
+                  Anthropic also receives your column names, types and table names, never the values in them.
+                </li>
+                <li>
+                  <b>The OSV vulnerability database and the npm registry</b> — in every scan, the names and versions of
+                  your dependencies, to look up known vulnerabilities and to check each package against what the
+                  registry published. Not your source code.
+                </li>
+                <li>
+                  <b>The vendor that issued an API key or token</b> — in every scan, when something in your code, its
+                  git history or its built output looks like a live API key or token, the scan tests it against the
+                  vendor that issued it, so that vendor receives the key or token.
+                </li>
+                <li>
+                  <b>The server your code names</b> — on paid audits only, when your code holds a database, FTP or other
+                  login, or another credential the free scan does not test (listed above), Harvey tests it by connecting
+                  to the server the code names with that credential, so that server receives the login. It can be your own production database or another
+                  party&apos;s server. The free scan does not test these logins; it reports them as &quot;found, not
+                  tested&quot;.
+                </li>
+                <li>
+                  <b>Supabase</b> — on a Connected or Full audit of a hosted Supabase project, Harvey calls
+                  Supabase&apos;s management API for your own project, with the access you grant, to read its
+                  configuration, security advisors and database catalog through read-only queries.
+                </li>
+                <li>
+                  <b>Your issue tracker</b> — if you buy the findings-to-tickets add-on, the text of each finding
+                  (title, severity, impact, location, evidence and fix) is filed in the tracker you choose: GitHub, Jira,
+                  Linear, GitLab or Azure DevOps.
+                </li>
+                <li>
+                  <b>Resend</b> — our transactional email provider delivers scan requests and sample-report PDF
+                  requests, so it processes your email address and what you entered in the form.
+                </li>
+                <li>
+                  <b>Vercel</b> — hosts this website, so it receives your requests to the site, including the forms
+                  you submit, and records page views for our site analytics.
+                </li>
+              </ul>
+              <p>We will not add a recipient of your code or data without updating this page.</p>
 
               <h2>Retention and deletion</h2>
               <ul>
@@ -172,7 +254,9 @@ export default function DataHandling() {
               <h2>Read-only, and reversible</h2>
               <p>
                 Every database interaction on the paid tiers is read-only by design. Nothing Harvey runs will write to
-                your data, change your schema, or take a system offline. You can revoke any access you granted the moment
+                your data, change your schema, or take a system offline. Testing a login found in your code means
+                connecting to the server it names with that login, which can be your production database (see
+                &quot;Who receives your data&quot; above). You can revoke any access you granted the moment
                 the engagement ends — and we recommend you do.
               </p>
 

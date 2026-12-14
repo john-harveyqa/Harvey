@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import SiteHeader from "../components/SiteHeader";
 import SiteFooter from "../components/SiteFooter";
+import { ClaimFootnotes, PiiMark } from "../components/ClaimMarks";
 
 export const metadata: Metadata = {
   title: "Pricing — Harvey codebase audit",
@@ -126,10 +127,12 @@ export default function Pricing() {
                 <li>
                   <Check />
                   PII protection verified in production
+                  <PiiMark />
                 </li>
                 <li>
                   <Check />
-                  Read-only access — nothing stood up
+                  Read-only access — nothing stood up; logins found in your code are tested (
+                  <Link href="/data-handling#who-receives-your-data">what that contacts</Link>)
                 </li>
               </ul>
               <Link href="/#scan" className="btn btn-ghost">
@@ -316,7 +319,10 @@ export default function Pricing() {
                     <td className="dot feat"><span className="on">●</span></td>
                   </tr>
                   <tr>
-                    <td className="cap">PII protection verified in production</td>
+                    <td className="cap">
+                      PII protection verified in production
+                      <PiiMark />
+                    </td>
                     <td className="dot"><span className="off">—</span></td>
                     <td className="dot"><span className="on">●</span></td>
                     <td className="dot feat"><span className="on">●</span></td>
@@ -408,6 +414,8 @@ export default function Pricing() {
             <p className="trust">Source-only, no credentials — and it measures your size to quote the paid tiers.</p>
           </div>
         </section>
+
+        <ClaimFootnotes pii />
       </main>
       <SiteFooter />
     </>

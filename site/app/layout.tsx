@@ -9,7 +9,7 @@ const bingVerification = process.env.NEXT_PUBLIC_BING_SITE_VERIFICATION;
 
 const title = "Harvey — Codebase QA for AI-Generated Apps";
 const description =
-  "Harvey is codebase QA for AI-generated apps — a senior quality leader in a box, and an independent review of the code your AI wrote. A ten-module audit across security, tests, performance, data, and maintainability, with deep checks for Supabase, Next.js, and Vite. One readiness verdict. Start free.";
+  "Harvey is codebase QA for AI-generated apps — a senior quality leader in a box, and an independent review of the code your AI wrote. A ten-module audit across security, tests, performance, data, and maintainability, with deep checks for Supabase, Next.js, and Vite. One readiness report. Start free.";
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://harvey-qa.com"),
@@ -65,7 +65,7 @@ const jsonLd = {
       serviceType: "Codebase security and quality audit",
       areaServed: "Worldwide",
       description:
-        "A ten-module audit of AI-generated apps (deep on Supabase, Next.js, and Vite) across security, tests, performance, data, and maintainability, delivered as one readiness verdict.",
+        "A ten-module audit of AI-generated apps (deep on Supabase, Next.js, and Vite) across security, tests, performance, data, and maintainability, delivered as one readiness report.",
       offers: [
         { "@type": "Offer", name: "Free scan", price: "0", priceCurrency: "USD" },
         {
@@ -112,7 +112,7 @@ const jsonLd = {
           name: "Do you need access to my database?",
           acceptedAnswer: {
             "@type": "Answer",
-            text: "Not for the free scan — it runs on source only, no credentials. The Connected and Full audits read your production database read-only to confirm live state; if you decline, those checks are recorded as not run in the coverage ledger and the rest still runs.",
+            text: "Not for the free scan — it runs on source only, no credentials. The Connected and Full audits read your production database read-only to confirm live state; if you decline, those checks are recorded as not run in the coverage ledger and the rest still runs. Paid audits also test any database or other login found in your code by connecting to the server it names; the data-handling page (harvey-qa.com/data-handling) lists what each tier contacts.",
           },
         },
       ],
