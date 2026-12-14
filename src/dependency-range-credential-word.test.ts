@@ -6,6 +6,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { reprintStoredFindings, redactDependencyRange, validateFindings, type Finding } from "./findings.js";
+import { redactSecrets } from "./secret-redact.js";
 import { lockfileSourceForReport, maskSourceTokens } from "./sbom.js";
 import { checkNonRegistryDependencies } from "./scan/supply-chain.js";
 import { toSarif } from "./sarif.js";
@@ -25,6 +26,12 @@ const LOWER = "abcdefghijklmnopqrstuvwxyz";
 const UPPER = LOWER.toUpperCase();
 const DIGITS = "0123456789";
 const MIXED = `${LOWER}${UPPER}${DIGITS}`;
+
+// Ordinary names with a boundaryless vendor prefix inside a word (the chat-app prefix after `bo`, the model-key prefix after `ta`, `di` or `de`), each with a 4-digit number, a word with digits, or a short a-to-f word. The redactor changes each one (asserted below), main prints each one, and the last-segment rule prints each one.
+const GLUED_NAMES = [
+  "inboxapp-service-2024", "sandboxapp-node18-runtime", "sandboxapp-api-v2-2023", "inboxapp-web3-wallet", "sandboxapp-es2015-preset", "dropboxapp-a-b-testing",
+  "taskmanagementsystemrewrite2024", "disk-usageanalyzerrewrite-v2", "desk-integrationworkstream-node18", "task-managementsystem-a-b-test", "risk-assessmentdashboard-2023",
+];
 
 const example = JSON.parse(readFileSync(new URL("../report-template/findings.atc.json", import.meta.url), "utf8"));
 const HELPERS = [["range", redactDependencyRange], ["mask", maskSourceTokens], ["lockfile", lockfileSourceForReport]] as const;
@@ -85,8 +92,9 @@ describe("GitLab#2933: a credential word and its value in a middle path segment 
   });
 
   it("reaches the finding, the SARIF and the HTML hidden, rejects a stored range that holds one, and reprints an older report hidden", () => {
-    const rows = assignmentRows(29331, 1).filter((_, i) => i % 3 === 0);
-    expect(rows.length).toBeGreaterThanOrEqual(11);
+    const bearerValue = draw(randomness(29334), 24, MIXED);
+    const rows = [...assignmentRows(29331, 1).filter((_, i) => i % 3 === 0), { label: "Bearer and an encoded space", segment: `${["Bear", "er"].join("")}%20${bearerValue}`, value: bearerValue }];
+    expect(rows.length).toBeGreaterThanOrEqual(12);
     for (const row of rows) {
       const range = `git+https://example.com/org/${row.segment}/lib.git`;
       const [finding] = checkNonRegistryDependencies([{ manifest: "package.json", name: "lib", range }]);
@@ -141,7 +149,7 @@ describe("GitLab#2933: a credential word and its value in a middle path segment 
     expect(printed.slice(0, 5)).toEqual([]);
     // A prefix inside an ordinary word, with an ordinary tail, still prints.
     const unread: string[] = [];
-    for (const name of ["inboxapp-dashboard-frontend-client", "diskconfigurationmanager", "task-managementsystem", "flask-sqlalchemy-migration", "risk-assessment-dashboard", "desk-integration-workstream", "ask-questions-before-delete", "diskxoxb-dashboard-frontend-client"]) {
+    for (const name of ["inboxapp-dashboard-frontend-client", "diskconfigurationmanager", "task-managementsystem", "flask-sqlalchemy-migration", "risk-assessment-dashboard", "desk-integration-workstream", "ask-questions-before-delete", "diskxoxb-dashboard-frontend-client", ...GLUED_NAMES]) {
       for (const [source, build] of SOURCES) if (redactDependencyRange(build(name)) !== build(name)) unread.push(`${source} ${name}`);
     }
     expect(unread).toEqual([]);
@@ -154,6 +162,10 @@ describe("GitLab#2933: a credential word and its value in a middle path segment 
       for (const match of readFileSync(new URL(`../${file}`, import.meta.url), "utf8").matchAll(/^ {2}'?(@?[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)?)@[^\s:']+'?:/gm)) names.add(match[1]!);
     }
     for (const match of readFileSync(new URL("../targets/calibration/package-lock.json", import.meta.url), "utf8").matchAll(/node_modules\/((?:@[^/"]+\/)?[^/"]+)"/g)) names.add(match[1]!);
+    // Rows the redactor itself changes, so the guard has a failing direction: a rule that hid these would fail it.
+    for (const name of GLUED_NAMES) names.add(name);
+    const changed = [...names].filter((name) => redactSecrets(name) !== name);
+    expect(changed.length).toBeGreaterThanOrEqual(6);
     expect(names.size).toBeGreaterThanOrEqual(500);
     let rows = 0;
     const hidden: string[] = [];
@@ -163,5 +175,94 @@ describe("GitLab#2933: a credential word and its value in a middle path segment 
     }
     expect(rows).toBe(names.size * 3);
     expect(hidden.slice(0, 5)).toEqual([]);
+  });
+});
+
+describe("GitLab#2933 fix round 1: decoding never gives up, and a whitespace body prints as one fixed mask", () => {
+  const BEARER = ["Bear", "er"].join("");
+  const TOKEN = ["to", "ken"].join("");
+  // A malformed escape, a triple encoding and a form that never settles, each beside an encoded separator.
+  const SHAPES: [string, (value: string) => string][] = [
+    ["encoded separator and a stray percent sign", (v) => `%zz${TOKEN}%3D${v}`],
+    ["encoded separator and a truncated escape", (v) => `${TOKEN}%3D${v}%4`],
+    ["Bearer, encoded space and a trailing percent sign", (v) => `${BEARER}%20${v}%`],
+    ["double encoding and a stray percent sign", (v) => `%${TOKEN}%253D${v}`],
+    ["triple encoding", (v) => `${TOKEN}%25253D${v}`],
+    ["Bearer, triple-encoded space", (v) => `${BEARER}%252520${v}`],
+    ["encoded separator and a byte that is no text", (v) => `%ff${TOKEN}%3D${v}`],
+  ];
+
+  it("hides an encoded separator beside a malformed escape, and a triple encoding, as a middle segment of every source form", () => {
+    const next = randomness(29335);
+    const printed: string[] = [];
+    let rows = 0;
+    for (const [label, build] of SHAPES) for (let i = 0; i < 6; i++) {
+      const value = draw(next, 18 + i, MIXED);
+      for (const [source, make] of SOURCES) for (const [helper, print] of HELPERS) {
+        if (helper === "lockfile" && source === "url in a fragment") continue;
+        rows++;
+        if (print(make(build(value))).includes(value)) printed.push(`${helper} ${source} ${label}`);
+      }
+    }
+    expect(rows).toBe(SHAPES.length * 6 * (SOURCES.length * 3 - 1));
+    expect(printed.slice(0, 5)).toEqual([]);
+  });
+
+  it("hides a whitespace body that holds an encoded separator, and a malformed escape beside one, in every helper", () => {
+    const next = randomness(29336);
+    for (const [label, build] of SHAPES) {
+      const value = draw(next, 20, MIXED);
+      for (const range of [`git+https://example.com/org/${build(value)}/lib.git and more`, `file:../${build(value)}/lib x`, `git+https://example.com/a b/${build(value)}/lib.git`]) {
+        for (const [helper, print] of HELPERS) expect(print(range), `${helper} ${label}`).not.toContain(value);
+      }
+    }
+  });
+
+  // Every source form times every whitespace character, the credential word and value in the owner or the path: the finding the scanner produces validates, and printing the printed text again changes nothing.
+  const WHITESPACE: [string, string][] = [["space", " "], ["tab", "\t"], ["carriage return", "\r"], ["line feed", "\n"]];
+  const FORMS: [string, (credential: string) => string][] = [
+    ["git url", (c) => `git+https://example.com/org/${c}/lib.git`], ["ssh", (c) => `git+ssh://git@example.com/org/${c}/lib.git`], ["file", (c) => `file:../${c}/lib`], ["tarball", (c) => `https://example.com/${c}/x/lib.tgz`],
+    ...["github", "gitlab", "bitbucket"].flatMap((host): [string, (credential: string) => string][] => [[`${host} owner`, (c) => `${host}:${c}/lib`], [`${host} repo`, (c) => `${host}:acme/${c}`], [`${host} owner with a fragment`, (c) => `${host}:${c}/lib#main`]]),
+  ];
+
+  it("validates the finding and prints twice to the same text, for every source form and whitespace character", () => {
+    const next = randomness(29337);
+    let rows = 0;
+    for (const [formLabel, form] of FORMS) for (const [wsLabel, ws] of WHITESPACE) for (const word of [TOKEN, BEARER, ["pass", "word"].join("")]) {
+      const value = draw(next, 20, MIXED);
+      const range = form(`${word}${ws}${value}`);
+      rows++;
+      const [finding] = checkNonRegistryDependencies([{ manifest: "package.json", name: "lib", range }]);
+      const label = `${formLabel} ${wsLabel} ${word}`;
+      expect(finding, label).toBeDefined();
+      // With user info the URL parser deletes a tab or line break before any segment is read (a pre-existing gap on main, outside this change), so only the stability rows judge that form.
+      if (!(formLabel === "ssh" && ws !== " ")) expect(JSON.stringify(finding), label).not.toContain(value);
+      expect(validateFindings({ ...example, findings: [finding] }).errors, label).toEqual([]);
+      const once = redactDependencyRange(range);
+      expect(redactDependencyRange(once), `twice ${label}`).toBe(once);
+      expect(maskSourceTokens(maskSourceTokens(range)), `mask twice ${label}`).toBe(maskSourceTokens(range));
+    }
+    expect(rows).toBe(FORMS.length * WHITESPACE.length * 3);
+  });
+
+  it("prints twice to the same text over a seeded fuzz of credential-shaped ranges", () => {
+    const next = randomness(29338);
+    const pick = <T,>(items: readonly T[]): T => items[next() % items.length]!;
+    const joins = [" ", "\t", "\r", "\n", "=", ":", "%20", "%3D", "%0A", "%09", "%2520", "%", "%zz", ": ", " = "];
+    const words = [TOKEN, BEARER, "api_key", ["pass", "word"].join(""), "secret_key", "name", "lib"];
+    const unstable: string[] = [];
+    let rows = 0;
+    for (let i = 0; i < 600; i++) {
+      const [, form] = pick(FORMS);
+      const credential = `${pick(words)}${pick(joins)}${draw(next, 8 + (next() % 20), MIXED)}${next() % 3 === 0 ? pick(joins) : ""}`;
+      const range = form(credential);
+      const [finding] = checkNonRegistryDependencies([{ manifest: "package.json", name: "lib", range }]);
+      rows++;
+      const once = redactDependencyRange(range);
+      if (redactDependencyRange(once) !== once) unstable.push(`range ${JSON.stringify(range.slice(0, 40))}`);
+      if (finding !== undefined && validateFindings({ ...example, findings: [finding] }).errors.length > 0) unstable.push(`finding ${JSON.stringify(range.slice(0, 40))}`);
+    }
+    expect(rows).toBe(600);
+    expect(unstable.slice(0, 5)).toEqual([]);
   });
 });

@@ -278,23 +278,41 @@ function credentialStarts(text: string): boolean {
     let end = current.length;
     let redactedEnd = redacted.length;
     while (end > at + 1 && redactedEnd > at && current[end - 1] === redacted[redactedEnd - 1]) { end--; redactedEnd--; }
-    if (!ordinaryStem(current.slice(at, end))) return true;
+    if (!ordinarySpan(current.slice(at, end))) return true;
     current = `${"a".repeat(at + 1)}${current.slice(at + 1)}`;
   }
   return true;
 }
 
+// The span of a glued match is ordinary when every word of it is a name word of the rule the last segment uses (isNameWord), with no long hex run or mixed-case run (those are no name word) and few digits in all.
+const MAX_SPAN_DIGITS = 8;
+function ordinarySpan(span: string): boolean {
+  return (span.match(/\d/g)?.length ?? 0) <= MAX_SPAN_DIGITS && span.split(/[-_.+~@/]/).filter((token) => token !== "").every(isNameWord);
+}
+
+// Percent-decoding that never gives up: each run of valid escapes is decoded on its own, and an escape that is malformed (or a byte that is no text) stays as written.
+function lenientDecoded(text: string): string {
+  return text.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
+    try { return decodeURIComponent(run); } catch { return run.replace(/%([0-7][0-9A-Fa-f])/g, (_all, hex: string) => String.fromCharCode(Number.parseInt(hex, 16))); }
+  });
+}
+
+const MAX_DECODE_ROUNDS = 5;
+// The text as written and after each decoding, until it stops changing. `settled` is false when the bound is reached with the text still changing: a caller hides then, as it cannot say what the text holds.
+function decodedForms(text: string): { forms: string[]; settled: boolean } {
+  const forms = [text];
+  for (let round = 0; round < MAX_DECODE_ROUNDS; round++) {
+    const next = lenientDecoded(forms[forms.length - 1]!);
+    if (next === forms[forms.length - 1]) return { forms, settled: true };
+    forms.push(next);
+  }
+  return { forms, settled: lenientDecoded(forms[forms.length - 1]!) === forms[forms.length - 1] };
+}
+
 function credentialInSegment(segment: string): boolean {
   if (segment.length > MAX_WHOLE_SEGMENT_CHARS) return true;
-  let form = segment;
-  // Written, decoded once, decoded twice (`%2520`); a form that decodes to itself is judged once.
-  for (let round = 0; round < 3; round++) {
-    if (credentialStarts(form)) return true;
-    const decoded = percentDecoded(form);
-    if (decoded === form) return false;
-    form = decoded;
-  }
-  return false;
+  const { forms, settled } = decodedForms(segment);
+  return !settled || forms.some(credentialStarts);
 }
 
 // The redactor's shortest fixed-prefix match is 15 characters (a five-character prefix and ten more: the chat bot and app tokens), read from its patterns in src/secret-redact.ts, so a shorter part is no key.
@@ -420,9 +438,9 @@ export function maskSourceTokens(text: string, ellipsis: "always" | "multi" = "m
   // GitLab#2933: prose has no segments to judge, so the shared redactor reads the whole text, where a credential word and its value stand together.
   if (/\s/.test(body)) {
     // A marker an earlier strip wrote (`?[redacted]`) is no credential, so it is read in the redactor's own spelling and a text it leaves alone is returned as written.
-    const marked = body.replace(/\[redacted\]/gi, "[REDACTED]");
-    const redacted = redactSecrets(marked);
-    return redacted === marked ? text : `${redacted}${text.slice(body.length)}`;
+    // Every decoded form is asked, and a body the redactor changes in any of them prints as one fixed mask, never as the redactor's partial output (that is no source when printed again).
+    const { forms, settled } = decodedForms(body.replace(/\[redacted\]/gi, "[REDACTED]"));
+    return settled && forms.every((form) => redactSecrets(form) === form) ? text : `${TOKEN_MASK}${text.slice(body.length)}`;
   }
   const fragment = hash === -1 ? "" : maskFragment(text.slice(hash), nested);
   const url = /^((?:git\+)*(?:[a-z][a-z0-9+.-]*:)?)\/\/([^/?]*)([^?]*)(\?[\s\S]*)?$/i.exec(body);
