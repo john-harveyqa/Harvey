@@ -1,0 +1,130 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+// GitLab#2941: src/cli/trufflehog-detector-list.ts writes the detector list the free scan's verification argv is built from
+// (GitLab#2909), and no light test ran it, so the weekly coverage ratchet read its 62 statements as never executed. This runs
+// the entry in-process against a small TruffleHog checkout written to a temporary directory, so the generator's real reads and
+// its real write happen. No trufflehog binary is started and no network is read: the only boundary is the file system the
+// fixture lives in. process.exit is turned into a throw (the pattern of src/cli/investor-summary-cli.test.ts).
+class Exit extends Error {
+  constructor(readonly code: number) { super(`process.exit(${code})`); }
+}
+
+const argv = process.argv;
+let scratch: string | undefined;
+afterEach(() => {
+  process.argv = argv;
+  vi.restoreAllMocks();
+  if (scratch !== undefined) rmSync(scratch, { recursive: true, force: true });
+  scratch = undefined;
+});
+
+const MODULE = "github.com/trufflesecurity/trufflehog/v3/pkg/detectors/";
+const DEFAULT_ENTRIES = ["&alpha.Scanner{},", "beta.New(), // a constructor-form entry", "&delta.Scanner{},", "&gamma.Scanner{},"];
+
+function writeFile(path: string, text: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, text);
+}
+
+/**
+ * A TruffleHog checkout in miniature. `entries` is the body of buildDetectorList's literal. Packages: alpha and beta declare
+ * their own Type(); gamma declares one too; delta declares none and embeds gamma's Scanner, so its type must be inherited
+ * through the embedding; epsilon declares neither and must be refused.
+ */
+function checkout(entries: readonly string[] = DEFAULT_ENTRIES): { source: string; out: string } {
+  const root = mkdtempSync(join(tmpdir(), "harvey-trufflehog-list-"));
+  scratch = root;
+  const source = join(root, "trufflehog");
+  const pkg = (name: string) => join(source, "pkg", "detectors", name, `${name}.go`);
+  const typed = (name: string, type: string, multiline = false) => {
+    const method = multiline
+      ? `func (s Scanner) Type() detector_typepb.DetectorType {\n\treturn detector_typepb.DetectorType_${type}\n}`
+      : `func (Scanner) Type() detector_typepb.DetectorType { return detector_typepb.DetectorType_${type} }`;
+    writeFile(pkg(name), `package ${name}\n\n${method}\n`);
+  };
+  typed("alpha", "Alpha");
+  typed("beta", "Beta", true);
+  typed("gamma", "Gamma");
+  writeFile(pkg("delta"), `package delta\n\nimport (\n\t"${MODULE}gamma"\n)\n\ntype Scanner struct {\n\tgamma.Scanner\n}\n`);
+  writeFile(pkg("epsilon"), "package epsilon\n\ntype Scanner struct{}\n");
+  const imports = ["alpha", "beta", "delta", "epsilon", "gamma"].map((name) => `\t"${MODULE}${name}"`).join("\n");
+  const literal = entries.map((entry) => `\t\t${entry}`).join("\n");
+  writeFile(
+    join(source, "pkg", "engine", "defaults", "defaults.go"),
+    `package defaults\n\nimport (\n${imports}\n)\n\nfunc buildDetectorList() []detectors.Detector {\n\tdets := []detectors.Detector{\n${literal}\n\t}\n\treturn dets\n}\n\nfunc other() {}\n`,
+  );
+  const out = join(root, "out", "trufflehog-detectors.ts");
+  mkdirSync(dirname(out), { recursive: true });
+  return { source, out };
+}
+
+/** Runs the CLI once; `thrown` is what the entry threw when it did not exit through process.exit. */
+async function run(args: string[]): Promise<{ code?: number; thrown?: Error; out: string[]; err: string[] }> {
+  vi.resetModules();
+  const out: string[] = [];
+  const err: string[] = [];
+  vi.spyOn(console, "log").mockImplementation((...parts: unknown[]) => { out.push(parts.join(" ")); });
+  vi.spyOn(console, "error").mockImplementation((...parts: unknown[]) => { err.push(parts.join(" ")); });
+  vi.spyOn(process, "exit").mockImplementation(((code?: number) => { throw new Exit(code ?? 0); }) as never);
+  process.argv = [process.execPath, "src/cli/trufflehog-detector-list.ts", ...args];
+  let code: number | undefined;
+  let thrown: Error | undefined;
+  try {
+    await import("./trufflehog-detector-list.js");
+  } catch (error) {
+    if (error instanceof Exit) code = error.code;
+    else thrown = error as Error;
+  }
+  return { code, thrown, out, err };
+}
+
+describe("trufflehog-detector-list CLI entry", () => {
+  it("writes the release's default detector types, following an embedded Scanner, and reports the counts", async () => {
+    const { source, out } = checkout();
+    const result = await run(["--source", source, "--version", "3.97.0", "--out", out]);
+    expect(result.thrown).toBeUndefined();
+    expect(result.code).toBeUndefined();
+    expect(result.out).toEqual([`${out}: 4 default detectors, 3 detector types (TruffleHog 3.97.0)`]);
+    expect(readFileSync(out, "utf8")).toBe([
+      "// GENERATED by src/cli/trufflehog-detector-list.ts from the TruffleHog source at its release tag; do not hand-edit.",
+      "// 4 default detectors (pkg/engine/defaults/defaults.go buildDetectorList) under 3 detector types.",
+      "// The free scan's verification policy (src/scan/trufflehog-verification-policy.ts) classifies every type listed here.",
+      "export const TRUFFLEHOG_DETECTOR_LIST = {",
+      '  trufflehogVersion: "3.97.0",',
+      "  detectorTypes: [",
+      '    "Alpha",',
+      '    "Beta",',
+      '    "Gamma",',
+      "  ],",
+      "} as const;",
+      "",
+    ].join("\n"));
+  });
+
+  it("refuses a literal line that is not a detector entry, and writes nothing", async () => {
+    const { source, out } = checkout([...DEFAULT_ENTRIES, "helper(),"]);
+    const result = await run(["--source", source, "--version", "3.97.0", "--out", out]);
+    expect(result.thrown?.message).toMatch(/is not a detector entry this generator reads: helper\(\),/);
+    expect(existsSync(out)).toBe(false);
+  });
+
+  it("refuses an entry whose package has neither its own Type() nor an embedded Scanner to inherit one from", async () => {
+    const { source, out } = checkout([...DEFAULT_ENTRIES, "&epsilon.Scanner{},"]);
+    const result = await run(["--source", source, "--version", "3.97.0", "--out", out]);
+    expect(result.thrown?.message).toMatch(/epsilon: no Type\(\) and no embedded detector Scanner/);
+    expect(existsSync(out)).toBe(false);
+  });
+
+  it("exits 2 with the usage line when --source is missing or the version is not x.y.z", async () => {
+    const { source, out } = checkout();
+    const missing = await run(["--version", "3.97.0", "--out", out]);
+    expect(missing.code).toBe(2);
+    expect(missing.err[0]).toMatch(/^usage: trufflehog-detector-list\.ts --source/);
+    const badVersion = await run(["--source", source, "--version", "3.97", "--out", out]);
+    expect(badVersion.code).toBe(2);
+    expect(existsSync(out)).toBe(false);
+  });
+});
