@@ -699,13 +699,185 @@ const isQueueRow = (f: Finding): boolean => f.category === "Dependency CVE" && f
 // directly. The rule is main's "present transitively" wording unless a copy is provably simple: the manifest beside
 // the lockfile lists the name under a section with a plain registry range (no npm: alias, git, file, link,
 // workspace or URL specifier), and the lockfile's root entry for that name is a real install of that name at the
-// copy's version. Anything else (no manifest, another lockfile format, an aliased or linked entry, another
-// version, a workspace member's manifest) is not direct.
+// copy's version. GitLab #2892 adds two proofs: a yarn classic or berry lockfile that resolves the manifest's own
+// descriptor to the copy's version, and an npm lockfile whose root entry and installed copy both record the manifest's
+// tarball URL. Anything else (no manifest, another lockfile format, an aliased or linked entry, a git, file or
+// workspace specifier, another version, a workspace member's manifest) is not direct.
 const DIRECT_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies"] as const;
 type PnpmImporter = Record<string, Record<string, { version?: string } | string> | undefined>;
-type NpmRoot = Record<string, { version?: string; name?: string; link?: boolean } | undefined>;
+type NpmRoot = Record<string, { version?: string; name?: string; link?: boolean; resolved?: string } | undefined>;
 // A plain registry range or tag: no scheme, path or alias marker.
 const plainSpecifier = (specifier: unknown): boolean => typeof specifier === "string" && /^[\s0-9A-Za-z.*^~<>=|,+-]*$/.test(specifier);
+
+// A tarball URL specifier. Only an npm lockfile that records this exact URL as the copy's `resolved` proves it.
+const tarballSpecifier = (specifier: unknown): boolean => typeof specifier === "string" && /^https?:\/\/\S+$/.test(specifier);
+
+// GitLab #2892: a yarn lockfile read once into descriptor -> the version its single entry resolves to, with `null` for a
+// descriptor that is ambiguous (listed twice, on one entry or on two). One linear pass over the lines for both revisions,
+// and it ACCEPTS a lockfile shape instead of skipping what it does not know: every line of the file must be one of the
+// plain forms Yarn itself writes, because a version line read from a place Yarn would not read it (inside a multi-line
+// value, a block scalar, beside a second spelling of `version`) would prove a copy direct that Yarn resolves elsewhere.
+// A line outside the whitelist, a duplicated field, a second `version`, a top-level line that is not a key line, a tab, a
+// control character or a BOM past the start gives NO lookup at all, which is main's wording for every package: a line
+// this pass does not recognise could also make Yarn refuse the file or swallow the entries after it, so marking only the
+// one entry would be unsound. The scan context puts no size limit on an admitted file, so the bound below is this pass's own
+// (MEASURED: a 2 MB lockfile parses in tens of milliseconds, so 8 MB leaves a wide margin and no real lockfile comes near it).
+const YARN_LOCK_MAX_BYTES = 8 * 1024 * 1024;
+const YARN_VERSION = /^[0-9A-Za-z.+-]+$/;
+const YARN_FIELD = /^[A-Za-z]+$/;
+const YARN_PLAIN_START = /^[^\s"'#&*|>{}[\]!%@`?,-]/;
+const YARN_PLAIN_BAD = /[#"']|: |:$/;
+const YARN_PLAIN_KEY = /^[^\s"'#&*|>{}[\]!%@`?,:-][^\s"'#:]*$/;
+const YARN_FIELDS = {
+  classic: { scalars: new Set(["version", "uid", "resolved", "integrity"]), maps: new Set(["dependencies", "optionalDependencies"]), meta: new Set<string>() },
+  berry: { scalars: new Set(["version", "resolution", "checksum", "languageName", "linkType", "conditions"]), maps: new Set(["dependencies", "optionalDependencies", "peerDependencies", "peerDependenciesMeta", "dependenciesMeta", "bin"]), meta: new Set(["peerDependenciesMeta", "dependenciesMeta"]) },
+  metadata: { scalars: new Set(["version", "cacheKey", "checksumBehavior"]), maps: new Set<string>(), meta: new Set<string>() },
+};
+
+// One closed one-line scalar: double-quoted with no escape and no inner quote, or plain with no `#`, quote, `: ` or leading indicator.
+function yarnScalar(value: string): string | undefined {
+  if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+    const inner = value.slice(1, -1);
+    return inner.includes('"') || inner.includes("\\") ? undefined : inner;
+  }
+  return YARN_PLAIN_START.test(value) && !YARN_PLAIN_BAD.test(value) ? value : undefined;
+}
+
+// `key<sep>value` as Yarn writes a row: a plain or simply double-quoted key, then `: value` (berry; the value may be empty
+// for a map header) or one space and a value (classic).
+function yarnRow(text: string, berry: boolean): { key: string; quotedKey: boolean; value: string | undefined } | undefined {
+  let key: string;
+  let after: string;
+  const quotedKey = text.startsWith('"');
+  if (quotedKey) {
+    const close = text.indexOf('"', 1);
+    if (close < 0) return undefined;
+    key = text.slice(1, close);
+    if (key.includes("\\")) return undefined;
+    after = text.slice(close + 1);
+  } else {
+    const end = text.indexOf(berry ? ":" : " ");
+    if (end < 0) return undefined;
+    key = text.slice(0, end);
+    if (!YARN_PLAIN_KEY.test(key)) return undefined;
+    after = text.slice(end);
+  }
+  if (berry) {
+    if (!after.startsWith(":")) return undefined;
+    const rest = after.slice(1);
+    if (rest === "") return { key, quotedKey, value: undefined };
+    const value = rest.startsWith(" ") ? yarnScalar(rest.slice(1)) : undefined;
+    return value === undefined ? undefined : { key, quotedKey, value };
+  }
+  const value = after.startsWith(" ") ? yarnScalar(after.slice(1)) : undefined;
+  return value === undefined ? undefined : { key, quotedKey, value };
+}
+
+// A line of plain printable text only: no tab or other control character, no BOM, no trailing blank.
+function yarnPlainLine(line: string): boolean {
+  for (let at = 0; at < line.length; at += 1) {
+    const code = line.charCodeAt(at);
+    if (code < 0x20 || code === 0x7f || code === 0xfeff) return false;
+  }
+  return line === line.trimEnd();
+}
+
+// The descriptors of a key line, an empty list for berry's `__metadata:`, or undefined when it is not a key line Yarn writes.
+function yarnKeyLine(line: string, berry: boolean): string[] | undefined {
+  if (!line.endsWith(":") || line.length < 3) return undefined;
+  const body = line.slice(0, -1);
+  let pieces: string[];
+  if (berry) {
+    if (body === "__metadata") return [];
+    if (!body.startsWith('"') || !body.endsWith('"') || body.length < 3) return undefined;
+    const inner = body.slice(1, -1);
+    if (inner.includes('"') || inner.includes("\\")) return undefined;
+    pieces = inner.split(", ");
+  } else {
+    pieces = body.split(", ").map((piece) => (piece.length >= 2 && piece.startsWith('"') && piece.endsWith('"') ? piece.slice(1, -1) : piece));
+    if (pieces.some((piece) => piece.includes('"') || piece.includes("\\") || piece.includes(":") || piece.includes(" "))) return undefined;
+  }
+  return pieces.every((piece) => piece.indexOf("@", 1) > 0 && piece === piece.trim() && !piece.includes(",")) ? pieces : undefined;
+}
+
+function yarnLookup(source: string): { npmPrefix: string; versions: Map<string, string | null> } | undefined {
+  if (source.length > YARN_LOCK_MAX_BYTES) return undefined;
+  const text = source.startsWith("﻿") ? source.slice(1) : source;
+  const lines = text.split(/\r?\n/);
+  if (lines[lines.length - 1] === "") lines.pop();
+  const classic = lines.includes("# yarn lockfile v1");
+  const berry = lines.includes("__metadata:");
+  if (classic === berry) return undefined;
+  const lookup = new Map<string, string | null>();
+  let descriptors: string[] | undefined;
+  let kind: "metadata" | "classic" | "berry" = classic ? "classic" : "berry";
+  let seen = new Set<string>();
+  let version: string | undefined;
+  let map: string | undefined;
+  let deepOpen = false;
+  let metadataSeen = false;
+  const flush = (): void => {
+    if (descriptors && version !== undefined) for (const descriptor of descriptors) lookup.set(descriptor, lookup.has(descriptor) ? null : version);
+    descriptors = undefined; version = undefined; seen = new Set(); map = undefined; deepOpen = false;
+  };
+  for (const line of lines) {
+    if (!yarnPlainLine(line)) return undefined;
+    if (line === "") continue;
+    const indent = line.length - line.trimStart().length;
+    if (line.charAt(indent) === "#") continue;
+    if (indent === 0) {
+      flush();
+      const keys = yarnKeyLine(line, berry);
+      if (!keys) return undefined;
+      if (keys.length === 0) {
+        if (metadataSeen) return undefined;
+        metadataSeen = true;
+        kind = "metadata";
+      } else kind = classic ? "classic" : "berry";
+      descriptors = keys;
+      continue;
+    }
+    if (descriptors === undefined) return undefined;
+    const allowed = YARN_FIELDS[kind];
+    if (indent === 2) {
+      map = undefined; deepOpen = false;
+      if (classic && line.endsWith(":") && !line.slice(2).includes(" ")) {
+        const field = line.slice(2, -1);
+        if (!allowed.maps.has(field) || seen.has(field)) return undefined;
+        seen.add(field); map = field;
+        continue;
+      }
+      const row = yarnRow(line.slice(2), berry);
+      if (!row || row.quotedKey || !YARN_FIELD.test(row.key) || seen.has(row.key)) return undefined;
+      seen.add(row.key);
+      if (row.value === undefined) {
+        if (!allowed.maps.has(row.key)) return undefined;
+        map = row.key;
+        continue;
+      }
+      if (!allowed.scalars.has(row.key)) return undefined;
+      if (row.key === "version") {
+        // Classic writes the version double-quoted; berry writes it plain or double-quoted.
+        if (classic && !line.startsWith('  version "')) return undefined;
+        if (!YARN_VERSION.test(row.value)) return undefined;
+        version = row.value;
+      }
+      continue;
+    }
+    // A deeper row belongs to the map field above it and is a plain `key: value` row, or in the Meta maps one more level.
+    if (map === undefined || (indent !== 4 && indent !== 6)) return undefined;
+    if (indent === 6 && !deepOpen) return undefined;
+    const row = yarnRow(line.slice(indent), berry);
+    if (!row) return undefined;
+    if (indent === 4) deepOpen = false;
+    if (row.value === undefined) {
+      if (indent !== 4 || !allowed.meta.has(map)) return undefined;
+      deepOpen = true;
+    }
+  }
+  flush();
+  return { npmPrefix: classic ? "" : "npm:", versions: lookup };
+}
 
 // `location` is the finding's own, which says whether the row is the project's own declaration or a chain beneath it.
 function directnessOf(read: (path: string) => string | undefined): (instance: AdvisoryInstance, location: string) => boolean {
@@ -735,7 +907,9 @@ function directnessOf(read: (path: string) => string | undefined): (instance: Ad
       const names = manifest?.[section];
       return typeof names === "object" && names !== null && Object.prototype.hasOwnProperty.call(names, instance.package) ? [(names as Record<string, unknown>)[instance.package]] : [];
     });
-    if (specifiers.length === 0 || !specifiers.every(plainSpecifier)) return false;
+    // A URL specifier is provable only in an npm lockfile (below), and only when every declaration spells the same URL.
+    const tarball = file === "package-lock.json" && specifiers.length > 0 && specifiers.every((specifier) => tarballSpecifier(specifier) && specifier === specifiers[0]);
+    if (specifiers.length === 0 || !(tarball || specifiers.every(plainSpecifier))) return false;
     if (file === "package.json") {
       // Manifest-sourced rows come from three producers: the curated table and the OSV declared-range query, which
       // both locate the row `<manifest> (<name>)` for the project's own declaration, and the OSV transitive query,
@@ -745,8 +919,18 @@ function directnessOf(read: (path: string) => string | undefined): (instance: Ad
       return instance.version === "unknown" || specifiers.some((specifier) => typeof specifier === "string" && specifier.trim().replace(/^[=v]+/, "") === instance.version);
     }
     if (file === "package-lock.json" || file === "npm-shrinkwrap.json") {
-      const entry = (json(instance.source) as { packages?: NpmRoot } | undefined)?.packages?.[`node_modules/${instance.package}`];
-      return !!entry && !entry.link && (entry.name === undefined || entry.name === instance.package) && entry.version === instance.version;
+      const packages = (json(instance.source) as { packages?: NpmRoot } | undefined)?.packages;
+      const entry = packages?.[`node_modules/${instance.package}`];
+      if (!entry || entry.link || (entry.name !== undefined && entry.name !== instance.package) || entry.version !== instance.version) return false;
+      if (!tarball) return true;
+      // A URL specifier: the lockfile's root entry records the same URL and the copy was fetched from it.
+      const root = packages?.[""] as Record<string, Record<string, unknown> | undefined> | undefined;
+      return entry.resolved === specifiers[0] && DIRECT_SECTIONS.some((section) => root?.[section]?.[instance.package] === specifiers[0]);
+    }
+    if (file === "yarn.lock") {
+      const lookup = once(instance.source, yarnLookup) as ReturnType<typeof yarnLookup>;
+      if (!lookup) return false;
+      return specifiers.some((specifier) => lookup.versions.get(`${instance.package}@${lookup.npmPrefix}${specifier as string}`) === instance.version);
     }
     if (file === "pnpm-lock.yaml") {
       const importer = once(instance.source, (text) => (parseYaml(text) as { importers?: Record<string, PnpmImporter | undefined> }).importers?.["."]) as PnpmImporter | undefined;
