@@ -49,7 +49,7 @@ does not take them. The same run also stopped light:verify and light:delivery du
 owned-linux runner.
 
 Schedule kinds: the weekly HARVEY_SCHEDULE_KIND=light schedule (4522730, light:verify) is retired, and the workflow rules
-treat that kind as inert. A push to main runs the full light suite on GitHub (a push has no pull-request base, so the hosted `verify` job selects no tests
+treat that kind as inert. A push to main runs the full light suite on GitHub (a push has no pull-request base, so the hosted `verify` job runs the full suite with no test selection
 on main: src/verify-artifacts.ts), and the weekly coverage ratchet and the Semgrep fixture drift are the GitHub workflows coverage-light and
 semgrep-fixture-drift (GitLab #2852). The schedule should be deactivated by its owner; until then it creates no pipeline.
 
@@ -124,12 +124,14 @@ does not hold the run. It runs local tests at macOS background priority; under C
 command unchanged. Since GitLab #2721 no Harvey test runs on this Mac (CLAUDE.md,
 "Verification"), so the wait guards a local run started outside that rule.
 
-Push-time gates (GitLab #2595, operator ruling 2026-12-06). Two more cheap jobs start with every
+Push-time gates (GitLab #2595, operator ruling 2026-12-06). Both jobs below now run as the hosted push-gates
+and push-digest jobs on every pull request, and no GitLab pipeline creates the GitLab jobs (GitLab #2922); what follows
+records how they were built. They started with every
 merge-request pipeline (needs: [], merge requests only, interruptible like the other cheap jobs, no new
 secrets or variables, same image, cache, run-unprivileged.sh wrapper and disk-space preflight), so a miss
 in a whole-tree test is red within minutes of a push, before ci:ready and before any review, and an
 executor never has to run these files on a busy host.
-- light:push-gates (owned-light) runs each whole-tree gate test file in ci/gitlab/push-time-gates.json in
+- light:push-gates (was owned-light) ran each whole-tree gate test file in ci/gitlab/push-time-gates.json in
   its own vitest process, as independent gates (ci/gitlab/independent-gates.sh). That file is the ONE list:
   the job reads it through src/cli/push-time-gates.ts, src/push-time-gates.test.ts checks it, and the sweep
   executor profile names it instead of copying it. The job fails when the list is empty, a required file is
@@ -152,7 +154,7 @@ executor never has to run these files on a busy host.
   at 55c855fdf it did not (5ee4110e against the pin's 6a17e333), so a mismatch is a stale pin and not the
   host. Hosted, on MR !482 (jobs 18700335982, 18700575860): 121 s to 202 s of job time, anon peak 1797 to 1888 MiB of the 3 GiB container, and 396 to 647 s queued behind other owned-linux work. light:push-gates (jobs 18700335981, 18700575859): 14 files in 117 to 144 s, anon peak 769 to 783 MiB of the 1200m container. The job takes a turn of the single owned-linux lane, so only the path allowlist spares
   a push that touches nothing the census reads; widen that list only with a measurement that the census does not read the path.
-- Main runs neither job: its light:verify runs the same files in the full suite. Both are in
+- Main runs neither job: a push to main runs the full suite, which covers the same files. Both are in
   ci/gitlab/migration-map.json (additionalControls) and in the validator's exact-script table.
 - A merge request that deletes a listed test file must remove it from the list in the same change; a new
   whole-tree gate test is added to the list, never to a copy of it.
@@ -323,9 +325,9 @@ src/macos-arm64-preflight, src/mechanical-binaries-install, src/recorded-reasons
 src/scan/parity-exemptions, src/scored-gates, src/workflow-command-substitution,
 src/workflow-pipefail), and 36 read a root manifest (package.json, pnpm-lock.yaml,
 pnpm-workspace.yaml, tsconfig, eslint, vitest or knip config, .pnpmfile.mjs). So no diff is
-irrelevant to the light suite, and the only automatic jobs a merge request may lack are the two
-path-filtered ones, light:site-build and light:runtime-freshness, which ci:migration-contract names
-in its output on every pipeline so their absence is never read as a suite that ran. Those counts
+irrelevant to the light suite. (Until GitLab #2922 the validator also named the two path-filtered
+jobs, light:site-build and light:runtime-freshness, in its output; no job is path-filtered on GitLab
+now, and the validator names the moved jobs instead.) Those counts
 are a measurement of that day's tree, not a contract; re-trace before quoting them.
 Inside light:verify the TEST step is selected, not path-filtered (GitLab #1603): `pnpm verify`
 runs `pnpm test:select` (src/cli/test-deps.ts), which reads .harvey-verify/test-deps-manifest.json,
@@ -523,8 +525,9 @@ HARVEY_RUN_JOB=macos-sandbox runs it on demand from a web or API pipeline on mai
 pipeline. If no runner carries the tag, its pipeline stays pending, so the sweep reads the schedule's last run
 (docs/runbooks/sweep-supervisor-checks.md, "At sweep start"). The dependencies and freshness
 schedules are operator-created. Every other job refuses schedule pipelines, and any other schedule
-stays inert. light:runtime-freshness runs the runtime-feed check on a merge request only when it
-changes the runtime table or that check, so the table's age never blocks an unrelated one. Scheduled and
+stays inert. The hosted runtime-freshness job (GitLab's light:runtime-freshness, which no pipeline creates
+since GitLab #2922) runs the runtime-feed check on a pull request only when it changes the runtime table or
+that check, so the table's age never blocks an unrelated one. Scheduled and
 API-triggered pipelines carry workflow `auto_cancel: on_new_commit: none` (GitLab #1740). The project's
 auto_cancel_pending_pipelines setting is disabled since 2026-11-29 (operator ruling), so no pipeline is
 cancelled because a newer one exists. The workflow keyword stays as a guard: if the setting is ever enabled
