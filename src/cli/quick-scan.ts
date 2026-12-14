@@ -46,8 +46,10 @@ import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { arg, assertKnownFlags, targetDir } from "./args.js";
 import { classifyMigrationSql, classifyPrismaSchema } from "../../tools/pii-classify.mjs";
+import { folderLinkLeavesTarget, pathLeavesTarget } from "../scan/folder-link-outside-target.js";
+import { encodedTargetPath } from "../scan/target-path-identity.js";
 import { isTestSourcePath, loadSourceInventory, loadSourcesScreened, sourceLanguage, unwalkableUnion } from "../detectors/load-sources.js";
-import { isPermissionError, readEntriesLstatSafe, readFileInside, readRecursiveSafe, RefusedTargetFileError } from "../fs-walk.js";
+import { isPermissionError, readEntriesLstatSafe, readEntriesSafe, readFileInside, RefusedTargetFileError, WalkedFolders } from "../fs-walk.js";
 import { measureCodebaseSize } from "../scan/codebase-size.js";
 import { isJscpdRuleFile, jscpdFailureReason, jscpdOperatorLine, literalIgnoreGlobs, runJscpd } from "../scan/duplication.js";
 import { detectOrm, detectTargetFramework, nonNextWorkspaces } from "../scan/framework-detect.js";
@@ -186,20 +188,52 @@ const JSCPD_TIMEOUT_MS = 60_000;
 
 // A recursive read, matching src/cli/dry-run.ts's: a Prisma migration lives one directory deeper
 // than Supabase's flat layout, so a non-recursive readdir silently reads as "no schema".
-// Through readRecursiveSafe, not a raw readdirSync (#1451): a client repo with a committed dangling
+// Through readEntriesSafe (the walk of readRecursiveSafe), not a raw readdirSync (#1451): a client repo with a committed dangling
 // symlink under supabase/migrations would otherwise throw HERE — at the very end of a free scan,
 // discarding a completed pass, which is the crash shape that guard exists to stop.
-function readSchemaSql(dir: string, disclosed: Disclosed): string {
+// `refused` names each migration path the audit did not follow because it leaves the scanned tree (the folder, `supabase`
+// itself, a folder link below it, or a `.sql` link), so classifySchema can say why no SQL was read (GitLab #2618, 120-R2-1).
+function readSchemaSql(dir: string, disclosed: Disclosed): { sql: string; refused: string[] } {
   const migrations = join(dir, "supabase", "migrations");
-  if (!existsSync(migrations)) return "";
+  const refused: string[] = [];
+  if (!existsSync(migrations)) return { sql: "", refused };
+  // GitLab #2618: `supabase/migrations` (or `supabase`) itself a link out of the scanned tree: nothing is listed; the inventory names it.
+  if (pathLeavesTarget(dir, migrations)) {
+    refused.push(pathLeavesTarget(dir, join(dir, "supabase")) ? "supabase" : "supabase/migrations");
+    return { sql: "", refused };
+  }
   const prefix = "supabase/migrations/";
-  return readRecursiveSafe(migrations, (path) => {
-    if (!disclosed.has(`${prefix}${path}`)) throw new Error(`EACCES: the audit was not permitted to list ${prefix}${path}`);
-  })
+  // GitLab #2618: readRecursiveSafe's walk, with one more check: a folder link out of the scanned tree is not descended
+  // (the inventory names it in M1-ALIAS-00). The check is held to `dir`, the scanned tree, not to `supabase/migrations`.
+  const walked = new WalkedFolders(migrations);
+  const found: string[] = [];
+  const walk = (current: string, rel: string): void => {
+    let listing: ReturnType<typeof readEntriesSafe>;
+    try {
+      listing = readEntriesSafe(current);
+    } catch (error) {
+      if (!isPermissionError(error)) throw error;
+      if (!disclosed.has(`${prefix}${rel}/`)) throw new Error(`EACCES: the audit was not permitted to list ${prefix}${rel}/`);
+      return;
+    }
+    for (const entry of listing.entries) {
+      const path = rel ? `${rel}/${entry.name}` : entry.name;
+      found.push(path);
+      if (entry.isDirectory && folderLinkLeavesTarget(dir, entry)) refused.push(`${prefix}${path}`);
+      else if (entry.isDirectory && walked.enter(entry)) walk(entry.path, path);
+    }
+  };
+  walk(migrations, "");
+  const sql = found
     .filter((f) => f.endsWith(".sql"))
     .sort()
-    .flatMap((f) => readTargetText(dir, `${prefix}${f}`, disclosed) ?? [])
+    .flatMap((f) => {
+      const text = readTargetText(dir, `${prefix}${f}`, disclosed);
+      if (text === undefined && !disclosed.has(`${prefix}${f}`) && pathLeavesTarget(dir, join(dir, `${prefix}${f}`))) refused.push(`${prefix}${f}`);
+      return text ?? [];
+    })
     .join("\n\n");
+  return { sql, refused };
 }
 
 // GitLab #2218: the report passes below read the original target, not the scope copy the mechanical scan used, so a
@@ -256,8 +290,8 @@ function tableBands(dataMap: PiiDataMap): PiiTableBand[] {
   return Object.entries(dataMap).map(([table, e]) => ({ table, severity: e.severity, categories: e.categories, columns: e.columns.length }));
 }
 
-function classifySchema(dir: string, disclosed: Disclosed): { tables: number; columns: number; tableBands: PiiTableBand[] } | { gap: string } {
-  const sql = readSchemaSql(dir, disclosed);
+export function classifySchema(dir: string, disclosed: Disclosed): { tables: number; columns: number; tableBands: PiiTableBand[] } | { gap: string } {
+  const { sql, refused } = readSchemaSql(dir, disclosed);
   if (sql.trim()) {
     const { dataMap } = classifyMigrationSql(sql);
     const bands = tableBands(dataMap as PiiDataMap);
@@ -271,6 +305,10 @@ function classifySchema(dir: string, disclosed: Disclosed): { tables: number; co
     return { tables: bands.length, columns: bands.reduce((total, band) => total + band.columns, 0), tableBands: bands };
   }
   if (prismaPresent) return { gap: "prisma/schema.prisma is present but the audit could not read it (the scan names it in M1-UNREAD-00 or M1-ALIAS-00), and no readable SQL migration was found under supabase/migrations, so there was no schema to classify." };
+  if (refused.length > 0) {
+    const one = refused.length === 1;
+    return { gap: `${refused.map(encodedTargetPath).join(", ")} ${one ? "is a link" : "are links"} that ${one ? "leaves" : "leave"} the scanned tree, so the audit did not follow ${one ? "it" : "them"} (M1-ALIAS-00 names ${one ? "it" : "them"}), and no other readable SQL migration under supabase/migrations or prisma/schema.prisma was found, so there was no schema to classify.` };
+  }
   return { gap: "No SQL migrations under supabase/migrations and no prisma/schema.prisma were found, so there was no schema to classify." };
 }
 
