@@ -45,11 +45,11 @@
 // confidence rather than an assertion, so they're flagged for review, not treated as fact.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { clientChildEnv } from "../src/client-child-env.js";
-import { readRecursiveSafe, statSafe } from "../src/fs-walk.js";
+import { readEntriesSafe, readFileInside, RefusedTargetFileError, statSafe, WalkedFolders } from "../src/fs-walk.js";
 import { parseClassifiableColumns } from "../src/migration-sql-parse.js";
 import { piiProtectionFindings, piiProtectionScope } from "../src/pii-protection-review.js";
 import { loadProtectionCatalog, reviewSourceEncryptionBoundaries } from "../src/pii-protection-review-catalog.js";
@@ -1243,12 +1243,19 @@ async function prismaSchemaToSql(givenPath) {
 // GitLab #2391: the stderr line run-audit's M10 step (src/audit-runners.ts m10DataMapSources) lifts into
 // the M10 row, so a data map the fallback parser built because the target's CLI failed says so there.
 const DATA_MAP_SOURCE_PREFIX = "M10-DATAMAP-SOURCE: ";
+// GitLab #2919: the stderr line naming each schema link not read (it leaves the target).
+const SCHEMA_REFUSED_PREFIX = "M10-SCHEMA-REFUSED: ";
 
 // Columns for a schema.prisma target: the target's local Prisma CLI generating SQL (reusing the
 // SQL parser, which now surfaces enum/custom columns via unknownType — #851/#854) when available,
 // else the fallback DSL parser (#758) — either way the same {table_name, column_name, data_type}
 // shape a SQL-schema target's columns already have, in the {columns, unknownType} envelope.
 async function columnsFromPrismaSchema(schemaPath) {
+  // GitLab #2919: a schema.prisma link that leaves the project is neither read nor handed to the target's Prisma CLI.
+  if (!realPathInside(prismaProjectRoot(resolve(schemaPath)), schemaPath)) {
+    refusedLinks.add(`${basename(schemaPath)} (a link that resolves outside the project)`);
+    return { columns: [], unknownType: [] };
+  }
   const { sql, failure } = await prismaSchemaToSql(schemaPath);
   if (sql) return parseClassifiableColumns(sql);
   if (failure) {
@@ -1260,7 +1267,7 @@ async function columnsFromPrismaSchema(schemaPath) {
     const tail = childOutputExcerpt(redactSecrets(stripTerminalControls(failure.stderr), environmentCredentialValues(process.env)), 240, prismaProjectRoot(schemaPath));
     console.error(`${DATA_MAP_SOURCE_PREFIX}the data map for ${basename(schemaPath)} was built by Harvey's schema.prisma parser, not the target's own Prisma CLI, which failed: ${tail ? `${failure.how}: ${tail}` : failure.how}. That CLI runs with an allowlisted environment (GitLab #2391) from a folder Harvey made, so it reads no prisma.config.ts or .env of the project; the schema diff connects to nothing and needs no database URL or other credential, so do not pass one: what the CLI reads can reach this report. A setting that is not a credential, such as an engine path, can be passed by naming it in HARVEY_CLIENT_ENV_PASSTHROUGH. ${failure.sandboxed ? "It also runs under the client-code sandbox (GitLab #2523): it reads the project folder (not its .git folder or .env files), the Prisma packages and the toolchain, writes only its own run folder and has no network." : ""}`.trimEnd());
   }
-  return { columns: parsePrismaSchema(readFileSync(schemaPath, "utf8")), unknownType: [] };
+  return { columns: parsePrismaSchema(readFileInside(prismaProjectRoot(resolve(schemaPath)), schemaPath)), unknownType: [] };
 }
 
 // Reads every *.sql file under `target` (sorted, so migrations apply in filename order) if it's a
@@ -1270,17 +1277,62 @@ async function columnsFromPrismaSchema(schemaPath) {
 // not supabase/migrations/<timestamp>.sql flat) — a non-recursive readdir silently finds nothing
 // there and a Prisma target reads as "no schema input" instead of "found 0 columns", which is a
 // different, worse failure than the parser under-extracting.
+// GitLab #2919 (the class of #2596): a schema file or folder that is a link leaving the target is never read or
+// descended, so no table name from outside the client's tree reaches the findings or the data map. Each refusal is named
+// (relative to its target, a folder with a trailing `/`) on stderr as M10-SCHEMA-REFUSED and on stdout. The root of a
+// folder target is the folder, of a single file its folder, of a schema.prisma its project: a link that stays inside is
+// still read. Anything not provably inside is not read. The rule is readFileInside's (src/fs-walk.ts); GitLab #2921
+// unifies the copies of the inside-the-target predicate.
+const refusedLinks = new Set();
+
+function realPathInside(root, path) {
+  try {
+    const rel = relative(realpathSync(root), realpathSync(path));
+    return !(rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel));
+  } catch {
+    return false;
+  }
+}
+
 function readSchemaSql(target) {
   const st = statSafe(target);
   if (!st) throw new Error(`pii-classify: ${target} does not resolve — missing path or dangling symlink`);
-  if (st.isFile()) return readFileSync(target, "utf8");
-  return readRecursiveSafe(target)
-    .filter((f) => f.endsWith(".sql"))
-    // A directory named `*.sql` (Prisma migration folders can be) is already walked by
-    // readRecursiveSafe; reading it as a file throws EISDIR and fails M10 for the whole target (#1717).
-    .filter((f) => !statSafe(join(target, f))?.isDirectory())
+  if (st.isFile()) {
+    try {
+      return readFileInside(dirname(resolve(target)), target);
+    } catch (error) {
+      if (!(error instanceof RefusedTargetFileError)) throw error;
+      refusedLinks.add(`${basename(target)} (${error.message.replace(/^not read: /, "")})`);
+      return "";
+    }
+  }
+  const name = basename(resolve(target));
+  const files = [];
+  const walked = new WalkedFolders(target);
+  const walk = (dir, prefix) => {
+    for (const entry of readEntriesSafe(dir).entries) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory) {
+        // A folder link whose real path leaves the target is not descended; a directory named `*.sql` (a Prisma
+        // migration folder, #1717) is walked, never read as a file.
+        if (entry.isLink && !realPathInside(target, entry.path)) refusedLinks.add(`${name}/${rel}/ (a link that resolves outside the target)`);
+        else if (walked.enter(entry)) walk(entry.path, rel);
+      } else if (entry.name.endsWith(".sql")) files.push(rel);
+    }
+  };
+  walk(target, "");
+  return files
     .sort()
-    .map((f) => readFileSync(join(target, f), "utf8"))
+    .map((f) => {
+      try {
+        return readFileInside(target, join(target, f));
+      } catch (error) {
+        if (!(error instanceof RefusedTargetFileError)) throw error;
+        refusedLinks.add(`${name}/${f} (${error.message.replace(/^not read: /, "")})`);
+        return undefined;
+      }
+    })
+    .filter((text) => text !== undefined)
     .join("\n\n");
 }
 
@@ -1321,6 +1373,11 @@ async function classifyFromSchema() {
   const columns = results.flatMap((r) => r.columns);
   const unknownType = results.flatMap((r) => r.unknownType);
   const all = [...columns, ...unknownType];
+  if (refusedLinks.size) {
+    const named = [...refusedLinks].sort().join("; ");
+    console.log(`Not assessed: ${refusedLinks.size} schema link(s) not read: ${named}.`);
+    console.error(`${SCHEMA_REFUSED_PREFIX}${refusedLinks.size} schema link(s) not read, so the columns they declare are not classified: ${named}`);
+  }
   if (all.length === 0) {
     console.error(`No columns found via ${targets.join(", ")} — check the path(s) (expects supabase/migrations/*.sql shape, a standalone schema.sql with CREATE TABLE, or a schema.prisma with model declarations).`);
     process.exit(1);
