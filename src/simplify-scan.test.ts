@@ -242,17 +242,22 @@ describe("renderPacket names the folders the audit could not list (GitLab #2571)
 
 describe("parseUnreadableSidecar (479-R2-1)", () => {
   it("reads the object form", () => {
-    expect(parseUnreadableSidecar({ unreadable: ["locked/"], notRegular: ["src/p.ts"] })).toEqual({ unreadable: ["locked/"], notRegular: ["src/p.ts"] });
-    expect(parseUnreadableSidecar({ unreadable: [], notRegular: [] })).toEqual({ unreadable: [], notRegular: [] });
+    expect(parseUnreadableSidecar({ unreadable: ["locked/"], notRegular: ["src/p.ts"], outsideTarget: ["linked/", "src/leak.js"] })).toEqual({ unreadable: ["locked/"], notRegular: ["src/p.ts"], outsideTarget: ["linked/", "src/leak.js"] });
+    expect(parseUnreadableSidecar({ unreadable: [], notRegular: [], outsideTarget: [] })).toEqual({ unreadable: [], notRegular: [], outsideTarget: [] });
+  });
+
+  // GitLab #2596: a sidecar written before the links out of the target were listed has no such field.
+  it("reads a sidecar with no outsideTarget field as no link out of the target", () => {
+    expect(parseUnreadableSidecar({ unreadable: ["locked/"], notRegular: ["src/p.ts"] })).toEqual({ unreadable: ["locked/"], notRegular: ["src/p.ts"], outsideTarget: [] });
   });
 
   it("reads a sidecar from an older run, a bare array, as unreadable paths with no non-regular files", () => {
-    expect(parseUnreadableSidecar(["locked/", "src/b.ts"])).toEqual({ unreadable: ["locked/", "src/b.ts"], notRegular: [] });
-    expect(parseUnreadableSidecar([])).toEqual({ unreadable: [], notRegular: [] });
+    expect(parseUnreadableSidecar(["locked/", "src/b.ts"])).toEqual({ unreadable: ["locked/", "src/b.ts"], notRegular: [], outsideTarget: [] });
+    expect(parseUnreadableSidecar([])).toEqual({ unreadable: [], notRegular: [], outsideTarget: [] });
   });
 
   it("is undefined, never an empty list, for anything else", () => {
-    for (const value of [undefined, null, "x", 3, { unreadable: ["a/"] }, { notRegular: ["a"] }, { unreadable: [1], notRegular: [] }, { unreadable: [], notRegular: "a" }]) {
+    for (const value of [undefined, null, "x", 3, { unreadable: ["a/"] }, { notRegular: ["a"] }, { unreadable: [1], notRegular: [] }, { unreadable: [], notRegular: "a" }, { unreadable: [], notRegular: [], outsideTarget: "linked/" }, { unreadable: [], notRegular: [], outsideTarget: [1] }]) {
       expect(parseUnreadableSidecar(value), JSON.stringify(value)).toBeUndefined();
     }
   });
@@ -361,7 +366,7 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
     roots.push(out, sidecar);
     const run = spawnSync("node_modules/.bin/tsx", ["src/cli/simplify-scan.ts", repo, "--out", out, "--unreadable-out", sidecar], { cwd: REPO_ROOT, encoding: "utf8" });
     expect(run.status, run.stderr).toBe(0);
-    expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual({ unreadable: ["locked/"], notRegular: [] });
+    expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual({ unreadable: ["locked/"], notRegular: [], outsideTarget: [] });
     const packet = readFileSync(out, "utf8");
     expect(packet).toContain("**NOT REVIEWED**");
     expect(packet).toContain("src/a.ts");
@@ -389,7 +394,7 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
     roots.push(out, sidecar);
     const run = spawnSync("node_modules/.bin/tsx", ["src/cli/simplify-scan.ts", repo, "--out", out, "--unreadable-out", sidecar], { cwd: REPO_ROOT, encoding: "utf8" });
     expect(run.status, run.stderr).toBe(0);
-    expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual({ unreadable: ["src/b.ts"], notRegular: [] });
+    expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual({ unreadable: ["src/b.ts"], notRegular: [], outsideTarget: [] });
     const packet = readFileSync(out, "utf8");
     expect(packet).toContain("**NOT REVIEWED**");
     expect(packet).toContain("src/b.ts");
@@ -406,7 +411,7 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
     roots.push(sidecar);
     const run = spawnSync("node_modules/.bin/tsx", ["src/cli/simplify-scan.ts", repo, "--unreadable-out", sidecar], { cwd: REPO_ROOT, encoding: "utf8" });
     expect(run.status, run.stderr).toBe(0);
-    expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual({ unreadable: ["locked/", "src/b.ts"], notRegular: [] });
+    expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual({ unreadable: ["locked/", "src/b.ts"], notRegular: [], outsideTarget: [] });
     expect(run.stdout).toContain("list 1 folder or to read 1 file");
   });
 
@@ -489,7 +494,7 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
       const run = await runCapped(["src/cli/simplify-scan.ts", repo, "--out", out, "--unreadable-out", sidecar], 60_000);
       expect(run.timedOut, "a named pipe in the read set must not be opened").toBe(false);
       expect(run.status, run.stderr).toBe(0);
-      expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual({ unreadable: [], notRegular: ["src/p.ts"] });
+      expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual({ unreadable: [], notRegular: ["src/p.ts"], outsideTarget: [] });
       expect(readFileSync(out, "utf8")).toContain("### src/a.ts");
     });
 
@@ -501,7 +506,7 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
       roots.push(out, sidecar);
       const run = await runCapped(["src/cli/simplify-scan.ts", repo, "--out", out, "--unreadable-out", sidecar], 60_000);
       expect(run.status, run.stderr).toBe(0);
-      expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual({ unreadable: [], notRegular: ["src/t.ts"] });
+      expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual({ unreadable: [], notRegular: ["src/t.ts"], outsideTarget: [] });
     });
   });
 
@@ -565,6 +570,89 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
       expect(notes).toHaveLength(2);
       expect(notes[0]).toContain("list 1 folder or to read 1 file");
       expect(notes[1]).toContain("1 file under the target (src/p.ts) is not regular");
+    });
+  });
+
+  // GitLab #2596: a file link or a folder link whose real path left the target put the outside file's content in the
+  // packet. Each row runs several links through one run, in both name orders, beside links that stay inside the target.
+  describe("never reads through a link whose real path leaves the target (GitLab #2596)", () => {
+    const FILE_CANARY = "outside-file-canary-2596";
+    const FOLDER_CANARY = "outside-folder-canary-2596";
+    const SOURCE_CANARY = "outside-folder-source-canary-2596";
+    function outside(): string {
+      const dir = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m6-outside-")));
+      roots.push(dir);
+      writeFileSync(join(dir, "leak.js"), `export const leaked = "${FILE_CANARY}";\n`);
+      mkdirSync(join(dir, "pkg"));
+      writeFileSync(join(dir, "pkg", "package.json"), `${JSON.stringify({ name: FOLDER_CANARY })}\n`);
+      writeFileSync(join(dir, "pkg", "inner.ts"), `export const inner = "${SOURCE_CANARY}";\n`);
+      return dir;
+    }
+    function run(repo: string): { status: number | null; stderr: string; packet: string; sidecar: unknown } {
+      const out = join(repo, "..", `${repo.split("/").at(-1)}-links-packet.md`);
+      const sidecar = join(repo, "..", `${repo.split("/").at(-1)}-links-unreadable.json`);
+      roots.push(out, sidecar);
+      const child = spawnSync("node_modules/.bin/tsx", ["src/cli/simplify-scan.ts", repo, "--out", out, "--unreadable-out", sidecar], { cwd: REPO_ROOT, encoding: "utf8", timeout: 60_000, killSignal: "SIGKILL" });
+      return { status: child.status, stderr: child.stderr, packet: existsSync(out) ? readFileSync(out, "utf8") : "", sidecar: existsSync(sidecar) ? JSON.parse(readFileSync(sidecar, "utf8")) : undefined };
+    }
+    const rows: [string, (repo: string, away: string) => void, string[], string[]][] = [
+      ["a file link", (repo, away) => symlinkSync(join(away, "leak.js"), join(repo, "src", "leak.js")), ["src/leak.js"], []],
+      ["a folder link", (repo, away) => symlinkSync(join(away, "pkg"), join(repo, "linked")), ["linked/"], []],
+      ["a folder link and a file link, in the other name order, beside links that stay inside", (repo, away) => {
+        symlinkSync(join(away, "pkg"), join(repo, "z-linked"));
+        symlinkSync(join(away, "leak.js"), join(repo, "src", "a-leak.ts"));
+        symlinkSync("a.ts", join(repo, "src", "same.ts"));
+        symlinkSync("src", join(repo, "alias"));
+      }, ["alias/a-leak.ts", "src/a-leak.ts", "z-linked/"], ["### alias/a.ts", "### src/same.ts"]],
+      ["a relative file link and a relative folder link that climb out", (repo, away) => {
+        symlinkSync(join("..", "..", away.split("/").at(-1)!, "leak.js"), join(repo, "src", "up.js"));
+        symlinkSync(join("..", away.split("/").at(-1)!, "pkg"), join(repo, "away"));
+      }, ["away/", "src/up.js"], []],
+    ];
+    for (const [label, plant, refused, kept] of rows) {
+      it(`${label}: nothing from outside reaches the packet, and each link is named`, () => {
+        const repo = target();
+        plant(repo, outside());
+        const result = run(repo);
+        for (const canary of [FILE_CANARY, FOLDER_CANARY, SOURCE_CANARY]) expect(result.packet, canary).not.toContain(canary);
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.packet).toContain("### src/a.ts");
+        for (const heading of kept) expect(result.packet).toContain(heading);
+        expect(result.sidecar).toEqual({ unreadable: [], notRegular: [], outsideTarget: refused });
+        const note = result.packet.split("\n").find((line) => line.startsWith("**NOT REVIEWED**")) ?? "";
+        expect(note).toContain(`${refused.length} link${refused.length === 1 ? "" : "s"} under the target (${refused.join(", ")}) ${refused.length === 1 ? "resolves" : "resolve"} outside the scanned target`);
+        expect(note).toContain("not assessed, not clean");
+        for (const name of refused) expect(result.stderr).toContain(name);
+      });
+    }
+
+    it("names the link when it was the only source file, and reviews nothing", () => {
+      const repo = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m6-only-link-")));
+      roots.push(repo);
+      symlinkSync(join(outside(), "leak.js"), join(repo, "leak.js"));
+      const result = run(repo);
+      expect(result.status).toBe(1);
+      expect(result.stderr).not.toContain(FILE_CANARY);
+      expect(result.stderr).toContain("links that resolve outside the target, not followed: leak.js");
+      expect(result.sidecar).toEqual({ unreadable: [], notRegular: [], outsideTarget: ["leak.js"] });
+    });
+
+    it("refuses an outside path at the read itself, when one reaches buildPacket", () => {
+      const repo = target();
+      const away = outside();
+      expect(() => buildPacket(BRIEF, repo, [join(away, "leak.js")])).toThrow(/resolves outside the scanned target/);
+      expect(() => buildPacket(BRIEF, repo, [join(repo, "src", "a.ts")], [], [join(away, "pkg", "package.json")])).toThrow(/resolves outside the scanned target/);
+    });
+
+    // A folder link back to a folder the walk is inside listed each file again at every level of `self/self/...`.
+    it("puts each file in the packet once when a folder links back to itself", () => {
+      const repo = target();
+      symlinkSync(".", join(repo, "src", "self"));
+      const result = run(repo);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.packet.split("\n").filter((line) => line.startsWith("### ") && line.endsWith("/a.ts"))).toEqual(["### src/a.ts"]);
+      expect(result.packet).toContain("1 folder link under the target (src/self/) leads back to a folder the audit was already inside");
+      expect(result.sidecar).toEqual({ unreadable: [], notRegular: [], outsideTarget: [] });
     });
   });
 

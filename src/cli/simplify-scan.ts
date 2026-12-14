@@ -11,9 +11,9 @@
 // deterministic and offline. Feed the packet to a reviewer, then triage the writeup by hand.
 
 import "./sync-stdio.js";
-import { closeSync, openSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
-import { isPermissionError, readEntriesSafe, statSafe } from "../fs-walk.js";
+import { closeSync, openSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isPermissionError, readEntriesSafe, type SafeDirEntry, statSafe, WalkedFolders } from "../fs-walk.js";
 import { fileURLToPath } from "node:url";
 import { readUnlessUnreadable } from "../scan/unreadable-read.js";
 import { buildPacket, renderPacket, scopePacketFiles } from "../simplify-scan.js";
@@ -29,12 +29,43 @@ const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", "co
 const unreadable = new Set<string>();
 // GitLab #2597 (479-R2-1): files that are not regular files, kept apart from permission refusals so each is worded as what it is.
 const notRegular = new Set<string>();
+// GitLab #2596: links whose real path leaves the target (a folder link with a trailing `/`). None is followed or read, so
+// no content from outside the target reaches the packet, and each is named instead.
+const outsideTarget = new Set<string>();
+// Folder links back to a folder the walk is already inside (`self -> .`), which made it list each file again at every
+// level of `self/self/...` (32 copies of one file on macOS, MEASURED 2026-12-13). Their files are in the packet under
+// their own path, so the packet only names them.
+const loops = new Set<string>();
 let targetRoot = "";
+const targetRelative = (path: string): string => relative(targetRoot, path).split(sep).join("/");
+
+// Whether the real path of `path` is inside the target: the rule readFileInside (src/fs-walk.ts) holds every packet read
+// to, asked here before a folder link is descended or a file is opened. One the audit may not resolve is named as
+// unreadable and not read.
+function inside(path: string, named: string): boolean {
+  try {
+    const rel = relative(realpathSync(targetRoot), realpathSync(path));
+    if (!(rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel))) return true;
+  } catch (error) {
+    if (!isPermissionError(error)) throw error;
+    unreadable.add(named);
+    return false;
+  }
+  outsideTarget.add(named);
+  return false;
+}
+
+function descends(entry: SafeDirEntry, walked: WalkedFolders): boolean {
+  if (entry.isLink && !inside(entry.path, `${targetRelative(entry.path)}/`)) return false;
+  if (walked.enter(entry)) return true;
+  loops.add(`${targetRelative(entry.path)}/`);
+  return false;
+}
 function listFolder(dir: string): ReturnType<typeof readEntriesSafe>["entries"] {
   try {
     return readEntriesSafe(dir).entries;
   } catch (error) {
-    const named = relative(targetRoot, dir).split(sep).join("/");
+    const named = targetRelative(dir);
     if (named === "" || named === ".." || named.startsWith("../") || !isPermissionError(error)) throw error;
     unreadable.add(`${named}/`);
     return [];
@@ -45,9 +76,10 @@ function listFolder(dir: string): ReturnType<typeof readEntriesSafe>["entries"] 
 // --hotspots scoping, so a file outside the scope is never opened, as before). A file that is not a regular file (a named
 // pipe, a device, or a link to one) is never opened, because opening one fails or blocks; it is named apart from a
 // permission refusal, since none was refused. A file that vanished between the listing and this probe is not a refusal
-// either: it ends the run, as a read of it does on main. Any other read error also ends the run.
+// either: it ends the run, as a read of it does on main. Any other read error also ends the run. A regular file whose real
+// path leaves the target is never opened either (GitLab #2596): it is named as a link out of the target.
 function readable(file: string): boolean {
-  const named = relative(targetRoot, file).split(sep).join("/");
+  const named = targetRelative(file);
   let stat: ReturnType<typeof statSafe>;
   try {
     stat = statSafe(file);
@@ -61,29 +93,34 @@ function readable(file: string): boolean {
     notRegular.add(named);
     return false;
   }
+  if (!inside(file, named)) return false;
   if (readUnlessUnreadable(() => { closeSync(openSync(file, "r")); return true; }) === true) return true;
   unreadable.add(named);
   return false;
 }
 
-function sourceFiles(dir: string): string[] {
+function sourceFiles(dir: string, walked = new WalkedFolders(dir)): string[] {
   const out: string[] = [];
-  for (const { name: entry, path: full, isDirectory } of listFolder(dir)) {
+  for (const item of listFolder(dir)) {
+    const { name: entry, path: full, isDirectory } = item;
     if (SKIP_DIRS.has(entry)) continue;
-    if (isDirectory) out.push(...sourceFiles(full));
-    else if (/\.(ts|tsx|js|jsx|mjs)$/.test(entry) && !/\.(test|spec)\./.test(entry)) out.push(full);
+    if (isDirectory) {
+      if (descends(item, walked)) out.push(...sourceFiles(full, walked));
+    } else if (/\.(ts|tsx|js|jsx|mjs)$/.test(entry) && !/\.(test|spec)\./.test(entry)) out.push(full);
   }
   return out;
 }
 
 // #396: package.json manifests under the target (root, plus any workspace packages) — the packet's
 // only evidence for the rubric's "already in the dependency tree" class.
-function manifestFiles(dir: string): string[] {
+function manifestFiles(dir: string, walked = new WalkedFolders(dir)): string[] {
   const out: string[] = [];
-  for (const { name: entry, path: full, isDirectory } of listFolder(dir)) {
+  for (const item of listFolder(dir)) {
+    const { name: entry, path: full, isDirectory } = item;
     if (SKIP_DIRS.has(entry)) continue;
-    if (isDirectory) out.push(...manifestFiles(full));
-    else if (entry === "package.json") out.push(full);
+    if (isDirectory) {
+      if (descends(item, walked)) out.push(...manifestFiles(full, walked));
+    } else if (entry === "package.json") out.push(full);
   }
   return out;
 }
@@ -109,11 +146,12 @@ const allFiles = sourceFiles(targetDir);
 const manifestPaths = manifestFiles(targetDir);
 // 467-R1-2: the list the M6 probe reads, on a channel the client's files do not reach; written even when empty.
 const writeUnreadableList = (): void => {
-  if (unreadableOutPath) writeFileSync(unreadableOutPath, `${JSON.stringify({ unreadable: [...unreadable].sort(), notRegular: [...notRegular].sort() })}\n`);
+  if (unreadableOutPath) writeFileSync(unreadableOutPath, `${JSON.stringify({ unreadable: [...unreadable].sort(), notRegular: [...notRegular].sort(), outsideTarget: [...outsideTarget].sort() })}\n`);
 };
+const notAssessed = (refusal: string): string => `${unreadable.size ? ` Not assessed: the audit was not permitted to ${refusal} ${[...unreadable].sort().join(", ")}.` : ""}${notRegular.size ? ` Not assessed: not regular files, not opened: ${[...notRegular].sort().join(", ")}.` : ""}${outsideTarget.size ? ` Not assessed: links that resolve outside the target, not followed: ${[...outsideTarget].sort().join(", ")}.` : ""}`;
 if (!allFiles.length) {
   writeUnreadableList();
-  console.error(`M6: no source files under ${targetDir} — nothing to review.${unreadable.size ? ` Not assessed: the audit was not permitted to list or read ${[...unreadable].sort().join(", ")}.` : ""}${notRegular.size ? ` Not assessed: not regular files, not opened: ${[...notRegular].sort().join(", ")}.` : ""}`);
+  console.error(`M6: no source files under ${targetDir} — nothing to review.${notAssessed("list or read")}`);
   process.exit(1);
 }
 
@@ -138,7 +176,7 @@ const manifests = manifestPaths.filter(readable);
 const totalSourceFiles = allFiles.length - (scoped.length - files.length);
 writeUnreadableList();
 if (!files.length) {
-  console.error(`M6: no source files under ${targetDir} could be read — nothing to review.${unreadable.size ? ` Not assessed: the audit was not permitted to read ${[...unreadable].sort().join(", ")}.` : ""}${notRegular.size ? ` Not assessed: not regular files, not opened: ${[...notRegular].sort().join(", ")}.` : ""}`);
+  console.error(`M6: no source files under ${targetDir} could be read — nothing to review.${notAssessed("read")}`);
   process.exit(1);
 }
 
@@ -148,7 +186,8 @@ if (!manifests.length) {
 
 if (unreadable.size) console.error(`M6: NOT REVIEWED — the audit was not permitted to list or read ${unreadable.size} path(s) (a name ending in / is a folder): ${[...unreadable].sort().join(", ")} (GitLab #2571, #2597); the packet says so.`);
 if (notRegular.size) console.error(`M6: NOT REVIEWED — ${notRegular.size} file(s) are not regular files (a named pipe or a device), not opened: ${[...notRegular].sort().join(", ")} (GitLab #2597); the packet says so.`);
-const packet = renderPacket(buildPacket(readFileSync(briefPath, "utf8"), targetDir, files, hotspots, manifests, totalSourceFiles, [...unreadable].sort(), [...notRegular].sort()));
+if (outsideTarget.size) console.error(`M6: NOT REVIEWED — ${outsideTarget.size} link(s) resolve outside the target (a name ending in / is a folder), not followed or read: ${[...outsideTarget].sort().join(", ")} (GitLab #2596); the packet says so.`);
+const packet = renderPacket(buildPacket(readFileSync(briefPath, "utf8"), targetDir, files, hotspots, manifests, totalSourceFiles, [...unreadable].sort(), [...notRegular].sort(), [...outsideTarget].sort(), [...loops].sort()));
 if (hotspotsPath) {
   console.error(`M6: scoped packet to ${files.length} file(s) matching ${hotspots.length} M3 hotspot(s) (of ${allFiles.length} source files under the target).`);
 }
