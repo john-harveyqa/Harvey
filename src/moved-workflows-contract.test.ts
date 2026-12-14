@@ -50,8 +50,8 @@ const CHECKOUT_STEP = { uses: CHECKOUT, with: { "fetch-depth": 0, "persist-crede
 const canonical = (value: unknown): string => JSON.stringify(value, (_k, v: unknown) => (v !== null && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => a.localeCompare(b))) : v));
 
 // GitLab#2944: the ratchet row and the two seeded controls run only when the receipt exists (a failed run or receipt
-// step leaves none), and otherwise print NOT EVALUATED; the failed run or receipt gate keeps the job red.
-const WITH_RECEIPT_LINE = `with_receipt='if [ ! -f coverage/light/receipt.json ]; then printf "%s: NOT EVALUATED: no light receipt at coverage/light/receipt.json (the coverage run or the receipt step failed first, and that failed gate keeps this job red)\\n" "$1"; exit 0; fi; shift; exec "$@"'`;
+// step leaves none), and otherwise print NOT EVALUATED and exit 4, so each row reads FAIL and none reads as a pass.
+const WITH_RECEIPT_LINE = `with_receipt='if [ ! -f coverage/light/receipt.json ]; then printf "%s: NOT EVALUATED (exit 4): no light receipt at coverage/light/receipt.json (the coverage run or the receipt step failed first)\\n" "$1"; exit 4; fi; shift; exec "$@"'`;
 
 const ROWS: readonly Row[] = [
   {
@@ -464,13 +464,18 @@ describe("coverage-light with and without a receipt (GitLab#2944)", () => {
     expect(r.out).toContain("GATES PASSED: all 5 independent gate(s)");
   });
 
-  it("a failed run leaves no receipt: the three gates say NOT EVALUATED, run no check, and the job still ends red", () => {
+  it("a failed run leaves no receipt: the three gates say NOT EVALUATED, fail with exit 4, run no check, and no row reads PASS", () => {
     const r = runBody(current, false);
     expect(r.status, r.out).toBe(1);
-    for (const id of ["coverage-ratchet", "coverage-seeded-regression", "coverage-seeded-denominator-deletion"]) expect(r.out).toContain(`${id}: NOT EVALUATED`);
+    for (const id of ["coverage-ratchet", "coverage-seeded-regression", "coverage-seeded-denominator-deletion"]) {
+      expect(r.out).toContain(`${id}: NOT EVALUATED (exit 4)`);
+      expect(r.out).toContain(`GATE ${id}: FAIL (exit 4)`);
+      expect(r.out).toContain(`| ${id} | FAIL | 4 |`);
+    }
+    expect(r.out).not.toMatch(/\| PASS \|/);
     expect(r.out).not.toContain("failed with exit");
     expect(r.log).not.toContain("check --consumer");
-    expect(r.out).toContain("GATES FAILED: coverage-run coverage-receipt");
+    expect(r.out).toContain("GATES FAILED: coverage-run coverage-receipt coverage-ratchet coverage-seeded-regression coverage-seeded-denominator-deletion");
   });
 
   it("the body before GitLab#2944 printed the control failures this change removes", () => {
