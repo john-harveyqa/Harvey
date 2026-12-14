@@ -3,7 +3,7 @@
 // quality-scan bounds each jscpd run and each knip invocation by its own `--timeout` (default 120 s), but
 // a client tree can stall it outside those calls (GitLab#2611: link meshes, deep link chains), and then
 // the audit waits for ever. The runner states the per-call limit itself (`--timeout`), and this module
-// derives the whole-run deadline from that same number, so the two cannot drift apart.
+// derives the whole-run deadline from that same number, so one constant sets both.
 //
 // What one run can legitimately cost, read off src/cli/quality-scan.ts:
 //   - one whole-repo jscpd run: at most one `--timeout`;
