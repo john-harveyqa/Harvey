@@ -595,8 +595,8 @@ describe("#574 — standalone root schema.sql discovery + stand-up ability", () 
     const v = assessStandUpAbility(layout);
     expect(v.canStandUp).toBe(true);
     expect(v.limitations.join(" ")).toMatch(/standalone schema file/);
-    expect(readSchemaSql(layout)).toContain("create table notes");
-    const plan = buildProvisioningPlan(layout, readSchemaSql(layout), join(root, "vite-export"));
+    expect(readSchemaSql(layout, root)).toContain("create table notes");
+    const plan = buildProvisioningPlan(layout, readSchemaSql(layout, root), join(root, "vite-export"));
     expect(plan.schemaFiles).toHaveLength(1);
     expect(plan.projectRoot).toBe(join(root, "vite-export"));
     expect(plan.steps.find((s) => s.kind === "apply-migrations")?.detail).toMatch(/standalone schema file/);

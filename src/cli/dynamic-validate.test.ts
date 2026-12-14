@@ -2,7 +2,7 @@
 // imported) because the defect lived in its top-level control flow: the Prisma branch exited before
 // the flags were read, and a malformed contracts file escaped as an uncaught throw.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -146,6 +146,30 @@ describe("dynamic-validate admits seed files before any clone or stand-up", () =
     const bare = run([supabaseTarget, "--checkout-root"]);
     expect(bare.status).toBe(2);
     expect(bare.stderr).toContain("given no value: --checkout-root");
+  });
+
+  // GitLab #2954: a supabase/migrations that is a link out of the audited tree is a NO-GO naming it as present and not read,
+  // and an --execute run writes the not-assessed record the M2 row reads, before any stand-up. With --checkout-root the
+  // tree is the checkout: the same link, pointing into the checkout, is read.
+  it("refuses a linked-out migrations folder by name, records it for the M2 row, and reads one that stays in the checkout", () => {
+    const outside = join(root, "outside-migrations");
+    mkdirSync(outside, { recursive: true });
+    writeFileSync(join(outside, "0001_outside.sql"), "create table outside_canary_rows (id uuid primary key);\n");
+    const linked = join(root, "linked-app");
+    mkdirSync(join(linked, "supabase"), { recursive: true });
+    symlinkSync(outside, join(linked, "supabase", "migrations"));
+    const out = join(root, "linked-out");
+    const r = run([linked, "--execute", "--out", out]);
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain("verdict:  NO-GO (none)");
+    expect(r.stdout).toContain("  not read: supabase/migrations/ (present, a link that leaves the audited tree, not read)\n");
+    expect(existsSync(join(out, "M2.not-assessed.json"))).toBe(true);
+    const record = JSON.parse(readFileSync(join(out, "M2.not-assessed.json"), "utf8")) as { reason: string };
+    expect(record.reason).toContain("supabase/migrations/ (present, a link that leaves the audited tree, not read)");
+    expect(`${r.stdout}${record.reason}`).not.toContain("outside_canary_rows");
+    const held = run([linked, "--checkout-root", root]);
+    expect(held.stdout).toContain("verdict:  GO");
+    expect(held.stdout).not.toContain("not read:");
   });
 
   // GitLab #1644 scope addition: the hand-rolled parser ignored all three of these and exited 0.

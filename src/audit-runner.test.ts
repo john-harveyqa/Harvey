@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { assertAuditComplete, AUDIT_MODULES, buildAuditCoverage, type AuditModule } from "./audit-coverage.js";
 import { assertRegistryComplete, formatFailures, formatIdCollisions, type ModuleRunner, type ProbeOutcome, type RunContext } from "./audit-runner.js";
-import { buildProvisioningPlan, discoverSchemaFiles, runDynamicValidation } from "./dynamic-validate.js";
+import { buildProvisioningPlan, discoverSchemaFiles, readRepoLayout, runDynamicValidation, runMultiProjectDynamicValidation } from "./dynamic-validate.js";
 import { runPrismaDynamicValidation } from "./prisma-dynamic.js";
 import { type Finding, type ReportMeta, validateFindings } from "./findings.js";
 import { conservationLedger } from "./conservation-ledger.js";
@@ -2758,6 +2758,82 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
       }
       expect(m2?.reason).toContain("retrying with the session [REDACTED]");
     } finally { rmSync(target, { recursive: true, force: true }); }
+  });
+
+  // GitLab #2954: a migrations source that is a link out of the audited tree is refused at the stand-up, and the refusal
+  // reaches the rendered M2 row: as the not-assessed reason when nothing could be stood up, and in the pass summary the
+  // row names (with the scope ledger row) when another project was. The outside schema reaches neither.
+  describe("carries a refused migrations source to the rendered M2 row (GitLab #2954)", () => {
+    const refused = (name: string): string => `${name} (present, a link that leaves the audited tree, not read)`;
+    const outsideSql = "create table tenants (\n  id uuid primary key\n);\ncreate table outside_canary_rows (\n  id uuid primary key,\n  tenant_id uuid not null\n);\n";
+    const standUpAndRender = async (build: (target: string, outside: string) => void) => {
+      const base = realpathSync(mkdtempSync(join(tmpdir(), "harvey-2954-report-")));
+      const target = join(base, "target");
+      const outside = join(base, "outside");
+      const artifacts = join(base, "artifacts");
+      mkdirSync(join(outside, "migrations"), { recursive: true });
+      writeFileSync(join(outside, "migrations", "0001_outside.sql"), outsideSql);
+      mkdirSync(target, { recursive: true });
+      build(target, outside);
+      try {
+        runMultiProjectDynamicValidation({
+          targetDir: target,
+          layout: readRepoLayout(target, target),
+          tree: target,
+          artifactsDir: artifacts,
+          now: () => new Date().toISOString(),
+          makeProject: () => ({
+            runner: { standUpDb: () => ({ ok: true, output: "stood up" }), runApp: () => ({ ok: true, output: "app booted" }), pentest: () => ({ ok: true, findings: [], output: "" }) },
+            stop: () => {},
+          }),
+        });
+        const context = ctx({
+          targetDir: target,
+          artifactsDir: artifacts,
+          now: Date.now(),
+          exists: (p) => (p.startsWith(artifacts) ? existsSync(p) : true),
+          readArtifact: (p) => (existsSync(p) ? JSON.parse(readFileSync(p, "utf8")) : undefined),
+        });
+        const audit = await runAudit(AUDIT_RUNNERS, context);
+        const m2 = audit.recorded.find((r) => r.module === "M2");
+        const document = assembleEngagementDocument(audit.recorded, context.env, audit.findings, m5137Meta);
+        const htmlPath = join(base, "report.html");
+        await renderReport(document, { htmlPath });
+        return { m2, document: JSON.stringify(document), html: readFileSync(htmlPath, "utf8"), outside };
+      } finally { rmSync(base, { recursive: true, force: true }); }
+    };
+
+    it("names a linked-out supabase/migrations as not read on the not-assessed M2 row, not as a project with no migrations", async () => {
+      const { m2, document, html, outside } = await standUpAndRender((target, outsideDir) => {
+        mkdirSync(join(target, "supabase"));
+        symlinkSync(join(outsideDir, "migrations"), join(target, "supabase", "migrations"));
+      });
+      expect(m2?.status).toBe("requires-live-run");
+      for (const text of [m2?.reason ?? "", document, html]) {
+        expect(text).toContain(refused("supabase/migrations/"));
+        expect(text).toContain("this is not a finding that the project has no migrations");
+        expect(text).not.toContain("outside_canary_rows");
+        expect(text).not.toContain(outside);
+      }
+    });
+
+    it("names a linked-out project folder in the pass summary and scope ledger when another project stood up", async () => {
+      const { m2, document, html, outside } = await standUpAndRender((target, outsideDir) => {
+        mkdirSync(join(target, "apps", "a", "supabase", "migrations"), { recursive: true });
+        writeFileSync(join(target, "apps", "a", "supabase", "migrations", "0001_init.sql"), "create table tenants (\n  id uuid primary key\n);\n");
+        mkdirSync(join(outsideDir, "project", "supabase"), { recursive: true });
+        symlinkSync(join(outsideDir, "migrations"), join(outsideDir, "project", "supabase", "migrations"));
+        symlinkSync(join(outsideDir, "project"), join(target, "apps", "b"));
+      });
+      expect(m2?.status).not.toBe("requires-live-run");
+      expect(m2?.detail).toContain(refused("apps/b/"));
+      for (const text of [document, html]) {
+        expect(text).toContain(refused("apps/b/"));
+        expect(text).toContain("folders or files found and not read");
+        expect(text).not.toContain("outside_canary_rows");
+        expect(text).not.toContain(outside);
+      }
+    });
   });
 
   // GitLab #2082 criterion 3: a record an older run wrote unredacted is redacted again where the row reads it.
