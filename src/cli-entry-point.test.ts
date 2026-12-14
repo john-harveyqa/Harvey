@@ -98,14 +98,76 @@ const BARE_COMPARISON_STILL_TO_FIX = [
   "mechanical-scope.ts", "path-scope-census.ts", "pentest.ts", "run-journeys.ts", "scan.ts", "validate-alert-paths.ts", "verify-sync-stdio.ts",
 ];
 
+// The one reviewed hand-written form: test-deps.ts resolves both sides itself (GitLab #2695). Named by file and text,
+// not by a substring anywhere in a file.
+const REVIEWED_REALPATH_FORM = { file: "test-deps.ts", condition: "process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))" };
+
+// The text of each `if (...)` condition in `source`, found by counting parentheses; one that never closes runs to the end.
+function ifConditions(source: string): string[] {
+  const found: string[] = [];
+  for (const match of source.matchAll(/\bif\s*\(/g)) {
+    let depth = 1;
+    let end = (match.index ?? 0) + match[0].length;
+    while (end < source.length && depth > 0) {
+      const char = source[end];
+      if (char === "(") depth += 1;
+      else if (char === ")") depth -= 1;
+      end += 1;
+    }
+    found.push(source.slice((match.index ?? 0) + match[0].length, end));
+  }
+  return found;
+}
+
+// Judges each place that compares or tests the module URL, not the file as a whole: an `if` condition that holds
+// `import.meta.url`, or a line that puts it beside `==`/`===`/`!=`/`!==`. A place passes only through isCliEntryPoint( or
+// the reviewed form above. Fail safe: a place that is not through the helper and sits in a file that uses `process.argv`
+// in any spelling (`.at(1)`, `?.[1]`, a destructured entry, a variable holding it) is flagged, since the two kinds look alike to this scan.
+function hasBareEntryComparison(source: string, file = ""): boolean {
+  const places = [
+    ...ifConditions(source).filter((condition) => condition.includes("import.meta.url")),
+    ...source.split("\n").filter((line) => line.includes("import.meta.url") && /[!=]==?/.test(line) && !line.includes("=>")),
+  ];
+  const usesArgv = /\bprocess\s*(\??\.)\s*argv\b|\bprocess\s*\[\s*["']argv["']\s*\]/.test(source);
+  return places.some((place) => {
+    if (place.includes("isCliEntryPoint(")) return false;
+    if (file === REVIEWED_REALPATH_FORM.file && place.replace(/\s+/g, " ").includes(REVIEWED_REALPATH_FORM.condition)) return false;
+    return usesArgv;
+  });
+}
+
+describe("hasBareEntryComparison", () => {
+  const URL_TEXT = "import.meta.url";
+  const bad: Array<[string, string]> = [
+    ["process.argv[1]", `if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(${URL_TEXT})) main();`],
+    ["process.argv.at(1)", `if (resolve(process.argv.at(1) ?? "") === fileURLToPath(${URL_TEXT})) main();`],
+    ["process.argv?.[1]", `if (process.argv?.[1] && fileURLToPath(${URL_TEXT}) === resolve(process.argv?.[1])) main();`],
+    ["a destructured entry", `const [, entry] = process.argv;\nif (entry && resolve(entry) === fileURLToPath(${URL_TEXT})) main();`],
+    ["a file URL template", `if (${URL_TEXT} === \`file://\${process.argv[1]}\`) main();`],
+    ["the helper for one check and a bare comparison for another", `if (isCliEntryPoint(${URL_TEXT})) main();\nif (process.argv[1] === fileURLToPath(${URL_TEXT})) other();`],
+    ["a comparison held in a variable, argv read elsewhere", `const entry = process.argv[1];\nconst invoked = entry === ${URL_TEXT};\nif (invoked) main();`],
+  ];
+  it.each(bad)("flags %s", (_name, source) => {
+    expect(hasBareEntryComparison(source)).toBe(true);
+  });
+
+  it("passes the helper alone, with or without other uses of the module URL", () => {
+    expect(hasBareEntryComparison(`import { isCliEntryPoint } from "../cli-entry-point.js";\nif (isCliEntryPoint(${URL_TEXT})) main();`)).toBe(false);
+    expect(hasBareEntryComparison(`const root = fileURLToPath(new URL("../..", ${URL_TEXT}));\nconst x = process.argv.slice(2);`)).toBe(false);
+  });
+
+  it("passes the reviewed realpath form only in test-deps.ts", () => {
+    const reviewed = `if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(${URL_TEXT}))) {\n  main();\n}`;
+    expect(hasBareEntryComparison(reviewed, "test-deps.ts")).toBe(false);
+    expect(hasBareEntryComparison(reviewed, "other.ts")).toBe(true);
+  });
+});
+
 describe("src/cli entry checks", () => {
-  it("none outside the known list compares process.argv[1] with import.meta.url by hand", () => {
+  it("the flagged entries are exactly the known list: a new bare comparison fails, and so does a fixed file left on it", () => {
     const bare = readEntriesSafe(join(ROOT, "src", "cli")).entries
       .filter((entry) => entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts"))
-      .filter((entry) => {
-        const text = readFileSync(entry.path, "utf8");
-        return text.includes("process.argv[1]") && text.includes("import.meta.url") && !text.includes("isCliEntryPoint") && !text.includes("realpathSync(process.argv[1])");
-      })
+      .filter((entry) => hasBareEntryComparison(readFileSync(entry.path, "utf8"), entry.name))
       .map((entry) => entry.name)
       .sort();
     expect(bare).toEqual([...BARE_COMPARISON_STILL_TO_FIX].sort());
