@@ -4,6 +4,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { readRecursiveSafe } from "../../src/fs-walk";
+import { freeScanCredentialTesting } from "../../src/scan/trufflehog-verification-policy";
 import { PAID_FOOTNOTE, PII_FOOTNOTE, PII_HEADLINE } from "./components/ClaimMarks";
 
 // GitLab #2896: the operator's rulings on what the public site may claim, held on the pages as a
@@ -200,18 +201,19 @@ describe("/data-handling states which credentials each tier tests (operator ruli
   it("says the free scan tests API keys and tokens and opens no connection to a server your code names", () => {
     for (const phrase of [
       "When the free scan finds an API key or token, it tests it against the vendor that issued it",
-      "When it finds a database, FTP or other login written into a connection string, it does not test it and reports it as \"found, not tested\"",
+      "It does not test a credential whose test would connect to a server your code names, or to an address written in the credential itself; it reports each one as \"found, not tested\"",
       "the free scan opens no connection to a server named in your code",
       "The free scan does not test these logins; it reports them as \"found, not tested\"",
+      "The free scan does not test a database login, or any other credential whose test would connect to a server named in your code, and opens no connection to such a server.",
     ]) expect(text(), phrase).toContain(phrase);
   });
 
   it("says paid audits test those logins by connecting to the server your code names, which can be production", () => {
     for (const phrase of [
       "The server your code names — on paid audits only",
-      "Harvey tests it by connecting to the server the connection string names with that login, so that server receives the login. It can be your own production database or another party's server.",
-      "On both paid tiers, a database, FTP or other login written into a connection string in your code is tested by connecting to the server the code names",
-      "Paid audits do test those logins, by connecting to the server your code names, which can be your own production database.",
+      "Harvey tests it by connecting to the server the code names with that credential, so that server receives the login. It can be your own production database or another party's server.",
+      "On both paid tiers, every credential found in your code is tested, database and other logins included, which means connecting to the server the code names",
+      "Paid audits do test those credentials, by connecting to the server your code names, which can be your own production database.",
     ]) expect(text(), phrase).toContain(phrase);
     // The claims this replaced: every credential went to "the service that issued it", the Full audit "never
     // contacted" production, and the free scan read the code and nothing more.
@@ -232,14 +234,37 @@ describe("/data-handling states which credentials each tier tests (operator ruli
     ]);
   });
 
-  // TEST HOOK (GitLab #2909): the scanner change exports which credential kinds the free scan tests. When it has
-  // merged, import that export here and assert the page names exactly those kinds; until then this asserts the
-  // page text alone.
+  // freeScanCredentialTesting() is derived from the policy the free scan's TruffleHog arguments are built from
+  // (--include-detectors for the vendor-verified pass, --no-verification for the rest), so this holds the page to
+  // what the scan does. A change to the scanner's statement fails here until the page is re-read.
   it("names the credential kinds the free scan tests, as the scanner states them", () => {
-    const FREE_SCAN_TESTS = ["API key or token"];
-    const FREE_SCAN_DOES_NOT_TEST = ["database, FTP or other login written into a connection string"];
-    for (const kind of FREE_SCAN_TESTS) expect(text()).toContain(`When the free scan finds an ${kind}, it tests it`);
-    for (const kind of FREE_SCAN_DOES_NOT_TEST) expect(text()).toContain(`When it finds a ${kind}, it does not test it`);
+    const testing = freeScanCredentialTesting();
+    const list = /<ul data-free-scan-untested="true">([\s\S]*?)<\/ul>/.exec(page("/data-handling").html)?.[1] ?? "";
+    const listed = [...list.matchAll(/<li>([\s\S]*?)<\/li>/g)].map((m) => decode(m[1]));
+    expect(listed).toEqual(testing.reportedFoundNotTested.map((group) => group.label));
+    for (const group of testing.reportedFoundNotTested) expect(group.detectors.length, group.kind).toBeGreaterThan(0);
+    // "No connection to a server named in your code" holds only while the database logins are held back.
+    expect(testing.reportedFoundNotTested.find((group) => group.kind === "database")?.detectors).toEqual(expect.arrayContaining(["Postgres", "MongoDB", "JDBC"]));
+    // What the free scan does test, and what the paid tiers do, as the page words them.
+    expect(testing.tested).toBe("API keys and tokens, tested against the service that issued them");
+    expect(testing.testedDetectorCount).toBeGreaterThan(0);
+    expect(text()).toContain("When the free scan finds an API key or token, it tests it against the vendor that issued it");
+    expect(testing.paidEngagements).toBe("test every credential found, including these, which means connecting to the host the code names");
+    expect(text()).toContain("On a paid audit those are tested too, by connecting to the server your code names with the credential found");
+  });
+
+  it("points the paid tiers' read-only sentences to the login test on /data-handling", () => {
+    const pointer = "Paid audits also test any database or other login found in your code by connecting to the server it names; the data-handling page (harvey-qa.com/data-handling) lists what each tier contacts.";
+    expect(page("/supabase-security-audit").jsonLd).toContain(
+      "Not for the free scan — it runs on source only, no credentials. Only the Connected and Full tiers read your production database, and only read-only. The Full-tier pen-test runs against a copy Harvey stands up on its own machines, never against your production. " + pointer,
+    );
+    const layout = readFileSync(new URL("./layout.tsx", import.meta.url), "utf8");
+    expect(layout).toContain("if you decline, those checks are recorded as not run in the coverage ledger and the rest still runs. " + pointer);
+    for (const route of ["/", "/pricing"]) {
+      expect(collapse(page(route).visible.join(" ")), route).toContain("Read-only access — nothing stood up; logins found in your code are tested ( what that contacts )");
+      expect(page(route).html, route).toContain('href="/data-handling#who-receives-your-data"');
+    }
+    expect(page("/data-handling").html).toContain('id="who-receives-your-data"');
   });
 });
 

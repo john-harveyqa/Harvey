@@ -131,7 +131,8 @@ export default function Pricing() {
                 </li>
                 <li>
                   <Check />
-                  Read-only access — nothing stood up
+                  Read-only access — nothing stood up; logins found in your code are tested (
+                  <Link href="/data-handling#who-receives-your-data">what that contacts</Link>)
                 </li>
               </ul>
               <Link href="/#scan" className="btn btn-ghost">

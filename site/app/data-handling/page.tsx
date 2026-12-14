@@ -4,6 +4,20 @@ import SiteHeader from "../components/SiteHeader";
 import SiteFooter from "../components/SiteFooter";
 import { AUDIT_PREREQUISITES } from "../../../src/audit-prerequisites";
 
+// The credential kinds the free scan reports as "found, not tested" without testing them, in the scanner's own words
+// (freeScanCredentialTesting() in src/scan/trufflehog-verification-policy.ts). Written out here rather than imported,
+// so a change to what the scanner tests fails site/app/claim-marks.test.ts until this page is re-read.
+const FREE_SCAN_UNTESTED = [
+  "database connection strings and logins",
+  "message-queue (AMQP) logins",
+  "FTP logins",
+  "LDAP directory logins",
+  "web addresses that carry a username and password",
+  "tokens for a server whose address your code names (self-hosted Atlassian, Vault, Portainer, Metabase, container registries)",
+  "credentials whose test fetches an address written inside them (JSON Web Tokens, Google Cloud credential files)",
+  "vendor keys whose address pattern also accepts a host outside the vendor's domain",
+];
+
 export const metadata: Metadata = {
   title: "Data Handling — Harvey",
   description:
@@ -49,9 +63,10 @@ export default function DataHandling() {
               stands up on its own machines, never against your production. Every scan, the free one included, does
               send some data out: your dependency names and versions to public vulnerability and package databases,
               and any API key or token it finds in your code to the vendor that issued it, to test whether it works.
-              The free scan does not test a database, FTP or other login written into a connection string, and opens
-              no connection to a server named in your code. Paid audits do test those logins, by connecting to the
-              server your code names, which can be your own production database. Who receives what is listed below.
+              The free scan does not test a database login, or any other credential whose test would connect to a
+              server named in your code, and opens no connection to such a server. Paid audits do test those
+              credentials, by connecting to the server your code names, which can be your own production database.
+              Who receives what is listed below.
             </div>
 
             <div className="prose" style={{ marginTop: "34px" }}>
@@ -79,9 +94,9 @@ export default function DataHandling() {
                 </li>
               </ul>
               <p>
-                On both paid tiers, a database, FTP or other login written into a connection string in your code is
-                tested by connecting to the server the code names with the login found there. That server can be your
-                own production database or another party&apos;s server. The free scan does not test these logins.
+                On both paid tiers, every credential found in your code is tested, database and other logins included,
+                which means connecting to the server the code names with the credential found there. That server can be
+                your own production database or another party&apos;s server. The free scan does not test these logins.
               </p>
 
               <div id="audit-prerequisites" data-requirements-version={AUDIT_PREREQUISITES.version}>
@@ -147,18 +162,24 @@ export default function DataHandling() {
                 </li>
                 <li>
                   <b>Credential/secret scanning.</b> When the free scan finds an API key or token, it tests it against
-                  the vendor that issued it (see below). When it finds a database, FTP or other login written into a
-                  connection string, it does not test it and reports it as &quot;found, not tested&quot;; the free scan
-                  opens no connection to a server named in your code. On a paid audit those logins are tested too, by
-                  connecting to the server your code names with the login found, which can be your own production
-                  database or another party&apos;s server. Either way the finding stores a redacted excerpt (a short
-                  prefix plus a length, e.g.{" "}
+                  the vendor that issued it (see below). It does not test a credential whose test would connect to a
+                  server your code names, or to an address written in the credential itself; it reports each one as
+                  &quot;found, not tested&quot;, and the free scan opens no connection to a server named in your code.
+                  The free scan does not test:
+                  <ul data-free-scan-untested>
+                    {FREE_SCAN_UNTESTED.map((kind) => (
+                      <li key={kind}>{kind}</li>
+                    ))}
+                  </ul>
+                  On a paid audit those are tested too, by connecting to the server your code names with the credential
+                  found, which can be your own production database or another party&apos;s server. Either way the
+                  finding stores a redacted excerpt (a short prefix plus a length, e.g.{" "}
                   <code>sk_live_51Q…[redacted, 44 chars]</code>) — enough to confirm and locate the match, never the
                   usable secret itself.
                 </li>
               </ul>
 
-              <h2>Who receives your data</h2>
+              <h2 id="who-receives-your-data">Who receives your data</h2>
               <p>
                 The audit&apos;s tools run on machines under our operator&apos;s direct control, and your code stays there
                 except for the parts listed here. This is everyone outside Harvey that receives data from your
@@ -182,8 +203,8 @@ export default function DataHandling() {
                 </li>
                 <li>
                   <b>The server your code names</b> — on paid audits only, when your code holds a database, FTP or other
-                  login in a connection string, Harvey tests it by connecting to the server the connection string names
-                  with that login, so that server receives the login. It can be your own production database or another
+                  login, or another credential the free scan does not test (listed above), Harvey tests it by connecting
+                  to the server the code names with that credential, so that server receives the login. It can be your own production database or another
                   party&apos;s server. The free scan does not test these logins; it reports them as &quot;found, not
                   tested&quot;.
                 </li>
