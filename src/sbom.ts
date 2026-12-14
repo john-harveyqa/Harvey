@@ -298,7 +298,7 @@ function lenientDecoded(text: string): string {
 }
 
 const MAX_DECODE_ROUNDS = 5;
-// The text as written and after each decoding, until it stops changing. `settled` is false when the bound is reached with the text still changing: a caller hides then, as it cannot say what the text holds.
+// The text as written and after each decoding, until it stops changing. `settled` is false when the bound is reached with the text still changing: a caller hides then, as the text is still unread.
 function decodedForms(text: string): { forms: string[]; settled: boolean } {
   const forms = [text];
   for (let round = 0; round < MAX_DECODE_ROUNDS; round++) {
