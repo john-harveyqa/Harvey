@@ -12,8 +12,8 @@ The 20-workflow inventory was recovered from:
 The source bundle and recovery packet, rather than a later working tree, were the input.
 ci/gitlab/migration-map.json accounts for every source workflow exactly once and records a
 replacement or a concrete blocked reason and falsifier. ci/gitlab/validate-migration.mjs checks
-that conservation rule, parses .gitlab-ci.yml, verifies replacement job names, and keeps every schedule but
-the dependency and freshness cadences disabled. The effective-job consumer resolves local multi-level/multiple extends and
+that conservation rule, parses .gitlab-ci.yml, verifies replacement job names, and keeps every schedule kind inert
+except the six reviewed ones (pipeline-semantics.mjs). The effective-job consumer resolves local multi-level/multiple extends and
 default inheritance before checking every ordered before/script/after command, execution
 environment, stage, artifact, matrix, and deployment need. Its deliberately finite rule grammar
 evaluates first-match behavior across event, branch, protection, selector, deployment, and path
@@ -154,7 +154,11 @@ executor never has to run these files on a busy host.
   at 55c855fdf it did not (5ee4110e against the pin's 6a17e333), so a mismatch is a stale pin and not the
   host. Hosted, on MR !482 (jobs 18700335982, 18700575860): 121 s to 202 s of job time, anon peak 1797 to 1888 MiB of the 3 GiB container, and 396 to 647 s queued behind other owned-linux work. light:push-gates (jobs 18700335981, 18700575859): 14 files in 117 to 144 s, anon peak 769 to 783 MiB of the 1200m container. The job takes a turn of the single owned-linux lane, so only the path allowlist spares
   a push that touches nothing the census reads; widen that list only with a measurement that the census does not read the path.
-- Main runs neither job: a push to main runs the full suite, which covers the same files. Both are in
+- The full suite on main covers the files push-gates runs: a push to main runs the hosted verify job, which
+  covers the same whole-tree tests, except a file the heavy registry holds (src/evidence-source-text.test.ts),
+  which vitest leaves out of the light suite and the nightly heavy:cli run covers. Main does not run push-digest,
+  a pull-request check; main's effectiveness digest is compared by the heavy effectiveness-delivery test
+  (src/effectiveness-delivery.test.ts), which the nightly heavy:cli run on main executes. Both are in
   ci/gitlab/migration-map.json (additionalControls) and in the validator's exact-script table.
 - A merge request that deletes a listed test file must remove it from the list in the same change; a new
   whole-tree gate test is added to the list, never to a copy of it.
@@ -185,13 +189,13 @@ readout and a measured budget before it moves.
 Memory on the owned-linux runner (GitLab #2145, #2216). owned-linux is the gitlab-ci machine (6 GiB) and its
 job container holds 3 GiB (`memory = "3g"` in the runner's config, MEASURED by reading it 2026-11-25); the same
 machine also runs the build-only 4g runner and the ATC isolation runner, so its three runner limits add up to
-more than the machine has. light:verify runs there; dependency:renovate moved off it (below). light:verify now prints the
-same container-memory readout as light:site-build after `pnpm verify` and returns verify's own exit status. On
-main the full run traces the suite (src/cli/test-deps.ts); when that run ends in SIGKILL (exit 137) or loses a
+more than the machine has. light:verify ran there until GitLab #2922, and no GitLab pipeline creates it now: the hosted verify job of .github/workflows/ci.yml runs the same `pnpm verify` on a GitHub-hosted runner, without the readout below. dependency:renovate moved off this runner (below). The rest of this paragraph describes light:verify as it ran here, which printed the
+same container-memory readout as light:site-build after `pnpm verify` and returned verify's own exit status. On
+main the full run traced the suite (src/cli/test-deps.ts); when that run ended in SIGKILL (exit 137) or lost a
 worker (the kernel ends the largest process, so a worker death shows as vitest exit 1 with `Channel closed`, which
-vitest.infrastructure-errors.ts reports and leaves a marker for) and no test failed, test-deps says it was a memory
-kill, retries the whole run once on one vitest worker from an empty trace, and says so in the log. A kill that
-repeats, or any other status with no failed test, still fails the job. light:verify gives `pnpm verify` its own
+vitest.infrastructure-errors.ts reports and leaves a marker for) and no test failed, test-deps said it was a memory
+kill, retried the whole run once on one vitest worker from an empty trace, and said so in the log. A kill that
+repeated, or any other status with no failed test, still failed the job. light:verify gave `pnpm verify` its own
 stdin (`</dev/null`), because the job body is read from that stdin and a step that drained it would end the body
 early and exit 0 on a red verify. dependency:renovate streams Renovate's output to the job log while it keeps a
 copy to read back. Why a
@@ -219,7 +223,7 @@ Renovate token, hence the digest. .gitlab/renovate.json enables only the npm man
 this image line: a deliberate Renovate upgrade changes the tag and the digest here and the allowlist together.
 Overlap: Renovate (4 GiB limit) can now run beside an owned-linux job (3 GiB limit) on the 6 GiB CI machine, and
 the weekly schedule (Monday 05:37 New York time) fires on its own; a kill on either side fails its job loudly
-(oom-kills on this side, the readout and retry of light:verify on the other). NOT measurable before merge: a real
+(oom-kills on this side, the readout and retry light:verify had on the other until GitLab #2922). NOT measurable before merge: a real
 Renovate run on that runner. After the first run read, in the job log, the readout line
 (`container memory limit 4096 MiB`, the `anon` peak, `oom_kill` 0) and that the merge request Renovate opens or
 updates changes both package.json and pnpm-lock.yaml with no "Artifact update problem" note.
@@ -245,12 +249,15 @@ masking shape ported: a red calibration gate retired the recall, M2 and shared-s
 it, and a red production gate skipped the negative control that proves it can fail. `gate` records
 a gate's exit status without ending the body; the verdict prints one row per gate and is red when
 any gate failed, when a claimed id never ran, or when a gate ran unclaimed. Setup lines stay bare,
-so a setup failure still dies loud. The jobs in that shape: ci:migration-contract (validator and
-its node tests), light:delivery (site forms, PDF acceptance), policy:disclosure-and-conditional-scans
-(two production gates, two seeded controls), heavy:conservation (gate, E2E, two seeded losses),
-manual:semantic-freshness (gate, future-clock control) and heavy:calibration-and-recall through
-run-scored-source-gates.sh (four scored gates). schedule:freshness keeps its earlier `|| status=$?`
-form because its checks pipe through tee. Checked and NOT in that shape, with the reason: heavy:cli
+so a setup failure still dies loud. The jobs in that shape: the GitLab definitions of ci:migration-contract (validator and
+its node tests), light:delivery (site forms, PDF acceptance) and policy:disclosure-and-conditional-scans
+(two production gates, two seeded controls), which no GitLab pipeline creates since GitLab #2922 (the hosted
+migration-contract, delivery and policy jobs run them); heavy:conservation (gate, E2E, two seeded losses),
+the GitHub workflow semantic-freshness.yml (gate, future-clock control; GitLab's manual:semantic-freshness
+moved under GitLab #2852) and heavy:calibration-and-recall through
+run-scored-source-gates.sh (four scored gates). The freshness checks, now the GitHub workflow freshness.yml
+(GitLab #2852), keep an earlier `|| name=$?` form
+because they pipe through tee. Checked and NOT in that shape, with the reason: heavy:cli
 (one Vitest run; the receipt depends on it), heavy:dry-run-drift (compare depends on regenerate),
 heavy:prisma-cli-e2e (the jq check reads the run's own report), and every single-command job. The
 scored-gates checker (src/scored-gates.ts) reads through the `gate <id>` wrapper when it asks
@@ -314,7 +321,7 @@ schedule on main. Its cadence row in src/scored-gates.ts is registered only afte
 has executed and scored, which is #887's own rule; until then the gate's recorded reason names
 that, and `pnpm validate-scored-gates` still counts it among the gates with no cadence.
 
-light:verify carries no path filter, and the contract rejects one (GitLab #1105). The GitHub-era
+The light:verify definition in .gitlab-ci.yml carries no path filter, and the contract rejects one (GitLab #1105); the hosted verify job of .github/workflows/ci.yml has none either. The GitHub-era
 verify job short-circuited to a green no-op on a workflows-only diff while light tests read the
 workflow tree as their input. MEASURED 2026-10-27 by tracing every fs read of the light suite
 (480 files, 12,177 tests, run under vitest with the public fs surface patched): 178 test files read
@@ -329,18 +336,17 @@ irrelevant to the light suite. (Until GitLab #2922 the validator also named the 
 jobs, light:site-build and light:runtime-freshness, in its output; no job is path-filtered on GitLab
 now, and the validator names the moved jobs instead.) Those counts
 are a measurement of that day's tree, not a contract; re-trace before quoting them.
-Inside light:verify the TEST step is selected, not path-filtered (GitLab #1603): `pnpm verify`
+Inside `pnpm verify` the TEST step is selected, not path-filtered (GitLab #1603): `pnpm verify`
 runs `pnpm test:select` (src/cli/test-deps.ts), which reads .harvey-verify/test-deps-manifest.json,
 a trace of every light test file's imports, runtime reads (src/ included), child-process loads and
 reads, directory listings and git commands (tools/test-deps-trace.mjs), and runs exactly the files
 whose measured inputs changed since the commit the manifest was traced at, printing "N of M" and
-the reason for each file. The manifest is not committed (GitLab #1688): the full run on main and on
-the weekly light schedule traces the suite while running it, writes the manifest (this job uploads
-.harvey-verify/ under artifacts for review, kept past expiry for main's latest pipeline) and
-publishes it gzipped to the project's generic package registry
+the reason for each file. The manifest is not committed (GitLab #1688). The full run on main traces the suite
+while running it and writes the manifest; the hosted verify job uploads it as an artifact (GitLab #2722, below).
+Until GitLab #2922 the same run also published it gzipped to the project's generic package registry
 (PUT /projects/:id/packages/generic/test-deps-manifest/main/test-deps-manifest.json.gz by job
-token), and a merge-request pipeline downloads that file by job token before selecting.
-Trust rule (GitLab #2647): any job token of this project, a merge-request pipeline's included, can
+token), and a merge-request pipeline downloaded that file by job token before selecting; no GitLab pipeline does either now.
+Trust rule for that registry path (GitLab #2647; no GitLab pipeline reads or writes it since GitLab #2922, and a local fetch still does, under the same rule): any job token of this project, a merge-request pipeline's included, can
 PUT to that package and version (no package protection rule exists, and merge-request and main
 pipelines run as the same owner, so an access-level rule would not tell them apart; MEASURED
 2026-12-07: `packages/protection/rules` is empty, and MR !131's pipeline PUT a probe version of the
@@ -360,23 +366,24 @@ of a push or manual run of main of .github/workflows/ci.yml, uploaded by its ste
 is the SHA-256 of the downloaded bytes, GitHub records the uploading run as such a run of this
 repository (not a fork) at the commit the manifest names, and GitHub's compare places that commit on
 main; the pull request's base comes from the event payload. The
-registry rather than the job artifact because artifact download by job token is Premium-only
+registry rather than the job artifact was chosen on GitLab because artifact download by job token is Premium-only
 (MEASURED 2026-10-31: HTTP 401 from a merge-request pipeline) and the project drops to Free on
 2026-11-10. It prints "FULL: <reason>" and runs everything when no manifest can be fetched or
 parsed, when it is stale through any path outside the diff, when a changed path is covered by no measured edge and is not on the reviewed list in
 src/test-selection-policy.ts, when the change touches the toolchain or CI configuration
 (package.json, the lockfile, vitest/tsconfig, the tracer, .gitlab-ci.yml, ci/gitlab/**), on the
-default branch, on schedules, and whenever there is no merge-request diff base. The job itself
-still runs on every pipeline with no `changes:` rule, so the contract above is unchanged:
-selection is a property of the test step, backstopped by the full run on every main pipeline, and
-a miss found there is a manifest defect to file and fix. A trace that fails its measured controls
+default branch, on schedules, and whenever there is no merge-request diff base. The GitLab
+light:verify job ran on every pipeline with no `changes:` rule until GitLab #2922, so selection was a property of
+its test step, backstopped by the full run on every main pipeline, and a miss found there was a manifest defect to
+file and fix. The hosted verify job selects the same way: a pull request run selects, and a push run of main, which
+has no pull-request base, runs the full suite. A trace that fails its measured controls
 (manifestControls in src/test-deps.ts) is not published at all, so selecting runs keep the previous
 manifest or run FULL. Typecheck, lint, knip, test-only-exports, precision, doctrine and the
 environment census run in full; the census (`pnpm validate:env-census`) generates the inventory of
 the tree under test into .harvey-verify/, checks this repository's population contract, generates
 the comparison base in a process of its own (the merge-request diff base; on main the parent
 commit) and writes the rows that differ to .harvey-verify/environment-dependency-census-diff.txt,
-uploaded with the same artifacts. Census gate (operator ruling 2026-11-01): an added or changed
+which GitLab uploaded with the job's artifacts until GitLab #2922 (the hosted verify job uploads only the manifest). Census gate (operator ruling 2026-11-01): an added or changed
 dependency row fails the step until a commit in <base>..HEAD carries a `Census-Ack: <row id or
 glob>` trailer for it (the failure prints the exact trailers to add; a pattern must name a file or
 directory before its first wildcard, a bare `*` is refused); venue changes and removals are
@@ -393,17 +400,17 @@ writes declaration files to .harvey-verify/typecheck-parts/; `tests-top` (src/*.
 `tests-nested` (src/*/**/*.test.*) read those declarations in place of the source they import
 (TypeScript project references), so no process loads the whole project. The declarations are
 deleted when the run ends. Each part's `tsc --extendedDiagnostics` output is saved to
-.harvey-verify/typecheck-diagnostics/<part>.txt and uploaded with this job's artifacts.
+.harvey-verify/typecheck-diagnostics/<part>.txt, which GitLab uploaded with the job's artifacts until GitLab #2922.
 `pnpm validate:typecheck-memory` then fails when any part's `Memory used` figure (V8's heapUsed at the
 end of that part's run, in tsc's K of 1000 bytes) is above ceilingKilobytes in
 typecheck-memory.baseline.json, when any part has no figure, or when the ceiling leaves less than 25%
-of the heap limit free, and prints every part's figure and the largest on one line. light:verify runs
-one job at a time with 3g, so the budget is the largest part's peak, not the sum of the parts:
+of the heap limit free, and prints every part's figure and the largest on one line. light:verify ran
+one job at a time with 3g until GitLab #2922, so the budget is the largest part's peak, not the sum of the parts:
 MEASURED 2026-11-20 locally at merge request !278's head, the largest part (`source`) reported up to
 919,252K and peaked at about 1.17 GB resident, against 1.72-1.79 million K for the single program it
 replaced. The figure grows with src/: one merge later (!279, hosted job 18238294793) it read
 933,157K, and 936,855K locally. The current figure is on the `typecheck-memory:` line of the latest
-light:verify job. Raising the ceiling or the heap limit is the operator's decision; a part that
+hosted verify job's log. Raising the ceiling or the heap limit is the operator's decision; a part that
 approaches the ceiling is split further.
 
 Every Node-image job first runs bootstrap-runtime.sh, which installs pinned Debian jq
@@ -489,7 +496,7 @@ clone must exit 1); the census helper plants a local history that touches produc
 exit 3 (the census's status for zero admissions; a crash exits 1), and a twin that adds a commit with an assistant trailer,
 which must exit 0, each in a receipt of its own. Each job also
 runs on demand (HARVEY_RUN_JOB=secbench, free-recall or genai-census) and never in a merge-request pipeline. The
-operator creates the schedule (for example cron "7 5 1 * *", the GitHub workflow's minute and hour); GitLab's
+operator creates the schedule (for example cron "7 5 1 * *"; the GitHub workflows that ran these measurements were removed in commit 129c46b37); GitLab's
 pipeline-failure email to the schedule owner is the alert, since the GitHub tracking issue has no GitLab adapter. A green
 run of each shows GATES PASSED and a MEASURED gate-liveness row in its job log.
 heavy:migration-contract-cpu (GitLab #1673) runs ci/gitlab/validate-migration-cpu.test.mjs, the one 52 s CPU test of the
@@ -547,8 +554,8 @@ Runner and project setup
 1. Register the owned Docker Linux runner owned-linux (owned-light, step b, stays paused), and do not allow untagged jobs on either.
    a. owned-linux carries the three tags owned-linux, linux, and docker. It takes every automatic job
       that no other runner is routed, so it needs outbound HTTPS, Bash, Git, curl, jq, Python 3 with
-      venv, and enough disk for browser and scanner artifacts. Size it for the heaviest job (the
-      full light suite) and keep it to one job at a time.
+      venv, and enough disk for browser and scanner artifacts. Size it for the heaviest job it runs
+      (the full light suite ran here until GitLab #2922 moved it to GitHub) and keep it to one job at a time.
    b. owned-light carried the single tag owned-light and is PAUSED ON PURPOSE (runner 57528452, operator ruling
       2026-12-12, GitLab #2721; see "Jobs moved to GitHub and the owned-light runner" above): the jobs that required
       its tag run on GitHub-hosted runners, so no job requires it and registering or resuming it is not part of
