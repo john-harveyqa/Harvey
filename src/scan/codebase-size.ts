@@ -24,6 +24,7 @@
 import { relative, sep } from "node:path";
 import { isPermissionError, readEntriesSafe, readFileInside, RefusedTargetFileError, WalkedFolders } from "../fs-walk.js";
 import { JSCPD_IGNORE_GLOBS, matchesGlob } from "../quality-scan.js";
+import { folderLinkLeavesTarget } from "./folder-link-outside-target.js";
 import { productSourceInventory, type ProductSourceInventory } from "../source-inventory.js";
 
 export type SizeBand = "small" | "medium" | "large" | "enterprise";
@@ -94,7 +95,7 @@ export function measureCodebaseSize(root: string, inventory: ProductSourceInvent
         || inventoryExclusions.length > 0
         || (!isDir && JSCPD_IGNORE_GLOBS.some((glob) => matchesGlob(glob, rel)));
       if (isDir) {
-        if (walked.enter(item)) walk(full, skip);
+        if (!folderLinkLeavesTarget(root, item) && walked.enter(item)) walk(full, skip);
       } else if (SOURCE_FILE.test(entry)) {
         if (skip) excludedFiles += 1;
         else {
