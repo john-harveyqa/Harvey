@@ -71,6 +71,8 @@ interface SimplifyPacket {
   outsideTarget: string[];
   // Folder links back to a folder the walk is already inside (`self -> .`). Their files are in the packet under their own path.
   loops: string[];
+  // GitLab #2923: links the audit could not resolve at all, so it does not know where they lead; not read.
+  unresolved: string[];
 }
 
 // The orchestrator reads the unreadable folders from a file the CLI writes at the path it was given
@@ -84,17 +86,18 @@ export function parseUnreadableList(value: unknown): string[] | undefined {
 // What the CLI writes to `--unreadable-out`: `{ "unreadable": [...], "notRegular": [...] }`. The first form of the file was
 // a bare JSON array of the unreadable paths; it is still read, as "unreadable" with no non-regular files, so a sidecar from
 // an older run is not misread. Anything else is `undefined` and the caller says the list is unknown (GitLab #2597, 479-R2-1).
-// `outsideTarget` (GitLab #2596) is absent from a sidecar written before it existed, and reads as empty; one that is present
+// `outsideTarget` (GitLab #2596) and `unresolved` (GitLab #2923) are absent from a sidecar written before it existed, and reads as empty; one that is present
 // but not an array of strings makes the whole sidecar unknown.
-export function parseUnreadableSidecar(value: unknown): { unreadable: string[]; notRegular: string[]; outsideTarget: string[] } | undefined {
+export function parseUnreadableSidecar(value: unknown): { unreadable: string[]; notRegular: string[]; outsideTarget: string[]; unresolved: string[] } | undefined {
   const old = parseUnreadableList(value);
-  if (old) return { unreadable: old, notRegular: [], outsideTarget: [] };
+  if (old) return { unreadable: old, notRegular: [], outsideTarget: [], unresolved: [] };
   if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined;
-  const { unreadable, notRegular, outsideTarget } = value as { unreadable?: unknown; notRegular?: unknown; outsideTarget?: unknown };
+  const { unreadable, notRegular, outsideTarget, unresolved } = value as { unreadable?: unknown; notRegular?: unknown; outsideTarget?: unknown; unresolved?: unknown };
   const parsedUnreadable = parseUnreadableList(unreadable);
   const parsedNotRegular = parseUnreadableList(notRegular);
   const parsedOutside = outsideTarget === undefined ? [] : parseUnreadableList(outsideTarget);
-  return parsedUnreadable && parsedNotRegular && parsedOutside ? { unreadable: parsedUnreadable, notRegular: parsedNotRegular, outsideTarget: parsedOutside } : undefined;
+  const parsedUnresolved = unresolved === undefined ? [] : parseUnreadableList(unresolved);
+  return parsedUnreadable && parsedNotRegular && parsedOutside && parsedUnresolved ? { unreadable: parsedUnreadable, notRegular: parsedNotRegular, outsideTarget: parsedOutside, unresolved: parsedUnresolved } : undefined;
 }
 
 // The M6 row for files that are not regular files. A sibling of the unreadable-path row `M6-UNREAD-00` (which says a
@@ -146,6 +149,31 @@ export function outsideTargetLinkFinding(paths: readonly string[]): Finding[] {
   }];
 }
 
+// The M6 row for links the audit could not resolve (GitLab #2923): a link to nothing, or to a place it may not search.
+// Unlike M6-ALIAS-00 it does not say the link leaves the tree, because that is not known.
+export function unresolvedLinkFinding(paths: readonly string[]): Finding[] {
+  if (paths.length === 0) return [];
+  const many = paths.length !== 1;
+  const shown = [...paths].sort().slice(0, 10).map(encodedTargetPath).join("; ") + (paths.length > 10 ? `; and ${paths.length - 10} more` : "");
+  return [{
+    id: "M6-ALIAS-01",
+    title: many ? `${paths.length} symbolic links that could not be resolved not assessed` : "1 symbolic link that could not be resolved not assessed",
+    severity: "Info",
+    confidence: "N/A",
+    category: "Coverage",
+    taxonomy: "Coverage — symbolic link that could not be resolved not assessed",
+    location: "(repo-wide)",
+    status: "Open",
+    evidence: `simplify-scan reads the target in place. ${many ? "These source or package.json links" : "This source or package.json link"} could not be resolved (${many ? "they point" : "it points"} at nothing, or somewhere the audit may not search), so ${many ? "they were" : "it was"} not read and ${many ? "are" : "is"} not in the review packet: ${shown}. Where ${many ? "they lead" : "it leads"} is not known.`,
+    impact: "No content behind these links was put before the M6 reviewers, so an absence of M6 flags there is not assessed, not clean.",
+    fix: "Repair each link so it points at a file inside the repository (or remove it if the file is gone), grant search access to any folder it passes through, and rerun the audit.",
+    value: 1,
+    ease: 4,
+    safety: 5,
+    mechanical: true,
+  }];
+}
+
 // hotspots: M3 hotspot ranking (repo-relative paths, hottest first — the same newline list M8's
 // `pnpm mutation-scan --hotspots` consumes). When supplied, files that are hotspots lead the packet
 // in rank order (#442) so the reviewer starts on the highest-churn×complexity code — the prime
@@ -166,6 +194,7 @@ export function buildPacket(
   notRegular: string[] = [],
   outsideTarget: string[] = [],
   loops: string[] = [],
+  unresolved: string[] = [],
 ): SimplifyPacket {
   const rankOf = new Map(hotspots.map((h, i) => [h, i + 1]));
   // GitLab #2596: each read is held to the target where the file is opened, so a file swapped for a link out of the
@@ -179,7 +208,7 @@ export function buildPacket(
     files.sort((a, b) => (a.hotspotRank ?? Infinity) - (b.hotspotRank ?? Infinity));
   }
   const manifests = manifestPaths.map((p) => ({ path: relative(targetDir, p), text: readFileInside(targetDir, p) }));
-  return { brief: extractM6Brief(briefText), target: targetDir, files, hotspotRanked: rankOf.size > 0, manifests, totalSourceFiles, unreadable, notRegular, outsideTarget, loops };
+  return { brief: extractM6Brief(briefText), target: targetDir, files, hotspotRanked: rankOf.size > 0, manifests, totalSourceFiles, unreadable, notRegular, outsideTarget, loops, unresolved };
 }
 
 export function renderPacket(packet: SimplifyPacket): string {
@@ -217,13 +246,16 @@ export function renderPacket(packet: SimplifyPacket): string {
   const outsideNote = packet.outsideTarget.length
     ? `\n**NOT REVIEWED**: ${plural(packet.outsideTarget.length, "link")} under the target (${packet.outsideTarget.map(encodedTargetPath).join(", ")}) ${one ? "resolves" : "resolve"} outside the scanned target (a name ending in / links to a folder), so the audit did not follow ${one ? "it" : "them"} and what ${one ? "it points" : "they point"} to is left out of this packet and not reviewed by this pass: not assessed, not clean. No permission was refused; bring the linked content inside the repository, or audit it as a target of its own, and rerun.\n`
     : "";
+  const unresolvedNote = packet.unresolved.length
+    ? `\n**NOT REVIEWED**: ${plural(packet.unresolved.length, "link")} under the target (${packet.unresolved.map(encodedTargetPath).join(", ")}) could not be resolved (${packet.unresolved.length === 1 ? "it points" : "they point"} at nothing, or somewhere the audit may not search), so the audit did not read ${packet.unresolved.length === 1 ? "it" : "them"} and ${packet.unresolved.length === 1 ? "it is" : "they are"} left out of this packet and not reviewed by this pass: not assessed, not clean. Where ${packet.unresolved.length === 1 ? "it leads" : "they lead"} is not known; repair ${packet.unresolved.length === 1 ? "it" : "each"} and rerun.\n`
+    : "";
   const loopNote = packet.loops.length
     ? `\n${plural(packet.loops.length, "folder link")} under the target (${packet.loops.map(encodedTargetPath).join(", ")}) ${packet.loops.length === 1 ? "leads" : "lead"} back to a folder the audit was already inside, so ${packet.loops.length === 1 ? "it was" : "they were"} not followed again; the files there are in this packet under their own path.\n`
     : "";
   return `# M6 — simplification / reuse review pass
 
 Target: ${packet.target}
-${scopeNote}${unreadableNote}${notRegularNote}${outsideNote}${loopNote}
+${scopeNote}${unreadableNote}${notRegularNote}${outsideNote}${unresolvedNote}${loopNote}
 
 You are ONE OF TWO independent reviewers (docs/design/m6-simplification-eval.md §3.5, #813) —
 M6's paid verdict is never asserted from a single pass. Do not consult, or attempt to infer,

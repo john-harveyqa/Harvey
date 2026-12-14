@@ -242,18 +242,25 @@ describe("renderPacket names the folders the audit could not list (GitLab #2571)
 
 describe("parseUnreadableSidecar (479-R2-1)", () => {
   it("reads the object form", () => {
-    expect(parseUnreadableSidecar({ unreadable: ["locked/"], notRegular: ["src/p.ts"], outsideTarget: ["linked/", "src/leak.js"] })).toEqual({ unreadable: ["locked/"], notRegular: ["src/p.ts"], outsideTarget: ["linked/", "src/leak.js"] });
-    expect(parseUnreadableSidecar({ unreadable: [], notRegular: [], outsideTarget: [] })).toEqual({ unreadable: [], notRegular: [], outsideTarget: [] });
+    expect(parseUnreadableSidecar({ unreadable: ["locked/"], notRegular: ["src/p.ts"], outsideTarget: ["linked/", "src/leak.js"] })).toEqual({ unreadable: ["locked/"], notRegular: ["src/p.ts"], outsideTarget: ["linked/", "src/leak.js"], unresolved: [] });
+    expect(parseUnreadableSidecar({ unreadable: [], notRegular: [], outsideTarget: [] })).toEqual({ unreadable: [], notRegular: [], outsideTarget: [], unresolved: [] });
   });
 
   // GitLab #2596: a sidecar written before the links out of the target were listed has no such field.
+  // GitLab #2923: a sidecar written before the unresolved links were listed has no such field.
+  it("reads a sidecar with no unresolved field as no unresolved link, and refuses one that is not a list of strings", () => {
+    expect(parseUnreadableSidecar({ unreadable: [], notRegular: [], outsideTarget: [] })?.unresolved).toEqual([]);
+    expect(parseUnreadableSidecar({ unreadable: [], notRegular: [], unresolved: ["src/c.ts"] })?.unresolved).toEqual(["src/c.ts"]);
+    expect(parseUnreadableSidecar({ unreadable: [], notRegular: [], unresolved: "src/c.ts" })).toBeUndefined();
+  });
+
   it("reads a sidecar with no outsideTarget field as no link out of the target", () => {
-    expect(parseUnreadableSidecar({ unreadable: ["locked/"], notRegular: ["src/p.ts"] })).toEqual({ unreadable: ["locked/"], notRegular: ["src/p.ts"], outsideTarget: [] });
+    expect(parseUnreadableSidecar({ unreadable: ["locked/"], notRegular: ["src/p.ts"] })).toEqual({ unreadable: ["locked/"], notRegular: ["src/p.ts"], outsideTarget: [], unresolved: [] });
   });
 
   it("reads a sidecar from an older run, a bare array, as unreadable paths with no non-regular files", () => {
-    expect(parseUnreadableSidecar(["locked/", "src/b.ts"])).toEqual({ unreadable: ["locked/", "src/b.ts"], notRegular: [], outsideTarget: [] });
-    expect(parseUnreadableSidecar([])).toEqual({ unreadable: [], notRegular: [], outsideTarget: [] });
+    expect(parseUnreadableSidecar(["locked/", "src/b.ts"])).toEqual({ unreadable: ["locked/", "src/b.ts"], notRegular: [], outsideTarget: [], unresolved: [] });
+    expect(parseUnreadableSidecar([])).toEqual({ unreadable: [], notRegular: [], outsideTarget: [], unresolved: [] });
   });
 
   it("is undefined, never an empty list, for anything else", () => {
@@ -366,7 +373,7 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
     roots.push(out, sidecar);
     const run = spawnSync("node_modules/.bin/tsx", ["src/cli/simplify-scan.ts", repo, "--out", out, "--unreadable-out", sidecar], { cwd: REPO_ROOT, encoding: "utf8" });
     expect(run.status, run.stderr).toBe(0);
-    expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual({ unreadable: ["locked/"], notRegular: [], outsideTarget: [] });
+    expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual({ unreadable: ["locked/"], notRegular: [], outsideTarget: [], unresolved: [] });
     const packet = readFileSync(out, "utf8");
     expect(packet).toContain("**NOT REVIEWED**");
     expect(packet).toContain("src/a.ts");
@@ -394,7 +401,7 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
     roots.push(out, sidecar);
     const run = spawnSync("node_modules/.bin/tsx", ["src/cli/simplify-scan.ts", repo, "--out", out, "--unreadable-out", sidecar], { cwd: REPO_ROOT, encoding: "utf8" });
     expect(run.status, run.stderr).toBe(0);
-    expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual({ unreadable: ["src/b.ts"], notRegular: [], outsideTarget: [] });
+    expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual({ unreadable: ["src/b.ts"], notRegular: [], outsideTarget: [], unresolved: [] });
     const packet = readFileSync(out, "utf8");
     expect(packet).toContain("**NOT REVIEWED**");
     expect(packet).toContain("src/b.ts");
@@ -411,7 +418,7 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
     roots.push(sidecar);
     const run = spawnSync("node_modules/.bin/tsx", ["src/cli/simplify-scan.ts", repo, "--unreadable-out", sidecar], { cwd: REPO_ROOT, encoding: "utf8" });
     expect(run.status, run.stderr).toBe(0);
-    expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual({ unreadable: ["locked/", "src/b.ts"], notRegular: [], outsideTarget: [] });
+    expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual({ unreadable: ["locked/", "src/b.ts"], notRegular: [], outsideTarget: [], unresolved: [] });
     expect(run.stdout).toContain("list 1 folder or to read 1 file");
   });
 
@@ -494,7 +501,7 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
       const run = await runCapped(["src/cli/simplify-scan.ts", repo, "--out", out, "--unreadable-out", sidecar], 60_000);
       expect(run.timedOut, "a named pipe in the read set must not be opened").toBe(false);
       expect(run.status, run.stderr).toBe(0);
-      expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual({ unreadable: [], notRegular: ["src/p.ts"], outsideTarget: [] });
+      expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual({ unreadable: [], notRegular: ["src/p.ts"], outsideTarget: [], unresolved: [] });
       expect(readFileSync(out, "utf8")).toContain("### src/a.ts");
     });
 
@@ -506,7 +513,7 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
       roots.push(out, sidecar);
       const run = await runCapped(["src/cli/simplify-scan.ts", repo, "--out", out, "--unreadable-out", sidecar], 60_000);
       expect(run.status, run.stderr).toBe(0);
-      expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual({ unreadable: [], notRegular: ["src/t.ts"], outsideTarget: [] });
+      expect(JSON.parse(readFileSync(sidecar, "utf8"))).toEqual({ unreadable: [], notRegular: ["src/t.ts"], outsideTarget: [], unresolved: [] });
     });
   });
 
@@ -618,7 +625,7 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
         expect(result.status, result.stderr).toBe(0);
         expect(result.packet).toContain("### src/a.ts");
         for (const heading of kept) expect(result.packet).toContain(heading);
-        expect(result.sidecar).toEqual({ unreadable: [], notRegular: [], outsideTarget: refused });
+        expect(result.sidecar).toEqual({ unreadable: [], notRegular: [], outsideTarget: refused, unresolved: [] });
         const note = result.packet.split("\n").find((line) => line.startsWith("**NOT REVIEWED**")) ?? "";
         expect(note).toContain(`${refused.length} link${refused.length === 1 ? "" : "s"} under the target (${refused.join(", ")}) ${refused.length === 1 ? "resolves" : "resolve"} outside the scanned target`);
         expect(note).toContain("not assessed, not clean");
@@ -634,7 +641,7 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
       expect(result.status).toBe(1);
       expect(result.stderr).not.toContain(FILE_CANARY);
       expect(result.stderr).toContain("links that resolve outside the target, not followed: leak.js");
-      expect(result.sidecar).toEqual({ unreadable: [], notRegular: [], outsideTarget: ["leak.js"] });
+      expect(result.sidecar).toEqual({ unreadable: [], notRegular: [], outsideTarget: ["leak.js"], unresolved: [] });
     });
 
     it("refuses an outside path at the read itself, when one reaches buildPacket", () => {
@@ -693,7 +700,134 @@ describe("simplify-scan CLI and the M6 probe on a target with a folder the audit
       expect(result.status, result.stderr).toBe(0);
       expect(result.packet.split("\n").filter((line) => line.startsWith("### ") && line.endsWith("/a.ts"))).toEqual(["### src/a.ts"]);
       expect(result.packet).toContain("1 folder link under the target (src/self/) leads back to a folder the audit was already inside");
-      expect(result.sidecar).toEqual({ unreadable: [], notRegular: [], outsideTarget: [] });
+      expect(result.sidecar).toEqual({ unreadable: [], notRegular: [], outsideTarget: [], unresolved: [] });
+    });
+  });
+
+  // GitLab #2923: a link the audit could not resolve at all (it points at nothing, or at a file behind a folder it may not
+  // search) was left out of the packet without a word. Each row runs several such links through one run, in both name orders.
+  describe("names a link it could not resolve, and never its target (GitLab #2923)", () => {
+    const MISSING_TARGET = "missing-target-canary-2923.ts";
+    const HIDDEN_CANARY = "hidden-file-canary-2923";
+    function hidden(): string {
+      const dir = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m6-hidden-")));
+      roots.push(dir);
+      mkdirSync(join(dir, "closed"));
+      writeFileSync(join(dir, "closed", "x.ts"), `export const x = "${HIDDEN_CANARY}";\n`);
+      chmodSync(join(dir, "closed"), 0);
+      locked.push(join(dir, "closed"));
+      return dir;
+    }
+    function run(repo: string): { status: number | null; stderr: string; packet: string; sidecar: unknown } {
+      const out = join(repo, "..", `${repo.split("/").at(-1)}-unresolved-packet.md`);
+      const sidecar = join(repo, "..", `${repo.split("/").at(-1)}-unresolved.json`);
+      roots.push(out, sidecar);
+      const child = spawnSync("node_modules/.bin/tsx", ["src/cli/simplify-scan.ts", repo, "--out", out, "--unreadable-out", sidecar], { cwd: REPO_ROOT, encoding: "utf8", timeout: 60_000, killSignal: "SIGKILL" });
+      return { status: child.status, stderr: child.stderr, packet: existsSync(out) ? readFileSync(out, "utf8") : "", sidecar: existsSync(sidecar) ? JSON.parse(readFileSync(sidecar, "utf8")) : undefined };
+    }
+    const rows: [string, (repo: string) => void, string[]][] = [
+      ["a link to nothing", (repo) => symlinkSync(MISSING_TARGET, join(repo, "src", "c.ts")), ["src/c.ts"]],
+      ["a package.json link to nothing, beside a source link to nothing", (repo) => {
+        mkdirSync(join(repo, "pkg"));
+        symlinkSync("nowhere.json", join(repo, "pkg", "package.json"));
+        symlinkSync(MISSING_TARGET, join(repo, "src", "a-gone.js"));
+      }, ["pkg/package.json", "src/a-gone.js"]],
+      ["a link whose name carries a newline, a comma and a semicolon", (repo) => symlinkSync(MISSING_TARGET, join(repo, "src", "x\ny,z;w.ts")), ["src/x\ny,z;w.ts"]],
+    ];
+    for (const [label, plant, named] of rows) {
+      it(`${label}: the sidecar, the packet and stderr name it as not resolved and not read`, () => {
+        const repo = target();
+        plant(repo);
+        symlinkSync(MISSING_TARGET, join(repo, "src", "ignored.test.ts"));
+        symlinkSync(MISSING_TARGET, join(repo, "src", "notes.md"));
+        const result = run(repo);
+        expect(result.status, result.stderr).toBe(0);
+        expect(result.sidecar).toEqual({ unreadable: [], notRegular: [], outsideTarget: [], unresolved: named });
+        const encoded = named.map((name) => name.split("/").map(encodeURIComponent).join("/"));
+        const notes = result.packet.split("\n").filter((line) => line.startsWith("**NOT REVIEWED**"));
+        expect(notes).toHaveLength(1);
+        expect(notes[0]).toContain(`${named.length} link${named.length === 1 ? "" : "s"} under the target (${encoded.join(", ")}) could not be resolved`);
+        expect(notes[0]).toContain("not assessed, not clean");
+        expect(notes[0]).not.toContain("outside");
+        const stderrLine = result.stderr.split("\n").find((line) => line.includes("could not be resolved")) ?? "";
+        expect(stderrLine).toContain(encoded.join(", "));
+        expect(stderrLine).toContain("not read");
+        for (const text of [result.packet, result.stderr, JSON.stringify(result.sidecar)]) expect(text).not.toContain(MISSING_TARGET);
+        expect(result.packet).not.toContain("ignored.test.ts");
+        expect(result.packet).not.toContain("notes.md");
+        expect(result.packet).toContain("### src/a.ts");
+      });
+    }
+
+    it.skipIf(canListMode000)("names a link to a file behind a folder the audit may not search, without its target or content", () => {
+      const repo = target();
+      const away = hidden();
+      symlinkSync(join(away, "closed", "x.ts"), join(repo, "src", "b.ts"));
+      symlinkSync(MISSING_TARGET, join(repo, "src", "c.ts"));
+      const result = run(repo);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.sidecar).toEqual({ unreadable: [], notRegular: [], outsideTarget: [], unresolved: ["src/b.ts", "src/c.ts"] });
+      for (const text of [result.packet, result.stderr]) {
+        expect(text).not.toContain(HIDDEN_CANARY);
+        expect(text).not.toContain(away);
+      }
+    });
+
+    it("names the link when it was the only source file, and reviews nothing", () => {
+      const repo = realpathSync(mkdtempSync(join(tmpdir(), "harvey-m6-only-unresolved-")));
+      roots.push(repo);
+      symlinkSync(MISSING_TARGET, join(repo, "gone.js"));
+      const result = run(repo);
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain("links that could not be resolved, not read: gone.js");
+      expect(result.sidecar).toEqual({ unreadable: [], notRegular: [], outsideTarget: [], unresolved: ["gone.js"] });
+    });
+
+    it("names nothing as unresolved on a target with no such link", () => {
+      const result = run(target());
+      expect(result.sidecar).toEqual({ unreadable: [], notRegular: [], outsideTarget: [], unresolved: [] });
+      expect(result.packet).not.toContain("could not be resolved");
+    });
+
+    const probeRows: [string, (repo: string) => void, string[]][] = [
+      ["one link to nothing", (repo) => symlinkSync(MISSING_TARGET, join(repo, "src", "c.ts")), ["src/c.ts"]],
+      ["two links, the package.json one sorting first", (repo) => {
+        mkdirSync(join(repo, "pkg"));
+        symlinkSync("nowhere.json", join(repo, "pkg", "package.json"));
+        symlinkSync(MISSING_TARGET, join(repo, "src", "c.ts"));
+      }, ["pkg/package.json", "src/c.ts"]],
+      ["two links, the package.json one sorting last", (repo) => {
+        mkdirSync(join(repo, "z"));
+        symlinkSync("nowhere.json", join(repo, "z", "package.json"));
+        symlinkSync(MISSING_TARGET, join(repo, "src", "c.ts"));
+      }, ["src/c.ts", "z/package.json"]],
+    ];
+    for (const [label, plant, named] of probeRows) {
+      it(`${label}: the M6 reason, the M6-ALIAS-01 row and the rendered report name each, and say nothing of where it leads`, async () => {
+        const repo = target();
+        plant(repo);
+        const { reason, findings, html } = await probe(repo);
+        const many = named.length !== 1;
+        expect(reason).toContain(`${named.length} symbolic link${many ? "s" : ""} (${named.join(", ")}) could not be resolved, so simplify-scan did not read ${many ? "them" : "it"} and ${many ? "they were" : "it was"} not in the packet (M6-ALIAS-01)`);
+        const row = findings.find((finding) => finding.id === "M6-ALIAS-01");
+        expect(row?.title).toBe(many ? `${named.length} symbolic links that could not be resolved not assessed` : "1 symbolic link that could not be resolved not assessed");
+        expect(row?.evidence).toContain(named.join("; "));
+        expect(row?.evidence).toContain("not known");
+        expect(row?.evidence).not.toContain("outside");
+        expect(findings.some((finding) => finding.id === "M6-ALIAS-00")).toBe(false);
+        for (const name of named) expect(html).toContain(name);
+        expect(html).toContain("not assessed, not clean");
+        expect(html).not.toContain(MISSING_TARGET);
+        expect(html).not.toContain(repo);
+      });
+    }
+
+    it("adds no M6-ALIAS-01 row when every link resolves", async () => {
+      const repo = target();
+      symlinkSync("a.ts", join(repo, "src", "same.ts"));
+      const { reason, findings } = await probe(repo);
+      expect(findings.some((finding) => finding.id === "M6-ALIAS-01")).toBe(false);
+      expect(reason).not.toContain("M6-ALIAS-01");
     });
   });
 
