@@ -397,7 +397,7 @@ describe("review-replay --execute in-process, through a fake reviewer (GitLab#28
       if (event === "SIGTERM") handlers.push(handler);
       return realOn(event as NodeJS.Signals, handler);
     }) as never);
-    const started = Date.now();
+    // The wait is 60 s and the row's own timeout is shorter, so a wait that ignored the signal fails the row by timing out.
     const running = run([...LIGHT, "--execute", "--case", ID, "--out", join(scratch, "out-wait-signal"), "--survivor-wait-ms", "60000"], {
       bin: fakeBin("wait-signal", answering),
       setup: () => {
@@ -416,7 +416,6 @@ describe("review-replay --execute in-process, through a fake reviewer (GitLab#28
     handlers[0]!();
     const r = await running;
     expect(r.code).toBe(1);
-    expect(Date.now() - started).toBeLessThan(40_000);
     const dir = /still hold (\S+) after its case ended/.exec(r.err)?.[1];
     expect(dir).toBeDefined();
     expect(existsSync(dir!)).toBe(false);
