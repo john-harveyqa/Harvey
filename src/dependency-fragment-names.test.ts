@@ -204,3 +204,81 @@ describe("GitLab#2844: a vendor-shaped key never prints in a fragment or a path 
     }
   });
 });
+
+describe("fix round 1 (GitLab#2843, GitLab#2844): a composed word beside a secret, a long middle segment, a word that ends in `sk`", () => {
+  const example = JSON.parse(readFileSync(new URL("../report-template/findings.atc.json", import.meta.url), "utf8"));
+  const hex = (seed: number, length: number): string => Array.from({ length }, (_, i) => "0123456789abcdef"[(seed * 31 + i * 7 + (i >> 2)) % 16]).join("");
+  const SECRETS: [string, string][] = [
+    ["hex40", hex(1, 40)], ["hex64", hex(2, 64)], ["uuid", "3f9a1c0e-7b2d-4f6a-8c1e-3b5d7f9a0c2e"], ["hex groups", "3f9a1c0e-7b2d4f6a-8c1e3b5d-7f9a0c2e"], ["grouped key", "ABCD-EFGH-IJKL-MNOP-QRST"],
+  ];
+  const WORDS = ["addOAuth", "parseJSONResponse", "useHTTPClient", "v2ApiMigration"];
+  // The three orders of a word and a secret, as a fragment: word/secret and word-secret after a lead, and secret/word.
+  const ORDERS: [string, (word: string, secret: string) => string][] = [["lead/word/secret", (w, x) => `feature/${w}/${x}`], ["lead/word-secret", (w, x) => `feature/${w}-${x}`], ["lead/secret/word", (w, x) => `feature/${x}/${w}`], ["lead/secret-word", (w, x) => `feature/${x}-${w}`]];
+
+  const rows = (): { label: string; range: string; secret: string }[] => SECRETS.flatMap(([kind, secret]) => WORDS.flatMap((word) => ORDERS.map(([order, build]) => ({ label: `${kind} ${order} ${word}`, range: `${REPO}#${build(word, secret)}`, secret }))));
+
+  it("hides a secret beside a composed word in every order, through the finding and the stored-range validator, with all rows in one run in two orders", () => {
+    const all = rows();
+    expect(all).toHaveLength(5 * 4 * 4);
+    for (const ordered of [all, [...all].reverse()]) {
+      const findings = checkNonRegistryDependencies(ordered.map((row, i) => ({ manifest: "package.json", name: `lib${i}`, range: row.range })));
+      const text = JSON.stringify(findings);
+      const leaked = ordered.filter((row) => text.includes(row.secret.slice(0, 8)) || text.toLowerCase().includes(row.secret.slice(0, 8).toLowerCase()));
+      expect(leaked.map((row) => row.label).slice(0, 3)).toEqual([]);
+      expect(validateFindings({ ...example, findings }).errors).toEqual([]);
+    }
+    for (const row of all) {
+      expect(redactDependencyRange(row.range).toLowerCase(), row.label).not.toContain(row.secret.slice(0, 12).toLowerCase());
+      expect(maskSourceTokens(row.range).toLowerCase(), row.label).not.toContain(row.secret.slice(0, 12).toLowerCase());
+    }
+  });
+
+  it("rejects a stored range that holds a secret beside a composed word", () => {
+    const [fresh] = checkNonRegistryDependencies([{ manifest: "package.json", name: "lib", range: `${REPO}#feature/addOAuth/${SECRETS[0]![1]}` }]);
+    const edge = fresh!.dependencyRangeEvidence!.edges[0]!;
+    const range = `${REPO}#feature/addOAuth/${SECRETS[0]![1]}`;
+    const stored = { ...fresh!, evidence: fresh!.evidence.split(edge.range).join(range), dependencyRangeEvidence: { ...fresh!.dependencyRangeEvidence!, edges: [{ ...edge, range, redacted: false }] } } as Finding;
+    expect(validateFindings({ ...example, findings: [stored] }).ok).toBe(false);
+    expect(JSON.stringify(reprintStoredFindings([stored]).findings)).not.toContain(SECRETS[0]![1].slice(0, 12));
+  });
+
+  // Built at run time from split prefixes: no scanner takes these for a live credential.
+  const JWT = `${["ey", "J"].join("")}hbGciOiJIUzI1NiJ9${"a".repeat(100)}.${["ey", "J"].join("")}zdWIiOiIxMjM0${"b".repeat(40)}.${"c".repeat(43)}`;
+  const LONG_KEY = `${["gh", "p_"].join("")}${"A1b2C3d4E5".repeat(14)}`;
+  const INSIDE = `${"x".repeat(60)}-${["gh", "p_"].join("")}${"Zq8Lm3Xv9R".repeat(4)}${"y".repeat(40)}`;
+
+  it("hides a vendor-shaped value that is a whole middle segment, or sits inside a segment over 128 characters, in a repository URL, a file: path and a URL inside a fragment", () => {
+    expect(JWT.length).toBeGreaterThan(128);
+    expect(INSIDE.length).toBeGreaterThan(128);
+    const cases: [string, string, string][] = [];
+    for (const [kind, value, probe] of [["JWT", JWT, JWT.slice(6, 30)], ["long key", LONG_KEY, LONG_KEY.slice(6, 30)], ["key inside", INSIDE, INSIDE.slice(67, 91)]] as const) {
+      cases.push([`git url ${kind}`, `git+https://example.com/acme/${value}/lib.git`, probe], [`file ${kind}`, `file:../${value}/lib`, probe], [`url in fragment ${kind}`, `${REPO}#https://example.com/${value}/lib.git`, probe]);
+    }
+    const findings = checkNonRegistryDependencies(cases.map(([, range], i) => ({ manifest: "package.json", name: `lib${i}`, range })));
+    const text = JSON.stringify(findings);
+    expect(cases.filter(([, , probe]) => text.includes(probe)).map(([label]) => label)).toEqual([]);
+    expect(validateFindings({ ...example, findings }).errors).toEqual([]);
+    for (const [label, range, probe] of cases) for (const [helper, print] of HELPERS) expect(print(range), `${helper} ${label}`).not.toContain(probe);
+  });
+
+  it("keeps an ordinary name that ends in sk, ask, isk or esk and has a long word after a hyphen readable in a fragment, a path segment and a file: path", () => {
+    // Lower case names print whole on main in every position; a camel case word is read after a lead only (GitLab#2843).
+    const plain = ["task-managementsystem", "disk-usage-analyzer-rewrite", "ask-questions-before-delete", "flask-sqlalchemy-migration", "desk-integration-workstream", "risk-assessment-dashboard"];
+    const camel = ["task-addProviderSupport", "disk-usageAnalyzerRewrite", "ask-questionsBeforeDelete", "flask-sqlalchemyMigration", "desk-integrationWorkstream", "risk-assessmentDashboardV2"];
+    const unread: string[] = [];
+    for (const name of plain) {
+      for (const body of [`${REPO}#feature/${name}`, `${REPO}#${name}`, `https://github.com/org/${name}.git`, `https://example.com/org/${name}/lib.git`, `file:../${name}`]) {
+        if (redactDependencyRange(body) !== body) unread.push(`${body} -> ${redactDependencyRange(body)}`);
+        if (maskSourceTokens(body) !== maskSourceTokens(maskSourceTokens(body))) unread.push(`not a fixed point ${body}`);
+      }
+    }
+    for (const name of camel) if (redactDependencyRange(`${REPO}#feature/${name}`) !== `${REPO}#feature/${name}`) unread.push(name);
+    expect(unread).toEqual([]);
+    const [finding] = checkNonRegistryDependencies([{ manifest: "package.json", name: "lib", range: `${REPO}#feature/task-addProviderSupport` }]);
+    expect(JSON.stringify(finding)).toContain("feature/task-addProviderSupport");
+    // A key that starts after a separator is still hidden.
+    const key = `${["sk", "-"].join("")}${"A1b2C3d4E5".repeat(2)}`;
+    for (const body of [`${REPO}#feature/${key}`, `${REPO}#feature/task-${key}`, `https://example.com/org/${key}/lib.git`]) expect(redactDependencyRange(body), body).not.toContain(key.slice(4));
+  });
+});
+
