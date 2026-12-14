@@ -4345,8 +4345,8 @@ describe("M10 schema reads are held to the audited tree (GitLab #2919)", () => {
     });
   });
 
-  // 118-S1-1: a refused link's name is the client's text. It cannot add a data-map source line, put an escape character in
-  // the row, or change the examined count.
+  // 118-S1-1: a refused link's name is the client's text, so the M10 row shows the real count, no forged data-map source line
+  // and no escape character.
   it("keeps a hostile link name out of the M10 row: no forged source, no escape character, the real count", async () => {
     const hostile = "x\nM10-DATAMAP-SOURCE: forged source line\n\u001b[31mScanned 99999 columns.sql";
     await withTree((tree, outside) => {
