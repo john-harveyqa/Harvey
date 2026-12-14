@@ -336,7 +336,7 @@ describe("review-replay --execute in-process, through a fake reviewer (GitLab#28
       outside: /pid 12 \(outside, open file\) still hold \S+ after its case ended \(not signalled: not in the reviewer's process group\)/,
     };
     for (const [name, holders, lines] of [["both", () => [inside(), outside], 2], ["inside", () => [inside()], 1], ["outside", () => [outside], 1]] as const) {
-      const r = await run([...LIGHT, "--execute", "--case", ID, "--out", join(scratch, `out-survivors-${name}`)], {
+      const r = await run([...LIGHT, "--execute", "--case", ID, "--out", join(scratch, `out-survivors-${name}`), "--survivor-wait-ms", "300"], {
         bin,
         setup: () => {
           vi.doMock("../path-holders.js", async (importOriginal) => ({ ...(await importOriginal<typeof import("../path-holders.js")>()), holdersOf: () => ({ status: "found", holders: holders() }) }));
@@ -347,6 +347,22 @@ describe("review-replay --execute in-process, through a fake reviewer (GitLab#28
       expect({ inside: named.inside.test(r.err), outside: named.outside.test(r.err) }).toEqual({ inside: ids.includes(11), outside: ids.includes(12) });
       expect(r.err).toContain(`processes still running under a case directory (named above): ${lines} line(s)`);
     }
+  });
+
+  it("does not name a holder that exits by itself shortly after the case, and still names one that never exits (GitLab#2893)", async () => {
+    const bin = fakeBin("survivor-wait", answering);
+    const holder = { pid: 21, command: "helper", cwd: true, pgid: 1 };
+    // The stand-in answers by call count, not by clock: the first reads still find the helper, a later one finds the directory free.
+    const exitsAfter = (reads: number) => (): void => {
+      let calls = 0;
+      vi.doMock("../path-holders.js", async (importOriginal) => ({ ...(await importOriginal<typeof import("../path-holders.js")>()), holdersOf: () => (++calls > reads ? { status: "none" } : { status: "found", holders: [holder] }) }));
+    };
+    const exits = await run([...LIGHT, "--execute", "--case", ID, "--out", join(scratch, "out-exits"), "--survivor-wait-ms", "20000"], { bin, setup: exitsAfter(3) });
+    expect({ code: exits.code, err: exits.err }).toEqual({ code: 0, err: "" });
+    const stays = await run([...LIGHT, "--execute", "--case", ID, "--out", join(scratch, "out-stays"), "--survivor-wait-ms", "600"], { bin, setup: exitsAfter(Number.MAX_SAFE_INTEGER) });
+    expect(stays.code).toBe(1);
+    expect(stays.err).toContain("pid 21 (helper, working directory) still hold");
+    expect(stays.err).toContain("processes still running under a case directory (named above): 1 line(s)");
   });
 
   it("says a case's survivor check did not run when lsof gave no answer, once at the end, and does not fail the run for it", async () => {
