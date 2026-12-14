@@ -11,6 +11,7 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, w
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { classifySchema } from "./quick-scan.js";
 import { loadSources } from "../detectors/load-sources.js";
 import { measureCodebaseSize } from "../scan/codebase-size.js";
 import { pathLeavesTarget } from "../scan/folder-link-outside-target.js";
@@ -92,5 +93,76 @@ describe.skipIf(IS_ROOT)("free-scan walks past a link out of the target (#2618)"
     symlinkSync("../lib", join(f.target, "src", "inside"));
     expect(loadSources(f.target).map((source) => source.path).sort()).toEqual(["lib/shared.ts", "package.json", "src/inside/shared.ts", "src/main.ts"]);
     expect(measureCodebaseSize(f.target)).toMatchObject({ files: 3, loc: 9 });
+  });
+
+  // GitLab #2618, 120-R2-1 and GitLab#2953: quick-scan's own schema reader. Each row asserts the SQL it read and the M10
+  // sentence a client reads: a refused link is named there, and "none found" stays for a tree with no migrations at all.
+  describe("classifySchema on a link out of the scanned tree", () => {
+    const sql = (table: string) => `create table public.${table} (\n  id uuid primary key,\n  email text\n);\n`;
+    const put = (path: string, text: string) => {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, text);
+    };
+    const gapOf = (target: string) => {
+      const result = classifySchema(target, new Set());
+      return "gap" in result ? result.gap : undefined;
+    };
+    const tablesOf = (target: string) => {
+      const result = classifySchema(target, new Set());
+      return "tables" in result ? result.tableBands.map((band) => band.table).sort() : undefined;
+    };
+    const ONE = " leaves the scanned tree, so the audit did not follow it (M1-ALIAS-00 names it), and no other readable SQL migration under supabase/migrations or prisma/schema.prisma was found, so there was no schema to classify.";
+
+    it("names supabase/migrations when the folder itself is the link out, and reads none of its SQL", () => {
+      const f = fixture();
+      put(join(f.parent, "outside", "sql", "o.sql"), sql("accounts"));
+      mkdirSync(join(f.target, "supabase"), { recursive: true });
+      symlinkSync(join(f.parent, "outside", "sql"), join(f.target, "supabase", "migrations"));
+      expect(gapOf(f.target)).toBe(`supabase/migrations is a link that${ONE}`);
+    });
+
+    it("names supabase when supabase itself is the link out", () => {
+      const f = fixture();
+      put(join(f.parent, "outside", "sup", "migrations", "o.sql"), sql("accounts"));
+      symlinkSync(join(f.parent, "outside", "sup"), join(f.target, "supabase"));
+      expect(gapOf(f.target)).toBe(`supabase is a link that${ONE}`);
+    });
+
+    it("names a link below migrations when every .sql file sits behind it", () => {
+      const f = fixture();
+      put(join(f.parent, "outside", "sql", "o.sql"), sql("accounts"));
+      mkdirSync(join(f.target, "supabase", "migrations"), { recursive: true });
+      symlinkSync(join(f.parent, "outside", "sql"), join(f.target, "supabase", "migrations", "linked"));
+      expect(gapOf(f.target)).toBe(`supabase/migrations/linked is a link that${ONE}`);
+    });
+
+    it("names a .sql file link out when it is the only migration", () => {
+      const f = fixture();
+      put(join(f.parent, "outside", "o.sql"), sql("accounts"));
+      mkdirSync(join(f.target, "supabase", "migrations"), { recursive: true });
+      symlinkSync(join(f.parent, "outside", "o.sql"), join(f.target, "supabase", "migrations", "ext.sql"));
+      expect(gapOf(f.target)).toBe(`supabase/migrations/ext.sql is a link that${ONE}`);
+    });
+
+    it("reads the migrations beside a link out, and none of what the link points to", () => {
+      const f = fixture();
+      put(join(f.parent, "outside", "sql", "o.sql"), sql("accounts"));
+      put(join(f.target, "supabase", "migrations", "001.sql"), sql("users"));
+      symlinkSync(join(f.parent, "outside", "sql"), join(f.target, "supabase", "migrations", "linked"));
+      expect(tablesOf(f.target)).toEqual(["users"]);
+    });
+
+    it("keeps the plain none-found sentence when nothing was refused", () => {
+      const f = fixture();
+      expect(gapOf(f.target)).toBe("No SQL migrations under supabase/migrations and no prisma/schema.prisma were found, so there was no schema to classify.");
+    });
+
+    it("reads a link that stays inside the target once, under its own path", () => {
+      const f = fixture();
+      put(join(f.target, "supabase", "migrations", "001.sql"), sql("users"));
+      put(join(f.target, "shared-sql", "b.sql"), sql("customers"));
+      symlinkSync("../../shared-sql", join(f.target, "supabase", "migrations", "inner"));
+      expect(tablesOf(f.target)).toEqual(["customers", "users"]);
+    });
   });
 });
