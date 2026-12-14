@@ -35,6 +35,55 @@ const STREAM_CLOSE_GRACE_MS = 500;
 // After a deadline the owned group is signalled again until the kernel says no member is left, for at most this long.
 const GROUP_REAP_BOUND_MS = 2_000;
 
+// GitLab#2604 (review 123-R1-1, 123-S1-1): a group started detached is no longer in the terminal's foreground
+// group, so Ctrl-C, a hang-up or a kill of the audit's group no longer reaches it, and its deadline timer dies with
+// the parent. While any owned group is live, these handlers pass the signal to every one, kill what is left after the
+// grace, and re-raise the signal with its default action so the parent's exit status is unchanged; an `exit` hook kills
+// what is left synchronously. src/grouped-spawn.ts runInOwnGroup does the same for a child that needs no captured
+// streams; probeExec's child is read through its own pipes, so the registry lives here.
+const FORWARDED_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+const ownedGroups = new Set<number>();
+let forwarding: { handlers: [NodeJS.Signals, () => void][]; onExit: () => void } | undefined;
+
+function killOwnedGroups(signal: NodeJS.Signals): void {
+  for (const pgid of ownedGroups) {
+    try { process.kill(-pgid, signal); } catch { /* the group is already gone */ }
+  }
+}
+
+function removeForwarding(): void {
+  if (!forwarding) return;
+  for (const [signal, handler] of forwarding.handlers) process.off(signal, handler);
+  process.off("exit", forwarding.onExit);
+  forwarding = undefined;
+}
+
+function forwardInterrupt(signal: NodeJS.Signals): void {
+  killOwnedGroups(signal);
+  const groups = [...ownedGroups];
+  void Promise.all(groups.map((pgid) => waitForGroupGone(pgid, KILL_GRACE_MS).catch(() => "timeout"))).then(() => {
+    killOwnedGroups("SIGKILL");
+    removeForwarding();
+    // Another listener decides for itself; with none, the default action ends this process as the signal would have.
+    if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
+  });
+}
+
+function registerOwnedGroup(pgid: number): void {
+  ownedGroups.add(pgid);
+  if (forwarding) return;
+  const handlers = FORWARDED_SIGNALS.map((signal): [NodeJS.Signals, () => void] => [signal, () => forwardInterrupt(signal)]);
+  const onExit = () => killOwnedGroups("SIGKILL");
+  for (const [signal, handler] of handlers) process.on(signal, handler);
+  process.on("exit", onExit);
+  forwarding = { handlers, onExit };
+}
+
+function releaseOwnedGroup(pgid: number): void {
+  ownedGroups.delete(pgid);
+  if (ownedGroups.size === 0) removeForwarding();
+}
+
 type OutputCompleteness = { stdout: "complete" | "truncated" | "unknown"; stderr: "complete" | "truncated" | "unknown" };
 
 interface ChildResult {
@@ -72,6 +121,7 @@ function executeChild(command: string, argv: string[], options: ProbeExecOptions
       // Overlay per-project credentials without changing the parent or another invocation.
       ...(options.env ? { env: { ...process.env, ...options.env } } : {}),
     });
+    if (ownGroup && child.pid !== undefined) registerOwnedGroup(child.pid);
     const chunks: Record<"stdout" | "stderr", Buffer[]> = { stdout: [], stderr: [] };
     const completeness: OutputCompleteness = { stdout: "complete", stderr: "complete" };
     let capturedBytes = 0;
@@ -144,6 +194,7 @@ function executeChild(command: string, argv: string[], options: ProbeExecOptions
           if (completeness[name] === "complete") completeness[name] = "unknown";
         }
       }
+      if (ownGroup && child.pid !== undefined) releaseOwnedGroup(child.pid);
       if (streamError) { reject(streamError); return; }
       resolve({
         stdout: Buffer.concat(chunks.stdout),
