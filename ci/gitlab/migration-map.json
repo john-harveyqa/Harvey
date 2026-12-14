@@ -160,7 +160,7 @@
   "additionalControls": [
     {
       "job": "heavy:cli",
-      "purpose": "Scheduled heavy shards on the default branch (#1323): the source ci.yml ran heavy-cli on main and on a schedule, and the heavy suite holds pins no pull-request check runs, such as the effectiveness inventory digest.",
+      "purpose": "Scheduled heavy shards on the default branch (#1323): the source ci.yml ran heavy-cli on main and on a schedule, and the heavy suite holds pins that no pull-request check runs. The effectiveness inventory digest is not one of them: pull requests compare it in the hosted push-digest job of .github/workflows/ci.yml (GitLab #2922), and main's digest is compared by the heavy effectiveness-delivery test, which this job runs on the nightly schedule.",
       "activation": "Create a pipeline schedule on the default branch with the variable HARVEY_SCHEDULE_KIND=heavy, owned by the account that should receive GitLab's pipeline-failure email. The five shards share the owned-linux runner with the other local heavy and campaign jobs, so schedule it outside working hours."
     },
     {
