@@ -5,7 +5,7 @@ import "./sync-stdio.js";
 //   tools/harvey-tsx src/cli/review-replay.ts                      list the cases and their baseline
 //   tools/harvey-tsx src/cli/review-replay.ts --dry-run [--case id]   print each brief; runs nothing
 //   tools/harvey-tsx src/cli/review-replay.ts --execute --case id [--case id ...] [--out dir]
-//        [--timeout-min 30] [--max-budget-usd 15] [--group-wait-ms 10000] [--survivor-wait-ms 10000] [--profiles .claude/agents | --profiles-ref origin/main]
+//        [--timeout-min 30] [--max-budget-usd 15] [--group-wait-ms 10000] [--survivor-wait-ms 60000] [--profiles .claude/agents | --profiles-ref origin/main]
 //   tools/harvey-tsx src/cli/review-replay.ts --rescore <out dir> [--case id]   re-score saved transcripts
 //   tools/harvey-tsx src/cli/review-replay.ts --escapes [--since ISO]  traced escapes with no case
 //
@@ -129,7 +129,7 @@ const writeScore = (path: string, value: unknown): void => writeOwnerOnly(path, 
 /** How long a case waits for its reviewer's process group to be gone after the SIGKILL, before it says so and goes on. */
 const GROUP_WAIT_MS = number("--group-wait-ms", 10_000);
 /** How long after a case, in total, a holder of its directory outside the group may take to exit by itself before it is named as a survivor (GitLab#2893). */
-const SURVIVOR_WAIT_MS = number("--survivor-wait-ms", 10_000);
+const SURVIVOR_WAIT_MS = number("--survivor-wait-ms", 60_000);
 const SURVIVOR_POLL_MS = 250;
 
 /** Set by a forwarded SIGINT/SIGTERM/SIGHUP: the current case ends and no further case starts. */
