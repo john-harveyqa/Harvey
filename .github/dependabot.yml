@@ -25,10 +25,11 @@
 # groups are as ruled on GitLab#2727.
 version: 2
 updates:
+  # One entry per workspace. Dependabot looks up a group's existing pull request by group name, so two
+  # directories sharing one entry and one set of names let the open epic-builder-web group pull request
+  # defer the root's new group pull requests (GitLab#2884).
   - package-ecosystem: "npm"
-    directories:
-      - "/"
-      - "/epic-builder-web"
+    directory: "/"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 4
@@ -46,6 +47,34 @@ updates:
         applies-to: "version-updates"
         patterns:
           - "ajv"
+      root-minor-and-patch:
+        applies-to: "version-updates"
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+      root-major:
+        applies-to: "version-updates"
+        patterns:
+          - "*"
+        update-types:
+          - "major"
+  - package-ecosystem: "npm"
+    directory: "/epic-builder-web"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 4
+    versioning-strategy: "increase"
+    cooldown:
+      default-days: 7
+      semver-major-days: 7
+      semver-minor-days: 7
+      semver-patch-days: 7
+    commit-message:
+      prefix: "deps"
+      include: "scope"
+    groups:
       npm-minor-and-patch:
         applies-to: "version-updates"
         patterns:
