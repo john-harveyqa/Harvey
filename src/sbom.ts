@@ -260,6 +260,61 @@ function vendorKeyStarts(part: string): boolean {
   return true;
 }
 
+// GitLab#2933: a middle path segment is asked of the shared redactor WHOLE, as it was written and after each percent-decoding, before anything
+// splits it: the redactor knows an assignment (a credential word, `=`, a value), a Bearer word and a colon form only by the word in front of the
+// value, and a check that splits on `=` and on whitespace judges the word and the value apart. Fail safe: a change at the start of the segment or
+// after a character that is no letter or digit hides it. A change that begins inside a word (a key glued onto a letter or digit) hides it unless
+// the redacted span, read to its end, is made only of ordinary words (`disk-configurationmanager` is a name, `xAKIA...` is not).
+const MAX_WHOLE_SEGMENT_CHARS = 4096;
+function credentialStarts(text: string): boolean {
+  let current = text;
+  // Each pass moves past a match that began inside an ordinary word; a segment that holds more of them than this is hidden.
+  for (let pass = 0; pass < 8; pass++) {
+    const redacted = redactSecrets(current);
+    if (redacted === current) return false;
+    let at = 0;
+    while (current[at] === redacted[at]) at++;
+    if (at === 0 || !/[A-Za-z0-9]/.test(current[at - 1]!)) return true;
+    let end = current.length;
+    let redactedEnd = redacted.length;
+    while (end > at + 1 && redactedEnd > at && current[end - 1] === redacted[redactedEnd - 1]) { end--; redactedEnd--; }
+    if (!ordinarySpan(current.slice(at, end))) return true;
+    current = `${"a".repeat(at + 1)}${current.slice(at + 1)}`;
+  }
+  return true;
+}
+
+// The span of a glued match is ordinary when every word of it is a name word of the rule the last segment uses (isNameWord), with no long hex run or mixed-case run (those are no name word) and few digits in all.
+const MAX_SPAN_DIGITS = 8;
+function ordinarySpan(span: string): boolean {
+  return (span.match(/\d/g)?.length ?? 0) <= MAX_SPAN_DIGITS && span.split(/[-_.+~@/]/).filter((token) => token !== "").every(isNameWord);
+}
+
+// Percent-decoding that never gives up: each run of valid escapes is decoded on its own, and an escape that is malformed (or a byte that is no text) stays as written.
+function lenientDecoded(text: string): string {
+  return text.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
+    try { return decodeURIComponent(run); } catch { return run.replace(/%([0-7][0-9A-Fa-f])/g, (_all, hex: string) => String.fromCharCode(Number.parseInt(hex, 16))); }
+  });
+}
+
+const MAX_DECODE_ROUNDS = 5;
+// The text as written and after each decoding, until it stops changing. `settled` is false when the bound is reached with the text still changing: a caller hides then, as the text is still unread.
+function decodedForms(text: string): { forms: string[]; settled: boolean } {
+  const forms = [text];
+  for (let round = 0; round < MAX_DECODE_ROUNDS; round++) {
+    const next = lenientDecoded(forms[forms.length - 1]!);
+    if (next === forms[forms.length - 1]) return { forms, settled: true };
+    forms.push(next);
+  }
+  return { forms, settled: lenientDecoded(forms[forms.length - 1]!) === forms[forms.length - 1] };
+}
+
+function credentialInSegment(segment: string): boolean {
+  if (segment.length > MAX_WHOLE_SEGMENT_CHARS) return true;
+  const { forms, settled } = decodedForms(segment);
+  return !settled || forms.some(credentialStarts);
+}
+
 // The redactor's shortest fixed-prefix match is 15 characters (a five-character prefix and ten more: the chat bot and app tokens), read from its patterns in src/secret-redact.ts, so a shorter part is no key.
 const MIN_KEY_CHARS = 15;
 
@@ -325,8 +380,14 @@ function maskLastSegment(path: string, local = false): string {
   if (last < 0) return path;
   let before = last - 1;
   while (before >= 0 && segments[before] === "") before--;
-  // A vendor-shaped key is hidden in any segment of the path, not only the last one that is judged.
-  for (let at = 0; at < last; at++) if (vendorKeyShaped(percentDecoded(segments[at]!), true)) segments[at] = TOKEN_MASK;
+  // A vendor-shaped key is hidden in any segment of the path, not only the last one that is judged; so is a credential the redactor knows by the word in front of it (GitLab#2933).
+  const judged = new Map<string, boolean>();
+  for (let at = 0; at < last; at++) {
+    const written = segments[at]!;
+    let hide = judged.get(written);
+    if (hide === undefined) judged.set(written, hide = vendorKeyShaped(percentDecoded(written), true) || credentialInSegment(written));
+    if (hide) segments[at] = TOKEN_MASK;
+  }
   const verdict = segmentVerdict(segments[last]!, before >= 0 ? segments[before]! : "", local);
   const decoded = percentDecoded(segments[last]!);
   const extension = ARCHIVE_EXTENSION.exec(decoded)?.[0] ?? "";
@@ -374,7 +435,13 @@ function maskFragment(fragment: string, nested = false): string {
 export function maskSourceTokens(text: string, ellipsis: "always" | "multi" = "multi", nested = false): string {
   const hash = text.indexOf("#");
   const body = hash === -1 ? text : text.slice(0, hash);
-  if (/\s/.test(body)) return text;
+  // GitLab#2933: prose has no segments to judge, so the shared redactor reads the whole body, where a credential word and its value stand together.
+  if (/\s/.test(body)) {
+    // A marker an earlier strip wrote (`?[redacted]`) is no credential, so it is read in the redactor's own spelling.
+    // Every decoded form is judged by the rule a middle segment gets (a match at a word start, or inside a word whose span is no name): a body that fails it in any form prints as one fixed mask, never as the redactor's partial output (that is no source when printed again); a body whose match sits inside an ordinary name prints as written.
+    const { forms, settled } = decodedForms(body.replace(/\[redacted\]/gi, "[REDACTED]"));
+    return settled && !forms.some(credentialStarts) ? text : `${TOKEN_MASK}${text.slice(body.length)}`;
+  }
   const fragment = hash === -1 ? "" : maskFragment(text.slice(hash), nested);
   const url = /^((?:git\+)*(?:[a-z][a-z0-9+.-]*:)?)\/\/([^/?]*)([^?]*)(\?[\s\S]*)?$/i.exec(body);
   if (url) {
