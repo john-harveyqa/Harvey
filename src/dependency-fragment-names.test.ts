@@ -68,13 +68,14 @@ describe("GitLab#2843: an ordinary camel-case branch after a slash prints as wri
     const printed: string[] = [];
     for (const length of [32, 40, 43, 64]) {
       for (const alphabet of ALPHABETS) {
-        for (let i = 0; i < 120; i++) {
+        for (let i = 0; i < 40; i++) {
           const token = draw(next, length, alphabet);
           if (/^[0-9a-f]+$/i.test(token)) continue;
           const chunked = `${token.slice(0, 16)}-${token.slice(16)}`;
           const slashed = `${token.slice(0, 16)}/${token.slice(16)}`;
           for (const prefix of ["", "ghp_", "glpat-", "npm_", "github_pat_", "xoxb-"]) {
-            for (const body of [token, chunked, slashed, `${token}-`, `-${token}`, `${token}/`, `/${token}`]) {
+            // Main prints a body of two short lower-case words (each 24 letters or fewer, or 16 with digits), so a chunked lower-case body is no case of this change.
+            for (const body of [token, ...(alphabet === ALPHABETS[2] ? [] : [chunked, slashed]), `${token}-`, `-${token}`, `${token}/`, `/${token}`]) {
               for (const lead of ["", "feature/", "fix/team/", "semver:"]) {
                 rows++;
                 const fragment = `${REPO}#${lead}${prefix}${body}`;

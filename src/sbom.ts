@@ -199,7 +199,7 @@ const HUMPED = /^(?:[a-z]{2,}|[A-Z][a-z]{1,})(?:(?:[A-Z][a-z]{2,}|(?:Of|To|In|On
 // to three digits. The first component is a lower case run of two or more letters or a hump. At most eight components, 48 characters
 // and four digits; every run is bounded, so the rule stays linear.
 const HUMP = String.raw`(?:[A-Z][a-z]{2,23}|(?:Of|To|In|On|As|Or|By|At|Is|It)(?![a-z]))`;
-const FIXED_WORD = String.raw`(?:iOS|IPv[46]|a11y|i18n|l10n|[vV]\d{1,2})`;
+const FIXED_WORD = String.raw`(?:iOS|IPv[46]|a11y|i18n|l10n|2FA|[vV]\d{1,2})`;
 const ACRONYM = String.raw`(?:JSON|HTTPS?|API|SSO|OAuth|CICD|CI|CD|UI|UX|URL|SQL|XML|HTML|CSS|JWT|SDK|CLI|MFA|TLS|SSL|DNS|AWS|GCP|OS|ID|IO|PR|DB|JS|TS|QA|QL|UTF8)(?![a-z])`;
 const COMPONENT = String.raw`(?:${HUMP}|${ACRONYM}|${FIXED_WORD}|\d{1,3})`;
 const COMPOSED_WORD = new RegExp(String.raw`^(?:[a-z]{2,24}|[A-Z][a-z]{2,23}|${FIXED_WORD})${COMPONENT}{1,7}$`);
@@ -233,8 +233,9 @@ type SegmentVerdict = "print" | "mask" | "short";
 
 // Main's rule (GitLab#2708, #2709), kept whole: is the part hidden? `local` is a path on the client's own disk (`file:`, `link:`): an archive named by its commit there is a vendored copy, not a credential.
 // GitLab#2844: a value the shared redactor takes for a vendor key (an AWS access-key id, a fixed-prefix token) is never printed, whatever its shape as a name.
+// Judged per part between separators, and only a part that main may print (16 to MAX_NAME_CHARS characters; a longer one is hidden whole already), so the cost does not grow with a nested fragment.
 function vendorKeyShaped(text: string): boolean {
-  return redactSecrets(text) !== text;
+  return text.split(/[/#?&=|\s]/).some((part) => part.length >= 16 && part.length <= MAX_NAME_CHARS && redactSecrets(part) !== part);
 }
 
 function mainSegmentTokenLike(part: string, previous: string, local = false, fragment = false): boolean {
@@ -274,7 +275,7 @@ function segmentVerdict(part: string, previous: string, local = false): SegmentV
 
 // A label is judged as it was written: a host name is written in lower case, so a label with a capital in it is not a name.
 function hostLabelTokenLike(label: string): boolean {
-  return label.length >= 20 && !(label.length <= 63 && label.split("-").every((word) => word === "" || /^(?:[a-z]{1,24}\d{0,12}|\d{1,12})$/.test(word)));
+  return (label.length >= 20 && !(label.length <= 63 && label.split("-").every((word) => word === "" || /^(?:[a-z]{1,24}\d{0,12}|\d{1,12})$/.test(word)))) || vendorKeyShaped(label);
 }
 
 /** GitLab #2807: whether the rule above would hide this part whole, as a path segment or as a host label. */
@@ -289,6 +290,8 @@ function maskLastSegment(path: string, local = false): string {
   if (last < 0) return path;
   let before = last - 1;
   while (before >= 0 && segments[before] === "") before--;
+  // A vendor-shaped key is hidden in any segment of the path, not only the last one that is judged.
+  for (let at = 0; at < last; at++) if (vendorKeyShaped(percentDecoded(segments[at]!))) segments[at] = TOKEN_MASK;
   const verdict = segmentVerdict(segments[last]!, before >= 0 ? segments[before]! : "", local);
   const decoded = percentDecoded(segments[last]!);
   const extension = ARCHIVE_EXTENSION.exec(decoded)?.[0] ?? "";
