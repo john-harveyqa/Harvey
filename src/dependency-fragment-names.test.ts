@@ -109,6 +109,29 @@ describe("GitLab#2843: an ordinary camel-case branch after a slash prints as wri
     expect(printed.slice(0, 3)).toEqual([]);
   });
 
+  it("hides a salad of humps and capital runs that are no acronym of the list, in more than one order, so the list cannot be widened to any run of capitals", () => {
+    const next = randomness(28431);
+    const listed = new Set(["JSON", "HTTP", "HTTPS", "CICD"]);
+    let rows = 0;
+    const printed: string[] = [];
+    for (let i = 0; i < 3000; i++) {
+      let word = draw(next, 3 + (next() % 4), LOWER);
+      for (let part = 0, parts = 3 + (next() % 4); part < parts; part++) {
+        const capitals = draw(next, 4 + (next() % 2), UPPER);
+        if (listed.has(capitals)) continue;
+        word += `${capitals}${draw(next, 1, LOWER).toUpperCase()}${draw(next, 2 + (next() % 4), LOWER)}`;
+      }
+      if (word.length > 48) continue;
+      for (const lead of ["feature/", "fix/team/"]) {
+        rows++;
+        const body = `${REPO}#${lead}${word}`;
+        if (redactDependencyRange(body) !== `${REPO}#redacted`) printed.push(body);
+      }
+    }
+    expect(rows).toBeGreaterThan(3000);
+    expect(printed.slice(0, 3)).toEqual([]);
+  });
+
   it("leaves a path segment and a host label to the rule they had", () => {
     const camel = "addOAuthProviderSupportForTeams";
     expect(redactDependencyRange(`https://example.com/acme/${camel}`)).toBe("https://example.com/…/redacted");
@@ -161,8 +184,10 @@ describe("GitLab#2844: a vendor-shaped key never prints in a fragment or a path 
 
   it("reaches the finding, the SARIF and the HTML hidden, rejects a stored range that holds one, and reprints an older report hidden", () => {
     const example = JSON.parse(readFileSync(new URL("../report-template/findings.atc.json", import.meta.url), "utf8"));
-    for (const key of keys().slice(0, 6)) {
-      const range = `${REPO}#feature/${key}`;
+    // Bare in a fragment, and as a path segment of a repository URL: the places main printed a key whole.
+    const cases = keys().slice(0, 4).flatMap((key) => [`${REPO}#${key}`, `https://example.com/acme/${key}/lib.git`].map((range) => [key, range] as const));
+    expect(cases).toHaveLength(8);
+    for (const [key, range] of cases) {
       const [finding] = checkNonRegistryDependencies([{ manifest: "package.json", name: "lib", range }]);
       expect(JSON.stringify(finding)).not.toContain(key);
       expect(JSON.stringify(toSarif([finding!], { coverage: [] }))).not.toContain(key);
