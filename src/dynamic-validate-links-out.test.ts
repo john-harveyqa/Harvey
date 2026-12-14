@@ -9,7 +9,7 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { assessStandUpAbility, type ProvisioningPlan, readRepoLayout, readSchemaSql, runMultiProjectDynamicValidation, type StandUpRunner } from "./dynamic-validate.js";
+import { assessStandUpAbility, type ProvisioningPlan, psqlScriptRefusal, readRepoLayout, readSchemaSql, runMultiProjectDynamicValidation, type StandUpRunner } from "./dynamic-validate.js";
 import type { Finding } from "./findings.js";
 
 const OUTSIDE_TABLE = "outside_canary_rows";
@@ -18,7 +18,7 @@ const LINK_OUT = "present, a link that leaves the audited tree, not read";
 const NOT_REGULAR = "present, not a regular file (a FIFO, socket or device), not read";
 const MISSING_ONE = "so supabase/migrations/ was not applied: a schema missing one of its migrations is not the project's";
 const NOTE = "folders or files found and not read, so nothing behind them was applied to the local stack, seeded or probed: ";
-const CLIENT_TOOL = "present, uses client-tool commands the audit does not run (a line starting with a backslash), not applied";
+const CLIENT_TOOL = "present, uses client-tool commands the audit does not run (a backslash command outside a string, a comment or COPY data), not applied";
 
 let base: string;
 let outside: string;
@@ -275,5 +275,127 @@ describe("a link that stays inside the audited tree is still read, once", () => 
     expect(run.applied).toHaveLength(1);
     expect(run.applied[0]!.migrationDirs).toEqual([join(dir, "supabase", "migrations")]);
     expect(run.summary).not.toContain(NOTE);
+  });
+});
+
+// 127-R2-1: psql runs a backslash command wherever it sits outside a string, a comment or COPY data, and every current pg_dump
+// writes harmless `\restrict` / `\unrestrict` markers and COPY data rows that start with a backslash. The schema-file check
+// reads the file the way psql does: these rows go through readRepoLayout (discovery), and the stand-up's second check is in
+// src/pentest/live-standup.test.ts.
+const DUMP_SCHEMA = [
+  "--",
+  "-- PostgreSQL database dump",
+  "--",
+  "",
+  "\\restrict 3xYzAbC123KeyFromPgDump",
+  "",
+  "SET statement_timeout = 0;",
+  "SET client_encoding = 'UTF8';",
+  "SET standard_conforming_strings = on;",
+  "SELECT pg_catalog.set_config('search_path', '', false);",
+  "",
+  "CREATE TABLE public.notes (",
+  "    id uuid NOT NULL,",
+  "    tenant_id uuid NOT NULL,",
+  "    body text DEFAULT 'caf\u00e9 a\\b'::text",
+  ");",
+  "",
+  "CREATE FUNCTION public.f() RETURNS text",
+  "    LANGUAGE plpgsql",
+  "    AS $_$ begin return E'\\\\n' || '\\x'; end; $_$;",
+  "",
+].join("\n");
+const DUMP_END = "--\n-- PostgreSQL database dump complete\n--\n\n\\unrestrict 3xYzAbC123KeyFromPgDump\n\n";
+const COPY_BLOCK = "COPY public.notes (id, tenant_id, body) FROM stdin;\n00000000-0000-0000-0000-000000000001\t00000000-0000-0000-0000-000000000002\t\\N\n00000000-0000-0000-0000-000000000003\t00000000-0000-0000-0000-000000000002\tback\\\\slash\n\\.\n\n";
+const TABLE = "create table t (id uuid primary key, tenant_id uuid not null);\n";
+const crlf = (text: string): string => text.replace(/\n/g, "\r\n");
+const loneCr = (text: string): string => text.replace(/\n/g, "\r");
+
+describe("a standalone schema file is applied only when psql would read it as plain SQL (127-R2-1)", () => {
+  const verdict = (name: string, text: string | Buffer): { applied: boolean; refused?: string } => {
+    const dir = repo(`scan-${name}`);
+    writeFileSync(join(dir, "schema.sql"), text);
+    const layout = readRepoLayout(dir);
+    return { applied: layout.schemaFiles.length === 1, refused: layout.refusedSources?.find((r) => r.startsWith("schema.sql ")) };
+  };
+  const accepted: [string, string][] = [
+    ["a schema-only pg_dump with both markers", DUMP_SCHEMA + DUMP_END],
+    ["a pg_dump with a COPY block holding a null-marker row and its end line", DUMP_SCHEMA + COPY_BLOCK + DUMP_END],
+    ["a backslash inside a single-quoted string", `${TABLE}insert into t values (gen_random_uuid(), gen_random_uuid()); select 'a\\b c\\! d';\n`],
+    ["a backslash inside an E-string, after an escaped quote", `${TABLE}select E'it\\'s \\\\ \\i x';\n`],
+    ["a backslash inside a dollar-quoted function body", `${TABLE}create function f() returns text language sql as $body$ select '\\ir x' $body$;\n`],
+    ["a backslash inside a line comment", `${TABLE}-- run \\! nothing here\n`],
+    ["a backslash inside a nested block comment", `${TABLE}/* outer /* \\i inner */ still \\! comment */\n`],
+    ["a CRLF pg_dump with markers and a COPY block", crlf(DUMP_SCHEMA + COPY_BLOCK + DUMP_END)],
+    ["a lone-CR file with no client command", loneCr(`${TABLE}select 'a\\b';\n-- note\n`)],
+  ];
+  it.each(accepted)("applies %s", (name, text) => {
+    expect(verdict(name.replace(/\W+/g, "-"), text)).toEqual({ applied: true, refused: undefined });
+  });
+
+  const refused: [string, string, string][] = [
+    ["a command after a statement on the same line", `${TABLE}select 1; \\ir child.sql\n`, CLIENT_TOOL],
+    ["a command after a form feed", `${TABLE}\f\\! echo x\n`, CLIENT_TOOL],
+    ["a command after a vertical tab", `${TABLE}\v\\! echo x\n`, CLIENT_TOOL],
+    ["a command after a byte-order mark", `\ufeff\\! echo x\n${TABLE}`, CLIENT_TOOL],
+    ["a command after a non-breaking space", `${TABLE}\u00a0\\! echo x\n`, CLIENT_TOOL],
+    ["a marker line with an extra token", `\\restrict Key123 extra\n${TABLE}`, CLIENT_TOOL],
+    ["a shell escape dressed as a marker", `\\restrict Key123\\! echo x\n${TABLE}`, CLIENT_TOOL],
+    ["a marker led by a space", ` \\restrict Key123\n${TABLE}`, CLIENT_TOOL],
+    ["a marker inside an unfinished statement", `create table t (\n\\restrict Key123\nid uuid);\n`, CLIENT_TOOL],
+    ["a CRLF command after a statement", crlf(`${TABLE}select 1; \\! echo x\n`), CLIENT_TOOL],
+    ["a lone-CR pg_dump (psql reads it as one line, so the marker is not alone on it)", loneCr(DUMP_SCHEMA + DUMP_END), CLIENT_TOOL],
+    ["a lone-CR command after a line comment (psql ends the comment at the CR)", loneCr(`${TABLE}-- note`) + "\r\\! echo x\r", CLIENT_TOOL],
+    ["an unterminated dollar quote", `${TABLE}create function f() returns int language sql as $body$ select 1;\n`, "present, was not classified the way the database client reads it (a dollar-quoted body that does not end), not applied"],
+    ["an unterminated block comment", `${TABLE}/* never closed \\! x\n`, "present, was not classified the way the database client reads it (a block comment that does not end), not applied"],
+    ["a COPY block with no end line", `${TABLE}COPY t (id) FROM stdin;\n\\N\n`, "present, was not classified the way the database client reads it (a COPY data block with no end line), not applied"],
+    ["standard_conforming_strings turned off", `${TABLE}SET standard_conforming_strings = off;\nselect 'a\\'; \\! echo x';\n`, "present, was not classified the way the database client reads it (a standard_conforming_strings setting other than on), not applied"],
+  ];
+  it.each(refused)("refuses %s, names why, and applies nothing", (name, text, cause) => {
+    expect(verdict(name.replace(/\W+/g, "-"), text)).toEqual({ applied: false, refused: `schema.sql (${cause})` });
+  });
+
+  it("refuses a file with a NUL byte or text that is not valid UTF-8", () => {
+    expect(verdict("nul", Buffer.from(`${TABLE}select 1;\0\n`)).refused).toBe("schema.sql (present, was not classified the way the database client reads it (a NUL byte), not applied)");
+    expect(verdict("latin1", Buffer.concat([Buffer.from(`${TABLE}select 'caf`), Buffer.from([0xe9]), Buffer.from("';\n")])).refused).toBe("schema.sql (present, was not classified the way the database client reads it (text that is not valid UTF-8), not applied)");
+  });
+
+  // Several hundred files built from these pieces, in random order: whenever a backslash command sits outside strings,
+  // comments and COPY data and is not an allowed marker alone on its line, the scanner refuses; otherwise it accepts.
+  it("refuses every generated file that holds a client command outside strings, comments and COPY data, and only those", () => {
+    const safe = [
+      TABLE,
+      "insert into t values (gen_random_uuid(), gen_random_uuid());\n",
+      "select 'a\\b', E'it\\'s \\\\', \"we\\ird\" from t;\n",
+      "create function f() returns text language sql as $f$ select '\\i x' $f$;\n",
+      "-- a comment \\! not run\n",
+      "/* outer /* \\i inner */ still \\ comment */\n",
+      "COPY t (id) FROM stdin;\n\\N\nx\\ty\n\\.\n",
+      "\\restrict Key123\n",
+      "\\unrestrict Key123\n",
+      "SET standard_conforming_strings = on;\n",
+    ];
+    const commands = ["select 1; \\ir child.sql\n", "\\! echo x\n", "  \\i other.sql\n", "\f\\o out.txt\n", "\\restrict Key123 extra\n", "select 1 \\gexec\n", "\\copy t from 'x'\n", "\u00a0\\! id\n"];
+    let seed = 2954;
+    const random = (n: number): number => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return (seed >>> 16) % n;
+    };
+    const wrong: string[] = [];
+    let withCommands = 0;
+    for (let k = 0; k < 400; k++) {
+      const pieces = Array.from({ length: 1 + random(8) }, () => safe[random(safe.length)]!);
+      const withCommand = random(2) === 0;
+      if (withCommand) {
+        withCommands++;
+        pieces.splice(random(pieces.length + 1), 0, commands[random(commands.length)]!);
+      }
+      const text = (k % 3 === 0 ? crlf : (x: string) => x)(pieces.join(""));
+      const refusedHere = psqlScriptRefusal(Buffer.from(text)) !== undefined;
+      if (refusedHere !== withCommand) wrong.push(JSON.stringify(text));
+    }
+    expect(wrong).toEqual([]);
+    expect(withCommands).toBeGreaterThan(100);
+    expect(withCommands).toBeLessThan(300);
   });
 });
