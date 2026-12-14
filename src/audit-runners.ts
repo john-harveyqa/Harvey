@@ -37,7 +37,7 @@ import { detectOrm, ORM_LABELS, type TargetOrm } from "./scan/framework-detect.j
 import { parseSourcePopulationReceipt, type SourcePopulationReceipt } from "./scan/polyglot-quality.js";
 import { checkUnreadablePaths } from "./scan/path-identity-coverage.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
-import { notRegularFileFinding, parseUnreadableSidecar } from "./simplify-scan.js";
+import { notRegularFileFinding, outsideTargetLinkFinding, parseUnreadableSidecar } from "./simplify-scan.js";
 import { unreadableClause } from "./scan/unreadable-read.js";
 import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
 import { bindSemgrepRegistryInput } from "./semgrep-registry-input.js";
@@ -1664,6 +1664,12 @@ function notRegularReason(paths: readonly string[]): string {
   return ` Not assessed: ${paths.length} file${many ? "s" : ""} (${paths.map(encodedTargetPath).join(", ")}) ${many ? "are" : "is"} not ${many ? "regular files" : "a regular file"} (a named pipe or a device), so the audit did not open ${many ? "them" : "it"} and ${many ? "they were" : "it was"} not in the packet (M6-UNREAD-01).`;
 }
 
+// The M6 module reason for links whose real path leaves the target: simplify-scan did not follow them (GitLab #2920).
+function outsideTargetReason(paths: readonly string[]): string {
+  const many = paths.length !== 1;
+  return ` Not assessed: ${paths.length} symbolic link${many ? "s" : ""} (${paths.map(encodedTargetPath).join(", ")}) ${many ? "resolve" : "resolves"} outside the scanned target, so simplify-scan did not follow ${many ? "them" : "it"} and ${many ? "they were" : "it was"} not in the packet (M6-ALIAS-00).`;
+}
+
 const m6: ModuleRunner = {
   module: "M6",
   typed: true,
@@ -1730,7 +1736,7 @@ const m6: ModuleRunner = {
     // The packet path: when the indicator layer also scanned, the file count is the honest unit;
     // when it did not, the one thing this pass demonstrably examined is the packet simplify-scan
     // built, and the scope says exactly that rather than borrowing a count it never had.
-    let sidecar: { unreadable: string[]; notRegular: string[] } | undefined;
+    let sidecar: { unreadable: string[]; notRegular: string[]; outsideTarget: string[] } | undefined;
     if (unreadableOut) {
       try { sidecar = parseUnreadableSidecar(ctx.readArtifact?.(unreadableOut)); } catch { /* unparsable: unknown, said below */ }
     }
@@ -1742,8 +1748,8 @@ const m6: ModuleRunner = {
       detail: command,
       unitsExamined: indicatorScanned ?? 1,
       scope: indicatorScanned ? "product source files" : "review packet (the free indicator layer reported no product-source count on this run)",
-      reason: withRejectedPass("review packet assembled, but M6's verdict is a human/LLM pass with no recorded output — a packet is not a verdict, so this does not clear M6's never-run status (GitLab #204; artifact path GitLab #250). No M6 findings are collected into this deliverable — the verdict is a human/LLM pass over the packet, so absence here is not-collected, not clean (GitLab #251)" + (sidecar?.unreadable.length ? unreadableReason(sidecar.unreadable) : "") + (sidecar?.notRegular.length ? notRegularReason(sidecar.notRegular) : "") + unreadableUnknown, pass.reason),
-      findings: [...indicatorFindings, ...checkUnreadablePaths(sidecar?.unreadable ?? [], "M6-UNREAD-00", M6_UNREAD_WORDS), ...notRegularFileFinding(sidecar?.notRegular ?? [])],
+      reason: withRejectedPass("review packet assembled, but M6's verdict is a human/LLM pass with no recorded output — a packet is not a verdict, so this does not clear M6's never-run status (GitLab #204; artifact path GitLab #250). No M6 findings are collected into this deliverable — the verdict is a human/LLM pass over the packet, so absence here is not-collected, not clean (GitLab #251)" + (sidecar?.unreadable.length ? unreadableReason(sidecar.unreadable) : "") + (sidecar?.notRegular.length ? notRegularReason(sidecar.notRegular) : "") + (sidecar?.outsideTarget.length ? outsideTargetReason(sidecar.outsideTarget) : "") + unreadableUnknown, pass.reason),
+      findings: [...indicatorFindings, ...checkUnreadablePaths(sidecar?.unreadable ?? [], "M6-UNREAD-00", M6_UNREAD_WORDS), ...notRegularFileFinding(sidecar?.notRegular ?? []), ...outsideTargetLinkFinding(sidecar?.outsideTarget ?? [])],
     };
   },
 };
