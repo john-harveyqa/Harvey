@@ -90,4 +90,12 @@ describe("coverage-ratchet update, through the real CLI", () => {
     expect(written.consumers.light?.platform).toBe("linux-arm64");
     expect(written.consumers.light?.files["src/zz-new.ts"]?.statements).toEqual({ covered: 0, total: 5 });
   });
+
+  it("says the ratchet was not evaluated, with exit 2, when the run left no receipt", async () => {
+    const missing = join(dir, "no-receipt.json");
+    const result = await run(["check", "--consumer", "light", "--baseline", join(dir, "coverage.baseline.json"), "--receipt", missing]);
+    expect(result.status, result.output).toBe(2);
+    expect(result.output).toContain(`coverage ratchet: NOT EVALUATED: no light receipt at ${missing}`);
+    expect(result.output).toContain("not a coverage regression");
+  });
 });

@@ -232,7 +232,7 @@ async function runCli(repo: string, targetDir: string, registryDir: string | und
 interface DescendantRecord { pid: number; ppid: number; pgid: number }
 
 function resistantTree(record: string): string {
-  const descendant = `process.on("SIGTERM", () => {}); const fs = require("node:fs"); const cp = require("node:child_process"); fs.writeFileSync(${JSON.stringify(record)}, JSON.stringify({ pid: process.pid, ppid: process.ppid, pgid: Number(cp.execFileSync("ps", ["-o", "pgid=", "-p", String(process.pid)], { encoding: "utf8", timeout: 1000 }).trim()) })); process.send("ready"); setInterval(() => {}, 1000);`;
+  const descendant = `process.on("SIGTERM", () => {}); const fs = require("node:fs"); const cp = require("node:child_process"); fs.writeFileSync(${JSON.stringify(record + ".tmp")}, JSON.stringify({ pid: process.pid, ppid: process.ppid, pgid: Number(cp.execFileSync("ps", ["-o", "pgid=", "-p", String(process.pid)], { encoding: "utf8", timeout: 1000 }).trim()) })); fs.renameSync(${JSON.stringify(record + ".tmp")}, ${JSON.stringify(record)}); process.send("ready"); setInterval(() => {}, 1000);`;
   return `process.on("SIGTERM", () => {}); const child = require("node:child_process").spawn(process.execPath, ["-e", ${JSON.stringify(descendant)}], { stdio: ["ignore", "inherit", "inherit", "ipc"] }); child.once("message", () => process.stdout.write(${JSON.stringify(READY)})); setInterval(() => {}, 1000);`;
 }
 
@@ -245,10 +245,19 @@ function isRunning(pid: number): boolean {
   }
 }
 
-async function descendantRecord(path: string): Promise<DescendantRecord> {
-  const deadline = performance.now() + 3_000;
-  while (!existsSync(path) && performance.now() < deadline) await new Promise((done) => setTimeout(done, 20));
-  return JSON.parse(readFileSync(path, "utf8")) as DescendantRecord;
+// The writer publishes the record by rename, so an existing file is complete. The retry on a parse
+// failure is for a writer that does not (GitLab#2940: the reader won the race against a plain write).
+async function descendantRecord(path: string, timeoutMs = 3_000): Promise<DescendantRecord> {
+  const deadline = performance.now() + timeoutMs;
+  let last = "the file never appeared";
+  for (;;) {
+    if (existsSync(path)) {
+      try { return JSON.parse(readFileSync(path, "utf8")) as DescendantRecord; }
+      catch (error) { last = (error as Error).message; }
+    }
+    if (performance.now() >= deadline) throw new Error(`descendant record ${path} not readable within ${timeoutMs} ms: ${last}`);
+    await new Promise((done) => setTimeout(done, 20));
+  }
 }
 
 async function expectStopped(pid: number): Promise<void> {
@@ -269,6 +278,18 @@ function stopOwnedPid(pid: number): void {
 }
 
 describe("dry-run child startup and work boundaries", () => {
+  it("waits out a record that exists but is not yet written, and names the path when it never completes", async () => {
+    const root = temp("harvey-dry-run-record-race-"); const record = join(root, "descendant.json");
+    writeFileSync(record, "");
+    const reading = descendantRecord(record);
+    // The reader polls every 20 ms: by now it has seen the empty file (the old reader had already thrown).
+    await new Promise((done) => setTimeout(done, 100));
+    writeFileSync(record, JSON.stringify({ pid: 1, ppid: 2, pgid: 3 }));
+    await expect(reading).resolves.toEqual({ pid: 1, ppid: 2, pgid: 3 });
+    writeFileSync(record, "");
+    await expect(descendantRecord(record, 100)).rejects.toThrow(`descendant record ${record} not readable within 100 ms`);
+  });
+
   it("keeps delayed startup outside the unchanged work budget", async () => {
     const result = await runChild(["-e", `setTimeout(() => { process.stdout.write(${JSON.stringify(READY)}); setTimeout(() => process.exit(0), 20); }, 400);`], ROOT, process.env, { startupMs: 3_000, workMs: 300 });
     expect(result).toMatchObject({ code: 0, signal: null, timeoutPhase: null });
