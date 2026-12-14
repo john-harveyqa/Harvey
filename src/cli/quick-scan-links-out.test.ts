@@ -224,6 +224,13 @@ describe.skipIf(IS_ROOT)("free-scan walks past a link out of the target (#2618)"
         expect(gapWith(f.target, ["supabase/migrations/001.sql"])).toBe(`supabase/migrations/001.sql is present but the audit was not permitted to read it (M1-UNREAD-00 names it)${TAIL}`);
       });
 
+      it("names supabase/migrations itself when that folder is the unreadable one", () => {
+        const f = fixture();
+        put(join(f.target, "supabase", "migrations", "001.sql"), sql("users"));
+        lock(join(f.target, "supabase", "migrations"));
+        expect(gapWith(f.target, ["supabase/migrations/"])).toBe(`supabase/migrations/ is present but the audit was not permitted to read it (M1-UNREAD-00 names it)${TAIL}`);
+      });
+
       it("gives each cause its own words and row when a link out and an unreadable folder are both present", () => {
         const f = fixture();
         put(join(f.parent, "outside", "sql", "o.sql"), sql("accounts"));
