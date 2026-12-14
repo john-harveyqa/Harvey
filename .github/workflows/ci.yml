@@ -10,12 +10,14 @@
 #  - No container-memory readout: ci/gitlab/cgroup-memory-readout.sh is sized for the owned runners.
 #  - No ci:ready step and no path filter on site-build: hosted runners are not this Mac, so every
 #    job starts with the push.
-#  - runtime-freshness always starts and decides from the diff inside the job, where GitLab's
-#    light:runtime-freshness is left out of the pipeline by a `changes:` rule.
-# Every GitLab job that starts on its own on a merge request or on main has a job here. No other
-# GitLab job runs here yet; where each is to end up is tracked on GitLab: dependency:renovate on
-# #2727, the scheduled, on-demand (the four manual:* jobs included) and local-only jobs on #2728,
-# and the third-party corpus campaigns on #2729.
+#  - runtime-freshness always starts and decides from the diff inside the job; GitLab's light:runtime-freshness
+#    started only on a `changes:` rule, which it no longer has (no GitLab pipeline creates it, GitLab #2922).
+# Every GitLab job that used to start on its own on a merge request or on main has a job here, and since GitLab
+# #2922 no GitLab pipeline of any source creates those eight GitLab jobs (and ci:ready, which has no hosted
+# counterpart): their definitions in .gitlab-ci.yml stay only as the reference that
+# src/hosted-workflow-contract.test.ts holds this file to. No other GitLab job runs here yet; where each is to
+# end up is tracked on GitLab: dependency:renovate on #2727, the scheduled, on-demand (the four manual:* jobs
+# included) and local-only jobs on #2728, and the third-party corpus campaigns on #2729.
 # Third-party corpus campaigns and the macOS sandbox tests never run here (operator ruling 2026-12-08).
 name: ci
 

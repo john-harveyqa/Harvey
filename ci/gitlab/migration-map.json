@@ -40,9 +40,9 @@
     {
       "source": ".github/workflows/ci.yml",
       "status": "translated",
-      "replacementJobs": ["ci:migration-contract", "light:verify", "light:delivery", "heavy:cli", "heavy:calibration-and-recall"],
-      "reason": "Light verification and delivery acceptance run automatically for merge requests and the default branch. Controlled heavy shards execute their discovered files through Vitest, retain exact-head test-count receipts, and reject zero executed tests. The scored mechanical job runs calibration, source recall, M2 coverage, and the real-Semgrep shared-source probe with four required liveness receipts.",
-      "falsifier": "GitLab CI lint rejects the configuration, any automatic job can pass after disabling its production check, a heavy shard executes zero registered tests or swallows a failing test, any scored-source receipt is absent, the real shared-source probe skips without Semgrep, or a required scanner binary is absent."
+      "replacementJobs": [".github/workflows/ci.yml", "heavy:cli", "heavy:calibration-and-recall"],
+      "reason": "Light verification, delivery acceptance, the migration contract, the disclosure policy and the site build run on GitHub-hosted runners (the verify, delivery, migration-contract, policy and site-build jobs of .github/workflows/ci.yml; GitLab #2721, #2922). Their GitLab definitions stay only as the reference src/hosted-workflow-contract.test.ts holds the hosted jobs to, and no GitLab pipeline creates them. Controlled heavy shards execute their discovered files through Vitest, retain exact-head test-count receipts, and reject zero executed tests. The scored mechanical job runs calibration, source recall, M2 coverage, and the real-Semgrep shared-source probe with four required liveness receipts.",
+      "falsifier": "GitLab CI lint rejects the configuration, a GitLab pipeline of any source creates a job that moved to GitHub, a hosted job passes without running the command of the GitLab job it mirrors, a heavy shard executes zero registered tests or swallows a failing test, any scored-source receipt is absent, the real shared-source probe skips without Semgrep, or a required scanner binary is absent."
     },
     {
       "source": ".github/workflows/conservation.yml",
@@ -68,9 +68,9 @@
     {
       "source": ".github/workflows/disclosure-venue.yml",
       "status": "translated",
-      "replacementJobs": ["policy:disclosure-and-conditional-scans"],
-      "reason": "Both production validators and both seeded failure controls run automatically on merge requests and default-branch pipelines.",
-      "falsifier": "Either production validator fails or either seeded violation exits zero."
+      "replacementJobs": [".github/workflows/ci.yml"],
+      "reason": "Both production validators and both seeded failure controls run in the policy job of .github/workflows/ci.yml on every push and pull request (GitLab #2922: the GitLab job of the same name is created by no pipeline).",
+      "falsifier": "Either production validator fails or either seeded violation exits zero in the hosted policy job."
     },
     {
       "source": ".github/workflows/dry-run-drift.yml",
@@ -138,9 +138,9 @@
     {
       "source": ".github/workflows/site-ci.yml",
       "status": "translated",
-      "replacementJobs": ["light:site-build"],
-      "reason": "The site build, including Next.js typechecking, linting, and static generation, runs automatically on relevant merge-request and default-branch changes.",
-      "falsifier": "A relevant site/source/config change does not create the job, or a planted build/type/lint failure leaves it green."
+      "replacementJobs": [".github/workflows/ci.yml"],
+      "reason": "The site build, including Next.js typechecking, linting, and static generation, runs in the site-build job of .github/workflows/ci.yml on every push and pull request, with no path filter (GitLab #2922: the GitLab job of the same name is created by no pipeline).",
+      "falsifier": "A push or pull request does not start the hosted site-build job, or a planted build/type/lint failure leaves it green."
     },
     {
       "source": ".github/workflows/site-smoke.yml",
@@ -160,8 +160,8 @@
   "additionalControls": [
     {
       "job": "heavy:cli",
-      "purpose": "Scheduled heavy shards on the default branch (#1323): the source ci.yml ran heavy-cli on main and on a schedule, and the heavy suite holds pins no merge-request pipeline checks, such as the effectiveness inventory digest.",
-      "activation": "Create a pipeline schedule on the default branch with the variable HARVEY_SCHEDULE_KIND=heavy, owned by the account that should receive GitLab's pipeline-failure email. The five shards share the owned-linux runner with merge-request light jobs, so schedule it outside working hours."
+      "purpose": "Scheduled heavy shards on the default branch (#1323): the source ci.yml ran heavy-cli on main and on a schedule, and the heavy suite holds pins no pull-request check runs, such as the effectiveness inventory digest.",
+      "activation": "Create a pipeline schedule on the default branch with the variable HARVEY_SCHEDULE_KIND=heavy, owned by the account that should receive GitLab's pipeline-failure email. The five shards share the owned-linux runner with the other local heavy and campaign jobs, so schedule it outside working hours."
     },
     {
       "job": "heavy:migration-contract-cpu",
@@ -180,8 +180,8 @@
     },
     {
       "job": "light:verify",
-      "purpose": "Weekly full light suite on the default branch (#1613): merge-request pipelines select tests from a dependency manifest (#1603), and the selector returns FULL on schedule pipelines, so this schedule is the merge-independent backstop behind that selection.",
-      "activation": "Create a weekly (Wednesday) pipeline schedule on the default branch with the variable HARVEY_SCHEDULE_KIND=light, owned by the account that should receive GitLab's pipeline-failure email."
+      "purpose": "Retired (GitLab #2922). It was the weekly full light suite on the default branch (#1613), the merge-independent backstop behind merge-request test selection (#1603). The hosted verify job of .github/workflows/ci.yml runs the full suite on every push to main (a push has no pull-request base, so no test is selected), which replaces it. The GitLab job is created by no pipeline.",
+      "activation": "None. The HARVEY_SCHEDULE_KIND=light kind is inert in the workflow rules, so pipeline schedule 4522730 creates no pipeline; its owner should deactivate it."
     },
     {
       "job": "macos:sandbox-tests",
@@ -190,18 +190,18 @@
     },
     {
       "job": "light:push-gates",
-      "purpose": "Merge-request push-time gate (#2595, operator ruling 2026-12-06): runs every whole-tree gate test named in ci/gitlab/push-time-gates.json, one vitest process per file, before ci:ready and before review, so a miss is red within minutes of a push and an executor never has to run them locally on a busy host. Fails when the list is empty, a listed file is missing, or a file did not run. Merge requests only: main's light:verify runs the same files in the full suite.",
-      "activation": "None; it starts on every merge-request pipeline."
+      "purpose": "Moved to the hosted push-gates job of .github/workflows/ci.yml (GitLab #2922); the GitLab job is created by no pipeline. Push-time gate (#2595, operator ruling 2026-12-06): runs every whole-tree gate test named in ci/gitlab/push-time-gates.json, one vitest process per file, on every pull request push, before review, so a miss is red within minutes of a push and an executor never has to run them locally on a busy host. Fails when the list is empty, a listed file is missing, or a file did not run. Pull requests only: a push to main runs the full suite, which covers the same files.",
+      "activation": "None; it starts on every pull request on GitHub."
     },
     {
       "job": "light:push-digest",
-      "purpose": "Merge-request push-time effectiveness inventory digest check (#2595, operator ruling 2026-12-06): builds the full inventory (tools/harvey-tsx src/cli/detector-census.ts --effectiveness-json) and compares its sha256 with src/__fixtures__/effectiveness-delivery/inventory-digest.json, the comparison the heavy effectiveness-delivery test otherwise makes only on the nightly schedule (#2610). It needs the owned-linux runner's memory. It skips only when every changed path is one the census is not known to read (ci/gitlab/push-time-gates.json) and then prints the reason.",
-      "activation": "None; it starts on every merge-request pipeline."
+      "purpose": "Moved to the hosted push-digest job of .github/workflows/ci.yml (GitLab #2922); the GitLab job is created by no pipeline. Push-time effectiveness inventory digest check (#2595, operator ruling 2026-12-06): builds the full inventory (tools/harvey-tsx src/cli/detector-census.ts --effectiveness-json) and compares its sha256 with src/__fixtures__/effectiveness-delivery/inventory-digest.json, the comparison the heavy effectiveness-delivery test otherwise makes only on the nightly schedule (#2610). It builds the whole inventory, which holds a lot of memory, and skips only when every changed path is one the census is not known to read (ci/gitlab/push-time-gates.json) and then prints the reason.",
+      "activation": "None; it starts on every pull request on GitHub."
     },
     {
       "job": "light:runtime-freshness",
-      "purpose": "Merge-request-only runtime table gate (#1503 ruling (c)): runs tools/harvey-tsx src/cli/runtime-feed-staleness.ts only when a merge request changes src/scan/runtime-version.ts, src/scan/runtime-feeds.ts or src/cli/runtime-feed-staleness.ts, so the table's age never blocks an unrelated merge request.",
-      "activation": "None; it starts on any qualifying merge-request pipeline."
+      "purpose": "Moved to the hosted runtime-freshness job of .github/workflows/ci.yml (GitLab #2922); the GitLab job is created by no pipeline. Pull-request-only runtime table gate (#1503 ruling (c)): runs tools/harvey-tsx src/cli/runtime-feed-staleness.ts only when a pull request changes src/scan/runtime-version.ts, src/scan/runtime-feeds.ts or src/cli/runtime-feed-staleness.ts, so the table age never blocks an unrelated pull request.",
+      "activation": "None; the hosted job starts on every pull request and decides from the diff."
     }
   ],
   "providerControls": [

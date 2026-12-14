@@ -18,7 +18,7 @@ function selected(path: string, patterns: string[]): boolean {
   return included;
 }
 
-it("schedules the production site build for every shared import and toolchain input", () => {
+it("starts the production site build for every shared import and toolchain input", () => {
   const config = ts.readConfigFile(join(site, "tsconfig.json"), ts.sys.readFile);
   expect(config.error).toBeUndefined();
   const { options } = ts.parseJsonConfigFileContent(config.config, ts.sys, site);
@@ -35,20 +35,22 @@ it("schedules the production site build for every shared import and toolchain in
   expect(shared).toContain("src/audit-prerequisites.ts");
   expect(shared).toContain("src/engagement-requirements.ts");
   const inputs = [...new Set([...shared, ".nvmrc", "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"])];
-  // #1480: the venue is GitLab's light:site-build job (the GitHub site-ci.yml it replaced is gone).
-  // Every rule that can start it on a merge request or the default branch must select every input.
-  const pipeline = parse(readFileSync(join(root, ".gitlab-ci.yml"), "utf8")) as {
-    "light:site-build": { rules: { if?: string; changes?: string[] }[] };
+  // GitLab #2922: the venue is the hosted site-build job of .github/workflows/ci.yml (GitLab's light:site-build, which
+  // carried the `changes:` filter this test used to read, is created by no pipeline). The hosted job has no path filter:
+  // it starts on every push and pull request, so it selects every input only while neither trigger gains a path filter and
+  // the job gains no `if`.
+  const workflow = parse(readFileSync(join(root, ".github/workflows/ci.yml"), "utf8")) as {
+    on: Record<string, { paths?: string[]; "paths-ignore"?: string[] } | null>;
+    jobs: Record<string, { if?: string }>;
   };
-  const rules = pipeline["light:site-build"].rules.filter((rule) => rule.changes);
-  expect(rules.map((rule) => rule.if)).toEqual([
-    '$CI_PIPELINE_SOURCE == "merge_request_event"',
-    "$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH",
-  ]);
-  for (const { if: event, changes: patterns = [] } of rules) {
-    expect(inputs.filter((path) => !selected(path, patterns)), `${event} misses site build inputs`).toEqual([]);
-    expect(selected("docs/unrelated.md", patterns)).toBe(false);
-    // The old site-only routing must fail for a real discovered shared dependency.
-    expect(inputs.some((path) => !selected(path, ["site/**/*", "pnpm-lock.yaml", "pnpm-workspace.yaml"]))).toBe(true);
+  expect(workflow.jobs["site-build"], "the hosted site-build job").toBeDefined();
+  expect(workflow.jobs["site-build"]!.if, "an `if` on the hosted site-build job can skip it").toBeUndefined();
+  for (const event of ["push", "pull_request"]) {
+    const trigger = workflow.on[event] ?? {};
+    expect(trigger["paths-ignore"], `${event} ignores paths`).toBeUndefined();
+    const selects = (path: string): boolean => trigger.paths === undefined || selected(path, trigger.paths);
+    expect(inputs.filter((path) => !selects(path)), `${event} misses site build inputs`).toEqual([]);
   }
+  // The old site-only routing must fail for a real discovered shared dependency, so the loop above has something to catch.
+  expect(inputs.some((path) => !selected(path, ["site/**/*", "pnpm-lock.yaml", "pnpm-workspace.yaml"]))).toBe(true);
 });
