@@ -413,7 +413,10 @@ describe("review-replay --execute in-process, through a fake reviewer (GitLab#28
     });
     for (let waited = 0; !existsSync(marker) && waited < 400; waited++) await new Promise((done) => setTimeout(done, 50));
     expect(existsSync(marker)).toBe(true);
-    handlers[0]!();
+    // Only a handler still installed answers a signal: the reviewer's forwarding handler was removed when the reviewer ended.
+    const live = handlers.filter((handler) => process.listeners("SIGTERM").includes(handler));
+    expect(live).toHaveLength(1);
+    live[0]!();
     const r = await running;
     expect(r.code).toBe(1);
     const dir = /still hold (\S+) after its case ended/.exec(r.err)?.[1];
