@@ -10,7 +10,7 @@ import { storedObjectsGit } from "./client-git.js";
 import { readNamesSafe } from "./fs-walk.js";
 import { isFocusedLocalVerificationPath } from "./local-verify.js";
 import { foldPath } from "./path-fold.js";
-import { importClosure, launchConfigChain, parseTreeListing, parseUnifiedDiff, policyPaths, readBlobs, reviewAnswer, reviewBinding, riskTier, securityDecidingPaths, securityRedactionInputs, securityGuardPaths, securityScope, tierInputs, underLink, type Binding, type FileDiff, type Git, type TierSource, type TreeReader } from "./review-scope.js";
+import { importClosure, launchConfigChain, parseTreeListing, parseUnifiedDiff, policyPaths, readBlobs, reviewAnswer, reviewBinding, riskTier, securityAllowlistRows, securityDecidingPaths, securityRedactionInputs, securityGuardPaths, securityScope, tierInputs, underLink, type Binding, type FileDiff, type Git, type TierSource, type TreeReader } from "./review-scope.js";
 
 // GitLab #1920: the security pass's trigger, and the review profiles that depend on it.
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -4387,6 +4387,69 @@ describe("the redaction rules read code, not data (GitLab #2846)", () => {
     expect(securityRedactionInputs().has("src/credential-name.ts")).toBe(true);
     // A rename of a listed file would otherwise drop the rule without a failure, as for the guard and deciding paths.
     for (const path of securityRedactionInputs().keys()) expect(existsSync(join(ROOT, path)), path).toBe(true);
+  });
+
+  // GitLab #2858: a row added to a list a guard reads to let something through carries no text a content rule matches.
+  it.each([...securityAllowlistRows().keys()])("sends a change to the reviewed allowlist %s to the security pass at High, whatever the row says", (path) => {
+    for (const diff of [diffOf(path, '+  "src/new-route.ts": [["sink#x", "a neutral reason"]],'), diffOf(path, '-  "src/old-route.ts": [["sink#x", "a neutral reason"]],'), renameOf("src/elsewhere.json", path)]) {
+      expect(tierWith(INPUTS, diff)).toMatchObject({ tier: "high", reviews: ["defect", "security", "acceptance"], operatorSignoff: "not-required" });
+      expect(securityScope(parseUnifiedDiff(diff), INPUTS.spawnPolicyPaths, () => "{}\n", INPUTS).map((m) => m.reason)).toEqual([expect.stringContaining("a reviewed allowlist: ")]);
+    }
+    expect(existsSync(join(ROOT, path)), path).toBe(true);
+  });
+
+  // The other half of GitLab #2858: every tracked JSON file is either rated High by a rule or listed here with the reason
+  // none is needed, so a new data file that relaxes a guard cannot arrive unclassified. A file stays on the list only while it
+  // is tracked and rated below High, so a rule that later covers it fails here until the entry is dropped.
+  const NOT_AN_ALLOWLIST: Record<string, string> = {
+    "src/issue-reference-index.json": "the issue numbers the client-facing text resolver knows: a wrong row mis-cites an issue, no source text, spawn or launch is relaxed",
+    "doctrine/queue.json": "the doctrine queue: its rows record proposals, and the baseline row that gates them is rated by its own rule",
+    "doctrine/baseline.json": "each row is an operator approval that `pnpm validate:doctrine`, a required step, resolves back to doctrine/queue.json (rated Medium by its own rule)",
+    "src/audit-readiness-corpus-manifest.json": "the audit-readiness corpus manifest: calibration inputs, read by no redaction, spawn or launch guard",
+    "src/review-replay-cases.json": "the cases that score the reviewer profiles: no guard reads a row to let anything through",
+    "knip.json": "dead-code tool settings: no redaction, spawn or launch guard",
+    "knip.production.json": "dead-code tool settings: no redaction, spawn or launch guard",
+    ".jscpd.json": "duplication tool settings: no redaction, spawn or launch guard",
+    "stryker.guards.config.json": "mutation-run settings for the guard shards, which only select what is mutated",
+    ".codex/hooks.json": "a Codex tool hook that protects the durable memory history, which the doctrine gate also holds: not a redaction, spawn or launch guard",
+    ".gitlab/renovate.json": "dependency-update automation settings: a dependency change is reviewed in its own PR",
+    "audit-execution-log.json": "a record of audit runs, read by no guard",
+    "epic-builder-web/tsconfig.json": "type-check settings of another workspace",
+    "tsconfig.part-source.json": "type-check partition settings: which files a type-check program holds",
+    "tsconfig.part-tests-nested.json": "type-check partition settings: which files a type-check program holds",
+    "tsconfig.part-tests-top.json": "type-check partition settings: which files a type-check program holds",
+  };
+  const NOT_AN_ALLOWLIST_TREES: Record<string, string> = {
+    "targets/": "calibration and corpus targets: client-shaped data, never read as a guard's rows",
+    "dry-run/": "the calibration dry-run artifacts, regenerated by their owning command and diffed by a required gate",
+    "docs/": "recorded evidence and design captures, read by no guard",
+    "reports/": "recorded run captures, read by no guard",
+    "sweeps/": "sweep ledgers",
+    "breadth-sweep/": "recorded sweep captures",
+    "site/": "the marketing site's own data and settings",
+    "src/scan/corpus-baselines/": "third-party corpus census baselines, compared by the corpus gate (GitLab #2078)",
+    "src/__fixtures__/": "test fixtures",
+    "report-template/": "the client report renderer's data, supervised by the sign-off rule",
+  };
+  it("classifies every tracked JSON file as rated High by a rule or as no allowlist, with a reason (GitLab #2858)", () => {
+    const tracked = spawnSync("git", ["ls-files", "-z", "--", "*.json"], { cwd: ROOT, encoding: "utf8" }).stdout.split("\0").filter((p) => p !== "");
+    expect(tracked.length).toBeGreaterThan(100);
+    const unclassified: string[] = [];
+    const staleEntries: string[] = [];
+    const rated = (path: string): string => tierWith(INPUTS, diffOf(path, '+  "x": "a neutral row",'), checkoutSource).tier;
+    for (const path of tracked) {
+      if (Object.keys(NOT_AN_ALLOWLIST_TREES).some((dir) => path.startsWith(dir)) || path.includes("/__fixtures__/")) continue;
+      const tier = rated(path);
+      if (path in NOT_AN_ALLOWLIST) {
+        if (tier === "high") staleEntries.push(`${path} is rated High by a rule now: drop its entry`);
+      } else if (tier !== "high") unclassified.push(`${path} rates ${tier}: cover it by a rule in src/review-scope.ts, or list it with the reason it relaxes no redaction, spawn or launch guard`);
+    }
+    for (const [path, reason] of Object.entries(NOT_AN_ALLOWLIST)) {
+      if (!tracked.includes(path)) staleEntries.push(`${path} is not tracked: drop its entry`);
+      if (reason.length < 20) staleEntries.push(`${path} has no reason`);
+    }
+    expect({ unclassified, staleEntries }).toEqual({ unclassified: [], staleEntries: [] });
+    for (const dir of Object.keys(NOT_AN_ALLOWLIST_TREES)) expect(tracked.some((p) => p.startsWith(dir)), dir).toBe(true);
   });
 
   it("still names the audited spawn policy by path, whatever redaction text its JSON holds", () => {
