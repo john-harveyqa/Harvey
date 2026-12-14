@@ -289,8 +289,9 @@ describe("review-replay --execute in-process, through a fake reviewer (GitLab#28
     const running = run([...LIGHT, "--execute", "--case", ID, "--case", OTHER, "--out", join(scratch, "out-signal"), "--timeout-min", "1"], { bin: fakeBin("signal", `: > "${marker}"\nexec sleep 30`) });
     for (let waited = 0; !existsSync(marker) && waited < 400; waited++) await new Promise((done) => setTimeout(done, 50));
     expect(existsSync(marker)).toBe(true);
-    expect(handlers).toHaveLength(1);
-    handlers[0]!();
+    // The case's own stop handler (held through the survivor wait, GitLab#2893) and the reviewer's forwarding handler.
+    expect(handlers).toHaveLength(2);
+    for (const handler of handlers) handler();
     const r = await running;
     const [first, second] = caseIds.filter((id) => id === ID || id === OTHER);
     expect(r.code).toBe(1);
@@ -363,6 +364,62 @@ describe("review-replay --execute in-process, through a fake reviewer (GitLab#28
     expect(stays.code).toBe(1);
     expect(stays.err).toContain("pid 21 (helper, working directory) still hold");
     expect(stays.err).toContain("processes still running under a case directory (named above): 1 line(s)");
+  });
+
+  it("keeps what an earlier read named when a later read gives no answer, and still names it at the end (GitLab#2893)", async () => {
+    const bin = fakeBin("survivor-unavailable", answering);
+    const holder = { pid: 31, command: "helper", cwd: true, pgid: 1 };
+    // Answers by call count: `script` is the list of answers in order, and the last one repeats.
+    const answers = (script: ("found" | "unavailable" | "none")[]) => (): void => {
+      let calls = 0;
+      vi.doMock("../path-holders.js", async (importOriginal) => ({
+        ...(await importOriginal<typeof import("../path-holders.js")>()),
+        holdersOf: () => {
+          const a = script[Math.min(calls++, script.length - 1)]!;
+          return a === "found" ? { status: "found", holders: [holder] } : a === "none" ? { status: "none" } : { status: "unavailable", reason: "lsof did not run: ETIMEDOUT" };
+        },
+      }));
+    };
+    const lost = await run([...LIGHT, "--execute", "--case", ID, "--out", join(scratch, "out-lost"), "--survivor-wait-ms", "600"], { bin, setup: answers(["found", "found", "unavailable"]) });
+    expect(lost.code).toBe(1);
+    expect(lost.err).toContain("pid 31 (helper, working directory) still hold");
+    expect(lost.err).toContain("gave no answer (lsof did not run: ETIMEDOUT)");
+    expect(lost.err).not.toContain("survivor check not run");
+    const recovered = await run([...LIGHT, "--execute", "--case", ID, "--out", join(scratch, "out-recovered"), "--survivor-wait-ms", "20000"], { bin, setup: answers(["found", "unavailable", "none"]) });
+    expect({ code: recovered.code, err: recovered.err }).toEqual({ code: 0, err: "" });
+  });
+
+  it("ends the survivor wait on a forwarded signal, removes the worktree and directory, and exits 1 (GitLab#2893)", async () => {
+    const marker = join(scratch, "wait-started");
+    const handlers: (() => void)[] = [];
+    const realOn = process.on.bind(process);
+    vi.spyOn(process, "on").mockImplementation(((event: string, handler: () => void) => {
+      if (event === "SIGTERM") handlers.push(handler);
+      return realOn(event as NodeJS.Signals, handler);
+    }) as never);
+    const started = Date.now();
+    const running = run([...LIGHT, "--execute", "--case", ID, "--out", join(scratch, "out-wait-signal"), "--survivor-wait-ms", "60000"], {
+      bin: fakeBin("wait-signal", answering),
+      setup: () => {
+        let calls = 0;
+        vi.doMock("../path-holders.js", async (importOriginal) => ({
+          ...(await importOriginal<typeof import("../path-holders.js")>()),
+          holdersOf: () => {
+            if (++calls === 2) writeFileSync(marker, "");
+            return { status: "found", holders: [{ pid: 41, command: "helper", cwd: true, pgid: 1 }] };
+          },
+        }));
+      },
+    });
+    for (let waited = 0; !existsSync(marker) && waited < 400; waited++) await new Promise((done) => setTimeout(done, 50));
+    expect(existsSync(marker)).toBe(true);
+    handlers[0]!();
+    const r = await running;
+    expect(r.code).toBe(1);
+    expect(Date.now() - started).toBeLessThan(40_000);
+    const dir = /still hold (\S+) after its case ended/.exec(r.err)?.[1];
+    expect(dir).toBeDefined();
+    expect(existsSync(dir!)).toBe(false);
   });
 
   it("says a case's survivor check did not run when lsof gave no answer, once at the end, and does not fail the run for it", async () => {

@@ -134,6 +134,7 @@ const SURVIVOR_POLL_MS = 250;
 
 /** Set by a forwarded SIGINT/SIGTERM/SIGHUP: the current case ends and no further case starts. */
 let stopRequested = false;
+const STOP_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
 /** Run the reviewer as the leader of its own process group; the group is ended on timeout, on a forwarded signal, and after the leader exits. */
 function runReviewer(args: string[], cwd: string, timeoutMs: number, glabConfigDir: string, ghConfigDir: string): Promise<{ stdout: string; stderr: string; status: number | null; timedOut: boolean; pgid: number | undefined }> {
@@ -145,7 +146,7 @@ function runReviewer(args: string[], cwd: string, timeoutMs: number, glabConfigD
     const end = (signal: NodeJS.Signals): Promise<unknown> => (child.pid ? signalOwnedGroup(child.pid, signal).catch(() => undefined) : Promise.resolve());
     const timer = setTimeout(() => { timedOut = true; end("SIGTERM"); setTimeout(() => end("SIGKILL"), 10_000).unref(); }, timeoutMs);
     const forward = (signal: NodeJS.Signals) => (): void => { stopRequested = true; end(signal); setTimeout(() => end("SIGKILL"), 10_000).unref(); };
-    const handlers = (["SIGINT", "SIGTERM", "SIGHUP"] as const).map((s) => [s, forward(s)] as const);
+    const handlers = STOP_SIGNALS.map((s) => [s, forward(s)] as const);
     for (const [s, h] of handlers) process.on(s, h);
     const waitForGroup = async (): Promise<void> => {
       if (!child.pid) return;
@@ -197,6 +198,10 @@ async function execute(c: ReplayCase, work: string, out: string, timeoutMs: numb
   mkdirSync(underTest);
   for (const [file, text] of Object.entries(profiles)) writeFileSync(join(underTest, file), text);
   let added = false, reviewerPgid: number | undefined;
+  // Held for the whole case, the survivor wait and the cleanup included (GitLab#2893): runReviewer's own handlers end with the reviewer, and a signal after that
+  // would otherwise end the process before the worktree and the directory are removed. It only records the request; the wait ends early and the run stops after this case.
+  const stop = (): void => { stopRequested = true; };
+  for (const s of STOP_SIGNALS) process.on(s, stop);
   try {
     for (const sha of [c.base, c.head]) git(["cat-file", "-e", `${sha}^{commit}`], ROOT);
     const fixed = { GIT_AUTHOR_NAME: "review-replay", GIT_AUTHOR_EMAIL: "review-replay@example.invalid", GIT_AUTHOR_DATE: "2026-01-01T00:00:00Z", GIT_COMMITTER_NAME: "review-replay", GIT_COMMITTER_EMAIL: "review-replay@example.invalid", GIT_COMMITTER_DATE: "2026-01-01T00:00:00Z" };
@@ -223,6 +228,7 @@ async function execute(c: ReplayCase, work: string, out: string, timeoutMs: numb
     await noteSurvivors(dir, reviewerPgid);
     if (added) { try { git(["worktree", "remove", "--force", checkout], ROOT); } catch (e) { console.error(`could not remove worktree ${checkout}: ${String(e)}`); } }
     removeTree(dir);
+    for (const s of STOP_SIGNALS) process.off(s, stop);
   }
 }
 
@@ -242,9 +248,16 @@ const survivorChecksNotRun: string[] = [];
 /** Holder lines carry a pid and a command NAME only, never a command line (`ps` output can carry a token on an unrelated process). */
 async function noteSurvivors(dir: string, reviewerPgid: number | undefined): Promise<void> {
   let found = holdersOf(dir, lsofEnv());
-  for (const deadline = Date.now() + SURVIVOR_WAIT_MS; found.status === "found" && Date.now() < deadline;) {
+  // The last answer that named holders: a later "unavailable" read (a timeout under load) must not erase what an earlier read saw, so the check is never weaker than one read.
+  let seen = found.status === "found" ? found : undefined;
+  for (const deadline = Date.now() + SURVIVOR_WAIT_MS; (found.status === "found" || (found.status === "unavailable" && seen)) && !stopRequested && Date.now() < deadline;) {
     await new Promise((done) => setTimeout(done, SURVIVOR_POLL_MS));
     found = holdersOf(dir, lsofEnv());
+    if (found.status === "found") seen = found;
+  }
+  if (found.status === "unavailable" && seen) {
+    console.error(`survivor check: the last re-read of ${dir} gave no answer (${found.reason}); the holders an earlier read named are reported`);
+    found = seen;
   }
   if (found.status === "unavailable") {
     survivorChecksNotRun.push(found.reason);
