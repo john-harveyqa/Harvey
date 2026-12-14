@@ -328,5 +328,7 @@ recordMeasured("genai-admission-census", rows.length, "pinned corpus repos censu
 const allZeroError = allZeroAdmissionError(totals.admitted, totals.commits, rows.length);
 if (allZeroError) {
   console.error(`ERROR: ${allZeroError} Refusing to exit 0.`);
-  process.exitCode = 1;
+  // Exit 3, not 1: heavy:genai-census plants a history with no admission and expects exactly this status
+  // (ci/gitlab/run-genai-census.sh), so a crash, which exits 1, cannot satisfy that control (GitLab #2879).
+  process.exitCode = 3;
 }
