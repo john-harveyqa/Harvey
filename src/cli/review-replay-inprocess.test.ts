@@ -380,7 +380,8 @@ describe("review-replay --execute in-process, through a fake reviewer (GitLab#28
         },
       }));
     };
-    const lost = await run([...LIGHT, "--execute", "--case", ID, "--out", join(scratch, "out-lost"), "--survivor-wait-ms", "600"], { bin, setup: answers(["found", "found", "unavailable"]) });
+    // The loop always makes one re-read after a first 'found' (the deadline is checked before the sleep, not before the read), so 'unavailable' from the second read on needs no later read to land inside the bound.
+    const lost = await run([...LIGHT, "--execute", "--case", ID, "--out", join(scratch, "out-lost"), "--survivor-wait-ms", "600"], { bin, setup: answers(["found", "unavailable"]) });
     expect(lost.code).toBe(1);
     expect(lost.err).toContain("pid 31 (helper, working directory) still hold");
     expect(lost.err).toContain("gave no answer (lsof did not run: ETIMEDOUT)");
