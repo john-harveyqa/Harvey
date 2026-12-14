@@ -44,7 +44,7 @@ import { relativizeScanScope } from "./scan-scope.js";
 import { scannerChildEnv } from "./scanner-root.js";
 import { downgradesAsNonShipping, frameworkNotEstablished, isNonShippingPath, shippingDespitePath, type RouteTreeFramework } from "./shipping-path.js";
 import { SourceBindings } from "./source-bindings.js";
-import { connectToHostDetectors, FREE_SCAN_CREDENTIAL_TESTING, vendorVerifiedDetectors } from "./trufflehog-verification-policy.js";
+import { connectToHostDetectors, freeScanCredentialTesting, vendorVerifiedDetectors } from "./trufflehog-verification-policy.js";
 
 const GITLEAKS_CONFIG = new URL("./rules/gitleaks-supabase.toml", import.meta.url).pathname;
 // Rules whose match alone is ~100%-precision (no live verification needed): the decoded
@@ -634,7 +634,29 @@ interface GitleaksSuppression {
   file: string;
   line?: number;
   rule: string;
-  reason: "public-key" | "sample-path";
+  reason: "public-key" | "sample-path" | "loopback-host" | "short-secret";
+}
+
+// Defect review 108-R1-1 (GitLab #2909): a free-scan found-not-tested hit is held to the policy main already applies to
+// the same connection strings, in this one place. The gitleaks connection-URI rules (harvey-db-uri-credentials and
+// harvey-uri-credentials in src/scan/rules/gitleaks-supabase.toml) leave out a loopback host and a password under 6
+// characters, and a sample/template path is counted here (SAMPLE_PATH_RE) rather than graded. Such a hit is counted in
+// SEC-GL-ALLOW-00 with the same reasons, never dropped unseen. TruffleHog's Raw is read only for the two booleans and
+// is neither printed nor stored; a Raw that is not a scheme://user:password@host URL keeps the row as it is.
+const URI_USERINFO_RE = /^[a-z][a-z0-9+.-]*:\/\/[^:@/\s]*:([^@/\s]*)@([^:/?#,\s]+)/i;
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1"]);
+const URI_MIN_SECRET_LENGTH = 6;
+
+export function untestedSuppression(r: TruffleHogResult): GitleaksSuppression | undefined {
+  const at = r.SourceMetadata?.Data?.Filesystem ?? r.SourceMetadata?.Data?.Git;
+  if (!at?.file) return undefined;
+  const rule = `TruffleHog ${connectToHostDetectors().find((name) => name === r.DetectorName) ?? "connection-credential"}, not tested`;
+  if (SAMPLE_PATH_RE.test(at.file)) return { file: at.file, line: at.line, rule, reason: "sample-path" };
+  const uri = URI_USERINFO_RE.exec(r.Raw ?? "");
+  if (!uri) return undefined;
+  if (LOOPBACK_HOSTS.has(uri[2]!.toLowerCase())) return { file: at.file, line: at.line, rule, reason: "loopback-host" };
+  if (uri[1]!.length < URI_MIN_SECRET_LENGTH) return { file: at.file, line: at.line, rule, reason: "short-secret" };
+  return undefined;
 }
 
 export function gitleaksSuppression(r: GitleaksResult): GitleaksSuppression | undefined {
@@ -654,6 +676,8 @@ export function gitleaksAllowlistDisclosure(suppressed: GitleaksSuppression[]): 
   if (suppressed.length === 0) return undefined;
   const sample = suppressed.filter((s) => s.reason === "sample-path");
   const publicKeys = suppressed.filter((s) => s.reason === "public-key");
+  const loopback = suppressed.filter((s) => s.reason === "loopback-host");
+  const shortSecret = suppressed.filter((s) => s.reason === "short-secret");
   // gitleaks reports File as an absolute path under the mkdtemp scan-scope copy. Every other
   // finding's path reaches the report target-relative (relativizeScanScope, #285) because the
   // path lives in `location`, which the CLI seams relativize — this row puts paths in `evidence`,
@@ -668,6 +692,12 @@ export function gitleaksAllowlistDisclosure(suppressed: GitleaksSuppression[]): 
       : "",
     publicKeys.length > 0
       ? `${publicKeys.length} match(es) were recognized as public-by-design credentials (Stripe publishable key, or a Supabase JWT whose decoded role claim is "anon") and not graded: ${where(publicKeys)}.`
+      : "",
+    loopback.length > 0
+      ? `${loopback.length} connection credential(s) found and not tested name a local-only host (localhost or 127.0.0.1), which Harvey's connection-URI rules treat as local-development defaults, and were not graded: ${where(loopback)}.`
+      : "",
+    shortSecret.length > 0
+      ? `${shortSecret.length} connection credential(s) found and not tested carry a password shorter than ${URI_MIN_SECRET_LENGTH} characters, which Harvey's connection-URI rules treat as a placeholder fragment, and were not graded: ${where(shortSecret)}.`
       : "",
   ].filter(Boolean);
   return {
@@ -934,6 +964,7 @@ export function truffleHogUnavailableFinding(reason: string): Finding {
 // recovers nothing, and `gitleaks detect --no-git` never walks history at all.
 // GitLab #2909: the free scan's sweep is narrower in what it tests and wider in what it reports, and says both.
 export function secretScanScopeFinding(tier: SecretVerificationTier): Finding {
+  const testing = freeScanCredentialTesting();
   return {
     id: "SEC-SCOPE-00",
     title: tier === "paid"
@@ -947,7 +978,7 @@ export function secretScanScopeFinding(tier: SecretVerificationTier): Finding {
     status: "Open",
     evidence: tier === "paid"
       ? "TruffleHog runs with --only-verified on all three passes (source tree, git history, built bundle): a credential it detects but cannot verify against the live provider is not reported. gitleaks runs alongside with --no-git, so its pattern pass covers the WORKING TREE only and never walks git history."
-      : `TruffleHog runs on all three passes (source tree, git history, built bundle) in two runs. Credentials it tests against the service that issued them run with --only-verified: one it detects but cannot verify is not reported. Credentials whose test would connect to a host named in your code (${FREE_SCAN_CREDENTIAL_TESTING.reportedFoundNotTested.map((group) => group.label).join("; ")}) run with --no-verification, because ${UNTESTED_REASON}: each one found is reported as "found, not tested". Detectors a TruffleHog release newer than the reviewed list adds are not run. gitleaks runs alongside with --no-git, so its pattern pass covers the WORKING TREE only and never walks git history.`,
+      : `TruffleHog runs on all three passes (source tree, git history, built bundle) in two runs. Credentials it tests against the service that issued them run with --only-verified: one it detects but cannot verify is not reported. Credentials whose test would connect to a host named in your code (${testing.reportedFoundNotTested.map((group) => group.label).join("; ")}) run with --no-verification, because ${UNTESTED_REASON}: each one found is reported as "found, not tested", except one on a local-only host (localhost or 127.0.0.1), with a password under 6 characters, or in a sample/template file, which is counted in SEC-GL-ALLOW-00 instead, as the gitleaks connection-URI rules treat it. Between them the two runs cover every detector TruffleHog ${testing.trufflehogVersion} runs by default; a detector a newer TruffleHog release adds is not run until it is reviewed. gitleaks runs alongside with --no-git, so its pattern pass covers the WORKING TREE only and never walks git history.`,
     impact:
       "A credential that exists only in git history AND cannot be verified — already rotated or expired, an internal/custom provider TruffleHog has no verifier for, or any provider unreachable from the scanning host — falls between the two tools and is not covered. Working-tree secrets are covered by both tools; this gap is specific to history.",
     fix: "To close it for this engagement, run `trufflehog git --results=unverified --json file://<repo>` against the client repository from a host with outbound network access and triage the unverified hits by hand.",
@@ -1145,6 +1176,14 @@ export function scanSecrets(
       if (s) suppressed.push(s);
     }
   };
+  // A found-not-tested hit of a shape main does not grade is counted with the gitleaks drops; one gitleaks already
+  // counted on the same line for the same reason is the same string, so it is not counted twice.
+  const holdBackUntested = (results: TruffleHogResult[]): TruffleHogResult[] => results.filter((r) => {
+    const s = untestedSuppression(r);
+    if (s === undefined) return true;
+    if (!suppressed.some((other) => other.reason === s.reason && hitKey(other.file, other.line) === hitKey(s.file, s.line))) suppressed.push(s);
+    return false;
+  });
 
   // Found-not-tested source hits wait for the source gitleaks pass, which reports a connection-URI line once.
   let untestedSource: TruffleHogResult[] = [];
@@ -1175,7 +1214,7 @@ export function scanSecrets(
       const ghScan = runTruffleHogPasses(historyDir, "git", tier);
       if (ghScan.failure) truffleHogFailure = ghScan.failure;
       findings.push(...parseTruffleHogFindings(ghScan.verified, "git-history"));
-      findings.push(...parseUntestedTruffleHogFindings(ghScan.untested, "git-history"));
+      findings.push(...parseUntestedTruffleHogFindings(holdBackUntested(ghScan.untested), "git-history"));
     }
   }
 
@@ -1185,7 +1224,7 @@ export function scanSecrets(
     collectSuppressions(glScan.results);
     findings.push(...parseGitleaksFindings(glScan.results, "source", sourceDir, options.routeTrees, untestedHitLines(untestedSource)));
   }
-  findings.push(...parseUntestedTruffleHogFindings(untestedSource, "source", glScan.failure ? undefined : reportedUriCredentialLines(glScan.results), options.routeTrees));
+  findings.push(...parseUntestedTruffleHogFindings(holdBackUntested(untestedSource), "source", glScan.failure ? undefined : reportedUriCredentialLines(glScan.results), options.routeTrees));
 
   if (bundleDir) {
     let untestedBundle: TruffleHogResult[] = [];
@@ -1205,7 +1244,7 @@ export function scanSecrets(
         bundleUriLines = reportedUriCredentialLines(bundleGl.results);
       }
     }
-    findings.push(...parseUntestedTruffleHogFindings(untestedBundle, "bundle", bundleUriLines));
+    findings.push(...parseUntestedTruffleHogFindings(holdBackUntested(untestedBundle), "bundle", bundleUriLines));
   }
 
   const allowlistRow = gitleaksAllowlistDisclosure(suppressed);

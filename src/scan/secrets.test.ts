@@ -62,7 +62,7 @@ import {
 } from "./secrets.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
 import { buildQuickScanReport } from "../quick-scan.js";
-import { connectToHostDetectors, FREE_SCAN_CREDENTIAL_TESTING } from "./trufflehog-verification-policy.js";
+import { connectToHostDetectors, freeScanCredentialTesting } from "./trufflehog-verification-policy.js";
 import { routeTreeFramework } from "./route-tree-evidence.js";
 
 // Real `gitleaks 8.30.1` output against Harvey's OWN custom ruleset, captured from a planted-secret
@@ -423,7 +423,7 @@ describe("secretScanScopeFinding (#1078)", () => {
     expect(f.evidence).toContain("does not contact hosts named in your code");
     expect(f.evidence).not.toContain("--only-verified on all three passes");
     expect(f.evidence).toContain("--no-git");
-    for (const group of FREE_SCAN_CREDENTIAL_TESTING.reportedFoundNotTested) expect(f.evidence).toContain(group.label);
+    for (const group of freeScanCredentialTesting().reportedFoundNotTested) expect(f.evidence).toContain(group.label);
   });
 });
 
@@ -440,16 +440,18 @@ describe("free-scan credential testing (GitLab #2909)", () => {
     Raw: "SENTINEL-RAW-VALUE",
     SourceMetadata: { Data: { Filesystem: { file, line: URI_LINE } } },
   });
-  const withTree = (run: (dir: string, file: string) => void): void => {
+  // `hits` replaces the one Postgres hit the untested run reports; it gets the tree's directory and its server/db.js.
+  const withTree = (run: (dir: string, file: string) => void, hits?: (dir: string, file: string) => TruffleHogResult[]): void => {
     const dir = mkdtempSync(join(tmpdir(), "harvey-secrets-untested-"));
     const file = join(dir, "server", "db.js");
     mkdirSync(join(dir, "server"));
     writeFileSync(file, ["const { Pool } = require(\"pg\");", "", "const url = process.env.DB_URL;", ""].join("\n"));
+    const reported = hits?.(dir, file) ?? [postgresHit(file)];
     const moduleFake = vi.mocked(spawnSync).getMockImplementation()!;
     vi.mocked(spawnSync).mockClear();
     vi.mocked(spawnSync).mockImplementation(((bin: string, args: string[], opts?: unknown) => {
       if (bin !== "trufflehog") return moduleFake(bin, args, opts as never);
-      const stdout = args.includes("--no-verification") ? `${JSON.stringify(postgresHit(file))}\n` : "";
+      const stdout = args.includes("--no-verification") ? reported.map((r) => `${JSON.stringify(r)}\n`).join("") : "";
       return { status: 0, signal: null, stdout, stderr: "", pid: 1, output: [] };
     }) as never);
     try {
@@ -509,6 +511,47 @@ describe("free-scan credential testing (GitLab #2909)", () => {
     withTree((dir) => {
       expect(scanSecrets(dir, dir, undefined, { verificationTier: "paid" }).some((f) => f.id.startsWith("SEC-TH-UNTESTED-"))).toBe(false);
     });
+  });
+
+  // Defect review 108-R1-1: the shapes main's gitleaks connection-URI rules do not grade are counted in SEC-GL-ALLOW-00,
+  // not graded as found-not-tested rows. Every URL is assembled from parts so no credential-shaped literal is committed.
+  const url = (scheme: string, user: string, password: string, host: string): string => [scheme, "://", user, ":", password, "@", host].join("");
+  const shaped = (file: string, detector: string, raw: string): TruffleHogResult => ({ ...postgresHit(file), DetectorName: detector, Raw: raw });
+  it.each([
+    ["a loopback MongoDB host", "MongoDB", url("mongodb", "root", "root" + "password", "localhost:27017/app"), "local-only host"],
+    ["a loopback URL login", "URI", url("http", "admin", "admin" + "secret", "127.0.0.1:8080"), "local-only host"],
+    ["a password under 6 characters", "Postgres", url("postgres", "user", "pa" + "ss", "db:5432/app"), "shorter than 6 characters"],
+  ])("free: %s is counted in SEC-GL-ALLOW-00, not graded", (_shape, detector, raw, sentence) => {
+    withTree((dir) => {
+      const findings = scanSecrets(dir, dir);
+      expect(findings.filter((f) => f.id.startsWith("SEC-TH-UNTESTED-"))).toEqual([]);
+      const allow = findings.find((f) => f.id === "SEC-GL-ALLOW-00");
+      expect(allow?.evidence).toContain(sentence);
+      expect(allow?.evidence).toContain(`db.js:${URI_LINE} (TruffleHog ${detector}, not tested)`);
+      expect(JSON.stringify(findings)).not.toContain(raw);
+    }, (_dir, file) => [shaped(file, detector, raw)]);
+  });
+
+  it("free: a hit in a sample/template file is counted in SEC-GL-ALLOW-00, not graded", () => {
+    withTree((dir) => {
+      const findings = scanSecrets(dir, dir);
+      expect(findings.filter((f) => f.id.startsWith("SEC-TH-UNTESTED-"))).toEqual([]);
+      expect(findings.find((f) => f.id === "SEC-GL-ALLOW-00")?.evidence).toContain(`database.env.template:${URI_LINE} (TruffleHog Postgres, not tested)`);
+    }, (dir) => [shaped(join(dir, "config", "database.env.template"), "Postgres", url("postgres", "app", "long" + "enough" + "value", "db.example.test:5432/app"))]);
+  });
+
+  it("free: a remote host with a 6-character password, outside a template file, stays a graded found-not-tested row", () => {
+    withTree((dir) => {
+      const findings = scanSecrets(dir, dir);
+      expect(findings.find((f) => f.id === "SEC-TH-UNTESTED-source-1")).toMatchObject({ severity: "High", taxonomy: "Committed credential" });
+      expect(findings.some((f) => f.id === "SEC-GL-ALLOW-00")).toBe(false);
+    }, (_dir, file) => [shaped(file, "Postgres", url("postgres", "app", "six" + "chr", "db.example.test:5432/app"))]);
+  });
+
+  it("free: a match that is not a user:password@host URL keeps its row (fail-safe)", () => {
+    withTree((dir) => {
+      expect(scanSecrets(dir, dir).find((f) => f.id === "SEC-TH-UNTESTED-source-1")).toMatchObject({ severity: "High" });
+    }, (_dir, file) => [shaped(file, "JDBC", ["jdbc:postgresql", "://localhost:5432/app?user=app&password=", "x"].join(""))]);
   });
 });
 

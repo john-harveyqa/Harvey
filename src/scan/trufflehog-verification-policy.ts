@@ -24,6 +24,13 @@
 // ones below, so a detector that a newer TruffleHog adds is not run in the free scan at all until this file
 // classifies it; src/scan/trufflehog-verification-policy.test.ts pins the SHA-256 of the list this classification
 // was reviewed against, and fails when the generated list changes until each added detector is read and classified.
+// The same test holds the two free runs to the detectors the pinned binary itself reports on a probe corpus, so a
+// default detector the generated list misses fails there too (security review 108-S1-1: AWS was missed once).
+// AWS and AWSSessionKey verify against the fixed https://sts.amazonaws.com (pkg/detectors/aws/access_keys,
+// session_keys), so they stay verified.
+//
+// The values below are plain literals: the environment census evaluates a module's top-level initializers, and
+// accepts data, not calls such as Object.freeze.
 
 import { TRUFFLEHOG_DETECTOR_LIST } from "./trufflehog-detectors.js";
 
@@ -34,7 +41,7 @@ interface ConnectToHostDetector {
   reason: string;
 }
 
-export const CONNECT_TO_HOST_DETECTORS: Readonly<Record<string, ConnectToHostDetector>> = Object.freeze({
+export const CONNECT_TO_HOST_DETECTORS: Readonly<Record<string, Readonly<ConnectToHostDetector>>> = {
   Postgres: { kind: "database", reason: "pkg/detectors/postgres opens a PostgreSQL session (lib/pq sql.Open) to the host in the connection string; loopback hosts are skipped, any other host is dialled." },
   MongoDB: { kind: "database", reason: "pkg/detectors/mongodb calls mongo.Connect with the parsed mongodb:// or mongodb+srv:// URL, so the driver logs in to the hosts it names." },
   SQLServer: { kind: "database", reason: "pkg/detectors/sqlserver dials the Server= host of the connection string over TCP and opens an mssql session." },
@@ -71,9 +78,9 @@ export const CONNECT_TO_HOST_DETECTORS: Readonly<Record<string, ConnectToHostDet
   Mite: { kind: "loose-vendor-pattern", reason: "pkg/detectors/mite: the URL pattern `[0-9a-z-]{1,}.mite.yo.lk` has unescaped dots, so the request can go to another host." },
   SauceLabs: { kind: "loose-vendor-pattern", reason: "pkg/detectors/saucelabs: the base URL pattern `...-[0-9].saucelabs\\.com` has an unescaped dot, so the request can go to another host." },
   RingCentral: { kind: "loose-vendor-pattern", reason: "pkg/detectors/ringcentral sends the https://www.<x>.com URL found as the OAuth redirect_uri with a client that follows redirects, so the vendor's answer can send the request on to that host." },
-});
+};
 
-const KIND_LABELS: Readonly<Record<UntestedKind, string>> = Object.freeze({
+const KIND_LABELS: Readonly<Record<UntestedKind, string>> = {
   "database": "database connection strings and logins",
   "message-queue": "message-queue (AMQP) logins",
   "file-transfer": "FTP logins",
@@ -82,7 +89,7 @@ const KIND_LABELS: Readonly<Record<UntestedKind, string>> = Object.freeze({
   "self-hosted-service": "tokens for a server whose address your code names (self-hosted Atlassian, Vault, Portainer, Metabase, container registries)",
   "address-in-credential": "credentials whose test fetches an address written inside them (JSON Web Tokens, Google Cloud credential files)",
   "loose-vendor-pattern": "vendor keys whose address pattern also accepts a host outside the vendor's domain",
-});
+};
 
 /** The detectors the free scan runs only with --no-verification, sorted. */
 export function connectToHostDetectors(): string[] {
@@ -100,14 +107,24 @@ export function vendorVerifiedDetectors(): string[] {
  * argv is built from, so the description and the argv stay in step. The free scan's own scope row
  * (SEC-SCOPE-00, src/scan/secrets.ts) names the untested kinds from it too.
  */
-export const FREE_SCAN_CREDENTIAL_TESTING = Object.freeze({
-  trufflehogVersion: TRUFFLEHOG_DETECTOR_LIST.trufflehogVersion,
-  tested: "API keys and tokens, tested against the service that issued them",
-  testedDetectorCount: vendorVerifiedDetectors().length,
-  reportedFoundNotTested: Object.freeze((Object.keys(KIND_LABELS) as UntestedKind[]).map((kind) => Object.freeze({
-    kind,
-    label: KIND_LABELS[kind],
-    detectors: Object.freeze(connectToHostDetectors().filter((name) => CONNECT_TO_HOST_DETECTORS[name]!.kind === kind)),
-  }))),
-  paidEngagements: "test every credential found, including these, which means connecting to the host the code names",
-});
+export function freeScanCredentialTesting(): FreeScanCredentialTesting {
+  return {
+    trufflehogVersion: TRUFFLEHOG_DETECTOR_LIST.trufflehogVersion,
+    tested: "API keys and tokens, tested against the service that issued them",
+    testedDetectorCount: vendorVerifiedDetectors().length,
+    reportedFoundNotTested: (Object.keys(KIND_LABELS) as UntestedKind[]).map((kind) => ({
+      kind,
+      label: KIND_LABELS[kind],
+      detectors: connectToHostDetectors().filter((name) => CONNECT_TO_HOST_DETECTORS[name]!.kind === kind),
+    })),
+    paidEngagements: "test every credential found, including these, which means connecting to the host the code names",
+  };
+}
+
+interface FreeScanCredentialTesting {
+  readonly trufflehogVersion: string;
+  readonly tested: string;
+  readonly testedDetectorCount: number;
+  readonly reportedFoundNotTested: readonly { readonly kind: UntestedKind; readonly label: string; readonly detectors: readonly string[] }[];
+  readonly paidEngagements: string;
+}

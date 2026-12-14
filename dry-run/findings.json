@@ -1929,76 +1929,6 @@
     }
   },
   {
-    "id": "SEC-TH-UNTESTED-source-1",
-    "title": "Credential found, not tested: Postgres",
-    "severity": "High",
-    "confidence": "Confirmed",
-    "category": "Secret exposure",
-    "taxonomy": "Committed credential",
-    "location": "[source] lib/pg-ssl-disabled.js:7",
-    "status": "Open",
-    "evidence": "TruffleHog's Postgres detector found a credential here (value withheld). Found, not tested: the free scan does not contact hosts named in your code, so whether it still works is unknown; it is neither confirmed live nor confirmed dead.",
-    "impact": "A committed credential for a service your code connects to. Anyone with repository access can read it. This scan did not check whether it still works, so treat it as live until you have rotated it.",
-    "fix": "Rotate the credential, remove it from source (and from git history if it was committed), and load it from the environment at runtime. A paid audit tests credentials of this kind by connecting to the host your code names.",
-    "value": 4,
-    "ease": 3,
-    "safety": 4,
-    "mechanical": true,
-    "precisionTier": "high",
-    "cwe": [
-      "CWE-798: Use of Hard-coded Credentials"
-    ],
-    "owasp": [
-      "A07:2021 - Identification and Authentication Failures"
-    ],
-    "sourceSnippet": {
-      "startLine": 5,
-      "highlight": 7,
-      "lines": [
-        "// the connection (and the credentials in it) to a network attacker. harvey-pg-ssl-disabled.",
-        "export const pool = new Pool({",
-        "[withheld: this line carries a credential reported as its own finding]",
-        "  ssl: false,",
-        "});"
-      ]
-    }
-  },
-  {
-    "id": "SEC-TH-UNTESTED-source-2",
-    "title": "Credential found, not tested: Postgres",
-    "severity": "High",
-    "confidence": "Confirmed",
-    "category": "Secret exposure",
-    "taxonomy": "Committed credential",
-    "location": "[source] lib/pg-ssl-ok.js:6",
-    "status": "Open",
-    "evidence": "TruffleHog's Postgres detector found a credential here (value withheld). Found, not tested: the free scan does not contact hosts named in your code, so whether it still works is unknown; it is neither confirmed live nor confirmed dead.",
-    "impact": "A committed credential for a service your code connects to. Anyone with repository access can read it. This scan did not check whether it still works, so treat it as live until you have rotated it.",
-    "fix": "Rotate the credential, remove it from source (and from git history if it was committed), and load it from the environment at runtime. A paid audit tests credentials of this kind by connecting to the host your code names.",
-    "value": 4,
-    "ease": 3,
-    "safety": 4,
-    "mechanical": true,
-    "precisionTier": "high",
-    "cwe": [
-      "CWE-798: Use of Hard-coded Credentials"
-    ],
-    "owasp": [
-      "A07:2021 - Identification and Authentication Failures"
-    ],
-    "sourceSnippet": {
-      "startLine": 4,
-      "highlight": 6,
-      "lines": [
-        "// matches only `ssl: false`, so a verifying ssl object is cleared.",
-        "export const pool = new Pool({",
-        "[withheld: this line carries a credential reported as its own finding]",
-        "  ssl: { rejectUnauthorized: true },",
-        "});"
-      ]
-    }
-  },
-  {
     "id": "SEC-GL-ALLOW-00",
     "title": "Secret matches suppressed by allowlist (not graded)",
     "severity": "Info",
@@ -2007,7 +1937,7 @@
     "taxonomy": "Committed credential — suppressed by allowlist",
     "location": "(repo-wide)",
     "status": "Open",
-    "evidence": "4 match(es) were recognized as public-by-design credentials (Stripe publishable key, or a Supabase JWT whose decoded role claim is \"anon\") and not graded: .env.local:8 (jwt), src/lib/crossFileAnonKeyStore.ts:6 (jwt), src/lib/nocodeAnonClient.ts:7 (jwt), supabase/seed.sql:103 (jwt).",
+    "evidence": "4 match(es) were recognized as public-by-design credentials (Stripe publishable key, or a Supabase JWT whose decoded role claim is \"anon\") and not graded: .env.local:8 (jwt), src/lib/crossFileAnonKeyStore.ts:6 (jwt), src/lib/nocodeAnonClient.ts:7 (jwt), supabase/seed.sql:103 (jwt). 2 connection credential(s) found and not tested carry a password shorter than 6 characters, which Harvey's connection-URI rules treat as a placeholder fragment, and were not graded: lib/pg-ssl-disabled.js:7 (TruffleHog Postgres, not tested), lib/pg-ssl-ok.js:6 (TruffleHog Postgres, not tested).",
     "impact": "These matches were deliberately not graded. They are listed because a suppression that leaves no trace reads as a clean result: a real credential committed to a .template/.sample file is a known leak class, and only the sample-path category needs your confirmation.",
     "fix": "Confirm each sample/template match is an obviously-fake placeholder. If any is a real value, rotate it and replace it with a placeholder plus a rotate-me instruction.",
     "value": 1,
@@ -2023,7 +1953,7 @@
     "taxonomy": "Committed credential — scope of assessment",
     "location": "(repo-wide)",
     "status": "Open",
-    "evidence": "TruffleHog runs on all three passes (source tree, git history, built bundle) in two runs. Credentials it tests against the service that issued them run with --only-verified: one it detects but cannot verify is not reported. Credentials whose test would connect to a host named in your code (database connection strings and logins; message-queue (AMQP) logins; FTP logins; LDAP directory logins; web addresses that carry a username and password; tokens for a server whose address your code names (self-hosted Atlassian, Vault, Portainer, Metabase, container registries); credentials whose test fetches an address written inside them (JSON Web Tokens, Google Cloud credential files); vendor keys whose address pattern also accepts a host outside the vendor's domain) run with --no-verification, because the free scan does not contact hosts named in your code: each one found is reported as \"found, not tested\". Detectors a TruffleHog release newer than the reviewed list adds are not run. gitleaks runs alongside with --no-git, so its pattern pass covers the WORKING TREE only and never walks git history.",
+    "evidence": "TruffleHog runs on all three passes (source tree, git history, built bundle) in two runs. Credentials it tests against the service that issued them run with --only-verified: one it detects but cannot verify is not reported. Credentials whose test would connect to a host named in your code (database connection strings and logins; message-queue (AMQP) logins; FTP logins; LDAP directory logins; web addresses that carry a username and password; tokens for a server whose address your code names (self-hosted Atlassian, Vault, Portainer, Metabase, container registries); credentials whose test fetches an address written inside them (JSON Web Tokens, Google Cloud credential files); vendor keys whose address pattern also accepts a host outside the vendor's domain) run with --no-verification, because the free scan does not contact hosts named in your code: each one found is reported as \"found, not tested\", except one on a local-only host (localhost or 127.0.0.1), with a password under 6 characters, or in a sample/template file, which is counted in SEC-GL-ALLOW-00 instead, as the gitleaks connection-URI rules treat it. Between them the two runs cover every detector TruffleHog 3.97.0 runs by default; a detector a newer TruffleHog release adds is not run until it is reviewed. gitleaks runs alongside with --no-git, so its pattern pass covers the WORKING TREE only and never walks git history.",
     "impact": "A credential that exists only in git history AND cannot be verified — already rotated or expired, an internal/custom provider TruffleHog has no verifier for, or any provider unreachable from the scanning host — falls between the two tools and is not covered. Working-tree secrets are covered by both tools; this gap is specific to history.",
     "fix": "To close it for this engagement, run `trufflehog git --results=unverified --json file://<repo>` against the client repository from a host with outbound network access and triage the unverified hits by hand.",
     "value": 1,
@@ -67048,7 +66978,7 @@
       "lines": [
         "// the connection (and the credentials in it) to a network attacker. harvey-pg-ssl-disabled.",
         "export const pool = new Pool({",
-        "[withheld: this line carries a credential reported as its own finding]",
+        "  connectionString: \"postgres://[REDACTED]@aws-0-us-east-1.pooler.supabase.com:6543/postgres\",",
         "  ssl: false,",
         "});"
       ]
