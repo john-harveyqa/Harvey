@@ -10,7 +10,7 @@ import { storedObjectsGit } from "./client-git.js";
 import { readNamesSafe } from "./fs-walk.js";
 import { isFocusedLocalVerificationPath } from "./local-verify.js";
 import { foldPath } from "./path-fold.js";
-import { importClosure, launchConfigChain, parseTreeListing, parseUnifiedDiff, policyPaths, readBlobs, reviewAnswer, reviewBinding, riskTier, securityAllowlistRows, securityDecidingPaths, securityRedactionInputs, securityGuardPaths, securityScope, tierInputs, underLink, type Binding, type FileDiff, type Git, type TierSource, type TreeReader } from "./review-scope.js";
+import { importClosure, launchConfigChain, parseTreeListing, parseUnifiedDiff, policyPaths, readBlobs, reviewAnswer, reviewBinding, riskTier, securityDecidingPaths, securityRedactionInputs, securityGuardPaths, securityScope, tierInputs, underLink, type Binding, type FileDiff, type Git, type TierSource, type TreeReader } from "./review-scope.js";
 
 // GitLab #1920: the security pass's trigger, and the review profiles that depend on it.
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -4390,17 +4390,19 @@ describe("the redaction rules read code, not data (GitLab #2846)", () => {
   });
 
   // GitLab #2858: a row added to a list a guard reads to let something through carries no text a content rule matches.
-  it.each([...securityAllowlistRows().keys()])("sends a change to the reviewed allowlist %s to the security pass at High, whatever the row says", (path) => {
+  const ALLOWLISTS = ["src/evidence-source-text-rows.json", "src/client-child-env.test.ts", "src/python-child.test.ts"];
+  it.each(ALLOWLISTS)("sends a change to the reviewed allowlist %s to the security pass at High, whatever the row says", (path) => {
     for (const diff of [diffOf(path, '+  "src/new-route.ts": [["sink#x", "a neutral reason"]],'), diffOf(path, '-  "src/old-route.ts": [["sink#x", "a neutral reason"]],'), renameOf("src/elsewhere.json", path)]) {
       expect(tierWith(INPUTS, diff)).toMatchObject({ tier: "high", reviews: ["defect", "security", "acceptance"], operatorSignoff: "not-required" });
       expect(securityScope(parseUnifiedDiff(diff), INPUTS.spawnPolicyPaths, () => "{}\n", INPUTS).map((m) => m.reason)).toEqual([expect.stringContaining("a reviewed allowlist: ")]);
     }
+    expect(securityRedactionInputs().has(path), path).toBe(true);
     expect(existsSync(join(ROOT, path)), path).toBe(true);
   });
 
   // The other half of GitLab #2858: every tracked JSON file is either rated High by a rule or listed here with the reason
-  // none is needed, so a new data file that relaxes a guard cannot arrive unclassified. A file stays on the list only while it
-  // is tracked and rated below High, so a rule that later covers it fails here until the entry is dropped.
+  // it relaxes no redaction, spawn or launch guard. A new data file is therefore classified the day it lands, and an entry
+  // is dropped once its file is gone or a rule rates it High.
   const NOT_AN_ALLOWLIST: Record<string, string> = {
     "src/issue-reference-index.json": "the issue numbers the client-facing text resolver knows: a wrong row mis-cites an issue, no source text, spawn or launch is relaxed",
     "doctrine/queue.json": "the doctrine queue: its rows record proposals, and the baseline row that gates them is rated by its own rule",
