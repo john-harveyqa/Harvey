@@ -21,6 +21,7 @@ import {
   type CommandExecutionReceipt,
   type CommandTerminalState,
 } from "./producer-execution-receipt.js";
+import { signalOwnedGroup, waitForGroupGone } from "./process-group-signal.js";
 import { socketSafeTmpdir } from "./socket-safe-tmpdir.js";
 
 type ProbeExecOptions = NonNullable<Parameters<RunContext["exec"]>[2]>;
@@ -31,6 +32,8 @@ type ProbeExecOptions = NonNullable<Parameters<RunContext["exec"]>[2]>;
 export const MAX_OUTPUT_BYTES = 1024 * 1024;
 const KILL_GRACE_MS = 500;
 const STREAM_CLOSE_GRACE_MS = 500;
+// After a deadline the owned group is signalled again until the kernel says no member is left, for at most this long.
+const GROUP_REAP_BOUND_MS = 2_000;
 
 type OutputCompleteness = { stdout: "complete" | "truncated" | "unknown"; stderr: "complete" | "truncated" | "unknown" };
 
@@ -58,8 +61,13 @@ function executeChild(command: string, argv: string[], options: ProbeExecOptions
   }
   return new Promise((resolve, reject) => {
     const began = performance.now();
+    // GitLab#2604: a child run under a deadline leads its own process group, so the deadline can end every
+    // descendant it started (pnpm, then node, then anything node started) and not only the direct child.
+    // Without a deadline the child stays in the caller's group, as before.
+    const ownGroup = options.timeoutMs !== undefined;
     const child = spawn(command, argv, {
       stdio: ["ignore", "pipe", "pipe"],
+      detached: ownGroup,
       cwd: options.cwd,
       // Overlay per-project credentials without changing the parent or another invocation.
       ...(options.env ? { env: { ...process.env, ...options.env } } : {}),
@@ -75,13 +83,19 @@ function executeChild(command: string, argv: string[], options: ProbeExecOptions
     let escalation: NodeJS.Timeout | undefined;
     let streamDeadline: NodeJS.Timeout | undefined;
 
+    // Only the group this spawn created: its id is the child's pid, so no process of another run is signalled.
+    const signalChild = (signal: NodeJS.Signals) => {
+      if (!ownGroup || child.pid === undefined) { child.kill(signal); return; }
+      signalOwnedGroup(child.pid, signal).catch(() => { child.kill(signal); });
+    };
     const terminate = () => {
       if (escalation) return;
-      child.kill("SIGTERM");
+      signalChild("SIGTERM");
       // A handler may ignore SIGTERM or exit zero. Keep the interruption as the outcome and
       // wait for actual process termination; never finalize from the deadline callback alone.
       escalation = setTimeout(() => {
-        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+        // The leader may have left on SIGTERM while a descendant ignores it, so an owned group is killed regardless.
+        if (ownGroup || (child.exitCode === null && child.signalCode === null)) signalChild("SIGKILL");
         streamDeadline = setTimeout(() => {
           // Descendants can inherit these descriptors after the owned child exits. Closing our
           // read ends bounds cleanup without claiming that an incomplete stream was complete.
@@ -116,10 +130,15 @@ function executeChild(command: string, argv: string[], options: ProbeExecOptions
       });
     }
     child.on("error", (cause: NodeJS.ErrnoException) => { error = cause; });
-    child.once("close", (status, signal) => {
+    child.once("close", (status, signal) => { void settle(status, signal); });
+    const settle = async (status: number | null, signal: NodeJS.Signals | null) => {
       clearTimeout(deadline);
       clearTimeout(escalation);
       clearTimeout(streamDeadline);
+      // The leader's close can precede a descendant's exit: re-kill the group until none is left.
+      if (ownGroup && child.pid !== undefined && (timedOut || outputLimited)) {
+        await waitForGroupGone(child.pid, GROUP_REAP_BOUND_MS, "SIGKILL").catch(() => "timeout");
+      }
       if (outputLimited) {
         for (const name of ["stdout", "stderr"] as const) {
           if (completeness[name] === "complete") completeness[name] = "unknown";
@@ -138,7 +157,7 @@ function executeChild(command: string, argv: string[], options: ProbeExecOptions
             ? { error: Object.assign(new Error("command exceeded the output buffer limit"), { code: "ENOBUFS" }) }
             : error ? { error } : {}),
       });
-    });
+    };
     const timeoutMs = options.timeoutMs;
     if (timeoutMs !== undefined) {
       const checkDeadline = () => {
