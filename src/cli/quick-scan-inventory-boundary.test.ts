@@ -436,4 +436,44 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
     expect(m4.scope).toContain('this scan did not apply: "output", "reporters", "store", "threshold".');
     expect(existsSync(join(fixture, "outside-report"))).toBe(false);
   }, QUICK_SCAN_TEST_TIMEOUT_MS);
+
+  // GitLab #2618: a directory link to an outside folder holding a mode-000 entry ended the scan with EACCES from inside
+  // that folder (MEASURED on 93d96a209: exit 1, no output). It now finishes and M1-ALIAS-00 names each link, to the report.
+  it.skipIf(process.getuid?.() === 0)("finishes on a tree linking to an outside folder with an unreadable entry and names each link in the free report", async () => {
+    const parent = realpathSync(mkdtempSync(join(tmpdir(), "harvey-quick-links-out-")));
+    dirs.push(parent);
+    const body = (name: string) => `export function ${name}(a: number): number {\n  return a + 1;\n}\n`;
+    const put = (path: string, text: string) => {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, text);
+    };
+    const repo = join(parent, "app");
+    put(join(repo, "package.json"), JSON.stringify({ name: "x", version: "1.0.0" }));
+    put(join(repo, "src", "main.ts"), body("main"));
+    put(join(parent, "outside", "canary.ts"), body("canaryOutside"));
+    put(join(parent, "outside", "locked", "hidden.ts"), body("hiddenOutside"));
+    symlinkSync(join(parent, "outside"), join(repo, "src", "out"));
+    symlinkSync(join(parent, "outside", "canary.ts"), join(repo, "src", "out.ts"));
+    chmodSync(join(parent, "outside", "locked"), 0);
+    const jsonOut = join(parent, "quick.json");
+    const textOut = join(parent, "quick.txt");
+    const findingsOut = join(parent, "raw.json");
+    try {
+      await run([CLI, "--dir", repo, "--json", "--out", jsonOut, "--findings-out", findingsOut]);
+      await run([CLI, "--dir", repo, "--out", textOut]);
+    } finally {
+      chmodSync(join(parent, "outside", "locked"), 0o755);
+    }
+    const alias = (JSON.parse(readFileSync(findingsOut, "utf8")) as Finding[]).find((finding) => finding.id === "M1-ALIAS-00");
+    expect(alias?.evidence).toContain("src/out (Source alias src/out resolves outside the selected source tree");
+    expect(alias?.evidence).toContain("src/out.ts (Source alias src/out.ts resolves outside the selected source tree");
+    expect((JSON.parse(readFileSync(jsonOut, "utf8")) as { size: { files: number } }).size.files).toBe(1);
+    const text = readFileSync(textOut, "utf8");
+    expect(text).toContain("M1-ALIAS-00");
+    expect(text).toContain("src/out");
+    for (const out of [text, readFileSync(jsonOut, "utf8")]) {
+      expect(out).not.toContain(parent);
+      expect(out).not.toContain("canaryOutside");
+    }
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 });

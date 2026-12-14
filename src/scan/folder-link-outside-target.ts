@@ -9,7 +9,7 @@ import { realpathSync } from "node:fs";
 import { isAbsolute, relative, sep } from "node:path";
 import type { SafeDirEntry } from "../fs-walk.js";
 
-/** True for a folder link whose real path is outside `root`, or cannot be resolved (not provably inside is not read). */
+/** True for a folder link outside `root`; one that does not resolve counts as outside. */
 export function folderLinkLeavesTarget(root: string, entry: SafeDirEntry): boolean {
   if (!entry.isLink) return false;
   try {

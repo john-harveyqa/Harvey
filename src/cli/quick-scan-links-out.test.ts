@@ -2,22 +2,18 @@
 // quick-scan with `EACCES: permission denied, scandir '<target>/linkout/locked'` and no output (MEASURED on 93d96a209:
 // exit 1, at src/scan/codebase-size.ts, the first walk past the mechanical scan that descends a folder link). Two walks
 // do that, the size measure and the source loader; neither may list a folder whose real path is outside the target.
-// The seam rows run those two walks on each link shape; the CLI row runs the real scan to the rendered free report.
+// The seam rows run those two walks on each link shape; the real-CLI row, to the rendered free report, is in quick-scan-inventory-boundary.test.ts.
 // Failing direction: with the walks' check reverted the unreadable-entry rows throw EACCES and the readable-folder rows
 // count the outside files; nothing outside the target is opened for the check, only the link is resolved.
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { loadSources } from "../detectors/load-sources.js";
-import type { Finding } from "../findings.js";
 import { measureCodebaseSize } from "../scan/codebase-size.js";
-import { CLI, MECHANICAL_BINARIES_PRESENT, QUICK_SCAN_TEST_TIMEOUT_MS, createQuickScanTestHarness } from "./quick-scan-test-support.js";
 
-const { run, cleanup } = createQuickScanTestHarness();
 const cleanups: Array<() => void> = [];
-afterEach(async () => {
-  await cleanup();
+afterEach(() => {
   for (const undo of cleanups.splice(0)) undo();
 });
 
@@ -80,28 +76,4 @@ describe.skipIf(NOT_ROOT)("free-scan walks past a link out of the target (#2618)
     expect(loadSources(f.target).map((source) => source.path).sort()).toEqual(["lib/shared.ts", "src/inside/shared.ts", "src/main.ts"]);
     expect(measureCodebaseSize(f.target)).toMatchObject({ files: 3, loc: 9 });
   });
-
-  it.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan finishes on a tree linking to an outside folder with an unreadable entry and names each link in the free report", async () => {
-    const f = fixture();
-    symlinkSync(join(f.parent, "outside"), join(f.target, "src", "out"));
-    symlinkSync(join(f.parent, "outside", "canary-file.ts"), join(f.target, "src", "out.ts"));
-    const jsonOut = join(f.parent, "quick.json");
-    const textOut = join(f.parent, "quick.txt");
-    const findingsOut = join(f.parent, "raw.json");
-    await run([CLI, "--dir", f.target, "--json", "--out", jsonOut, "--findings-out", findingsOut]);
-    await run([CLI, "--dir", f.target, "--out", textOut]);
-    const alias = (JSON.parse(readFileSync(findingsOut, "utf8")) as Finding[]).find((finding) => finding.id === "M1-ALIAS-00");
-    expect(alias?.evidence).toContain("src/out (Source alias src/out resolves outside the selected source tree");
-    expect(alias?.evidence).toContain("src/out.ts (Source alias src/out.ts resolves outside the selected source tree");
-    const report = JSON.parse(readFileSync(jsonOut, "utf8")) as { size: { files: number }; scorecard: { dimensions: Array<{ module: string; scope: string }> } };
-    expect(report.size.files).toBe(2);
-    // The free report's own text names the links, with the row that explains them.
-    const text = readFileSync(textOut, "utf8");
-    expect(text).toContain("M1-ALIAS-00");
-    expect(text).toContain("src/out");
-    for (const out of [text, readFileSync(jsonOut, "utf8")]) {
-      expect(out).not.toContain(f.parent);
-      expect(out).not.toContain("canaryOutside");
-    }
-  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 });
