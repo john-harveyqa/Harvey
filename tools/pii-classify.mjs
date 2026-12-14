@@ -1290,7 +1290,7 @@ async function columnsFromPrismaSchema(schemaPath) {
 // client's file name cannot hold a line break, a control character or a token a reader would parse, a folder with a
 // trailing `/`, on stdout as `Not assessed: ...` and one `M10-SCHEMA-REFUSED: <name>` stderr line each. The rule is
 // readFileInside's (src/fs-walk.ts); GitLab #2921 unifies the copies of the inside-the-target predicate.
-const refusedLinks = new Set();
+const refusedLinks = new Map();
 
 function containmentRoot(own) {
   const given = flagPath("--root");
@@ -1306,12 +1306,15 @@ function realPathInside(root, path) {
   }
 }
 
-function refuse(root, path, folder = false) {
+// kind: "outside" (the real path leaves the tree) or "not-regular" (a FIFO, socket or device inside it).
+function refuse(root, path, folder = false, kind = "outside") {
   const rel = relative(resolve(root), resolve(path));
   const outside = rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel);
   const shown = (outside ? basename(path) : rel.split(sep).join("/")) + (folder ? "/" : "");
-  refusedLinks.add(encodedTargetPath(shown));
+  refusedLinks.set(encodedTargetPath(shown), kind);
 }
+
+const refusalKind = (error) => (/regular file/.test(error.message) ? "not-regular" : "outside");
 
 function readSchemaSql(target) {
   const st = statSafe(target);
@@ -1322,7 +1325,7 @@ function readSchemaSql(target) {
       return readFileInside(root, target);
     } catch (error) {
       if (!(error instanceof RefusedTargetFileError)) throw error;
-      refuse(root, target);
+      refuse(root, target, false, refusalKind(error));
       return "";
     }
   }
@@ -1353,7 +1356,7 @@ function readSchemaSql(target) {
         return readFileInside(root, join(target, f));
       } catch (error) {
         if (!(error instanceof RefusedTargetFileError)) throw error;
-        refuse(root, join(target, f));
+        refuse(root, join(target, f), false, refusalKind(error));
         return undefined;
       }
     })
@@ -1399,9 +1402,12 @@ async function classifyFromSchema() {
   const unknownType = results.flatMap((r) => r.unknownType);
   const all = [...columns, ...unknownType];
   if (refusedLinks.size) {
-    const named = [...refusedLinks].sort();
-    console.log(`Not assessed: ${named.length} schema path(s) not read, because their real path leaves the audited tree: ${named.join("; ")}.`);
-    for (const name of named) console.error(`${SCHEMA_REFUSED_PREFIX}${name}`);
+    const named = [...refusedLinks].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    const of = (kind) => named.filter(([, k]) => k === kind).map(([name]) => name);
+    if (of("outside").length) console.log(`Not assessed: ${of("outside").length} schema path(s) not read, because their real path leaves the audited tree: ${of("outside").join("; ")}.`);
+    if (of("not-regular").length) console.log(`Not assessed: ${of("not-regular").length} schema path(s) not opened, because they are not regular files (a FIFO, a socket or a device): ${of("not-regular").join("; ")}.`);
+    // One whole line each; the kind is a second token, absent for "outside" (the first form of the line).
+    for (const [name, kind] of named) console.error(`${SCHEMA_REFUSED_PREFIX}${name}${kind === "outside" ? "" : ` ${kind}`}`);
   }
   if (all.length === 0) {
     console.error(`No columns found via ${targets.map(encodedTargetPath).join(", ")} — check the path(s) (expects supabase/migrations/*.sql shape, a standalone schema.sql with CREATE TABLE, or a schema.prisma with model declarations).`);

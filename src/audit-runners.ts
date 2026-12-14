@@ -710,28 +710,45 @@ const m10CauseLine = (output: string): string | undefined => /^M10-CAUSE: ([A-Za
 const m10DataMapSources = (ctx: ExcerptContext, stderr: string): string[] =>
   [...stderr.matchAll(/^M10-DATAMAP-SOURCE: (.+)$/gm)].map((match) => recordedReason(ctx, match[1]!).slice(0, 1000));
 
-// GitLab #2919: the schema paths pii-classify refused because their real path leaves the audited tree, one
-// `M10-SCHEMA-REFUSED: <name>` stderr line each (the tool percent-encodes the name). Only whole lines the tool writes are
+// GitLab #2919: the schema paths pii-classify refused (their real path leaves the audited tree, or a FIFO/socket/device), one
+// `M10-SCHEMA-REFUSED: <name>[ not-regular]` stderr line each (the tool percent-encodes the name). Only whole lines the tool writes are
 // read, so no client text can add one.
-const m10RefusedPaths = (stderr: string): string[] => [...new Set([...stderr.matchAll(/^M10-SCHEMA-REFUSED: (\S+)$/gm)].map((match) => match[1]!))].sort();
+type M10Refusal = { name: string; kind: "outside" | "not-regular" };
+const m10RefusedPaths = (stderr: string): M10Refusal[] => {
+  const seen = new Map<string, M10Refusal>();
+  for (const match of stderr.matchAll(/^M10-SCHEMA-REFUSED: (\S+)(?: (not-regular))?$/gm)) seen.set(match[1]!, { name: match[1]!, kind: match[2] ? "not-regular" : "outside" });
+  return [...seen.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+};
 
-// The M10 reason and the M10-ALIAS-00 row for those paths: what the audit did not read, never what it found.
+// The M10 reason and the M10-ALIAS-00 row for those paths: what the audit did not read, never what it found. A path that
+// leaves the tree and a FIFO, socket or device inside it are worded apart (as M1-ALIAS-00 words a special file). At most ten
+// names of each kind are shown, then "and N more".
 const M10_REFUSED_SHOWN = 10;
 const m10RefusedText = (names: readonly string[]): string => `${names.slice(0, M10_REFUSED_SHOWN).join("; ")}${names.length > M10_REFUSED_SHOWN ? `; and ${names.length - M10_REFUSED_SHOWN} more` : ""}`;
-const m10RefusedReason = (names: readonly string[]): string =>
-  names.length === 0 ? "" : ` Not assessed: ${names.length} schema path${names.length === 1 ? "" : "s"} (${m10RefusedText(names)}) resolve${names.length === 1 ? "s" : ""} outside the audited tree, so pii-classify did not read ${names.length === 1 ? "it" : "them"} and the columns ${names.length === 1 ? "it" : "they"} declare ${names.length === 1 ? "is" : "are"} not classified (M10-ALIAS-00).`;
-const m10AliasFinding = (names: readonly string[]): Finding[] => names.length === 0 ? [] : [{
+const m10RefusedSentences = (refused: readonly M10Refusal[]): string[] => {
+  const sentences: string[] = [];
+  const outside = refused.filter((r) => r.kind === "outside").map((r) => r.name);
+  const special = refused.filter((r) => r.kind === "not-regular").map((r) => r.name);
+  const one = (names: readonly string[]): boolean => names.length === 1;
+  if (outside.length) sentences.push(`${outside.length} schema path${one(outside) ? "" : "s"} (${m10RefusedText(outside)}) ${one(outside) ? "resolves" : "resolve"} outside the audited tree, so pii-classify did not read ${one(outside) ? "it and the columns it declares are" : "them and the columns they declare are"} not classified`);
+  if (special.length) sentences.push(`${special.length} schema path${one(special) ? "" : "s"} (${m10RefusedText(special)}) ${one(special) ? "is not a regular file" : "are not regular files"} (a FIFO, a socket or a device), so pii-classify did not open ${one(special) ? "it and the columns it declares are" : "them and the columns they declare are"} not classified`);
+  return sentences;
+};
+const m10RefusedReason = (refused: readonly M10Refusal[]): string => refused.length === 0 ? "" : ` Not assessed: ${m10RefusedSentences(refused).join("; ")} (M10-ALIAS-00).`;
+const m10AliasFinding = (refused: readonly M10Refusal[]): Finding[] => refused.length === 0 ? [] : [{
   id: "M10-ALIAS-00",
-  title: names.length === 1 ? "1 schema path that leaves the audited tree not assessed" : `${names.length} schema paths that leave the audited tree not assessed`,
+  title: refused.every((r) => r.kind === "outside")
+    ? (refused.length === 1 ? "1 schema path that leaves the audited tree not assessed" : `${refused.length} schema paths that leave the audited tree not assessed`)
+    : `${refused.length} schema ${refused.length === 1 ? "path" : "paths"} that leave the audited tree or are not regular files not assessed`,
   severity: "Info",
   confidence: "N/A",
   category: "Coverage",
-  taxonomy: "Coverage — schema path outside the audited tree not assessed",
+  taxonomy: "Coverage — schema path outside the audited tree or not a regular file not assessed",
   location: "(repo-wide)",
   status: "Open",
-  evidence: `pii-classify holds every schema read to the audited tree and never follows a link whose real path leaves it. ${names.length === 1 ? "This path was" : "These paths were"} present but not read, so what ${names.length === 1 ? "it points" : "they point"} to is not in the data map: ${m10RefusedText(names)}. A name ending in / is a folder.`,
-  impact: "No column declared behind these links was classified, so an absence of M10 findings for those tables is not assessed, not clean.",
-  fix: "Bring the linked schema inside the repository (or audit it as a target of its own) and rerun the audit.",
+  evidence: `pii-classify holds every schema read to the audited tree: it never follows a link whose real path leaves it and never opens a file that is not a regular file (a FIFO, a socket, a device). Present but not read: ${m10RefusedSentences(refused).join("; ")}. A name ending in / is a folder.`,
+  impact: "No column declared behind these paths was classified, so an absence of M10 findings for those tables is not assessed, not clean.",
+  fix: "Bring the linked schema inside the repository (or audit it as a target of its own), replace a FIFO, socket or device with the schema file, and rerun the audit.",
   value: 1,
   ease: 4,
   safety: 5,
@@ -2235,7 +2252,7 @@ const SCHEMA_CANDIDATE_SUBPATHS = [
 
 // pii-classify exits 0 over a schema (or a database) with no columns to classify — the M10 twin of
 // #1065's zero-file scan, and the reason it is a NotAssessed rather than a clean "ran, 0 findings".
-const notClassified = (ctx: RunContext, output: string, columns: number | undefined, command: string, instance: { instance?: string }, refused: readonly string[] = []): NotAssessed => ({
+const notClassified = (ctx: RunContext, output: string, columns: number | undefined, command: string, instance: { instance?: string }, refused: readonly M10Refusal[] = []): NotAssessed => ({
   kind: "not-assessed",
   reason:
     (columns === 0

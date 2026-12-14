@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -4278,6 +4278,7 @@ describe("M10 schema reads are held to the audited tree (GitLab #2919)", () => {
     expect(m10.status).toBe("requires-live-run");
     expect(m10.reason).toContain(name);
     expect(m10.reason).toContain("M10-ALIAS-00");
+    expect(m10.reason).toContain(`(${name}) resolves outside the audited tree, so pii-classify did not read it and the columns it declares are not classified`);
     expect(result.findings.some((f) => f.id === "M10-ALIAS-00" && f.evidence.includes(name))).toBe(true);
     expect(html).toContain("M10-ALIAS-00");
     expect(html).toContain(name);
@@ -4297,6 +4298,35 @@ describe("M10 schema reads are held to the audited tree (GitLab #2919)", () => {
 
   it("refuses a candidate that is an absolute link", async () => {
     await withTree((tree, outside) => symlinkSync(join(outside, "migrations"), join(tree, "migrations")), refusedEverywhere("migrations/"));
+  });
+
+  it("words several paths that leave the tree in the plural", async () => {
+    await withTree((tree, outside) => {
+      mkdirSync(join(tree, MIGRATIONS), { recursive: true });
+      writeFileSync(join(tree, MIGRATIONS, "001.sql"), ddl("intreeusers", "email"));
+      symlinkSync(join(outside, "migrations", "001.sql"), join(tree, MIGRATIONS, "002.sql"));
+      symlinkSync(join(outside, "schema.sql"), join(tree, MIGRATIONS, "003.sql"));
+    }, (m10) => {
+      expect(m10.detail).toContain("examined 2 database columns");
+      expect(m10.reason).toContain("2 schema paths (supabase/migrations/002.sql; supabase/migrations/003.sql) resolve outside the audited tree, so pii-classify did not read them and the columns they declare are not classified (M10-ALIAS-00).");
+    });
+  });
+
+  // 118-R2-1: a FIFO inside the tree is not a link out of it; the row says what it is.
+  it("says a FIFO inside the tree is not a regular file, not that its path leaves the tree", async () => {
+    await withTree((tree) => {
+      mkdirSync(join(tree, MIGRATIONS), { recursive: true });
+      writeFileSync(join(tree, MIGRATIONS, "001.sql"), ddl("intreeusers", "email"));
+      expect(spawnSync("mkfifo", [join(tree, MIGRATIONS, "002.sql")]).status).toBe(0);
+    }, (m10, result, html) => {
+      expect(m10.detail).toContain("examined 2 database columns");
+      expect(m10.reason).toContain("1 schema path (supabase/migrations/002.sql) is not a regular file (a FIFO, a socket or a device), so pii-classify did not open it and the columns it declares are not classified (M10-ALIAS-00).");
+      expect(m10.reason).not.toContain("outside the audited tree");
+      const row = result.findings.find((f) => f.id === "M10-ALIAS-00");
+      expect(row?.evidence).toContain("is not a regular file (a FIFO, a socket or a device)");
+      expect(row?.evidence).not.toContain("resolves outside");
+      expect(html).toContain("is not a regular file (a FIFO, a socket or a device)");
+    });
   });
 
   it("refuses a discovered file under a folder link out", async () => {

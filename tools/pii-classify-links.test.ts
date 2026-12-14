@@ -130,6 +130,20 @@ describe("pii-classify --schema --root holds every read to the audited tree (Git
     expect(r.map.match(/sharedlinked/g)).toHaveLength(1);
   });
 
+  it("names a FIFO inside the tree as not a regular file, apart from a link out", () => {
+    const { base, root, outside } = tree();
+    mkdirSync(join(root, "migrations"));
+    writeFileSync(join(root, "migrations", "001.sql"), create("treeusers", "email text"));
+    expect(spawnSync("mkfifo", [join(root, "migrations", "002.sql")]).status).toBe(0);
+    symlinkSync(join(outside, "migrations", "001.sql"), join(root, "migrations", "003.sql"));
+    const r = run(base, join(root, "migrations"), root);
+    expect(r.status).toBe(0);
+    expect(r.stderr.split("\n").filter(Boolean)).toEqual(["M10-SCHEMA-REFUSED: migrations/002.sql not-regular", "M10-SCHEMA-REFUSED: migrations/003.sql"]);
+    expect(r.stdout).toContain("1 schema path(s) not opened, because they are not regular files (a FIFO, a socket or a device): migrations/002.sql.");
+    expect(r.stdout).toContain("1 schema path(s) not read, because their real path leaves the audited tree: migrations/003.sql.");
+    expect(r.stdout + r.stderr + r.map).not.toContain("canary");
+  });
+
   it("names a hostile link name encoded: one line, no forged line, no escape character, no parseable count", () => {
     const { base, root, outside } = tree();
     mkdirSync(join(root, "migrations"));
