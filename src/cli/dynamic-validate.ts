@@ -28,6 +28,7 @@ import {
   assessStandUpAbility,
   detectClientSecuritySuite,
   readRepoLayout,
+  recordM2NotAssessed,
   runMultiProjectDynamicValidation,
   splitLayoutByProject,
 } from "../dynamic-validate.js";
@@ -209,14 +210,27 @@ if (detectOrm(targetDir) === "prisma") {
   process.exit(1);
 }
 
-const layout = readRepoLayout(targetDir);
+// GitLab #2954: the audited tree every schema read is held to: the checkout root when given, else the target. The same root
+// the stand-up holds its own reads to (createLiveStandUp's installBound).
+const tree = checkoutRoot ?? targetDir;
+const layout = readRepoLayout(targetDir, tree);
 const verdict = assessStandUpAbility(layout);
 console.log(`Dynamic-validation assessment — ${targetDir}`);
 console.log(`  verdict:  ${verdict.canStandUp ? "GO" : "NO-GO"} (${verdict.coverage})`);
 console.log(`  reason:   ${verdict.reason}`);
 for (const l of verdict.limitations) console.log(`  limitation: ${l}`);
+for (const r of layout.refusedSources ?? []) console.log(`  not read: ${r}`);
 
-if (!verdict.canStandUp) process.exit(1);
+if (!verdict.canStandUp) {
+  // GitLab #2954: an --execute run that does not stand up says why in the record run-audit's M2 row reads (GitLab #1583),
+  // so a refused migrations folder reaches the deliverable as not assessed, not only this console.
+  const noGoOut = flag("--out");
+  if (args.includes("--execute") && noGoOut) {
+    const recorded = recordM2NotAssessed({ artifactsDir: resolve(noGoOut), targetDir, now: () => new Date().toISOString(), path: "Supabase", reason: `could not stand up ${targetDir}: ${verdict.reason}` });
+    console.error(`M2 not-assessed record → ${recorded} (run-audit --artifacts-dir ${resolve(noGoOut)} carries this reason on the M2 row; M2 stays Not assessed)`);
+  }
+  process.exit(1);
+}
 
 if (!args.includes("--execute")) {
   console.log("\nassess-only (pass --execute to stand up + pen-test). Live pipeline needs Docker + the Supabase CLI.");
@@ -247,6 +261,7 @@ if (projects.length > 1) {
 const result = runMultiProjectDynamicValidation({
   targetDir,
   layout,
+  tree,
   artifactsDir: resolve(out),
   now: () => new Date().toISOString(),
   makeProject: (project, plan) => {
