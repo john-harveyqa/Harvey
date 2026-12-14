@@ -2064,7 +2064,7 @@ const REVIEWED_TEXT: Review = {
   "ci/gitlab/empty-store-install-falsifier.sh": { count: 2, reason: CI },
   "ci/gitlab/install-vitals.sh": { count: 3, reason: `${CI}: a pinned clone of Vitals the job makes itself` },
   "ci/gitlab/prepare-unprivileged.sh": { count: 1, reason: CI },
-  "ci/gitlab/run-genai-census.sh": { count: 2, reason: `${CI}: an empty throwaway repository in a temporary directory that the planted-failure control censuses (GitLab#2879)` },
+  "ci/gitlab/run-genai-census.sh": { count: 3, reason: `${CI}: two throwaway repositories in temporary directories, made by one helper, that the planted-failure control and its twin census (GitLab#2879)` },
   "ci/gitlab/run-heavy-shard.sh": { count: 3, reason: CI },
   "ci/gitlab/run-scored-source-gates.sh": { count: 3, reason: CI },
   "src/__fixtures__/vitals-recapture/seed.py": { count: 4, reason: `${HARVEY_CREATED}: the corpus repository the seed builds itself` },

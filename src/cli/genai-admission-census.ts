@@ -35,8 +35,9 @@
 // CADENCE. This tool had one: GitHub's genai-census.yml, monthly on the 3rd, plus a PR trigger on the
 // corpus and the classifier — which closed the failure mode #1600 was opened about (the withdrawn
 // ~3.4x ratio survived a 3x growth of the corpus because nothing re-measured it). That workflow
-// stopped executing with the GitHub suspension and was removed with .github/ (#1480); GitLab has
-// no job for it yet. The census's own no-cadence reason lives in src/scored-gates.ts (#1455).
+// stopped executing with the GitHub suspension and was removed with .github/ (#1480); GitLab's
+// heavy:genai-census runs it now (#1455, ci/gitlab/run-genai-census.sh), on demand and from the monthly
+// scored-monthly schedule. The venue is declared in src/scored-gates.ts.
 //
 // The block below used to record NO CADENCE as decisional, blocked on `.github/workflows/` being a
 // supervised path. #1691 called that a false decline and it was: supervision stops the EDIT, never
@@ -45,7 +46,7 @@
 //
 // REASON: no cadence re-measures `--density`, the arm-vs-arm ratio — even the census's former monthly run left it out, because it needs a FULL-history clone plus a per-file `git blame` of every product source in each two-armed repo rather than the blobless fetch the census uses
 // KIND: empirical
-// PROVENANCE: MEASURED 2026-07-31 — the GitHub workflow ran `pnpm genai-admission-census` without `--density`; the density half re-clones each usable repo at full depth (`git fetch` with no `--filter`) and blames every product file, which is why it is opt-in in the tool and off any schedule. Re-checked 2026-10-22 for #1480: no .gitlab-ci.yml job or ci/gitlab helper names the tool at all. Any ratio quoted from it is POINT-IN-TIME: quote it with its date and the corpus base commit, never as a standing fact.
+// PROVENANCE: MEASURED 2026-07-31 — the GitHub workflow ran `pnpm genai-admission-census` without `--density`; the density half re-clones each usable repo at full depth (`git fetch` with no `--filter`) and blames every product file, which is why it is opt-in in the tool and off any schedule. Re-checked 2026-12-14 for #2879: heavy:genai-census runs the tool through ci/gitlab/run-genai-census.sh, still without `--density`. Any ratio quoted from it is POINT-IN-TIME: quote it with its date and the corpus base commit, never as a standing fact.
 // FALSIFIER: test -f .gitlab-ci.yml || exit 127; git grep -qF -e '--density' -- .gitlab-ci.yml 'ci/gitlab/*.sh' && git grep -qF 'genai-admission-census' -- .gitlab-ci.yml 'ci/gitlab/*.sh'
 // TOUCHES: src/cli/genai-admission-census.ts .gitlab-ci.yml ci/gitlab
 

@@ -452,7 +452,9 @@ genai-census.yml) stopped executing with the suspension. Each runs through its o
 run-free-recall.sh, run-genai-census.sh), which fetches its public inputs with no credential, runs its gates through
 independent-gates.sh, asserts gate liveness, prints its log and keeps it for 90 days under .monthly-measurements/. The
 SecBench and free-recall helpers add a planted failure (a recall floor of 101 must exit 1; scoring a directory with no
-clone must exit 1); the census has none, because an unreachable pin needs a change to the pinned corpus. Each job also
+clone must exit 1); the census helper plants a local history that touches product source and names no assistant, which must
+exit 3 (the census's status for zero admissions; a crash exits 1), and a twin that adds a commit with an assistant trailer,
+which must exit 0, each in a receipt of its own. Each job also
 runs on demand (HARVEY_RUN_JOB=secbench, free-recall or genai-census) and never in a merge-request pipeline. The
 operator creates the schedule (for example cron "7 5 1 * *", the GitHub workflow's minute and hour); GitLab's
 pipeline-failure email to the schedule owner is the alert, since the GitHub tracking issue has no GitLab adapter. A green
