@@ -131,13 +131,23 @@ afterAll(() => { if (registryRoot) rmSync(registryRoot, { recursive: true, force
 
 type ChildResult = { code: number; out: string };
 
+// GitLab#2604: run-audit starts the M4 and M5 quality-scan under a deadline, so those scanners lead process groups of
+// their own and a SIGKILL of this group does not reach them. SIGTERM goes first: run-audit forwards it to every group it
+// owns; the SIGKILL that follows (after a grace) is for run-audit itself and anything that ignored the SIGTERM. Scanner
+// groups still outside run-audit (it was already dead) are not reachable from here, and the CPU meter below reads
+// this group only, so it does not count a quality-scan group's CPU.
+const CHILD_TERM_GRACE_MS = 2_000;
 function killChildGroup(pid: number | undefined): void {
   if (pid === undefined) return;
-  try {
-    process.kill(-pid, "SIGKILL");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-  }
+  const signalGroup = (signal: NodeJS.Signals): void => {
+    try {
+      process.kill(-pid, signal);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    }
+  };
+  signalGroup("SIGTERM");
+  setTimeout(() => signalGroup("SIGKILL"), CHILD_TERM_GRACE_MS).unref();
 }
 
 interface ChildBound { stallMs: number; wallCeilingMs: number; sampleMs: number }

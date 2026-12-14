@@ -119,7 +119,9 @@ describe("probeExec command execution receipts", () => {
     `;
     try {
       const result = await probeExec(process.execPath, ["-e", `
-        require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(holder)}], { stdio: ['ignore', 1, 2] }).unref();
+        // detached: the holder leaves the child's process group (GitLab#2604: the deadline ends the group, so a
+        // holder inside it would be killed), as an external process that keeps the descriptor would.
+        require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(holder)}], { stdio: ['ignore', 1, 2], detached: true }).unref();
         process.exit(0);
       `], { timeoutMs: 600 });
       expect(existsSync(started)).toBe(true);
