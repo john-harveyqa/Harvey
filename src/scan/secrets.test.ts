@@ -548,6 +548,24 @@ describe("free-scan credential testing (GitLab #2909)", () => {
     }, (_dir, file) => [shaped(file, "Postgres", url("postgres", "app", "six" + "chr", "db.example.test:5432/app"))]);
   });
 
+  // Security review 108-S2-1: a loopback-looking string that also names a remote host, or whose secret's end is
+  // ambiguous, is not provably simple and keeps its graded row. The remote host is a reserved `.test` name.
+  const remote = ["db2", "example", "test"].join(".");
+  it.each([
+    ["a multi-host list that starts at localhost", "MongoDB", url("mongodb", "app", "long" + "enough" + "value", `localhost:27017,${remote}:27017/app?replicaSet=rs0`)],
+    ["a multi-host list of a bare localhost and a remote host", "Postgres", url("postgresql", "app", "long" + "enough" + "value", `localhost,${remote}:5432`)],
+    ["a second @ after localhost", "Postgres", url("postgres", "app", "long" + "enough" + "value", `localhost:5432@${remote}:5432`)],
+    ["a host named localhost.<remote>", "Postgres", url("postgres", "app", "long" + "enough" + "value", `localhost.${remote}:5432/app`)],
+    ["a host query parameter naming a remote server", "Postgres", url("postgres", "app", "long" + "enough" + "value", `localhost/app?host=${remote}`)],
+    ["a short password followed by a second @", "Postgres", url("postgres", "app", "ab", `cd@${remote}:5432/app`)],
+  ])("free: %s keeps its graded found-not-tested row", (_shape, detector, raw) => {
+    withTree((dir) => {
+      const findings = scanSecrets(dir, dir);
+      expect(findings.find((f) => f.id === "SEC-TH-UNTESTED-source-1")).toMatchObject({ severity: "High", taxonomy: "Committed credential" });
+      expect(findings.some((f) => f.id === "SEC-GL-ALLOW-00")).toBe(false);
+    }, (_dir, file) => [shaped(file, detector, raw)]);
+  });
+
   it("free: a match that is not a user:password@host URL keeps its row (fail-safe)", () => {
     withTree((dir) => {
       expect(scanSecrets(dir, dir).find((f) => f.id === "SEC-TH-UNTESTED-source-1")).toMatchObject({ severity: "High" });

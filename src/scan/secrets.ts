@@ -643,8 +643,13 @@ interface GitleaksSuppression {
 // characters, and a sample/template path is counted here (SAMPLE_PATH_RE) rather than graded. Such a hit is counted in
 // SEC-GL-ALLOW-00 with the same reasons, never dropped unseen. TruffleHog's Raw is read only for the two booleans and
 // is neither printed nor stored; a Raw that is not a scheme://user:password@host URL keeps the row as it is.
-const URI_USERINFO_RE = /^[a-z][a-z0-9+.-]*:\/\/[^:@/\s]*:([^@/\s]*)@([^:/?#,\s]+)/i;
-const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1"]);
+// Security review 108-S2-1: a Raw is read only when it is provably simple, one `@` and one `:` in the authority's
+// userinfo and no `@` or `,` after it, so a second host (a multi-host list, a second `@`) can never hide behind a
+// first one. Loopback is the whole host part being localhost or 127.0.0.1 with an optional numeric port, and no
+// `host`/`hostaddr` query parameter naming another server; anything else keeps its found-not-tested row.
+const SIMPLE_URI_RE = /^[a-z][a-z0-9+.-]*:\/\/([^:@/?#,\s]*):([^:@/?#,\s]*)@([^@/?#,\s]+)((?:[/?#][^@,\s]*)?)$/i;
+const LOOPBACK_AUTHORITY_RE = /^(?:localhost|127\.0\.0\.1)(?::\d+)?$/i;
+const HOST_PARAMETER_RE = /[?&;]host(?:addr)?=/i;
 const URI_MIN_SECRET_LENGTH = 6;
 
 function untestedSuppression(r: TruffleHogResult): GitleaksSuppression | undefined {
@@ -652,10 +657,10 @@ function untestedSuppression(r: TruffleHogResult): GitleaksSuppression | undefin
   if (!at?.file) return undefined;
   const rule = `TruffleHog ${connectToHostDetectors().find((name) => name === r.DetectorName) ?? "connection-credential"}, not tested`;
   if (SAMPLE_PATH_RE.test(at.file)) return { file: at.file, line: at.line, rule, reason: "sample-path" };
-  const uri = URI_USERINFO_RE.exec(r.Raw ?? "");
+  const uri = SIMPLE_URI_RE.exec(r.Raw ?? "");
   if (!uri) return undefined;
-  if (LOOPBACK_HOSTS.has(uri[2]!.toLowerCase())) return { file: at.file, line: at.line, rule, reason: "loopback-host" };
-  if (uri[1]!.length < URI_MIN_SECRET_LENGTH) return { file: at.file, line: at.line, rule, reason: "short-secret" };
+  if (LOOPBACK_AUTHORITY_RE.test(uri[3]!) && !HOST_PARAMETER_RE.test(uri[4]!)) return { file: at.file, line: at.line, rule, reason: "loopback-host" };
+  if (uri[2]!.length < URI_MIN_SECRET_LENGTH) return { file: at.file, line: at.line, rule, reason: "short-secret" };
   return undefined;
 }
 
