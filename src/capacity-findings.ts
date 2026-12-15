@@ -610,7 +610,7 @@ const CAPACITY_TIER_NOT_RUN =
  * makes it a reason and keeps M7 `partial`. An absent pass is treated as contracted and never recorded, so it
  * is never a method note on a `ran` row.
  */
-const ABSENT_CAPACITY_PASS_READS_AS: "not-requested" | "not-established" = "not-established";
+const ABSENT_CAPACITY_PASS_READS_AS = "not-established";
 
 /**
  * Where the capacity tier stands, from every capacity pass the M7 slot holds (GitLab #2983). A pass that was
@@ -618,7 +618,7 @@ const ABSENT_CAPACITY_PASS_READS_AS: "not-requested" | "not-established" = "not-
  * collected, so it is never "not requested". "measured": every recorded capacity pass is fresh, holds the scope
  * row and none the unavailable disclosure. Anything else is a tier that did not execute.
  */
-export function capacityTierState(fresh: readonly RecordedPass[], rejected: readonly RecordedPass[] = []): "not-requested" | "measured" | "not-established" {
+export function capacityTierState(fresh: readonly RecordedPass[], rejected: readonly RecordedPass[] = []): "measured" | "not-established" {
   if (rejected.some((pass) => pass.pass === CAPACITY_PASS)) return "not-established";
   const capacity = fresh.filter((pass) => pass.pass === CAPACITY_PASS);
   if (capacity.length === 0) return ABSENT_CAPACITY_PASS_READS_AS;
@@ -628,7 +628,7 @@ export function capacityTierState(fresh: readonly RecordedPass[], rejected: read
 
 /**
  * What the M7 row says about the capacity tier, from the fresh passes its slot holds. With none the
- * tier was not requested, and the row says that: an absent tier is stated, never left out.
+ * row states that no capacity pass is recorded: an absent tier is stated, never left out.
  *
  * "Measured" is derived from the pass, not from its name (294-R1-2): only capacityEvidenceFindings
  * writes the M7CAP-SCOPE-00 row, and only from evidence it accepted. A pass named `capacity` with

@@ -4560,8 +4560,8 @@ describe("ran with notes: the status word and the limits of the method are separ
     expect(row?.notes?.join(" ")).toContain(COMPLETE_SCOPE);
   });
 
-  // Operator question for the supervisor: an operator-supplied allowlist that leaves schemas unselected is read as scoped
-  // on purpose (complete, with the scope as a note).
+  // Operator ruling 2026-12-15 (GitLab#2989): an operator-supplied allowlist that leaves schemas unselected is scoped
+  // on purpose, so the row reads ran with the scope as a note. Kept as built.
   it("M10 live with an operator allowlist that leaves other schemas unselected reads ran", async () => {
     const withUnselected: Verdict = { ...OPERATOR_COMPLETE, schemas: [...OPERATOR_COMPLETE.schemas, { schema: "auth", status: "not-selected", relations: 9, columns: 31 }] };
     expect((await m10Row(liveM10(COMPLETE_SCOPE, (withUnselected))))?.status).toBe("ran");
@@ -4629,6 +4629,7 @@ describe("ran with notes: the status word and the limits of the method are separ
       expect(html).toContain(PROVENANCE);
       expect(html).toContain(CAPACITY_MEASURED);
       expect(html).toContain("Method note:");
+      expect(html).not.toContain("M7 (partial)");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -4647,10 +4648,55 @@ describe("ran with notes: the status word and the limits of the method are separ
     try {
       const htmlPath = join(dir, "report.html");
       await renderReport(document, { htmlPath });
-      expect(readFileSync(htmlPath, "utf8")).toContain(CAPACITY);
+      const html = readFileSync(htmlPath, "utf8");
+      expect(html).toContain(CAPACITY);
+      expect(html).toContain("M7 (partial)");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
     expect(JSON.stringify(toSarif(document.findings, { coverage: document.coverage! }, { auditContext: document.auditContext }))).toContain(CAPACITY);
+  });
+
+  // GitLab #2989 (141-R1-1): the capacity gap is in the reason of EVERY M7 row, as the Lighthouse gap is.
+  describe("with two Supabase projects", () => {
+    const REFS = ["proj-main", "proj-rag"];
+    const staleCapacity = { ...m7Pass("capacity", [{ id: "M7CAP-SCOPE-00" }]), generatedAt: new Date(NOW_2983 - 90 * 24 * 60 * 60 * 1000).toISOString() };
+    const rowsAndHtml = async (passes: unknown[]) => {
+      const context = connectedM7(passes, true, { supabaseRefs: REFS, supabaseRef: undefined });
+      const result = await runAudit(AUDIT_RUNNERS, context);
+      const document = assembleEngagementDocument(result.recorded, context.env, result.findings, m5137Meta);
+      const rows = result.recorded.filter((r) => r.module === "M7");
+      const dir = mkdtempSync(join(tmpdir(), "harvey-capacity-multi-"));
+      try {
+        const htmlPath = join(dir, "report.html");
+        await renderReport(document, { htmlPath });
+        return { rows, html: readFileSync(htmlPath, "utf8") };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+    const occurrences = (text: string, part: string): number => text.split(part).length - 1;
+
+    it.each([
+      ["no capacity pass", () => [measuredLighthouse]],
+      ["a stale capacity pass", () => [measuredLighthouse, staleCapacity]],
+    ])("%s: every project's M7 row is partial with the capacity sentence in its reason, and the report carries it once per row", async (_name, passes) => {
+      const { rows, html } = await rowsAndHtml(passes());
+      expect(rows).toHaveLength(2);
+      for (const row of rows) {
+        expect(row.status).toBe("partial");
+        expect(row.reason).toContain(CAPACITY);
+      }
+      expect(occurrences(html, CAPACITY)).toBeGreaterThanOrEqual(rows.length);
+      expect(html).toContain("M7 (partial)");
+    });
+
+    it("a fresh measured capacity pass: every project's M7 row reads ran, and the report has no capacity gap", async () => {
+      const { rows, html } = await rowsAndHtml([measuredLighthouse, measuredCapacity]);
+      expect(rows).toHaveLength(2);
+      for (const row of rows) expect(row.status).toBe("ran");
+      expect(html).not.toContain(CAPACITY);
+      expect(html).not.toContain("M7 (partial)");
+    });
   });
 });
