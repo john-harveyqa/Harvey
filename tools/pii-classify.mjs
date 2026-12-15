@@ -55,7 +55,7 @@ import { readEntriesSafe, readFileInside, RefusedTargetFileError, statSafe, Walk
 import { encodedTargetPath } from "../src/scan/target-path-identity.js";
 import { parseClassifiableColumns } from "../src/migration-sql-parse.js";
 import { piiProtectionFindings, piiProtectionScope } from "../src/pii-protection-review.js";
-import { loadProtectionCatalog, PROTECTION_SCOPE_VERDICT_PREFIX, reviewSourceEncryptionBoundaries } from "../src/pii-protection-review-catalog.js";
+import { loadProtectionCatalog, reviewSourceEncryptionBoundaries } from "../src/pii-protection-review-catalog.js";
 import { parsePrismaSchema } from "../src/prisma-schema-parse.js";
 import { environmentCredentialValues, redactSecrets } from "../src/secret-redact.js";
 
@@ -903,6 +903,15 @@ function writeFindingsOut(dataMap, tier, extra) {
   console.log(`\n${findings.length} report-schema finding(s) → ${outPath}`);
 }
 
+// --scope-out <path> (GitLab #2983): the live tier's scope verdict as data (allowlist source, per-schema status and
+// counts, failed reads). Written with JSON.stringify to its own file, never printed, so a schema name or an API
+// setting the audited database supplies cannot frame a record in it.
+function writeScopeOut(verdict) {
+  const outPath = flagPath("--scope-out");
+  if (!outPath) return;
+  writeFileSync(outPath, `${JSON.stringify(verdict)}\n`);
+}
+
 // --data-map-out <path> (#1049): the table→data-class map itself, which the orchestrator feeds to
 // the assembler so EVERY module's severities are weighted by the sensitivity of the data they
 // touch. Written separately from --out because it is an input to other modules' findings, not a
@@ -1098,7 +1107,7 @@ function protectionReview(dataMap, protection, tier) {
   );
   const findings = piiProtectionFindings(columns, protection.facts);
   console.log(`\nM10 scope: ${protection.detail}`);
-  console.log(`${PROTECTION_SCOPE_VERDICT_PREFIX}${JSON.stringify(protection.verdict)}`);
+  writeScopeOut(protection.verdict);
   console.log("M10 limitations: protection remains a scoped review; encryption behavior, caller-dependent policies, views/RPCs, storage/backups and key management require separate evidence.");
   console.log(`PII protection review: ${columns.length} classified column(s), ${findings.length} access/protection question(s).`);
   return [piiProtectionScope({ assessed: true, detail: protection.detail, columnsChecked: columns.length, unprotected: findings.length }), ...findings];

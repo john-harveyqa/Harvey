@@ -21,7 +21,7 @@ pass is recorded (the tier is opt-in under an engagement contract, so its absenc
 `ABSENT_CAPACITY_PASS_READS_AS` in `src/capacity-findings.ts` is the one value that decides it, and it awaits the
 operator's ruling; a capacity pass that was requested and measured nothing, or was recorded and rejected, stays a
 reason), and M10's live-tier method limits. The M10 live row reads `ran` only from a structured scope verdict that
-`tools/pii-classify.mjs` prints (`M10 scope-verdict:`, read by `protectionScopeComplete`): no failed catalog read,
+`tools/pii-classify.mjs` writes to its own file (`--scope-out`, read by `readProtectionScopeVerdict` and `protectionScopeComplete`, never from stdout): no failed catalog read,
 a known API configuration, no unavailable schema, and, unless the operator named the schemas, no unexamined column.
 A missing or unreadable verdict, a failed assessment and findings that were not collected stay reasons. M10's schema
 tier ("schema tier only") stays `partial`, as do M5's unsupported languages and M8's bounded mutation scope, because

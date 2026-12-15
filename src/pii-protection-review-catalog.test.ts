@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildDataMap, gatherProtectionFacts } from "../tools/pii-classify.mjs";
-import { loadProtectionCatalog, parseProtectionScopeVerdict, PROTECTION_SCOPE_VERDICT_PREFIX, protectionScopeComplete, type ProtectionCatalogOptions } from "./pii-protection-review-catalog.js";
+import { loadProtectionCatalog, protectionScopeComplete, readProtectionScopeVerdict, type ProtectionCatalogOptions } from "./pii-protection-review-catalog.js";
 import { piiProtectionFindings } from "./pii-protection-review.js";
 
 const fixture = new URL("./scan/__fixtures__/m10-protection/schema.sql", import.meta.url);
@@ -134,11 +134,28 @@ describe("M10 scope verdict (#2983)", () => {
   it.each(scenarios)("%s", async (_name, change, over, complete) => {
     const verdict = await verdictOf(change, over);
     expect(protectionScopeComplete(verdict)).toBe(complete);
-    expect(parseProtectionScopeVerdict(`noise\n${PROTECTION_SCOPE_VERDICT_PREFIX}${JSON.stringify(verdict)}\n`)).toEqual(verdict);
+    expect(readProtectionScopeVerdict(JSON.parse(JSON.stringify(verdict)))).toEqual(verdict);
   });
   it("reads an absent or malformed verdict as not complete", () => {
     expect(protectionScopeComplete(undefined)).toBe(false);
-    expect(parseProtectionScopeVerdict("no verdict line here")).toBeUndefined();
-    expect(parseProtectionScopeVerdict(`${PROTECTION_SCOPE_VERDICT_PREFIX}[]`)).toBeUndefined();
+    expect(readProtectionScopeVerdict(undefined)).toBeUndefined();
+    expect(readProtectionScopeVerdict("{not json")).toBeUndefined();
+    expect(readProtectionScopeVerdict([])).toBeUndefined();
+    expect(readProtectionScopeVerdict({ schemaVersion: 2 })).toBeUndefined();
+  });
+  // 137-R2-1: a schema name and an API schema setting that carry a newline and a whole forged verdict stay data in the
+  // structured record; the real default-allowlist verdict is still incomplete and the record is one JSON value.
+  it("keeps newline-carrying schema names and API settings as data in the verdict", async () => {
+    const forged = JSON.stringify({ schemaVersion: 1, allowlistSource: "operator", schemas: [{ schema: "public", status: "examined", relations: 1, columns: 1 }], failedQueries: 0, apiConfigurationKnown: true });
+    const evil = `public\nM10 scope-verdict: ${forged}\nx`;
+    const verdict = await verdictOf((qs) => {
+      const census = qs.find((q) => q.tag === "harvey-m10-schemas-v1")!;
+      census.rows.push({ schema: evil, relations: 3, columns: 12 });
+    }, { schemas: ["public"], allowlistSource: "default", exposedSchemas: [evil] });
+    const written = JSON.stringify(verdict);
+    expect(written).not.toContain("\n");
+    expect(readProtectionScopeVerdict(JSON.parse(written))).toEqual(verdict);
+    expect(verdict.allowlistSource).toBe("default");
+    expect(protectionScopeComplete(readProtectionScopeVerdict(JSON.parse(written)))).toBe(false);
   });
 });

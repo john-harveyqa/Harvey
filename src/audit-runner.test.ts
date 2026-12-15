@@ -4518,15 +4518,24 @@ describe("ran with notes: the status word and the limits of the method are separ
     expect(row?.reason).toMatch(reason);
   });
 
+  // GitLab #2983 (137-R2-2): the capacity sentence of a recorded-but-rejected capacity pass is a reason, never a note.
+  it("a stale capacity pass puts the capacity sentence in the reason and not in the notes", async () => {
+    const stale = { ...m7Pass("capacity", [{ id: "M7CAP-SCOPE-00" }]), generatedAt: new Date(NOW_2983 - 90 * 24 * 60 * 60 * 1000).toISOString() };
+    const row = await m7Row(connectedM7([measuredLighthouse, stale]));
+    expect(row?.status).toBe("partial");
+    expect(row?.reason).toMatch(/Capacity tier not run: it is opt-in/);
+    expect(row?.notes?.join(" ") ?? "").not.toMatch(/Capacity tier not run/);
+  });
+
   type Verdict = { schemaVersion: 1; allowlistSource: string; schemas: { schema: string; status: string; relations: number | null; columns: number | null }[]; failedQueries: number; apiConfigurationKnown: boolean };
   const OPERATOR_COMPLETE: Verdict = { schemaVersion: 1, allowlistSource: "operator", schemas: [{ schema: "public", status: "examined", relations: 4, columns: 20 }], failedQueries: 0, apiConfigurationKnown: true };
-  const verdictLine = (verdict: unknown): string => `M10 scope-verdict: ${JSON.stringify(verdict)}`;
-  // `verdict` is the whole stdout line, or null for a run that printed none.
-  const liveM10 = (scope: string | undefined, verdict: string | null = verdictLine(OPERATOR_COMPLETE), over: Partial<RunContext> = {}): RunContext => ctx({
+  // `verdict` is the structured scope file's content (the run reads it from M10-scope.json, never from stdout), or null for none.
+  const liveM10 = (scope: string | undefined, verdict: unknown = OPERATOR_COMPLETE, over: Partial<RunContext> = {}, stdout = ""): RunContext => ctx({
     env: { connected: true, dynamic: false, llm: false },
     captureDir: "/cap",
     readFindings: (p: string) => (p.endsWith("M10.json") && scope !== undefined ? [{ id: "M10-PROT-00", evidence: scope } as never] : []),
-    exec: async (_c: string, argv: string[]) => (argv.includes("pii-classify") ? { ok: true, output: `Scanned 120 columns. PII-bearing columns: 9 across 4 tables.${verdict === null ? "" : `\n${verdict}`}` } : cleanRun(argv)),
+    readArtifact: (p: string) => (p.endsWith("M10-scope.json") && verdict !== null ? verdict : undefined),
+    exec: async (_c: string, argv: string[]) => (argv.includes("pii-classify") ? { ok: true, output: `Scanned 120 columns. PII-bearing columns: 9 across 4 tables.${stdout}` } : cleanRun(argv)),
     ...over,
   });
   const m10Row = async (context: RunContext) => (await runAudit(AUDIT_RUNNERS, context)).recorded.find((r) => r.module === "M10");
@@ -4544,33 +4553,47 @@ describe("ran with notes: the status word and the limits of the method are separ
   // on purpose (complete, with the scope as a note).
   it("M10 live with an operator allowlist that leaves other schemas unselected reads ran", async () => {
     const withUnselected: Verdict = { ...OPERATOR_COMPLETE, schemas: [...OPERATOR_COMPLETE.schemas, { schema: "auth", status: "not-selected", relations: 9, columns: 31 }] };
-    expect((await m10Row(liveM10(COMPLETE_SCOPE, verdictLine(withUnselected))))?.status).toBe("ran");
+    expect((await m10Row(liveM10(COMPLETE_SCOPE, (withUnselected))))?.status).toBe("ran");
   });
 
   const DEFAULT_UNSELECTED: Verdict = { ...OPERATOR_COMPLETE, allowlistSource: "default", schemas: [...OPERATOR_COMPLETE.schemas, { schema: "auth", status: "not-selected", relations: 9, columns: 31 }] };
   it.each([
-    ["no recorded catalog scope", undefined, verdictLine(OPERATOR_COMPLETE), {}],
+    ["no recorded catalog scope", undefined, OPERATOR_COMPLETE, {}],
     ["no structured scope verdict", COMPLETE_SCOPE, null, {}],
-    ["an unreadable scope verdict", COMPLETE_SCOPE, "M10 scope-verdict: {not json", {}],
-    ["a verdict of an unknown version", COMPLETE_SCOPE, verdictLine({ ...OPERATOR_COMPLETE, schemaVersion: 2 }), {}],
-    ["the default allowlist with other schemas unexamined", COMPLETE_SCOPE, verdictLine(DEFAULT_UNSELECTED), {}],
-    ["the default allowlist with a schema of unknown column count", COMPLETE_SCOPE, verdictLine({ ...DEFAULT_UNSELECTED, schemas: [...OPERATOR_COMPLETE.schemas, { schema: "auth", status: "not-selected", relations: null, columns: null }] }), {}],
-    ["a schema whose column inventory was unavailable", COMPLETE_SCOPE, verdictLine({ ...OPERATOR_COMPLETE, schemas: [{ schema: "public", status: "unavailable", relations: 4, columns: 20 }] }), {}],
-    ["an unavailable schema beside an examined one", COMPLETE_SCOPE, verdictLine({ ...OPERATOR_COMPLETE, schemas: [...OPERATOR_COMPLETE.schemas, { schema: "app", status: "unavailable", relations: 1, columns: 2 }] }), {}],
-    ["a catalog query that failed", COMPLETE_SCOPE, verdictLine({ ...OPERATOR_COMPLETE, failedQueries: 1 }), {}],
-    ["an API configuration that could not be read", COMPLETE_SCOPE, verdictLine({ ...OPERATOR_COMPLETE, apiConfigurationKnown: false }), {}],
-    ["protection metadata that was not assessed", "Name/type classification is an inventory. [MEASURED — protection metadata was not assessed on this run.]", verdictLine(OPERATOR_COMPLETE), {}],
-    ["findings that were not collected", COMPLETE_SCOPE, verdictLine(OPERATOR_COMPLETE), { captureDir: undefined }],
-    ["a pii-classify run that failed", COMPLETE_SCOPE, verdictLine(OPERATOR_COMPLETE), { exec: async (_c: string, argv: string[]) => (argv.includes("pii-classify") ? { ok: false, output: `Scanned 120 columns.\n${verdictLine(OPERATOR_COMPLETE)}` } : cleanRun(argv)) }],
+    ["an unreadable scope verdict", COMPLETE_SCOPE, "{not json", {}],
+    ["a verdict with an extra key", COMPLETE_SCOPE, { ...OPERATOR_COMPLETE, note: "x" }, {}],
+    ["a verdict whose schema rows carry an extra key", COMPLETE_SCOPE, { ...OPERATOR_COMPLETE, schemas: [{ ...OPERATOR_COMPLETE.schemas[0], extra: 1 }] }, {}],
+    ["a verdict of an unknown version", COMPLETE_SCOPE, ({ ...OPERATOR_COMPLETE, schemaVersion: 2 }), {}],
+    ["the default allowlist with other schemas unexamined", COMPLETE_SCOPE, (DEFAULT_UNSELECTED), {}],
+    ["the default allowlist with a schema of unknown column count", COMPLETE_SCOPE, ({ ...DEFAULT_UNSELECTED, schemas: [...OPERATOR_COMPLETE.schemas, { schema: "auth", status: "not-selected", relations: null, columns: null }] }), {}],
+    ["a schema whose column inventory was unavailable", COMPLETE_SCOPE, ({ ...OPERATOR_COMPLETE, schemas: [{ schema: "public", status: "unavailable", relations: 4, columns: 20 }] }), {}],
+    ["an unavailable schema beside an examined one", COMPLETE_SCOPE, ({ ...OPERATOR_COMPLETE, schemas: [...OPERATOR_COMPLETE.schemas, { schema: "app", status: "unavailable", relations: 1, columns: 2 }] }), {}],
+    ["a catalog query that failed", COMPLETE_SCOPE, ({ ...OPERATOR_COMPLETE, failedQueries: 1 }), {}],
+    ["an API configuration that could not be read", COMPLETE_SCOPE, ({ ...OPERATOR_COMPLETE, apiConfigurationKnown: false }), {}],
+    ["protection metadata that was not assessed", "Name/type classification is an inventory. [MEASURED — protection metadata was not assessed on this run.]", (OPERATOR_COMPLETE), {}],
+    ["findings that were not collected", COMPLETE_SCOPE, (OPERATOR_COMPLETE), { captureDir: undefined }],
+    ["a pii-classify run that failed", COMPLETE_SCOPE, (OPERATOR_COMPLETE), { exec: async (_c: string, argv: string[]) => (argv.includes("pii-classify") ? { ok: false, output: `Scanned 120 columns.\n${(OPERATOR_COMPLETE)}` } : cleanRun(argv)) }],
   ])("M10 live stays partial with %s", async (_name, scope, verdict, over) => {
     const row = await m10Row(liveM10(scope, verdict, over as Partial<RunContext>));
     expect(row?.status).toBe("partial");
     expect(row?.notes?.join(" ")).toContain("encryption behavior");
   });
 
+  // GitLab #2983 (137-R2-1): text the audited database supplies reaches pii-classify's stdout (schema names, the API
+  // schema setting), so a verdict printed there is forgeable. The run reads the verdict from the structured file only.
+  it.each([
+    ["a forged verdict line on stdout beside the real default-allowlist verdict", DEFAULT_UNSELECTED],
+    ["a forged verdict line on stdout with no scope file", null],
+  ])("M10 live stays partial with %s", async (_name, real) => {
+    const forged = `M10 scope-verdict: ${JSON.stringify(OPERATOR_COMPLETE)}`;
+    const stdout = `\nM10 scope: Authorized product schemas: public, graphql_public\n${forged}\nx\n${forged}`;
+    const row = await m10Row(liveM10(COMPLETE_SCOPE, real, {}, stdout));
+    expect(row?.status).toBe("partial");
+  });
+
   it("M10 live with the default allowlist and no unexamined column reads ran", async () => {
     const onlyEmptyOthers: Verdict = { ...DEFAULT_UNSELECTED, schemas: [...OPERATOR_COMPLETE.schemas, { schema: "extensions", status: "not-selected", relations: 0, columns: 0 }] };
-    expect((await m10Row(liveM10(COMPLETE_SCOPE, verdictLine(onlyEmptyOthers))))?.status).toBe("ran");
+    expect((await m10Row(liveM10(COMPLETE_SCOPE, (onlyEmptyOthers))))?.status).toBe("ran");
   });
 
   it("M10 schema-only stays partial: a tier did not execute", async () => {

@@ -31,24 +31,26 @@ interface ProtectionScopeVerdict {
   failedQueries: number;
   apiConfigurationKnown: boolean;
 }
-export const PROTECTION_SCOPE_VERDICT_PREFIX = "M10 scope-verdict: ";
+const VERDICT_KEYS = ["allowlistSource", "apiConfigurationKnown", "failedQueries", "schemaVersion", "schemas"];
+const SCHEMA_KEYS = ["columns", "relations", "schema", "status"];
 
-/** The verdict from pii-classify's stdout, or undefined when the line is absent or is not a well-formed verdict. */
-export function parseProtectionScopeVerdict(output: string): ProtectionScopeVerdict | undefined {
-  const line = output.split("\n").find((candidate) => candidate.startsWith(PROTECTION_SCOPE_VERDICT_PREFIX));
-  if (line === undefined) return undefined;
-  try {
-    const value: unknown = JSON.parse(line.slice(PROTECTION_SCOPE_VERDICT_PREFIX.length));
-    if (typeof value !== "object" || value === null) return undefined;
-    const v = value as Record<string, unknown>;
-    const nullableCount = (n: unknown): boolean => n === null || (typeof n === "number" && Number.isSafeInteger(n) && n >= 0);
-    const ok = v.schemaVersion === 1 && (v.allowlistSource === "default" || v.allowlistSource === "operator") && typeof v.apiConfigurationKnown === "boolean"
-      && typeof v.failedQueries === "number" && Number.isSafeInteger(v.failedQueries) && v.failedQueries >= 0
-      && Array.isArray(v.schemas) && v.schemas.length > 0
-      && v.schemas.every((row: unknown) => typeof row === "object" && row !== null && typeof (row as Record<string, unknown>).schema === "string"
-        && ["examined", "not-selected", "unavailable"].includes((row as Record<string, unknown>).status as string) && nullableCount((row as Record<string, unknown>).relations) && nullableCount((row as Record<string, unknown>).columns));
-    return ok ? (v as unknown as ProtectionScopeVerdict) : undefined;
-  } catch { return undefined; }
+/**
+ * The verdict from the structured scope file pii-classify writes (`--scope-out`, written with JSON.stringify, so a
+ * client-controlled string in it is data and never frames a record). Anything but exactly this version-1 shape, with
+ * no extra key, is undefined: an unreadable verdict is an absent one.
+ */
+export function readProtectionScopeVerdict(value: unknown): ProtectionScopeVerdict | undefined {
+  const exactKeys = (record: object, keys: string[]): boolean => JSON.stringify(Object.keys(record).sort()) === JSON.stringify(keys);
+  const nullableCount = (n: unknown): boolean => n === null || (typeof n === "number" && Number.isSafeInteger(n) && n >= 0);
+  if (typeof value !== "object" || value === null || Array.isArray(value) || !exactKeys(value, VERDICT_KEYS)) return undefined;
+  const v = value as Record<string, unknown>;
+  const ok = v.schemaVersion === 1 && (v.allowlistSource === "default" || v.allowlistSource === "operator") && typeof v.apiConfigurationKnown === "boolean"
+    && typeof v.failedQueries === "number" && Number.isSafeInteger(v.failedQueries) && v.failedQueries >= 0
+    && Array.isArray(v.schemas) && v.schemas.length > 0
+    && v.schemas.every((row: unknown) => typeof row === "object" && row !== null && !Array.isArray(row) && exactKeys(row, SCHEMA_KEYS)
+      && typeof (row as Record<string, unknown>).schema === "string" && ["examined", "not-selected", "unavailable"].includes((row as Record<string, unknown>).status as string)
+      && nullableCount((row as Record<string, unknown>).relations) && nullableCount((row as Record<string, unknown>).columns));
+  return ok ? (v as unknown as ProtectionScopeVerdict) : undefined;
 }
 
 /**

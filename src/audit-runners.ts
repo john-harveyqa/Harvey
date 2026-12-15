@@ -19,7 +19,7 @@ import { type Examined, type ModuleRunner, type NotAssessed, type ProbeReport, t
 import { briefFreshnessBanner } from "./brief-freshness.js";
 import { renderClientText, reportFrame } from "./client-path-text.js";
 import { CAPACITY_PASS, capacityTierNote, capacityTierState } from "./capacity-findings.js";
-import { parseProtectionScopeVerdict, protectionScopeComplete } from "./pii-protection-review-catalog.js";
+import { protectionScopeComplete, readProtectionScopeVerdict } from "./pii-protection-review-catalog.js";
 import { type DataClassMap, isDataClassMap } from "./data-class-escalation.js";
 import type {
   ProducerFindingFamily,
@@ -2344,8 +2344,8 @@ const M10_LIVE_METHOD_LIMITS =
 // Second veto only: shapes of the scope text that name a population or query the live tier did not examine.
 const M10_SCOPE_GAP = /not assessed on this run|query failed or returned an unsupported shape|: unavailable, relations=|API schema configuration unassessed/;
 // The structured verdict pii-classify prints decides; the phrase list stays as a second veto, never as the proof.
-const m10LiveScopeComplete = (scopeEvidence: string | undefined, output: string): boolean =>
-  scopeEvidence !== undefined && !M10_SCOPE_GAP.test(scopeEvidence) && protectionScopeComplete(parseProtectionScopeVerdict(output));
+const m10LiveScopeComplete = (scopeEvidence: string | undefined, verdict: unknown): boolean =>
+  scopeEvidence !== undefined && !M10_SCOPE_GAP.test(scopeEvidence) && protectionScopeComplete(readProtectionScopeVerdict(verdict));
 
 // The env-bound live tier: with no per-DB URL threaded, pii-classify reads SUPABASE_DB_URL from the
 // inherited env, so it reaches exactly the one project the operator pointed it at. `dbUrl` (#520)
@@ -2356,7 +2356,9 @@ const m10Live = async (ctx: RunContext, instanceName?: string, dbUrl?: string): 
   const outPath = ctx.captureDir ? join(ctx.captureDir, instanceName ? `M10-${refSlug(instanceName)}.json` : "M10.json") : undefined;
   const execOpts = dbUrl ? { env: { SUPABASE_DB_URL: dbUrl } } : undefined;
   const mapPath = dataMapOut(ctx, instanceName);
-  const { ok, output, receipt } = await ctx.exec("pnpm", ["pii-classify", ...(outPath ? ["--out", outPath] : []), ...(mapPath ? ["--data-map-out", mapPath] : [])], execOpts);
+  // The scope verdict is read from this file only, never from stdout: stdout carries text the audited database supplies.
+  const scopePath = ctx.captureDir ? join(ctx.captureDir, instanceName ? `M10-scope-${refSlug(instanceName)}.json` : "M10-scope.json") : undefined;
+  const { ok, output, receipt } = await ctx.exec("pnpm", ["pii-classify", ...(outPath ? ["--out", outPath] : []), ...(mapPath ? ["--data-map-out", mapPath] : []), ...(scopePath ? ["--scope-out", scopePath] : [])], execOpts);
   const columns = columnsClassified(output);
   const captured = outPath ? readCaptured(ctx, outPath) : [];
   const scopeEvidence = captured.find((f) => f.id === "M10-PROT-00")?.evidence ?? output.split("\n").find((line) => line.startsWith("M10 scope:"));
@@ -2371,7 +2373,7 @@ const m10Live = async (ctx: RunContext, instanceName?: string, dbUrl?: string): 
   // the limit of the method, a note. What stays a reason, and keeps the row partial: a catalog assessment that
   // failed, findings that were not collected, and a catalog scope that is missing or records an unavailable
   // query (a population the live tier could not examine).
-  const scopeComplete = m10LiveScopeComplete(scopeEvidence, output);
+  const scopeComplete = m10LiveScopeComplete(scopeEvidence, scopePath && ctx.readArtifact ? ctx.readArtifact(scopePath) : undefined);
   const gaps = [
     ...(ok ? [] : [`Catalog assessment ${failurePhrase(receipt)}; partial results retained.`]),
     ...(outPath ? [] : [M10_NOT_COLLECTED]),
