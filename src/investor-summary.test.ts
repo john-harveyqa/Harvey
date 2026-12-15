@@ -174,7 +174,7 @@ describe("every module and every coverage gap reaches the summary", () => {
     expect(html).not.toContain("12 product source files");
     // 100-R1-1: thirteen ledger rows are still ten modules, and the headline counts what the lines below it count.
     expect(document.coverage).toHaveLength(13);
-    expect(headline(html)).toBe("Partial audit: 3 of 10 modules fully examined. Not fully examined: M1 (partly examined), M2 (not examined), M5 (partly examined), M6 (partly examined), M7 (partly examined), M8 (partly examined), M10 (not examined). The reasons are under Module coverage below.");
+    expect(headline(html)).toBe("Partial audit: 7 of 10 modules fully examined. Not fully examined: M2 (partly examined), M7 (partly examined), M10 (not examined). The reasons are under Module coverage below.");
     expect(figureProblems(document, html)).toEqual([]);
   });
 
@@ -216,18 +216,18 @@ describe("every module and every coverage gap reaches the summary", () => {
   it("is a check that fails: a dropped gap, a dropped module line, a wrong status and a missing reason sentence are each named", () => {
     const document = sample();
     const html = buildInvestorSummaryHtml(document);
-    expect(conservationProblems(document, html.replace(/<div class="gap" data-gap="M5"[\s\S]*?<\/div>/, ""))).toEqual(["M5: the row and its reason did not reach the summary"]);
+    expect(conservationProblems(document, html.replace(/<div class="gap" data-gap="M2"[\s\S]*?<\/div>/, ""))).toEqual(["M2: the row and its reason did not reach the summary"]);
     expect(conservationProblems(document, html.replace(/<tr data-module="M3"[\s\S]*?<\/tr>/, ""))).toEqual(["module lines are M1,M2,M4,M5,M6,M7,M8,M9,M10, not M1 to M10 once each in order"]);
-    const lost = ["M5: the row and its reason did not reach the summary", "M5: the summary states a gap the ledger does not hold"];
-    expect(conservationProblems(document, html.replace('data-gap="M5" data-gap-kind="partly"', 'data-gap="M5" data-gap-kind="not"'))).toEqual(lost);
-    expect(conservationProblems(document, html.replace(/(data-gap="M5"[\s\S]*?<span data-gap-sentence>)[^<]*/, "$1It ran."))).toEqual(lost);
+    const lost = ["M2: the row and its reason did not reach the summary", "M2: the summary states a gap the ledger does not hold"];
+    expect(conservationProblems(document, html.replace('data-gap="M2" data-gap-kind="partly"', 'data-gap="M2" data-gap-kind="not"'))).toEqual(lost);
+    expect(conservationProblems(document, html.replace(/(data-gap="M2"[\s\S]*?<span data-gap-sentence>)[^<]*/, "$1It ran."))).toEqual(lost);
   });
 
   it("marks a row whose step was blocked, in the summary's own words", () => {
     const document = sample();
-    document.coverage = (document.coverage ?? []).map((entry) => (entry.module === "M8" ? { ...entry, subStatus: "sub-step-blocked" as const } : entry));
+    document.coverage = (document.coverage ?? []).map((entry) => (entry.module === "M7" ? { ...entry, subStatus: "sub-step-blocked" as const } : entry));
     const html = buildInvestorSummaryHtml(document);
-    expect(renderedGaps(html).find((gap) => gap.module === "M8")!.sentence).toBe(`Only part of the assessment of whether the automated tests would notice breakage was carried out on this engagement, so the findings in this area are not the whole picture. One step of it was blocked while another step ran. ${REASON_POINTER}`);
+    expect(renderedGaps(html).find((gap) => gap.module === "M7")!.sentence).toBe(`Only part of the review of patterns that slow the application down was carried out on this engagement, so the findings in this area are not the whole picture. One step of it was blocked while another step ran. ${REASON_POINTER}`);
     expect(conservationProblems(document, html)).toEqual([]);
   });
 
@@ -267,10 +267,9 @@ describe("every number in the summary is derived from the findings document", ()
     expect(figureProblems(removed, buildInvestorSummaryHtml(removed))).toEqual([]);
 
     const rerated = clone(base);
-    rerated.findings.find((finding) => finding.id === "M4-02")!.severity = "Critical";
+    rerated.findings.find((finding) => finding.module === "M4" && finding.severity !== "Critical")!.severity = "Critical";
     const reratedHtml = buildInvestorSummaryHtml(rerated);
-    expect(new Map(renderedFigures(reratedHtml)).get("severity:Critical")).toBe(1);
-    expect(before.has("severity:Critical")).toBe(false);
+    expect(new Map(renderedFigures(reratedHtml)).get("severity:Critical")).toBe(before.get("severity:Critical")! + 1);
     expect(figureProblems(rerated, reratedHtml)).toEqual([]);
 
     const unattributed = clone(base);
@@ -296,13 +295,14 @@ describe("every number in the summary is derived from the findings document", ()
 
   it("names at most a few ids on a line and states the rest as a count, with every id in the figures file", () => {
     const document = sample();
-    const template = document.findings.find((finding) => finding.id === "M5-01")!;
+    const template = document.findings.find((finding) => finding.id === "SLOP-15")!;
     for (let i = 0; i < 40; i++) document.findings.push({ ...clone(template), id: `M5-BULK-${i}`, location: `src/bulk-${i}.ts:1` });
     const html = buildInvestorSummaryHtml(document);
     const line = /<tr data-module="M5"[\s\S]*?<\/tr>/.exec(html)![0];
     expect(line.match(/<span class="id">/g)).toHaveLength(3);
-    expect(line).toContain('and <span data-figure="module:M5:more">39</span> more, each listed in the full report');
-    expect(summaryFigures(document).figures.find((figure) => figure.key === "module:M5")!.ids).toHaveLength(42);
+    const m5 = document.findings.filter((finding) => finding.module === "M5").length;
+    expect(line).toContain(`and <span data-figure="module:M5:more">${m5 - 3}</span> more, each listed in the full report`);
+    expect(summaryFigures(document).figures.find((figure) => figure.key === "module:M5")!.ids).toHaveLength(m5);
     expect(figureProblems(document, html)).toEqual([]);
   });
 });
@@ -313,7 +313,7 @@ const compared = (extra: Finding[] = []): FindingsDocument => {
   current.findings = [...current.findings, ...extra];
   const prior: FindingsDocument = { ...sample(), auditContext: context("prior") };
   // The prior audit lacked one current finding and held one the current audit no longer has.
-  prior.findings = prior.findings.filter((finding) => finding.id !== "M9-07");
+  prior.findings = prior.findings.filter((finding) => finding.id !== "M9-06");
   prior.findings.push({ ...clone(prior.findings.find((finding) => finding.id === "M4-01")!), id: "M4-FIXED", taxonomy: "M4 — Duplication (removed family)", location: "src/fixed-since.ts:10", title: "A clone that was removed" });
   return applyBaseline(current, prior, "2026-08-01 @ prior");
 };
@@ -327,7 +327,7 @@ describe("the comparison with a prior audit", () => {
     const figures = new Map(renderedFigures(html));
     expect([figures.get("baseline:resolved"), figures.get("baseline:persistent"), figures.get("baseline:new")]).toEqual([counts.resolved, counts.persistent, counts.new]);
     expect(html).toContain('<span class="id">M4-FIXED</span>');
-    expect(html).toContain('<span class="id">M9-07</span>');
+    expect(html).toContain('<span class="id">M9-06</span>');
     expect(html).toContain("2026-08-01 @ prior");
     // The comparison's limits are the full report's to state; the summary says they exist and where.
     for (const limitation of document.baseline!.comparison!.limitations) expect(html).not.toContain(esc(limitation));
@@ -350,9 +350,12 @@ describe("the comparison with a prior audit", () => {
 // manifest. A real engagement's ledger is the captured one: command lines, tracker numbers, an instruction file's name and
 // MEASURED / falsifier tags. So is the free text a comparison and a scope row carry.
 describe("a real engagement's internal wording does not reach the buyer", () => {
-  const capture = JSON.parse(text(SAMPLE_FILES.capture)) as { coverage: CoverageRow[] };
+  const captured = JSON.parse(text(SAMPLE_FILES.capture)) as { coverage: CoverageRow[] };
+  // The sample app's own run records no file name and no backtick in a coverage reason, and a client's ledger does (a scan
+  // that skipped a configuration file). One stand-in row, in the place of the M5 row that ran, carries both kinds.
+  const capture = { coverage: captured.coverage.map((entry) => (entry.module === "M5" ? row({ module: "M5", status: "partial", name: entry.name, reason: "The dead-code pass skipped the files listed in `knip.json`; see CLAUDE.md [MEASURED: the config named files it could not read]." }) : entry)) };
   const realShaped = (): FindingsDocument => {
-    const template = sample().findings.find((finding) => finding.id === "M5-01")!;
+    const template = sample().findings.find((finding) => finding.id === "SLOP-15")!;
     const scopeRow: Finding = { ...clone(template), id: "SEM-00", confidence: "N/A", title: "Semgrep pass did not run — see CLAUDE.md and `pnpm semgrep-scan` (#1397)", assessment: { disposition: "not-applicable", evidenceKind: "scope", reviewStatus: "unreviewed", sourceScope: "unknown", reason: "The pass timed out" } };
     const document = compared([scopeRow]);
     document.coverage = clone(capture.coverage);
@@ -394,8 +397,8 @@ describe("a real engagement's internal wording does not reach the buyer", () => 
 
   it("is a check that fails: the raw reason of one row, printed again, is named for what it carries", () => {
     const html = buildInvestorSummaryHtml(realShaped());
-    const m2 = capture.coverage.find((entry) => entry.module === "M2")!;
-    const printed = html.replace(/(data-gap="M2"[\s\S]*?<span data-gap-sentence>)[^<]*/, `$1${esc(m2.reason!)}`);
+    const m2 = capture.coverage.find((entry) => entry.module === "M7")!;
+    const printed = html.replace(/(data-gap="M7"[\s\S]*?<span data-gap-sentence>)[^<]*/, `$1${esc(m2.reason!)}`);
     expect(internalWording(printed)).toEqual(["a command line", "a tracker reference", "a MEASURED / TRIED / ASSUMED / falsifier tag", "a file name"]);
     const m5 = capture.coverage.find((entry) => entry.module === "M5")!;
     expect(internalWording(html.replace(/(data-gap="M5"[\s\S]*?<span data-gap-sentence>)[^<]*/, `$1${esc(m5.reason!)}`))).toContain("a backtick");

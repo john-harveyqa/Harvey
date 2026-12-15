@@ -11,6 +11,14 @@ import { PAID_FOOTNOTE, PII_FOOTNOTE, PII_HEADLINE } from "./components/ClaimMar
 // visitor and a search engine receive them. Every page is rendered, so a claim moved into a shared
 // component or a structured-data block is still read.
 
+// The sample report's findings are the audited sample app's own text (its code, its rule messages), generated
+// by `sample-report.ts generate`; they are not the site's copy, so the pages are rendered without them. The
+// cover, the description and every other word of the page are still read.
+vi.mock("./sample-report/sample-data", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./sample-report/sample-data")>();
+  return { ...real, sampleModules: real.sampleModules.map((module) => ({ ...module, findings: [] })) };
+});
+
 const APP = fileURLToPath(new URL(".", import.meta.url));
 const LLMS = readFileSync(new URL("../public/llms.txt", import.meta.url), "utf8");
 const PAGE_FILES = readRecursiveSafe(APP).filter((path) => /(^|\/)page\.tsx$/.test(path)).sort();

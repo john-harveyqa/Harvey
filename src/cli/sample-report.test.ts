@@ -48,7 +48,7 @@ describe("sample-report CLI", () => {
     const result = await run(["check"]);
     expect(result.err).toBe("");
     expect(result.code).toBe(0);
-    expect(result.out).toMatch(/^sample report in sync: \d+ findings, \d+-page PDF [0-9a-f]{12}$/);
+    expect(result.out).toMatch(/^sample report in sync: \d+ findings \(one per kind, of \d+ kinds\), \d+-page PDF [0-9a-f]{12}$/);
   });
 
   it("check exits 1 naming the committed document a hand edit made drift", async () => {
