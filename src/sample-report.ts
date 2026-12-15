@@ -163,7 +163,7 @@ function citedFiles(location: string): { path: string; line?: number; known: boo
 const REPOSITORY_WIDE = /^\((?:repository|repo|engagement)-wide\)$/;
 
 /** The kinds of the run and their instances. A coverage or scope disclosure, and a row about the repository as a whole, is a notice. */
-export interface KindContext {
+interface KindContext {
   registry: Kinds;
   labels: ReadonlyMap<string, string>;
   isAppPlace: (place: string) => boolean;
@@ -205,7 +205,7 @@ export function representative(ctx: KindContext, instances: readonly Finding[]):
 const normalised = (value: string): string => value.replace(/\b127\.0\.0\.1:\d+/g, "127.0.0.1:<port>");
 const normalisedFinding = (finding: Finding): Finding => JSON.parse(normalised(JSON.stringify(finding))) as Finding;
 
-export interface CaptureSource {
+interface CaptureSource {
   engagementSha256: string;
   targetDir: string;
   readTargetFile: (path: string) => Uint8Array | undefined;

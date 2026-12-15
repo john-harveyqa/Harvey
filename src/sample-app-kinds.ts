@@ -208,7 +208,7 @@ export function producedFromFindings(registry: ReadonlyMap<KindModule, ReadonlyS
 }
 
 /** A config pattern: `re:<regular expression>` matched whole, a trailing `*` for a prefix, else an exact id. */
-export const patternMatches = (pattern: string, id: string): boolean => (pattern.startsWith("re:") ? new RegExp(`^(?:${pattern.slice(3)})$`).test(id) : pattern.endsWith("*") ? id.startsWith(pattern.slice(0, -1)) : id === pattern);
+const patternMatches = (pattern: string, id: string): boolean => (pattern.startsWith("re:") ? new RegExp(`^(?:${pattern.slice(3)})$`).test(id) : pattern.endsWith("*") ? id.startsWith(pattern.slice(0, -1)) : id === pattern);
 
 /** Puts every registry kind in exactly one table. A kind in none is `unkeyed`, which the key's check refuses. */
 export function classifyKinds(registry: ReadonlyMap<KindModule, ReadonlySet<string>>, produced: ProducedKinds, config: KeyConfig): KeyRow[] {
