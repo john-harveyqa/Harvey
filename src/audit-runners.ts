@@ -1888,7 +1888,7 @@ const m7: ModuleRunner = {
     // GitLab #2983: capacity is opt-in under an engagement contract. With no recorded pass it was not requested,
     // and the sentence is a limit of the method (a note), not a tier that failed to execute. A requested pass
     // that measured nothing is a tier that did not run, so it stays in the reason and the row stays partial.
-    const capacityState = capacityTierState(lhFresh);
+    const capacityState = capacityTierState(lhFresh, lhCensus.stale);
     const recordedNote = [cwv, ...(capacityState === "measured" ? [capacityNote] : []), ...(otherPasses.length ? [`Recorded ${otherPasses.map(passLabel).join(", ")} contributed findings for their named scope; those passes do not establish Lighthouse/CWV measurements`] : [])].filter(Boolean).join(". ");
     const rejectedCwv = lh.fresh ? lhCensus.stale.map((pass) => rejectedPassLabel(pass, ctx.now ?? Date.now())).join(", ") : lh.reason;
     // Only a fresh pass changes a row (merging its findings, upgrading a not-run to partial because
@@ -1899,7 +1899,10 @@ const m7: ModuleRunner = {
       const withCapacity: ProbeResult = capacityState === "measured" ? withPass
         : capacityState === "not-requested" && withPass.kind === "examined" ? { ...withPass, notes: [...(withPass.notes ?? []), capacityNote] }
         : { ...withPass, reason: [withPass.reason, capacityNote].filter(Boolean).join(" ") };
-      return rejectedCwv ? rejectedPassNote(withCapacity, rejectedCwv) : withCapacity;
+      // A rejected M7 pass is evidence offered and refused: on a row with no reason it is itself the reason, so
+      // the row cannot read `ran` while the report says a pass was found and not used.
+      if (!rejectedCwv) return withCapacity;
+      return withCapacity.kind === "examined" && !withCapacity.reason ? { ...withCapacity, reason: withRejectedPass("", rejectedCwv).trim() } : rejectedPassNote(withCapacity, rejectedCwv);
     };
     // #1062: the code tier is captured like every other emitter. It ran with no --out since capture
     // was wired, so its findings were empty BY CONSTRUCTION and the M7 row asserted the tier ran

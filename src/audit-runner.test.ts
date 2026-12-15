@@ -4509,6 +4509,8 @@ describe("ran with notes: the status word and the limits of the method are separ
     ["a Lighthouse pass that could not run", () => connectedM7([m7Pass("lighthouse", [lighthouseUnavailableFinding("no chrome")])]), /Core Web Vitals were not measured/],
     ["a failed advisor call", () => connectedM7([measuredLighthouse], false), /advisors failed for my-ref/],
     ["no connected execution intent", () => connectedM7([measuredLighthouse], true, { env: { connected: false, dynamic: false, llm: false } }), /DB advisors were not invoked/],
+    ["a stale capacity pass beside a fresh measured Lighthouse pass", () => connectedM7([measuredLighthouse, { ...m7Pass("capacity", [{ id: "M7CAP-SCOPE-00" }]), generatedAt: new Date(NOW_2983 - 90 * 24 * 60 * 60 * 1000).toISOString() }]), /Capacity tier not run|capacity/i],
+    ["a stale pass of another name beside a fresh measured Lighthouse pass", () => connectedM7([measuredLighthouse, { ...m7Pass("results", []), generatedAt: new Date(NOW_2983 - 90 * 24 * 60 * 60 * 1000).toISOString() }]), /rejected: .*stale/],
     ["a capacity pass that was requested and measured nothing", () => connectedM7([measuredLighthouse, m7Pass("capacity", [{ id: "M7CAP-00" }])]), /capacity tier was requested and NOT measured/],
   ])("M7 stays partial with %s, because a tier did not execute", async (_name, build, reason) => {
     const row = await m7Row(build());
