@@ -136,7 +136,7 @@ export default function SampleReportClient() {
                     {m.module} · {m.name}
                     {m.reason && <span className="why ledger-reason">{m.reason}</span>}
                     {m.notes?.map((note) => (
-                      <span className="why ledger-reason" key={note}>Limit of the method: {note}</span>
+                      <span className="why ledger-reason" key={note}>Method note: {note}</span>
                     ))}
                   </span>
                   <span className={`pill ${PILL[m.status]}`}>{m.statusLabel}</span>

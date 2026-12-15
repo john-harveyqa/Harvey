@@ -4567,7 +4567,7 @@ describe("ran with notes: the status word and the limits of the method are separ
       const html = readFileSync(htmlPath, "utf8");
       expect(html).toContain(PROVENANCE);
       expect(html).toContain("Capacity tier not run: it is opt-in");
-      expect(html).toContain("Limit of the method:");
+      expect(html).toContain("Method note:");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
