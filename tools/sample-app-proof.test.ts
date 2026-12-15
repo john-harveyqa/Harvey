@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 // @ts-expect-error -- plain .mjs maintenance tool, no type declarations
-import { builtRoutes, proofEnvironment, proveSampleApp } from "./sample-app-proof.mjs";
+import { builtRoutes, loaderSource, proofEnvironment, proveSampleApp } from "./sample-app-proof.mjs";
 
 // GitLab #2986: the sample app is never installed, built or run with the operator's environment, because it plants
 // command execution on purpose and its config inlines the caller's service key into the client bundle.
@@ -96,5 +96,27 @@ describe("tools/sample-app-proof.mjs", () => {
       ".next/server/pages/api/b/c.js",
       ".next/server/app/api/x/route.js",
     ]);
+  });
+
+  it("writes a loader that requires each built route by a literal path and fails when one throws", () => {
+    const dir = temp("loader");
+    mkdirSync(join(dir, ".next/server/pages/api"), { recursive: true });
+    writeFileSync(join(dir, ".next/server/pages/api/ok.js"), "module.exports = {};");
+    writeFileSync(join(dir, ".next/server/pages/api/bad.js"), 'throw new Error("cannot open a connection at load");');
+    const run = (routes: string[]): { code: number; stderr: string } => {
+      writeFileSync(join(dir, "loader.cjs"), loaderSource(routes) as string);
+      try {
+        execFileSync(process.execPath, ["loader.cjs"], { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
+        return { code: 0, stderr: "" };
+      } catch (error) {
+        const failed = error as { status: number; stderr: Buffer };
+        return { code: failed.status, stderr: failed.stderr.toString() };
+      }
+    };
+    expect(run([".next/server/pages/api/ok.js"])).toEqual({ code: 0, stderr: "" });
+    const bad = run([".next/server/pages/api/ok.js", ".next/server/pages/api/bad.js"]);
+    expect(bad.code).toBe(1);
+    expect(bad.stderr).toContain("load failed: .next/server/pages/api/bad.js: cannot open a connection at load");
+    expect(run([".next/server/pages/api/bad.js", ".next/server/pages/api/ok.js"]).code).toBe(1);
   });
 });

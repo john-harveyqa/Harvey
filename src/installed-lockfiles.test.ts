@@ -246,7 +246,8 @@ const REVIEWED: Readonly<Record<string, Row>> = {
   "tools/funes-memory.test.ts": { calls: 1, none: NOT_A_MANAGER },
   "tools/sample-app-history.mjs": { calls: 1, none: NOT_A_MANAGER },
   // GitLab #2986: `npm ci --ignore-scripts` of a temporary copy of the sample app, then its build and tests.
-  "tools/sample-app-proof.mjs": { calls: 2, reads: "targets/sample-app" },
+  "tools/sample-app-proof.mjs": { calls: 1, reads: "targets/sample-app" },
+  "tools/sample-app-proof.test.ts": { calls: 1, none: "the argument list a fake npm is expected to record, in a test that runs the proof against a fixture repository with no real npm and no network" },
   // GitLab #1902: the frozen install of a revision's deploy upload, which holds the root pnpm-lock.yaml.
   "tools/vercel-install-falsifier.sh": { calls: 1, reads: ROOT_INSTALL },
 };

@@ -533,7 +533,7 @@ const TOOLS_NOT_CLIENT_CODE: Record<string, { calls: number; reason: string }> =
   "tools/report-pdf-acceptance.mjs#run": { calls: 1, reason: "Harvey's own report renderer, a tsx one-liner over Harvey's baseline module, and python3 running Harvey's report-pdf-inspect.py, all on Harvey's own fixture report" },
   "tools/report-pdf-acceptance.mjs#execText": { calls: 1, reason: "the system ps" },
   "tools/sample-app-history.mjs#isolatedGit.run": { calls: 1, reason: "git on a repository the generator itself creates from the sample app's tracked files, with an environment built from nothing" },
-  "tools/sample-app-proof.mjs#proveSampleApp.step": { calls: 1, reason: "npm on a temporary copy of the sample app's tracked files, under an emptied environment, with install scripts off; the sample app is Harvey's own fixture" },
+  "tools/sample-app-proof.mjs#proveSampleApp.step": { calls: 1, reason: "npm, and node over the proof's own generated route loader, on a temporary copy of the sample app's tracked files, under an emptied environment, with install scripts off; the sample app is Harvey's own fixture" },
   "tools/stryker-ts7-acceptance.mjs#<module>": { calls: 1, reason: "Harvey's own mutation-scan CLI on Harvey's own fixture" },
   "vendor/verify-guard/src/guard.mjs#run": { calls: 1, reason: "the command verify-guard is handed on its own command line (package.json's verify:guarded hands it `pnpm verify:steps`, Harvey's own verify steps), with the caller's environment plus the vitest worker-count variable when the host is loaded (childEnv)" },
 };
@@ -548,6 +548,7 @@ const TOOLS_WRAPPERS: Record<string, { program: string; callers?: { name: string
   "tools/funes-memory.ts#requireFunesVersion": { program: "its executable parameter", callers: { name: "requireFunesVersion", index: 1, programs: ["executable"] } },
   "tools/funes-memory.ts#runFunes": { program: "funesExecutable(): the operator's FUNES_BIN, else funes on PATH" },
   "tools/local-yield.mjs#runChild": { program: "the command after `--` on the yield wrapper's own command line, through its injected exec", callers: { name: "exec", index: 0, programs: ["command", '["taskpolicy", "-b", ...command]'] } },
+  "tools/sample-app-proof.mjs#proveSampleApp.step": { program: "its command parameter: npm, or the running node for the route load", callers: { name: "step", index: 1, programs: ['"npm"', "process.execPath"] } },
   "tools/report-pdf-acceptance.mjs#run": { program: "its command parameter", callers: { name: "run", index: 0, programs: ["process.execPath", "python"] } },
   "tools/report-pdf-acceptance.mjs#execText": { program: "its command parameter", callers: { name: "execText", index: 0, programs: ['"ps"'] } },
   // Its one caller is vendor/verify-guard/verify-guard.mjs, `run(process.argv.slice(2))`, in another file.
