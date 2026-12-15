@@ -527,6 +527,19 @@ describe("capture picks one finding per kind by a rule that does not depend on t
     expect(mine(problems(empty, shared))).toHaveLength(1);
   });
 
+  it("states for the NoSQL and XXE rows only the vectors the app has: no $where, no bracket-syntax operator on the flat query, no SSRF", () => {
+    const shown = (kind: string) => document.findings.find((f) => f.id === capture.kinds.find((k) => k.kind === kind)!.shown)!;
+    const prose = (kind: string) => ["title", "evidence", "impact", "fix"].map((field) => (shown(kind) as unknown as Record<string, string>)[field]).join("\n");
+    for (const kind of ["M1|semgrep:harvey-nosql-injection", "M1|label:nosql-injection"]) {
+      expect(manifest.selection.display[kind], kind).toBeDefined();
+      expect(prose(kind), kind).not.toMatch(/\$where|qs-parsed|ReDoS|hang/);
+    }
+    expect(prose("M1|semgrep:harvey-nosql-injection")).toContain("req.body.name");
+    expect(prose("M1|label:nosql-injection")).toContain("flat key");
+    for (const kind of ["M1|semgrep:harvey-xxe", "M1|semgrep:harvey-xxe-parse"]) expect(prose(kind), kind).not.toMatch(/file read \/ SSRF|via DOCTYPE entities\)|libxmljs/);
+    expect(prose("M1|semgrep:harvey-xxe")).toContain("not SSRF");
+  });
+
   it("does not list the storage refusals as upload validation enforced, and refuses a rewording of a notice the capture lacks", () => {
     const upload = document.coverage!.find((r) => r.module === "M2")!.notes!.find((n) => n.startsWith("Coverage notice M2-UPLOAD-COVERAGE:"))!;
     expect(upload).toContain("not evidence that upload validation is enforced");
