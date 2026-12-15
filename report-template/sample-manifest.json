@@ -28,6 +28,11 @@
   "selection": {
     "rule": "one finding per kind: a location that is a place of the app, then the most severe, then the location, then the id (code-unit order)",
     "withheld": [],
-    "display": {}
+    "display": {
+      "M1|semgrep:harvey-jsx-prop-allowlist-admits-type": {
+        "evidence": "An attacker-controlled object is filtered through an allow-list that names \"type\" and then spread onto a native <input>: a mass assignment of the caller's props onto the element, so the caller still chooses the input's type. A type=\"image\" input accepts src and formAction, so this widens what the caller can make the element do even though the allow-list is otherwise sound. Drop \"type\" from the allow-list, or constrain it in a form this check recognises: set type=\"...\" as an attribute after the spread, or return early when the value is not in a fixed list. The check's full rule text lists every accepted form and its bounds; it is shortened here.",
+        "impact": "An attacker-controlled object is filtered through an allow-list that names \"type\" and then spread onto a native <input>: a mass assignment of the caller's props onto the element, so the caller still chooses the input's type. A type=\"image\" input accepts src and formAction, so this widens what the caller can make the element do even though the allow-list is otherwise sound. Drop \"type\" from the allow-list, or constrain it in a form this check recognises: set type=\"...\" as an attribute after the spread, or return early when the value is not in a fixed list. The check's full rule text lists every accepted form and its bounds; it is shortened here."
+      }
+    }
   }
 }

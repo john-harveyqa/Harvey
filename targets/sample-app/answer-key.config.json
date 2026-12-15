@@ -327,11 +327,16 @@
   },
   {
    "match": [
+    "Missing index",
+    "auth_rls_initplan"
+   ],
+   "reason": "Rows of the M7 database-advisor tier. In this sample they come from a recorded input, not a hosted project: report-template/sample-advisor-input.json holds the advisor-shaped lints for tables, keys and policies this app's migrations define, and src/perf-scan.ts shapes them into findings that say so. [MEASURED: src/perf-scan.ts parseAdvisorFindings writes these two labels; src/cli/advisor-input.ts feeds it that file]"
+  },
+  {
+   "match": [
     "Effective database authorization",
     "SECURITY DEFINER effective authorization context",
-    "Missing index",
     "anon_security_definer_function_executable",
-    "auth_rls_initplan",
     "authenticated_security_definer_function_executable",
     "function_search_path_mutable",
     "pg_graphql_anon_table_exposed",

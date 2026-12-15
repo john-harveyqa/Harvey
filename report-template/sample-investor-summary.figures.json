@@ -3,13 +3,13 @@
   "report": {
     "client": "Tideboard sample app (sample)",
     "date": "2026-12-15",
-    "commit": "targets/sample-app at content:504569c2eac0"
+    "commit": "targets/sample-app at content:7ca2ee3e4363"
   },
   "figures": [
     {
       "key": "total",
       "label": "Rows the full report accounts for",
-      "count": 377,
+      "count": 378,
       "counts": "findings",
       "ids": [
         "SB-AUTHZ-public-audit_logs",
@@ -305,7 +305,6 @@
         "M2-AUTH-AUTH-JWT-TAMPER",
         "M2-AUTH-AUTH-ENUMERATION",
         "M2-AUTH-AUTH-RATELIMIT-LOGIN",
-        "M2-AUTH-AUTH-SESSION-FIXATION",
         "M2-RESIDUE-SOFTDELETE-projects",
         "M2-GUEST-XTENANT-READ-billing_exports",
         "M2-REALTIME-BROADCAST-OPEN",
@@ -313,6 +312,7 @@
         "M2-EXPLORE-rest:billing_exports:admin:GET",
         "M2-GRAPHQL-billing_exports-anon",
         "M3-COUPLING-app/actions.ts-lib/billing/webhook-events.ts",
+        "M4-97",
         "M4-DIV-01",
         "M4-01",
         "SLOP-15",
@@ -358,6 +358,7 @@
         "M7C-09",
         "M7C-15",
         "M8-02-02",
+        "M8-05-02",
         "M8-06-01",
         "TESTINT-06",
         "TESTINT-05",
@@ -394,7 +395,7 @@
     {
       "key": "actionable",
       "label": "Findings to act on (confirmed defects and current health findings)",
-      "count": 274,
+      "count": 276,
       "counts": "findings",
       "ids": [
         "SB-ADV-auth_rls_init_plan_public_invoices_invoices_select_authenticated",
@@ -602,6 +603,7 @@
         "M2-REALTIME-BROADCAST-OPEN",
         "M2-STORAGE-PUBLIC-attachments",
         "M3-COUPLING-app/actions.ts-lib/billing/webhook-events.ts",
+        "M4-97",
         "M4-DIV-01",
         "M4-01",
         "SLOP-15",
@@ -647,6 +649,7 @@
         "M7C-09",
         "M7C-15",
         "M8-02-02",
+        "M8-05-02",
         "M8-06-01",
         "TESTINT-06",
         "TESTINT-05",
@@ -707,7 +710,7 @@
     {
       "key": "severity:High",
       "label": "Findings to act on rated High",
-      "count": 87,
+      "count": 88,
       "counts": "findings",
       "ids": [
         "SEM-13",
@@ -791,6 +794,7 @@
         "SB-STORAGE-ANON-READ-exports_read_anon",
         "M2-APP-NO-RATE-LIMIT",
         "M4-DIV-01",
+        "M8-05-02",
         "TESTINT-08",
         "M9-15",
         "M9-16",
@@ -978,7 +982,7 @@
     {
       "key": "severity:Info",
       "label": "Findings to act on rated Info",
-      "count": 11,
+      "count": 12,
       "counts": "findings",
       "ids": [
         "ENV-unused-declaration-FEATURE_FLAGS",
@@ -986,6 +990,7 @@
         "M2-AUTH-AUTH-JWT-TAMPER",
         "M2-AUTH-AUTH-ENUMERATION",
         "M2-AUTH-AUTH-RATELIMIT-LOGIN",
+        "M4-97",
         "SLOP-15",
         "SLOP-06",
         "SLOP-20",
@@ -1269,7 +1274,7 @@
     {
       "key": "population:actionable",
       "label": "Current health findings",
-      "count": 19,
+      "count": 21,
       "counts": "findings",
       "ids": [
         "SB-ADV-auth_rls_init_plan_public_invoices_invoices_select_authenticated",
@@ -1284,12 +1289,14 @@
         "M2-GUEST-XTENANT-READ-billing_exports",
         "M2-REALTIME-BROADCAST-OPEN",
         "M2-STORAGE-PUBLIC-attachments",
+        "M4-97",
         "M4-DIV-01",
         "M6VER-01",
         "M7C-01",
         "M7-01",
         "M7-02",
         "M8-02-02",
+        "M8-05-02",
         "M8-06-01"
       ]
     },
@@ -1409,15 +1416,6 @@
         "M10-02",
         "M10-05",
         "M10-04"
-      ]
-    },
-    {
-      "key": "population:not-applicable",
-      "label": "Not applicable / not assessed",
-      "count": 1,
-      "counts": "findings",
-      "ids": [
-        "M2-AUTH-AUTH-SESSION-FIXATION"
       ]
     },
     {
@@ -2583,7 +2581,7 @@
     {
       "key": "module:M2",
       "label": "M2 rows in the full report",
-      "count": 12,
+      "count": 11,
       "counts": "findings",
       "ids": [
         "M2-AUTH-SESSION-REFRESH-REUSE",
@@ -2591,7 +2589,6 @@
         "M2-AUTH-AUTH-JWT-TAMPER",
         "M2-AUTH-AUTH-ENUMERATION",
         "M2-AUTH-AUTH-RATELIMIT-LOGIN",
-        "M2-AUTH-AUTH-SESSION-FIXATION",
         "M2-RESIDUE-SOFTDELETE-projects",
         "M2-GUEST-XTENANT-READ-billing_exports",
         "M2-REALTIME-BROADCAST-OPEN",
@@ -2603,7 +2600,7 @@
     {
       "key": "module:M2:more",
       "label": "M2 rows in the full report, beyond the 3 named",
-      "count": 9,
+      "count": 8,
       "counts": "findings",
       "ids": [
         "M2-STORAGE-PUBLIC-attachments",
@@ -2613,8 +2610,7 @@
         "M2-AUTH-AUTH-ENUMERATION",
         "M2-AUTH-AUTH-RATELIMIT-LOGIN",
         "M2-GRAPHQL-billing_exports-anon",
-        "M2-EXPLORE-rest:billing_exports:admin:GET",
-        "M2-AUTH-AUTH-SESSION-FIXATION"
+        "M2-EXPLORE-rest:billing_exports:admin:GET"
       ]
     },
     {
@@ -2694,15 +2690,6 @@
       ]
     },
     {
-      "key": "module:M2:not-applicable",
-      "label": "M2 Not applicable / not assessed",
-      "count": 1,
-      "counts": "findings",
-      "ids": [
-        "M2-AUTH-AUTH-SESSION-FIXATION"
-      ]
-    },
-    {
       "key": "module:M3",
       "label": "M3 rows in the full report",
       "count": 1,
@@ -2732,9 +2719,10 @@
     {
       "key": "module:M4",
       "label": "M4 rows in the full report",
-      "count": 2,
+      "count": 3,
       "counts": "findings",
       "ids": [
+        "M4-97",
         "M4-DIV-01",
         "M4-01"
       ]
@@ -2760,9 +2748,10 @@
     {
       "key": "module:M4:actionable",
       "label": "M4 Current health findings",
-      "count": 1,
+      "count": 2,
       "counts": "findings",
       "ids": [
+        "M4-97",
         "M4-DIV-01"
       ]
     },
@@ -2773,6 +2762,15 @@
       "counts": "findings",
       "ids": [
         "M4-DIV-01"
+      ]
+    },
+    {
+      "key": "module:M4:actionable:Info",
+      "label": "M4 Current health findings rated Info",
+      "count": 1,
+      "counts": "findings",
+      "ids": [
+        "M4-97"
       ]
     },
     {
@@ -3075,10 +3073,11 @@
     {
       "key": "module:M8",
       "label": "M8 rows in the full report",
-      "count": 12,
+      "count": 13,
       "counts": "findings",
       "ids": [
         "M8-02-02",
+        "M8-05-02",
         "M8-06-01",
         "TESTINT-06",
         "TESTINT-05",
@@ -3095,7 +3094,7 @@
     {
       "key": "module:M8:more",
       "label": "M8 rows in the full report, beyond the 3 named",
-      "count": 9,
+      "count": 10,
       "counts": "findings",
       "ids": [
         "TESTINT-04",
@@ -3105,6 +3104,7 @@
         "VITEST-02",
         "TESTINT-01",
         "TESTINT-02",
+        "M8-05-02",
         "M8-02-02",
         "M8-06-01"
       ]
@@ -3164,11 +3164,21 @@
     {
       "key": "module:M8:actionable",
       "label": "M8 Current health findings",
-      "count": 2,
+      "count": 3,
       "counts": "findings",
       "ids": [
         "M8-02-02",
+        "M8-05-02",
         "M8-06-01"
+      ]
+    },
+    {
+      "key": "module:M8:actionable:High",
+      "label": "M8 Current health findings rated High",
+      "count": 1,
+      "counts": "findings",
+      "ids": [
+        "M8-05-02"
       ]
     },
     {

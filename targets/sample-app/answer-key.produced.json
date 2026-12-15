@@ -1417,6 +1417,7 @@
     "lib/billing/webhook-events.ts:18",
     "lib/cache.ts:3",
     "lib/legacy/checkout-discount.ts:1",
+    "lib/xml/dom-parser.js:13",
     "pages/api/receipt.js:3"
    ]
   },
