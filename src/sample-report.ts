@@ -243,7 +243,7 @@ function compareRepresentatives(ctx: KindContext, a: Finding, b: Finding): numbe
     || byCodeUnit(a.id, b.id);
 }
 
-/** The severity SELECTION_RULE gives the row shown: the most severe instance that names a place of the app, or the most severe of all when none does. The ledger and the check read it from here, so they cannot disagree with the choice. */
+/** The severity SELECTION_RULE gives the row shown: the most severe instance that names a place of the app, or the most severe of all when none does. The ledger and the check read it from here, so both follow the choice. */
 export function ruledSeverity(ctx: KindContext, instances: readonly Finding[]): Severity {
   return representative(ctx, instances).severity;
 }

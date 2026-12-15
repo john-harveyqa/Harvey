@@ -246,7 +246,7 @@ export function findingsFromRecordPassInput(raw: unknown): Finding[] {
   return recorded ? recorded.findings : findingsFromCompletedTriage(raw);
 }
 
-/** `src/cli/advisor-input.ts` writes its findings inside this object, so a recorded input cannot be recorded as a live pass. */
+/** `src/cli/advisor-input.ts` writes its findings inside this object, so record-pass tells a recorded input from a live pass. */
 export interface RecordedAdvisorInput { schema: 1; provenance: { kind: "recorded-advisor-input"; statement: string }; findings: Finding[] }
 
 export function recordedAdvisorInput(raw: unknown): RecordedAdvisorInput | undefined {
