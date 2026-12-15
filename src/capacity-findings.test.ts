@@ -13,6 +13,7 @@ import {
   capacityPassFromEvidence,
   capacityPassFromRefusedContract,
   capacityTierNote,
+  capacityTierState,
   capacityUnavailableFinding,
   overBudgetValue,
   parseCapacityEvidence,
@@ -418,5 +419,17 @@ describe("a capacity tier that was asked for and measured nothing is recorded wi
       expect(note).toMatch(/^Recorded capacity pass \(.*\) contributed findings for its named scope; it holds no capacity evidence capacity-pass accepted \(no M7CAP-SCOPE-00 scope row\), so it does not establish that capacity budgets were measured$/);
     }
     expect(capacityTierNote([measured])).toMatch(/^Capacity budgets WERE measured/);
+  });
+});
+
+// GitLab #2983 (137-R2-2): a capacity pass that was recorded and rejected is a requested tier, never "not requested".
+describe("capacityTierState", () => {
+  const stale = { module: "M7", target: "/audited", pass: "capacity", generatedAt: "2026-01-01T00:00:00.000Z" } as const;
+  it("reads a rejected capacity pass as not-established, even with no fresh pass", () => {
+    expect(capacityTierState([], [stale])).toBe("not-established");
+  });
+  it("reads no capacity pass anywhere as the decision-point value, and ignores a rejected pass of another name", () => {
+    expect(capacityTierState([], [])).toBe("not-requested");
+    expect(capacityTierState([], [{ ...stale, pass: "lighthouse" }])).toBe("not-requested");
   });
 });
