@@ -461,7 +461,7 @@
   {
    "kind": "M1|semgrep:harvey-nosql-injection",
    "locations": [
-    "pages/api/nosql-find.js:8"
+    "pages/api/nosql-find.js:7"
    ]
   },
   {
@@ -1417,8 +1417,8 @@
     "lib/billing/webhook-events.ts:18",
     "lib/cache.ts:3",
     "lib/legacy/checkout-discount.ts:1",
-    "lib/mongo.ts:14",
-    "lib/mongo.ts:23",
+    "lib/mongo.ts:15",
+    "lib/mongo.ts:24",
     "pages/api/receipt.js:3"
    ]
   },

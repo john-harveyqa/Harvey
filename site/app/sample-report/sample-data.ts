@@ -38,7 +38,7 @@ export const sampleMeta = {
 
 export const sampleSource = {
   "target": "targets/sample-app",
-  "revision": "content:30721c74a4122f2409b799628ec054ac017251b24c3d3429b46e5ed7ede5e2bc",
+  "revision": "content:4de1d55e3475db150cf431fd78e071ef669361497db318e2b8a3a50e4e4a6655",
   "command": "tools/harvey-tsx src/cli/run-audit.ts <audited copy of targets/sample-app> --connected --dynamic --llm --artifacts-dir <artifacts> --findings-out <engagement.json>",
   "rule": "one finding per kind: a location that is a place of the app, then the most severe, then the location, then the id (code-unit order)",
   "findingsInRun": 1226,
@@ -622,11 +622,11 @@ export const sampleModules: SampleModule[] = [
       },
       {
         "id": "F-02-30",
-        "title": "NoSQL injection / ReDoS via $regex from query",
+        "title": "NoSQL injection via $regex from the query string",
         "severity": "Medium",
         "location": "pages/api/nosql-find.js:8",
-        "evidence": "req.query.name goes straight into $regex of findOne on users (line 8) with no auth, type coercion or escaping; qs-parsed objects (name[$ne]) can also inject operators. The full user document is returned (line 9).",
-        "impact": "Unauthenticated attackers enumerate user records via regex and can hang the DB with a pathological regex.",
+        "evidence": "req.query.name goes straight into $regex of findOne on users (line 8) with no auth, type coercion or escaping, so a GET with name=^admin$ returns the admin user's full document (line 9). Bracket syntax such as name[$ne]=x does not inject an operator on this path: a Next pages route leaves it as a flat key, so only the regex is caller-controlled here; the POST path on line 7 is reported separately.",
+        "impact": "An unauthenticated caller reads any user's document, role and apiKey included, by naming it with a regex.",
         "fix": "Require auth, coerce to string and escape or exact-match, and project only safe fields.",
         "review": "Scanner output, not independently reviewed"
       },
@@ -1672,12 +1672,12 @@ export const sampleModules: SampleModule[] = [
       },
       {
         "id": "SEM-116",
-        "title": "src.scan.rules.semgrep.harvey-nosql-injection: Request input flows into a MongoDB query operator ($where/$regex/$ne/$gt) — NoSQL injection.",
+        "title": "harvey-nosql-injection: the POST body's name reaches the user lookup as a filter value — NoSQL injection (operator object).",
         "severity": "High",
-        "location": "pages/api/nosql-find.js:8",
-        "evidence": "Request input flows into a MongoDB query operator ($where/$regex/$ne/$gt) — NoSQL injection. An attacker can craft an operator object to bypass the filter or run a $where JS predicate. Cast/validate the value to its expected primitive type before building the query. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it reports the request value reaching the query operator. It is not evidence the value was never cast or escaped on the way — a validation step in a helper or middleware is outside what this rule follows — and the blast radius, where real, is the queried collection.\n",
-        "impact": "Request input flows into a MongoDB query operator ($where/$regex/$ne/$gt) — NoSQL injection. An attacker can craft an operator object to bypass the filter or run a $where JS predicate. Cast/validate the value to its expected primitive type before building the query. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it reports the request value reaching the query operator. It is not evidence the value was never cast or escaped on the way — a validation step in a helper or middleware is outside what this rule follows — and the blast radius, where real, is the queried collection.\n",
-        "fix": "Review the matched code path against the rule's remediation guidance.",
+        "location": "pages/api/nosql-find.js:7",
+        "evidence": "The POST handler passes req.body.name, a value the caller controls, as the filter value of findOne on users (line 7), so a body of {\"name\": {\"$ne\": \"alice\"}} reaches the document store as an operator and returns a user that the name would not select. tests/nosql-find.test.ts drives the route with that body. This check reports the request value reaching the query; no cast, escape or authentication stands in the way here.",
+        "impact": "An unauthenticated caller reads user documents, role and apiKey included, that an exact name would not return.",
+        "fix": "Cast the body's name to a string before it is used in the query, and require authentication on the route.",
         "review": "Listed in the sample app's answer key"
       },
       {
@@ -2112,22 +2112,22 @@ export const sampleModules: SampleModule[] = [
       },
       {
         "id": "SEM-190",
-        "title": "src.scan.rules.semgrep.harvey-xxe: An XML parser is configured to resolve external entities (noent/resolveEntities true) — XXE (file read / SSRF via DOCTYPE entities). Disable entity resolution when parsing untrusted XML.",
+        "title": "harvey-xxe: the request body's DOCTYPE entities, SYSTEM ones included, are resolved from the server's disk — XXE (local file read).",
         "severity": "High",
         "location": "pages/api/xml.js:6",
-        "evidence": "An XML parser is configured to resolve external entities (noent/resolveEntities true) — XXE (file read / SSRF via DOCTYPE entities). Disable entity resolution when parsing untrusted XML.\n",
-        "impact": "An XML parser is configured to resolve external entities (noent/resolveEntities true) — XXE (file read / SSRF via DOCTYPE entities). Disable entity resolution when parsing untrusted XML.\n",
-        "fix": "Review the matched code path against the rule's remediation guidance.",
+        "evidence": "pages/api/xml.js passes the request body through resolveEntities (lib/xml/dom-parser.js) with noent: true: an entity declared as <!ENTITY e SYSTEM \"file:///path\"> is replaced by that file's contents before xml2js parses the document and the route returns it. Only local files are read; the resolver makes no network request, so this is a file read and not SSRF. tests/xml-entities.test.ts drives the route and returns the file's contents.",
+        "impact": "An unauthenticated caller reads any file the server process can read, in the route's JSON response.",
+        "fix": "Do not expand DOCTYPE entities from a request body: drop resolveEntities and noent from the parse.",
         "review": "Listed in the sample app's answer key"
       },
       {
         "id": "SEM-189",
-        "title": "src.scan.rules.semgrep.harvey-xxe-parse: Request-controlled input is parsed as XML through an XXE-capable parser (libxmljs/DOMParser).",
+        "title": "harvey-xxe-parse: request-controlled XML is parsed by a server-side DOMParser that resolves SYSTEM entities from the server's disk — XXE (local file read).",
         "severity": "High",
         "location": "pages/api/xxe-parse.js:8",
-        "evidence": "Request-controlled input is parsed as XML through an XXE-capable parser (libxmljs/DOMParser). If external-entity resolution is enabled, this is XXE (file read / SSRF via DOCTYPE entities). Disable entity resolution (e.g. libxmljs { noent: false }) and validate the input. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it reports the parse of request-controlled XML, NOT proof that external-entity resolution is enabled. Whether it is depends on parser options that may be set in config this rule does not read, so exploitability has to be confirmed against the parser's actual settings. Two XML parsers are DELIBERATELY not matched and their absence is not a gap: `sax` resolves no DTD entities at all (its README: \"It's possible to define additional entities in XML by putting them in the DTD. This parser doesn't do anything with that\"), and `node-expat` exposes no external-entity handler, so neither reaches an external entity. Feed either one XML you do not trust and you still own a resource-exhaustion question, which is a different weakness from this one and is not what this rule reports. Browser-native DOMParser fed from a client URL parameter is ALSO deliberately excluded: current stable browser engines do not fetch or expand an external DTD through DOMParser.parseFromString, so that client-local parse is outside this XXE threat model. Server-side DOMParser polyfills and libxmljs remain in scope when fed from a request source.\n",
-        "impact": "Request-controlled input is parsed as XML through an XXE-capable parser (libxmljs/DOMParser). If external-entity resolution is enabled, this is XXE (file read / SSRF via DOCTYPE entities). Disable entity resolution (e.g. libxmljs { noent: false }) and validate the input. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it reports the parse of request-controlled XML, NOT proof that external-entity resolution is enabled. Whether it is depends on parser options that may be set in config this rule does not read, so exploitability has to be confirmed against the parser's actual settings. Two XML parsers are DELIBERATELY not matched and their absence is not a gap: `sax` resolves no DTD entities at all (its README: \"It's possible to define additional entities in XML by putting them in the DTD. This parser doesn't do anything with that\"), and `node-expat` exposes no external-entity handler, so neither reaches an external entity. Feed either one XML you do not trust and you still own a resource-exhaustion question, which is a different weakness from this one and is not what this rule reports. Browser-native DOMParser fed from a client URL parameter is ALSO deliberately excluded: current stable browser engines do not fetch or expand an external DTD through DOMParser.parseFromString, so that client-local parse is outside this XXE threat model. Server-side DOMParser polyfills and libxmljs remain in scope when fed from a request source.\n",
-        "fix": "Review the matched code path against the rule's remediation guidance.",
+        "evidence": "pages/api/xxe-parse.js parses req.body.xml with the DOMParser of lib/xml/dom-parser.js, which expands the entities a DOCTYPE declares and reads the file a SYSTEM entity names; the route returns the parsed text. tests/xml-entities.test.ts drives the route and returns the file's contents. Only local files are read; no network request is made.",
+        "impact": "An unauthenticated caller reads any file the server process can read, in the text the route returns.",
+        "fix": "Parse request XML with a parser that does not expand DOCTYPE entities, and validate the input.",
         "review": "Listed in the sample app's answer key"
       },
       {
@@ -3113,7 +3113,7 @@ export const sampleModules: SampleModule[] = [
     "name": "Duplication",
     "status": "ran",
     "statusLabel": "Ran",
-    "ran": "pnpm quality-scan <target> [examined 4998 source lines compared by jscpd]",
+    "ran": "pnpm quality-scan <target> [examined 5023 source lines compared by jscpd]",
     "reason": "",
     "notes": [
       "Coverage notice M4-97: M4 diverged-clone (near-miss) pass covered only the security-relevant file subset. The diverged-clone comparison ran over 27 security/tenant-relevant file(s) of 231 eligible source file(s) in this scope."
@@ -3600,7 +3600,7 @@ export const sampleModules: SampleModule[] = [
     "name": "Test quality",
     "status": "ran",
     "statusLabel": "Ran",
-    "ran": "pnpm mutation-scan <target> + A recorded mutation pass (2026-12-15T13:00:54.944Z) contributed 70 finding(s) to this row; it covers one tier of this module, so it is not by itself evidence the module ran in full [examined 250 source files (test-intent tier, tests included) (mutation tier measured 2099 mutants)]",
+    "ran": "pnpm mutation-scan <target> + A recorded mutation pass (2026-12-15T13:00:54.944Z) contributed 70 finding(s) to this row; it covers one tier of this module, so it is not by itself evidence the module ran in full [examined 250 source files (test-intent tier, tests included) (mutation tier measured 2105 mutants)]",
     "reason": "",
     "findings": [
       {
