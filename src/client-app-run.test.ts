@@ -348,6 +348,83 @@ describe("stageBuildCopy (GitLab #2450)", () => {
     expect(existsSync(copy)).toBe(false);
   });
 
+  // GitLab #3000: Next's browserslist walks up from the real path of a package its copy links to, and stats each
+  // folder's package.json; a denied file fails with EPERM (not the ENOENT it tolerates) and the build stops.
+  it("opens the checkout's marker files beside its node_modules, and no other file of the checkout (GitLab #3000)", () => {
+    const target = fresh("harvey-3000-target-");
+    mkdirSync(join(target, "node_modules", "left-pad"), { recursive: true });
+    mkdirSync(join(target, "apps", "web", "node_modules", "dep"), { recursive: true });
+    mkdirSync(join(target, ".git"));
+    for (const name of ["package.json", ".browserslistrc", ".env", "secrets.txt"]) writeFileSync(join(target, name), "x");
+    writeFileSync(join(target, "apps", "web", "package.json"), "{}");
+    writeFileSync(join(target, "apps", "other.json"), "{}");
+    writeFileSync(join(target, "elsewhere-browserslist"), "x");
+    symlinkSync(join(target, "secrets.txt"), join(target, "browserslist"));
+    const { copy, access } = stageBuildCopy(target, { target, checkoutRoot: undefined }, "harvey-3000-build-", "build");
+    try {
+      expect(access.readTrees).toContain(join(target, "package.json"));
+      expect(access.readTrees).toContain(join(target, ".browserslistrc"));
+      expect(access.readTrees).toContain(join(target, "apps", "web", "package.json"));
+      for (const closed of [target, join(target, ".env"), join(target, "secrets.txt"), join(target, "browserslist"), join(target, ".git"), join(target, "apps", "other.json")]) {
+        expect(access.readTrees).not.toContain(closed);
+      }
+      expect(access.treeBounds).toEqual(access.readTrees);
+    } finally {
+      releaseCopy(copy);
+    }
+  });
+
+  // The failing direction is the real sandbox: without the marker grant this build stops on the stat of package.json.
+  it.runIf(SEATBELT)("builds in the sandbox a package that stats every folder's package.json above its linked packages (GitLab #3000)", () => {
+    const target = fresh("harvey-3000-target-");
+    mkdirSync(join(target, "node_modules", "walker"), { recursive: true });
+    writeFileSync(join(target, "node_modules", "walker", "index.js"), "module.exports = 1;\n");
+    writeFileSync(join(target, ".env"), "SECRET=1\n");
+    const walk = "const fs = require('fs'), path = require('path'); let dir = path.dirname(require.resolve('walker')); const seen = []; for (;;) { const p = path.join(dir, 'package.json'); try { fs.statSync(p); seen.push('found'); } catch (e) { if (e.code !== 'ENOENT') throw e; } if (path.dirname(dir) === dir || dir === process.argv[1]) break; dir = path.dirname(dir); } let env = 'closed'; try { fs.readFileSync(path.join(process.argv[1], '.env')); env = 'OPEN'; } catch (e) { if (e.code !== 'EPERM' && e.code !== 'EACCES') throw e; } console.log('walked ' + seen.length + ' env ' + env);";
+    writeFileSync(join(target, "package.json"), JSON.stringify({ name: "walker-app", scripts: { build: `node -e "${walk.replaceAll('"', '\\"')}" ${target}` } }));
+    const staged = stageBuildCopy(target, { target, checkoutRoot: undefined }, "harvey-3000-build-", "build");
+    try {
+      const built = runClientStep(clientSandbox(), { copy: staged.copy, ...staged.access, ports: { connect: [], registry: true } }, "npm", ["run", "build"], staged.appDir, {});
+      expect(built.output).toContain("walked 1 env closed");
+      expect(built.ok).toBe(true);
+    } finally {
+      releaseCopy(staged.copy);
+    }
+  });
+
+  // GitLab #3000, 142-R1-1: the note's wording is pinned to what the access list opens. Outside node_modules the build
+  // copy opens marker files only, each in a folder on the way from a mirrored node_modules up to the checkout's root or
+  // above the root, and the note says exactly that.
+  it("opens outside node_modules only the marker files the sandbox note names, in the folders it names (GitLab #3000)", () => {
+    const base = fresh("harvey-3000-base-");
+    const root = join(base, "repo");
+    mkdirSync(join(root, "apps", "web", "node_modules", "dep"), { recursive: true });
+    mkdirSync(join(root, "apps", "other"), { recursive: true });
+    mkdirSync(join(root, "apps", "web", "src"), { recursive: true });
+    for (const file of [join(base, "package.json"), join(base, "notes.txt"), join(root, "package.json"), join(root, "apps", "package.json"), join(root, "apps", "web", "package.json"), join(root, "apps", "other", "package.json"), join(root, "apps", "web", "src", "package.json"), join(root, "apps", "web", "secret.env")]) {
+      mkdirSync(join(file, ".."), { recursive: true });
+      writeFileSync(file, "{}");
+    }
+    const { copy, access } = stageBuildCopy(root, { target: root, checkoutRoot: undefined }, "harvey-3000-build-", "build");
+    try {
+      const note = sandboxStepNote("The target's build", "checkout-packages", { connect: [], registry: true });
+      const named = ["package.json", ".browserslistrc", "browserslist"];
+      for (const name of named) expect(note).toContain(name);
+      expect(note).toContain("of every folder from those node_modules folders up to the checkout's root and of the folders above it, only the");
+      const outside = access.readTrees.filter((tree) => !tree.split("/").includes("node_modules"));
+      for (const entry of outside) {
+        expect(named).toContain(entry.slice(entry.lastIndexOf("/") + 1));
+        const folder = entry.slice(0, entry.lastIndexOf("/"));
+        const onTheWay = folder === join(root, "apps", "web") || folder === join(root, "apps") || folder === root || base === folder || base.startsWith(`${folder}/`);
+        expect(onTheWay, entry).toBe(true);
+      }
+      for (const opened of [join(root, "apps", "web", "package.json"), join(root, "apps", "package.json"), join(root, "package.json"), join(base, "package.json")]) expect(outside).toContain(opened);
+      for (const closed of [join(root, "apps", "other", "package.json"), join(root, "apps", "web", "src", "package.json"), join(root, "apps", "web", "secret.env"), join(base, "notes.txt")]) expect(access.readTrees).not.toContain(closed);
+    } finally {
+      releaseCopy(copy);
+    }
+  });
+
   it("refuses a target whose node_modules leads outside what the build may read", () => {
     const target = fresh("harvey-2450-target-");
     const elsewhere = fresh("harvey-2450-elsewhere-");
@@ -388,7 +465,7 @@ describe("the sandbox notes follow the grant (GitLab #2450, 448-S1-3)", () => {
     expect(remote).toContain("connect to port 5433 on every host, on the internet, on the auditing machine and on its local network");
     expect(remote).toContain("connect to port 443 on any host and look up any name through the system resolver");
     expect(describeStepNetwork({ connect: [] })).toBe("It had no network.");
-    expect(sandboxStepNote("The target's build", "checkout-packages", { connect: [], registry: true })).toMatch(/^The target's build ran inside Harvey's client-code sandbox, .*it read only that copy, the checkout's installed packages \(its node_modules folders, those of the folders above it and the workspace packages they link to, never the rest of the checkout\) and named toolchain folders.* port 443 on any host/);
+    expect(sandboxStepNote("The target's build", "checkout-packages", { connect: [], registry: true })).toMatch(/^The target's build ran inside Harvey's client-code sandbox, .*it read only that copy, the checkout's installed packages \(its node_modules folders, those of the folders above it and the workspace packages they link to, and, of every folder from those node_modules folders up to the checkout's root and of the folders above it, only the package.json, .browserslistrc and browserslist files, never the rest of the checkout\) and named toolchain folders.* port 443 on any host/);
   });
 
   it("finds the line where the sandbox refused the step", () => {

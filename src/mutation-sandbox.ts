@@ -62,6 +62,25 @@ export function suiteReadAccess(roots: readonly string[]): { readTrees: string[]
 }
 
 /**
+ * GitLab #3000: the ANCESTOR_MARKERS files of every folder from the one holding each of `modules` (node_modules folders
+ * of `root`) up to `root` itself. A build in a copy reads the checkout's packages through links, so a tool that looks for
+ * a config from the real path of a package (Next's browserslist) visits these folders, where a package.json the profile
+ * did not open fails with EPERM, not the ENOENT it tolerates. Only the marker files, never the folder: the checkout's
+ * `.git`, its local files and its sources stay closed. A marker that is itself a link is not opened (410-S1-1).
+ */
+export function checkoutMarkerFiles(root: string, modules: readonly string[]): string[] {
+  const top = realOrSelf(root);
+  const found = new Set<string>();
+  for (const folder of modules) {
+    for (let dir = realOrSelf(dirname(folder)); within(top, dir); dir = dirname(dir)) {
+      for (const name of ANCESTOR_MARKERS) if (kindOf(join(dir, name)) === "file") found.add(join(dir, name));
+      if (dir === top || dirname(dir) === dir) break;
+    }
+  }
+  return [...found].sort();
+}
+
+/**
  * Why the suite in `root` would not find its installed packages under the sandbox, or undefined when it would: its
  * node_modules leads (as a link) out of every folder `access` opens. Said before the run, so that a suite the sandbox
  * would break is not reported as a suite that fails on its own.
