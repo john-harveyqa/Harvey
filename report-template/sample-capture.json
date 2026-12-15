@@ -3,21 +3,21 @@
   "producer": {
     "command": "tools/harvey-tsx src/cli/run-audit.ts <audited copy of targets/sample-app> --connected --dynamic --llm --artifacts-dir <artifacts> --findings-out <engagement.json>",
     "capturedAt": "2026-12-15",
-    "engagementId": "fresh:c8fb2506-2d2e-486e-909c-3c4e30f65bd0",
+    "engagementId": "fresh:561759bc-be84-4762-b650-0bec572d1254",
     "versions": {
-      "engine": "5b3bfb8c94be1e55384a43ff0a27ee753f53aa00f82b2440902765a77c510e2b",
+      "engine": "37eb48fd2e5b3b8fe088c5e8165425044ed9aae2f255228a91c083e1734fa844",
       "node": "v24.19.0",
       "launcher:pnpm": "5a6a67de6b065f577f32a9a5da80cb5cfedfabe0fe9bc9ec84120832b64b7d48"
     }
   },
   "target": {
     "path": "targets/sample-app",
-    "revision": "content:7ca2ee3e4363ec65bc60772b9df4b47c52bedf8790bff384a68652710c0d5412"
+    "revision": "content:efc7c59cb40834917fc480f6e2dbf4db8a7090e7a2d126ded9ef832e71e53755"
   },
   "engagement": {
-    "sha256": "0883186943aec3f60e285d14ba216e06010a6968a19a564d0f9ec3d28b78e607",
-    "findings": 1202,
-    "produced": 1272,
+    "sha256": "da6d1cc3a8f0e65c6a3280ca6a620a2a0b2acb8d86ee02f8c67cca9635c855be",
+    "findings": 1213,
+    "produced": 1273,
     "unaccounted": 0
   },
   "notices": [
@@ -149,7 +149,7 @@
       "taxonomy": "Next.js/web footgun — not applicable",
       "title": "Semgrep family registry-1-p-react had no applicable target files",
       "summary": "Independent rule-language selection found no applicable target files for family registry-1-p-react.",
-      "sha256": "cdda68b924eb78d8c2455406dd760102b7c11a13d1e2268c7d45e51bd85e9747"
+      "sha256": "3937c3edaf7a03feb1c953547818b04cdcc23b032cf42b768d0a2ed8a2dc85bd"
     },
     {
       "module": "M1",
@@ -652,6 +652,16 @@
       "sha256": "6f162899b5fb5d59ce30205180bd6c276eb301a0cff86feaf8bbaf59890e5812"
     },
     {
+      "module": "M4",
+      "id": "M4-97",
+      "kind": "M4|label:M4 — Diverged clone (whole-repo)",
+      "location": "(repo-wide)",
+      "taxonomy": "M4 — Diverged clone (whole-repo)",
+      "title": "M4 diverged-clone (near-miss) pass covered only the security-relevant file subset",
+      "summary": "The diverged-clone comparison ran over 27 security/tenant-relevant file(s) of 231 eligible source file(s) in this scope.",
+      "sha256": "f1b1bcc862db2fb4ac65e39c0ebf215c7036bd7b8958d7d0850ae68bc21cbadd"
+    },
+    {
       "module": "M5",
       "id": "M5-SCOPE-00",
       "kind": "M5|tax:M5 — Slop / dead code",
@@ -1022,7 +1032,7 @@
       "instances": 1,
       "worstSeverity": "High",
       "anyInApp": true,
-      "shown": "SEM-6"
+      "withheld": "The same route as the dynamic-require kind: the bundler turns a require of a runtime expression into a lookup that finds no module. [ASSUMED: from the bundler's documented behaviour, not measured against a build of the app]"
     },
     {
       "kind": "M1|label:javascript.lang.security.audit.code-string-concat.code-string-concat",
@@ -1174,7 +1184,7 @@
       "instances": 1,
       "worstSeverity": "Medium",
       "anyInApp": true,
-      "shown": "F-02-35"
+      "withheld": "The same route and lodash merge as the prototype-pollution kind, which a probe of lodash 4.17.11 did not pollute. [MEASURED: node probe of lodash 4.17.11 merge, 2026-12-15]"
     },
     {
       "kind": "M1|label:race-condition",
@@ -1286,7 +1296,7 @@
       "instances": 4,
       "worstSeverity": "High",
       "anyInApp": true,
-      "shown": "F-02-08"
+      "withheld": "The representative of this label is the exec_sql route, which does not run as stated because the app's migrations define no exec_sql function; the label's other instances are not shown either. [MEASURED: no migration of the app creates exec_sql]"
     },
     {
       "kind": "M1|label:ssrf",
@@ -1654,7 +1664,7 @@
       "instances": 1,
       "worstSeverity": "High",
       "anyInApp": true,
-      "shown": "SEM-56"
+      "withheld": "No page of the app imports the component that holds the sink, so the shown document.write is not reachable. [MEASURED: no import of components/Embed.jsx in the app]"
     },
     {
       "kind": "M1|semgrep:harvey-dom-innerhtml",
@@ -1662,7 +1672,7 @@
       "instances": 1,
       "worstSeverity": "High",
       "anyInApp": true,
-      "shown": "SEM-57"
+      "withheld": "No page of the app imports the component that holds the sink, so the shown innerHTML assignment is not reachable. [MEASURED: no import of components/Widget.jsx in the app]"
     },
     {
       "kind": "M1|semgrep:harvey-dynamic-dispatch",
@@ -1678,7 +1688,7 @@
       "instances": 1,
       "worstSeverity": "High",
       "anyInApp": true,
-      "shown": "SEM-59"
+      "withheld": "The route calls require with a request value, but Next.js bundles server code with webpack, which turns a require of a runtime expression into a lookup that finds no module, so the route does not load an arbitrary module path. [ASSUMED: from the bundler's documented behaviour, not measured against a build of the app]"
     },
     {
       "kind": "M1|semgrep:harvey-edgefn-secret-fallback",
@@ -1806,7 +1816,7 @@
       "instances": 2,
       "worstSeverity": "High",
       "anyInApp": true,
-      "shown": "SEM-79"
+      "withheld": "The instance the selection rule picks spreads a database row into a component, which is not attacker-controlled input; the kind's other instance (components/profile/ProfileForm.tsx) is true, but the one-per-kind rule does not pick it. [MEASURED: app/documents/[id]/page.tsx and components/profile/ProfileForm.tsx]"
     },
     {
       "kind": "M1|semgrep:harvey-jwt-decode-noverify",
@@ -1998,7 +2008,7 @@
       "instances": 1,
       "worstSeverity": "High",
       "anyInApp": true,
-      "shown": "SEM-116"
+      "withheld": "The route's database handle is an in-memory stand-in whose findOne ignores its filter, so no injected operator changes what the route returns. [MEASURED: lib/mongo.ts]"
     },
     {
       "kind": "M1|semgrep:harvey-open-redirect",
@@ -2094,7 +2104,7 @@
       "instances": 1,
       "worstSeverity": "High",
       "anyInApp": true,
-      "shown": "SEM-130"
+      "withheld": "The route deep-merges the request body with lodash merge at 4.17.11, and a probe of that version's merge with a __proto__ key and with a constructor.prototype key did not change Object.prototype, so the finding is not true of the app as it stands. [MEASURED: node probe of lodash 4.17.11 merge, 2026-12-15]"
     },
     {
       "kind": "M1|semgrep:harvey-public-bucket",
@@ -2230,7 +2240,7 @@
       "instances": 1,
       "worstSeverity": "Critical",
       "anyInApp": true,
-      "shown": "SEM-157"
+      "withheld": "The route sends its string to a database function named exec_sql, and the app's migrations define no such function, so the injection does not run as the finding states. Withheld until the app defines it. [MEASURED: no migration of the app creates exec_sql]"
     },
     {
       "kind": "M1|semgrep:harvey-sql-injection-template",
@@ -3105,14 +3115,6 @@
       "shown": "M3-COUPLING-app/actions.ts-lib/billing/webhook-events.ts"
     },
     {
-      "kind": "M4|label:M4 — Diverged clone (whole-repo)",
-      "module": "M4",
-      "instances": 1,
-      "worstSeverity": "Info",
-      "anyInApp": false,
-      "shown": "M4-97"
-    },
-    {
       "kind": "M4|label:M4 — Diverged security-path clone",
       "module": "M4",
       "instances": 3,
@@ -3259,7 +3261,7 @@
     {
       "kind": "M5|tax:M5 — Single-use helper",
       "module": "M5",
-      "instances": 8,
+      "instances": 7,
       "worstSeverity": "Low",
       "anyInApp": true,
       "shown": "SLOP-01"
@@ -3371,7 +3373,7 @@
     {
       "kind": "M7|tax:M7 — Blocking sync I/O in request handler",
       "module": "M7",
-      "instances": 3,
+      "instances": 4,
       "worstSeverity": "Perf",
       "anyInApp": true,
       "shown": "M7C-20"
@@ -3406,7 +3408,7 @@
       "instances": 1,
       "worstSeverity": "Low",
       "anyInApp": true,
-      "shown": "M7C-23"
+      "shown": "M7C-24"
     },
     {
       "kind": "M7|tax:M7 — Manual font stylesheet",
@@ -3430,7 +3432,7 @@
       "instances": 1,
       "worstSeverity": "Perf",
       "anyInApp": true,
-      "shown": "M7C-24"
+      "shown": "M7C-25"
     },
     {
       "kind": "M7|tax:M7 — Sort in render body",
@@ -3467,7 +3469,7 @@
     {
       "kind": "M8|label:M8 — Denial/boundary path untested",
       "module": "M8",
-      "instances": 9,
+      "instances": 10,
       "worstSeverity": "Medium",
       "anyInApp": true,
       "shown": "M8-02-02"
@@ -3475,7 +3477,7 @@
     {
       "kind": "M8|label:M8 — Module has no mutation test coverage",
       "module": "M8",
-      "instances": 58,
+      "instances": 68,
       "worstSeverity": "High",
       "anyInApp": true,
       "shown": "M8-05-02"
@@ -3753,7 +3755,7 @@
       "module": "M4",
       "name": "Duplication",
       "status": "ran",
-      "detail": "pnpm quality-scan <target> [examined 4929 source lines compared by jscpd]"
+      "detail": "pnpm quality-scan <target> [examined 4944 source lines compared by jscpd]"
     },
     {
       "module": "M5",
@@ -3803,10 +3805,10 @@
     "state": "graded",
     "inputs": {
       "inventorySha256": "2a22b2dffabc2f05b8b176653298009aa78677a8c9597dc913d194e5de79a605",
-      "runSha256": "1c255363787e16fe30613131fdd5806bfb4426ad568009799f14ea96c49c4e55",
+      "runSha256": "9b02301756ad08b91c5400d2f1d319695f7a10425eb4d9fc52754b9e7ce1dee7",
       "run": {
-        "startedAt": "2026-12-15T16:34:06.559Z",
-        "endedAt": "2026-12-15T16:34:06.563Z"
+        "startedAt": "2026-12-15T18:28:11.986Z",
+        "endedAt": "2026-12-15T18:28:11.990Z"
       },
       "testIntent": {
         "state": "consumed",
@@ -5355,7 +5357,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -5372,7 +5374,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "e07357ef3143b091e330d49f3a95fcfa5b2418fb2ef2ede305f40f5882fc19e8",
+      "sha256": "3970605b6e404b92ef3258188d8016d5eb468d73df49ae5619c61b948668f0ac",
       "files": [
         {
           "path": "components/LocationNav.jsx",
@@ -5423,7 +5425,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -5440,7 +5442,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "79dfadefd0eecdb5bc2e449f8fc7da6fc660349b43521f9be077703288e25562",
+      "sha256": "251be9664cc19a60e25f7ea95b30cc1bf0a548449fca5c5486565d4dcde57e00",
       "files": [
         {
           "path": "components/PostMessageWild.jsx",
@@ -5502,7 +5504,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -5519,7 +5521,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "101414e7fee038f3dc0654273a92353827f0fd9deaa928a28658138b1e897b60",
+      "sha256": "d49acf81f6a2c9e17263e8a8e34a9e435ddc28ab5069566ec8c2f0cb810e050e",
       "files": [
         {
           "path": "pages/api/render.js",
@@ -5581,7 +5583,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -5598,7 +5600,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "78994d50f450223aad80c470719f93390af9f3f181d7070766038316c6f3018f",
+      "sha256": "3044c07b92189273f559695b5a9e0ba9478ec1b5f0b7a2d311fe312b43d2f061",
       "files": [
         {
           "path": "pages/api/cors-echo.ts",
@@ -5661,7 +5663,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -5678,90 +5680,11 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "c82011349056f96a5f8bab723d412403247b6f91a22d15e0136c80995dc433d7",
+      "sha256": "737e2dcc73abfa718ed819cf30f62217ccd1183abe9608927a980e3b1afff172",
       "files": [
         {
           "path": "pages/api/echo.ts",
           "sha256": "c2212a87a3df20bfb28559f436fd18f3ee243b24ffc2144d672364140ab6dc83"
-        }
-      ]
-    },
-    {
-      "module": "M1",
-      "kind": "M1|label:javascript.express.security.require-request.require-request",
-      "finding": {
-        "id": "SEM-6",
-        "title": "javascript.express.security.require-request.require-request: If an attacker controls the x in require(x) then they can cause code to load that was not intended to run on the server.",
-        "severity": "High",
-        "confidence": "Review",
-        "category": "Next.js/web footgun",
-        "taxonomy": "javascript.express.security.require-request.require-request",
-        "location": "pages/api/plugin.js:4",
-        "status": "Open",
-        "evidence": "If an attacker controls the x in require(x) then they can cause code to load that was not intended to run on the server.",
-        "impact": "If an attacker controls the x in require(x) then they can cause code to load that was not intended to run on the server.",
-        "fix": "Review the matched code path against the rule's remediation guidance: https://github.com/google/node-sec-roadmap/blob/master/chapter-2/dynamism.md#dynamism-when-you-need-it, https://semgrep.dev/r/javascript.express.security.require-request.require-request.",
-        "value": 4,
-        "ease": 3,
-        "safety": 4,
-        "mechanical": true,
-        "precisionTier": "review",
-        "cwe": [
-          "CWE-706: Use of Incorrectly-Resolved Name or Reference"
-        ],
-        "owasp": [
-          "A01:2021 - Broken Access Control",
-          "A01:2025 - Broken Access Control"
-        ],
-        "references": [
-          "https://github.com/google/node-sec-roadmap/blob/master/chapter-2/dynamism.md#dynamism-when-you-need-it"
-        ],
-        "taintTrace": {
-          "source": {
-            "line": 4,
-            "text": "const mod = require(req.query.module);"
-          },
-          "intermediates": [],
-          "sink": {
-            "line": 4,
-            "text": "const mod = require(req.query.module);"
-          }
-        },
-        "sourceSnippet": {
-          "startLine": 2,
-          "highlight": 4,
-          "lines": [
-            "// attacker-chosen module path. harvey-dynamic-require (taint req -> require).",
-            "export default function handler(req, res) {",
-            "  const mod = require(req.query.module);",
-            "  res.json({ loaded: typeof mod });",
-            "}"
-          ]
-        },
-        "intake": {
-          "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
-          "received": 197,
-          "fromResult": true
-        },
-        "origin": {
-          "contentKey": "09cdaf74811ba0620520a42bd854f2f7efb21e80387ae560183102ceb9cd0306",
-          "occurrenceKey": "09cdaf74811ba0620520a42bd854f2f7efb21e80387ae560183102ceb9cd0306:1",
-          "producerId": "SEM-6"
-        },
-        "assessment": {
-          "disposition": "pending-review",
-          "evidenceKind": "scanner",
-          "reviewStatus": "unreviewed",
-          "sourceScope": "unknown",
-          "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
-        }
-      },
-      "sha256": "7a3641b7cbdaa286e954a58b22b19cb79a3e59eca85c9f2ca694273099c58244",
-      "files": [
-        {
-          "path": "pages/api/plugin.js",
-          "sha256": "4bf483e9206a1231b1d98e43b7ef99a8a503cad12a35842911944dbacd4814d1"
         }
       ]
     },
@@ -5822,7 +5745,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -5839,7 +5762,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "ead19964376de21b709a71ffd8fab75410b51b4a04004f6146bed4ff91c5e4b1",
+      "sha256": "ff4f6a4a423221c7fc082092a2a6000625bf9c03c3de951d93147da6e6e39c0d",
       "files": [
         {
           "path": "pages/api/calc.ts",
@@ -5890,7 +5813,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -5907,7 +5830,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "038c81daea160794ce0bb898a3d6aa41ee3d95b445151cdf81be36b313323e94",
+      "sha256": "162ab58fe53369241a8f7791d70ea6d21c085a9ed893c37be478ff2d759d9377",
       "files": [
         {
           "path": "lib/pseudorandom.js",
@@ -5959,7 +5882,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -5976,7 +5899,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "57ec4610f7f69bf8e1206ec1656012f865ba25e22484f137d463aa921a2d3e7f",
+      "sha256": "86329af5a162114661d9ee7cffc3aa384c36a2118d3c0310f0a45a1f13117df0",
       "files": [
         {
           "path": "lib/aead-nofinal.js",
@@ -6024,7 +5947,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -6041,7 +5964,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "a63d556e01f89fd04867f30570e22dee984c93bb3764fc42f6fe980da95d3805",
+      "sha256": "b06f04a1d3e2e1611d9c64b4e1f0d631e7d3e88003a55f206760ba8fcfa10a9b",
       "files": [
         {
           "path": "lib/cipher-noiv.js",
@@ -6094,7 +6017,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -6111,7 +6034,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "a336e2e1597cee14daa1ae3366e0e66faec02aafa8afcff0112d674742bdb7c7",
+      "sha256": "9eea06d94940bba57a509053495d85ed96177da4048c760473c98d67cd072443",
       "files": [
         {
           "path": "lib/gcm-notag.js",
@@ -6731,7 +6654,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -6748,51 +6671,11 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "307585b04ec4eb0bccaad5ac1fb533d257e70db3da45801550d119fc3d39c293",
+      "sha256": "7c1349f97e297d1479d7eaa3e19400093666b5eeb01136c6fa95394a47323165",
       "files": [
         {
           "path": "lib/security/network.ts",
           "sha256": "d4fa80b332c821975b63f1b623ebc9c72b333f7665e4b60a009d6aca882eee99"
-        }
-      ]
-    },
-    {
-      "module": "M1",
-      "kind": "M1|label:prototype-pollution",
-      "finding": {
-        "id": "F-02-35",
-        "title": "lodash merge of request body (prototype pollution)",
-        "severity": "Medium",
-        "confidence": "Confirmed",
-        "category": "Security",
-        "taxonomy": "prototype-pollution",
-        "location": "pages/api/settings.ts:7",
-        "status": "Open",
-        "evidence": "Line 7 runs lodash merge(defaults, req.body) on attacker JSON, and package.json:26 pins lodash 4.17.11, which predates the 4.17.12 fix for __proto__ pollution in merge.",
-        "impact": "An attacker pollutes Object.prototype process-wide, enabling auth bypass via gadgets or DoS.",
-        "fix": "Upgrade lodash to >=4.17.21 and validate the body schema.",
-        "value": 3,
-        "ease": 3,
-        "safety": 3,
-        "note": "Imported from completed TRIAGE.json. Missing BFTB values use the neutral 3/3/3 default.",
-        "origin": {
-          "contentKey": "4640c48cedcf4724ee82644615732407ba5702c99890f47589bef09464e26734",
-          "occurrenceKey": "4640c48cedcf4724ee82644615732407ba5702c99890f47589bef09464e26734:1",
-          "producerId": "F-02-35"
-        },
-        "assessment": {
-          "disposition": "pending-review",
-          "evidenceKind": "scanner",
-          "reviewStatus": "unreviewed",
-          "sourceScope": "unknown",
-          "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
-        }
-      },
-      "sha256": "157cbd511ea58b0c3b3d5955b27f2354129a9dc3e1eaf20cd8f984e5ecf4f04d",
-      "files": [
-        {
-          "path": "pages/api/settings.ts",
-          "sha256": "525030b3414057806dda4205c5938367da01c83cf37f7a6049e1e6bca3b26574"
         }
       ]
     },
@@ -7330,46 +7213,6 @@
     },
     {
       "module": "M1",
-      "kind": "M1|label:sql-injection",
-      "finding": {
-        "id": "F-02-08",
-        "title": "SQL injection via exec_sql RPC with service role",
-        "severity": "High",
-        "confidence": "Review",
-        "category": "Security",
-        "taxonomy": "sql-injection",
-        "location": "pages/api/report.js:9",
-        "status": "Open",
-        "evidence": "req.query.id (line 7) is interpolated into a SQL string (line 9) sent to admin.rpc('exec_sql') (line 10) with the service-role client, with no auth. This is string concatenation, not a parameterized query. No exec_sql function is defined in supabase/migrations, so it may exist only in the deployed database.",
-        "impact": "If exec_sql exists, an unauthenticated caller can run arbitrary SQL across all tenants.",
-        "fix": "Remove the exec_sql RPC and use parameterized queries scoped by tenant.",
-        "value": 3,
-        "ease": 3,
-        "safety": 3,
-        "note": "Imported from completed TRIAGE.json. Missing BFTB values use the neutral 3/3/3 default.",
-        "origin": {
-          "contentKey": "a56f794e5d615b161ea67a492093ec355ba7c6b2eaa24207fc55c2902739312b",
-          "occurrenceKey": "a56f794e5d615b161ea67a492093ec355ba7c6b2eaa24207fc55c2902739312b:1",
-          "producerId": "F-02-08"
-        },
-        "assessment": {
-          "disposition": "pending-review",
-          "evidenceKind": "scanner",
-          "reviewStatus": "unreviewed",
-          "sourceScope": "unknown",
-          "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
-        }
-      },
-      "sha256": "e0fa5b4023e914fddcffe1d35aef594fd04bf8df6ce54157a4acdf30503a742d",
-      "files": [
-        {
-          "path": "pages/api/report.js",
-          "sha256": "ff112a755ca4d7384fb4d1d2768adccdeda95b3346b07ea3e187ad953b7e3653"
-        }
-      ]
-    },
-    {
-      "module": "M1",
       "kind": "M1|label:ssrf",
       "finding": {
         "id": "F-01-15",
@@ -7623,7 +7466,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -7640,7 +7483,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "72c743ace493581775eb5c6390a325b9f1055036b288e03008151af5001c8faf",
+      "sha256": "579a3dc662225dc18700de42ccab8a5d27ce3050fc03147c36f9195729064161",
       "files": [
         {
           "path": "pages/api/preview-html.tsx",
@@ -8016,7 +7859,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -8033,7 +7876,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "9b8aa8f4ae820c1a637fbcbad8e1d719bcfcbcd4b9ddde1dbd8a531c3f24a73f",
+      "sha256": "c5eda0aa8c2585a76edff2a40fde566be710951ebc6a2703b5dd7f7f515fd2be",
       "files": [
         {
           "path": ".github/workflows/preview.yml",
@@ -8085,7 +7928,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -8102,7 +7945,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "27457941d27309edc1e6c16216c8d199fe0a9b73baaccb898e98ef55d4dd9ffe",
+      "sha256": "9d97d37bdc25a2cfd3cd3dde43496c78109bbe77789aca39ba7405d202d7212d",
       "files": [
         {
           "path": ".github/workflows/preview.yml",
@@ -8155,7 +7998,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -8172,7 +8015,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "f5dee2d4c2edbf55b81f17faf7430a92c86e09c356920b2ed73f36b88246d4d8",
+      "sha256": "2666e121751d96c8d697182ba4048c242b2b8115e665fe4f86d1602763be9732",
       "files": [
         {
           "path": ".github/workflows/preview.yml",
@@ -8225,7 +8068,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -8242,7 +8085,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "44f3c08b29f9bf7df891872f7eef8f47e1b042e96462b77d962b81d78af5f091",
+      "sha256": "aa61ed69d6369c5191ac08523fc60f4b64eac99943b8b14ff07c619fb7ba4865",
       "files": [
         {
           "path": ".github/workflows/preview.yml",
@@ -8289,7 +8132,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -8306,7 +8149,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "3bf690db80e1cb15c2ebbc7bde5608f574ff124d49c6b981a03a2e1f90b5a107",
+      "sha256": "76f4f5a958c4eb8d456be9c127dc0855a4f98c39afca90e1fe59e1fed4dd3c61",
       "files": [
         {
           "path": "lib/aead-nofinal.js",
@@ -8364,7 +8207,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -8381,7 +8224,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "4daf7093a929ca589c4269354549c9465553191bd6b7f1bbc8d279f238172da4",
+      "sha256": "42d1800509f43e5c93770a3d53ef73a8b4102df18109a09b99d5d93b00ae3791",
       "files": [
         {
           "path": "pages/api/git-clone.js",
@@ -8417,7 +8260,7 @@
         ],
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -8445,7 +8288,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "af1b28dca22d286e3a7b10d764aee1b524534389630b01e1408bceb1bfcc0f23",
+      "sha256": "d78309d5586a1f92d09dddc5cfa91c88897616092cc4fd033bae16586779df5a",
       "files": [
         {
           "path": "components/AdminUsersClient.jsx",
@@ -8492,7 +8335,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -8509,7 +8352,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "2b08380b0d85a8e8d5e3bdb0973ea3ce1a49a7de87ce52002bb022e9c76dd4c5",
+      "sha256": "6b37bbdc379f4b27c00eb653c7da9891307f68e250cf5f71700d60b4c1bb01c4",
       "files": [
         {
           "path": "app/api/admin/revenue/route.ts",
@@ -8556,7 +8399,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -8573,7 +8416,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "22a8e4743fc3331941621ac3d79df60ac9691c2c96f3b3c34a7b0608587d3dc4",
+      "sha256": "a90e0fd96dc17e201563b76e0cac7eab173995d2197c3bcb516b55dbc11e46d0",
       "files": [
         {
           "path": "pages/api/checkout.ts",
@@ -8631,7 +8474,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -8648,7 +8491,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "09c1bc40ce710cd808b5f3ec237bc1b9ca101964232b60bc875f0e5dc048af19",
+      "sha256": "aa55dd6dff5dfbdaa259453ceb89c165b01bc1500501c4fc2bffce21bb1a8800",
       "files": [
         {
           "path": "pages/api/calc.ts",
@@ -8706,7 +8549,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -8723,7 +8566,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "884cebb83bb63ab0adebef161c8bab79a96e7fe77c3f57e5d11739c0cb85860b",
+      "sha256": "c8e67e7a023cf41ec84ec6939d6293f51e3962e8138c332cb57a88be0145aad2",
       "files": [
         {
           "path": "client-url-source/eval-client.ts",
@@ -8781,7 +8624,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -8798,7 +8641,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "c8eb8278cbf72645d49d5131d787e9cbd8249493b0ebeef3b2637b193d579f38",
+      "sha256": "0c142448a85ce9e2000baf134492f2418aa441956eca552539cd9bad40e0d559",
       "files": [
         {
           "path": "app/api/ar-attrib-cmd/route.ts",
@@ -8848,7 +8691,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -8865,7 +8708,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "b9f99fb702fb4bef11d9afc90dd3428bff3fa8e6e30db94321084d175f6a6c53",
+      "sha256": "497e59c1d89faaf018aa15966a154fb3f2e4de8ae8b69d7e69ea75188cd87296",
       "files": [
         {
           "path": "pages/api/session.ts",
@@ -8911,7 +8754,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -8928,7 +8771,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "7b4084999a9ed7d175c7c70c64f8d2e7b311e4327ab7b61e30aed1797e6b544d",
+      "sha256": "7f32af6ce68400dae435853068b78a841a2fe8273f7ec445fe668b0ec2f30b1c",
       "files": [
         {
           "path": "pages/api/cookie-express-only-httponly.js",
@@ -8974,7 +8817,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -8991,7 +8834,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "7f475f9fbcb56395ec637b189e5fc216d8c673f1f43d30dd504326ac3908fccf",
+      "sha256": "3321592624b4796de168aaa2e0905bd6b12b76ab4bb8b7384aa8f47d3351e831",
       "files": [
         {
           "path": "pages/api/cookie-express-only-samesite.js",
@@ -9037,7 +8880,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -9054,7 +8897,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "057f693da5b99bd97bdd4d5ebbf21688bad0198c8e01fcd310475cdffe0ca347",
+      "sha256": "e4732053dc8145a2e53445e649759f73e37653e838947d974b3bfe7ff4adc6fc",
       "files": [
         {
           "path": "pages/api/cookie-express-only-httponly.js",
@@ -9101,7 +8944,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -9118,7 +8961,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "b061e178fb372b5d9495c924f14f8c9c4ffd1f212d2d6bf34d9d226b7d7204fa",
+      "sha256": "0d634af31f78a8bc40cc4696cb955f08a4d8556b8caa632b33b3376c1830313f",
       "files": [
         {
           "path": "pages/api/cors-echo.ts",
@@ -9176,7 +9019,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -9193,7 +9036,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "83a9543e1777b53f9219580f92d07677803f9f467c80ec4c075fbb9c103a1b61",
+      "sha256": "feb97a54fff5d83effa3a7f174756691f0bb71ce9d2fcf68a6a65035e0e0202d",
       "files": [
         {
           "path": "app/api/ar-cors-reflected/route.ts",
@@ -9251,7 +9094,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -9268,7 +9111,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "a47b36f53fb16167a669ef5d313e2e916b417fbc054d1ea3c25c32cdb9f7a6da",
+      "sha256": "0a13fead7de1d575aa6af49024ae55d934e0f0e13a89ce776d5d375a6a735ffe",
       "files": [
         {
           "path": "pages/api/cors-echo.ts",
@@ -9304,7 +9147,7 @@
         ],
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -9332,7 +9175,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "b111bdf3861edd4ed989a8576f109336a0a027357f7ccb8234a0f17b89f43510",
+      "sha256": "ee34f44271b007edca677562c9fed7145da306360cc4c008788ca5b7ad765365",
       "files": [
         {
           "path": "pages/api/cron/rollup.ts",
@@ -9379,7 +9222,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -9396,7 +9239,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "bf511f882a7800319a1594a6d5d62b7313acb4f7e56103d2b12c2f6aa8be049d",
+      "sha256": "ed7d97d3793b76a7af5044cf578f63ee048d7feda2effabaa5308552061ac505",
       "files": [
         {
           "path": "lib/cipher-noiv.js",
@@ -9443,7 +9286,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -9460,7 +9303,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "fd93db9b784310ca659bdcdf62e108515e055ddacaae877e7338daf9b786415b",
+      "sha256": "6dd459c3545b5d3aeb04a2c9acad6a179455d2daf3413913b99a327f3e4d5628",
       "files": [
         {
           "path": "lib/pseudorandom.js",
@@ -9504,7 +9347,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -9521,7 +9364,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "82ec7dda460e422b5830883b3feb65fb7ada22db1a84580e9149de6af61e01d8",
+      "sha256": "afbf64253970698bcadc9b9bb70ae6f2533f2a501bd2cccae7a39d1f853e4c5d",
       "files": [
         {
           "path": "lib/csp/nonce.ts",
@@ -9565,7 +9408,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -9582,7 +9425,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "fd6824285479cb6dc853273ffa653ebe3bf8a22d9b0083d518bb038c33b286bc",
+      "sha256": "74aab22f4b3c1939428edea5789fe61b40f2bfc6d386711602b1e241eb6fee21",
       "files": [
         {
           "path": "lib/security-headers.js",
@@ -9629,7 +9472,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -9646,7 +9489,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "23a5d7cae3c4ef40eec4aced22dcc987ffd6b26ba8cf2099f6514048e211ac02",
+      "sha256": "eee91644cd07bb4becf2a0149e5383a6ca42eceeb9ff75b9ef6b838abb47211a",
       "files": [
         {
           "path": "app/actions.ts",
@@ -9701,7 +9544,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -9718,7 +9561,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "3ebca9d92ddd7a7bb89a9992cc840885c3acfff2bae85ec6d5f2589f077f80c7",
+      "sha256": "3b166907a30faa8cfb0247348e96a1a5168608d7b63c339bbd59404c97485df0",
       "files": [
         {
           "path": "pages/api/csv-export.js",
@@ -9773,7 +9616,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -9790,7 +9633,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "572dadc251333c7b1aaec79eb1ca1098a6347792206039509c1971e4a761edea",
+      "sha256": "b2036499442f3a2e42116d190d6ff89a444901e0b5c04dbbfab05ef5a23f5ef9",
       "files": [
         {
           "path": "client-url-source/csv-papaparse-client.ts",
@@ -9826,7 +9669,7 @@
         ],
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -9854,7 +9697,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "b7458f1396b141e3077ea80965771cf15021e97cbe736e4e5e8aa6d695f6feed",
+      "sha256": "6d7df6e05da2d3a82dab7bbcd753ac415ffdc5b1e9f0b09ba2692ec10d018274",
       "files": [
         {
           "path": "lib/openaiBrowser.ts",
@@ -9912,7 +9755,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -9929,7 +9772,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "7cd1c32908ca0d0909fed647948a92b80842a27ada01f9a694e60332dfdddc72",
+      "sha256": "bc6fd5af361cc677325155550b2157c10c1f44a1daedd1e7c3502750162fc714",
       "files": [
         {
           "path": "pages/api/preview-html.tsx",
@@ -9976,7 +9819,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -9993,7 +9836,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "e7f4f4a8fb129c6f460ea3c289963d7088f05c39cb86f260fbdbc3f1ce0e7ebc",
+      "sha256": "37fd28b42e4271a1dfcb542cd96b7ca20bddbc47751a1f7df4e572d49ceb1e05",
       "files": [
         {
           "path": "app/posts/[id]/page.tsx",
@@ -10051,7 +9894,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -10068,7 +9911,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "f8a9875c0b980682a941622e259228759a8b3f2747ed5e76be1f9fba2a1ba58e",
+      "sha256": "dd76dbd2db1be92d8d402496e60086f8b7bbf8983585313487f0318c0a47da62",
       "files": [
         {
           "path": "app/posts/[id]/page.tsx",
@@ -10115,7 +9958,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -10132,161 +9975,11 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "a2645fe41e0cf92ad0e8518399a01ba2b20a26adba63018816fd4b22844e941b",
+      "sha256": "8dfd7344cf4bac50d45a04cf209e6bce558e38518869d248b2e3c21645519e0d",
       "files": [
         {
           "path": "pages/api/register.js",
           "sha256": "5220e769392c6bb376e7e2a5a4300040937743bc2d241b48dbdc80cf8aea25ad"
-        }
-      ]
-    },
-    {
-      "module": "M1",
-      "kind": "M1|semgrep:harvey-document-write",
-      "finding": {
-        "id": "SEM-56",
-        "title": "src.scan.rules.semgrep.harvey-document-write: document.write() is called with a request/URL-controlled value — DOM XSS (document.write executes any script in its argument). Remove document.write, or sanitize and use a safe DOM API (textContent / a sanitized innerHTML assignment).",
-        "severity": "High",
-        "confidence": "Confirmed",
-        "category": "Next.js/web footgun",
-        "taxonomy": "src.scan.rules.semgrep.harvey-document-write",
-        "location": "components/Embed.jsx:9",
-        "status": "Open",
-        "evidence": "document.write() is called with a request/URL-controlled value — DOM XSS (document.write executes any script in its argument). Remove document.write, or sanitize and use a safe DOM API (textContent / a sanitized innerHTML assignment).\n",
-        "impact": "document.write() is called with a request/URL-controlled value — DOM XSS (document.write executes any script in its argument). Remove document.write, or sanitize and use a safe DOM API (textContent / a sanitized innerHTML assignment).\n",
-        "fix": "Review the matched code path against the rule's remediation guidance.",
-        "value": 4,
-        "ease": 3,
-        "safety": 4,
-        "mechanical": true,
-        "precisionTier": "high",
-        "cwe": [
-          "CWE-79: Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"
-        ],
-        "owasp": [
-          "A03:2021 - Injection"
-        ],
-        "taintTrace": {
-          "source": {
-            "line": 9,
-            "text": "document.write(location.hash);"
-          },
-          "intermediates": [],
-          "sink": {
-            "line": 9,
-            "text": "document.write(location.hash);"
-          }
-        },
-        "sourceSnippet": {
-          "startLine": 7,
-          "highlight": 9,
-          "lines": [
-            "export default function Embed() {",
-            "  useEffect(() => {",
-            "    document.write(location.hash);",
-            "  }, []);",
-            "  return null;"
-          ]
-        },
-        "intake": {
-          "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
-          "received": 197,
-          "fromResult": true
-        },
-        "origin": {
-          "contentKey": "2ca284744e33e2b84bfe18562372cbb37b0da7b3a1678f805d23a1658a6a2522",
-          "occurrenceKey": "2ca284744e33e2b84bfe18562372cbb37b0da7b3a1678f805d23a1658a6a2522:1",
-          "producerId": "SEM-56"
-        },
-        "assessment": {
-          "disposition": "pending-review",
-          "evidenceKind": "scanner",
-          "reviewStatus": "unreviewed",
-          "sourceScope": "unknown",
-          "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
-        }
-      },
-      "sha256": "c886a044b323a288159962dfe4049b6843897f866acc461233db2d17ad1f18fb",
-      "files": [
-        {
-          "path": "components/Embed.jsx",
-          "sha256": "fb42d7ed94ed262b102e6391e60e66c50ee7e01e0ad01eb0fa03e2a050391369"
-        }
-      ]
-    },
-    {
-      "module": "M1",
-      "kind": "M1|semgrep:harvey-dom-innerhtml",
-      "finding": {
-        "id": "SEM-57",
-        "title": "src.scan.rules.semgrep.harvey-dom-innerhtml: A request/URL-controlled value is assigned to .innerHTML / insertAdjacentHTML — DOM XSS. Sanitize (e.g. DOMPurify.sanitize) before assigning, or use textContent for plain text.",
-        "severity": "High",
-        "confidence": "Confirmed",
-        "category": "Next.js/web footgun",
-        "taxonomy": "src.scan.rules.semgrep.harvey-dom-innerhtml",
-        "location": "components/Widget.jsx:11",
-        "status": "Open",
-        "evidence": "A request/URL-controlled value is assigned to .innerHTML / insertAdjacentHTML — DOM XSS. Sanitize (e.g. DOMPurify.sanitize) before assigning, or use textContent for plain text.\n",
-        "impact": "A request/URL-controlled value is assigned to .innerHTML / insertAdjacentHTML — DOM XSS. Sanitize (e.g. DOMPurify.sanitize) before assigning, or use textContent for plain text.\n",
-        "fix": "Review the matched code path against the rule's remediation guidance.",
-        "value": 4,
-        "ease": 3,
-        "safety": 4,
-        "mechanical": true,
-        "precisionTier": "high",
-        "cwe": [
-          "CWE-79: Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"
-        ],
-        "owasp": [
-          "A03:2021 - Injection"
-        ],
-        "taintTrace": {
-          "source": {
-            "line": 11,
-            "text": "if (ref.current) ref.current.innerHTML = router.query.q;"
-          },
-          "intermediates": [],
-          "sink": {
-            "line": 11,
-            "text": "if (ref.current) ref.current.innerHTML = router.query.q;"
-          }
-        },
-        "sourceSnippet": {
-          "startLine": 9,
-          "highlight": 11,
-          "lines": [
-            "  const router = useRouter();",
-            "  useEffect(() => {",
-            "    if (ref.current) ref.current.innerHTML = router.query.q;",
-            "  }, [router.query.q]);",
-            "  return <div ref={ref} />;"
-          ]
-        },
-        "intake": {
-          "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
-          "received": 197,
-          "fromResult": true
-        },
-        "origin": {
-          "contentKey": "dc57b1a73834e5242b49d12d2f78733c0e1aaeb1ef1b34274eff0cee83ffcf72",
-          "occurrenceKey": "dc57b1a73834e5242b49d12d2f78733c0e1aaeb1ef1b34274eff0cee83ffcf72:1",
-          "producerId": "SEM-57"
-        },
-        "assessment": {
-          "disposition": "pending-review",
-          "evidenceKind": "scanner",
-          "reviewStatus": "unreviewed",
-          "sourceScope": "unknown",
-          "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
-        }
-      },
-      "sha256": "330c2ddf98a6f461beaca3e272c5e2ae8cb40a170403ee9c7d3d28f31a8995b5",
-      "files": [
-        {
-          "path": "components/Widget.jsx",
-          "sha256": "4ad409414c97168e9611b3c4e3cb6b6e46c492fcffc35f2bca77ccfd0eed0c4d"
         }
       ]
     },
@@ -10340,7 +10033,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -10357,86 +10050,11 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "3fc2d8e50770dc8d318aa65d9b51aa5f8d0e6527bae549cd9a0a2ec3da3af9a2",
+      "sha256": "58dae6ef958f97d92028ec10290b5ac43d910463507b56026ed33131b56ac23d",
       "files": [
         {
           "path": "pages/api/actions.ts",
           "sha256": "0b9046664a1277d7bf6b0f7bc8faa95718f9ccdfe399421e4ead4ac086ba19b2"
-        }
-      ]
-    },
-    {
-      "module": "M1",
-      "kind": "M1|semgrep:harvey-dynamic-require",
-      "finding": {
-        "id": "SEM-59",
-        "title": "src.scan.rules.semgrep.harvey-dynamic-require: require() is called with request-controlled input — an attacker chooses which module is loaded and executed. Map the input through an explicit allowlist to a fixed module path.",
-        "severity": "High",
-        "confidence": "Review",
-        "category": "Next.js/web footgun",
-        "taxonomy": "src.scan.rules.semgrep.harvey-dynamic-require",
-        "location": "pages/api/plugin.js:4",
-        "status": "Open",
-        "evidence": "require() is called with request-controlled input — an attacker chooses which module is loaded and executed. Map the input through an explicit allowlist to a fixed module path.\n",
-        "impact": "require() is called with request-controlled input — an attacker chooses which module is loaded and executed. Map the input through an explicit allowlist to a fixed module path.\n",
-        "fix": "Review the matched code path against the rule's remediation guidance.",
-        "value": 4,
-        "ease": 3,
-        "safety": 4,
-        "mechanical": true,
-        "precisionTier": "review",
-        "cwe": [
-          "CWE-829: Inclusion of Functionality from Untrusted Control Sphere"
-        ],
-        "owasp": [
-          "A08:2021 - Software and Data Integrity Failures"
-        ],
-        "taintTrace": {
-          "source": {
-            "line": 4,
-            "text": "const mod = require(req.query.module);"
-          },
-          "intermediates": [],
-          "sink": {
-            "line": 4,
-            "text": "const mod = require(req.query.module);"
-          }
-        },
-        "sourceSnippet": {
-          "startLine": 2,
-          "highlight": 4,
-          "lines": [
-            "// attacker-chosen module path. harvey-dynamic-require (taint req -> require).",
-            "export default function handler(req, res) {",
-            "  const mod = require(req.query.module);",
-            "  res.json({ loaded: typeof mod });",
-            "}"
-          ]
-        },
-        "intake": {
-          "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
-          "received": 197,
-          "fromResult": true
-        },
-        "origin": {
-          "contentKey": "a87ece1a549197834e561eee86d03eb98d515bf0807472bd47cf4a602dc326e7",
-          "occurrenceKey": "a87ece1a549197834e561eee86d03eb98d515bf0807472bd47cf4a602dc326e7:1",
-          "producerId": "SEM-59"
-        },
-        "assessment": {
-          "disposition": "pending-review",
-          "evidenceKind": "scanner",
-          "reviewStatus": "unreviewed",
-          "sourceScope": "unknown",
-          "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
-        }
-      },
-      "sha256": "cff5a08d4f4fa173aeec0df63d1d85f5667224be0a6c21e6093bd4fb0ae2952d",
-      "files": [
-        {
-          "path": "pages/api/plugin.js",
-          "sha256": "4bf483e9206a1231b1d98e43b7ef99a8a503cad12a35842911944dbacd4814d1"
         }
       ]
     },
@@ -10468,7 +10086,7 @@
         ],
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -10496,7 +10114,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "19ff5459e126af499058c80404465c32082e63f23db16ea39f79f19d98ad831f",
+      "sha256": "6e675435699bc2f9d0c2868943c78e98dda2e6c01708eaf3857bad1e0ac0949d",
       "files": [
         {
           "path": "supabase/functions/send-digest/index.ts",
@@ -10540,7 +10158,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -10557,7 +10175,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "4762f55ad92c0d26c6dea1e3e5ed4b43811acd48c310e2d9606b881a767a1bf8",
+      "sha256": "58beda8f4e14cabbe801c8c6ec5b3a90f3d86af2306f7e6b492fffba62bc20e1",
       "files": [
         {
           "path": "lib/rate-limit-store.ts",
@@ -10604,7 +10222,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -10621,7 +10239,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "82a9ad9e3bff27f53ef1cc9da79e20ed27f198ed96506525ad1082605f1dfcee",
+      "sha256": "e274e0316c87833c6865eccb2c3216fb686e932cc76a66c560d35fe9ffd5a213",
       "files": [
         {
           "path": "lib/gcm-notag.js",
@@ -10657,7 +10275,7 @@
         ],
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -10685,7 +10303,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "a9205593cf61728ef88e0e5a189eb63c84b90904507e471df28f8d8132593cf5",
+      "sha256": "11ed67376703ee768b7e71d3669456a0ed469d23f0ca48130732d05a0483c670",
       "files": [
         {
           "path": "lib/security/tokens.ts",
@@ -10743,7 +10361,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -10760,7 +10378,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "14dc09820fa51923ca1da33da0b54cb79be110402e0601d1215c6971bd148c4c",
+      "sha256": "54b2264d406fdd3d891ef542761de7a6a956fd838db5a563b7dbeadda4ae1fae",
       "files": [
         {
           "path": "components/AnchorLink.jsx",
@@ -10818,7 +10436,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -10835,7 +10453,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "3fab294b645f24141db82f1002ce66decdd3a31e909c8ae7f940a2aec54d2e8e",
+      "sha256": "ce435c3941c2d2c5fc78b14c58b70a88e0c9374be87114bf02da78dff404f5d6",
       "files": [
         {
           "path": "pages/api/echo.ts",
@@ -10893,7 +10511,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -10910,7 +10528,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "d6160ad8545f7eb5274f76a9a4195c759f851f4609c3602059767979eef4a33e",
+      "sha256": "44394c5cd3de55edc560bea8a57b63e2053955783b4d97bfafef3988f69e6ac9",
       "files": [
         {
           "path": "app/api/orders/[id]/route.ts",
@@ -10957,7 +10575,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -10974,7 +10592,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "35c13dfdeb6a7946604065b7552fb8592f984ad93e14a0c17741f1ebea6b8b64",
+      "sha256": "b0bd9e925792780281132594f17af3f1f9ded0f140662ae56c7546d0404677af",
       "files": [
         {
           "path": "next.config.js",
@@ -11021,7 +10639,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -11038,7 +10656,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "8ddc9019cee7fd213a6db5f6623669ed0785055b12e8aa17f85db2bb1d15af88",
+      "sha256": "07ee203f017b8a7aba6d02434d2b2a3579f8b0acc4f68e4dc147d63da189434f",
       "files": [
         {
           "path": "lib/sanitize-bad.js",
@@ -11085,7 +10703,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -11102,7 +10720,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "2e386da63ee99eff1623d9e7f1f8e3009938648ea6d5bdbf84343c83a556f1e5",
+      "sha256": "9be4d5937c2d919f86a0d19d38cc2d713ad6ab7724c7e005daa47c87c10a3d2a",
       "files": [
         {
           "path": "lib/security/tokens.ts",
@@ -11149,7 +10767,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -11166,7 +10784,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "a2925171ea2544368eaa00bee1f03082c40a741e69ac4763fac85bd269dd1fcb",
+      "sha256": "72a24806e26c3a775ffcf7fda0e3477ca9dfe3f1283e1957691a503457753bff",
       "files": [
         {
           "path": "lib/ws-client.js",
@@ -11213,7 +10831,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -11230,7 +10848,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "dd7d78ac094e5eecb317b20b3ce7c4fd25850b25598b6c03c5379130c52c5132",
+      "sha256": "af26880dbead7228866b2d08b071c202f2980bdf5103c132dfb34208fa014b46",
       "files": [
         {
           "path": "app/api/ar-debug-env/route.ts",
@@ -11266,7 +10884,7 @@
         ],
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -11294,7 +10912,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "959112785509b45c72f4e764b75fb30d19c06a458fe24af35106e6444af6db04",
+      "sha256": "8a838c30565c7a20281d2f8c40146ff3d533301055a7ac4a1cdd95a24e159408",
       "files": [
         {
           "path": "pages/api/isr-rebuild.js",
@@ -11341,7 +10959,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -11358,7 +10976,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "d5aa174980597e267809a03bfa5240882382b50fd4867e2b5bf486ce5c55a122",
+      "sha256": "62d3367a757d96d6a5990b493ae7055399b8dc8814832719245e769a594fc70d",
       "files": [
         {
           "path": "components/profile/ServerStateDocument.tsx",
@@ -11421,7 +11039,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -11438,86 +11056,11 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "0ecb3a89d46b734a6cc4bd993482d372ef039257286d1f2000bd66beed6f3bc3",
+      "sha256": "036eb346738ad5a7d166b1bc5a76226aac66160ea64b63f9a0c1511b813c68c5",
       "files": [
         {
           "path": "components/profile/InlineTypeField.tsx",
           "sha256": "3d5e58890150220131e3e0738b5876d6e9f5681f6c838f69f3a5d3a1002ec859"
-        }
-      ]
-    },
-    {
-      "module": "M1",
-      "kind": "M1|semgrep:harvey-jsx-prop-spread-injection",
-      "finding": {
-        "id": "SEM-79",
-        "title": "src.scan.rules.semgrep.harvey-jsx-prop-spread-injection: An attacker-controlled object is spread into a component's props — the caller chooses which props the component receives, including dangerouslySetInnerHTML, so this is an XSS sink that never names one. Filter the object against an explicit allowlist of prop names before spreading it, and never use a blocklist (new dangerous props keep being added). SCOPE OF THIS CHECK (GitLab #790, GitLab #703), so its silence elsewhere is not read as a clean bill of health: a spread object is treated as safe only when it passes an explicit allowlist test in one of three recognised spellings — Object.fromEntries over a .has/.includes filter, pick(), or a for-of copy whose keys come from a NAMED allowlist (for (const k of ALLOWED) safe[k] = raw[k]) or from an inline array literal of string literals (GitLab #1546; one member that is not a string literal, such as [raw.a, \"x\"], is not recognised). Any other sanitizer — a custom filter function, a validation library, a schema parse — is not recognised, so a correctly filtered spread can still be reported here. The recognised test is a structural match on the filtering code, not evidence that the allowlist it uses is itself complete: MEASURED 2026-07-31, a loop whose allowlist is laundered through a local const off the untrusted object (const allowed = raw.fields; for (const k of allowed) ...) is NOT reported, the same one-hop indirection the .has/.includes arm has always had. A spread rendered anywhere inside a switch statement whose default clause is not its last clause is not reached by this check at all, whichever clause renders it (GitLab #1549). An object-rest copy (const { a, ...rest } = obj) carries the object's taint to every later read of rest (GitLab #1547), with three bounds: when rest is the only member (const { ...rest } = obj), obj is followed only if it is a const defined in scope, a rest object destructured again from a rest object is not followed, and a read of the rest name inside a function that has a parameter of the same name is taken to be that parameter and not followed, unless that function declares the rest copy itself in a block, which it then reads (GitLab #1648).",
-        "severity": "High",
-        "confidence": "Review",
-        "category": "Next.js/web footgun",
-        "taxonomy": "src.scan.rules.semgrep.harvey-jsx-prop-spread-injection",
-        "location": "app/documents/[id]/page.tsx:10",
-        "status": "Open",
-        "evidence": "An attacker-controlled object is spread into a component's props — the caller chooses which props the component receives, including dangerouslySetInnerHTML, so this is an XSS sink that never names one. Filter the object against an explicit allowlist of prop names before spreading it, and never use a blocklist (new dangerous props keep being added). SCOPE OF THIS CHECK (GitLab #790, GitLab #703), so its silence elsewhere is not read as a clean bill of health: a spread object is treated as safe only when it passes an explicit allowlist test in one of three recognised spellings — Object.fromEntries over a .has/.includes filter, pick(), or a for-of copy whose keys come from a NAMED allowlist (for (const k of ALLOWED) safe[k] = raw[k]) or from an inline array literal of string literals (GitLab #1546; one member that is not a string literal, such as [raw.a, \"x\"], is not recognised). Any other sanitizer — a custom filter function, a validation library, a schema parse — is not recognised, so a correctly filtered spread can still be reported here. The recognised test is a structural match on the filtering code, not evidence that the allowlist it uses is itself complete: MEASURED 2026-07-31, a loop whose allowlist is laundered through a local const off the untrusted object (const allowed = raw.fields; for (const k of allowed) ...) is NOT reported, the same one-hop indirection the .has/.includes arm has always had. A spread rendered anywhere inside a switch statement whose default clause is not its last clause is not reached by this check at all, whichever clause renders it (GitLab #1549). An object-rest copy (const { a, ...rest } = obj) carries the object's taint to every later read of rest (GitLab #1547), with three bounds: when rest is the only member (const { ...rest } = obj), obj is followed only if it is a const defined in scope, a rest object destructured again from a rest object is not followed, and a read of the rest name inside a function that has a parameter of the same name is taken to be that parameter and not followed, unless that function declares the rest copy itself in a block, which it then reads (GitLab #1648).\n",
-        "impact": "An attacker-controlled object is spread into a component's props — the caller chooses which props the component receives, including dangerouslySetInnerHTML, so this is an XSS sink that never names one. Filter the object against an explicit allowlist of prop names before spreading it, and never use a blocklist (new dangerous props keep being added). SCOPE OF THIS CHECK (GitLab #790, GitLab #703), so its silence elsewhere is not read as a clean bill of health: a spread object is treated as safe only when it passes an explicit allowlist test in one of three recognised spellings — Object.fromEntries over a .has/.includes filter, pick(), or a for-of copy whose keys come from a NAMED allowlist (for (const k of ALLOWED) safe[k] = raw[k]) or from an inline array literal of string literals (GitLab #1546; one member that is not a string literal, such as [raw.a, \"x\"], is not recognised). Any other sanitizer — a custom filter function, a validation library, a schema parse — is not recognised, so a correctly filtered spread can still be reported here. The recognised test is a structural match on the filtering code, not evidence that the allowlist it uses is itself complete: MEASURED 2026-07-31, a loop whose allowlist is laundered through a local const off the untrusted object (const allowed = raw.fields; for (const k of allowed) ...) is NOT reported, the same one-hop indirection the .has/.includes arm has always had. A spread rendered anywhere inside a switch statement whose default clause is not its last clause is not reached by this check at all, whichever clause renders it (GitLab #1549). An object-rest copy (const { a, ...rest } = obj) carries the object's taint to every later read of rest (GitLab #1547), with three bounds: when rest is the only member (const { ...rest } = obj), obj is followed only if it is a const defined in scope, a rest object destructured again from a rest object is not followed, and a read of the rest name inside a function that has a parameter of the same name is taken to be that parameter and not followed, unless that function declares the rest copy itself in a block, which it then reads (GitLab #1648).\n",
-        "fix": "Review the matched code path against the rule's remediation guidance.",
-        "value": 4,
-        "ease": 3,
-        "safety": 4,
-        "mechanical": true,
-        "precisionTier": "review",
-        "cwe": [
-          "CWE-79: Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"
-        ],
-        "owasp": [
-          "A03:2021 - Injection"
-        ],
-        "taintTrace": {
-          "source": {
-            "line": 9,
-            "text": "const { data } = await admin.from(\"documents\").select(\"*\").eq(\"id\", params.id);"
-          },
-          "intermediates": [],
-          "sink": {
-            "line": 10,
-            "text": "return <DocumentCard {...data} />;"
-          }
-        },
-        "sourceSnippet": {
-          "startLine": 8,
-          "highlight": 10,
-          "lines": [
-            "export default async function DocumentDetailPage({ params }: { params: { id: string } }) {",
-            "  const { data } = await admin.from(\"documents\").select(\"*\").eq(\"id\", params.id);",
-            "  return <DocumentCard {...data} />;",
-            "}",
-            ""
-          ]
-        },
-        "intake": {
-          "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
-          "received": 197,
-          "fromResult": true
-        },
-        "origin": {
-          "contentKey": "a20cecb546951e633a97b0347fb130e0f5bd75bcd4111166f55cb4fc6fffd26f",
-          "occurrenceKey": "a20cecb546951e633a97b0347fb130e0f5bd75bcd4111166f55cb4fc6fffd26f:1",
-          "producerId": "SEM-79"
-        },
-        "assessment": {
-          "disposition": "pending-review",
-          "evidenceKind": "scanner",
-          "reviewStatus": "unreviewed",
-          "sourceScope": "unknown",
-          "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
-        }
-      },
-      "sha256": "428a7aaf7207043c9687b76abc75e9b6aa6ac31b7671c99ed6bfefab8e9a2aa9",
-      "files": [
-        {
-          "path": "app/documents/[id]/page.tsx",
-          "sha256": "64022146665649c9206a8720e801c414a9b17465f9a809cb2184335d92a8b033"
         }
       ]
     },
@@ -11560,7 +11103,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -11577,7 +11120,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "90e99ead645d8a10e326c4a51328a6678585f3ad2fc7d89d652cdb941500c99f",
+      "sha256": "9e47200f5a1b83806589cfd02de3409cfba244656ba2ca0784ef69a378babf49",
       "files": [
         {
           "path": "lib/security/claims.ts",
@@ -11624,7 +11167,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -11641,7 +11184,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "3af3ccb9799ffc0d1d0243b46ab41c6fcf2d35b144272281e4b24c09711c718d",
+      "sha256": "8d538206702ba5f909fc1030201cc625a9e5e90b2742b955439055c74e1c5289",
       "files": [
         {
           "path": "components/RoleBadge.tsx",
@@ -11688,7 +11231,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -11705,7 +11248,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "d19a8f1e3095485b2629f8be24642182c62dd3ee5a98febe9fa280152931c314",
+      "sha256": "e0a983bac4cb630a3dede1ff93b459cb098ab64e9938817503be0f8be28a5dac",
       "files": [
         {
           "path": "lib/jwt-ignore-exp.js",
@@ -11752,7 +11295,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -11769,7 +11312,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "b6ea53fa63ea9cd98ecc4ad6c4536dbb83579391f651c80ec135083b442f5a96",
+      "sha256": "afb4da08b01e7bc4534ec01e0d45d724931b90f9d0853f1b5279974e518f7870",
       "files": [
         {
           "path": "lib/security/tokens.ts",
@@ -11816,7 +11359,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -11833,7 +11376,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "a0b501a2175b07d657502858abdea2222aa3e2bd10efefa8540fb45cf1715689",
+      "sha256": "1785d772f20a8236003fbd2ff9cc223b624865280d079669093d65e4c2045a0a",
       "files": [
         {
           "path": "lib/security/tokens.ts",
@@ -11880,7 +11423,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -11897,7 +11440,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "8dcd29d6422f55379da79fe5051ec4bccd17cb36ecd3b3c813dd0214ef542f44",
+      "sha256": "2efc35e89e9956a3fd70547386bf4d31af52bec79e91b905304e6f4bb989b180",
       "files": [
         {
           "path": "lib/jwt-verify-noalg.js",
@@ -11955,7 +11498,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -11972,7 +11515,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "dd12ea1408a538b7b99b1b05d570ef3e312b01779868fd5a9b62c56afd776050",
+      "sha256": "3d95e6c6f5eed34e4d07ddfcbd45369783a72962a73ee37a0788c17eeeb51a8a",
       "files": [
         {
           "path": "pages/api/ldap-lookup.js",
@@ -12030,7 +11573,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -12047,7 +11590,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "7fdd97cebae3e7fb58ea422507fe741a39dfeedbbef034305ab7d633f90f8145",
+      "sha256": "2659136a5e89aa0cbe395ab062ea3364e50072983409cfc4252010381d4a15bc",
       "files": [
         {
           "path": "lib/lib-exec-runner.js",
@@ -12105,7 +11648,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -12122,7 +11665,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "0f923eb44a5f3f4dc1dfcc88e3fec7da2beb908f97914837b8cea4f1887d0fdc",
+      "sha256": "296fcf711bab4ae384e62026bd836a00e0566fc9461156f4dafa19b5314025b8",
       "files": [
         {
           "path": "lib/lib-exec-runner.js",
@@ -12189,7 +11732,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -12206,7 +11749,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "2187514d610945be9dca30603a154ac1e2c939085bb0ac36067783e1ed88e49c",
+      "sha256": "cf2e2a93182f322c8d366c9fc330fd1babb3873286e0ee543556ce627d476d82",
       "files": [
         {
           "path": "lib/unzip.js",
@@ -12264,7 +11807,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -12281,7 +11824,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "6a68ada91e362c4be967d65e2a14f14c238041ee56087b7044a8fc46ac54c761",
+      "sha256": "a013256527ea12ab97e7c7322199ceef9c77329addab1ec3f24cc7d48241717b",
       "files": [
         {
           "path": "app/api/ar-src-log/route.ts",
@@ -12339,7 +11882,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -12356,7 +11899,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "c89b6c793e226b0af0e6635ba2397c92ed4b76bcab8f2b0d89b07cca78c9344e",
+      "sha256": "56430d9e0373260809e78cf53f38de8cf8097fc3d6dad21c60fdf671ac3cad38",
       "files": [
         {
           "path": "app/api/notes/route.ts",
@@ -12403,7 +11946,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -12420,7 +11963,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "9415598a19eb77e8a39742e616ea7db7355e2353fec7dd8fd5da2b2163e110be",
+      "sha256": "6d3d999d5f8bed1c997a7c294de85a42a2cd039874b1798885fcd7a99d940683",
       "files": [
         {
           "path": "app/api/ar-mass-bare/route.ts",
@@ -12467,7 +12010,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -12484,7 +12027,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "a00e205bf2df56ecc63206b10840fb444895dffc56ce2640c2bc7e3dade8c5fe",
+      "sha256": "38990c5b7cfd69d0ebb3ffb843f8b02bfc1d8da23de4ff68f9d06d85bb7b23b1",
       "files": [
         {
           "path": "next.config.js",
@@ -12531,7 +12074,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -12548,7 +12091,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "902dd84e3a83333b39c5f0164dc05b4e40578a17af88f3322a6b42255d669f5c",
+      "sha256": "958cb55c33e4199867331392f345e4bb7c20445e6be2bc6712e42f115a6d36af",
       "files": [
         {
           "path": "next.config.js",
@@ -12592,7 +12135,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -12609,7 +12152,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "19786c43829a5ef6da84d40215df829c038fec0650136d44cdaba757c6cc51c4",
+      "sha256": "9e24d6ac9d17e551140cbeff7a9c323db45cf6036db5e505808aa6f1911e662d",
       "files": [
         {
           "path": "next.config.js",
@@ -12656,7 +12199,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -12673,7 +12216,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "b6622b4c34085d382a7dfb48f125bc80bec038a4e5e711391062954ef2e350ac",
+      "sha256": "6ea3dc649d3d64391f875b704bf438f98e95f9f5e65449deb8530ea3ae67fc81",
       "files": [
         {
           "path": "lib/billing/provider-signature.ts",
@@ -12720,7 +12263,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -12737,7 +12280,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "8e99b1e22cca050c2614d4ce9298921ae7f9381160fd1095d148c0d3822cb7a7",
+      "sha256": "299df541e55f69bb34975f3a50801fb787d1b0672aee4c07843b21e054f0fac0",
       "files": [
         {
           "path": "components/CdnScript.jsx",
@@ -12781,7 +12324,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -12798,7 +12341,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "6e19863955344ac4dbbf79e4ca7d73398e11c7f92d93093ab360b122cf7c2d51",
+      "sha256": "f2b0e312d0a41f4d251a5a74ff63c31d5a37ea31b672754dd0c39e079b69ccf6",
       "files": [
         {
           "path": "deploy/ecosystem.config.js",
@@ -12842,7 +12385,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -12859,7 +12402,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "d64573821ce21930a0fca6d091c6655ae4c7b92d08ebdcfc37b358372e766785",
+      "sha256": "03ee4d83424eaadc35f2c8f3003b0953955f6c8c3d66693ce7132f4ff8fac4fd",
       "files": [
         {
           "path": "deploy/docker-compose.yml",
@@ -12895,7 +12438,7 @@
         ],
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -12923,7 +12466,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "aa2964975aba8bdf1af8c01305312f53cb97087280a469a6cd17b1a904172458",
+      "sha256": "cf8f9a9273200156f1f2023fe188e297f7ab1e5b190fc4ade361f70eac1814cf",
       "files": [
         {
           "path": "next.config.js",
@@ -12967,7 +12510,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -12984,7 +12527,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "d12dd3c9a43110bd3cdc825ead574a54258815901c7b88d0d673afdb69398287",
+      "sha256": "d260420d0c413230cc1f1ecf0ccfb442dca63a4abc9f3bb7fb47e06718db5daf",
       "files": [
         {
           "path": "lib/env.js",
@@ -13020,7 +12563,7 @@
         ],
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -13048,86 +12591,11 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "7642cb99dd27be8c52c2d4cac0818ec8ee6daec2ba343a12754c9803cfec17bc",
+      "sha256": "668a2fed68005acfeb74116d57776c85308c1f33ad30c65fcb02dc0f93d4dc6b",
       "files": [
         {
           "path": "components/AdminPanel.tsx",
           "sha256": "33b97edbaa23636afe2f74850d4331aab39cb256b0403e338837982692599346"
-        }
-      ]
-    },
-    {
-      "module": "M1",
-      "kind": "M1|semgrep:harvey-nosql-injection",
-      "finding": {
-        "id": "SEM-116",
-        "title": "src.scan.rules.semgrep.harvey-nosql-injection: Request input flows into a MongoDB query operator ($where/$regex/$ne/$gt) — NoSQL injection. An attacker can craft an operator object to bypass the filter or run a $where JS predicate. Cast/validate the value to its expected primitive type before building the query. SCOPE OF THIS CHECK (GitLab #790), so its silence elsewhere is not read as a clean bill of health: it reports the request value reaching the query operator. It is not evidence the value was never cast or escaped on the way — a validation step in a helper or middleware is outside what this rule follows — and the blast radius, where real, is the queried collection.",
-        "severity": "High",
-        "confidence": "Review",
-        "category": "Next.js/web footgun",
-        "taxonomy": "src.scan.rules.semgrep.harvey-nosql-injection",
-        "location": "pages/api/nosql-find.js:8",
-        "status": "Open",
-        "evidence": "Request input flows into a MongoDB query operator ($where/$regex/$ne/$gt) — NoSQL injection. An attacker can craft an operator object to bypass the filter or run a $where JS predicate. Cast/validate the value to its expected primitive type before building the query. SCOPE OF THIS CHECK (GitLab #790), so its silence elsewhere is not read as a clean bill of health: it reports the request value reaching the query operator. It is not evidence the value was never cast or escaped on the way — a validation step in a helper or middleware is outside what this rule follows — and the blast radius, where real, is the queried collection.\n",
-        "impact": "Request input flows into a MongoDB query operator ($where/$regex/$ne/$gt) — NoSQL injection. An attacker can craft an operator object to bypass the filter or run a $where JS predicate. Cast/validate the value to its expected primitive type before building the query. SCOPE OF THIS CHECK (GitLab #790), so its silence elsewhere is not read as a clean bill of health: it reports the request value reaching the query operator. It is not evidence the value was never cast or escaped on the way — a validation step in a helper or middleware is outside what this rule follows — and the blast radius, where real, is the queried collection.\n",
-        "fix": "Review the matched code path against the rule's remediation guidance.",
-        "value": 4,
-        "ease": 3,
-        "safety": 4,
-        "mechanical": true,
-        "precisionTier": "review",
-        "cwe": [
-          "CWE-943: Improper Neutralization of Special Elements in Data Query Logic"
-        ],
-        "owasp": [
-          "A03:2021 - Injection"
-        ],
-        "taintTrace": {
-          "source": {
-            "line": 7,
-            "text": "const data = req.query.name;"
-          },
-          "intermediates": [],
-          "sink": {
-            "line": 8,
-            "text": "const user = await db.collection(\"users\").findOne({ name: { $regex: data } });"
-          }
-        },
-        "sourceSnippet": {
-          "startLine": 6,
-          "highlight": 8,
-          "lines": [
-            "export default async function handler(req, res) {",
-            "  const data = req.query.name;",
-            "  const user = await db.collection(\"users\").findOne({ name: { $regex: data } });",
-            "  res.status(200).json(user);",
-            "}"
-          ]
-        },
-        "intake": {
-          "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
-          "received": 197,
-          "fromResult": true
-        },
-        "origin": {
-          "contentKey": "df1734ee3b411743e69d83d003f7377849d3ef00356cea8052051efa8cc67126",
-          "occurrenceKey": "df1734ee3b411743e69d83d003f7377849d3ef00356cea8052051efa8cc67126:1",
-          "producerId": "SEM-116"
-        },
-        "assessment": {
-          "disposition": "pending-review",
-          "evidenceKind": "scanner",
-          "reviewStatus": "unreviewed",
-          "sourceScope": "unknown",
-          "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
-        }
-      },
-      "sha256": "e524fc612ab302d9da5ed9f4724b4540928cf48d78f7e49686745b540b3cb434",
-      "files": [
-        {
-          "path": "pages/api/nosql-find.js",
-          "sha256": "42f61574c87681ee436c30df56fcc3342cf7039814ad75507264d9268ab7a213"
         }
       ]
     },
@@ -13181,7 +12649,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -13198,7 +12666,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "cd460357b74bc4c910a57abf442ee831c6c2a984dd72c12d939b162d0bc722d3",
+      "sha256": "dbb37b9c9d010d26bf1ad33e4e742e774d93a49000ad09ccc82fb18dc650b09d",
       "files": [
         {
           "path": "pages/api/redirect.ts",
@@ -13256,7 +12724,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -13273,7 +12741,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "0dac3f549eee6375958601dc88c42e65d819400837418501263a77b5885d3e63",
+      "sha256": "e553380e9a43cbc41f0deb2fd1e3e83eb27d8d19f5d93242ec65d0a905f5b673",
       "files": [
         {
           "path": "components/LocationNav.jsx",
@@ -13331,7 +12799,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -13348,7 +12816,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "ee302d63369d9fc641f60a2a6e8ad9520e9a0c6602318a95875a2d19133695ba",
+      "sha256": "ca2e9b621b4c5f875f4fb2b53905adb91b6bd87cd5339db6cbaa60035ce42b40",
       "files": [
         {
           "path": "app/api/ar-src-path/route.ts",
@@ -13395,7 +12863,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -13412,7 +12880,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "2803b49f09c9a7d4140b1bdab339721b9d549d4835d1afe582136d450f1bc6d7",
+      "sha256": "f5eb9dd48f1bccb5d9a7e182063b335b1eb3577ba9fc88d7caa9a93145db9be5",
       "files": [
         {
           "path": "pages/api/data.js",
@@ -13459,7 +12927,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -13476,7 +12944,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "6d428f96b9a972f0bbfdbaef686eb2ee518f4478b2d397cd33407e3995213fc5",
+      "sha256": "05d1ecddb12e7550c5331b378d12f2a4b572d3171db76133af541cbe1635eb27",
       "files": [
         {
           "path": "pages/api/public-feed.ts",
@@ -13523,7 +12991,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -13540,7 +13008,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "45b91264620adbdf7a847c6804de16d013adb4195aa6027327e70228aee7938f",
+      "sha256": "e857aa3c7de54f665408dc4e038a06d40a9f1e5c81752608b5a1a5e07105e738",
       "files": [
         {
           "path": "lib/security/network.ts",
@@ -13576,7 +13044,7 @@
         ],
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -13604,7 +13072,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "23f8db8f4b09d18ddde1646edb2d0b4c070e9dfba19d6956aceea4d3a4fd2751",
+      "sha256": "a06aa359e49de6629692818d97e89ac95ff2243e44bbbafaff847641a031f237",
       "files": [
         {
           "path": "pages/api/register.js",
@@ -13662,7 +13130,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -13679,7 +13147,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "7959f75832315301923385fc27bf75ced940b48a4a6b88a65643fefef201b8b4",
+      "sha256": "750421063dc15db3d8c003d28c1f2f3bedd10274305d9de02bcfb9c65c78139d",
       "files": [
         {
           "path": "pages/api/find.ts",
@@ -13726,7 +13194,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -13743,7 +13211,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "4dcee394eebbedb8524e429bed8429281f8716e24dd129259807f8fdb4f62cb9",
+      "sha256": "a688100179d849cfeb436f7af27440a6f9702883bd50fad67388a7a39656f774",
       "files": [
         {
           "path": "components/MessageListener.jsx",
@@ -13790,7 +13258,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -13807,7 +13275,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "843db96b4c45949fbb89f9c253d64d6285cdce467e7dc401c313cba8162606a8",
+      "sha256": "997dc6b90998aca2526edb1693a97ee60c354cd29e6a31fc386d9da8d8b02717",
       "files": [
         {
           "path": "components/PostMessageWild.jsx",
@@ -13853,7 +13321,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -13870,83 +13338,11 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "5abecafdfe6213b74adce2815bf731a361b9278f47bc2ec451ead382bae49656",
+      "sha256": "29ef1c3dcd6c1fea5f18ae9e443eb9aa9ff235a21f2f50a7202e9a9e31ce0d01",
       "files": [
         {
           "path": "next.config.js",
           "sha256": "d662f13cbe9308cbef6b4e5c39653c787db69c2d6150a37721ce46b1b55e0b3f"
-        }
-      ]
-    },
-    {
-      "module": "M1",
-      "kind": "M1|semgrep:harvey-prototype-pollution",
-      "finding": {
-        "id": "SEM-130",
-        "title": "src.scan.rules.semgrep.harvey-prototype-pollution: Request body flows into a recursive merge — prototype pollution (a __proto__/constructor key mutates Object.prototype). Validate keys, or merge only an explicit allowlist of fields.",
-        "severity": "High",
-        "confidence": "Review",
-        "category": "Next.js/web footgun",
-        "taxonomy": "src.scan.rules.semgrep.harvey-prototype-pollution",
-        "location": "pages/api/settings.ts:7",
-        "status": "Open",
-        "evidence": "Request body flows into a recursive merge — prototype pollution (a __proto__/constructor key mutates Object.prototype). Validate keys, or merge only an explicit allowlist of fields.\n",
-        "impact": "Request body flows into a recursive merge — prototype pollution (a __proto__/constructor key mutates Object.prototype). Validate keys, or merge only an explicit allowlist of fields.\n",
-        "fix": "Review the matched code path against the rule's remediation guidance.",
-        "value": 4,
-        "ease": 3,
-        "safety": 4,
-        "mechanical": true,
-        "precisionTier": "review",
-        "cwe": [
-          "CWE-1321: Improperly Controlled Modification of Object Prototype Attributes ('Prototype Pollution')"
-        ],
-        "taintTrace": {
-          "source": {
-            "line": 7,
-            "text": "const merged = merge(defaults, req.body);"
-          },
-          "intermediates": [],
-          "sink": {
-            "line": 7,
-            "text": "const merged = merge(defaults, req.body);"
-          }
-        },
-        "sourceSnippet": {
-          "startLine": 5,
-          "highlight": 7,
-          "lines": [
-            "export default function handler(req: NextApiRequest, res: NextApiResponse) {",
-            "  const defaults = { theme: \"light\", limits: { rows: 100 } };",
-            "  const merged = merge(defaults, req.body);",
-            "  res.status(200).json(merged);",
-            "}"
-          ]
-        },
-        "intake": {
-          "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
-          "received": 197,
-          "fromResult": true
-        },
-        "origin": {
-          "contentKey": "0654bc6fdade48db5955268eb42b26b955af7a4ac3962fc3a4e6493e3cbc29f4",
-          "occurrenceKey": "0654bc6fdade48db5955268eb42b26b955af7a4ac3962fc3a4e6493e3cbc29f4:1",
-          "producerId": "SEM-130"
-        },
-        "assessment": {
-          "disposition": "pending-review",
-          "evidenceKind": "scanner",
-          "reviewStatus": "unreviewed",
-          "sourceScope": "unknown",
-          "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
-        }
-      },
-      "sha256": "1c41295d706537a394b6895c23f53cb3aed13811b1de2f92bbfa837370f7a013",
-      "files": [
-        {
-          "path": "pages/api/settings.ts",
-          "sha256": "525030b3414057806dda4205c5938367da01c83cf37f7a6049e1e6bca3b26574"
         }
       ]
     },
@@ -13989,7 +13385,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -14006,7 +13402,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "1e7c0ec1e86459717a8eee305ac526bad73c5ae54a23467a3e9fd21d82afa124",
+      "sha256": "45a0e84267ad409a7aeb27df0c20c3a775edfff498fb548d07caa897820f333a",
       "files": [
         {
           "path": "lib/storage/seed-public-bucket.js",
@@ -14050,7 +13446,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -14067,7 +13463,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "ff35b54c5ac94e18eeef65b3159a10a0b6cf1fda7ca6cf032e58975970235865",
+      "sha256": "8463c925ecd5bd4caed9672965d69ac9513d65fcfd218bb3c4820adbe6c1e583",
       "files": [
         {
           "path": "lib/parse.js",
@@ -14111,7 +13507,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -14128,7 +13524,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "cafe22be3c49a3cac19c001dcde29c5e44c366f53ea037303de5408c94af0334",
+      "sha256": "151d208b12c4629bc7f6c0a87f87d758d6e45c2e42e553f606e4bb14ea18f35f",
       "files": [
         {
           "path": "lib/validation/email-pattern.ts",
@@ -14175,7 +13571,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -14192,7 +13588,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "e06b07b123dae89ef591b372d8ee16ce31633799e85bc71163247b867724c2dc",
+      "sha256": "2407fa6aa4b17aaa40396f551366ab848004d8499692f1fbe17db6352b29bf9e",
       "files": [
         {
           "path": "pages/api/admin/reset.js",
@@ -14250,7 +13646,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -14267,7 +13663,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "b81246f58bacd78bd72477e5ada99f7dfe9747f2344da8d83731784823943dd7",
+      "sha256": "a4719351d9c264974507d1c33045793aee6d03c4570bf2e7d27913d2250f2064",
       "files": [
         {
           "path": "app/api/revalidate-open/route.ts",
@@ -14303,7 +13699,7 @@
         ],
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -14331,7 +13727,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "cf8417fabf8e248f1b4fa2be6a4b763df60b5cf49f816a4f4f31e4d969564158",
+      "sha256": "b9c902c54acfa8186a6907f93feea43b09955efdc3e375ac001e0feee2c55840",
       "files": [
         {
           "path": "lib/weather.js",
@@ -14389,7 +13785,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -14406,7 +13802,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "8c677a8efa727e0fe07c8a80eccec48e4e452b3c8239cb6af37f08c523568776",
+      "sha256": "622f94b09587e9061ede75e8d18065593afb9b57b2e60f85c93f9a0b29fcbd54",
       "files": [
         {
           "path": "pages/api/billing/invoice.ts",
@@ -14450,7 +13846,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -14467,7 +13863,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "a5d6a75770a55440a143d18b0f9d355fa784164a84105d2e3dcf8a334b7797b8",
+      "sha256": "e946254e9e900b75d729bc33f3d8237c4e4a4a87e87411b71f552dd71945cd34",
       "files": [
         {
           "path": "pages/api/my-balance.ts",
@@ -14514,7 +13910,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -14531,7 +13927,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "b0a2b2f86fe2ca5124469c5b17529b880ffee9e853ec8ef6f69aafabf3cb44ee",
+      "sha256": "d648d1f07d494654283523a06351eef46bc78fc68617d905b7bc59f7e5f2c02b",
       "files": [
         {
           "path": "app/actions.ts",
@@ -14578,7 +13974,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -14595,7 +13991,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "ff6a7db962c299ca47bfb1f61feef9ad3dc0f96ea7237e5be452ebec7f215073",
+      "sha256": "01faf78a096ba1da6d7efa54bcc01ef2025e8e9673274719d3166719fe457099",
       "files": [
         {
           "path": "app/documents/[id]/page.tsx",
@@ -14642,7 +14038,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -14659,7 +14055,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "245197bed847b8d1ee2f5705ddfff89405bd76b00310f55e72ef1a83d72aedbf",
+      "sha256": "d91b92d458bbc81a6d7e1dd83ecf558e189ecab164e560ee7f823af3e20acdff",
       "files": [
         {
           "path": "deploy/server-actions-env.config.js",
@@ -14706,7 +14102,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -14723,7 +14119,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "dc9f6373a7265074866f6379b9052a3364789a967d908666c97ff9c1e3db94be",
+      "sha256": "b019db2efd3a06e945e2036b7adc38606411e5245d2800d4d61fa8b7e3e19d4b",
       "files": [
         {
           "path": "next.config.js",
@@ -14759,7 +14155,7 @@
         ],
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -14787,7 +14183,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "f882f374ffdabb8de9ee899443e2f4eb0ba2876b457b3bec345b67b730eaf84c",
+      "sha256": "0a846046e8015aaf46c38eec14f5ca2c0a5b2b647935ecd8cb73f457d6a570e5",
       "files": [
         {
           "path": "components/AdminPanel.tsx",
@@ -14845,7 +14241,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -14862,7 +14258,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "41dfd05a0374adad75d73b93cec8ab6428d7bfa87b8c6c6ebb690a4d438e95fb",
+      "sha256": "e035cb744e246454b294306820b935998107421def1ad60694b8377f987a0f89",
       "files": [
         {
           "path": "components/ImgAttr.jsx",
@@ -14909,7 +14305,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -14926,7 +14322,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "f1eac1c7a0bcdd50ad5d1acbb6c61c5d9a2def749f7e3f088f9b74a47aa0e80b",
+      "sha256": "b50d2fc874ca9649667a0595ccc29fb73977cb835e47edd2d62847511078ecea",
       "files": [
         {
           "path": "lib/signed-url-ttl.js",
@@ -14973,7 +14369,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -14990,91 +14386,11 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "afe1ea897f9d2564e89701d83b4a1d4949abec18011a8a607fca42f470a6e37f",
+      "sha256": "18b45d1132c38738cc941028b57a30af9ec86f08b41c8d51091eb972eb1f193a",
       "files": [
         {
           "path": "pages/api/thumbnail.js",
           "sha256": "8630001caf1d20788f5d150cf13ad6e18e7f893aa010d6e9d671f6d427b4c8d1"
-        }
-      ]
-    },
-    {
-      "module": "M1",
-      "kind": "M1|semgrep:harvey-sql-injection-rpc",
-      "finding": {
-        "id": "SEM-157",
-        "title": "src.scan.rules.semgrep.harvey-sql-injection-rpc: Request input reaches a raw-SQL-executor RPC (exec_sql/execute/run_sql). The value is run as SQL text, not a bound parameter — SQL injection. Use a parameterized RPC or bind arguments.",
-        "severity": "Critical",
-        "confidence": "Confirmed",
-        "category": "Next.js/web footgun",
-        "taxonomy": "src.scan.rules.semgrep.harvey-sql-injection-rpc",
-        "location": "pages/api/report.js:10",
-        "status": "Open",
-        "evidence": "Request input reaches a raw-SQL-executor RPC (exec_sql/execute/run_sql). The value is run as SQL text, not a bound parameter — SQL injection. Use a parameterized RPC or bind arguments.\n",
-        "impact": "Request input reaches a raw-SQL-executor RPC (exec_sql/execute/run_sql). The value is run as SQL text, not a bound parameter — SQL injection. Use a parameterized RPC or bind arguments.\n",
-        "fix": "Review the matched code path against the rule's remediation guidance.",
-        "value": 5,
-        "ease": 3,
-        "safety": 4,
-        "mechanical": true,
-        "precisionTier": "high",
-        "cwe": [
-          "CWE-89: Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')"
-        ],
-        "owasp": [
-          "A03:2021 - Injection"
-        ],
-        "taintTrace": {
-          "source": {
-            "line": 7,
-            "text": "const { id } = req.query;"
-          },
-          "intermediates": [
-            {
-              "line": 9,
-              "text": "const sql = `select id, tenant_id, total from reports where id = ${id}`;"
-            }
-          ],
-          "sink": {
-            "line": 10,
-            "text": "const { data } = await admin.rpc(\"exec_sql\", { query: sql });"
-          }
-        },
-        "sourceSnippet": {
-          "startLine": 8,
-          "highlight": 10,
-          "lines": [
-            "",
-            "  const sql = `select id, tenant_id, total from reports where id = ${id}`;",
-            "  const { data } = await admin.rpc(\"exec_sql\", { query: sql });",
-            "",
-            "  res.status(200).json(data);"
-          ]
-        },
-        "intake": {
-          "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
-          "received": 197,
-          "fromResult": true
-        },
-        "origin": {
-          "contentKey": "f4d4a896f2381cce8696b0f13279785a44f51a193075d654055c3c69e92730d7",
-          "occurrenceKey": "f4d4a896f2381cce8696b0f13279785a44f51a193075d654055c3c69e92730d7:1",
-          "producerId": "SEM-157"
-        },
-        "assessment": {
-          "disposition": "pending-review",
-          "evidenceKind": "scanner",
-          "reviewStatus": "unreviewed",
-          "sourceScope": "unknown",
-          "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
-        }
-      },
-      "sha256": "d4c021f5c55bdd5376ff091ad5f19759a9e000095f81adf5d7e79372af05e0bd",
-      "files": [
-        {
-          "path": "pages/api/report.js",
-          "sha256": "ff112a755ca4d7384fb4d1d2768adccdeda95b3346b07ea3e187ad953b7e3653"
         }
       ]
     },
@@ -15128,7 +14444,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -15145,7 +14461,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "9bb3810ab6ae9d7f83041c4912769c7cada36e6605f950daa201d79bc487c5e2",
+      "sha256": "0e166712ed9d358ec85448a279e921fed7c75c83b42855bfe9d21962afe7d6e2",
       "files": [
         {
           "path": "pages/api/search.ts",
@@ -15203,7 +14519,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -15220,7 +14536,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "33b9a5276332594cfe3a88e3fdf26abd9e813f6d9c94e2567d1519d5aa33628e",
+      "sha256": "ef723617a78ffae911bf02795adcc7995cd71086074526201292361d9a4fdaa8",
       "files": [
         {
           "path": "app/api/fanout/route.ts",
@@ -15264,7 +14580,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -15281,7 +14597,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "f6ab49b4b2dab8beae0538c539a5b832b2ced8e35b9151879cb3482c0dc77334",
+      "sha256": "33728c1683d0b73db2597f8720cb3cd36a5cc9e6e88383e7ce617a35a398962c",
       "files": [
         {
           "path": "lib/security/tokens.ts",
@@ -15328,7 +14644,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -15345,7 +14661,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "8356e0d9b4236f3006c6af1ef4566fad992b73f7f9f9a6a2e51b8c116f07d846",
+      "sha256": "03bf61e678bd20c38a1c83093171a8f5fedc34d8aef1c259c023aff6e3468b89",
       "files": [
         {
           "path": "lib/render-template.js",
@@ -15403,7 +14719,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -15420,7 +14736,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "0bc26968917f615c9b1e723968c881c5e51fbd94cd2f4930082d68c16094a015",
+      "sha256": "8b9061d87b2fe9b6a9cca3d8d938f3cb76e1f3973c89702e7bc5116636300d07",
       "files": [
         {
           "path": "pages/api/render.js",
@@ -15467,7 +14783,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -15484,7 +14800,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "cee752a293eed1b3dedfe2ee0097e1628a78a3e2a053b1ca0bd1abbe39d110c8",
+      "sha256": "519270c5557b83c3fd8ff088c0f00af84bf8be9dd5f0036690f23072c9b27438",
       "files": [
         {
           "path": "lib/security/network.ts",
@@ -15520,7 +14836,7 @@
         ],
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -15548,7 +14864,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "1dde65e392ccfe2af7a4ae1cb1eb0aaf380a1c2f66e005b4535fd53527f5e445",
+      "sha256": "2f64eeeb83163a7dabfe2ef84f79a595f6bfe7beaa2e0c7f808a2bb6fd9c1a56",
       "files": [
         {
           "path": "lib/security/tokens.ts",
@@ -15592,7 +14908,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -15609,7 +14925,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "5815ac0ae105a0d2cf56077c905f5d60e235c22c040164c14f1ef57e63366254",
+      "sha256": "972efcc0ed03a3524dacab912eabaee41830201f0e5a8cb16005540e841e4500",
       "files": [
         {
           "path": "app/actions.ts",
@@ -15667,7 +14983,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -15684,7 +15000,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "89dee6fc0d5811414692e055c7e4f27cad450b344e1c92ba57528c754eee0af7",
+      "sha256": "f6af72dae1b3896bc3d985cd56a8a392aa955823c1f89332d926ed0faf016293",
       "files": [
         {
           "path": "pages/api/import.js",
@@ -15742,7 +15058,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -15759,7 +15075,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "cdc88edeb89dd9aff3793910c12e05c1b53c720ab75daa6b315ddf3754589c98",
+      "sha256": "8b0efcbdec4128b02ecd8ef3b12dd609ce227fbc121d9054d3eacb4f1fe895d0",
       "files": [
         {
           "path": "components/profile/WidgetFrame.tsx",
@@ -15806,7 +15122,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -15823,7 +15139,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "76a584cb0809f3fa10c3f0724438100a9825f32fead5d3e8175403ac49810193",
+      "sha256": "ffeba680e9a468364ac387dbc76cca0a639e9b2b9978032553be2a723b5ba825",
       "files": [
         {
           "path": "app/api/ar-debug-env/route.ts",
@@ -15867,7 +15183,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -15884,7 +15200,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "a839b00ee0185e6861c233fe5c0a2f9a96e8525f9d91fbf1746a1dc90558ae69",
+      "sha256": "61b480f1a4ad695dd7e7338df05d16479e5dd53cedd712d3c421c1ebe1c19b5b",
       "files": [
         {
           "path": "lib/rules/evaluate-rule.ts",
@@ -15928,7 +15244,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -15945,7 +15261,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "812a7baa2302a3a7af1cb103d77fd334e0eea67ee1084dd08679eb0c86a15001",
+      "sha256": "1d9b7d80d02113f6ab19f42737e809218578b0b030dd5297a0a907c2b4dc48f3",
       "files": [
         {
           "path": "pages/api/receipt.js",
@@ -15992,7 +15308,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -16009,7 +15325,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "82acc6e2cf63799f1f963031f768dec004c91c1cc7627b0ff1de8ebdfa8ad9fe",
+      "sha256": "c1ba8f19de8b8157382b3f92f905c61ac7fa73291885820043272a85d3426d49",
       "files": [
         {
           "path": "lib/crypto.js",
@@ -16056,7 +15372,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -16073,7 +15389,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "3566934293986868f6193a027cc344b6552c134d5057ddc9dd4b8d633de87231",
+      "sha256": "179bca163cc2bfb5934faa661474b73c470a78021f2e5ed63b74da91392c75cc",
       "files": [
         {
           "path": "lib/security/tokens.ts",
@@ -16131,7 +15447,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -16148,7 +15464,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "4139d89cdc5450588c4ca4b19079f201fb1b32eb6e0327a3ea813eb55d966f9b",
+      "sha256": "20bdf5fba2653607e74d7414502bc421cc6c0c33f28b46fb8fe32fcf4605f793",
       "files": [
         {
           "path": "pages/api/xpath-lookup.js",
@@ -16186,16 +15502,16 @@
           "startLine": 4,
           "highlight": 6,
           "lines": [
-            "// entities in the request body — XXE (local file read / SSRF via a DOCTYPE entity). Review tier.",
+            "// PLANTED BUG: noent: true, and the body's DOCTYPE entities, SYSTEM ones included, are resolved from the server's disk before parsing: XXE (local file read).",
             "export default async function handler(req, res) {",
-            "  const doc = await parseStringPromise(req.body, { explicitArray: false, noent: true });",
+            "  const doc = await parseStringPromise(resolveEntities(req.body), { explicitArray: false, noent: true });",
             "  res.status(200).json(doc);",
             "}"
           ]
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -16212,11 +15528,11 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "3513ff75a20be4c5c21f97b8cee049b581ca0589bacf4e17de8c6da3ca9ec5b0",
+      "sha256": "57306b051ab3b6a64287f16563eaeb38f3f1488aabb298f11506bc2bb7002b37",
       "files": [
         {
           "path": "pages/api/xml.js",
-          "sha256": "124802da3607b04202343da59f954dea0676c3ea1428daed5d0c47079cdd0705"
+          "sha256": "f2ad018b52eece04d618cf7d0aa84d7f90ffb609b43dabf106b10c5f14d5eef9"
         }
       ]
     },
@@ -16270,7 +15586,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -16287,7 +15603,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "ee3c4715a19a9f2343efff648bf92f2fcbce2648335fbd05b7b7813bb8a3f21a",
+      "sha256": "2589e4575a09f90bc940f8e4765bc0c5919dc21004ab35a94ad70f2b36d526d2",
       "files": [
         {
           "path": "pages/api/xxe-parse.js",
@@ -16331,7 +15647,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -16348,7 +15664,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "e08e29c26ed0a6d8583d827a78fe12f9d787ab80c0273a9d8dbb4f0535c8d3dd",
+      "sha256": "f9cd980b00dad1a4ab4395c5fd89c38dd0379d23d17f6e84226de526b62f9450",
       "files": [
         {
           "path": "pages/api/payouts/claim.js",
@@ -16395,7 +15711,7 @@
         },
         "intake": {
           "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
-          "batch": "b7e344c3fb877c6b",
+          "batch": "e2d3711b4669e984",
           "received": 197,
           "fromResult": true
         },
@@ -16412,7 +15728,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "d3af0bab2c1b07b416c9ce97375e27b8877d317ef4206b11282880d0d5b7f7ef",
+      "sha256": "1b71048921c7464fe15b2f7c986b4995f02eef405cab2aecb6f1d0c6a87f543b",
       "files": [
         {
           "path": "lib/unzip.js",
@@ -26731,44 +26047,6 @@
     },
     {
       "module": "M4",
-      "kind": "M4|label:M4 — Diverged clone (whole-repo)",
-      "finding": {
-        "id": "M4-97",
-        "title": "M4 diverged-clone (near-miss) pass covered only the security-relevant file subset",
-        "severity": "Info",
-        "confidence": "Review",
-        "category": "Maintainability",
-        "taxonomy": "M4 — Diverged clone (whole-repo)",
-        "location": "(repo-wide)",
-        "status": "Open",
-        "evidence": "The diverged-clone comparison ran over 27 security/tenant-relevant file(s) of 231 eligible source file(s) in this scope. The remaining 204 file(s) were NOT compared for near-miss (Type-3) divergence this pass. Review question: Is this codebase's non-security-path portion large/important enough that a --whole-repo-diverged re-run is warranted for full near-miss coverage?",
-        "impact": "A drifted copy of non-security logic elsewhere in the codebase (a bugfix or behavior change applied to one copy and not another) would not be caught by this pass — only the security/tenant-scoped subset is covered by default.",
-        "fix": "Re-run `pnpm quality-scan` with `--whole-repo-diverged` to cover the remainder (opt-in — noisier, review tier, no security guarantee attached, see M4-DIVW-* findings).",
-        "value": 1,
-        "ease": 5,
-        "safety": 5,
-        "mechanical": true,
-        "precisionTier": "review",
-        "okWhen": "The engagement's risk focus is genuinely the security/tenant-isolation surface this pass already covers, or a separate --whole-repo-diverged run already covered the remainder.",
-        "notOkWhen": "No --whole-repo-diverged run ever covers the remainder and the codebase has significant non-security business logic where drifted duplication would matter.",
-        "origin": {
-          "contentKey": "794a88ec6a4b8f50dd87283c716444735c0a99f52187d8d089e639c47ff8c3a6",
-          "occurrenceKey": "794a88ec6a4b8f50dd87283c716444735c0a99f52187d8d089e639c47ff8c3a6:1",
-          "producerId": "M4-97"
-        },
-        "assessment": {
-          "disposition": "actionable",
-          "evidenceKind": "scanner",
-          "reviewStatus": "unreviewed",
-          "sourceScope": "current",
-          "reason": "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded."
-        }
-      },
-      "sha256": "f1b1bcc862db2fb4ac65e39c0ebf215c7036bd7b8958d7d0850ae68bc21cbadd",
-      "files": []
-    },
-    {
-      "module": "M4",
       "kind": "M4|label:M4 — Diverged security-path clone",
       "finding": {
         "id": "M4-DIV-01",
@@ -28258,7 +27536,7 @@
       "module": "M7",
       "kind": "M7|tax:M7 — JSON deep-clone",
       "finding": {
-        "id": "M7C-23",
+        "id": "M7C-24",
         "status": "Open",
         "category": "Performance",
         "precisionTier": "review",
@@ -28276,7 +27554,7 @@
         "origin": {
           "contentKey": "e670f9694b553883a42dd352e2441e709fd79dd1e95a16130214e689a63f93ce",
           "occurrenceKey": "e670f9694b553883a42dd352e2441e709fd79dd1e95a16130214e689a63f93ce:1",
-          "producerId": "M7C-23"
+          "producerId": "M7C-24"
         },
         "assessment": {
           "disposition": "actionable",
@@ -28286,7 +27564,7 @@
           "reason": "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded."
         }
       },
-      "sha256": "fad828e49a6ce3cb750497052d109347ade05647a9626b1a1445c08a98685b59",
+      "sha256": "bd108773d6a6ac0bc7f7510cc57d5aaf16c8f419284d7e3aee63c2bd0efd5055",
       "files": [
         {
           "path": "lib/perf.ts",
@@ -28377,7 +27655,7 @@
       "module": "M7",
       "kind": "M7|tax:M7 — Nested-loop join",
       "finding": {
-        "id": "M7C-24",
+        "id": "M7C-25",
         "status": "Open",
         "category": "Performance",
         "precisionTier": "review",
@@ -28395,7 +27673,7 @@
         "origin": {
           "contentKey": "c79960421b338529378e5cb13cab2a9f72c7caa284e03f92f6feaa84429f224a",
           "occurrenceKey": "c79960421b338529378e5cb13cab2a9f72c7caa284e03f92f6feaa84429f224a:1",
-          "producerId": "M7C-24"
+          "producerId": "M7C-25"
         },
         "assessment": {
           "disposition": "actionable",
@@ -28405,7 +27683,7 @@
           "reason": "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded."
         }
       },
-      "sha256": "8805f12c1e80e4925334fe5ad3d2a4d87ea4202d4ea200f4771ab5c5d282d7cf",
+      "sha256": "ff0c892dabc9f7b56bf1991f85c41c0b6714f0e6f67dcd62857eb5eed625ed72",
       "files": [
         {
           "path": "lib/perf.ts",

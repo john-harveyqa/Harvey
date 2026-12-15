@@ -3,7 +3,7 @@
     "client": "Tideboard sample app (sample)",
     "subtitle": "Synthetic multi-tenant Next.js / Supabase work tracker written by Harvey, with defects planted on purpose",
     "date": "2026-12-15",
-    "commit": "targets/sample-app at content:7ca2ee3e4363",
+    "commit": "targets/sample-app at content:efc7c59cb408",
     "auditor": "Harvey (harvey-qa.com)",
     "confidential": false,
     "overallHealth": 2,
@@ -11,7 +11,7 @@
     "authModel": "Supabase Auth with row-level security keyed on a tenant_id column. Several policies, routes and server actions are broken on purpose.",
     "headline": "This is a synthetic app Harvey wrote to test itself, so it fails on purpose. A full-tier run, with a live database, a running copy of the app, AI code reviews and a mutation run, found planted defects in all ten modules. The report shows one finding of each kind the run produced, and every module that could not fully run says why.",
     "scope": "targets/sample-app in the Harvey repository: Tideboard, a synthetic Next.js 14 / Supabase work tracker Harvey wrote to test its own scanners, with defects planted on purpose. It was audited as a copy with a generated git history. No client code.",
-    "methodology": "A full-tier Harvey audit: the mechanical and static tier of every module; a local Supabase stack that Harvey stood up from the app's own migrations, for the connected database review, the live row-level-security review and a two-tenant pen-test of a running copy of the app; an installed copy of the app for dead-code analysis and a mutation run over the app's source files; and AI reviewers reading the code for the simplification review (two independent reviewers) and the security review and its verification. The database-advisor tier ran on a recorded sample input, not on a hosted Supabase project: the sample app has no hosted project, so the advisor rows (unindexed foreign keys and row-level-security policies that re-evaluate auth functions for each row) were written to match the app's own migrations and then turned into findings by Harvey's own advisor code. The security review's verification used one vote per candidate where Harvey's default is three. The git-history scan reports only credentials it can verify with their provider, so the synthetic credential planted in the app's history is not reported. Source run: tools/harvey-tsx src/cli/run-audit.ts <audited copy of targets/sample-app> --connected --dynamic --llm --artifacts-dir <artifacts> --findings-out <engagement.json>, on 2026-12-15, against targets/sample-app at content:7ca2ee3e4363ec65bc60772b9df4b47c52bedf8790bff384a68652710c0d5412. That run delivered 1202 findings: 68 are coverage or scope notices, each listed under its module in Module coverage, and 1134 are instances of 378 kinds. This sample shows 378 of them, one per kind (one finding per kind: a location that is a place of the app, then the most severe, then the location, then the id (code-unit order)); the other instances of each kind are counted in report-template/sample-capture.json and not listed. Module statuses are the run's own.",
+    "methodology": "A full-tier Harvey audit: the mechanical and static tier of every module; a local Supabase stack that Harvey stood up from the app's own migrations, for the connected database review, the live row-level-security review and a two-tenant pen-test of a running copy of the app; an installed copy of the app for dead-code analysis and a mutation run over the app's source files; and AI reviewers reading the code for the simplification review (two independent reviewers) and the security review and its verification. The database-advisor tier ran on a recorded sample input, not on a hosted Supabase project: the sample app has no hosted project, so the advisor rows (unindexed foreign keys and row-level-security policies that re-evaluate auth functions for each row) were written to match the app's own migrations and then turned into findings by Harvey's own advisor code. The security review's verification used one vote per candidate where Harvey's default is three. The git-history scan reports only credentials it can verify with their provider, so the synthetic credential planted in the app's history is not reported. Source run: tools/harvey-tsx src/cli/run-audit.ts <audited copy of targets/sample-app> --connected --dynamic --llm --artifacts-dir <artifacts> --findings-out <engagement.json>, on 2026-12-15, against targets/sample-app at content:efc7c59cb40834917fc480f6e2dbf4db8a7090e7a2d126ded9ef832e71e53755. That run delivered 1213 findings: 69 are coverage or scope notices, each listed under its module in Module coverage, and 1144 are instances of 377 kinds. This sample shows 367 of them, one per kind (one finding per kind: a location that is a place of the app, then the most severe, then the location, then the id (code-unit order)); the other instances of each kind are counted in report-template/sample-capture.json and not listed, and 10 kind(s) are withheld, each with its reason in report-template/sample-manifest.json. Module statuses are the run's own.",
     "outOfScope": "The configuration of any deployed system, a hosted Supabase project, and load testing, which needs an engagement contract that authorizes it. The Core Web Vitals (Lighthouse) and capacity tiers did not run; each is explained under Module coverage."
   },
   "findings": [
@@ -1161,64 +1161,6 @@
       "module": "M1"
     },
     {
-      "id": "SEM-6",
-      "title": "javascript.express.security.require-request.require-request: If an attacker controls the x in require(x) then they can cause code to load that was not intended to run on the server.",
-      "severity": "High",
-      "confidence": "Review",
-      "category": "Next.js/web footgun",
-      "taxonomy": "javascript.express.security.require-request.require-request",
-      "location": "pages/api/plugin.js:4",
-      "status": "Open",
-      "evidence": "If an attacker controls the x in require(x) then they can cause code to load that was not intended to run on the server.",
-      "impact": "If an attacker controls the x in require(x) then they can cause code to load that was not intended to run on the server.",
-      "fix": "Review the matched code path against the rule's remediation guidance: https://github.com/google/node-sec-roadmap/blob/master/chapter-2/dynamism.md#dynamism-when-you-need-it, https://semgrep.dev/r/javascript.express.security.require-request.require-request.",
-      "value": 4,
-      "ease": 3,
-      "safety": 4,
-      "mechanical": true,
-      "precisionTier": "review",
-      "cwe": [
-        "CWE-706: Use of Incorrectly-Resolved Name or Reference"
-      ],
-      "owasp": [
-        "A01:2021 - Broken Access Control",
-        "A01:2025 - Broken Access Control"
-      ],
-      "references": [
-        "https://github.com/google/node-sec-roadmap/blob/master/chapter-2/dynamism.md#dynamism-when-you-need-it"
-      ],
-      "taintTrace": {
-        "source": {
-          "line": 4,
-          "text": "const mod = require(req.query.module);"
-        },
-        "intermediates": [],
-        "sink": {
-          "line": 4,
-          "text": "const mod = require(req.query.module);"
-        }
-      },
-      "sourceSnippet": {
-        "startLine": 2,
-        "highlight": 4,
-        "lines": [
-          "// attacker-chosen module path. harvey-dynamic-require (taint req -> require).",
-          "export default function handler(req, res) {",
-          "  const mod = require(req.query.module);",
-          "  res.json({ loaded: typeof mod });",
-          "}"
-        ]
-      },
-      "assessment": {
-        "disposition": "pending-review",
-        "evidenceKind": "scanner",
-        "reviewStatus": "unreviewed",
-        "sourceScope": "unknown",
-        "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
-      },
-      "module": "M1"
-    },
-    {
       "id": "SEM-7",
       "title": "javascript.lang.security.audit.code-string-concat.code-string-concat: Found data from an Express or Next web request flowing to `eval`.",
       "severity": "High",
@@ -1904,31 +1846,6 @@
       "module": "M1"
     },
     {
-      "id": "F-02-35",
-      "title": "lodash merge of request body (prototype pollution)",
-      "severity": "Medium",
-      "confidence": "Confirmed",
-      "category": "Security",
-      "taxonomy": "prototype-pollution",
-      "location": "pages/api/settings.ts:7",
-      "status": "Open",
-      "evidence": "Line 7 runs lodash merge(defaults, req.body) on attacker JSON, and package.json:26 pins lodash 4.17.11, which predates the 4.17.12 fix for __proto__ pollution in merge.",
-      "impact": "An attacker pollutes Object.prototype process-wide, enabling auth bypass via gadgets or DoS.",
-      "fix": "Upgrade lodash to >=4.17.21 and validate the body schema.",
-      "value": 3,
-      "ease": 3,
-      "safety": 3,
-      "note": "Imported from completed TRIAGE.json. Missing BFTB values use the neutral 3/3/3 default.",
-      "assessment": {
-        "disposition": "pending-review",
-        "evidenceKind": "scanner",
-        "reviewStatus": "unreviewed",
-        "sourceScope": "unknown",
-        "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
-      },
-      "module": "M1"
-    },
-    {
       "id": "F-04-21",
       "title": "Budget read once before loop and never rechecked or decremented",
       "severity": "Low",
@@ -2252,31 +2169,6 @@
       "evidence": "The 'use client' module reads process.env.SUPABASE_SERVICE_ROLE_KEY at module scope (line 6), and next.config.js:10 inlines that variable into the client bundle via the env block. app/internal/page.tsx:45 renders the component, so the key ships to browsers.",
       "impact": "Anyone extracts the service_role key from the JS bundle and gets full RLS-bypassing read/write on every tenant.",
       "fix": "Remove the key from the env block and client code, keep service-role clients server-only, and rotate the key.",
-      "value": 3,
-      "ease": 3,
-      "safety": 3,
-      "note": "Imported from completed TRIAGE.json. Missing BFTB values use the neutral 3/3/3 default.",
-      "assessment": {
-        "disposition": "pending-review",
-        "evidenceKind": "scanner",
-        "reviewStatus": "unreviewed",
-        "sourceScope": "unknown",
-        "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
-      },
-      "module": "M1"
-    },
-    {
-      "id": "F-02-08",
-      "title": "SQL injection via exec_sql RPC with service role",
-      "severity": "High",
-      "confidence": "Review",
-      "category": "Security",
-      "taxonomy": "sql-injection",
-      "location": "pages/api/report.js:9",
-      "status": "Open",
-      "evidence": "req.query.id (line 7) is interpolated into a SQL string (line 9) sent to admin.rpc('exec_sql') (line 10) with the service-role client, with no auth. This is string concatenation, not a parameterized query. No exec_sql function is defined in supabase/migrations, so it may exist only in the deployed database.",
-      "impact": "If exec_sql exists, an unauthenticated caller can run arbitrary SQL across all tenants.",
-      "fix": "Remove the exec_sql RPC and use parameterized queries scoped by tenant.",
       "value": 3,
       "ease": 3,
       "safety": 3,
@@ -4358,126 +4250,6 @@
       "module": "M1"
     },
     {
-      "id": "SEM-56",
-      "title": "src.scan.rules.semgrep.harvey-document-write: document.write() is called with a request/URL-controlled value — DOM XSS (document.write executes any script in its argument).",
-      "severity": "High",
-      "confidence": "Confirmed",
-      "category": "Next.js/web footgun",
-      "taxonomy": "src.scan.rules.semgrep.harvey-document-write",
-      "location": "components/Embed.jsx:9",
-      "status": "Open",
-      "evidence": "document.write() is called with a request/URL-controlled value — DOM XSS (document.write executes any script in its argument). Remove document.write, or sanitize and use a safe DOM API (textContent / a sanitized innerHTML assignment).\n",
-      "impact": "document.write() is called with a request/URL-controlled value — DOM XSS (document.write executes any script in its argument). Remove document.write, or sanitize and use a safe DOM API (textContent / a sanitized innerHTML assignment).\n",
-      "fix": "Review the matched code path against the rule's remediation guidance.",
-      "value": 4,
-      "ease": 3,
-      "safety": 4,
-      "mechanical": true,
-      "precisionTier": "high",
-      "cwe": [
-        "CWE-79: Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"
-      ],
-      "owasp": [
-        "A03:2021 - Injection"
-      ],
-      "taintTrace": {
-        "source": {
-          "line": 9,
-          "text": "document.write(location.hash);"
-        },
-        "intermediates": [],
-        "sink": {
-          "line": 9,
-          "text": "document.write(location.hash);"
-        }
-      },
-      "sourceSnippet": {
-        "startLine": 7,
-        "highlight": 9,
-        "lines": [
-          "export default function Embed() {",
-          "  useEffect(() => {",
-          "    document.write(location.hash);",
-          "  }, []);",
-          "  return null;"
-        ]
-      },
-      "assessment": {
-        "disposition": "confirmed",
-        "evidenceKind": "source-review",
-        "reviewStatus": "reviewed",
-        "sourceScope": "current",
-        "reason": "Planted on purpose in Harvey's synthetic sample app. The app's answer key lists this kind at this location.",
-        "review": {
-          "reviewer": "Harvey sample app answer key",
-          "evidence": [
-            "targets/sample-app/ANSWER-KEY.md: semgrep:harvey-document-write"
-          ]
-        }
-      },
-      "module": "M1"
-    },
-    {
-      "id": "SEM-57",
-      "title": "src.scan.rules.semgrep.harvey-dom-innerhtml: A request/URL-controlled value is assigned to .innerHTML / insertAdjacentHTML — DOM XSS. Sanitize (e.g. DOMPurify.sanitize) before assigning, or use textContent for plain text.",
-      "severity": "High",
-      "confidence": "Confirmed",
-      "category": "Next.js/web footgun",
-      "taxonomy": "src.scan.rules.semgrep.harvey-dom-innerhtml",
-      "location": "components/Widget.jsx:11",
-      "status": "Open",
-      "evidence": "A request/URL-controlled value is assigned to .innerHTML / insertAdjacentHTML — DOM XSS. Sanitize (e.g. DOMPurify.sanitize) before assigning, or use textContent for plain text.\n",
-      "impact": "A request/URL-controlled value is assigned to .innerHTML / insertAdjacentHTML — DOM XSS. Sanitize (e.g. DOMPurify.sanitize) before assigning, or use textContent for plain text.\n",
-      "fix": "Review the matched code path against the rule's remediation guidance.",
-      "value": 4,
-      "ease": 3,
-      "safety": 4,
-      "mechanical": true,
-      "precisionTier": "high",
-      "cwe": [
-        "CWE-79: Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"
-      ],
-      "owasp": [
-        "A03:2021 - Injection"
-      ],
-      "taintTrace": {
-        "source": {
-          "line": 11,
-          "text": "if (ref.current) ref.current.innerHTML = router.query.q;"
-        },
-        "intermediates": [],
-        "sink": {
-          "line": 11,
-          "text": "if (ref.current) ref.current.innerHTML = router.query.q;"
-        }
-      },
-      "sourceSnippet": {
-        "startLine": 9,
-        "highlight": 11,
-        "lines": [
-          "  const router = useRouter();",
-          "  useEffect(() => {",
-          "    if (ref.current) ref.current.innerHTML = router.query.q;",
-          "  }, [router.query.q]);",
-          "  return <div ref={ref} />;"
-        ]
-      },
-      "assessment": {
-        "disposition": "confirmed",
-        "evidenceKind": "source-review",
-        "reviewStatus": "reviewed",
-        "sourceScope": "current",
-        "reason": "Planted on purpose in Harvey's synthetic sample app. The app's answer key lists this kind at this location.",
-        "review": {
-          "reviewer": "Harvey sample app answer key",
-          "evidence": [
-            "targets/sample-app/ANSWER-KEY.md: semgrep:harvey-dom-innerhtml"
-          ]
-        }
-      },
-      "module": "M1"
-    },
-    {
       "id": "SEM-58",
       "title": "src.scan.rules.semgrep.harvey-dynamic-dispatch: A method is dispatched by a request-controlled key (obj[req...]()) with no allowlist — the caller can invoke any property on the object.",
       "severity": "Medium",
@@ -4532,66 +4304,6 @@
           "reviewer": "Harvey sample app answer key",
           "evidence": [
             "targets/sample-app/ANSWER-KEY.md: semgrep:harvey-dynamic-dispatch"
-          ]
-        }
-      },
-      "module": "M1"
-    },
-    {
-      "id": "SEM-59",
-      "title": "src.scan.rules.semgrep.harvey-dynamic-require: require() is called with request-controlled input — an attacker chooses which module is loaded and executed. Map the input through an explicit allowlist to a fixed module path.",
-      "severity": "High",
-      "confidence": "Review",
-      "category": "Next.js/web footgun",
-      "taxonomy": "src.scan.rules.semgrep.harvey-dynamic-require",
-      "location": "pages/api/plugin.js:4",
-      "status": "Open",
-      "evidence": "require() is called with request-controlled input — an attacker chooses which module is loaded and executed. Map the input through an explicit allowlist to a fixed module path.\n",
-      "impact": "require() is called with request-controlled input — an attacker chooses which module is loaded and executed. Map the input through an explicit allowlist to a fixed module path.\n",
-      "fix": "Review the matched code path against the rule's remediation guidance.",
-      "value": 4,
-      "ease": 3,
-      "safety": 4,
-      "mechanical": true,
-      "precisionTier": "review",
-      "cwe": [
-        "CWE-829: Inclusion of Functionality from Untrusted Control Sphere"
-      ],
-      "owasp": [
-        "A08:2021 - Software and Data Integrity Failures"
-      ],
-      "taintTrace": {
-        "source": {
-          "line": 4,
-          "text": "const mod = require(req.query.module);"
-        },
-        "intermediates": [],
-        "sink": {
-          "line": 4,
-          "text": "const mod = require(req.query.module);"
-        }
-      },
-      "sourceSnippet": {
-        "startLine": 2,
-        "highlight": 4,
-        "lines": [
-          "// attacker-chosen module path. harvey-dynamic-require (taint req -> require).",
-          "export default function handler(req, res) {",
-          "  const mod = require(req.query.module);",
-          "  res.json({ loaded: typeof mod });",
-          "}"
-        ]
-      },
-      "assessment": {
-        "disposition": "confirmed",
-        "evidenceKind": "source-review",
-        "reviewStatus": "reviewed",
-        "sourceScope": "current",
-        "reason": "Planted on purpose in Harvey's synthetic sample app. The app's answer key lists this kind at this location.",
-        "review": {
-          "reviewer": "Harvey sample app answer key",
-          "evidence": [
-            "targets/sample-app/ANSWER-KEY.md: semgrep:harvey-dynamic-require"
           ]
         }
       },
@@ -5373,66 +5085,6 @@
           "reviewer": "Harvey sample app answer key",
           "evidence": [
             "targets/sample-app/ANSWER-KEY.md: semgrep:harvey-jsx-prop-allowlist-admits-type"
-          ]
-        }
-      },
-      "module": "M1"
-    },
-    {
-      "id": "SEM-79",
-      "title": "src.scan.rules.semgrep.harvey-jsx-prop-spread-injection: An attacker-controlled object is spread into a component's props — the caller chooses which props the component receives, including dangerouslySetInnerHTML, so this is an XSS sink…",
-      "severity": "High",
-      "confidence": "Review",
-      "category": "Next.js/web footgun",
-      "taxonomy": "src.scan.rules.semgrep.harvey-jsx-prop-spread-injection",
-      "location": "app/documents/[id]/page.tsx:10",
-      "status": "Open",
-      "evidence": "An attacker-controlled object is spread into a component's props — the caller chooses which props the component receives, including dangerouslySetInnerHTML, so this is an XSS sink that never names one. Filter the object against an explicit allowlist of prop names before spreading it, and never use a blocklist (new dangerous props keep being added). SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: a spread object is treated as safe only when it passes an explicit allowlist test in one of three recognised spellings — Object.fromEntries over a .has/.includes filter, pick(), or a for-of copy whose keys come from a NAMED allowlist (for (const k of ALLOWED) safe[k] = raw[k]) or from an inline array literal of string literals (an internal tracker entry; one member that is not a string literal, such as [raw.a, \"x\"], is not recognised). Any other sanitizer — a custom filter function, a validation library, a schema parse — is not recognised, so a correctly filtered spread can still be reported here. The recognised test is a structural match on the filtering code, not evidence that the allowlist it uses is itself complete: MEASURED 2026-07-31, a loop whose allowlist is laundered through a local const off the untrusted object (const allowed = raw.fields; for (const k of allowed) ...) is NOT reported, the same one-hop indirection the .has/.includes arm has always had. A spread rendered anywhere inside a switch statement whose default clause is not its last clause is not reached by this check at all, whichever clause renders it. An object-rest copy (const { a, ...rest } = obj) carries the object's taint to every later read of rest, with three bounds: when rest is the only member (const { ...rest } = obj), obj is followed only if it is a const defined in scope, a rest object destructured again from a rest object is not followed, and a read of the rest name inside a function that has a parameter of the same name is taken to be that parameter and not followed, unless that function declares the rest copy itself in a block, which it then reads.\n",
-      "impact": "An attacker-controlled object is spread into a component's props — the caller chooses which props the component receives, including dangerouslySetInnerHTML, so this is an XSS sink that never names one. Filter the object against an explicit allowlist of prop names before spreading it, and never use a blocklist (new dangerous props keep being added). SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: a spread object is treated as safe only when it passes an explicit allowlist test in one of three recognised spellings — Object.fromEntries over a .has/.includes filter, pick(), or a for-of copy whose keys come from a NAMED allowlist (for (const k of ALLOWED) safe[k] = raw[k]) or from an inline array literal of string literals (an internal tracker entry; one member that is not a string literal, such as [raw.a, \"x\"], is not recognised). Any other sanitizer — a custom filter function, a validation library, a schema parse — is not recognised, so a correctly filtered spread can still be reported here. The recognised test is a structural match on the filtering code, not evidence that the allowlist it uses is itself complete: MEASURED 2026-07-31, a loop whose allowlist is laundered through a local const off the untrusted object (const allowed = raw.fields; for (const k of allowed) ...) is NOT reported, the same one-hop indirection the .has/.includes arm has always had. A spread rendered anywhere inside a switch statement whose default clause is not its last clause is not reached by this check at all, whichever clause renders it. An object-rest copy (const { a, ...rest } = obj) carries the object's taint to every later read of rest, with three bounds: when rest is the only member (const { ...rest } = obj), obj is followed only if it is a const defined in scope, a rest object destructured again from a rest object is not followed, and a read of the rest name inside a function that has a parameter of the same name is taken to be that parameter and not followed, unless that function declares the rest copy itself in a block, which it then reads.\n",
-      "fix": "Review the matched code path against the rule's remediation guidance.",
-      "value": 4,
-      "ease": 3,
-      "safety": 4,
-      "mechanical": true,
-      "precisionTier": "review",
-      "cwe": [
-        "CWE-79: Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"
-      ],
-      "owasp": [
-        "A03:2021 - Injection"
-      ],
-      "taintTrace": {
-        "source": {
-          "line": 9,
-          "text": "const { data } = await admin.from(\"documents\").select(\"*\").eq(\"id\", params.id);"
-        },
-        "intermediates": [],
-        "sink": {
-          "line": 10,
-          "text": "return <DocumentCard {...data} />;"
-        }
-      },
-      "sourceSnippet": {
-        "startLine": 8,
-        "highlight": 10,
-        "lines": [
-          "export default async function DocumentDetailPage({ params }: { params: { id: string } }) {",
-          "  const { data } = await admin.from(\"documents\").select(\"*\").eq(\"id\", params.id);",
-          "  return <DocumentCard {...data} />;",
-          "}",
-          ""
-        ]
-      },
-      "assessment": {
-        "disposition": "confirmed",
-        "evidenceKind": "source-review",
-        "reviewStatus": "reviewed",
-        "sourceScope": "current",
-        "reason": "Planted on purpose in Harvey's synthetic sample app. The app's answer key lists this kind at this location.",
-        "review": {
-          "reviewer": "Harvey sample app answer key",
-          "evidence": [
-            "targets/sample-app/ANSWER-KEY.md: semgrep:harvey-jsx-prop-spread-injection"
           ]
         }
       },
@@ -6629,66 +6281,6 @@
       "module": "M1"
     },
     {
-      "id": "SEM-116",
-      "title": "src.scan.rules.semgrep.harvey-nosql-injection: Request input flows into a MongoDB query operator ($where/$regex/$ne/$gt) — NoSQL injection.",
-      "severity": "High",
-      "confidence": "Review",
-      "category": "Next.js/web footgun",
-      "taxonomy": "src.scan.rules.semgrep.harvey-nosql-injection",
-      "location": "pages/api/nosql-find.js:8",
-      "status": "Open",
-      "evidence": "Request input flows into a MongoDB query operator ($where/$regex/$ne/$gt) — NoSQL injection. An attacker can craft an operator object to bypass the filter or run a $where JS predicate. Cast/validate the value to its expected primitive type before building the query. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it reports the request value reaching the query operator. It is not evidence the value was never cast or escaped on the way — a validation step in a helper or middleware is outside what this rule follows — and the blast radius, where real, is the queried collection.\n",
-      "impact": "Request input flows into a MongoDB query operator ($where/$regex/$ne/$gt) — NoSQL injection. An attacker can craft an operator object to bypass the filter or run a $where JS predicate. Cast/validate the value to its expected primitive type before building the query. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it reports the request value reaching the query operator. It is not evidence the value was never cast or escaped on the way — a validation step in a helper or middleware is outside what this rule follows — and the blast radius, where real, is the queried collection.\n",
-      "fix": "Review the matched code path against the rule's remediation guidance.",
-      "value": 4,
-      "ease": 3,
-      "safety": 4,
-      "mechanical": true,
-      "precisionTier": "review",
-      "cwe": [
-        "CWE-943: Improper Neutralization of Special Elements in Data Query Logic"
-      ],
-      "owasp": [
-        "A03:2021 - Injection"
-      ],
-      "taintTrace": {
-        "source": {
-          "line": 7,
-          "text": "const data = req.query.name;"
-        },
-        "intermediates": [],
-        "sink": {
-          "line": 8,
-          "text": "const user = await db.collection(\"users\").findOne({ name: { $regex: data } });"
-        }
-      },
-      "sourceSnippet": {
-        "startLine": 6,
-        "highlight": 8,
-        "lines": [
-          "export default async function handler(req, res) {",
-          "  const data = req.query.name;",
-          "  const user = await db.collection(\"users\").findOne({ name: { $regex: data } });",
-          "  res.status(200).json(user);",
-          "}"
-        ]
-      },
-      "assessment": {
-        "disposition": "confirmed",
-        "evidenceKind": "source-review",
-        "reviewStatus": "reviewed",
-        "sourceScope": "current",
-        "reason": "Planted on purpose in Harvey's synthetic sample app. The app's answer key lists this kind at this location.",
-        "review": {
-          "reviewer": "Harvey sample app answer key",
-          "evidence": [
-            "targets/sample-app/ANSWER-KEY.md: semgrep:harvey-nosql-injection"
-          ]
-        }
-      },
-      "module": "M1"
-    },
-    {
       "id": "SEM-117",
       "title": "src.scan.rules.semgrep.harvey-open-redirect: Redirect target derives from a request-controlled value with no host allowlist — a classic open-redirect primitive for phishing (and SSRF-shaped if fetched server-side).",
       "severity": "Medium",
@@ -7265,63 +6857,6 @@
           "reviewer": "Harvey sample app answer key",
           "evidence": [
             "targets/sample-app/ANSWER-KEY.md: semgrep:harvey-prod-sourcemaps"
-          ]
-        }
-      },
-      "module": "M1"
-    },
-    {
-      "id": "SEM-130",
-      "title": "src.scan.rules.semgrep.harvey-prototype-pollution: Request body flows into a recursive merge — prototype pollution (a __proto__/constructor key mutates Object.prototype). Validate keys, or merge only an explicit allowlist of fields.",
-      "severity": "High",
-      "confidence": "Review",
-      "category": "Next.js/web footgun",
-      "taxonomy": "src.scan.rules.semgrep.harvey-prototype-pollution",
-      "location": "pages/api/settings.ts:7",
-      "status": "Open",
-      "evidence": "Request body flows into a recursive merge — prototype pollution (a __proto__/constructor key mutates Object.prototype). Validate keys, or merge only an explicit allowlist of fields.\n",
-      "impact": "Request body flows into a recursive merge — prototype pollution (a __proto__/constructor key mutates Object.prototype). Validate keys, or merge only an explicit allowlist of fields.\n",
-      "fix": "Review the matched code path against the rule's remediation guidance.",
-      "value": 4,
-      "ease": 3,
-      "safety": 4,
-      "mechanical": true,
-      "precisionTier": "review",
-      "cwe": [
-        "CWE-1321: Improperly Controlled Modification of Object Prototype Attributes ('Prototype Pollution')"
-      ],
-      "taintTrace": {
-        "source": {
-          "line": 7,
-          "text": "const merged = merge(defaults, req.body);"
-        },
-        "intermediates": [],
-        "sink": {
-          "line": 7,
-          "text": "const merged = merge(defaults, req.body);"
-        }
-      },
-      "sourceSnippet": {
-        "startLine": 5,
-        "highlight": 7,
-        "lines": [
-          "export default function handler(req: NextApiRequest, res: NextApiResponse) {",
-          "  const defaults = { theme: \"light\", limits: { rows: 100 } };",
-          "  const merged = merge(defaults, req.body);",
-          "  res.status(200).json(merged);",
-          "}"
-        ]
-      },
-      "assessment": {
-        "disposition": "confirmed",
-        "evidenceKind": "source-review",
-        "reviewStatus": "reviewed",
-        "sourceScope": "current",
-        "reason": "Planted on purpose in Harvey's synthetic sample app. The app's answer key lists this kind at this location.",
-        "review": {
-          "reviewer": "Harvey sample app answer key",
-          "evidence": [
-            "targets/sample-app/ANSWER-KEY.md: semgrep:harvey-prototype-pollution"
           ]
         }
       },
@@ -8130,71 +7665,6 @@
           "reviewer": "Harvey sample app answer key",
           "evidence": [
             "targets/sample-app/ANSWER-KEY.md: semgrep:harvey-spawn-shell-true"
-          ]
-        }
-      },
-      "module": "M1"
-    },
-    {
-      "id": "SEM-157",
-      "title": "src.scan.rules.semgrep.harvey-sql-injection-rpc: Request input reaches a raw-SQL-executor RPC (exec_sql/execute/run_sql). The value is run as SQL text, not a bound parameter — SQL injection. Use a parameterized RPC or bind arguments.",
-      "severity": "Critical",
-      "confidence": "Confirmed",
-      "category": "Next.js/web footgun",
-      "taxonomy": "src.scan.rules.semgrep.harvey-sql-injection-rpc",
-      "location": "pages/api/report.js:10",
-      "status": "Open",
-      "evidence": "Request input reaches a raw-SQL-executor RPC (exec_sql/execute/run_sql). The value is run as SQL text, not a bound parameter — SQL injection. Use a parameterized RPC or bind arguments.\n",
-      "impact": "Request input reaches a raw-SQL-executor RPC (exec_sql/execute/run_sql). The value is run as SQL text, not a bound parameter — SQL injection. Use a parameterized RPC or bind arguments.\n",
-      "fix": "Review the matched code path against the rule's remediation guidance.",
-      "value": 5,
-      "ease": 3,
-      "safety": 4,
-      "mechanical": true,
-      "precisionTier": "high",
-      "cwe": [
-        "CWE-89: Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')"
-      ],
-      "owasp": [
-        "A03:2021 - Injection"
-      ],
-      "taintTrace": {
-        "source": {
-          "line": 7,
-          "text": "const { id } = req.query;"
-        },
-        "intermediates": [
-          {
-            "line": 9,
-            "text": "const sql = `select id, tenant_id, total from reports where id = ${id}`;"
-          }
-        ],
-        "sink": {
-          "line": 10,
-          "text": "const { data } = await admin.rpc(\"exec_sql\", { query: sql });"
-        }
-      },
-      "sourceSnippet": {
-        "startLine": 8,
-        "highlight": 10,
-        "lines": [
-          "",
-          "  const sql = `select id, tenant_id, total from reports where id = ${id}`;",
-          "  const { data } = await admin.rpc(\"exec_sql\", { query: sql });",
-          "",
-          "  res.status(200).json(data);"
-        ]
-      },
-      "assessment": {
-        "disposition": "confirmed",
-        "evidenceKind": "source-review",
-        "reviewStatus": "reviewed",
-        "sourceScope": "current",
-        "reason": "Planted on purpose in Harvey's synthetic sample app. The app's answer key lists this kind at this location.",
-        "review": {
-          "reviewer": "Harvey sample app answer key",
-          "evidence": [
-            "targets/sample-app/ANSWER-KEY.md: semgrep:harvey-sql-injection-rpc"
           ]
         }
       },
@@ -9065,9 +8535,9 @@
         "startLine": 4,
         "highlight": 6,
         "lines": [
-          "// entities in the request body — XXE (local file read / SSRF via a DOCTYPE entity). Review tier.",
+          "// PLANTED BUG: noent: true, and the body's DOCTYPE entities, SYSTEM ones included, are resolved from the server's disk before parsing: XXE (local file read).",
           "export default async function handler(req, res) {",
-          "  const doc = await parseStringPromise(req.body, { explicitArray: false, noent: true });",
+          "  const doc = await parseStringPromise(resolveEntities(req.body), { explicitArray: false, noent: true });",
           "  res.status(200).json(doc);",
           "}"
         ]
@@ -18707,34 +18177,6 @@
       "module": "M3"
     },
     {
-      "id": "M4-97",
-      "title": "M4 diverged-clone (near-miss) pass covered only the security-relevant file subset",
-      "severity": "Info",
-      "confidence": "Review",
-      "category": "Maintainability",
-      "taxonomy": "M4 — Diverged clone (whole-repo)",
-      "location": "(repo-wide)",
-      "status": "Open",
-      "evidence": "The diverged-clone comparison ran over 27 security/tenant-relevant file(s) of 231 eligible source file(s) in this scope. The remaining 204 file(s) were NOT compared for near-miss (Type-3) divergence this pass. Review question: Is this codebase's non-security-path portion large/important enough that a --whole-repo-diverged re-run is warranted for full near-miss coverage?",
-      "impact": "A drifted copy of non-security logic elsewhere in the codebase (a bugfix or behavior change applied to one copy and not another) would not be caught by this pass — only the security/tenant-scoped subset is covered by default.",
-      "fix": "Re-run `pnpm quality-scan` with `--whole-repo-diverged` to cover the remainder (opt-in — noisier, review tier, no security guarantee attached, see M4-DIVW-* findings).",
-      "value": 1,
-      "ease": 5,
-      "safety": 5,
-      "mechanical": true,
-      "precisionTier": "review",
-      "okWhen": "The engagement's risk focus is genuinely the security/tenant-isolation surface this pass already covers, or a separate --whole-repo-diverged run already covered the remainder.",
-      "notOkWhen": "No --whole-repo-diverged run ever covers the remainder and the codebase has significant non-security business logic where drifted duplication would matter.",
-      "assessment": {
-        "disposition": "actionable",
-        "evidenceKind": "scanner",
-        "reviewStatus": "unreviewed",
-        "sourceScope": "current",
-        "reason": "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded."
-      },
-      "module": "M4"
-    },
-    {
       "id": "M4-DIV-01",
       "title": "Diverged security-path clones: app/api/projects/[id]/tasks/route.ts::GET ↔ app/api/users/[id]/route.ts::GET",
       "severity": "High",
@@ -19860,7 +19302,7 @@
       "module": "M7"
     },
     {
-      "id": "M7C-23",
+      "id": "M7C-24",
       "status": "Open",
       "category": "Performance",
       "precisionTier": "review",
@@ -19952,7 +19394,7 @@
       "module": "M7"
     },
     {
-      "id": "M7C-24",
+      "id": "M7C-25",
       "status": "Open",
       "category": "Performance",
       "precisionTier": "review",
@@ -21177,7 +20619,7 @@
         "Coverage notice M2-SHARE-SCOPE: Public share-link access path: what the dynamic probe covered. NOT ASSESSED: no share surface with a token/link + revocation column was resolved from the applied schema, so the public share-link access path was not probed here.",
         "Coverage notice M2-STORAGE-SCOPE: Supabase Storage object authorization: what the dynamic probe covered. Probed 2 storage bucket(s) for public exposure and non-owner object listing.",
         "Coverage notice M2-TOKEN-SCOPE: Service-account / API-token access path: what the dynamic probe covered. NOT ASSESSED: no API-token / service-account table with an identifiable credential column was resolved from the applied schema, so this access path was not probed here.",
-        "Coverage notice M2-UPLOAD-COVERAGE: file-upload (upload-attack.ts, an internal tracker entry): coverage and per-probe verdict. Drove the file-upload (upload-attack.ts, an internal tracker entry) suite against http://127.0.0.1:<port> (5 upload target(s) derived from the route surface and the seeded storage buckets): 20 probe result(s) — 0 proven, 6 probed-clean, 14 requires-live-run.",
+        "Coverage notice M2-UPLOAD-COVERAGE: The file-upload suite drove 5 upload targets on the local stack and gave 20 probe results: none proven, 14 not assessed (three app upload routes gave no answer within 30 seconds, and no size limit or served-URL template was seeded), and 6 that the suite scored not-vulnerable on the two storage buckets. Those 6 are not evidence that upload validation is enforced: the stack's storage policies refused the harness's test uploads with 403, and the suite counts a refusal as a pass, which is a defect in the probe.",
         "Coverage notice M2-WEBHOOK-REPLAY-COVERAGE: webhook-replay (webhook-replay.ts, an internal tracker entry): coverage and per-probe verdict. Drove the webhook-replay (webhook-replay.ts, an internal tracker entry) suite against http://127.0.0.1:<port> (0 reviewed webhook contract(s) + 1 discovered route-only receiver(s); route-only candidates remain NotAssessed until a reviewed webhook contract (signature, payload, once-only/bounded semantics, durable…"
       ]
     },
@@ -21196,7 +20638,10 @@
       "module": "M4",
       "name": "Duplication",
       "status": "ran",
-      "detail": "pnpm quality-scan <target> [examined 4929 source lines compared by jscpd]"
+      "detail": "pnpm quality-scan <target> [examined 4944 source lines compared by jscpd]",
+      "notes": [
+        "Coverage notice M4-97: M4 diverged-clone (near-miss) pass covered only the security-relevant file subset. The diverged-clone comparison ran over 27 security/tenant-relevant file(s) of 231 eligible source file(s) in this scope."
+      ]
     },
     {
       "module": "M5",
@@ -21255,10 +20700,10 @@
     "state": "graded",
     "inputs": {
       "inventorySha256": "2a22b2dffabc2f05b8b176653298009aa78677a8c9597dc913d194e5de79a605",
-      "runSha256": "1c255363787e16fe30613131fdd5806bfb4426ad568009799f14ea96c49c4e55",
+      "runSha256": "9b02301756ad08b91c5400d2f1d319695f7a10425eb4d9fc52754b9e7ce1dee7",
       "run": {
-        "startedAt": "2026-12-15T16:34:06.559Z",
-        "endedAt": "2026-12-15T16:34:06.563Z"
+        "startedAt": "2026-12-15T18:28:11.986Z",
+        "endedAt": "2026-12-15T18:28:11.990Z"
       },
       "testIntent": {
         "state": "consumed",

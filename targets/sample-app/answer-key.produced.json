@@ -1417,7 +1417,6 @@
     "lib/billing/webhook-events.ts:18",
     "lib/cache.ts:3",
     "lib/legacy/checkout-discount.ts:1",
-    "lib/xml/dom-parser.js:13",
     "pages/api/receipt.js:3"
    ]
   },
@@ -1562,6 +1561,7 @@
    "locations": [
     "app/api/ar-src-path/route.ts:10",
     "app/api/diagnostics/route.ts:7",
+    "lib/xml/dom-parser.js:16",
     "pages/api/files/download.ts:10"
    ]
   },
@@ -2319,7 +2319,8 @@
   },
   {
    "taxonomy": "auth_rls_initplan",
-   "count": 3
+   "count": 3,
+   "recorded": 1
   },
   {
    "taxonomy": "auth-bypass",
@@ -2527,11 +2528,11 @@
   },
   {
    "taxonomy": "M8 — Denial/boundary path untested",
-   "count": 9
+   "count": 10
   },
   {
    "taxonomy": "M8 — Module has no mutation test coverage",
-   "count": 58
+   "count": 68
   },
   {
    "taxonomy": "M8 — Vacuous test (executes code, kills zero mutants)",
@@ -2543,7 +2544,8 @@
   },
   {
    "taxonomy": "Missing index",
-   "count": 1
+   "count": 1,
+   "recorded": 1
   },
   {
    "taxonomy": "missing-headers",

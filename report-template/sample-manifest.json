@@ -27,12 +27,56 @@
   },
   "selection": {
     "rule": "one finding per kind: a location that is a place of the app, then the most severe, then the location, then the id (code-unit order)",
-    "withheld": [],
+    "withheld": [
+      {
+        "kind": "M1|semgrep:harvey-sql-injection-rpc",
+        "reason": "The route sends its string to a database function named exec_sql, and the app's migrations define no such function, so the injection does not run as the finding states. Withheld until the app defines it. [MEASURED: no migration of the app creates exec_sql]"
+      },
+      {
+        "kind": "M1|label:sql-injection",
+        "reason": "The representative of this label is the exec_sql route, which does not run as stated because the app's migrations define no exec_sql function; the label's other instances are not shown either. [MEASURED: no migration of the app creates exec_sql]"
+      },
+      {
+        "kind": "M1|semgrep:harvey-dynamic-require",
+        "reason": "The route calls require with a request value, but Next.js bundles server code with webpack, which turns a require of a runtime expression into a lookup that finds no module, so the route does not load an arbitrary module path. [ASSUMED: from the bundler's documented behaviour, not measured against a build of the app]"
+      },
+      {
+        "kind": "M1|label:javascript.express.security.require-request.require-request",
+        "reason": "The same route as the dynamic-require kind: the bundler turns a require of a runtime expression into a lookup that finds no module. [ASSUMED: from the bundler's documented behaviour, not measured against a build of the app]"
+      },
+      {
+        "kind": "M1|semgrep:harvey-prototype-pollution",
+        "reason": "The route deep-merges the request body with lodash merge at 4.17.11, and a probe of that version's merge with a __proto__ key and with a constructor.prototype key did not change Object.prototype, so the finding is not true of the app as it stands. [MEASURED: node probe of lodash 4.17.11 merge, 2026-12-15]"
+      },
+      {
+        "kind": "M1|label:prototype-pollution",
+        "reason": "The same route and lodash merge as the prototype-pollution kind, which a probe of lodash 4.17.11 did not pollute. [MEASURED: node probe of lodash 4.17.11 merge, 2026-12-15]"
+      },
+      {
+        "kind": "M1|semgrep:harvey-nosql-injection",
+        "reason": "The route's database handle is an in-memory stand-in whose findOne ignores its filter, so no injected operator changes what the route returns. [MEASURED: lib/mongo.ts]"
+      },
+      {
+        "kind": "M1|semgrep:harvey-jsx-prop-spread-injection",
+        "reason": "The instance the selection rule picks spreads a database row into a component, which is not attacker-controlled input; the kind's other instance (components/profile/ProfileForm.tsx) is true, but the one-per-kind rule does not pick it. [MEASURED: app/documents/[id]/page.tsx and components/profile/ProfileForm.tsx]"
+      },
+      {
+        "kind": "M1|semgrep:harvey-dom-innerhtml",
+        "reason": "No page of the app imports the component that holds the sink, so the shown innerHTML assignment is not reachable. [MEASURED: no import of components/Widget.jsx in the app]"
+      },
+      {
+        "kind": "M1|semgrep:harvey-document-write",
+        "reason": "No page of the app imports the component that holds the sink, so the shown document.write is not reachable. [MEASURED: no import of components/Embed.jsx in the app]"
+      }
+    ],
     "display": {
       "M1|semgrep:harvey-jsx-prop-allowlist-admits-type": {
         "evidence": "An attacker-controlled object is filtered through an allow-list that names \"type\" and then spread onto a native <input>: a mass assignment of the caller's props onto the element, so the caller still chooses the input's type. A type=\"image\" input accepts src and formAction, so this widens what the caller can make the element do even though the allow-list is otherwise sound. Drop \"type\" from the allow-list, or constrain it in a form this check recognises: set type=\"...\" as an attribute after the spread, or return early when the value is not in a fixed list. The check's full rule text lists every accepted form and its bounds; it is shortened here.",
         "impact": "An attacker-controlled object is filtered through an allow-list that names \"type\" and then spread onto a native <input>: a mass assignment of the caller's props onto the element, so the caller still chooses the input's type. A type=\"image\" input accepts src and formAction, so this widens what the caller can make the element do even though the allow-list is otherwise sound. Drop \"type\" from the allow-list, or constrain it in a form this check recognises: set type=\"...\" as an attribute after the spread, or return early when the value is not in a fixed list. The check's full rule text lists every accepted form and its bounds; it is shortened here."
       }
+    },
+    "noticeDisplay": {
+      "M2-UPLOAD-COVERAGE": "The file-upload suite drove 5 upload targets on the local stack and gave 20 probe results: none proven, 14 not assessed (three app upload routes gave no answer within 30 seconds, and no size limit or served-URL template was seeded), and 6 that the suite scored not-vulnerable on the two storage buckets. Those 6 are not evidence that upload validation is enforced: the stack's storage policies refused the harness's test uploads with 403, and the suite counts a refusal as a pass, which is a defect in the probe."
     }
   }
 }
