@@ -336,6 +336,17 @@ describe("validateFindings — coverage ledger (#349)", () => {
   it("does not require a reason on a clean ran row", () => {
     expect(validateFindings({ ...example, coverage: [{ module: "M4", name: "Duplication", status: "ran" }] }).ok).toBe(true);
   });
+
+  // GitLab #2983: notes are the limits of the method on a row that ran; a malformed one is refused, not dropped.
+  it("accepts notes on a ran row and refuses a notes value that is not an array of non-empty strings", () => {
+    const row = { module: "M7", name: "Performance", status: "ran" };
+    expect(validateFindings({ ...example, coverage: [{ ...row, notes: ["a limit of the method"] }] }).ok).toBe(true);
+    for (const notes of ["a string", [""], [1]]) {
+      const { ok, errors } = validateFindings({ ...example, coverage: [{ ...row, notes }] });
+      expect(ok).toBe(false);
+      expect(errors).toContainEqual(expect.stringContaining("coverage[0].notes"));
+    }
+  });
 });
 
 describe("validateFindings — headline must not claim completion over a partial ledger (#509)", () => {

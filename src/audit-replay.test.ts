@@ -286,6 +286,17 @@ describe("bound audit replay", () => {
     expect(replay.evidence.missing.map((scope) => scope.module)).toEqual(expect.arrayContaining(["M2", "M5"]));
   });
 
+  // GitLab #2983: a retained module the replay rebuilds from receipts keeps the notes of the receipts that ran, so a
+  // method limit that left the status word is still on the replayed row.
+  it("carries a retained examined result's notes through the rebuilt-from-receipts path", async () => {
+    const f = fixture();
+    f.scopes[7]!.wholeModule = false;
+    f.passes[7]!.result = { kind: "examined", unitsExamined: 12, scope: "source files", detail: "pnpm mutation-scan /fixture", findings: [], notes: ["METHOD_LIMIT_2983 a limit of the method"] };
+    writeAuditReplayBundle(f.bundle, { binding: createAuditReplayBinding(f.target, f.binding.effectiveConfig), scopes: f.scopes, passes: f.passes, meta, now: f.now });
+    const replay = await replayAuditBundle(f.bundle, f.target, { now: f.now });
+    expect(replay.result.recorded.find((row) => row.module === "M8")?.notes).toEqual(["METHOD_LIMIT_2983 a limit of the method"]);
+  });
+
   // GitLab #1160: a retained M8 result that is not a whole-module assessment is rebuilt from its
   // receipts rather than returned as-is, and the journey tier's record has to survive that rebuild.
   it.each(["examined", "not-assessed"] as const)("carries M8's journey record through the rebuilt-from-receipts path for a retained %s result", async (kind) => {

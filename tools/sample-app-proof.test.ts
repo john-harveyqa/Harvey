@@ -77,8 +77,12 @@ describe("tools/sample-app-proof.mjs", () => {
     const calls = readFileSync(record, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { argv: string[]; cwd: string; env: Record<string, string> });
     expect(calls.map((c) => c.argv)).toEqual([["ci", "--ignore-scripts"], ["run", "build"], ["test"]]);
     for (const call of calls) {
-      // macOS adds __CF_USER_TEXT_ENCODING to every process it starts; the proof does not pass it.
-      expect(Object.keys(call.env).filter((key) => key !== "__CF_USER_TEXT_ENCODING").sort()).toEqual(["CI", "HOME", "LC_ALL", "NEXT_TELEMETRY_DISABLED", "PATH", "TMPDIR", "npm_config_audit", "npm_config_cache", "npm_config_fund"]);
+      // macOS adds __CF_USER_TEXT_ENCODING to every process it starts; the proof does not pass it. The light-suite
+      // dependency tracer (tools/test-deps-trace.mjs) adds its own preload to every child of a traced test, which is
+      // how main's run reads this file; NODE_OPTIONS is set aside only when it holds that one flag and nothing else,
+      // so an inherited value still fails here.
+      const tracerOnly = /^--import=\S*\/tools\/test-deps-trace\.mjs\S*$/;
+      expect(Object.keys(call.env).filter((key) => key !== "__CF_USER_TEXT_ENCODING" && !(key === "NODE_OPTIONS" && tracerOnly.test(call.env[key]!))).sort()).toEqual(["CI", "HOME", "LC_ALL", "NEXT_TELEMETRY_DISABLED", "PATH", "TMPDIR", "npm_config_audit", "npm_config_cache", "npm_config_fund"]);
       expect(JSON.stringify(call.env)).not.toMatch(/planted|max-old-space|example\.invalid/);
       // Compared by folder names: macOS reports the working directory through /private, the temporary folder does not.
       expect(basename(call.cwd)).toBe("app");

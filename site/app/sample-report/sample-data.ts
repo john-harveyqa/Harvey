@@ -22,6 +22,8 @@ interface SampleModule {
   statusLabel: string;
   ran: string;
   reason: string;
+  /** GitLab #2983: limits of the method on a module that ran; absent when there are none. */
+  notes?: string[];
   findings: SampleFinding[];
 }
 

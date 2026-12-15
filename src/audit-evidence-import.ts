@@ -133,7 +133,7 @@ export function importLegacyAuditEvidence(options: {
         : unattributed;
       const scope: AuditEvidenceScope = { module, workspace, tier: "accepted-historical-union", surface: "original-delivery", wholeModule: false };
       scopes.push(scope);
-      const base: Examined = { kind: "examined", unitsExamined: 1, scope: "accepted historical findings document", detail: row.detail ?? "Retained module receipt", findings, reason: row.reason ?? "Historical evidence only" };
+      const base: Examined = { kind: "examined", unitsExamined: 1, scope: "accepted historical findings document", detail: row.detail ?? "Retained module receipt", ...(row.notes?.length ? { notes: row.notes } : {}), findings, reason: row.reason ?? "Historical evidence only" };
       passes.push({ scope, generatedAt, producer: { name: "accepted-audit-delivery", version: origin.engine }, result: base, rawArtifacts, legacyReason, historicalOrigin: origin });
       const current = reconciliation?.reconciliations.find((entry) => entry.module === module);
       if (current?.superseded_base_probe_text && base.reason?.includes(current.superseded_base_probe_text)) {

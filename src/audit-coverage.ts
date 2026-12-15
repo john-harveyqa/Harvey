@@ -133,6 +133,9 @@ export interface ModuleCoverage {
   reason?: string;
   // What actually executed (command, tier). Free-text provenance for the report's coverage line.
   detail?: string;
+  // GitLab #2983: limits of the method, rendered beside the row. They never change the status: a tier that
+  // did not execute or a population not fully examined goes in `reason`, which makes the row partial.
+  notes?: string[];
   // #506: on a monorepo, a per-app/per-DB tier records one row per enumerated instance; this labels
   // WHICH app or Supabase project the row covers. Absent ⇒ a single-instance (whole-target) row.
   instance?: string;
@@ -275,7 +278,7 @@ export function formatAuditCoverage(report: AuditCoverageReport): string {
     // partial row's `detail` — what the module DID run, and since #1556 which tiers do not apply to
     // this architecture at all — never reached the operator reading the run. The report renders both
     // side by side; so does this, detail first (what ran) then the reason it fell short.
-    const suffix = [r.detail, r.reason].filter((t) => t && t.trim()).map((t) => ` — ${t}`).join("");
+    const suffix = [r.detail, r.reason, ...(r.notes ?? [])].filter((t) => t && t.trim()).map((t) => ` — ${t}`).join("");
     const label = r.instance ? `${r.name} [${r.instance}]` : r.name;
     return `  ${mark(r)}  ${r.module.padEnd(3)} ${label.padEnd(34)}${suffix}`;
   });

@@ -47,8 +47,8 @@ import { pathSpellings, relativizeRunPaths, stripTerminalControls } from "./term
 // findings, so it rides its own channel too. It is carried on EVERY outcome, a requires-live-run one
 // included: the journey tier's record must reach the report whether or not the rest of M8 ran.
 export type ProbeOutcome =
-  | { status: "ran"; detail: string; findings?: Finding[]; instance?: string; hotspots?: string[]; dataMap?: DataClassMap; testQuality?: TestQuality; journeyCoverage?: JourneyCoverageV1; producerExecutionReceipts?: ProducerExecutionReceipt[] }
-  | { status: "partial"; detail: string; reason: string; findings?: Finding[]; instance?: string; hotspots?: string[]; dataMap?: DataClassMap; subStatus?: ModuleSubStatus; testQuality?: TestQuality; journeyCoverage?: JourneyCoverageV1; producerExecutionReceipts?: ProducerExecutionReceipt[] }
+  | { status: "ran"; detail: string; notes?: string[]; findings?: Finding[]; instance?: string; hotspots?: string[]; dataMap?: DataClassMap; testQuality?: TestQuality; journeyCoverage?: JourneyCoverageV1; producerExecutionReceipts?: ProducerExecutionReceipt[] }
+  | { status: "partial"; detail: string; reason: string; notes?: string[]; findings?: Finding[]; instance?: string; hotspots?: string[]; dataMap?: DataClassMap; subStatus?: ModuleSubStatus; testQuality?: TestQuality; journeyCoverage?: JourneyCoverageV1; producerExecutionReceipts?: ProducerExecutionReceipt[] }
   | { status: "requires-live-run"; reason: string; instance?: string; findings?: Finding[]; journeyCoverage?: JourneyCoverageV1 };
 
 // ---- #1096 invariant (2): the typed non-empty result ----
@@ -78,6 +78,10 @@ export interface Examined {
   findings: Finding[];
   /** Present ⇒ the module ran PARTIALLY and this is why. Absent ⇒ a full `ran`. */
   reason?: string;
+  /** GitLab #2983: limits of the METHOD, stated beside the row. Every applicable tier executed and every
+   *  population was examined, so these never make a row partial; a tier that did not run or a population
+   *  left unexamined belongs in `reason`. */
+  notes?: string[];
   subStatus?: ModuleSubStatus;
   instance?: string;
   hotspots?: string[];
@@ -150,6 +154,7 @@ export function toOutcome(result: ProbeResult): ProbeOutcome {
     );
   }
   const carried = {
+    ...(result.notes?.length ? { notes: result.notes } : {}),
     findings: result.findings,
     ...instance,
     ...(result.hotspots ? { hotspots: result.hotspots } : {}),
@@ -554,7 +559,7 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
       recorded.push(
         outcome.status === "requires-live-run"
           ? { module, status: "requires-live-run", reason: clientText(outcome.reason), ...instance }
-          : { module, status: outcome.status, detail: clientText(outcome.detail), ...(outcome.status === "partial" ? { reason: clientText(outcome.reason), ...(outcome.subStatus ? { subStatus: outcome.subStatus } : {}) } : {}), ...instance },
+          : { module, status: outcome.status, detail: clientText(outcome.detail), ...(outcome.notes?.length ? { notes: outcome.notes.map(clientText) } : {}), ...(outcome.status === "partial" ? { reason: clientText(outcome.reason), ...(outcome.subStatus ? { subStatus: outcome.subStatus } : {}) } : {}), ...instance },
       );
       // #620: on a monorepo fan-out each app's probe emits the SAME finding ids (SLOP-01, M9-01, …),
       // so the assembled document had duplicate ids and --findings-out failed schema validation —

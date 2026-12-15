@@ -493,7 +493,7 @@ function sampleFindings(manifest: SampleManifest, capture: SampleCapture, key: S
 function sampleCoverage(manifest: SampleManifest, capture: SampleCapture): CoverageRow[] {
   return capture.coverage.map((row) => {
     const reason = manifest.coverageReasons[row.module as AuditModule];
-    return { module: row.module, name: row.name, status: row.status, ...(reason ? { reason } : {}), ...(row.detail ? { detail: withoutTrackerReferences(row.detail) } : {}) };
+    return { module: row.module, name: row.name, status: row.status, ...(reason ? { reason } : {}), ...(row.detail ? { detail: withoutTrackerReferences(row.detail) } : {}), ...(row.notes?.length ? { notes: row.notes.map(withoutTrackerReferences) } : {}) };
   });
 }
 
@@ -552,6 +552,7 @@ function webModel(manifest: SampleManifest, capture: SampleCapture, key: SampleK
       ran: row.detail ?? "",
       // The ledger's reasons carry no closing full stop: the report adds its own punctuation.
       reason: row.reason ? `${row.reason}.` : "",
+      ...(row.notes?.length ? { notes: row.notes } : {}),
       findings: findings.filter((f) => f.module === row.module).map((f) => ({
         id: f.id, title: f.title, severity: f.severity, location: f.location, evidence: f.evidence, impact: f.impact, fix: f.fix,
         review: f.assessment?.reviewStatus === "reviewed" ? "Listed in the sample app's answer key" : "Scanner output, not independently reviewed",
@@ -588,6 +589,8 @@ interface SampleModule {
   statusLabel: string;
   ran: string;
   reason: string;
+  /** GitLab #2983: limits of the method on a module that ran; absent when there are none. */
+  notes?: string[];
   findings: SampleFinding[];
 }
 
@@ -640,7 +643,7 @@ export function pdfProblems(text: string, document: FindingsDocument): string[] 
     ["the synthetic-source notice", document.legalTerms?.text.split("\n")[0] ?? ""],
     ["the audited target", document.meta.commit],
     ...document.findings.map((f): [string, string] => [`finding ${f.id}`, f.title]),
-    ...(document.coverage ?? []).flatMap((row): [string, string][] => (row.reason ? [[`the ${row.module} coverage reason`, row.reason]] : [])),
+    ...(document.coverage ?? []).flatMap((row): [string, string][] => [...(row.reason ? [[`the ${row.module} coverage reason`, row.reason] as [string, string]] : []), ...(row.notes ?? []).map((note): [string, string] => [`a ${row.module} coverage note`, note])]),
     ...journeyCoverageText(document.journeyCoverage),
   ];
   const problems = required.filter(([, value]) => !value || !haystack.includes(compact(value))).map(([what]) => `the PDF does not carry ${what}`);

@@ -150,6 +150,9 @@ export interface CoverageRow {
   reason?: string;
   // What actually executed (command, tier).
   detail?: string;
+  // GitLab #2983: limits of the method, shown beside the row. A row whose every applicable tier executed
+  // reads `ran` and carries them here; a tier that did not run or a population not examined is a `reason`.
+  notes?: string[];
   // #506: which app/Supabase project this row covers, on a monorepo per-app/per-DB tier. Absent ⇒
   // a whole-target row.
   instance?: string;
@@ -1204,6 +1207,7 @@ function validateCoverage(coverage: unknown, errors: string[]): void {
       errors.push(`${at}.status: "${String(row.status)}" not one of ${COVERAGE_STATUSES.join("/")}`);
     }
     if (row.detail !== undefined && typeof row.detail !== "string") errors.push(`${at}.detail: expected string`);
+    if (row.notes !== undefined && (!Array.isArray(row.notes) || row.notes.some((note: unknown) => typeof note !== "string" || note.trim() === ""))) errors.push(`${at}.notes: expected an array of non-empty strings`);
     if (row.instance !== undefined && typeof row.instance !== "string") errors.push(`${at}.instance: expected string`);
     if (row.subStatus !== undefined && !SUB_STATUSES.includes(row.subStatus as SubStatus)) {
       errors.push(`${at}.subStatus: "${String(row.subStatus)}" not one of ${SUB_STATUSES.join("/")}`);
