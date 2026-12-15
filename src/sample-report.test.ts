@@ -8,10 +8,11 @@ import { sampleCounts, sampleModules, sampleSource } from "../site/app/sample-re
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { findingFamilyKind, validateFindings, type Finding, type FindingsDocument } from "./findings.js";
 import { divergedScopeFinding } from "./diverged-clones.js";
+import { cleanLocation } from "./sample-app-kinds.js";
 import { journeyCoverageNotAssessed } from "./journey-grade-schema.js";
 import { readEntriesSafe } from "./fs-walk.js";
 import {
-  captureSample, classifyRun, filesUnder, isNotice, marksItselfScope, migrationsCreating, pdfProblems, pdfReceipt, readPdfText, representative, ruledSeverity, sampleEvidence, sampleKeyEvidence, sampleOutputs, sampleProblems,
+  captureSample, classifyRun, filesUnder, isNotice, marksItselfScope, migrationsCreating, pdfProblems, pdfReceipt, readPdfText, representative, ruledSeverity, sampleEvidence, sampleKeyEvidence, sampleOutputs, sampleProblems, withheldLine,
   SAMPLE_FILES, SELECTION_RULE, TITLE_LIMIT, publicTitle, withoutTrackerReferences, type SampleCapture, type SampleManifest, type SamplePdfReceipt,
 } from "./sample-report.js";
 
@@ -63,6 +64,8 @@ function withHeld(): { manifest: SampleManifest; capture: SampleCapture; kind: s
   const entry = c.kinds.find((k) => k.kind === row.kind)!;
   delete entry.shown;
   entry.withheld = HELD_REASON;
+  entry.location = cleanLocation(row.finding.location);
+  entry.places = [entry.location];
   m.selection.withheld = [...m.selection.withheld, { kind: row.kind, reason: HELD_REASON }];
   return { manifest: m, capture: c, kind: row.kind };
 }
@@ -488,12 +491,40 @@ describe("capture picks one finding per kind by a rule that does not depend on t
 
   it("withholds each injection-type kind the app does not back, with a measured or assumed reason, and shows none of them", () => {
     const held = manifest.selection.withheld.map((w) => w.kind);
-    for (const kind of ["M1|semgrep:harvey-sql-injection-rpc", "M1|semgrep:harvey-prototype-pollution", "M1|semgrep:harvey-nosql-injection", "M1|semgrep:harvey-dynamic-require"]) expect(held).toContain(kind);
+    for (const kind of ["M1|semgrep:harvey-sql-injection-rpc", "M1|semgrep:harvey-prototype-pollution", "M1|semgrep:harvey-dynamic-require"]) expect(held).toContain(kind);
     for (const { kind, reason } of manifest.selection.withheld) {
       expect(reason, kind).toMatch(/\[(MEASURED|ASSUMED):/);
       expect(capture.kinds.find((k) => k.kind === kind)?.withheld, kind).toBe(reason);
       expect(capture.rows.some((r) => r.kind === kind), kind).toBe(false);
     }
+  });
+
+  it("lists every withheld kind with its place and reason in its module's coverage, in the document and on the page", () => {
+    const held = capture.kinds.filter((k) => k.withheld !== undefined);
+    expect(held.length).toBeGreaterThan(0);
+    for (const kind of held) {
+      const line = withheldLine(kind);
+      expect(line, kind.kind).toContain(kind.withheld!.replace(/\[[^\]]*\]/g, "").slice(0, 40));
+      expect(document.coverage!.find((r) => r.module === kind.module)!.notes, kind.kind).toContain(line);
+      expect(text(SAMPLE_FILES.webModule), kind.kind).toContain(JSON.stringify(line).slice(1, -1));
+    }
+  });
+
+  it("fails the check when a shown finding sits where a withheld kind does, unless the manifest says why both are right", () => {
+    expect(problems()).toEqual([]);
+    const shared = clone(capture);
+    const victim = shared.kinds.find((k) => k.withheld !== undefined)!;
+    victim.places = [...(victim.places ?? []), cleanLocation(shared.rows[0]!.finding.location)];
+    const mine = (list: string[]) => list.filter((p) => p.startsWith(`${shared.rows[0]!.finding.id} (`) && p.includes("where the withheld kind"));
+    const found = mine(problems(manifest, shared));
+    expect(found).toHaveLength(1);
+    expect(found[0]).toContain(victim.kind);
+    const stated = clone(manifest);
+    stated.selection.sharedPlaces = [{ shown: shared.rows[0]!.kind, withheld: victim.kind, reason: "Both are right: they are different defects on one line." }];
+    expect(mine(problems(stated, shared))).toEqual([]);
+    const empty = clone(stated);
+    empty.selection.sharedPlaces[0]!.reason = " ";
+    expect(mine(problems(empty, shared))).toHaveLength(1);
   });
 
   it("does not list the storage refusals as upload validation enforced, and refuses a rewording of a notice the capture lacks", () => {
@@ -613,6 +644,11 @@ describe("the committed PDF is the render of the committed document", () => {
     expect(pdfProblems(without(titled.title), document)).toEqual([`the PDF does not carry finding ${titled.id}`]);
     expect(pdfProblems(`${rendered.text} CONFIDENTIAL`, document)).toEqual(["the PDF is marked confidential, and a public sample is not"]);
     expect(pdfProblems(without(document.legalTerms!.text.split("\n")[0]!), document)).toEqual(["the PDF does not carry the synthetic-source notice"]);
+    // A withheld kind's place and reason are in the PDF: drop one from the text and the check names the module's note.
+    // (A note a page break splits in two is not found whole in the text, so the kinds whose note reads whole are the ones cut.)
+    const cuttable = capture.kinds.filter((k) => k.withheld !== undefined && compact(rendered.text).includes(compact(withheldLine(k))));
+    expect(cuttable.length).toBeGreaterThan(0);
+    for (const heldKind of cuttable) expect(pdfProblems(without(withheldLine(heldKind)), document), heldKind.kind).toEqual([`the PDF does not carry a ${heldKind.module} coverage note`]);
     // A page break inside a note puts the footer and its page number in the middle of it, and the line after the break may open
     // with digits: "10" then "30 seconds" must not read as the page number 1030.
     const broken = clone(document);

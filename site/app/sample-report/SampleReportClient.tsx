@@ -115,7 +115,7 @@ export default function SampleReportClient() {
               {sampleSource.noticesInRun.toLocaleString("en-US")} are coverage notices, listed under each module&apos;s status, and the rest
               are instances of {sampleSource.kindsInRun} kinds of finding. The {sampleSource.findingsShown} below are one
               finding of each kind, with the severity, location and module status the run recorded; the other instances of a
-              kind are counted, not listed.{sampleSource.kindsWithheld > 0 ? ` ${sampleSource.kindsWithheld} kind(s) are held back, each with its reason in the report document.` : ""}
+              kind are counted, not listed.{sampleSource.kindsWithheld > 0 ? ` ${sampleSource.kindsWithheld} kind(s) are held back, each listed with its place and reason under its module's coverage notes.` : ""}
               {" "}{sampleSource.tierNotes.join(" ")}
               </p>
           </div>

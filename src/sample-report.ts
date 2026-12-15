@@ -76,6 +76,8 @@ export interface SampleSelection {
   display: Record<string, Partial<Record<ProseField, string>>>;
   /** The sentence a notice is listed with in place of its own, by notice id, where the run's wording states something the run did not establish. */
   noticeDisplay: Record<string, string>;
+  /** A shown finding that sits at the same file and line as a withheld kind, where both are right: the shown kind, the withheld kind and why. */
+  sharedPlaces: { shown: string; withheld: string; reason: string }[];
 }
 
 export interface SampleManifest {
@@ -108,6 +110,9 @@ export interface KindRow {
   /** The id of the finding shown. Absent when the kind is withheld. */
   shown?: string;
   withheld?: string;
+  /** For a withheld kind: where the row the rule would have shown sits, and every place of the app one of its instances names. */
+  location?: string;
+  places?: string[];
 }
 
 interface CapturedRow {
@@ -298,7 +303,11 @@ export function captureSample(manifest: SampleManifest, engagement: FindingsDocu
     const { module, findings: instances } = kinds.get(kind)!;
     const base = { kind, module, instances: instances.length, worstSeverity: ruledSeverity(source.kinds, instances), anyInApp: instances.some((f) => placeIn(source.kinds, f.location)) };
     const reason = withheld.get(kind);
-    if (reason !== undefined) { kindRows.push({ ...base, withheld: reason }); continue; }
+    if (reason !== undefined) {
+      const held = representative(source.kinds, instances);
+      kindRows.push({ ...base, withheld: reason, location: cleanLocation(held.location), places: [...new Set(instances.map((f) => cleanLocation(f.location)))].sort(byCodeUnit) });
+      continue;
+    }
     const finding = representative(source.kinds, instances);
     const tables = [...finding.location.matchAll(/\bpublic\.([a-z_0-9]+)/g)].map((m) => m[1]!).concat(placeIn(source.kinds, finding.location) ? [cleanLocation(finding.location).replace(/^public\./, "")] : []);
     const cited = citedFiles(finding.location);
@@ -502,6 +511,22 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
     if (!capture.notices.some((notice) => notice.id === id)) problems.push(`selection: noticeDisplay for ${id}, a notice the capture does not hold`);
     if (!manifest.selection.noticeDisplay[id]?.trim()) problems.push(`selection: noticeDisplay for ${id} is empty`);
   }
+  // A withheld kind is a finding the run delivered and the report does not list: its kind, place and reason reach every output.
+  const generated = sampleOutputs(manifest, capture, evidence.key);
+  const reportDocument = JSON.parse(generated.findings) as FindingsDocument;
+  for (const kind of capture.kinds.filter((k) => k.withheld !== undefined)) {
+    const line = withheldLine(kind);
+    const notes = reportDocument.coverage?.find((row) => row.module === kind.module)?.notes ?? [];
+    if (!notes.includes(line)) problems.push(`withheld ${kind.kind}: its kind, place and reason are not in the ${kind.module} coverage of the report document`);
+    if (!generated.webModule.includes(JSON.stringify(line).slice(1, -1))) problems.push(`withheld ${kind.kind}: its kind, place and reason are not in the page's data`);
+  }
+  // No shown finding sits where a withheld kind's instance does, unless the manifest says why both are right: the shown claim would contradict the withholding.
+  for (const row of capture.rows) {
+    const place = cleanLocation(row.finding.location);
+    for (const kind of capture.kinds.filter((k) => k.withheld !== undefined && (k.places ?? []).includes(place))) {
+      if (!manifest.selection.sharedPlaces.some((s) => s.shown === row.kind && s.withheld === kind.kind && s.reason.trim())) problems.push(`${row.finding.id} (${row.kind}) sits at ${place}, where the withheld kind ${kind.kind} sits; withhold it too or state in selection.sharedPlaces why both are right`);
+    }
+  }
   const shownKinds = capture.kinds.filter((kind) => kind.shown !== undefined);
   if (capture.rows.length !== shownKinds.length) problems.push(`the capture holds ${capture.rows.length} row(s) for ${shownKinds.length} shown kind(s); re-run capture`);
 
@@ -608,10 +633,19 @@ function noticeLine(notice: CapturedNotice, display: SampleManifest["selection"]
   return `Coverage notice ${notice.id}: ${title}.${summary && !title.startsWith(summary.replace(/[.…]+$/, "")) && !summary.startsWith(title) ? ` ${summary}` : ""}`;
 }
 
+/** A kind the sample withholds is a finding the run delivered and the report does not list: its module's coverage says which, where and why. */
+function withheldLines(capture: SampleCapture, module: string): string[] {
+  return capture.kinds.filter((kind) => kind.module === module && kind.withheld !== undefined).map((kind) => withheldLine(kind));
+}
+export function withheldLine(kind: KindRow): string {
+  const name = kind.kind.slice(kind.kind.indexOf("|") + 1);
+  return withoutTrackerReferences(`Withheld from this sample: ${name} (${kind.location ?? "no place of the app"}), ${kind.instances} instance(s) in the run. ${kind.withheld}`);
+}
+
 function sampleCoverage(manifest: SampleManifest, capture: SampleCapture): CoverageRow[] {
   return capture.coverage.map((row) => {
     const reason = manifest.coverageReasons[row.module as AuditModule];
-    const notes = [...(row.notes ?? []).map(withoutTrackerReferences), ...capture.notices.filter((notice) => notice.module === row.module).map((notice) => noticeLine(notice, manifest.selection.noticeDisplay))];
+    const notes = [...(row.notes ?? []).map(withoutTrackerReferences), ...capture.notices.filter((notice) => notice.module === row.module).map((notice) => noticeLine(notice, manifest.selection.noticeDisplay)), ...withheldLines(capture, row.module)];
     return { module: row.module, name: row.name, status: row.status, ...(reason ? { reason } : {}), ...(row.detail ? { detail: withoutTrackerReferences(row.detail) } : {}), ...(notes.length ? { notes } : {}) };
   });
 }
@@ -620,7 +654,7 @@ const provenanceSentence = (capture: SampleCapture, shown: number): string => {
   const withheld = capture.kinds.filter((kind) => kind.withheld !== undefined).length;
   return `Source run: ${capture.producer.command}, on ${capture.producer.capturedAt}, against ${capture.target.path} at ${capture.target.revision}. ` +
     `That run delivered ${capture.engagement.findings} findings: ${capture.notices.length} are coverage or scope notices, each listed under its module in Module coverage, and ${capture.engagement.findings - capture.notices.length} are instances of ${capture.kinds.length} kinds. ` +
-    `This sample shows ${shown} of them, one per kind (${capture.rule}); the other instances of each kind are counted in ${SAMPLE_FILES.capture} and not listed${withheld ? `, and ${withheld} kind(s) are withheld, each with its reason in ${SAMPLE_FILES.manifest}` : ""}. Module statuses are the run's own.`;
+    `This sample shows ${shown} of them, one per kind (${capture.rule}); the other instances of each kind are counted in ${SAMPLE_FILES.capture} and not listed${withheld ? `, and ${withheld} kind(s) are withheld, each listed with its place and reason under its module in Module coverage` : ""}. Module statuses are the run's own.`;
 };
 
 /** report-template/sample-findings.json: the document the committed PDF is rendered from. */
