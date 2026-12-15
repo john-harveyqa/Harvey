@@ -348,6 +348,50 @@ describe("stageBuildCopy (GitLab #2450)", () => {
     expect(existsSync(copy)).toBe(false);
   });
 
+  // GitLab #3000: Next's browserslist walks up from the real path of a package its copy links to, and stats each
+  // folder's package.json; a denied file fails with EPERM (not the ENOENT it tolerates) and the build stops.
+  it("opens the checkout's marker files beside its node_modules, and no other file of the checkout (GitLab #3000)", () => {
+    const target = fresh("harvey-3000-target-");
+    mkdirSync(join(target, "node_modules", "left-pad"), { recursive: true });
+    mkdirSync(join(target, "apps", "web", "node_modules", "dep"), { recursive: true });
+    mkdirSync(join(target, ".git"));
+    for (const name of ["package.json", ".browserslistrc", ".env", "secrets.txt"]) writeFileSync(join(target, name), "x");
+    writeFileSync(join(target, "apps", "web", "package.json"), "{}");
+    writeFileSync(join(target, "apps", "other.json"), "{}");
+    writeFileSync(join(target, "elsewhere-browserslist"), "x");
+    symlinkSync(join(target, "secrets.txt"), join(target, "browserslist"));
+    const { copy, access } = stageBuildCopy(target, { target, checkoutRoot: undefined }, "harvey-3000-build-", "build");
+    try {
+      expect(access.readTrees).toContain(join(target, "package.json"));
+      expect(access.readTrees).toContain(join(target, ".browserslistrc"));
+      expect(access.readTrees).toContain(join(target, "apps", "web", "package.json"));
+      for (const closed of [target, join(target, ".env"), join(target, "secrets.txt"), join(target, "browserslist"), join(target, ".git"), join(target, "apps", "other.json")]) {
+        expect(access.readTrees).not.toContain(closed);
+      }
+      expect(access.treeBounds).toEqual(access.readTrees);
+    } finally {
+      releaseCopy(copy);
+    }
+  });
+
+  // The failing direction is the real sandbox: without the marker grant this build stops on the stat of package.json.
+  it.runIf(SEATBELT)("builds in the sandbox a package that stats every folder's package.json above its linked packages (GitLab #3000)", () => {
+    const target = fresh("harvey-3000-target-");
+    mkdirSync(join(target, "node_modules", "walker"), { recursive: true });
+    writeFileSync(join(target, "node_modules", "walker", "index.js"), "module.exports = 1;\n");
+    writeFileSync(join(target, ".env"), "SECRET=1\n");
+    const walk = "const fs = require('fs'), path = require('path'); let dir = path.dirname(require.resolve('walker')); const seen = []; for (;;) { const p = path.join(dir, 'package.json'); try { fs.statSync(p); seen.push('found'); } catch (e) { if (e.code !== 'ENOENT') throw e; } if (path.dirname(dir) === dir || dir === process.argv[1]) break; dir = path.dirname(dir); } let env = 'closed'; try { fs.readFileSync(path.join(process.argv[1], '.env')); env = 'OPEN'; } catch (e) { if (e.code !== 'EPERM' && e.code !== 'EACCES') throw e; } console.log('walked ' + seen.length + ' env ' + env);";
+    writeFileSync(join(target, "package.json"), JSON.stringify({ name: "walker-app", scripts: { build: `node -e "${walk.replaceAll('"', '\\"')}" ${target}` } }));
+    const staged = stageBuildCopy(target, { target, checkoutRoot: undefined }, "harvey-3000-build-", "build");
+    try {
+      const built = runClientStep(clientSandbox(), { copy: staged.copy, ...staged.access, ports: { connect: [], registry: true } }, "npm", ["run", "build"], staged.appDir, {});
+      expect(built.output).toContain("walked 1 env closed");
+      expect(built.ok).toBe(true);
+    } finally {
+      releaseCopy(staged.copy);
+    }
+  });
+
   it("refuses a target whose node_modules leads outside what the build may read", () => {
     const target = fresh("harvey-2450-target-");
     const elsewhere = fresh("harvey-2450-elsewhere-");
