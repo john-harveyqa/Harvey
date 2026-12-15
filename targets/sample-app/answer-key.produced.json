@@ -461,7 +461,7 @@
   {
    "kind": "M1|semgrep:harvey-nosql-injection",
    "locations": [
-    "pages/api/nosql-find.js:7"
+    "pages/api/nosql-find.js:8"
    ]
   },
   {
@@ -2534,7 +2534,7 @@
   },
   {
    "taxonomy": "M8 — Module has no mutation test coverage",
-   "count": 71
+   "count": 70
   },
   {
    "taxonomy": "M8 — Vacuous test (executes code, kills zero mutants)",

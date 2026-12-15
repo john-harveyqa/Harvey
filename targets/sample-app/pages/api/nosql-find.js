@@ -1,9 +1,10 @@
 import { db } from "../../lib/mongo";
 
-// PLANTED BUG: a GET puts the request's name under a Mongo $regex operator, and a POST passes the JSON body's
-// name straight through as the filter value, so a body of {"name": {"$ne": "x"}} arrives as an operator. NoSQL injection.
+// PLANTED BUG: the request-controlled name is placed directly under a Mongo $regex operator: NoSQL
+// injection (an attacker supplies a match-anything or prefix-probing regex and reads a user document
+// they should not). harvey-nosql-injection taint (req -> $regex).
 export default async function handler(req, res) {
-  if (req.method === "POST") return res.status(200).json(await db.collection("users").findOne({ name: req.body.name }));
-  const user = await db.collection("users").findOne({ name: { $regex: req.query.name } });
+  const data = req.query.name;
+  const user = await db.collection("users").findOne({ name: { $regex: data } });
   res.status(200).json(user);
 }

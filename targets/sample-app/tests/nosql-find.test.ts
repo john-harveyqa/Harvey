@@ -8,18 +8,11 @@ async function call(req: Record<string, unknown>) {
   return body;
 }
 const get = (query: Record<string, unknown>) => call({ method: "GET", query });
-const post = (body: unknown) => call({ method: "POST", query: {}, body });
 
 describe("the NoSQL route", () => {
   it("returns the document a GET's $regex names, which an exact name would not", async () => {
     expect(await get({ name: "^admin$" })).toMatchObject({ role: "admin", apiKey: "admin-key-9" });
     expect(await get({ name: "^zz" })).toBeNull();
-  });
-
-  it("lets a POST body's operator object reach the store, and return a row an exact name would not", async () => {
-    expect(await post({ name: "nobody" })).toBeNull();
-    expect(await post({ name: { $ne: "alice" } })).toMatchObject({ role: "admin", apiKey: "admin-key-9" });
-    expect(await post({ name: { $in: ["nobody", "admin"] } })).toMatchObject({ name: "admin" });
   });
 
   it("does not inject an operator from a GET's bracket syntax, which a Next pages route leaves as a flat key", async () => {
