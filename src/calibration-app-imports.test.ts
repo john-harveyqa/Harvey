@@ -7,7 +7,7 @@ import { readRecursiveSafe, readRegularFileText, statSafe } from "./fs-walk.js";
 
 // GitLab #2981: the calibration app's `next build` stops at the first import that resolves to no file, which
 // leaves the live stand-up with the PostgREST tier only. Discovery-backed: every route and lib file under the
-// target is read, so a fixture added later cannot import a module nobody wrote.
+// target is read, so a fixture added later fails here if it imports a module nobody wrote.
 const TARGET = resolve(import.meta.dirname, "../targets/calibration");
 const SOURCE = /\.(?:[cm]?[jt]sx?)$/;
 const CANDIDATE_SUFFIXES = ["", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", "/index.ts", "/index.tsx", "/index.js"];
