@@ -933,6 +933,21 @@ describe("#1435 a finding's own words survive the render seam", () => {
     expect(seedRenderLoss({ ...doc, coverage: [] }, html)).toBeUndefined();
   });
 
+  // GitLab #2983: a `ran` row's notes are sentences that left the reason; losing one from the report is a breach.
+  it("a ran row's note removed from the report is a breach, and the seeded loss can pick a note (#2983)", () => {
+    const note = "METHOD_NOTE_2983 what this kind of assessment does not establish";
+    const withNote = { ...doc, coverage: (doc.coverage as CoverageRow[]).map((r, i) => (i === 0 ? { module: r.module, name: r.name, status: "ran" as const, notes: [note] } : r)) } as typeof doc;
+    const h = buildHtml(withNote);
+    expect(h).toContain(esc(note));
+    expect(renderFidelityBreaches(withNote, h).filter((b) => b.kind === "coverage-text-dropped")).toEqual([]);
+    const lost = h.replaceAll(esc(note), "");
+    const caught = renderFidelityBreaches(withNote, lost).filter((b) => b.kind === "coverage-text-dropped");
+    expect(caught.map((b) => b.id)).toEqual([withNote.coverage![0]!.module]);
+    expect(caught[0]!.detail).toContain("its note");
+    const onlyNote = { ...withNote, coverage: [withNote.coverage![0]!] } as typeof doc;
+    expect(seedRenderLoss(onlyNote, buildHtml(onlyNote))?.dropped).toBe(note);
+  });
+
   it("CONTROL — a report with no Module coverage table at all fails on every row", () => {
     const broken = html.replace(/<h2>Module coverage<\/h2>[\s\S]*?<\/table>/, "");
     expect(broken, "the control must actually remove the table").not.toBe(html);

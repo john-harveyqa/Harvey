@@ -156,12 +156,14 @@ export function renderFidelityBreaches(doc: FindingsDocument, html: string): Fid
   if (coverage.length > 0) {
     const table = /<h2>Module coverage<\/h2>[\s\S]*?<\/table>/.exec(html)?.[0] ?? "";
     for (const r of coverage) {
-      const dropped = ([["detail", r.detail], ["reason", r.reason]] as const).filter(([, t]) => t && t.trim() && !rendered(table, t));
+      // GitLab #2983: a `ran` row's notes are the sentences that left the reason, so they are held to the table too.
+      const fields: (readonly [string, string | undefined])[] = [["detail", r.detail], ["reason", r.reason], ...(r.notes ?? []).map((note): readonly [string, string] => ["note", note])];
+      const dropped = fields.filter(([, t]) => t && t.trim() && !rendered(table, t));
       if (dropped.length > 0) {
         breaches.push({
           id: `${r.module}${r.instance ? ` (${r.instance})` : ""}`,
           kind: "coverage-text-dropped",
-          detail: `coverage row rendered without its ${dropped.map(([field]) => field).join(" and ")}${table ? "" : " (no Module coverage table in the report at all)"}. The ledger is where the report says what a module did and did not reach; text dropped here reads as a fuller run than happened. Expected in the coverage table: ${dropped.map(([field, t]) => `${field}="${(t as string).slice(0, 120)}"`).join(", ")}`,
+          detail: `coverage row rendered without its ${[...new Set(dropped.map(([field]) => field))].join(" and ")}${table ? "" : " (no Module coverage table in the report at all)"}. The ledger is where the report says what a module did and did not reach; text dropped here reads as a fuller run than happened. Expected in the coverage table: ${dropped.map(([field, t]) => `${field}="${(t as string).slice(0, 120)}"`).join(", ")}`,
         });
       }
     }
@@ -273,7 +275,7 @@ export function renderFidelityBreaches(doc: FindingsDocument, html: string): Fid
  */
 export function seedRenderLoss(doc: FindingsDocument, html: string): { html: string; module: string; dropped: string } | undefined {
   for (const r of doc.coverage ?? []) {
-    for (const text of [r.detail, r.reason]) {
+    for (const text of [r.detail, r.reason, ...(r.notes ?? [])]) {
       if (text && text.trim() && html.includes(esc(text))) {
         return { html: html.replaceAll(esc(text), ""), module: r.module, dropped: text };
       }
