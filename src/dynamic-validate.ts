@@ -31,6 +31,7 @@ import { childOutputExcerpt, stripTerminalControls } from "./terminal-text.js";
 import { environmentCredentialValues, redactSecretsThen, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
 import { reconcileIdentityRowsWithDoors } from "./pentest/identity-classes.js";
 import { buildScopeLedger, type AppBehaviorProbed, type ScopeRow } from "./pentest/scope-ledger.js";
+import { buildM2ScopeProject } from "./m2-scope-receipt.js";
 import { readDriftPassEvidence, type DriftPassEvidence } from "./scan/supabase-drift.js";
 import { buildTwoTenantSeed, type SeedSkip, type TwoTenantSeed } from "./pentest/two-tenant-seed.js";
 
@@ -678,6 +679,7 @@ interface ProbeResult {
   producedEvidence: boolean; // stood up + probed, OR a migration-apply M2 finding — warrants an artifact
   artifactSummary?: string; // the summary to use when this project's evidence is the whole artifact
   producerExecutionReceipts?: ProducerExecutionReceipt[];
+  scopeRows?: ScopeRow[]; // GitLab #3002 — the ledger rows the scope receipt carries; absent when no ledger was built
 }
 
 const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error);
@@ -806,7 +808,7 @@ function probeOneProject(opts: {
     }
   }
 
-  return { standUp: true, coverage, reason: `dynamic validation ran (${coverage})`, limitations, notes, findings, producedEvidence: true, producerExecutionReceipts: pt.producerExecutionReceipts ?? [] };
+  return { standUp: true, coverage, reason: `dynamic validation ran (${coverage})`, limitations, notes, findings, producedEvidence: true, producerExecutionReceipts: pt.producerExecutionReceipts ?? [], scopeRows: scope.rows };
 }
 
 // Orchestrate one target: assess → stand up DB (apply client migrations + seed two tenants) →
@@ -891,6 +893,7 @@ function emitDynamicPass(
       summary: withRefusedNote(r.artifactSummary ?? `dynamic validation (${r.coverage} coverage); ${r.findings.length} finding(s)`, refusedNote),
       findings: r.findings,
       producerExecutionReceipts: r.producerExecutionReceipts,
+      m2Scope: { version: 1, projects: [buildM2ScopeProject(basename(targetDir) || targetDir, r.coverage, r.scopeRows ?? [])] },
     });
     artifactPath = writeArtifact(artifactsDir, artifact);
     if (artifact.producerExecutionReceipts?.length) {
@@ -1050,6 +1053,7 @@ export function runMultiProjectDynamicValidation(opts: {
         : `dynamic validation (${coverage} coverage); ${findings.length} finding(s)`, refusedNote),
       findings,
       producerExecutionReceipts,
+      m2Scope: { version: 1, projects: projects.map((p, i) => buildM2ScopeProject(p.label, results[i]!.coverage, results[i]!.scopeRows ?? [])) },
     });
     artifactPath = writeArtifact(artifactsDir, artifact);
     if (artifact.producerExecutionReceipts?.length) {

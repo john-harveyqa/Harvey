@@ -10,7 +10,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { DIRECTORY_ENTRY_LIMIT, readFileInside, readNamesBounded, statSafe } from "./fs-walk.js";
 import { fileURLToPath } from "node:url";
 import type { AuditModule } from "./audit-coverage.js";
@@ -30,6 +30,7 @@ import type {
   ProductionProducerBinding,
 } from "./effectiveness-schema.js";
 import type { Finding } from "./findings.js";
+import { m2ScopeVerdict, readM2ScopeReceipt } from "./m2-scope-receipt.js";
 import { M5_HARDCODED_SOURCE_COVERAGE_ID } from "./detectors/m5-hardcoded-deployment.js";
 import { journeyCoverageNotAssessed, validateJourneyCoverageV1, type JourneyCoverageV1, type JourneyGradeV1 } from "./journey-grade-schema.js";
 import { journeyTierVerdict, linkTestIntentFindings } from "./journey-grade.js";
@@ -1298,6 +1299,37 @@ function briefProvenanceFinding(targetDir: string): Finding[] {
   ];
 }
 
+// GitLab #3002: a recorded M2 pass reads `ran` only when the scope receipt it carries (src/m2-scope-receipt.ts) accounts for
+// every surface and none was left unprobed. The receipt is trusted only from a folder outside the audited tree: a client
+// that can write the artifacts folder could write a receipt too. A pass with no valid receipt keeps the legacy wording.
+const M2_LEGACY_REASON = "This legacy pass does not enumerate assessed workspaces and surfaces. PostgREST or database results do not establish application-route isolation or complete tenant-boundary coverage [MEASURED from the pass schema; falsifier: retain separately bound PostgREST, application-route and tenant-isolation scope receipts].";
+const M2_RECONSTRUCTION_NOTE = "M2 exercised a Harvey-owned local reconstruction of the target (its committed migrations replayed into a local stack, with synthetic two-tenant data), not the deployed system; M2-SCOPE-RECONSTRUCTION lists what production configuration this does not observe.";
+
+function artifactsInsideTarget(ctx: RunContext): boolean {
+  if (!ctx.artifactsDir) return false;
+  const rel = relative(resolve(ctx.targetDir), resolve(ctx.artifactsDir));
+  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+}
+
+function m2ExaminedFromPass(ctx: RunContext, artifact: PassArtifact, ran: { detail: string; findings?: Finding[] }): ProbeResult {
+  const base = { kind: "examined" as const, detail: ran.detail, findings: ran.findings ?? [] };
+  const receipt = artifactsInsideTarget(ctx) ? undefined : readM2ScopeReceipt(artifact.m2Scope);
+  if (!receipt) {
+    const reason = artifactsInsideTarget(ctx)
+      ? "The recorded dynamic pass sits inside the audited tree, so what it says about its own scope is not accepted: a pass is read only from a folder outside the code under audit. Record it again with `--out` set outside the target."
+      : artifact.m2Scope !== undefined
+        ? "The recorded dynamic pass carries a scope receipt that is not in the shape Harvey writes, so it is not accepted as evidence of which surfaces were exercised."
+        : M2_LEGACY_REASON;
+    return { ...base, unitsExamined: 1, scope: "recorded M2 dynamic pass artifact", reason };
+  }
+  const verdict = m2ScopeVerdict(receipt);
+  const units = receipt.projects.reduce((n, p) => n + p.rows.filter((r) => r.status === "probed").length, 0);
+  const scope = "surfaces and identity classes the dynamic pass exercised";
+  const notes = [M2_RECONSTRUCTION_NOTE];
+  if (verdict.complete) return { ...base, unitsExamined: Math.max(units, 1), scope, notes };
+  return { ...base, unitsExamined: Math.max(units, 1), scope, notes, reason: `The recorded dynamic pass did not exercise every M2 surface (${verdict.gaps.length} not examined): ${verdict.gaps.join(" | ")}` };
+}
+
 // M2 (#356): `--dynamic` is the operator's CLAIM that a live two-tenant stack exists — not evidence
 // one is reachable, and #229's doctrine is that a status must be derived from what was observed. The
 // orchestrator cannot stand up or reach the stack (the pen-test runs via `pentest.ts` with a full
@@ -1329,7 +1361,7 @@ const m2: ModuleRunner = {
     const rejectedPass = pass.fresh ? undefined : pass.reason;
     if (pass.fresh && !supersededPass) {
       const ran = ranFromPass(pass.artifact, "pnpm exec tsx src/cli/pentest.ts (dynamic)", ctx.now ?? Date.now());
-      return { kind: "examined", detail: ran.detail, findings: ran.findings ?? [], unitsExamined: 1, scope: "recorded M2 dynamic pass artifact", reason: "This legacy pass does not enumerate assessed workspaces and surfaces. PostgREST or database results do not establish application-route isolation or complete tenant-boundary coverage [MEASURED from the pass schema; falsifier: retain separately bound PostgREST, application-route and tenant-isolation scope receipts]." };
+      return m2ExaminedFromPass(ctx, pass.artifact, ran);
     }
     // GitLab #1583 — a dynamic-validate run that stood the stack up but could not probe (e.g. the
     // app did not build) records WHY; that measured reason, not the generic wording, is the row.
