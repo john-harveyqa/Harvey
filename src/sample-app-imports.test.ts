@@ -51,7 +51,7 @@ function importEdges(sf: ts.SourceFile): ImportEdge[] {
   return found;
 }
 
-/** Every name a module exports, following `export *`; `null` when a star re-export leads somewhere this read cannot resolve. */
+/** Every name a module exports, following `export *`; `null` when a star re-export leads to a module this read does not resolve. */
 function exportedNames(file: string, seen = new Set<string>()): Set<string> | null {
   if (seen.has(file)) return new Set();
   seen.add(file);
