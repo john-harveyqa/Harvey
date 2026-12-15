@@ -1,0 +1,25 @@
+# PLANTED BUG (the CI-configuration kinds): a preview workflow that runs a pull request's own code with
+# write access to the repository. It sits inside the sample app, so it is audited with the app and runs
+# nowhere: GitHub reads workflows only from the root of a repository.
+name: preview
+
+on:
+  pull_request_target:
+    types: [opened, synchronize]
+
+# Every scope of the job token, granted to code the pull request supplies.
+permissions: write-all
+
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    steps:
+      # A mutable tag, and the head of the pull request rather than the base.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - run: npm ci && npm run build
+      # The pull request's title is text its author chooses, interpolated into a shell script.
+      - name: Announce
+        run: echo "Building preview for ${{ github.event.pull_request.title }}"
+      - run: curl -fsSL https://preview.example.com/install.sh | sh

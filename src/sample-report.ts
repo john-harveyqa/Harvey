@@ -552,7 +552,7 @@ function webModel(manifest: SampleManifest, capture: SampleCapture, key: SampleK
       ran: row.detail ?? "",
       // The ledger's reasons carry no closing full stop: the report adds its own punctuation.
       reason: row.reason ? `${row.reason}.` : "",
-      ...(row.notes?.length ? { notes: row.notes } : {}),
+      ...(row.notes?.length ? { notes: row.notes.map(withoutTrackerReferences) } : {}),
       findings: findings.filter((f) => f.module === row.module).map((f) => ({
         id: f.id, title: f.title, severity: f.severity, location: f.location, evidence: f.evidence, impact: f.impact, fix: f.fix,
         review: f.assessment?.reviewStatus === "reviewed" ? "Listed in the sample app's answer key" : "Scanner output, not independently reviewed",
