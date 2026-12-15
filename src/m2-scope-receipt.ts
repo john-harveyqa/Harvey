@@ -14,7 +14,7 @@
 // follows every import of a pass writer into the scan code.
 type ScopeRowStatus = "probed" | "not probed" | "not applicable";
 
-export type M2ScopeCoverage = "full" | "postgrest-only" | "none";
+type M2ScopeCoverage = "full" | "postgrest-only" | "none";
 
 export interface M2ScopeProject {
   /** The Supabase project (a monorepo has several); a single-project target carries its folder name. */
@@ -90,7 +90,7 @@ export function readM2ScopeReceipt(value: unknown): M2ScopeReceiptV1 | undefined
   return { version: 1, projects };
 }
 
-export interface M2ScopeVerdict {
+interface M2ScopeVerdict {
   complete: boolean;
   /** Each thing that was not examined, written for the client. Empty exactly when `complete`. */
   gaps: string[];
