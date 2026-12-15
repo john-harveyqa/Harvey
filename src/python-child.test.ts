@@ -137,6 +137,7 @@ type Review = Record<string, { count: number; reason: string }>;
 const DATA = "data or prose that names Python, never a command";
 const REVIEWED_NAMES: Review = {
   "ci/gitlab/validate-migration.mjs": { count: 3, reason: "the PDF gate's job lines (its venv, pip install, the gate run) this validator expects .gitlab-ci.yml to carry; text it compares, never a command it runs" },
+  "site/app/sample-report/sample-data.ts": { count: 2, reason: `the sample report's generated findings quote a stock Semgrep rule message about \`python setup.py install\` in a workflow file (two strings, the finding's evidence and impact); ${DATA}` },
   "src/cli/fixture-drift.ts": { count: 5, reason: "vitals_cli.py on PATH and in the two plugin locations, its refusal message, and the committed seed.py: each script is run only through runIsolatedPython (resolveVitals, vitalsDrift)" },
   "src/cli/hotspot-scan.ts": { count: 4, reason: "vitals_cli.py on PATH and in the two plugin locations, and the `Found vitals_cli.py at` line: each script is run only through runIsolatedPython (checkVersion, loadReport)" },
   "src/detectors/load-sources.ts": { count: 2, reason: `the language id \`python\` that labels source files; ${DATA}` },
