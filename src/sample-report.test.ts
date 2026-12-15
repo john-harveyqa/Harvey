@@ -36,7 +36,18 @@ const clientIdentities = readEntriesSafe(new URL("report-template", ROOT).pathna
   .filter((name) => /^findings\..+\.json$/.test(name))
   .map((name) => json<FindingsDocument>(`report-template/${name}`).meta.client);
 // The evidence src/cli/sample-report.ts itself loads: a check that passes here is one it enforces.
-const evidence = sampleEvidence(fileURLToPath(ROOT));
+// Read on first use, inside a test: the covering-guard ratchet bars a production read at collection time.
+function lazily<T extends object>(make: () => T): T {
+  let value: T | undefined;
+  const load = (): T => (value ??= make());
+  return new Proxy({} as T, {
+    get: (_, key) => Reflect.get(load(), key),
+    has: (_, key) => Reflect.has(load(), key),
+    ownKeys: () => Reflect.ownKeys(load()),
+    getOwnPropertyDescriptor: (_, key) => (Reflect.getOwnPropertyDescriptor(load(), key) ? { configurable: true, enumerable: true, writable: true, value: Reflect.get(load(), key) } : undefined),
+  });
+}
+const evidence = lazily(() => sampleEvidence(fileURLToPath(ROOT)));
 const problems = (m: SampleManifest = manifest, c: SampleCapture = capture, e = evidence) => sampleProblems(m, c, e);
 const firstRow = (predicate: (row: SampleCapture["rows"][number]) => boolean) => capture.rows.findIndex(predicate);
 
@@ -374,7 +385,7 @@ function sortedKeys(value: unknown): unknown {
 }
 
 describe("capture picks one finding per kind by a rule that does not depend on the run's order", () => {
-  const kinds = evidence.kinds;
+  const kinds = lazily(() => evidence.kinds);
   // One kind with several instances in one run: the same Semgrep rule at four places, two severities, one of them off the app.
   const baseRow = capture.rows.find((row) => row.kind.startsWith("M1|semgrep:") && row.files.length === 1 && row.finding.location.includes(":"))!;
   const base = baseRow.finding;
