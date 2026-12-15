@@ -31,6 +31,7 @@ export function coverageLedger(recorded: ModuleCoverage[], env?: EngagementEnv):
     ...(r.instance ? { instance: r.instance } : {}),
     ...(r.reason ? { reason: stripTerminalControls(r.reason) } : {}),
     ...(r.detail ? { detail: stripTerminalControls(r.detail) } : {}),
+    ...(r.notes?.length ? { notes: r.notes.map(stripTerminalControls) } : {}),
     ...(r.subStatus ? { subStatus: r.subStatus } : {}),
   }));
 }

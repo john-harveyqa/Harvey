@@ -411,13 +411,16 @@ export function coverageSection(rows, m) {
     // report a person reads. Render both — detail first (what ran), then the reason it fell short —
     // rather than merging them, because they answer different questions and a reader must be able to
     // tell "we ran the mechanical tier but not the semantic one" from "we ran nothing".
+    // GitLab #2983: the limits of the method (`notes`) are what a `ran` row says about what this kind of
+    // assessment does not establish. They render last, labelled, so they are never read as a gap.
     const note = [r.detail, r.reason].filter((t) => t && t.trim()).map(esc).join("<br>");
+    const limits = (r.notes ?? []).filter((t) => t && t.trim()).map((t) => `<span class="cov-note"><b>Limit of the method:</b> ${esc(t)}</span>`).join("<br>");
     // #506: a per-app/per-DB row names its instance so a monorepo's second app/DB is a visible row,
     // never folded into the module's headline.
     const area = r.instance ? `${esc(r.name)} <span style="color:var(--muted)">· ${esc(r.instance)}</span>` : esc(r.name);
     return `<tr><td class="b">${esc(r.module)}</td><td>${area}</td>
       <td><span class="cov-badge" style="color:${s.c};background:${s.bg};border:1px solid ${s.bd}">${s.label}</span></td>
-      <td>${note}</td></tr>`;
+      <td>${[note, limits].filter(Boolean).join("<br>")}</td></tr>`;
   }).join("");
   const notAssessed = rows.filter((r) => r.status === "requires-live-run").length;
   const intro = notAssessed

@@ -8,6 +8,22 @@ is still open — update it here, not there.
 
 ## Known gaps in what the guard actually proves
 
+**2026-12-14 (#2983) — `ran` and `partial` now separate "every applicable tier executed" from "a tier or a population did
+not".** A ledger row used to read `ran` only when its probe result carried no reason text at all, so M7 and
+M10 read `partial` in every audit, for every client, including when every tier had executed: the sentence that
+said where a measurement came from, and the sentence that said what a method does not establish, were filed as
+reasons. Operator ruling 2026-12-14: a module whose every applicable tier executed reads `ran`, and the limits
+of its method travel as `notes` (`Examined.notes`, `ModuleCoverage.notes`, `CoverageRow.notes`) that the report,
+the SARIF export, the console ledger and the sample page render beside the row. `reason` keeps its meaning: it
+is what makes a row `partial`, and it is required for any row that is not `ran`. Scope of the ruling: M7's
+provenance sentence (with a measured Lighthouse pass and the DB advisors), M7's capacity note when no capacity
+pass was recorded (the tier is opt-in under an engagement contract, so its absence is a limit of the method;
+a requested capacity pass that measured nothing stays a reason), and M10's live-tier method limits (a failed
+catalog assessment, findings that were not collected and a catalog scope that records an unavailable query or
+no scope at all stay reasons). M10's schema tier ("schema tier only") stays `partial`, as do M5's unsupported
+languages and M8's bounded mutation scope, because a tier did not execute or a population was not examined.
+Tests: `ran with notes` in `src/audit-runner.test.ts`.
+
 **2026-07-26 (#1064, invariants 4+5) — the guard proved a module was ACCOUNTED FOR, never that its
 findings REACHED THE DELIVERABLE.** Everything in the #1040/#1045/#1050/#1043/#1061/#1062 class
 lived in that gap: the detector worked, the finding was dropped at a producer→consumer seam, the

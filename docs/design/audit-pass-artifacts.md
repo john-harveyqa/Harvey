@@ -93,7 +93,7 @@ What it does to the module's **status** differs by module (#1042):
 |---|---|
 | **M2, M3, M6** | Yields **`ran`** — the artifact *is* the module's missing tier. |
 | **M1** | Yields `ran` only when the slot holds a fresh pass for **all three** of M1's out-of-orchestrator tiers (semantic, live, connected). Short of that the row is `partial` and NAMES the tiers with no artifact (#1522) — recording one tier is not evidence the other two ran. |
-| **M7** | **Replaces** the `M7_LIGHTHOUSE_NOT_RUN` claim, which a recorded Lighthouse pass falsifies outright, and upgrades a `requires-live-run` to `partial`. Never `ran`. |
+| **M7** | **Replaces** the `M7_LIGHTHOUSE_NOT_RUN` claim, which a recorded Lighthouse pass falsifies outright, and upgrades a `requires-live-run` to `partial`. The row reads `ran` only when the code tier, the DB advisors and a measured Lighthouse pass are all present (GitLab #2983); without all three it stays `partial`. |
 | **M4, M5, M8, M9, M10** | Findings merged, the pass **named on the row**, and a `requires-live-run` upgraded to `partial` because something demonstrably ran. Never `ran`. |
 
 The six that do not read `ran` cover **one tier** of their module, and the orchestrator has no

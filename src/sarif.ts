@@ -193,6 +193,7 @@ const NOTIFICATION_DESCRIPTORS = [
   { id: "harvey/readiness/stage", shortDescription: { text: "An original readiness stage receipt, with its outcome and evidence bounds." } },
   { id: "harvey/readiness/execution", shortDescription: { text: "The original readiness execution and cleanup outcome." } },
   { id: "harvey/coverage/not-run", shortDescription: { text: "An audit module did not fully run; its findings are absent from this export by definition, not because the module was clean." } },
+  { id: "harvey/coverage/method-limits", shortDescription: { text: "An audit module ran in full; these are the limits of its method, stated beside its ledger row. They are not gaps." } },
   { id: "harvey/coverage/absent", shortDescription: { text: "This export carries no per-module coverage ledger; the scope it covers is stated in the message." } },
   { id: "harvey/location/non-file", shortDescription: { text: "Some findings describe a non-file location (a database object, a repo-wide condition) that cannot be expressed as a SARIF file region." } },
 ];
@@ -206,16 +207,24 @@ function coverageNotifications(input: CoverageInput): SarifNotification[] {
     }];
   }
   const gaps = input.coverage.filter((r) => r.status !== "ran");
-  if (gaps.length === 0) return [];
-  return gaps.map((row) => ({
+  // GitLab #2983: a `ran` row's notes are the limits of its method; they reach the export as their own
+  // notification, so the sentences that left the status word are still in it.
+  const methodLimits = input.coverage.filter((r) => r.status === "ran" && r.notes?.length).map((row) => ({
+    descriptor: { id: "harvey/coverage/method-limits" },
+    level: "note" as const,
+    message: { text: `${row.module} (${row.name})${row.instance ? ` [${row.instance}]` : ""}: ran. Limits of the method: ${row.notes!.join(" ")}` },
+    properties: { module: row.module, status: row.status, ...(row.instance ? { instance: row.instance } : {}) },
+  }));
+  return [...gaps.map((row) => ({
     descriptor: { id: "harvey/coverage/not-run" },
     level: "warning" as const,
     message: {
       text: `${row.module} (${row.name})${row.instance ? ` [${row.instance}]` : ""}: ${row.status} — ${row.reason ?? "no reason recorded"}. ` +
+        (row.notes?.length ? `Limits of the method: ${row.notes.join(" ")} ` : "") +
         "An absent finding from this module means it was not assessed, not that it is clean.",
     },
     properties: { module: row.module, status: row.status, ...(row.instance ? { instance: row.instance } : {}) },
-  }));
+  })), ...methodLimits];
 }
 
 function readinessNotifications(delivery: ReadinessDeliveryV1): SarifNotification[] {

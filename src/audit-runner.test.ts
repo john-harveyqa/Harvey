@@ -3380,10 +3380,13 @@ describe("M10 captures its classification findings (#436)", () => {
     expect(findings.some((f) => (f as { id?: string }).id === "M10-01")).toBe(true);
   });
 
-  it("live tier preserves protection limitations after findings are captured", async () => {
+  // GitLab #2983: with the catalog scope missing, the live tier did not record what it examined, so the row stays
+  // partial and says so; the method limit travels beside it as a note.
+  it("live tier without a recorded catalog scope stays partial and still states the protection limits", async () => {
     const m10 = await status(AUDIT_RUNNERS, { ...capture, env: { connected: true, dynamic: false, llm: false } }, "M10");
     expect(m10?.status).toBe("partial");
-    expect(m10?.reason).toContain("encryption behavior");
+    expect(m10?.reason).toContain("Detailed catalog scope was unavailable");
+    expect(m10?.notes?.join(" ")).toContain("encryption behavior");
   });
 
   it("a coverage-only run (no capture) still discloses that findings were not collected", async () => {
@@ -4470,5 +4473,106 @@ describe("M10 schema reads are held to the audited tree (GitLab #2919)", () => {
       }
       expect(m10.reason).not.toContain("\u001b");
     });
+  });
+});
+
+// GitLab #2983: a module whose every applicable tier executed reads `ran`, and the limits of its method travel as
+// notes beside the row. `partial` keeps meaning that a tier did not execute or a population was not fully examined.
+describe("ran with notes: the status word and the limits of the method are separate (GitLab #2983)", () => {
+  const PROVENANCE = "the Lighthouse/CWV tier came from a recorded pass";
+  const CAPACITY = "Capacity tier not run: it is opt-in";
+  const NOW_2983 = Date.parse("2026-07-17T12:00:00Z");
+  const PASS_AT = new Date(NOW_2983 - 24 * 60 * 60 * 1000).toISOString();
+  const m7Pass = (pass: string, findings: unknown[]) => ({ module: "M7", target: "/target", pass, generatedAt: PASS_AT, findings });
+  const measuredLighthouse = m7Pass("lighthouse", [lighthouseScopeDisclosureFinding()]);
+  const connectedM7 = (passes: unknown[], advisorsOk = true, over: Partial<RunContext> = {}): RunContext => ctx({
+    env: { connected: true, dynamic: false, llm: false },
+    supabaseRef: "my-ref",
+    artifactsDir: "/artifacts",
+    now: NOW_2983,
+    readArtifact: (path: string) => (path.endsWith("M7.pass.json") ? (passes.length === 1 ? passes[0] : { ...(passes[0] as object), priorPasses: passes.slice(1) }) : undefined),
+    exec: async (_c, argv) => (argv.includes("perf-scan") ? { ok: advisorsOk, output: "" } : cleanRun(argv)),
+    ...over,
+  });
+  const m7Row = async (context: RunContext) => (await runAudit(AUDIT_RUNNERS, context)).recorded.find((r) => r.module === "M7");
+
+  it("M7 with the code tier, the DB advisors and a measured Lighthouse pass reads ran, and both sentences travel as notes", async () => {
+    const row = await m7Row(connectedM7([measuredLighthouse]));
+    expect(row?.status).toBe("ran");
+    expect(row?.reason).toBeUndefined();
+    expect(row?.notes?.join(" ")).toContain(PROVENANCE);
+    expect(row?.notes?.join(" ")).toContain(CAPACITY);
+  });
+
+  it.each([
+    ["no Lighthouse pass", () => connectedM7([]), /Lighthouse\/CWV tier not run/],
+    ["a Lighthouse pass that could not run", () => connectedM7([m7Pass("lighthouse", [lighthouseUnavailableFinding("no chrome")])]), /Core Web Vitals were not measured/],
+    ["a failed advisor call", () => connectedM7([measuredLighthouse], false), /advisors failed for my-ref/],
+    ["no connected execution intent", () => connectedM7([measuredLighthouse], true, { env: { connected: false, dynamic: false, llm: false } }), /DB advisors were not invoked/],
+    ["a capacity pass that was requested and measured nothing", () => connectedM7([measuredLighthouse, m7Pass("capacity", [{ id: "M7CAP-00" }])]), /capacity tier was requested and NOT measured/],
+  ])("M7 stays partial with %s, because a tier did not execute", async (_name, build, reason) => {
+    const row = await m7Row(build());
+    expect(row?.status).toBe("partial");
+    expect(row?.reason).toMatch(reason);
+  });
+
+  const liveM10 = (scope: string | undefined, over: Partial<RunContext> = {}): RunContext => ctx({
+    env: { connected: true, dynamic: false, llm: false },
+    captureDir: "/cap",
+    readFindings: (p: string) => (p.endsWith("M10.json") && scope !== undefined ? [{ id: "M10-PROT-00", evidence: scope } as never] : []),
+    ...over,
+  });
+  const m10Row = async (context: RunContext) => (await runAudit(AUDIT_RUNNERS, context)).recorded.find((r) => r.module === "M10");
+  const COMPLETE_SCOPE = "Authorized product schemas: public. Inventory: examined 1 schema(s), 4 relation(s), 20 column(s); unexamined 2 schema(s), 9 relation(s), 31 column(s). public: examined, relations=4, columns=20. Catalog names/types examined.";
+
+  it("M10 live with a complete catalog scope reads ran; the method limits and the scope travel as notes", async () => {
+    const row = await m10Row(liveM10(COMPLETE_SCOPE));
+    expect(row?.status).toBe("ran");
+    expect(row?.reason).toBeUndefined();
+    expect(row?.notes?.join(" ")).toContain("protection remains partial (caller-dependent policies, views/RPCs, encryption behavior");
+    expect(row?.notes?.join(" ")).toContain(COMPLETE_SCOPE);
+  });
+
+  it.each([
+    ["no recorded catalog scope", undefined, undefined],
+    ["a schema whose column inventory was unavailable", "Inventory: examined 0 schema(s). public: unavailable, relations=4, columns=20.", {}],
+    ["a catalog query that failed", "Effective column authorization unavailable: query failed or returned an unsupported shape; no absence or clean result is inferred.", {}],
+    ["protection metadata that was not assessed", "Name/type classification is an inventory. [MEASURED — protection metadata was not assessed on this run.]", {}],
+    ["findings that were not collected", COMPLETE_SCOPE, { captureDir: undefined }],
+    ["a pii-classify run that failed", COMPLETE_SCOPE, { exec: async (_c: string, argv: string[]) => (argv.includes("pii-classify") ? { ok: false, output: "Scanned 120 columns." } : cleanRun(argv)) }],
+  ])("M10 live stays partial with %s", async (_name, scope, over) => {
+    const row = await m10Row(liveM10(scope, over as Partial<RunContext>));
+    expect(row?.status).toBe("partial");
+    expect(row?.notes?.join(" ")).toContain("encryption behavior");
+  });
+
+  it("M10 schema-only stays partial: a tier did not execute", async () => {
+    const row = await m10Row(ctx({ captureDir: "/cap", readFindings: () => [] }));
+    expect(row?.status).toBe("partial");
+    expect(row?.reason).toMatch(/schema tier only/);
+  });
+
+  it("the notes reach the assembled report, the SARIF export and the findings validator; no disclosure sentence is lost", async () => {
+    const context = connectedM7([measuredLighthouse]);
+    const result = await runAudit(AUDIT_RUNNERS, context);
+    const document = assembleEngagementDocument(result.recorded, context.env, result.findings, m5137Meta);
+    const m7 = document.coverage?.find((r) => r.module === "M7");
+    expect(m7?.status).toBe("ran");
+    expect(m7?.notes?.join(" ")).toContain(PROVENANCE);
+    expect(validateFindings(document).errors.filter((e) => /coverage/.test(e))).toEqual([]);
+    const dir = mkdtempSync(join(tmpdir(), "harvey-ran-notes-"));
+    try {
+      const htmlPath = join(dir, "report.html");
+      await renderReport(document, { htmlPath });
+      const html = readFileSync(htmlPath, "utf8");
+      expect(html).toContain(PROVENANCE);
+      expect(html).toContain("Capacity tier not run: it is opt-in");
+      expect(html).toContain("Limit of the method:");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    const sarif = JSON.stringify(toSarif(document.findings, { coverage: document.coverage! }, { auditContext: document.auditContext }));
+    expect(sarif).toContain(PROVENANCE);
+    expect(sarif).toContain("harvey/coverage/method-limits");
   });
 });

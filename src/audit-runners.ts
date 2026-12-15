@@ -18,7 +18,7 @@ import { findFreshNotAssessed, findFreshPass, ingestPassArtifactReceipts, type P
 import { type Examined, type ModuleRunner, type NotAssessed, type ProbeReport, type ProbeResult, type RunContext, TYPED_PROBES } from "./audit-runner.js";
 import { briefFreshnessBanner } from "./brief-freshness.js";
 import { renderClientText, reportFrame } from "./client-path-text.js";
-import { CAPACITY_PASS, capacityTierNote } from "./capacity-findings.js";
+import { CAPACITY_PASS, capacityTierNote, capacityTierState } from "./capacity-findings.js";
 import { type DataClassMap, isDataClassMap } from "./data-class-escalation.js";
 import type {
   ProducerFindingFamily,
@@ -1882,14 +1882,20 @@ const m7: ModuleRunner = {
     ]
       .filter(Boolean)
       .join(". ") || undefined;
-    const recordedNote = [cwv, ...(lhFresh.some((pass) => pass.pass === CAPACITY_PASS) ? [capacityNote] : []), ...(otherPasses.length ? [`Recorded ${otherPasses.map(passLabel).join(", ")} contributed findings for their named scope; those passes do not establish Lighthouse/CWV measurements`] : [])].filter(Boolean).join(". ");
+    // GitLab #2983: capacity is opt-in under an engagement contract. With no recorded pass it was not requested,
+    // and the sentence is a limit of the method (a note), not a tier that failed to execute. A requested pass
+    // that measured nothing is a tier that did not run, so it stays in the reason and the row stays partial.
+    const capacityState = capacityTierState(lhFresh);
+    const recordedNote = [cwv, ...(capacityState === "measured" ? [capacityNote] : []), ...(otherPasses.length ? [`Recorded ${otherPasses.map(passLabel).join(", ")} contributed findings for their named scope; those passes do not establish Lighthouse/CWV measurements`] : [])].filter(Boolean).join(". ");
     const rejectedCwv = lh.fresh ? lhCensus.stale.map((pass) => rejectedPassLabel(pass, ctx.now ?? Date.now())).join(", ") : lh.reason;
     // Only a fresh pass changes a row (merging its findings, upgrading a not-run to partial because
     // something demonstrably ran). Without one, behaviour is exactly as before — except that a
     // present-but-rejected artifact is now named on the row instead of ignored.
     const withCwv = (outcome: ProbeResult): ProbeResult => {
       const withPass = recordedNote ? foldPassInto(outcome, recordedNote, lhFresh.flatMap((pass) => pass.findings ?? [])) : outcome;
-      const withCapacity = lhFresh.some((pass) => pass.pass === CAPACITY_PASS) ? withPass : { ...withPass, reason: [withPass.reason, capacityNote].filter(Boolean).join(" ") };
+      const withCapacity: ProbeResult = capacityState === "measured" ? withPass
+        : capacityState === "not-requested" && withPass.kind === "examined" ? { ...withPass, notes: [...(withPass.notes ?? []), capacityNote] }
+        : { ...withPass, reason: [withPass.reason, capacityNote].filter(Boolean).join(" ") };
       return rejectedCwv ? rejectedPassNote(withCapacity, rejectedCwv) : withCapacity;
     };
     // #1062: the code tier is captured like every other emitter. It ran with no --out since capture
@@ -1939,12 +1945,14 @@ const m7: ModuleRunner = {
       // this is `partial` with that reason, never a bare `ran`. With one (#1042), the reason names
       // what ran instead of asserting a tier did not. The advisor findings flow in either way.
       const detail = `pnpm detect-static (code) + pnpm perf-scan ${ref} (advisors)`;
-      const reason = measuredLh.length
-        ? "code + DB advisor tiers ran; the Lighthouse/CWV tier came from a recorded pass (GitLab #293, GitLab #602)"
-        : unmeasuredLh.length
+      // GitLab #2983: with a measured Lighthouse pass every applicable tier executed, and the sentence saying
+      // where the CWV measurement came from is provenance, a note. Without one the tier did not execute.
+      const tierOutcome = measuredLh.length
+        ? { notes: ["code + DB advisor tiers ran; the Lighthouse/CWV tier came from a recorded pass (GitLab #293, GitLab #602)"] }
+        : { reason: unmeasuredLh.length
           ? "code + DB advisor tiers ran; a recorded Lighthouse pass reports the CWV tier could not run, so Core Web Vitals were not measured (GitLab #274)"
-          : M7_LIGHTHOUSE_NOT_RUN;
-      return fold(codeTier({ detail, reason, findings: readCaptured(ctx, advisorsOut), ...instance }));
+          : M7_LIGHTHOUSE_NOT_RUN };
+      return fold(codeTier({ detail, ...tierOutcome, findings: readCaptured(ctx, advisorsOut), ...instance }));
     });
   },
 };
@@ -2322,6 +2330,16 @@ const m10Schema = async (ctx: RunContext, appPath: string, instanceName?: string
   };
 };
 
+// GitLab #2983: the method limit the live tier always carries, stated beside the row.
+const M10_LIVE_METHOD_LIMITS =
+  "Live classification and supported direct column authorization were assessed; protection remains partial (caller-dependent policies, views/RPCs, encryption behavior, storage/backups and key management require evidence). See M10-PROT-00.";
+
+// The scope the live tier recorded (the M10-PROT-00 evidence, or pii-classify's `M10 scope:` line) names an
+// unexamined population or an unavailable query in the shapes below, all from src/pii-protection-review.ts and
+// src/pii-protection-review-catalog.ts. Absent scope, or any of them, is not a complete live examination.
+const M10_SCOPE_GAP = /not assessed on this run|query failed or returned an unsupported shape|: unavailable, relations=|API schema configuration unassessed/;
+const m10LiveScopeComplete = (scopeEvidence: string | undefined): boolean => scopeEvidence !== undefined && !M10_SCOPE_GAP.test(scopeEvidence);
+
 // The env-bound live tier: with no per-DB URL threaded, pii-classify reads SUPABASE_DB_URL from the
 // inherited env, so it reaches exactly the one project the operator pointed it at. `dbUrl` (#520)
 // overlays a per-project SUPABASE_DB_URL onto the child env so a monorepo classifies EACH enumerated
@@ -2342,13 +2360,25 @@ const m10Live = async (ctx: RunContext, instanceName?: string, dbUrl?: string): 
     findings: captured,
   };
   const dataMap = readDataMap(ctx, mapPath);
+  // GitLab #2983: the live tier executed, so what remains of the sentence "protection remains partial ..." is
+  // the limit of the method, a note. What stays a reason, and keeps the row partial: a catalog assessment that
+  // failed, findings that were not collected, and a catalog scope that is missing or records an unavailable
+  // query (a population the live tier could not examine).
+  const scopeComplete = m10LiveScopeComplete(scopeEvidence);
+  const gaps = [
+    ...(ok ? [] : [`Catalog assessment ${failurePhrase(receipt)}; partial results retained.`]),
+    ...(outPath ? [] : [M10_NOT_COLLECTED]),
+    ...(scopeComplete ? [] : [scopeEvidence ?? "Detailed catalog scope was unavailable."]),
+  ];
+  const notes = [M10_LIVE_METHOD_LIMITS, ...(scopeComplete ? [scopeEvidence!] : [])];
   return {
     kind: "examined",
     detail: "pnpm pii-classify (live catalog)",
     unitsExamined: columns,
     scope: "database columns in configured authorized schemas",
     findings: captured,
-    reason: `${ok ? "" : `Catalog assessment ${failurePhrase(receipt)}; partial results retained. `}Live classification and supported direct column authorization were assessed; protection remains partial (caller-dependent policies, views/RPCs, encryption behavior, storage/backups and key management require evidence). See M10-PROT-00.${outPath ? "" : ` ${M10_NOT_COLLECTED}`} ${scopeEvidence ?? "Detailed catalog scope was unavailable."}`,
+    ...(gaps.length ? { reason: gaps.join(" ") } : {}),
+    notes,
     ...dataMap,
     ...instance,
   };

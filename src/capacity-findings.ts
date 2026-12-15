@@ -606,6 +606,20 @@ const CAPACITY_TIER_NOT_RUN =
   "Capacity tier not run: it is opt-in, sends load only under an engagement contract that authorizes it, and no capacity pass is recorded for this target, so no response-time, throughput, connection-pool, query-count or query-plan budget was measured this pass [MEASURED: the M7 pass slot holds no fresh capacity pass; falsifier: run capacity-scan --out under the engagement contract, record it with tools/harvey-tsx src/cli/capacity-pass.ts, and rerun]";
 
 /**
+ * Where the capacity tier stands, from the fresh passes the M7 slot holds (GitLab #2983). "not-requested": no
+ * capacity pass is recorded, and the tier is opt-in under an engagement contract, so its absence is a limit of
+ * the method. "measured": every recorded capacity pass holds the scope row and none the unavailable
+ * disclosure. Anything else (requested and not measured, or a pass with no accepted evidence) is a tier that
+ * did not execute.
+ */
+export function capacityTierState(passes: readonly RecordedPass[]): "not-requested" | "measured" | "not-established" {
+  const capacity = passes.filter((pass) => pass.pass === CAPACITY_PASS);
+  if (capacity.length === 0) return "not-requested";
+  const holds = (pass: RecordedPass, id: string): boolean => (pass.findings ?? []).some((finding) => finding.id === id);
+  return capacity.every((pass) => holds(pass, CAPACITY_SCOPE_ID) && !holds(pass, CAPACITY_UNAVAILABLE_ID)) ? "measured" : "not-established";
+}
+
+/**
  * What the M7 row says about the capacity tier, from the fresh passes its slot holds. With none the
  * tier was not requested, and the row says that: an absent tier is stated, never left out.
  *
