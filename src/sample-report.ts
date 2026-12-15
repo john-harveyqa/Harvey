@@ -520,6 +520,24 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
     if (!notes.includes(line)) problems.push(`withheld ${kind.kind}: its kind, place and reason are not in the ${kind.module} coverage of the report document`);
     if (!generated.webModule.includes(JSON.stringify(line).slice(1, -1))) problems.push(`withheld ${kind.kind}: its kind, place and reason are not in the page's data`);
   }
+  // Adjusted wording is marked, counted in the methodology, and carries no line number the row's own location does not.
+  const adjusted = adjustedRows(manifest, capture);
+  if (!reportDocument.meta.methodology.includes(adjustedSentence(manifest, capture))) problems.push("methodology: it does not state the count of rows with adjusted wording");
+  for (const row of capture.rows) {
+    const shownRow = reportDocument.findings.find((f) => f.id === row.finding.id);
+    const marked = shownRow?.evidence.endsWith(ADJUSTED_MARK) === true;
+    if (adjusted.findings.includes(row.finding.id) !== marked) problems.push(`${row.finding.id}: ${marked ? "carries" : "lacks"} the adjusted-wording mark ${marked ? "though its wording is the pipeline's" : "though the manifest adjusts its wording"}`);
+    const display = manifest.selection.display[row.kind];
+    if (display) {
+      const own = /:(\d+)/.exec(cleanLocation(row.finding.location))?.[1];
+      for (const text of Object.values(display)) for (const line of lineReferences(text)) if (line !== own) problems.push(`${row.finding.id}: its adjusted wording cites line ${line}, not its own location${own ? ` (line ${own})` : ""}`);
+    }
+  }
+  for (const id of adjusted.notices) {
+    if (!manifest.selection.noticeDisplay[id] || !(reportDocument.coverage ?? []).some((c) => c.notes?.some((n) => n.startsWith(`Coverage notice ${id}:`) && n.endsWith(ADJUSTED_MARK)))) problems.push(`notice ${id}: its adjusted wording lacks the mark`);
+    for (const line of lineReferences(manifest.selection.noticeDisplay[id] ?? "")) problems.push(`notice ${id}: its adjusted wording cites line ${line}`);
+  }
+  if ((generated.webModule.split(ADJUSTED_MARK).length - 1) < adjusted.findings.length + adjusted.notices.length) problems.push("the page's data carries fewer adjusted-wording marks than there are adjusted rows");
   // No shown finding sits where a withheld kind's instance does, unless the manifest says why both are right: the shown claim would contradict the withholding.
   for (const row of capture.rows) {
     const place = cleanLocation(row.finding.location);
@@ -621,13 +639,33 @@ function sampleFindings(manifest: SampleManifest, capture: SampleCapture, key: S
     delete finding.intake;
     for (const field of PROSE_FIELDS) finding[field] = field === "title" ? publicTitle(finding[field]) : withoutTrackerReferences(finding[field]);
     const review = keyReview(row, key);
-    return { ...finding, ...manifest.selection.display[row.kind], module: row.module, ...(review ? { assessment: review } : {}) };
+    const display = manifest.selection.display[row.kind];
+    const reworded = { ...finding, ...display };
+    // A row whose wording the manifest adjusts says so in its own text, which the PDF and the page both print.
+    if (display) reworded.evidence = `${reworded.evidence} ${ADJUSTED_MARK}`;
+    return { ...reworded, module: row.module, ...(review ? { assessment: review } : {}) };
   });
 }
 
+/** The mark a row or notice carries whose wording the manifest adjusts: its text is not the pipeline's own. */
+export const ADJUSTED_MARK = "Wording adjusted for this sample.";
+
+/** The shown rows and the notices whose wording the manifest adjusts. */
+export function adjustedRows(manifest: SampleManifest, capture: SampleCapture): { findings: string[]; notices: string[] } {
+  return {
+    findings: capture.rows.filter((row) => manifest.selection.display[row.kind] !== undefined).map((row) => row.finding.id),
+    notices: capture.notices.filter((notice) => manifest.selection.noticeDisplay[notice.id] !== undefined).map((notice) => notice.id),
+  };
+}
+
 /** One disclosure of the run, worded for the Module coverage section. The id is the run's own, so a reader can find the same row in the capture. */
+/** The line numbers a text cites: "line 8", "lines 8", or "path.ext:8". */
+function lineReferences(text: string): string[] {
+  return [...text.matchAll(/\blines?\s+(\d+)\b/gi)].map((m) => m[1]!).concat([...text.matchAll(/[\w\])]\.[a-z]{1,4}:(\d+)\b/g)].map((m) => m[1]!));
+}
+
 function noticeLine(notice: CapturedNotice, display: SampleManifest["selection"]["noticeDisplay"]): string {
-  if (display[notice.id] !== undefined) return `Coverage notice ${notice.id}: ${display[notice.id]}`;
+  if (display[notice.id] !== undefined) return `Coverage notice ${notice.id}: ${display[notice.id]} ${ADJUSTED_MARK}`;
   const title = publicTitle(notice.title).replace(/[.:]$/, "");
   const summary = withoutTrackerReferences(notice.summary);
   return `Coverage notice ${notice.id}: ${title}.${summary && !title.startsWith(summary.replace(/[.…]+$/, "")) && !summary.startsWith(title) ? ` ${summary}` : ""}`;
@@ -650,6 +688,11 @@ function sampleCoverage(manifest: SampleManifest, capture: SampleCapture): Cover
   });
 }
 
+const adjustedSentence = (manifest: SampleManifest, capture: SampleCapture): string => {
+  const { findings, notices } = adjustedRows(manifest, capture);
+  return `${findings.length + notices.length} row(s) of this sample (${findings.length} finding(s) and ${notices.length} coverage notice(s)) carry adjusted wording, each marked "${ADJUSTED_MARK}": the rule's general description named vectors this app does not have, or the run's own wording claimed more than it established, so the text states only what the app does. Every other row is the pipeline's own text.`;
+};
+
 const provenanceSentence = (capture: SampleCapture, shown: number): string => {
   const withheld = capture.kinds.filter((kind) => kind.withheld !== undefined).length;
   return `Source run: ${capture.producer.command}, on ${capture.producer.capturedAt}, against ${capture.target.path} at ${capture.target.revision}. ` +
@@ -667,7 +710,7 @@ function buildSampleDocument(manifest: SampleManifest, capture: SampleCapture, k
       commit: `${capture.target.path} at ${capture.target.revision.slice(0, 20)}`,
       auditor: p.auditor, confidential: false, overallHealth: p.overallHealth,
       tenantIsolation: p.tenantIsolation, authModel: p.authModel, headline: p.headline,
-      scope: p.scope, methodology: `${p.methodology} ${p.tierNotes.join(" ")} ${provenanceSentence(capture, findings.length)}`, outOfScope: p.outOfScope,
+      scope: p.scope, methodology: `${p.methodology} ${p.tierNotes.join(" ")} ${provenanceSentence(capture, findings.length)} ${adjustedSentence(manifest, capture)}`, outOfScope: p.outOfScope,
     },
     findings,
     coverage: sampleCoverage(manifest, capture),
@@ -805,6 +848,9 @@ export function pdfProblems(text: string, document: FindingsDocument): string[] 
     ...journeyCoverageText(document.journeyCoverage),
   ];
   const problems = required.filter(([what, value]) => !value || !(what === "the sample's name" ? [whole] : haystacks).some((text) => text.includes(compact(value)))).map(([what]) => `the PDF does not carry ${what}`);
+  const marks = (document.findings.filter((f) => f.evidence.endsWith(ADJUSTED_MARK)).length) + (document.coverage ?? []).reduce((n, row) => n + (row.notes ?? []).filter((note) => note.endsWith(ADJUSTED_MARK)).length, 0);
+  const markCount = (value: string) => value.split(compact(ADJUSTED_MARK)).length - 1;
+  if (haystacks.every((value) => markCount(value) < marks)) problems.push(`the PDF carries fewer than the ${marks} adjusted-wording marks of the document`);
   for (const module of AUDIT_MODULES) if (!new RegExp(`${module}(?!\\d)`).test(haystack)) problems.push(`the PDF does not name ${module}`);
   if (/\bconfidential\b/i.test(text)) problems.push("the PDF is marked confidential, and a public sample is not");
   return problems;

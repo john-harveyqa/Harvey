@@ -12,7 +12,7 @@ import { cleanLocation } from "./sample-app-kinds.js";
 import { journeyCoverageNotAssessed } from "./journey-grade-schema.js";
 import { readEntriesSafe } from "./fs-walk.js";
 import {
-  captureSample, classifyRun, filesUnder, isNotice, marksItselfScope, migrationsCreating, pdfProblems, pdfReceipt, readPdfText, representative, ruledSeverity, sampleEvidence, sampleKeyEvidence, sampleOutputs, sampleProblems, withheldLine,
+  ADJUSTED_MARK, adjustedRows, captureSample, classifyRun, filesUnder, isNotice, marksItselfScope, migrationsCreating, pdfProblems, pdfReceipt, readPdfText, representative, ruledSeverity, sampleEvidence, sampleKeyEvidence, sampleOutputs, sampleProblems, withheldLine,
   SAMPLE_FILES, SELECTION_RULE, TITLE_LIMIT, publicTitle, withoutTrackerReferences, type SampleCapture, type SampleManifest, type SamplePdfReceipt,
 } from "./sample-report.js";
 
@@ -532,12 +532,34 @@ describe("capture picks one finding per kind by a rule that does not depend on t
     const prose = (kind: string) => ["title", "evidence", "impact", "fix"].map((field) => (shown(kind) as unknown as Record<string, string>)[field]).join("\n");
     for (const kind of ["M1|semgrep:harvey-nosql-injection", "M1|label:nosql-injection"]) {
       expect(manifest.selection.display[kind], kind).toBeDefined();
-      expect(prose(kind), kind).not.toMatch(/\$where|qs-parsed|ReDoS|hang/);
+      expect(prose(kind), kind).not.toMatch(/\$where|qs-parsed|ReDoS|hang|POST|operator object|req\.body/);
     }
-    expect(prose("M1|semgrep:harvey-nosql-injection")).toContain("req.body.name");
+    expect(prose("M1|semgrep:harvey-nosql-injection")).toContain("$regex pattern");
     expect(prose("M1|label:nosql-injection")).toContain("flat key");
     for (const kind of ["M1|semgrep:harvey-xxe", "M1|semgrep:harvey-xxe-parse"]) expect(prose(kind), kind).not.toMatch(/file read \/ SSRF|via DOCTYPE entities\)|libxmljs/);
     expect(prose("M1|semgrep:harvey-xxe")).toContain("not SSRF");
+  });
+
+  it("marks every row whose wording the manifest adjusts, counts them in the methodology, and refuses a line number that is not the row's own", () => {
+    const adjusted = adjustedRows(manifest, capture);
+    expect(adjusted.findings.length, "the sample adjusts some findings").toBeGreaterThan(0);
+    expect(adjusted.notices, "the M2 upload notice is adjusted").toContain("M2-UPLOAD-COVERAGE");
+    for (const id of adjusted.findings) expect(document.findings.find((f) => f.id === id)!.evidence.endsWith(ADJUSTED_MARK), id).toBe(true);
+    for (const f of document.findings.filter((f) => !adjusted.findings.includes(f.id))) expect(f.evidence.includes(ADJUSTED_MARK), f.id).toBe(false);
+    expect(document.meta.methodology).toContain(`${adjusted.findings.length + adjusted.notices.length} row(s) of this sample (${adjusted.findings.length} finding(s) and ${adjusted.notices.length} coverage notice(s)) carry adjusted wording`);
+    expect(text(SAMPLE_FILES.webModule).split(ADJUSTED_MARK).length - 1 >= adjusted.findings.length + adjusted.notices.length).toBe(true);
+    // A display text that cites a line other than its row's own is refused, at the row's own line it is allowed.
+    const kind = capture.rows.find((r) => manifest.selection.display[r.kind] && /:(\d+)/.test(r.finding.location))!;
+    const own = /:(\d+)/.exec(cleanLocation(kind.finding.location))![1]!;
+    const wrong = clone(manifest);
+    wrong.selection.display[kind.kind] = { ...wrong.selection.display[kind.kind], impact: `Seen at line ${Number(own) + 1}.` };
+    expect(problems(wrong).filter((p) => p.includes("cites line"))).toEqual([`${kind.finding.id}: its adjusted wording cites line ${Number(own) + 1}, not its own location (line ${own})`]);
+    const right = clone(manifest);
+    right.selection.display[kind.kind] = { ...right.selection.display[kind.kind], impact: `Seen at line ${own}.` };
+    expect(problems(right).filter((p) => p.includes("cites line"))).toEqual([]);
+    const notice = clone(manifest);
+    notice.selection.noticeDisplay["M2-UPLOAD-COVERAGE"] = "See app.ts:12.";
+    expect(problems(notice).filter((p) => p.includes("cites line"))).toEqual(["notice M2-UPLOAD-COVERAGE: its adjusted wording cites line 12"]);
   });
 
   it("does not list the storage refusals as upload validation enforced, and refuses a rewording of a notice the capture lacks", () => {
@@ -662,6 +684,8 @@ describe("the committed PDF is the render of the committed document", () => {
     const cuttable = capture.kinds.filter((k) => k.withheld !== undefined && compact(rendered.text).includes(compact(withheldLine(k))));
     expect(cuttable.length).toBeGreaterThan(0);
     for (const heldKind of cuttable) expect(pdfProblems(without(withheldLine(heldKind)), document), heldKind.kind).toEqual([`the PDF does not carry a ${heldKind.module} coverage note`]);
+    // The marks reach the PDF: with them cut out of its text the check says so.
+    expect(pdfProblems(without(ADJUSTED_MARK), document).some((p) => p.includes("adjusted-wording marks"))).toBe(true);
     // A page break inside a note puts the footer and its page number in the middle of it, and the line after the break may open
     // with digits: "10" then "30 seconds" must not read as the page number 1030.
     const broken = clone(document);
