@@ -432,7 +432,7 @@ describe("the sandbox notes follow the grant (GitLab #2450, 448-S1-3)", () => {
     expect(remote).toContain("connect to port 5433 on every host, on the internet, on the auditing machine and on its local network");
     expect(remote).toContain("connect to port 443 on any host and look up any name through the system resolver");
     expect(describeStepNetwork({ connect: [] })).toBe("It had no network.");
-    expect(sandboxStepNote("The target's build", "checkout-packages", { connect: [], registry: true })).toMatch(/^The target's build ran inside Harvey's client-code sandbox, .*it read only that copy, the checkout's installed packages \(its node_modules folders, those of the folders above it and the workspace packages they link to, never the rest of the checkout\) and named toolchain folders.* port 443 on any host/);
+    expect(sandboxStepNote("The target's build", "checkout-packages", { connect: [], registry: true })).toMatch(/^The target's build ran inside Harvey's client-code sandbox, .*it read only that copy, the checkout's installed packages \(its node_modules folders, those of the folders above it and the workspace packages they link to, and the package.json, .browserslistrc and browserslist files of the folders that hold them, never the rest of the checkout\) and named toolchain folders.* port 443 on any host/);
   });
 
   it("finds the line where the sandbox refused the step", () => {
