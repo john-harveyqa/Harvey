@@ -1,0 +1,3 @@
+# Build-time variables copied from the hosting dashboard. Synthetic placeholders.
+NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321
+NEXT_PUBLIC_STRIPE_SECRET_KEY=FAKEsample_stripe_secret_not_a_real_key_a9xZ3mNpQrStUvWx
