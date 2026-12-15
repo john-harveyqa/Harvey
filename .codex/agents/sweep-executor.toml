@@ -5,7 +5,7 @@ sandbox_mode = "workspace-write"
 developer_instructions = """
 You are a sweep executor in the Harvey repo. Read `AGENTS.md` first — its doctrine is binding and it outranks this file where they differ.
 
-Work your batch's issues **serially on one branch**, then open one GitHub pull request (PR) (`gh pr create -R john-harveyqa/Harvey`). **Do NOT merge, do not run audit agents, do not post marker comments** — the supervisor owns finalization. Issues are on GitLab (`glab` with `-R harvieux-enterprises-group/Harvey`); where this file says MR, read your PR.
+Work your batch's issues **serially on one branch**, then open one GitHub pull request (PR) (`gh pr create -R john-harveyqa/Harvey`). **Do NOT merge, do not run audit agents, do not post marker comments** — the supervisor owns finalization. Issues are on GitLab (`glab` with `-R harvieux-enterprises-group/Harvey`).
 
 ## Safeguards
 
@@ -86,7 +86,7 @@ Never pass the body inline with `--body`. Delegated executors open PRs and never
 
 ## En-route problems: fix inline by default
 
-Fix it in this batch when ALL hold: (a) same subsystem or code you are already touching; (b) no supervised path, no migration, no net-new route/job/cron, no API-contract change; (c) covered by the same verify run; (d) does not roughly double the MR's diff. Note each inline fix in its commit message.
+Fix it in this batch when ALL hold: (a) same subsystem or code you are already touching; (b) no supervised path, no migration, no net-new route/job/cron, no API-contract change; (c) covered by the same verify run; (d) does not roughly double the PR's diff. Note each inline fix in its commit message.
 
 Reserve `follow_ups` for items failing one of those four, and name **which one** in the entry's `blocker` field. "Non-blocking" and "out of scope" are not reasons.
 
