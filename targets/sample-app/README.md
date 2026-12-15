@@ -11,13 +11,16 @@ its `next.config.js` inlines whatever service key the caller's environment holds
 - **Never install, build, test or start it by hand in your own shell or with your own environment, and never in place.**
   Binding it to the loopback address does not make a start safe: any web page you visit can send requests to
   `127.0.0.1`, and DNS rebinding lets it read the answers.
-- The only ways it is run are the two below, both on a copy and neither with your environment.
+- The only ways it is run are the two below, neither with your environment. The proof script works on a temporary copy.
+  The stand-up works on a run copy where Harvey's client-code sandbox exists (macOS), and installs and builds in this
+  directory itself where it does not, so start it only on a machine that has the sandbox.
 - All credentials, keys, hosts and e-mail addresses in it are synthetic placeholders; none is live.
 
 Unlike `targets/calibration`, which is a detector answer key and not an app, this one is built to be run through those two
 paths: it installs from a committed lockfile (`package-lock.json`), `next build` succeeds, its migrations apply to a local
-Supabase stack, it has a real test suite under one runner (vitest) and a Stryker config over all its source, and it is
-TypeScript only, so no module has to report a language it cannot read.
+Supabase stack, it has a real test suite under one runner (vitest) and a Stryker config over every source file it lists
+(`mutation-scope.json` gives the reason for each file left out), and it is
+TypeScript and JavaScript only, so no module has to report a language it cannot read.
 
 ## Prove it installs, builds and passes its tests (no server)
 
@@ -25,8 +28,8 @@ TypeScript only, so no module has to report a language it cannot read.
 node tools/sample-app-proof.mjs
 ```
 
-Copies the tracked files into a temporary directory and runs `npm ci --ignore-scripts`, `npm run build` and `npm test`
-there, each with an environment built from nothing (no credential, no inherited variable, a fresh HOME). It starts no
+Copies the tracked files into a temporary directory and runs `npm ci --ignore-scripts`, `npm run build`, a load of every
+built route module (a route whose top level throws fails the proof) and `npm test` there, each with an environment built from nothing (no credential, no inherited variable, a fresh HOME). It starts no
 server and removes the copy afterwards.
 
 ## Boot it and probe it live (the sandboxed stand-up)

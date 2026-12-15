@@ -754,7 +754,7 @@ function lockfileChange(file: FileDiff, base: Pick<TreeReader, "read" | "linked"
 const INSTALLED_DIRECTORIES: ReadonlyMap<string, string> = new Map([
   ["targets/calibration/test-quality", "`npm ci` in src/cli/fixture-drift.ts (`pnpm stryker-fixture-drift`) installs this directory's package-lock.json, running its install scripts"],
   ["src/__fixtures__/journey-run/*", "`npm ci` in src/journey-run.runners.test.ts (`pnpm test:journey-runners`, the GitLab heavy:journey-runners job) installs a copy of this fixture's package.json and package-lock.json, running their install scripts"],
-  ["targets/sample-app", "`npm ci --ignore-scripts` in tools/sample-app-proof.mjs (`node tools/sample-app-proof.mjs`) installs a copy of this directory's package.json and package-lock.json, and the sandboxed stand-up (`dynamic-validate --execute`) installs a run copy of them; `npm run build` and `npm test` then run the manifest's scripts"],
+  ["targets/sample-app", "`npm ci --ignore-scripts` in tools/sample-app-proof.mjs (`node tools/sample-app-proof.mjs`) installs a copy of this directory's package.json and package-lock.json, and the sandboxed stand-up (`dynamic-validate --execute`) installs a run copy of them where the client-code sandbox exists and in this directory itself where it does not; `npm run build` and `npm test` then run the manifest's scripts"],
 ]);
 
 /** The directories Harvey's own tooling installs a lockfile from, with the install (GitLab #2757); `--list` prints them too. */
@@ -772,7 +772,6 @@ export function securityInstalledDirectories(): ReadonlyMap<string, string> {
 // as its global settings file.)
 const COPIED_OUT: ReadonlyMap<string, string> = new Map([
   ["src/__fixtures__/journey-run/*", "src/journey-run.runners.test.ts copies the fixture's package.json and package-lock.json into a cache folder under HOME and installs there, outside the repository"],
-  ["targets/sample-app", "tools/sample-app-proof.mjs copies the tracked files into a temporary directory and installs there, and the stand-up installs a run copy, so nothing is installed in the tracked directory"],
 ]);
 const INSTALLED_IN_PLACE: readonly string[] = [...INSTALLED_DIRECTORIES.keys()].filter((dir) => !COPIED_OUT.has(dir));
 const ancestorsOf = (dir: string): string[] => {

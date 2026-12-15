@@ -4,8 +4,9 @@
 // file reads and code evaluation on purpose, and its next.config.js inlines whatever service key the caller's shell
 // holds, so it is never installed, built or started by hand, and never in place.
 //
-// What this does: copies the tracked files of the app into a fresh temporary directory, then runs three commands there:
-// `npm ci --ignore-scripts` (no install script of any package runs), `npm run build` and `npm test`, each with an
+// What this does: copies the tracked files of the app into a fresh temporary directory, then runs four commands there:
+// `npm ci --ignore-scripts` (no install script of any package runs), `npm run build`, a load of every built route module
+// (tools/sample-app-load-routes.cjs: a route whose top level throws fails the proof) and `npm test`, each with an
 // environment built from nothing: a PATH of absolute entries, a fresh HOME, no credential and no inherited variable. It
 // starts no server. It is not Harvey's client-code sandbox: the build still evaluates the app's own source, which is
 // why nothing of the operator's is in that environment. The sandboxed stand-up (`dynamic-validate --execute`) is the
@@ -37,6 +38,16 @@ export function proofEnvironment(home) {
   };
 }
 
+/** The built module of every route the app tracks: a Pages Router API file and an App Router route handler. */
+export function builtRoutes(files) {
+  return files.flatMap((file) => {
+    const pages = /^(pages\/api\/.+)\.(?:js|jsx|ts|tsx)$/.exec(file);
+    if (pages) return [`.next/server/${pages[1]}.js`];
+    const app = /^(app\/.+\/route)\.(?:js|ts)$/.exec(file);
+    return app ? [`.next/server/${app[1]}.js`] : [];
+  });
+}
+
 /** Runs the proof; returns one { step, ok } per command and stops at the first failure. */
 export function proveSampleApp({ source = SOURCE, log = () => undefined } = {}) {
   const files = trackedSampleFiles(source);
@@ -45,14 +56,16 @@ export function proveSampleApp({ source = SOURCE, log = () => undefined } = {}) 
   const env = proofEnvironment(work);
   const results = [];
   try {
+    const loader = join(work, "sample-app-load-routes.cjs");
+    copyFileSync(join(dirname(fileURLToPath(import.meta.url)), "sample-app-load-routes.cjs"), loader);
     for (const file of files) {
       mkdirSync(dirname(join(app, file)), { recursive: true });
       copyFileSync(join(source, file), join(app, file));
     }
-    const step = (name, args) => {
-      log(`${name}: npm ${args.join(" ")}`);
+    const step = (name, command, args) => {
+      log(`${name}: ${command} ${args.join(" ")}`);
       try {
-        execFileSync("npm", args, { cwd: app, env, stdio: ["ignore", "inherit", "inherit"] });
+        execFileSync(command, args, { cwd: app, env, stdio: ["ignore", "inherit", "inherit"], timeout: 600_000 });
         results.push({ step: name, ok: true });
       } catch {
         results.push({ step: name, ok: false });
@@ -60,7 +73,7 @@ export function proveSampleApp({ source = SOURCE, log = () => undefined } = {}) 
       }
       return true;
     };
-    if (step("install", ["ci", "--ignore-scripts"]) && step("build", ["run", "build"])) step("test", ["test"]);
+    if (step("install", "npm", ["ci", "--ignore-scripts"]) && step("build", "npm", ["run", "build"]) && step("load", process.execPath, [loader, ...builtRoutes(files)])) step("test", "npm", ["test"]);
     return results;
   } finally {
     rmSync(work, { recursive: true, force: true });
@@ -71,7 +84,7 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(p
   try {
     const results = proveSampleApp({ log: (line) => process.stdout.write(`${line}\n`) });
     for (const { step, ok } of results) process.stdout.write(`${step}: ${ok ? "ok" : "FAILED"}\n`);
-    process.exit(results.length === 3 && results.every((r) => r.ok) ? 0 : 1);
+    process.exit(results.length === 4 && results.every((r) => r.ok) ? 0 : 1);
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     process.exit(1);

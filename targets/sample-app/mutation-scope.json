@@ -1,0 +1,14 @@
+{
+ "comment": "Every source file of the app is either matched by the mutate globs of stryker.config.json or listed here with the reason it is not mutated. src/sample-app-mutation-scope.test.ts fails on a source file in neither.",
+ "exclusions": {
+  "next.config.js": "Build configuration, not application code: it only sets Next.js options.",
+  "vitest.config.ts": "Test-runner configuration.",
+  "lib/legacy/index.ts": "A barrel of re-exports: it holds no statement a mutant could change.",
+  "lib/ui/index.ts": "A barrel of re-exports: it holds no statement a mutant could change.",
+  "deploy/ecosystem.config.js": "Process-manager deployment configuration read by an external tool, never imported by the app.",
+  "deploy/server-actions-env.config.js": "Deployment configuration read by an external tool, never imported by the app.",
+  "supabase/functions/send-digest/index.ts": "A Deno edge function: it imports by URL, builds outside Next.js and no Vitest test of this app can load it.",
+  "lib/sbAdmin.ts": "A one-line re-export under another name: it holds no statement a mutant could change.",
+  "lib/supabaseAdmin.ts": "A one-line re-export under another name: it holds no statement a mutant could change."
+ }
+}

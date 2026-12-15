@@ -1,6 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 
-const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_ANON_KEY);
+const supabase = createClient(process.env.SUPABASE_URL ?? "http://127.0.0.1:54321", process.env.SUPABASE_ANON_KEY ?? "anon-key-from-environment");
 
 // PLANTED BUG: a Supabase Storage signed URL minted with a 1-year expiry
 // (31536000 s). A "temporary" link that lives for a year is effectively a public URL — anyone it

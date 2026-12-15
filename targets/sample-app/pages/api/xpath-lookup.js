@@ -1,7 +1,7 @@
 import xpath from "xpath";
 import { DOMParser } from "@xmldom/xmldom";
 
-const DIRECTORY = new DOMParser().parseFromString("<users><user name='ada' role='admin'/></users>");
+const DIRECTORY = new DOMParser().parseFromString("<users><user name='ada' role='admin'/></users>", "text/xml");
 
 // PLANTED BUG: the request's `name` is concatenated into an XPath
 // predicate. `' or '1'='1` rewrites the predicate to match every node, so a lookup meant to return
