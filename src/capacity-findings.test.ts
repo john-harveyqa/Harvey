@@ -428,8 +428,8 @@ describe("capacityTierState", () => {
   it("reads a rejected capacity pass as not-established, even with no fresh pass", () => {
     expect(capacityTierState([], [stale])).toBe("not-established");
   });
-  it("reads no capacity pass anywhere as the decision-point value, and ignores a rejected pass of another name", () => {
-    expect(capacityTierState([], [])).toBe("not-requested");
-    expect(capacityTierState([], [{ ...stale, pass: "lighthouse" }])).toBe("not-requested");
+  it("reads no capacity pass anywhere as a gap (GitLab #2989), and ignores a rejected pass of another name", () => {
+    expect(capacityTierState([], [])).toBe("not-established");
+    expect(capacityTierState([], [{ ...stale, pass: "lighthouse" }])).toBe("not-established");
   });
 });

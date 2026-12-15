@@ -4485,6 +4485,9 @@ describe("ran with notes: the status word and the limits of the method are separ
   const PASS_AT = new Date(NOW_2983 - 24 * 60 * 60 * 1000).toISOString();
   const m7Pass = (pass: string, findings: unknown[]) => ({ module: "M7", target: "/target", pass, generatedAt: PASS_AT, findings });
   const measuredLighthouse = m7Pass("lighthouse", [lighthouseScopeDisclosureFinding()]);
+  // GitLab #2989: a fresh capacity pass that measured, the one input that lets M7 read `ran`.
+  const measuredCapacity = m7Pass("capacity", [{ ...lighthouseScopeDisclosureFinding(), id: "M7CAP-SCOPE-00", title: "Capacity scope" }]);
+  const CAPACITY_MEASURED = "Capacity budgets WERE measured";
   const connectedM7 = (passes: unknown[], advisorsOk = true, over: Partial<RunContext> = {}): RunContext => ctx({
     env: { connected: true, dynamic: false, llm: false },
     supabaseRef: "my-ref",
@@ -4496,12 +4499,20 @@ describe("ran with notes: the status word and the limits of the method are separ
   });
   const m7Row = async (context: RunContext) => (await runAudit(AUDIT_RUNNERS, context)).recorded.find((r) => r.module === "M7");
 
-  it("M7 with the code tier, the DB advisors and a measured Lighthouse pass reads ran, and both sentences travel as notes", async () => {
-    const row = await m7Row(connectedM7([measuredLighthouse]));
+  it("M7 with the code tier, the DB advisors, a measured Lighthouse pass and a fresh measured capacity pass reads ran", async () => {
+    const row = await m7Row(connectedM7([measuredLighthouse, measuredCapacity]));
     expect(row?.status).toBe("ran");
     expect(row?.reason).toBeUndefined();
     expect(row?.notes?.join(" ")).toContain(PROVENANCE);
-    expect(row?.notes?.join(" ")).toContain(CAPACITY);
+    expect(row?.detail).toContain(CAPACITY_MEASURED);
+  });
+
+  // GitLab #2989 (operator ruling 2026-12-15): no capacity pass recorded at all is a gap, never a method note.
+  it("M7 with every other tier run but no capacity pass recorded reads partial, with the capacity sentence as the reason", async () => {
+    const row = await m7Row(connectedM7([measuredLighthouse]));
+    expect(row?.status).toBe("partial");
+    expect(row?.reason).toContain(CAPACITY);
+    expect(row?.notes?.join(" ") ?? "").not.toContain(CAPACITY);
   });
 
   it.each([
@@ -4549,8 +4560,8 @@ describe("ran with notes: the status word and the limits of the method are separ
     expect(row?.notes?.join(" ")).toContain(COMPLETE_SCOPE);
   });
 
-  // Operator question for the supervisor: an operator-supplied allowlist that leaves schemas unselected is read as scoped
-  // on purpose (complete, with the scope as a note).
+  // Operator ruling 2026-12-15 (GitLab#2989): an operator-supplied allowlist that leaves schemas unselected is scoped
+  // on purpose, so the row reads ran with the scope as a note. Kept as built.
   it("M10 live with an operator allowlist that leaves other schemas unselected reads ran", async () => {
     const withUnselected: Verdict = { ...OPERATOR_COMPLETE, schemas: [...OPERATOR_COMPLETE.schemas, { schema: "auth", status: "not-selected", relations: 9, columns: 31 }] };
     expect((await m10Row(liveM10(COMPLETE_SCOPE, (withUnselected))))?.status).toBe("ran");
@@ -4603,7 +4614,7 @@ describe("ran with notes: the status word and the limits of the method are separ
   });
 
   it("the notes reach the assembled report, the SARIF export and the findings validator; no disclosure sentence is lost", async () => {
-    const context = connectedM7([measuredLighthouse]);
+    const context = connectedM7([measuredLighthouse, measuredCapacity]);
     const result = await runAudit(AUDIT_RUNNERS, context);
     const document = assembleEngagementDocument(result.recorded, context.env, result.findings, m5137Meta);
     const m7 = document.coverage?.find((r) => r.module === "M7");
@@ -4616,13 +4627,76 @@ describe("ran with notes: the status word and the limits of the method are separ
       await renderReport(document, { htmlPath });
       const html = readFileSync(htmlPath, "utf8");
       expect(html).toContain(PROVENANCE);
-      expect(html).toContain("Capacity tier not run: it is opt-in");
+      expect(html).toContain(CAPACITY_MEASURED);
       expect(html).toContain("Method note:");
+      expect(html).not.toContain("M7 (partial)");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
     const sarif = JSON.stringify(toSarif(document.findings, { coverage: document.coverage! }, { auditContext: document.auditContext }));
     expect(sarif).toContain(PROVENANCE);
     expect(sarif).toContain("harvey/coverage/method-limits");
+  });
+
+  // GitLab #2989: the gap sentence must reach the rendered deliverable, not only the ledger row.
+  it("an absent capacity pass reaches the rendered report and the SARIF export as a partial M7 row with its reason", async () => {
+    const context = connectedM7([measuredLighthouse]);
+    const result = await runAudit(AUDIT_RUNNERS, context);
+    const document = assembleEngagementDocument(result.recorded, context.env, result.findings, m5137Meta);
+    expect(document.coverage?.find((r) => r.module === "M7")?.status).toBe("partial");
+    const dir = mkdtempSync(join(tmpdir(), "harvey-capacity-gap-"));
+    try {
+      const htmlPath = join(dir, "report.html");
+      await renderReport(document, { htmlPath });
+      const html = readFileSync(htmlPath, "utf8");
+      expect(html).toContain(CAPACITY);
+      expect(html).toContain("M7 (partial)");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    expect(JSON.stringify(toSarif(document.findings, { coverage: document.coverage! }, { auditContext: document.auditContext }))).toContain(CAPACITY);
+  });
+
+  // GitLab #2989 (141-R1-1): the capacity gap is in the reason of EVERY M7 row, as the Lighthouse gap is.
+  describe("with two Supabase projects", () => {
+    const REFS = ["proj-main", "proj-rag"];
+    const staleCapacity = { ...m7Pass("capacity", [{ id: "M7CAP-SCOPE-00" }]), generatedAt: new Date(NOW_2983 - 90 * 24 * 60 * 60 * 1000).toISOString() };
+    const rowsAndHtml = async (passes: unknown[]) => {
+      const context = connectedM7(passes, true, { supabaseRefs: REFS, supabaseRef: undefined });
+      const result = await runAudit(AUDIT_RUNNERS, context);
+      const document = assembleEngagementDocument(result.recorded, context.env, result.findings, m5137Meta);
+      const rows = result.recorded.filter((r) => r.module === "M7");
+      const dir = mkdtempSync(join(tmpdir(), "harvey-capacity-multi-"));
+      try {
+        const htmlPath = join(dir, "report.html");
+        await renderReport(document, { htmlPath });
+        return { rows, html: readFileSync(htmlPath, "utf8") };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+
+    it.each([
+      ["no capacity pass", () => [measuredLighthouse]],
+      ["a stale capacity pass", () => [measuredLighthouse, staleCapacity]],
+    ])("%s: every project's M7 row is partial with the capacity sentence in its reason, and the report's gap list carries it for each", async (_name, passes) => {
+      const { rows, html } = await rowsAndHtml(passes());
+      expect(rows).toHaveLength(2);
+      for (const row of rows) {
+        expect(row.status).toBe("partial");
+        expect(row.reason).toContain(CAPACITY);
+      }
+      // The report's own gap list names each project's row with its reason, so a later row that lost the sentence fails here.
+      for (const ref of REFS) expect(html).toContain(`M7 (${ref}) — partial: ${CAPACITY}`);
+      expect(html).toContain("M7 (partial)");
+    });
+
+    it("a fresh measured capacity pass: every project's M7 row reads ran, and the report has no capacity gap", async () => {
+      const { rows, html } = await rowsAndHtml([measuredLighthouse, measuredCapacity]);
+      expect(rows).toHaveLength(2);
+      for (const row of rows) expect(row.status).toBe("ran");
+      expect(html).not.toContain(CAPACITY);
+      expect(html).not.toContain("M7 (partial)");
+    });
   });
 });
