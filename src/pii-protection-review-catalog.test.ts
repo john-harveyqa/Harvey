@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildDataMap, gatherProtectionFacts } from "../tools/pii-classify.mjs";
-import { loadProtectionCatalog, type ProtectionCatalogOptions } from "./pii-protection-review-catalog.js";
+import { loadProtectionCatalog, parseProtectionScopeVerdict, PROTECTION_SCOPE_VERDICT_PREFIX, protectionScopeComplete, type ProtectionCatalogOptions } from "./pii-protection-review-catalog.js";
 import { piiProtectionFindings } from "./pii-protection-review.js";
 
 const fixture = new URL("./scan/__fixtures__/m10-protection/schema.sql", import.meta.url);
@@ -112,5 +112,33 @@ describe("M10 multi-schema catalog and protection evidence (#2134)", () => {
     expect(findings(result).some((f) => f.location === "private.encrypted_patient.ssn")).toBe(true);
     writeFileSync(join(root, "encrypt.mjs"), "// Changed source, retaining the referenced line.\nexport const encryptPatient = value => value;\n");
     expect((await loadProtectionCatalog(replay(), { ...options, sourceRoot: root, boundaryManifest: manifest })).detail).toContain("did not match file bytes");
+  });
+});
+
+// GitLab #2983: the scope verdict travels as data, so the coverage ledger never reads a phrase to decide whether
+// the live tier examined the whole authorized population.
+describe("M10 scope verdict (#2983)", () => {
+  const verdictOf = async (change: ((qs: RecordedQuery[]) => void) | undefined, over: Partial<ProtectionCatalogOptions>) =>
+    (await loadProtectionCatalog(replay(change), { ...options, ...over })).verdict;
+  const scenarios: [string, ((qs: RecordedQuery[]) => void) | undefined, Partial<ProtectionCatalogOptions>, boolean][] = [
+    ["operator allowlist covering the product schemas, one schema left unselected", undefined, { allowlistSource: "operator" }, true],
+    ["default allowlist (no source named) with a schema left unselected", undefined, {}, false],
+    ["default allowlist of public only", undefined, { schemas: ["public"], allowlistSource: "default" }, false],
+    ["operator allowlist of public only", undefined, { schemas: ["public"], allowlistSource: "operator" }, true],
+    ["a column inventory that failed", (qs) => { qs.find((q) => q.tag === "harvey-m10-columns-v1" && q.parameters[0] === "private")!.tag = "unavailable"; }, { allowlistSource: "operator" }, false],
+    ["a column count that does not match the census", (qs) => { qs.find((q) => q.tag === "harvey-m10-columns-v1" && q.parameters[0] === "private")!.rows.pop(); }, { allowlistSource: "operator" }, false],
+    ["a schema census that failed", (qs) => { qs.find((q) => q.tag === "harvey-m10-schemas-v1")!.tag = "unavailable"; }, { allowlistSource: "operator" }, false],
+    ["effective authorization that failed", (qs) => { qs.find((q) => q.tag === "harvey-effective-authorization-v1")!.rows = []; }, { allowlistSource: "operator" }, false],
+    ["an encryption-label query that failed", (qs) => { qs.find((q) => q.tag === "harvey-m10-encryption-config-v1")!.tag = "unavailable"; }, { allowlistSource: "operator" }, false],
+  ];
+  it.each(scenarios)("%s", async (_name, change, over, complete) => {
+    const verdict = await verdictOf(change, over);
+    expect(protectionScopeComplete(verdict)).toBe(complete);
+    expect(parseProtectionScopeVerdict(`noise\n${PROTECTION_SCOPE_VERDICT_PREFIX}${JSON.stringify(verdict)}\n`)).toEqual(verdict);
+  });
+  it("reads an absent or malformed verdict as not complete", () => {
+    expect(protectionScopeComplete(undefined)).toBe(false);
+    expect(parseProtectionScopeVerdict("no verdict line here")).toBeUndefined();
+    expect(parseProtectionScopeVerdict(`${PROTECTION_SCOPE_VERDICT_PREFIX}[]`)).toBeUndefined();
   });
 });

@@ -19,6 +19,7 @@ import { type Examined, type ModuleRunner, type NotAssessed, type ProbeReport, t
 import { briefFreshnessBanner } from "./brief-freshness.js";
 import { renderClientText, reportFrame } from "./client-path-text.js";
 import { CAPACITY_PASS, capacityTierNote, capacityTierState } from "./capacity-findings.js";
+import { parseProtectionScopeVerdict, protectionScopeComplete } from "./pii-protection-review-catalog.js";
 import { type DataClassMap, isDataClassMap } from "./data-class-escalation.js";
 import type {
   ProducerFindingFamily,
@@ -2340,11 +2341,11 @@ const m10Schema = async (ctx: RunContext, appPath: string, instanceName?: string
 const M10_LIVE_METHOD_LIMITS =
   "Live classification and supported direct column authorization were assessed; protection remains partial (caller-dependent policies, views/RPCs, encryption behavior, storage/backups and key management require evidence). See M10-PROT-00.";
 
-// The scope the live tier recorded (the M10-PROT-00 evidence, or pii-classify's `M10 scope:` line) names an
-// unexamined population or an unavailable query in the shapes below, all from src/pii-protection-review.ts and
-// src/pii-protection-review-catalog.ts. Absent scope, or any of them, is not a complete live examination.
+// Second veto only: shapes of the scope text that name a population or query the live tier did not examine.
 const M10_SCOPE_GAP = /not assessed on this run|query failed or returned an unsupported shape|: unavailable, relations=|API schema configuration unassessed/;
-const m10LiveScopeComplete = (scopeEvidence: string | undefined): boolean => scopeEvidence !== undefined && !M10_SCOPE_GAP.test(scopeEvidence);
+// The structured verdict pii-classify prints decides; the phrase list stays as a second veto, never as the proof.
+const m10LiveScopeComplete = (scopeEvidence: string | undefined, output: string): boolean =>
+  scopeEvidence !== undefined && !M10_SCOPE_GAP.test(scopeEvidence) && protectionScopeComplete(parseProtectionScopeVerdict(output));
 
 // The env-bound live tier: with no per-DB URL threaded, pii-classify reads SUPABASE_DB_URL from the
 // inherited env, so it reaches exactly the one project the operator pointed it at. `dbUrl` (#520)
@@ -2370,7 +2371,7 @@ const m10Live = async (ctx: RunContext, instanceName?: string, dbUrl?: string): 
   // the limit of the method, a note. What stays a reason, and keeps the row partial: a catalog assessment that
   // failed, findings that were not collected, and a catalog scope that is missing or records an unavailable
   // query (a population the live tier could not examine).
-  const scopeComplete = m10LiveScopeComplete(scopeEvidence);
+  const scopeComplete = m10LiveScopeComplete(scopeEvidence, output);
   const gaps = [
     ...(ok ? [] : [`Catalog assessment ${failurePhrase(receipt)}; partial results retained.`]),
     ...(outPath ? [] : [M10_NOT_COLLECTED]),

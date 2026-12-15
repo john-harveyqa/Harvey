@@ -18,7 +18,54 @@ interface SchemaInventory {
   columns: number | null;
   reason: string;
 }
+/**
+ * GitLab #2983: the scope the live tier examined, as data, so the coverage ledger reads a verdict and not a
+ * phrase. `allowlistSource` is "operator" only when the operator named the product schemas; every other run
+ * (no allowlist) is "default". `failedQueries` counts catalog reads that failed or returned an unsupported
+ * shape; `apiConfigurationKnown` is false when no exposed-schema list could be read.
+ */
+export interface ProtectionScopeVerdict {
+  schemaVersion: 1;
+  allowlistSource: "default" | "operator";
+  schemas: { schema: string; status: SchemaInventory["status"]; relations: number | null; columns: number | null }[];
+  failedQueries: number;
+  apiConfigurationKnown: boolean;
+}
+export const PROTECTION_SCOPE_VERDICT_PREFIX = "M10 scope-verdict: ";
+
+/** The verdict from pii-classify's stdout, or undefined when the line is absent or is not a well-formed verdict. */
+export function parseProtectionScopeVerdict(output: string): ProtectionScopeVerdict | undefined {
+  const line = output.split("\n").find((candidate) => candidate.startsWith(PROTECTION_SCOPE_VERDICT_PREFIX));
+  if (line === undefined) return undefined;
+  try {
+    const value: unknown = JSON.parse(line.slice(PROTECTION_SCOPE_VERDICT_PREFIX.length));
+    if (typeof value !== "object" || value === null) return undefined;
+    const v = value as Record<string, unknown>;
+    const nullableCount = (n: unknown): boolean => n === null || (typeof n === "number" && Number.isSafeInteger(n) && n >= 0);
+    const ok = v.schemaVersion === 1 && (v.allowlistSource === "default" || v.allowlistSource === "operator") && typeof v.apiConfigurationKnown === "boolean"
+      && typeof v.failedQueries === "number" && Number.isSafeInteger(v.failedQueries) && v.failedQueries >= 0
+      && Array.isArray(v.schemas) && v.schemas.length > 0
+      && v.schemas.every((row: unknown) => typeof row === "object" && row !== null && typeof (row as Record<string, unknown>).schema === "string"
+        && ["examined", "not-selected", "unavailable"].includes((row as Record<string, unknown>).status as string) && nullableCount((row as Record<string, unknown>).relations) && nullableCount((row as Record<string, unknown>).columns));
+    return ok ? (v as unknown as ProtectionScopeVerdict) : undefined;
+  } catch { return undefined; }
+}
+
+/**
+ * True only when the verdict shows the whole authorized population was examined: no failed read, a known API
+ * configuration, no unavailable schema, every selected schema examined, and, for a DEFAULT allowlist, no column
+ * left unexamined (an unknown column count is unexamined). An operator-supplied allowlist scoped the population
+ * on purpose, so its unselected schemas do not make the row partial. An absent verdict is not complete.
+ */
+export function protectionScopeComplete(verdict: ProtectionScopeVerdict | undefined): boolean {
+  if (!verdict || verdict.failedQueries > 0 || !verdict.apiConfigurationKnown) return false;
+  if (verdict.schemas.some((row) => row.status === "unavailable")) return false;
+  if (!verdict.schemas.some((row) => row.status === "examined")) return false;
+  return verdict.allowlistSource === "operator" || verdict.schemas.every((row) => row.status === "examined" || row.columns === 0);
+}
+
 interface ProtectionCatalog {
+  verdict: ProtectionScopeVerdict;
   columns: InventoryColumn[];
   schemas: SchemaInventory[];
   facts: ExposureFacts;
@@ -29,6 +76,8 @@ type Query = (sql: string, parameters?: string[]) => Promise<Record<string, unkn
 export interface ProtectionCatalogOptions {
   schemas: string[];
   schemaSource: string;
+  /** "operator" only when the operator named the schemas; anything else is read as the default allowlist. */
+  allowlistSource?: "default" | "operator";
   exposedSchemas?: string[];
   sourceRoot?: string;
   boundaryManifest?: string;
@@ -112,12 +161,14 @@ export async function loadProtectionCatalog(query: Query, options: ProtectionCat
   const selected = [...new Set(options.schemas.map((s) => s.trim()).filter(Boolean))];
   if (!selected.length) throw new Error("M10 requires at least one authorized product schema");
   const limitations: string[] = [];
+  let failedQueries = 0;
+  const failed = (label: string): string => { failedQueries += 1; return failure(label); };
   const schemas: SchemaInventory[] = [];
   let catalog: Record<string, unknown>[] | undefined;
   try {
     catalog = await query(SCHEMAS);
     if (!Array.isArray(catalog) || catalog.some((r) => typeof r.schema !== "string" || !count(r.relations) || !count(r.columns)) || new Set(catalog.map((r) => r.schema)).size !== catalog.length) throw new Error("invalid schema catalog");
-  } catch { catalog = undefined; limitations.push(failure("pg_namespace/pg_class/pg_attribute schema census")); }
+  } catch { catalog = undefined; limitations.push(failed("pg_namespace/pg_class/pg_attribute schema census")); }
   const columns: InventoryColumn[] = [];
   for (const schema of selected) {
     const observed = catalog?.find((r) => r.schema === schema);
@@ -131,7 +182,7 @@ export async function loadProtectionCatalog(query: Query, options: ProtectionCat
       columns.push(...rows);
       schemas.push({ schema, status: "examined", relations: observed ? observed.relations as number : new Set(rows.map((r) => r.table_name)).size, columns: rows.length, reason: "Catalog names/types examined; no relation rows queried." });
     } catch {
-      schemas.push({ schema, status: "unavailable", relations: observed ? observed.relations as number : null, columns: observed ? observed.columns as number : null, reason: failure(`Column inventory for ${schema}`) });
+      schemas.push({ schema, status: "unavailable", relations: observed ? observed.relations as number : null, columns: observed ? observed.columns as number : null, reason: failed(`Column inventory for ${schema}`) });
     }
   }
   for (const row of catalog ?? []) {
@@ -149,7 +200,7 @@ export async function loadProtectionCatalog(query: Query, options: ProtectionCat
     } catch { limitations.push("API schema configuration unassessed: no explicit list or readable pgrst.db_schemas setting. Falsifier: supply the deployed API schema list and its provenance. Next step: provide --exposed-schemas or PII_EXPOSED_SCHEMAS from deployment configuration."); }
   }
   const authorization = await loadEffectiveAuthorization((text) => query(text), exposed);
-  if (!authorization.tables.length) limitations.push(failure("Effective column authorization"));
+  if (!authorization.tables.length) limitations.push(failed("Effective column authorization"));
   const selectedTables = authorization.tables.filter((t) => selected.includes(t.schema));
   const conditional = selectedTables.flatMap((t) => t.columns).filter((c) => c.principals.some((p) => p.read === "conditional")).length;
   if (conditional) limitations.push(`${conditional} table column(s) have conditional row policies: row predicates/caller context unassessed. Falsifier: paired allowed/denied synthetic role/context queries. Next step: review policy predicates with the application authorization owner.`);
@@ -161,7 +212,7 @@ export async function loadProtectionCatalog(query: Query, options: ProtectionCat
     if (!rows.every((r) => ["schema", "relation", "column", "provider"].every((key) => typeof r[key] === "string") && typeof r.encryption_configured === "boolean")) throw new Error("unsupported labels");
     const observed = rows.filter((r) => selected.includes(r.schema as string) && r.encryption_configured);
     encryption = `pg_seclabel pgsodium encryption configuration observed for ${observed.length} selected column(s)${observed.length ? `: ${observed.map((r) => `${r.schema}.${r.relation}.${r.column}`).join(", ")}` : ""}. Labels are configuration evidence, not proof of write coverage or safe decrypted views; absence does not establish plaintext.`;
-  } catch { encryption = failure("pg_seclabel encryption configuration"); }
+  } catch { encryption = failed("pg_seclabel encryption configuration"); }
   limitations.push("Storage/backups and key management unassessed by database catalogs. Falsifier: scoped non-secret infrastructure/control attestations with synthetic restore and key-access evidence. Next step: obtain those attestations from the infrastructure owner.");
   limitations.push(reviewSourceEncryptionBoundaries(options));
   const examined = schemas.filter((s) => s.status === "examined");
@@ -177,6 +228,11 @@ export async function loadProtectionCatalog(query: Query, options: ProtectionCat
     ...limitations,
   ].join(" ");
   return {
+    verdict: {
+      schemaVersion: 1, allowlistSource: options.allowlistSource === "operator" ? "operator" : "default",
+      schemas: schemas.map((s) => ({ schema: s.schema, status: s.status, relations: s.relations, columns: s.columns })),
+      failedQueries, apiConfigurationKnown: exposed !== undefined,
+    },
     columns, schemas, limitations, detail,
     facts: {
       exposedSchemas: exposed ?? [], autoExposedTables: [], apiConfigurationKnown: exposed !== undefined,

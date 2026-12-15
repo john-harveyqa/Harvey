@@ -55,7 +55,7 @@ import { readEntriesSafe, readFileInside, RefusedTargetFileError, statSafe, Walk
 import { encodedTargetPath } from "../src/scan/target-path-identity.js";
 import { parseClassifiableColumns } from "../src/migration-sql-parse.js";
 import { piiProtectionFindings, piiProtectionScope } from "../src/pii-protection-review.js";
-import { loadProtectionCatalog, reviewSourceEncryptionBoundaries } from "../src/pii-protection-review-catalog.js";
+import { loadProtectionCatalog, PROTECTION_SCOPE_VERDICT_PREFIX, reviewSourceEncryptionBoundaries } from "../src/pii-protection-review-catalog.js";
 import { parsePrismaSchema } from "../src/prisma-schema-parse.js";
 import { environmentCredentialValues, redactSecrets } from "../src/secret-redact.js";
 
@@ -1098,6 +1098,7 @@ function protectionReview(dataMap, protection, tier) {
   );
   const findings = piiProtectionFindings(columns, protection.facts);
   console.log(`\nM10 scope: ${protection.detail}`);
+  console.log(`${PROTECTION_SCOPE_VERDICT_PREFIX}${JSON.stringify(protection.verdict)}`);
   console.log("M10 limitations: protection remains a scoped review; encryption behavior, caller-dependent policies, views/RPCs, storage/backups and key management require separate evidence.");
   console.log(`PII protection review: ${columns.length} classified column(s), ${findings.length} access/protection question(s).`);
   return [piiProtectionScope({ assessed: true, detail: protection.detail, columnsChecked: columns.length, unprotected: findings.length }), ...findings];
@@ -1131,6 +1132,7 @@ async function inventory() {
     const protection = await gatherProtectionFacts(sql, {
       schemas: (selected ?? "public").split(","),
       schemaSource: selected ? "operator-configured authorized allowlist" : "explicit default public; other schemas unassessed",
+      allowlistSource: selected ? "operator" : "default",
       ...(exposed !== undefined && exposed !== null ? { exposedSchemas: exposed.split(",") } : {}),
       sourceRoot: flagPath("--source-root") ?? undefined,
       boundaryManifest: flagPath("--encryption-boundaries") ?? undefined,

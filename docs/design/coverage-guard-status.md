@@ -17,11 +17,15 @@ of its method travel as `notes` (`Examined.notes`, `ModuleCoverage.notes`, `Cove
 the SARIF export, the console ledger and the sample page render beside the row. `reason` keeps its meaning: it
 is what makes a row `partial`, and it is required for any row that is not `ran`. Scope of the ruling: M7's
 provenance sentence (with a measured Lighthouse pass and the DB advisors), M7's capacity note when no capacity
-pass was recorded (the tier is opt-in under an engagement contract, so its absence is a limit of the method;
-a requested capacity pass that measured nothing stays a reason), and M10's live-tier method limits (a failed
-catalog assessment, findings that were not collected and a catalog scope that records an unavailable query or
-no scope at all stay reasons). M10's schema tier ("schema tier only") stays `partial`, as do M5's unsupported
-languages and M8's bounded mutation scope, because a tier did not execute or a population was not examined.
+pass is recorded (the tier is opt-in under an engagement contract, so its absence is a limit of the method;
+`ABSENT_CAPACITY_PASS_READS_AS` in `src/capacity-findings.ts` is the one value that decides it, and it awaits the
+operator's ruling; a capacity pass that was requested and measured nothing, or was recorded and rejected, stays a
+reason), and M10's live-tier method limits. The M10 live row reads `ran` only from a structured scope verdict that
+`tools/pii-classify.mjs` prints (`M10 scope-verdict:`, read by `protectionScopeComplete`): no failed catalog read,
+a known API configuration, no unavailable schema, and, unless the operator named the schemas, no unexamined column.
+A missing or unreadable verdict, a failed assessment and findings that were not collected stay reasons. M10's schema
+tier ("schema tier only") stays `partial`, as do M5's unsupported languages and M8's bounded mutation scope, because
+a tier did not execute or a population was not examined. A recorded but rejected M7 pass is itself a reason.
 Tests: `ran with notes` in `src/audit-runner.test.ts`.
 
 **2026-07-26 (#1064, invariants 4+5) — the guard proved a module was ACCOUNTED FOR, never that its
