@@ -3,13 +3,13 @@
   "report": {
     "client": "Tideboard sample app (sample)",
     "date": "2026-12-15",
-    "commit": "targets/sample-app at content:415df05ae428"
+    "commit": "targets/sample-app at content:504569c2eac0"
   },
   "figures": [
     {
       "key": "total",
       "label": "Rows the full report accounts for",
-      "count": 371,
+      "count": 377,
       "counts": "findings",
       "ids": [
         "SB-AUTHZ-public-audit_logs",
@@ -98,6 +98,10 @@
         "F-04-10",
         "F-02-32",
         "F-01-27",
+        "SEM-194",
+        "SEM-195",
+        "SEM-196",
+        "SEM-197",
         "SEM-13",
         "SEM-14",
         "SEM-16",
@@ -216,6 +220,7 @@
         "SEM-187",
         "SEM-188",
         "SEM-190",
+        "SEM-189",
         "SEM-191",
         "SEM-192",
         "SCHEMA-dropped-column-read-quotes-legacy_grade-lib-quotes-list-quotes-ts",
@@ -236,6 +241,7 @@
         "SEC-EMITTER-ERR-lib-jobs-job-events-ts-337",
         "SEC-PG-RESJSON-pages-api-my-balance-ts-498",
         "RETRY-no-idempotency-key-inngest-functions-charge-booking-ts-456",
+        "CI-GHA-WRITE-ALL-preview.yml",
         "AUTH-host-header-url-lib-reset-link-ts",
         "RETRY-dedup-before-dispatch-lib-billing-webhook-events-ts-404",
         "AUTH-inmemory-rate-limit-lib-rate-limit-ts",
@@ -388,7 +394,7 @@
     {
       "key": "actionable",
       "label": "Findings to act on (confirmed defects and current health findings)",
-      "count": 272,
+      "count": 274,
       "counts": "findings",
       "ids": [
         "SB-ADV-auth_rls_init_plan_public_invoices_invoices_select_authenticated",
@@ -512,6 +518,7 @@
         "SEM-187",
         "SEM-188",
         "SEM-190",
+        "SEM-189",
         "SEM-191",
         "SEM-192",
         "SCHEMA-dropped-column-read-quotes-legacy_grade-lib-quotes-list-quotes-ts",
@@ -530,6 +537,7 @@
         "SEC-EMITTER-ERR-lib-jobs-job-events-ts-337",
         "SEC-PG-RESJSON-pages-api-my-balance-ts-498",
         "RETRY-no-idempotency-key-inngest-functions-charge-booking-ts-456",
+        "CI-GHA-WRITE-ALL-preview.yml",
         "AUTH-host-header-url-lib-reset-link-ts",
         "RETRY-dedup-before-dispatch-lib-billing-webhook-events-ts-404",
         "AUTH-inmemory-rate-limit-lib-rate-limit-ts",
@@ -699,7 +707,7 @@
     {
       "key": "severity:High",
       "label": "Findings to act on rated High",
-      "count": 85,
+      "count": 87,
       "counts": "findings",
       "ids": [
         "SEM-13",
@@ -748,6 +756,7 @@
         "SEM-187",
         "SEM-188",
         "SEM-190",
+        "SEM-189",
         "SEM-192",
         "SCHEMA-dropped-column-read-quotes-legacy_grade-lib-quotes-list-quotes-ts",
         "AUTH-client-priv-header-pages-api-promote-js",
@@ -756,6 +765,7 @@
         "AUTH-client-payment-amount-pages-api-checkout-ts",
         "SEC-EMITTER-ERR-lib-jobs-job-events-ts-337",
         "SEC-PG-RESJSON-pages-api-my-balance-ts-498",
+        "CI-GHA-WRITE-ALL-preview.yml",
         "AUTH-host-header-url-lib-reset-link-ts",
         "AUTH-webhook-no-sig-pages-api-webhooks-inbound-ts",
         "M9-13",
@@ -996,7 +1006,7 @@
     {
       "key": "population:confirmed",
       "label": "Confirmed defects",
-      "count": 253,
+      "count": 255,
       "counts": "findings",
       "ids": [
         "SEM-13",
@@ -1117,6 +1127,7 @@
         "SEM-187",
         "SEM-188",
         "SEM-190",
+        "SEM-189",
         "SEM-191",
         "SEM-192",
         "SCHEMA-dropped-column-read-quotes-legacy_grade-lib-quotes-list-quotes-ts",
@@ -1135,6 +1146,7 @@
         "SEC-EMITTER-ERR-lib-jobs-job-events-ts-337",
         "SEC-PG-RESJSON-pages-api-my-balance-ts-498",
         "RETRY-no-idempotency-key-inngest-functions-charge-booking-ts-456",
+        "CI-GHA-WRITE-ALL-preview.yml",
         "AUTH-host-header-url-lib-reset-link-ts",
         "RETRY-dedup-before-dispatch-lib-billing-webhook-events-ts-404",
         "AUTH-inmemory-rate-limit-lib-rate-limit-ts",
@@ -1284,7 +1296,7 @@
     {
       "key": "population:pending-review",
       "label": "Pending review",
-      "count": 92,
+      "count": 96,
       "counts": "findings",
       "ids": [
         "SB-AUTHZ-public-audit_logs",
@@ -1370,6 +1382,10 @@
         "F-04-10",
         "F-02-32",
         "F-01-27",
+        "SEM-194",
+        "SEM-195",
+        "SEM-196",
+        "SEM-197",
         "SB-EXT-pg_net",
         "SB-DEFAULT-ACL-graphql-anon-function-supabase_admin",
         "SB-API-SCHEMA-internal_ops",
@@ -1407,7 +1423,7 @@
     {
       "key": "module:M1",
       "label": "M1 rows in the full report",
-      "count": 282,
+      "count": 288,
       "counts": "findings",
       "ids": [
         "SB-AUTHZ-public-audit_logs",
@@ -1496,6 +1512,10 @@
         "F-04-10",
         "F-02-32",
         "F-01-27",
+        "SEM-194",
+        "SEM-195",
+        "SEM-196",
+        "SEM-197",
         "SEM-13",
         "SEM-14",
         "SEM-16",
@@ -1614,6 +1634,7 @@
         "SEM-187",
         "SEM-188",
         "SEM-190",
+        "SEM-189",
         "SEM-191",
         "SEM-192",
         "SCHEMA-dropped-column-read-quotes-legacy_grade-lib-quotes-list-quotes-ts",
@@ -1634,6 +1655,7 @@
         "SEC-EMITTER-ERR-lib-jobs-job-events-ts-337",
         "SEC-PG-RESJSON-pages-api-my-balance-ts-498",
         "RETRY-no-idempotency-key-inngest-functions-charge-booking-ts-456",
+        "CI-GHA-WRITE-ALL-preview.yml",
         "AUTH-host-header-url-lib-reset-link-ts",
         "RETRY-dedup-before-dispatch-lib-billing-webhook-events-ts-404",
         "AUTH-inmemory-rate-limit-lib-rate-limit-ts",
@@ -1697,7 +1719,7 @@
     {
       "key": "module:M1:more",
       "label": "M1 rows in the full report, beyond the 3 named",
-      "count": 279,
+      "count": 285,
       "counts": "findings",
       "ids": [
         "SEM-60",
@@ -1764,6 +1786,7 @@
         "SEM-187",
         "SEM-188",
         "SEM-190",
+        "SEM-189",
         "SEM-192",
         "SCHEMA-dropped-column-read-quotes-legacy_grade-lib-quotes-list-quotes-ts",
         "AUTH-client-priv-header-pages-api-promote-js",
@@ -1772,6 +1795,7 @@
         "AUTH-client-payment-amount-pages-api-checkout-ts",
         "SEC-EMITTER-ERR-lib-jobs-job-events-ts-337",
         "SEC-PG-RESJSON-pages-api-my-balance-ts-498",
+        "CI-GHA-WRITE-ALL-preview.yml",
         "AUTH-host-header-url-lib-reset-link-ts",
         "AUTH-webhook-no-sig-pages-api-webhooks-inbound-ts",
         "M9-13",
@@ -1922,6 +1946,9 @@
         "F-02-04",
         "F-02-24",
         "F-01-27",
+        "SEM-194",
+        "SEM-196",
+        "SEM-197",
         "F-02-27",
         "SB-ADV-function_search_path_mutable_public_get_ticket_by_email_2fbf3c08833f55cd39dd3a8b22cab5ad",
         "F-05-14",
@@ -1945,6 +1972,7 @@
         "SEM-193",
         "F-04-10",
         "F-02-32",
+        "SEM-195",
         "SB-API-SCHEMA-internal_ops",
         "SB-GRAPHQL-INTROSPECTION",
         "F-04-20",
@@ -1984,7 +2012,7 @@
     {
       "key": "module:M1:confirmed",
       "label": "M1 Confirmed defects",
-      "count": 190,
+      "count": 192,
       "counts": "findings",
       "ids": [
         "SEM-13",
@@ -2105,6 +2133,7 @@
         "SEM-187",
         "SEM-188",
         "SEM-190",
+        "SEM-189",
         "SEM-191",
         "SEM-192",
         "SCHEMA-dropped-column-read-quotes-legacy_grade-lib-quotes-list-quotes-ts",
@@ -2123,6 +2152,7 @@
         "SEC-EMITTER-ERR-lib-jobs-job-events-ts-337",
         "SEC-PG-RESJSON-pages-api-my-balance-ts-498",
         "RETRY-no-idempotency-key-inngest-functions-charge-booking-ts-456",
+        "CI-GHA-WRITE-ALL-preview.yml",
         "AUTH-host-header-url-lib-reset-link-ts",
         "RETRY-dedup-before-dispatch-lib-billing-webhook-events-ts-404",
         "AUTH-inmemory-rate-limit-lib-rate-limit-ts",
@@ -2211,7 +2241,7 @@
     {
       "key": "module:M1:confirmed:High",
       "label": "M1 Confirmed defects rated High",
-      "count": 77,
+      "count": 79,
       "counts": "findings",
       "ids": [
         "SEM-13",
@@ -2260,6 +2290,7 @@
         "SEM-187",
         "SEM-188",
         "SEM-190",
+        "SEM-189",
         "SEM-192",
         "SCHEMA-dropped-column-read-quotes-legacy_grade-lib-quotes-list-quotes-ts",
         "AUTH-client-priv-header-pages-api-promote-js",
@@ -2268,6 +2299,7 @@
         "AUTH-client-payment-amount-pages-api-checkout-ts",
         "SEC-EMITTER-ERR-lib-jobs-job-events-ts-337",
         "SEC-PG-RESJSON-pages-api-my-balance-ts-498",
+        "CI-GHA-WRITE-ALL-preview.yml",
         "AUTH-host-header-url-lib-reset-link-ts",
         "AUTH-webhook-no-sig-pages-api-webhooks-inbound-ts",
         "M9-13",
@@ -2450,7 +2482,7 @@
     {
       "key": "module:M1:pending-review",
       "label": "M1 Pending review",
-      "count": 89,
+      "count": 93,
       "counts": "findings",
       "ids": [
         "SB-AUTHZ-public-audit_logs",
@@ -2536,6 +2568,10 @@
         "F-04-10",
         "F-02-32",
         "F-01-27",
+        "SEM-194",
+        "SEM-195",
+        "SEM-196",
+        "SEM-197",
         "SB-EXT-pg_net",
         "SB-DEFAULT-ACL-graphql-anon-function-supabase_admin",
         "SB-API-SCHEMA-internal_ops",
@@ -3313,7 +3349,7 @@
     {
       "key": "modules:fully",
       "label": "Modules: fully examined",
-      "count": 7,
+      "count": 8,
       "counts": "modules",
       "ids": [
         "M1",
@@ -3322,18 +3358,18 @@
         "M5",
         "M6",
         "M8",
-        "M9"
+        "M9",
+        "M10"
       ]
     },
     {
       "key": "modules:partly",
       "label": "Modules: partly examined",
-      "count": 3,
+      "count": 2,
       "counts": "modules",
       "ids": [
         "M2",
-        "M7",
-        "M10"
+        "M7"
       ]
     },
     {

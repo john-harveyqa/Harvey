@@ -49,6 +49,12 @@
     "M1|tax:pg_cron job runs as a superuser role"
    ],
    "reason": "Read from the live database's catalogs (grants, default privileges, publications, cron jobs), not from migration text. [MEASURED: the calibration corpus rows for the connected Supabase checks are marked expectedTier connected, src/scan/calibration/*.entries.ts]"
+  },
+  {
+   "match": [
+    "M6|tax:M6 — Indicator:*"
+   ],
+   "reason": "M6's free indicator rows are written only by a source-tier run. When the paid reviewer layer runs (--llm), its verdict row replaces them: a full-tier run of this app produced one M6 verdict row and none of the indicators. [MEASURED: a full-tier run of this app, 2026-12-15, produced `M6|label:M6 — Verdict: hand-rolled reinvention` and no `M6 — Indicator` row; the source-tier run of the same app produced them]"
   }
  ],
  "plantedNotProduced": [
@@ -355,6 +361,12 @@
     "M6 — Verdict: hand-rolled reinvention"
    ],
    "reason": "The row written from the two-reviewer M6 verdict (src/m6-agreement.ts), a paid-tier finding that no source-tier run produces. [MEASURED: src/m6-agreement.ts writes the label; a full-tier run of this app produced it]"
+  },
+  {
+   "match": [
+    "yaml.github-actions.security.*"
+   ],
+   "reason": "Rules of Semgrep's registry GitHub Actions pack, run on the workflow file this app plants under `.github/workflows/preview.yml`; they are registry rules, not Harvey registry kinds. [MEASURED: a full-tier run of this app produced mutable-action-tag, pull-request-target-code-checkout, run-shell-injection and curl-pipe-shell rows at that file]"
   }
  ]
 }

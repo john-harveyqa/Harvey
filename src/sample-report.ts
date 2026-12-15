@@ -637,7 +637,10 @@ function journeyCoverageText(record: JourneyCoverageV1 | undefined): [string, st
 /** Why a PDF is not the render of this document. Text is compared with whitespace removed: a PDF wraps lines. */
 export function pdfProblems(text: string, document: FindingsDocument): string[] {
   const compact = (value: string) => value.normalize("NFKC").replace(/\s+/g, "");
-  const haystack = compact(text);
+  const whole = compact(text);
+  // The running footer (the sample's name and a page number) lands inside a table cell that runs over a page break.
+  const footer = new RegExp(`${compact(document.meta.client).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\d+`, "g");
+  const haystack = whole.replace(footer, "");
   const required: [string, string][] = [
     ["the sample's name", document.meta.client],
     ["the synthetic-source notice", document.legalTerms?.text.split("\n")[0] ?? ""],
@@ -646,7 +649,7 @@ export function pdfProblems(text: string, document: FindingsDocument): string[] 
     ...(document.coverage ?? []).flatMap((row): [string, string][] => [...(row.reason ? [[`the ${row.module} coverage reason`, row.reason] as [string, string]] : []), ...(row.notes ?? []).map((note): [string, string] => [`a ${row.module} coverage note`, note])]),
     ...journeyCoverageText(document.journeyCoverage),
   ];
-  const problems = required.filter(([, value]) => !value || !haystack.includes(compact(value))).map(([what]) => `the PDF does not carry ${what}`);
+  const problems = required.filter(([what, value]) => !value || !(what === "the sample's name" ? whole : haystack).includes(compact(value))).map(([what]) => `the PDF does not carry ${what}`);
   for (const module of AUDIT_MODULES) if (!new RegExp(`${module}(?!\\d)`).test(haystack)) problems.push(`the PDF does not name ${module}`);
   if (/\bconfidential\b/i.test(text)) problems.push("the PDF is marked confidential, and a public sample is not");
   return problems;

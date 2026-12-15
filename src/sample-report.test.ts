@@ -40,6 +40,20 @@ const evidence = sampleEvidence(fileURLToPath(ROOT));
 const problems = (m: SampleManifest = manifest, c: SampleCapture = capture, e = evidence) => sampleProblems(m, c, e);
 const firstRow = (predicate: (row: SampleCapture["rows"][number]) => boolean) => capture.rows.findIndex(predicate);
 
+// The committed sample withholds nothing (the run's one withheld candidate, the XML route, is now a true finding), so
+// the withheld machinery is exercised on a copy that holds one kind back, in the manifest and the ledger together.
+const HELD_REASON = "Held back for a test.";
+function withHeld(): { manifest: SampleManifest; capture: SampleCapture; kind: string } {
+  const m = clone(manifest);
+  const c = clone(capture);
+  const row = c.rows.splice(5, 1)[0]!;
+  const entry = c.kinds.find((k) => k.kind === row.kind)!;
+  delete entry.shown;
+  entry.withheld = HELD_REASON;
+  m.selection.withheld = [{ kind: row.kind, reason: HELD_REASON }];
+  return { manifest: m, capture: c, kind: row.kind };
+}
+
 describe("the sample report is generated, not written", () => {
   it("is bound to the sample app as it is committed today", () => {
     expect(clientIdentities.length, "the client-identity check has a population").toBeGreaterThan(0);
@@ -96,7 +110,6 @@ describe("the sample report is generated, not written", () => {
     expect(capture.notices + capture.kinds.reduce((sum, k) => sum + k.instances, 0), "notices and kind instances are the run's findings").toBe(capture.engagement.findings);
     // The kinds the manifest withholds are in the ledger with the reason a reader is told, and no row of the report is one of them.
     expect(withheld.map((k) => [k.kind, k.withheld])).toEqual(manifest.selection.withheld.map((w) => [w.kind, w.reason]));
-    expect(withheld.length, "the withheld list has a population").toBeGreaterThan(0);
     for (const k of withheld) expect(document.findings.map((f) => f.id)).not.toContain(capture.kinds.find((c) => c.kind === k.kind)!.shown);
     expect(capture.kinds.filter((k) => k.instances > 1).length, "some kinds have instances the sample does not list").toBeGreaterThan(0);
     expect(document.meta.methodology).toContain(`${capture.engagement.findings} findings`);
@@ -154,10 +167,10 @@ describe("the sample's provenance guards fail when the binding is broken", () =>
     const unshown = clone(manifest);
     unshown.selection.display["M1|tax:A kind nobody produced"] = { title: "x" };
     expect(problems(unshown)).toEqual([expect.stringContaining("a kind the sample does not show")]);
-    const withheldKind = manifest.selection.withheld[0]!.kind;
-    const hidden = clone(manifest);
-    hidden.selection.display[withheldKind] = { title: "x" };
-    expect(problems(hidden)).toEqual([expect.stringContaining("a kind the sample does not show")]);
+    const held = withHeld();
+    held.manifest.selection.display[held.kind] = { title: "x" };
+    expect(problems(held.manifest, held.capture)).toEqual([expect.stringContaining("a kind the sample does not show")]);
+    expect(problems(withHeld().manifest, withHeld().capture)).toEqual([]);
   });
 
   it("refuses a row whose target file changed, disappeared, or never held the cited line", () => {
@@ -211,18 +224,18 @@ describe("the sample's provenance guards fail when the binding is broken", () =>
   });
 
   it("refuses a withheld kind with no reason, one the run did not produce, and a capture that disagrees with the manifest", () => {
-    const silent = clone(manifest);
-    silent.selection.withheld[0]!.reason = " ";
-    expect(problems(silent)).toEqual(expect.arrayContaining([expect.stringContaining("has no reason")]));
-    const invented = clone(manifest);
-    invented.selection.withheld.push({ kind: "M1|semgrep:harvey-never-produced", reason: "x" });
-    expect(problems(invented)).toEqual(expect.arrayContaining([expect.stringContaining("which the capture's ledger does not hold")]));
-    const reworded = clone(manifest);
-    reworded.selection.withheld[0]!.reason = "A different reason.";
-    expect(problems(reworded)).toEqual(expect.arrayContaining([expect.stringContaining("the capture's withheld reason differs from the manifest's")]));
-    const unwithheld = clone(manifest);
-    unwithheld.selection.withheld = [];
-    expect(problems(unwithheld)).toEqual(expect.arrayContaining([expect.stringContaining("the capture's withheld reason differs from the manifest's")]));
+    const silent = withHeld();
+    silent.manifest.selection.withheld[0]!.reason = " ";
+    expect(problems(silent.manifest, silent.capture)).toEqual(expect.arrayContaining([expect.stringContaining("has no reason")]));
+    const invented = withHeld();
+    invented.manifest.selection.withheld.push({ kind: "M1|semgrep:harvey-never-produced", reason: "x" });
+    expect(problems(invented.manifest, invented.capture)).toEqual(expect.arrayContaining([expect.stringContaining("which the capture's ledger does not hold")]));
+    const reworded = withHeld();
+    reworded.manifest.selection.withheld[0]!.reason = "A different reason.";
+    expect(problems(reworded.manifest, reworded.capture)).toEqual(expect.arrayContaining([expect.stringContaining("the capture's withheld reason differs from the manifest's")]));
+    const unwithheld = withHeld();
+    unwithheld.manifest.selection.withheld = [];
+    expect(problems(unwithheld.manifest, unwithheld.capture)).toEqual(expect.arrayContaining([expect.stringContaining("the capture's withheld reason differs from the manifest's")]));
   });
 
   it("refuses a module that ran with no finding, and a finding for a module that did not run", () => {

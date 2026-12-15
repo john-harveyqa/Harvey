@@ -23,17 +23,11 @@
   },
   "coverageReasons": {
     "M2": "The pen-test ran in full against a running two-tenant copy of the app on a local Supabase stack that Harvey stood up from the app's migrations, and recorded its result as a complete pass. Harvey's rule for that older record format is that it never reads as ran, because it does not list the workspaces and surfaces it covered, so database and API results are not taken as proof of route-by-route tenant isolation. Not probed in this run: uploads to storage (the stack's storage policies refused the harness's test uploads), a service-account or API-token session, concurrent and business-logic abuse and webhook replay (the exploration recorded no mutating request to build them from), and active exploitation (no case was derived)",
-    "M7": "The code tier, the database-advisor tier on a recorded sample input, and the connected database checks ran. The advisor tier was not run against a hosted Supabase project: the sample app has none, so its rows come from the recorded sample input described under methodology. The Core Web Vitals (Lighthouse) pass did not run: the sandbox that builds an untrusted app refused a read the build makes of the checkout's package manifest, and Harvey does not run the build outside the sandbox. The capacity tier did not run: it sends load, so it runs only under an engagement contract that authorizes it, and it needs a live copy of the app that the sanctioned runner tears down",
-    "M10": "Live classification of every column in the app's two product schemas and the direct column-authorization checks ran. Protection stays partial by Harvey's rule: whether a caller-dependent policy, a view or a function leaks a column, how a column is encrypted, and storage, backups and key management need evidence that no database catalog or source tree holds, so Harvey does not mark them assessed. The twelve other schemas of the database, owned by Supabase itself, were outside the authorized product-schema allowlist and were not assessed"
+    "M7": "The code tier, the database-advisor tier on a recorded sample input, and the connected database checks ran. The advisor tier was not run against a hosted Supabase project: the sample app has none, so its rows come from the recorded sample input described under methodology. The Core Web Vitals (Lighthouse) pass did not run: the sandbox that builds an untrusted app refused a read the build makes of the checkout's package manifest, and Harvey does not run the build outside the sandbox. The capacity tier did not run: it sends load, so it runs only under an engagement contract that authorizes it, and it needs a live copy of the app that the sanctioned runner tears down"
   },
   "selection": {
     "rule": "one finding per kind: a location that is a place of the app, then the most severe, then the location, then the id (code-unit order)",
-    "withheld": [
-      {
-        "kind": "M1|semgrep:harvey-xxe-parse",
-        "reason": "Harvey's XXE rule reports a parser that resolves no external entities at High severity, so this finding overstates the real risk. It is held back rather than shown as an example of XXE."
-      }
-    ],
+    "withheld": [],
     "display": {}
   }
 }

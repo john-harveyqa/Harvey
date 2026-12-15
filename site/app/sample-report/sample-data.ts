@@ -38,15 +38,15 @@ export const sampleMeta = {
 
 export const sampleSource = {
   "target": "targets/sample-app",
-  "revision": "content:415df05ae4289608d8fc7cad7d0de14bac396eea49959c431d38bab72282cc46",
+  "revision": "content:504569c2eac0d22f554687e90e9fd6d67c17314b336efa5006de821909cdd143",
   "command": "tools/harvey-tsx src/cli/run-audit.ts <audited copy of targets/sample-app> --connected --dynamic --llm --artifacts-dir <artifacts> --findings-out <engagement.json>",
   "rule": "one finding per kind: a location that is a place of the app, then the most severe, then the location, then the id (code-unit order)",
-  "findingsInRun": 1196,
+  "findingsInRun": 1201,
   "noticesInRun": 127,
-  "kindsInRun": 372,
-  "findingsShown": 371,
-  "kindsWithheld": 1,
-  "modulesRanInFull": 7,
+  "kindsInRun": 377,
+  "findingsShown": 377,
+  "kindsWithheld": 0,
+  "modulesRanInFull": 8,
   "tierNotes": [
     "The database-advisor tier ran on a recorded sample input, not on a hosted Supabase project: the sample app has no hosted project, so the advisor rows (unindexed foreign keys and row-level-security policies that re-evaluate auth functions for each row) were written to match the app's own migrations and then turned into findings by Harvey's own advisor code.",
     "The security review's verification used one vote per candidate where Harvey's default is three.",
@@ -61,11 +61,11 @@ export const sampleCounts: { label: string; n: number }[] = [
   },
   {
     "label": "High",
-    "n": 119
+    "n": 124
   },
   {
     "label": "Medium",
-    "n": 123
+    "n": 124
   },
   {
     "label": "Low",
@@ -85,7 +85,7 @@ export const sampleCounts: { label: string; n: number }[] = [
   },
   {
     "label": "Modules not fully run",
-    "n": 3
+    "n": 2
   }
 ];
 
@@ -95,7 +95,7 @@ export const sampleModules: SampleModule[] = [
     "name": "Multi-tenant security",
     "status": "ran",
     "statusLabel": "Ran",
-    "ran": "pnpm quick-scan (mechanical tier) + semantic pass (2026-12-15T13:12:24.430Z) + live pass (2026-12-15T12:55:42.895Z) + connected pass (2026-12-15T12:55:42.551Z) [hotspot-focused: M3 → M1] [examined 229 application source files]",
+    "ran": "pnpm quick-scan (mechanical tier) + semantic pass (2026-12-15T13:12:24.430Z) + live pass (2026-12-15T12:55:42.895Z) + connected pass (2026-12-15T12:55:42.551Z) [hotspot-focused: M3 → M1] [examined 230 application source files]",
     "reason": "",
     "findings": [
       {
@@ -956,6 +956,46 @@ export const sampleModules: SampleModule[] = [
         "evidence": "Comment content is read with the service-role client by params.id with no auth (line 7) and rendered via dangerouslySetInnerHTML with no sanitizer (line 8). Content is written by authenticated users through app/api/notes/route.ts line 9 with no sanitization.",
         "impact": "An authenticated user can run script in the origin of any viewer who opens the crafted comment URL.",
         "fix": "Render as text or sanitize with DOMPurify, and require authorization on the page.",
+        "review": "Scanner output, not independently reviewed"
+      },
+      {
+        "id": "SEM-194",
+        "title": "yaml.github-actions.security.gha-curl-pipe-shell.gha-curl-pipe-shell: A `run:` step pipes the output of `curl` or `wget` directly into a shell interpreter.",
+        "severity": "High",
+        "location": ".github/workflows/preview.yml:25",
+        "evidence": "A `run:` step pipes the output of `curl` or `wget` directly into a shell interpreter. This is the \"curl | bash\" install pattern — if the remote server is compromised or the URL is hijacked, an attacker can execute arbitrary code in your CI runner. Consider downloading the file first, verifying its checksum or signature, and then executing it.",
+        "impact": "A `run:` step pipes the output of `curl` or `wget` directly into a shell interpreter. This is the \"curl | bash\" install pattern — if the remote server is compromised or the URL is hijacked, an attacker can execute arbitrary code in your CI runner. Consider downloading the file first, verifying its checksum or signature, and then executing it. Reported in full as CI/CD pipeline hygiene, outside the app-hygiene grade: exploitability depends on repository and workflow-trigger settings this scan cannot see.",
+        "fix": "Review the matched code path against the rule's remediation guidance: https://docs.github.com/en/actions/security-guides/security-hardening-for-github-actions, https://www.idontplaydarts.com/2016/04/detecting-curl-pipe-bash-server-side/, https://semgrep.dev/r/yaml.github-actions.security.gha-curl-pipe-shell.gha-curl-pipe-shell.",
+        "review": "Scanner output, not independently reviewed"
+      },
+      {
+        "id": "SEM-195",
+        "title": "yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag: GitHub Actions step uses a mutable tag or branch reference.",
+        "severity": "Medium",
+        "location": ".github/workflows/preview.yml:18",
+        "evidence": "GitHub Actions step uses a mutable tag or branch reference. Tags and branch names can be silently repointed by the action owner, enabling supply-chain attacks — as seen in the trivy-action and kics-github-action compromises. Pin the reference to a full 40-character commit SHA instead, e.g. `uses: actions/checkout@8ade135a41bc03ea155e62e844d188df1ea18608`.",
+        "impact": "GitHub Actions step uses a mutable tag or branch reference. Tags and branch names can be silently repointed by the action owner, enabling supply-chain attacks — as seen in the trivy-action and kics-github-action compromises. Pin the reference to a full 40-character commit SHA instead, e.g. `uses: actions/checkout@8ade135a41bc03ea155e62e844d188df1ea18608`. Reported in full as CI/CD pipeline hygiene, outside the app-hygiene grade: exploitability depends on repository and workflow-trigger settings this scan cannot see.",
+        "fix": "Review the matched code path against the rule's remediation guidance: https://docs.github.com/en/actions/security-guides/security-hardening-for-github-actions#using-third-party-actions, https://semgrep.dev/r/yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag.",
+        "review": "Scanner output, not independently reviewed"
+      },
+      {
+        "id": "SEM-196",
+        "title": "yaml.github-actions.security.pull-request-target-code-checkout.pull-request-target-code-checkout: This GitHub Actions workflow file uses `pull_request_target` and checks out code from the incoming pull request.",
+        "severity": "High",
+        "location": ".github/workflows/preview.yml:18",
+        "evidence": "This GitHub Actions workflow file uses `pull_request_target` and checks out code from the incoming pull request. When using `pull_request_target`, the Action runs in the context of the target repository, which includes access to all repository secrets. Normally, this is safe because the Action only runs code from the target repository, not the incoming PR. However, by checking out the incoming PR code, you're now using the incoming code for the rest of the action. You may be inadvertently executing arbitrary code from the incoming PR with access to repository secrets, which would let an attacker steal repository secrets. This normally happens by running build scripts (e.g., `npm build` and `make`) or dependency installation scripts (e.g., `python setup.py install`). Audit your workflow file to make sure no code from the incoming PR is executed. Please see https://securitylab.github.com/research/github-actions-preventing-pwn-requests/ for additional mitigations.",
+        "impact": "This GitHub Actions workflow file uses `pull_request_target` and checks out code from the incoming pull request. When using `pull_request_target`, the Action runs in the context of the target repository, which includes access to all repository secrets. Normally, this is safe because the Action only runs code from the target repository, not the incoming PR. However, by checking out the incoming PR code, you're now using the incoming code for the rest of the action. You may be inadvertently executing arbitrary code from the incoming PR with access to repository secrets, which would let an attacker steal repository secrets. This normally happens by running build scripts (e.g., `npm build` and `make`) or dependency installation scripts (e.g., `python setup.py install`). Audit your workflow file to make sure no code from the incoming PR is executed. Please see https://securitylab.github.com/research/github-actions-preventing-pwn-requests/ for additional mitigations. Reported in full as CI/CD pipeline hygiene, outside the app-hygiene grade: exploitability depends on repository and workflow-trigger settings this scan cannot see.",
+        "fix": "Review the matched code path against the rule's remediation guidance: https://securitylab.github.com/research/github-actions-preventing-pwn-requests/, https://docs.github.com/en/actions/using-workflows/events-that-trigger-workflows#pull_request_target, https://github.com/justinsteven/advisories/blob/master/2021_github_actions_checkspelling_token_leak_via_advice_symlink.md, https://semgrep.dev/r/yaml.github-actions.security.pull-request-target-code-checkout.pull-request-target-code-checkout.",
+        "review": "Scanner output, not independently reviewed"
+      },
+      {
+        "id": "SEM-197",
+        "title": "yaml.github-actions.security.run-shell-injection.run-shell-injection: Using variable interpolation `${{...}}` with `github` context data in a `run:` step could allow an attacker to inject their own code into the runner.",
+        "severity": "High",
+        "location": ".github/workflows/preview.yml:24",
+        "evidence": "Using variable interpolation `${{...}}` with `github` context data in a `run:` step could allow an attacker to inject their own code into the runner. This would allow them to steal secrets and code. `github` context data can have arbitrary user input and should be treated as untrusted. Instead, use an intermediate environment variable with `env:` to store the data and use the environment variable in the `run:` script. Be sure to use double-quotes the environment variable, like this: \"$ENVVAR\".",
+        "impact": "Using variable interpolation `${{...}}` with `github` context data in a `run:` step could allow an attacker to inject their own code into the runner. This would allow them to steal secrets and code. `github` context data can have arbitrary user input and should be treated as untrusted. Instead, use an intermediate environment variable with `env:` to store the data and use the environment variable in the `run:` script. Be sure to use double-quotes the environment variable, like this: \"$ENVVAR\". Reported in full as CI/CD pipeline hygiene, outside the app-hygiene grade: exploitability depends on repository and workflow-trigger settings this scan cannot see.",
+        "fix": "Review the matched code path against the rule's remediation guidance: https://docs.github.com/en/actions/learn-github-actions/security-hardening-for-github-actions#understanding-the-risk-of-script-injections, https://securitylab.github.com/research/github-actions-untrusted-input/, https://semgrep.dev/r/yaml.github-actions.security.run-shell-injection.run-shell-injection.",
         "review": "Scanner output, not independently reviewed"
       },
       {
@@ -2139,6 +2179,16 @@ export const sampleModules: SampleModule[] = [
         "review": "Listed in the sample app's answer key"
       },
       {
+        "id": "SEM-189",
+        "title": "src.scan.rules.semgrep.harvey-xxe-parse: Request-controlled input is parsed as XML through an XXE-capable parser (libxmljs/DOMParser).",
+        "severity": "High",
+        "location": "pages/api/xxe-parse.js:8",
+        "evidence": "Request-controlled input is parsed as XML through an XXE-capable parser (libxmljs/DOMParser). If external-entity resolution is enabled, this is XXE (file read / SSRF via DOCTYPE entities). Disable entity resolution (e.g. libxmljs { noent: false }) and validate the input. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it reports the parse of request-controlled XML, NOT proof that external-entity resolution is enabled. Whether it is depends on parser options that may be set in config this rule does not read, so exploitability has to be confirmed against the parser's actual settings. Two XML parsers are DELIBERATELY not matched and their absence is not a gap: `sax` resolves no DTD entities at all (its README: \"It's possible to define additional entities in XML by putting them in the DTD. This parser doesn't do anything with that\"), and `node-expat` exposes no external-entity handler, so neither reaches an external entity. Feed either one XML you do not trust and you still own a resource-exhaustion question, which is a different weakness from this one and is not what this rule reports. Browser-native DOMParser fed from a client URL parameter is ALSO deliberately excluded: current stable browser engines do not fetch or expand an external DTD through DOMParser.parseFromString, so that client-local parse is outside this XXE threat model. Server-side DOMParser polyfills and libxmljs remain in scope when fed from a request source.\n",
+        "impact": "Request-controlled input is parsed as XML through an XXE-capable parser (libxmljs/DOMParser). If external-entity resolution is enabled, this is XXE (file read / SSRF via DOCTYPE entities). Disable entity resolution (e.g. libxmljs { noent: false }) and validate the input. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it reports the parse of request-controlled XML, NOT proof that external-entity resolution is enabled. Whether it is depends on parser options that may be set in config this rule does not read, so exploitability has to be confirmed against the parser's actual settings. Two XML parsers are DELIBERATELY not matched and their absence is not a gap: `sax` resolves no DTD entities at all (its README: \"It's possible to define additional entities in XML by putting them in the DTD. This parser doesn't do anything with that\"), and `node-expat` exposes no external-entity handler, so neither reaches an external entity. Feed either one XML you do not trust and you still own a resource-exhaustion question, which is a different weakness from this one and is not what this rule reports. Browser-native DOMParser fed from a client URL parameter is ALSO deliberately excluded: current stable browser engines do not fetch or expand an external DTD through DOMParser.parseFromString, so that client-local parse is outside this XXE threat model. Server-side DOMParser polyfills and libxmljs remain in scope when fed from a request source.\n",
+        "fix": "Review the matched code path against the rule's remediation guidance.",
+        "review": "Listed in the sample app's answer key"
+      },
+      {
         "id": "SEM-191",
         "title": "src.scan.rules.semgrep.harvey-zero-row-update: Compare-and-swap update guarded on a literal state value with no .select() on the chain.",
         "severity": "Medium",
@@ -2336,6 +2386,16 @@ export const sampleModules: SampleModule[] = [
         "evidence": "Heuristic \"external-send-idempotency\" matched a call to https://api.resend.com from a retryable path (`inngest/functions/charge-booking.ts`) whose exact provider option carries no idempotency key. Unrelated idempotency-looking metadata does not satisfy this check.",
         "impact": "The platform retries this step on any failure after the call was already accepted, so the operation lands twice. The provider's dedup window is minutes to hours and single-run tests never retry, so the duplicate only appears in production.",
         "fix": "Pass an idempotency key derived from the domain's immutable tenant/entity/operation identity — the Stripe SDK's `idempotencyKey` request option, or an `Idempotency-Key` header on the REST call. Hashing is optional; stable scoped identity is the invariant.",
+        "review": "Listed in the sample app's answer key"
+      },
+      {
+        "id": "CI-GHA-WRITE-ALL-preview.yml",
+        "title": ".github/workflows/preview.yml grants GITHUB_TOKEN write-all",
+        "severity": "High",
+        "location": ".github/workflows/preview.yml:11",
+        "evidence": "`permissions: write-all` is declared for the whole workflow in .github/workflows/preview.yml, giving GITHUB_TOKEN every scope GitHub offers — contents, packages, deployments, id-token, and write access to issues, pull requests and actions.",
+        "impact": "Any code that runs in this workflow — a build script, a third-party action, an injected string from a pull-request title — acts with full write access to the repository. Combined with a pull_request_target trigger that checks out the PR head, this is the standard path from an untrusted PR to a repository takeover.",
+        "fix": "Replace write-all with the narrowest block the jobs actually need (`permissions: { contents: read }` at the top of the workflow, widened per job only where a job genuinely writes). Set the repository default workflow permissions to read-only so an omitted block is safe too.",
         "review": "Listed in the sample app's answer key"
       },
       {
@@ -2820,10 +2880,10 @@ export const sampleModules: SampleModule[] = [
       },
       {
         "id": "SUP-UNPINNED-TREE",
-        "title": "395 third-party dependency declarations use an unpinned version range",
+        "title": "404 third-party dependency declarations use an unpinned version range",
         "severity": "Low",
         "location": "package-lock.json (third-party declaration ranges)",
-        "evidence": "Third-party unpinned: @babel/code-frame@^7.29.17 (3 declarations across 3 owners: package-lock.json#node_modules/@babel/core, package-lock.json#node_modules/@babel/template, package-lock.json#node_modules/@babel/traverse), @babel/compat-data@^7.29.17 (package-lock.json#node_modules/@babel/helper-compilation-targets, dependencies), @babel/core@~7.29.0 (package-lock.json#node_modules/@stryker-mutator/instrumenter, dependencies), @babel/generator@^7.29.17 (package-lock.json#node_modules/@babel/traverse, dependencies), @babel/generator@^7.29.19 (package-lock.json#node_modules/@babel/core, dependencies), @babel/generator@~7.29.0 (package-lock.json#node_modules/@stryker-mutator/instrumenter, dependencies), @babel/helper-annotate-as-pure@^7.29.17 (2 declarations across 2 owners: package-lock.json#node_modules/@babel/helper-create-class-features-plugin, package-lock.json#node_modules/@babel/plugin-transform-typescript), @babel/helper-compilation-targets@^7.29.17 (package-lock.json#node_modules/@babel/core, dependencies), @babel/helper-create-class-features-plugin@^7.29.17 (package-lock.json#node_modules/@babel/plugin-proposal-decorators, dependencies), @babel/helper-create-class-features-plugin@^7.29.18 (package-lock.json#node_modules/@babel/plugin-transform-typescript, dependencies), @babel/helper-globals@^7.29.17 (package-lock.json#node_modules/@babel/traverse, dependencies), @babel/helper-member-expression-to-functions@^7.29.17 (package-lock.json#node_modules/@babel/helper-replace-supers, dependencies), @babel/helper-member-expression-to-functions@^7.29.18 (package-lock.json#node_modules/@babel/helper-create-class-features-plugin, dependencies), @babel/helper-module-imports@^7.29.17 (package-lock.json#node_modules/@babel/helper-module-transforms, dependencies), @babel/helper-module-transforms@^7.29.17 (2 declarations across 2 owners: package-lock.json#node_modules/@babel/core, package-lock.json#node_modules/@babel/plugin-transform-modules-commonjs), @babel/helper-optimise-call-expression@^7.29.17 (2 declarations across 2 owners: package-lock.json#node_modules/@babel/helper-create-class-features-plugin, package-lock.json#node_modules/@babel/helper-replace-supers), @babel/helper-plugin-utils@^7.27.1 (package-lock.json#node_modules/@babel/preset-typescript, dependencies), @babel/helper-plugin-utils@^7.29.17 (8 declarations across 8 owners: package-lock.json#node_modules/@babel/plugin-proposal-decorators, package-lock.json#node_modules/@babel/plugin-syntax-decorators, package-lock.json#node_modules/@babel/plugin-syntax-jsx; 5 more owners in dependencyRangeEvidence), @babel/helper-replace-supers@^7.29.17 (package-lock.json#node_modules/@babel/helper-create-class-features-plugin, dependencies), @babel/helper-skip-transparent-expression-wrappers@^7.29.17 (3 declarations across 3 owners: package-lock.json#node_modules/@babel/helper-create-class-features-plugin, package-lock.json#node_modules/@babel/helper-member-expression-to-functions, package-lock.json#node_modules/@babel/plugin-transform-typescript). 395 matching declarations in 285 distinct name/range specifications; showing 20 specifications (361 declarations omitted from prose). The complete sorted matching-edge artifact, including owner paths and sections, is retained in this finding's dependencyRangeEvidence in findings JSON; URL credentials and query values are redacted.",
+        "evidence": "Third-party unpinned: @babel/code-frame@^7.29.17 (3 declarations across 3 owners: package-lock.json#node_modules/@babel/core, package-lock.json#node_modules/@babel/template, package-lock.json#node_modules/@babel/traverse), @babel/compat-data@^7.29.17 (package-lock.json#node_modules/@babel/helper-compilation-targets, dependencies), @babel/core@~7.29.0 (package-lock.json#node_modules/@stryker-mutator/instrumenter, dependencies), @babel/generator@^7.29.17 (package-lock.json#node_modules/@babel/traverse, dependencies), @babel/generator@^7.29.19 (package-lock.json#node_modules/@babel/core, dependencies), @babel/generator@~7.29.0 (package-lock.json#node_modules/@stryker-mutator/instrumenter, dependencies), @babel/helper-annotate-as-pure@^7.29.17 (2 declarations across 2 owners: package-lock.json#node_modules/@babel/helper-create-class-features-plugin, package-lock.json#node_modules/@babel/plugin-transform-typescript), @babel/helper-compilation-targets@^7.29.17 (package-lock.json#node_modules/@babel/core, dependencies), @babel/helper-create-class-features-plugin@^7.29.17 (package-lock.json#node_modules/@babel/plugin-proposal-decorators, dependencies), @babel/helper-create-class-features-plugin@^7.29.18 (package-lock.json#node_modules/@babel/plugin-transform-typescript, dependencies), @babel/helper-globals@^7.29.17 (package-lock.json#node_modules/@babel/traverse, dependencies), @babel/helper-member-expression-to-functions@^7.29.17 (package-lock.json#node_modules/@babel/helper-replace-supers, dependencies), @babel/helper-member-expression-to-functions@^7.29.18 (package-lock.json#node_modules/@babel/helper-create-class-features-plugin, dependencies), @babel/helper-module-imports@^7.29.17 (package-lock.json#node_modules/@babel/helper-module-transforms, dependencies), @babel/helper-module-transforms@^7.29.17 (2 declarations across 2 owners: package-lock.json#node_modules/@babel/core, package-lock.json#node_modules/@babel/plugin-transform-modules-commonjs), @babel/helper-optimise-call-expression@^7.29.17 (2 declarations across 2 owners: package-lock.json#node_modules/@babel/helper-create-class-features-plugin, package-lock.json#node_modules/@babel/helper-replace-supers), @babel/helper-plugin-utils@^7.27.1 (package-lock.json#node_modules/@babel/preset-typescript, dependencies), @babel/helper-plugin-utils@^7.29.17 (8 declarations across 8 owners: package-lock.json#node_modules/@babel/plugin-proposal-decorators, package-lock.json#node_modules/@babel/plugin-syntax-decorators, package-lock.json#node_modules/@babel/plugin-syntax-jsx; 5 more owners in dependencyRangeEvidence), @babel/helper-replace-supers@^7.29.17 (package-lock.json#node_modules/@babel/helper-create-class-features-plugin, dependencies), @babel/helper-skip-transparent-expression-wrappers@^7.29.17 (3 declarations across 3 owners: package-lock.json#node_modules/@babel/helper-create-class-features-plugin, package-lock.json#node_modules/@babel/helper-member-expression-to-functions, package-lock.json#node_modules/@babel/plugin-transform-typescript). 404 matching declarations in 292 distinct name/range specifications; showing 20 specifications (370 declarations omitted from prose). The complete sorted matching-edge artifact, including owner paths and sections, is retained in this finding's dependencyRangeEvidence in findings JSON; URL credentials and query values are redacted.",
         "impact": "A compromised upstream publish (or the next semver-compatible release) can land in installs without review, unless a lockfile is committed and enforced in CI.",
         "fix": "Enforce a committed lockfile with frozen installs. Update or override the owning dependency when a third-party range needs tighter control; do not hand-edit generated lockfile ranges.",
         "review": "Listed in the sample app's answer key"
@@ -3075,7 +3135,7 @@ export const sampleModules: SampleModule[] = [
     "name": "Duplication",
     "status": "ran",
     "statusLabel": "Ran",
-    "ran": "pnpm quality-scan <target> [examined 4806 source lines compared by jscpd]",
+    "ran": "pnpm quality-scan <target> [examined 4897 source lines compared by jscpd]",
     "reason": "",
     "findings": [
       {
@@ -3105,7 +3165,7 @@ export const sampleModules: SampleModule[] = [
     "name": "Slop / dead code",
     "status": "ran",
     "statusLabel": "Ran",
-    "ran": "pnpm quality-scan <target>; pnpm detect-static <target> (source tier; 230 identified, 230 examined) [examined 1 workspace scopes analysed by knip]",
+    "ran": "pnpm quality-scan <target>; pnpm detect-static <target> (source tier; 231 identified, 231 examined) [examined 1 workspace scopes analysed by knip]",
     "reason": "",
     "findings": [
       {
@@ -3333,7 +3393,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Unused CSS selector: .dead-banner",
         "severity": "Low",
         "location": "styles/board.css:5",
-        "evidence": "Rule `.dead-banner` defines `.dead-banner`; this name (nor the camelCase form `deadBanner`) appears as a whole identifier in the 249 source file(s), 0 markup/SFC/template file(s) and the composes/@extend values of 1 stylesheet(s) searched, and none of the 2 recorded dynamic class prefix/suffix fragment(s) applies, so the selector cannot match any element this source produces.",
+        "evidence": "Rule `.dead-banner` defines `.dead-banner`; this name (nor the camelCase form `deadBanner`) appears as a whole identifier in the 251 source file(s), 0 markup/SFC/template file(s) and the composes/@extend values of 1 stylesheet(s) searched, and none of the 2 recorded dynamic class prefix/suffix fragment(s) applies, so the selector cannot match any element this source produces.",
         "impact": "Dead stylesheet rules ship bytes and parse time to every page that loads the sheet and hide which styles are live. M7 — Lighthouse opportunity: Unused CSS measures the runtime byte cost per rendered page when a live run exists; this is the static source-level owner of the same class, correlated with that evidence rather than duplicating it.",
         "fix": "Delete the rule, or add the literal class/id reference the markup actually needs. If the name is produced at runtime from a fragment this scan did not record, add a literal reference or a documented safelist entry beside the rule so the next scan can see it.",
         "review": "Listed in the sample app's answer key"
@@ -3385,8 +3445,11 @@ export const sampleModules: SampleModule[] = [
     "name": "Performance",
     "status": "partial",
     "statusLabel": "Partial",
-    "ran": "pnpm detect-static (code tier) [examined 229 product source files]",
+    "ran": "pnpm detect-static (code tier) [examined 230 product source files]",
     "reason": "The code tier, the database-advisor tier on a recorded sample input, and the connected database checks ran. The advisor tier was not run against a hosted Supabase project: the sample app has none, so its rows come from the recorded sample input described under methodology. The Core Web Vitals (Lighthouse) pass did not run: the sandbox that builds an untrusted app refused a read the build makes of the checkout's package manifest, and Harvey does not run the build outside the sandbox. The capacity tier did not run: it sends load, so it runs only under an engagement contract that authorizes it, and it needs a live copy of the app that the sanctioned runner tears down.",
+    "notes": [
+      "Capacity tier not run: it is opt-in, sends load only under an engagement contract that authorizes it, and no capacity pass is recorded for this target, so no response-time, throughput, connection-pool, query-count or query-plan budget was measured this pass [MEASURED: the M7 pass slot holds no fresh capacity pass; falsifier: run capacity-scan --out under the engagement contract, record it with tools/harvey-tsx src/cli/capacity-pass.ts, and rerun]"
+    ],
     "findings": [
       {
         "id": "M7C-01",
@@ -3555,7 +3618,7 @@ export const sampleModules: SampleModule[] = [
     "name": "Test quality",
     "status": "ran",
     "statusLabel": "Ran",
-    "ran": "pnpm mutation-scan <target> + A recorded mutation pass (2026-12-15T13:00:54.944Z) contributed 70 finding(s) to this row; it covers one tier of this module, so it is not by itself evidence the module ran in full [examined 247 source files (test-intent tier, tests included) (mutation tier measured 1990 mutants)]",
+    "ran": "pnpm mutation-scan <target> + A recorded mutation pass (2026-12-15T13:00:54.944Z) contributed 70 finding(s) to this row; it covers one tier of this module, so it is not by itself evidence the module ran in full [examined 249 source files (test-intent tier, tests included) (mutation tier measured 2002 mutants)]",
     "reason": "",
     "findings": [
       {
@@ -3685,7 +3748,7 @@ export const sampleModules: SampleModule[] = [
     "name": "App Router boundary/rendering",
     "status": "ran",
     "statusLabel": "Ran",
-    "ran": "pnpm detect-static <target> [examined 229 product source files]",
+    "ran": "pnpm detect-static <target> [examined 230 product source files]",
     "reason": "",
     "findings": [
       {
@@ -3823,10 +3886,14 @@ export const sampleModules: SampleModule[] = [
   {
     "module": "M10",
     "name": "Data classification (PII/PHI/PCI)",
-    "status": "partial",
-    "statusLabel": "Partial",
+    "status": "ran",
+    "statusLabel": "Ran",
     "ran": "pnpm pii-classify (live catalog) [examined 143 database columns in configured authorized schemas]",
-    "reason": "Live classification of every column in the app's two product schemas and the direct column-authorization checks ran. Protection stays partial by Harvey's rule: whether a caller-dependent policy, a view or a function leaks a column, how a column is encrypted, and storage, backups and key management need evidence that no database catalog or source tree holds, so Harvey does not mark them assessed. The twelve other schemas of the database, owned by Supabase itself, were outside the authorized product-schema allowlist and were not assessed.",
+    "reason": "",
+    "notes": [
+      "Live classification and supported direct column authorization were assessed; protection remains partial (caller-dependent policies, views/RPCs, encryption behavior, storage/backups and key management require evidence). See M10-PROT-00.",
+      "Authorized product schemas: public, internal_ops (operator-configured authorized allowlist). Inventory: examined 2 schema(s), 28 relation(s), 143 column(s); unexamined 12 schema(s), 55 relation(s), 513 column(s). public: examined, relations=27, columns=140. Catalog names/types examined; no relation rows queried. internal_ops: examined, relations=1, columns=3. Catalog names/types examined; no relation rows queried. _realtime: not-selected, relations=4, columns=37. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. auth: not-selected, relations=23, columns=239. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. extensions: not-selected, relations=2, columns=45. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. graphql: not-selected, relations=0, columns=0. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. graphql_public: not-selected, relations=0, columns=0. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. net: not-selected, relations=2, columns=14. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. pgbouncer: not-selected, relations=0, columns=0. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. realtime: not-selected, relations=8, columns=64. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. storage: not-selected, relations=10, columns=85. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. supabase_functions: not-selected, relations=2, columns=7. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. supabase_migrations: not-selected, relations=2, columns=5. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. vault: not-selected, relations=2, columns=17. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. API schemas: public, graphql_public, internal_ops; provenance: operator-supplied --exposed-schemas / PII_EXPOSED_SCHEMAS (not independently verified against the API deployment). Effective access: pg_catalog role membership, schema USAGE, exact column/table SELECT, RLS policies, owners, FORCE and BYPASSRLS; 28 selected table(s). pg_seclabel pgsodium encryption configuration observed for 0 selected column(s). Labels are configuration evidence, not proof of write coverage or safe decrypted views; absence does not establish plaintext. 102 table column(s) have conditional row policies: row predicates/caller context unassessed. Falsifier: paired allowed/denied synthetic role/context queries. Next step: review policy predicates with the application authorization owner. Storage/backups and key management unassessed by database catalogs. Falsifier: scoped non-secret infrastructure/control attestations with synthetic restore and key-access evidence. Next step: obtain those attestations from the infrastructure owner. Source encryption boundaries unassessed: no reviewed source-reference manifest supplied. Falsifier: supply --source-root and --encryption-boundaries with schema/table/column/path/sha256/line references. Next step: review all relevant write, read and decrypt paths using synthetic inputs. Sensitivity, effective direct column access, and encryption adequacy are separate assessments. No production row values were sampled by the catalog assessment. Review-flagged free-text/JSON containers are not asserted sensitive columns. [MEASURED — read-only catalog/configuration evidence.] Prerequisite contract harvey-engagement-requirements/1. database.schema-scope: Unselected or inaccessible schemas and their unknown denominators remain unassessed. Metadata needed: explicit product schema allowlist; relation and column denominators; unqueried, inaccessible and missing-schema reasons. Access needed: operator authorization for each selected schema; read-only pg_namespace, pg_class, pg_attribute and pg_type metadata. Falsifier: A complete catalog response accounts for every authorized schema, relation and column. Next step: Confirm the product schema allowlist and grant catalog visibility, then rerun metadata-only classification. database.catalog: Missing or unreadable metadata is unknown protection, not absent protection. Metadata needed: catalog query outcomes; relation kinds; extension and security-label metadata. Access needed: read-only visibility of catalog rows for the authorized schema allowlist. Falsifier: The required catalog queries complete for every selected object with a recorded denominator. Next step: Provide catalog-only visibility or an attributable metadata export; do not provide production row values. database.api-configuration: An API schema setting alone proves neither a column grant nor readable rows. Metadata needed: actual API-exposed schema list; configuration source and revision. Access needed: read-only effective API configuration or explicit operator-supplied configuration evidence. Falsifier: The effective API schema list is known and the same column/principal read path is independently assessed. Next step: Supply the API schema configuration with provenance and compare it to effective grants and RLS. database.authorization: Conditional predicates, views, definer calls and unenumerated roles require separate caller-specific review. Metadata needed: schema USAGE; table and column SELECT privileges; role inheritance and attributes; applicable RLS policies and FORCE/owner context. Access needed: read-only pg_roles, pg_auth_members, pg_policy and ACL metadata. Falsifier: The exact column/principal path has complete effective grants and supported policy semantics, or a bounded authorized caller test resolves it. Next step: Review the identified predicate or call boundary using synthetic allowed/denied callers; keep production values out of intake. database.encryption-boundaries: Encryption metadata alone does not prove all writes are encrypted or that every exposed read path hides plaintext. Missing metadata proves neither absence nor adequacy. Metadata needed: schema-qualified encryption/masking configuration; source file and digest for the reviewed write/read boundary; key-management and infrastructure attestations without key material. Access needed: read-only encryption catalog/configuration; authorized source checkout and attributable boundary-review records. Falsifier: A complete reviewed write/read boundary and its synthetic plaintext/ciphertext controls establish the stated protection for the exact column. Next step: Review the named source/configuration boundary, key access and decrypting views/RPCs with synthetic data; request a storage/key-management attestation separately."
+    ],
     "findings": [
       {
         "id": "M10-07",
