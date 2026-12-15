@@ -1,6 +1,6 @@
 {
   "$schema": "https://raw.githubusercontent.com/stryker-mutator/stryker-js/master/packages/api/schema/stryker-schema.json",
-  "mutate": ["app/**/*.{ts,tsx}", "lib/**/*.ts", "components/**/*.tsx", "pages/**/*.ts", "middleware.ts", "!lib/legacy/index.ts"],
+  "mutate": ["app/**/*.{ts,tsx}", "lib/**/*.ts", "components/**/*.tsx", "pages/**/*.ts", "middleware.ts", "!lib/legacy/index.ts", "!lib/ui/index.ts", "!lib/sbAdmin.ts", "!lib/supabaseAdmin.ts"],
   "testRunner": "vitest",
   "coverageAnalysis": "perTest",
   "reporters": ["json", "clear-text", "progress"],

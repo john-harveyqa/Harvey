@@ -56,3 +56,8 @@ export async function fetchAllPosts(supabase: { from(t: string): { select(c: str
   }
   return rows;
 }
+
+// Flattens a list of lists by spreading the accumulator on every step.
+export function flattenLists<T>(lists: T[][]): T[] {
+  return lists.reduce((all, list) => [...all, ...list], [] as T[]);
+}

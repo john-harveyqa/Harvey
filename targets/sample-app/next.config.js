@@ -15,6 +15,8 @@ const nextConfig = {
   },
   // Server Actions accept requests from any origin.
   experimental: {
+    // Compiler on, which is also what makes the micro-render findings (inline props, index keys, context values) report.
+    reactCompiler: true,
     serverActions: {
       allowedOrigins: ["*"],
     },

@@ -1,22 +1,22 @@
-import { jwtVerify } from "jose";
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 
-// Gate for the admin area: verifies the session token's signature and answers 403 to anyone who is not an admin.
+// PLANTED BUG (middleware is the sole authorization layer): the admin area's only gate is this file. It asks the auth
+// service who the caller is, on every matched request, and answers 403 to anyone who is not an admin or an owner.
 export async function middleware(req: NextRequest) {
-  const token = req.cookies.get("session")?.value ?? "";
+  const bearer = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
+  const token = bearer ?? req.cookies.get("session")?.value ?? "";
   let role: unknown;
   try {
-    const { payload } = await jwtVerify(token, new TextEncoder().encode(process.env.JWT_SECRET ?? ""), { algorithms: ["HS256"] });
-    role = payload.role;
+    const answer = await fetch(`${process.env.NEXT_PUBLIC_SUPABASE_URL ?? "http://127.0.0.1:9"}/auth/v1/user`, {
+      headers: { authorization: `Bearer ${token}`, apikey: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? "" },
+    });
+    if (!answer.ok) return new NextResponse("Forbidden", { status: 403 });
+    role = ((await answer.json()) as { app_metadata?: { role?: unknown } }).app_metadata?.role;
   } catch {
     return new NextResponse("Forbidden", { status: 403 });
   }
-  if (role !== "admin") return new NextResponse("Forbidden", { status: 403 });
-
-  // Asks the auth service whether the token was revoked, on every matched request.
-  const revoked = await fetch("https://auth.example.test/introspect", { method: "POST", body: JSON.stringify({ token }) });
-  if (!revoked.ok) return NextResponse.redirect(new URL("/", req.url));
+  if (role !== "admin" && role !== "owner") return new NextResponse("Forbidden", { status: 403 });
   return NextResponse.next();
 }
 

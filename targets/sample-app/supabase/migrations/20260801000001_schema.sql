@@ -15,6 +15,8 @@ create table public.profiles (
   phone text,
   home_address text,
   bio text,
+  password_hash text,
+  stripe_customer_id text,
   role text not null default 'member' check (role in ('owner', 'admin', 'member')),
   created_at timestamptz not null default now()
 );

@@ -1,8 +1,9 @@
 import type { NextApiRequest, NextApiResponse } from "next";
-import { admin } from "../../../lib/supabase/admin";
+import { supabaseAdmin } from "../../../lib/sbAdmin";
 
-// Nightly usage rollup, triggered by the scheduler over HTTP. Any anonymous request can trigger it.
+// PLANTED BUG (cron endpoint with no caller secret): the nightly usage rollup runs with the service role and is
+// triggered by the scheduler over HTTP, but any anonymous request can trigger it.
 export default async function handler(_req: NextApiRequest, res: NextApiResponse) {
-  const { data } = await admin.from("invoices").select("amount_cents");
+  const { data } = await supabaseAdmin.from("invoices").select("amount_cents");
   res.json({ total: data?.length ?? 0 });
 }

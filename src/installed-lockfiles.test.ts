@@ -244,6 +244,9 @@ const REVIEWED: Readonly<Record<string, Row>> = {
   "src/stub-check.test.ts": { calls: 4, none: NOT_A_MANAGER },
   "src/symlinked-modules-guard.test.ts": { calls: 3, none: TEMPORARY },
   "tools/funes-memory.test.ts": { calls: 1, none: NOT_A_MANAGER },
+  "tools/sample-app-history.mjs": { calls: 1, none: NOT_A_MANAGER },
+  // GitLab #2986: `npm ci --ignore-scripts` of a temporary copy of the sample app, then its build and tests.
+  "tools/sample-app-proof.mjs": { calls: 2, reads: "targets/sample-app" },
   // GitLab #1902: the frozen install of a revision's deploy upload, which holds the root pnpm-lock.yaml.
   "tools/vercel-install-falsifier.sh": { calls: 1, reads: ROOT_INSTALL },
 };

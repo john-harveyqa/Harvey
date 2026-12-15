@@ -1,8 +1,15 @@
 node_modules/
 .next/
 next-env.d.ts
+tsconfig.tsbuildinfo
 *.log
 .env
+.env*.local
+.env.keys
 /reports/
 .stryker-tmp/
 coverage/
+# The Supabase CLI writes its state and saved queries here.
+supabase/.temp/
+supabase/.branches/
+supabase/snippets/

@@ -1791,7 +1791,7 @@ describe("a pnpm lockfile entry that is not a registry resolution (GitLab #2717)
   // the install script of a tarball such a lockfile pointed to.
   describe("a lockfile Harvey's own tooling installs from, under targets/ or a test fixture (GitLab #2757)", () => {
     const JOURNEY = "src/__fixtures__/journey-run";
-    const INSTALLED_BY = /Harvey's own tooling installs from `(?:src\/__fixtures__\/journey-run\/\*|targets\/calibration\/test-quality)`: `npm ci` in /;
+    const INSTALLED_BY = /Harvey's own tooling installs from `(?:src\/__fixtures__\/journey-run\/\*|targets\/calibration\/test-quality|targets\/sample-app)`: `npm ci(?: --ignore-scripts)?` in /;
     const NPM_REASON = /^an npm lockfile change not shown to resolve every package it adds or changes from the public registry by name and exact version \(/;
     const tarball = (name: string, version: string): string => `https://registry.npmjs.org/${name}/-/${name.slice(name.lastIndexOf("/") + 1)}-${version}.tgz`;
     type NpmLock = { name: string; version: string; lockfileVersion: unknown; requires: boolean; packages: Record<string, Record<string, unknown>> } & Record<string, unknown>;
@@ -1907,7 +1907,7 @@ describe("a pnpm lockfile entry that is not a registry resolution (GitLab #2717)
     // key path (a nested folder no entry of the head uses), so every entry is read as added under a name the base holds:
     // the reader accepts every entry npm wrote there (an alias the base already resolves is kept at its key), and one
     // entry moved to another host is High.
-    it.each([`${JOURNEY}/cypress/package-lock.json`, `${JOURNEY}/webdriverio/package-lock.json`, "targets/calibration/test-quality/package-lock.json"])("reads the tree's own %s: every entry a registry resolution, one moved to another host High", (path) => {
+    it.each([`${JOURNEY}/cypress/package-lock.json`, `${JOURNEY}/webdriverio/package-lock.json`, "targets/calibration/test-quality/package-lock.json", "targets/sample-app/package-lock.json"])("reads the tree's own %s: every entry a registry resolution, one moved to another host High", (path) => {
       const tree = JSON.parse(read(path)) as NpmLock;
       const elsewhere: NpmLock = { ...tree, packages: Object.fromEntries(Object.entries(tree.packages).map(([key, value]) => (key === "" || value.name !== undefined ? [key, value] : [`node_modules/zz-moved/${key}`, value]))) };
       expect(Object.keys(elsewhere.packages).filter((key) => key.startsWith("node_modules/zz-moved/")).length).toBeGreaterThan(50);
@@ -1972,6 +1972,22 @@ describe("a pnpm lockfile entry that is not a registry resolution (GitLab #2717)
       const bumped = JSON.stringify({ ...pkg, devDependencies: { ...pkg.devDependencies, vitest: "^3.2.1" } }, null, 2);
       expect(answerOf(diffOf(manifest, "+x"), withFiles({ [manifest]: bumped }))).toMatchObject({ tier: "medium", securityPass: false });
       expect(answerOf(diffOf("targets/calibration/fixtures/zz/package.json", "+x"), withFiles({ "targets/calibration/fixtures/zz/package.json": scripted }), withFiles({ "targets/calibration/fixtures/zz/package.json": base })).tier).toBe("medium");
+    });
+
+    // GitLab #2986: the sample app's lockfile and manifest are installed from too (tools/sample-app-proof.mjs and the
+    // stand-up), though only ever in a copy, so the folders above it are rated as any folder is.
+    it("rates the sample app's installed manifest, lockfile and settings files as the root's: a new lifecycle script, a tarball package and an .npmrc are High", () => {
+      const manifest = "targets/sample-app/package.json";
+      const pkg = JSON.parse(read(manifest)) as { scripts?: Record<string, string> };
+      const scripted = JSON.stringify({ ...pkg, scripts: { ...pkg.scripts, postinstall: "node zz.js" } }, null, 2);
+      expect(answerOf(diffOf(manifest, "+x"), withFiles({ [manifest]: scripted }))).toMatchObject({ tier: "high", securityPass: true, matches: [{ path: manifest, reason: expect.stringContaining("changes `scripts`") }] });
+      const lock = "targets/sample-app/package-lock.json";
+      const tree = JSON.parse(read(lock)) as NpmLock;
+      const key = Object.keys(tree.packages).find((k) => k !== "" && tree.packages[k]!.name === undefined)!;
+      const moved = structuredClone(tree);
+      moved.packages[key]!.resolved = "https://example.invalid/zz.tgz";
+      expect(answerOf(diffOf(lock, "+x"), withFiles({ [lock]: JSON.stringify(moved) }))).toMatchObject({ tier: "high", securityPass: true });
+      expect(tierOf(diffOf("targets/sample-app/.npmrc", "+registry=https://example.invalid/"))).toMatchObject({ tier: "high", reviews: SECURITY });
     });
 
     it.each([".npmrc", "yarn.lock", "bun.lockb", ".yarnrc.yml", "pnpm-workspace.yaml", ".pnpmfile.cjs"])("rates any change to %s in an installed directory High, and in a fixture nothing installs Medium", (name) => {

@@ -1,0 +1,2430 @@
+{
+ "measuredOn": "2026-12-15",
+ "rows": [
+  {
+   "kind": "M1|semgrep:harvey-aead-decipher-no-final",
+   "locations": [
+    "lib/aead-nofinal.js:9"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-argument-injection",
+   "locations": [
+    "pages/api/git-clone.js:9",
+    "pages/api/thumbnail.js:7"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-auth-admin-in-client",
+   "locations": [
+    "components/AdminUsersClient.jsx:10"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-authed-no-role-check",
+   "locations": [
+    "app/api/admin/revenue/route.ts:10"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-client-trusted-price",
+   "locations": [
+    "pages/api/checkout.ts:16"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-code-injection-eval",
+   "locations": [
+    "pages/api/calc.ts:7"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-code-injection-eval-client-url",
+   "locations": [
+    "client-url-source/eval-client.ts:7"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-command-injection",
+   "locations": [
+    "app/api/ar-attrib-cmd/route.ts:17",
+    "app/api/diagnostics/route.ts:7"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-cookie-insecure",
+   "locations": [
+    "pages/api/session.ts:7"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-cookie-insecure-express",
+   "locations": [
+    "pages/api/cookie-express-only-httponly.js:2",
+    "pages/api/cookie-express-only-samesite.js:2",
+    "pages/api/cookie-express.js:7"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-cookie-insecure-express-httponly",
+   "locations": [
+    "pages/api/cookie-express-only-samesite.js:2",
+    "pages/api/cookie-express-only-secure.js:2",
+    "pages/api/cookie-express.js:7"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-cookie-insecure-express-samesite",
+   "locations": [
+    "pages/api/cookie-express-only-httponly.js:2",
+    "pages/api/cookie-express-only-secure.js:2",
+    "pages/api/cookie-express.js:7"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-cors-reflected-origin",
+   "locations": [
+    "pages/api/cors-echo.ts:6"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-cors-reflected-origin-object",
+   "locations": [
+    "app/api/ar-cors-reflected/route.ts:11",
+    "app/api/public/route.ts:7"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-crlf-header-injection",
+   "locations": [
+    "pages/api/cors-echo.ts:6",
+    "pages/api/session.ts:7"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-cron-no-secret",
+   "locations": [
+    "pages/api/cron/rollup.ts:7"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-crypto-createcipher",
+   "locations": [
+    "lib/cipher-noiv.js:9"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-crypto-pseudorandombytes",
+   "locations": [
+    "lib/pseudorandom.js:8"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-csp-nonce-constant",
+   "locations": [
+    "lib/csp/nonce.ts:4"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-csp-unsafe-inline",
+   "locations": [
+    "lib/security-headers.js:9"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-csrf-missing",
+   "locations": [
+    "app/actions.ts:16",
+    "app/actions.ts:7"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-csv-formula-injection",
+   "locations": [
+    "pages/api/csv-export.js:9"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-csv-formula-injection-client-url",
+   "locations": [
+    "client-url-source/csv-papaparse-client.ts:8"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-dangerously-allow-browser",
+   "locations": [
+    "lib/openaiBrowser.ts:6"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-dangerously-set-inner-html",
+   "locations": [
+    "pages/api/preview-html.tsx:6"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-dangerously-set-inner-html-prop",
+   "locations": [
+    "app/posts/[id]/page.tsx:8",
+    "components/profile/ServerStateDocument.tsx:10",
+    "pages/api/preview-html.tsx:6"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-dangerously-set-inner-html-stored",
+   "locations": [
+    "app/posts/[id]/page.tsx:8",
+    "components/profile/ServerStateDocument.tsx:10"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-db-error-disclosure",
+   "locations": [
+    "pages/api/register.js:8",
+    "pages/api/tasks-export.ts:8"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-document-write",
+   "locations": [
+    "components/Embed.jsx:9"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-dom-innerhtml",
+   "locations": [
+    "components/Widget.jsx:11"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-dynamic-dispatch",
+   "locations": [
+    "pages/api/actions.ts:10"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-dynamic-require",
+   "locations": [
+    "pages/api/plugin.js:4"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-edgefn-secret-fallback",
+   "locations": [
+    "supabase/functions/send-digest/index.ts:3"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-fail-open",
+   "locations": [
+    "lib/rate-limit-store.ts:5"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-gcm-no-authtaglength",
+   "locations": [
+    "lib/gcm-notag.js:8"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-hmac-hardcoded-key",
+   "locations": [
+    "lib/security/tokens.ts:24"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-href-js-url",
+   "locations": [
+    "components/AnchorLink.jsx:9"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-html-template-literal",
+   "locations": [
+    "pages/api/echo.ts:7"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-idor-param",
+   "locations": [
+    "app/api/orders/[id]/route.ts:6",
+    "app/documents/[id]/page.tsx:9"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-img-remotepatterns-wild",
+   "locations": [
+    "next.config.js:14"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-incomplete-sanitize",
+   "locations": [
+    "lib/sanitize-bad.js:5"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-insecure-random-token",
+   "locations": [
+    "lib/security/tokens.ts:19"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-insecure-ws-url",
+   "locations": [
+    "lib/ws-client.js:6"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-internal-state-response",
+   "locations": [
+    "app/api/ar-debug-env/route.ts:15"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-isr-revalidate-nosecret",
+   "locations": [
+    "pages/api/isr-rebuild.js:7"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-json-state-injection",
+   "locations": [
+    "components/profile/ServerStateDocument.tsx:10"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-jsx-prop-allowlist-admits-type",
+   "locations": [
+    "components/profile/InlineTypeField.tsx:12",
+    "components/profile/InlineTypeField.tsx:21"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-jsx-prop-spread-injection",
+   "locations": [
+    "app/documents/[id]/page.tsx:10",
+    "components/profile/ProfileForm.tsx:11"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-jwt-decode-noverify",
+   "locations": [
+    "lib/security/claims.ts:5"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-jwt-decode-render",
+   "locations": [
+    "components/RoleBadge.tsx:7"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-jwt-ignore-exp",
+   "locations": [
+    "lib/jwt-ignore-exp.js:8"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-jwt-none-alg",
+   "locations": [
+    "lib/security/tokens.ts:14"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-jwt-sign-noexpiry",
+   "locations": [
+    "lib/security/tokens.ts:9"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-jwt-verify-noalg",
+   "locations": [
+    "lib/jwt-verify-noalg.js:8"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-ldap-injection",
+   "locations": [
+    "pages/api/ldap-lookup.js:10"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-lib-code-injection",
+   "locations": [
+    "lib/lib-exec-runner.js:13"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-lib-command-injection",
+   "locations": [
+    "lib/lib-exec-runner.js:7"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-lib-path-traversal",
+   "locations": [
+    "lib/unzip.js:11"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-log-injection",
+   "locations": [
+    "app/api/ar-src-log/route.ts:5",
+    "pages/api/track.js:7"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-mass-assignment",
+   "locations": [
+    "app/api/notes/route.ts:9",
+    "pages/api/profile/settings.ts:9"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-mass-assignment-bare",
+   "locations": [
+    "app/api/ar-mass-bare/route.ts:13"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-missing-frame-options",
+   "locations": [
+    "next.config.js:27"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-missing-hsts",
+   "locations": [
+    "next.config.js:27"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-missing-nosniff",
+   "locations": [
+    "next.config.js:27"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-missing-server-only",
+   "locations": [
+    "lib/billing/provider-signature.ts:6",
+    "lib/security/tokens.ts:5",
+    "lib/server/admin-client.ts:1",
+    "lib/supabase/admin.ts:6",
+    "next.config.js:10",
+    "pages/api/checkout.ts:15",
+    "pages/api/revalidate.ts:5",
+    "pages/api/webhooks/billing.ts:10"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-missing-sri",
+   "locations": [
+    "components/CdnScript.jsx:6"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-next-dev-pm2-production",
+   "locations": [
+    "deploy/ecosystem.config.js:8"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-next-dev-production-command",
+   "locations": [
+    "deploy/docker-compose.yml:8"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-nextconfig-env-secret",
+   "locations": [
+    "next.config.js:10"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-node-env-not-prod",
+   "locations": [
+    "lib/env.js:4"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-node-secret-fallback",
+   "locations": [
+    "components/AdminPanel.tsx:6",
+    "lib/security/tokens.ts:5",
+    "lib/supabase/admin.ts:6",
+    "lib/supabase/anon.ts:5"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-nosql-injection",
+   "locations": [
+    "pages/api/nosql-find.js:8"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-open-redirect",
+   "locations": [
+    "pages/api/redirect.ts:9"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-open-url-sink",
+   "locations": [
+    "components/LocationNav.jsx:10"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-path-traversal",
+   "locations": [
+    "app/api/ar-src-path/route.ts:10",
+    "pages/api/files/download.ts:10",
+    "pages/api/upload.ts:8"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-permissive-cors",
+   "locations": [
+    "pages/api/data.js:5"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-permissive-cors-bare",
+   "locations": [
+    "pages/api/public-feed.ts:6"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-pg-ssl-disabled",
+   "locations": [
+    "lib/security/network.ts:9"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-plaintext-password",
+   "locations": [
+    "pages/api/register.js:7"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-postgrest-filter-injection",
+   "locations": [
+    "pages/api/find.ts:8"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-postmessage-no-origin",
+   "locations": [
+    "components/MessageListener.jsx:9"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-postmessage-wildcard",
+   "locations": [
+    "components/PostMessageWild.jsx:6"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-prod-sourcemaps",
+   "locations": [
+    "next.config.js:2"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-prototype-pollution",
+   "locations": [
+    "pages/api/settings.ts:7"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-public-bucket",
+   "locations": [
+    "lib/storage/seed-public-bucket.js:9"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-redos",
+   "locations": [
+    "lib/parse.js:4"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-redos-literal",
+   "locations": [
+    "lib/validation/email-pattern.ts:11",
+    "lib/validation/email-pattern.ts:4"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-route-noauth",
+   "locations": [
+    "pages/api/admin/reset.js:6",
+    "pages/api/payouts/claim.js:6",
+    "pages/api/promote.js:5",
+    "pages/api/register.js:6",
+    "pages/api/session.ts:5",
+    "pages/api/webhooks/inbound.ts:5"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-route-revalidate-no-caller-check",
+   "locations": [
+    "app/api/revalidate-open/route.ts:11",
+    "app/api/revalidate-open/route.ts:12"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-secret-in-url-param",
+   "locations": [
+    "lib/weather.js:5"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-select-star-pii",
+   "locations": [
+    "pages/api/billing/invoice.ts:12",
+    "pages/api/tasks-export.ts:10",
+    "pages/api/tasks-export.ts:8"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-sensitive-response-cached",
+   "locations": [
+    "pages/api/my-balance.ts:6"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-server-action-noauth",
+   "locations": [
+    "app/actions.ts:16",
+    "app/actions.ts:7"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-server-client-leak",
+   "locations": [
+    "app/documents/[id]/page.tsx:9"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-serveractions-origin-env",
+   "locations": [
+    "deploy/server-actions-env.config.js:8"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-serveractions-origin-wild",
+   "locations": [
+    "next.config.js:20"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-service-role-in-client",
+   "locations": [
+    "components/AdminPanel.tsx:6"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-set-attribute-xss",
+   "locations": [
+    "components/ImgAttr.jsx:12"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-signed-url-ttl",
+   "locations": [
+    "lib/signed-url-ttl.js:11"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-spawn-shell-true",
+   "locations": [
+    "pages/api/thumbnail.js:7"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-sql-injection-rpc",
+   "locations": [
+    "pages/api/report.js:10"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-sql-injection-template",
+   "locations": [
+    "pages/api/search.ts:9"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-ssrf-fetch",
+   "locations": [
+    "app/api/fanout/route.ts:7",
+    "app/api/import-url/route.ts:7",
+    "app/api/sync/route.ts:7"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-static-iv",
+   "locations": [
+    "lib/security/tokens.ts:29"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-template-autoescape-off",
+   "locations": [
+    "lib/render-template.js:7"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-template-injection",
+   "locations": [
+    "pages/api/render.js:7"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-tls-verify-disabled",
+   "locations": [
+    "lib/security/network.ts:5"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-token-in-webstorage",
+   "locations": [
+    "lib/security/tokens.ts:41"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-unchecked-mutation",
+   "locations": [
+    "app/actions.ts:12",
+    "app/actions.ts:17",
+    "lib/billing/monthly-batches.ts:4",
+    "lib/billing/webhook-events.ts:14",
+    "lib/billing/webhook-events.ts:19",
+    "lib/jobs/import-inbound.ts:7",
+    "lib/reminders/fire-reminders.ts:10",
+    "pages/api/admin/reset.js:10",
+    "pages/api/promote.js:7",
+    "pages/api/webhooks/billing.ts:13",
+    "pages/api/webhooks/inbound.ts:7"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-unsafe-deserialization",
+   "locations": [
+    "pages/api/import.js:7"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-unvalidated-resource-origin",
+   "locations": [
+    "components/profile/WidgetFrame.tsx:20",
+    "components/profile/WidgetFrame.tsx:26"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-verbose-error",
+   "locations": [
+    "app/api/ar-debug-env/route.ts:15",
+    "app/api/notes/route.ts:10",
+    "pages/api/projects/sync.ts:11"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-vm-unsafe-sandbox",
+   "locations": [
+    "lib/rules/evaluate-rule.ts:7"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-void-async",
+   "locations": [
+    "pages/api/receipt.js:12"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-weak-cipher",
+   "locations": [
+    "lib/crypto.js:8"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-weak-hash-security",
+   "locations": [
+    "lib/security/tokens.ts:35"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-xpath-injection",
+   "locations": [
+    "pages/api/xpath-lookup.js:11"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-xxe",
+   "locations": [
+    "pages/api/xml.js:6"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-xxe-parse",
+   "locations": [
+    "pages/api/xxe-parse.js:7"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-zero-row-update",
+   "locations": [
+    "pages/api/payouts/claim.js:7"
+   ]
+  },
+  {
+   "kind": "M1|semgrep:harvey-zip-slip",
+   "locations": [
+    "lib/unzip.js:11"
+   ]
+  },
+  {
+   "kind": "M1|tax:App code reads a column the migrations dropped",
+   "locations": [
+    "lib/quotes/list-quotes.ts:6"
+   ]
+  },
+  {
+   "kind": "M1|tax:Audit log entry without a tenant discriminator",
+   "locations": [
+    "lib/audit.ts:5"
+   ]
+  },
+  {
+   "kind": "M1|tax:Authz decision from client-controlled input",
+   "locations": [
+    "pages/api/promote.js"
+   ]
+  },
+  {
+   "kind": "M1|tax:Batch send stamped after dispatch instead of claimed before",
+   "locations": [
+    "lib/reminders/fire-reminders.ts:10"
+   ]
+  },
+  {
+   "kind": "M1|tax:Browser-only sanitizer in a server-rendered component",
+   "locations": [
+    "components/ArticleBody.tsx:10"
+   ]
+  },
+  {
+   "kind": "M1|tax:Cache key without a tenant discriminator (cross-tenant cache poisoning)",
+   "locations": [
+    "lib/cache.ts:13"
+   ]
+  },
+  {
+   "kind": "M1|tax:Client-inlined secret*",
+   "locations": [
+    "(bundle)"
+   ]
+  },
+  {
+   "kind": "M1|tax:Client-side authorization decision",
+   "locations": [
+    "components/RoleGate.tsx",
+    "lib/auth/session.ts"
+   ]
+  },
+  {
+   "kind": "M1|tax:Client-supplied payment amount trusted by server",
+   "locations": [
+    "pages/api/checkout.ts"
+   ]
+  },
+  {
+   "kind": "M1|tax:Committed credential*",
+   "locations": [
+    "(repo-wide)"
+   ]
+  },
+  {
+   "kind": "M1|tax:Coverage — *",
+   "locations": [
+    "(repo-wide)",
+    "briefs/anti-patterns.md",
+    "package.json"
+   ]
+  },
+  {
+   "kind": "M1|tax:Coverage — SQL outside the schema surfaces M1 reads",
+   "locations": [
+    "(repo-wide)"
+   ]
+  },
+  {
+   "kind": "M1|tax:Coverage — dependency license not assessed",
+   "locations": [
+    "package.json"
+   ]
+  },
+  {
+   "kind": "M1|tax:Coverage — dependency metadata assessment",
+   "locations": [
+    "package.json"
+   ]
+  },
+  {
+   "kind": "M1|tax:Coverage — files semgrep errored on or skipped",
+   "locations": [
+    "(repo-wide)"
+   ]
+  },
+  {
+   "kind": "M1|tax:Coverage — infrastructure/IaC out of scope",
+   "locations": [
+    "(repo-wide)"
+   ]
+  },
+  {
+   "kind": "M1|tax:Coverage — runtime interpreter version not assessed",
+   "locations": [
+    "(repo-wide)"
+   ]
+  },
+  {
+   "kind": "M1|tax:Coverage — sole-middleware authorization not judged (middleware not confirmed to block anonymous callers)",
+   "locations": [
+    "(repo-wide)"
+   ]
+  },
+  {
+   "kind": "M1|tax:Coverage — supply-chain check scope",
+   "locations": [
+    "(repo-wide)"
+   ]
+  },
+  {
+   "kind": "M1|tax:Edge Function verify_jwt disabled",
+   "locations": [
+    "supabase/config.toml:37"
+   ]
+  },
+  {
+   "kind": "M1|tax:Email confirmation disabled",
+   "locations": [
+    "supabase/config.toml:33"
+   ]
+  },
+  {
+   "kind": "M1|tax:Env var declared in env schema but never read",
+   "locations": [
+    "lib/util/web.ts:1"
+   ]
+  },
+  {
+   "kind": "M1|tax:Env var read but not declared in env schema",
+   "locations": [
+    "app/feed/page.tsx:9",
+    "components/AdminPanel.tsx:6",
+    "deploy/server-actions-env.config.js:8",
+    "lib/billing/provider-signature.ts:6",
+    "lib/crossFileServiceClient.ts:5",
+    "lib/jwt-ignore-exp.js:8",
+    "lib/openaiBrowser.ts:7",
+    "lib/reminders/mailer.ts:2",
+    "lib/security/tokens.ts:5",
+    "lib/signed-url-ttl.js:3",
+    "middleware.ts:12",
+    "next.config.js:9",
+    "pages/api/checkout.ts:13",
+    "pages/api/checkout.ts:15",
+    "pages/api/profile/update.ts:4",
+    "pages/api/revalidate.ts:5",
+    "pages/api/webhooks/billing.ts:10"
+   ]
+  },
+  {
+   "kind": "M1|tax:EventEmitter emits 'error' with no registered listener",
+   "locations": [
+    "lib/jobs/job-events.ts:11"
+   ]
+  },
+  {
+   "kind": "M1|tax:Excessive data exposure: res.json(...)*",
+   "locations": [
+    "pages/api/my-balance.ts:9"
+   ]
+  },
+  {
+   "kind": "M1|tax:External send without a deterministic idempotency key",
+   "locations": [
+    "inngest/functions/charge-booking.ts:10",
+    "inngest/functions/charge-booking.ts:6"
+   ]
+  },
+  {
+   "kind": "M1|tax:Host header trusted in URL construction",
+   "locations": [
+    "lib/reset-link.ts"
+   ]
+  },
+  {
+   "kind": "M1|tax:Idempotency row written before the dispatched handler",
+   "locations": [
+    "lib/billing/webhook-events.ts:14"
+   ]
+  },
+  {
+   "kind": "M1|tax:In-memory rate limiter (per-instance, resets on cold start)",
+   "locations": [
+    "lib/rate-limit.ts"
+   ]
+  },
+  {
+   "kind": "M1|tax:Inbound webhook with no signature verification",
+   "locations": [
+    "pages/api/webhooks/inbound.ts"
+   ]
+  },
+  {
+   "kind": "M1|tax:Install lifecycle script",
+   "locations": [
+    "package-lock.json (resolved tree)"
+   ]
+  },
+  {
+   "kind": "M1|tax:Install lifecycle script (dependency)",
+   "locations": [
+    "package-lock.json (resolved tree)"
+   ]
+  },
+  {
+   "kind": "M1|tax:Known-vulnerable dependency",
+   "locations": [
+    "(repo-wide)",
+    "package-lock.json (@vitest/mocker@3.2.7)",
+    "package-lock.json (glob@7.2.3)",
+    "package-lock.json (libxmljs@1.0.11)",
+    "package-lock.json (lodash@4.17.11)",
+    "package-lock.json (minimatch@10.2.6)",
+    "package-lock.json (next@14.2.35)",
+    "package-lock.json (node-serialize@0.0.4)",
+    "package-lock.json (postcss@8.4.31)",
+    "package-lock.json (qs@6.15.1)",
+    "package-lock.json (tar@6.2.1)",
+    "package-lock.json (tinypool@1.1.1)",
+    "package-lock.json (vitest@3.2.7)",
+    "package-lock.json (zod@3.25.76)"
+   ]
+  },
+  {
+   "kind": "M1|tax:Known-vulnerable dependency — coverage not assessed",
+   "locations": [
+    "package-lock.json (@vitest/mocker@3.2.7)",
+    "package-lock.json (glob@7.2.3)",
+    "package-lock.json (libxmljs@1.0.11)",
+    "package-lock.json (lodash@4.17.11)",
+    "package-lock.json (minimatch@10.2.6)",
+    "package-lock.json (next@14.2.35)",
+    "package-lock.json (node-serialize@0.0.4)",
+    "package-lock.json (postcss@8.4.31)",
+    "package-lock.json (qs@6.15.1)",
+    "package-lock.json (tar@6.2.1)",
+    "package-lock.json (tinypool@1.1.1)",
+    "package-lock.json (vitest@3.2.7)",
+    "package-lock.json (zod@3.25.76)"
+   ]
+  },
+  {
+   "kind": "M1|tax:Known-vulnerable dependency — declared range not assessed",
+   "locations": [
+    "package-lock.json (@vitest/mocker@3.2.7)",
+    "package-lock.json (glob@7.2.3)",
+    "package-lock.json (libxmljs@1.0.11)",
+    "package-lock.json (lodash@4.17.11)",
+    "package-lock.json (minimatch@10.2.6)",
+    "package-lock.json (next@14.2.35)",
+    "package-lock.json (node-serialize@0.0.4)",
+    "package-lock.json (postcss@8.4.31)",
+    "package-lock.json (qs@6.15.1)",
+    "package-lock.json (tar@6.2.1)",
+    "package-lock.json (tinypool@1.1.1)",
+    "package-lock.json (vitest@3.2.7)",
+    "package-lock.json (zod@3.25.76)"
+   ]
+  },
+  {
+   "kind": "M1|tax:Known-vulnerable dependency — reachability not assessed",
+   "locations": [
+    "package-lock.json (@vitest/mocker@3.2.7)",
+    "package-lock.json (glob@7.2.3)",
+    "package-lock.json (libxmljs@1.0.11)",
+    "package-lock.json (lodash@4.17.11)",
+    "package-lock.json (minimatch@10.2.6)",
+    "package-lock.json (next@14.2.35)",
+    "package-lock.json (node-serialize@0.0.4)",
+    "package-lock.json (postcss@8.4.31)",
+    "package-lock.json (qs@6.15.1)",
+    "package-lock.json (tar@6.2.1)",
+    "package-lock.json (tinypool@1.1.1)",
+    "package-lock.json (vitest@3.2.7)",
+    "package-lock.json (zod@3.25.76)"
+   ]
+  },
+  {
+   "kind": "M1|tax:Known-vulnerable dependency — reachability review coverage",
+   "locations": [
+    "(repo-wide)",
+    "package-lock.json (@vitest/mocker@3.2.7)",
+    "package-lock.json (glob@7.2.3)",
+    "package-lock.json (libxmljs@1.0.11)",
+    "package-lock.json (lodash@4.17.11)",
+    "package-lock.json (minimatch@10.2.6)",
+    "package-lock.json (next@14.2.35)",
+    "package-lock.json (node-serialize@0.0.4)",
+    "package-lock.json (postcss@8.4.31)",
+    "package-lock.json (qs@6.15.1)",
+    "package-lock.json (tar@6.2.1)",
+    "package-lock.json (tinypool@1.1.1)",
+    "package-lock.json (vitest@3.2.7)",
+    "package-lock.json (zod@3.25.76)"
+   ]
+  },
+  {
+   "kind": "M1|tax:Leftover-auth grep",
+   "locations": [
+    "pages/api/admin/reset.js"
+   ]
+  },
+  {
+   "kind": "M1|tax:M1 — ${noun} missing authorization check",
+   "locations": [
+    "app/actions.ts:12"
+   ]
+  },
+  {
+   "kind": "M1|tax:M1 — Authorization enforced only by a client-side conditional render",
+   "locations": [
+    "app/admin/page.tsx:14"
+   ]
+  },
+  {
+   "kind": "M1|tax:M1 — Hardcoded tenant identifier at client/request boundary",
+   "locations": [
+    "components/TenantBanner.tsx:4"
+   ]
+  },
+  {
+   "kind": "M1|tax:M1 — Multi-tenant security",
+   "locations": [
+    "supabase/migrations/",
+    "supabase/migrations/20260801000002_rls.sql:29 (public.profiles.profiles_select_self)",
+    "supabase/migrations/20260801000002_rls.sql:38 (public.tasks.tasks_select_all)",
+    "supabase/migrations/20260801000002_rls.sql:43 (public.invoices.invoices_select_authenticated)",
+    "supabase/migrations/20260801000002_rls.sql:68 (public.employee_health.employee_health_select_all)"
+   ]
+  },
+  {
+   "kind": "M1|tax:M1 — SSRF via an uncurated cross-file fetch wrapper",
+   "locations": [
+    "app/api/dl-ssrf/route.ts:10"
+   ]
+  },
+  {
+   "kind": "M1|tax:M1 — Swallowed exception at auth/security boundary",
+   "locations": [
+    "lib/auth/require-session.ts:8"
+   ]
+  },
+  {
+   "kind": "M1|tax:M1 — Swallowed exception at billing/payment boundary",
+   "locations": [
+    "lib/billing/collect.ts:10"
+   ]
+  },
+  {
+   "kind": "M1|tax:M1 — Swallowed exception at request boundary",
+   "locations": [
+    "app/api/sync/route.ts:9"
+   ]
+  },
+  {
+   "kind": "M1|tax:Migration disables RLS on a public table (static)",
+   "locations": [
+    "supabase/migrations/20260801000005_hotfix.sql:2"
+   ]
+  },
+  {
+   "kind": "M1|tax:Migration table without RLS (static)",
+   "locations": [
+    "supabase/migrations/20260801000001_schema.sql:100",
+    "supabase/migrations/20260801000001_schema.sql:77",
+    "supabase/migrations/20260801000001_schema.sql:88",
+    "supabase/migrations/20260801000001_schema.sql:94"
+   ]
+  },
+  {
+   "kind": "M1|tax:Missing rate limit on auth endpoint",
+   "locations": [
+    "pages/api/auth/login.ts",
+    "pages/api/register.js"
+   ]
+  },
+  {
+   "kind": "M1|tax:Missing security headers",
+   "locations": [
+    "next.config.js",
+    "public/_headers"
+   ]
+  },
+  {
+   "kind": "M1|tax:Next.js/web footgun — coverage not assessed",
+   "locations": [
+    "(repo-wide)"
+   ]
+  },
+  {
+   "kind": "M1|tax:Non-atomic read-modify-write race condition",
+   "locations": [
+    "pages/api/projects/counter.ts:15"
+   ]
+  },
+  {
+   "kind": "M1|tax:Object-level authorization gap across a module boundary",
+   "locations": [
+    "pages/api/orders.ts:9"
+   ]
+  },
+  {
+   "kind": "M1|tax:Object-level authorization gap: client-supplied owner id scopes the query",
+   "locations": [
+    "pages/api/billing/invoice.ts:11"
+   ]
+  },
+  {
+   "kind": "M1|tax:Object-level authorization gap: tenant predicate populated from the request",
+   "locations": [
+    "pages/api/billing/invoice.ts:11",
+    "pages/api/webhooks/inbound.ts:7"
+   ]
+  },
+  {
+   "kind": "M1|tax:Open signup enabled",
+   "locations": [
+    "supabase/config.toml:26"
+   ]
+  },
+  {
+   "kind": "M1|tax:Possible committed credential",
+   "locations": [
+    "app/internal/page.tsx:49",
+    "deploy/build-vars.txt:3",
+    "lib/config.ts:13",
+    "lib/config.ts:4",
+    "lib/config.ts:9",
+    "lib/serviceRoleKeyStore.ts:5"
+   ]
+  },
+  {
+   "kind": "M1|tax:Possible typosquat/slopsquat",
+   "locations": [
+    "package-lock.json (vasync)"
+   ]
+  },
+  {
+   "kind": "M1|tax:Public storage bucket declared in migration SQL (static)",
+   "locations": [
+    "supabase/migrations/20260801000004_storage.sql:3"
+   ]
+  },
+  {
+   "kind": "M1|tax:Quota gate consumed across a loop without re-reading",
+   "locations": [
+    "lib/billing/monthly-batches.ts:12"
+   ]
+  },
+  {
+   "kind": "M1|tax:RLS enabled without FORCE — owner bypasses policies (static)",
+   "locations": [
+    "supabase/migrations/20260801000002_rls.sql:15"
+   ]
+  },
+  {
+   "kind": "M1|tax:RLS policy set grants a write with no read policy (static permission matrix)",
+   "locations": [
+    "supabase/migrations/20260801000002_rls.sql:75"
+   ]
+  },
+  {
+   "kind": "M1|tax:Request body accumulated with no size limit",
+   "locations": [
+    "pages/api/ops/ingest.ts:8"
+   ]
+  },
+  {
+   "kind": "M1|tax:Role with BYPASSRLS defeats row-level security (static)",
+   "locations": [
+    "supabase/migrations/20260801000003_functions.sql:28"
+   ]
+  },
+  {
+   "kind": "M1|tax:SECURITY DEFINER granted to anon (static)",
+   "locations": [
+    "supabase/migrations/20260801000003_functions.sql:16 (public.get_ticket_by_email(p_email))"
+   ]
+  },
+  {
+   "kind": "M1|tax:SELECT-then-INSERT dedup with no unique constraint",
+   "locations": [
+    "lib/contacts.ts:5"
+   ]
+  },
+  {
+   "kind": "M1|tax:Sensitive fields in props",
+   "locations": [
+    "components/profile/AccountHeader.tsx:13"
+   ]
+  },
+  {
+   "kind": "M1|tax:Sensitive file in public/ directory",
+   "locations": [
+    "public/backup.sql"
+   ]
+  },
+  {
+   "kind": "M1|tax:Sensitive value logged to console",
+   "locations": [
+    "lib/audit-login.js"
+   ]
+  },
+  {
+   "kind": "M1|tax:Service-role query in a background-job path with no tenant predicate",
+   "locations": [
+    "lib/jobs/import-inbound.ts:5"
+   ]
+  },
+  {
+   "kind": "M1|tax:Static secret verified with no rotation-pair acceptance window",
+   "locations": [
+    "pages/api/revalidate.ts:5"
+   ]
+  },
+  {
+   "kind": "M1|tax:Storage object path without a tenant prefix (cross-tenant object read/overwrite)",
+   "locations": [
+    "pages/api/upload.ts:8"
+   ]
+  },
+  {
+   "kind": "M1|tax:Supabase service_role key hardcoded as a JWT literal (service-role-literal)",
+   "locations": [
+    "lib/crossFileServiceClient.ts:5"
+   ]
+  },
+  {
+   "kind": "M1|tax:Tenant GUC set with SET rather than SET LOCAL, leaking across a pooled connection",
+   "locations": [
+    "lib/db/tenant-context.ts:7"
+   ]
+  },
+  {
+   "kind": "M1|tax:USING(true) read policy on an M10-classified PII table (static)",
+   "locations": [
+    "supabase/migrations/20260801000002_rls.sql:71"
+   ]
+  },
+  {
+   "kind": "M1|tax:Unauthenticated debug/admin route",
+   "locations": [
+    "app/api/admin/metrics/route.ts",
+    "pages/api/admin/reset.js"
+   ]
+  },
+  {
+   "kind": "M1|tax:Unknown/missing dependency license",
+   "locations": [
+    "package.json (caniuse-lite@1.0.30001833)",
+    "package.json (precond@0.2.3)"
+   ]
+  },
+  {
+   "kind": "M1|tax:Unpinned dependency",
+   "locations": [
+    "package-lock.json (third-party declaration ranges)",
+    "package.json"
+   ]
+  },
+  {
+   "kind": "M1|tax:Unscoped service-role UPDATE/DELETE (no WHERE)",
+   "locations": [
+    "pages/api/profile/update.ts"
+   ]
+  },
+  {
+   "kind": "M1|tax:Upload to storage with no size/MIME limit",
+   "locations": [
+    "pages/api/upload.ts"
+   ]
+  },
+  {
+   "kind": "M1|tax:Webhook signature decoded with the wrong encoding",
+   "locations": [
+    "lib/billing/provider-signature.ts:8"
+   ]
+  },
+  {
+   "kind": "M1|tax:Webhook state applied without an ordering guard",
+   "locations": [
+    "lib/billing/webhook-events.ts:34"
+   ]
+  },
+  {
+   "kind": "M1|tax:auth_rls_initplan (static)",
+   "locations": [
+    "supabase/migrations/20260801000002_rls.sql:29 (public.profiles.profiles_select_self)",
+    "supabase/migrations/20260801000002_rls.sql:43 (public.invoices.invoices_select_authenticated)"
+   ]
+  },
+  {
+   "kind": "M1|tax:draftMode().enable() reachable with no secret",
+   "locations": [
+    "pages/api/preview/enable.ts"
+   ]
+  },
+  {
+   "kind": "M1|tax:plpgsql dynamic SQL injection (static)",
+   "locations": [
+    "supabase/migrations/20260801000003_functions.sql:4 (public.search_tickets)"
+   ]
+  },
+  {
+   "kind": "M1|tax:storage.objects read policy open to anon (static)",
+   "locations": [
+    "supabase/migrations/20260801000004_storage.sql:10 (storage.objects.exports_read_anon)"
+   ]
+  },
+  {
+   "kind": "M3|tax:Coupling (co-change)",
+   "locations": [
+    "app/actions.ts <> lib/billing/webhook-events.ts",
+    "app/actions.ts <> lib/reports/monthly.ts",
+    "app/actions.ts <> lib/reports/weekly.ts",
+    "app/actions.ts <> lib/util/data.ts",
+    "app/actions.ts <> lib/util/web.ts"
+   ]
+  },
+  {
+   "kind": "M3|tax:M3 — Input scope",
+   "locations": [
+    "(repository-wide)"
+   ]
+  },
+  {
+   "kind": "M3|tax:M3 — Knowledge risk coverage",
+   "locations": [
+    "(repository-wide)"
+   ]
+  },
+  {
+   "kind": "M4|tax:M4 — Duplication",
+   "locations": [
+    "(repo-wide)",
+    "lib/reports/monthly.ts:7-74"
+   ]
+  },
+  {
+   "kind": "M5|tax:M5 — AI comment phrasing",
+   "locations": [
+    "lib/legacy/display-name.ts:1"
+   ]
+  },
+  {
+   "kind": "M5|tax:M5 — Ambiguous exception success",
+   "locations": [
+    "lib/legacy/exceptions.ts:26",
+    "lib/rate-limit-store.ts:8"
+   ]
+  },
+  {
+   "kind": "M5|tax:M5 — Decorative emoji",
+   "locations": [
+    "lib/legacy/boot.ts:2",
+    "lib/legacy/boot.ts:3"
+   ]
+  },
+  {
+   "kind": "M5|tax:M5 — Elision placeholder",
+   "locations": [
+    "lib/legacy/build-parts.ts:3"
+   ]
+  },
+  {
+   "kind": "M5|tax:M5 — Else after return",
+   "locations": [
+    "lib/legacy/classify.ts:2"
+   ]
+  },
+  {
+   "kind": "M5|tax:M5 — Empty catch",
+   "locations": [
+    "lib/legacy/exceptions.ts:7"
+   ]
+  },
+  {
+   "kind": "M5|tax:M5 — Hardcoded deployment endpoint",
+   "locations": [
+    "components/board/TelemetryPanel.tsx:9"
+   ]
+  },
+  {
+   "kind": "M5|tax:M5 — Hardcoded provider identifier",
+   "locations": [
+    "lib/legacy/endpoints.ts:2"
+   ]
+  },
+  {
+   "kind": "M5|tax:M5 — Log-only catch",
+   "locations": [
+    "lib/legacy/exceptions.ts:14"
+   ]
+  },
+  {
+   "kind": "M5|tax:M5 — Narrating comment",
+   "locations": [
+    "lib/legacy/load-tasks.ts:5",
+    "lib/legacy/load-tasks.ts:7"
+   ]
+  },
+  {
+   "kind": "M5|tax:M5 — Orphan TODO",
+   "locations": [
+    "lib/legacy/payments-stub.ts:6",
+    "lib/legacy/reminders.ts:4",
+    "lib/legacy/reminders.ts:5",
+    "lib/legacy/reminders.ts:6",
+    "lib/legacy/reminders.ts:7"
+   ]
+  },
+  {
+   "kind": "M5|tax:M5 — Placeholder stub",
+   "locations": [
+    "lib/legacy/payments-stub.ts:2",
+    "lib/legacy/payments-stub.ts:6"
+   ]
+  },
+  {
+   "kind": "M5|tax:M5 — Redundant JSDoc",
+   "locations": [
+    "lib/legacy/set-name.ts:3"
+   ]
+  },
+  {
+   "kind": "M5|tax:M5 — Redundant boolean",
+   "locations": [
+    "lib/legacy/flags.ts:2",
+    "lib/legacy/flags.ts:5"
+   ]
+  },
+  {
+   "kind": "M5|tax:M5 — Rethrow catch",
+   "locations": [
+    "lib/legacy/save-wrapper.ts:6"
+   ]
+  },
+  {
+   "kind": "M5|tax:M5 — Single-call wrapper",
+   "locations": [
+    "lib/legacy/checkout-discount.ts:7",
+    "lib/legacy/display-date.ts:5",
+    "lib/legacy/get-user.ts:3",
+    "lib/lib-exec-runner.js:12"
+   ]
+  },
+  {
+   "kind": "M5|tax:M5 — Single-use helper",
+   "locations": [
+    "components/board/TelemetryPanel.tsx:3",
+    "lib/auth/revoke-token.ts:15",
+    "lib/billing/collect.ts:2",
+    "lib/billing/webhook-events.ts:18",
+    "lib/cache.ts:3",
+    "lib/legacy/checkout-discount.ts:1",
+    "pages/api/receipt.js:3"
+   ]
+  },
+  {
+   "kind": "M5|tax:M5 — Slop / dead code",
+   "locations": [
+    "(repo-wide)",
+    "app/actions.ts",
+    "client-url-source/csv-papaparse-client.ts",
+    "client-url-source/eval-client.ts",
+    "components/AdminUsersClient.jsx",
+    "components/AnchorLink.jsx",
+    "components/ArticleBody.tsx",
+    "components/CdnScript.jsx",
+    "components/Embed.jsx",
+    "components/ImgAttr.jsx",
+    "components/LocationNav.jsx",
+    "components/MessageListener.jsx",
+    "components/PostMessageWild.jsx",
+    "components/TenantBanner.tsx",
+    "components/ThemeProvider.tsx",
+    "components/Widget.jsx",
+    "components/board/TaskTable.tsx",
+    "components/board/TelemetryPanel.tsx",
+    "components/profile/AccountHeader.tsx",
+    "components/profile/Avatar.tsx",
+    "components/profile/Field.tsx",
+    "components/profile/InlineTypeField.tsx",
+    "components/profile/ProfileForm.tsx",
+    "components/profile/ServerStateDocument.tsx",
+    "components/profile/WidgetFrame.tsx",
+    "deploy/ecosystem.config.js",
+    "deploy/server-actions-env.config.js",
+    "inngest/functions/charge-booking.ts",
+    "lib/aead-nofinal.js",
+    "lib/audit-login.js",
+    "lib/audit.ts",
+    "lib/auth/require-session.ts",
+    "lib/billing/collect.ts",
+    "lib/billing/monthly-batches.ts",
+    "lib/billing/provider-signature.ts",
+    "lib/billing/webhook-events.ts",
+    "lib/cache.ts",
+    "lib/cipher-noiv.js",
+    "lib/config.ts",
+    "lib/contacts.ts",
+    "lib/crossFileServiceClient.ts",
+    "lib/crypto.js",
+    "lib/csp/nonce.ts",
+    "lib/db/tenant-context.ts",
+    "lib/env.js",
+    "lib/gcm-notag.js",
+    "lib/jobs/import-inbound.ts",
+    "lib/jobs/job-events.ts",
+    "lib/jwt-ignore-exp.js",
+    "lib/jwt-verify-noalg.js",
+    "lib/legacy/dead-export.ts",
+    "lib/lib-exec-runner.js",
+    "lib/openaiBrowser.ts",
+    "lib/parse.js",
+    "lib/pseudorandom.js",
+    "lib/quotes/list-quotes.ts",
+    "lib/rate-limit-store.ts",
+    "lib/redis.ts",
+    "lib/reminders/fire-reminders.ts",
+    "lib/reminders/mailer.ts",
+    "lib/render-template.js",
+    "lib/reset-link.ts",
+    "lib/sanitize-bad.js",
+    "lib/security-headers.js",
+    "lib/security/claims.ts",
+    "lib/security/network.ts",
+    "lib/security/tokens.ts",
+    "lib/serviceRoleKeyStore.ts",
+    "lib/signed-url-ttl.js",
+    "lib/storage/seed-public-bucket.js",
+    "lib/supabase/anon.ts",
+    "lib/ui/index.ts",
+    "lib/unzip.js",
+    "lib/weather.js",
+    "lib/ws-client.js",
+    "package.json",
+    "supabase/functions/send-digest/index.ts"
+   ]
+  },
+  {
+   "kind": "M5|tax:M5 — Type escape (`as any`)",
+   "locations": [
+    "lib/legacy/casts.ts:7"
+   ]
+  },
+  {
+   "kind": "M5|tax:M5 — Type escape (double assertion)",
+   "locations": [
+    "app/api/public/route.ts:11",
+    "lib/legacy/casts.ts:8"
+   ]
+  },
+  {
+   "kind": "M5|tax:M5 — Unexplained @ts-ignore",
+   "locations": [
+    "lib/legacy/casts.ts:10"
+   ]
+  },
+  {
+   "kind": "M5|tax:M5 — Unreachable branch",
+   "locations": [
+    "lib/legacy/status.ts:2"
+   ]
+  },
+  {
+   "kind": "M5|tax:M5 — Unused CSS selector",
+   "locations": [
+    "(repo-wide)",
+    "styles/board.css:5",
+    "styles/board.css:9"
+   ]
+  },
+  {
+   "kind": "M5|tax:M5 — Unused CSS selector coverage bounded",
+   "locations": [
+    "(repo-wide)",
+    "styles/board.css:5",
+    "styles/board.css:9"
+   ]
+  },
+  {
+   "kind": "M5|tax:M5 — Unused CSS selector not-assessed",
+   "locations": [
+    "styles/board.css:5",
+    "styles/board.css:9"
+   ]
+  },
+  {
+   "kind": "M5|tax:M5 — Unused import",
+   "locations": [
+    "lib/legacy/display-date.ts:1",
+    "lib/legacy/display-date.ts:2"
+   ]
+  },
+  {
+   "kind": "M5|tax:M5 — Unused parameter",
+   "locations": [
+    "lib/legacy/format-user.ts:1",
+    "lib/legacy/payments-stub.ts:1",
+    "lib/legacy/payments-stub.ts:5"
+   ]
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: JSON deep-equal",
+   "locations": [
+    "lib/util/data.ts:30"
+   ]
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: JWT decode by hand",
+   "locations": [
+    "lib/util/web.ts:70"
+   ]
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: MIME-type lookup table",
+   "locations": [
+    "lib/util/formatting.ts:34"
+   ]
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: array-unique via filter",
+   "locations": [
+    "lib/util/data.ts:18"
+   ]
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: base64url conversion",
+   "locations": [
+    "lib/util/formatting.ts:2"
+   ]
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: class-string merge",
+   "locations": [
+    "components/StatusButton.tsx:9"
+   ]
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: clipboard via execCommand",
+   "locations": [
+    "lib/util/web.ts:57"
+   ]
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: composite timestamp-random id",
+   "locations": [
+    "lib/util/data.ts:2"
+   ]
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: cookie parsing",
+   "locations": [
+    "lib/util/web.ts:2"
+   ]
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: cookie serialization",
+   "locations": [
+    "lib/util/web.ts:10"
+   ]
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: currency formatting",
+   "locations": [
+    "lib/util/formatting.ts:6"
+   ]
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: email-shape regex",
+   "locations": [
+    "lib/util/web.ts:61"
+   ]
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: env JSON parsing",
+   "locations": [
+    "lib/util/web.ts:67"
+   ]
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: fetch timeout via Promise.race",
+   "locations": [
+    "lib/util/web.ts:33"
+   ]
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: hand-rolled ErrorBoundary",
+   "locations": [
+    "components/ErrorBoundary.tsx:5"
+   ]
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: manual date formatting",
+   "locations": [
+    "lib/util/formatting.ts:16"
+   ]
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: manual pagination offset",
+   "locations": [
+    "lib/util/data.ts:52"
+   ]
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: markdown-to-HTML by regex",
+   "locations": [
+    "lib/util/formatting.ts:28"
+   ]
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: month/day-name array",
+   "locations": [
+    "lib/util/formatting.ts:25"
+   ]
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: nested-path get via split/reduce",
+   "locations": [
+    "lib/util/data.ts:43"
+   ]
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: non-crypto string hash",
+   "locations": [
+    "lib/util/data.ts:36"
+   ]
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: placeholder-template id",
+   "locations": [
+    "lib/util/data.ts:10"
+   ]
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: query-string building",
+   "locations": [
+    "lib/util/web.ts:23"
+   ]
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: query-string parsing",
+   "locations": [
+    "lib/util/web.ts:15"
+   ]
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: random-comparator shuffle",
+   "locations": [
+    "lib/util/data.ts:26"
+   ]
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: random-string id",
+   "locations": [
+    "lib/security/tokens.ts:19",
+    "lib/util/data.ts:6"
+   ]
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: raw-millisecond date math",
+   "locations": [
+    "lib/util/formatting.ts:12",
+    "lib/util/formatting.ts:9"
+   ]
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: retry/backoff loop",
+   "locations": [
+    "lib/util/web.ts:41"
+   ]
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: storage object URL concat",
+   "locations": [
+    "lib/util/web.ts:29"
+   ]
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: thousands-separator regex",
+   "locations": [
+    "lib/util/formatting.ts:20"
+   ]
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: zero-pad via slice",
+   "locations": [
+    "lib/util/formatting.ts:23"
+   ]
+  },
+  {
+   "kind": "M7|tax:M7 — Await in loop (N+1)",
+   "locations": [
+    "lib/jobs/import-inbound.ts:7",
+    "lib/perf.ts:26",
+    "lib/reminders/fire-reminders.ts:9"
+   ]
+  },
+  {
+   "kind": "M7|tax:M7 — Blocking sync I/O in request handler",
+   "locations": [
+    "app/api/ar-src-path/route.ts:10",
+    "app/api/diagnostics/route.ts:7",
+    "pages/api/files/download.ts:10"
+   ]
+  },
+  {
+   "kind": "M7|tax:M7 — Client fetch in useEffect",
+   "locations": [
+    "components/ProfileCard.tsx:9",
+    "components/StatsPanel.tsx:10"
+   ]
+  },
+  {
+   "kind": "M7|tax:M7 — Context value recreated every render",
+   "locations": [
+    "components/ThemeProvider.tsx:9",
+    "components/board/TaskTable.tsx:17"
+   ]
+  },
+  {
+   "kind": "M7|tax:M7 — Fetch in middleware hot path",
+   "locations": [
+    "middleware.ts:11"
+   ]
+  },
+  {
+   "kind": "M7|tax:M7 — Heavy import in client bundle",
+   "locations": [
+    "components/BurndownChart.tsx:3"
+   ]
+  },
+  {
+   "kind": "M7|tax:M7 — Index used as list key",
+   "locations": [
+    "components/TodoList.tsx:10",
+    "components/board/TaskTable.tsx:21"
+   ]
+  },
+  {
+   "kind": "M7|tax:M7 — Inline literal prop",
+   "locations": [
+    "app/internal/page.tsx:36",
+    "components/Dashboard.tsx:12",
+    "components/board/TaskTable.tsx:21"
+   ]
+  },
+  {
+   "kind": "M7|tax:M7 — JSON deep-clone",
+   "locations": [
+    "lib/perf.ts:41"
+   ]
+  },
+  {
+   "kind": "M7|tax:M7 — Manual font stylesheet",
+   "locations": [
+    "app/layout.tsx:10"
+   ]
+  },
+  {
+   "kind": "M7|tax:M7 — Missing hook dependencies",
+   "locations": [
+    "components/ProfileCard.tsx:12"
+   ]
+  },
+  {
+   "kind": "M7|tax:M7 — Nested-loop join",
+   "locations": [
+    "lib/perf.ts:36"
+   ]
+  },
+  {
+   "kind": "M7|tax:M7 — Sort in render body",
+   "locations": [
+    "components/Leaderboard.tsx:9"
+   ]
+  },
+  {
+   "kind": "M7|tax:M7 — State sprawl",
+   "locations": [
+    "components/SettingsPanel.tsx:5"
+   ]
+  },
+  {
+   "kind": "M7|tax:M7 — Unbounded select",
+   "locations": [
+    "app/admin/page.tsx:13",
+    "lib/perf.ts:48",
+    "pages/api/billing/invoice.ts:11",
+    "pages/api/tasks-export.ts:6"
+   ]
+  },
+  {
+   "kind": "M7|tax:M7 — Whole-library import",
+   "locations": [
+    "lib/perf.ts:1",
+    "lib/perf.ts:2"
+   ]
+  },
+  {
+   "kind": "M8|tax:M8 — Assertion-free test",
+   "locations": [
+    "tests/weak/report.assertionfree.test.ts:5",
+    "tests/weak/report.assertionfree.test.ts:9"
+   ]
+  },
+  {
+   "kind": "M8|tax:M8 — Asserts response shape, not business values",
+   "locations": [
+    "tests/weak/orders-route.shapeonly.test.ts:8"
+   ]
+  },
+  {
+   "kind": "M8|tax:M8 — Call-count-only test",
+   "locations": [
+    "tests/weak/audit.callcount.test.ts:8"
+   ]
+  },
+  {
+   "kind": "M8|tax:M8 — Mock of the subject under test",
+   "locations": [
+    "tests/weak/get-user.mocksubject.test.ts:4"
+   ]
+  },
+  {
+   "kind": "M8|tax:M8 — Production-independent assertion",
+   "locations": [
+    "tests/weak/smoke.vacuous.test.ts:6"
+   ]
+  },
+  {
+   "kind": "M8|tax:M8 — Snapshot-only test",
+   "locations": [
+    "tests/weak/banner.snapshot.test.ts:5",
+    "tests/weak/banner.snapshot.test.ts:9"
+   ]
+  },
+  {
+   "kind": "M8|tax:M8 — Tautological assertion",
+   "locations": [
+    "tests/weak/totals.tautological.test.ts:7"
+   ]
+  },
+  {
+   "kind": "M8|tax:M8 — Tenant-isolation test mocks the DB client",
+   "locations": [
+    "tests/weak/tenant-isolation.test.ts:11",
+    "tests/weak/tenant-isolation.test.ts:16"
+   ]
+  },
+  {
+   "kind": "M8|tax:M8 — Unrestored vi.spyOn",
+   "locations": [
+    "tests/weak/spy-and-hoist.test.ts:8"
+   ]
+  },
+  {
+   "kind": "M8|tax:M8 — vi.hoisted misuse",
+   "locations": [
+    "tests/weak/spy-and-hoist.test.ts:4"
+   ]
+  },
+  {
+   "kind": "M9|tax:M9 — ${noun} missing input validation",
+   "locations": [
+    "app/actions.ts:16",
+    "app/actions.ts:7"
+   ]
+  },
+  {
+   "kind": "M9|tax:M9 — Accidental dynamic rendering",
+   "locations": [
+    "app/account/page.tsx:7",
+    "app/admin/page.tsx:12",
+    "app/feed/page.tsx:6",
+    "app/search/page.tsx"
+   ]
+  },
+  {
+   "kind": "M9|tax:M9 — Conflicting route segment config",
+   "locations": [
+    "app/reports/page.tsx:3"
+   ]
+  },
+  {
+   "kind": "M9|tax:M9 — Cross-user cache bleed",
+   "locations": [
+    "app/api/invoices-export/route.ts"
+   ]
+  },
+  {
+   "kind": "M9|tax:M9 — Cross-user cache bleed — not assessed",
+   "locations": [
+    "app/api/invoices-export/route.ts"
+   ]
+  },
+  {
+   "kind": "M9|tax:M9 — Data-fetching waterfall",
+   "locations": [
+    "(whole target)",
+    "app/api/admin/metrics/route.ts:9"
+   ]
+  },
+  {
+   "kind": "M9|tax:M9 — Data-fetching waterfall — scope",
+   "locations": [
+    "(whole target)",
+    "app/api/admin/metrics/route.ts:9"
+   ]
+  },
+  {
+   "kind": "M9|tax:M9 — Missing Suspense boundary",
+   "locations": [
+    "app/admin/page.tsx",
+    "app/feed/page.tsx",
+    "app/search/page.tsx"
+   ]
+  },
+  {
+   "kind": "M9|tax:M9 — Missing server-only guard",
+   "locations": [
+    "lib/server/admin-client.ts:1"
+   ]
+  },
+  {
+   "kind": "M9|tax:M9 — SSR-only API misuse",
+   "locations": [
+    "app/viewport/page.tsx:5",
+    "components/profile/WidgetFrame.tsx:13",
+    "components/profile/WidgetFrame.tsx:14",
+    "components/profile/WidgetFrame.tsx:19",
+    "components/profile/WidgetFrame.tsx:24"
+   ]
+  },
+  {
+   "kind": "M9|tax:M9 — Server→client data leak",
+   "locations": [
+    "app/admin/page.tsx:14",
+    "app/dashboard/page.tsx:12",
+    "app/documents/[id]/page.tsx:10"
+   ]
+  },
+  {
+   "kind": "M9|tax:M9 — Unbounded/self-calling route or edge fn",
+   "locations": [
+    "app/api/spin/route.ts:6"
+   ]
+  },
+  {
+   "kind": "M9|tax:M9 — Uncapped retry/fan-out",
+   "locations": [
+    "(whole target)",
+    "app/api/fanout/route.ts:7",
+    "app/api/sync/route.ts:5"
+   ]
+  },
+  {
+   "kind": "M9|tax:M9 — Uncapped retry/fan-out — scope",
+   "locations": [
+    "(whole target)",
+    "app/api/fanout/route.ts:7",
+    "app/api/sync/route.ts:5"
+   ]
+  },
+  {
+   "kind": "M9|tax:M9 — Unsafe route segment config",
+   "locations": [
+    "app/account/page.tsx:3"
+   ]
+  },
+  {
+   "kind": "M9|tax:M9 — Unsafe/missing cache config",
+   "locations": [
+    "app/admin/members/page.tsx",
+    "app/dashboard/page.tsx",
+    "app/documents/[id]/page.tsx",
+    "app/posts/[id]/page.tsx"
+   ]
+  },
+  {
+   "kind": "M10|pii:ADDRESS",
+   "locations": [
+    "profiles"
+   ]
+  },
+  {
+   "kind": "M10|pii:AGE",
+   "locations": [
+    "member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:API_KEY",
+   "locations": [
+    "member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:AUTH_TOKEN",
+   "locations": [
+    "member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:BANK_ACCT",
+   "locations": [
+    "member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:BIOMETRIC",
+   "locations": [
+    "member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:BLOOD_TYPE",
+   "locations": [
+    "member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:CARD",
+   "locations": [
+    "payment_methods"
+   ]
+  },
+  {
+   "kind": "M10|pii:CARD_EXPIRY",
+   "locations": [
+    "payment_methods"
+   ]
+  },
+  {
+   "kind": "M10|pii:COMPENSATION",
+   "locations": [
+    "member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:CRYPTO_WALLET",
+   "locations": [
+    "member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:CVV",
+   "locations": [
+    "payment_methods"
+   ]
+  },
+  {
+   "kind": "M10|pii:DEVICE_ID",
+   "locations": [
+    "member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:DOB",
+   "locations": [
+    "profiles"
+   ]
+  },
+  {
+   "kind": "M10|pii:DRIVERS_LICENSE",
+   "locations": [
+    "member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:EMAIL",
+   "locations": [
+    "newsletter_subscribers",
+    "profiles",
+    "support_tickets"
+   ]
+  },
+  {
+   "kind": "M10|pii:FAX",
+   "locations": [
+    "member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:GENETIC",
+   "locations": [
+    "member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:GEO",
+   "locations": [
+    "member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:HEALTH",
+   "locations": [
+    "employee_health"
+   ]
+  },
+  {
+   "kind": "M10|pii:HEALTH_PLAN_ID",
+   "locations": [
+    "member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:IP",
+   "locations": [
+    "member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:MAIDEN_NAME",
+   "locations": [
+    "member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:MEDICAL_RECORD_NUMBER",
+   "locations": [
+    "member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:NAME",
+   "locations": [
+    "profiles"
+   ]
+  },
+  {
+   "kind": "M10|pii:NATIONALITY",
+   "locations": [
+    "member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:NATIONAL_ID",
+   "locations": [
+    "member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:PASSPORT",
+   "locations": [
+    "member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:PAYMENT_REF",
+   "locations": [
+    "profiles"
+   ]
+  },
+  {
+   "kind": "M10|pii:PHONE",
+   "locations": [
+    "profiles"
+   ]
+  },
+  {
+   "kind": "M10|pii:PHOTO",
+   "locations": [
+    "member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:PIN",
+   "locations": [
+    "member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:POLITICAL_OR_UNION",
+   "locations": [
+    "member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:SECURITY_QA",
+   "locations": [
+    "member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:SPECIAL_CATEGORY",
+   "locations": [
+    "member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:STORED_PASSWORD",
+   "locations": [
+    "profiles"
+   ]
+  },
+  {
+   "kind": "M10|pii:TAX_ID",
+   "locations": [
+    "member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:TRACK_DATA",
+   "locations": [
+    "member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:USERNAME_HANDLE",
+   "locations": [
+    "member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:US_SSN",
+   "locations": [
+    "support_tickets"
+   ]
+  },
+  {
+   "kind": "M10|pii:VEHICLE_ID",
+   "locations": [
+    "member_records"
+   ]
+  },
+  {
+   "kind": "M10|tax:M10 — PII/PHI/PCI protection",
+   "locations": [
+    "(engagement-wide)"
+   ]
+  }
+ ]
+}
