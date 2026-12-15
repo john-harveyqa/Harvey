@@ -3,7 +3,7 @@
 //   1. a `file:line` the key names exists and the line is inside the file;
 //   2. every kind Harvey can produce sits in one of the key's tables (none is unkeyed);
 //   3. a source file whose comment declares a plant maps to a row of the key;
-//   4. no route file makes an outbound call that cannot answer: a fetch to a literal host, or a fetch outside a try block;
+//   4. no route file fetches a literal host or fetches outside a try block;
 //   5. the generated tables are what the generator writes from the recorded run and the registries.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";

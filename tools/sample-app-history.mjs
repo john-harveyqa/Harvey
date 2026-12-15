@@ -25,7 +25,7 @@
 // history; it is not part of the app folder and not in the generated working tree. The audit does not report it: the
 // history pass runs TruffleHog with --only-verified, and a synthetic value cannot verify against a provider.
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -111,7 +111,7 @@ export function materializeSampleHistory({ source = DEFAULT_SOURCE, out, end }) 
   const target = resolve(out);
   const from = resolve(source);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(end ?? "") || Number.isNaN(Date.parse(`${end}T00:00:00Z`))) throw new Error(`--end must be a date, YYYY-MM-DD (got ${end})`);
-  if (existsSync(target) && readdirSync(target).length > 0) throw new Error(`refusing to write into a non-empty directory: ${target}`);
+  if (existsSync(target)) throw new Error(`refusing to write into an existing directory: ${target}`);
   const files = trackedSampleFiles(from);
 
   const { run, cleanup } = isolatedGit();

@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 // @ts-expect-error -- plain .mjs maintenance tool, no type declarations
+import { readRecursiveSafe, statSafe } from "../src/fs-walk.js";
 import { materializeSampleHistory } from "./sample-app-history.mjs";
 
 // GitLab #2986: the sample app's history generator reads the tracked tree only, refuses what is not a plain tracked
@@ -49,19 +50,9 @@ function sourceRepo(extra: Record<string, string> = {}): string {
   return dir;
 }
 
-const listTree = (root: string): string[] => {
-  const found: string[] = [];
-  const walk = (dir: string): void => {
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (entry.name === ".git") continue;
-      const full = join(dir, entry.name);
-      if (entry.isDirectory()) walk(full);
-      else found.push(full.slice(root.length + 1));
-    }
-  };
-  walk(root);
-  return found.sort();
-};
+const listTree = (root: string): string[] => readRecursiveSafe(root)
+    .filter((file) => file !== ".git" && !file.startsWith(".git/") && statSafe(join(root, file))?.isFile())
+    .sort();
 
 describe("tools/sample-app-history.mjs", () => {
   it("never copies an untracked file: a planted env file and build product stay out of the tree and out of the commit ids", () => {
@@ -133,7 +124,7 @@ describe("tools/sample-app-history.mjs", () => {
     expect(result.head).toBe(materializeSampleHistory({ source, out: join(temp("b"), "o"), end: END }).head);
   });
 
-  it("refuses a modified tracked file, a symbolic link, a non-empty output directory and a bad end date", () => {
+  it("refuses a modified tracked file, a symbolic link, an existing output directory and a bad end date", () => {
     const modified = sourceRepo();
     writeFileSync(join(modified, "package.json"), '{"name":"changed"}\n');
     expect(() => materializeSampleHistory({ source: modified, out: join(temp("a"), "o"), end: END })).toThrow(/tracked files are modified/);
@@ -146,7 +137,7 @@ describe("tools/sample-app-history.mjs", () => {
 
     const occupied = temp("occupied");
     writeFileSync(join(occupied, "keep"), "x");
-    expect(() => materializeSampleHistory({ source: sourceRepo(), out: occupied, end: END })).toThrow(/non-empty directory/);
+    expect(() => materializeSampleHistory({ source: sourceRepo(), out: occupied, end: END })).toThrow(/existing directory/);
     expect(() => materializeSampleHistory({ source: sourceRepo(), out: join(temp("c"), "o"), end: "yesterday" })).toThrow(/--end must be a date/);
   });
 

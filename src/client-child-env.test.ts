@@ -532,6 +532,8 @@ const TOOLS_NOT_CLIENT_CODE: Record<string, { calls: number; reason: string }> =
   "tools/postgrest-delete-probe-harness.mjs#docker": { calls: 1, reason: "docker running Harvey's own probe containers" },
   "tools/report-pdf-acceptance.mjs#run": { calls: 1, reason: "Harvey's own report renderer, a tsx one-liner over Harvey's baseline module, and python3 running Harvey's report-pdf-inspect.py, all on Harvey's own fixture report" },
   "tools/report-pdf-acceptance.mjs#execText": { calls: 1, reason: "the system ps" },
+  "tools/sample-app-history.mjs#isolatedGit.run": { calls: 1, reason: "git on a repository the generator itself creates from the sample app's tracked files, with an environment built from nothing" },
+  "tools/sample-app-proof.mjs#proveSampleApp.step": { calls: 1, reason: "npm on a temporary copy of the sample app's tracked files, under an emptied environment, with install scripts off; the sample app is Harvey's own fixture" },
   "tools/stryker-ts7-acceptance.mjs#<module>": { calls: 1, reason: "Harvey's own mutation-scan CLI on Harvey's own fixture" },
   "vendor/verify-guard/src/guard.mjs#run": { calls: 1, reason: "the command verify-guard is handed on its own command line (package.json's verify:guarded hands it `pnpm verify:steps`, Harvey's own verify steps), with the caller's environment plus the vitest worker-count variable when the host is loaded (childEnv)" },
 };

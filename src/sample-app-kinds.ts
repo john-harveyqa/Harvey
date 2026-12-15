@@ -93,7 +93,7 @@ export interface KeyFinding {
 export type KindId = `${KindModule}|${string}`;
 
 export interface KeyConfig {
-  /** Kinds a source-tier run cannot produce because the evidence is a live stack, a paid tier or a connected catalog. */
+  /** Kinds whose evidence is a live stack, a paid tier or a connected catalog, which a source-tier run does not have. */
   liveOrPaid: { match: string[]; reason: string }[];
   /** Kinds the app plants where a faithful instance exists and the source-tier run does not report it. */
   plantedNotProduced: { kind: string; where: string; reason: string }[];
