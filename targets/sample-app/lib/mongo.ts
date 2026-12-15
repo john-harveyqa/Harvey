@@ -1,6 +1,7 @@
 // Support module for the NoSQL route fixtures (the sample app): a document-store handle with the collection API the
-// routes call, kept in memory so the app builds without a Mongo driver. It honours its filter the way the driver
-// does: a plain value is equality, and an operator object ($regex, $ne, $in) is evaluated.
+// routes call, kept in memory so the app builds without a Mongo driver. It evaluates the filter it is given: a plain
+// value is equality, and an operator object ($regex, $ne, $in) is evaluated. What a route lets reach it is the route's
+// business; there is no $where and no code evaluation here.
 type Doc = Record<string, unknown>;
 
 const seed: Record<string, Doc[]> = {

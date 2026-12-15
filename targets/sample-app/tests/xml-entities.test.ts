@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { DOMParser } from "../lib/xml/dom-parser";
 import xmlRoute from "../pages/api/xml";
+import xxeParseRoute from "../pages/api/xxe-parse";
 
 describe("the XML route's parser", () => {
   it("expands an entity the document declares", () => {
@@ -38,6 +39,20 @@ describe("the XML route's parser", () => {
       const res = { status: () => res, json: (value: unknown) => { body = value; } };
       await xmlRoute({ body: `<?xml version="1.0"?><!DOCTYPE r [<!ENTITY e SYSTEM "file://${secret}">]><r>&e;</r>` }, res);
       expect(body).toEqual({ r: "ROUTE-FILE-SECRET" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("the /api/xxe-parse route returns the text a SYSTEM entity's file holds", () => {
+    const dir = mkdtempSync(join(tmpdir(), "tideboard-xxe-parse-"));
+    try {
+      const secret = join(dir, "secret.txt");
+      writeFileSync(secret, "PARSE-FILE-SECRET");
+      let body: unknown;
+      const res = { status: () => res, json: (value: unknown) => { body = value; } };
+      xxeParseRoute({ body: { xml: `<?xml version="1.0"?><!DOCTYPE r [<!ENTITY e SYSTEM "file://${secret}">]><r>&e;</r>` } }, res);
+      expect(body).toEqual({ root: "r", text: "PARSE-FILE-SECRET" });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
