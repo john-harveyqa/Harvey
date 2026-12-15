@@ -12,37 +12,40 @@
 //
 // This module imports nothing: audit-pass-artifact.ts imports its types, and the source-text walk (src/evidence-source-text.test.ts)
 // follows every import of a pass writer into the scan code.
-type ScopeRowStatus = "probed" | "not probed" | "not applicable";
+type ScopeRowStatus = "probed" | "assessed in part" | "not probed" | "not applicable";
 
-export type M2Outcome = "assessed" | "not-assessed" | "failed" | "not-applicable";
-const OUTCOMES: readonly string[] = ["assessed", "not-assessed", "failed", "not-applicable"];
+// "partial" is a probe that ran and left at least one unit without a verdict; "not-assessed" is a probe that reached no verdict at all
+// (refused, no endpoint, nothing to examine, or no outcome on record).
+export type M2Outcome = "assessed" | "partial" | "not-assessed" | "failed" | "not-applicable";
+const OUTCOMES: readonly string[] = ["assessed", "partial", "not-assessed", "failed", "not-applicable"];
 
 // Every surface family a ledger row can belong to. `required` ones must be present in a complete run. The label is Harvey's own
 // wording for the client; `prefix` is how Harvey's own ledger words the surface, read only when a pass is WRITTEN (the reader
 // never sees surface text, it holds family ids).
+// `unit` is what a family counts when its probe reports how many of its units reached a verdict.
 const FAMILIES = [
-  { id: "identity-anon", label: "unauthenticated identity", required: true, prefix: "identity: unauthenticated" },
-  { id: "identity-tenant-a", label: "tenant A identity", required: true, prefix: "identity: tenant a" },
-  { id: "identity-tenant-b", label: "tenant B identity", required: true, prefix: "identity: tenant b" },
-  { id: "postgrest", label: "PostgREST door", required: true, prefix: "postgrest" },
-  { id: "graphql", label: "GraphQL door", required: true, prefix: "pg_graphql" },
-  { id: "realtime", label: "Realtime door", required: true, prefix: "realtime" },
-  { id: "storage", label: "Storage door", required: true, prefix: "storage /storage/v1" },
-  { id: "app-routes", label: "application HTTP routes", required: true, prefix: "app http routes" },
-  { id: "data-residue", label: "data residue after deletion", required: true, prefix: "data residue" },
-  { id: "auth-attack", label: "authentication attacks and session lifecycle", required: true, prefix: "authentication attacks and session lifecycle" },
-  { id: "concurrency", label: "concurrency", required: true, prefix: "concurrency" },
-  { id: "business-logic", label: "business-logic abuse", required: true, prefix: "business-logic" },
-  { id: "file-upload", label: "file upload", required: true, prefix: "file-upload" },
-  { id: "webhook-replay", label: "webhook replay", required: true, prefix: "webhook replay" },
-  { id: "active-exploit", label: "active exploitation", required: true, prefix: "active exploitation" },
-  { id: "storage-seeding", label: "storage object seeding", required: false, prefix: "storage object seeding" },
-  { id: "identity-admin", label: "admin identity", required: false, prefix: "identity: admin" },
-  { id: "identity-service-account", label: "service account / API token identity", required: false, prefix: "identity: service account" },
-  { id: "identity-invitation", label: "invitation-state identity", required: false, prefix: "identity: invitation" },
-  { id: "identity-share", label: "public share link identity", required: false, prefix: "identity: public share" },
-  { id: "identity-guest", label: "guest / cross-org collaborator identity", required: false, prefix: "identity: guest" },
-  { id: "other", label: "an additional surface the run listed", required: false, prefix: "" },
+  { id: "identity-anon", label: "unauthenticated identity", required: true, prefix: "identity: unauthenticated", unit: "tables" },
+  { id: "identity-tenant-a", label: "tenant A identity", required: true, prefix: "identity: tenant a", unit: "tables" },
+  { id: "identity-tenant-b", label: "tenant B identity", required: true, prefix: "identity: tenant b", unit: "tables" },
+  { id: "postgrest", label: "PostgREST door", required: true, prefix: "postgrest", unit: "tables" },
+  { id: "graphql", label: "GraphQL door", required: true, prefix: "pg_graphql", unit: "tables" },
+  { id: "realtime", label: "Realtime door", required: true, prefix: "realtime", unit: "tables and channel classes" },
+  { id: "storage", label: "Storage door", required: true, prefix: "storage /storage/v1", unit: "buckets" },
+  { id: "app-routes", label: "application HTTP routes", required: true, prefix: "app http routes", unit: "parts" },
+  { id: "data-residue", label: "data residue after deletion", required: true, prefix: "data residue", unit: "checks" },
+  { id: "auth-attack", label: "authentication attacks and session lifecycle", required: true, prefix: "authentication attacks and session lifecycle", unit: "parts" },
+  { id: "concurrency", label: "concurrency", required: true, prefix: "concurrency", unit: "parts" },
+  { id: "business-logic", label: "business-logic abuse", required: true, prefix: "business-logic", unit: "parts" },
+  { id: "file-upload", label: "file upload", required: true, prefix: "file-upload", unit: "parts" },
+  { id: "webhook-replay", label: "webhook replay", required: true, prefix: "webhook replay", unit: "parts" },
+  { id: "active-exploit", label: "active exploitation", required: true, prefix: "active exploitation", unit: "parts" },
+  { id: "storage-seeding", label: "storage object seeding", required: false, prefix: "storage object seeding", unit: "parts" },
+  { id: "identity-admin", label: "admin identity", required: false, prefix: "identity: admin", unit: "tables" },
+  { id: "identity-service-account", label: "service account / API token identity", required: false, prefix: "identity: service account", unit: "token stores" },
+  { id: "identity-invitation", label: "invitation-state identity", required: false, prefix: "identity: invitation", unit: "invitation surfaces" },
+  { id: "identity-share", label: "public share link identity", required: false, prefix: "identity: public share", unit: "share surfaces" },
+  { id: "identity-guest", label: "guest / cross-org collaborator identity", required: false, prefix: "identity: guest", unit: "tables" },
+  { id: "other", label: "an additional surface the run listed", required: false, prefix: "", unit: "parts" },
 ] as const;
 
 export type M2Family = (typeof FAMILIES)[number]["id"];
@@ -59,6 +62,8 @@ interface M2ScopeRow {
   status: ScopeRowStatus;
   /** What the family's own probe reported, recorded where the probe ran. */
   outcome: M2Outcome;
+  /** How many of the probe's units reached a verdict, when the probe counted them. Numbers only, never text. */
+  units?: { assessed: number; total: number };
 }
 
 export interface M2ScopeProject {
@@ -77,10 +82,18 @@ export interface M2ScopeReceiptV1 {
 export interface SurfaceOutcome {
   family: M2Family;
   outcome: M2Outcome;
+  /** Units that reached a verdict, and units there were, when the probe counted them. */
+  assessed?: number;
+  total?: number;
+}
+
+/** What a family counts, for the sentence that says how much of it was assessed. */
+export function m2UnitNoun(family: M2Family): string {
+  return FAMILIES.find((f) => f.id === family)?.unit ?? "parts";
 }
 
 const COVERAGES: readonly string[] = ["full", "postgrest-only", "none"];
-const STATUSES: readonly string[] = ["probed", "not probed", "not applicable"];
+const STATUSES: readonly string[] = ["probed", "assessed in part", "not probed", "not applicable"];
 const MAX_LABEL = 400;
 const MAX_ROWS = 200;
 
@@ -114,10 +127,12 @@ export function buildM2ScopeProject(
     coverage,
     rows: rows.map((r) => {
       const family = m2FamilyOfSurface(r.surface);
-      const reported = outcomes.find((o) => o.family === family)?.outcome;
+      const found = outcomes.find((o) => o.family === family);
+      const reported = found?.outcome;
       // A row no family claims names no probe, so its status is all there is to record.
       const outcome: M2Outcome = r.status === "not applicable" ? "not-applicable" : family === "other" ? (r.status === "probed" ? "assessed" : "not-assessed") : reported ?? "not-assessed";
-      return { family, status: r.status, outcome };
+      const counted = found !== undefined && found.assessed !== undefined && found.total !== undefined && outcome === found.outcome;
+      return { family, status: r.status, outcome, ...(counted ? { units: { assessed: found.assessed!, total: found.total! } } : {}) };
     }),
   };
 }
@@ -134,11 +149,19 @@ export function readM2ScopeReceipt(value: unknown): M2ScopeReceiptV1 | undefined
     if (!Array.isArray(raw.rows) || raw.rows.length > MAX_ROWS) return undefined;
     const rows: M2ScopeRow[] = [];
     for (const r of raw.rows) {
-      if (!isPlain(r) || !hasExactKeys(r, ["family", "status", "outcome"])) return undefined;
+      if (!isPlain(r) || !hasExactKeys(r, "units" in r ? ["family", "status", "outcome", "units"] : ["family", "status", "outcome"])) return undefined;
+      let units: M2ScopeRow["units"];
+      if ("units" in r) {
+        const u = r.units;
+        if (!isPlain(u) || !hasExactKeys(u, ["assessed", "total"])) return undefined;
+        const { assessed, total } = u;
+        if (typeof assessed !== "number" || typeof total !== "number" || !Number.isInteger(assessed) || !Number.isInteger(total) || assessed < 0 || total < assessed || total > 1_000_000) return undefined;
+        units = { assessed, total };
+      }
       if (typeof r.family !== "string" || !FAMILY_IDS.includes(r.family)) return undefined;
       if (typeof r.status !== "string" || !STATUSES.includes(r.status)) return undefined;
       if (typeof r.outcome !== "string" || !OUTCOMES.includes(r.outcome)) return undefined;
-      rows.push({ family: r.family as M2Family, status: r.status as ScopeRowStatus, outcome: r.outcome as M2Outcome });
+      rows.push({ family: r.family as M2Family, status: r.status as ScopeRowStatus, outcome: r.outcome as M2Outcome, ...(units ? { units } : {}) });
     }
     projects.push({ label: raw.label, coverage: raw.coverage as M2ScopeProject["coverage"], rows });
   }
@@ -156,8 +179,8 @@ interface M2ScopeVerdict {
 // into the report. The one row every family's reason is in is the scope row the same pass carries (M2-SCOPE-RECONSTRUCTION, "What
 // was and was not exercised"): each of its rows names the probe row that holds the detail.
 const WHERE = "the reason is in the \"What was and was not exercised\" list of the M2-SCOPE-RECONSTRUCTION finding";
-const GAP_TEXT: Record<Exclude<M2Outcome, "assessed" | "not-applicable">, string> = {
-  "not-assessed": `its probe did not assess it on this run; ${WHERE}`,
+const GAP_TEXT: Record<"not-assessed" | "failed", string> = {
+  "not-assessed": `its probe reached no verdict on this run; ${WHERE}`,
   failed: `its probe failed to run; ${WHERE}`,
 };
 
@@ -180,10 +203,13 @@ export function m2ScopeVerdict(receipt: M2ScopeReceiptV1 | undefined): M2ScopeVe
         continue;
       }
       for (const row of rows) {
-        const settled = row.outcome === "assessed" || row.outcome === "not-applicable";
+        const settled = (row.outcome === "assessed" || row.outcome === "not-applicable") && row.status !== "assessed in part";
         if (row.outcome === "failed") gaps.push(`${where}${family.label}: ${GAP_TEXT.failed}`);
         else if (row.status === "not probed") gaps.push(`${where}${family.label}: not probed on this run; ${WHERE}`);
-        else if (!settled) gaps.push(`${where}${family.label}: ${GAP_TEXT["not-assessed"]}`);
+        else if (row.outcome === "partial" || row.status === "assessed in part") {
+          const counted = row.units ? ` (${row.units.assessed} of ${row.units.total} ${family.unit} reached a verdict)` : "";
+          gaps.push(`${where}${family.label}: assessed in part on this run${counted}; ${WHERE}`);
+        } else if (!settled) gaps.push(`${where}${family.label}: ${GAP_TEXT["not-assessed"]}`);
       }
     }
   }

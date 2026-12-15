@@ -781,9 +781,12 @@ function probeOneProject(opts: {
   // #875 — every M2 run that actually probed ships the scope statement WITH its results: what was
   // stood up, from which schema at which commit, which surfaces/identities were exercised, and that
   // production configuration was not observed. Without it a clean matrix reads as a clean production.
-  // GitLab #3002 — an identity class a door reconciles (invitation, share, token) records that reconciled status as its outcome.
-  const identityRows = reconcileIdentityRowsWithDoors(db.scopeRows ?? [], pt.findings);
-  const surfaceOutcomes = settleOutcomes([...(db.surfaceOutcomes ?? []), ...(pt.surfaceOutcomes ?? []), ...identityDoorOutcomes(identityRows)]);
+  // GitLab #3002 — a runner that reports each family's outcome (the live stand-up reads them from its probes' envelopes) decides every
+  // row from them, the invitation, share and token classes included. Only a runner that reports none keeps the earlier reading of the
+  // door's own scope row (#1833), which flips a row to "not probed" from the row's wording and records that reconciled status.
+  const structured = pt.surfaceOutcomes !== undefined;
+  const identityRows = structured ? (db.scopeRows ?? []) : reconcileIdentityRowsWithDoors(db.scopeRows ?? [], pt.findings);
+  const surfaceOutcomes = settleOutcomes([...(db.surfaceOutcomes ?? []), ...(pt.surfaceOutcomes ?? []), ...(structured ? [] : identityDoorOutcomes(identityRows))]);
   const scope = buildScopeLedger({
     targetDir,
     stack: "a Harvey-owned local Supabase stack (`supabase start`)",

@@ -61,7 +61,7 @@ const withOutcome = (family: M2Family, outcome: M2Outcome): SurfaceOutcome[] => 
 
 // What a stand-up that seeded storage objects writes: the seed's own row and the outcome the stand-up derives from the same result.
 const SEEDED = { buckets: 1, bucketNames: ["media"], seeded: ["media/a", "media/b"], failures: [], confirmed: 2 };
-const seedWrites = (seed: Parameters<typeof storageSeedRow>[0] = SEEDED) => ({ rows: [storageSeedRow(seed)], outcomes: [{ family: "storage-seeding" as const, outcome: storageSeedOutcome(seed) }] });
+const seedWrites = (seed: Parameters<typeof storageSeedRow>[0] = SEEDED) => ({ rows: [storageSeedRow(seed)], outcomes: [{ family: "storage-seeding" as const, ...storageSeedOutcome(seed) }] });
 
 // A runner whose stand-up probed everything and whose probes all reported; each test overrides the part it wants otherwise.
 const runner = (over: { behavior?: AppBehaviorProbed; dbRows?: ScopeRow[]; realtime?: boolean; outcomes?: SurfaceOutcome[] | null; seed?: Parameters<typeof storageSeedRow>[0] } = {}): StandUpRunner => ({
@@ -138,6 +138,42 @@ describe("M2 reads ran from a recorded dynamic pass that accounts for every surf
     const html = await renderedHtml(result, auditContext(target, artifacts));
     expect(html).toContain("webhook replay");
     expect(html).toContain("not probed");
+  });
+
+  // 143-R3-2: a door whose probe ran and left a table without a verdict, on a pass that carries findings proven through that same door,
+  // used to read "not probed" with "its probe reported NOT ASSESSED" beside the leaks. It reads assessed in part, with the count.
+  it("a door whose probe ran on 19 of 20 tables is assessed in part, with the count, never not probed, beside the leaks proven through it", async () => {
+    const { target, artifacts } = fixture();
+    const partial: SurfaceOutcome[] = ALL_ASSESSED.map((o) => (o.family === "postgrest" || o.family === "graphql" ? { ...o, outcome: "partial" as const, assessed: 19, total: 20 } : o));
+    record(target, artifacts, { outcomes: partial });
+    const { row, result } = await m2Row(target, artifacts);
+    expect(row.status).toBe("partial");
+    expect(row.reason).toContain("PostgREST door: assessed in part on this run (19 of 20 tables reached a verdict)");
+    expect(row.reason).toContain("GraphQL door: assessed in part on this run (19 of 20 tables reached a verdict)");
+    expect(row.reason).not.toMatch(/PostgREST door: not probed|GraphQL door: not probed/);
+    expect(result.findings.some((f) => f.id === "M2-IDOR-1")).toBe(true);
+    const ledger = ledgerEvidence(result.findings);
+    expect(ledger).toContain("[assessed in part]");
+    expect(ledger).not.toMatch(/its probe reported NOT ASSESSED/);
+    expect(ledger).not.toMatch(/\[not probed\][^\n]*(PostgREST|pg_graphql)/i);
+    const html = await renderedHtml(result, auditContext(target, artifacts));
+    expect(html).toContain("assessed in part");
+  });
+
+  it("a door whose probe never ran, or reported no outcome, is still not probed", async () => {
+    const { target, artifacts } = fixture();
+    record(target, artifacts, { outcomes: ALL_ASSESSED.filter((o) => o.family !== "postgrest") });
+    const { row } = await m2Row(target, artifacts);
+    expect(row.status).toBe("partial");
+    expect(row.reason).toContain("PostgREST door: not probed on this run");
+  });
+
+  it("the receipt reader accepts a unit count only as two whole numbers and refuses text there", () => {
+    const rows = (units: unknown) => ({ version: 1, projects: [{ label: "a", coverage: "full", rows: [{ family: "postgrest", status: "assessed in part", outcome: "partial", units }] }] });
+    expect(readM2ScopeReceipt(rows({ assessed: 19, total: 20 }))).toBeDefined();
+    for (const bad of [{ assessed: 21, total: 20 }, { assessed: "19", total: 20 }, { assessed: -1, total: 2 }, { assessed: 1.5, total: 2 }, { assessed: 1, total: 2, note: "x" }, { assessed: 1 }, "19 of 20"]) {
+      expect(readM2ScopeReceipt(rows(bad)), JSON.stringify(bad)).toBeUndefined();
+    }
   });
 
   it("an application that did not run (database-only coverage) is not a complete run", async () => {
