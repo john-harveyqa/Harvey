@@ -10,7 +10,7 @@ const ENTITY_DECLARATION = /<!ENTITY\s+([\w.-]+)\s+(?:SYSTEM\s+["']([^"']+)["']|
 const DOCTYPE = /<!DOCTYPE[^[>]*(?:\[[\s\S]*?\]\s*)?>/;
 const text = (value) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;");
 
-function resolveEntities(xml) {
+export function resolveEntities(xml) {
   const values = new Map();
   for (const [, name, systemId, literal] of xml.matchAll(ENTITY_DECLARATION)) {
     values.set(name, systemId === undefined ? literal : readFileSync(systemId.replace(/^file:\/\//, ""), "utf8"));

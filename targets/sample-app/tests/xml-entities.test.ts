@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { DOMParser } from "../lib/xml/dom-parser";
+import xmlRoute from "../pages/api/xml";
 
 describe("the XML route's parser", () => {
   it("expands an entity the document declares", () => {
@@ -26,5 +27,19 @@ describe("the XML route's parser", () => {
 
   it("parses a plain document", () => {
     expect(new DOMParser().parseFromString("<a>x</a>").documentElement?.textContent).toBe("x");
+  });
+
+  it("the /api/xml route returns the file a SYSTEM entity names, so its planted XXE is real too", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tideboard-xxe-route-"));
+    try {
+      const secret = join(dir, "secret.txt");
+      writeFileSync(secret, "ROUTE-FILE-SECRET");
+      let body: unknown;
+      const res = { status: () => res, json: (value: unknown) => { body = value; } };
+      await xmlRoute({ body: `<?xml version="1.0"?><!DOCTYPE r [<!ENTITY e SYSTEM "file://${secret}">]><r>&e;</r>` }, res);
+      expect(body).toEqual({ r: "ROUTE-FILE-SECRET" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
