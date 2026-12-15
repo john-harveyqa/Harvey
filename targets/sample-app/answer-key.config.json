@@ -330,7 +330,7 @@
     "Missing index",
     "auth_rls_initplan"
    ],
-   "reason": "Rows of the M7 database-advisor tier. In this sample they come from a recorded input, not a hosted project: report-template/sample-advisor-input.json holds the advisor-shaped lints for tables, keys and policies this app's migrations define, and src/perf-scan.ts shapes them into findings that say so. [MEASURED: src/perf-scan.ts parseAdvisorFindings writes these two labels; src/cli/advisor-input.ts feeds it that file]"
+   "reason": "Rows of the database-advisor tier: lint names that src/perf-scan.ts (M7) and src/scan/supabase-advisors.ts (the connected checks) write. A row made from the sample's recorded input says so in its own evidence, and the provenance of each is counted below. [MEASURED: src/perf-scan.ts parseAdvisorFindings writes the M7 rows; src/scan/supabase-advisors.ts writes the connected ones]"
   },
   {
    "match": [

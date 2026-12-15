@@ -34,6 +34,9 @@ export interface AdvisorReport {
 /** The marker a recorded advisor input's output carries, read by `record-pass` and named on the M7 row. */
 export const RECORDED_ADVISOR_INPUT = "recorded-advisor-input";
 
+/** How a finding made from a recorded input begins its evidence: the answer key reads a row's provenance from it. */
+export const RECORDED_ADVISOR_EVIDENCE = "Recorded Supabase performance advisor input (not a response from a hosted project)";
+
 interface LintProfile {
   taxonomy: string;
   impact: string;
@@ -189,7 +192,7 @@ export function parseAdvisorFindings(report: AdvisorReport): Finding[] {
       // expectedTier (src/scan/calibration/m7.entries.ts) tracks the separate live-DB dependency.
       precisionTier: report.recordedSample ? "review" : "high",
       status: "Open",
-      evidence: `${report.recordedSample ? "Recorded Supabase performance advisor input (not a response from a hosted project)" : "Supabase performance advisor"}: ${name}.${first.detail ? ` e.g. "${first.detail}"` : ""}`,
+      evidence: `${report.recordedSample ? RECORDED_ADVISOR_EVIDENCE : "Supabase performance advisor"}: ${name}.${first.detail ? ` e.g. "${first.detail}"` : ""}`,
       impact: profile.impact,
       fix: profile.fix,
       value: profile.value,
