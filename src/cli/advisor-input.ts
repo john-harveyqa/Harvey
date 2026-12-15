@@ -9,7 +9,8 @@
 import "./sync-stdio.js";
 import { readFileSync, writeFileSync } from "node:fs";
 import { arg, assertKnownFlags } from "./args.js";
-import { parseAdvisorFindings, readRecordedAdvisorReport } from "../perf-scan.js";
+import { parseAdvisorFindings, readRecordedAdvisorReport, RECORDED_ADVISOR_INPUT } from "../perf-scan.js";
+import type { RecordedAdvisorInput } from "../triage-findings.js";
 
 assertKnownFlags(["--advisors", "--out"]);
 const advisors = arg("--advisors");
@@ -21,7 +22,8 @@ if (advisors === undefined || out === undefined) {
 try {
   const report = readRecordedAdvisorReport(readFileSync(advisors, "utf8"));
   const findings = parseAdvisorFindings(report);
-  writeFileSync(out, `${JSON.stringify(findings, null, 2)}\n`);
+  const recorded: RecordedAdvisorInput = { schema: 1, provenance: { kind: RECORDED_ADVISOR_INPUT, statement: report.recordedSample! }, findings };
+  writeFileSync(out, `${JSON.stringify(recorded, null, 2)}\n`);
   console.error(`M7 advisor input: ${report.lints.length} lint(s) -> ${findings.length} grouped finding(s) in ${out}`);
 } catch (error) {
   console.error(`advisor-input: ${error instanceof Error ? error.message : String(error)}`);

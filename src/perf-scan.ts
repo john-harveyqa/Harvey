@@ -27,7 +27,12 @@ export interface AdvisorLint {
 
 export interface AdvisorReport {
   lints: AdvisorLint[];
+  /** Set when the lints are a recorded input and not a hosted project's response: the file's own statement of what it is. */
+  recordedSample?: string;
 }
+
+/** The marker a recorded advisor input's output carries, read by `record-pass` and named on the M7 row. */
+export const RECORDED_ADVISOR_INPUT = "recorded-advisor-input";
 
 interface LintProfile {
   taxonomy: string;
@@ -138,7 +143,9 @@ export function readRecordedAdvisorReport(text: string): AdvisorReport {
     if (typeof row.level !== "string" || !ADVISOR_LEVELS.includes(row.level)) throw new Error(`lints[${i}].level must be one of ${ADVISOR_LEVELS.join(", ")}`);
     if (typeof row.detail !== "string") throw new Error(`lints[${i}].detail must be a string`);
   });
-  return { lints: lints as AdvisorLint[] };
+  const recordedSample = (parsed as { recordedSample?: unknown }).recordedSample;
+  if (typeof recordedSample !== "string" || !recordedSample.trim()) throw new Error("recorded advisor input must carry a non-empty recordedSample statement of what it is: a file that does not say it is recorded is refused, so its rows cannot pass for a hosted project's");
+  return { lints: lints as AdvisorLint[], recordedSample: recordedSample.trim() };
 }
 
 const MAX_LISTED_TABLES = 8;
@@ -172,7 +179,7 @@ export function parseAdvisorFindings(report: AdvisorReport): Finding[] {
       id: `M7-${String(i + 1).padStart(2, "0")}`,
       title: profile.title(count),
       severity: profile.severity,
-      confidence: "Confirmed",
+      confidence: report.recordedSample ? "Likely" : "Confirmed",
       category: "Performance",
       taxonomy: profile.taxonomy,
       location: locationFor(lints),
@@ -180,9 +187,9 @@ export function parseAdvisorFindings(report: AdvisorReport): Finding[] {
       // schema) — ~100% precise once connected, the same trust class as a verified secret or an
       // exact CVE match (src/findings.ts's PRECISION_TIERS comment). The corpus's "connected"
       // expectedTier (src/scan/calibration/m7.entries.ts) tracks the separate live-DB dependency.
-      precisionTier: "high",
+      precisionTier: report.recordedSample ? "review" : "high",
       status: "Open",
-      evidence: `Supabase performance advisor: ${name}.${first.detail ? ` e.g. "${first.detail}"` : ""}`,
+      evidence: `${report.recordedSample ? "Recorded Supabase performance advisor input (not a response from a hosted project)" : "Supabase performance advisor"}: ${name}.${first.detail ? ` e.g. "${first.detail}"` : ""}`,
       impact: profile.impact,
       fix: profile.fix,
       value: profile.value,

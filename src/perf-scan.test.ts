@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { readEntriesSafe } from "./fs-walk.js";
-import { parseAdvisorFindings, readRecordedAdvisorReport, type AdvisorReport } from "./perf-scan.js";
+import { buildPassArtifact, passLabel, ranFromPass } from "./audit-pass-artifact.js";
+import { parseAdvisorFindings, readRecordedAdvisorReport, RECORDED_ADVISOR_INPUT, type AdvisorReport } from "./perf-scan.js";
+import { findingsFromRecordPassInput, recordedAdvisorInput } from "./triage-findings.js";
 import { buildCoverageMatrix } from "./scan/calibration.js";
 import { m7Entries } from "./scan/calibration/m7.entries.js";
 
@@ -184,6 +186,42 @@ describe("readRecordedAdvisorReport", () => {
     const findings = parseAdvisorFindings(recorded);
     expect(findings.map((f) => f.taxonomy)).toEqual(["Missing index", "auth_rls_initplan"]);
     expect(findings[0]?.title).toBe(`${recorded.lints.filter((l) => l.name === "unindexed_foreign_keys").length} unindexed foreign keys`);
+  });
+
+  it("marks every finding it makes as recorded input, and makes a hosted project's the other way", () => {
+    const recorded = parseAdvisorFindings(readRecordedAdvisorReport(sampleInput));
+    expect(recorded.length).toBeGreaterThan(0);
+    for (const finding of recorded) {
+      expect(finding.evidence).toMatch(/^Recorded Supabase performance advisor input \(not a response from a hosted project\): /);
+      expect(finding.confidence).toBe("Likely");
+      expect(finding.precisionTier).toBe("review");
+    }
+    const live = parseAdvisorFindings(report);
+    for (const finding of live) {
+      expect(finding.evidence).toMatch(/^Supabase performance advisor: /);
+      expect(finding.confidence).toBe("Confirmed");
+    }
+  });
+
+  it("refuses an input that does not say it is recorded, so its rows cannot pass for a hosted project's", () => {
+    const lints = JSON.stringify(JSON.parse(sampleInput).lints);
+    expect(() => readRecordedAdvisorReport(`{"lints":${lints}}`)).toThrow("recordedSample");
+    expect(() => readRecordedAdvisorReport(`{"recordedSample":"  ","lints":${lints}}`)).toThrow("recordedSample");
+  });
+
+  it("carries the marker through the pass the M7 row reads: the output is refused by record-pass unless it is marked, and the pass names it", () => {
+    const findings = parseAdvisorFindings(readRecordedAdvisorReport(sampleInput));
+    const output = { schema: 1, provenance: { kind: RECORDED_ADVISOR_INPUT, statement: "a recorded sample" }, findings };
+    expect(findingsFromRecordPassInput(output)).toEqual(findings);
+    expect(recordedAdvisorInput(output)?.provenance.kind).toBe("recorded-advisor-input");
+    expect(recordedAdvisorInput(findings), "a bare list is a live producer's").toBeUndefined();
+    expect(() => findingsFromRecordPassInput({ ...output, provenance: { kind: RECORDED_ADVISOR_INPUT, statement: " " } })).toThrow("provenance statement");
+    expect(() => findingsFromRecordPassInput({ schema: 1, findings })).toThrow();
+    const pass = buildPassArtifact({ module: "M7", target: "/t", pass: "advisors", generatedAt: "2026-12-15T00:00:00.000Z", findings, inputKind: "recorded-advisor-input" });
+    expect(passLabel(pass)).toContain("recorded advisor input, not a response from a hosted project");
+    expect(ranFromPass(pass, "pnpm detect-static", Date.parse("2026-12-15T01:00:00.000Z")).detail).toContain("[recorded advisor input, not a response from a hosted project]");
+    const live = buildPassArtifact({ module: "M7", target: "/t", pass: "advisors", generatedAt: "2026-12-15T00:00:00.000Z", findings });
+    expect(passLabel(live)).not.toContain("recorded");
   });
 
   it("names only tables, foreign keys and policies the sample app's migrations define", () => {

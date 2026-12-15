@@ -28,7 +28,7 @@ import { AUDIT_MODULES, type AuditModule } from "../audit-coverage.js";
 import { buildPassArtifact, type PassArtifact, writePassArtifact } from "../audit-pass-artifact.js";
 import type { Finding } from "../findings.js";
 import { assertUniqueProducerExecutionReceipts, type ProducerExecutionReceipt } from "../producer-execution-receipt.js";
-import { findingsFromRecordPassInput } from "../triage-findings.js";
+import { findingsFromRecordPassInput, recordedAdvisorInput } from "../triage-findings.js";
 import { testQualityFromArtifact } from "../mutation-scan.js";
 
 const args = process.argv.slice(2);
@@ -62,6 +62,7 @@ if (!AUDIT_MODULES.includes(module as AuditModule)) {
 }
 
 let findings: Finding[] | undefined;
+let inputKind: "recorded-advisor-input" | undefined;
 if (findingsPath) {
   if (!existsSync(findingsPath)) {
     console.error(`--findings file not found: ${findingsPath}`);
@@ -73,6 +74,8 @@ if (findingsPath) {
     // remains auditable. The pass contains only its confirmed true positives; the legacy bare-array
     // path remains for mechanical/live producers that already emit report-schema findings.
     findings = findingsFromRecordPassInput(parsed);
+    inputKind = recordedAdvisorInput(parsed) ? "recorded-advisor-input" : undefined;
+    if (inputKind && module !== "M7") throw new Error(`a recorded advisor input is M7's, not ${module}'s`);
   } catch (error) {
     console.error(`--findings is neither a report-schema Finding[] nor a completed TRIAGE.json: ${error instanceof Error ? error.message : String(error)}`);
     process.exit(1);
@@ -129,6 +132,7 @@ try {
     hotspots,
     producerExecutionReceipts,
     testQuality,
+    inputKind,
   });
   const path = writePassArtifact(resolve(out), artifact);
   console.error(`Recorded ${module} ${pass} pass for ${resolve(target)}${findings ? ` (${findings.length} finding(s))` : ""} → ${path}`);
