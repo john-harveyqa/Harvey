@@ -3,13 +3,15 @@
 //   tools/harvey-tsx src/cli/sample-app-key.ts --findings <findings.json> --measured-on <YYYY-MM-DD>   (writes the files)
 //   tools/harvey-tsx src/cli/sample-app-key.ts --check                                                 (exit 1 on any unkeyed kind or stale table)
 import "./sync-stdio.js";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { KEY_BEGIN, KEY_END, type KeyConfig, type KeyFinding, type ProducedKinds, classifyKinds, producedFromFindings, registryKinds, renderKeyTables, semgrepTaxonomyById } from "../sample-app-kinds.js";
+import { assertKnownFlags } from "./args.js";
+import { KEY_BEGIN, KEY_END, type KeyConfig, type KeyFinding, type ProducedKinds, classifyKinds, fileLineReferences, producedFromFindings, registryKinds, renderKeyTables, semgrepTaxonomyById } from "../sample-app-kinds.js";
 
 const root = process.cwd();
 const APP = "targets/sample-app";
 const args = process.argv.slice(2);
+assertKnownFlags(["--findings", "--measured-on", "--check"], args);
 const flag = (name: string): string | undefined => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
 
 const registry = registryKinds(root);
@@ -45,9 +47,14 @@ if (begin < 0 || end < begin) {
 }
 const next = current.slice(0, begin) + generated + current.slice(end + KEY_END.length);
 if (args.includes("--check")) {
-  if (next !== current || unkeyed.length > 0) {
-    console.error(`ANSWER-KEY.md is stale (${next !== current}) or has ${unkeyed.length} unkeyed kind(s)`);
+  const dangling = fileLineReferences(current).filter(({ file, line }) => {
+    const path = [join(root, APP, file), join(root, file)].find((p) => existsSync(p));
+    return path === undefined || line < 1 || line > readFileSync(path, "utf8").split("\n").length;
+  });
+  if (next !== current || unkeyed.length > 0 || dangling.length > 0) {
+    console.error(`ANSWER-KEY.md is stale (${next !== current}), has ${unkeyed.length} unkeyed kind(s) and ${dangling.length} file:line reference(s) that name no line`);
     for (const r of unkeyed.slice(0, 20)) console.error(`  ${r.module} ${r.kind}`);
+    for (const d of dangling.slice(0, 20)) console.error(`  ${d.file}:${d.line}`);
     process.exit(1);
   }
 } else {

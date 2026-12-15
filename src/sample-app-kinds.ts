@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { isDirectorySafe, readEntriesSafe, readRegularFileText } from "./fs-walk.js";
 import { operatorMechanicalScopeRows } from "./scan/mechanical-engine-registry.js";
 
-export const KIND_MODULES = ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10"] as const;
-export type KindModule = (typeof KIND_MODULES)[number];
+const KIND_MODULES = ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10"] as const;
+type KindModule = (typeof KIND_MODULES)[number];
 
 /** A file or directory (repository-relative) and the module that owns the kinds it defines. */
 export const KIND_OWNERS: Readonly<Record<string, KindModule>> = {
@@ -89,9 +89,6 @@ export interface KeyFinding {
   location?: string;
 }
 
-/** A registry kind written `<module>|<kind>`, for example `M1|semgrep:harvey-redos`. */
-export type KindId = `${KindModule}|${string}`;
-
 export interface KeyConfig {
   /** Kinds whose evidence is a live stack, a paid tier or a connected catalog, which a source-tier run does not have. */
   liveOrPaid: { match: string[]; reason: string }[];
@@ -106,9 +103,9 @@ export interface ProducedKinds {
   rows: { kind: string; locations: string[] }[];
 }
 
-export type KeyTable = "produced" | "live-or-paid" | "planted-not-produced" | "not-planted" | "unkeyed";
+type KeyTable = "produced" | "live-or-paid" | "planted-not-produced" | "not-planted" | "unkeyed";
 
-export interface KeyRow {
+interface KeyRow {
   module: KindModule;
   kind: string;
   table: KeyTable;
