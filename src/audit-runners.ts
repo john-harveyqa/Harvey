@@ -1929,13 +1929,22 @@ const m7: ModuleRunner = {
     // Every row below is the code tier's — same command, same file count — so the examined evidence
     // is written once here and the branches vary only the reason and the advisor findings.
     const codeTier = (over: Partial<Examined>): Examined => ({ kind: "examined", detail: "pnpm detect-static (code tier)", unitsExamined: scanned, scope: "product source files", findings: [], ...over });
-    if (!ctx.env.connected) return withCode(withCwv(codeTier({ reason: `DB advisors were not invoked in this run (--connected was not requested); credential availability was not assessed [MEASURED from execution intent; falsifier: run --connected --supabase <ref>].${cwv ? "" : ` ${M7_LIGHTHOUSE_NOT_RUN}`}` })));
+    // GitLab #3008 (operator ruling 2026-12-15): a fresh recorded advisor input written by `advisor-input` and `record-pass`
+    // counts as the database-advisor tier when no hosted project is reached, but only beside a measured Lighthouse pass and a
+    // fresh measured capacity pass, and every fresh advisors pass in the slot carries the marker. Anything else keeps its reason.
+    const advisorPasses = otherPasses.filter((pass) => pass.pass === "advisors");
+    const recordedAdvisorsCount = advisorPasses.length > 0 && advisorPasses.every((pass) => pass.inputKind === "recorded-advisor-input")
+      && measuredLh.length > 0 && !unmeasuredLh.length && capacityState === "measured" && !rejectedCwv;
+    const recordedAdvisorTier = (): ProbeResult => withCode(withCwv(codeTier({
+      notes: [`code tier ran; the DB advisor input was recorded, not read from a hosted Supabase project (${advisorPasses.map(passLabel).join(", ")}), so these advisor findings describe the recorded input; the Lighthouse/CWV tier came from a recorded pass (GitLab #293, GitLab #602, GitLab #3008)`],
+    })));
+    if (!ctx.env.connected) return recordedAdvisorsCount ? recordedAdvisorTier() : withCode(withCwv(codeTier({ reason: `DB advisors were not invoked in this run (--connected was not requested); credential availability was not assessed [MEASURED from execution intent; falsifier: run --connected --supabase <ref>].${cwv ? "" : ` ${M7_LIGHTHOUSE_NOT_RUN}`}` })));
     // #434: perf-scan needs a project ref as its positional arg (SUPABASE_ACCESS_TOKEN travels via
     // the inherited process env — perf-scan reads that itself). --connected is intent, not a reachable
     // project; without a ref threaded through run-audit there is nothing to call, so this stays
     // partial with that reason instead of shelling out to a usage error.
     const refs = supabaseRefs(ctx);
-    if (!refs.length) return withCode(withCwv(codeTier({ reason: "connected tier flagged but no Supabase project ref was given (run-audit --supabase <ref>) — perf-scan needs a project ref to reach the advisors API (GitLab #258)" })));
+    if (!refs.length) return recordedAdvisorsCount ? recordedAdvisorTier() : withCode(withCwv(codeTier({ reason: "connected tier flagged but no Supabase project ref was given (run-audit --supabase <ref>) — perf-scan needs a project ref to reach the advisors API (GitLab #258)" })));
     // #506: the advisor tier is per-DB — run it once per enumerated Supabase project so a monorepo's
     // second DB is a distinct row, never silently omitted. The code tier ran once (above) and is
     // noted in each row's detail. Instances are tagged only when there's more than one project, so a
