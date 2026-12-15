@@ -1,0 +1,23 @@
+{
+  "$schema": "https://raw.githubusercontent.com/stryker-mutator/stryker-js/master/packages/api/schema/stryker-schema.json",
+  "mutate": [
+    "app/**/*.{ts,tsx}",
+    "lib/**/*.{ts,js}",
+    "components/**/*.{tsx,jsx}",
+    "pages/**/*.{ts,js,tsx}",
+    "client-url-source/**/*.ts",
+    "inngest/**/*.ts",
+    "middleware.ts",
+    "!lib/legacy/index.ts",
+    "!lib/ui/index.ts",
+    "!lib/sbAdmin.ts",
+    "!lib/supabaseAdmin.ts",
+    "!lib/**/*.test.ts"
+  ],
+  "testRunner": "vitest",
+  "coverageAnalysis": "perTest",
+  "reporters": ["json", "clear-text", "progress"],
+  "jsonReporter": { "fileName": "reports/mutation/mutation.json" },
+  "tempDirName": ".stryker-tmp",
+  "concurrency": 2
+}

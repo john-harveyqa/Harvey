@@ -1,0 +1,323 @@
+{
+ "liveOrPaid": [
+  {
+   "match": [
+    "M2|*"
+   ],
+   "reason": "M2 is the live tier: its probes drive a running copy of the app against a seeded two-tenant Supabase stack. A source-tier run reports requires-live-run for it. [MEASURED: `tools/harvey-tsx src/cli/dynamic-validate.ts targets/sample-app --execute` reached verdict GO (full) with 59 M2 findings, see Live stand-up]"
+  },
+  {
+   "match": [
+    "M1|tax:Known-malicious dependency",
+    "M1|tax:Slopsquatted/hallucinated dependency",
+    "M1|tax:Possible typosquat/slopsquat",
+    "M1|tax:Coverage — npm-registry existence check not assessed",
+    "M1|tax:Known-vulnerable runtime interpreter",
+    "M1|tax:EOL runtime interpreter",
+    "M1|tax:EOL framework version",
+    "M1|tax:Copyleft license conflict"
+   ],
+   "reason": "Dependency intelligence: judged against the package registry, an advisory feed or a release-date table, none of which a source-tier run reads. [ASSUMED: the detectors live in src/scan/supply-chain.ts and src/scan/dependencies.ts and were not run against a feed in this pass]"
+  },
+  {
+   "match": [
+    "M7|tax:M7 — First-load JS over budget",
+    "M7|tax:M7 — First-load JS over budget (bundle-analyzer stats)",
+    "M7|tax:M7 — Bundle route attribution unavailable",
+    "M7|tax:M7 — Dependency attribution over budget",
+    "M7|tax:M7 — Duplicate modules across chunks",
+    "M7|tax:M7 — Shared bundle baseline over budget"
+   ],
+   "reason": "Needs the bundle statistics of a production build; a source-tier run reads no build output. [ASSUMED: not run with a build's stats in this pass]"
+  },
+  {
+   "match": [
+    "M1|tax:Self-hosted GoTrue OIDC issuer bypass",
+    "M1|tax:Self-hosted GoTrue email-link poisoning",
+    "M1|tax:Coverage — GoTrue version probe did not complete"
+   ],
+   "reason": "Probes a self-hosted GoTrue server's version and settings over the network; this app uses hosted-style Supabase Auth. [ASSUMED: no self-hosted GoTrue in this app]"
+  },
+  {
+   "match": [
+    "M1|tax:Column-level privilege inventory",
+    "M1|tax:Default privileges grant future objects to client role",
+    "M1|tax:RLS-disabled table inventory",
+    "M1|tax:Realtime publication broadcasts an unprotected table",
+    "M1|tax:pg_cron job calls a SECURITY DEFINER function",
+    "M1|tax:pg_cron job embeds a secret-shaped literal",
+    "M1|tax:pg_cron job runs as a superuser role"
+   ],
+   "reason": "Read from the live database's catalogs (grants, default privileges, publications, cron jobs), not from migration text. [MEASURED: the calibration corpus rows for the connected Supabase checks are marked expectedTier connected, src/scan/calibration/*.entries.ts]"
+  }
+ ],
+ "plantedNotProduced": [
+  {
+   "kind": "M1|tax:Dangerous extension enabled",
+   "where": "supabase/migrations/20260802000001_ops_and_extensions.sql:50",
+   "reason": "pg_net is enabled in a migration, and the check reads the live database's installed extensions (connected tier)."
+  },
+  {
+   "kind": "M1|tax:pg_graphql introspection enabled in production",
+   "where": "supabase/migrations/20260802000001_ops_and_extensions.sql:49",
+   "reason": "pg_graphql is installed in a migration, and the check reads the live database (connected tier)."
+  },
+  {
+   "kind": "M1|tax:Realtime channel lacks authorization",
+   "where": "supabase/migrations/20260802000001_ops_and_extensions.sql:53",
+   "reason": "Row-level security on realtime.messages is switched off in a migration, and the check reads the live database (connected tier)."
+  },
+  {
+   "kind": "M1|tax:PostgREST schema exposure wider than intended",
+   "where": "supabase/config.toml:6",
+   "reason": "internal_ops is listed under [api] schemas, and the check reads the hosted PostgREST setting (connected tier)."
+  },
+  {
+   "kind": "M1|tax:Public bucket with no policies",
+   "where": "supabase/config.toml:18",
+   "reason": "The avatars bucket is public with no storage policy, and the check reads the live storage catalog (connected tier)."
+  },
+  {
+   "kind": "M1|tax:Auth config: long OTP expiry",
+   "where": "supabase/config.toml:34",
+   "reason": "otp_expiry is 86400 in config.toml; the check reads the hosted project's auth settings (connected tier)."
+  },
+  {
+   "kind": "M1|tax:Auth config: wildcard redirect allowlist",
+   "where": "supabase/config.toml:27",
+   "reason": "additional_redirect_urls holds a bare wildcard in config.toml; the check reads the hosted project's auth settings (connected tier)."
+  },
+  {
+   "kind": "M1|tax:Auth config: email confirmation disabled",
+   "where": "supabase/config.toml:33",
+   "reason": "enable_confirmations is false in config.toml, which a source run reports as 'Email confirmation disabled'; this row is the hosted-settings twin (connected tier)."
+  },
+  {
+   "kind": "M1|tax:Auth config: leaked-password protection off",
+   "where": "supabase/config.toml:28",
+   "reason": "A six-character minimum and no leaked-password check in config.toml; the check reads the hosted project's auth settings (connected tier)."
+  },
+  {
+   "kind": "M1|tax:Middleware is the sole authorization layer for a privileged route",
+   "where": "app/admin/members/page.tsx:5",
+   "reason": "The member directory reads with the service role behind middleware.ts alone. The detector claims a route only when the middleware matches a narrow allowlist of gate shapes read literally from the code (src/scan/mw-sole-authz.ts), and this middleware asks the auth service over fetch, which is not one of them. A detector gap, tracked in GitLab #2992."
+  },
+  {
+   "kind": "M1|tax:Middleware matcher excludes /api routes",
+   "where": "middleware.ts:25",
+   "reason": "The matcher gates /admin only and leaves /api open. src/scan/leftover-auth.ts reports it only for a gate it can read; same gap as the row above, GitLab #2992."
+  },
+  {
+   "kind": "M8|tax:M8 — Happy-path-only tests on security-critical code",
+   "where": "tests/weak/revoke-token.happypath.test.ts:10",
+   "reason": "Planted: one success case for a security-critical function, and not reported by the run recorded here. The cause is not diagnosed; it is tracked in GitLab #2991."
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: array flatten via reduce",
+   "where": "lib/util/data.ts:62",
+   "reason": "Planted at lib/util/data.ts:62 and not reported by the run recorded here. The cause is not diagnosed; it is tracked in GitLab #2991."
+  },
+  {
+   "kind": "M7|tax:M7 — Context value recreated every render",
+   "where": "components/board/TaskTable.tsx:17",
+   "reason": "The instance is planted. Harvey reports this kind only when the project's config turns the React Compiler on, and the app runs Next 14.2, which has no compiler support and ignores the flag, so the app does not set it and the check stays silent. Harvey's check reads the flag without checking the framework version (GitLab #2993)."
+  },
+  {
+   "kind": "M7|tax:M7 — Index used as list key",
+   "where": "components/board/TaskTable.tsx:21",
+   "reason": "The instance is planted. Harvey reports this kind only when the project's config turns the React Compiler on, and the app runs Next 14.2, which has no compiler support and ignores the flag, so the app does not set it and the check stays silent. Harvey's check reads the flag without checking the framework version (GitLab #2993)."
+  },
+  {
+   "kind": "M7|tax:M7 — Inline literal prop",
+   "where": "components/board/TaskTable.tsx:21",
+   "reason": "The instance is planted. Harvey reports this kind only when the project's config turns the React Compiler on, and the app runs Next 14.2, which has no compiler support and ignores the flag, so the app does not set it and the check stays silent. Harvey's check reads the flag without checking the framework version (GitLab #2993)."
+  }
+ ],
+ "notPlanted": [
+  {
+   "match": [
+    "M1|semgrep:harvey-body-parser-no-limit",
+    "M1|semgrep:harvey-hpp-query-cast",
+    "M1|semgrep:harvey-pg-mass-assignment",
+    "M1|semgrep:harvey-client-trusted-role",
+    "M1|tax:Express app sets no security response headers",
+    "M1|tax:Framework version disclosed via X-Powered-By",
+    "M1|tax:Excessive data exposure: res.json(...)*"
+   ],
+   "reason": "Express-server shapes: this app is Next.js (App Router and Pages Router) and has no Express server."
+  },
+  {
+   "match": [
+    "M1|semgrep:harvey-vite-config-env-exposure",
+    "M1|semgrep:harvey-vite-service-role-in-client",
+    "M6|tax:M6 — Indicator: Vite env coercion",
+    "M7|tax:M7 — Eager import.meta.glob",
+    "M7|tax:M7 — First-load JS over budget (Vite)",
+    "M7|tax:M7 — Vite first-load attribution unavailable",
+    "M1|tax:Client-inlined secret*"
+   ],
+   "reason": "Vite shapes: this app is built by Next.js, not Vite."
+  },
+  {
+   "match": [
+    "M1|semgrep:harvey-secret-in-router-state"
+   ],
+   "reason": "React Router location state: Next.js's router takes no state argument, so there is no faithful instance in a Next.js app."
+  },
+  {
+   "match": [
+    "M7|tax:M7 — Prisma N+1 query pattern",
+    "M7|tax:M7 — Prisma filter column without index",
+    "M7|tax:M7 — Prisma unindexed foreign key",
+    "M1|tax:Object-level authorization gap: Drizzle query filtered by primary key with no tenant scope",
+    "M1|tax:Object-level authorization gap: Prisma query filtered by primary key with no tenant scope",
+    "M1|tax:Coverage — Prisma tenant-scope not assessed (wrapper-gated)"
+   ],
+   "reason": "ORM shapes: the app reaches its database through the Supabase client, with no Prisma or Drizzle."
+  },
+  {
+   "match": [
+    "M5|tax:M5 — Go library panic",
+    "M5|tax:M5 — Python empty/pass exception handler",
+    "M5|tax:M5 — Rust production stub or unsafe unwrap"
+   ],
+   "reason": "Go, Python and Rust shapes: the app is TypeScript and JavaScript only (an operator constraint on this sample)."
+  },
+  {
+   "match": [
+    "M1|tax:Over-broad WebExtension permissions"
+   ],
+   "reason": "Browser-extension manifests: the app ships none."
+  },
+  {
+   "match": [
+    "M1|tax:GitHub Actions workflow declares no token permissions",
+    "M1|tax:GitHub Actions workflow grants write-all token permissions"
+   ],
+   "reason": "A workflow file under a .github folder is a path the sample app's builders may not edit in this repository without the operator's say; open question for the operator."
+  },
+  {
+   "match": [
+    "M1|tax:Lockfile out of sync with manifest",
+    "M1|tax:Missing lockfile",
+    "M1|tax:Non-registry dependency source"
+   ],
+   "reason": "Each would break the reproducible install every other measurement of this app depends on (`npm ci`), and a non-registry lockfile entry is rated High-risk by review-scope."
+  },
+  {
+   "match": [
+    "M3|tax:AI provenance (AI-authored, high-churn)",
+    "M3|tax:Codebase health trend (degrading)",
+    "M3|tax:Knowledge risk (truck-factor-1)"
+   ],
+   "reason": "History-derived rows: the generated history (tools/sample-app-history.mjs) has three authors by design and a flat trend; shaping it to one author or a degrading trend would remove the hotspot and coupling rows it exists for."
+  },
+  {
+   "match": [
+    "M1|tax:Coverage — *",
+    "M1|tax:Architecture — *",
+    "M1|tax:Corpus CI — deterministic secret-candidate provenance",
+    "M1|tax:Semgrep rule check_id/harveyTaxonomy from the resolved rule inputs",
+    "M1|tax:input finding taxonomy preserved",
+    "M1|tax:Env var completeness — framework convention not modelled",
+    "M1|tax:M1 — Client-supplied owner id — scope",
+    "M9|tax:${taxonomy} — not assessed",
+    "M9|tax:M9 — ${checkLabel} — not assessed (${label})",
+    "M9|tax:M9 — Not assessed (framework unsupported)",
+    "M9|tax:M9 — Not applicable (non-Next SPA)",
+    "M9|tax:M9 — SPA missing root error boundary",
+    "M7|tax:M7 — React Compiler flag unresolvable",
+    "M8|tax:M8 — In-source testing coverage-crediting",
+    "M7|tax:Coverage — hook-dependency lint parse failure",
+    "M1|tax:Known-vulnerable dependency — coverage not assessed",
+    "M1|tax:Known-vulnerable dependency — declared range not assessed",
+    "M1|tax:Known-vulnerable dependency — reachability not assessed",
+    "M5|tax:M5 — Unused CSS selector not-assessed",
+    "M9|tax:M9 — Cross-user cache bleed — not assessed"
+   ],
+   "reason": "Disclosure or template rows: written when a run could not assess something, or when a framework is outside the pass, not defect classes. The app is fully assessable, so none is the expected result."
+  },
+  {
+   "match": [
+    "M1|tax:Edge function secret handling",
+    "M1|tax:Unsigned/unverified webhook handler",
+    "M1|tax:Idempotency key does not identify a stable scoped operation",
+    "M1|tax:Object-level authorization gap: client-supplied id reaches a read-by-id repo function (pg-idor-repo-fn)"
+   ],
+   "reason": "Not planted yet in this pass; each has a faithful Next.js and Supabase instance and is tracked in GitLab #2991."
+  },
+  {
+   "match": [
+    "M7|tax:M7 — Route not code-split",
+    "M7|tax:M7 — Unoptimized barrel import"
+   ],
+   "reason": "Not planted yet in this pass; the barrel module lib/ui/index.ts exists, the code-split class has no instance. Tracked in GitLab #2991."
+  },
+  {
+   "match": [
+    "M6|tax:M6 — Source coverage *",
+    "M5|tax:M5 — Source coverage *",
+    "M5|tax:M5 — Hardcoded deployment source coverage not-assessed"
+   ],
+   "reason": "Source-coverage disclosure rows, written when a file shape or language is outside what the pass reads; the app is TypeScript and JavaScript throughout, so none of these shapes is planted. [MEASURED: none of these rows appears in the run recorded in answer-key.produced.json]"
+  },
+  {
+   "match": [
+    "M1|tax:Install lifecycle script"
+   ],
+   "reason": "The app's own package.json declares no preinstall, install or postinstall hook, on purpose: a hook would run at install, and the supported install passes --ignore-scripts. The dependency variant (`Install lifecycle script (dependency)`) is the one reported, for a package in the lockfile."
+  }
+ ],
+ "unregistered": [
+  {
+   "match": [
+    "javascript.*",
+    "typescript.*",
+    "problem-based-packs.*"
+   ],
+   "reason": "A rule of the stock Semgrep registry packs, applied by the run, not a Harvey-authored rule. The kind registries list Harvey's own rules, so the rule has no kind id; the run reports it at the places the findings name."
+  },
+  {
+   "match": [
+    "M8 — *"
+   ],
+   "reason": "A mutation-pass row written by src/mutation-scan.ts; no registry lists its label."
+  },
+  {
+   "match": [
+    "M4 — Diverged *"
+   ],
+   "reason": "A clone-divergence row written by src/diverged-clones.ts; no registry lists its label."
+  },
+  {
+   "match": [
+    "M7 — Raw <img> instead of next/image"
+   ],
+   "reason": "Written by src/detectors/perf-code.ts; no registry lists its label."
+  },
+  {
+   "match": [
+    "M1 — Client-supplied owner id trusted by unauthenticated service-role action"
+   ],
+   "reason": "Written by src/detectors/app-router.ts; no registry lists its label."
+  },
+  {
+   "match": [
+    "M3 — Signal availability"
+   ],
+   "reason": "A disclosure written by src/vitals-history.ts; no registry lists its label."
+  },
+  {
+   "match": [
+    "Next.js/web footgun — not applicable"
+   ],
+   "reason": "A disclosure written by src/scan/semgrep.ts when a rule family does not apply; no registry lists its label."
+  },
+  {
+   "match": [
+    "M10 — Data classification (PII/PHI/PCI)"
+   ],
+   "reason": "A table-level classification row whose only candidates are an uncertain label (`NAME?`), a free-text column or a JSON column, none of which has a label kind of its own; the labelled columns are keyed one by one as pii kinds."
+  }
+ ]
+}
