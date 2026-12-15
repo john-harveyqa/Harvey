@@ -4675,19 +4675,19 @@ describe("ran with notes: the status word and the limits of the method are separ
         rmSync(dir, { recursive: true, force: true });
       }
     };
-    const occurrences = (text: string, part: string): number => text.split(part).length - 1;
 
     it.each([
       ["no capacity pass", () => [measuredLighthouse]],
       ["a stale capacity pass", () => [measuredLighthouse, staleCapacity]],
-    ])("%s: every project's M7 row is partial with the capacity sentence in its reason, and the report carries it once per row", async (_name, passes) => {
+    ])("%s: every project's M7 row is partial with the capacity sentence in its reason, and the report's gap list carries it for each", async (_name, passes) => {
       const { rows, html } = await rowsAndHtml(passes());
       expect(rows).toHaveLength(2);
       for (const row of rows) {
         expect(row.status).toBe("partial");
         expect(row.reason).toContain(CAPACITY);
       }
-      expect(occurrences(html, CAPACITY)).toBeGreaterThanOrEqual(rows.length);
+      // The report's own gap list names each project's row with its reason, so a later row that lost the sentence fails here.
+      for (const ref of REFS) expect(html).toContain(`M7 (${ref}) — partial: ${CAPACITY}`);
       expect(html).toContain("M7 (partial)");
     });
 
