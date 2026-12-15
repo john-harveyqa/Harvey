@@ -610,7 +610,7 @@ const CAPACITY_TIER_NOT_RUN =
  * "not-requested" makes it a method note and lets M7 read `ran`; "not-established" makes it a reason and keeps
  * M7 `partial`. Changing this one value changes that case and nothing else.
  */
-export const ABSENT_CAPACITY_PASS_READS_AS: "not-requested" | "not-established" = "not-requested";
+const ABSENT_CAPACITY_PASS_READS_AS: "not-requested" | "not-established" = "not-requested";
 
 /**
  * Where the capacity tier stands, from every capacity pass the M7 slot holds (GitLab #2983). A pass that was

@@ -24,7 +24,7 @@ interface SchemaInventory {
  * (no allowlist) is "default". `failedQueries` counts catalog reads that failed or returned an unsupported
  * shape; `apiConfigurationKnown` is false when no exposed-schema list could be read.
  */
-export interface ProtectionScopeVerdict {
+interface ProtectionScopeVerdict {
   schemaVersion: 1;
   allowlistSource: "default" | "operator";
   schemas: { schema: string; status: SchemaInventory["status"]; relations: number | null; columns: number | null }[];
