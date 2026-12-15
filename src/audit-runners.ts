@@ -796,25 +796,28 @@ const noReceiptReason = (ctx: ExcerptContext, tier: string, run: { ok: boolean; 
 function foldPassInto(outcome: ProbeResult, note: string, passFindings: Finding[]): ProbeResult;
 function foldPassInto(outcome: ProbeReport, note: string, passFindings: Finding[]): ProbeReport;
 function foldPassInto(outcome: ProbeReport, note: string, passFindings: Finding[]): ProbeReport {
+  // GitLab #2983: M7 can hold a pass whose only sentence is a reason of its own (a capacity pass that measured
+  // nothing), so the pass's findings are merged and the note is optional.
+  const suffix = note ? ` ${note}.` : "";
   if ("kind" in outcome) {
     if (outcome.kind === "not-assessed") {
-      return { kind: "examined", detail: "recorded pass artifact", scope: "recorded pass artifact", unitsExamined: 1, reason: `${outcome.reason} ${note}.`, findings: passFindings, ...(outcome.instance ? { instance: outcome.instance } : {}) };
+      return { kind: "examined", detail: "recorded pass artifact", scope: "recorded pass artifact", unitsExamined: 1, reason: `${outcome.reason}${suffix}`, findings: passFindings, ...(outcome.instance ? { instance: outcome.instance } : {}) };
     }
     const merged = { ...outcome, findings: [...outcome.findings, ...passFindings] };
-    return merged.reason ? { ...merged, reason: `${merged.reason} ${note}.` } : { ...merged, detail: `${merged.detail} + ${note}` };
+    return merged.reason ? { ...merged, reason: `${merged.reason}${suffix}` } : note ? { ...merged, detail: `${merged.detail} + ${note}` } : merged;
   }
   if (outcome.status === "requires-live-run") {
     return {
       status: "partial",
       detail: "recorded pass artifact",
-      reason: `${outcome.reason} ${note}.`,
+      reason: `${outcome.reason}${suffix}`,
       ...(passFindings.length ? { findings: passFindings } : {}),
       ...(outcome.instance ? { instance: outcome.instance } : {}),
     };
   }
   const findings = [...(outcome.findings ?? []), ...passFindings];
   const merged = { ...outcome, ...(findings.length ? { findings } : {}) };
-  return merged.status === "ran" ? { ...merged, detail: `${merged.detail} + ${note}` } : { ...merged, reason: `${merged.reason} ${note}.` };
+  return merged.status === "ran" ? { ...merged, ...(note ? { detail: `${merged.detail} + ${note}` } : {}) } : { ...merged, reason: `${merged.reason}${suffix}` };
 }
 
 function rejectedPassNote(outcome: ProbeResult, reason: string): ProbeResult;
@@ -1892,7 +1895,7 @@ const m7: ModuleRunner = {
     // something demonstrably ran). Without one, behaviour is exactly as before — except that a
     // present-but-rejected artifact is now named on the row instead of ignored.
     const withCwv = (outcome: ProbeResult): ProbeResult => {
-      const withPass = recordedNote ? foldPassInto(outcome, recordedNote, lhFresh.flatMap((pass) => pass.findings ?? [])) : outcome;
+      const withPass = lhFresh.length ? foldPassInto(outcome, recordedNote, lhFresh.flatMap((pass) => pass.findings ?? [])) : outcome;
       const withCapacity: ProbeResult = capacityState === "measured" ? withPass
         : capacityState === "not-requested" && withPass.kind === "examined" ? { ...withPass, notes: [...(withPass.notes ?? []), capacityNote] }
         : { ...withPass, reason: [withPass.reason, capacityNote].filter(Boolean).join(" ") };
