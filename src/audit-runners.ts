@@ -1901,7 +1901,7 @@ const m7: ModuleRunner = {
         : capacityState === "not-requested" && withPass.kind === "examined" ? { ...withPass, notes: [...(withPass.notes ?? []), capacityNote] }
         : { ...withPass, reason: [withPass.reason, capacityNote].filter(Boolean).join(" ") };
       // A rejected M7 pass is evidence offered and refused: on a row with no reason it is itself the reason, so
-      // the row cannot read `ran` while the report says a pass was found and not used.
+      // the row does not read `ran` while the report says a pass was found and not used.
       if (!rejectedCwv) return withCapacity;
       return withCapacity.kind === "examined" && !withCapacity.reason ? { ...withCapacity, reason: withRejectedPass("", rejectedCwv).trim() } : rejectedPassNote(withCapacity, rejectedCwv);
     };
