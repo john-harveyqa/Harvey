@@ -13,7 +13,7 @@ Harvey is an external code-audit service: ten audit modules M1-M10 of EQUAL weig
 A detector miss or false clear is P1 ONLY when it is a false clean on a COMMON shape (ordinary idiomatic code a typical client has, not a contrived construction) AND measured on current main. Every other individual detector miss, false positive, wrong severity or wording gap is P2.
 
 ## P2
-A real defect or gap with limited reach, a rare trigger or a workaround; individual detector misses and false positives; wrong severity; unclear or incomplete disclosure wording; a missing regression test for a P1-class behaviour; a flaky or load-sensitive test that fails only locally or has failed the hosted pipeline once (one that has failed the hosted merge-request or main pipeline repeatedly on unrelated changes is P1 class 5); operator-facing wrong output.
+A real defect or gap with limited reach, a rare trigger or a workaround; individual detector misses and false positives; wrong severity; unclear or incomplete disclosure wording; a missing regression test for a P1-class behaviour; a flaky or load-sensitive test that fails only locally or has failed the hosted pipeline once (one that has failed the hosted pull-request checks or main's `ci` workflow repeatedly on unrelated changes is P1 class 5); operator-facing wrong output.
 
 ## P3
 Chores, cleanup, refactors, docs, enhancements, speed-ups with no failing case, hardening with no known trigger, venture and product ideas.
