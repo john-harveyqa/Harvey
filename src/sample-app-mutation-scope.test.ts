@@ -22,7 +22,8 @@ function readScope(root: string): Scope {
   return { mutate: stryker.mutate, exclusions: scope.exclusions };
 }
 
-/** The glob shapes the app's config uses: `dir/**​/*.{a,b}` and a literal path. Any other shape is refused, never guessed. */
+// The glob shapes the app's config uses: a folder, then a recursive wildcard, then one or several extensions in braces, and
+// a literal path. Any other shape is refused, never guessed.
 function matcher(glob: string): (file: string) => boolean {
   const shaped = /^([^*{}]+)\/\*\*\/\*\.(?:\{([a-z,]+)\}|([a-z]+))$/.exec(glob);
   if (shaped) {

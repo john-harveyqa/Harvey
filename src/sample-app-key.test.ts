@@ -17,8 +17,12 @@ import {
   type ProducedKinds,
   classifyKinds,
   fileLineReferences,
+  appPlaces,
+  locationInApp,
+  producedFromFindings,
   registryKinds,
   renderKeyTables,
+  unmatchedRows,
 } from "./sample-app-kinds.js";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -59,6 +63,14 @@ describe("the sample app's answer key", () => {
     expect(CONFIG.plantedNotProduced.filter((p) => produced.has(p.kind)).map((p) => p.kind)).toEqual([]);
   });
 
+  it("points every produced row at a file of the app, and explains every finding label no registry kind holds", () => {
+    const isAppPlace = appPlaces(APP);
+    const stray = PRODUCED.rows.filter((r) => r.locations.length === 0 || r.locations.some((l) => !locationInApp(l, isAppPlace)));
+    expect(stray.map((r) => r.kind)).toEqual([]);
+    expect(PRODUCED.unlocated.filter((r) => r.locations.some((l) => locationInApp(l, isAppPlace))).map((r) => r.kind), "a repository-level row that names a place of the app").toEqual([]);
+    expect(unmatchedRows(PRODUCED, CONFIG).filter((u) => u.reason === "").map((u) => u.taxonomy)).toEqual([]);
+  });
+
   it("keeps a row for every source file whose comment declares a plant", () => {
     const declared = appFiles(APP)
       .filter((p) => /\.(ts|tsx|js|jsx|mjs|sql|toml)$/.test(p))
@@ -87,13 +99,58 @@ describe("the sample app's answer key", () => {
     expect(begin).toBeGreaterThan(0);
     expect(end).toBeGreaterThan(begin);
     const rows = classifyKinds(REGISTRY, PRODUCED, CONFIG);
-    expect(KEY.slice(begin + KEY_BEGIN.length + 1, end - 1)).toBe(renderKeyTables(rows, PRODUCED.measuredOn));
+    expect(KEY.slice(begin + KEY_BEGIN.length + 1, end - 1)).toBe(renderKeyTables(rows, PRODUCED.measuredOn, unmatchedRows(PRODUCED, CONFIG)));
   });
 
   it("leaves a kind in no table unkeyed and rejects a line past the end of its file", () => {
-    const rows = classifyKinds(new Map([["M1", new Set(["tax:A kind nothing keys"])]]), { measuredOn: "2026-01-01", rows: [] }, { liveOrPaid: [], plantedNotProduced: [], notPlanted: [] });
+    const rows = classifyKinds(new Map([["M1", new Set(["tax:A kind nothing keys"])]]), { measuredOn: "2026-01-01", rows: [], unlocated: [], unmatched: [] }, { liveOrPaid: [], plantedNotProduced: [], notPlanted: [], unregistered: [] });
     expect(rows).toEqual([{ module: "M1", kind: "tax:A kind nothing keys", table: "unkeyed", where: [], reason: "" }]);
     expect(fileLineReferences("see `lib/a.ts:9999` and nothing else")).toEqual([{ file: "lib/a.ts", line: 9999 }]);
+  });
+});
+
+describe("the kind matcher", () => {
+  const labels = new Map<string, string>();
+  const inApp = (place: string): boolean => place.startsWith("lib/") || place === "package-lock.json";
+  const registry = new Map([["M1", new Set(["tax:Known-vulnerable dependency", "tax:Known-vulnerable dependency — coverage not assessed", "tax:Install lifecycle script", "tax:Install lifecycle script (dependency)", "tax:Excessive data exposure: ${shape}*"])]]) as Parameters<typeof producedFromFindings>[0];
+  const finding = (taxonomy: string | undefined, location = "lib/a.ts:3") => ({ ...(taxonomy === undefined ? {} : { taxonomy }), location });
+  const kinds = (findings: ReturnType<typeof finding>[]) => producedFromFindings(registry, findings, "2026-01-01", labels, inApp).rows.map((r) => r.kind);
+
+  it("matches the kind's own identity and no sibling that shares its prefix", () => {
+    expect(kinds([finding("M1 — Known-vulnerable dependency")])).toEqual(["M1|tax:Known-vulnerable dependency"]);
+    expect(kinds([finding("M1 — Known-vulnerable dependency — coverage not assessed")])).toEqual(["M1|tax:Known-vulnerable dependency — coverage not assessed"]);
+    expect(kinds([finding("Install lifecycle script (dependency)")])).toEqual(["M1|tax:Install lifecycle script (dependency)"]);
+  });
+
+  it("matches the same kinds whatever the order or number of findings in one run", () => {
+    const all = [finding("Known-vulnerable dependency"), finding("Install lifecycle script"), finding("Known-vulnerable dependency — coverage not assessed")];
+    const expected = ["M1|tax:Install lifecycle script", "M1|tax:Known-vulnerable dependency", "M1|tax:Known-vulnerable dependency — coverage not assessed"];
+    expect(kinds(all).sort()).toEqual(expected);
+    expect(kinds([...all].reverse()).sort()).toEqual(expected);
+    expect(kinds([all[1]!, all[0]!, all[0]!]).sort()).toEqual(["M1|tax:Install lifecycle script", "M1|tax:Known-vulnerable dependency"]);
+  });
+
+  it("matches nothing for a finding with no taxonomy, and lists it as unmatched", () => {
+    expect(kinds([finding(undefined), finding("")])).toEqual([]);
+    expect(producedFromFindings(registry, [finding(undefined), finding(undefined)], "2026-01-01", labels, inApp).unmatched).toEqual([{ taxonomy: "", count: 2 }]);
+    expect(producedFromFindings(registry, [finding("Something no kind holds"), finding("Known-vulnerable dependency")], "2026-01-01", labels, inApp).unmatched).toEqual([{ taxonomy: "Something no kind holds", count: 1 }]);
+  });
+
+  it("matches a template or wildcard kind whole, not by its leading text", () => {
+    expect(kinds([finding("Excessive data exposure: res.json(user)")])).toEqual(["M1|tax:Excessive data exposure: ${shape}*"]);
+    expect(kinds([finding("Excessive data exposure")])).toEqual([]);
+    expect(kinds([finding("Excessive data exposure: ")])).toEqual([]);
+  });
+
+  it("does not call a kind produced when its findings sit on no file of the app", () => {
+    const run = producedFromFindings(registry, [finding("Known-vulnerable dependency", "(repo-wide)")], "2026-01-01", labels, inApp);
+    expect(run.rows).toEqual([]);
+    expect(run.unlocated).toEqual([{ kind: "M1|tax:Known-vulnerable dependency", locations: ["(repo-wide)"] }]);
+    expect(locationInApp("package-lock.json (glob@7.2.3)", inApp)).toBe(true);
+    expect(locationInApp("lib/a.ts:12-14", inApp)).toBe(true);
+    expect(locationInApp("lib/a.ts <> lib/b.ts", inApp)).toBe(true);
+    expect(locationInApp("lib/a.ts <> elsewhere/b.ts", inApp)).toBe(false);
+    expect(locationInApp("(repository-wide)", inApp)).toBe(false);
   });
 });
 

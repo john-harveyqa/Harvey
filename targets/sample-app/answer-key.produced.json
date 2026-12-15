@@ -346,7 +346,7 @@
   {
    "kind": "M1|semgrep:harvey-ldap-injection",
    "locations": [
-    "pages/api/ldap-lookup.js:10"
+    "pages/api/ldap-lookup.js:21"
    ]
   },
   {
@@ -390,19 +390,19 @@
   {
    "kind": "M1|semgrep:harvey-missing-frame-options",
    "locations": [
-    "next.config.js:27"
+    "next.config.js:25"
    ]
   },
   {
    "kind": "M1|semgrep:harvey-missing-hsts",
    "locations": [
-    "next.config.js:27"
+    "next.config.js:25"
    ]
   },
   {
    "kind": "M1|semgrep:harvey-missing-nosniff",
    "locations": [
-    "next.config.js:27"
+    "next.config.js:25"
    ]
   },
   {
@@ -453,6 +453,7 @@
    "locations": [
     "components/AdminPanel.tsx:6",
     "lib/security/tokens.ts:5",
+    "lib/signed-url-ttl.js:3",
     "lib/supabase/admin.ts:6",
     "lib/supabase/anon.ts:5"
    ]
@@ -616,7 +617,7 @@
   {
    "kind": "M1|semgrep:harvey-serveractions-origin-wild",
    "locations": [
-    "next.config.js:20"
+    "next.config.js:18"
    ]
   },
   {
@@ -821,12 +822,6 @@
    ]
   },
   {
-   "kind": "M1|tax:Client-inlined secret*",
-   "locations": [
-    "(bundle)"
-   ]
-  },
-  {
    "kind": "M1|tax:Client-side authorization decision",
    "locations": [
     "components/RoleGate.tsx",
@@ -842,21 +837,15 @@
   {
    "kind": "M1|tax:Committed credential*",
    "locations": [
-    "(repo-wide)"
+    "lib/config.ts:6",
+    "lib/config.ts:9",
+    "lib/serviceRoleKeyStore.ts:5"
    ]
   },
   {
    "kind": "M1|tax:Coverage — *",
    "locations": [
-    "(repo-wide)",
-    "briefs/anti-patterns.md",
     "package.json"
-   ]
-  },
-  {
-   "kind": "M1|tax:Coverage — SQL outside the schema surfaces M1 reads",
-   "locations": [
-    "(repo-wide)"
    ]
   },
   {
@@ -869,36 +858,6 @@
    "kind": "M1|tax:Coverage — dependency metadata assessment",
    "locations": [
     "package.json"
-   ]
-  },
-  {
-   "kind": "M1|tax:Coverage — files semgrep errored on or skipped",
-   "locations": [
-    "(repo-wide)"
-   ]
-  },
-  {
-   "kind": "M1|tax:Coverage — infrastructure/IaC out of scope",
-   "locations": [
-    "(repo-wide)"
-   ]
-  },
-  {
-   "kind": "M1|tax:Coverage — runtime interpreter version not assessed",
-   "locations": [
-    "(repo-wide)"
-   ]
-  },
-  {
-   "kind": "M1|tax:Coverage — sole-middleware authorization not judged (middleware not confirmed to block anonymous callers)",
-   "locations": [
-    "(repo-wide)"
-   ]
-  },
-  {
-   "kind": "M1|tax:Coverage — supply-chain check scope",
-   "locations": [
-    "(repo-wide)"
    ]
   },
   {
@@ -936,6 +895,7 @@
     "next.config.js:9",
     "pages/api/checkout.ts:13",
     "pages/api/checkout.ts:15",
+    "pages/api/ldap-lookup.js:12",
     "pages/api/profile/update.ts:4",
     "pages/api/revalidate.ts:5",
     "pages/api/webhooks/billing.ts:10"
@@ -985,12 +945,6 @@
    ]
   },
   {
-   "kind": "M1|tax:Install lifecycle script",
-   "locations": [
-    "package-lock.json (resolved tree)"
-   ]
-  },
-  {
    "kind": "M1|tax:Install lifecycle script (dependency)",
    "locations": [
     "package-lock.json (resolved tree)"
@@ -999,90 +953,13 @@
   {
    "kind": "M1|tax:Known-vulnerable dependency",
    "locations": [
-    "(repo-wide)",
     "package-lock.json (@vitest/mocker@3.2.7)",
-    "package-lock.json (glob@7.2.3)",
-    "package-lock.json (libxmljs@1.0.11)",
     "package-lock.json (lodash@4.17.11)",
     "package-lock.json (minimatch@10.2.6)",
     "package-lock.json (next@14.2.35)",
     "package-lock.json (node-serialize@0.0.4)",
     "package-lock.json (postcss@8.4.31)",
     "package-lock.json (qs@6.15.1)",
-    "package-lock.json (tar@6.2.1)",
-    "package-lock.json (tinypool@1.1.1)",
-    "package-lock.json (vitest@3.2.7)",
-    "package-lock.json (zod@3.25.76)"
-   ]
-  },
-  {
-   "kind": "M1|tax:Known-vulnerable dependency — coverage not assessed",
-   "locations": [
-    "package-lock.json (@vitest/mocker@3.2.7)",
-    "package-lock.json (glob@7.2.3)",
-    "package-lock.json (libxmljs@1.0.11)",
-    "package-lock.json (lodash@4.17.11)",
-    "package-lock.json (minimatch@10.2.6)",
-    "package-lock.json (next@14.2.35)",
-    "package-lock.json (node-serialize@0.0.4)",
-    "package-lock.json (postcss@8.4.31)",
-    "package-lock.json (qs@6.15.1)",
-    "package-lock.json (tar@6.2.1)",
-    "package-lock.json (tinypool@1.1.1)",
-    "package-lock.json (vitest@3.2.7)",
-    "package-lock.json (zod@3.25.76)"
-   ]
-  },
-  {
-   "kind": "M1|tax:Known-vulnerable dependency — declared range not assessed",
-   "locations": [
-    "package-lock.json (@vitest/mocker@3.2.7)",
-    "package-lock.json (glob@7.2.3)",
-    "package-lock.json (libxmljs@1.0.11)",
-    "package-lock.json (lodash@4.17.11)",
-    "package-lock.json (minimatch@10.2.6)",
-    "package-lock.json (next@14.2.35)",
-    "package-lock.json (node-serialize@0.0.4)",
-    "package-lock.json (postcss@8.4.31)",
-    "package-lock.json (qs@6.15.1)",
-    "package-lock.json (tar@6.2.1)",
-    "package-lock.json (tinypool@1.1.1)",
-    "package-lock.json (vitest@3.2.7)",
-    "package-lock.json (zod@3.25.76)"
-   ]
-  },
-  {
-   "kind": "M1|tax:Known-vulnerable dependency — reachability not assessed",
-   "locations": [
-    "package-lock.json (@vitest/mocker@3.2.7)",
-    "package-lock.json (glob@7.2.3)",
-    "package-lock.json (libxmljs@1.0.11)",
-    "package-lock.json (lodash@4.17.11)",
-    "package-lock.json (minimatch@10.2.6)",
-    "package-lock.json (next@14.2.35)",
-    "package-lock.json (node-serialize@0.0.4)",
-    "package-lock.json (postcss@8.4.31)",
-    "package-lock.json (qs@6.15.1)",
-    "package-lock.json (tar@6.2.1)",
-    "package-lock.json (tinypool@1.1.1)",
-    "package-lock.json (vitest@3.2.7)",
-    "package-lock.json (zod@3.25.76)"
-   ]
-  },
-  {
-   "kind": "M1|tax:Known-vulnerable dependency — reachability review coverage",
-   "locations": [
-    "(repo-wide)",
-    "package-lock.json (@vitest/mocker@3.2.7)",
-    "package-lock.json (glob@7.2.3)",
-    "package-lock.json (libxmljs@1.0.11)",
-    "package-lock.json (lodash@4.17.11)",
-    "package-lock.json (minimatch@10.2.6)",
-    "package-lock.json (next@14.2.35)",
-    "package-lock.json (node-serialize@0.0.4)",
-    "package-lock.json (postcss@8.4.31)",
-    "package-lock.json (qs@6.15.1)",
-    "package-lock.json (tar@6.2.1)",
     "package-lock.json (tinypool@1.1.1)",
     "package-lock.json (vitest@3.2.7)",
     "package-lock.json (zod@3.25.76)"
@@ -1173,12 +1050,6 @@
    "locations": [
     "next.config.js",
     "public/_headers"
-   ]
-  },
-  {
-   "kind": "M1|tax:Next.js/web footgun — coverage not assessed",
-   "locations": [
-    "(repo-wide)"
    ]
   },
   {
@@ -1412,21 +1283,8 @@
    ]
   },
   {
-   "kind": "M3|tax:M3 — Input scope",
-   "locations": [
-    "(repository-wide)"
-   ]
-  },
-  {
-   "kind": "M3|tax:M3 — Knowledge risk coverage",
-   "locations": [
-    "(repository-wide)"
-   ]
-  },
-  {
    "kind": "M4|tax:M4 — Duplication",
    "locations": [
-    "(repo-wide)",
     "lib/reports/monthly.ts:7-74"
    ]
   },
@@ -1553,7 +1411,6 @@
   {
    "kind": "M5|tax:M5 — Slop / dead code",
    "locations": [
-    "(repo-wide)",
     "app/actions.ts",
     "client-url-source/csv-papaparse-client.ts",
     "client-url-source/eval-client.ts",
@@ -1659,22 +1516,6 @@
   },
   {
    "kind": "M5|tax:M5 — Unused CSS selector",
-   "locations": [
-    "(repo-wide)",
-    "styles/board.css:5",
-    "styles/board.css:9"
-   ]
-  },
-  {
-   "kind": "M5|tax:M5 — Unused CSS selector coverage bounded",
-   "locations": [
-    "(repo-wide)",
-    "styles/board.css:5",
-    "styles/board.css:9"
-   ]
-  },
-  {
-   "kind": "M5|tax:M5 — Unused CSS selector not-assessed",
    "locations": [
     "styles/board.css:5",
     "styles/board.css:9"
@@ -1907,13 +1748,6 @@
    ]
   },
   {
-   "kind": "M7|tax:M7 — Context value recreated every render",
-   "locations": [
-    "components/ThemeProvider.tsx:9",
-    "components/board/TaskTable.tsx:17"
-   ]
-  },
-  {
    "kind": "M7|tax:M7 — Fetch in middleware hot path",
    "locations": [
     "middleware.ts:11"
@@ -1923,21 +1757,6 @@
    "kind": "M7|tax:M7 — Heavy import in client bundle",
    "locations": [
     "components/BurndownChart.tsx:3"
-   ]
-  },
-  {
-   "kind": "M7|tax:M7 — Index used as list key",
-   "locations": [
-    "components/TodoList.tsx:10",
-    "components/board/TaskTable.tsx:21"
-   ]
-  },
-  {
-   "kind": "M7|tax:M7 — Inline literal prop",
-   "locations": [
-    "app/internal/page.tsx:36",
-    "components/Dashboard.tsx:12",
-    "components/board/TaskTable.tsx:21"
    ]
   },
   {
@@ -2084,22 +1903,8 @@
    ]
   },
   {
-   "kind": "M9|tax:M9 — Cross-user cache bleed — not assessed",
-   "locations": [
-    "app/api/invoices-export/route.ts"
-   ]
-  },
-  {
    "kind": "M9|tax:M9 — Data-fetching waterfall",
    "locations": [
-    "(whole target)",
-    "app/api/admin/metrics/route.ts:9"
-   ]
-  },
-  {
-   "kind": "M9|tax:M9 — Data-fetching waterfall — scope",
-   "locations": [
-    "(whole target)",
     "app/api/admin/metrics/route.ts:9"
    ]
   },
@@ -2144,15 +1949,6 @@
   {
    "kind": "M9|tax:M9 — Uncapped retry/fan-out",
    "locations": [
-    "(whole target)",
-    "app/api/fanout/route.ts:7",
-    "app/api/sync/route.ts:5"
-   ]
-  },
-  {
-   "kind": "M9|tax:M9 — Uncapped retry/fan-out — scope",
-   "locations": [
-    "(whole target)",
     "app/api/fanout/route.ts:7",
     "app/api/sync/route.ts:5"
    ]
@@ -2419,12 +2215,192 @@
    "locations": [
     "member_records"
    ]
+  }
+ ],
+ "unlocated": [
+  {
+   "kind": "M1|tax:Client-inlined secret*",
+   "locations": [
+    "(bundle)"
+   ]
+  },
+  {
+   "kind": "M1|tax:Coverage — SQL outside the schema surfaces M1 reads",
+   "locations": [
+    "(repo-wide)"
+   ]
+  },
+  {
+   "kind": "M1|tax:Coverage — files semgrep errored on or skipped",
+   "locations": [
+    "(repo-wide)"
+   ]
+  },
+  {
+   "kind": "M1|tax:Coverage — infrastructure/IaC out of scope",
+   "locations": [
+    "(repo-wide)"
+   ]
+  },
+  {
+   "kind": "M1|tax:Coverage — runtime interpreter version not assessed",
+   "locations": [
+    "(repo-wide)"
+   ]
+  },
+  {
+   "kind": "M1|tax:Coverage — sole-middleware authorization not judged (middleware not confirmed to block anonymous callers)",
+   "locations": [
+    "(repo-wide)"
+   ]
+  },
+  {
+   "kind": "M1|tax:Coverage — supply-chain check scope",
+   "locations": [
+    "(repo-wide)"
+   ]
+  },
+  {
+   "kind": "M1|tax:Known-vulnerable dependency — reachability review coverage",
+   "locations": [
+    "(repo-wide)"
+   ]
+  },
+  {
+   "kind": "M1|tax:Next.js/web footgun — coverage not assessed",
+   "locations": [
+    "(repo-wide)"
+   ]
+  },
+  {
+   "kind": "M3|tax:M3 — Input scope",
+   "locations": [
+    "(repository-wide)"
+   ]
+  },
+  {
+   "kind": "M3|tax:M3 — Knowledge risk coverage",
+   "locations": [
+    "(repository-wide)"
+   ]
+  },
+  {
+   "kind": "M5|tax:M5 — Unused CSS selector coverage bounded",
+   "locations": [
+    "(repo-wide)"
+   ]
+  },
+  {
+   "kind": "M9|tax:M9 — Data-fetching waterfall — scope",
+   "locations": [
+    "(whole target)"
+   ]
+  },
+  {
+   "kind": "M9|tax:M9 — Uncapped retry/fan-out — scope",
+   "locations": [
+    "(whole target)"
+   ]
   },
   {
    "kind": "M10|tax:M10 — PII/PHI/PCI protection",
    "locations": [
     "(engagement-wide)"
    ]
+  }
+ ],
+ "unmatched": [
+  {
+   "taxonomy": "javascript.browser.security.open-redirect.js-open-redirect",
+   "count": 1
+  },
+  {
+   "taxonomy": "javascript.browser.security.wildcard-postmessage-configuration.wildcard-postmessage-configuration",
+   "count": 1
+  },
+  {
+   "taxonomy": "javascript.express.security.audit.res-render-injection.res-render-injection",
+   "count": 1
+  },
+  {
+   "taxonomy": "javascript.express.security.cors-misconfiguration.cors-misconfiguration",
+   "count": 1
+  },
+  {
+   "taxonomy": "javascript.express.security.injection.raw-html-format.raw-html-format",
+   "count": 1
+  },
+  {
+   "taxonomy": "javascript.express.security.require-request.require-request",
+   "count": 1
+  },
+  {
+   "taxonomy": "javascript.lang.security.audit.code-string-concat.code-string-concat",
+   "count": 1
+  },
+  {
+   "taxonomy": "javascript.lang.security.detect-pseudorandombytes.detect-pseudoRandomBytes",
+   "count": 1
+  },
+  {
+   "taxonomy": "javascript.node-crypto.security.aead-no-final.aead-no-final",
+   "count": 1
+  },
+  {
+   "taxonomy": "javascript.node-crypto.security.create-de-cipher-no-iv.create-de-cipher-no-iv",
+   "count": 1
+  },
+  {
+   "taxonomy": "javascript.node-crypto.security.gcm-no-tag-length.gcm-no-tag-length",
+   "count": 1
+  },
+  {
+   "taxonomy": "M1 — Client-supplied owner id trusted by unauthenticated service-role action",
+   "count": 1
+  },
+  {
+   "taxonomy": "M10 — Data classification (PII/PHI/PCI)",
+   "count": 7
+  },
+  {
+   "taxonomy": "M3 — Signal availability",
+   "count": 1
+  },
+  {
+   "taxonomy": "M4 — Diverged clone (whole-repo)",
+   "count": 1
+  },
+  {
+   "taxonomy": "M4 — Diverged security-path clone",
+   "count": 3
+  },
+  {
+   "taxonomy": "M7 — Raw <img> instead of next/image",
+   "count": 3
+  },
+  {
+   "taxonomy": "M8 — Denial/boundary path untested",
+   "count": 9
+  },
+  {
+   "taxonomy": "M8 — Module has no mutation test coverage",
+   "count": 58
+  },
+  {
+   "taxonomy": "M8 — Vacuous test (executes code, kills zero mutants)",
+   "count": 3
+  },
+  {
+   "taxonomy": "Next.js/web footgun — not applicable",
+   "count": 2
+  },
+  {
+   "taxonomy": "problem-based-packs.insecure-transport.js-node.bypass-tls-verification.bypass-tls-verification",
+   "count": 1
+  },
+  {
+   "taxonomy": "typescript.react.security.audit.react-dangerouslysetinnerhtml.react-dangerouslysetinnerhtml",
+   "count": 1
   }
  ]
 }

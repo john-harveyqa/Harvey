@@ -49,14 +49,6 @@
     "M1|tax:pg_cron job runs as a superuser role"
    ],
    "reason": "Read from the live database's catalogs (grants, default privileges, publications, cron jobs), not from migration text. [MEASURED: the calibration corpus rows for the connected Supabase checks are marked expectedTier connected, src/scan/calibration/*.entries.ts]"
-  },
-  {
-   "match": [
-    "M6|tax:M6 — Source coverage *",
-    "M5|tax:M5 — Source coverage *",
-    "M5|tax:M5 — Hardcoded deployment source coverage not-assessed"
-   ],
-   "reason": "Source-coverage disclosure rows, written when a language or a file shape is outside what the pass reads; the app is TypeScript and JavaScript throughout. [MEASURED: none of these rows appears in the run recorded in answer-key.produced.json]"
   }
  ],
  "plantedNotProduced": [
@@ -119,6 +111,26 @@
    "kind": "M8|tax:M8 — Happy-path-only tests on security-critical code",
    "where": "tests/weak/revoke-token.happypath.test.ts:10",
    "reason": "Planted: one success case for a security-critical function, and not reported by the run recorded here. The cause is not diagnosed; it is tracked in GitLab #2991."
+  },
+  {
+   "kind": "M6|tax:M6 — Indicator: array flatten via reduce",
+   "where": "lib/util/data.ts:62",
+   "reason": "Planted at lib/util/data.ts:62 and not reported by the run recorded here. The cause is not diagnosed; it is tracked in GitLab #2991."
+  },
+  {
+   "kind": "M7|tax:M7 — Context value recreated every render",
+   "where": "components/board/TaskTable.tsx:17",
+   "reason": "The instance is planted. Harvey reports this kind only when the project's config turns the React Compiler on, and the app runs Next 14.2, which has no compiler support and ignores the flag, so the app does not set it and the check stays silent. Harvey's check reads the flag without checking the framework version (GitLab #2993)."
+  },
+  {
+   "kind": "M7|tax:M7 — Index used as list key",
+   "where": "components/board/TaskTable.tsx:21",
+   "reason": "The instance is planted. Harvey reports this kind only when the project's config turns the React Compiler on, and the app runs Next 14.2, which has no compiler support and ignores the flag, so the app does not set it and the check stays silent. Harvey's check reads the flag without checking the framework version (GitLab #2993)."
+  },
+  {
+   "kind": "M7|tax:M7 — Inline literal prop",
+   "where": "components/board/TaskTable.tsx:21",
+   "reason": "The instance is planted. Harvey reports this kind only when the project's config turns the React Compiler on, and the app runs Next 14.2, which has no compiler support and ignores the flag, so the app does not set it and the check stays silent. Harvey's check reads the flag without checking the framework version (GitLab #2993)."
   }
  ],
  "notPlanted": [
@@ -169,7 +181,7 @@
     "M5|tax:M5 — Python empty/pass exception handler",
     "M5|tax:M5 — Rust production stub or unsafe unwrap"
    ],
-   "reason": "Go, Python and Rust shapes: the app is TypeScript only (an operator constraint on this sample)."
+   "reason": "Go, Python and Rust shapes: the app is TypeScript and JavaScript only (an operator constraint on this sample)."
   },
   {
    "match": [
@@ -216,7 +228,12 @@
     "M9|tax:M9 — SPA missing root error boundary",
     "M7|tax:M7 — React Compiler flag unresolvable",
     "M8|tax:M8 — In-source testing coverage-crediting",
-    "M7|tax:Coverage — hook-dependency lint parse failure"
+    "M7|tax:Coverage — hook-dependency lint parse failure",
+    "M1|tax:Known-vulnerable dependency — coverage not assessed",
+    "M1|tax:Known-vulnerable dependency — declared range not assessed",
+    "M1|tax:Known-vulnerable dependency — reachability not assessed",
+    "M5|tax:M5 — Unused CSS selector not-assessed",
+    "M9|tax:M9 — Cross-user cache bleed — not assessed"
    ],
    "reason": "Disclosure or template rows: written when a run could not assess something, or when a framework is outside the pass, not defect classes. The app is fully assessable, so none is the expected result."
   },
@@ -238,9 +255,69 @@
   },
   {
    "match": [
-    "M6|tax:M6 — Indicator: array flatten via reduce"
+    "M6|tax:M6 — Source coverage *",
+    "M5|tax:M5 — Source coverage *",
+    "M5|tax:M5 — Hardcoded deployment source coverage not-assessed"
    ],
-   "reason": "Planted at lib/util/data.ts:62 and not reported by the run recorded here. The cause is not diagnosed; it is tracked in GitLab #2991."
+   "reason": "Source-coverage disclosure rows, written when a file shape or language is outside what the pass reads; the app is TypeScript and JavaScript throughout, so none of these shapes is planted. [MEASURED: none of these rows appears in the run recorded in answer-key.produced.json]"
+  },
+  {
+   "match": [
+    "M1|tax:Install lifecycle script"
+   ],
+   "reason": "The app's own package.json declares no preinstall, install or postinstall hook, on purpose: a hook would run at install, and the supported install passes --ignore-scripts. The dependency variant (`Install lifecycle script (dependency)`) is the one reported, for a package in the lockfile."
+  }
+ ],
+ "unregistered": [
+  {
+   "match": [
+    "javascript.*",
+    "typescript.*",
+    "problem-based-packs.*"
+   ],
+   "reason": "A rule of the stock Semgrep registry packs, applied by the run, not a Harvey-authored rule. The kind registries list Harvey's own rules, so the rule has no kind id; the run reports it at the places the findings name."
+  },
+  {
+   "match": [
+    "M8 — *"
+   ],
+   "reason": "A mutation-pass row written by src/mutation-scan.ts; no registry lists its label."
+  },
+  {
+   "match": [
+    "M4 — Diverged *"
+   ],
+   "reason": "A clone-divergence row written by src/diverged-clones.ts; no registry lists its label."
+  },
+  {
+   "match": [
+    "M7 — Raw <img> instead of next/image"
+   ],
+   "reason": "Written by src/detectors/perf-code.ts; no registry lists its label."
+  },
+  {
+   "match": [
+    "M1 — Client-supplied owner id trusted by unauthenticated service-role action"
+   ],
+   "reason": "Written by src/detectors/app-router.ts; no registry lists its label."
+  },
+  {
+   "match": [
+    "M3 — Signal availability"
+   ],
+   "reason": "A disclosure written by src/vitals-history.ts; no registry lists its label."
+  },
+  {
+   "match": [
+    "Next.js/web footgun — not applicable"
+   ],
+   "reason": "A disclosure written by src/scan/semgrep.ts when a rule family does not apply; no registry lists its label."
+  },
+  {
+   "match": [
+    "M10 — Data classification (PII/PHI/PCI)"
+   ],
+   "reason": "A table-level classification row whose only candidates are an uncertain label (`NAME?`), a free-text column or a JSON column, none of which has a label kind of its own; the labelled columns are keyed one by one as pii kinds."
   }
  ]
 }

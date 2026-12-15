@@ -1,8 +1,9 @@
 // GitLab #2986: every finding kind Harvey can produce, per module, read from the same sources `pnpm detector-census` reads
 // (src/cli/detector-census.ts keeps the owning-file map; this file copies that map and sample-app-key.test.ts fails when
 // the two disagree), so the sample app's answer key is held to the code's own registries and not to a list kept by hand.
+import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { isDirectorySafe, readEntriesSafe, readRegularFileText } from "./fs-walk.js";
+import { isDirectorySafe, readEntriesSafe, readNamesSafe, readRegularFileText } from "./fs-walk.js";
 import { operatorMechanicalScopeRows } from "./scan/mechanical-engine-registry.js";
 
 const KIND_MODULES = ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10"] as const;
@@ -96,14 +97,20 @@ export interface KeyConfig {
   plantedNotProduced: { kind: string; where: string; reason: string }[];
   /** Kinds this app does not plant, by family. */
   notPlanted: { match: string[]; reason: string }[];
+  /** Finding labels the registries do not enumerate (stock Semgrep rules, per-run detector rows), each family with its reason. */
+  unregistered: { match: string[]; reason: string }[];
 }
 
 export interface ProducedKinds {
   measuredOn: string;
   rows: { kind: string; locations: string[] }[];
+  /** Registry kinds a finding matched exactly but only at places that are no place of the app (a repository-wide row, a disclosure). */
+  unlocated: { kind: string; locations: string[] }[];
+  /** Taxonomy labels of findings no registry kind accounts for, with how many findings carried each. */
+  unmatched: { taxonomy: string; count: number }[];
 }
 
-type KeyTable = "produced" | "live-or-paid" | "planted-not-produced" | "not-planted" | "unkeyed";
+type KeyTable = "produced" | "repository-level" | "live-or-paid" | "planted-not-produced" | "not-planted" | "unkeyed";
 
 interface KeyRow {
   module: KindModule;
@@ -115,39 +122,75 @@ interface KeyRow {
 
 const normalise = (s: string): string => s.replace(/^M\d+ — /, "").toLowerCase();
 
-/** True when a finding with this taxonomy is an instance of the registry kind. */
+/**
+ * True when a finding is an instance of the registry kind. The match is exact on the kind's identity: a Semgrep rule id, a
+ * taxonomy label equal after case folding, a template or wildcard label matched whole, or a classifier label named in the
+ * finding's title. A finding with no taxonomy matches nothing. Where a match is not provably exact the kind is not produced.
+ */
 function findingIsKind(finding: KeyFinding, kind: string, labels: ReadonlyMap<string, string>): boolean {
-  const taxonomy = finding.taxonomy ?? finding.title ?? "";
+  const taxonomy = finding.taxonomy ?? "";
+  if (taxonomy === "") return false;
   if (kind.startsWith("semgrep:")) {
     const rule = kind.slice("semgrep:".length);
     return taxonomy === `src.scan.rules.semgrep.${rule}` || (labels.has(rule) && taxonomy === labels.get(rule));
   }
-  if (kind.startsWith("pii:")) return taxonomy.startsWith("M10") && new RegExp(`[(, ]${kind.slice("pii:".length)}[,)]`).test(finding.title ?? "");
+  if (kind.startsWith("pii:")) return normalise(taxonomy) === "data classification (pii/phi/pci)" && new RegExp(`[(, ]${kind.slice("pii:".length)}[,)]`).test(finding.title ?? "");
   if (!kind.startsWith("tax:")) return false;
   const want = normalise(kind.slice("tax:".length));
   const have = normalise(taxonomy);
   if (/\$\{[^}]*\}|\*/.test(want)) {
-    const pattern = want.split(/\$\{[^}]*\}|\*/).map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".+");
-    return new RegExp(`^${pattern}`).test(have);
+    const escape = (part: string): string => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const pattern = want.split(/(\$\{[^}]*\}|\*)/).map((part) => (part === "*" ? ".*" : /^\$\{/.test(part) ? ".+" : escape(part))).join("");
+    return new RegExp(`^${pattern}$`).test(have);
   }
-  return have === want || have.startsWith(want) || want.startsWith(have);
+  return have === want;
+}
+
+/** The findings no registry kind accounts for, which the key's check refuses rather than guess a kind for. */
+function unmatchedFindings(registry: ReadonlyMap<KindModule, ReadonlySet<string>>, findings: readonly KeyFinding[], labels: ReadonlyMap<string, string>): KeyFinding[] {
+  const kinds = [...registry.values()].flatMap((set) => [...set]);
+  return findings.filter((f) => !kinds.some((kind) => findingIsKind(f, kind, labels)));
 }
 
 function cleanLocation(location: string | undefined): string {
   return (location ?? "").replace(/^\[source\] /, "").replace(/^targets\/sample-app\//, "").replace(/\s*↔.*$/, "").trim();
 }
 
-/** The registry kinds a run produced, each with the sorted distinct locations of its findings. */
-export function producedFromFindings(registry: ReadonlyMap<KindModule, ReadonlySet<string>>, findings: readonly KeyFinding[], measuredOn: string, labels: ReadonlyMap<string, string>): ProducedKinds {
+/** True when every place a finding's location names (a file, a folder, a database table; `a <> b` names two) is a place of the app. */
+export function locationInApp(location: string, isAppPlace: (place: string) => boolean): boolean {
+  const places = location.split(" <> ").map((part) => part.replace(/\s+\(.*\)$/, "").replace(/:\d+(-\d+)?$/, "").trim());
+  return places.every((place) => place !== "" && isAppPlace(place));
+}
+
+/** The places of the app a location may name: any path under `appDir`, and any table its migrations create. */
+export function appPlaces(appDir: string): (place: string) => boolean {
+  const tables = new Set<string>();
+  const migrations = join(appDir, "supabase", "migrations");
+  for (const name of readNamesSafe(migrations)) {
+    if (!name.endsWith(".sql")) continue;
+    for (const m of readRegularFileText(join(migrations, name)).matchAll(/create\s+table\s+(?:if\s+not\s+exists\s+)?(?:[a-z_]+\.)?"?([a-z_0-9]+)"?/gi)) tables.add(m[1]!.toLowerCase());
+  }
+  return (place) => existsSync(join(appDir, place)) || tables.has(place.toLowerCase());
+}
+
+/** The registry kinds a run produced, each with the sorted distinct app locations of its findings, and the findings no kind accounts for. */
+export function producedFromFindings(registry: ReadonlyMap<KindModule, ReadonlySet<string>>, findings: readonly KeyFinding[], measuredOn: string, labels: ReadonlyMap<string, string>, isAppPlace: (place: string) => boolean): ProducedKinds {
   const rows: ProducedKinds["rows"] = [];
+  const unlocated: ProducedKinds["unlocated"] = [];
   for (const module of KIND_MODULES) {
     for (const kind of [...(registry.get(module) ?? [])].sort()) {
       const hits = findings.filter((f) => findingIsKind(f, kind, labels));
       if (hits.length === 0) continue;
-      rows.push({ kind: `${module}|${kind}`, locations: [...new Set(hits.map((f) => cleanLocation(f.location)).filter(Boolean))].sort() });
+      const locations = [...new Set(hits.map((f) => cleanLocation(f.location)).filter(Boolean))].sort();
+      const inApp = locations.filter((l) => locationInApp(l, isAppPlace));
+      if (inApp.length > 0) rows.push({ kind: `${module}|${kind}`, locations: inApp });
+      else unlocated.push({ kind: `${module}|${kind}`, locations });
     }
   }
-  return { measuredOn, rows };
+  const counts = new Map<string, number>();
+  for (const f of unmatchedFindings(registry, findings, labels)) counts.set(f.taxonomy ?? "", (counts.get(f.taxonomy ?? "") ?? 0) + 1);
+  const unmatched = [...counts].sort(([a], [b]) => a.localeCompare(b)).map(([taxonomy, count]) => ({ taxonomy, count }));
+  return { measuredOn, rows, unlocated, unmatched };
 }
 
 const patternMatches = (pattern: string, id: string): boolean => (pattern.endsWith("*") ? id.startsWith(pattern.slice(0, -1)) : id === pattern);
@@ -155,6 +198,7 @@ const patternMatches = (pattern: string, id: string): boolean => (pattern.endsWi
 /** Puts every registry kind in exactly one table. A kind in none is `unkeyed`, which the key's check refuses. */
 export function classifyKinds(registry: ReadonlyMap<KindModule, ReadonlySet<string>>, produced: ProducedKinds, config: KeyConfig): KeyRow[] {
   const byKind = new Map(produced.rows.map((r) => [r.kind, r.locations]));
+  const atRepository = new Map(produced.unlocated.map((r) => [r.kind, r.locations]));
   const rows: KeyRow[] = [];
   for (const module of KIND_MODULES) {
     for (const kind of [...(registry.get(module) ?? [])].sort()) {
@@ -163,6 +207,7 @@ export function classifyKinds(registry: ReadonlyMap<KindModule, ReadonlySet<stri
       const live = config.liveOrPaid.find((p) => p.match.some((m) => patternMatches(m, id)));
       const absent = config.notPlanted.find((p) => p.match.some((m) => patternMatches(m, id)));
       if (byKind.has(id)) rows.push({ module, kind, table: "produced", where: byKind.get(id) ?? [], reason: "" });
+      else if (atRepository.has(id)) rows.push({ module, kind, table: "repository-level", where: atRepository.get(id) ?? [], reason: "" });
       else if (planted) rows.push({ module, kind, table: "planted-not-produced", where: [planted.where], reason: planted.reason });
       else if (live) rows.push({ module, kind, table: "live-or-paid", where: [], reason: live.reason });
       else if (absent) rows.push({ module, kind, table: "not-planted", where: [], reason: absent.reason });
@@ -172,10 +217,15 @@ export function classifyKinds(registry: ReadonlyMap<KindModule, ReadonlySet<stri
   return rows;
 }
 
+/** The findings' labels no registry kind accounts for, with the config's reason, or an empty reason when none names them. */
+export function unmatchedRows(produced: ProducedKinds, config: KeyConfig): { taxonomy: string; count: number; reason: string }[] {
+  return produced.unmatched.map((u) => ({ ...u, reason: config.unregistered.find((c) => c.match.some((m) => patternMatches(m, u.taxonomy)))?.reason ?? "" }));
+}
+
 const cell = (s: string): string => s.replace(/\|/g, "/");
 
 /** The generated half of ANSWER-KEY.md: four tables, rendered only from `rows`. */
-export function renderKeyTables(rows: readonly KeyRow[], measuredOn: string): string {
+export function renderKeyTables(rows: readonly KeyRow[], measuredOn: string, unmatched: readonly { taxonomy: string; count: number; reason: string }[] = []): string {
   const lines: string[] = [];
   const of = (table: KeyTable) => rows.filter((r) => r.table === table);
   lines.push(`Generated by \`tools/harvey-tsx src/cli/sample-app-key.ts\` from a source-tier run measured on ${measuredOn} and from the registries; do not edit by hand.`, "");
@@ -184,6 +234,8 @@ export function renderKeyTables(rows: readonly KeyRow[], measuredOn: string): st
     const shown = r.where.slice(0, 4).map((w) => `\`${w}\``).join(", ");
     lines.push(`| ${r.module} | ${cell(r.kind)} | ${shown}${r.where.length > 4 ? ` (+${r.where.length - 4} more)` : ""} |`);
   }
+  lines.push("", "### Reported by a source-tier run at the repository level", "", "A finding matched these kinds exactly, but its location is the repository or the engagement, not a file, folder or table of the app (a coverage or scope disclosure).", "", "| Module | Kind | Location it names |", "|---|---|---|");
+  for (const r of of("repository-level")) lines.push(`| ${r.module} | ${cell(r.kind)} | ${r.where.slice(0, 3).map((w) => `\`${w}\``).join(", ")} |`);
   lines.push("", "### Needs a live stack, a paid tier or a connected catalog", "", "| Module | Kinds | Why a source-tier run does not report them |", "|---|---|---|");
   const group = (table: KeyTable) => {
     const groups = new Map<string, KeyRow[]>();
@@ -195,6 +247,8 @@ export function renderKeyTables(rows: readonly KeyRow[], measuredOn: string): st
   for (const r of of("planted-not-produced")) lines.push(`| ${r.module} | ${cell(r.kind)} | ${r.where.map((w) => `\`${w}\``).join(", ")} | ${cell(r.reason)} |`);
   lines.push("", "### Not planted, by family", "", "| Module | Kinds | Why this app does not plant them |", "|---|---|---|");
   for (const g of group("not-planted")) lines.push(`| ${g[0]!.module} | ${g.map((r) => cell(r.kind)).join("; ")} | ${cell(g[0]!.reason)} |`);
+  lines.push("", "### Findings the registries do not enumerate", "", "| Label | Findings | Why no registry kind holds it |", "|---|---|---|");
+  for (const u of unmatched) lines.push(`| ${cell(u.taxonomy)} | ${u.count} | ${cell(u.reason === "" ? "UNKEYED" : u.reason)} |`);
   const unkeyed = of("unkeyed");
   if (unkeyed.length > 0) lines.push("", "### Unkeyed", "", ...unkeyed.map((r) => `- ${r.module} ${r.kind}`));
   return lines.join("\n");

@@ -6,7 +6,7 @@ import "./sync-stdio.js";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { assertKnownFlags } from "./args.js";
-import { KEY_BEGIN, KEY_END, type KeyConfig, type KeyFinding, type ProducedKinds, classifyKinds, fileLineReferences, producedFromFindings, registryKinds, renderKeyTables, semgrepTaxonomyById } from "../sample-app-kinds.js";
+import { KEY_BEGIN, KEY_END, type KeyConfig, type KeyFinding, type ProducedKinds, appPlaces, classifyKinds, fileLineReferences, producedFromFindings, registryKinds, renderKeyTables, semgrepTaxonomyById, unmatchedRows } from "../sample-app-kinds.js";
 
 const root = process.cwd();
 const APP = "targets/sample-app";
@@ -29,7 +29,7 @@ if (findingsPath !== undefined) {
     console.error("--measured-on <YYYY-MM-DD> is required with --findings");
     process.exit(2);
   }
-  produced = producedFromFindings(registry, findings, measuredOn, semgrepTaxonomyById(root));
+  produced = producedFromFindings(registry, findings, measuredOn, semgrepTaxonomyById(root), appPlaces(join(root, APP)));
   writeFileSync(producedPath, `${JSON.stringify(produced, null, 1)}\n`);
 } else {
   produced = JSON.parse(readFileSync(producedPath, "utf8")) as ProducedKinds;
@@ -37,7 +37,9 @@ if (findingsPath !== undefined) {
 
 const rows = classifyKinds(registry, produced, config);
 const unkeyed = rows.filter((r) => r.table === "unkeyed");
-const generated = `${KEY_BEGIN}\n${renderKeyTables(rows, produced.measuredOn)}\n${KEY_END}`;
+const unmatched = unmatchedRows(produced, config);
+const unexplained = unmatched.filter((u) => u.reason === "");
+const generated = `${KEY_BEGIN}\n${renderKeyTables(rows, produced.measuredOn, unmatched)}\n${KEY_END}`;
 const current = readFileSync(keyPath, "utf8");
 const begin = current.indexOf(KEY_BEGIN);
 const end = current.indexOf(KEY_END);
@@ -51,9 +53,10 @@ if (args.includes("--check")) {
     const path = [join(root, APP, file), join(root, file)].find((p) => existsSync(p));
     return path === undefined || line < 1 || line > readFileSync(path, "utf8").split("\n").length;
   });
-  if (next !== current || unkeyed.length > 0 || dangling.length > 0) {
-    console.error(`ANSWER-KEY.md is stale (${next !== current}), has ${unkeyed.length} unkeyed kind(s) and ${dangling.length} file:line reference(s) that name no line`);
+  if (next !== current || unkeyed.length > 0 || unexplained.length > 0 || dangling.length > 0) {
+    console.error(`ANSWER-KEY.md is stale (${next !== current}), has ${unkeyed.length} unkeyed kind(s), ${unexplained.length} finding label(s) no registry kind or reason accounts for and ${dangling.length} file:line reference(s) that name no line`);
     for (const r of unkeyed.slice(0, 20)) console.error(`  ${r.module} ${r.kind}`);
+    for (const u of unexplained.slice(0, 20)) console.error(`  finding label: ${u.taxonomy}`);
     for (const d of dangling.slice(0, 20)) console.error(`  ${d.file}:${d.line}`);
     process.exit(1);
   }
@@ -63,7 +66,8 @@ if (args.includes("--check")) {
 const counts = new Map<string, number>();
 for (const r of rows) counts.set(r.table, (counts.get(r.table) ?? 0) + 1);
 console.log(`${rows.length} registry kinds: ${[...counts].map(([t, n]) => `${t} ${n}`).join(", ")}`);
-if (unkeyed.length > 0 && !args.includes("--check")) {
+if ((unkeyed.length > 0 || unexplained.length > 0) && !args.includes("--check")) {
   for (const r of unkeyed) console.log(`UNKEYED ${r.module} ${r.kind}`);
+  for (const u of unexplained) console.log(`UNKEYED finding label ${u.taxonomy}`);
   process.exitCode = 1;
 }
