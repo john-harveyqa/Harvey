@@ -399,7 +399,7 @@ describe("a real engagement's internal wording does not reach the buyer", () => 
     const html = buildInvestorSummaryHtml(realShaped());
     const m2 = capture.coverage.find((entry) => entry.module === "M7")!;
     const printed = html.replace(/(data-gap="M7"[\s\S]*?<span data-gap-sentence>)[^<]*/, `$1${esc(m2.reason!)}`);
-    expect(internalWording(printed)).toEqual(["a command line", "a tracker reference", "a file name"]);
+    expect(internalWording(printed)).toEqual(["a command line", "a tracker reference", "a MEASURED / TRIED / ASSUMED / falsifier tag", "a file name"]);
     const m5 = capture.coverage.find((entry) => entry.module === "M5")!;
     expect(internalWording(html.replace(/(data-gap="M5"[\s\S]*?<span data-gap-sentence>)[^<]*/, `$1${esc(m5.reason!)}`))).toContain("a backtick");
   });

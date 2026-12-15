@@ -37,8 +37,10 @@ import { join } from "node:path";
 import { findingModule } from "../report-template/dispositions.mjs";
 import { auditTargetId } from "./audit-diff.js";
 import { AUDIT_MODULES, MODULES, moduleOfFinding, type AuditModule } from "./audit-coverage.js";
+import { effectivenessProducerBindings } from "./effectiveness-registry.js";
+import type { ProducerFindingFamily } from "./effectiveness-schema.js";
 import { findingFamilyKind, type CoverageRow, type CoverageStatus, type Finding, type FindingAssessment, type FindingsDocument, type Severity } from "./findings.js";
-import { readEntriesSafe, readNamesSafe, readRegularFileText } from "./fs-walk.js";
+import { isDirectorySafe, readEntriesSafe, readNamesSafe, readRegularFileText } from "./fs-walk.js";
 import type { JourneyCoverageV1 } from "./journey-grade-schema.js";
 import {
   appPlaces, classifyKinds, cleanLocation, kindOfFinding, locationInApp, registryKinds, semgrepTaxonomyById, unmatchedRows,
@@ -98,7 +100,7 @@ export interface KindRow {
   module: AuditModule;
   /** How many findings of the run are an instance of this kind. */
   instances: number;
-  /** The most severe instance, and whether any instance names a place of the app: the inputs of SELECTION_RULE a reader can check against the row shown. */
+  /** The severity SELECTION_RULE gives the row shown (see `ruledSeverity`), and whether any instance names a place of the app: the inputs of the rule a reader can check against the row shown. */
   worstSeverity: Severity;
   anyInApp: boolean;
   /** The id of the finding shown. Absent when the kind is withheld. */
@@ -116,13 +118,28 @@ interface CapturedRow {
   files: { path: string; sha256: string }[];
 }
 
+/** A coverage, scope or not-assessed disclosure of the run, as the report's Module coverage section lists it. */
+export interface CapturedNotice {
+  module: AuditModule;
+  id: string;
+  /** The kind the answer key knows it by, as for a row. */
+  kind: string;
+  location: string;
+  taxonomy: string;
+  title: string;
+  /** The first sentence of the disclosure's evidence. */
+  summary: string;
+  /** SHA-256 of the whole finding, keys sorted. */
+  sha256: string;
+}
+
 export interface SampleCapture {
   schemaVersion: 2;
   producer: { command: string; capturedAt: string; engagementId: string; versions: Record<string, string> };
   target: { path: typeof TARGET; revision: string };
   engagement: { sha256: string; findings: number; produced: number; unaccounted: number };
-  /** Findings that are a coverage or scope disclosure, not a kind: counted here, shown under Module coverage. */
-  notices: number;
+  /** Findings that are a coverage or scope disclosure, not a kind: each is shown under its module's coverage. */
+  notices: CapturedNotice[];
   rule: typeof SELECTION_RULE;
   kinds: KindRow[];
   coverage: CoverageRow[];
@@ -159,14 +176,30 @@ function citedFiles(location: string): { path: string; line?: number; known: boo
   });
 }
 
-/** A location names no place of the app when it is a coverage line or a service of the stand-up; a repository-wide row is a notice, not a kind. */
-const REPOSITORY_WIDE = /^\((?:repository|repo|engagement)-wide\)$/;
-
-/** The kinds of the run and their instances. A coverage or scope disclosure, and a row about the repository as a whole, is a notice. */
+/** What the run's findings split into: the kinds a reader is shown one of, and the coverage and scope notices shown under each module's coverage. */
 interface KindContext {
   registry: Kinds;
   labels: ReadonlyMap<string, string>;
   isAppPlace: (place: string) => boolean;
+  /** The producer registry's finding families (`src/audit-runners.ts`): what each producer says its rows are. */
+  families: readonly ProducerFindingFamily[];
+}
+
+const globMatches = (pattern: string, value: string): boolean => pattern.split("|").some((alternative) => new RegExp(`^${alternative.split("*").map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`).test(value));
+
+/**
+ * Whether a finding is a notice (a coverage, scope or not-assessed disclosure) and not an instance of a kind. It is decided by what the
+ * producer registers the row as, never by a word in its title: a producer registered as a true-finding family stays a finding although its
+ * taxonomy says "coverage" ("M8 — Module has no mutation test coverage"). The producer's own scope mark on the row comes first, then the
+ * families that match its id and taxonomy, then the families that match its taxonomy alone, and only a row no producer registers falls back
+ * to the shared word rule.
+ */
+export function isNotice(finding: Finding, ctx: KindContext): boolean {
+  if (finding.assessment?.evidenceKind === "scope") return true;
+  const byId = ctx.families.filter((f) => globMatches(f.taxonomyPattern, finding.taxonomy) && globMatches(f.idPattern, finding.id));
+  const matched = byId.length ? byId : ctx.families.filter((f) => globMatches(f.taxonomyPattern, finding.taxonomy));
+  if (matched.length) return matched.every((f) => f.kind !== "finding");
+  return findingFamilyKind(finding) !== "finding";
 }
 
 const placeIn = (ctx: KindContext, location: string): boolean => {
@@ -178,7 +211,7 @@ export function classifyRun(findings: readonly Finding[], ctx: KindContext): { n
   const notices: Finding[] = [];
   const kinds = new Map<string, { module: AuditModule; findings: Finding[] }>();
   for (const finding of findings) {
-    if (findingFamilyKind(finding) !== "finding" || REPOSITORY_WIDE.test(cleanLocation(finding.location))) { notices.push(finding); continue; }
+    if (isNotice(finding, ctx)) { notices.push(finding); continue; }
     const module = moduleOf(finding);
     const kind = kindOfFinding(ctx.registry, finding, module, ctx.labels) ?? `${module}|label:${finding.taxonomy}`;
     const entry = kinds.get(kind) ?? { module, findings: [] };
@@ -188,12 +221,31 @@ export function classifyRun(findings: readonly Finding[], ctx: KindContext): { n
   return { notices, kinds };
 }
 
+/** The notices of a run in the order the report lists them: by module, then id. */
+function noticeRows(notices: readonly Finding[], ctx: KindContext): CapturedNotice[] {
+  return notices.map((finding): CapturedNotice => {
+    const module = moduleOf(finding);
+    const first = /^(.*?[.!?])(?:\s|$)/s.exec(finding.evidence.trim())?.[1] ?? finding.evidence.trim();
+    return {
+      module, id: finding.id, kind: kindOfFinding(ctx.registry, finding, module, ctx.labels) ?? `${module}|label:${finding.taxonomy}`,
+      location: finding.location, taxonomy: finding.taxonomy, title: finding.title, summary: first.length > NOTICE_SUMMARY_LIMIT ? `${first.slice(0, first.lastIndexOf(" ", NOTICE_SUMMARY_LIMIT))}…` : first,
+      sha256: rowDigest(finding),
+    };
+  }).sort((a, b) => AUDIT_MODULES.indexOf(a.module) - AUDIT_MODULES.indexOf(b.module) || byCodeUnit(a.id, b.id));
+}
+const NOTICE_SUMMARY_LIMIT = 300;
+
 /** SELECTION_RULE as a comparison: negative when `a` is the better representative. */
 function compareRepresentatives(ctx: KindContext, a: Finding, b: Finding): number {
   return Number(!placeIn(ctx, a.location)) - Number(!placeIn(ctx, b.location))
     || SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity)
     || byCodeUnit(a.location, b.location)
     || byCodeUnit(a.id, b.id);
+}
+
+/** The severity SELECTION_RULE gives the row shown: the most severe instance that names a place of the app, or the most severe of all when none does. The ledger and the check read it from here, so they cannot disagree with the choice. */
+export function ruledSeverity(ctx: KindContext, instances: readonly Finding[]): Severity {
+  return representative(ctx, instances).severity;
 }
 
 /** The finding shown for a kind. Independent of the order the run listed its findings in. */
@@ -211,6 +263,8 @@ interface CaptureSource {
   readTargetFile: (path: string) => Uint8Array | undefined;
   /** Target-relative migration files that create the table. */
   migrationsCreating: (table: string) => string[];
+  /** Target-relative files under a directory of the app, for a row whose location is a directory. */
+  filesUnder: (directory: string) => string[];
   kinds: KindContext;
 }
 
@@ -232,14 +286,14 @@ export function captureSample(manifest: SampleManifest, engagement: FindingsDocu
   const order = [...kinds.keys()].sort((a, b) => AUDIT_MODULES.indexOf(kinds.get(a)!.module) - AUDIT_MODULES.indexOf(kinds.get(b)!.module) || byCodeUnit(a, b));
   for (const kind of order) {
     const { module, findings: instances } = kinds.get(kind)!;
-    const worst = [...instances].sort((a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity))[0]!.severity;
-    const base = { kind, module, instances: instances.length, worstSeverity: worst, anyInApp: instances.some((f) => placeIn(source.kinds, f.location)) };
+    const base = { kind, module, instances: instances.length, worstSeverity: ruledSeverity(source.kinds, instances), anyInApp: instances.some((f) => placeIn(source.kinds, f.location)) };
     const reason = withheld.get(kind);
     if (reason !== undefined) { kindRows.push({ ...base, withheld: reason }); continue; }
     const finding = representative(source.kinds, instances);
     const tables = [...finding.location.matchAll(/\bpublic\.([a-z_0-9]+)/g)].map((m) => m[1]!).concat(placeIn(source.kinds, finding.location) ? [cleanLocation(finding.location).replace(/^public\./, "")] : []);
     const cited = citedFiles(finding.location);
-    const paths = [...new Set([...cited.map((file) => file.path), ...tables.flatMap((table) => source.migrationsCreating(table))])].sort(byCodeUnit);
+    const place = cleanLocation(finding.location);
+    const paths = [...new Set([...cited.map((file) => file.path), ...tables.flatMap((table) => source.migrationsCreating(table)), ...(cited.length ? [] : source.filesUnder(place))])].sort(byCodeUnit);
     const files = paths.flatMap((path) => {
       const bytes = source.readTargetFile(path);
       if (!bytes && cited.some((file) => file.path === path && file.known)) problems.push(`${finding.id}: ${TARGET}/${path} does not exist`);
@@ -260,7 +314,7 @@ export function captureSample(manifest: SampleManifest, engagement: FindingsDocu
     },
     target: { path: TARGET, revision: context.target.revision },
     engagement: { sha256: source.engagementSha256, findings: engagement.findings.length, produced: ledger.produced, unaccounted: ledger.unaccounted },
-    notices: notices.length,
+    notices: noticeRows(notices, source.kinds),
     rule: SELECTION_RULE,
     kinds: kindRows,
     // The ledger names the audited directory by its absolute path on the machine that ran it.
@@ -273,21 +327,34 @@ export function captureSample(manifest: SampleManifest, engagement: FindingsDocu
 // What may not reach a public reader: a reference into Harvey's tracker, a path on the machine
 // that ran the audit, or the instruction file the pipeline's own wording points at.
 const NOT_PUBLIC: [RegExp, string][] = [
-  [/#\d{2,5}\b/, "an internal issue reference"],
+  [/(?:GitLab|GitHub) ?#\d{2,5}\b/, "an internal issue reference"],
   [/\/(?:Users|home|private|var\/folders)\//, "a local filesystem path"],
   [/\b(?:CLAUDE|AGENTS|SESSION)\.md\b/, "an internal instruction file"],
 ];
+/** A finding or notice id as Harvey's producers write it, up to its first lower-case part (a row's own id may continue with a file or table name). A sentence that points at one must point at a row the sample holds. */
+const ID_REFERENCE = /\b(?:M(?:10|[1-9])|SEC|SEM|INFRA|SB|SUP|DEP|RUNTIME)-[A-Z0-9]+(?:-[A-Z0-9]+)*(?![\w-])/g;
+/** A bare `#123` is Harvey's own reference only outside a code span: inside one it is the audited code (`TODO(#123)`). */
+const BARE_REFERENCE = /(?<![\w&])#\d{2,5}\b/;
+const CODE_SPAN = /(`+)[^`]*?\1/g;
+const outsideCode = (text: string): string => text.replace(CODE_SPAN, "");
 
 /**
  * The producer's wording cites Harvey's internal tracker ("(GitLab #1234)"), which a public reader has no access to. A parenthesis that holds
- * nothing but references is removed; any reference left is named by what it is. Nothing else in a row is edited.
+ * nothing but references is removed; any reference left is named by what it is. A host-qualified reference goes wherever it stands; a bare
+ * `#123` goes only outside a code span, because inside one it is the audited code and a fix example such as `TODO(#123)` must stay as written.
+ * Nothing else in a row is edited.
  */
 export function withoutTrackerReferences(text: string): string {
   const reference = "(?:(?:GitLab|GitHub) ?)?#\\d{2,5}";
-  return text
-    .replace(new RegExp(`\\s*\\(${reference}(?:\\s*(?:,|;|and|&)\\s*${reference})*\\)`, "g"), "")
-    .replace(/\b(?:GitLab|GitHub) #\d{2,5}\b/g, "an internal tracker entry")
-    .replace(/(?<![\w&])#\d{2,5}\b/g, "an internal tracker entry");
+  const parts = text.split(/((`+)[^`]*?\2)/);
+  // split with two capture groups yields [text, span, backticks, text, ...].
+  return parts.map((part, i) => {
+    const inCode = i % 3 === 1;
+    if (i % 3 === 2) return "";
+    const named = inCode ? part : part.replace(new RegExp(`\\s*\\(${reference}(?:\\s*(?:,|;|and|&)\\s*${reference})*\\)`, "g"), "");
+    const host = named.replace(/\b(?:GitLab|GitHub) ?#\d{2,5}\b/g, "an internal tracker entry");
+    return inCode ? host : host.replace(/(?<![\w&])#\d{2,5}\b/g, "an internal tracker entry");
+  }).join("");
 }
 
 /** A title the PDF and the page can hold. A Semgrep rule's whole message is its title when the rule names no shorter one, and some run to thousands of characters; the rest is in the finding's evidence. */
@@ -315,7 +382,7 @@ interface SampleEvidence {
   /** Names that must never appear: every client an engagement document in this repository names. Required, so a caller that leaves them out does not compile. */
   clientIdentities: readonly string[];
   /** The answer key's own classification of every registry kind, with the places it records each produced kind at. */
-  key: { table: ReadonlyMap<string, KeyTable>; places: ReadonlyMap<string, readonly string[]>; labelReasons: (taxonomy: string) => string };
+  key: { table: ReadonlyMap<string, KeyTable>; places: ReadonlyMap<string, readonly string[]>; labelReasons: (taxonomy: string) => string; produced: { kinds: readonly string[]; labels: readonly string[] } };
   kinds: KindContext;
 }
 
@@ -324,6 +391,18 @@ export function migrationsCreating(appDir: string): (table: string) => string[] 
   const dir = join(appDir, "supabase", "migrations");
   const files = readNamesSafe(dir).filter((name) => name.endsWith(".sql")).sort(byCodeUnit).map((name) => ({ path: `supabase/migrations/${name}`, text: readRegularFileText(join(dir, name)) }));
   return (table) => files.filter(({ text }) => new RegExp(`create\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?(?:public\\.)?"?${table}"?[\\s(]`, "i").test(text)).map(({ path }) => path);
+}
+
+/** The files under a directory of the app held in `appDir`, target-relative. A location that is no directory has none. */
+export function filesUnder(appDir: string): (directory: string) => string[] {
+  const walk = (dir: string, out: string[]): string[] => {
+    for (const { path, isDirectory } of readEntriesSafe(dir).entries) {
+      if (isDirectory) walk(path, out);
+      else out.push(path.slice(appDir.length + 1));
+    }
+    return out;
+  };
+  return (directory) => (/^[\w.@()[\]-]+(?:\/[\w.@()[\]-]+)*$/.test(directory) && isDirectorySafe(join(appDir, directory)) ? walk(join(appDir, directory), []).sort(byCodeUnit) : []);
 }
 
 /** The kind context and the answer key's classification, read from the checkout at `root`. */
@@ -335,10 +414,11 @@ export function sampleKeyEvidence(root: string): Pick<SampleEvidence, "key" | "k
   const produced = JSON.parse(readFileSync(join(app, "answer-key.produced.json"), "utf8")) as ProducedKinds;
   const rows = classifyKinds(registry, produced, config);
   return {
-    kinds: { registry, labels, isAppPlace: appPlaces(app) },
+    kinds: { registry, labels, isAppPlace: appPlaces(app), families: effectivenessProducerBindings(root).flatMap((binding) => binding.findingFamilies) },
     key: {
       table: new Map(rows.map((row) => [`${row.module}|${row.kind}`, row.table])),
       places: new Map(produced.rows.map((row) => [row.kind, row.locations])),
+      produced: { kinds: [...produced.rows, ...produced.unlocated].map((row) => row.kind), labels: produced.unmatched.map((row) => row.taxonomy) },
       labelReasons: (taxonomy) => unmatchedRows({ measuredOn: "", rows: [], unlocated: [], unmatched: [{ taxonomy, count: 1 }] }, config)[0]!.reason,
     },
   };
@@ -385,10 +465,17 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
     if (!ran && !reason) problems.push(`coverage ${module}: the run recorded "${statusOf.get(module)}" and the manifest gives no reason for it`);
   }
 
+  // The run's own ledger says when a tier came from a recorded input; the reason a reader is given may not leave that out.
+  for (const row of capture.coverage) {
+    const recorded = /recorded advisor input/i.test(`${row.reason ?? ""} ${row.detail ?? ""}`);
+    const said = /\brecorded\b/i.test(manifest.coverageReasons[row.module as AuditModule] ?? "") || manifest.presentation.tierNotes.some((note) => /\brecorded\b/i.test(note));
+    if (recorded && !said) problems.push(`coverage ${row.module}: the run's ledger names a recorded advisor input, and neither the module's reason nor a tier note tells the reader`);
+  }
+
   // Conservation of the run's findings: every one is a notice or an instance of exactly one kind, and every kind is shown or withheld with a reason.
   if (capture.rule !== SELECTION_RULE || manifest.selection.rule !== SELECTION_RULE) problems.push(`selection: the capture and the manifest must both carry the rule "${SELECTION_RULE}"`);
   const instances = capture.kinds.reduce((sum, kind) => sum + kind.instances, 0);
-  if (capture.notices + instances !== capture.engagement.findings) problems.push(`conservation: ${capture.notices} notice(s) and ${instances} kind instance(s) are ${capture.notices + instances} findings; the run delivered ${capture.engagement.findings}`);
+  if (capture.notices.length + instances !== capture.engagement.findings) problems.push(`conservation: ${capture.notices.length} notice(s) and ${instances} kind instance(s) are ${capture.notices.length + instances} findings; the run delivered ${capture.engagement.findings}`);
   const ids = capture.kinds.map((kind) => kind.kind);
   if (new Set(ids).size !== ids.length) problems.push("capture: a kind appears twice in the ledger");
   const withheld = new Map(manifest.selection.withheld.map((w) => [w.kind, w.reason.trim()]));
@@ -432,7 +519,7 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
     if (moduleOf(row.finding) !== row.module || row.module !== kind.module) problems.push(`${at}: the producer row ${row.finding.id} belongs to ${moduleOf(row.finding)}`);
     if (statusOf.get(row.module) === "requires-live-run") problems.push(`${at}: ${row.module} did not run, so it has no finding to show`);
     // The rule's own inputs, which the ledger holds for the whole kind: the row shown is the most severe, and a place of the app when any instance is one.
-    if (row.finding.severity !== kind.worstSeverity) problems.push(`${at}: the row is ${row.finding.severity} but the kind's most severe instance is ${kind.worstSeverity}`);
+    if (row.finding.severity !== kind.worstSeverity) problems.push(`${at}: the row is ${row.finding.severity} but the selection rule gives this kind ${kind.worstSeverity}`);
     const inApp = placeIn(evidence.kinds, row.finding.location);
     if (kind.anyInApp && !inApp) problems.push(`${at}: an instance of this kind names a place of the app, but the row shown does not`);
     if (inApp && !row.files.length) problems.push(`${at}: the row names a place of the app and is bound to no file; re-run capture`);
@@ -452,9 +539,18 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
     if (statusOf.get(module) !== "requires-live-run" && !capture.rows.some((row) => row.module === module)) problems.push(`module ${module}: it ran and the sample shows no finding of it`);
   }
 
+  // A kind the answer key records as produced by the run is in the capture, as a kind or as a notice: the key and the sample describe one run.
+  // A `pii:` class is named inside a classification finding, which is the kind the sample holds.
+  const present = new Set([...capture.kinds.map((kind) => kind.kind), ...capture.notices.flatMap((notice) => [notice.kind, `${notice.module}|tax:${notice.taxonomy}`])]);
+  for (const kind of evidence.key.produced.kinds.filter((k) => !k.includes("|pii:"))) if (!present.has(kind)) problems.push(`the answer key records ${kind} as produced, and the capture holds no kind or notice of it`);
+  for (const label of evidence.key.produced.labels) if (![...present].some((kind) => kind.endsWith(`|label:${label}`))) problems.push(`the answer key records the finding label "${label}" as produced, and the capture holds no kind or notice of it`);
+
   const outputs = { findings: buildSampleDocument(manifest, capture, evidence.key), web: webModel(manifest, capture, evidence.key) };
+  const shownIds = new Set([...capture.rows.map((row) => row.finding.id), ...capture.notices.map((notice) => notice.id)]);
   for (const { at, text } of publicStrings(outputs, "sample")) {
+    for (const [reference] of text.matchAll(ID_REFERENCE)) if (![...shownIds].some((id) => id === reference || id.startsWith(`${reference}-`))) problems.push(`${at}: the text refers to ${reference}, which the sample does not show`);
     for (const [pattern, what] of NOT_PUBLIC) if (pattern.test(text)) problems.push(`${at}: public text carries ${what}: ${JSON.stringify(text.slice(0, 160))}`);
+    if (BARE_REFERENCE.test(outsideCode(text))) problems.push(`${at}: public text carries an internal issue reference: ${JSON.stringify(text.slice(0, 160))}`);
     for (const identity of evidence.clientIdentities) {
       if (identity.trim() && new RegExp(`(?<![\\w-])${identity.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`).test(text)) problems.push(`${at}: public text names the client engagement "${identity}"`);
     }
@@ -490,17 +586,25 @@ function sampleFindings(manifest: SampleManifest, capture: SampleCapture, key: S
   });
 }
 
+/** One disclosure of the run, worded for the Module coverage section. The id is the run's own, so a reader can find the same row in the capture. */
+function noticeLine(notice: CapturedNotice): string {
+  const title = publicTitle(notice.title).replace(/[.:]$/, "");
+  const summary = withoutTrackerReferences(notice.summary);
+  return `Coverage notice ${notice.id}: ${title}.${summary && !title.startsWith(summary.replace(/[.…]+$/, "")) && !summary.startsWith(title) ? ` ${summary}` : ""}`;
+}
+
 function sampleCoverage(manifest: SampleManifest, capture: SampleCapture): CoverageRow[] {
   return capture.coverage.map((row) => {
     const reason = manifest.coverageReasons[row.module as AuditModule];
-    return { module: row.module, name: row.name, status: row.status, ...(reason ? { reason } : {}), ...(row.detail ? { detail: withoutTrackerReferences(row.detail) } : {}), ...(row.notes?.length ? { notes: row.notes.map(withoutTrackerReferences) } : {}) };
+    const notes = [...(row.notes ?? []).map(withoutTrackerReferences), ...capture.notices.filter((notice) => notice.module === row.module).map(noticeLine)];
+    return { module: row.module, name: row.name, status: row.status, ...(reason ? { reason } : {}), ...(row.detail ? { detail: withoutTrackerReferences(row.detail) } : {}), ...(notes.length ? { notes } : {}) };
   });
 }
 
 const provenanceSentence = (capture: SampleCapture, shown: number): string => {
   const withheld = capture.kinds.filter((kind) => kind.withheld !== undefined).length;
   return `Source run: ${capture.producer.command}, on ${capture.producer.capturedAt}, against ${capture.target.path} at ${capture.target.revision}. ` +
-    `That run delivered ${capture.engagement.findings} findings: ${capture.notices} are coverage or scope notices, shown under Module coverage, and ${capture.engagement.findings - capture.notices} are instances of ${capture.kinds.length} kinds. ` +
+    `That run delivered ${capture.engagement.findings} findings: ${capture.notices.length} are coverage or scope notices, each listed under its module in Module coverage, and ${capture.engagement.findings - capture.notices.length} are instances of ${capture.kinds.length} kinds. ` +
     `This sample shows ${shown} of them, one per kind (${capture.rule}); the other instances of each kind are counted in ${SAMPLE_FILES.capture} and not listed${withheld ? `, and ${withheld} kind(s) are withheld, each with its reason in ${SAMPLE_FILES.manifest}` : ""}. Module statuses are the run's own.`;
 };
 
@@ -538,7 +642,7 @@ function webModel(manifest: SampleManifest, capture: SampleCapture, key: SampleK
     meta: { client: p.client, subtitle: p.subtitle, verdict: p.verdict, headline: p.headline, date: capture.producer.capturedAt, runLabel: p.runLabel },
     source: {
       target: capture.target.path, revision: capture.target.revision, command: capture.producer.command, rule: capture.rule,
-      findingsInRun: capture.engagement.findings, noticesInRun: capture.notices, kindsInRun: capture.kinds.length, findingsShown: findings.length,
+      findingsInRun: capture.engagement.findings, noticesInRun: capture.notices.length, kindsInRun: capture.kinds.length, findingsShown: findings.length,
       kindsWithheld: capture.kinds.filter((kind) => kind.withheld !== undefined).length,
       modulesRanInFull: coverage.filter((row) => row.status === "ran").length,
       tierNotes: p.tierNotes,

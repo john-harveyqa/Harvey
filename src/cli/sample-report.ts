@@ -27,7 +27,7 @@ import { join, resolve } from "node:path";
 import type { FindingsDocument } from "../findings.js";
 import { validateFindings } from "../findings.js";
 import {
-  captureSample, migrationsCreating, pdfProblems, pdfReceipt, readPdfText, sampleEvidence, sampleOutputs, sampleProblems,
+  captureSample, filesUnder, migrationsCreating, pdfProblems, pdfReceipt, readPdfText, sampleEvidence, sampleOutputs, sampleProblems,
   SAMPLE_FILES, type SampleCapture, type SampleManifest, type SamplePdfReceipt,
 } from "../sample-report.js";
 
@@ -54,10 +54,11 @@ if (command === "capture") {
     // The digests are of the files the run read, in the audited copy; `check` then holds them against the committed app.
     readTargetFile: (path) => (existsSync(join(audited, path)) ? readFileSync(join(audited, path)) : undefined),
     migrationsCreating: migrationsCreating(audited),
+    filesUnder: filesUnder(audited),
     kinds: evidence.kinds,
   });
   writeFileSync(at(SAMPLE_FILES.capture), `${JSON.stringify(capture, null, 2)}\n`);
-  console.log(`captured ${capture.rows.length} row(s) for ${capture.kinds.length} kinds of ${capture.engagement.findings} findings (${capture.notices} notices) from ${argument} -> ${SAMPLE_FILES.capture}`);
+  console.log(`captured ${capture.rows.length} row(s) for ${capture.kinds.length} kinds of ${capture.engagement.findings} findings (${capture.notices.length} notices) from ${argument} -> ${SAMPLE_FILES.capture}`);
   process.exit(0);
 }
 

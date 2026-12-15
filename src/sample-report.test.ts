@@ -6,11 +6,11 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { sampleCounts, sampleModules, sampleSource } from "../site/app/sample-report/sample-data.js";
 import { AUDIT_MODULES } from "./audit-coverage.js";
-import { validateFindings, type Finding, type FindingsDocument } from "./findings.js";
+import { findingFamilyKind, validateFindings, type Finding, type FindingsDocument } from "./findings.js";
 import { journeyCoverageNotAssessed } from "./journey-grade-schema.js";
 import { readEntriesSafe } from "./fs-walk.js";
 import {
-  captureSample, classifyRun, migrationsCreating, pdfProblems, pdfReceipt, readPdfText, representative, sampleEvidence, sampleKeyEvidence, sampleOutputs, sampleProblems,
+  captureSample, classifyRun, filesUnder, isNotice, migrationsCreating, pdfProblems, pdfReceipt, readPdfText, representative, ruledSeverity, sampleEvidence, sampleKeyEvidence, sampleOutputs, sampleProblems,
   SAMPLE_FILES, SELECTION_RULE, TITLE_LIMIT, publicTitle, withoutTrackerReferences, type SampleCapture, type SampleManifest, type SamplePdfReceipt,
 } from "./sample-report.js";
 
@@ -84,7 +84,7 @@ describe("the sample report is generated, not written", () => {
     expect(shown).toEqual(AUDIT_MODULES.flatMap((module) => document.findings.filter((f) => f.module === module).map((f) => ({ module: f.module, id: f.id, title: f.title, severity: f.severity, location: f.location, evidence: f.evidence }))));
     expect(shown).toHaveLength(document.findings.length);
     expect(sampleModules.map((m) => [m.module, m.status, m.reason])).toEqual(document.coverage!.map((row) => [row.module, row.status, row.reason ? `${row.reason}.` : ""]));
-    expect(sampleSource).toMatchObject({ findingsInRun: capture.engagement.findings, noticesInRun: capture.notices, kindsInRun: capture.kinds.length, findingsShown: document.findings.length, revision: capture.target.revision, rule: SELECTION_RULE });
+    expect(sampleSource).toMatchObject({ findingsInRun: capture.engagement.findings, noticesInRun: capture.notices.length, kindsInRun: capture.kinds.length, findingsShown: document.findings.length, revision: capture.target.revision, rule: SELECTION_RULE });
     expect(sampleCounts.at(-1)).toEqual({ label: "Modules not fully run", n: document.coverage!.filter((row) => row.status !== "ran").length });
   });
 
@@ -107,7 +107,7 @@ describe("the sample report is generated, not written", () => {
     expect(new Set(capture.rows.map((row) => row.kind)).size, "a kind is shown once").toBe(capture.rows.length);
     const withheld = capture.kinds.filter((k) => k.withheld !== undefined);
     expect(capture.rows).toHaveLength(capture.kinds.length - withheld.length);
-    expect(capture.notices + capture.kinds.reduce((sum, k) => sum + k.instances, 0), "notices and kind instances are the run's findings").toBe(capture.engagement.findings);
+    expect(capture.notices.length + capture.kinds.reduce((sum, k) => sum + k.instances, 0), "notices and kind instances are the run's findings").toBe(capture.engagement.findings);
     // The kinds the manifest withholds are in the ledger with the reason a reader is told, and no row of the report is one of them.
     expect(withheld.map((k) => [k.kind, k.withheld])).toEqual(manifest.selection.withheld.map((w) => [w.kind, w.reason]));
     for (const k of withheld) expect(document.findings.map((f) => f.id)).not.toContain(capture.kinds.find((c) => c.kind === k.kind)!.shown);
@@ -200,7 +200,7 @@ describe("the sample's provenance guards fail when the binding is broken", () =>
 
   it("refuses a ledger that loses a finding, or counts one twice", () => {
     const lost = clone(capture);
-    lost.notices -= 1;
+    lost.notices.pop();
     expect(problems(manifest, lost)).toEqual(expect.arrayContaining([expect.stringContaining("conservation:")]));
     const extra = clone(capture);
     extra.kinds[2]!.instances += 1;
@@ -215,7 +215,7 @@ describe("the sample's provenance guards fail when the binding is broken", () =>
     const lower = firstRow((row) => row.finding.severity !== "Critical");
     const worse = clone(capture);
     worse.kinds.find((k) => k.kind === capture.rows[lower]!.kind)!.worstSeverity = "Critical";
-    expect(problems(manifest, worse)).toEqual([expect.stringContaining("most severe instance is Critical")]);
+    expect(problems(manifest, worse)).toEqual([expect.stringContaining("the selection rule gives this kind Critical")]);
     // An instance names a place of the app but the row shown does not.
     const elsewhere = clone(capture);
     const unplaced = firstRow((row) => row.files.length === 0);
@@ -242,7 +242,7 @@ describe("the sample's provenance guards fail when the binding is broken", () =>
     const dropModule = (module: string) => {
       const c = clone(capture);
       const kept = c.kinds.filter((k) => k.module !== module);
-      c.notices += c.kinds.filter((k) => k.module === module).reduce((sum, k) => sum + k.instances, 0);
+      for (const kind of c.kinds.filter((k) => k.module === module)) for (let i = 0; i < kind.instances; i++) c.notices.push({ module: kind.module, id: `${kind.kind}#${i}`, kind: kind.kind, location: "", taxonomy: "t", title: "t", summary: "s", sha256: "" });
       c.kinds = kept;
       c.rows = c.rows.filter((row) => row.module !== module);
       return problems(manifest, c);
@@ -290,7 +290,25 @@ describe("the sample's provenance guards fail when the binding is broken", () =>
     expect(withoutTrackerReferences("Line 12 of the page, port 8080, colour #fff, 5 of 10.")).toBe("Line 12 of the page, port 8080, colour #fff, 5 of 10.");
     // What the committed document carries is free of every reference, from the run that cites hundreds of them.
     expect(capture.rows.filter((row) => /#\d{2,5}\b/.test(JSON.stringify(row.finding))).length, "the producer's wording does cite the tracker").toBeGreaterThan(0);
-    expect(JSON.stringify(document)).not.toMatch(/#\d{2,5}\b/);
+    expect(JSON.stringify(document).replace(/`[^`]*`/g, "")).not.toMatch(/#\d{2,5}\b/);
+    expect(JSON.stringify(document)).not.toMatch(/(?:GitLab|GitHub) ?#\d{2,5}\b/);
+  });
+
+  it("leaves the audited code inside a code span as written: the M5 finding's fix example keeps `TODO(#123)`", () => {
+    expect(withoutTrackerReferences("Attach an owner or issue ref (`TODO(@alice)` / `TODO(#123)`), or resolve and delete it.")).toBe("Attach an owner or issue ref (`TODO(@alice)` / `TODO(#123)`), or resolve and delete it.");
+    // Harvey's own host-qualified reference goes wherever it stands, a bare one only outside a code span.
+    expect(withoutTrackerReferences("Use `x` (GitLab #1234) then `y(GitLab #2345)`; see #234 and `z(#345)`.")).toBe("Use `x` then `y(an internal tracker entry)`; see an internal tracker entry and `z(#345)`.");
+    const slop = capture.rows.find((row) => row.finding.id === "SLOP-22")!;
+    expect(slop.finding.fix, "the produced fix names the example").toContain("`TODO(#123)`");
+    expect(document.findings.find((f) => f.id === "SLOP-22")!.fix).toBe(slop.finding.fix);
+    expect(sampleModules.flatMap((m) => m.findings).find((f) => f.id === "SLOP-22")!.fix).toContain("`TODO(#123)`");
+    // A bare reference outside a code span is still refused as public text; one inside a span is the audited code.
+    const bare = clone(manifest);
+    bare.selection.display[slop.kind] = { fix: "See #123 for the owner." };
+    expect(problems(bare)).toEqual(expect.arrayContaining([expect.stringContaining("public text carries an internal issue reference")]));
+    const inCode = clone(manifest);
+    inCode.selection.display[slop.kind] = { fix: "Write `TODO(#123)`." };
+    expect(problems(inCode).filter((p) => p.includes("internal issue reference"))).toEqual([]);
   });
 
   it("shortens a title only when it is too long to print, at a sentence or a word, and keeps the rest in the evidence", () => {
@@ -363,13 +381,13 @@ describe("capture picks one finding per kind by a rule that does not depend on t
   const at = (id: string, location: string, severity: Finding["severity"]): Finding => ({ ...clone(base), id, location, severity });
   const [fileA, fileB] = capture.rows.filter((row) => row.files.length === 1 && row.module === "M5").slice(0, 2).map((row) => row.files[0]!.path);
   const instances = [
-    at("Z-1", "(repository-wide)", "Critical"),
+    { ...at("Z-1", "(repository-wide)", "Critical"), assessment: { disposition: "not-applicable", evidenceKind: "scope", reviewStatus: "unreviewed", sourceScope: "unknown", reason: "A scope disclosure." } as Finding["assessment"] },
     at("Z-2", `${fileB}:3`, "Medium"),
     at("Z-3", `${fileA}:9`, "Medium"),
     at("Z-4", `${fileA}:2`, "Medium"),
     at("Z-5", `${fileB}:1`, "High"),
   ];
-  const notice: Finding = { ...clone(base), id: "Z-N", taxonomy: "Coverage — a tier did not run", location: "(engagement-wide)", severity: "Info" };
+  const notice: Finding = { ...clone(base), id: "Z-N", taxonomy: "Coverage — a tier Z did not run", location: "(engagement-wide)", severity: "Info" };
 
   it("picks a place of the app, then the most severe, then the location, then the id, whatever order the run lists them in", () => {
     // The off-app Critical row is not the representative; of the app's rows the High wins over the Mediums.
@@ -396,6 +414,90 @@ describe("capture picks one finding per kind by a rule that does not depend on t
     expect(expected.kinds).toHaveLength(2);
   });
 
+  it("tells a notice from a finding by what the producer registers, not by a word in the title", () => {
+    const noMutationCoverage: Finding = { ...clone(base), id: "M8-05-77", taxonomy: "M8 — Module has no mutation test coverage", category: "Test quality", location: "app/account", severity: "High", assessment: undefined };
+    const scopeOfAssessment: Finding = { ...clone(base), id: "SEC-SCOPE-00", taxonomy: "Committed credential — scope of assessment", location: "(repo-wide)", severity: "Info", assessment: { disposition: "not-applicable", evidenceKind: "scope", reviewStatus: "unreviewed", sourceScope: "unknown", reason: "Scope." } as Finding["assessment"] };
+    const unregistered: Finding = { ...clone(base), id: "Z-U", taxonomy: "Coverage — a tier Z that no producer registers did not run", location: "(repo-wide)", severity: "Info", assessment: undefined };
+    // The shared word rule reads "coverage" in the M8 title as a disclosure: the defect this classification replaces.
+    expect(findingFamilyKind(noMutationCoverage)).not.toBe("finding");
+    expect(isNotice(noMutationCoverage, kinds)).toBe(false);
+    expect(isNotice(scopeOfAssessment, kinds)).toBe(true);
+    expect(isNotice(unregistered, kinds), "a row no producer registers falls back to the word rule").toBe(true);
+    // Several of them share one run, in more than one order.
+    const run = [noMutationCoverage, scopeOfAssessment, unregistered, ...instances];
+    for (const order of [run, [...run].reverse(), [run[3]!, run[1]!, run[0]!, run[4]!, run[2]!, run[5]!, run[6]!, run[7]!]]) {
+      const { notices, kinds: found } = classifyRun(order, kinds);
+      expect(notices.map((f) => f.id).sort()).toEqual(["SEC-SCOPE-00", "Z-1", "Z-U"]);
+      expect(found.get("M8|label:M8 — Module has no mutation test coverage")?.findings.map((f) => f.id)).toEqual(["M8-05-77"]);
+    }
+  });
+
+  it("says the advisor rows are recorded input: in the run's ledger, on each finding and in the reason a reader gets", () => {
+    const m7 = capture.coverage.find((row) => row.module === "M7")!;
+    expect(m7.reason, "the M7 path names the recorded pass itself").toContain("[recorded advisor input, not a response from a hosted project]");
+    const advisor = document.findings.filter((f) => f.module === "M7" && f.taxonomy !== undefined && ["Missing index", "auth_rls_initplan"].includes(f.taxonomy));
+    expect(advisor.map((f) => f.taxonomy).sort()).toEqual(["Missing index", "auth_rls_initplan"]);
+    for (const finding of advisor) {
+      expect(finding.evidence).toMatch(/^Recorded Supabase performance advisor input/);
+      expect(finding.confidence).toBe("Likely");
+    }
+    expect(sampleModules.find((m) => m.module === "M7")!.reason).toMatch(/recorded sample input/);
+    // A reason that leaves it out is refused, because the ledger says it.
+    const silent = clone(manifest);
+    silent.coverageReasons.M7 = "The advisor tier ran.";
+    silent.presentation.tierNotes = silent.presentation.tierNotes.filter((note) => !/recorded/i.test(note));
+    expect(problems(silent)).toEqual(expect.arrayContaining([expect.stringContaining("names a recorded advisor input")]));
+  });
+
+  it("shows the run's notices under their module's coverage, in the report and on the page", () => {
+    expect(capture.notices.length, "the run has coverage and scope notices").toBeGreaterThan(0);
+    for (const notice of capture.notices) {
+      const row = document.coverage!.find((r) => r.module === notice.module)!;
+      expect(row.notes?.some((note) => note.startsWith(`Coverage notice ${notice.id}:`)), notice.id).toBe(true);
+      expect(sampleModules.find((m) => m.module === notice.module)!.notes?.some((note) => note.startsWith(`Coverage notice ${notice.id}:`)), `${notice.id} on the page`).toBe(true);
+    }
+    // The M10 note points at a notice, and that notice is there.
+    expect(document.coverage!.find((r) => r.module === "M10")!.notes!.join(" ")).toContain("See M10-PROT-00");
+    expect(capture.notices.some((n) => n.id === "M10-PROT-00")).toBe(true);
+    // The real M8 kind a "coverage" taxonomy once dropped is a finding of the sample.
+    expect(document.findings.some((f) => f.taxonomy === "M8 — Module has no mutation test coverage")).toBe(true);
+  });
+
+  it("refuses a sample that refers to an id it does not hold, or lacks a kind the answer key records as produced", () => {
+    const withoutNotice = clone(capture);
+    withoutNotice.notices = withoutNotice.notices.filter((n) => n.id !== "M10-PROT-00");
+    expect(problems(manifest, withoutNotice)).toEqual(expect.arrayContaining([expect.stringContaining("the text refers to M10-PROT-00, which the sample does not show")]));
+    const withoutKind = clone(capture);
+    const noCover = "M8|label:M8 — Module has no mutation test coverage";
+    withoutKind.kinds = withoutKind.kinds.filter((k) => k.kind !== noCover);
+    withoutKind.rows = withoutKind.rows.filter((r) => r.kind !== noCover);
+    expect(problems(manifest, withoutKind)).toEqual(expect.arrayContaining([expect.stringContaining('the answer key records the finding label "M8 — Module has no mutation test coverage" as produced')]));
+  });
+
+  it("gives a kind the severity of the row the rule shows, whichever instance of the kind is the most severe", () => {
+    const offApp = at("Z-8", "(bundle)", "Critical");
+    const inApp = at("Z-9", `${fileA}:1`, "Medium");
+    for (const order of [[offApp, inApp], [inApp, offApp]]) {
+      expect(representative(kinds, order).id).toBe("Z-9");
+      expect(ruledSeverity(kinds, order)).toBe("Medium");
+    }
+    expect(ruledSeverity(kinds, [offApp]), "with no instance in the app, the most severe one").toBe("Critical");
+    // Through the capture: a kind whose most severe instance is off the app is shown by its in-app Medium and the check accepts the ledger.
+    const rows = capture.rows;
+    const shown = rows.find((row) => row.kind === baseRow.kind)!.finding;
+    const run = {
+      meta: document.meta, findings: [...rows.map((row) => row.finding), { ...clone(shown), id: "Z-OFF", location: "(bundle)", severity: "Critical" as const }, ...(shown.severity === "Critical" ? [] : [])],
+      coverage: capture.coverage, journeyCoverage: capture.journeyCoverage,
+      auditContext: { target: { id: "/audited/tideboard", revision: capture.target.revision }, engagementId: capture.producer.engagementId, producerVersions: capture.producer.versions },
+      conservation: { produced: rows.length + 1, unaccounted: 0 },
+    } as unknown as FindingsDocument;
+    const appDir = fileURLToPath(new URL("targets/sample-app", ROOT));
+    const recaptured = captureSample({ ...manifest, selection: { ...manifest.selection, withheld: [] } }, run, { engagementSha256: "0".repeat(64), targetDir: "/audited/tideboard", readTargetFile: targetFile, migrationsCreating: migrationsCreating(appDir), filesUnder: filesUnder(appDir), kinds });
+    const kindRow = recaptured.kinds.find((k) => k.kind === baseRow.kind)!;
+    expect(kindRow).toMatchObject({ instances: 2, shown: shown.id, worstSeverity: shown.severity, anyInApp: true });
+    expect(problems(manifest, recaptured).filter((p) => p.includes("selection rule") || p.includes("most severe"))).toEqual([]);
+  });
+
   it("turns a run into the committed rows, and refuses a withheld kind the run did not produce", () => {
     const rows = capture.rows;
     const run = {
@@ -403,7 +505,8 @@ describe("capture picks one finding per kind by a rule that does not depend on t
       auditContext: { target: { id: "/audited/tideboard", revision: capture.target.revision }, engagementId: capture.producer.engagementId, producerVersions: capture.producer.versions },
       conservation: { produced: rows.length, unaccounted: 0 },
     } as unknown as FindingsDocument;
-    const source = { engagementSha256: "0".repeat(64), targetDir: "/audited/tideboard", readTargetFile: targetFile, migrationsCreating: migrationsCreating(fileURLToPath(new URL("targets/sample-app", ROOT))), kinds };
+    const appDir = fileURLToPath(new URL("targets/sample-app", ROOT));
+    const source = { engagementSha256: "0".repeat(64), targetDir: "/audited/tideboard", readTargetFile: targetFile, migrationsCreating: migrationsCreating(appDir), filesUnder: filesUnder(appDir), kinds };
     const withoutWithheld = { ...manifest, selection: { ...manifest.selection, withheld: [] } };
     const recaptured = captureSample(withoutWithheld, run, source);
     expect(recaptured.rows.map((row) => [row.kind, row.finding.id, row.sha256, row.files])).toEqual(capture.rows.map((row) => [row.kind, row.finding.id, row.sha256, row.files]));
@@ -439,7 +542,8 @@ describe("the committed PDF is the render of the committed document", () => {
     expect(pdfProblems(rendered.text, document)).toEqual([]);
     for (const identity of clientIdentities) expect(rendered.text).not.toMatch(new RegExp(`(?<![\\w-])${identity.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`));
     // The renderer's own fixed text may name a tracker entry with its host; no other reference reaches the PDF.
-    expect(rendered.text.replace(/GitLab #\d{2,5}/g, "")).not.toMatch(/#\d{2,5}\b/);
+    // The audited code in a code span (`TODO(#123)`) is not a reference.
+    expect(rendered.text.replace(/GitLab #\d{2,5}/g, "").replace(/`[^`]*`/g, "")).not.toMatch(/#\d{2,5}\b/);
 
     // The same check, against text that is not this document's render. A PDF wraps lines, so the
     // text is cut with its whitespace removed, which is how pdfProblems reads it.
