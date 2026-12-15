@@ -27,7 +27,15 @@ export interface AdvisorLint {
 
 export interface AdvisorReport {
   lints: AdvisorLint[];
+  /** Set when the lints are a recorded input and not a hosted project's response: the file's own statement of what it is. */
+  recordedSample?: string;
 }
+
+/** The marker a recorded advisor input's output carries, read by `record-pass` and named on the M7 row. */
+export const RECORDED_ADVISOR_INPUT = "recorded-advisor-input";
+
+/** How a finding made from a recorded input begins its evidence: the answer key reads a row's provenance from it. */
+export const RECORDED_ADVISOR_EVIDENCE = "Recorded Supabase performance advisor input (not a response from a hosted project)";
 
 interface LintProfile {
   taxonomy: string;
@@ -121,6 +129,28 @@ export function profileFor(lint: AdvisorLint): LintProfile {
   };
 }
 
+const ADVISOR_LEVELS: readonly string[] = ["ERROR", "WARN", "INFO"];
+
+/**
+ * A recorded advisor response: the same `{ lints: [...] }` object the hosted advisor returns, read from a file
+ * instead of a project. Every field `parseAdvisorFindings` relies on is checked, so a malformed file is refused
+ * and never shaped into a finding.
+ */
+export function readRecordedAdvisorReport(text: string): AdvisorReport {
+  const parsed: unknown = JSON.parse(text);
+  const lints = (parsed as { lints?: unknown } | null)?.lints;
+  if (!Array.isArray(lints) || lints.length === 0) throw new Error("recorded advisor input must be an object with a non-empty lints array");
+  lints.forEach((lint: unknown, i) => {
+    const row = lint as Partial<AdvisorLint> | null;
+    if (typeof row?.name !== "string" || row.name === "") throw new Error(`lints[${i}].name must be a non-empty string`);
+    if (typeof row.level !== "string" || !ADVISOR_LEVELS.includes(row.level)) throw new Error(`lints[${i}].level must be one of ${ADVISOR_LEVELS.join(", ")}`);
+    if (typeof row.detail !== "string") throw new Error(`lints[${i}].detail must be a string`);
+  });
+  const recordedSample = (parsed as { recordedSample?: unknown }).recordedSample;
+  if (typeof recordedSample !== "string" || !recordedSample.trim()) throw new Error("recorded advisor input must carry a non-empty recordedSample statement of what it is: a file that does not say it is recorded is refused, so its rows cannot pass for a hosted project's");
+  return { lints: lints as AdvisorLint[], recordedSample: recordedSample.trim() };
+}
+
 const MAX_LISTED_TABLES = 8;
 
 function locationFor(lints: AdvisorLint[]): string {
@@ -152,7 +182,7 @@ export function parseAdvisorFindings(report: AdvisorReport): Finding[] {
       id: `M7-${String(i + 1).padStart(2, "0")}`,
       title: profile.title(count),
       severity: profile.severity,
-      confidence: "Confirmed",
+      confidence: report.recordedSample ? "Likely" : "Confirmed",
       category: "Performance",
       taxonomy: profile.taxonomy,
       location: locationFor(lints),
@@ -160,9 +190,9 @@ export function parseAdvisorFindings(report: AdvisorReport): Finding[] {
       // schema) — ~100% precise once connected, the same trust class as a verified secret or an
       // exact CVE match (src/findings.ts's PRECISION_TIERS comment). The corpus's "connected"
       // expectedTier (src/scan/calibration/m7.entries.ts) tracks the separate live-DB dependency.
-      precisionTier: "high",
+      precisionTier: report.recordedSample ? "review" : "high",
       status: "Open",
-      evidence: `Supabase performance advisor: ${name}.${first.detail ? ` e.g. "${first.detail}"` : ""}`,
+      evidence: `${report.recordedSample ? RECORDED_ADVISOR_EVIDENCE : "Supabase performance advisor"}: ${name}.${first.detail ? ` e.g. "${first.detail}"` : ""}`,
       impact: profile.impact,
       fix: profile.fix,
       value: profile.value,

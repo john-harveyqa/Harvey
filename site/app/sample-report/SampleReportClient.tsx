@@ -78,7 +78,7 @@ export default function SampleReportClient() {
                   <div className="lbl">Readiness report</div>
                   <div className="client">{sampleMeta.client}</div>
                   <div className="sub">
-                    {sampleMeta.subtitle} · Source-only run · {sampleMeta.date}
+                    {sampleMeta.subtitle} · {sampleMeta.runLabel} · {sampleMeta.date}
                   </div>
                 </div>
                 <div className="rc-verdict">
@@ -110,11 +110,14 @@ export default function SampleReportClient() {
             <h2>Real output, synthetic code.</h2>
             <p>
               The code audited here is <code>{sampleSource.target}</code>, an app Harvey wrote to test its own scanners,
-              with defects planted on purpose. No client&apos;s code or findings are in it. A real source-only Harvey
-              run against that app produced {sampleSource.findingsInRun.toLocaleString("en-US")} findings; the{" "}
-              {sampleSource.findingsShown} below are a selection across the modules, with the severity, location and
-              module status the run recorded.
-            </p>
+              with defects planted on purpose. No client&apos;s code or findings are in it. A real Harvey run against that
+              app delivered {sampleSource.findingsInRun.toLocaleString("en-US")} findings:{" "}
+              {sampleSource.noticesInRun.toLocaleString("en-US")} are coverage notices, listed under each module&apos;s status, and the rest
+              are instances of {sampleSource.kindsInRun} kinds of finding. The {sampleSource.findingsShown} below are one
+              finding of each kind, with the severity, location and module status the run recorded; the other instances of a
+              kind are counted, not listed.{sampleSource.kindsWithheld > 0 ? ` ${sampleSource.kindsWithheld} kind(s) are held back, each listed with its place and reason under its module's coverage notes.` : ""}
+              {" "}{sampleSource.tierNotes.join(" ")}
+              </p>
           </div>
         </section>
 
@@ -123,9 +126,9 @@ export default function SampleReportClient() {
             <span className="eyebrow">No silent gaps</span>
             <h2>The coverage ledger.</h2>
             <p>
-              Ten modules, each with its status and, where it could not fully run, the reason. This was a source-only
-              run, so {sampleSource.modulesRanInFull} of 10 modules ran in full and each of the others says what it
-              did not do. A module that did not run is listed as not run, never left out.
+              Ten modules, each with its status and, where it could not fully run, the reason. {sampleSource.modulesRanInFull} of 10
+              modules ran in full in this run, and each of the others says what it did not do. A module that did not run is
+              listed as not run, never left out.
             </p>
           </div>
           <div className="wrap narrow">
@@ -136,7 +139,7 @@ export default function SampleReportClient() {
                     {m.module} · {m.name}
                     {m.reason && <span className="why ledger-reason">{m.reason}</span>}
                     {m.notes?.map((note) => (
-                      <span className="why ledger-reason" key={note}>Method note: {note}</span>
+                      <span className="why ledger-reason" key={note}>{note.startsWith("Coverage notice ") ? note : `Method note: ${note}`}</span>
                     ))}
                   </span>
                   <span className={`pill ${PILL[m.status]}`}>{m.statusLabel}</span>
@@ -150,13 +153,14 @@ export default function SampleReportClient() {
           <div className="wrap sec-head">
             <span className="eyebrow">Findings · module by module</span>
             <h2>
-              {sampleSource.findingsShown} of the run&apos;s {sampleSource.findingsInRun.toLocaleString("en-US")} findings,
-              each with its fix.
+              {sampleSource.findingsShown} findings, one of each of the run&apos;s {sampleSource.kindsInRun} kinds, each with its
+              fix.
               <Paid />
             </h2>
             <p>
-              A selection, grouped by module in module order, because the ten modules carry equal weight. The PDF
-              orders the same findings by severity and adds the action plan.
+              One finding per kind, grouped by module in module order, because the ten modules carry equal weight. The
+              finding shown for a kind is chosen by a fixed rule: {sampleSource.rule}. The PDF orders the same findings by
+              severity and adds the action plan.
             </p>
           </div>
           <div className="wrap">

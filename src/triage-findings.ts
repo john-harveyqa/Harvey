@@ -241,5 +241,20 @@ export function findingsFromCompletedTriage(raw: unknown): Finding[] {
 
 /** Preserve the pre-existing bare Finding[] interface while accepting completed TRIAGE.json. */
 export function findingsFromRecordPassInput(raw: unknown): Finding[] {
-  return Array.isArray(raw) ? raw as Finding[] : findingsFromCompletedTriage(raw);
+  if (Array.isArray(raw)) return raw as Finding[];
+  const recorded = recordedAdvisorInput(raw);
+  return recorded ? recorded.findings : findingsFromCompletedTriage(raw);
+}
+
+/** `src/cli/advisor-input.ts` writes its findings inside this object, so record-pass tells a recorded input from a live pass. */
+export interface RecordedAdvisorInput { schema: 1; provenance: { kind: "recorded-advisor-input"; statement: string }; findings: Finding[] }
+
+export function recordedAdvisorInput(raw: unknown): RecordedAdvisorInput | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const value = raw as Partial<RecordedAdvisorInput>;
+  if (value.provenance?.kind !== "recorded-advisor-input") return undefined;
+  if (value.schema !== 1 || typeof value.provenance.statement !== "string" || !value.provenance.statement.trim() || !Array.isArray(value.findings)) {
+    throw new Error("a recorded advisor input needs schema 1, a provenance statement and a findings array");
+  }
+  return value as RecordedAdvisorInput;
 }

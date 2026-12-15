@@ -9,6 +9,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { readEntriesSafe } from "./fs-walk.js";
+import { RECORDED_ADVISOR_EVIDENCE } from "./perf-scan.js";
 import {
   KEY_BEGIN,
   KEY_END,
@@ -128,6 +129,22 @@ describe("the kind matcher", () => {
     expect(kinds(all).sort()).toEqual(expected);
     expect(kinds([...all].reverse()).sort()).toEqual(expected);
     expect(kinds([all[1]!, all[0]!, all[0]!]).sort()).toEqual(["M1|tax:Install lifecycle script", "M1|tax:Known-vulnerable dependency"]);
+  });
+
+  it("states where each row of a shared label came from, read from the rows themselves", () => {
+    const recorded = { taxonomy: "auth_rls_initplan", location: "x", evidence: `${RECORDED_ADVISOR_EVIDENCE}: auth_rls_initplan.` };
+    const live = { taxonomy: "auth_rls_initplan", location: "y", evidence: "Supabase performance advisor: auth_rls_initplan." };
+    const config: KeyConfig = { liveOrPaid: [], plantedNotProduced: [], notPlanted: [], unregistered: [{ match: ["auth_rls_initplan"], reason: "A lint label." }] };
+    for (const order of [[recorded, live, live], [live, recorded, live], [live, live, recorded]]) {
+      const produced = producedFromFindings(registry, order, "2026-01-01", labels, inApp);
+      expect(produced.unmatched).toEqual([{ taxonomy: "auth_rls_initplan", count: 3, recorded: 1 }]);
+      expect(unmatchedRows(produced, config)[0]!.reason).toContain("1 of 3 come from the recorded advisor input");
+      expect(unmatchedRows(produced, config)[0]!.reason).toContain("the other 2 are written from the live local stack");
+    }
+    // A label no row of which was recorded says nothing about it.
+    expect(unmatchedRows(producedFromFindings(registry, [live], "2026-01-01", labels, inApp), config)[0]!.reason).toBe("A lint label.");
+    // The committed key says it per row, and not that all three came from the file.
+    expect(KEY).toMatch(/\| auth_rls_initplan \| 3 \|.*1 of 3 come from the recorded advisor input/);
   });
 
   it("matches nothing for a finding with no taxonomy, and lists it as unmatched", () => {

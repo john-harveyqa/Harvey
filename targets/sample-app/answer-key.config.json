@@ -49,6 +49,12 @@
     "M1|tax:pg_cron job runs as a superuser role"
    ],
    "reason": "Read from the live database's catalogs (grants, default privileges, publications, cron jobs), not from migration text. [MEASURED: the calibration corpus rows for the connected Supabase checks are marked expectedTier connected, src/scan/calibration/*.entries.ts]"
+  },
+  {
+   "match": [
+    "M6|tax:M6 — Indicator:*"
+   ],
+   "reason": "M6's free indicator rows are written only by a source-tier run. When the paid reviewer layer runs (--llm), its verdict row replaces them: a full-tier run of this app produced one M6 verdict row and none of the indicators. [MEASURED: a full-tier run of this app, 2026-12-15, produced `M6|label:M6 — Verdict: hand-rolled reinvention` and no `M6 — Indicator` row; the source-tier run of the same app produced them]"
   }
  ],
  "plantedNotProduced": [
@@ -318,6 +324,54 @@
     "M10 — Data classification (PII/PHI/PCI)"
    ],
    "reason": "A table-level classification row whose only candidates are an uncertain label (`NAME?`), a free-text column or a JSON column, none of which has a label kind of its own; the labelled columns are keyed one by one as pii kinds."
+  },
+  {
+   "match": [
+    "Missing index",
+    "auth_rls_initplan"
+   ],
+   "reason": "Rows of the database-advisor tier: lint names that src/perf-scan.ts (M7) and src/scan/supabase-advisors.ts (the connected checks) write. A row made from the sample's recorded input says so in its own evidence, and the provenance of each is counted below. [MEASURED: src/perf-scan.ts parseAdvisorFindings writes the M7 rows; src/scan/supabase-advisors.ts writes the connected ones]"
+  },
+  {
+   "match": [
+    "Effective database authorization",
+    "SECURITY DEFINER effective authorization context",
+    "anon_security_definer_function_executable",
+    "authenticated_security_definer_function_executable",
+    "function_search_path_mutable",
+    "pg_graphql_anon_table_exposed",
+    "pg_graphql_authenticated_table_exposed",
+    "policy_exists_rls_disabled",
+    "rls_disabled_in_public",
+    "rls_enabled_no_policy",
+    "unindexed_foreign_keys",
+    "unused_index"
+   ],
+   "reason": "Rows of the connected Supabase tier: the database advisor's lint names and Harvey's effective-authorization inventory, read from the live database, not registry kinds. [MEASURED: src/scan/supabase-advisors.ts and src/scan/supabase-splinter.ts write these labels; a full-tier run of this app produced each]"
+  },
+  {
+   "match": [
+    "re:[a-z]+(-[a-z]+)*"
+   ],
+   "reason": "The category an AI security reviewer gave a candidate it read in the code (the semantic tier, for example command-injection), kept as the finding's label after triage. A free-text category is not a registry kind. [MEASURED: src/triage-findings.ts keeps the reviewer's category as the taxonomy; a full-tier run of this app produced these]"
+  },
+  {
+   "match": [
+    "M2 — Auth attack / session lifecycle"
+   ],
+   "reason": "A pen-test probe label the M2 taxonomy template does not enumerate: the session-lifecycle probe writes it per attack. [MEASURED: src/pentest writes the label; a full-tier run of this app produced it]"
+  },
+  {
+   "match": [
+    "M6 — Verdict: hand-rolled reinvention"
+   ],
+   "reason": "The row written from the two-reviewer M6 verdict (src/m6-agreement.ts), a paid-tier finding that no source-tier run produces. [MEASURED: src/m6-agreement.ts writes the label; a full-tier run of this app produced it]"
+  },
+  {
+   "match": [
+    "yaml.github-actions.security.*"
+   ],
+   "reason": "Rules of Semgrep's registry GitHub Actions pack, run on the workflow file this app plants under `.github/workflows/preview.yml`; they are registry rules, not Harvey registry kinds. [MEASURED: a full-tier run of this app produced mutable-action-tag, pull-request-target-code-checkout, run-shell-injection and curl-pipe-shell rows at that file]"
   }
  ]
 }

@@ -43,6 +43,8 @@ export interface RecordedPass {
   testQuality?: TestQuality;
   /** Actual executions that produced this pass. Absence is legacy evidence, never effectiveness liveness. */
   producerExecutionReceipts?: ProducerExecutionReceipt[];
+  /** Set when the findings came from a recorded input and not from a live producer. The row and its coverage text say so. */
+  inputKind?: "recorded-advisor-input";
 }
 
 // The file at <artifacts-dir>/<module>.pass.json: the most recently recorded pass, plus the tiers
@@ -185,7 +187,7 @@ export function passSlotCensus(artifact: PassArtifact, now: number): { fresh: Re
   };
 }
 
-export const passLabel = (pass: RecordedPass): string => `${pass.pass} pass (${pass.generatedAt}${pass.summary ? `: ${pass.summary}` : ""})`;
+export const passLabel = (pass: RecordedPass): string => `${pass.pass} pass (${pass.generatedAt}${pass.summary ? `: ${pass.summary}` : ""})${pass.inputKind === "recorded-advisor-input" ? " [recorded advisor input, not a response from a hosted project]" : ""}`;
 export const rejectedPassLabel = (pass: RecordedPass, now: number): string => {
   const timestamp = Date.parse(pass.generatedAt);
   if (Number.isNaN(timestamp)) return `${passLabel(pass)} [invalid timestamp]`;
@@ -223,6 +225,7 @@ export function buildPassArtifact(parts: {
   rankedCount?: number;
   testQuality?: TestQuality;
   producerExecutionReceipts?: readonly ProducerExecutionReceipt[];
+  inputKind?: "recorded-advisor-input";
 }): PassArtifact {
   if (!parts.target.trim()) throw new Error("pass artifact needs a non-empty target (the audited directory)");
   if (!parts.pass.trim()) throw new Error("pass artifact needs a non-empty pass name (e.g. semantic, dynamic, verdict)");
@@ -245,6 +248,7 @@ export function buildPassArtifact(parts: {
     ...(parts.rankedCount !== undefined ? { rankedCount: parts.rankedCount } : {}),
     ...(parts.testQuality ? { testQuality: parts.testQuality } : {}),
     ...(producerExecutionReceipts?.length ? { producerExecutionReceipts } : {}),
+    ...(parts.inputKind ? { inputKind: parts.inputKind } : {}),
   };
 }
 

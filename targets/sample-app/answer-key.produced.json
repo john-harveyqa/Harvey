@@ -770,7 +770,7 @@
   {
    "kind": "M1|semgrep:harvey-xxe-parse",
    "locations": [
-    "pages/api/xxe-parse.js:7"
+    "pages/api/xxe-parse.js:8"
    ]
   },
   {
@@ -918,6 +918,12 @@
    "locations": [
     "inngest/functions/charge-booking.ts:10",
     "inngest/functions/charge-booking.ts:6"
+   ]
+  },
+  {
+   "kind": "M1|tax:GitHub Actions workflow grants write-all token permissions",
+   "locations": [
+    ".github/workflows/preview.yml:11"
    ]
   },
   {
@@ -1273,6 +1279,12 @@
    ]
   },
   {
+   "kind": "M2|tax:M2 — Scope disclosure",
+   "locations": [
+    "."
+   ]
+  },
+  {
    "kind": "M3|tax:Coupling (co-change)",
    "locations": [
     "app/actions.ts <> lib/billing/webhook-events.ts",
@@ -1405,6 +1417,8 @@
     "lib/billing/webhook-events.ts:18",
     "lib/cache.ts:3",
     "lib/legacy/checkout-discount.ts:1",
+    "lib/mongo.ts:15",
+    "lib/mongo.ts:24",
     "pages/api/receipt.js:3"
    ]
   },
@@ -1537,194 +1551,6 @@
    ]
   },
   {
-   "kind": "M6|tax:M6 — Indicator: JSON deep-equal",
-   "locations": [
-    "lib/util/data.ts:30"
-   ]
-  },
-  {
-   "kind": "M6|tax:M6 — Indicator: JWT decode by hand",
-   "locations": [
-    "lib/util/web.ts:70"
-   ]
-  },
-  {
-   "kind": "M6|tax:M6 — Indicator: MIME-type lookup table",
-   "locations": [
-    "lib/util/formatting.ts:34"
-   ]
-  },
-  {
-   "kind": "M6|tax:M6 — Indicator: array-unique via filter",
-   "locations": [
-    "lib/util/data.ts:18"
-   ]
-  },
-  {
-   "kind": "M6|tax:M6 — Indicator: base64url conversion",
-   "locations": [
-    "lib/util/formatting.ts:2"
-   ]
-  },
-  {
-   "kind": "M6|tax:M6 — Indicator: class-string merge",
-   "locations": [
-    "components/StatusButton.tsx:9"
-   ]
-  },
-  {
-   "kind": "M6|tax:M6 — Indicator: clipboard via execCommand",
-   "locations": [
-    "lib/util/web.ts:57"
-   ]
-  },
-  {
-   "kind": "M6|tax:M6 — Indicator: composite timestamp-random id",
-   "locations": [
-    "lib/util/data.ts:2"
-   ]
-  },
-  {
-   "kind": "M6|tax:M6 — Indicator: cookie parsing",
-   "locations": [
-    "lib/util/web.ts:2"
-   ]
-  },
-  {
-   "kind": "M6|tax:M6 — Indicator: cookie serialization",
-   "locations": [
-    "lib/util/web.ts:10"
-   ]
-  },
-  {
-   "kind": "M6|tax:M6 — Indicator: currency formatting",
-   "locations": [
-    "lib/util/formatting.ts:6"
-   ]
-  },
-  {
-   "kind": "M6|tax:M6 — Indicator: email-shape regex",
-   "locations": [
-    "lib/util/web.ts:61"
-   ]
-  },
-  {
-   "kind": "M6|tax:M6 — Indicator: env JSON parsing",
-   "locations": [
-    "lib/util/web.ts:67"
-   ]
-  },
-  {
-   "kind": "M6|tax:M6 — Indicator: fetch timeout via Promise.race",
-   "locations": [
-    "lib/util/web.ts:33"
-   ]
-  },
-  {
-   "kind": "M6|tax:M6 — Indicator: hand-rolled ErrorBoundary",
-   "locations": [
-    "components/ErrorBoundary.tsx:5"
-   ]
-  },
-  {
-   "kind": "M6|tax:M6 — Indicator: manual date formatting",
-   "locations": [
-    "lib/util/formatting.ts:16"
-   ]
-  },
-  {
-   "kind": "M6|tax:M6 — Indicator: manual pagination offset",
-   "locations": [
-    "lib/util/data.ts:52"
-   ]
-  },
-  {
-   "kind": "M6|tax:M6 — Indicator: markdown-to-HTML by regex",
-   "locations": [
-    "lib/util/formatting.ts:28"
-   ]
-  },
-  {
-   "kind": "M6|tax:M6 — Indicator: month/day-name array",
-   "locations": [
-    "lib/util/formatting.ts:25"
-   ]
-  },
-  {
-   "kind": "M6|tax:M6 — Indicator: nested-path get via split/reduce",
-   "locations": [
-    "lib/util/data.ts:43"
-   ]
-  },
-  {
-   "kind": "M6|tax:M6 — Indicator: non-crypto string hash",
-   "locations": [
-    "lib/util/data.ts:36"
-   ]
-  },
-  {
-   "kind": "M6|tax:M6 — Indicator: placeholder-template id",
-   "locations": [
-    "lib/util/data.ts:10"
-   ]
-  },
-  {
-   "kind": "M6|tax:M6 — Indicator: query-string building",
-   "locations": [
-    "lib/util/web.ts:23"
-   ]
-  },
-  {
-   "kind": "M6|tax:M6 — Indicator: query-string parsing",
-   "locations": [
-    "lib/util/web.ts:15"
-   ]
-  },
-  {
-   "kind": "M6|tax:M6 — Indicator: random-comparator shuffle",
-   "locations": [
-    "lib/util/data.ts:26"
-   ]
-  },
-  {
-   "kind": "M6|tax:M6 — Indicator: random-string id",
-   "locations": [
-    "lib/security/tokens.ts:19",
-    "lib/util/data.ts:6"
-   ]
-  },
-  {
-   "kind": "M6|tax:M6 — Indicator: raw-millisecond date math",
-   "locations": [
-    "lib/util/formatting.ts:12",
-    "lib/util/formatting.ts:9"
-   ]
-  },
-  {
-   "kind": "M6|tax:M6 — Indicator: retry/backoff loop",
-   "locations": [
-    "lib/util/web.ts:41"
-   ]
-  },
-  {
-   "kind": "M6|tax:M6 — Indicator: storage object URL concat",
-   "locations": [
-    "lib/util/web.ts:29"
-   ]
-  },
-  {
-   "kind": "M6|tax:M6 — Indicator: thousands-separator regex",
-   "locations": [
-    "lib/util/formatting.ts:20"
-   ]
-  },
-  {
-   "kind": "M6|tax:M6 — Indicator: zero-pad via slice",
-   "locations": [
-    "lib/util/formatting.ts:23"
-   ]
-  },
-  {
    "kind": "M7|tax:M7 — Await in loop (N+1)",
    "locations": [
     "lib/jobs/import-inbound.ts:7",
@@ -1737,6 +1563,7 @@
    "locations": [
     "app/api/ar-src-path/route.ts:10",
     "app/api/diagnostics/route.ts:7",
+    "lib/xml/dom-parser.js:16",
     "pages/api/files/download.ts:10"
    ]
   },
@@ -1967,254 +1794,6 @@
     "app/documents/[id]/page.tsx",
     "app/posts/[id]/page.tsx"
    ]
-  },
-  {
-   "kind": "M10|pii:ADDRESS",
-   "locations": [
-    "profiles"
-   ]
-  },
-  {
-   "kind": "M10|pii:AGE",
-   "locations": [
-    "member_records"
-   ]
-  },
-  {
-   "kind": "M10|pii:API_KEY",
-   "locations": [
-    "member_records"
-   ]
-  },
-  {
-   "kind": "M10|pii:AUTH_TOKEN",
-   "locations": [
-    "member_records"
-   ]
-  },
-  {
-   "kind": "M10|pii:BANK_ACCT",
-   "locations": [
-    "member_records"
-   ]
-  },
-  {
-   "kind": "M10|pii:BIOMETRIC",
-   "locations": [
-    "member_records"
-   ]
-  },
-  {
-   "kind": "M10|pii:BLOOD_TYPE",
-   "locations": [
-    "member_records"
-   ]
-  },
-  {
-   "kind": "M10|pii:CARD",
-   "locations": [
-    "payment_methods"
-   ]
-  },
-  {
-   "kind": "M10|pii:CARD_EXPIRY",
-   "locations": [
-    "payment_methods"
-   ]
-  },
-  {
-   "kind": "M10|pii:COMPENSATION",
-   "locations": [
-    "member_records"
-   ]
-  },
-  {
-   "kind": "M10|pii:CRYPTO_WALLET",
-   "locations": [
-    "member_records"
-   ]
-  },
-  {
-   "kind": "M10|pii:CVV",
-   "locations": [
-    "payment_methods"
-   ]
-  },
-  {
-   "kind": "M10|pii:DEVICE_ID",
-   "locations": [
-    "member_records"
-   ]
-  },
-  {
-   "kind": "M10|pii:DOB",
-   "locations": [
-    "profiles"
-   ]
-  },
-  {
-   "kind": "M10|pii:DRIVERS_LICENSE",
-   "locations": [
-    "member_records"
-   ]
-  },
-  {
-   "kind": "M10|pii:EMAIL",
-   "locations": [
-    "newsletter_subscribers",
-    "profiles",
-    "support_tickets"
-   ]
-  },
-  {
-   "kind": "M10|pii:FAX",
-   "locations": [
-    "member_records"
-   ]
-  },
-  {
-   "kind": "M10|pii:GENETIC",
-   "locations": [
-    "member_records"
-   ]
-  },
-  {
-   "kind": "M10|pii:GEO",
-   "locations": [
-    "member_records"
-   ]
-  },
-  {
-   "kind": "M10|pii:HEALTH",
-   "locations": [
-    "employee_health"
-   ]
-  },
-  {
-   "kind": "M10|pii:HEALTH_PLAN_ID",
-   "locations": [
-    "member_records"
-   ]
-  },
-  {
-   "kind": "M10|pii:IP",
-   "locations": [
-    "member_records"
-   ]
-  },
-  {
-   "kind": "M10|pii:MAIDEN_NAME",
-   "locations": [
-    "member_records"
-   ]
-  },
-  {
-   "kind": "M10|pii:MEDICAL_RECORD_NUMBER",
-   "locations": [
-    "member_records"
-   ]
-  },
-  {
-   "kind": "M10|pii:NAME",
-   "locations": [
-    "profiles"
-   ]
-  },
-  {
-   "kind": "M10|pii:NATIONALITY",
-   "locations": [
-    "member_records"
-   ]
-  },
-  {
-   "kind": "M10|pii:NATIONAL_ID",
-   "locations": [
-    "member_records"
-   ]
-  },
-  {
-   "kind": "M10|pii:PASSPORT",
-   "locations": [
-    "member_records"
-   ]
-  },
-  {
-   "kind": "M10|pii:PAYMENT_REF",
-   "locations": [
-    "profiles"
-   ]
-  },
-  {
-   "kind": "M10|pii:PHONE",
-   "locations": [
-    "profiles"
-   ]
-  },
-  {
-   "kind": "M10|pii:PHOTO",
-   "locations": [
-    "member_records"
-   ]
-  },
-  {
-   "kind": "M10|pii:PIN",
-   "locations": [
-    "member_records"
-   ]
-  },
-  {
-   "kind": "M10|pii:POLITICAL_OR_UNION",
-   "locations": [
-    "member_records"
-   ]
-  },
-  {
-   "kind": "M10|pii:SECURITY_QA",
-   "locations": [
-    "member_records"
-   ]
-  },
-  {
-   "kind": "M10|pii:SPECIAL_CATEGORY",
-   "locations": [
-    "member_records"
-   ]
-  },
-  {
-   "kind": "M10|pii:STORED_PASSWORD",
-   "locations": [
-    "profiles"
-   ]
-  },
-  {
-   "kind": "M10|pii:TAX_ID",
-   "locations": [
-    "member_records"
-   ]
-  },
-  {
-   "kind": "M10|pii:TRACK_DATA",
-   "locations": [
-    "member_records"
-   ]
-  },
-  {
-   "kind": "M10|pii:USERNAME_HANDLE",
-   "locations": [
-    "member_records"
-   ]
-  },
-  {
-   "kind": "M10|pii:US_SSN",
-   "locations": [
-    "support_tickets"
-   ]
-  },
-  {
-   "kind": "M10|pii:VEHICLE_ID",
-   "locations": [
-    "member_records"
-   ]
   }
  ],
  "unlocated": [
@@ -2228,6 +1807,12 @@
    "kind": "M1|tax:Coverage — SQL outside the schema surfaces M1 reads",
    "locations": [
     "(repo-wide)"
+   ]
+  },
+  {
+   "kind": "M1|tax:Coverage — Supabase checks local mode could not run",
+   "locations": [
+    "(supabase project config)"
    ]
   },
   {
@@ -2261,6 +1846,27 @@
    ]
   },
   {
+   "kind": "M1|tax:Dangerous extension enabled",
+   "locations": [
+    "extension: pg_net (schema extensions)"
+   ]
+  },
+  {
+   "kind": "M1|tax:Default privileges grant future objects to client role",
+   "locations": [
+    "schema graphql: default privileges for anon",
+    "schema graphql: default privileges for authenticated",
+    "schema graphql_public: default privileges for anon",
+    "schema graphql_public: default privileges for authenticated",
+    "schema public: default privileges for anon",
+    "schema public: default privileges for authenticated",
+    "schema storage: default privileges for anon",
+    "schema storage: default privileges for authenticated",
+    "schema supabase_functions: default privileges for anon",
+    "schema supabase_functions: default privileges for authenticated"
+   ]
+  },
+  {
    "kind": "M1|tax:Known-vulnerable dependency — reachability review coverage",
    "locations": [
     "(repo-wide)"
@@ -2270,6 +1876,112 @@
    "kind": "M1|tax:Next.js/web footgun — coverage not assessed",
    "locations": [
     "(repo-wide)"
+   ]
+  },
+  {
+   "kind": "M1|tax:PostgREST schema exposure wider than intended",
+   "locations": [
+    "exposed schema: internal_ops"
+   ]
+  },
+  {
+   "kind": "M1|tax:Public bucket with no policies",
+   "locations": [
+    "storage bucket: attachments",
+    "storage bucket: avatars"
+   ]
+  },
+  {
+   "kind": "M1|tax:Realtime channel lacks authorization",
+   "locations": [
+    "realtime.messages"
+   ]
+  },
+  {
+   "kind": "M1|tax:pg_graphql introspection enabled in production",
+   "locations": [
+    "graphql_public"
+   ]
+  },
+  {
+   "kind": "M2|tax:M2 — App-route / ${r.findingId}",
+   "locations": [
+    "http://127.0.0.1:3000/api/ar-mass-bare",
+    "http://127.0.0.1:3000/api/billing/invoice",
+    "http://127.0.0.1:3000/api/invoices-export",
+    "http://127.0.0.1:3000/api/orders/eeeeeeee-eeee-4eee-8eee-a0000000000f"
+   ]
+  },
+  {
+   "kind": "M2|tax:M2 — Auth attack / JWT signature bypass",
+   "locations": [
+    "http://127.0.0.1:57981/auth/v1/user"
+   ]
+  },
+  {
+   "kind": "M2|tax:M2 — Auth attack / account enumeration",
+   "locations": [
+    "http://127.0.0.1:57981/auth/v1/signup"
+   ]
+  },
+  {
+   "kind": "M2|tax:M2 — Auth attack / missing auth rate limit",
+   "locations": [
+    "http://127.0.0.1:57981/auth/v1/token?grant_type=password"
+   ]
+  },
+  {
+   "kind": "M2|tax:M2 — Auth attack / session fixation",
+   "locations": [
+    "auth provider session model"
+   ]
+  },
+  {
+   "kind": "M2|tax:M2 — Data residue / soft delete",
+   "locations": [
+    "PostgREST /rest/v1/projects — SELECT policy on public.projects",
+    "PostgREST /rest/v1/tasks — SELECT policy on public.tasks"
+   ]
+  },
+  {
+   "kind": "M2|tax:M2 — Guest / cross-org collaborator identity / cross-tenant",
+   "locations": [
+    "PostgREST /rest/v1/billing_exports — SELECT policy on public.billing_exports",
+    "PostgREST /rest/v1/billing_exports — UPDATE policy on public.billing_exports",
+    "PostgREST /rest/v1/employee_health — SELECT policy on public.employee_health",
+    "PostgREST /rest/v1/invoices — SELECT policy on public.invoices",
+    "PostgREST /rest/v1/tasks — SELECT policy on public.tasks"
+   ]
+  },
+  {
+   "kind": "M2|tax:M2 — Realtime ${kind} channel authorization / cross-identity",
+   "locations": [
+    "Realtime broadcast on topic \"harvey-channel-probe\" — channel authorization (realtime.messages RLS)",
+    "Realtime presence on topic \"harvey-channel-probe\" — channel authorization (realtime.messages RLS)"
+   ]
+  },
+  {
+   "kind": "M2|tax:M2 — Storage / public bucket",
+   "locations": [
+    "Supabase Storage bucket \"attachments\" — public flag / storage.buckets"
+   ]
+  },
+  {
+   "kind": "M2|tax:Tenant isolation / RLS",
+   "locations": [
+    "PostgREST /rest/v1/billing_exports — RLS policy on public.billing_exports",
+    "PostgREST /rest/v1/employee_health — RLS policy on public.employee_health",
+    "PostgREST /rest/v1/invoices — RLS policy on public.invoices",
+    "PostgREST /rest/v1/tasks — RLS policy on public.tasks"
+   ]
+  },
+  {
+   "kind": "M2|tax:Tenant isolation / RLS (GraphQL)",
+   "locations": [
+    "http://127.0.0.1:57981/graphql/v1 — billing_exportsCollection",
+    "http://127.0.0.1:57981/graphql/v1 — employee_healthCollection",
+    "http://127.0.0.1:57981/graphql/v1 — invoicesCollection",
+    "http://127.0.0.1:57981/graphql/v1 — tasksCollection"
    ]
   },
   {
@@ -2303,13 +2015,435 @@
    ]
   },
   {
+   "kind": "M10|pii:ADDRESS",
+   "locations": [
+    "public.profiles"
+   ]
+  },
+  {
+   "kind": "M10|pii:AGE",
+   "locations": [
+    "public.member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:API_KEY",
+   "locations": [
+    "public.member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:AUTH_TOKEN",
+   "locations": [
+    "public.member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:BANK_ACCT",
+   "locations": [
+    "public.member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:BIOMETRIC",
+   "locations": [
+    "public.member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:BLOOD_TYPE",
+   "locations": [
+    "public.member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:CARD",
+   "locations": [
+    "public.payment_methods"
+   ]
+  },
+  {
+   "kind": "M10|pii:CARD_EXPIRY",
+   "locations": [
+    "public.payment_methods"
+   ]
+  },
+  {
+   "kind": "M10|pii:COMPENSATION",
+   "locations": [
+    "public.member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:CRYPTO_WALLET",
+   "locations": [
+    "public.member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:CVV",
+   "locations": [
+    "public.payment_methods"
+   ]
+  },
+  {
+   "kind": "M10|pii:DEVICE_ID",
+   "locations": [
+    "public.member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:DOB",
+   "locations": [
+    "public.profiles"
+   ]
+  },
+  {
+   "kind": "M10|pii:DRIVERS_LICENSE",
+   "locations": [
+    "public.member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:EMAIL",
+   "locations": [
+    "public.newsletter_subscribers",
+    "public.profiles",
+    "public.support_tickets"
+   ]
+  },
+  {
+   "kind": "M10|pii:FAX",
+   "locations": [
+    "public.member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:GENETIC",
+   "locations": [
+    "public.member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:GEO",
+   "locations": [
+    "public.member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:HEALTH",
+   "locations": [
+    "public.employee_health"
+   ]
+  },
+  {
+   "kind": "M10|pii:HEALTH_PLAN_ID",
+   "locations": [
+    "public.member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:IP",
+   "locations": [
+    "public.member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:MAIDEN_NAME",
+   "locations": [
+    "public.member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:MEDICAL_RECORD_NUMBER",
+   "locations": [
+    "public.member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:NAME",
+   "locations": [
+    "public.profiles"
+   ]
+  },
+  {
+   "kind": "M10|pii:NATIONALITY",
+   "locations": [
+    "public.member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:NATIONAL_ID",
+   "locations": [
+    "public.member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:PASSPORT",
+   "locations": [
+    "public.member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:PAYMENT_REF",
+   "locations": [
+    "public.profiles"
+   ]
+  },
+  {
+   "kind": "M10|pii:PHONE",
+   "locations": [
+    "public.profiles"
+   ]
+  },
+  {
+   "kind": "M10|pii:PHOTO",
+   "locations": [
+    "public.member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:PIN",
+   "locations": [
+    "public.member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:POLITICAL_OR_UNION",
+   "locations": [
+    "public.member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:SECURITY_QA",
+   "locations": [
+    "public.member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:SPECIAL_CATEGORY",
+   "locations": [
+    "public.member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:STORED_PASSWORD",
+   "locations": [
+    "public.profiles"
+   ]
+  },
+  {
+   "kind": "M10|pii:TAX_ID",
+   "locations": [
+    "public.member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:TRACK_DATA",
+   "locations": [
+    "public.member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:USERNAME_HANDLE",
+   "locations": [
+    "public.member_records"
+   ]
+  },
+  {
+   "kind": "M10|pii:US_SSN",
+   "locations": [
+    "public.support_tickets"
+   ]
+  },
+  {
+   "kind": "M10|pii:VEHICLE_ID",
+   "locations": [
+    "public.member_records"
+   ]
+  },
+  {
    "kind": "M10|tax:M10 — PII/PHI/PCI protection",
    "locations": [
-    "(engagement-wide)"
+    "(engagement-wide)",
+    "public.counters.name",
+    "public.employee_health.diagnosis",
+    "public.member_records.access_token",
+    "public.member_records.age",
+    "public.member_records.api_key",
+    "public.member_records.blood_type",
+    "public.member_records.device_id",
+    "public.member_records.driver_license",
+    "public.member_records.fax",
+    "public.member_records.fingerprint",
+    "public.member_records.gender",
+    "public.member_records.genome",
+    "public.member_records.health_plan",
+    "public.member_records.iban",
+    "public.member_records.ip_address",
+    "public.member_records.latitude",
+    "public.member_records.license_plate",
+    "public.member_records.mag_stripe",
+    "public.member_records.maiden_name",
+    "public.member_records.medical_record_number",
+    "public.member_records.national_id",
+    "public.member_records.nationality",
+    "public.member_records.passport",
+    "public.member_records.photo_url",
+    "public.member_records.pin_block",
+    "public.member_records.political_party",
+    "public.member_records.salary",
+    "public.member_records.security_question",
+    "public.member_records.tax_id",
+    "public.member_records.username",
+    "public.member_records.wallet_address",
+    "public.newsletter_subscribers.email",
+    "public.payment_methods.card_cvv",
+    "public.payment_methods.card_expiry",
+    "public.payment_methods.card_number",
+    "public.profiles.date_of_birth",
+    "public.profiles.email",
+    "public.profiles.full_name",
+    "public.profiles.home_address",
+    "public.profiles.password_hash",
+    "public.profiles.phone",
+    "public.profiles.stripe_customer_id",
+    "public.projects.name",
+    "public.support_tickets.customer_ssn",
+    "public.support_tickets.requester_email"
    ]
   }
  ],
  "unmatched": [
+  {
+   "taxonomy": "anon_security_definer_function_executable",
+   "count": 3
+  },
+  {
+   "taxonomy": "auth_rls_initplan",
+   "count": 3,
+   "recorded": 1
+  },
+  {
+   "taxonomy": "auth-bypass",
+   "count": 36
+  },
+  {
+   "taxonomy": "authenticated_security_definer_function_executable",
+   "count": 3
+  },
+  {
+   "taxonomy": "cache-poisoning",
+   "count": 1
+  },
+  {
+   "taxonomy": "client-trusted-value",
+   "count": 1
+  },
+  {
+   "taxonomy": "code-injection",
+   "count": 3
+  },
+  {
+   "taxonomy": "command-injection",
+   "count": 4
+  },
+  {
+   "taxonomy": "config",
+   "count": 1
+  },
+  {
+   "taxonomy": "cors",
+   "count": 2
+  },
+  {
+   "taxonomy": "cross-tenant-cache",
+   "count": 1
+  },
+  {
+   "taxonomy": "cross-tenant-data-exposure",
+   "count": 1
+  },
+  {
+   "taxonomy": "crypto",
+   "count": 3
+  },
+  {
+   "taxonomy": "csrf",
+   "count": 1
+  },
+  {
+   "taxonomy": "csv-injection",
+   "count": 1
+  },
+  {
+   "taxonomy": "data-exposure",
+   "count": 2
+  },
+  {
+   "taxonomy": "deserialization",
+   "count": 1
+  },
+  {
+   "taxonomy": "dos",
+   "count": 1
+  },
+  {
+   "taxonomy": "double-send",
+   "count": 1
+  },
+  {
+   "taxonomy": "Effective database authorization",
+   "count": 80
+  },
+  {
+   "taxonomy": "error-handling",
+   "count": 1
+  },
+  {
+   "taxonomy": "fail-open",
+   "count": 2
+  },
+  {
+   "taxonomy": "function_search_path_mutable",
+   "count": 2
+  },
+  {
+   "taxonomy": "hardcoded-secret",
+   "count": 7
+  },
+  {
+   "taxonomy": "host-header-injection",
+   "count": 1
+  },
+  {
+   "taxonomy": "idor",
+   "count": 4
+  },
+  {
+   "taxonomy": "info-disclosure",
+   "count": 3
+  },
+  {
+   "taxonomy": "information-disclosure",
+   "count": 1
+  },
+  {
+   "taxonomy": "insecure-cookie",
+   "count": 4
+  },
+  {
+   "taxonomy": "insecure-deployment",
+   "count": 1
+  },
+  {
+   "taxonomy": "insecure-signed-url",
+   "count": 1
+  },
+  {
+   "taxonomy": "insecure-transport",
+   "count": 1
+  },
   {
    "taxonomy": "javascript.browser.security.open-redirect.js-open-redirect",
    "count": 1
@@ -2355,12 +2489,24 @@
    "count": 1
   },
   {
+   "taxonomy": "ldap-injection",
+   "count": 1
+  },
+  {
+   "taxonomy": "log-injection",
+   "count": 1
+  },
+  {
    "taxonomy": "M1 — Client-supplied owner id trusted by unauthenticated service-role action",
    "count": 1
   },
   {
    "taxonomy": "M10 — Data classification (PII/PHI/PCI)",
    "count": 7
+  },
+  {
+   "taxonomy": "M2 — Auth attack / session lifecycle",
+   "count": 2
   },
   {
    "taxonomy": "M3 — Signal availability",
@@ -2375,31 +2521,208 @@
    "count": 3
   },
   {
+   "taxonomy": "M6 — Verdict: hand-rolled reinvention",
+   "count": 6
+  },
+  {
    "taxonomy": "M7 — Raw <img> instead of next/image",
    "count": 3
   },
   {
    "taxonomy": "M8 — Denial/boundary path untested",
-   "count": 9
+   "count": 18
   },
   {
    "taxonomy": "M8 — Module has no mutation test coverage",
-   "count": 58
+   "count": 70
   },
   {
    "taxonomy": "M8 — Vacuous test (executes code, kills zero mutants)",
    "count": 3
   },
   {
+   "taxonomy": "mass-assignment",
+   "count": 1
+  },
+  {
+   "taxonomy": "Missing index",
+   "count": 1,
+   "recorded": 1
+  },
+  {
+   "taxonomy": "missing-headers",
+   "count": 1
+  },
+  {
+   "taxonomy": "missing-idempotency",
+   "count": 1
+  },
+  {
    "taxonomy": "Next.js/web footgun — not applicable",
    "count": 2
+  },
+  {
+   "taxonomy": "nosql-injection",
+   "count": 1
+  },
+  {
+   "taxonomy": "open-redirect",
+   "count": 1
+  },
+  {
+   "taxonomy": "path-traversal",
+   "count": 3
+  },
+  {
+   "taxonomy": "pg_graphql_anon_table_exposed",
+   "count": 27
+  },
+  {
+   "taxonomy": "pg_graphql_authenticated_table_exposed",
+   "count": 27
+  },
+  {
+   "taxonomy": "policy_exists_rls_disabled",
+   "count": 1
+  },
+  {
+   "taxonomy": "postgrest-filter-injection",
+   "count": 1
   },
   {
    "taxonomy": "problem-based-packs.insecure-transport.js-node.bypass-tls-verification.bypass-tls-verification",
    "count": 1
   },
   {
+   "taxonomy": "prototype-pollution",
+   "count": 1
+  },
+  {
+   "taxonomy": "race-condition",
+   "count": 3
+  },
+  {
+   "taxonomy": "rate-limit",
+   "count": 1
+  },
+  {
+   "taxonomy": "rate-limit-bypass",
+   "count": 1
+  },
+  {
+   "taxonomy": "redos",
+   "count": 2
+  },
+  {
+   "taxonomy": "resource-exhaustion",
+   "count": 1
+  },
+  {
+   "taxonomy": "rls_disabled_in_public",
+   "count": 5
+  },
+  {
+   "taxonomy": "rls_enabled_no_policy",
+   "count": 1
+  },
+  {
+   "taxonomy": "secret-in-url",
+   "count": 1
+  },
+  {
+   "taxonomy": "SECURITY DEFINER effective authorization context",
+   "count": 10
+  },
+  {
+   "taxonomy": "sensitive-data",
+   "count": 1
+  },
+  {
+   "taxonomy": "sensitive-data-exposure",
+   "count": 1
+  },
+  {
+   "taxonomy": "sensitive-data-in-logs",
+   "count": 1
+  },
+  {
+   "taxonomy": "server-client-leak",
+   "count": 1
+  },
+  {
+   "taxonomy": "service-role-exposure",
+   "count": 3
+  },
+  {
+   "taxonomy": "sql-injection",
+   "count": 4
+  },
+  {
+   "taxonomy": "ssrf",
+   "count": 5
+  },
+  {
+   "taxonomy": "ssrf-unsafe-url",
+   "count": 1
+  },
+  {
+   "taxonomy": "supply-chain",
+   "count": 1
+  },
+  {
+   "taxonomy": "template-injection",
+   "count": 1
+  },
+  {
+   "taxonomy": "tls-validation",
+   "count": 1
+  },
+  {
    "taxonomy": "typescript.react.security.audit.react-dangerouslysetinnerhtml.react-dangerouslysetinnerhtml",
+   "count": 1
+  },
+  {
+   "taxonomy": "unchecked-async",
+   "count": 1
+  },
+  {
+   "taxonomy": "unindexed_foreign_keys",
+   "count": 16
+  },
+  {
+   "taxonomy": "unused_index",
+   "count": 4
+  },
+  {
+   "taxonomy": "weak-crypto",
+   "count": 5
+  },
+  {
+   "taxonomy": "webhook-replay",
+   "count": 2
+  },
+  {
+   "taxonomy": "xpath-injection",
+   "count": 1
+  },
+  {
+   "taxonomy": "xss",
+   "count": 12
+  },
+  {
+   "taxonomy": "yaml.github-actions.security.gha-curl-pipe-shell.gha-curl-pipe-shell",
+   "count": 1
+  },
+  {
+   "taxonomy": "yaml.github-actions.security.github-actions-mutable-action-tag.github-actions-mutable-action-tag",
+   "count": 1
+  },
+  {
+   "taxonomy": "yaml.github-actions.security.pull-request-target-code-checkout.pull-request-target-code-checkout",
+   "count": 1
+  },
+  {
+   "taxonomy": "yaml.github-actions.security.run-shell-injection.run-shell-injection",
    "count": 1
   }
  ]

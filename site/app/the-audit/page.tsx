@@ -181,8 +181,8 @@ export default function TheAudit() {
               ))}
             </div>
             <p style={{ color: "var(--faint)", fontSize: "14px", fontFamily: "var(--mono)", marginTop: "16px" }}>
-              The ledger from our <Link href="/sample-report">sample report</Link>: a source-only run over a synthetic
-              app Harvey wrote to test itself. Every module that did not run in full says why.
+              The ledger from our <Link href="/sample-report">sample report</Link>: a run over a synthetic app
+              Harvey wrote to test itself. Every module that did not run in full says why.
             </p>
           </div>
         </section>
