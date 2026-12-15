@@ -23,7 +23,7 @@ type StepReads ="installed-in-copy" | "checkout-packages";
 
 const READS: Record<StepReads, string> = {
   "installed-in-copy": "the packages installed into it",
-  "checkout-packages": "the checkout's installed packages (its node_modules folders, those of the folders above it and the workspace packages they link to, and the package.json, .browserslistrc and browserslist files of the folders that hold them, never the rest of the checkout)",
+  "checkout-packages": "the checkout's installed packages (its node_modules folders, those of the folders above it and the workspace packages they link to, and, of every folder from those node_modules folders up to the checkout's root and of the folders above it, only the package.json, .browserslistrc and browserslist files, never the rest of the checkout)",
 };
 
 function portList(ports: readonly number[]): string {
