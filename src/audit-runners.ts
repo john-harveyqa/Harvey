@@ -1865,8 +1865,8 @@ const m7: ModuleRunner = {
     const lhFresh = lhCensus.fresh;
     const lighthouse = lhFresh.filter((pass) => pass.pass === "lighthouse");
     const otherPasses = lhFresh.filter((pass) => pass.pass !== "lighthouse" && pass.pass !== CAPACITY_PASS);
-    // GitLab #1151: the capacity tier is named on the row whether or not it ran. With no recorded pass it
-    // was not requested, and saying so keeps a code-and-advisors row from reading as all of M7.
+    // GitLab #1151: the capacity tier is named on the row whether or not it ran. With no recorded pass the
+    // row says none is recorded, which keeps a code-and-advisors row from reading as all of M7.
     const capacityNote = capacityTierNote(lhFresh);
     // #274: lighthouse-scan records a pass even when it could not run, holding only the M7L-00
     // "not measured" disclosure (plus nothing else — M7-SCOPE-00 is appended only to a run that
@@ -1886,20 +1886,22 @@ const m7: ModuleRunner = {
     ]
       .filter(Boolean)
       .join(". ") || undefined;
-    // GitLab #2983: capacity is opt-in under an engagement contract. With no recorded pass it was not requested,
-    // and the sentence is a limit of the method (a note), not a tier that failed to execute. A requested pass
-    // that measured nothing is a tier that did not run, so it stays in the reason and the row stays partial.
+    // GitLab #2989: no capacity pass recorded, a stale one, a refused one, or one that measured nothing is a tier
+    // that did not execute, so its sentence is a reason and the row is partial. Only a fresh measured pass lets M7 read ran.
     const capacityState = capacityTierState(lhFresh, lhCensus.stale);
     const recordedNote = [cwv, ...(capacityState === "measured" ? [capacityNote] : []), ...(otherPasses.length ? [`Recorded ${otherPasses.map(passLabel).join(", ")} contributed findings for their named scope; those passes do not establish Lighthouse/CWV measurements`] : [])].filter(Boolean).join(". ");
     const rejectedCwv = lh.fresh ? lhCensus.stale.map((pass) => rejectedPassLabel(pass, ctx.now ?? Date.now())).join(", ") : lh.reason;
     // Only a fresh pass changes a row (merging its findings, upgrading a not-run to partial because
     // something demonstrably ran). Without one, behaviour is exactly as before — except that a
     // present-but-rejected artifact is now named on the row instead of ignored.
+    // Every M7 row carries the capacity gap, as every row carries the Lighthouse gap; the pass findings and the
+    // Lighthouse provenance stay on the first row.
+    const withCapacityGap = (outcome: ProbeResult): ProbeResult =>
+      capacityState === "measured" ? outcome
+        : { ...outcome, reason: [outcome.reason, capacityNote].filter(Boolean).join(" ") };
     const withCwv = (outcome: ProbeResult): ProbeResult => {
       const withPass = lhFresh.length ? foldPassInto(outcome, recordedNote, lhFresh.flatMap((pass) => pass.findings ?? [])) : outcome;
-      const withCapacity: ProbeResult = capacityState === "measured" ? withPass
-        : capacityState === "not-requested" && withPass.kind === "examined" ? { ...withPass, notes: [...(withPass.notes ?? []), capacityNote] }
-        : { ...withPass, reason: [withPass.reason, capacityNote].filter(Boolean).join(" ") };
+      const withCapacity = withCapacityGap(withPass);
       // A rejected M7 pass is evidence offered and refused: on a row with no reason it is itself the reason, so
       // the row does not read `ran` while the report says a pass was found and not used.
       if (!rejectedCwv) return withCapacity;
@@ -1946,7 +1948,7 @@ const m7: ModuleRunner = {
       const instance = multi ? { instance: ref } : {};
       const advisorsOut = ctx.captureDir ? join(ctx.captureDir, `M7-${refSlug(ref)}.json`) : undefined;
       const advisors = await ctx.exec("pnpm", ["perf-scan", ref, ...(advisorsOut ? ["--out", advisorsOut] : [])]);
-      const fold = (outcome: ProbeResult): ProbeResult => (i === 0 ? withCode(withCwv(outcome)) : outcome);
+      const fold = (outcome: ProbeResult): ProbeResult => (i === 0 ? withCode(withCwv(outcome)) : withCapacityGap(outcome));
       if (!advisors.ok) return fold(codeTier({ reason: `advisors failed for ${ref}: pnpm perf-scan ${childFailure(ctx, advisors.output, advisors.receipt, undefined, ADVISOR_EXCERPT_LIMIT)} [TRIED; falsifier: rerun pnpm perf-scan ${ref} with the required project permissions]`, ...instance }));
       // #527: code + advisors both ran; without a recorded Lighthouse pass the CWV tier did not, so
       // this is `partial` with that reason, never a bare `ran`. With one (#1042), the reason names

@@ -606,11 +606,11 @@ const CAPACITY_TIER_NOT_RUN =
   "Capacity tier not run: it is opt-in, sends load only under an engagement contract that authorizes it, and no capacity pass is recorded for this target, so no response-time, throughput, connection-pool, query-count or query-plan budget was measured this pass [MEASURED: the M7 pass slot holds no fresh capacity pass; falsifier: run capacity-scan --out under the engagement contract, record it with tools/harvey-tsx src/cli/capacity-pass.ts, and rerun]";
 
 /**
- * THE DECISION POINT (GitLab #2983, awaiting the operator's ruling): how a WHOLLY ABSENT capacity pass reads.
- * "not-requested" makes it a method note and lets M7 read `ran`; "not-established" makes it a reason and keeps
- * M7 `partial`. Changing this one value changes that case and nothing else.
+ * How a WHOLLY ABSENT capacity pass reads. Operator ruling 2026-12-15 (GitLab #2989): a gap. "not-established"
+ * makes it a reason and keeps M7 `partial`. An absent pass is treated as contracted and never recorded, so it
+ * is never a method note on a `ran` row.
  */
-const ABSENT_CAPACITY_PASS_READS_AS: "not-requested" | "not-established" = "not-requested";
+const ABSENT_CAPACITY_PASS_READS_AS = "not-established";
 
 /**
  * Where the capacity tier stands, from every capacity pass the M7 slot holds (GitLab #2983). A pass that was
@@ -618,7 +618,7 @@ const ABSENT_CAPACITY_PASS_READS_AS: "not-requested" | "not-established" = "not-
  * collected, so it is never "not requested". "measured": every recorded capacity pass is fresh, holds the scope
  * row and none the unavailable disclosure. Anything else is a tier that did not execute.
  */
-export function capacityTierState(fresh: readonly RecordedPass[], rejected: readonly RecordedPass[] = []): "not-requested" | "measured" | "not-established" {
+export function capacityTierState(fresh: readonly RecordedPass[], rejected: readonly RecordedPass[] = []): "measured" | "not-established" {
   if (rejected.some((pass) => pass.pass === CAPACITY_PASS)) return "not-established";
   const capacity = fresh.filter((pass) => pass.pass === CAPACITY_PASS);
   if (capacity.length === 0) return ABSENT_CAPACITY_PASS_READS_AS;
@@ -628,7 +628,7 @@ export function capacityTierState(fresh: readonly RecordedPass[], rejected: read
 
 /**
  * What the M7 row says about the capacity tier, from the fresh passes its slot holds. With none the
- * tier was not requested, and the row says that: an absent tier is stated, never left out.
+ * row states that no capacity pass is recorded: an absent tier is stated, never left out.
  *
  * "Measured" is derived from the pass, not from its name (294-R1-2): only capacityEvidenceFindings
  * writes the M7CAP-SCOPE-00 row, and only from evidence it accepted. A pass named `capacity` with
