@@ -4485,6 +4485,9 @@ describe("ran with notes: the status word and the limits of the method are separ
   const PASS_AT = new Date(NOW_2983 - 24 * 60 * 60 * 1000).toISOString();
   const m7Pass = (pass: string, findings: unknown[]) => ({ module: "M7", target: "/target", pass, generatedAt: PASS_AT, findings });
   const measuredLighthouse = m7Pass("lighthouse", [lighthouseScopeDisclosureFinding()]);
+  // GitLab #2989: a fresh capacity pass that measured, the one input that lets M7 read `ran`.
+  const measuredCapacity = m7Pass("capacity", [{ ...lighthouseScopeDisclosureFinding(), id: "M7CAP-SCOPE-00", title: "Capacity scope" }]);
+  const CAPACITY_MEASURED = "Capacity budgets WERE measured";
   const connectedM7 = (passes: unknown[], advisorsOk = true, over: Partial<RunContext> = {}): RunContext => ctx({
     env: { connected: true, dynamic: false, llm: false },
     supabaseRef: "my-ref",
@@ -4496,12 +4499,20 @@ describe("ran with notes: the status word and the limits of the method are separ
   });
   const m7Row = async (context: RunContext) => (await runAudit(AUDIT_RUNNERS, context)).recorded.find((r) => r.module === "M7");
 
-  it("M7 with the code tier, the DB advisors and a measured Lighthouse pass reads ran, and both sentences travel as notes", async () => {
-    const row = await m7Row(connectedM7([measuredLighthouse]));
+  it("M7 with the code tier, the DB advisors, a measured Lighthouse pass and a fresh measured capacity pass reads ran", async () => {
+    const row = await m7Row(connectedM7([measuredLighthouse, measuredCapacity]));
     expect(row?.status).toBe("ran");
     expect(row?.reason).toBeUndefined();
     expect(row?.notes?.join(" ")).toContain(PROVENANCE);
-    expect(row?.notes?.join(" ")).toContain(CAPACITY);
+    expect(row?.detail).toContain(CAPACITY_MEASURED);
+  });
+
+  // GitLab #2989 (operator ruling 2026-12-15): no capacity pass recorded at all is a gap, never a method note.
+  it("M7 with every other tier run but no capacity pass recorded reads partial, with the capacity sentence as the reason", async () => {
+    const row = await m7Row(connectedM7([measuredLighthouse]));
+    expect(row?.status).toBe("partial");
+    expect(row?.reason).toContain(CAPACITY);
+    expect(row?.notes?.join(" ") ?? "").not.toContain(CAPACITY);
   });
 
   it.each([
@@ -4603,7 +4614,7 @@ describe("ran with notes: the status word and the limits of the method are separ
   });
 
   it("the notes reach the assembled report, the SARIF export and the findings validator; no disclosure sentence is lost", async () => {
-    const context = connectedM7([measuredLighthouse]);
+    const context = connectedM7([measuredLighthouse, measuredCapacity]);
     const result = await runAudit(AUDIT_RUNNERS, context);
     const document = assembleEngagementDocument(result.recorded, context.env, result.findings, m5137Meta);
     const m7 = document.coverage?.find((r) => r.module === "M7");
@@ -4616,7 +4627,7 @@ describe("ran with notes: the status word and the limits of the method are separ
       await renderReport(document, { htmlPath });
       const html = readFileSync(htmlPath, "utf8");
       expect(html).toContain(PROVENANCE);
-      expect(html).toContain("Capacity tier not run: it is opt-in");
+      expect(html).toContain(CAPACITY_MEASURED);
       expect(html).toContain("Method note:");
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -4624,5 +4635,22 @@ describe("ran with notes: the status word and the limits of the method are separ
     const sarif = JSON.stringify(toSarif(document.findings, { coverage: document.coverage! }, { auditContext: document.auditContext }));
     expect(sarif).toContain(PROVENANCE);
     expect(sarif).toContain("harvey/coverage/method-limits");
+  });
+
+  // GitLab #2989: the gap sentence must reach the rendered deliverable, not only the ledger row.
+  it("an absent capacity pass reaches the rendered report and the SARIF export as a partial M7 row with its reason", async () => {
+    const context = connectedM7([measuredLighthouse]);
+    const result = await runAudit(AUDIT_RUNNERS, context);
+    const document = assembleEngagementDocument(result.recorded, context.env, result.findings, m5137Meta);
+    expect(document.coverage?.find((r) => r.module === "M7")?.status).toBe("partial");
+    const dir = mkdtempSync(join(tmpdir(), "harvey-capacity-gap-"));
+    try {
+      const htmlPath = join(dir, "report.html");
+      await renderReport(document, { htmlPath });
+      expect(readFileSync(htmlPath, "utf8")).toContain(CAPACITY);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+    expect(JSON.stringify(toSarif(document.findings, { coverage: document.coverage! }, { auditContext: document.auditContext }))).toContain(CAPACITY);
   });
 });

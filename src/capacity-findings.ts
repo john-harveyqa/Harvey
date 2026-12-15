@@ -606,11 +606,11 @@ const CAPACITY_TIER_NOT_RUN =
   "Capacity tier not run: it is opt-in, sends load only under an engagement contract that authorizes it, and no capacity pass is recorded for this target, so no response-time, throughput, connection-pool, query-count or query-plan budget was measured this pass [MEASURED: the M7 pass slot holds no fresh capacity pass; falsifier: run capacity-scan --out under the engagement contract, record it with tools/harvey-tsx src/cli/capacity-pass.ts, and rerun]";
 
 /**
- * THE DECISION POINT (GitLab #2983, awaiting the operator's ruling): how a WHOLLY ABSENT capacity pass reads.
- * "not-requested" makes it a method note and lets M7 read `ran`; "not-established" makes it a reason and keeps
- * M7 `partial`. Changing this one value changes that case and nothing else.
+ * How a WHOLLY ABSENT capacity pass reads. Operator ruling 2026-12-15 (GitLab #2989): a gap. "not-established"
+ * makes it a reason and keeps M7 `partial`; the code cannot tell "not contracted" from "contracted and never
+ * recorded", so an absent pass never reads as a method note on a `ran` row.
  */
-const ABSENT_CAPACITY_PASS_READS_AS: "not-requested" | "not-established" = "not-requested";
+const ABSENT_CAPACITY_PASS_READS_AS: "not-requested" | "not-established" = "not-established";
 
 /**
  * Where the capacity tier stands, from every capacity pass the M7 slot holds (GitLab #2983). A pass that was
