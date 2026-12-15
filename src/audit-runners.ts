@@ -30,7 +30,7 @@ import type {
   ProductionProducerBinding,
 } from "./effectiveness-schema.js";
 import type { Finding } from "./findings.js";
-import { M2_CROSS_INSTANCE_RATE_LIMIT_IS_A_GAP } from "./m2-brief-gaps.js";
+import { M2_SINGLE_INSTANCE_NOTE } from "./m2-brief-gaps.js";
 import { m2ScopeVerdict, readM2ScopeReceipt } from "./m2-scope-receipt.js";
 import { M5_HARDCODED_SOURCE_COVERAGE_ID } from "./detectors/m5-hardcoded-deployment.js";
 import { journeyCoverageNotAssessed, validateJourneyCoverageV1, type JourneyCoverageV1, type JourneyGradeV1 } from "./journey-grade-schema.js";
@@ -1339,7 +1339,7 @@ function m2ExaminedFromPass(ctx: RunContext, artifact: PassArtifact, ran: { deta
   const verdict = m2ScopeVerdict(receipt);
   const units = receipt.projects.reduce((n, p) => n + p.rows.filter((r) => r.status === "probed").length, 0);
   const scope = "surfaces and identity classes the dynamic pass exercised";
-  const notes = [M2_CROSS_INSTANCE_RATE_LIMIT_IS_A_GAP ? M2_RECONSTRUCTION_NOTE : `${M2_RECONSTRUCTION_NOTE} It ran one instance of the application, so rate-limit behaviour across several instances was not tested.`];
+  const notes = [M2_RECONSTRUCTION_NOTE, M2_SINGLE_INSTANCE_NOTE];
   if (verdict.complete) return { ...base, unitsExamined: Math.max(units, 1), scope, notes };
   return { ...base, unitsExamined: Math.max(units, 1), scope, notes, reason: `The recorded dynamic pass did not exercise every M2 surface (${verdict.gaps.length} not examined): ${verdict.gaps.join(" | ")}` };
 }

@@ -4,18 +4,12 @@
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
-
-// GitLab #3022 — the shipped constant makes "rate-limit bypass across instances" a named gap, so no run reads `ran`. The complete-run
-// rows below test what a run with every other surface accounted for reads once that gap is ruled a note, so the constant is held in
-// this state; the rows at the end of the file set it back and read the shipped value.
-const gap = vi.hoisted(() => ({ on: false }));
-vi.mock("./m2-brief-gaps.js", () => ({ get M2_CROSS_INSTANCE_RATE_LIMIT_IS_A_GAP() { return gap.on; } }));
-beforeEach(() => { gap.on = false; });
+import { afterAll, describe, expect, it } from "vitest";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { runAudit, type ModuleRunner, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
+import { M2_SINGLE_INSTANCE_NOTE } from "./m2-brief-gaps.js";
 import { storageSeedOutcome, storageSeedRow } from "./pentest/live-standup.js";
 import { buildProvisioningPlan, runDynamicValidation, runMultiProjectDynamicValidation, type StandUpRunner } from "./dynamic-validate.js";
 import type { Finding, ReportMeta } from "./findings.js";
@@ -127,7 +121,6 @@ describe("M2 reads ran from a recorded dynamic pass that accounts for every surf
     expect(row.status).toBe("ran");
     expect(row.reason).toBeUndefined();
     expect(row.notes?.join(" ")).toContain("Harvey-owned local reconstruction");
-    expect(row.notes?.join(" ")).toContain("rate-limit behaviour across several instances was not tested");
     const ctx = auditContext(target, artifacts);
     expect(assembleEngagementDocument(result.recorded, ctx.env, result.findings, meta).coverage?.find((r) => r.module === "M2")?.status).toBe("ran");
     const html = await renderedHtml(result, ctx);
@@ -501,23 +494,14 @@ describe("storage object seeding records its own outcome (GitLab #3002, 143-R2-2
   });
 });
 
-describe("rate-limit bypass across instances is a named gap (GitLab #3022)", () => {
-  it("the shipped constant is a gap", async () => {
-    const real = await vi.importActual<typeof import("./m2-brief-gaps.js")>("./m2-brief-gaps.js");
-    expect(real.M2_CROSS_INSTANCE_RATE_LIMIT_IS_A_GAP).toBe(true);
-  });
-
-  it("with the gap on, a run that accounts for every other surface reads partial and says why in one line; with it off, ran with the note", async () => {
+describe("rate-limit bypass across instances is a method note, not a gap (GitLab #3022, operator ruling 2026-12-15)", () => {
+  it("a run that accounts for every other surface reads ran, and the note says one app instance was tested", async () => {
     const { target, artifacts } = fixture();
     record(target, artifacts);
-    gap.on = true;
-    const partial = await m2Row(target, artifacts);
-    expect(partial.row.status).toBe("partial");
-    expect(partial.row.reason).toContain("rate-limit bypass across instances: no probe; M2 ran one app instance");
-    expect(partial.row.reason).not.toContain("recorded nothing");
-    gap.on = false;
-    const ran = await m2Row(target, artifacts);
-    expect(ran.row.status).toBe("ran");
-    expect(ran.row.notes?.join(" ")).toContain("rate-limit behaviour across several instances was not tested");
+    const { row, result } = await m2Row(target, artifacts);
+    expect(row.status).toBe("ran");
+    expect(row.notes).toContain(M2_SINGLE_INSTANCE_NOTE);
+    expect(row.notes?.join(" ")).toContain("single app instance");
+    expect(ledgerEvidence(result.findings)).not.toContain("rate-limit");
   });
 });
