@@ -3,13 +3,13 @@
   "report": {
     "client": "Tideboard sample app (sample)",
     "date": "2026-12-15",
-    "commit": "targets/sample-app at content:efc7c59cb408"
+    "commit": "targets/sample-app at content:30721c74a412"
   },
   "figures": [
     {
       "key": "total",
       "label": "Rows the full report accounts for",
-      "count": 367,
+      "count": 368,
       "counts": "findings",
       "ids": [
         "SB-AUTHZ-public-audit_logs",
@@ -166,6 +166,7 @@
         "SEM-109",
         "SEM-110",
         "SEM-113",
+        "SEM-116",
         "SEM-117",
         "SEM-118",
         "SEM-121",
@@ -384,7 +385,7 @@
     {
       "key": "actionable",
       "label": "Findings to act on (confirmed defects and current health findings)",
-      "count": 268,
+      "count": 269,
       "counts": "findings",
       "ids": [
         "SB-ADV-auth_rls_init_plan_public_invoices_invoices_select_authenticated",
@@ -457,6 +458,7 @@
         "SEM-109",
         "SEM-110",
         "SEM-113",
+        "SEM-116",
         "SEM-117",
         "SEM-118",
         "SEM-121",
@@ -690,7 +692,7 @@
     {
       "key": "severity:High",
       "label": "Findings to act on rated High",
-      "count": 82,
+      "count": 83,
       "counts": "findings",
       "ids": [
         "SEM-13",
@@ -718,6 +720,7 @@
         "SEM-85",
         "SEM-86",
         "SEM-89",
+        "SEM-116",
         "SEM-121",
         "SEM-123",
         "SEM-124",
@@ -984,7 +987,7 @@
     {
       "key": "population:confirmed",
       "label": "Confirmed defects",
-      "count": 248,
+      "count": 249,
       "counts": "findings",
       "ids": [
         "SEM-13",
@@ -1054,6 +1057,7 @@
         "SEM-109",
         "SEM-110",
         "SEM-113",
+        "SEM-116",
         "SEM-117",
         "SEM-118",
         "SEM-121",
@@ -1383,7 +1387,7 @@
     {
       "key": "module:M1",
       "label": "M1 rows in the full report",
-      "count": 278,
+      "count": 279,
       "counts": "findings",
       "ids": [
         "SB-AUTHZ-public-audit_logs",
@@ -1540,6 +1544,7 @@
         "SEM-109",
         "SEM-110",
         "SEM-113",
+        "SEM-116",
         "SEM-117",
         "SEM-118",
         "SEM-121",
@@ -1669,7 +1674,7 @@
     {
       "key": "module:M1:more",
       "label": "M1 rows in the full report, beyond the 3 named",
-      "count": 275,
+      "count": 276,
       "counts": "findings",
       "ids": [
         "SEM-60",
@@ -1714,6 +1719,7 @@
         "SEM-85",
         "SEM-86",
         "SEM-89",
+        "SEM-116",
         "SEM-121",
         "SEM-123",
         "SEM-124",
@@ -1952,7 +1958,7 @@
     {
       "key": "module:M1:confirmed",
       "label": "M1 Confirmed defects",
-      "count": 185,
+      "count": 186,
       "counts": "findings",
       "ids": [
         "SEM-13",
@@ -2022,6 +2028,7 @@
         "SEM-109",
         "SEM-110",
         "SEM-113",
+        "SEM-116",
         "SEM-117",
         "SEM-118",
         "SEM-121",
@@ -2173,7 +2180,7 @@
     {
       "key": "module:M1:confirmed:High",
       "label": "M1 Confirmed defects rated High",
-      "count": 73,
+      "count": 74,
       "counts": "findings",
       "ids": [
         "SEM-13",
@@ -2201,6 +2208,7 @@
         "SEM-85",
         "SEM-86",
         "SEM-89",
+        "SEM-116",
         "SEM-121",
         "SEM-123",
         "SEM-124",

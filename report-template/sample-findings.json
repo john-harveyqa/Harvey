@@ -3,7 +3,7 @@
     "client": "Tideboard sample app (sample)",
     "subtitle": "Synthetic multi-tenant Next.js / Supabase work tracker written by Harvey, with defects planted on purpose",
     "date": "2026-12-15",
-    "commit": "targets/sample-app at content:efc7c59cb408",
+    "commit": "targets/sample-app at content:30721c74a412",
     "auditor": "Harvey (harvey-qa.com)",
     "confidential": false,
     "overallHealth": 2,
@@ -11,7 +11,7 @@
     "authModel": "Supabase Auth with row-level security keyed on a tenant_id column. Several policies, routes and server actions are broken on purpose.",
     "headline": "This is a synthetic app Harvey wrote to test itself, so it fails on purpose. A full-tier run, with a live database, a running copy of the app, AI code reviews and a mutation run, found planted defects in all ten modules. The report shows one finding of each kind the run produced, and every module that could not fully run says why.",
     "scope": "targets/sample-app in the Harvey repository: Tideboard, a synthetic Next.js 14 / Supabase work tracker Harvey wrote to test its own scanners, with defects planted on purpose. It was audited as a copy with a generated git history. No client code.",
-    "methodology": "A full-tier Harvey audit: the mechanical and static tier of every module; a local Supabase stack that Harvey stood up from the app's own migrations, for the connected database review, the live row-level-security review and a two-tenant pen-test of a running copy of the app; an installed copy of the app for dead-code analysis and a mutation run over the app's source files; and AI reviewers reading the code for the simplification review (two independent reviewers) and the security review and its verification. The database-advisor tier ran on a recorded sample input, not on a hosted Supabase project: the sample app has no hosted project, so the advisor rows (unindexed foreign keys and row-level-security policies that re-evaluate auth functions for each row) were written to match the app's own migrations and then turned into findings by Harvey's own advisor code. The security review's verification used one vote per candidate where Harvey's default is three. The git-history scan reports only credentials it can verify with their provider, so the synthetic credential planted in the app's history is not reported. Source run: tools/harvey-tsx src/cli/run-audit.ts <audited copy of targets/sample-app> --connected --dynamic --llm --artifacts-dir <artifacts> --findings-out <engagement.json>, on 2026-12-15, against targets/sample-app at content:efc7c59cb40834917fc480f6e2dbf4db8a7090e7a2d126ded9ef832e71e53755. That run delivered 1213 findings: 69 are coverage or scope notices, each listed under its module in Module coverage, and 1144 are instances of 377 kinds. This sample shows 367 of them, one per kind (one finding per kind: a location that is a place of the app, then the most severe, then the location, then the id (code-unit order)); the other instances of each kind are counted in report-template/sample-capture.json and not listed, and 10 kind(s) are withheld, each with its reason in report-template/sample-manifest.json. Module statuses are the run's own.",
+    "methodology": "A full-tier Harvey audit: the mechanical and static tier of every module; a local Supabase stack that Harvey stood up from the app's own migrations, for the connected database review, the live row-level-security review and a two-tenant pen-test of a running copy of the app; an installed copy of the app for dead-code analysis and a mutation run over the app's source files; and AI reviewers reading the code for the simplification review (two independent reviewers) and the security review and its verification. The database-advisor tier ran on a recorded sample input, not on a hosted Supabase project: the sample app has no hosted project, so the advisor rows (unindexed foreign keys and row-level-security policies that re-evaluate auth functions for each row) were written to match the app's own migrations and then turned into findings by Harvey's own advisor code. The security review's verification used one vote per candidate where Harvey's default is three. The git-history scan reports only credentials it can verify with their provider, so the synthetic credential planted in the app's history is not reported. Source run: tools/harvey-tsx src/cli/run-audit.ts <audited copy of targets/sample-app> --connected --dynamic --llm --artifacts-dir <artifacts> --findings-out <engagement.json>, on 2026-12-15, against targets/sample-app at content:30721c74a4122f2409b799628ec054ac017251b24c3d3429b46e5ed7ede5e2bc. That run delivered 1226 findings: 69 are coverage or scope notices, each listed under its module in Module coverage, and 1157 are instances of 377 kinds. This sample shows 368 of them, one per kind (one finding per kind: a location that is a place of the app, then the most severe, then the location, then the id (code-unit order)); the other instances of each kind are counted in report-template/sample-capture.json and not listed, and 9 kind(s) are withheld, each listed with its place and reason under its module in Module coverage. Module statuses are the run's own.",
     "outOfScope": "The configuration of any deployed system, a hosted Supabase project, and load testing, which needs an engagement contract that authorizes it. The Core Web Vitals (Lighthouse) and capacity tiers did not run; each is explained under Module coverage."
   },
   "findings": [
@@ -6275,6 +6275,66 @@
           "reviewer": "Harvey sample app answer key",
           "evidence": [
             "targets/sample-app/ANSWER-KEY.md: semgrep:harvey-node-secret-fallback"
+          ]
+        }
+      },
+      "module": "M1"
+    },
+    {
+      "id": "SEM-116",
+      "title": "src.scan.rules.semgrep.harvey-nosql-injection: Request input flows into a MongoDB query operator ($where/$regex/$ne/$gt) — NoSQL injection.",
+      "severity": "High",
+      "confidence": "Review",
+      "category": "Next.js/web footgun",
+      "taxonomy": "src.scan.rules.semgrep.harvey-nosql-injection",
+      "location": "pages/api/nosql-find.js:8",
+      "status": "Open",
+      "evidence": "Request input flows into a MongoDB query operator ($where/$regex/$ne/$gt) — NoSQL injection. An attacker can craft an operator object to bypass the filter or run a $where JS predicate. Cast/validate the value to its expected primitive type before building the query. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it reports the request value reaching the query operator. It is not evidence the value was never cast or escaped on the way — a validation step in a helper or middleware is outside what this rule follows — and the blast radius, where real, is the queried collection.\n",
+      "impact": "Request input flows into a MongoDB query operator ($where/$regex/$ne/$gt) — NoSQL injection. An attacker can craft an operator object to bypass the filter or run a $where JS predicate. Cast/validate the value to its expected primitive type before building the query. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it reports the request value reaching the query operator. It is not evidence the value was never cast or escaped on the way — a validation step in a helper or middleware is outside what this rule follows — and the blast radius, where real, is the queried collection.\n",
+      "fix": "Review the matched code path against the rule's remediation guidance.",
+      "value": 4,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "review",
+      "cwe": [
+        "CWE-943: Improper Neutralization of Special Elements in Data Query Logic"
+      ],
+      "owasp": [
+        "A03:2021 - Injection"
+      ],
+      "taintTrace": {
+        "source": {
+          "line": 7,
+          "text": "const data = req.query.name;"
+        },
+        "intermediates": [],
+        "sink": {
+          "line": 8,
+          "text": "const user = await db.collection(\"users\").findOne({ name: { $regex: data } });"
+        }
+      },
+      "sourceSnippet": {
+        "startLine": 6,
+        "highlight": 8,
+        "lines": [
+          "export default async function handler(req, res) {",
+          "  const data = req.query.name;",
+          "  const user = await db.collection(\"users\").findOne({ name: { $regex: data } });",
+          "  res.status(200).json(user);",
+          "}"
+        ]
+      },
+      "assessment": {
+        "disposition": "confirmed",
+        "evidenceKind": "source-review",
+        "reviewStatus": "reviewed",
+        "sourceScope": "current",
+        "reason": "Planted on purpose in Harvey's synthetic sample app. The app's answer key lists this kind at this location.",
+        "review": {
+          "reviewer": "Harvey sample app answer key",
+          "evidence": [
+            "targets/sample-app/ANSWER-KEY.md: semgrep:harvey-nosql-injection"
           ]
         }
       },
@@ -18935,7 +18995,7 @@
       "taxonomy": "M5 — Unused CSS selector",
       "location": "styles/board.css:5",
       "status": "Open",
-      "evidence": "Rule `.dead-banner` defines `.dead-banner`; this name (nor the camelCase form `deadBanner`) appears as a whole identifier in the 251 source file(s), 0 markup/SFC/template file(s) and the composes/@extend values of 1 stylesheet(s) searched, and none of the 2 recorded dynamic class prefix/suffix fragment(s) applies, so the selector cannot match any element this source produces.",
+      "evidence": "Rule `.dead-banner` defines `.dead-banner`; this name (nor the camelCase form `deadBanner`) appears as a whole identifier in the 252 source file(s), 0 markup/SFC/template file(s) and the composes/@extend values of 1 stylesheet(s) searched, and none of the 2 recorded dynamic class prefix/suffix fragment(s) applies, so the selector cannot match any element this source produces.",
       "impact": "Dead stylesheet rules ship bytes and parse time to every page that loads the sheet and hide which styles are live. M7 — Lighthouse opportunity: Unused CSS measures the runtime byte cost per rendered page when a live run exists; this is the static source-level owner of the same class, correlated with that evidence rather than duplicating it.",
       "fix": "Delete the rule, or add the literal class/id reference the markup actually needs. If the name is produced at runtime from a fragment this scan did not record, add a literal reference or a documented safelist entry beside the rule so the next scan can see it.",
       "value": 2,
@@ -20572,7 +20632,16 @@
         "Coverage notice SEM-ERR-00: 10 analysis records semgrep could not fully evaluate. Semgrep reported 5 raw per-family error record(s) and 5 raw per-family skip record(s) across 2 unique path(s) and 4 affected family/families.",
         "Coverage notice SUP-LICENSE-00: Dependency license-compliance check did not run for 1 package. License scope: 391 packages (41 declared in a manifest, 350 reached only through the resolved tree) from package-lock.json.",
         "Coverage notice SUP-METADATA-00: Dependency metadata: 391 of 391 packages recorded. Recorded 391 of 391 per-package metadata outcomes.",
-        "Coverage notice SUP-SCOPE-00: Supply-chain scope: 4 resolved-tree check families; declaration ranges assessed separately. OSV assessed: 1 of 1 selected lockfile(s) assessed; 391 exact third-party source/package identities returned by osv-scanner --all-packages."
+        "Coverage notice SUP-SCOPE-00: Supply-chain scope: 4 resolved-tree check families; declaration ranges assessed separately. OSV assessed: 1 of 1 selected lockfile(s) assessed; 391 exact third-party source/package identities returned by osv-scanner --all-packages.",
+        "Withheld from this sample: label:javascript.express.security.require-request.require-request (pages/api/plugin.js:4), 1 instance(s) in the run. The same route as the dynamic-require kind: the bundler turns a require of a runtime expression into a lookup that finds no module. [ASSUMED: from the bundler's documented behaviour, not measured against a build of the app]",
+        "Withheld from this sample: label:prototype-pollution (pages/api/settings.ts:7), 1 instance(s) in the run. The same route and lodash merge as the prototype-pollution kind, which a probe of lodash 4.17.11 did not pollute. [MEASURED: node probe of lodash 4.17.11 merge, 2026-12-15]",
+        "Withheld from this sample: label:sql-injection (pages/api/report.js:9), 4 instance(s) in the run. The representative of this label is the exec_sql route, which does not run as stated because the app's migrations define no exec_sql function; the label's other instances are not shown either. [MEASURED: no migration of the app creates exec_sql]",
+        "Withheld from this sample: semgrep:harvey-document-write (components/Embed.jsx:9), 1 instance(s) in the run. No page of the app imports the component that holds the sink, so the shown document.write is not reachable. [MEASURED: no import of components/Embed.jsx in the app]",
+        "Withheld from this sample: semgrep:harvey-dom-innerhtml (components/Widget.jsx:11), 1 instance(s) in the run. No page of the app imports the component that holds the sink, so the shown innerHTML assignment is not reachable. [MEASURED: no import of components/Widget.jsx in the app]",
+        "Withheld from this sample: semgrep:harvey-dynamic-require (pages/api/plugin.js:4), 1 instance(s) in the run. The route calls require with a request value, but Next.js bundles server code with webpack, which turns a require of a runtime expression into a lookup that finds no module, so the route does not load an arbitrary module path. [ASSUMED: from the bundler's documented behaviour, not measured against a build of the app]",
+        "Withheld from this sample: semgrep:harvey-jsx-prop-spread-injection (app/documents/[id]/page.tsx:10), 2 instance(s) in the run. The instance the selection rule picks spreads a database row into a component, which is not attacker-controlled input; the kind's other instance (components/profile/ProfileForm.tsx) is true, but the one-per-kind rule does not pick it. [MEASURED: app/documents/[id]/page.tsx and components/profile/ProfileForm.tsx]",
+        "Withheld from this sample: semgrep:harvey-prototype-pollution (pages/api/settings.ts:7), 1 instance(s) in the run. The route deep-merges the request body with lodash merge at 4.17.11, and a probe of that version's merge with a __proto__ key and with a constructor.prototype key did not change Object.prototype, so the finding is not true of the app as it stands. [MEASURED: node probe of lodash 4.17.11 merge, 2026-12-15]",
+        "Withheld from this sample: semgrep:harvey-sql-injection-rpc (pages/api/report.js:10), 1 instance(s) in the run. The route sends its string to a database function named exec_sql, and the app's migrations define no such function, so the injection does not run as the finding states. Withheld until the app defines it. [MEASURED: no migration of the app creates exec_sql]"
       ]
     },
     {
@@ -20627,10 +20696,10 @@
       "module": "M3",
       "name": "Hotspot analysis",
       "status": "ran",
-      "detail": "pnpm exec tsx src/cli/hotspot-scan.ts <target> [examined 4 ranked source files]",
+      "detail": "pnpm exec tsx src/cli/hotspot-scan.ts <target> [examined 5 ranked source files]",
       "notes": [
-        "Coverage notice M3-AVAILABILITY-00: M3 signal availability and examined populations. Current health: examined; 4 unit(s) examined.",
-        "Coverage notice M3-KNOWLEDGE-00: No truck-factor-1 file — authorship analysed across 4 files. vitals read authorship for 4 of the 4 file(s) it scored and returned no truck-factor-1 (sole-author) row among them, so no truck-factor-1 finding was emitted.",
+        "Coverage notice M3-AVAILABILITY-00: M3 signal availability and examined populations. Current health: examined; 5 unit(s) examined.",
+        "Coverage notice M3-KNOWLEDGE-00: No truck-factor-1 file — authorship analysed across 5 files. vitals read authorship for 5 of the 5 file(s) it scored and returned no truck-factor-1 (sole-author) row among them, so no truck-factor-1 finding was emitted.",
         "Coverage notice M3-SCOPE-00: M3 inputs are capped by vitals — all three caps stated with their true totals. vitals truncates its three list outputs before Harvey ever sees them (vitals_cli.py:233 hotspots[:10], :305 coupling[:5], :132 knowledge[:50])."
       ]
     },
@@ -20638,7 +20707,7 @@
       "module": "M4",
       "name": "Duplication",
       "status": "ran",
-      "detail": "pnpm quality-scan <target> [examined 4944 source lines compared by jscpd]",
+      "detail": "pnpm quality-scan <target> [examined 4998 source lines compared by jscpd]",
       "notes": [
         "Coverage notice M4-97: M4 diverged-clone (near-miss) pass covered only the security-relevant file subset. The diverged-clone comparison ran over 27 security/tenant-relevant file(s) of 231 eligible source file(s) in this scope."
       ]
@@ -20650,7 +20719,7 @@
       "detail": "pnpm quality-scan <target>; pnpm detect-static <target> (source tier; 231 identified, 231 examined) [examined 1 workspace scopes analysed by knip]",
       "notes": [
         "Coverage notice M5-SCOPE-00: M5 dead-code result is not confined to the audited folder. The dead-code engine (knip) ran with its plugins on, so it ran this project's own configuration code: its knip configuration, if it has one, and the configuration files the plugins load, such as vite.config.* and vitest.config.*.",
-        "Coverage notice M5-UNUSED-CSS-SCOPE-00: M5 unused-CSS coverage is bounded: counted populations were not assessed. Admitted 1 plain CSS stylesheet(s) (path-set digest 7f6bbe38bcdddec5a94d1dc52fa784db29a6163a278a8f2f392312b2a3058e02) and searched 251 source file(s), 0 markup/SFC/template file(s) and the composes/@extend values of 1 stylesheet(s) on a next target."
+        "Coverage notice M5-UNUSED-CSS-SCOPE-00: M5 unused-CSS coverage is bounded: counted populations were not assessed. Admitted 1 plain CSS stylesheet(s) (path-set digest 7f6bbe38bcdddec5a94d1dc52fa784db29a6163a278a8f2f392312b2a3058e02) and searched 252 source file(s), 0 markup/SFC/template file(s) and the composes/@extend values of 1 stylesheet(s) on a next target."
       ]
     },
     {
@@ -20670,7 +20739,7 @@
       "module": "M8",
       "name": "Test quality",
       "status": "ran",
-      "detail": "pnpm mutation-scan <target> + A recorded mutation pass (2026-12-15T13:00:54.944Z) contributed 70 finding(s) to this row; it covers one tier of this module, so it is not by itself evidence the module ran in full [examined 249 source files (test-intent tier, tests included) (mutation tier measured 2043 mutants)]"
+      "detail": "pnpm mutation-scan <target> + A recorded mutation pass (2026-12-15T13:00:54.944Z) contributed 70 finding(s) to this row; it covers one tier of this module, so it is not by itself evidence the module ran in full [examined 250 source files (test-intent tier, tests included) (mutation tier measured 2099 mutants)]"
     },
     {
       "module": "M9",
@@ -20700,10 +20769,10 @@
     "state": "graded",
     "inputs": {
       "inventorySha256": "2a22b2dffabc2f05b8b176653298009aa78677a8c9597dc913d194e5de79a605",
-      "runSha256": "9b02301756ad08b91c5400d2f1d319695f7a10425eb4d9fc52754b9e7ce1dee7",
+      "runSha256": "a3786dd5ec227cf2aedc418fafe7abd732a636256b7f65f978f5804cdcbd1679",
       "run": {
-        "startedAt": "2026-12-15T18:28:11.986Z",
-        "endedAt": "2026-12-15T18:28:11.990Z"
+        "startedAt": "2026-12-15T19:24:29.407Z",
+        "endedAt": "2026-12-15T19:24:29.413Z"
       },
       "testIntent": {
         "state": "consumed",

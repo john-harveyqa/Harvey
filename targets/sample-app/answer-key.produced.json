@@ -1417,6 +1417,8 @@
     "lib/billing/webhook-events.ts:18",
     "lib/cache.ts:3",
     "lib/legacy/checkout-discount.ts:1",
+    "lib/mongo.ts:14",
+    "lib/mongo.ts:23",
     "pages/api/receipt.js:3"
    ]
   },
@@ -2528,11 +2530,11 @@
   },
   {
    "taxonomy": "M8 — Denial/boundary path untested",
-   "count": 10
+   "count": 18
   },
   {
    "taxonomy": "M8 — Module has no mutation test coverage",
-   "count": 68
+   "count": 71
   },
   {
    "taxonomy": "M8 — Vacuous test (executes code, kills zero mutants)",

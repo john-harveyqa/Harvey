@@ -3,21 +3,21 @@
   "producer": {
     "command": "tools/harvey-tsx src/cli/run-audit.ts <audited copy of targets/sample-app> --connected --dynamic --llm --artifacts-dir <artifacts> --findings-out <engagement.json>",
     "capturedAt": "2026-12-15",
-    "engagementId": "fresh:561759bc-be84-4762-b650-0bec572d1254",
+    "engagementId": "fresh:1e7f0371-5958-4641-989b-dcf68e2df100",
     "versions": {
-      "engine": "37eb48fd2e5b3b8fe088c5e8165425044ed9aae2f255228a91c083e1734fa844",
+      "engine": "37537bc1cb0809c7dfe9ae41d0e636e9492b77a57d0efea844c8a8126add01d6",
       "node": "v24.19.0",
       "launcher:pnpm": "5a6a67de6b065f577f32a9a5da80cb5cfedfabe0fe9bc9ec84120832b64b7d48"
     }
   },
   "target": {
     "path": "targets/sample-app",
-    "revision": "content:efc7c59cb40834917fc480f6e2dbf4db8a7090e7a2d126ded9ef832e71e53755"
+    "revision": "content:30721c74a4122f2409b799628ec054ac017251b24c3d3429b46e5ed7ede5e2bc"
   },
   "engagement": {
-    "sha256": "da6d1cc3a8f0e65c6a3280ca6a620a2a0b2acb8d86ee02f8c67cca9635c855be",
-    "findings": 1213,
-    "produced": 1273,
+    "sha256": "a847c7a0fa09a1bad1bdc99e19e0eceebd913b24bd08c76c004e7fc4c7ea6cd8",
+    "findings": 1226,
+    "produced": 1276,
     "unaccounted": 0
   },
   "notices": [
@@ -29,7 +29,7 @@
       "taxonomy": "Known-vulnerable dependency — reachability review coverage",
       "title": "Dependency advisory review queue: 38 of 48 advisory group(s) unresolved in production",
       "summary": "49 advisory/package instance(s) in 48 advisory group(s), every instance kept.",
-      "sha256": "adadaee18117fc92f67b960ec24a8b75eb7678455f6ed025645a7bcf9e057717"
+      "sha256": "2bec3a12b3c34ab6f5371c7930b53cd88366eed690c2b0449245510735f789d0"
     },
     {
       "module": "M1",
@@ -149,7 +149,7 @@
       "taxonomy": "Next.js/web footgun — not applicable",
       "title": "Semgrep family registry-1-p-react had no applicable target files",
       "summary": "Independent rule-language selection found no applicable target files for family registry-1-p-react.",
-      "sha256": "3937c3edaf7a03feb1c953547818b04cdcc23b032cf42b768d0a2ed8a2dc85bd"
+      "sha256": "cdda68b924eb78d8c2455406dd760102b7c11a13d1e2268c7d45e51bd85e9747"
     },
     {
       "module": "M1",
@@ -169,7 +169,7 @@
       "taxonomy": "Next.js/web footgun — coverage not assessed",
       "title": "Semgrep family registry-0-p-typescript applicability was not assessed",
       "summary": "Rule language selection is unresolved for: js, ts.",
-      "sha256": "5992dc131dc530d50b8834113021f18e0affb1e94d5f1ca7b789431ced68e731"
+      "sha256": "3d6c8fea9e55efb2118a798cd36fc99280898ddaf106fd5ab8941629aeaeb752"
     },
     {
       "module": "M1",
@@ -179,7 +179,7 @@
       "taxonomy": "Next.js/web footgun — coverage not assessed",
       "title": "Semgrep family registry-3-p-owasp-top-ten applicability was not assessed",
       "summary": "Rule language selection is unresolved for: c#, clojure, hcl, kt.",
-      "sha256": "46345b7ced5ec3190c78008c01d47dd6640ae387f4b8f0f4bfbf00cf3174f69d"
+      "sha256": "c7a132355bb8f9ad9ef3ba65af2b654c7c757ab541cbacc8790f02046180f63b"
     },
     {
       "module": "M1",
@@ -189,7 +189,7 @@
       "taxonomy": "Next.js/web footgun — coverage not assessed",
       "title": "Semgrep family registry-5-p-security-audit applicability was not assessed",
       "summary": "Rule language selection is unresolved for: hcl.",
-      "sha256": "a45e0797b1e8bf7d8e872571ef612aca6fff042e404c4f6d904594d65eb40873"
+      "sha256": "1f57a99ed2ab81f5fa2b52096f3081cc82042ffa2f96b7fab5ad6b726922b933"
     },
     {
       "module": "M1",
@@ -628,8 +628,8 @@
       "location": "(repository-wide)",
       "taxonomy": "M3 — Signal availability",
       "title": "M3 signal availability and examined populations",
-      "summary": "Current health: examined; 4 unit(s) examined.",
-      "sha256": "1777ca9ff73ffede0ce3c037bd417f17884011e5a943e9c8155d1c0b71c05686"
+      "summary": "Current health: examined; 5 unit(s) examined.",
+      "sha256": "0a791555f0365b55cf8d14fdb1d399dd8c088a0e4263a50ff68eff3be198b253"
     },
     {
       "module": "M3",
@@ -637,9 +637,9 @@
       "kind": "M3|tax:M3 — Knowledge risk coverage",
       "location": "(repository-wide)",
       "taxonomy": "M3 — Knowledge risk coverage",
-      "title": "No truck-factor-1 file — authorship analysed across 4 files",
-      "summary": "vitals read authorship for 4 of the 4 file(s) it scored and returned no truck-factor-1 (sole-author) row among them, so no truck-factor-1 finding was emitted.",
-      "sha256": "9626f9c5b5fb5d0ac383e2dd69aba341ff108926568a748b78c9257fd6dab09a"
+      "title": "No truck-factor-1 file — authorship analysed across 5 files",
+      "summary": "vitals read authorship for 5 of the 5 file(s) it scored and returned no truck-factor-1 (sole-author) row among them, so no truck-factor-1 finding was emitted.",
+      "sha256": "b1c3e01e7ca6585692ef0032e8bb1348e9ea26991c77448dfffec6e093ee9660"
     },
     {
       "module": "M3",
@@ -649,7 +649,7 @@
       "taxonomy": "M3 — Input scope",
       "title": "M3 inputs are capped by vitals — all three caps stated with their true totals",
       "summary": "vitals truncates its three list outputs before Harvey ever sees them (vitals_cli.py:233 hotspots[:10], :305 coupling[:5], :132 knowledge[:50]).",
-      "sha256": "6f162899b5fb5d59ce30205180bd6c276eb301a0cff86feaf8bbaf59890e5812"
+      "sha256": "76ecc8ecf35378204418e3fc2833581f2382338a3a09e7ce1ceb85dbb58d2c07"
     },
     {
       "module": "M4",
@@ -678,8 +678,8 @@
       "location": "(repo-wide)",
       "taxonomy": "M5 — Unused CSS selector coverage bounded",
       "title": "M5 unused-CSS coverage is bounded: counted populations were not assessed",
-      "summary": "Admitted 1 plain CSS stylesheet(s) (path-set digest 7f6bbe38bcdddec5a94d1dc52fa784db29a6163a278a8f2f392312b2a3058e02) and searched 251 source file(s), 0 markup/SFC/template file(s) and the composes/@extend values of 1 stylesheet(s) on a next target.",
-      "sha256": "31f919b683a7221be3845a13ea0a5e8911d38bfb3aaecd01a07480d52e140789"
+      "summary": "Admitted 1 plain CSS stylesheet(s) (path-set digest 7f6bbe38bcdddec5a94d1dc52fa784db29a6163a278a8f2f392312b2a3058e02) and searched 252 source file(s), 0 markup/SFC/template file(s) and the composes/@extend values of 1 stylesheet(s) on a next target.",
+      "sha256": "bcb829203b3f00f522446544b36975f8916133d64c75326805f3bd1e351382e1"
     },
     {
       "module": "M9",
@@ -1032,7 +1032,11 @@
       "instances": 1,
       "worstSeverity": "High",
       "anyInApp": true,
-      "withheld": "The same route as the dynamic-require kind: the bundler turns a require of a runtime expression into a lookup that finds no module. [ASSUMED: from the bundler's documented behaviour, not measured against a build of the app]"
+      "withheld": "The same route as the dynamic-require kind: the bundler turns a require of a runtime expression into a lookup that finds no module. [ASSUMED: from the bundler's documented behaviour, not measured against a build of the app]",
+      "location": "pages/api/plugin.js:4",
+      "places": [
+        "pages/api/plugin.js:4"
+      ]
     },
     {
       "kind": "M1|label:javascript.lang.security.audit.code-string-concat.code-string-concat",
@@ -1184,7 +1188,11 @@
       "instances": 1,
       "worstSeverity": "Medium",
       "anyInApp": true,
-      "withheld": "The same route and lodash merge as the prototype-pollution kind, which a probe of lodash 4.17.11 did not pollute. [MEASURED: node probe of lodash 4.17.11 merge, 2026-12-15]"
+      "withheld": "The same route and lodash merge as the prototype-pollution kind, which a probe of lodash 4.17.11 did not pollute. [MEASURED: node probe of lodash 4.17.11 merge, 2026-12-15]",
+      "location": "pages/api/settings.ts:7",
+      "places": [
+        "pages/api/settings.ts:7"
+      ]
     },
     {
       "kind": "M1|label:race-condition",
@@ -1296,7 +1304,14 @@
       "instances": 4,
       "worstSeverity": "High",
       "anyInApp": true,
-      "withheld": "The representative of this label is the exec_sql route, which does not run as stated because the app's migrations define no exec_sql function; the label's other instances are not shown either. [MEASURED: no migration of the app creates exec_sql]"
+      "withheld": "The representative of this label is the exec_sql route, which does not run as stated because the app's migrations define no exec_sql function; the label's other instances are not shown either. [MEASURED: no migration of the app creates exec_sql]",
+      "location": "pages/api/report.js:9",
+      "places": [
+        "lib/db/tenant-context.ts:7",
+        "pages/api/report.js:9",
+        "pages/api/search.ts:9",
+        "supabase/migrations/20260801000003_functions.sql:11"
+      ]
     },
     {
       "kind": "M1|label:ssrf",
@@ -1664,7 +1679,11 @@
       "instances": 1,
       "worstSeverity": "High",
       "anyInApp": true,
-      "withheld": "No page of the app imports the component that holds the sink, so the shown document.write is not reachable. [MEASURED: no import of components/Embed.jsx in the app]"
+      "withheld": "No page of the app imports the component that holds the sink, so the shown document.write is not reachable. [MEASURED: no import of components/Embed.jsx in the app]",
+      "location": "components/Embed.jsx:9",
+      "places": [
+        "components/Embed.jsx:9"
+      ]
     },
     {
       "kind": "M1|semgrep:harvey-dom-innerhtml",
@@ -1672,7 +1691,11 @@
       "instances": 1,
       "worstSeverity": "High",
       "anyInApp": true,
-      "withheld": "No page of the app imports the component that holds the sink, so the shown innerHTML assignment is not reachable. [MEASURED: no import of components/Widget.jsx in the app]"
+      "withheld": "No page of the app imports the component that holds the sink, so the shown innerHTML assignment is not reachable. [MEASURED: no import of components/Widget.jsx in the app]",
+      "location": "components/Widget.jsx:11",
+      "places": [
+        "components/Widget.jsx:11"
+      ]
     },
     {
       "kind": "M1|semgrep:harvey-dynamic-dispatch",
@@ -1688,7 +1711,11 @@
       "instances": 1,
       "worstSeverity": "High",
       "anyInApp": true,
-      "withheld": "The route calls require with a request value, but Next.js bundles server code with webpack, which turns a require of a runtime expression into a lookup that finds no module, so the route does not load an arbitrary module path. [ASSUMED: from the bundler's documented behaviour, not measured against a build of the app]"
+      "withheld": "The route calls require with a request value, but Next.js bundles server code with webpack, which turns a require of a runtime expression into a lookup that finds no module, so the route does not load an arbitrary module path. [ASSUMED: from the bundler's documented behaviour, not measured against a build of the app]",
+      "location": "pages/api/plugin.js:4",
+      "places": [
+        "pages/api/plugin.js:4"
+      ]
     },
     {
       "kind": "M1|semgrep:harvey-edgefn-secret-fallback",
@@ -1816,7 +1843,12 @@
       "instances": 2,
       "worstSeverity": "High",
       "anyInApp": true,
-      "withheld": "The instance the selection rule picks spreads a database row into a component, which is not attacker-controlled input; the kind's other instance (components/profile/ProfileForm.tsx) is true, but the one-per-kind rule does not pick it. [MEASURED: app/documents/[id]/page.tsx and components/profile/ProfileForm.tsx]"
+      "withheld": "The instance the selection rule picks spreads a database row into a component, which is not attacker-controlled input; the kind's other instance (components/profile/ProfileForm.tsx) is true, but the one-per-kind rule does not pick it. [MEASURED: app/documents/[id]/page.tsx and components/profile/ProfileForm.tsx]",
+      "location": "app/documents/[id]/page.tsx:10",
+      "places": [
+        "app/documents/[id]/page.tsx:10",
+        "components/profile/ProfileForm.tsx:11"
+      ]
     },
     {
       "kind": "M1|semgrep:harvey-jwt-decode-noverify",
@@ -2008,7 +2040,7 @@
       "instances": 1,
       "worstSeverity": "High",
       "anyInApp": true,
-      "withheld": "The route's database handle is an in-memory stand-in whose findOne ignores its filter, so no injected operator changes what the route returns. [MEASURED: lib/mongo.ts]"
+      "shown": "SEM-116"
     },
     {
       "kind": "M1|semgrep:harvey-open-redirect",
@@ -2104,7 +2136,11 @@
       "instances": 1,
       "worstSeverity": "High",
       "anyInApp": true,
-      "withheld": "The route deep-merges the request body with lodash merge at 4.17.11, and a probe of that version's merge with a __proto__ key and with a constructor.prototype key did not change Object.prototype, so the finding is not true of the app as it stands. [MEASURED: node probe of lodash 4.17.11 merge, 2026-12-15]"
+      "withheld": "The route deep-merges the request body with lodash merge at 4.17.11, and a probe of that version's merge with a __proto__ key and with a constructor.prototype key did not change Object.prototype, so the finding is not true of the app as it stands. [MEASURED: node probe of lodash 4.17.11 merge, 2026-12-15]",
+      "location": "pages/api/settings.ts:7",
+      "places": [
+        "pages/api/settings.ts:7"
+      ]
     },
     {
       "kind": "M1|semgrep:harvey-public-bucket",
@@ -2240,7 +2276,11 @@
       "instances": 1,
       "worstSeverity": "Critical",
       "anyInApp": true,
-      "withheld": "The route sends its string to a database function named exec_sql, and the app's migrations define no such function, so the injection does not run as the finding states. Withheld until the app defines it. [MEASURED: no migration of the app creates exec_sql]"
+      "withheld": "The route sends its string to a database function named exec_sql, and the app's migrations define no such function, so the injection does not run as the finding states. Withheld until the app defines it. [MEASURED: no migration of the app creates exec_sql]",
+      "location": "pages/api/report.js:10",
+      "places": [
+        "pages/api/report.js:10"
+      ]
     },
     {
       "kind": "M1|semgrep:harvey-sql-injection-template",
@@ -3261,7 +3301,7 @@
     {
       "kind": "M5|tax:M5 — Single-use helper",
       "module": "M5",
-      "instances": 7,
+      "instances": 9,
       "worstSeverity": "Low",
       "anyInApp": true,
       "shown": "SLOP-01"
@@ -3469,7 +3509,7 @@
     {
       "kind": "M8|label:M8 — Denial/boundary path untested",
       "module": "M8",
-      "instances": 10,
+      "instances": 18,
       "worstSeverity": "Medium",
       "anyInApp": true,
       "shown": "M8-02-02"
@@ -3477,7 +3517,7 @@
     {
       "kind": "M8|label:M8 — Module has no mutation test coverage",
       "module": "M8",
-      "instances": 68,
+      "instances": 71,
       "worstSeverity": "High",
       "anyInApp": true,
       "shown": "M8-05-02"
@@ -3749,13 +3789,13 @@
       "module": "M3",
       "name": "Hotspot analysis",
       "status": "ran",
-      "detail": "pnpm exec tsx src/cli/hotspot-scan.ts <target> [examined 4 ranked source files]"
+      "detail": "pnpm exec tsx src/cli/hotspot-scan.ts <target> [examined 5 ranked source files]"
     },
     {
       "module": "M4",
       "name": "Duplication",
       "status": "ran",
-      "detail": "pnpm quality-scan <target> [examined 4944 source lines compared by jscpd]"
+      "detail": "pnpm quality-scan <target> [examined 4998 source lines compared by jscpd]"
     },
     {
       "module": "M5",
@@ -3780,7 +3820,7 @@
       "module": "M8",
       "name": "Test quality",
       "status": "ran",
-      "detail": "pnpm mutation-scan <target> + A recorded mutation pass (2026-12-15T13:00:54.944Z) contributed 70 finding(s) to this row; it covers one tier of this module, so it is not by itself evidence the module ran in full (GitLab #602) [examined 249 source files (test-intent tier, tests included) (mutation tier measured 2043 mutants)]"
+      "detail": "pnpm mutation-scan <target> + A recorded mutation pass (2026-12-15T13:00:54.944Z) contributed 70 finding(s) to this row; it covers one tier of this module, so it is not by itself evidence the module ran in full (GitLab #602) [examined 250 source files (test-intent tier, tests included) (mutation tier measured 2099 mutants)]"
     },
     {
       "module": "M9",
@@ -3805,10 +3845,10 @@
     "state": "graded",
     "inputs": {
       "inventorySha256": "2a22b2dffabc2f05b8b176653298009aa78677a8c9597dc913d194e5de79a605",
-      "runSha256": "9b02301756ad08b91c5400d2f1d319695f7a10425eb4d9fc52754b9e7ce1dee7",
+      "runSha256": "a3786dd5ec227cf2aedc418fafe7abd732a636256b7f65f978f5804cdcbd1679",
       "run": {
-        "startedAt": "2026-12-15T18:28:11.986Z",
-        "endedAt": "2026-12-15T18:28:11.990Z"
+        "startedAt": "2026-12-15T19:24:29.407Z",
+        "endedAt": "2026-12-15T19:24:29.413Z"
       },
       "testIntent": {
         "state": "consumed",
@@ -12596,6 +12636,81 @@
         {
           "path": "components/AdminPanel.tsx",
           "sha256": "33b97edbaa23636afe2f74850d4331aab39cb256b0403e338837982692599346"
+        }
+      ]
+    },
+    {
+      "module": "M1",
+      "kind": "M1|semgrep:harvey-nosql-injection",
+      "finding": {
+        "id": "SEM-116",
+        "title": "src.scan.rules.semgrep.harvey-nosql-injection: Request input flows into a MongoDB query operator ($where/$regex/$ne/$gt) — NoSQL injection. An attacker can craft an operator object to bypass the filter or run a $where JS predicate. Cast/validate the value to its expected primitive type before building the query. SCOPE OF THIS CHECK (GitLab #790), so its silence elsewhere is not read as a clean bill of health: it reports the request value reaching the query operator. It is not evidence the value was never cast or escaped on the way — a validation step in a helper or middleware is outside what this rule follows — and the blast radius, where real, is the queried collection.",
+        "severity": "High",
+        "confidence": "Review",
+        "category": "Next.js/web footgun",
+        "taxonomy": "src.scan.rules.semgrep.harvey-nosql-injection",
+        "location": "pages/api/nosql-find.js:8",
+        "status": "Open",
+        "evidence": "Request input flows into a MongoDB query operator ($where/$regex/$ne/$gt) — NoSQL injection. An attacker can craft an operator object to bypass the filter or run a $where JS predicate. Cast/validate the value to its expected primitive type before building the query. SCOPE OF THIS CHECK (GitLab #790), so its silence elsewhere is not read as a clean bill of health: it reports the request value reaching the query operator. It is not evidence the value was never cast or escaped on the way — a validation step in a helper or middleware is outside what this rule follows — and the blast radius, where real, is the queried collection.\n",
+        "impact": "Request input flows into a MongoDB query operator ($where/$regex/$ne/$gt) — NoSQL injection. An attacker can craft an operator object to bypass the filter or run a $where JS predicate. Cast/validate the value to its expected primitive type before building the query. SCOPE OF THIS CHECK (GitLab #790), so its silence elsewhere is not read as a clean bill of health: it reports the request value reaching the query operator. It is not evidence the value was never cast or escaped on the way — a validation step in a helper or middleware is outside what this rule follows — and the blast radius, where real, is the queried collection.\n",
+        "fix": "Review the matched code path against the rule's remediation guidance.",
+        "value": 4,
+        "ease": 3,
+        "safety": 4,
+        "mechanical": true,
+        "precisionTier": "review",
+        "cwe": [
+          "CWE-943: Improper Neutralization of Special Elements in Data Query Logic"
+        ],
+        "owasp": [
+          "A03:2021 - Injection"
+        ],
+        "taintTrace": {
+          "source": {
+            "line": 7,
+            "text": "const data = req.query.name;"
+          },
+          "intermediates": [],
+          "sink": {
+            "line": 8,
+            "text": "const user = await db.collection(\"users\").findOne({ name: { $regex: data } });"
+          }
+        },
+        "sourceSnippet": {
+          "startLine": 6,
+          "highlight": 8,
+          "lines": [
+            "export default async function handler(req, res) {",
+            "  const data = req.query.name;",
+            "  const user = await db.collection(\"users\").findOne({ name: { $regex: data } });",
+            "  res.status(200).json(user);",
+            "}"
+          ]
+        },
+        "intake": {
+          "producer": "semgrep probe (src/scan/mechanical-semgrep-registry.ts)",
+          "batch": "e2d3711b4669e984",
+          "received": 197,
+          "fromResult": true
+        },
+        "origin": {
+          "contentKey": "df1734ee3b411743e69d83d003f7377849d3ef00356cea8052051efa8cc67126",
+          "occurrenceKey": "df1734ee3b411743e69d83d003f7377849d3ef00356cea8052051efa8cc67126:1",
+          "producerId": "SEM-116"
+        },
+        "assessment": {
+          "disposition": "pending-review",
+          "evidenceKind": "scanner",
+          "reviewStatus": "unreviewed",
+          "sourceScope": "unknown",
+          "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
+        }
+      },
+      "sha256": "81e9f3417e7724ba2bb47e887c7516b2807267b21daae8c5d33ee420eae9624c",
+      "files": [
+        {
+          "path": "pages/api/nosql-find.js",
+          "sha256": "42f61574c87681ee436c30df56fcc3342cf7039814ad75507264d9268ab7a213"
         }
       ]
     },
@@ -27037,7 +27152,7 @@
         "taxonomy": "M5 — Unused CSS selector",
         "location": "styles/board.css:5",
         "status": "Open",
-        "evidence": "Rule `.dead-banner` defines `.dead-banner`; this name (nor the camelCase form `deadBanner`) appears as a whole identifier in the 251 source file(s), 0 markup/SFC/template file(s) and the composes/@extend values of 1 stylesheet(s) searched, and none of the 2 recorded dynamic class prefix/suffix fragment(s) applies, so the selector cannot match any element this source produces.",
+        "evidence": "Rule `.dead-banner` defines `.dead-banner`; this name (nor the camelCase form `deadBanner`) appears as a whole identifier in the 252 source file(s), 0 markup/SFC/template file(s) and the composes/@extend values of 1 stylesheet(s) searched, and none of the 2 recorded dynamic class prefix/suffix fragment(s) applies, so the selector cannot match any element this source produces.",
         "impact": "Dead stylesheet rules ship bytes and parse time to every page that loads the sheet and hide which styles are live. M7 — Lighthouse opportunity: Unused CSS measures the runtime byte cost per rendered page when a live run exists; this is the static source-level owner of the same class, correlated with that evidence rather than duplicating it.",
         "fix": "Delete the rule, or add the literal class/id reference the markup actually needs. If the name is produced at runtime from a fragment this scan did not record, add a literal reference or a documented safelist entry beside the rule so the next scan can see it.",
         "value": 2,
@@ -27046,8 +27161,8 @@
         "mechanical": true,
         "precisionTier": "review",
         "origin": {
-          "contentKey": "e3ae4094a4677e5a497b67fae2a4e31d81b6e3e6526e35baf0a9755984d8e485",
-          "occurrenceKey": "e3ae4094a4677e5a497b67fae2a4e31d81b6e3e6526e35baf0a9755984d8e485:1",
+          "contentKey": "758a52e79801f2220defc355cfafe9adc72a0f4299922a048309a68f2f45a8ce",
+          "occurrenceKey": "758a52e79801f2220defc355cfafe9adc72a0f4299922a048309a68f2f45a8ce:1",
           "producerId": "M5CSS-01"
         },
         "assessment": {
@@ -27058,7 +27173,7 @@
           "reason": "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded."
         }
       },
-      "sha256": "859466dcbdb4a53fe0af094cbc66239d3fafd5faf588b5e87b5ca8c949b613a0",
+      "sha256": "3cd06de0410f66be1df33f69d14d41a0d110174025eae70d4211912511da8192",
       "files": [
         {
           "path": "styles/board.css",

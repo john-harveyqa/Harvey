@@ -53,10 +53,6 @@
         "reason": "The same route and lodash merge as the prototype-pollution kind, which a probe of lodash 4.17.11 did not pollute. [MEASURED: node probe of lodash 4.17.11 merge, 2026-12-15]"
       },
       {
-        "kind": "M1|semgrep:harvey-nosql-injection",
-        "reason": "The route's database handle is an in-memory stand-in whose findOne ignores its filter, so no injected operator changes what the route returns. [MEASURED: lib/mongo.ts]"
-      },
-      {
         "kind": "M1|semgrep:harvey-jsx-prop-spread-injection",
         "reason": "The instance the selection rule picks spreads a database row into a component, which is not attacker-controlled input; the kind's other instance (components/profile/ProfileForm.tsx) is true, but the one-per-kind rule does not pick it. [MEASURED: app/documents/[id]/page.tsx and components/profile/ProfileForm.tsx]"
       },
@@ -77,6 +73,18 @@
     },
     "noticeDisplay": {
       "M2-UPLOAD-COVERAGE": "The file-upload suite drove 5 upload targets on the local stack and gave 20 probe results: none proven, 14 not assessed (three app upload routes gave no answer within 30 seconds, and no size limit or served-URL template was seeded), and 6 that the suite scored not-vulnerable on the two storage buckets. Those 6 are not evidence that upload validation is enforced: the stack's storage policies refused the harness's test uploads with 403, and the suite counts a refusal as a pass, which is a defect in the probe."
-    }
+    },
+    "sharedPlaces": [
+      {
+        "shown": "M1|semgrep:harvey-sql-injection-template",
+        "withheld": "M1|label:sql-injection",
+        "reason": "The withholding is about the kind's representative, the exec_sql route, which the app does not back. Another instance of that label sits at pages/api/search.ts:9, where the shown finding says the same thing as the label: a pg query built from the request's q parameter, which the app runs. [MEASURED: pages/api/search.ts]"
+      },
+      {
+        "shown": "M1|tax:Tenant GUC set with SET rather than SET LOCAL, leaking across a pooled connection",
+        "withheld": "M1|label:sql-injection",
+        "reason": "The two are different defects on one line of lib/db/tenant-context.ts: the shown row is a session setting that is not transaction-local, and the withheld label's instance there is a query built by string concatenation. Only the label's exec_sql representative is withheld. [MEASURED: lib/db/tenant-context.ts]"
+      }
+    ]
   }
 }
