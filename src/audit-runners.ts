@@ -10,7 +10,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
 import { DIRECTORY_ENTRY_LIMIT, readFileInside, readNamesBounded, statSafe } from "./fs-walk.js";
 import { fileURLToPath } from "node:url";
 import type { AuditModule } from "./audit-coverage.js";
@@ -1303,20 +1303,33 @@ function briefProvenanceFinding(targetDir: string): Finding[] {
 // every surface and none was left unprobed. The receipt is trusted only from a folder outside the audited tree: a client
 // that can write the artifacts folder could write a receipt too. A pass with no valid receipt keeps the legacy wording.
 const M2_LEGACY_REASON = "This legacy pass does not enumerate assessed workspaces and surfaces. PostgREST or database results do not establish application-route isolation or complete tenant-boundary coverage [MEASURED from the pass schema; falsifier: retain separately bound PostgREST, application-route and tenant-isolation scope receipts].";
-const M2_RECONSTRUCTION_NOTE = "M2 exercised a Harvey-owned local reconstruction of the target (its committed migrations replayed into a local stack, with synthetic two-tenant data), not the deployed system; M2-SCOPE-RECONSTRUCTION lists what production configuration this does not observe.";
+const M2_RECONSTRUCTION_NOTE = "M2 exercised a Harvey-owned local reconstruction of the target (its committed migrations replayed into a local stack, with synthetic two-tenant data), not the deployed system; M2-SCOPE-RECONSTRUCTION lists what production configuration this does not observe. It ran one instance of the application, so rate-limit behaviour across several instances was not tested.";
 
-function artifactsInsideTarget(ctx: RunContext): boolean {
+// Held against the audited tree root the runner was given (the checkout root, else the target) and the target itself, on real
+// paths on both sides: an alias of the same folder, a symlinked target and a checkout root above a member target all land inside.
+// A path that does not resolve is treated as inside, and `..` outside only as a whole segment (a folder named `..art` is inside).
+function passInsideAuditedTree(ctx: RunContext): boolean {
   if (!ctx.artifactsDir) return false;
-  const rel = relative(resolve(ctx.targetDir), resolve(ctx.artifactsDir));
-  return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
+  const inside = (root: string, path: string): boolean => {
+    try {
+      const rel = relative(realpathSync.native(root), realpathSync.native(path));
+      return !(rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel));
+    } catch {
+      return true;
+    }
+  };
+  const roots = [ctx.checkoutRoot ?? ctx.targetDir, ctx.targetDir];
+  const paths = [ctx.artifactsDir, join(ctx.artifactsDir, "M2.pass.json")];
+  return roots.some((root) => paths.some((path) => inside(root, path)));
 }
 
 function m2ExaminedFromPass(ctx: RunContext, artifact: PassArtifact, ran: { detail: string; findings?: Finding[] }): ProbeResult {
   const base = { kind: "examined" as const, detail: ran.detail, findings: ran.findings ?? [] };
-  const receipt = artifactsInsideTarget(ctx) ? undefined : readM2ScopeReceipt(artifact.m2Scope);
+  const inTree = artifact.m2Scope !== undefined && passInsideAuditedTree(ctx);
+  const receipt = inTree ? undefined : readM2ScopeReceipt(artifact.m2Scope);
   if (!receipt) {
-    const reason = artifactsInsideTarget(ctx)
-      ? "The recorded dynamic pass sits inside the audited tree, so what it says about its own scope is not accepted: a pass is read only from a folder outside the code under audit. Record it again with `--out` set outside the target."
+    const reason = inTree
+      ? "The recorded dynamic pass sits inside the audited tree, or its place could not be resolved, so what it says about its own scope is not accepted: a pass is read only from a folder outside the code under audit. Record it again with `--out` set outside the target."
       : artifact.m2Scope !== undefined
         ? "The recorded dynamic pass carries a scope receipt that is not in the shape Harvey writes, so it is not accepted as evidence of which surfaces were exercised."
         : M2_LEGACY_REASON;
