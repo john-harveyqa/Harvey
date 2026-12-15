@@ -38,10 +38,10 @@ export const sampleMeta = {
 
 export const sampleSource = {
   "target": "targets/sample-app",
-  "revision": "content:4de1d55e3475db150cf431fd78e071ef669361497db318e2b8a3a50e4e4a6655",
+  "revision": "content:3bfac8ef66a0ce9995df87f066bfa1eba92c5f94e98bd0fd03c83f1198a41310",
   "command": "tools/harvey-tsx src/cli/run-audit.ts <audited copy of targets/sample-app> --connected --dynamic --llm --artifacts-dir <artifacts> --findings-out <engagement.json>",
   "rule": "one finding per kind: a location that is a place of the app, then the most severe, then the location, then the id (code-unit order)",
-  "findingsInRun": 1226,
+  "findingsInRun": 1225,
   "noticesInRun": 69,
   "kindsInRun": 377,
   "findingsShown": 368,
@@ -625,7 +625,7 @@ export const sampleModules: SampleModule[] = [
         "title": "NoSQL injection via $regex from the query string",
         "severity": "Medium",
         "location": "pages/api/nosql-find.js:8",
-        "evidence": "req.query.name goes straight into $regex of findOne on users (line 8) with no auth, type coercion or escaping, so a GET with name=^admin$ returns the admin user's full document (line 9). Bracket syntax such as name[$ne]=x does not inject an operator on this path: a Next pages route leaves it as a flat key, so only the regex is caller-controlled here; the POST path on line 7 is reported separately.",
+        "evidence": "req.query.name goes straight into the $regex of findOne on users with no auth, type coercion or escaping, so a GET with name=^admin$ returns the admin user's full document. Bracket syntax such as name[$ne]=x does not inject an operator on this path: a Next pages route leaves it as a flat key, so only the regex is caller-controlled. Wording adjusted for this sample.",
         "impact": "An unauthenticated caller reads any user's document, role and apiKey included, by naming it with a regex.",
         "fix": "Require auth, coerce to string and escape or exact-match, and project only safe fields.",
         "review": "Scanner output, not independently reviewed"
@@ -1435,7 +1435,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-jsx-prop-allowlist-admits-type: An attacker-controlled object is filtered through an allow-list that names \"type\" and then spread onto a native <input>: a mass assignment of the caller's props onto the…",
         "severity": "Medium",
         "location": "components/profile/InlineTypeField.tsx:12",
-        "evidence": "An attacker-controlled object is filtered through an allow-list that names \"type\" and then spread onto a native <input>: a mass assignment of the caller's props onto the element, so the caller still chooses the input's type. A type=\"image\" input accepts src and formAction, so this widens what the caller can make the element do even though the allow-list is otherwise sound. Drop \"type\" from the allow-list, or constrain it in a form this check recognises: set type=\"...\" as an attribute after the spread, or return early when the value is not in a fixed list. The check's full rule text lists every accepted form and its bounds; it is shortened here.",
+        "evidence": "An attacker-controlled object is filtered through an allow-list that names \"type\" and then spread onto a native <input>: a mass assignment of the caller's props onto the element, so the caller still chooses the input's type. A type=\"image\" input accepts src and formAction, so this widens what the caller can make the element do even though the allow-list is otherwise sound. Drop \"type\" from the allow-list, or constrain it in a form this check recognises: set type=\"...\" as an attribute after the spread, or return early when the value is not in a fixed list. The check's full rule text lists every accepted form and its bounds; it is shortened here. Wording adjusted for this sample.",
         "impact": "An attacker-controlled object is filtered through an allow-list that names \"type\" and then spread onto a native <input>: a mass assignment of the caller's props onto the element, so the caller still chooses the input's type. A type=\"image\" input accepts src and formAction, so this widens what the caller can make the element do even though the allow-list is otherwise sound. Drop \"type\" from the allow-list, or constrain it in a form this check recognises: set type=\"...\" as an attribute after the spread, or return early when the value is not in a fixed list. The check's full rule text lists every accepted form and its bounds; it is shortened here.",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1672,12 +1672,12 @@ export const sampleModules: SampleModule[] = [
       },
       {
         "id": "SEM-116",
-        "title": "harvey-nosql-injection: the POST body's name reaches the user lookup as a filter value — NoSQL injection (operator object).",
+        "title": "harvey-nosql-injection: the request's name is used as the $regex pattern of a user lookup — NoSQL injection.",
         "severity": "High",
-        "location": "pages/api/nosql-find.js:7",
-        "evidence": "The POST handler passes req.body.name, a value the caller controls, as the filter value of findOne on users (line 7), so a body of {\"name\": {\"$ne\": \"alice\"}} reaches the document store as an operator and returns a user that the name would not select. tests/nosql-find.test.ts drives the route with that body. This check reports the request value reaching the query; no cast, escape or authentication stands in the way here.",
-        "impact": "An unauthenticated caller reads user documents, role and apiKey included, that an exact name would not return.",
-        "fix": "Cast the body's name to a string before it is used in the query, and require authentication on the route.",
+        "location": "pages/api/nosql-find.js:8",
+        "evidence": "pages/api/nosql-find.js uses the query string's name, unescaped, as the $regex pattern of findOne on users, with no authentication, type coercion or escaping. A GET with name=^admin$ returns the admin user's full document, and a pattern such as .* matches any user. tests/nosql-find.test.ts drives the route with that query. This check reports the request value reaching the query operator; nothing in the route stands between them. Wording adjusted for this sample.",
+        "impact": "An unauthenticated caller reads user documents, role and apiKey included, by naming one with a regex, and can probe the users' names by prefix.",
+        "fix": "Match the name exactly after casting it to a string, or escape the pattern; project only safe fields; and require authentication on the route.",
         "review": "Listed in the sample app's answer key"
       },
       {
@@ -2115,7 +2115,7 @@ export const sampleModules: SampleModule[] = [
         "title": "harvey-xxe: the request body's DOCTYPE entities, SYSTEM ones included, are resolved from the server's disk — XXE (local file read).",
         "severity": "High",
         "location": "pages/api/xml.js:6",
-        "evidence": "pages/api/xml.js passes the request body through resolveEntities (lib/xml/dom-parser.js) with noent: true: an entity declared as <!ENTITY e SYSTEM \"file:///path\"> is replaced by that file's contents before xml2js parses the document and the route returns it. Only local files are read; the resolver makes no network request, so this is a file read and not SSRF. tests/xml-entities.test.ts drives the route and returns the file's contents.",
+        "evidence": "pages/api/xml.js passes the request body through resolveEntities (lib/xml/dom-parser.js) with noent: true: an entity declared as <!ENTITY e SYSTEM \"file:///path\"> is replaced by that file's contents before xml2js parses the document and the route returns it. Only local files are read; the resolver makes no network request, so this is a file read and not SSRF. tests/xml-entities.test.ts drives the route and returns the file's contents. Wording adjusted for this sample.",
         "impact": "An unauthenticated caller reads any file the server process can read, in the route's JSON response.",
         "fix": "Do not expand DOCTYPE entities from a request body: drop resolveEntities and noent from the parse.",
         "review": "Listed in the sample app's answer key"
@@ -2125,7 +2125,7 @@ export const sampleModules: SampleModule[] = [
         "title": "harvey-xxe-parse: request-controlled XML is parsed by a server-side DOMParser that resolves SYSTEM entities from the server's disk — XXE (local file read).",
         "severity": "High",
         "location": "pages/api/xxe-parse.js:8",
-        "evidence": "pages/api/xxe-parse.js parses req.body.xml with the DOMParser of lib/xml/dom-parser.js, which expands the entities a DOCTYPE declares and reads the file a SYSTEM entity names; the route returns the parsed text. tests/xml-entities.test.ts drives the route and returns the file's contents. Only local files are read; no network request is made.",
+        "evidence": "pages/api/xxe-parse.js parses req.body.xml with the DOMParser of lib/xml/dom-parser.js, which expands the entities a DOCTYPE declares and reads the file a SYSTEM entity names; the route returns the parsed text. tests/xml-entities.test.ts drives the route and returns the file's contents. Only local files are read; no network request is made. Wording adjusted for this sample.",
         "impact": "An unauthenticated caller reads any file the server process can read, in the text the route returns.",
         "fix": "Parse request XML with a parser that does not expand DOCTYPE entities, and validate the input.",
         "review": "Listed in the sample app's answer key"
@@ -2967,7 +2967,7 @@ export const sampleModules: SampleModule[] = [
       "Coverage notice M2-SHARE-SCOPE: Public share-link access path: what the dynamic probe covered. NOT ASSESSED: no share surface with a token/link + revocation column was resolved from the applied schema, so the public share-link access path was not probed here.",
       "Coverage notice M2-STORAGE-SCOPE: Supabase Storage object authorization: what the dynamic probe covered. Probed 2 storage bucket(s) for public exposure and non-owner object listing.",
       "Coverage notice M2-TOKEN-SCOPE: Service-account / API-token access path: what the dynamic probe covered. NOT ASSESSED: no API-token / service-account table with an identifiable credential column was resolved from the applied schema, so this access path was not probed here.",
-      "Coverage notice M2-UPLOAD-COVERAGE: The file-upload suite drove 5 upload targets on the local stack and gave 20 probe results: none proven, 14 not assessed (three app upload routes gave no answer within 30 seconds, and no size limit or served-URL template was seeded), and 6 that the suite scored not-vulnerable on the two storage buckets. Those 6 are not evidence that upload validation is enforced: the stack's storage policies refused the harness's test uploads with 403, and the suite counts a refusal as a pass, which is a defect in the probe.",
+      "Coverage notice M2-UPLOAD-COVERAGE: The file-upload suite drove 5 upload targets on the local stack and gave 20 probe results: none proven, 14 not assessed (three app upload routes gave no answer within 30 seconds, and no size limit or served-URL template was seeded), and 6 that the suite scored not-vulnerable on the two storage buckets. Those 6 are not evidence that upload validation is enforced: the stack's storage policies refused the harness's test uploads with 403, and the suite counts a refusal as a pass, which is a defect in the probe. Wording adjusted for this sample.",
       "Coverage notice M2-WEBHOOK-REPLAY-COVERAGE: webhook-replay (webhook-replay.ts, an internal tracker entry): coverage and per-probe verdict. Drove the webhook-replay (webhook-replay.ts, an internal tracker entry) suite against http://127.0.0.1:<port> (0 reviewed webhook contract(s) + 1 discovered route-only receiver(s); route-only candidates remain NotAssessed until a reviewed webhook contract (signature, payload, once-only/bounded semantics, durable…"
     ],
     "findings": [
@@ -3113,7 +3113,7 @@ export const sampleModules: SampleModule[] = [
     "name": "Duplication",
     "status": "ran",
     "statusLabel": "Ran",
-    "ran": "pnpm quality-scan <target> [examined 5023 source lines compared by jscpd]",
+    "ran": "pnpm quality-scan <target> [examined 5016 source lines compared by jscpd]",
     "reason": "",
     "notes": [
       "Coverage notice M4-97: M4 diverged-clone (near-miss) pass covered only the security-relevant file subset. The diverged-clone comparison ran over 27 security/tenant-relevant file(s) of 231 eligible source file(s) in this scope."
@@ -3600,7 +3600,7 @@ export const sampleModules: SampleModule[] = [
     "name": "Test quality",
     "status": "ran",
     "statusLabel": "Ran",
-    "ran": "pnpm mutation-scan <target> + A recorded mutation pass (2026-12-15T13:00:54.944Z) contributed 70 finding(s) to this row; it covers one tier of this module, so it is not by itself evidence the module ran in full [examined 250 source files (test-intent tier, tests included) (mutation tier measured 2105 mutants)]",
+    "ran": "pnpm mutation-scan <target> + A recorded mutation pass (2026-12-15T13:00:54.944Z) contributed 70 finding(s) to this row; it covers one tier of this module, so it is not by itself evidence the module ran in full [examined 250 source files (test-intent tier, tests included) (mutation tier measured 2094 mutants)]",
     "reason": "",
     "findings": [
       {

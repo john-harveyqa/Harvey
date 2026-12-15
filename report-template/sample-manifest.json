@@ -71,14 +71,14 @@
         "impact": "An attacker-controlled object is filtered through an allow-list that names \"type\" and then spread onto a native <input>: a mass assignment of the caller's props onto the element, so the caller still chooses the input's type. A type=\"image\" input accepts src and formAction, so this widens what the caller can make the element do even though the allow-list is otherwise sound. Drop \"type\" from the allow-list, or constrain it in a form this check recognises: set type=\"...\" as an attribute after the spread, or return early when the value is not in a fixed list. The check's full rule text lists every accepted form and its bounds; it is shortened here."
       },
       "M1|semgrep:harvey-nosql-injection": {
-        "title": "harvey-nosql-injection: the POST body's name reaches the user lookup as a filter value — NoSQL injection (operator object).",
-        "evidence": "The POST handler passes req.body.name, a value the caller controls, as the filter value of findOne on users (line 7), so a body of {\"name\": {\"$ne\": \"alice\"}} reaches the document store as an operator and returns a user that the name would not select. tests/nosql-find.test.ts drives the route with that body. This check reports the request value reaching the query; no cast, escape or authentication stands in the way here.",
-        "impact": "An unauthenticated caller reads user documents, role and apiKey included, that an exact name would not return.",
-        "fix": "Cast the body's name to a string before it is used in the query, and require authentication on the route."
+        "title": "harvey-nosql-injection: the request's name is used as the $regex pattern of a user lookup — NoSQL injection.",
+        "evidence": "pages/api/nosql-find.js uses the query string's name, unescaped, as the $regex pattern of findOne on users, with no authentication, type coercion or escaping. A GET with name=^admin$ returns the admin user's full document, and a pattern such as .* matches any user. tests/nosql-find.test.ts drives the route with that query. This check reports the request value reaching the query operator; nothing in the route stands between them.",
+        "impact": "An unauthenticated caller reads user documents, role and apiKey included, by naming one with a regex, and can probe the users' names by prefix.",
+        "fix": "Match the name exactly after casting it to a string, or escape the pattern; project only safe fields; and require authentication on the route."
       },
       "M1|label:nosql-injection": {
         "title": "NoSQL injection via $regex from the query string",
-        "evidence": "req.query.name goes straight into $regex of findOne on users (line 8) with no auth, type coercion or escaping, so a GET with name=^admin$ returns the admin user's full document (line 9). Bracket syntax such as name[$ne]=x does not inject an operator on this path: a Next pages route leaves it as a flat key, so only the regex is caller-controlled here; the POST path on line 7 is reported separately.",
+        "evidence": "req.query.name goes straight into the $regex of findOne on users with no auth, type coercion or escaping, so a GET with name=^admin$ returns the admin user's full document. Bracket syntax such as name[$ne]=x does not inject an operator on this path: a Next pages route leaves it as a flat key, so only the regex is caller-controlled.",
         "impact": "An unauthenticated caller reads any user's document, role and apiKey included, by naming it with a regex."
       },
       "M1|semgrep:harvey-xxe": {

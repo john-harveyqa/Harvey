@@ -3,7 +3,7 @@
     "client": "Tideboard sample app (sample)",
     "subtitle": "Synthetic multi-tenant Next.js / Supabase work tracker written by Harvey, with defects planted on purpose",
     "date": "2026-12-15",
-    "commit": "targets/sample-app at content:4de1d55e3475",
+    "commit": "targets/sample-app at content:3bfac8ef66a0",
     "auditor": "Harvey (harvey-qa.com)",
     "confidential": false,
     "overallHealth": 2,
@@ -11,7 +11,7 @@
     "authModel": "Supabase Auth with row-level security keyed on a tenant_id column. Several policies, routes and server actions are broken on purpose.",
     "headline": "This is a synthetic app Harvey wrote to test itself, so it fails on purpose. A full-tier run, with a live database, a running copy of the app, AI code reviews and a mutation run, found planted defects in all ten modules. The report shows one finding of each kind the run produced, and every module that could not fully run says why.",
     "scope": "targets/sample-app in the Harvey repository: Tideboard, a synthetic Next.js 14 / Supabase work tracker Harvey wrote to test its own scanners, with defects planted on purpose. It was audited as a copy with a generated git history. No client code.",
-    "methodology": "A full-tier Harvey audit: the mechanical and static tier of every module; a local Supabase stack that Harvey stood up from the app's own migrations, for the connected database review, the live row-level-security review and a two-tenant pen-test of a running copy of the app; an installed copy of the app for dead-code analysis and a mutation run over the app's source files; and AI reviewers reading the code for the simplification review (two independent reviewers) and the security review and its verification. The database-advisor tier ran on a recorded sample input, not on a hosted Supabase project: the sample app has no hosted project, so the advisor rows (unindexed foreign keys and row-level-security policies that re-evaluate auth functions for each row) were written to match the app's own migrations and then turned into findings by Harvey's own advisor code. The security review's verification used one vote per candidate where Harvey's default is three. The git-history scan reports only credentials it can verify with their provider, so the synthetic credential planted in the app's history is not reported. Source run: tools/harvey-tsx src/cli/run-audit.ts <audited copy of targets/sample-app> --connected --dynamic --llm --artifacts-dir <artifacts> --findings-out <engagement.json>, on 2026-12-15, against targets/sample-app at content:4de1d55e3475db150cf431fd78e071ef669361497db318e2b8a3a50e4e4a6655. That run delivered 1226 findings: 69 are coverage or scope notices, each listed under its module in Module coverage, and 1157 are instances of 377 kinds. This sample shows 368 of them, one per kind (one finding per kind: a location that is a place of the app, then the most severe, then the location, then the id (code-unit order)); the other instances of each kind are counted in report-template/sample-capture.json and not listed, and 9 kind(s) are withheld, each listed with its place and reason under its module in Module coverage. Module statuses are the run's own.",
+    "methodology": "A full-tier Harvey audit: the mechanical and static tier of every module; a local Supabase stack that Harvey stood up from the app's own migrations, for the connected database review, the live row-level-security review and a two-tenant pen-test of a running copy of the app; an installed copy of the app for dead-code analysis and a mutation run over the app's source files; and AI reviewers reading the code for the simplification review (two independent reviewers) and the security review and its verification. The database-advisor tier ran on a recorded sample input, not on a hosted Supabase project: the sample app has no hosted project, so the advisor rows (unindexed foreign keys and row-level-security policies that re-evaluate auth functions for each row) were written to match the app's own migrations and then turned into findings by Harvey's own advisor code. The security review's verification used one vote per candidate where Harvey's default is three. The git-history scan reports only credentials it can verify with their provider, so the synthetic credential planted in the app's history is not reported. Source run: tools/harvey-tsx src/cli/run-audit.ts <audited copy of targets/sample-app> --connected --dynamic --llm --artifacts-dir <artifacts> --findings-out <engagement.json>, on 2026-12-15, against targets/sample-app at content:3bfac8ef66a0ce9995df87f066bfa1eba92c5f94e98bd0fd03c83f1198a41310. That run delivered 1225 findings: 69 are coverage or scope notices, each listed under its module in Module coverage, and 1156 are instances of 377 kinds. This sample shows 368 of them, one per kind (one finding per kind: a location that is a place of the app, then the most severe, then the location, then the id (code-unit order)); the other instances of each kind are counted in report-template/sample-capture.json and not listed, and 9 kind(s) are withheld, each listed with its place and reason under its module in Module coverage. Module statuses are the run's own. 6 row(s) of this sample (5 finding(s) and 1 coverage notice(s)) carry adjusted wording, each marked \"Wording adjusted for this sample.\": the rule's general description named vectors this app does not have, or the run's own wording claimed more than it established, so the text states only what the app does. Every other row is the pipeline's own text.",
     "outOfScope": "The configuration of any deployed system, a hosted Supabase project, and load testing, which needs an engagement contract that authorizes it. The Core Web Vitals (Lighthouse) and capacity tiers did not run; each is explained under Module coverage."
   },
   "findings": [
@@ -1543,7 +1543,7 @@
       "taxonomy": "nosql-injection",
       "location": "pages/api/nosql-find.js:8",
       "status": "Open",
-      "evidence": "req.query.name goes straight into $regex of findOne on users (line 8) with no auth, type coercion or escaping, so a GET with name=^admin$ returns the admin user's full document (line 9). Bracket syntax such as name[$ne]=x does not inject an operator on this path: a Next pages route leaves it as a flat key, so only the regex is caller-controlled here; the POST path on line 7 is reported separately.",
+      "evidence": "req.query.name goes straight into the $regex of findOne on users with no auth, type coercion or escaping, so a GET with name=^admin$ returns the admin user's full document. Bracket syntax such as name[$ne]=x does not inject an operator on this path: a Next pages route leaves it as a flat key, so only the regex is caller-controlled. Wording adjusted for this sample.",
       "impact": "An unauthenticated caller reads any user's document, role and apiKey included, by naming it with a regex.",
       "fix": "Require auth, coerce to string and escape or exact-match, and project only safe fields.",
       "value": 3,
@@ -5034,7 +5034,7 @@
       "taxonomy": "src.scan.rules.semgrep.harvey-jsx-prop-allowlist-admits-type",
       "location": "components/profile/InlineTypeField.tsx:12",
       "status": "Open",
-      "evidence": "An attacker-controlled object is filtered through an allow-list that names \"type\" and then spread onto a native <input>: a mass assignment of the caller's props onto the element, so the caller still chooses the input's type. A type=\"image\" input accepts src and formAction, so this widens what the caller can make the element do even though the allow-list is otherwise sound. Drop \"type\" from the allow-list, or constrain it in a form this check recognises: set type=\"...\" as an attribute after the spread, or return early when the value is not in a fixed list. The check's full rule text lists every accepted form and its bounds; it is shortened here.",
+      "evidence": "An attacker-controlled object is filtered through an allow-list that names \"type\" and then spread onto a native <input>: a mass assignment of the caller's props onto the element, so the caller still chooses the input's type. A type=\"image\" input accepts src and formAction, so this widens what the caller can make the element do even though the allow-list is otherwise sound. Drop \"type\" from the allow-list, or constrain it in a form this check recognises: set type=\"...\" as an attribute after the spread, or return early when the value is not in a fixed list. The check's full rule text lists every accepted form and its bounds; it is shortened here. Wording adjusted for this sample.",
       "impact": "An attacker-controlled object is filtered through an allow-list that names \"type\" and then spread onto a native <input>: a mass assignment of the caller's props onto the element, so the caller still chooses the input's type. A type=\"image\" input accepts src and formAction, so this widens what the caller can make the element do even though the allow-list is otherwise sound. Drop \"type\" from the allow-list, or constrain it in a form this check recognises: set type=\"...\" as an attribute after the spread, or return early when the value is not in a fixed list. The check's full rule text lists every accepted form and its bounds; it is shortened here.",
       "fix": "Review the matched code path against the rule's remediation guidance.",
       "value": 3,
@@ -6282,16 +6282,16 @@
     },
     {
       "id": "SEM-116",
-      "title": "harvey-nosql-injection: the POST body's name reaches the user lookup as a filter value — NoSQL injection (operator object).",
+      "title": "harvey-nosql-injection: the request's name is used as the $regex pattern of a user lookup — NoSQL injection.",
       "severity": "High",
       "confidence": "Review",
       "category": "Next.js/web footgun",
       "taxonomy": "src.scan.rules.semgrep.harvey-nosql-injection",
-      "location": "pages/api/nosql-find.js:7",
+      "location": "pages/api/nosql-find.js:8",
       "status": "Open",
-      "evidence": "The POST handler passes req.body.name, a value the caller controls, as the filter value of findOne on users (line 7), so a body of {\"name\": {\"$ne\": \"alice\"}} reaches the document store as an operator and returns a user that the name would not select. tests/nosql-find.test.ts drives the route with that body. This check reports the request value reaching the query; no cast, escape or authentication stands in the way here.",
-      "impact": "An unauthenticated caller reads user documents, role and apiKey included, that an exact name would not return.",
-      "fix": "Cast the body's name to a string before it is used in the query, and require authentication on the route.",
+      "evidence": "pages/api/nosql-find.js uses the query string's name, unescaped, as the $regex pattern of findOne on users, with no authentication, type coercion or escaping. A GET with name=^admin$ returns the admin user's full document, and a pattern such as .* matches any user. tests/nosql-find.test.ts drives the route with that query. This check reports the request value reaching the query operator; nothing in the route stands between them. Wording adjusted for this sample.",
+      "impact": "An unauthenticated caller reads user documents, role and apiKey included, by naming one with a regex, and can probe the users' names by prefix.",
+      "fix": "Match the name exactly after casting it to a string, or escape the pattern; project only safe fields; and require authentication on the route.",
       "value": 4,
       "ease": 3,
       "safety": 4,
@@ -6306,21 +6306,21 @@
       "taintTrace": {
         "source": {
           "line": 7,
-          "text": "const user = await db.collection(\"users\").findOne({ name: { $regex: req.query.name } });"
+          "text": "const data = req.query.name;"
         },
         "intermediates": [],
         "sink": {
-          "line": 7,
-          "text": "const user = await db.collection(\"users\").findOne({ name: { $regex: req.query.name } });"
+          "line": 8,
+          "text": "const user = await db.collection(\"users\").findOne({ name: { $regex: data } });"
         }
       },
       "sourceSnippet": {
-        "startLine": 5,
-        "highlight": 7,
+        "startLine": 6,
+        "highlight": 8,
         "lines": [
           "export default async function handler(req, res) {",
-          "  if (req.method === \"POST\") return res.status(200).json(await db.collection(\"users\").findOne({ name: req.body.name }));",
-          "  const user = await db.collection(\"users\").findOne({ name: { $regex: req.query.name } });",
+          "  const data = req.query.name;",
+          "  const user = await db.collection(\"users\").findOne({ name: { $regex: data } });",
           "  res.status(200).json(user);",
           "}"
         ]
@@ -8577,7 +8577,7 @@
       "taxonomy": "src.scan.rules.semgrep.harvey-xxe",
       "location": "pages/api/xml.js:6",
       "status": "Open",
-      "evidence": "pages/api/xml.js passes the request body through resolveEntities (lib/xml/dom-parser.js) with noent: true: an entity declared as <!ENTITY e SYSTEM \"file:///path\"> is replaced by that file's contents before xml2js parses the document and the route returns it. Only local files are read; the resolver makes no network request, so this is a file read and not SSRF. tests/xml-entities.test.ts drives the route and returns the file's contents.",
+      "evidence": "pages/api/xml.js passes the request body through resolveEntities (lib/xml/dom-parser.js) with noent: true: an entity declared as <!ENTITY e SYSTEM \"file:///path\"> is replaced by that file's contents before xml2js parses the document and the route returns it. Only local files are read; the resolver makes no network request, so this is a file read and not SSRF. tests/xml-entities.test.ts drives the route and returns the file's contents. Wording adjusted for this sample.",
       "impact": "An unauthenticated caller reads any file the server process can read, in the route's JSON response.",
       "fix": "Do not expand DOCTYPE entities from a request body: drop resolveEntities and noent from the parse.",
       "value": 4,
@@ -8626,7 +8626,7 @@
       "taxonomy": "src.scan.rules.semgrep.harvey-xxe-parse",
       "location": "pages/api/xxe-parse.js:8",
       "status": "Open",
-      "evidence": "pages/api/xxe-parse.js parses req.body.xml with the DOMParser of lib/xml/dom-parser.js, which expands the entities a DOCTYPE declares and reads the file a SYSTEM entity names; the route returns the parsed text. tests/xml-entities.test.ts drives the route and returns the file's contents. Only local files are read; no network request is made.",
+      "evidence": "pages/api/xxe-parse.js parses req.body.xml with the DOMParser of lib/xml/dom-parser.js, which expands the entities a DOCTYPE declares and reads the file a SYSTEM entity names; the route returns the parsed text. tests/xml-entities.test.ts drives the route and returns the file's contents. Only local files are read; no network request is made. Wording adjusted for this sample.",
       "impact": "An unauthenticated caller reads any file the server process can read, in the text the route returns.",
       "fix": "Parse request XML with a parser that does not expand DOCTYPE entities, and validate the input.",
       "value": 4,
@@ -20688,7 +20688,7 @@
         "Coverage notice M2-SHARE-SCOPE: Public share-link access path: what the dynamic probe covered. NOT ASSESSED: no share surface with a token/link + revocation column was resolved from the applied schema, so the public share-link access path was not probed here.",
         "Coverage notice M2-STORAGE-SCOPE: Supabase Storage object authorization: what the dynamic probe covered. Probed 2 storage bucket(s) for public exposure and non-owner object listing.",
         "Coverage notice M2-TOKEN-SCOPE: Service-account / API-token access path: what the dynamic probe covered. NOT ASSESSED: no API-token / service-account table with an identifiable credential column was resolved from the applied schema, so this access path was not probed here.",
-        "Coverage notice M2-UPLOAD-COVERAGE: The file-upload suite drove 5 upload targets on the local stack and gave 20 probe results: none proven, 14 not assessed (three app upload routes gave no answer within 30 seconds, and no size limit or served-URL template was seeded), and 6 that the suite scored not-vulnerable on the two storage buckets. Those 6 are not evidence that upload validation is enforced: the stack's storage policies refused the harness's test uploads with 403, and the suite counts a refusal as a pass, which is a defect in the probe.",
+        "Coverage notice M2-UPLOAD-COVERAGE: The file-upload suite drove 5 upload targets on the local stack and gave 20 probe results: none proven, 14 not assessed (three app upload routes gave no answer within 30 seconds, and no size limit or served-URL template was seeded), and 6 that the suite scored not-vulnerable on the two storage buckets. Those 6 are not evidence that upload validation is enforced: the stack's storage policies refused the harness's test uploads with 403, and the suite counts a refusal as a pass, which is a defect in the probe. Wording adjusted for this sample.",
         "Coverage notice M2-WEBHOOK-REPLAY-COVERAGE: webhook-replay (webhook-replay.ts, an internal tracker entry): coverage and per-probe verdict. Drove the webhook-replay (webhook-replay.ts, an internal tracker entry) suite against http://127.0.0.1:<port> (0 reviewed webhook contract(s) + 1 discovered route-only receiver(s); route-only candidates remain NotAssessed until a reviewed webhook contract (signature, payload, once-only/bounded semantics, durable…"
       ]
     },
@@ -20707,7 +20707,7 @@
       "module": "M4",
       "name": "Duplication",
       "status": "ran",
-      "detail": "pnpm quality-scan <target> [examined 5023 source lines compared by jscpd]",
+      "detail": "pnpm quality-scan <target> [examined 5016 source lines compared by jscpd]",
       "notes": [
         "Coverage notice M4-97: M4 diverged-clone (near-miss) pass covered only the security-relevant file subset. The diverged-clone comparison ran over 27 security/tenant-relevant file(s) of 231 eligible source file(s) in this scope."
       ]
@@ -20739,7 +20739,7 @@
       "module": "M8",
       "name": "Test quality",
       "status": "ran",
-      "detail": "pnpm mutation-scan <target> + A recorded mutation pass (2026-12-15T13:00:54.944Z) contributed 70 finding(s) to this row; it covers one tier of this module, so it is not by itself evidence the module ran in full [examined 250 source files (test-intent tier, tests included) (mutation tier measured 2105 mutants)]"
+      "detail": "pnpm mutation-scan <target> + A recorded mutation pass (2026-12-15T13:00:54.944Z) contributed 70 finding(s) to this row; it covers one tier of this module, so it is not by itself evidence the module ran in full [examined 250 source files (test-intent tier, tests included) (mutation tier measured 2094 mutants)]"
     },
     {
       "module": "M9",
@@ -20769,10 +20769,10 @@
     "state": "graded",
     "inputs": {
       "inventorySha256": "2a22b2dffabc2f05b8b176653298009aa78677a8c9597dc913d194e5de79a605",
-      "runSha256": "09f4ff89b77f03a870d2a81611e6931459db426b6bd2edc8204a96a6a5d89bbd",
+      "runSha256": "b87871694e1a0d898e5968c6c474b54d0a43c32e7ae8a7c99d59de3b1f67f9e3",
       "run": {
-        "startedAt": "2026-12-15T20:34:56.715Z",
-        "endedAt": "2026-12-15T20:34:56.717Z"
+        "startedAt": "2026-12-15T21:22:45.616Z",
+        "endedAt": "2026-12-15T21:22:45.621Z"
       },
       "testIntent": {
         "state": "consumed",
