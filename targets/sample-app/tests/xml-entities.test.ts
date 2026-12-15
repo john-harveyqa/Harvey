@@ -1,12 +1,27 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { DOMParser } from "../lib/xml/dom-parser";
 
 describe("the XML route's parser", () => {
-  it("expands an entity the document declares, which is why the route is a planted XXE", () => {
+  it("expands an entity the document declares", () => {
     const xml = '<?xml version="1.0"?><!DOCTYPE r [<!ENTITY e "EXPANDED">]><r>&e;</r>';
     const doc = new DOMParser().parseFromString(xml);
     expect(doc.documentElement?.nodeName).toBe("r");
     expect(doc.documentElement?.textContent).toBe("EXPANDED");
+  });
+
+  it("resolves an entity declared SYSTEM by reading the file it names, which is why the route is a planted XXE", () => {
+    const dir = mkdtempSync(join(tmpdir(), "tideboard-xxe-"));
+    try {
+      const secret = join(dir, "secret.txt");
+      writeFileSync(secret, "FILE-BACKED-SECRET");
+      const xml = `<?xml version="1.0"?><!DOCTYPE r [<!ENTITY e SYSTEM "file://${secret}">]><r>&e;</r>`;
+      expect(new DOMParser().parseFromString(xml).documentElement?.textContent).toBe("FILE-BACKED-SECRET");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("parses a plain document", () => {
