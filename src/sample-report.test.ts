@@ -7,10 +7,11 @@ import { describe, expect, it } from "vitest";
 import { sampleCounts, sampleModules, sampleSource } from "../site/app/sample-report/sample-data.js";
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { findingFamilyKind, validateFindings, type Finding, type FindingsDocument } from "./findings.js";
+import { divergedScopeFinding } from "./diverged-clones.js";
 import { journeyCoverageNotAssessed } from "./journey-grade-schema.js";
 import { readEntriesSafe } from "./fs-walk.js";
 import {
-  captureSample, classifyRun, filesUnder, isNotice, migrationsCreating, pdfProblems, pdfReceipt, readPdfText, representative, ruledSeverity, sampleEvidence, sampleKeyEvidence, sampleOutputs, sampleProblems,
+  captureSample, classifyRun, filesUnder, isNotice, marksItselfScope, migrationsCreating, pdfProblems, pdfReceipt, readPdfText, representative, ruledSeverity, sampleEvidence, sampleKeyEvidence, sampleOutputs, sampleProblems,
   SAMPLE_FILES, SELECTION_RULE, TITLE_LIMIT, publicTitle, withoutTrackerReferences, type SampleCapture, type SampleManifest, type SamplePdfReceipt,
 } from "./sample-report.js";
 
@@ -51,17 +52,18 @@ const evidence = lazily(() => sampleEvidence(fileURLToPath(ROOT)));
 const problems = (m: SampleManifest = manifest, c: SampleCapture = capture, e = evidence) => sampleProblems(m, c, e);
 const firstRow = (predicate: (row: SampleCapture["rows"][number]) => boolean) => capture.rows.findIndex(predicate);
 
-// The committed sample withholds nothing (the run's one withheld candidate, the XML route, is now a true finding), so
-// the withheld machinery is exercised on a copy that holds one kind back, in the manifest and the ledger together.
+// The withheld machinery is exercised on a copy that holds one more kind back than the committed sample does, in the
+// manifest and the ledger together.
 const HELD_REASON = "Held back for a test.";
 function withHeld(): { manifest: SampleManifest; capture: SampleCapture; kind: string } {
   const m = clone(manifest);
   const c = clone(capture);
   const row = c.rows.splice(5, 1)[0]!;
+  expect(m.selection.withheld.map((w) => w.kind), "the kind held for the test is not one the sample already withholds").not.toContain(row.kind);
   const entry = c.kinds.find((k) => k.kind === row.kind)!;
   delete entry.shown;
   entry.withheld = HELD_REASON;
-  m.selection.withheld = [{ kind: row.kind, reason: HELD_REASON }];
+  m.selection.withheld = [...m.selection.withheld, { kind: row.kind, reason: HELD_REASON }];
   return { manifest: m, capture: c, kind: row.kind };
 }
 
@@ -120,7 +122,7 @@ describe("the sample report is generated, not written", () => {
     expect(capture.rows).toHaveLength(capture.kinds.length - withheld.length);
     expect(capture.notices.length + capture.kinds.reduce((sum, k) => sum + k.instances, 0), "notices and kind instances are the run's findings").toBe(capture.engagement.findings);
     // The kinds the manifest withholds are in the ledger with the reason a reader is told, and no row of the report is one of them.
-    expect(withheld.map((k) => [k.kind, k.withheld])).toEqual(manifest.selection.withheld.map((w) => [w.kind, w.reason]));
+    expect(withheld.map((k) => [k.kind, k.withheld]).sort()).toEqual(manifest.selection.withheld.map((w) => [w.kind, w.reason]).sort());
     for (const k of withheld) expect(document.findings.map((f) => f.id)).not.toContain(capture.kinds.find((c) => c.kind === k.kind)!.shown);
     expect(capture.kinds.filter((k) => k.instances > 1).length, "some kinds have instances the sample does not list").toBeGreaterThan(0);
     expect(document.meta.methodology).toContain(`${capture.engagement.findings} findings`);
@@ -460,6 +462,53 @@ describe("capture picks one finding per kind by a rule that does not depend on t
     expect(problems(silent)).toEqual(expect.arrayContaining([expect.stringContaining("names a recorded advisor input")]));
   });
 
+  it("lists a scope disclosure as a notice whatever taxonomy its producer registered it under, and shows every notice", () => {
+    // The real row the M4 near-miss pass writes, run through the classifier: the registry names an older taxonomy for its id.
+    expect(isNotice(divergedScopeFinding(27, 231), kinds)).toBe(true);
+    // Over the whole capture: a row that marks itself scope is a notice and no kind's shown row is one.
+    for (const row of capture.rows) expect(marksItselfScope(row.finding), `${row.finding.id} is shown as a kind`).toBe(false);
+    for (const row of capture.rows) expect(isNotice(row.finding, kinds), `${row.finding.id} is a disclosure shown as a kind`).toBe(false);
+    for (const notice of capture.notices) expect(document.coverage!.find((r) => r.module === notice.module)!.notes!.some((note) => note.startsWith(`Coverage notice ${notice.id}:`)), notice.id).toBe(true);
+    expect(capture.notices.some((n) => n.id === "M4-97")).toBe(true);
+    expect(capture.kinds.some((k) => k.shown === "M4-97")).toBe(false);
+    // M4-00 is a jscpd result with its two clone locations and a measured line count: a small real finding, not a disclosure.
+    const m400 = capture.kinds.find((k) => k.shown === "M4-00");
+    expect(capture.notices.some((n) => n.id === "M4-00")).toBe(false);
+    expect(m400 === undefined || capture.rows.find((r) => r.finding.id === "M4-00")!.finding.evidence.startsWith("jscpd found")).toBe(true);
+  });
+
+  it("shows only the XXE findings the app backs: both routes read the file a SYSTEM entity names, and each has a test", () => {
+    const parser = text("targets/sample-app/lib/xml/dom-parser.js");
+    expect(parser).toMatch(/readFileSync\(systemId/);
+    for (const route of ["pages/api/xml.js", "pages/api/xxe-parse.js"]) expect(text(`targets/sample-app/${route}`), route).toMatch(/lib\/xml\/dom-parser/);
+    expect(text("targets/sample-app/tests/xml-entities.test.ts")).toMatch(/pages\/api\/xml/);
+    expect(text("targets/sample-app/tests/xml-entities.test.ts")).toMatch(/SYSTEM/);
+    expect(capture.kinds.filter((k) => /harvey-xxe/.test(k.kind) && k.shown !== undefined).map((k) => k.kind).sort()).toEqual(["M1|semgrep:harvey-xxe", "M1|semgrep:harvey-xxe-parse"]);
+  });
+
+  it("withholds each injection-type kind the app does not back, with a measured or assumed reason, and shows none of them", () => {
+    const held = manifest.selection.withheld.map((w) => w.kind);
+    for (const kind of ["M1|semgrep:harvey-sql-injection-rpc", "M1|semgrep:harvey-prototype-pollution", "M1|semgrep:harvey-nosql-injection", "M1|semgrep:harvey-dynamic-require"]) expect(held).toContain(kind);
+    for (const { kind, reason } of manifest.selection.withheld) {
+      expect(reason, kind).toMatch(/\[(MEASURED|ASSUMED):/);
+      expect(capture.kinds.find((k) => k.kind === kind)?.withheld, kind).toBe(reason);
+      expect(capture.rows.some((r) => r.kind === kind), kind).toBe(false);
+    }
+  });
+
+  it("does not list the storage refusals as upload validation enforced, and refuses a rewording of a notice the capture lacks", () => {
+    const upload = document.coverage!.find((r) => r.module === "M2")!.notes!.find((n) => n.startsWith("Coverage notice M2-UPLOAD-COVERAGE:"))!;
+    expect(upload).toContain("not evidence that upload validation is enforced");
+    expect(upload).not.toMatch(/6 probed-clean/);
+    const unknown = clone(manifest);
+    unknown.selection.noticeDisplay["M2-NOT-THERE"] = "x";
+    expect(problems(unknown)).toEqual(expect.arrayContaining([expect.stringContaining("a notice the capture does not hold")]));
+    // Without the rewording the run's own count is listed as written, which is what the check above guards against.
+    const plain = clone(manifest);
+    plain.selection.noticeDisplay = {};
+    expect(sampleOutputs(plain, capture, evidence.key).findings).toMatch(/6 probed-clean/);
+  });
+
   it("shows the run's notices under their module's coverage, in the report and on the page", () => {
     expect(capture.notices.length, "the run has coverage and scope notices").toBeGreaterThan(0);
     for (const notice of capture.notices) {
@@ -564,6 +613,15 @@ describe("the committed PDF is the render of the committed document", () => {
     expect(pdfProblems(without(titled.title), document)).toEqual([`the PDF does not carry finding ${titled.id}`]);
     expect(pdfProblems(`${rendered.text} CONFIDENTIAL`, document)).toEqual(["the PDF is marked confidential, and a public sample is not"]);
     expect(pdfProblems(without(document.legalTerms!.text.split("\n")[0]!), document)).toEqual(["the PDF does not carry the synthetic-source notice"]);
+    // A page break inside a note puts the footer and its page number in the middle of it, and the line after the break may open
+    // with digits: "10" then "30 seconds" must not read as the page number 1030.
+    const broken = clone(document);
+    const probe = (note: string, head: string, tail: string) => {
+      broken.coverage = [{ ...broken.coverage![0]!, notes: [note] }];
+      return pdfProblems(`${rendered.text}\n${head}\n${document.meta.client} 10\n${tail}`, broken).filter((p) => p.includes("coverage note"));
+    };
+    expect(probe("Coverage notice X-TEST: 30 seconds and more", "Coverage notice X-TEST:", "30 seconds and more")).toEqual([]);
+    expect(probe("Coverage notice X-TEST: 30 seconds and more", "Coverage notice X-TEST:", "31 seconds and more")).toHaveLength(1);
     // The Journey Coverage section is part of the render: a PDF made before the record existed is refused.
     expect(pdfProblems(without("Journey Coverage (M8)"), document)).toEqual(["the PDF does not carry the Journey Coverage section"]);
     const blocker = document.journeyCoverage!.state === "graded" ? document.journeyCoverage!.blockers[0]! : undefined;

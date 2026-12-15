@@ -397,7 +397,7 @@ function scorerCorpus(gateId: string): ScorerCorpusRow[] {
   return [];
 }
 
-function patternMatches(pattern: string, value: string): boolean {
+export function patternMatches(pattern: string, value: string): boolean {
   if (pattern.startsWith("@")) return false;
   const source = pattern.split("|").map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\\\*/g, ".*").replace(/<n>/gi, "[0-9]+")).join("|");
   return new RegExp(`^(?:${source})$`, "i").test(value);

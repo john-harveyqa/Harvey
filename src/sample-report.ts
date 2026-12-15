@@ -37,7 +37,7 @@ import { join } from "node:path";
 import { findingModule } from "../report-template/dispositions.mjs";
 import { auditTargetId } from "./audit-diff.js";
 import { AUDIT_MODULES, MODULES, moduleOfFinding, type AuditModule } from "./audit-coverage.js";
-import { effectivenessProducerBindings } from "./effectiveness-registry.js";
+import { effectivenessProducerBindings, patternMatches } from "./effectiveness-registry.js";
 import type { ProducerFindingFamily } from "./effectiveness-schema.js";
 import { findingFamilyKind, type CoverageRow, type CoverageStatus, type Finding, type FindingAssessment, type FindingsDocument, type Severity } from "./findings.js";
 import { isDirectorySafe, readEntriesSafe, readNamesSafe, readRegularFileText } from "./fs-walk.js";
@@ -74,6 +74,8 @@ export interface SampleSelection {
   withheld: { kind: string; reason: string }[];
   /** Rewording of a kind's row, by kind id. */
   display: Record<string, Partial<Record<ProseField, string>>>;
+  /** The sentence a notice is listed with in place of its own, by notice id, where the run's wording states something the run did not establish. */
+  noticeDisplay: Record<string, string>;
 }
 
 export interface SampleManifest {
@@ -185,19 +187,27 @@ interface KindContext {
   families: readonly ProducerFindingFamily[];
 }
 
-const globMatches = (pattern: string, value: string): boolean => pattern.split("|").some((alternative) => new RegExp(`^${alternative.split("*").map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`).test(value));
+/** The row itself says it is a disclosure and not an adjudication: its scope mark, a not-applicable disposition or an N/A confidence. */
+export function marksItselfScope(finding: Finding): boolean {
+  return finding.assessment?.evidenceKind === "scope" || finding.assessment?.disposition === "not-applicable" || finding.confidence === "N/A";
+}
+
+/** An id a family registers by name, with no wildcard and no `<n>`: the registration is of this one row. */
+const registersIdByName = (family: ProducerFindingFamily, id: string): boolean => family.idPattern.split("|").some((alternative) => alternative.toLowerCase() === id.toLowerCase());
 
 /**
  * Whether a finding is a notice (a coverage, scope or not-assessed disclosure) and not an instance of a kind. It is decided by what the
- * producer registers the row as, never by a word in its title: a producer registered as a true-finding family stays a finding although its
- * taxonomy says "coverage" ("M8 — Module has no mutation test coverage"). The producer's own scope mark on the row comes first, then the
- * families that match its id and taxonomy, then the families that match its taxonomy alone, and only a row no producer registers falls back
- * to the shared word rule.
+ * row and its producer say it is, never by a word in its title: a producer registered as a true-finding family stays a finding although its
+ * taxonomy says "coverage" ("M8 — Module has no mutation test coverage"). A row that marks itself scope is always a notice. After that, an
+ * id a disclosure family registers by name decides it whatever taxonomy the row carries (the registry's M4-97 entry names an older taxonomy
+ * than the row writes), then the families that match its id and taxonomy, then those that match its taxonomy alone, and only a row no producer
+ * registers falls back to the shared word rule. Patterns are matched by the registry's own matcher.
  */
 export function isNotice(finding: Finding, ctx: KindContext): boolean {
-  if (finding.assessment?.evidenceKind === "scope") return true;
-  const byId = ctx.families.filter((f) => globMatches(f.taxonomyPattern, finding.taxonomy) && globMatches(f.idPattern, finding.id));
-  const matched = byId.length ? byId : ctx.families.filter((f) => globMatches(f.taxonomyPattern, finding.taxonomy));
+  if (marksItselfScope(finding)) return true;
+  if (ctx.families.some((f) => f.kind !== "finding" && registersIdByName(f, finding.id))) return true;
+  const byId = ctx.families.filter((f) => patternMatches(f.taxonomyPattern, finding.taxonomy) && patternMatches(f.idPattern, finding.id));
+  const matched = byId.length ? byId : ctx.families.filter((f) => patternMatches(f.taxonomyPattern, finding.taxonomy));
   if (matched.length) return matched.every((f) => f.kind !== "finding");
   return findingFamilyKind(finding) !== "finding";
 }
@@ -488,6 +498,10 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
     if (!row || row.withheld !== undefined) problems.push(`selection: display for ${kind}, a kind the sample does not show`);
     for (const key of Object.keys(manifest.selection.display[kind]!)) if (!(PROSE_FIELDS as readonly string[]).includes(key)) problems.push(`selection: display.${key} of ${kind} is not one of the prose fields ${PROSE_FIELDS.join(", ")}`);
   }
+  for (const id of Object.keys(manifest.selection.noticeDisplay)) {
+    if (!capture.notices.some((notice) => notice.id === id)) problems.push(`selection: noticeDisplay for ${id}, a notice the capture does not hold`);
+    if (!manifest.selection.noticeDisplay[id]?.trim()) problems.push(`selection: noticeDisplay for ${id} is empty`);
+  }
   const shownKinds = capture.kinds.filter((kind) => kind.shown !== undefined);
   if (capture.rows.length !== shownKinds.length) problems.push(`the capture holds ${capture.rows.length} row(s) for ${shownKinds.length} shown kind(s); re-run capture`);
 
@@ -587,7 +601,8 @@ function sampleFindings(manifest: SampleManifest, capture: SampleCapture, key: S
 }
 
 /** One disclosure of the run, worded for the Module coverage section. The id is the run's own, so a reader can find the same row in the capture. */
-function noticeLine(notice: CapturedNotice): string {
+function noticeLine(notice: CapturedNotice, display: SampleManifest["selection"]["noticeDisplay"]): string {
+  if (display[notice.id] !== undefined) return `Coverage notice ${notice.id}: ${display[notice.id]}`;
   const title = publicTitle(notice.title).replace(/[.:]$/, "");
   const summary = withoutTrackerReferences(notice.summary);
   return `Coverage notice ${notice.id}: ${title}.${summary && !title.startsWith(summary.replace(/[.…]+$/, "")) && !summary.startsWith(title) ? ` ${summary}` : ""}`;
@@ -596,7 +611,7 @@ function noticeLine(notice: CapturedNotice): string {
 function sampleCoverage(manifest: SampleManifest, capture: SampleCapture): CoverageRow[] {
   return capture.coverage.map((row) => {
     const reason = manifest.coverageReasons[row.module as AuditModule];
-    const notes = [...(row.notes ?? []).map(withoutTrackerReferences), ...capture.notices.filter((notice) => notice.module === row.module).map(noticeLine)];
+    const notes = [...(row.notes ?? []).map(withoutTrackerReferences), ...capture.notices.filter((notice) => notice.module === row.module).map((notice) => noticeLine(notice, manifest.selection.noticeDisplay))];
     return { module: row.module, name: row.name, status: row.status, ...(reason ? { reason } : {}), ...(row.detail ? { detail: withoutTrackerReferences(row.detail) } : {}), ...(notes.length ? { notes } : {}) };
   });
 }
@@ -743,8 +758,10 @@ export function pdfProblems(text: string, document: FindingsDocument): string[] 
   const compact = (value: string) => value.normalize("NFKC").replace(/\s+/g, "");
   const whole = compact(text);
   // The running footer (the sample's name and a page number) lands inside a table cell that runs over a page break.
-  const footer = new RegExp(`${compact(document.meta.client).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\d+`, "g");
-  const haystack = whole.replace(footer, "");
+  // The page number is one to three digits, and a line the break leaves first may itself open with digits ("10" then "30 seconds" reads as 1030): so the footer is taken out at each width, and a value is present when any of the three readings holds it.
+  const footer = (digits: number) => new RegExp(`${compact(document.meta.client).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\d{${digits}}`, "g");
+  const haystacks = [1, 2, 3].map((digits) => whole.replace(footer(digits), ""));
+  const haystack = haystacks[0]!;
   const required: [string, string][] = [
     ["the sample's name", document.meta.client],
     ["the synthetic-source notice", document.legalTerms?.text.split("\n")[0] ?? ""],
@@ -753,7 +770,7 @@ export function pdfProblems(text: string, document: FindingsDocument): string[] 
     ...(document.coverage ?? []).flatMap((row): [string, string][] => [...(row.reason ? [[`the ${row.module} coverage reason`, row.reason] as [string, string]] : []), ...(row.notes ?? []).map((note): [string, string] => [`a ${row.module} coverage note`, note])]),
     ...journeyCoverageText(document.journeyCoverage),
   ];
-  const problems = required.filter(([what, value]) => !value || !(what === "the sample's name" ? whole : haystack).includes(compact(value))).map(([what]) => `the PDF does not carry ${what}`);
+  const problems = required.filter(([what, value]) => !value || !(what === "the sample's name" ? [whole] : haystacks).some((text) => text.includes(compact(value)))).map(([what]) => `the PDF does not carry ${what}`);
   for (const module of AUDIT_MODULES) if (!new RegExp(`${module}(?!\\d)`).test(haystack)) problems.push(`the PDF does not name ${module}`);
   if (/\bconfidential\b/i.test(text)) problems.push("the PDF is marked confidential, and a public sample is not");
   return problems;
