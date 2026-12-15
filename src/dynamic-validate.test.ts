@@ -1028,7 +1028,8 @@ describe("a suite's non-proven verdicts and cleared controls reach the written a
       derivation: "3 upload target(s) derived", appUrl: "http://127.0.0.1:3000",
       run: { ok: true, output: "" }, out, derivedCases: 3,
     });
-    expect(suite.state).toBe("probed");
+    // GitLab #3002: two blocked probes and a partial coverage are the suite saying a unit measured nothing.
+    expect(suite.state).toBe("derived-not-assessed");
 
     const artifacts = mkdtempSync(join(tmpdir(), "harvey-dynval-suite-artifacts-"));
     const repo = mkdtempSync(join(tmpdir(), "harvey-dynval-suite-repo-"));

@@ -2,26 +2,70 @@
 //
 // Before this, the recorded M2 pass named no scope: run-audit could not tell a PostgREST-only replay from a run that
 // also drove the application's routes, the storage door and every attack suite, so every recorded pass read partial.
-// dynamic-validate already builds that enumeration (the scope ledger of src/pentest/scope-ledger.ts, one row per
-// surface or identity class with probed / not probed / not applicable). The receipt is that ledger's statuses, written
-// into the pass file by Harvey's own CLI under the operator's artifacts folder, never under the audited tree.
+// The receipt is written by Harvey's own CLI into the pass file under the operator's artifacts folder, never under the
+// audited tree. For each surface family it records the ledger status AND the outcome the family's own probe reported
+// (assessed, not assessed, failed to run, not applicable), derived where the probe ran (src/pentest/surface-outcomes.ts).
 //
 // run-audit decides from the receipt alone, and fails closed: the receipt must have exactly this shape, every project it
-// names must have stood up at full coverage, every surface family below must be present, and no row may be "not probed".
-// Anything else keeps the row partial and names each surface that was not probed.
-
+// names must have stood up at full coverage, every required family must be present, and every family must have been
+// probed AND reported an assessed (or not applicable) outcome. A family with no recorded outcome is not assessed.
+//
 // This module imports nothing: audit-pass-artifact.ts imports its types, and the source-text walk (src/evidence-source-text.test.ts)
 // follows every import of a pass writer into the scan code.
 type ScopeRowStatus = "probed" | "not probed" | "not applicable";
 
-type M2ScopeCoverage = "full" | "postgrest-only" | "none";
+export type M2Outcome = "assessed" | "not-assessed" | "failed" | "not-applicable";
+const OUTCOMES: readonly string[] = ["assessed", "not-assessed", "failed", "not-applicable"];
+
+// Every surface family a ledger row can belong to. `required` ones must be present in a complete run. The label is Harvey's own
+// wording for the client; `prefix` is how Harvey's own ledger words the surface, read only when a pass is WRITTEN (the reader
+// never sees surface text, it holds family ids).
+const FAMILIES = [
+  { id: "identity-anon", label: "unauthenticated identity", required: true, prefix: "identity: unauthenticated" },
+  { id: "identity-tenant-a", label: "tenant A identity", required: true, prefix: "identity: tenant a" },
+  { id: "identity-tenant-b", label: "tenant B identity", required: true, prefix: "identity: tenant b" },
+  { id: "postgrest", label: "PostgREST door", required: true, prefix: "postgrest" },
+  { id: "graphql", label: "GraphQL door", required: true, prefix: "pg_graphql" },
+  { id: "realtime", label: "Realtime door", required: true, prefix: "realtime" },
+  { id: "storage", label: "Storage door", required: true, prefix: "storage /storage/v1" },
+  { id: "app-routes", label: "application HTTP routes", required: true, prefix: "app http routes" },
+  { id: "data-residue", label: "data residue after deletion", required: true, prefix: "data residue" },
+  { id: "auth-attack", label: "authentication attacks and session lifecycle", required: true, prefix: "authentication attacks and session lifecycle" },
+  { id: "concurrency", label: "concurrency", required: true, prefix: "concurrency" },
+  { id: "business-logic", label: "business-logic abuse", required: true, prefix: "business-logic" },
+  { id: "file-upload", label: "file upload", required: true, prefix: "file-upload" },
+  { id: "webhook-replay", label: "webhook replay", required: true, prefix: "webhook replay" },
+  { id: "active-exploit", label: "active exploitation", required: true, prefix: "active exploitation" },
+  { id: "storage-seeding", label: "storage object seeding (no object landed for the storage probe to read)", required: false, prefix: "storage object seeding" },
+  { id: "identity-admin", label: "admin identity", required: false, prefix: "identity: admin" },
+  { id: "identity-service-account", label: "service account / API token identity", required: false, prefix: "identity: service account" },
+  { id: "identity-invitation", label: "invitation-state identity", required: false, prefix: "identity: invitation" },
+  { id: "identity-share", label: "public share link identity", required: false, prefix: "identity: public share" },
+  { id: "identity-guest", label: "guest / cross-org collaborator identity", required: false, prefix: "identity: guest" },
+  { id: "other", label: "an additional surface the run listed", required: false, prefix: "" },
+] as const;
+
+export type M2Family = (typeof FAMILIES)[number]["id"];
+const FAMILY_IDS: readonly string[] = FAMILIES.map((f) => f.id);
+
+/** The family of one of Harvey's own ledger rows; a surface no family claims is "other", never dropped. */
+export function m2FamilyOfSurface(surface: string): M2Family {
+  const text = surface.toLowerCase();
+  return FAMILIES.find((f) => f.prefix !== "" && text.startsWith(f.prefix))?.id ?? "other";
+}
+
+interface M2ScopeRow {
+  family: M2Family;
+  status: ScopeRowStatus;
+  /** What the family's own probe reported, recorded where the probe ran. */
+  outcome: M2Outcome;
+}
 
 export interface M2ScopeProject {
-  /** The Supabase project (a monorepo has several); a single-project target carries its folder name. */
+  /** The Supabase project (a monorepo has several), as an encoded relative folder name. */
   label: string;
-  coverage: M2ScopeCoverage;
-  /** What each row said at the end of the run. Only the surface and its status are kept: the reason is Harvey's own wording, below. */
-  rows: { surface: string; status: ScopeRowStatus }[];
+  coverage: "full" | "postgrest-only" | "none";
+  rows: M2ScopeRow[];
 }
 
 export interface M2ScopeReceiptV1 {
@@ -29,42 +73,52 @@ export interface M2ScopeReceiptV1 {
   projects: M2ScopeProject[];
 }
 
-// Surface families every complete M2 run accounts for. A row is matched on the start of its surface text (the ledger
-// words them), so a receipt that leaves one out is incomplete, not complete-by-omission.
-export const M2_REQUIRED_SURFACES: readonly { family: string; prefix: string }[] = [
-  { family: "unauthenticated identity", prefix: "identity: unauthenticated" },
-  { family: "tenant A identity", prefix: "identity: tenant a" },
-  { family: "tenant B identity", prefix: "identity: tenant b" },
-  { family: "PostgREST door", prefix: "postgrest" },
-  { family: "GraphQL door", prefix: "pg_graphql" },
-  { family: "Realtime door", prefix: "realtime" },
-  { family: "Storage door", prefix: "storage /storage/v1" },
-  { family: "application HTTP routes", prefix: "app http routes" },
-  { family: "data residue after deletion", prefix: "data residue" },
-  { family: "concurrency", prefix: "concurrency" },
-  { family: "business-logic abuse", prefix: "business-logic" },
-  { family: "file upload", prefix: "file-upload" },
-  { family: "webhook replay", prefix: "webhook replay" },
-  { family: "active exploitation", prefix: "active exploitation" },
-];
+/** One probe's own result for a family, collected by the stand-up that ran it. */
+export interface SurfaceOutcome {
+  family: M2Family;
+  outcome: M2Outcome;
+}
 
-const STATUSES: readonly string[] = ["probed", "not probed", "not applicable"];
 const COVERAGES: readonly string[] = ["full", "postgrest-only", "none"];
-const MAX_TEXT = 4000;
-// A project label is a folder name Harvey wrote; it is printed, so only a plain path-like name is accepted.
-const PROJECT_LABEL = /^[A-Za-z0-9][A-Za-z0-9._@/ -]{0,119}$/;
+const STATUSES: readonly string[] = ["probed", "not probed", "not applicable"];
+const MAX_LABEL = 400;
+const MAX_ROWS = 200;
+
+// A project label is a folder name of the audited tree, so Harvey writes it percent-encoded segment by segment (the encoding
+// every other tree-relative name uses, src/scan/target-path-identity.ts, repeated here because this module imports nothing) and
+// the reader accepts exactly what that encoding can produce: no empty, "." or ".." segment, and no character it would escape.
+const encodeLabel = (name: string): string => name.split("/").map(encodeURIComponent).join("/");
+const ENCODED_LABEL = /^[A-Za-z0-9\-_.!~*'()%/]+$/;
+const labelProblem = (label: string): boolean =>
+  label.length === 0 || label.length > MAX_LABEL || !ENCODED_LABEL.test(label) || label.split("/").some((segment) => segment === "" || segment === "." || segment === "..");
 
 const isPlain = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
-const hasExactKeys = (value: Record<string, unknown>, required: readonly string[], optional: readonly string[] = []): boolean => {
+const hasExactKeys = (value: Record<string, unknown>, required: readonly string[]): boolean => {
   const keys = Object.keys(value);
-  return required.every((k) => keys.includes(k)) && keys.every((k) => required.includes(k) || optional.includes(k));
+  return required.every((k) => keys.includes(k)) && keys.every((k) => required.includes(k));
 };
 
-export function buildM2ScopeProject(label: string, coverage: M2ScopeCoverage, rows: readonly { surface: string; status: ScopeRowStatus }[]): M2ScopeProject {
+/**
+ * One project of the receipt. The label is encoded here and a label the reader would refuse is replaced by a fixed one, so the
+ * writer never produces a receipt its own reader rejects. A row whose family reported no outcome is "not-assessed".
+ */
+export function buildM2ScopeProject(
+  label: string,
+  coverage: M2ScopeProject["coverage"],
+  rows: readonly { surface: string; status: ScopeRowStatus }[],
+  outcomes: readonly SurfaceOutcome[],
+): M2ScopeProject {
+  const encoded = encodeLabel(label);
   return {
-    label,
+    label: labelProblem(encoded) ? "project" : encoded,
     coverage,
-    rows: rows.map((r) => ({ surface: r.surface, status: r.status })),
+    rows: rows.map((r) => {
+      const family = m2FamilyOfSurface(r.surface);
+      const reported = outcomes.find((o) => o.family === family)?.outcome;
+      // A row no family claims names no probe, so its status is all there is to record.
+      const outcome: M2Outcome = r.status === "not applicable" ? "not-applicable" : family === "other" ? (r.status === "probed" ? "assessed" : "not-assessed") : reported ?? "not-assessed";
+      return { family, status: r.status, outcome };
+    }),
   };
 }
 
@@ -75,17 +129,18 @@ export function readM2ScopeReceipt(value: unknown): M2ScopeReceiptV1 | undefined
   const projects: M2ScopeProject[] = [];
   for (const raw of value.projects) {
     if (!isPlain(raw) || !hasExactKeys(raw, ["label", "coverage", "rows"])) return undefined;
-    if (typeof raw.label !== "string" || !PROJECT_LABEL.test(raw.label)) return undefined;
+    if (typeof raw.label !== "string" || labelProblem(raw.label)) return undefined;
     if (typeof raw.coverage !== "string" || !COVERAGES.includes(raw.coverage)) return undefined;
-    if (!Array.isArray(raw.rows)) return undefined;
-    const rows: M2ScopeProject["rows"] = [];
+    if (!Array.isArray(raw.rows) || raw.rows.length > MAX_ROWS) return undefined;
+    const rows: M2ScopeRow[] = [];
     for (const r of raw.rows) {
-      if (!isPlain(r) || !hasExactKeys(r, ["surface", "status"])) return undefined;
-      if (typeof r.surface !== "string" || !r.surface.trim() || r.surface.length > MAX_TEXT) return undefined;
+      if (!isPlain(r) || !hasExactKeys(r, ["family", "status", "outcome"])) return undefined;
+      if (typeof r.family !== "string" || !FAMILY_IDS.includes(r.family)) return undefined;
       if (typeof r.status !== "string" || !STATUSES.includes(r.status)) return undefined;
-      rows.push({ surface: r.surface, status: r.status as ScopeRowStatus,  });
+      if (typeof r.outcome !== "string" || !OUTCOMES.includes(r.outcome)) return undefined;
+      rows.push({ family: r.family as M2Family, status: r.status as ScopeRowStatus, outcome: r.outcome as M2Outcome });
     }
-    projects.push({ label: raw.label, coverage: raw.coverage as M2ScopeCoverage, rows });
+    projects.push({ label: raw.label, coverage: raw.coverage as M2ScopeProject["coverage"], rows });
   }
   return { version: 1, projects };
 }
@@ -96,21 +151,17 @@ interface M2ScopeVerdict {
   gaps: string[];
 }
 
-// What a reader of the pass file may put in front of a client is Harvey's own wording, chosen here by surface family, and never
-// text the file holds, so a forged or client-written pass gets no sentence of its own into the report. The per-unit reasons are in
-// the pass's own M2-*-COVERAGE findings, which the report carries.
-const NOT_PROBED = "not probed on this run; the pass's M2-*-COVERAGE findings give the reason for each unit";
-const OTHER_SURFACES: readonly { prefix: string; label: string }[] = [
-  { prefix: "storage object seeding", label: "storage object seeding (no object landed for the storage probe to read)" },
-  { prefix: "identity: service account", label: "service account / API token identity" },
-  { prefix: "identity: invitation", label: "invitation-state identity" },
-  { prefix: "identity: public share", label: "public share link identity" },
-  { prefix: "identity: guest", label: "guest / cross-org collaborator identity" },
-  { prefix: "identity: admin", label: "admin identity" },
-];
-const otherLabel = (surface: string): string => OTHER_SURFACES.find(({ prefix }) => surface.toLowerCase().startsWith(prefix))?.label ?? "an additional surface the run listed";
+// What a reader of the pass file may put in front of a client is Harvey's own wording, chosen here by family and outcome, and
+// never text the file holds apart from the encoded folder name, so a forged or client-written pass gets no sentence of its own
+// into the report. The one row every family's reason is in is the scope row the same pass carries (M2-SCOPE-RECONSTRUCTION, "What
+// was and was not exercised"): each of its rows names the probe row that holds the detail.
+const WHERE = "the reason is in the \"What was and was not exercised\" list of the M2-SCOPE-RECONSTRUCTION finding";
+const GAP_TEXT: Record<Exclude<M2Outcome, "assessed" | "not-applicable">, string> = {
+  "not-assessed": `its probe did not assess it on this run; ${WHERE}`,
+  failed: `its probe failed to run; ${WHERE}`,
+};
 
-/** The one rule: complete only when every project stood up in full and every required surface was probed or not applicable. */
+/** The one rule: complete only when every project stood up in full and every family was probed and reported an assessed outcome. */
 export function m2ScopeVerdict(receipt: M2ScopeReceiptV1 | undefined): M2ScopeVerdict {
   if (!receipt) {
     return { complete: false, gaps: ["the recorded pass carries no valid scope receipt, so it does not say which surfaces were exercised"] };
@@ -122,20 +173,18 @@ export function m2ScopeVerdict(receipt: M2ScopeReceiptV1 | undefined): M2ScopeVe
     if (project.coverage !== "full") {
       gaps.push(`${where}the stack was stood up at ${project.coverage === "none" ? "no" : "database-only"} coverage, so the application's own routes were not exercised`);
     }
-    for (const { family, prefix } of M2_REQUIRED_SURFACES) {
-      const matching = project.rows.filter((r) => r.surface.toLowerCase().startsWith(prefix));
-      if (matching.length === 0) {
-        gaps.push(`${where}${family}: the run recorded nothing for it`);
+    for (const family of FAMILIES) {
+      const rows = project.rows.filter((r) => r.family === family.id);
+      if (rows.length === 0) {
+        if (family.required) gaps.push(`${where}${family.label}: the run recorded nothing for it`);
         continue;
       }
-      for (const row of matching) {
-        if (row.status === "not probed") gaps.push(`${where}${family}: ${NOT_PROBED}`);
+      for (const row of rows) {
+        const settled = row.outcome === "assessed" || row.outcome === "not-applicable";
+        if (row.outcome === "failed") gaps.push(`${where}${family.label}: ${GAP_TEXT.failed}`);
+        else if (row.status === "not probed") gaps.push(`${where}${family.label}: not probed on this run; ${WHERE}`);
+        else if (!settled) gaps.push(`${where}${family.label}: ${GAP_TEXT["not-assessed"]}`);
       }
-    }
-    // A row outside the required families still counts when it says "not probed": the ledger adds surfaces over time.
-    for (const row of project.rows) {
-      const required = M2_REQUIRED_SURFACES.some(({ prefix }) => row.surface.toLowerCase().startsWith(prefix));
-      if (!required && row.status === "not probed") gaps.push(`${where}${otherLabel(row.surface)}: ${NOT_PROBED}`);
     }
   }
   return { complete: gaps.length === 0, gaps };
