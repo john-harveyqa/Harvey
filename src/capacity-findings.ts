@@ -607,8 +607,8 @@ const CAPACITY_TIER_NOT_RUN =
 
 /**
  * How a WHOLLY ABSENT capacity pass reads. Operator ruling 2026-12-15 (GitLab #2989): a gap. "not-established"
- * makes it a reason and keeps M7 `partial`; the code cannot tell "not contracted" from "contracted and never
- * recorded", so an absent pass never reads as a method note on a `ran` row.
+ * makes it a reason and keeps M7 `partial`. An absent pass is treated as contracted and never recorded, so it
+ * is never a method note on a `ran` row.
  */
 const ABSENT_CAPACITY_PASS_READS_AS: "not-requested" | "not-established" = "not-established";
 
