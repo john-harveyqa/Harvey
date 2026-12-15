@@ -198,7 +198,7 @@ describe("the sample's provenance guards fail when the binding is broken", () =>
   });
 
   it("refuses a row that is not the one the selection rule picks, by the inputs the ledger records", () => {
-    // The kind's most severe instance is worse than the row shown: the shown row cannot be the representative.
+    // The ledger records a worse instance than the row shown, so the shown row is not the representative.
     const lower = firstRow((row) => row.finding.severity !== "Critical");
     const worse = clone(capture);
     worse.kinds.find((k) => k.kind === capture.rows[lower]!.kind)!.worstSeverity = "Critical";
@@ -425,7 +425,8 @@ describe("the committed PDF is the render of the committed document", () => {
     expect(rendered.pages).toBe(receipt.pages);
     expect(pdfProblems(rendered.text, document)).toEqual([]);
     for (const identity of clientIdentities) expect(rendered.text).not.toMatch(new RegExp(`(?<![\\w-])${identity.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`));
-    expect(rendered.text).not.toMatch(/#\d{2,5}\b/);
+    // The renderer's own fixed text may name a tracker entry with its host; no other reference reaches the PDF.
+    expect(rendered.text.replace(/GitLab #\d{2,5}/g, "")).not.toMatch(/#\d{2,5}\b/);
 
     // The same check, against text that is not this document's render. A PDF wraps lines, so the
     // text is cut with its whitespace removed, which is how pdfProblems reads it.

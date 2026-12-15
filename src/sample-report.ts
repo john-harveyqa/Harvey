@@ -279,7 +279,7 @@ const NOT_PUBLIC: [RegExp, string][] = [
 ];
 
 /**
- * The producer's wording cites Harvey's internal tracker ("(GitLab #1234)"), which a public reader cannot open. A parenthesis that holds
+ * The producer's wording cites Harvey's internal tracker ("(GitLab #1234)"), which a public reader has no access to. A parenthesis that holds
  * nothing but references is removed; any reference left is named by what it is. Nothing else in a row is edited.
  */
 export function withoutTrackerReferences(text: string): string {

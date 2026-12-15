@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { readEntriesSafe } from "./fs-walk.js";
 import { parseAdvisorFindings, readRecordedAdvisorReport, type AdvisorReport } from "./perf-scan.js";
 import { buildCoverageMatrix } from "./scan/calibration.js";
 import { m7Entries } from "./scan/calibration/m7.entries.js";
@@ -204,5 +206,5 @@ describe("readRecordedAdvisorReport", () => {
 
 function readdirMigrations(): string {
   const dir = new URL("../targets/sample-app/supabase/migrations/", import.meta.url);
-  return readdirSync(dir).filter((n) => n.endsWith(".sql")).sort().map((n) => readFileSync(new URL(n, dir), "utf8")).join("\n");
+  return readEntriesSafe(fileURLToPath(dir)).entries.map((e) => e.name).filter((n) => n.endsWith(".sql")).sort().map((n) => readFileSync(new URL(n, dir), "utf8")).join("\n");
 }
