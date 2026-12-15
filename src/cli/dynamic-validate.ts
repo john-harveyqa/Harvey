@@ -202,7 +202,7 @@ if (detectOrm(targetDir) === "prisma") {
   for (const n of prismaResult.notes) console.log(`  note: ${n}`);
   console.log(`  findings: ${prismaResult.findings.length}`);
   if (prismaResult.artifactPath) {
-    console.log(`M2 pass artifact → ${prismaResult.artifactPath} (run-audit --artifacts-dir ${resolve(prismaOut)} now derives M2 ran)`);
+    console.log(`M2 pass artifact → ${prismaResult.artifactPath} (run-audit --artifacts-dir ${resolve(prismaOut)} reads it as a partial M2: this path's pass carries no scope receipt, GitLab #3002)`);
     process.exit(0);
   }
   console.error("no M2 artifact written — the target could not be validated dynamically (see reason above)");
@@ -292,7 +292,7 @@ for (const l of result.limitations) console.log(`  limitation: ${l}`);
 for (const n of result.notes) console.log(`  note: ${n}`);
 console.log(`  findings: ${result.findings.length}`);
 if (result.artifactPath) {
-  console.log(`M2 pass artifact → ${result.artifactPath} (run-audit --artifacts-dir ${resolve(out)} now derives M2 ran)`);
+  console.log(`M2 pass artifact → ${result.artifactPath} (run-audit --artifacts-dir ${resolve(out)} reads M2 as ran only when the pass's scope receipt shows every surface was exercised; otherwise partial, naming each one that was not)`);
 } else {
   console.error("no M2 artifact written — the target could not be validated dynamically (see reason above)");
   process.exitCode = 1;
