@@ -1936,7 +1936,7 @@ const m7: ModuleRunner = {
     const recordedAdvisorsCount = advisorPasses.length > 0 && advisorPasses.every((pass) => pass.inputKind === "recorded-advisor-input")
       && measuredLh.length > 0 && !unmeasuredLh.length && capacityState === "measured" && !rejectedCwv;
     const recordedAdvisorTier = (): ProbeResult => withCode(withCwv(codeTier({
-      notes: [`code tier ran; the DB advisor input was recorded, not read from a hosted Supabase project (${advisorPasses.map(passLabel).join(", ")}), so these advisor findings describe the recorded input; the Lighthouse/CWV tier came from a recorded pass (GitLab #293, GitLab #602, GitLab #3008)`],
+      notes: [`code tier ran; the DB advisor input was recorded, not read from a hosted Supabase project (${advisorPasses.map(passLabel).join(", ")}), so these advisor findings describe the recorded input; the Lighthouse/CWV tier came from a recorded pass (GitLab #293, GitLab #602)`],
     })));
     if (!ctx.env.connected) return recordedAdvisorsCount ? recordedAdvisorTier() : withCode(withCwv(codeTier({ reason: `DB advisors were not invoked in this run (--connected was not requested); credential availability was not assessed [MEASURED from execution intent; falsifier: run --connected --supabase <ref>].${cwv ? "" : ` ${M7_LIGHTHOUSE_NOT_RUN}`}` })));
     // #434: perf-scan needs a project ref as its positional arg (SUPABASE_ACCESS_TOKEN travels via
