@@ -606,6 +606,27 @@ const CAPACITY_TIER_NOT_RUN =
   "Capacity tier not run: it is opt-in, sends load only under an engagement contract that authorizes it, and no capacity pass is recorded for this target, so no response-time, throughput, connection-pool, query-count or query-plan budget was measured this pass [MEASURED: the M7 pass slot holds no fresh capacity pass; falsifier: run capacity-scan --out under the engagement contract, record it with tools/harvey-tsx src/cli/capacity-pass.ts, and rerun]";
 
 /**
+ * THE DECISION POINT (GitLab #2983, awaiting the operator's ruling): how a WHOLLY ABSENT capacity pass reads.
+ * "not-requested" makes it a method note and lets M7 read `ran`; "not-established" makes it a reason and keeps
+ * M7 `partial`. Changing this one value changes that case and nothing else.
+ */
+const ABSENT_CAPACITY_PASS_READS_AS: "not-requested" | "not-established" = "not-requested";
+
+/**
+ * Where the capacity tier stands, from every capacity pass the M7 slot holds (GitLab #2983). A pass that was
+ * recorded but rejected (stale or future-dated) is a tier that was requested and whose evidence was not
+ * collected, so it is never "not requested". "measured": every recorded capacity pass is fresh, holds the scope
+ * row and none the unavailable disclosure. Anything else is a tier that did not execute.
+ */
+export function capacityTierState(fresh: readonly RecordedPass[], rejected: readonly RecordedPass[] = []): "not-requested" | "measured" | "not-established" {
+  if (rejected.some((pass) => pass.pass === CAPACITY_PASS)) return "not-established";
+  const capacity = fresh.filter((pass) => pass.pass === CAPACITY_PASS);
+  if (capacity.length === 0) return ABSENT_CAPACITY_PASS_READS_AS;
+  const holds = (pass: RecordedPass, id: string): boolean => (pass.findings ?? []).some((finding) => finding.id === id);
+  return capacity.every((pass) => holds(pass, CAPACITY_SCOPE_ID) && !holds(pass, CAPACITY_UNAVAILABLE_ID)) ? "measured" : "not-established";
+}
+
+/**
  * What the M7 row says about the capacity tier, from the fresh passes its slot holds. With none the
  * tier was not requested, and the row says that: an absent tier is stated, never left out.
  *

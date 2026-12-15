@@ -18,7 +18,8 @@ import { findFreshNotAssessed, findFreshPass, ingestPassArtifactReceipts, type P
 import { type Examined, type ModuleRunner, type NotAssessed, type ProbeReport, type ProbeResult, type RunContext, TYPED_PROBES } from "./audit-runner.js";
 import { briefFreshnessBanner } from "./brief-freshness.js";
 import { renderClientText, reportFrame } from "./client-path-text.js";
-import { CAPACITY_PASS, capacityTierNote } from "./capacity-findings.js";
+import { CAPACITY_PASS, capacityTierNote, capacityTierState } from "./capacity-findings.js";
+import { protectionScopeComplete, readProtectionScopeVerdict } from "./pii-protection-review-catalog.js";
 import { type DataClassMap, isDataClassMap } from "./data-class-escalation.js";
 import type {
   ProducerFindingFamily,
@@ -796,25 +797,28 @@ const noReceiptReason = (ctx: ExcerptContext, tier: string, run: { ok: boolean; 
 function foldPassInto(outcome: ProbeResult, note: string, passFindings: Finding[]): ProbeResult;
 function foldPassInto(outcome: ProbeReport, note: string, passFindings: Finding[]): ProbeReport;
 function foldPassInto(outcome: ProbeReport, note: string, passFindings: Finding[]): ProbeReport {
+  // GitLab #2983: M7 can hold a pass whose only sentence is a reason of its own (a capacity pass that measured
+  // nothing), so the pass's findings are merged and the note is optional.
+  const suffix = note ? ` ${note}.` : "";
   if ("kind" in outcome) {
     if (outcome.kind === "not-assessed") {
-      return { kind: "examined", detail: "recorded pass artifact", scope: "recorded pass artifact", unitsExamined: 1, reason: `${outcome.reason} ${note}.`, findings: passFindings, ...(outcome.instance ? { instance: outcome.instance } : {}) };
+      return { kind: "examined", detail: "recorded pass artifact", scope: "recorded pass artifact", unitsExamined: 1, reason: `${outcome.reason}${suffix}`, findings: passFindings, ...(outcome.instance ? { instance: outcome.instance } : {}) };
     }
     const merged = { ...outcome, findings: [...outcome.findings, ...passFindings] };
-    return merged.reason ? { ...merged, reason: `${merged.reason} ${note}.` } : { ...merged, detail: `${merged.detail} + ${note}` };
+    return merged.reason ? { ...merged, reason: `${merged.reason}${suffix}` } : note ? { ...merged, detail: `${merged.detail} + ${note}` } : merged;
   }
   if (outcome.status === "requires-live-run") {
     return {
       status: "partial",
       detail: "recorded pass artifact",
-      reason: `${outcome.reason} ${note}.`,
+      reason: `${outcome.reason}${suffix}`,
       ...(passFindings.length ? { findings: passFindings } : {}),
       ...(outcome.instance ? { instance: outcome.instance } : {}),
     };
   }
   const findings = [...(outcome.findings ?? []), ...passFindings];
   const merged = { ...outcome, ...(findings.length ? { findings } : {}) };
-  return merged.status === "ran" ? { ...merged, detail: `${merged.detail} + ${note}` } : { ...merged, reason: `${merged.reason} ${note}.` };
+  return merged.status === "ran" ? { ...merged, ...(note ? { detail: `${merged.detail} + ${note}` } : {}) } : { ...merged, reason: `${merged.reason}${suffix}` };
 }
 
 function rejectedPassNote(outcome: ProbeResult, reason: string): ProbeResult;
@@ -1882,15 +1886,24 @@ const m7: ModuleRunner = {
     ]
       .filter(Boolean)
       .join(". ") || undefined;
-    const recordedNote = [cwv, ...(lhFresh.some((pass) => pass.pass === CAPACITY_PASS) ? [capacityNote] : []), ...(otherPasses.length ? [`Recorded ${otherPasses.map(passLabel).join(", ")} contributed findings for their named scope; those passes do not establish Lighthouse/CWV measurements`] : [])].filter(Boolean).join(". ");
+    // GitLab #2983: capacity is opt-in under an engagement contract. With no recorded pass it was not requested,
+    // and the sentence is a limit of the method (a note), not a tier that failed to execute. A requested pass
+    // that measured nothing is a tier that did not run, so it stays in the reason and the row stays partial.
+    const capacityState = capacityTierState(lhFresh, lhCensus.stale);
+    const recordedNote = [cwv, ...(capacityState === "measured" ? [capacityNote] : []), ...(otherPasses.length ? [`Recorded ${otherPasses.map(passLabel).join(", ")} contributed findings for their named scope; those passes do not establish Lighthouse/CWV measurements`] : [])].filter(Boolean).join(". ");
     const rejectedCwv = lh.fresh ? lhCensus.stale.map((pass) => rejectedPassLabel(pass, ctx.now ?? Date.now())).join(", ") : lh.reason;
     // Only a fresh pass changes a row (merging its findings, upgrading a not-run to partial because
     // something demonstrably ran). Without one, behaviour is exactly as before — except that a
     // present-but-rejected artifact is now named on the row instead of ignored.
     const withCwv = (outcome: ProbeResult): ProbeResult => {
-      const withPass = recordedNote ? foldPassInto(outcome, recordedNote, lhFresh.flatMap((pass) => pass.findings ?? [])) : outcome;
-      const withCapacity = lhFresh.some((pass) => pass.pass === CAPACITY_PASS) ? withPass : { ...withPass, reason: [withPass.reason, capacityNote].filter(Boolean).join(" ") };
-      return rejectedCwv ? rejectedPassNote(withCapacity, rejectedCwv) : withCapacity;
+      const withPass = lhFresh.length ? foldPassInto(outcome, recordedNote, lhFresh.flatMap((pass) => pass.findings ?? [])) : outcome;
+      const withCapacity: ProbeResult = capacityState === "measured" ? withPass
+        : capacityState === "not-requested" && withPass.kind === "examined" ? { ...withPass, notes: [...(withPass.notes ?? []), capacityNote] }
+        : { ...withPass, reason: [withPass.reason, capacityNote].filter(Boolean).join(" ") };
+      // A rejected M7 pass is evidence offered and refused: on a row with no reason it is itself the reason, so
+      // the row does not read `ran` while the report says a pass was found and not used.
+      if (!rejectedCwv) return withCapacity;
+      return withCapacity.kind === "examined" && !withCapacity.reason ? { ...withCapacity, reason: withRejectedPass("", rejectedCwv).trim() } : rejectedPassNote(withCapacity, rejectedCwv);
     };
     // #1062: the code tier is captured like every other emitter. It ran with no --out since capture
     // was wired, so its findings were empty BY CONSTRUCTION and the M7 row asserted the tier ran
@@ -1939,12 +1952,14 @@ const m7: ModuleRunner = {
       // this is `partial` with that reason, never a bare `ran`. With one (#1042), the reason names
       // what ran instead of asserting a tier did not. The advisor findings flow in either way.
       const detail = `pnpm detect-static (code) + pnpm perf-scan ${ref} (advisors)`;
-      const reason = measuredLh.length
-        ? "code + DB advisor tiers ran; the Lighthouse/CWV tier came from a recorded pass (GitLab #293, GitLab #602)"
-        : unmeasuredLh.length
+      // GitLab #2983: with a measured Lighthouse pass every applicable tier executed, and the sentence saying
+      // where the CWV measurement came from is provenance, a note. Without one the tier did not execute.
+      const tierOutcome = measuredLh.length
+        ? { notes: ["code + DB advisor tiers ran; the Lighthouse/CWV tier came from a recorded pass (GitLab #293, GitLab #602)"] }
+        : { reason: unmeasuredLh.length
           ? "code + DB advisor tiers ran; a recorded Lighthouse pass reports the CWV tier could not run, so Core Web Vitals were not measured (GitLab #274)"
-          : M7_LIGHTHOUSE_NOT_RUN;
-      return fold(codeTier({ detail, reason, findings: readCaptured(ctx, advisorsOut), ...instance }));
+          : M7_LIGHTHOUSE_NOT_RUN };
+      return fold(codeTier({ detail, ...tierOutcome, findings: readCaptured(ctx, advisorsOut), ...instance }));
     });
   },
 };
@@ -2322,6 +2337,16 @@ const m10Schema = async (ctx: RunContext, appPath: string, instanceName?: string
   };
 };
 
+// GitLab #2983: the method limit the live tier always carries, stated beside the row.
+const M10_LIVE_METHOD_LIMITS =
+  "Live classification and supported direct column authorization were assessed; protection remains partial (caller-dependent policies, views/RPCs, encryption behavior, storage/backups and key management require evidence). See M10-PROT-00.";
+
+// Second veto only: shapes of the scope text that name a population or query the live tier did not examine.
+const M10_SCOPE_GAP = /not assessed on this run|query failed or returned an unsupported shape|: unavailable, relations=|API schema configuration unassessed/;
+// The structured verdict pii-classify prints decides; the phrase list stays as a second veto, never as the proof.
+const m10LiveScopeComplete = (scopeEvidence: string | undefined, verdict: unknown): boolean =>
+  scopeEvidence !== undefined && !M10_SCOPE_GAP.test(scopeEvidence) && protectionScopeComplete(readProtectionScopeVerdict(verdict));
+
 // The env-bound live tier: with no per-DB URL threaded, pii-classify reads SUPABASE_DB_URL from the
 // inherited env, so it reaches exactly the one project the operator pointed it at. `dbUrl` (#520)
 // overlays a per-project SUPABASE_DB_URL onto the child env so a monorepo classifies EACH enumerated
@@ -2331,7 +2356,9 @@ const m10Live = async (ctx: RunContext, instanceName?: string, dbUrl?: string): 
   const outPath = ctx.captureDir ? join(ctx.captureDir, instanceName ? `M10-${refSlug(instanceName)}.json` : "M10.json") : undefined;
   const execOpts = dbUrl ? { env: { SUPABASE_DB_URL: dbUrl } } : undefined;
   const mapPath = dataMapOut(ctx, instanceName);
-  const { ok, output, receipt } = await ctx.exec("pnpm", ["pii-classify", ...(outPath ? ["--out", outPath] : []), ...(mapPath ? ["--data-map-out", mapPath] : [])], execOpts);
+  // The scope verdict is read from this file only, never from stdout: stdout carries text the audited database supplies.
+  const scopePath = ctx.captureDir ? join(ctx.captureDir, instanceName ? `M10-scope-${refSlug(instanceName)}.json` : "M10-scope.json") : undefined;
+  const { ok, output, receipt } = await ctx.exec("pnpm", ["pii-classify", ...(outPath ? ["--out", outPath] : []), ...(mapPath ? ["--data-map-out", mapPath] : []), ...(scopePath ? ["--scope-out", scopePath] : [])], execOpts);
   const columns = columnsClassified(output);
   const captured = outPath ? readCaptured(ctx, outPath) : [];
   const scopeEvidence = captured.find((f) => f.id === "M10-PROT-00")?.evidence ?? output.split("\n").find((line) => line.startsWith("M10 scope:"));
@@ -2342,13 +2369,25 @@ const m10Live = async (ctx: RunContext, instanceName?: string, dbUrl?: string): 
     findings: captured,
   };
   const dataMap = readDataMap(ctx, mapPath);
+  // GitLab #2983: the live tier executed, so what remains of the sentence "protection remains partial ..." is
+  // the limit of the method, a note. What stays a reason, and keeps the row partial: a catalog assessment that
+  // failed, findings that were not collected, and a catalog scope that is missing or records an unavailable
+  // query (a population the live tier could not examine).
+  const scopeComplete = m10LiveScopeComplete(scopeEvidence, scopePath && ctx.readArtifact ? ctx.readArtifact(scopePath) : undefined);
+  const gaps = [
+    ...(ok ? [] : [`Catalog assessment ${failurePhrase(receipt)}; partial results retained.`]),
+    ...(outPath ? [] : [M10_NOT_COLLECTED]),
+    ...(scopeComplete ? [] : [scopeEvidence ?? "Detailed catalog scope was unavailable."]),
+  ];
+  const notes = [M10_LIVE_METHOD_LIMITS, ...(scopeComplete ? [scopeEvidence!] : [])];
   return {
     kind: "examined",
     detail: "pnpm pii-classify (live catalog)",
     unitsExamined: columns,
     scope: "database columns in configured authorized schemas",
     findings: captured,
-    reason: `${ok ? "" : `Catalog assessment ${failurePhrase(receipt)}; partial results retained. `}Live classification and supported direct column authorization were assessed; protection remains partial (caller-dependent policies, views/RPCs, encryption behavior, storage/backups and key management require evidence). See M10-PROT-00.${outPath ? "" : ` ${M10_NOT_COLLECTED}`} ${scopeEvidence ?? "Detailed catalog scope was unavailable."}`,
+    ...(gaps.length ? { reason: gaps.join(" ") } : {}),
+    notes,
     ...dataMap,
     ...instance,
   };

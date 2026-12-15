@@ -752,8 +752,9 @@ export async function replayAuditBundle(dir: string, target: string, options: Au
         const measured = outcomes.filter(({ outcome }) => outcome.status !== "requires-live-run");
         const hotspots = measured.flatMap(({ outcome }) => outcome.status !== "requires-live-run" ? outcome.hotspots ?? [] : []);
         const maps = measured.flatMap(({ outcome }) => outcome.status !== "requires-live-run" && outcome.dataMap ? [outcome.dataMap] : []);
+        const notes = measured.flatMap(({ outcome }) => (outcome.status !== "requires-live-run" ? outcome.notes ?? [] : []));
         const quality = testQualityByScope.filter((row) => row.scope.module === module && row.scope.workspace === workspace).at(-1)?.testQuality;
-        return { kind: "examined", unitsExamined: selected.length, scope: "bound owning-run receipts (original examined units are stated per surface)", detail, findings, ...instance, ...(reasons.length ? { reason: reasons.join("; ") } : {}), ...(hotspots.length ? { hotspots } : {}), ...(maps.length ? { dataMap: Object.assign({}, ...maps) } : {}), ...(quality ? { testQuality: quality } : {}), ...(journeyCoverage ? { journeyCoverage } : {}) };
+        return { kind: "examined", unitsExamined: selected.length, scope: "bound owning-run receipts (original examined units are stated per surface)", detail, findings, ...instance, ...(reasons.length ? { reason: reasons.join("; ") } : {}), ...(notes.length ? { notes } : {}), ...(hotspots.length ? { hotspots } : {}), ...(maps.length ? { dataMap: Object.assign({}, ...maps) } : {}), ...(quality ? { testQuality: quality } : {}), ...(journeyCoverage ? { journeyCoverage } : {}) };
       });
     },
   }));
