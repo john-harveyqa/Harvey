@@ -13,7 +13,7 @@ import { readEntriesLstatSafe, RefusedTargetFileError } from "./fs-walk.js";
 import { clientChildEnv } from "./client-child-env.js";
 import { copyBuildRoot, type InstallBound, InstallCopyError, type InstallCopyReach, isWorkspacePackage, ownedPrefix, registerCopy, releaseCopy, sweepDeadOwnerCopies } from "./client-install.js";
 import { type ClientSandbox, ClientSandboxRefusal, type LocalPorts, realOrSelf, sandboxedClientRun } from "./client-sandbox.js";
-import { findOnPath, makeRunFolder, mirrorEveryNodeModules, packagesOutsideAccess, readChildFile, runFolderIntact, suiteReadAccess } from "./mutation-sandbox.js";
+import { checkoutMarkerFiles, findOnPath, makeRunFolder, mirrorEveryNodeModules, packagesOutsideAccess, readChildFile, runFolderIntact, suiteReadAccess } from "./mutation-sandbox.js";
 import { judgeServiceBinds, type ListenRead } from "./pentest/app-bind.js";
 import type { PortHolder } from "./port-hold.js";
 import { relativizeRunPaths } from "./terminal-text.js";
@@ -23,7 +23,7 @@ type StepReads ="installed-in-copy" | "checkout-packages";
 
 const READS: Record<StepReads, string> = {
   "installed-in-copy": "the packages installed into it",
-  "checkout-packages": "the checkout's installed packages (its node_modules folders, those of the folders above it and the workspace packages they link to, never the rest of the checkout)",
+  "checkout-packages": "the checkout's installed packages (its node_modules folders, those of the folders above it and the workspace packages they link to, and, of every folder from those node_modules folders up to the checkout's root and of the folders above it, only the package.json, .browserslistrc and browserslist files, never the rest of the checkout)",
 };
 
 function portList(ports: readonly number[]): string {
@@ -228,8 +228,9 @@ const BUILD_OUTPUT = ".next";
  * own folders.
  *
  * 448-S1-2: the step may read those node_modules folders and, above the root, the node_modules folders and package.json
- * and browserslist files suiteReadAccess names, and nothing else of the checkout: not its root, so not its .git, its
- * local files or anything the copy left out. `step` names the step in a refusal ("build"). The copy is recorded, named
+ * and browserslist files suiteReadAccess names, and, GitLab #3000, those marker files in the folders that hold a mirrored
+ * node_modules (a build resolving a package through a link stats them from the package's real path), and nothing else of the
+ * checkout: not its root, so not its .git, its local files or anything the copy left out. `step` names the step in a refusal ("build"). The copy is recorded, named
  * for this process (`prefix`), and registered for removal at exit; an earlier run's are swept.
  */
 export function stageBuildCopy(target: string, bound: InstallBound, prefix: string, step: string): { copy: string; appDir: string; reach: InstallCopyReach; access: { readTrees: string[]; treeBounds: string[]; withoutLocalState: string[]; withoutEnvFiles: string[] } } {
@@ -249,7 +250,7 @@ export function stageBuildCopy(target: string, bound: InstallBound, prefix: stri
     if (outside !== undefined) throw new BuildCopyError(outside.replace("so the client's tests were not run", `so the ${step} was not run`));
     mirrorEveryNodeModules(staged.root, copy, mirrored, true);
     const packages = workspacePackageTargets(staged.root, mirrored);
-    const trees = [...new Set([...mirrored, ...packages, ...above])];
+    const trees = [...new Set([...mirrored, ...packages, ...above, ...checkoutMarkerFiles(staged.root, mirrored)])];
     // The original workspace package folders are read for their code only: their .git, package-manager state and .env
     // files stay closed (withoutLocalState and withoutEnvFiles, GitLab #2497); the copy holds the client's own.
     return { copy, appDir: staged.appDir, reach: staged.reach, access: { readTrees: trees, treeBounds: trees, withoutLocalState: packages, withoutEnvFiles: packages } };
