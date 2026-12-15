@@ -618,6 +618,8 @@ export interface StandUpResult {
   // #876/#877 — surface + identity-class rows the runner observed (which access paths and which API
   // surfaces this stand-up could exercise, and which it could not). Folded into the scope ledger.
   scopeRows?: ScopeRow[];
+  // GitLab #3002 — what the stand-up's own steps reported for the families they wrote rows for (storage object seeding).
+  surfaceOutcomes?: SurfaceOutcome[];
   // #907 — scoped tables with a soft-delete column the data-residue probe received; when present the
   // scope ledger's DATA_RESIDUE_ROW flips from "not probed" to "probed" for the soft-delete class.
   softDeleteTables?: string[];
@@ -781,7 +783,7 @@ function probeOneProject(opts: {
   // production configuration was not observed. Without it a clean matrix reads as a clean production.
   // GitLab #3002 — an identity class a door reconciles (invitation, share, token) records that reconciled status as its outcome.
   const identityRows = reconcileIdentityRowsWithDoors(db.scopeRows ?? [], pt.findings);
-  const surfaceOutcomes = settleOutcomes([...(pt.surfaceOutcomes ?? []), ...identityDoorOutcomes(identityRows)]);
+  const surfaceOutcomes = settleOutcomes([...(db.surfaceOutcomes ?? []), ...(pt.surfaceOutcomes ?? []), ...identityDoorOutcomes(identityRows)]);
   const scope = buildScopeLedger({
     targetDir,
     stack: "a Harvey-owned local Supabase stack (`supabase start`)",
@@ -790,7 +792,7 @@ function probeOneProject(opts: {
     ...(db.revisionRefusal ? { revisionRefusal: db.revisionRefusal } : {}),
     coverage,
     rows: [...identityRows, ...(pt.scopeRows ?? []), ...refusedSourcesRows(layout)], // #1833: a door's own outcome overrides the seed-time "probed"
-    ...(pt.surfaceOutcomes ? { surfaceOutcomes } : {}), // a runner that reports no outcomes leaves the ledger as given; the receipt then records none, which is not assessed
+    ...(pt.surfaceOutcomes || db.surfaceOutcomes ? { surfaceOutcomes } : {}), // a runner that reports no outcomes leaves the ledger as given; the receipt then records none, which is not assessed
     standUpNotes: db.reconstructionNotes,
     softDeleteProbed: db.softDeleteTables,
     driftPass,

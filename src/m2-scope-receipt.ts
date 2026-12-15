@@ -10,8 +10,10 @@
 // names must have stood up at full coverage, every required family must be present, and every family must have been
 // probed AND reported an assessed (or not applicable) outcome. A family with no recorded outcome is not assessed.
 //
-// This module imports nothing: audit-pass-artifact.ts imports its types, and the source-text walk (src/evidence-source-text.test.ts)
+// This module imports only a constant module that imports nothing: audit-pass-artifact.ts imports its types, and the source-text walk (src/evidence-source-text.test.ts)
 // follows every import of a pass writer into the scan code.
+import { M2_CROSS_INSTANCE_RATE_LIMIT_IS_A_GAP } from "./m2-brief-gaps.js";
+
 type ScopeRowStatus = "probed" | "not probed" | "not applicable";
 
 export type M2Outcome = "assessed" | "not-assessed" | "failed" | "not-applicable";
@@ -36,7 +38,8 @@ const FAMILIES = [
   { id: "file-upload", label: "file upload", required: true, prefix: "file-upload" },
   { id: "webhook-replay", label: "webhook replay", required: true, prefix: "webhook replay" },
   { id: "active-exploit", label: "active exploitation", required: true, prefix: "active exploitation" },
-  { id: "storage-seeding", label: "storage object seeding (no object landed for the storage probe to read)", required: false, prefix: "storage object seeding" },
+  { id: "rate-limit-cross-instance", label: "rate-limit bypass across instances", get required() { return M2_CROSS_INSTANCE_RATE_LIMIT_IS_A_GAP; }, prefix: "" },
+  { id: "storage-seeding", label: "storage object seeding", required: false, prefix: "storage object seeding" },
   { id: "identity-admin", label: "admin identity", required: false, prefix: "identity: admin" },
   { id: "identity-service-account", label: "service account / API token identity", required: false, prefix: "identity: service account" },
   { id: "identity-invitation", label: "invitation-state identity", required: false, prefix: "identity: invitation" },
@@ -176,7 +179,7 @@ export function m2ScopeVerdict(receipt: M2ScopeReceiptV1 | undefined): M2ScopeVe
     for (const family of FAMILIES) {
       const rows = project.rows.filter((r) => r.family === family.id);
       if (rows.length === 0) {
-        if (family.required) gaps.push(`${where}${family.label}: the run recorded nothing for it`);
+        if (family.required) gaps.push(`${where}${family.label}: ${family.id === "rate-limit-cross-instance" ? "no probe; M2 ran one app instance" : "the run recorded nothing for it"}`);
         continue;
       }
       for (const row of rows) {

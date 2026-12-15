@@ -4,15 +4,23 @@
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+// GitLab #3022 — the shipped constant makes "rate-limit bypass across instances" a named gap, so no run reads `ran`. The complete-run
+// rows below test what a run with every other surface accounted for reads once that gap is ruled a note, so the constant is held in
+// this state; the rows at the end of the file set it back and read the shipped value.
+const gap = vi.hoisted(() => ({ on: false }));
+vi.mock("./m2-brief-gaps.js", () => ({ get M2_CROSS_INSTANCE_RATE_LIMIT_IS_A_GAP() { return gap.on; } }));
+beforeEach(() => { gap.on = false; });
 import { assembleEngagementDocument } from "./audit-report.js";
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { runAudit, type ModuleRunner, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
+import { storageSeedOutcome, storageSeedRow } from "./pentest/live-standup.js";
 import { buildProvisioningPlan, runDynamicValidation, runMultiProjectDynamicValidation, type StandUpRunner } from "./dynamic-validate.js";
 import type { Finding, ReportMeta } from "./findings.js";
-import { buildM2ScopeProject, m2ScopeVerdict, readM2ScopeReceipt, type M2Family, type M2Outcome, type M2ScopeReceiptV1, type SurfaceOutcome } from "./m2-scope-receipt.js";
-import { type AppBehaviorProbed, appRouteDiscoveryRow, authAttackRow, type ScopeRow, supabaseSurfaceRows } from "./pentest/scope-ledger.js";
+import { buildM2ScopeProject, m2FamilyOfSurface, m2ScopeVerdict, readM2ScopeReceipt, type M2Family, type M2Outcome, type M2ScopeReceiptV1, type SurfaceOutcome } from "./m2-scope-receipt.js";
+import { type AppBehaviorProbed, appBehaviorSurfaceRows, appRouteDiscoveryRow, authAttackRow, type ScopeRow, supabaseSurfaceRows } from "./pentest/scope-ledger.js";
 import { renderReport } from "../report-template/render.mjs";
 
 const NOW = Date.parse("2026-12-15T12:00:00.000Z");
@@ -57,9 +65,13 @@ const M2_REQUIRED_FAMILIES: readonly { id: M2Family; label: string }[] = [
 const ALL_ASSESSED: SurfaceOutcome[] = M2_REQUIRED_FAMILIES.map(({ id }) => ({ family: id, outcome: "assessed" as const }));
 const withOutcome = (family: M2Family, outcome: M2Outcome): SurfaceOutcome[] => ALL_ASSESSED.map((o) => (o.family === family ? { family, outcome } : o));
 
+// What a stand-up that seeded storage objects writes: the seed's own row and the outcome the stand-up derives from the same result.
+const SEEDED = { buckets: 1, bucketNames: ["media"], seeded: ["media/a", "media/b"], failures: [], confirmed: 2 };
+const seedWrites = (seed: Parameters<typeof storageSeedRow>[0] = SEEDED) => ({ rows: [storageSeedRow(seed)], outcomes: [{ family: "storage-seeding" as const, outcome: storageSeedOutcome(seed) }] });
+
 // A runner whose stand-up probed everything and whose probes all reported; each test overrides the part it wants otherwise.
-const runner = (over: { behavior?: AppBehaviorProbed; dbRows?: ScopeRow[]; realtime?: boolean; outcomes?: SurfaceOutcome[] | null } = {}): StandUpRunner => ({
-  standUpDb: () => ({ ok: true, output: "", scopeRows: [...identityRows, ...(over.dbRows ?? supabaseSurfaceRows(over.realtime ?? true))] }),
+const runner = (over: { behavior?: AppBehaviorProbed; dbRows?: ScopeRow[]; realtime?: boolean; outcomes?: SurfaceOutcome[] | null; seed?: Parameters<typeof storageSeedRow>[0] } = {}): StandUpRunner => ({
+  standUpDb: () => ({ ok: true, output: "", scopeRows: [...identityRows, ...(over.dbRows ?? supabaseSurfaceRows(over.realtime ?? true)), ...seedWrites(over.seed).rows], surfaceOutcomes: seedWrites(over.seed).outcomes }),
   runApp: () => ({ ok: true, output: "" }),
   pentest: () => ({
     ok: true, findings: [FINDING], output: "", scopeRows: [appRouteDiscoveryRow([]), authAttackRow(true)], appBehaviorProbed: over.behavior ?? ALL_PROBED,
@@ -445,5 +457,67 @@ describe("readM2ScopeReceipt, m2ScopeVerdict and the writer's label (GitLab #300
     const verdict = m2ScopeVerdict(undefined);
     expect(verdict.complete).toBe(false);
     expect(verdict.gaps).toHaveLength(1);
+  });
+});
+
+describe("storage object seeding records its own outcome (GitLab #3002, 143-R2-2)", () => {
+  const read = async (seed: Parameters<typeof storageSeedRow>[0]) => {
+    const { target, artifacts } = fixture();
+    record(target, artifacts, { seed });
+    return m2Row(target, artifacts);
+  };
+
+  it("objects that landed with no failed upload read assessed, so a Supabase run can read ran", async () => {
+    expect((await read(SEEDED)).row.status).toBe("ran");
+  });
+
+  it("a target with no bucket reads not applicable, written as such, and does not hold the run partial", async () => {
+    const none = { buckets: 0, bucketNames: [], seeded: [], failures: [], confirmed: 0, noBuckets: true as const, reason: "the stand-up exposed no storage buckets, so there was nothing to seed" };
+    const { row, result } = await read(none);
+    expect(row.status).toBe("ran");
+    expect(storageSeedRow(none).status).toBe("not applicable");
+    expect(ledgerEvidence(result.findings)).not.toContain("storage object seeding");
+  });
+
+  it.each([
+    ["nothing landed", { ...SEEDED, seeded: [], confirmed: 0, failures: ["media as tenant A: refused (403)"] }],
+    ["an upload failed", { ...SEEDED, failures: ["media as tenant B: refused (403)"] }],
+    ["the bucket list could not be read", { buckets: 0, bucketNames: [], seeded: [], failures: [], confirmed: 0, reason: "the storage bucket list could not be read (connection refused), so no object could be seeded" }],
+  ])("%s keeps the run partial and names the seeding, with a reason that is true of it", async (_name, seed) => {
+    const { row, result } = await read(seed);
+    expect(row.status).toBe("partial");
+    expect(row.reason).toContain("storage object seeding");
+    expect(ledgerEvidence(result.findings)).not.toContain("no object landed");
+  });
+
+  // The class: a row a stand-up writes needs an outcome source. A family with a row and no producer reads not-assessed, which would hold every
+  // run partial with nothing in the code that could ever clear it; this fails the day such a row is added.
+  it("every ledger row a Supabase stand-up writes belongs to a family that something records an outcome for", () => {
+    const written = [...identityRows, ...supabaseSurfaceRows(true), ...seedWrites().rows, appRouteDiscoveryRow([]), authAttackRow(true), ...appBehaviorSurfaceRows(ALL_PROBED)];
+    const producers = new Set<string>([...ALL_ASSESSED, ...seedWrites().outcomes].map((o) => o.family));
+    const unproduced = written.map((r) => m2FamilyOfSurface(r.surface)).filter((f) => f !== "other" && !producers.has(f));
+    expect(unproduced).toEqual([]);
+    expect(written.filter((r) => m2FamilyOfSurface(r.surface) === "other").map((r) => r.surface)).toEqual([]);
+  });
+});
+
+describe("rate-limit bypass across instances is a named gap (GitLab #3022)", () => {
+  it("the shipped constant is a gap", async () => {
+    const real = await vi.importActual<typeof import("./m2-brief-gaps.js")>("./m2-brief-gaps.js");
+    expect(real.M2_CROSS_INSTANCE_RATE_LIMIT_IS_A_GAP).toBe(true);
+  });
+
+  it("with the gap on, a run that accounts for every other surface reads partial and says why in one line; with it off, ran with the note", async () => {
+    const { target, artifacts } = fixture();
+    record(target, artifacts);
+    gap.on = true;
+    const partial = await m2Row(target, artifacts);
+    expect(partial.row.status).toBe("partial");
+    expect(partial.row.reason).toContain("rate-limit bypass across instances: no probe; M2 ran one app instance");
+    expect(partial.row.reason).not.toContain("recorded nothing");
+    gap.on = false;
+    const ran = await m2Row(target, artifacts);
+    expect(ran.row.status).toBe("ran");
+    expect(ran.row.notes?.join(" ")).toContain("rate-limit behaviour across several instances was not tested");
   });
 });
