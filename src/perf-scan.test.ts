@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { parseAdvisorFindings, type AdvisorReport } from "./perf-scan.js";
+import { readdirSync, readFileSync } from "node:fs";
+import { parseAdvisorFindings, readRecordedAdvisorReport, type AdvisorReport } from "./perf-scan.js";
 import { buildCoverageMatrix } from "./scan/calibration.js";
 import { m7Entries } from "./scan/calibration/m7.entries.js";
 
@@ -171,3 +172,37 @@ describe("M7 calibration corpus — modeled advisor pull (#72 §M7)", () => {
     }
   });
 });
+
+describe("readRecordedAdvisorReport", () => {
+  const sampleInput = readFileSync(new URL("../report-template/sample-advisor-input.json", import.meta.url), "utf8");
+
+  it("reads the sample app's recorded advisor input into the same findings parseAdvisorFindings makes from the lints", () => {
+    const recorded = readRecordedAdvisorReport(sampleInput);
+    expect(recorded.lints.length).toBeGreaterThan(1);
+    const findings = parseAdvisorFindings(recorded);
+    expect(findings.map((f) => f.taxonomy)).toEqual(["Missing index", "auth_rls_initplan"]);
+    expect(findings[0]?.title).toBe(`${recorded.lints.filter((l) => l.name === "unindexed_foreign_keys").length} unindexed foreign keys`);
+  });
+
+  it("names only tables, foreign keys and policies the sample app's migrations define", () => {
+    const sql = readdirMigrations();
+    for (const lint of readRecordedAdvisorReport(sampleInput).lints) {
+      expect(sql, `${lint.metadata?.name}`).toMatch(new RegExp(`create\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?(?:public\\.)?${lint.metadata?.name}\\b`, "i"));
+      const policy = /`(\w+_\w+)` that re-evaluates/.exec(lint.detail)?.[1];
+      if (policy) expect(sql).toContain(`create policy ${policy} on public.${lint.metadata?.name}`);
+    }
+  });
+
+  it("refuses a file that is not the advisor's shape, so no finding is made from it", () => {
+    expect(() => readRecordedAdvisorReport("{}")).toThrow("non-empty lints array");
+    expect(() => readRecordedAdvisorReport('{"lints":[]}')).toThrow("non-empty lints array");
+    expect(() => readRecordedAdvisorReport('{"lints":[{"name":"","level":"INFO","detail":""}]}')).toThrow("lints[0].name");
+    expect(() => readRecordedAdvisorReport('{"lints":[{"name":"x","level":"FATAL","detail":""}]}')).toThrow("lints[0].level");
+    expect(() => readRecordedAdvisorReport('{"lints":[{"name":"x","level":"WARN"}]}')).toThrow("lints[0].detail");
+  });
+});
+
+function readdirMigrations(): string {
+  const dir = new URL("../targets/sample-app/supabase/migrations/", import.meta.url);
+  return readdirSync(dir).filter((n) => n.endsWith(".sql")).sort().map((n) => readFileSync(new URL(n, dir), "utf8")).join("\n");
+}

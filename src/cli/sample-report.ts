@@ -1,8 +1,12 @@
-// The public sample report's generator (GitLab #410). See src/sample-report.ts for the design.
+// The public sample report's generator (GitLab #410, #2984). See src/sample-report.ts for the design.
 //
-//   1. tools/harvey-tsx src/cli/run-audit.ts targets/calibration --findings-out <engagement.json>
-//   2. tools/harvey-tsx src/cli/sample-report.ts capture <engagement.json>
-//        binds the manifest's selection to that run's rows -> report-template/sample-capture.json
+//   0. node tools/sample-app-history.mjs <audited-dir> --end <YYYY-MM-DD>     a copy of targets/sample-app with its generated history
+//   1. the full-tier run of that copy: record each tier's pass (src/cli/record-pass.ts, dynamic-validate, lighthouse-scan,
+//      mutation-scan, advisor-input), then
+//        tools/harvey-tsx src/cli/run-audit.ts <audited-dir> --connected --dynamic --llm --artifacts-dir <artifacts> --findings-out <engagement.json>
+//   2. tools/harvey-tsx src/cli/sample-report.ts capture <engagement.json> <audited-dir>
+//        classifies every finding of that run as a notice or an instance of a kind, picks one finding per kind by the
+//        selection rule, and binds each to the app's files -> report-template/sample-capture.json
 //   3. tools/harvey-tsx src/cli/sample-report.ts generate
 //        -> report-template/sample-findings.json and site/app/sample-report/sample-data.ts
 //   4. node report-template/render.mjs report-template/sample-findings.json <out-dir>
@@ -12,17 +16,18 @@
 //
 //   tools/harvey-tsx src/cli/sample-report.ts check    exit 1 on any drift (what the test asserts)
 //
-// Steps 1 and 2 are needed only when the selection or a selected target file changes. A wording
-// change in the manifest needs 3 to 5.
+// Steps 0 to 2 are needed only when the app, a tier's pass or the withheld list changes. A wording change in the
+// manifest needs 3 to 5. A change in how a module's status is read (the run's coverage ledger) needs step 1's
+// final run-audit again, with the same artifacts, then 2 to 5; no tier is run a second time.
 
 import "./sync-stdio.js";
 import { createHash } from "node:crypto";
-import { readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { FindingsDocument } from "../findings.js";
 import { validateFindings } from "../findings.js";
 import {
-  captureSample, pdfProblems, pdfReceipt, readPdfText, sampleEvidence, sampleOutputs, sampleProblems,
+  captureSample, migrationsCreating, pdfProblems, pdfReceipt, readPdfText, sampleEvidence, sampleOutputs, sampleProblems,
   SAMPLE_FILES, type SampleCapture, type SampleManifest, type SamplePdfReceipt,
 } from "../sample-report.js";
 
@@ -40,22 +45,26 @@ const manifest = json<SampleManifest>(SAMPLE_FILES.manifest);
 const evidence = sampleEvidence(ROOT);
 
 if (command === "capture") {
-  if (!argument) fail([], "usage: sample-report.ts capture <engagement.json from run-audit --findings-out>");
+  if (!argument || !process.argv[4]) fail([], "usage: sample-report.ts capture <engagement.json from run-audit --findings-out> <the audited copy of targets/sample-app>");
   const bytes = readFileSync(argument!);
+  const audited = realpathSync(process.argv[4]!);
   const capture = captureSample(manifest, JSON.parse(bytes.toString("utf8")) as FindingsDocument, {
     engagementSha256: createHash("sha256").update(bytes).digest("hex"),
-    targetDir: realpathSync(at("targets/calibration")),
-    readTargetFile: evidence.readTargetFile,
+    targetDir: audited,
+    // The digests are of the files the run read, in the audited copy; `check` then holds them against the committed app.
+    readTargetFile: (path) => (existsSync(join(audited, path)) ? readFileSync(join(audited, path)) : undefined),
+    migrationsCreating: migrationsCreating(audited),
+    kinds: evidence.kinds,
   });
   writeFileSync(at(SAMPLE_FILES.capture), `${JSON.stringify(capture, null, 2)}\n`);
-  console.log(`captured ${capture.rows.length} row(s) of ${capture.engagement.findings} from ${argument} -> ${SAMPLE_FILES.capture}`);
+  console.log(`captured ${capture.rows.length} row(s) for ${capture.kinds.length} kinds of ${capture.engagement.findings} findings (${capture.notices} notices) from ${argument} -> ${SAMPLE_FILES.capture}`);
   process.exit(0);
 }
 
 const capture = json<SampleCapture>(SAMPLE_FILES.capture);
 const problems = sampleProblems(manifest, capture, evidence);
 if (problems.length) fail(problems, "REFUSED: the sample is not bound to the synthetic target as it stands; nothing was written.");
-const outputs = sampleOutputs(manifest, capture);
+const outputs = sampleOutputs(manifest, capture, evidence.key);
 const admission = validateFindings(JSON.parse(outputs.findings));
 if (!admission.ok) fail(admission.errors, "REFUSED: the generated document is not an admissible findings document; nothing was written.");
 
@@ -80,7 +89,7 @@ if (command === "generate") {
   const expected = pdfReceipt(outputs.findings, pdf, receipt.pages);
   if (JSON.stringify(receipt) !== JSON.stringify(expected)) drift.push(`${SAMPLE_FILES.receipt} does not describe the committed document and PDF; render and install the PDF again`);
   if (drift.length) fail(drift, "DRIFT: regenerate with `tools/harvey-tsx src/cli/sample-report.ts generate`, then render and install the PDF.");
-  console.log(`sample report in sync: ${capture.rows.length} findings, ${receipt.pages}-page PDF ${receipt.pdfSha256.slice(0, 12)}`);
+  console.log(`sample report in sync: ${capture.rows.length} findings (one per kind, of ${capture.kinds.length} kinds), ${receipt.pages}-page PDF ${receipt.pdfSha256.slice(0, 12)}`);
 } else {
   fail([], "usage: sample-report.ts capture <engagement.json> | generate | pdf <report.pdf> | check");
 }

@@ -6,22 +6,22 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { sampleCounts, sampleModules, sampleSource } from "../site/app/sample-report/sample-data.js";
 import { AUDIT_MODULES } from "./audit-coverage.js";
-import { validateFindings, type FindingsDocument } from "./findings.js";
+import { validateFindings, type Finding, type FindingsDocument } from "./findings.js";
 import { journeyCoverageNotAssessed } from "./journey-grade-schema.js";
 import { readEntriesSafe } from "./fs-walk.js";
 import {
-  captureSample, pdfProblems, pdfReceipt, readPdfText, sampleEvidence, sampleOutputs, sampleProblems,
-  SAMPLE_FILES, type SampleCapture, type SampleManifest, type SamplePdfReceipt,
+  captureSample, classifyRun, migrationsCreating, pdfProblems, pdfReceipt, readPdfText, representative, sampleEvidence, sampleKeyEvidence, sampleOutputs, sampleProblems,
+  SAMPLE_FILES, SELECTION_RULE, TITLE_LIMIT, publicTitle, withoutTrackerReferences, type SampleCapture, type SampleManifest, type SamplePdfReceipt,
 } from "./sample-report.js";
 
-// The public sample report (GitLab #410). The committed page model, report document and PDF must be
+// The public sample report (GitLab #410, #2984). The committed page model, report document and PDF must be
 // what the manifest and the captured run generate, and the captured rows must still describe the
 // committed synthetic target. Each guard below is exercised in its failing direction as well.
 
 const ROOT = new URL("..", import.meta.url);
 const text = (path: string) => readFileSync(new URL(path, ROOT), "utf8");
 const json = <T>(path: string) => JSON.parse(text(path)) as T;
-const targetFile = (path: string) => (existsSync(new URL(`targets/calibration/${path}`, ROOT)) ? readFileSync(new URL(`targets/calibration/${path}`, ROOT)) : undefined);
+const targetFile = (path: string) => (existsSync(new URL(`targets/sample-app/${path}`, ROOT)) ? readFileSync(new URL(`targets/sample-app/${path}`, ROOT)) : undefined);
 const sha256 = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
@@ -38,25 +38,26 @@ const clientIdentities = readEntriesSafe(new URL("report-template", ROOT).pathna
 // The evidence src/cli/sample-report.ts itself loads: a check that passes here is one it enforces.
 const evidence = sampleEvidence(fileURLToPath(ROOT));
 const problems = (m: SampleManifest = manifest, c: SampleCapture = capture, e = evidence) => sampleProblems(m, c, e);
+const firstRow = (predicate: (row: SampleCapture["rows"][number]) => boolean) => capture.rows.findIndex(predicate);
 
 describe("the sample report is generated, not written", () => {
-  it("is bound to the synthetic target as it is committed today", () => {
+  it("is bound to the sample app as it is committed today", () => {
     expect(clientIdentities.length, "the client-identity check has a population").toBeGreaterThan(0);
     expect(problems()).toEqual([]);
   });
 
   it("commits exactly what the manifest and the capture generate, in both presentations", () => {
-    const generated = sampleOutputs(manifest, capture);
+    const generated = sampleOutputs(manifest, capture, evidence.key);
     expect(text(SAMPLE_FILES.findings)).toBe(generated.findings);
     expect(text(SAMPLE_FILES.webModule)).toBe(generated.webModule);
     expect(validateFindings(document)).toEqual({ ok: true, errors: [] });
   });
 
   it("goes red when only one presentation is edited by hand", () => {
-    const generated = sampleOutputs(manifest, capture);
+    const generated = sampleOutputs(manifest, capture, evidence.key);
     const edited = clone(manifest);
-    edited.selection[0]!.display = { title: "A hand-written title" };
-    const other = sampleOutputs(edited, capture);
+    edited.selection.display[capture.rows[0]!.kind] = { title: "A hand-written title" };
+    const other = sampleOutputs(edited, capture, evidence.key);
     // One edit to the manifest moves both outputs together; neither is written on its own.
     expect(other.findings).not.toBe(generated.findings);
     expect(other.webModule).not.toBe(generated.webModule);
@@ -66,9 +67,10 @@ describe("the sample report is generated, not written", () => {
 
   it("shows the page and the report the same findings, modules, severities and coverage", () => {
     const shown = sampleModules.flatMap((module) => module.findings.map((f) => ({ module: module.module, id: f.id, title: f.title, severity: f.severity, location: f.location, evidence: f.evidence })));
-    expect(shown).toEqual(document.findings.map((f) => ({ module: f.module, id: f.id, title: f.title, severity: f.severity, location: f.location, evidence: f.evidence })));
+    expect(shown).toEqual(AUDIT_MODULES.flatMap((module) => document.findings.filter((f) => f.module === module).map((f) => ({ module: f.module, id: f.id, title: f.title, severity: f.severity, location: f.location, evidence: f.evidence }))));
+    expect(shown).toHaveLength(document.findings.length);
     expect(sampleModules.map((m) => [m.module, m.status, m.reason])).toEqual(document.coverage!.map((row) => [row.module, row.status, row.reason ? `${row.reason}.` : ""]));
-    expect(sampleSource).toMatchObject({ findingsInRun: capture.engagement.findings, findingsShown: document.findings.length, revision: capture.target.revision });
+    expect(sampleSource).toMatchObject({ findingsInRun: capture.engagement.findings, noticesInRun: capture.notices, kindsInRun: capture.kinds.length, findingsShown: document.findings.length, revision: capture.target.revision, rule: SELECTION_RULE });
     expect(sampleCounts.at(-1)).toEqual({ label: "Modules not fully run", n: document.coverage!.filter((row) => row.status !== "ran").length });
   });
 
@@ -79,26 +81,53 @@ describe("the sample report is generated, not written", () => {
       expect(row.status, `${row.module} status is the run's own`).toBe(captured.status);
       expect(Boolean(row.reason), `${row.module} carries a reason exactly when it did not fully run`).toBe(row.status !== "ran");
     }
-    const perModule = AUDIT_MODULES.map((module) => document.findings.filter((f) => f.module === module).length);
-    const notRun = document.coverage!.filter((row) => row.status === "requires-live-run").map((row) => row.module);
-    expect(notRun).toEqual(["M2"]);
-    expect(perModule[AUDIT_MODULES.indexOf("M2")]).toBe(0);
-    const ran = perModule.filter((_, i) => !notRun.includes(AUDIT_MODULES[i]!));
-    expect(Math.min(...ran)).toBeGreaterThanOrEqual(1);
-    expect(Math.max(...ran) - Math.min(...ran)).toBeLessThanOrEqual(1);
+    // Every module that ran shows a finding of its own, so no module is a heading with nothing under it.
+    for (const module of AUDIT_MODULES) {
+      if (capture.coverage.find((row) => row.module === module)!.status !== "requires-live-run") expect(document.findings.filter((f) => f.module === module).length, module).toBeGreaterThanOrEqual(1);
+    }
+  });
+
+  it("shows one finding per kind and accounts for every other finding of the run", () => {
+    const kinds = capture.kinds.map((k) => k.kind);
+    expect(new Set(kinds).size, "a kind appears once in the ledger").toBe(kinds.length);
+    expect(new Set(capture.rows.map((row) => row.kind)).size, "a kind is shown once").toBe(capture.rows.length);
+    const withheld = capture.kinds.filter((k) => k.withheld !== undefined);
+    expect(capture.rows).toHaveLength(capture.kinds.length - withheld.length);
+    expect(capture.notices + capture.kinds.reduce((sum, k) => sum + k.instances, 0), "notices and kind instances are the run's findings").toBe(capture.engagement.findings);
+    // The kinds the manifest withholds are in the ledger with the reason a reader is told, and no row of the report is one of them.
+    expect(withheld.map((k) => [k.kind, k.withheld])).toEqual(manifest.selection.withheld.map((w) => [w.kind, w.reason]));
+    expect(withheld.length, "the withheld list has a population").toBeGreaterThan(0);
+    for (const k of withheld) expect(document.findings.map((f) => f.id)).not.toContain(capture.kinds.find((c) => c.kind === k.kind)!.shown);
+    expect(capture.kinds.filter((k) => k.instances > 1).length, "some kinds have instances the sample does not list").toBeGreaterThan(0);
+    expect(document.meta.methodology).toContain(`${capture.engagement.findings} findings`);
+    expect(document.meta.methodology).toContain(SELECTION_RULE);
   });
 
   it("keeps the producer's severity, location, taxonomy and status on every row it shows", () => {
     document.findings.forEach((finding, i) => {
       const produced = capture.rows[i]!.finding;
       for (const key of ["id", "severity", "confidence", "category", "taxonomy", "location", "status", "value", "ease", "safety"] as const) expect(finding[key], `${finding.id}.${key}`).toEqual(produced[key]);
-      const reworded = Object.keys(manifest.selection[i]!.display ?? {});
-      for (const key of ["title", "evidence", "impact", "fix"] as const) if (!reworded.includes(key)) expect(finding[key], `${finding.id}.${key}`).toBe(produced[key]);
+      const reworded = Object.keys(manifest.selection.display[capture.rows[i]!.kind] ?? {});
+      for (const key of ["title", "evidence", "impact", "fix"] as const) if (!reworded.includes(key)) expect(finding[key], `${finding.id}.${key}`).toBe(key === "title" ? publicTitle(produced[key]) : withoutTrackerReferences(produced[key]));
     });
     // The only assessment the generator writes is the answer-key review; every other row keeps the run's.
     const reviewed = document.findings.filter((f) => f.assessment?.reviewStatus === "reviewed");
-    expect(reviewed.map((f) => f.id)).toEqual(manifest.selection.flatMap((s, i) => (s.review ? [capture.rows[i]!.finding.id] : [])));
-    for (const finding of reviewed) expect(answerKey).toContain(finding.assessment!.review!.evidence[0]!.split(": ")[1]);
+    expect(reviewed.length, "some rows are listed in the answer key").toBeGreaterThan(0);
+    for (const finding of reviewed) {
+      const row = capture.rows.find((r) => r.finding.id === finding.id)!;
+      expect(answerKey).toContain(finding.assessment!.review!.evidence[0]!.split(": ")[1]);
+      expect(evidence.key.places.get(row.kind), `${finding.id} is listed at its own location`).toBeDefined();
+    }
+    // Every other row keeps the assessment the run gave it.
+    for (const finding of document.findings.filter((f) => f.assessment?.reviewStatus !== "reviewed")) expect(finding.assessment, finding.id).toEqual(capture.rows.find((r) => r.finding.id === finding.id)!.finding.assessment);
+  });
+
+  it("names its advisor input as a recorded sample, never a hosted project", () => {
+    expect(document.meta.methodology).toContain("recorded sample input, not on a hosted Supabase project");
+    const advisorInput = json<{ recordedSample: string; lints: unknown[] }>(SAMPLE_FILES.advisorInput);
+    expect(advisorInput.recordedSample).toContain("not the response of a hosted Supabase project");
+    expect(advisorInput.lints.length).toBeGreaterThan(0);
+    expect(document.coverage!.find((row) => row.module === "M7")!.reason ?? "").toMatch(/recorded sample input/);
   });
 });
 
@@ -109,64 +138,103 @@ describe("the sample's provenance guards fail when the binding is broken", () =>
     expect(problems(manifest, edited)).toEqual([expect.stringContaining(`${capture.rows[3]!.finding.id} was edited after capture`)]);
   });
 
-  it("refuses a selector with no producer row, and a capture taken for a different selection", () => {
-    const edited = clone(manifest);
-    edited.selection.push({ module: "M4", taxonomy: "M4 — Duplication", location: "dup/never-scanned.ts" });
-    expect(problems(edited)).toEqual(expect.arrayContaining([expect.stringContaining("the capture holds no producer row for this selector")]));
-    const swapped = clone(manifest);
-    [swapped.selection[0], swapped.selection[1]] = [swapped.selection[1]!, swapped.selection[0]!];
-    expect(problems(swapped).filter((p) => p.includes("no producer row for this selector"))).toHaveLength(2);
+  it("refuses rows that do not follow the ledger, and a ledger shown row with no producer row", () => {
+    const swapped = clone(capture);
+    [swapped.rows[0], swapped.rows[1]] = [swapped.rows[1]!, swapped.rows[0]!];
+    expect(problems(manifest, swapped).filter((p) => p.includes("do not follow its ledger"))).toHaveLength(2);
+    const short = clone(capture);
+    short.rows.pop();
+    expect(problems(manifest, short)).toEqual(expect.arrayContaining([expect.stringContaining("row(s) for")]));
   });
 
-  it("refuses a manifest that tries to set a severity, a module or a non-prose field", () => {
-    const severity = clone(manifest) as SampleManifest & { selection: Record<string, unknown>[] };
-    severity.selection[4]!.severity = "Critical";
-    expect(problems(severity)).toEqual([expect.stringContaining('"severity" is not a curated field')]);
-    const location = clone(manifest) as SampleManifest & { selection: { display?: Record<string, string> }[] };
-    location.selection[4]!.display = { location: "somewhere/else.ts" };
-    expect(problems(location)).toEqual([expect.stringContaining("display.location is not one of the prose fields")]);
-    const module = clone(manifest);
-    module.selection[3]!.module = "M1";
-    expect(problems(module)).toEqual(expect.arrayContaining([expect.stringContaining(`${capture.rows[3]!.finding.id} belongs to M4`)]));
+  it("refuses a manifest that rewords a field it may not, or a kind it does not show", () => {
+    const location = clone(manifest);
+    (location.selection.display as Record<string, Record<string, string>>)[capture.rows[4]!.kind] = { location: "somewhere/else.ts" };
+    expect(problems(location)).toEqual([expect.stringContaining("display.location of")]);
+    const unshown = clone(manifest);
+    unshown.selection.display["M1|tax:A kind nobody produced"] = { title: "x" };
+    expect(problems(unshown)).toEqual([expect.stringContaining("a kind the sample does not show")]);
+    const withheldKind = manifest.selection.withheld[0]!.kind;
+    const hidden = clone(manifest);
+    hidden.selection.display[withheldKind] = { title: "x" };
+    expect(problems(hidden)).toEqual([expect.stringContaining("a kind the sample does not show")]);
   });
 
   it("refuses a row whose target file changed, disappeared, or never held the cited line", () => {
-    const cited = capture.rows[5]!.files[0]!.path;
+    const index = firstRow((row) => row.files.length > 0 && row.files.some((file) => file.path.endsWith(".ts")));
+    const cited = capture.rows[index]!.files[0]!.path;
     const changed = { ...evidence, readTargetFile: (path: string) => (path === cited ? Buffer.from("// rewritten\n") : targetFile(path)) };
-    expect(problems(manifest, capture, changed)).toEqual([expect.stringContaining(`targets/calibration/${cited} changed since the capture`)]);
+    expect(problems(manifest, capture, changed)).toEqual(expect.arrayContaining([expect.stringContaining(`targets/sample-app/${cited} changed since the capture`)]));
     const gone = { ...evidence, readTargetFile: (path: string) => (path === cited ? undefined : targetFile(path)) };
-    expect(problems(manifest, capture, gone)).toEqual([expect.stringContaining(`targets/calibration/${cited} no longer exists`)]);
+    expect(problems(manifest, capture, gone)).toEqual(expect.arrayContaining([expect.stringContaining(`targets/sample-app/${cited} no longer exists`)]));
     const short = clone(capture);
-    short.rows[7]!.finding.location = "lib/token.js:4000";
-    expect(problems(manifest, short)).toEqual(expect.arrayContaining([expect.stringContaining("lib/token.js has no line 4000")]));
+    short.rows[index]!.finding.location = `${cited}:4000`;
+    short.rows[index]!.sha256 = createHash("sha256").update(JSON.stringify(sortedKeys(short.rows[index]!.finding))).digest("hex");
+    expect(problems(manifest, short)).toEqual(expect.arrayContaining([expect.stringContaining(`${cited} has no line 4000`)]));
   });
 
-  it("refuses an answer-key binding the answer key does not hold", () => {
+  it("refuses a kind the answer key does not list, and a finding label it does not explain", () => {
+    const notPlanted = [...evidence.key.table].find(([, table]) => table === "not-planted")![0];
+    const unlisted = clone(capture);
+    unlisted.kinds[0]!.kind = notPlanted;
+    unlisted.kinds[0]!.module = notPlanted.split("|")[0] as typeof unlisted.kinds[0]["module"];
+    expect(problems(manifest, unlisted)).toEqual(expect.arrayContaining([expect.stringContaining("the answer key does not list it as a kind the app plants (not-planted)")]));
+    const label = clone(capture);
+    const labelIndex = label.kinds.findIndex((k) => k.kind.includes("|label:"));
+    label.kinds[labelIndex]!.kind = `${label.kinds[labelIndex]!.module}|label:A Label Nobody Wrote`;
+    expect(problems(manifest, label)).toEqual(expect.arrayContaining([expect.stringContaining('the answer key explains no finding label "A Label Nobody Wrote"')]));
+  });
+
+  it("refuses a ledger that loses a finding, or counts one twice", () => {
+    const lost = clone(capture);
+    lost.notices -= 1;
+    expect(problems(manifest, lost)).toEqual(expect.arrayContaining([expect.stringContaining("conservation:")]));
+    const extra = clone(capture);
+    extra.kinds[2]!.instances += 1;
+    expect(problems(manifest, extra)).toEqual(expect.arrayContaining([expect.stringContaining("conservation:")]));
+    const twice = clone(capture);
+    twice.kinds.push({ ...twice.kinds[0]! });
+    expect(problems(manifest, twice)).toEqual(expect.arrayContaining([expect.stringContaining("a kind appears twice in the ledger")]));
+  });
+
+  it("refuses a row that is not the one the selection rule picks, by the inputs the ledger records", () => {
+    // The kind's most severe instance is worse than the row shown: the shown row cannot be the representative.
+    const lower = firstRow((row) => row.finding.severity !== "Critical");
+    const worse = clone(capture);
+    worse.kinds.find((k) => k.kind === capture.rows[lower]!.kind)!.worstSeverity = "Critical";
+    expect(problems(manifest, worse)).toEqual([expect.stringContaining("most severe instance is Critical")]);
+    // An instance names a place of the app but the row shown does not.
+    const elsewhere = clone(capture);
+    const unplaced = firstRow((row) => row.files.length === 0);
+    elsewhere.kinds.find((k) => k.kind === capture.rows[unplaced]!.kind)!.anyInApp = true;
+    expect(problems(manifest, elsewhere)).toEqual(expect.arrayContaining([expect.stringContaining("an instance of this kind names a place of the app, but the row shown does not")]));
+  });
+
+  it("refuses a withheld kind with no reason, one the run did not produce, and a capture that disagrees with the manifest", () => {
+    const silent = clone(manifest);
+    silent.selection.withheld[0]!.reason = " ";
+    expect(problems(silent)).toEqual(expect.arrayContaining([expect.stringContaining("has no reason")]));
     const invented = clone(manifest);
-    invented.selection[0]!.answerKey = { id: "RLS-NEVER-PLANTED", anchor: "20260708000002_rls.sql:31" };
-    expect(problems(invented)).toEqual([expect.stringContaining("the answer key has no row naming both RLS-NEVER-PLANTED")]);
-    const elsewhere = clone(manifest);
-    elsewhere.selection[0]!.answerKey = { id: "SQLI-SERVICE", anchor: "pages/api/search.js:9" };
-    expect(problems(elsewhere)).toEqual([expect.stringContaining('anchor "pages/api/search.js:9" is not in the row\'s location')]);
-    const unbacked = clone(manifest);
-    delete unbacked.selection[1]!.answerKey;
-    expect(problems(unbacked)).toEqual([expect.stringContaining("an answer-key review needs the answer-key row it rests on")]);
+    invented.selection.withheld.push({ kind: "M1|semgrep:harvey-never-produced", reason: "x" });
+    expect(problems(invented)).toEqual(expect.arrayContaining([expect.stringContaining("which the capture's ledger does not hold")]));
+    const reworded = clone(manifest);
+    reworded.selection.withheld[0]!.reason = "A different reason.";
+    expect(problems(reworded)).toEqual(expect.arrayContaining([expect.stringContaining("the capture's withheld reason differs from the manifest's")]));
+    const unwithheld = clone(manifest);
+    unwithheld.selection.withheld = [];
+    expect(problems(unwithheld)).toEqual(expect.arrayContaining([expect.stringContaining("the capture's withheld reason differs from the manifest's")]));
   });
 
-  it("refuses an unbalanced selection, a module without its planted defect, and a finding for a module that did not run", () => {
+  it("refuses a module that ran with no finding, and a finding for a module that did not run", () => {
     const dropModule = (module: string) => {
-      const m = clone(manifest), c = clone(capture);
-      const keep = m.selection.map((s) => s.module !== module);
-      m.selection = m.selection.filter((_, i) => keep[i]);
-      c.rows = c.rows.filter((_, i) => keep[i]);
-      return problems(m, c);
+      const c = clone(capture);
+      const kept = c.kinds.filter((k) => k.module !== module);
+      c.notices += c.kinds.filter((k) => k.module === module).reduce((sum, k) => sum + k.instances, 0);
+      c.kinds = kept;
+      c.rows = c.rows.filter((row) => row.module !== module);
+      return problems(manifest, c);
     };
-    expect(dropModule("M6")).toEqual([expect.stringContaining("module balance")]);
-    // Two rows each for M4 and M5, with their planted row removed: still balanced, no longer grounded.
-    const m = clone(manifest), c = clone(capture);
-    const planted = m.selection.findIndex((s) => s.location === "dead/never-imported.ts");
-    m.selection.splice(planted, 1); c.rows.splice(planted, 1);
-    expect(problems(m, c)).toEqual([expect.stringContaining("M5: no selected row is the module's planted defect")]);
+    expect(dropModule("M6")).toEqual([expect.stringContaining("module M6: it ran and the sample shows no finding of it")]);
     const live = clone(capture);
     live.coverage.find((row) => row.module === "M9")!.status = "requires-live-run";
     expect(problems(manifest, live)).toEqual(expect.arrayContaining([expect.stringContaining("M9 did not run, so it has no finding to show")]));
@@ -176,27 +244,55 @@ describe("the sample's provenance guards fail when the binding is broken", () =>
     const excused = clone(manifest);
     excused.coverageReasons.M4 = "Skipped for time.";
     expect(problems(excused)).toEqual([expect.stringContaining('coverage M4: the run recorded "ran"')]);
+    const partial = AUDIT_MODULES.find((module) => capture.coverage.find((row) => row.module === module)!.status !== "ran")!;
     const silent = clone(manifest);
-    delete silent.coverageReasons.M2;
-    expect(problems(silent)).toEqual([expect.stringContaining('coverage M2: the run recorded "requires-live-run" and the manifest gives no reason')]);
+    delete silent.coverageReasons[partial];
+    expect(problems(silent)).toEqual([expect.stringContaining(`coverage ${partial}: the run recorded "${capture.coverage.find((row) => row.module === partial)!.status}" and the manifest gives no reason`)]);
     const nine = clone(capture);
     nine.coverage = nine.coverage.filter((row) => row.module !== "M3");
     expect(problems(manifest, nine)).toEqual(expect.arrayContaining([expect.stringContaining("exactly one row per module")]));
   });
 
   it("refuses public text that carries a tracker reference, a local path or a client's name", () => {
+    const kind = capture.rows[2]!.kind;
     const reference = clone(manifest);
-    reference.selection[2]!.display = { impact: "Tracked as #1234." };
+    reference.selection.display[kind] = { impact: "Tracked as #1234." };
     expect(problems(reference).every((p) => p.includes("an internal issue reference"))).toBe(true);
     expect(problems(reference)).toHaveLength(2);
     const path = clone(manifest);
-    path.presentation.scope = "Scanned at /Users/someone/checkout/targets/calibration.";
+    path.presentation.scope = "Scanned at /Users/someone/checkout/targets/sample-app.";
     expect(problems(path)).toEqual([expect.stringContaining("a local filesystem path")]);
     const client = clone(manifest);
     client.presentation.headline = `Findings from the ${clientIdentities[0]} engagement.`;
     expect(problems(client)).toEqual(expect.arrayContaining([expect.stringContaining(`names the client engagement "${clientIdentities[0]}"`)]));
-    // The verbatim coverage reasons are why the manifest rewords them: the run's own wording cites the tracker.
-    expect(capture.coverage.some((row) => /#\d{2,5}\b/.test(row.reason ?? ""))).toBe(true);
+  });
+
+  it("replaces the tracker references the producer's wording carries, and nothing else", () => {
+    expect(withoutTrackerReferences("A check (GitLab #1234) runs.")).toBe("A check runs.");
+    expect(withoutTrackerReferences("A check (GitLab #1234, GitLab #2345) runs.")).toBe("A check runs.");
+    expect(withoutTrackerReferences("A check (GitLab #1234 and GitLab #2345) runs.")).toBe("A check runs.");
+    expect(withoutTrackerReferences("Tracked as GitLab #1234; see #234.")).toBe("Tracked as an internal tracker entry; see an internal tracker entry.");
+    expect(withoutTrackerReferences("A pass (GitLab #1234: a bound) runs.")).toBe("A pass (an internal tracker entry: a bound) runs.");
+    // A number that is not a tracker reference is left as written.
+    expect(withoutTrackerReferences("Line 12 of the page, port 8080, colour #fff, 5 of 10.")).toBe("Line 12 of the page, port 8080, colour #fff, 5 of 10.");
+    // What the committed document carries is free of every reference, from the run that cites hundreds of them.
+    expect(capture.rows.filter((row) => /#\d{2,5}\b/.test(JSON.stringify(row.finding))).length, "the producer's wording does cite the tracker").toBeGreaterThan(0);
+    expect(JSON.stringify(document)).not.toMatch(/#\d{2,5}\b/);
+  });
+
+  it("shortens a title only when it is too long to print, at a sentence or a word, and keeps the rest in the evidence", () => {
+    expect(publicTitle("A short title.")).toBe("A short title.");
+    const sentence = `First sentence of a rule message. ${"x ".repeat(400)}`;
+    expect(publicTitle(sentence)).toBe("First sentence of a rule message.");
+    const words = "word ".repeat(200);
+    const cut = publicTitle(words);
+    expect(cut.length).toBeLessThanOrEqual(TITLE_LIMIT);
+    expect(cut.endsWith("word…")).toBe(true);
+    // A tracker reference is removed before the length is read.
+    expect(publicTitle("A title (GitLab #1234).")).toBe("A title.");
+    // The committed report holds no title over the limit, and the full wording is still in a row's evidence.
+    expect(Math.max(...document.findings.map((f) => f.title.length))).toBeLessThanOrEqual(TITLE_LIMIT);
+    expect(capture.rows.filter((row) => row.finding.title.length > TITLE_LIMIT).length, "the producer's titles do run long").toBeGreaterThan(0);
   });
 
   it("loads every client's name into the generator's own evidence, so generate and check refuse one", () => {
@@ -207,52 +303,110 @@ describe("the sample's provenance guards fail when the binding is broken", () =>
 
     const root = mkdtempSync(join(tmpdir(), "harvey-sample-evidence-"));
     try {
-      mkdirSync(join(root, "targets/calibration"), { recursive: true });
+      mkdirSync(join(root, "targets/sample-app"), { recursive: true });
       mkdirSync(join(root, "report-template"));
-      writeFileSync(join(root, SAMPLE_FILES.answerKey), "| P-1 | `a.ts` |\n");
-      writeFileSync(join(root, "targets/calibration/a.ts"), "export {};\n");
+      writeFileSync(join(root, SAMPLE_FILES.answerKey), "| M1 | semgrep:harvey-x | `a.ts:1` |\n");
+      writeFileSync(join(root, "targets/sample-app/a.ts"), "export {};\n");
       writeFileSync(join(root, "report-template/findings.acme.json"), JSON.stringify({ meta: { client: "Acme Robotics" } }));
       // The sample's own document is not an engagement document, whatever client it names.
-      writeFileSync(join(root, SAMPLE_FILES.findings), JSON.stringify({ meta: { client: "Harvey calibration app (sample)" } }));
-      const loaded = sampleEvidence(root);
+      writeFileSync(join(root, SAMPLE_FILES.findings), JSON.stringify({ meta: { client: "Tideboard sample app (sample)" } }));
+      const loaded = sampleEvidence(root, sampleKeyEvidence(fileURLToPath(ROOT)));
       expect(loaded.clientIdentities).toEqual(["Acme Robotics"]);
-      expect(loaded.answerKey).toContain("P-1");
+      expect(loaded.answerKey).toContain("harvey-x");
       expect(Buffer.from(loaded.readTargetFile("a.ts")!).toString()).toBe("export {};\n");
       expect(loaded.readTargetFile("missing.ts")).toBeUndefined();
       // A document that names no client would leave one name unchecked, so loading stops.
       writeFileSync(join(root, "report-template/findings.blank.json"), JSON.stringify({ meta: {} }));
-      expect(() => sampleEvidence(root)).toThrow("findings.blank.json names no client");
+      expect(() => sampleEvidence(root, sampleKeyEvidence(fileURLToPath(ROOT)))).toThrow("findings.blank.json names no client");
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
-  it("refuses to capture from a document that is not this target's run, or lacks a selected row", () => {
-    const run = { meta: document.meta, findings: capture.rows.map((row) => row.finding), coverage: capture.coverage, journeyCoverage: capture.journeyCoverage, auditContext: { target: { id: "/audited/targets/calibration", revision: capture.target.revision }, engagementId: "fresh:test", producerVersions: {} }, conservation: { produced: 16, unaccounted: 0 } } as unknown as FindingsDocument;
-    const source = { engagementSha256: "0".repeat(64), targetDir: "/audited/targets/calibration", readTargetFile: targetFile };
-    const recaptured = captureSample(manifest, run, source);
-    expect(recaptured.rows.map((row) => [row.sha256, row.files])).toEqual(capture.rows.map((row) => [row.sha256, row.files]));
-    expect(() => captureSample(manifest, run, { ...source, targetDir: "/somewhere/else" })).toThrow("not /somewhere/else");
-    expect(() => captureSample(manifest, { ...run, findings: run.findings.slice(1) }, source)).toThrow("matches 0 rows of the run");
-    expect(() => captureSample(manifest, { ...run, findings: [...run.findings, run.findings[0]!] }, source)).toThrow("matches 2 rows of the run");
-    expect(() => captureSample(manifest, { meta: document.meta, findings: [] }, source)).toThrow("not a run-audit --findings-out document");
-    // A run-audit document always carries M8's Journey Coverage record; one without it predates the journey tier.
-    expect(recaptured.journeyCoverage).toEqual(capture.journeyCoverage);
-    expect(() => captureSample(manifest, { ...run, journeyCoverage: undefined }, source)).toThrow("Journey Coverage record");
-  });
-
   it("shows the run's own Journey Coverage record, never a notice that none was assessed", () => {
-    // Calibration has no end-to-end suite, so the real run's record is a complete "nothing to run".
+    // The sample app has a unit suite and no end-to-end suite, so the real run's record is a complete "nothing to run".
     expect(capture.journeyCoverage).toMatchObject({ state: "graded", tier: { execution: "no-suites", reasons: [] }, tests: [], journeys: [] });
     expect(document.journeyCoverage).toEqual(capture.journeyCoverage);
-    // What a reader of the public sample is told is a sentence, with discovery's raw scope beside it.
-    if (capture.journeyCoverage.state !== "graded") throw new Error("the calibration run grades its journey tier");
+    if (capture.journeyCoverage.state !== "graded") throw new Error("the sample app's run grades its journey tier");
     for (const row of capture.journeyCoverage.blockers) expect(row.reason, row.reasonCode).toMatch(/^[A-Z].* .* .*\.$/);
-    expect(capture.journeyCoverage.blockers.map((row) => [row.reason, row.discoveryScope])).toContainEqual(["Discovery looked for a Cypress end-to-end suite in the repository root and found none.", "."]);
     const withoutRecord: Partial<SampleCapture> = { ...capture };
     delete withoutRecord.journeyCoverage;
     expect(problems(manifest, withoutRecord as SampleCapture)).toContain("capture: the source run's Journey Coverage record is missing; re-run the audit and capture again");
     // The record is public text like every other part of the sample.
-    const local = journeyCoverageNotAssessed("journey-grader-failed", "The journey grader exited non-zero", "MEASURED", "pnpm grade-journeys --target /Users/someone/targets/calibration");
+    const local = journeyCoverageNotAssessed("journey-grader-failed", "The journey grader exited non-zero", "MEASURED", "pnpm grade-journeys --target /Users/someone/targets/sample-app");
     expect(problems(manifest, { ...capture, journeyCoverage: local }).join("\n")).toMatch(/sample\.findings\.journeyCoverage\.falsifier: public text carries a local filesystem path/);
+  });
+});
+
+function sortedKeys(value: unknown): unknown {
+  return Array.isArray(value) ? value.map(sortedKeys)
+    : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, sortedKeys((value as Record<string, unknown>)[key])]))
+    : value;
+}
+
+describe("capture picks one finding per kind by a rule that does not depend on the run's order", () => {
+  const kinds = evidence.kinds;
+  // One kind with several instances in one run: the same Semgrep rule at four places, two severities, one of them off the app.
+  const baseRow = capture.rows.find((row) => row.kind.startsWith("M1|semgrep:") && row.files.length === 1 && row.finding.location.includes(":"))!;
+  const base = baseRow.finding;
+  const at = (id: string, location: string, severity: Finding["severity"]): Finding => ({ ...clone(base), id, location, severity });
+  const [fileA, fileB] = capture.rows.filter((row) => row.files.length === 1 && row.module === "M5").slice(0, 2).map((row) => row.files[0]!.path);
+  const instances = [
+    at("Z-1", "(repository-wide)", "Critical"),
+    at("Z-2", `${fileB}:3`, "Medium"),
+    at("Z-3", `${fileA}:9`, "Medium"),
+    at("Z-4", `${fileA}:2`, "Medium"),
+    at("Z-5", `${fileB}:1`, "High"),
+  ];
+  const notice: Finding = { ...clone(base), id: "Z-N", taxonomy: "Coverage — a tier did not run", location: "(engagement-wide)", severity: "Info" };
+
+  it("picks a place of the app, then the most severe, then the location, then the id, whatever order the run lists them in", () => {
+    // The off-app Critical row is not the representative; of the app's rows the High wins over the Mediums.
+    const orders = [instances, [...instances].reverse(), [instances[2]!, instances[4]!, instances[0]!, instances[3]!, instances[1]!]];
+    for (const order of orders) expect(representative(kinds, order).id).toBe("Z-5");
+    // Without the High row: equal severities fall to the location, in code-unit order, then to the id.
+    const mediums = instances.filter((f) => f.severity === "Medium");
+    for (const order of [mediums, [...mediums].reverse()]) expect(representative(kinds, order).location).toBe([`${fileA}:2`, `${fileA}:9`, `${fileB}:3`].sort()[0]);
+    const twins = [at("Z-B", `${fileA}:2`, "Low"), at("Z-A", `${fileA}:2`, "Low")];
+    for (const order of [twins, [...twins].reverse()]) expect(representative(kinds, order).id).toBe("Z-A");
+  });
+
+  it("classifies a run's findings into kinds and notices the same way in any order, several kinds sharing one run", () => {
+    const other = capture.rows.find((row) => row.kind.startsWith("M5|"))!.finding;
+    const run = [...instances, notice, other];
+    const shape = (findings: Finding[]) => {
+      const { notices, kinds: found } = classifyRun(findings, kinds);
+      return { notices: notices.map((f) => f.id).sort(), kinds: [...found].map(([kind, v]) => [kind, v.findings.map((f) => f.id).sort()]).sort() };
+    };
+    const expected = shape(run);
+    expect(expected.notices).toEqual(["Z-1", "Z-N"]);
+    expect(shape([...run].reverse())).toEqual(expected);
+    expect(shape([run[3]!, run[6]!, run[0]!, run[5]!, run[1]!, run[2]!, run[4]!])).toEqual(expected);
+    expect(expected.kinds).toHaveLength(2);
+  });
+
+  it("turns a run into the committed rows, and refuses a withheld kind the run did not produce", () => {
+    const rows = capture.rows;
+    const run = {
+      meta: document.meta, findings: rows.map((row) => row.finding), coverage: capture.coverage, journeyCoverage: capture.journeyCoverage,
+      auditContext: { target: { id: "/audited/tideboard", revision: capture.target.revision }, engagementId: capture.producer.engagementId, producerVersions: capture.producer.versions },
+      conservation: { produced: rows.length, unaccounted: 0 },
+    } as unknown as FindingsDocument;
+    const source = { engagementSha256: "0".repeat(64), targetDir: "/audited/tideboard", readTargetFile: targetFile, migrationsCreating: migrationsCreating(fileURLToPath(new URL("targets/sample-app", ROOT))), kinds };
+    const withoutWithheld = { ...manifest, selection: { ...manifest.selection, withheld: [] } };
+    const recaptured = captureSample(withoutWithheld, run, source);
+    expect(recaptured.rows.map((row) => [row.kind, row.finding.id, row.sha256, row.files])).toEqual(capture.rows.map((row) => [row.kind, row.finding.id, row.sha256, row.files]));
+    // A kind the run produced and the manifest withholds keeps its ledger row with the reason, and no row is shown for it.
+    const held = captureSample({ ...manifest, selection: { ...manifest.selection, withheld: [{ kind: rows[5]!.kind, reason: "Held back for a test." }] } }, run, source);
+    expect(held.rows).toHaveLength(rows.length - 1);
+    expect(held.kinds.find((k) => k.kind === rows[5]!.kind)).toMatchObject({ withheld: "Held back for a test.", instances: 1 });
+    expect(held.kinds.find((k) => k.kind === rows[5]!.kind)!.shown).toBeUndefined();
+    expect(() => captureSample({ ...manifest, selection: { ...manifest.selection, withheld: [{ kind: "M1|semgrep:harvey-never-produced", reason: "x" }] } }, run, source)).toThrow("which the run did not produce");
+    expect(() => captureSample(manifest, run, { ...source, targetDir: "/somewhere/else" })).toThrow("not /somewhere/else");
+    expect(() => captureSample(manifest, { meta: document.meta, findings: [] }, source)).toThrow("not a run-audit --findings-out document");
+    expect(() => captureSample(manifest, { ...run, journeyCoverage: undefined }, source)).toThrow("Journey Coverage record");
+    // A stand-up's loopback port is chosen per run and is not captured.
+    const withPort = clone(run);
+    withPort.findings[0] = { ...withPort.findings[0]!, evidence: "reached http://127.0.0.1:57981/rest/v1" };
+    expect(JSON.stringify(captureSample(withoutWithheld, withPort, source).rows[0]!.finding)).toContain("127.0.0.1:<port>");
   });
 });
 
@@ -277,14 +431,15 @@ describe("the committed PDF is the render of the committed document", () => {
     // text is cut with its whitespace removed, which is how pdfProblems reads it.
     const compact = (value: string) => value.normalize("NFKC").replace(/\s+/g, "");
     const without = (value: string) => compact(rendered.text).split(compact(value)).join("");
-    expect(pdfProblems(without(document.findings[4]!.title), document)).toEqual([`the PDF does not carry finding ${document.findings[4]!.id}`]);
+    const titled = document.findings.find((f) => document.findings.filter((g) => g.title === f.title).length === 1)!;
+    expect(pdfProblems(without(titled.title), document)).toEqual([`the PDF does not carry finding ${titled.id}`]);
     expect(pdfProblems(`${rendered.text} CONFIDENTIAL`, document)).toEqual(["the PDF is marked confidential, and a public sample is not"]);
     expect(pdfProblems(without(document.legalTerms!.text.split("\n")[0]!), document)).toEqual(["the PDF does not carry the synthetic-source notice"]);
     // The Journey Coverage section is part of the render: a PDF made before the record existed is refused.
     expect(pdfProblems(without("Journey Coverage (M8)"), document)).toEqual(["the PDF does not carry the Journey Coverage section"]);
-    expect(pdfProblems(without(document.journeyCoverage!.state === "graded" ? document.journeyCoverage!.blockers[0]!.falsifier : ""), document)).toContain(`the PDF does not carry journey observation ${document.journeyCoverage!.state === "graded" ? document.journeyCoverage!.blockers[0]!.reasonCode : ""}`);
-    // So is its reason sentence: a PDF that shows discovery's bare scope in its place is refused.
     const blocker = document.journeyCoverage!.state === "graded" ? document.journeyCoverage!.blockers[0]! : undefined;
+    expect(pdfProblems(without(blocker!.falsifier), document)).toContain(`the PDF does not carry journey observation ${blocker!.reasonCode}`);
+    // So is its reason sentence: a PDF that shows discovery's bare scope in its place is refused.
     expect(pdfProblems(without(blocker!.reason), document)).toContain(`the PDF does not carry the reason of journey observation ${blocker!.reasonCode}`);
     expect(pdfProblems("", document).length).toBeGreaterThan(document.findings.length);
   });

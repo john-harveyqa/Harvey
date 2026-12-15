@@ -110,7 +110,7 @@ export interface ProducedKinds {
   unmatched: { taxonomy: string; count: number }[];
 }
 
-type KeyTable = "produced" | "repository-level" | "live-or-paid" | "planted-not-produced" | "not-planted" | "unkeyed";
+export type KeyTable = "produced" | "repository-level" | "live-or-paid" | "planted-not-produced" | "not-planted" | "unkeyed";
 
 interface KeyRow {
   module: KindModule;
@@ -146,13 +146,27 @@ function findingIsKind(finding: KeyFinding, kind: string, labels: ReadonlyMap<st
   return have === want;
 }
 
+/**
+ * The registry kind (`<module>|<kind>`) a finding is an instance of, or undefined when no kind holds it. A kind of the finding's
+ * own module wins over a sibling module's kind that carries the same label (X-Powered-By is a kind of both M1 and M2); within one
+ * module the first kind in sorted order wins, so the answer does not depend on the order or number of findings in a run.
+ */
+export function kindOfFinding(registry: ReadonlyMap<KindModule, ReadonlySet<string>>, finding: KeyFinding, module: string, labels: ReadonlyMap<string, string>): string | undefined {
+  const order = [...KIND_MODULES].sort((a, b) => Number(b === module) - Number(a === module) || KIND_MODULES.indexOf(a) - KIND_MODULES.indexOf(b));
+  for (const m of order) {
+    const kind = [...(registry.get(m) ?? [])].sort().find((k) => findingIsKind(finding, k, labels));
+    if (kind !== undefined) return `${m}|${kind}`;
+  }
+  return undefined;
+}
+
 /** The findings no registry kind accounts for, which the key's check refuses rather than guess a kind for. */
 function unmatchedFindings(registry: ReadonlyMap<KindModule, ReadonlySet<string>>, findings: readonly KeyFinding[], labels: ReadonlyMap<string, string>): KeyFinding[] {
   const kinds = [...registry.values()].flatMap((set) => [...set]);
   return findings.filter((f) => !kinds.some((kind) => findingIsKind(f, kind, labels)));
 }
 
-function cleanLocation(location: string | undefined): string {
+export function cleanLocation(location: string | undefined): string {
   return (location ?? "").replace(/^\[source\] /, "").replace(/^targets\/sample-app\//, "").replace(/\s*↔.*$/, "").trim();
 }
 
@@ -193,7 +207,8 @@ export function producedFromFindings(registry: ReadonlyMap<KindModule, ReadonlyS
   return { measuredOn, rows, unlocated, unmatched };
 }
 
-const patternMatches = (pattern: string, id: string): boolean => (pattern.endsWith("*") ? id.startsWith(pattern.slice(0, -1)) : id === pattern);
+/** A config pattern: `re:<regular expression>` matched whole, a trailing `*` for a prefix, else an exact id. */
+export const patternMatches = (pattern: string, id: string): boolean => (pattern.startsWith("re:") ? new RegExp(`^(?:${pattern.slice(3)})$`).test(id) : pattern.endsWith("*") ? id.startsWith(pattern.slice(0, -1)) : id === pattern);
 
 /** Puts every registry kind in exactly one table. A kind in none is `unkeyed`, which the key's check refuses. */
 export function classifyKinds(registry: ReadonlyMap<KindModule, ReadonlySet<string>>, produced: ProducedKinds, config: KeyConfig): KeyRow[] {
