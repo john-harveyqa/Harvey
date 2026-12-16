@@ -4,7 +4,7 @@
 // also drove the application's routes, the storage door and every attack suite, so every recorded pass read partial.
 // The receipt is written by Harvey's own CLI into the pass file under the operator's artifacts folder, never under the
 // audited tree. For each surface family it records the ledger status AND the outcome the family's own probe reported
-// (assessed, not assessed, failed to run, not applicable), derived where the probe ran (src/pentest/surface-outcomes.ts).
+// (assessed, assessed in part, not assessed, failed to run, not applicable), derived where the probe ran (src/pentest/surface-outcomes.ts).
 //
 // run-audit decides from the receipt alone, and fails closed: the receipt must have exactly this shape, every project it
 // names must have stood up at full coverage, every required family must be present, and every family must have been
@@ -12,10 +12,10 @@
 //
 // This module imports nothing: audit-pass-artifact.ts imports its types, and the source-text walk (src/evidence-source-text.test.ts)
 // follows every import of a pass writer into the scan code.
-type ScopeRowStatus = "probed" | "assessed in part" | "not probed" | "not applicable";
+type ScopeRowStatus = "probed" | "assessed in part" | "probed, not assessed in full" | "not probed" | "not applicable";
 
-// "partial" is a probe that ran and left at least one unit without a verdict; "not-assessed" is a probe that reached no verdict at all
-// (refused, no endpoint, nothing to examine, or no outcome on record).
+// "partial" is a probe that ran and left at least one unit without a verdict; "not-assessed" is a probe that never ran, was refused, had
+// nothing to examine, or has no outcome on record.
 export type M2Outcome = "assessed" | "partial" | "not-assessed" | "failed" | "not-applicable";
 const OUTCOMES: readonly string[] = ["assessed", "partial", "not-assessed", "failed", "not-applicable"];
 
@@ -30,16 +30,16 @@ const FAMILIES = [
   { id: "postgrest", label: "PostgREST door", required: true, prefix: "postgrest", unit: "tables" },
   { id: "graphql", label: "GraphQL door", required: true, prefix: "pg_graphql", unit: "tables" },
   { id: "realtime", label: "Realtime door", required: true, prefix: "realtime", unit: "tables and channel classes" },
-  { id: "storage", label: "Storage door", required: true, prefix: "storage /storage/v1", unit: "buckets" },
-  { id: "app-routes", label: "application HTTP routes", required: true, prefix: "app http routes", unit: "parts" },
+  { id: "storage", label: "Storage door", required: true, prefix: "storage /storage/v1", unit: "bucket object-authorization checks" },
+  { id: "app-routes", label: "application HTTP routes", required: true, prefix: "app http routes", unit: "replay classes" },
   { id: "data-residue", label: "data residue after deletion", required: true, prefix: "data residue", unit: "checks" },
-  { id: "auth-attack", label: "authentication attacks and session lifecycle", required: true, prefix: "authentication attacks and session lifecycle", unit: "parts" },
-  { id: "concurrency", label: "concurrency", required: true, prefix: "concurrency", unit: "parts" },
-  { id: "business-logic", label: "business-logic abuse", required: true, prefix: "business-logic", unit: "parts" },
-  { id: "file-upload", label: "file upload", required: true, prefix: "file-upload", unit: "parts" },
-  { id: "webhook-replay", label: "webhook replay", required: true, prefix: "webhook replay", unit: "parts" },
-  { id: "active-exploit", label: "active exploitation", required: true, prefix: "active exploitation", unit: "parts" },
-  { id: "storage-seeding", label: "storage object seeding", required: false, prefix: "storage object seeding", unit: "parts" },
+  { id: "auth-attack", label: "authentication attacks and session lifecycle", required: true, prefix: "authentication attacks and session lifecycle", unit: "checks" },
+  { id: "concurrency", label: "concurrency", required: true, prefix: "concurrency", unit: "candidates" },
+  { id: "business-logic", label: "business-logic abuse", required: true, prefix: "business-logic", unit: "candidates" },
+  { id: "file-upload", label: "file upload", required: true, prefix: "file-upload", unit: "candidates" },
+  { id: "webhook-replay", label: "webhook replay", required: true, prefix: "webhook replay", unit: "candidates" },
+  { id: "active-exploit", label: "active exploitation", required: true, prefix: "active exploitation", unit: "candidates" },
+  { id: "storage-seeding", label: "storage object seeding", required: false, prefix: "storage object seeding", unit: "uploads" },
   { id: "identity-admin", label: "admin identity", required: false, prefix: "identity: admin", unit: "tables" },
   { id: "identity-service-account", label: "service account / API token identity", required: false, prefix: "identity: service account", unit: "token stores" },
   { id: "identity-invitation", label: "invitation-state identity", required: false, prefix: "identity: invitation", unit: "invitation surfaces" },
@@ -87,13 +87,8 @@ export interface SurfaceOutcome {
   total?: number;
 }
 
-/** What a family counts, for the sentence that says how much of it was assessed. */
-export function m2UnitNoun(family: M2Family): string {
-  return FAMILIES.find((f) => f.id === family)?.unit ?? "parts";
-}
-
 const COVERAGES: readonly string[] = ["full", "postgrest-only", "none"];
-const STATUSES: readonly string[] = ["probed", "assessed in part", "not probed", "not applicable"];
+const STATUSES: readonly string[] = ["probed", "assessed in part", "probed, not assessed in full", "not probed", "not applicable"];
 const MAX_LABEL = 400;
 const MAX_ROWS = 200;
 
@@ -168,6 +163,43 @@ export function readM2ScopeReceipt(value: unknown): M2ScopeReceiptV1 | undefined
   return { version: 1, projects };
 }
 
+// The one rule for what a client reads about a surface, held here so the coverage reason below and the ledger row (scope-ledger.ts)
+// cannot drift apart. A surface is in exactly one of these states:
+//   assessed        its probe reached a verdict on every unit (no line: the surface is not a gap)
+//   in-part         the probe ran and K of its N units reached a verdict, 1 <= K < N
+//   none-reached    the probe ran and none of its N units reached a verdict (never worded "assessed in part", never "not probed")
+//   unfinished      the probe ran and left part of the surface unassessed, and counted no units
+//   not-probed      the probe never ran, was refused, had nothing to examine, or failed to run
+type M2State = "assessed" | "in-part" | "none-reached" | "unfinished" | "not-probed" | "failed";
+
+export function m2State(outcome: M2Outcome, status: ScopeRowStatus | undefined, units?: { assessed: number; total: number }): M2State {
+  if (outcome === "failed") return "failed";
+  if (outcome === "partial" || status === "assessed in part" || status === "probed, not assessed in full") {
+    if (units === undefined || units.total <= 0 || units.assessed >= units.total) return "unfinished";
+    return units.assessed === 0 ? "none-reached" : "in-part";
+  }
+  if (outcome === "not-assessed" || status === "not probed") return "not-probed";
+  return "assessed";
+}
+
+/** The client's sentence for a state, the same words in the coverage reason and (after "its probe") in the ledger row. */
+export function m2StatePhrase(family: M2Family, state: M2State, units?: { assessed: number; total: number }): string {
+  const noun = FAMILIES.find((f) => f.id === family)?.unit ?? "parts";
+  switch (state) {
+    case "in-part": return `assessed in part on this run (${units!.assessed} of ${units!.total} ${noun} reached a verdict)`;
+    case "none-reached": return `probed on this run, but none of its ${units!.total} ${noun} reached a verdict`;
+    case "unfinished": return "probed on this run, not assessed in full";
+    case "failed": return "not probed on this run (its probe failed to run)";
+    case "not-probed": return "not probed on this run";
+    case "assessed": return "assessed";
+  }
+}
+
+/** The ledger status of a state: "not probed" is only the states in which the probe did not run. */
+export function m2StateLedgerStatus(state: M2State): "probed" | "assessed in part" | "probed, not assessed in full" | "not probed" {
+  return state === "assessed" ? "probed" : state === "in-part" ? "assessed in part" : state === "none-reached" || state === "unfinished" ? "probed, not assessed in full" : "not probed";
+}
+
 interface M2ScopeVerdict {
   complete: boolean;
   /** Each thing that was not examined, written for the client. Empty exactly when `complete`. */
@@ -179,11 +211,6 @@ interface M2ScopeVerdict {
 // into the report. The one row every family's reason is in is the scope row the same pass carries (M2-SCOPE-RECONSTRUCTION, "What
 // was and was not exercised"): each of its rows names the probe row that holds the detail.
 const WHERE = "the reason is in the \"What was and was not exercised\" list of the M2-SCOPE-RECONSTRUCTION finding";
-const GAP_TEXT: Record<"not-assessed" | "failed", string> = {
-  "not-assessed": `its probe reached no verdict on this run; ${WHERE}`,
-  failed: `its probe failed to run; ${WHERE}`,
-};
-
 /** The one rule: complete only when every project stood up in full and every family was probed and reported an assessed outcome. */
 export function m2ScopeVerdict(receipt: M2ScopeReceiptV1 | undefined): M2ScopeVerdict {
   if (!receipt) {
@@ -203,13 +230,8 @@ export function m2ScopeVerdict(receipt: M2ScopeReceiptV1 | undefined): M2ScopeVe
         continue;
       }
       for (const row of rows) {
-        const settled = (row.outcome === "assessed" || row.outcome === "not-applicable") && row.status !== "assessed in part";
-        if (row.outcome === "failed") gaps.push(`${where}${family.label}: ${GAP_TEXT.failed}`);
-        else if (row.status === "not probed") gaps.push(`${where}${family.label}: not probed on this run; ${WHERE}`);
-        else if (row.outcome === "partial" || row.status === "assessed in part") {
-          const counted = row.units ? ` (${row.units.assessed} of ${row.units.total} ${family.unit} reached a verdict)` : "";
-          gaps.push(`${where}${family.label}: assessed in part on this run${counted}; ${WHERE}`);
-        } else if (!settled) gaps.push(`${where}${family.label}: ${GAP_TEXT["not-assessed"]}`);
+        const state = m2State(row.outcome, row.status, row.units);
+        if (state !== "assessed" && row.outcome !== "not-applicable") gaps.push(`${where}${family.label}: ${m2StatePhrase(family.id, state, row.units)}; ${WHERE}`);
       }
     }
   }

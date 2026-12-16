@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { assembleEngagementDocument } from "./audit-report.js";
+import { toSarif } from "./sarif.js";
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { runAudit, type ModuleRunner, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
@@ -14,7 +15,7 @@ import { storageSeedOutcome, storageSeedRow } from "./pentest/live-standup.js";
 import { buildProvisioningPlan, runDynamicValidation, runMultiProjectDynamicValidation, type StandUpRunner } from "./dynamic-validate.js";
 import type { Finding, ReportMeta } from "./findings.js";
 import { buildM2ScopeProject, m2FamilyOfSurface, m2ScopeVerdict, readM2ScopeReceipt, type M2Family, type M2Outcome, type M2ScopeReceiptV1, type SurfaceOutcome } from "./m2-scope-receipt.js";
-import { type AppBehaviorProbed, appBehaviorSurfaceRows, appRouteDiscoveryRow, authAttackRow, type ScopeRow, supabaseSurfaceRows } from "./pentest/scope-ledger.js";
+import { type AppBehaviorProbed, appBehaviorSurfaceRows, appRouteDiscoveryRow, authAttackRow, reconcileRowsWithOutcomes, type ScopeRow, supabaseSurfaceRows } from "./pentest/scope-ledger.js";
 import { renderReport } from "../report-template/render.mjs";
 
 const NOW = Date.parse("2026-12-15T12:00:00.000Z");
@@ -174,6 +175,79 @@ describe("M2 reads ran from a recorded dynamic pass that accounts for every surf
     for (const bad of [{ assessed: 21, total: 20 }, { assessed: "19", total: 20 }, { assessed: -1, total: 2 }, { assessed: 1.5, total: 2 }, { assessed: 1, total: 2, note: "x" }, { assessed: 1 }, "19 of 20"]) {
       expect(readM2ScopeReceipt(rows(bad)), JSON.stringify(bad)).toBeUndefined();
     }
+  });
+
+  // One rule for what the client reads about a surface (m2State in src/m2-scope-receipt.ts), held for EVERY required family and every state,
+  // in the coverage reason and in the ledger row alike. The surface names below are checked against m2FamilyOfSurface, so a family renamed
+  // or added in production fails here; the family list is the one the first test holds to the verdict.
+  describe("every required family reads in exactly one of four states, in the reason and in the ledger row", () => {
+    const SURFACE: Record<string, string> = {
+      "identity-anon": "identity: unauthenticated (anon)", "identity-tenant-a": "identity: tenant A member", "identity-tenant-b": "identity: tenant B member",
+      postgrest: "PostgREST /rest/v1", graphql: "pg_graphql /graphql/v1", realtime: "Realtime channel authorization", storage: "Storage /storage/v1 (buckets)",
+      "app-routes": "app HTTP routes (Next.js)", "data-residue": "data residue after deletion", "auth-attack": "authentication attacks and session lifecycle",
+      concurrency: "concurrency / TOCTOU", "business-logic": "business-logic abuse", "file-upload": "file-upload validation", "webhook-replay": "webhook replay", "active-exploit": "active exploitation",
+    };
+    const STATES = [
+      { name: "assessed", outcome: "assessed" as const, units: undefined },
+      { name: "in part", outcome: "partial" as const, units: { assessed: 1, total: 3 } },
+      { name: "none reached", outcome: "partial" as const, units: { assessed: 0, total: 3 } },
+      { name: "not assessed in full", outcome: "partial" as const, units: undefined },
+      { name: "not probed", outcome: "not-assessed" as const, units: undefined },
+    ];
+    const REASON: Record<string, RegExp> = {
+      "in part": /^(.+): assessed in part on this run \(1 of 3 [^)]+ reached a verdict\);/,
+      "none reached": /^(.+): probed on this run, but none of its 3 [^)]+? reached a verdict;/,
+      "not assessed in full": /^(.+): probed on this run, not assessed in full;/,
+      "not probed": /^(.+): not probed on this run;/,
+    };
+    const rowsFor = (family: M2Family, outcome: M2Outcome, units?: { assessed: number; total: number }) => {
+      const outcomes = ALL_ASSESSED.map((o) => (o.family === family ? { family, outcome, ...(units ?? {}) } : o));
+      return buildM2ScopeProject("a", "full", M2_REQUIRED_FAMILIES.map(({ id }) => ({ surface: SURFACE[id]!, status: "probed" as const })), outcomes);
+    };
+
+    it("the table names a surface of each required family", () => {
+      for (const { id } of M2_REQUIRED_FAMILIES) expect(m2FamilyOfSurface(SURFACE[id]!), id).toBe(id);
+    });
+
+    it.each(M2_REQUIRED_FAMILIES.map(({ id, label }) => [id, label] as const))("%s", (id, label) => {
+      for (const state of STATES) {
+        const project = rowsFor(id, state.outcome, state.units);
+        const gaps = m2ScopeVerdict({ version: 1, projects: [project] }).gaps.filter((g) => g.startsWith(`${label}:`));
+        // the reason: this state's wording, and none of the wordings of another state
+        if (state.name === "assessed") expect(gaps, `${id} ${state.name}`).toEqual([]);
+        else {
+          expect(gaps, `${id} ${state.name}`).toHaveLength(1);
+          expect(gaps[0], `${id} ${state.name}`).toMatch(REASON[state.name]!);
+          expect(gaps[0]).not.toMatch(/\(0 of/);
+          if (state.name !== "in part") expect(gaps[0]).not.toContain("assessed in part");
+          if (state.name !== "not probed") expect(gaps[0]).not.toContain("not probed");
+        }
+        // the ledger row, rebuilt from the probe's outcome as the stand-up does, says the same thing
+        const ledger = reconcileRowsWithOutcomes([{ surface: SURFACE[id]!, status: "probed", detail: "stood up" }], [{ family: id, outcome: state.outcome, ...(state.units ?? {}) }])[0]!;
+        if (state.name === "assessed") expect(ledger.status).toBe("probed");
+        else {
+          expect(ledger.status, `${id} ${state.name}`).toBe({ "in part": "assessed in part", "none reached": "probed, not assessed in full", "not assessed in full": "probed, not assessed in full", "not probed": "not probed" }[state.name]);
+          const phrase = /^(.+?): (.+?);/.exec(gaps[0]!)![2]!;
+          if (state.name === "not probed") expect(ledger.detail).toContain("did not run or reached no verdict");
+          else expect(ledger.detail, `${id} ${state.name}`).toContain(phrase);
+          expect(ledger.detail.split("(was:")[0]).not.toMatch(/\(0 of/);
+          if (state.name !== "in part") expect(ledger.detail.split("(was:")[0]).not.toContain("assessed in part");
+          if (state.name !== "not probed") expect(ledger.detail.split("(was:")[0]).not.toContain("not probed");
+        }
+      }
+    });
+  });
+
+  it("the method notes reach the SARIF export of a complete run (GitLab #3022)", async () => {
+    const { target, artifacts } = fixture();
+    record(target, artifacts);
+    const { row, result } = await m2Row(target, artifacts);
+    expect(row.status).toBe("ran");
+    const document = assembleEngagementDocument(result.recorded, auditContext(target, artifacts).env, result.findings, meta);
+    const sarif = JSON.stringify(toSarif(document.findings, { coverage: document.coverage! }));
+    expect(sarif).toContain("harvey/coverage/method-limits");
+    expect(sarif).toContain("M2 was tested against a single app instance");
+    expect(sarif).toContain("a Harvey-owned local reconstruction of the target");
   });
 
   it("an application that did not run (database-only coverage) is not a complete run", async () => {
