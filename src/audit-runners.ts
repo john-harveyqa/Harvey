@@ -1780,7 +1780,8 @@ const m6: ModuleRunner = {
   run: async (ctx) => {
     // #416: a fresh verdict artifact is the recorded reviewed judgment #351 said a packet is not. It
     // is the one thing that clears M6's never-run alarm — checked before the packet path so a real
-    // verdict reads `ran` regardless of whether the paid tier is flagged this run.
+    // verdict counts regardless of whether the paid tier is flagged this run. The row reads `ran` only when the
+    // free indicator layer also scanned every population it identified; otherwise it is partial (GitLab #3018).
     // GitLab #3018: the free indicator layer runs on both paths, so a paid report lists the mechanical candidates beside the
     // reviewers' verdict. The no-verdict path below runs it exactly as before, in the same order.
     const runIndicatorLayer = async () => {
@@ -1798,7 +1799,8 @@ const m6: ModuleRunner = {
       const ran = ranFromPass(pass.artifact, "pnpm simplify-scan (packet)", ctx.now ?? Date.now());
       const layer = await runIndicatorLayer();
       const verdictFindings = ran.findings ?? [];
-      const relation = "M6 rows are of two kinds listed side by side: the M6 — Indicator rows are the free mechanical layer's candidates for hand-rolled reinvention, and the M6 — Verdict rows are the two reviewers' judgment over the review packet built from them. A verdict row does not replace or hide the indicator rows it was based on";
+      const recordedAt = passSlotCensus(pass.artifact, ctx.now ?? Date.now()).fresh.map((p) => p.generatedAt).join(", ");
+      const relation = `The M6 — Indicator rows are this run's mechanical candidates for hand-rolled reinvention. The M6 — Verdict rows are the reviewers' recorded judgment over a review packet of the target's JavaScript/TypeScript source, recorded at ${recordedAt}, and were not built from these indicator rows. An indicator row with no verdict row at its file is neither a reviewer's confirmation nor a clearance.`;
       if (!layer.indicatorScanned) {
         // The verdict still stands, but the indicator tier did not execute, so the row says so rather than reading as a full run.
         return {

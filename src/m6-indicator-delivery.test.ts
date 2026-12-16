@@ -40,13 +40,13 @@ const scratchDir = (): string => {
   return dir;
 };
 
-async function deliver(withVerdict: boolean, detectStaticOk = true) {
+async function deliver(withVerdict: boolean, detectStaticOk = true, detectOutput = "loaded 12 source files (10 product source, 1 config, 1 test/story) from /audited") {
   const artifactsDir = scratchDir();
   if (withVerdict) writePassArtifact(artifactsDir, buildPassArtifact({ module: "M6", target: "/audited", pass: "verdict", generatedAt: new Date().toISOString(), findings: [VERDICT] }));
   const context: RunContext = {
     targetDir: "/audited",
     env: { connected: false, dynamic: false, llm: false },
-    exec: async () => detectStaticOk ? ({ ok: true, output: "loaded 12 source files (10 product source, 1 config, 1 test/story) from /audited" }) : ({ ok: false, output: "detect-static: crashed" }),
+    exec: async () => detectStaticOk ? ({ ok: true, output: detectOutput }) : ({ ok: false, output: "detect-static: crashed" }),
     exists: (path) => existsSync(path),
     readArtifact: (path) => (existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as unknown) : undefined),
     readFindings: (path) => (path.endsWith("M6.json") ? INDICATORS : []),
@@ -69,7 +69,10 @@ describe("M6 indicator rows sit beside a recorded verdict in the delivered repor
     for (const id of m6Ids) expect(html).toContain(`data-finding-id="${id}"`);
     expect(document.coverage?.find((row) => row.module === "M6")?.status).toBe("ran");
     expect(m6).toContain("examined 10 product source files (indicator layer) and the recorded M6 verdict artifact");
-    expect(m6).toContain("A verdict row does not replace or hide the indicator rows it was based on");
+    expect(m6).toContain("The M6 — Indicator rows are this run's mechanical candidates for hand-rolled reinvention.");
+    expect(m6).toContain("recorded judgment over a review packet of the target's JavaScript/TypeScript source, recorded at 20");
+    expect(m6).toContain("and were not built from these indicator rows. An indicator row with no verdict row at its file is neither a reviewer's confirmation nor a clearance.");
+    expect(m6).not.toContain("based on");
     expect(document.conservation).toMatchObject({ ok: true, unaccounted: 0 });
     expect(validateFindings(document).errors).toEqual([]);
   });
@@ -86,5 +89,17 @@ describe("M6 indicator rows sit beside a recorded verdict in the delivered repor
     expect(document.findings.filter((f) => f.id.startsWith("M6")).map((f) => f.id)).toEqual(["M6VER-01"]);
     expect(document.coverage?.find((row) => row.module === "M6")?.status).toBe("partial");
     expect(m6).toContain("no indicator rows sit beside the recorded verdict this run");
+  });
+
+  it("when the indicator layer reports a source population it did not fully examine, the row is partial with that gap and keeps both kinds of rows", async () => {
+    const receipt = JSON.stringify({ schema: 1, module: "M6", populations: [{
+      language: "javascript/typescript", identified: { count: 12, pathsDigest: "a".repeat(64) }, examined: { count: 10, pathsDigest: "b".repeat(64) },
+      status: "partial", reason: "two files were not readable", provenance: "test receipt", falsifier: "give the layer every file",
+    }] });
+    const output = `loaded 12 source files (10 product source, 1 config, 1 test/story) from /audited\nHARVEY_SOURCE_POPULATION M6 ${receipt}\n`;
+    const { document, m6 } = await deliver(true, true, output);
+    expect(document.findings.filter((f) => f.id.startsWith("M6")).map((f) => f.id)).toEqual(["M6VER-01", "M6IND-01", "M6IND-02"]);
+    expect(document.coverage?.find((row) => row.module === "M6")?.status).toBe("partial");
+    expect(m6).toContain("javascript/typescript partial (10/12 examined; two files were not readable)");
   });
 });
