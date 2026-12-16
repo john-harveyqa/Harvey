@@ -788,7 +788,7 @@ describe("a kind's example is chosen among the instances the app backs (GitLab #
 
 describe("a shown row that says a request or link reaches code the run lists as unused is refused (GitLab #3010)", () => {
   const shown = () => (JSON.parse(text(SAMPLE_FILES.findings)) as FindingsDocument).findings;
-  const inUnused = (f: Finding) => f.module !== "M5" && f.module !== "M3" && !f.id.startsWith("SEC-GL-") && !/(?:^|\s)(?:supabase\/functions|deploy|inngest|lib\/jobs|lib\/reminders|lib\/storage\/seed-)/.test(f.location) && f.location.replace(/^\[source\] /, "").split(/ (?:\u2194|<>) /).some((part) => capture.unusedFiles.includes(part.replace(/ \(.*\)$/, "").replace(/:\d+(-\d+)?$/, "")));
+  const inUnused = (f: Finding) => f.module !== "M5" && f.module !== "M3" && !/(?:credentials?|secret|key|password)\b[^.]{0,40}hard-?coded|hard-?coded[^.]{0,40}(?:credentials?|secret|key|password)|inline password/i.test(f.title) && !/(?:^|\s)(?:supabase\/functions|deploy)\//.test(f.location) && f.location.replace(/^\[source\] /, "").split(/ (?:\u2194|<>) /).some((part) => capture.unusedFiles.includes(part.replace(/ \(.*\)$/, "").replace(/:\d+(-\d+)?$/, "")));
 
   it("sweeps every shown row: the population is the rows in files the run's M5 lists, and none claims delivery", () => {
     const rows = shown();
@@ -802,10 +802,12 @@ describe("a shown row that says a request or link reaches code the run lists as 
     const rows = shown();
     const withNote = rows.filter((f) => f.evidence.includes(UNREACHED_NOTE));
     expect(withNote.map((f) => f.id).sort()).toEqual(rows.filter(inUnused).map((f) => f.id).sort());
-    expect(withNote.length).toBeGreaterThan(80);
+    expect(withNote.length).toBeGreaterThan(90);
     for (const id of ["SEM-64", "SEM-154", "SEM-118", "SEM-1", "SEM-19", "SEM-45", "SEM-127", "SEM-78"]) expect(withNote.map((f) => f.id), id).toContain(id);
     // A file that runs without being imported, and a finding true regardless of reach, do not carry it.
-    for (const id of ["SEM-60", "SEM-107", "SEC-GL-source-4", "M3-COUPLING-app/actions.ts-lib/billing/webhook-events.ts"]) {
+    // Jobs, scheduled-job and seed modules nothing imports are plain unused code: they carry it.
+    for (const id of ["RETRY-no-idempotency-key-inngest-functions-charge-booking-ts-456", "SEM-131"]) expect(withNote.map((f) => f.id), id).toContain(id);
+    for (const id of ["SEM-60", "SEM-107", "SEC-GL-source-4", "SEC-SRL-lib-crossFileServiceClient-ts-270", "F-05-31", "M3-COUPLING-app/actions.ts-lib/billing/webhook-events.ts"]) {
       expect(rows.some((f) => f.id === id), id).toBe(true);
       expect(withNote.map((f) => f.id), id).not.toContain(id);
     }

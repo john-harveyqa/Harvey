@@ -785,11 +785,14 @@ function evidenceEnd(evidence: string): string {
  * Files that run without being imported: a platform's own entry points and scheduled jobs and scripts. The run's M5 lists them as
  * unused, but the note's claim (nothing in the app reaches the file) is false for them (GitLab #3010, 148-R3-1).
  */
-const ENTRY_POINT_PREFIXES = ["supabase/functions/", "deploy/", "inngest/", "lib/jobs/", "lib/reminders/", "lib/storage/seed-"] as const;
+const ENTRY_POINT_PREFIXES = ["supabase/functions/", "deploy/"] as const;
 
-/** The shown rows that carry the note: a row in a file only an import could reach, that no run-time entry point runs, and that is not true regardless of reach (a committed credential, a co-change history). */
+/** A credential committed to the repository is exposed whether or not the file is imported. */
+const COMMITTED_CREDENTIAL = /(?:credentials?|secret|key|password)\b[^.]{0,40}hard-?coded|hard-?coded[^.]{0,40}(?:credentials?|secret|key|password)|inline password/i;
+
+/** The shown rows that carry the note: a row in a file only an import could reach, that no run-time entry point runs, and that is not true regardless of reach (a committed credential, the repository's git history). */
 function inUnusedFile(finding: Finding, unusedFiles: readonly string[]): boolean {
-  if (moduleOf(finding) === "M5" || moduleOf(finding) === "M3" || finding.id.startsWith("SEC-GL-")) return false;
+  if (moduleOf(finding) === "M5" || moduleOf(finding) === "M3" || COMMITTED_CREDENTIAL.test(finding.title)) return false;
   const unused = new Set(unusedFiles);
   const cited = citedFiles(finding.location);
   return cited.some((file) => unused.has(file.path)) && !cited.some((file) => ENTRY_POINT_PREFIXES.some((prefix) => file.path.startsWith(prefix)));
@@ -797,7 +800,7 @@ function inUnusedFile(finding: Finding, unusedFiles: readonly string[]): boolean
 
 export function unreachedRule(capture: SampleCapture): string {
   const count = capture.rows.filter((row) => inUnusedFile(row.finding, capture.unusedFiles)).length;
-  return `Code the app's routes and pages do not reach: ${count} rows of this sample are in files that no page, route or other file of the app imports, which the run's own dead-code results list as unused. Each carries the sample note "${UNREACHED_NOTE}" in its evidence, before the adjusted-wording mark where it has one. The note is not put on a file that runs without being imported (a Supabase edge function, a deploy or process configuration, a job, a seed script: ${ENTRY_POINT_PREFIXES.join(", ")}), nor on a finding that is true regardless of reach (a committed credential, a co-change history). A finding in library code with no caller is shown when its own text says the sink is reached from an exported function's parameter, which is true of the code as written; a row whose text states a fact about this app's visitors or bundle that the note contradicts is reworded and marked as adjusted, or withheld, or its instance set aside, with its reason listed under its module in Module coverage.`;
+  return `Code the app's routes and pages do not reach: ${count} rows of this sample are in files that no page, route or other file of the app imports, which the run's own dead-code results list as unused. Each carries the sample note "${UNREACHED_NOTE}" in its evidence, before the adjusted-wording mark where it has one. The note is not put on a file that runs without being imported (a Supabase edge function or a deploy or process configuration: ${ENTRY_POINT_PREFIXES.join(", ")}), nor on a finding that is true regardless of reach: a credential committed to the repository is exposed whether or not the file is imported, and the git-history findings of M3 (co-change coupling, knowledge risk) describe the repository's history, not the running app. A finding in library code with no caller is shown when its own text says the sink is reached from an exported function's parameter, which is true of the code as written; a row whose text states a fact about this app's visitors or bundle that the note contradicts is reworded and marked as adjusted, or withheld, or its instance set aside, with its reason listed under its module in Module coverage.`;
 }
 
 /** The coverage reasons are the sample author's wording from the run's ledger, not the pipeline's; the methodology says so (GitLab #3024). */

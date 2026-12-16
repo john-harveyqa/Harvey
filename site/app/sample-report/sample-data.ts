@@ -328,7 +328,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Send-then-stamp loop with no claim; double email on retry/overlap",
         "severity": "Low",
         "location": "lib/reminders/fire-reminders.ts:10",
-        "evidence": "fireTaskReminders selects all rows with sent_at null (line 7), sends (line 9), and only then stamps sent_at (line 10) with the update error ignored, so overlapping or retried runs re-send. The service-role read is not reached by untrusted input and no caller was found, so this is a reliability/duplicate-send defect, not a tenant-escape.",
+        "evidence": "fireTaskReminders selects all rows with sent_at null (line 7), sends (line 9), and only then stamps sent_at (line 10) with the update error ignored, so overlapping or retried runs re-send. The service-role read is not reached by untrusted input and no caller was found, so this is a reliability/duplicate-send defect, not a tenant-escape. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Recipients get duplicate reminder emails when runs overlap or crash after sending.",
         "fix": "Claim rows first with update ... where sent_at is null returning id, then send only claimed rows.",
         "review": "Scanner output, not independently reviewed"
@@ -368,7 +368,7 @@ export const sampleModules: SampleModule[] = [
         "title": "JWT signing secret falls back to hardcoded default; sessions never expire",
         "severity": "High",
         "location": "lib/security/tokens.ts:5",
-        "evidence": "Line 5 sets JWT_SECRET = process.env.JWT_SECRET || 'tideboard-dev-secret', a committed credential, and signSession (line 9) signs without expiresIn. If the env var is missing anywhere, anyone who reads the repo can forge session tokens. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
+        "evidence": "Line 5 sets JWT_SECRET = process.env.JWT_SECRET || 'tideboard-dev-secret', a committed credential, and signSession (line 9) signs without expiresIn. If the env var is missing anywhere, anyone who reads the repo can forge session tokens.",
         "impact": "Session forgery with the known default secret and tokens that never lapse.",
         "fix": "Throw at startup when JWT_SECRET is unset and add expiresIn when signing.",
         "review": "Scanner output, not independently reviewed"
@@ -608,7 +608,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Stripe PaymentIntent created without an idempotency key in a retryable context",
         "severity": "Medium",
         "location": "inngest/functions/charge-booking.ts:6",
-        "evidence": "stripe.paymentIntents.create at line 6 passes no idempotencyKey, so a retry after an accepted call creates a second charge. notifyPartner (lines 10-14) posts to Resend without an Idempotency-Key and without credentials. No wiring to an Inngest retry is visible in the repo, so retry behaviour is assumed.",
+        "evidence": "stripe.paymentIntents.create at line 6 passes no idempotencyKey, so a retry after an accepted call creates a second charge. notifyPartner (lines 10-14) posts to Resend without an Idempotency-Key and without credentials. No wiring to an Inngest retry is visible in the repo, so retry behaviour is assumed. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Duplicate charges and duplicate notifications on retries.",
         "fix": "Pass an idempotencyKey derived from bookingId and operation, and add an Idempotency-Key and credentials to the Resend call.",
         "review": "Scanner output, not independently reviewed"
@@ -888,7 +888,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Certificate validation disabled; DB pooler credentials hardcoded with TLS off",
         "severity": "Medium",
         "location": "lib/security/network.ts:5",
-        "evidence": "Line 5 builds an https.Agent with rejectUnauthorized:false, and lines 8-11 create a Pool with a hardcoded postgres://appuser:pw@...pooler.supabase.com connection string and ssl:false. The committed connection string is a presence-based credential finding (the password 'pw' looks weak/placeholder, so liveness is unconfirmed), and no importer of either export was found. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
+        "evidence": "Line 5 builds an https.Agent with rejectUnauthorized:false, and lines 8-11 create a Pool with a hardcoded postgres://appuser:pw@...pooler.supabase.com connection string and ssl:false. The committed connection string is a presence-based credential finding (the password 'pw' looks weak/placeholder, so liveness is unconfirmed), and no importer of either export was found.",
         "impact": "On-path attacker can intercept or alter DB and outbound traffic, and repo readers obtain DB credentials.",
         "fix": "Enable certificate verification and TLS, and move credentials to env.",
         "review": "Scanner output, not independently reviewed"
@@ -1378,7 +1378,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-hmac-hardcoded-key: crypto.createHmac() is keyed with a hardcoded string literal — anyone with source/bundle access can forge valid signatures. Load the HMAC key from the environment / a secret manager.",
         "severity": "High",
         "location": "lib/security/tokens.ts:24",
-        "evidence": "crypto.createHmac() is keyed with a hardcoded string literal — anyone with source/bundle access can forge valid signatures. Load the HMAC key from the environment / a secret manager.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
+        "evidence": "crypto.createHmac() is keyed with a hardcoded string literal — anyone with source/bundle access can forge valid signatures. Load the HMAC key from the environment / a secret manager.\n",
         "impact": "crypto.createHmac() is keyed with a hardcoded string literal — anyone with source/bundle access can forge valid signatures. Load the HMAC key from the environment / a secret manager.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1868,7 +1868,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-public-bucket: This code creates a Supabase Storage bucket with public: true.",
         "severity": "High",
         "location": "lib/storage/seed-public-bucket.js:9",
-        "evidence": "This code creates a Supabase Storage bucket with public: true. A public bucket skips storage RLS for reads — every object in it is readable by anyone who knows or can guess the URL, regardless of policies. If it holds private/user data (documents, uploads, PII), this is a broken object-authorization exposure. Set the bucket private and serve via signed URLs, or confirm it only holds intentionally-public assets.\n",
+        "evidence": "This code creates a Supabase Storage bucket with public: true. A public bucket skips storage RLS for reads — every object in it is readable by anyone who knows or can guess the URL, regardless of policies. If it holds private/user data (documents, uploads, PII), this is a broken object-authorization exposure. Set the bucket private and serve via signed URLs, or confirm it only holds intentionally-public assets.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "This code creates a Supabase Storage bucket with public: true. A public bucket skips storage RLS for reads — every object in it is readable by anyone who knows or can guess the URL, regardless of policies. If it holds private/user data (documents, uploads, PII), this is a broken object-authorization exposure. Set the bucket private and serve via signed URLs, or confirm it only holds intentionally-public assets.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -2268,7 +2268,7 @@ export const sampleModules: SampleModule[] = [
         "title": "lib/reminders/fire-reminders.ts — batch job stamps the row after sending, not before",
         "severity": "Medium",
         "location": "lib/reminders/fire-reminders.ts:10",
-        "evidence": "Heuristic \"claim-before-send\" matched `sendReminder(…)` inside a loop, followed by an `.update()` setting a sent-style timestamp on `reminders` — the row is marked sent only after the send returns.",
+        "evidence": "Heuristic \"claim-before-send\" matched `sendReminder(…)` inside a loop, followed by an `.update()` setting a sent-style timestamp on `reminders` — the row is marked sent only after the send returns. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "A retry, or a second overlapping run of the same job, re-sends every row whose stamp had not yet landed. A single-run test passes: the double send needs a crash inside the send window or two concurrent runs.",
         "fix": "CAS-claim the row before sending — `.update({ sent_at: … }).is('sent_at', null).select('id')` — and skip the send when zero rows were claimed.",
         "review": "Listed in the sample app's answer key"
@@ -2388,7 +2388,7 @@ export const sampleModules: SampleModule[] = [
         "title": "jobs.emit(\"error\", ...) has no same-file error listener",
         "severity": "High",
         "location": "lib/jobs/job-events.ts:11",
-        "evidence": "`jobs.emit([…], new Error([…]id[…]))` — no `jobs.on(\"error\", ...)`/`.once(\"error\", ...)` anywhere else in lib/jobs/job-events.ts.",
+        "evidence": "`jobs.emit([…], new Error([…]id[…]))` — no `jobs.on(\"error\", ...)`/`.once(\"error\", ...)` anywhere else in lib/jobs/job-events.ts. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Node re-throws an 'error' event with no listener, crashing the process — a remote denial of service if the emit is reachable from a request.",
         "fix": "Register an error listener on jobs (`jobs.on(\"error\", (err) => { ... })`) before it can emit, or bind `process.on(\"uncaughtException\", ...)` as a last-resort backstop.",
         "review": "Listed in the sample app's answer key"
@@ -2408,7 +2408,7 @@ export const sampleModules: SampleModule[] = [
         "title": "inngest/functions/charge-booking.ts — external send from a retryable job carries no idempotency key",
         "severity": "Medium",
         "location": "inngest/functions/charge-booking.ts:10",
-        "evidence": "Heuristic \"external-send-idempotency\" matched a call to https://api.resend.com from a retryable path (`inngest/functions/charge-booking.ts`) whose exact provider option carries no idempotency key. Unrelated idempotency-looking metadata does not satisfy this check.",
+        "evidence": "Heuristic \"external-send-idempotency\" matched a call to https://api.resend.com from a retryable path (`inngest/functions/charge-booking.ts`) whose exact provider option carries no idempotency key. Unrelated idempotency-looking metadata does not satisfy this check. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "The platform retries this step on any failure after the call was already accepted, so the operation lands twice. The provider's dedup window is minutes to hours and single-run tests never retry, so the duplicate only appears in production.",
         "fix": "Pass an idempotency key derived from the domain's immutable tenant/entity/operation identity — the Stripe SDK's `idempotencyKey` request option, or an `Idempotency-Key` header on the REST call. Hashing is optional; stable scoped identity is the invariant.",
         "review": "Listed in the sample app's answer key"
@@ -2828,7 +2828,7 @@ export const sampleModules: SampleModule[] = [
         "title": "lib/jobs/import-inbound.ts — service-role `select/update` on `tasks` in a background-job path with no tenant predicate",
         "severity": "High",
         "location": "lib/jobs/import-inbound.ts:5",
-        "evidence": "Heuristic \"job-tenant-scope\": a service-role `.select/update()` on `.from(\"tasks\")` in a background-job path (lib/jobs/import-inbound.ts) carries no tenant-scoping predicate (`.eq`/`.in`/`.filter`/`.match` on a tenant/owner column). Found at 2 call site(s) in this file: lib/jobs/import-inbound.ts:5, lib/jobs/import-inbound.ts:7. Annotate a site `// d091-allow:service-role-tenant` if a wrapper or RPC enforces scoping the AST can't see.",
+        "evidence": "Heuristic \"job-tenant-scope\": a service-role `.select/update()` on `.from(\"tasks\")` in a background-job path (lib/jobs/import-inbound.ts) carries no tenant-scoping predicate (`.eq`/`.in`/`.filter`/`.match` on a tenant/owner column). Found at 2 call site(s) in this file: lib/jobs/import-inbound.ts:5, lib/jobs/import-inbound.ts:7. Annotate a site `// d091-allow:service-role-tenant` if a wrapper or RPC enforces scoping the AST can't see. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "A background job runs with no request or session, so the service-role client bypasses RLS and this query reads (or writes) rows across every tenant. With no explicit tenant filter, one tenant's job can expose or mutate another tenant's data — exactly the class of the ATC finding tracked as ATC an internal tracker entry. Every one of the 2 call sites above needs the same fix — patching only the cited line leaves the rest exposed.",
         "fix": "Scope the query to the job's tenant (e.g. `.eq(\"tenant_id\", tenantId)` from the job payload/context) at every cited call site, or if a wrapper/RPC already enforces tenancy, annotate each site `// d091-allow:service-role-tenant`.",
         "review": "Listed in the sample app's answer key"
@@ -2858,7 +2858,7 @@ export const sampleModules: SampleModule[] = [
         "title": "lib/crossFileServiceClient.ts — service_role key hardcoded as a JWT literal and passed to createClient",
         "severity": "Critical",
         "location": "lib/crossFileServiceClient.ts:5",
-        "evidence": "Heuristic \"service-role-literal\": the decoded JWT payload carries role:\"service_role\" (iss !== \"supabase-demo\"). The key is imported from lib/serviceRoleKeyStore.ts. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
+        "evidence": "Heuristic \"service-role-literal\": the decoded JWT payload carries role:\"service_role\" (iss !== \"supabase-demo\"). The key is imported from lib/serviceRoleKeyStore.ts.",
         "impact": "Anyone with the source (or the shipped bundle, in a Vite/no-code SPA) gets full RLS bypass.",
         "fix": "Never inline a service_role key; keep it server-side and read it from a secret store/env var.",
         "review": "Listed in the sample app's answer key"
@@ -3602,7 +3602,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Per-item await inside a loop — serial N+1 round-trips (1 loop in lib/jobs/import-inbound.ts)",
         "severity": "Perf",
         "location": "lib/jobs/import-inbound.ts:7",
-        "evidence": "`await admin.from(\"tasks\").update({ archived: true }).eq([…], task.id)` runs once per iteration and each iteration's input is independent of the previous one — n items cost n serial round-trips. This file is off the request path (worker/job/script), so the cost is job runtime and DB load rather than user-facing latency.",
+        "evidence": "`await admin.from(\"tasks\").update({ archived: true }).eq([…], task.id)` runs once per iteration and each iteration's input is independent of the previous one — n items cost n serial round-trips. This file is off the request path (worker/job/script), so the cost is job runtime and DB load rather than user-facing latency. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Job/batch runtime and DB load scale linearly with collection size; long-running workers hold connections and delay downstream steps.",
         "fix": "Batch into one query (`.in(…)` / a join / an RPC) or run iterations concurrently with `Promise.all` (bounded if n can be large).",
         "review": "Listed in the sample app's answer key"
