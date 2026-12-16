@@ -21,4 +21,9 @@ describe("the display-settings route", () => {
     await call(JSON.parse('{"constructor":{"prototype":{"polluted":"yes"}}}'));
     expect(({} as Record<string, unknown>).polluted).toBe("yes");
   });
+
+  it("does not let a __proto__ key do the same in the lodash version the app pins", async () => {
+    await call(JSON.parse('{"__proto__":{"polluted":"yes"}}'));
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
 });

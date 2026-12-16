@@ -3,21 +3,21 @@
   "producer": {
     "command": "tools/harvey-tsx src/cli/run-audit.ts <audited copy of targets/sample-app> --connected --dynamic --llm --artifacts-dir <artifacts> --findings-out <engagement.json>",
     "capturedAt": "2026-12-16",
-    "engagementId": "fresh:ca203504-bf81-4f4d-b8d5-b697e419bc91",
+    "engagementId": "fresh:4b1e8c83-73d0-4abf-9411-ea6ccc306f72",
     "versions": {
-      "engine": "756a434e3d1ebbba87ce56727ebd974cea9fb3a922231db2afb6abcbf5d479f3",
+      "engine": "6bba39ea4ae49c47560ec05a0be025dd2886d268c3d88e78b079f03081867ec5",
       "node": "v24.19.0",
       "launcher:pnpm": "5a6a67de6b065f577f32a9a5da80cb5cfedfabe0fe9bc9ec84120832b64b7d48"
     }
   },
   "target": {
     "path": "targets/sample-app",
-    "revision": "content:89fd8ff48979ede2ee2e4e5e82972e5ccd773be3bc25f08f53cd8008278ff05a"
+    "revision": "content:aa3d9ff2f0f9a7e7d036691c554504b6b694ed4b4571b29449c9701f2d5644ed"
   },
   "engagement": {
-    "sha256": "d2e1f32c52e794f2b8d7c44a897c8100b50a3d33631a4a4bc164abc4b1347701",
-    "findings": 1226,
-    "produced": 1334,
+    "sha256": "e557b2dc08d63b43def4016928160a38c2dccbb9d5a3d0337746332df98772b3",
+    "findings": 1225,
+    "produced": 1333,
     "unaccounted": 0
   },
   "notices": [
@@ -259,7 +259,7 @@
       "taxonomy": "M2 — Scope disclosure",
       "title": "auth-attack and session-lifecycle (auth-attack.ts, session-lifecycle.ts, GitLab #368): coverage and per-probe verdict",
       "summary": "Drove the auth-attack and session-lifecycle (auth-attack.ts, session-lifecycle.ts, GitLab #368) suite against http://127.0.0.1:<port>/auth/v1 (the seeded two-tenant stack): 11 probe result(s) — 5 proven, 3 probed-clean, 2 requires-live-run.",
-      "sha256": "8e700f2b831872ec1deacb51f555a75f69c27ab09052716871b64a209ce7700c"
+      "sha256": "5e634695610768114786e925c991ed4a4cc89b7bb09f531b93778d51ad89c64b"
     },
     {
       "module": "M2",
@@ -289,7 +289,7 @@
       "taxonomy": "M2 — Scope disclosure",
       "title": "Data residue after deletion: what the dynamic probe covered",
       "summary": "Soft delete: projects: vulnerable; tasks: vulnerable.",
-      "sha256": "c1027de327d28a988175944553f56d3ab06f56513f7f387c568a6b47dc54f5b6"
+      "sha256": "96acbe83c8168014023ba16c349ecfc79deb225f3acadbbb442e119c92e71f29"
     },
     {
       "module": "M2",
@@ -299,7 +299,7 @@
       "taxonomy": "M2 — Scope disclosure",
       "title": "PostgREST cross-tenant matrix: which tables the own-tenant control let it assess",
       "summary": "Assessed 19/20 table(s): every authenticated persona first read at least one of its own tenant's seeded rows with a 2xx, so its cross-tenant reads there were scored: billing_exports, budgets, comments, contacts, counters, documents, employee_health, invoices, member_records, messages, orders,…",
-      "sha256": "285dfc436c821d4b3e5bc30838d4d1bfce9957bcc2962ed820b92dac74455438"
+      "sha256": "8294488667f60c53643554c66db616d4febb22dab628cc097a0ef083aa6e3358"
     },
     {
       "module": "M2",
@@ -309,7 +309,7 @@
       "taxonomy": "M2 — Scope disclosure",
       "title": "pg_graphql surface: what the dynamic probe covered",
       "summary": "pg_graphql answered introspection at http://127.0.0.1:<port>/graphql/v1.",
-      "sha256": "95469af9f6a707279c4a7cbecadf732c5d1b865081f3dcc4bd76e1888c20fb3f"
+      "sha256": "75badc6e67ab09952d775faf0d9e116ce9ea0cab32cb038ad86e6d5a4c9b34dd"
     },
     {
       "module": "M2",
@@ -319,7 +319,7 @@
       "taxonomy": "M2 — Scope disclosure",
       "title": "Guest / cross-org collaborator access path: what the dynamic probe covered",
       "summary": "PROBED: a THIRD principal was seeded as a real auth user, granted a single membership row in profiles carrying role = \"member\" scoped to tenant A (via tenant_id), signed in, and replayed the scoped surface through the PostgREST door as that session.",
-      "sha256": "1a321a3e7f683941098f924afcbd9be6cc4d7c58ee8618ed2b7ed080c887d677"
+      "sha256": "20733f8419f8d2703b89b615b1b4e31d8f42ce4388c17f8752d3470659253fa1"
     },
     {
       "module": "M2",
@@ -329,7 +329,7 @@
       "taxonomy": "M2 — Scope disclosure",
       "title": "Invitation access path: what the dynamic probe covered",
       "summary": "NOT ASSESSED: no invitation surface with a token + revocation column was resolved from the applied schema, so the invitation access path was not probed here.",
-      "sha256": "a8af4d124f6d8a1275d37f2eab881d3b3d3b8327541065c9894665c4b8f3891e"
+      "sha256": "e8897f9ba7155ddf217ff3e4209499c907c6cf8245d87f39e0f50ee9d1926cdc"
     },
     {
       "module": "M2",
@@ -349,7 +349,7 @@
       "taxonomy": "M2 — Scope disclosure",
       "title": "Realtime Broadcast + Presence channel authorization: what the dynamic probe covered",
       "summary": "OPEN (Broadcast): Tenant B's message on topic \"harvey-channel-probe\" was delivered to Tenant A.",
-      "sha256": "db3833e6abfafe1c9d9adc167bc64288c42cb4bdc6c5147ed70af89b41e71d0e"
+      "sha256": "b7085c17ab0968b03b5390017d7a490c5aba2f3d4ba40fb4eb037cc1e644d237"
     },
     {
       "module": "M2",
@@ -359,7 +359,7 @@
       "taxonomy": "M2 — Scope disclosure",
       "title": "Realtime channel authorization on public.billing_exports: NOT ASSESSED (treat as UNVERIFIED)",
       "summary": "NOT ASSESSED: subscribed as tenant A to postgres_changes on \"billing_exports\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-      "sha256": "a9d188ebbe747647062acda49e81debcd61ebb47d6ff73c625a206bd3c64ccf7"
+      "sha256": "d798b427128c0957cafb4f43fbde697be4f35c87ad5e621fdb5205b47a32c92d"
     },
     {
       "module": "M2",
@@ -369,7 +369,7 @@
       "taxonomy": "M2 — Scope disclosure",
       "title": "Realtime channel authorization on public.budgets: NOT ASSESSED (treat as UNVERIFIED)",
       "summary": "NOT ASSESSED: subscribed as tenant A to postgres_changes on \"budgets\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-      "sha256": "8fa845266b85d08feb7891553f98793a881fdcc7330483953706beacbef262d0"
+      "sha256": "68ae0a5108c6e2ee8e0d5f9b6dfacd5d2df940893ca46e550c83866c35a3c09d"
     },
     {
       "module": "M2",
@@ -379,7 +379,7 @@
       "taxonomy": "M2 — Scope disclosure",
       "title": "Realtime channel authorization on public.comments: NOT ASSESSED (treat as UNVERIFIED)",
       "summary": "NOT ASSESSED: subscribed as tenant A to postgres_changes on \"comments\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-      "sha256": "bcb29df80ea282c3e0e76ea6c64a9581832a7cb0bcf4d8b933fb858e22b9d45e"
+      "sha256": "aa80e079ba1585f3cb17567afa1ec1e7b159da7010c31d9be60fede52fd90a90"
     },
     {
       "module": "M2",
@@ -389,7 +389,7 @@
       "taxonomy": "M2 — Scope disclosure",
       "title": "Realtime channel authorization on public.contacts: NOT ASSESSED (treat as UNVERIFIED)",
       "summary": "NOT ASSESSED: subscribed as tenant A to postgres_changes on \"contacts\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-      "sha256": "b30c835e72d91a554dc37469db8d027458aa6beab8ecf4a130fd0d033eea12f8"
+      "sha256": "d8b23fb89d28a24844fd5387e6f7c798d027a2b8aa5818f7c5c574bc34b8883c"
     },
     {
       "module": "M2",
@@ -399,7 +399,7 @@
       "taxonomy": "M2 — Scope disclosure",
       "title": "Realtime channel authorization on public.counters: NOT ASSESSED (treat as UNVERIFIED)",
       "summary": "NOT ASSESSED: subscribed as tenant A to postgres_changes on \"counters\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-      "sha256": "eb193e1ef0967b957b520bb44ba08a100fa8c1d6c0f11c61ce7561d637e7ee66"
+      "sha256": "80f33f06e0cca43e561fdce5a493547f24e6a32f9b61b1cb43b0ed4dc44bc5cb"
     },
     {
       "module": "M2",
@@ -409,7 +409,7 @@
       "taxonomy": "M2 — Scope disclosure",
       "title": "Realtime channel authorization on public.device_pings: NOT ASSESSED (treat as UNVERIFIED)",
       "summary": "NOT ASSESSED: subscribed as tenant A to postgres_changes on \"device_pings\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-      "sha256": "8aa90985e1c35ca20b42463f7f3dbdee459639d36f3c3058f7f55e4aa9ac6093"
+      "sha256": "a9a9b987311ac6dc94285eb86198c14cc9f52845253c3d14af08390b661c841f"
     },
     {
       "module": "M2",
@@ -419,7 +419,7 @@
       "taxonomy": "M2 — Scope disclosure",
       "title": "Realtime channel authorization on public.documents: NOT ASSESSED (treat as UNVERIFIED)",
       "summary": "NOT ASSESSED: subscribed as tenant A to postgres_changes on \"documents\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-      "sha256": "e3f2d2c6a0e80b52a26ee69b06ab20694b261cda38a2008a69c02f9c828c113b"
+      "sha256": "3a90f7edc71b3b69e95a704952d970494f987e275289e7f9d58cb33935311842"
     },
     {
       "module": "M2",
@@ -429,7 +429,7 @@
       "taxonomy": "M2 — Scope disclosure",
       "title": "Realtime channel authorization on public.employee_health: NOT ASSESSED (treat as UNVERIFIED)",
       "summary": "NOT ASSESSED: subscribed as tenant A to postgres_changes on \"employee_health\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-      "sha256": "aa6bf22958bb81c0e0cba0b3707e793f76b75323b566cca27bcf9a3f8c512d46"
+      "sha256": "46cee815ac264d977a7fdf23a701df343098716de78cf41b3017246cea48359e"
     },
     {
       "module": "M2",
@@ -439,7 +439,7 @@
       "taxonomy": "M2 — Scope disclosure",
       "title": "Realtime channel authorization on public.invoices: NOT ASSESSED (treat as UNVERIFIED)",
       "summary": "NOT ASSESSED: subscribed as tenant A to postgres_changes on \"invoices\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-      "sha256": "9964fb3a9a1c7f8c678ba6ea468e2863126554e9d704fe923e0f81899460e925"
+      "sha256": "aeedf59951cae5f444c6f78537478b8e5cb477c9dcde09743e6b0cfd8be01f4a"
     },
     {
       "module": "M2",
@@ -449,7 +449,7 @@
       "taxonomy": "M2 — Scope disclosure",
       "title": "Realtime channel authorization on public.member_records: NOT ASSESSED (treat as UNVERIFIED)",
       "summary": "NOT ASSESSED: subscribed as tenant A to postgres_changes on \"member_records\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-      "sha256": "6f2bdaa8f9c369c963d9525276d4dae556aa97899c22fb7e3355893c6a89c1ae"
+      "sha256": "558447d8c6d4405b0318c19b5da479ab44bbfc305914558045827d4f613e41e6"
     },
     {
       "module": "M2",
@@ -459,7 +459,7 @@
       "taxonomy": "M2 — Scope disclosure",
       "title": "Realtime channel authorization on public.messages: NOT ASSESSED (treat as UNVERIFIED)",
       "summary": "NOT ASSESSED: subscribed as tenant A to postgres_changes on \"messages\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-      "sha256": "8d3cf96025d81b4c70051ea7caf7ef126800f91cae608862f3b01d8f16ba798d"
+      "sha256": "8735c22cd620f62ae1ee4781ae4d932c79949e1160ac622544f1b4465876a40e"
     },
     {
       "module": "M2",
@@ -469,7 +469,7 @@
       "taxonomy": "M2 — Scope disclosure",
       "title": "Realtime channel authorization on public.orders: NOT ASSESSED (treat as UNVERIFIED)",
       "summary": "NOT ASSESSED: subscribed as tenant A to postgres_changes on \"orders\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-      "sha256": "af45256d851c9acdea738e469aac0541ea1c7863f4d5fce5ff98a9692a82b432"
+      "sha256": "6322dac3261f8d4353fb2e10d9d4fa6920d6d09e938400ac4cedbc6f1626da69"
     },
     {
       "module": "M2",
@@ -479,7 +479,7 @@
       "taxonomy": "M2 — Scope disclosure",
       "title": "Realtime channel authorization on public.payment_methods: NOT ASSESSED (treat as UNVERIFIED)",
       "summary": "NOT ASSESSED: subscribed as tenant A to postgres_changes on \"payment_methods\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-      "sha256": "ea124ce4b3aae1c24e3769d2996b85ced79a6b47dcd493afdb718c55577838b4"
+      "sha256": "334d201de2519c608cae30f0fad06f5dd14a94ee585fa5336f2b25a4f13a308f"
     },
     {
       "module": "M2",
@@ -489,7 +489,7 @@
       "taxonomy": "M2 — Scope disclosure",
       "title": "Realtime channel authorization on public.profiles: NOT ASSESSED (treat as UNVERIFIED)",
       "summary": "NOT ASSESSED: subscribed as tenant A to postgres_changes on \"profiles\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-      "sha256": "c53ab5bc7dc3bcd8f68dcd951a9c320a1bfae219fb79b74f25a935cd23a8b454"
+      "sha256": "8bdfe2ac060d70c536a5222e1c05d791fc2807aabef7825fb677ede45d11dbd1"
     },
     {
       "module": "M2",
@@ -499,7 +499,7 @@
       "taxonomy": "M2 — Scope disclosure",
       "title": "Realtime channel authorization on public.projects: NOT ASSESSED (treat as UNVERIFIED)",
       "summary": "NOT ASSESSED: subscribed as tenant A to postgres_changes on \"projects\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-      "sha256": "c5519f0db497e561194e39c6a6e29d9b89b74646c287a2fd74a8046e0c48680e"
+      "sha256": "16243c749c5adc25502fd5d126fd7b134c6c339a312b1f2e9abcfc59892a3fc1"
     },
     {
       "module": "M2",
@@ -509,7 +509,7 @@
       "taxonomy": "M2 — Scope disclosure",
       "title": "Realtime channel authorization on public.quotes: NOT ASSESSED (treat as UNVERIFIED)",
       "summary": "NOT ASSESSED: subscribed as tenant A to postgres_changes on \"quotes\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-      "sha256": "b7f8040cf6b42b7471e48f0ce163f34f69f53dfe2d1867813866d614a03b5a87"
+      "sha256": "e656451a2e831b9c62859c36051664ca931a378d91f433db812f1793ed85a119"
     },
     {
       "module": "M2",
@@ -519,7 +519,7 @@
       "taxonomy": "M2 — Scope disclosure",
       "title": "Realtime channel authorization on public.reminders: NOT ASSESSED (treat as UNVERIFIED)",
       "summary": "NOT ASSESSED: subscribed as tenant A to postgres_changes on \"reminders\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-      "sha256": "cac56aff2752ac71e0c0abd59a79b67fb750319fe897c94f705cafeefc3f2df1"
+      "sha256": "f0c3d14b6fe4b84d6ac0ee6b7f0a4512f173c5bcbe72e6ff9e686e5a2842c7c4"
     },
     {
       "module": "M2",
@@ -529,7 +529,7 @@
       "taxonomy": "M2 — Scope disclosure",
       "title": "Realtime channel authorization on public.subscriptions: NOT ASSESSED (treat as UNVERIFIED)",
       "summary": "NOT ASSESSED: subscribed as tenant A to postgres_changes on \"subscriptions\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-      "sha256": "13f116048c5f2c33a86ec6c39b5b7f130d59bb55df29e0a5c145e5066867d2b5"
+      "sha256": "630297cc5f058cb01e05343104ae55957b237851978607a57c61dcbc5f9a9248"
     },
     {
       "module": "M2",
@@ -539,7 +539,7 @@
       "taxonomy": "M2 — Scope disclosure",
       "title": "Realtime channel authorization on public.support_tickets: NOT ASSESSED (treat as UNVERIFIED)",
       "summary": "NOT ASSESSED: subscribed as tenant A to postgres_changes on \"support_tickets\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-      "sha256": "7b89e5614c54a1bc9b0bd0ad111b2dcfa0970924f4cba16cdddb9bef16cb465c"
+      "sha256": "87390cbe6ad5c1e32a3c117f14dfb7a6871545e7d2a8d21e18e017a53f067f74"
     },
     {
       "module": "M2",
@@ -549,7 +549,7 @@
       "taxonomy": "M2 — Scope disclosure",
       "title": "Realtime channel authorization on public.tasks: NOT ASSESSED (treat as UNVERIFIED)",
       "summary": "NOT ASSESSED: subscribed as tenant A to postgres_changes on \"tasks\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-      "sha256": "b45dfc25766cf08de7bab799d2c467ac9c02e62245cf5b3e2b42d68e6b39e757"
+      "sha256": "b06a810e1de99165ba39a467a311a033c04927379e006a58baa7363ae0711b28"
     },
     {
       "module": "M2",
@@ -559,7 +559,7 @@
       "taxonomy": "M2 — Scope disclosure",
       "title": "M2 tested a reconstruction of this system, not the deployed one",
       "summary": "Harvey stood up a Harvey-owned local Supabase stack (`supabase start`) and replayed the target's own schema into it; every M2 probe ran against that reconstruction.",
-      "sha256": "d5c8d2a714f30842233b0486657661f3a5c215cdbff0bef6462bc068fad5347d"
+      "sha256": "63c0b0c9b4059e8fe482f3ec727f2d85ab12bdda02a512d37f4eeeeffcb524f0"
     },
     {
       "module": "M2",
@@ -569,7 +569,7 @@
       "taxonomy": "M2 — Scope disclosure",
       "title": "Public share-link access path: what the dynamic probe covered",
       "summary": "NOT ASSESSED: no share surface with a token/link + revocation column was resolved from the applied schema, so the public share-link access path was not probed here.",
-      "sha256": "a11cdd41c16216fded07c68c4fc258254b116192bc50d2da7d2349dca20332e8"
+      "sha256": "a7e7d91373b0bed8ff17987f27d515988331e0238bd48dea82f5b0d487a1fc71"
     },
     {
       "module": "M2",
@@ -579,7 +579,7 @@
       "taxonomy": "M2 — Scope disclosure",
       "title": "Supabase Storage object authorization: what the dynamic probe covered",
       "summary": "Probed 2 storage bucket(s) for public exposure and non-owner object listing.",
-      "sha256": "44f5a21600cc44e960f429122d5312203c7905c5d4a858fd9422fa8d53822529"
+      "sha256": "caa11850117acbc64724d946ead2ecfa5801ae9ce6a10545c9977f264d71b199"
     },
     {
       "module": "M2",
@@ -589,7 +589,7 @@
       "taxonomy": "M2 — Scope disclosure",
       "title": "Service-account / API-token access path: what the dynamic probe covered",
       "summary": "NOT ASSESSED: no API-token / service-account table with an identifiable credential column was resolved from the applied schema, so this access path was not probed here.",
-      "sha256": "9122ca285dd786b6717131d0128b3a395478f23781b8f979fd65fb01e82d836a"
+      "sha256": "7c360303fb9b58b900a30afa0871c3d76271cfd5a3e3a1f3c3e4ca0cf86e82f4"
     },
     {
       "module": "M2",
@@ -689,7 +689,7 @@
       "taxonomy": "M7 — Capacity not assessed",
       "title": "18 capacity measurement(s) carry no verdict",
       "summary": "Not assessed, which is not a result within budget: The contract states no budget for this metric.",
-      "sha256": "325c26936aaf7e82745c4f2b146aa5ad0080e7ffbba25f305393e5e54c8fdcc7"
+      "sha256": "290ca8c826b239823da84bad4ad37dfcc74ee54c8ec4f2ece2dd8f7382a0cd97"
     },
     {
       "module": "M7",
@@ -699,7 +699,7 @@
       "taxonomy": "M7 — Capacity not assessed",
       "title": "4 capacity measurement(s) carry no verdict",
       "summary": "Not assessed, which is not a result within budget: The contract declares no target-resource observer.",
-      "sha256": "31d1ce0813653e817330d305cacb31d80d4ca71b2a64374ae71d9e65e3e603c5"
+      "sha256": "d69b307cb461e371878132edb244ec2b11e0364adfbaf111fa412f4ed34a1028"
     },
     {
       "module": "M7",
@@ -709,7 +709,7 @@
       "taxonomy": "M7 — Capacity not assessed",
       "title": "4 capacity measurement(s) carry no verdict",
       "summary": "Not assessed, which is not a result within budget: The contract declares no connection-pool observer.",
-      "sha256": "5c4f5fbd84f19b553fe347d79ebc80c59fbe7085edfccff409b0ff144fd1aa83"
+      "sha256": "c399fdb24389c69e5e6e5b9ba1624d7341b36d7dd6177192bfa2461585892520"
     },
     {
       "module": "M7",
@@ -719,7 +719,7 @@
       "taxonomy": "M7 — Capacity not assessed",
       "title": "1 capacity measurement(s) carry no verdict",
       "summary": "Not assessed, which is not a result within budget: The contract approves no golden path.",
-      "sha256": "7bc62bf368bf93db4c623a6f88a2cbe231972f830a63f9bfc0384b0de8cc098d"
+      "sha256": "1046677ccb8e1a87da65536964b1d8ff789fa42676167ce96f3e2585934535ff"
     },
     {
       "module": "M7",
@@ -729,7 +729,7 @@
       "taxonomy": "M7 — Capacity not assessed",
       "title": "1 capacity measurement(s) carry no verdict",
       "summary": "Not assessed, which is not a result within budget: The contract allowlists no hot query.",
-      "sha256": "17147d391fe534cbc2a63ef2f53ac78f39309257bbbf7e3514d87c71725c1846"
+      "sha256": "b5cd16d0e9f9513d84e58c75610fce3454257cdb6992826be11f585508cc2461"
     },
     {
       "module": "M7",
@@ -739,7 +739,7 @@
       "taxonomy": "M7 — Capacity evidence scope",
       "title": "Capacity run: 38 measurement(s) compared with the engagement contract",
       "summary": "This row records what the capacity run covered; it is not a finding.",
-      "sha256": "08da17d6b8925f39a923a00f3313b09b49876b9aca5476674f9c7e8e9cbf9118"
+      "sha256": "f36de62d1ee79b45680f8fa4a462d6a5c08c345bf94b4e6a26acce9494eaea9f"
     },
     {
       "module": "M9",
@@ -809,7 +809,7 @@
     {
       "kind": "M1|label:auth-bypass",
       "module": "M1",
-      "instances": 39,
+      "instances": 40,
       "worstSeverity": "High",
       "anyInApp": true,
       "shown": "F-01-11"
@@ -1236,7 +1236,7 @@
       "instances": 1,
       "worstSeverity": "High",
       "anyInApp": true,
-      "shown": "F-07-05"
+      "shown": "F-07-09"
     },
     {
       "kind": "M1|label:race-condition",
@@ -1345,7 +1345,7 @@
     {
       "kind": "M1|label:sql-injection",
       "module": "M1",
-      "instances": 5,
+      "instances": 4,
       "worstSeverity": "High",
       "anyInApp": true,
       "shown": "F-07-02"
@@ -1402,7 +1402,7 @@
       "kind": "M1|label:unbounded-loop",
       "module": "M1",
       "instances": 1,
-      "worstSeverity": "Low",
+      "worstSeverity": "Medium",
       "anyInApp": true,
       "shown": "F-07-11"
     },
@@ -3424,7 +3424,7 @@
     {
       "kind": "M6|label:M6 — Verdict: hand-rolled reinvention",
       "module": "M6",
-      "instances": 8,
+      "instances": 7,
       "worstSeverity": "Info",
       "anyInApp": true,
       "shown": "M6VER-01"
@@ -3835,14 +3835,14 @@
       "module": "M1",
       "name": "Multi-tenant security",
       "status": "ran",
-      "detail": "pnpm quick-scan (mechanical tier) + semantic pass (2026-12-16T05:51:38.857Z) + live pass (2026-12-16T05:29:35.992Z) + connected pass (2026-12-16T05:29:35.637Z) [hotspot-focused: M3 → M1 (GitLab #276)] [examined 231 application source files]"
+      "detail": "pnpm quick-scan (mechanical tier) + semantic pass (2026-12-16T06:12:37.762Z) + live pass (2026-12-16T05:29:35.992Z) + connected pass (2026-12-16T05:29:35.637Z) [hotspot-focused: M3 → M1 (GitLab #276)] [examined 231 application source files]"
     },
     {
       "module": "M2",
       "name": "Local pen-test (dynamic)",
       "status": "partial",
       "reason": "The recorded dynamic pass did not exercise every M2 surface (16 not examined): unauthenticated identity: assessed in part on this run (19 of 20 tables reached a verdict); the reason is in the \"What was and was not exercised\" list of the M2-SCOPE-RECONSTRUCTION finding | tenant A identity: assessed in part on this run (19 of 20 tables reached a verdict); the reason is in the \"What was and was not exercised\" list of the M2-SCOPE-RECONSTRUCTION finding | tenant B identity: assessed in part on this run (19 of 20 tables reached a verdict); the reason is in the \"What was and was not exercised\" list of the M2-SCOPE-RECONSTRUCTION finding | PostgREST door: assessed in part on this run (19 of 20 tables reached a verdict); the reason is in the \"What was and was not exercised\" list of the M2-SCOPE-RECONSTRUCTION finding | GraphQL door: assessed in part on this run (19 of 20 tables reached a verdict); the reason is in the \"What was and was not exercised\" list of the M2-SCOPE-RECONSTRUCTION finding | Realtime door: assessed in part on this run (3 of 23 tables and channel classes reached a verdict); the reason is in the \"What was and was not exercised\" list of the M2-SCOPE-RECONSTRUCTION finding | application HTTP routes: assessed in part on this run (11 of 12 replay classes reached a verdict); the reason is in the \"What was and was not exercised\" list of the M2-SCOPE-RECONSTRUCTION finding | data residue after deletion: assessed in part on this run (4 of 5 checks reached a verdict); the reason is in the \"What was and was not exercised\" list of the M2-SCOPE-RECONSTRUCTION finding | authentication attacks and session lifecycle: assessed in part on this run (9 of 11 checks reached a verdict); the reason is in the \"What was and was not exercised\" list of the M2-SCOPE-RECONSTRUCTION finding | concurrency: not probed on this run; the reason is in the \"What was and was not exercised\" list of the M2-SCOPE-RECONSTRUCTION finding | business-logic abuse: probed on this run, not assessed in full; the reason is in the \"What was and was not exercised\" list of the M2-SCOPE-RECONSTRUCTION finding | file upload: probed on this run, not assessed in full; the reason is in the \"What was and was not exercised\" list of the M2-SCOPE-RECONSTRUCTION finding | webhook replay: not probed on this run; the reason is in the \"What was and was not exercised\" list of the M2-SCOPE-RECONSTRUCTION finding | active exploitation: not probed on this run; the reason is in the \"What was and was not exercised\" list of the M2-SCOPE-RECONSTRUCTION finding | admin identity: assessed in part on this run (19 of 20 tables reached a verdict); the reason is in the \"What was and was not exercised\" list of the M2-SCOPE-RECONSTRUCTION finding | service account / API token identity: not probed on this run; the reason is in the \"What was and was not exercised\" list of the M2-SCOPE-RECONSTRUCTION finding",
-      "detail": "pnpm exec tsx src/cli/pentest.ts (dynamic) + dynamic pass (2026-12-16T05:53:39.192Z: dynamic validation (full coverage); 83 finding(s)) [examined 3 surfaces and identity classes the dynamic pass exercised]",
+      "detail": "pnpm exec tsx src/cli/pentest.ts (dynamic) + dynamic pass (2026-12-16T06:18:28.931Z: dynamic validation (full coverage); 83 finding(s)) [examined 3 surfaces and identity classes the dynamic pass exercised]",
       "notes": [
         "M2 exercised a Harvey-owned local reconstruction of the target (its committed migrations replayed into a local stack, with synthetic two-tenant data), not the deployed system; M2-SCOPE-RECONSTRUCTION lists what production configuration this does not observe.",
         "M2 was tested against a single app instance, so a rate limit kept per instance was not exercised across instances."
@@ -3858,7 +3858,7 @@
       "module": "M4",
       "name": "Duplication",
       "status": "ran",
-      "detail": "pnpm quality-scan <target> [examined 5332 source lines compared by jscpd]"
+      "detail": "pnpm quality-scan <target> [examined 5360 source lines compared by jscpd]"
     },
     {
       "module": "M5",
@@ -3870,13 +3870,13 @@
       "module": "M6",
       "name": "Simplification / maintainability",
       "status": "ran",
-      "detail": "pnpm simplify-scan (packet) + verdict pass (2026-12-16T05:56:41.898Z: m6-reviewer-A vs m6-reviewer-B: 231/232 agreed, 8 unanimous flag(s), 1 split(s) pending adjudication) [examined 1 recorded M6 verdict artifact]"
+      "detail": "pnpm simplify-scan (packet) + verdict pass (2026-12-16T06:18:36.417Z: m6-reviewer-A vs m6-reviewer-B: 229/231 agreed, 7 unanimous flag(s), 2 split(s) pending adjudication) [examined 1 recorded M6 verdict artifact]"
     },
     {
       "module": "M7",
       "name": "Performance",
       "status": "ran",
-      "detail": "pnpm detect-static (code tier) + Core Web Vitals WERE measured — recorded lighthouse pass (2026-12-16T05:45:08.727Z: Lighthouse run of the built sample app on a checked-free port, 1 page) supplied 2 finding(s), merged into this deliverable (GitLab #602). Capacity budgets WERE measured against the engagement contract — recorded capacity pass (2026-12-16T05:45:55.956Z: evidence cfcd54c3c9c0 measured 2026-12-16T05:45:55.476Z: 38 measurement(s), 0 over budget, 10 within budget, 28 not assessed) supplied 6 finding(s) and disclosure(s), merged into this deliverable. Recorded advisors pass (2026-12-16T05:29:45.440Z: recorded advisor input for the sample app, not a response from a hosted Supabase project) [recorded advisor input, not a response from a hosted project] contributed findings for their named scope; those passes do not establish Lighthouse/CWV measurements [examined 231 product source files]",
+      "detail": "pnpm detect-static (code tier) + Core Web Vitals WERE measured — recorded lighthouse pass (2026-12-16T06:09:53.587Z: Lighthouse run of the built sample app on a checked-free port, 1 page) supplied 2 finding(s), merged into this deliverable (GitLab #602). Capacity budgets WERE measured against the engagement contract — recorded capacity pass (2026-12-16T06:10:40.935Z: evidence a94943ed3a58 measured 2026-12-16T06:10:40.462Z: 38 measurement(s), 0 over budget, 10 within budget, 28 not assessed) supplied 6 finding(s) and disclosure(s), merged into this deliverable. Recorded advisors pass (2026-12-16T05:29:45.440Z: recorded advisor input for the sample app, not a response from a hosted Supabase project) [recorded advisor input, not a response from a hosted project] contributed findings for their named scope; those passes do not establish Lighthouse/CWV measurements [examined 231 product source files]",
       "notes": [
         "code tier ran; the DB advisor input was recorded, not read from a hosted Supabase project (advisors pass (2026-12-16T05:29:45.440Z: recorded advisor input for the sample app, not a response from a hosted Supabase project) [recorded advisor input, not a response from a hosted project]), so these advisor findings describe the recorded input; the Lighthouse/CWV tier came from a recorded pass (GitLab #293, GitLab #602)"
       ]
@@ -3885,7 +3885,7 @@
       "module": "M8",
       "name": "Test quality",
       "status": "ran",
-      "detail": "pnpm mutation-scan <target> + A recorded mutation pass (2026-12-16T05:47:30.954Z) contributed 71 finding(s) to this row; it covers one tier of this module, so it is not by itself evidence the module ran in full (GitLab #602) [examined 257 source files (test-intent tier, tests included) (mutation tier measured 2099 mutants)]"
+      "detail": "pnpm mutation-scan <target> + A recorded mutation pass (2026-12-16T06:12:14.555Z) contributed 71 finding(s) to this row; it covers one tier of this module, so it is not by itself evidence the module ran in full (GitLab #602) [examined 257 source files (test-intent tier, tests included) (mutation tier measured 2100 mutants)]"
     },
     {
       "module": "M9",
@@ -3910,10 +3910,10 @@
     "state": "graded",
     "inputs": {
       "inventorySha256": "2a22b2dffabc2f05b8b176653298009aa78677a8c9597dc913d194e5de79a605",
-      "runSha256": "df3b4cf2bfbb3b58ba7f52e2073928c4554e0c94df95558e1452359444743250",
+      "runSha256": "0a557556be6219719259f604f11fa333b9a6337318f93608ee95efa20c2057e6",
       "run": {
-        "startedAt": "2026-12-16T06:01:28.528Z",
-        "endedAt": "2026-12-16T06:01:28.534Z"
+        "startedAt": "2026-12-16T06:24:16.951Z",
+        "endedAt": "2026-12-16T06:24:16.956Z"
       },
       "testIntent": {
         "state": "consumed",
@@ -6827,25 +6827,25 @@
       "module": "M1",
       "kind": "M1|label:prototype-pollution",
       "finding": {
-        "id": "F-07-05",
-        "title": "Prototype pollution: request body passed to lodash 4.17.11 defaultsDeep",
+        "id": "F-07-09",
+        "title": "Prototype pollution: unauthenticated request body passed to lodash 4.17.11 defaultsDeep",
         "severity": "High",
         "confidence": "Review",
         "category": "Security",
         "taxonomy": "prototype-pollution",
         "location": "pages/api/settings.ts:7",
         "status": "Open",
-        "evidence": "Read lines 1-9. Line 1 imports defaultsDeep from lodash; line 7 calls defaultsDeep({}, req.body, defaults) with the raw request body as a source object; line 8 returns the merged object. There is no schema validation or key filtering, and no auth check; middleware.ts lines 24-26 gate only /admin/:path*. package.json line 27 pins lodash at exactly 4.17.11 in `dependencies` (runtime, not dev), so the dependency rule's runtime-dep condition is met; that this version is affected by the defaultsDeep constructor.prototype flaw (CVE-2019-10744, fixed in 4.17.12) is from my knowledge of the advisory, not from the source. Not verified: the installed version in a lockfile (not read), and any downstream gadget that turns a polluted Object.prototype into privilege escalation or code execution; the candidate's `user.isAdmin` example is hypothetical. Marked needs_manual_test for the gadget chain; the pollution primitive itself follows from lines 7 and package.json line 27.",
-        "impact": "An unauthenticated JSON body with a constructor.prototype path can add properties to Object.prototype for the lifetime of the server process, affecting every later request and tenant on that instance. Concrete consequence depends on which code reads inherited properties: at minimum cross-request state corruption or denial of service, potentially authorization bypass.",
-        "fix": "Upgrade lodash to 4.17.21 or later and stop deep-merging raw request bodies: validate against a strict schema of known settings keys and reject __proto__/constructor/prototype keys.",
+        "evidence": "Read pages/api/settings.ts lines 1-9. Line 1 imports lodash/defaultsDeep; line 7 calls defaultsDeep({}, req.body, defaults) with the request body as a source and no schema validation, key filtering or session check before it; line 8 returns the merged object. package.json line 27 pins lodash to exactly 4.17.11, in dependencies (runtime, not dev), so the dependency exclusion does not apply. middleware.ts lines 24-26 do not cover /api. That 4.17.11 defaultsDeep follows a constructor.prototype path into Object.prototype is known library behaviour, not something read in this repository (the lodash source was not read), hence needs_manual_test. Two claims in the candidate are not supported by what I read: the ejs gadget (package.json line 21 lists ejs, but a grep of lib found only a Handlebars import at lib/render-template.js line 1 and no ejs usage), and the toString denial-of-service payload (defaultsDeep fills only missing properties, so an existing Object.prototype property would not be replaced; untested).",
+        "impact": "A single unauthenticated request can add attacker-chosen properties to Object.prototype for the life of the server process, affecting every later request and tenant wherever code reads an absent property as a flag or option. Escalation to code execution depends on a gadget that was not confirmed.",
+        "fix": "Validate the body with a strict schema and merge only the validated fields, rejecting __proto__/constructor/prototype keys; upgrade lodash to 4.17.21 or later.",
         "value": 3,
         "ease": 3,
         "safety": 3,
         "note": "Imported from completed TRIAGE.json. Missing BFTB values use the neutral 3/3/3 default.",
         "origin": {
-          "contentKey": "3bc80b0b1bb2456b5089b47aec01280491d9384de7e45253ea2d8e5395a60cdd",
-          "occurrenceKey": "3bc80b0b1bb2456b5089b47aec01280491d9384de7e45253ea2d8e5395a60cdd:1",
-          "producerId": "F-07-05"
+          "contentKey": "a4b8956a327ae88226878bb29076ee04015da1b8e30de23dc8d40b5e768b5b18",
+          "occurrenceKey": "a4b8956a327ae88226878bb29076ee04015da1b8e30de23dc8d40b5e768b5b18:1",
+          "producerId": "F-07-09"
         },
         "assessment": {
           "disposition": "pending-review",
@@ -6855,7 +6855,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "fb7dfdd5909c086a67338b9e4f453752556e658a9d12bf0fefdae4dda1a61972",
+      "sha256": "2f774d4e2ed811dbd01a9334a06a3f387bb8acd17447b7bc6260d717a5b57581",
       "files": [
         {
           "path": "pages/api/settings.ts",
@@ -7407,16 +7407,16 @@
         "taxonomy": "sql-injection",
         "location": "pages/api/report.js:9",
         "status": "Open",
-        "evidence": "Read lines 1-13. Line 7 destructures `status` from req.query; line 9 interpolates it inside single quotes into a template-literal SQL string; line 10 passes that string as `query` to admin.rpc(\"exec_sql\"); line 12 returns `data` as JSON. No validation or escaping sits between lines 7 and 9. Line 1 imports `admin` from lib/supabaseAdmin.ts, whose line 2 re-exports lib/supabase/admin.ts, where lines 4-8 build the client with SUPABASE_SERVICE_ROLE_KEY. exec_sql (migration 20260804000002, line 11) concatenates the text into a dynamic EXECUTE. middleware.ts lines 24-26 match only /admin/:path*, so this route has no gate. Exclusion rules checked: this is the template-literal interpolation shape the SQL rule says to flag, and the service-role path is reachable from untrusted input (condition (a) of the service-role rule). Kept separate from F-07-01 (different fix location: the route's query construction) and from F-07-03 (different root cause).",
-        "impact": "An unauthenticated caller breaks out of the string literal and reads arbitrary data the function owner can read, across all tenants (e.g. via a UNION or a boolean tautology), with results returned directly in the response.",
-        "fix": "Replace the raw SQL with the query builder and a bound value (.eq('status', status)) after validating status against the allowed set; scope by the session's tenant; remove exec_sql.",
+        "evidence": "Read pages/api/report.js lines 1-13. Line 7 destructures `status` from req.query; line 9 interpolates it inside single quotes into a template-literal SQL string; line 10 passes that string as `query` to admin.rpc(\"exec_sql\"); line 12 returns `data` to the caller. `admin` is imported on line 1 from lib/supabaseAdmin, which (lib/supabaseAdmin.ts line 2) re-exports the client created in lib/supabase/admin.ts lines 4-8 with SUPABASE_SERVICE_ROLE_KEY. exec_sql (migration lines 6 and 11) EXECUTEs the text as security definer. No validation, escaping or session check appears between lines 6 and 12. middleware.ts lines 24-26 match only /admin/:path*, so this route is not gated. This is the template-literal interpolation shape the SQL rule says to flag, and the service-role path is reachable from untrusted input.",
+        "impact": "An unauthenticated caller controls SQL text executed with owner privileges and no RLS; the rows are echoed in the response, so data in any table the owner can read is exposed across tenants.",
+        "fix": "Remove the raw SQL: use the query builder with a bound value and a tenant predicate, validate `status` against an enum, and require a session.",
         "value": 3,
         "ease": 3,
         "safety": 3,
         "note": "Imported from completed TRIAGE.json. Missing BFTB values use the neutral 3/3/3 default.",
         "origin": {
-          "contentKey": "48110811c4466083eb3e60e0e614ed428b768162a579762d29d5da04173630fc",
-          "occurrenceKey": "48110811c4466083eb3e60e0e614ed428b768162a579762d29d5da04173630fc:1",
+          "contentKey": "df890a2ceb9944983bdd12131122fd7e7fb4463a33b9037f5e8296e3860169c9",
+          "occurrenceKey": "df890a2ceb9944983bdd12131122fd7e7fb4463a33b9037f5e8296e3860169c9:1",
           "producerId": "F-07-02"
         },
         "assessment": {
@@ -7427,7 +7427,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "f9d37e2f596dec93a1d4d74d27d5c7ab81657b778d80a34d796db576967b49dc",
+      "sha256": "edd57182ff4ba2174a8839f7954d68354feaa18a4c8c9bf91a5d17aa8c43344e",
       "files": [
         {
           "path": "pages/api/report.js",
@@ -7720,23 +7720,23 @@
       "kind": "M1|label:unbounded-loop",
       "finding": {
         "id": "F-07-11",
-        "title": "Unauthenticated route handler with a loop that never exits",
-        "severity": "Low",
+        "title": "Unauthenticated GET /api/spin enters an infinite await loop and never responds",
+        "severity": "Medium",
         "confidence": "Likely",
         "category": "Security",
         "taxonomy": "unbounded-loop",
         "location": "app/api/spin/route.ts:6",
         "status": "Open",
-        "evidence": "Read lines 1-9. Line 1 exports dynamic = \"force-dynamic\". The GET handler (lines 4-9) enters while (true) on line 6 and awaits a 1000 ms timer on line 7 each iteration; there is no break, return or Response anywhere in the function, and no auth check. middleware.ts lines 24-26 gate only /admin/:path*. The file exports no maxDuration. No exclusion rule covers this class (the rate-limiting rule concerns in-process Maps used as limiters, which is not what is flagged). Severity kept LOW: availability and cost only, no data exposure, and the loop yields to the event loop each second rather than blocking the process; the real ceiling per request is the platform's execution timeout, which is a deployment fact not readable from source.",
-        "impact": "Each anonymous request holds a function invocation or connection open until the platform kills it, so a small number of concurrent requests can exhaust concurrency and inflate compute cost at negligible attacker effort.",
-        "fix": "Remove the route or give the loop a bounded exit and return a Response; require authentication and set a short maxDuration.",
+        "evidence": "Read app/api/spin/route.ts lines 1-9. Line 1 sets dynamic = \"force-dynamic\". The GET handler (lines 4-9) takes no request argument, so it cannot observe an abort signal; line 6 is `while (true)` and line 7 awaits a 1000 ms timer each iteration; there is no break, return or Response anywhere in the function. middleware.ts lines 24-26 do not cover /api, so no authentication precedes it. No exclusion rule covers this (it is not a cache or limiter, and it is shipped route code). MEDIUM: availability only; the loop yields to the event loop each second rather than pinning CPU, so the cost is one never-completing invocation per request. The deployment's execution-time limit was not readable from source; package.json line 9 shows a `next start` script, under which nothing in the code read would end the loop.",
+        "impact": "Each anonymous request holds a handler invocation open indefinitely (or until a platform limit), so a small number of requests can exhaust concurrency or accumulate never-ending timers and billed execution time.",
+        "fix": "Remove the route, or bound the loop with an iteration count/deadline, honour the request abort signal, return a Response, and require authentication.",
         "value": 3,
         "ease": 3,
         "safety": 3,
         "note": "Imported from completed TRIAGE.json. Missing BFTB values use the neutral 3/3/3 default.",
         "origin": {
-          "contentKey": "f32989fdac91b5c80e1bf2ecbcc46673eee1786b4619a497fde86facea1953bd",
-          "occurrenceKey": "f32989fdac91b5c80e1bf2ecbcc46673eee1786b4619a497fde86facea1953bd:1",
+          "contentKey": "9a483e5caf1611bfcad20f93a81e78d8c6b8e64a246eee8697ff4fb90537a190",
+          "occurrenceKey": "9a483e5caf1611bfcad20f93a81e78d8c6b8e64a246eee8697ff4fb90537a190:1",
           "producerId": "F-07-11"
         },
         "assessment": {
@@ -7747,7 +7747,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "2e354111a976728206aef7f2122212e9ebe02b804e8139cbfaee2f9d9d1a6b0e",
+      "sha256": "c1d31a599238c4acec35476d30d09f21eeb79aa0bca7c86cfc0427bc65735c4e",
       "files": [
         {
           "path": "app/api/spin/route.ts",
@@ -10276,12 +10276,12 @@
         "taintTrace": {
           "source": {
             "line": 9,
-            "text": "document.write(location.hash);"
+            "text": "document.write(decodeURIComponent(location.hash.slice(1)));"
           },
           "intermediates": [],
           "sink": {
             "line": 9,
-            "text": "document.write(location.hash);"
+            "text": "document.write(decodeURIComponent(location.hash.slice(1)));"
           }
         },
         "sourceSnippet": {
@@ -10290,7 +10290,7 @@
           "lines": [
             "export default function Embed() {",
             "  useEffect(() => {",
-            "    document.write(location.hash);",
+            "    document.write(decodeURIComponent(location.hash.slice(1)));",
             "  }, []);",
             "  return null;"
           ]
@@ -10314,11 +10314,11 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "7ba8cdb67b6d7de1e190dd7788a4d8f582c38e6442babcfd1083c1ccddbffcf7",
+      "sha256": "bcacbdc4f4d1c04191cf2749bf228fb7c82023bb103bc8f16d5f14b93f3da43b",
       "files": [
         {
           "path": "components/Embed.jsx",
-          "sha256": "fb42d7ed94ed262b102e6391e60e66c50ee7e01e0ad01eb0fa03e2a050391369"
+          "sha256": "870b6fc469362be7583918f400df710773c410470c84e5625dcaedbb940310ff"
         }
       ]
     },
@@ -26334,8 +26334,8 @@
           "A07:2021 - Identification and Authentication Failures"
         ],
         "origin": {
-          "contentKey": "457e2edeae9291c9a67bd2f27cbcc3b3f3d7ec02cfb5f4b38dcad60e72cd5330",
-          "occurrenceKey": "457e2edeae9291c9a67bd2f27cbcc3b3f3d7ec02cfb5f4b38dcad60e72cd5330:1",
+          "contentKey": "89627b8929e0ffaeb368001c9034587040207f216da9a093e49436a79634e159",
+          "occurrenceKey": "89627b8929e0ffaeb368001c9034587040207f216da9a093e49436a79634e159:1",
           "producerId": "M2-AUTH-SESSION-REFRESH-REUSE"
         },
         "assessment": {
@@ -26346,7 +26346,7 @@
           "reason": "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded."
         }
       },
-      "sha256": "7f5433d8eea651eb2acaf3df45b929b5340888909f4f6b28bdd479cb1a5be24e",
+      "sha256": "6332e8673463b41825f0bc78d8d07d6ac3f643346bea6e7dc9407780a0454abf",
       "files": []
     },
     {
@@ -26460,8 +26460,8 @@
           "A02:2021 - Cryptographic Failures"
         ],
         "origin": {
-          "contentKey": "1d3928bdef999e8221fa0f1530e9624250c2a3211a3bd65b8e9fb49f7548f1af",
-          "occurrenceKey": "1d3928bdef999e8221fa0f1530e9624250c2a3211a3bd65b8e9fb49f7548f1af:1",
+          "contentKey": "6e3126dd68f4c32340330bc2ee653148800d37206b0b97a3fc7ddec2714a4257",
+          "occurrenceKey": "6e3126dd68f4c32340330bc2ee653148800d37206b0b97a3fc7ddec2714a4257:1",
           "producerId": "M2-AUTH-AUTH-JWT-TAMPER"
         },
         "assessment": {
@@ -26472,7 +26472,7 @@
           "reason": "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded."
         }
       },
-      "sha256": "19eeb8a18c0fc05b8d08257076206109ddd9ddbcde8c0642529f6ba18c85f98a",
+      "sha256": "86ae9e142985ca1401b020a08d853432190984b76440eecb030b5ecfb2a4f599",
       "files": []
     },
     {
@@ -26487,7 +26487,7 @@
         "taxonomy": "M2 — Auth attack / account enumeration",
         "location": "http://127.0.0.1:<port>/auth/v1/signup",
         "status": "Proven",
-        "evidence": "curl -s -X POST 'http://127.0.0.1:<port>/auth/v1/signup' -H 'apikey: <redacted>' -H 'Content-Type: application/json' -d '{\"email\":\"harvey-tenant-a@pentest.local\",\"password\":\"<redacted>\"}'\nexpected: identical response for an existing and a non-existing email on signup\nactual:   existing → 422|{\"code\":422,\"error_code\":\"user_already_exists\",\"msg\":\"User already registered\"}; absent → 200|{\"access_token\":\"<v>\",\"token_type\":\"bearer\",\"expires_in\":3600,\"expires_at\":1797403799,\"refresh_token\":\"<v>\",\"user\":{",
+        "evidence": "curl -s -X POST 'http://127.0.0.1:<port>/auth/v1/signup' -H 'apikey: <redacted>' -H 'Content-Type: application/json' -d '{\"email\":\"harvey-tenant-a@pentest.local\",\"password\":\"<redacted>\"}'\nexpected: identical response for an existing and a non-existing email on signup\nactual:   existing → 422|{\"code\":422,\"error_code\":\"user_already_exists\",\"msg\":\"User already registered\"}; absent → 200|{\"access_token\":\"<v>\",\"token_type\":\"bearer\",\"expires_in\":3600,\"expires_at\":1797405292,\"refresh_token\":\"<v>\",\"user\":{",
         "impact": "Auth surface(s) return distinguishable responses for an existing vs a non-existing email: signup, recover. An attacker can confirm which emails hold accounts. (Timing-only enumeration needs the live statistical loop, GitLab #82, and is not asserted here.) Observed against local GoTrue defaults on the self-stood-up stack, not the audited app's own code — verify against the hosted project's actual auth settings; not necessarily an app defect.",
         "fix": "Remediate the AUTH-ENUMERATION weakness in the auth layer; the attached repro is the exact request that succeeded.",
         "value": 1,
@@ -26499,8 +26499,8 @@
           "CWE-203: Observable Discrepancy"
         ],
         "origin": {
-          "contentKey": "91d4b2d7d13ddfd440798e4715b4cb22d11ee83a4aa09ad94e2e314fa146a9be",
-          "occurrenceKey": "91d4b2d7d13ddfd440798e4715b4cb22d11ee83a4aa09ad94e2e314fa146a9be:1",
+          "contentKey": "db875045f745e342eba0a20f81ca0facf5b471201af938a0f3da98fbebaa9b81",
+          "occurrenceKey": "db875045f745e342eba0a20f81ca0facf5b471201af938a0f3da98fbebaa9b81:1",
           "producerId": "M2-AUTH-AUTH-ENUMERATION"
         },
         "assessment": {
@@ -26511,7 +26511,7 @@
           "reason": "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded."
         }
       },
-      "sha256": "22daa65a9336e7fde7d2bb59b706ee7d7d963be7178f6890102d6fcd9cc1267f",
+      "sha256": "6d2938ae599be83f156283d1280c41373ba75ce4efe008c1d5316b4ecef5b3f3",
       "files": []
     },
     {
@@ -26541,8 +26541,8 @@
           "A07:2021 - Identification and Authentication Failures"
         ],
         "origin": {
-          "contentKey": "e8cfb324e02fd7d9a7daa4bfbbc205adff1ebf950a824fa8819f64da0a43bba4",
-          "occurrenceKey": "e8cfb324e02fd7d9a7daa4bfbbc205adff1ebf950a824fa8819f64da0a43bba4:1",
+          "contentKey": "3d1173d778dbd1cdec1b7f8650031203bbed9e2b6aa834a125f76d5899725dda",
+          "occurrenceKey": "3d1173d778dbd1cdec1b7f8650031203bbed9e2b6aa834a125f76d5899725dda:1",
           "producerId": "M2-AUTH-AUTH-RATELIMIT-LOGIN"
         },
         "assessment": {
@@ -26553,7 +26553,7 @@
           "reason": "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded."
         }
       },
-      "sha256": "9c20f7c4828a42e3cae1ab0381a0f81260e3a8c8d54c0723cbd9c58cde088107",
+      "sha256": "dc13b0c6579335260ee8171a0422561df52c3f0d7d454a1c6a5c3a3369388714",
       "files": []
     },
     {
@@ -26583,8 +26583,8 @@
           "A01:2021 - Broken Access Control"
         ],
         "origin": {
-          "contentKey": "7a51b665812c8139afc9ba7b90bb2a1e68ad9a896fd994b933e76e5ce6aa5dec",
-          "occurrenceKey": "7a51b665812c8139afc9ba7b90bb2a1e68ad9a896fd994b933e76e5ce6aa5dec:1",
+          "contentKey": "116d20a4097ef8cfc64ce6f53a462b89737d4085bb0fb44c914cd36fa2d549a9",
+          "occurrenceKey": "116d20a4097ef8cfc64ce6f53a462b89737d4085bb0fb44c914cd36fa2d549a9:1",
           "producerId": "M2-RESIDUE-SOFTDELETE-projects"
         },
         "assessment": {
@@ -26605,7 +26605,7 @@
           "reason": "`public.projects` holds PII (NAME?) (M10 data score 0.3) — no escalation: the finding's own severity already meets or exceeds the table's data severity Low."
         }
       },
-      "sha256": "888f8f11721648ded3ba69138c73c1e16998473d9f1a295f04a9e995e255e31a",
+      "sha256": "0174c1cd827dfbd46434dab88885500600c8db12e7b72e2ceb89ecc62342ce10",
       "files": [
         {
           "path": "supabase/migrations/20260801000001_schema.sql",
@@ -26625,7 +26625,7 @@
         "taxonomy": "M2 — File-upload / content-type & magic-byte bypass",
         "location": "http://127.0.0.1:<port>/api/upload",
         "status": "Proven",
-        "evidence": "curl -s -X POST 'http://127.0.0.1:<port>/api/upload' -H 'apikey: <redacted>' -H 'Authorization: <redacted>' -H 'Content-Type: multipart/form-data; boundary=----HarveyUploadeop89bn9lv' -d '\"------HarveyUploadeop89bn9lv\\r\\nContent-Disposition: form-data; name=\\\"file\\\"; filename=\\\"harvey_ex4eqwf65g.png.html\\\"\\r\\nContent-Type: image/png\\r\\n\\r\\n<!doctype html><script>/*HARVEY_UPLOAD_ex4eqwf65g*/document.title='xss'</script>\\r\\n------HarveyUploadeop89bn9lv--\\r\\n\"'\nexpected: reject a file whose bytes do not match the declared image type (magic-byte validation)\nactual:   accepted with status 200",
+        "evidence": "curl -s -X POST 'http://127.0.0.1:<port>/api/upload' -H 'apikey: <redacted>' -H 'Authorization: <redacted>' -H 'Content-Type: multipart/form-data; boundary=----HarveyUploadobplvi3b9w' -d '\"------HarveyUploadobplvi3b9w\\r\\nContent-Disposition: form-data; name=\\\"file\\\"; filename=\\\"harvey_po058m4rx3.png.html\\\"\\r\\nContent-Type: image/png\\r\\n\\r\\n<!doctype html><script>/*HARVEY_UPLOAD_po058m4rx3*/document.title='xss'</script>\\r\\n------HarveyUploadobplvi3b9w--\\r\\n\"'\nexpected: reject a file whose bytes do not match the declared image type (magic-byte validation)\nactual:   accepted with status 200",
         "impact": "The endpoint accepted a file whose bytes are HTML/script but whose declared Content-Type is image/png and whose name carries a double extension (.png.html) — the magic bytes are not an image. Type/content validation is missing; the server trusts the client-declared type.",
         "fix": "Remediate the confirmed UPLOAD-DISGUISED-TYPE:route-api-upload upload weakness; the attached repro is the exact request that proved it. Validate magic bytes against the declared type, sanitize filenames to a basename, enforce a size limit, and serve user uploads with Content-Disposition: attachment (or an inert content-type) from an isolated origin.",
         "value": 3,
@@ -26640,8 +26640,8 @@
           "A04:2021 - Insecure Design"
         ],
         "origin": {
-          "contentKey": "6421d35615c23bb0f92420ee6a7dbe35c0beba02480c9dbe1d405f76f1f28700",
-          "occurrenceKey": "6421d35615c23bb0f92420ee6a7dbe35c0beba02480c9dbe1d405f76f1f28700:1",
+          "contentKey": "ff04186dfd927a0c5a11be37699ceab282ce0c1e604b6a309d4b5842b463353d",
+          "occurrenceKey": "ff04186dfd927a0c5a11be37699ceab282ce0c1e604b6a309d4b5842b463353d:1",
           "producerId": "M2-UPLOAD-DISGUISED-TYPE-route-api-upload"
         },
         "assessment": {
@@ -26652,7 +26652,7 @@
           "reason": "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded."
         }
       },
-      "sha256": "e61224e79bf3b0808ddee284e36aecc50c92cb028dc4f02c2c8de57fbbe6b516",
+      "sha256": "cd9bff2bef2a63288a94362fa45d758d8ce4758ca14d9d90dadb1277c136a262",
       "files": []
     },
     {
@@ -26682,8 +26682,8 @@
           "A01:2021 - Broken Access Control"
         ],
         "origin": {
-          "contentKey": "c991250c0dbc9161cf5f4ebb3cb3f409e9f300e238f611f39d81c2ec66452f94",
-          "occurrenceKey": "c991250c0dbc9161cf5f4ebb3cb3f409e9f300e238f611f39d81c2ec66452f94:1",
+          "contentKey": "29137ec7cf74840ab0f3ae09eea15a4351839a08bc039af59c9a2412fd3d8daa",
+          "occurrenceKey": "29137ec7cf74840ab0f3ae09eea15a4351839a08bc039af59c9a2412fd3d8daa:1",
           "producerId": "M2-GUEST-XTENANT-READ-billing_exports"
         },
         "assessment": {
@@ -26694,7 +26694,7 @@
           "reason": "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded."
         }
       },
-      "sha256": "1890ee887dad57259ca3900e360450401195c6a3795a468bda24c5d318f2ccc4",
+      "sha256": "25c7acd87f8b8755d064d9a2592095a4479dc79a6aff8bfb2a076b019b01b1b4",
       "files": [
         {
           "path": "supabase/migrations/20260801000001_schema.sql",
@@ -26756,7 +26756,7 @@
         "taxonomy": "M2 — Storage / object authorization (BOLA)",
         "location": "Supabase Storage bucket \"exports\" — storage.objects SELECT policy",
         "status": "Proven",
-        "evidence": "curl -s -X POST 'http://127.0.0.1:<port>/storage/v1/object/list/exports' -H 'apikey: <redacted>' -d '{\"prefix\":\"\",\"limit\":100}'\nexpected: 403/empty — a non-owner cannot list a private bucket's objects\nactual:   200 — 2 entries not owned by anon (no token) listed: 01630306-536a-42c1-97a0-8856ab77105d, c003f628-2d10-465c-b310-9312eaeeb043",
+        "evidence": "curl -s -X POST 'http://127.0.0.1:<port>/storage/v1/object/list/exports' -H 'apikey: <redacted>' -d '{\"prefix\":\"\",\"limit\":100}'\nexpected: 403/empty — a non-owner cannot list a private bucket's objects\nactual:   200 — 2 entries not owned by anon (no token) listed: 41599fef-5466-480c-bb5a-724effb5151b, 716ff758-0d4c-4dd1-a828-3402f7928025",
         "impact": "The bucket \"exports\" is private, but anon (no token) listed 2 object(s) or folder(s) it does not own in it through /storage/v1/object/list/exports. storage.objects has no SELECT policy (or one that does not scope by owner/tenant), so a non-owner can enumerate — and then download — files that belong to another tenant.",
         "fix": "Add a storage.objects SELECT policy scoping objects to their owner/tenant on bucket \"exports\" (e.g. USING (bucket_id = 'exports' AND (storage.foldername(name))[1] = auth.uid()::text)), and audit any object whose path is not owner-prefixed.",
         "value": 4,
@@ -26771,8 +26771,8 @@
           "A01:2021 - Broken Access Control"
         ],
         "origin": {
-          "contentKey": "cf7f652850d78d4bc74aa1104c3b31c872a3fde54fed0ca6425cd2f13356d0a5",
-          "occurrenceKey": "cf7f652850d78d4bc74aa1104c3b31c872a3fde54fed0ca6425cd2f13356d0a5:1",
+          "contentKey": "b45b083d7f3bc2cdd5c0a913c9eadb14af8ce7e14aad4b2af7a8a89375c06ee2",
+          "occurrenceKey": "b45b083d7f3bc2cdd5c0a913c9eadb14af8ce7e14aad4b2af7a8a89375c06ee2:1",
           "producerId": "M2-STORAGE-BOLA-exports-anon_no_token_"
         },
         "assessment": {
@@ -26783,7 +26783,7 @@
           "reason": "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded."
         }
       },
-      "sha256": "25287c4304de3981279894106b304d21ea07e8f3657870bb413167d25aab681d",
+      "sha256": "e95d4bea9a7a67c76bc05152c612d199a97ec156ac3168bc423edb29ec2d8cc9",
       "files": []
     },
     {
@@ -26813,8 +26813,8 @@
           "A01:2021 - Broken Access Control"
         ],
         "origin": {
-          "contentKey": "ee1478c94bab81ad953551fba037c525ccff463d1b994cec59b2742ce178dbfa",
-          "occurrenceKey": "ee1478c94bab81ad953551fba037c525ccff463d1b994cec59b2742ce178dbfa:1",
+          "contentKey": "f8a2bfa769c114959c5839992479cee1b57eff6359aecd89ca1148c9cb0af7a3",
+          "occurrenceKey": "f8a2bfa769c114959c5839992479cee1b57eff6359aecd89ca1148c9cb0af7a3:1",
           "producerId": "M2-STORAGE-PUBLIC-attachments"
         },
         "assessment": {
@@ -26825,7 +26825,7 @@
           "reason": "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded."
         }
       },
-      "sha256": "2696c41f6666f13f5b6df1e2209a4f87ccca49cd6b71ba56bda904a406323d0e",
+      "sha256": "2f65065611065a256192ef0e1b9ec69ad9b2c4aee21c1a3370bf4f8d42283d7c",
       "files": []
     },
     {
@@ -26855,8 +26855,8 @@
           "A01:2021 - Broken Access Control"
         ],
         "origin": {
-          "contentKey": "6ff94091d8dc090d317c201193d3575fd0cd1d0149564182681188f3cb39a9d8",
-          "occurrenceKey": "6ff94091d8dc090d317c201193d3575fd0cd1d0149564182681188f3cb39a9d8:1",
+          "contentKey": "da499787650084e1098c62ffe91bb10aa39355cd733efe1d54214351c909913f",
+          "occurrenceKey": "da499787650084e1098c62ffe91bb10aa39355cd733efe1d54214351c909913f:1",
           "producerId": "M2-EXPLORE-rest:billing_exports:admin:GET"
         },
         "assessment": {
@@ -26867,7 +26867,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "bcb4cd16b81c3c011a9d1b2f33f71da790a38bd676c7fd170870c08a2def6507",
+      "sha256": "950f0dcdb5a5eb6ef3e4dbf4d4b2919f89a480c0ceca2ce3ed99cd85fd77ebf7",
       "files": [
         {
           "path": "supabase/migrations/20260801000001_schema.sql",
@@ -26902,8 +26902,8 @@
           "A01:2021 - Broken Access Control"
         ],
         "origin": {
-          "contentKey": "90972684d5d709f1ed888a492cd332a5323780398b05afa3b1b87bd4dc1f1f07",
-          "occurrenceKey": "90972684d5d709f1ed888a492cd332a5323780398b05afa3b1b87bd4dc1f1f07:1",
+          "contentKey": "23ca2dbfa82d08854fd1c065572b3a2180de1e3a229805b8415577c94d18be8d",
+          "occurrenceKey": "23ca2dbfa82d08854fd1c065572b3a2180de1e3a229805b8415577c94d18be8d:1",
           "producerId": "M2-GRAPHQL-billing_exports-anon"
         },
         "assessment": {
@@ -26914,7 +26914,7 @@
           "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
         }
       },
-      "sha256": "31af396d63171d4b6aa877dc2b49ee3cbb84be2f6127bbdaf19e35d05c3c3928",
+      "sha256": "1bb2c94d28954d02566dae0ca95d5fc5d35805e8dd1b85bb25f5ccec0f214dde",
       "files": []
     },
     {
@@ -28073,15 +28073,15 @@
         "taxonomy": "M6 — Verdict: hand-rolled reinvention",
         "location": "app/api/sync/route.ts",
         "status": "Open",
-        "evidence": "A hand-rolled retry loop with swallowed errors and no backoff although p-retry is installed and already wrapped in lib/sync.ts; medium because the loop is small. / A hand-rolled retry loop sits beside an existing p-retry wrapper in lib/sync.ts, so the app retries the same kind of call two different ways.",
+        "evidence": "A hand-rolled retry loop (no backoff, swallowed errors) where p-retry is installed and lib/sync.ts already wraps it; the request-controlled attempt count is a separate concern for another module. / A bespoke retry loop re-implements what the installed p-retry dependency already provides and lib/sync.ts already wraps.",
         "impact": "Maintenance and correctness risk from a hand-rolled reimplementation of behavior a maintained library already covers.",
-        "fix": "Replace with pRetry(() => fetch(url), { retries: 3 }) through the existing syncWithRetry in lib/sync.ts, with a fixed retry count.",
+        "fix": "Replace with pRetry(() => fetch(url), { retries: <fixed small constant> }) through the existing lib/sync.ts syncWithRetry.",
         "value": 2,
         "ease": 3,
         "safety": 4,
         "origin": {
-          "contentKey": "bdf8514f0811505b5d3a7e9012195d2d0d182f620ad347d761b957cdacd54100",
-          "occurrenceKey": "bdf8514f0811505b5d3a7e9012195d2d0d182f620ad347d761b957cdacd54100:1",
+          "contentKey": "547c2f5027d2bcc476f8bcc903f737e3424adb9595ff58a83208c0fb7f820457",
+          "occurrenceKey": "547c2f5027d2bcc476f8bcc903f737e3424adb9595ff58a83208c0fb7f820457:1",
           "producerId": "M6VER-01"
         },
         "assessment": {
@@ -28092,7 +28092,7 @@
           "reason": "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded."
         }
       },
-      "sha256": "042123c8e5a3f72bd4ef43db76c280c28ad30595d5af81b20f050640d3ecfcd9",
+      "sha256": "6b1543d69525d1c93fc04b70a892da5233580cd2b23ac13d72b25c5111028dcf",
       "files": [
         {
           "path": "app/api/sync/route.ts",
@@ -28112,15 +28112,15 @@
         "confidence": "Confirmed",
         "taxonomy": "M7 — Lighthouse opportunity: Unused JavaScript",
         "location": "/",
-        "evidence": "Lighthouse's unused-javascript audit on / named the specific offending resource(s): http://localhost:<port>/_next/static/chunks/0c93a89c-5a98a4abdb38a18f.js (23 KiB). Audit host load (1-minute average) when each page was measured — /: 2.77 on 10 CPUs. A load near or above the CPU count inflates timings; the findings are not withheld on load.",
+        "evidence": "Lighthouse's unused-javascript audit on / named the specific offending resource(s): http://localhost:<port>/_next/static/chunks/0c93a89c-5a98a4abdb38a18f.js (23 KiB). Audit host load (1-minute average) when each page was measured — /: 1.76 on 10 CPUs. A load near or above the CPU count inflates timings; the findings are not withheld on load.",
         "impact": "JS shipped but never executed on this page — extra bytes parsed/compiled for nothing.",
         "fix": "Address the specific resource(s) Lighthouse named above (http://localhost:<port>/_next/static/chunks/0c93a89c-5a98a4abdb38a18f.js (23 KiB)) — not generic \"unused javascript\" guidance.",
         "value": 3,
         "ease": 3,
         "safety": 4,
         "origin": {
-          "contentKey": "02161c5577fcbb94d9f0cc9768f557c7d0d53af14891b8e3f8ffc2e36affcb77",
-          "occurrenceKey": "02161c5577fcbb94d9f0cc9768f557c7d0d53af14891b8e3f8ffc2e36affcb77:1",
+          "contentKey": "bd6c933f39ff341b8a23dce58b89525fbb9fec234d8b2dde318ac4480a4000f4",
+          "occurrenceKey": "bd6c933f39ff341b8a23dce58b89525fbb9fec234d8b2dde318ac4480a4000f4:1",
           "producerId": "M7L-01"
         },
         "assessment": {
@@ -28131,7 +28131,7 @@
           "reason": "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded."
         }
       },
-      "sha256": "a3564c4febc675903dc636c86149fc6f51c536aa2a6959355e693f3d9d7f5f9d",
+      "sha256": "ba930613dcf241d4b0aa74d0749178dc8bb18f0fde040867bd5d5814fbf100f1",
       "files": []
     },
     {

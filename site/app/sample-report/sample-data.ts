@@ -38,10 +38,10 @@ export const sampleMeta = {
 
 export const sampleSource = {
   "target": "targets/sample-app",
-  "revision": "content:89fd8ff48979ede2ee2e4e5e82972e5ccd773be3bc25f08f53cd8008278ff05a",
+  "revision": "content:aa3d9ff2f0f9a7e7d036691c554504b6b694ed4b4571b29449c9701f2d5644ed",
   "command": "tools/harvey-tsx src/cli/run-audit.ts <audited copy of targets/sample-app> --connected --dynamic --llm --artifacts-dir <artifacts> --findings-out <engagement.json>",
   "rule": "one finding per kind: a location that is a place of the app, then the most severe, then the location, then the id (code-unit order)",
-  "findingsInRun": 1226,
+  "findingsInRun": 1225,
   "noticesInRun": 75,
   "kindsInRun": 381,
   "findingsShown": 381,
@@ -66,11 +66,11 @@ export const sampleCounts: { label: string; n: number }[] = [
   },
   {
     "label": "Medium",
-    "n": 124
+    "n": 125
   },
   {
     "label": "Low",
-    "n": 66
+    "n": 65
   },
   {
     "label": "Perf",
@@ -96,7 +96,7 @@ export const sampleModules: SampleModule[] = [
     "name": "Multi-tenant security",
     "status": "ran",
     "statusLabel": "Ran",
-    "ran": "pnpm quick-scan (mechanical tier) + semantic pass (2026-12-16T05:51:38.857Z) + live pass (2026-12-16T05:29:35.992Z) + connected pass (2026-12-16T05:29:35.637Z) [hotspot-focused: M3 → M1] [examined 231 application source files]",
+    "ran": "pnpm quick-scan (mechanical tier) + semantic pass (2026-12-16T06:12:37.762Z) + live pass (2026-12-16T05:29:35.992Z) + connected pass (2026-12-16T05:29:35.637Z) [hotspot-focused: M3 → M1] [examined 231 application source files]",
     "reason": "",
     "notes": [
       "Coverage notice DEP-REVIEW-00: Dependency advisory review queue: 38 of 49 advisory group(s) unresolved in production. 50 advisory/package instance(s) in 49 advisory group(s), every instance kept.",
@@ -694,13 +694,13 @@ export const sampleModules: SampleModule[] = [
         "review": "Scanner output, not independently reviewed"
       },
       {
-        "id": "F-07-05",
-        "title": "Prototype pollution: request body passed to lodash 4.17.11 defaultsDeep",
+        "id": "F-07-09",
+        "title": "Prototype pollution: unauthenticated request body passed to lodash 4.17.11 defaultsDeep",
         "severity": "High",
         "location": "pages/api/settings.ts:7",
-        "evidence": "Read lines 1-9. Line 1 imports defaultsDeep from lodash; line 7 calls defaultsDeep({}, req.body, defaults) with the raw request body as a source object; line 8 returns the merged object. There is no schema validation or key filtering, and no auth check; middleware.ts lines 24-26 gate only /admin/:path*. package.json line 27 pins lodash at exactly 4.17.11 in `dependencies` (runtime, not dev), so the dependency rule's runtime-dep condition is met; that this version is affected by the defaultsDeep constructor.prototype flaw (CVE-2019-10744, fixed in 4.17.12) is from my knowledge of the advisory, not from the source. Not verified: the installed version in a lockfile (not read), and any downstream gadget that turns a polluted Object.prototype into privilege escalation or code execution; the candidate's `user.isAdmin` example is hypothetical. Marked needs_manual_test for the gadget chain; the pollution primitive itself follows from lines 7 and package.json line 27.",
-        "impact": "An unauthenticated JSON body with a constructor.prototype path can add properties to Object.prototype for the lifetime of the server process, affecting every later request and tenant on that instance. Concrete consequence depends on which code reads inherited properties: at minimum cross-request state corruption or denial of service, potentially authorization bypass.",
-        "fix": "Upgrade lodash to 4.17.21 or later and stop deep-merging raw request bodies: validate against a strict schema of known settings keys and reject __proto__/constructor/prototype keys.",
+        "evidence": "Read pages/api/settings.ts lines 1-9. Line 1 imports lodash/defaultsDeep; line 7 calls defaultsDeep({}, req.body, defaults) with the request body as a source and no schema validation, key filtering or session check before it; line 8 returns the merged object. package.json line 27 pins lodash to exactly 4.17.11, in dependencies (runtime, not dev), so the dependency exclusion does not apply. middleware.ts lines 24-26 do not cover /api. That 4.17.11 defaultsDeep follows a constructor.prototype path into Object.prototype is known library behaviour, not something read in this repository (the lodash source was not read), hence needs_manual_test. Two claims in the candidate are not supported by what I read: the ejs gadget (package.json line 21 lists ejs, but a grep of lib found only a Handlebars import at lib/render-template.js line 1 and no ejs usage), and the toString denial-of-service payload (defaultsDeep fills only missing properties, so an existing Object.prototype property would not be replaced; untested).",
+        "impact": "A single unauthenticated request can add attacker-chosen properties to Object.prototype for the life of the server process, affecting every later request and tenant wherever code reads an absent property as a flag or option. Escalation to code execution depends on a gadget that was not confirmed.",
+        "fix": "Validate the body with a strict schema and merge only the validated fields, rejecting __proto__/constructor/prototype keys; upgrade lodash to 4.17.21 or later.",
         "review": "Scanner output, not independently reviewed"
       },
       {
@@ -838,9 +838,9 @@ export const sampleModules: SampleModule[] = [
         "title": "SQL injection: req.query.status interpolated into raw SQL executed through the service-role exec_sql RPC",
         "severity": "High",
         "location": "pages/api/report.js:9",
-        "evidence": "Read lines 1-13. Line 7 destructures `status` from req.query; line 9 interpolates it inside single quotes into a template-literal SQL string; line 10 passes that string as `query` to admin.rpc(\"exec_sql\"); line 12 returns `data` as JSON. No validation or escaping sits between lines 7 and 9. Line 1 imports `admin` from lib/supabaseAdmin.ts, whose line 2 re-exports lib/supabase/admin.ts, where lines 4-8 build the client with SUPABASE_SERVICE_ROLE_KEY. exec_sql (migration 20260804000002, line 11) concatenates the text into a dynamic EXECUTE. middleware.ts lines 24-26 match only /admin/:path*, so this route has no gate. Exclusion rules checked: this is the template-literal interpolation shape the SQL rule says to flag, and the service-role path is reachable from untrusted input (condition (a) of the service-role rule). Kept separate from F-07-01 (different fix location: the route's query construction) and from F-07-03 (different root cause).",
-        "impact": "An unauthenticated caller breaks out of the string literal and reads arbitrary data the function owner can read, across all tenants (e.g. via a UNION or a boolean tautology), with results returned directly in the response.",
-        "fix": "Replace the raw SQL with the query builder and a bound value (.eq('status', status)) after validating status against the allowed set; scope by the session's tenant; remove exec_sql.",
+        "evidence": "Read pages/api/report.js lines 1-13. Line 7 destructures `status` from req.query; line 9 interpolates it inside single quotes into a template-literal SQL string; line 10 passes that string as `query` to admin.rpc(\"exec_sql\"); line 12 returns `data` to the caller. `admin` is imported on line 1 from lib/supabaseAdmin, which (lib/supabaseAdmin.ts line 2) re-exports the client created in lib/supabase/admin.ts lines 4-8 with SUPABASE_SERVICE_ROLE_KEY. exec_sql (migration lines 6 and 11) EXECUTEs the text as security definer. No validation, escaping or session check appears between lines 6 and 12. middleware.ts lines 24-26 match only /admin/:path*, so this route is not gated. This is the template-literal interpolation shape the SQL rule says to flag, and the service-role path is reachable from untrusted input.",
+        "impact": "An unauthenticated caller controls SQL text executed with owner privileges and no RLS; the rows are echoed in the response, so data in any table the owner can read is exposed across tenants.",
+        "fix": "Remove the raw SQL: use the query builder with a bound value and a tenant predicate, validate `status` against an enum, and require a session.",
         "review": "Scanner output, not independently reviewed"
       },
       {
@@ -905,12 +905,12 @@ export const sampleModules: SampleModule[] = [
       },
       {
         "id": "F-07-11",
-        "title": "Unauthenticated route handler with a loop that never exits",
-        "severity": "Low",
+        "title": "Unauthenticated GET /api/spin enters an infinite await loop and never responds",
+        "severity": "Medium",
         "location": "app/api/spin/route.ts:6",
-        "evidence": "Read lines 1-9. Line 1 exports dynamic = \"force-dynamic\". The GET handler (lines 4-9) enters while (true) on line 6 and awaits a 1000 ms timer on line 7 each iteration; there is no break, return or Response anywhere in the function, and no auth check. middleware.ts lines 24-26 gate only /admin/:path*. The file exports no maxDuration. No exclusion rule covers this class (the rate-limiting rule concerns in-process Maps used as limiters, which is not what is flagged). Severity kept LOW: availability and cost only, no data exposure, and the loop yields to the event loop each second rather than blocking the process; the real ceiling per request is the platform's execution timeout, which is a deployment fact not readable from source.",
-        "impact": "Each anonymous request holds a function invocation or connection open until the platform kills it, so a small number of concurrent requests can exhaust concurrency and inflate compute cost at negligible attacker effort.",
-        "fix": "Remove the route or give the loop a bounded exit and return a Response; require authentication and set a short maxDuration.",
+        "evidence": "Read app/api/spin/route.ts lines 1-9. Line 1 sets dynamic = \"force-dynamic\". The GET handler (lines 4-9) takes no request argument, so it cannot observe an abort signal; line 6 is `while (true)` and line 7 awaits a 1000 ms timer each iteration; there is no break, return or Response anywhere in the function. middleware.ts lines 24-26 do not cover /api, so no authentication precedes it. No exclusion rule covers this (it is not a cache or limiter, and it is shipped route code). MEDIUM: availability only; the loop yields to the event loop each second rather than pinning CPU, so the cost is one never-completing invocation per request. The deployment's execution-time limit was not readable from source; package.json line 9 shows a `next start` script, under which nothing in the code read would end the loop.",
+        "impact": "Each anonymous request holds a handler invocation open indefinitely (or until a platform limit), so a small number of requests can exhaust concurrency or accumulate never-ending timers and billed execution time.",
+        "fix": "Remove the route, or bound the loop with an iteration count/deadline, honour the request abort signal, return a Response, and require authentication.",
         "review": "Scanner output, not independently reviewed"
       },
       {
@@ -1495,12 +1495,12 @@ export const sampleModules: SampleModule[] = [
       },
       {
         "id": "SEM-78",
-        "title": "src.scan.rules.semgrep.harvey-jsx-prop-spread-injection: An attacker-controlled object is spread into a component's props — the caller chooses which props the component receives, including dangerouslySetInnerHTML, so this is an XSS sink…",
+        "title": "harvey-jsx-prop-spread-injection: an object parsed from the query string is spread onto a component that forwards its props to an <input>.",
         "severity": "High",
         "location": "components/profile/ProfileForm.tsx:11",
-        "evidence": "An attacker-controlled object is spread into a component's props — the caller chooses which props the component receives, including dangerouslySetInnerHTML, so this is an XSS sink that never names one. Filter the object against an explicit allowlist of prop names before spreading it, and never use a blocklist (new dangerous props keep being added). SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: a spread object is treated as safe only when it passes an explicit allowlist test in one of three recognised spellings — Object.fromEntries over a .has/.includes filter, pick(), or a for-of copy whose keys come from a NAMED allowlist (for (const k of ALLOWED) safe[k] = raw[k]) or from an inline array literal of string literals (an internal tracker entry; one member that is not a string literal, such as [raw.a, \"x\"], is not recognised). Any other sanitizer — a custom filter function, a validation library, a schema parse — is not recognised, so a correctly filtered spread can still be reported here. The recognised test is a structural match on the filtering code, not evidence that the allowlist it uses is itself complete: MEASURED 2026-07-31, a loop whose allowlist is laundered through a local const off the untrusted object (const allowed = raw.fields; for (const k of allowed) ...) is NOT reported, the same one-hop indirection the .has/.includes arm has always had. A spread rendered anywhere inside a switch statement whose default clause is not its last clause is not reached by this check at all, whichever clause renders it. An object-rest copy (const { a, ...rest } = obj) carries the object's taint to every later read of rest, with three bounds: when rest is the only member (const { ...rest } = obj), obj is followed only if it is a const defined in scope, a rest object destructured again from a rest object is not followed, and a read of the rest name inside a function that has a parameter of the same name is taken to be that parameter and not followed, unless that function declares the rest copy itself in a block, which it then reads.\n",
-        "impact": "An attacker-controlled object is spread into a component's props — the caller chooses which props the component receives, including dangerouslySetInnerHTML, so this is an XSS sink that never names one. Filter the object against an explicit allowlist of prop names before spreading it, and never use a blocklist (new dangerous props keep being added). SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: a spread object is treated as safe only when it passes an explicit allowlist test in one of three recognised spellings — Object.fromEntries over a .has/.includes filter, pick(), or a for-of copy whose keys come from a NAMED allowlist (for (const k of ALLOWED) safe[k] = raw[k]) or from an inline array literal of string literals (an internal tracker entry; one member that is not a string literal, such as [raw.a, \"x\"], is not recognised). Any other sanitizer — a custom filter function, a validation library, a schema parse — is not recognised, so a correctly filtered spread can still be reported here. The recognised test is a structural match on the filtering code, not evidence that the allowlist it uses is itself complete: MEASURED 2026-07-31, a loop whose allowlist is laundered through a local const off the untrusted object (const allowed = raw.fields; for (const k of allowed) ...) is NOT reported, the same one-hop indirection the .has/.includes arm has always had. A spread rendered anywhere inside a switch statement whose default clause is not its last clause is not reached by this check at all, whichever clause renders it. An object-rest copy (const { a, ...rest } = obj) carries the object's taint to every later read of rest, with three bounds: when rest is the only member (const { ...rest } = obj), obj is followed only if it is a const defined in scope, a rest object destructured again from a rest object is not followed, and a read of the rest name inside a function that has a parameter of the same name is taken to be that parameter and not followed, unless that function declares the rest copy itself in a block, which it then reads.\n",
-        "fix": "Review the matched code path against the rule's remediation guidance.",
+        "evidence": "components/profile/ProfileForm.tsx parses the fieldProps query parameter as JSON and spreads the result onto <Field>, which spreads its props onto a native <input> (components/profile/Field.tsx), with no allow-list, so the caller chooses every attribute of the input, type, src and formAction included. The rule's general text calls the spread an XSS sink through dangerouslySetInnerHTML; on an <input> React refuses that prop (measured: rendering an input with it throws, React 18.3.1), so what the caller controls here is the input's attributes, not its markup. The check's full rule text lists the spellings of allow-list it recognises and its bounds; it is shortened here. Wording adjusted for this sample.",
+        "impact": "A crafted link chooses the attributes of the profile form's input, for example making it an image input with a formAction of the attacker's choice. The input's markup cannot be injected.",
+        "fix": "Filter the parsed object against an explicit allow-list of prop names before spreading it, and never use a block-list.",
         "review": "Listed in the sample app's answer key"
       },
       {
@@ -1855,12 +1855,12 @@ export const sampleModules: SampleModule[] = [
       },
       {
         "id": "SEM-130",
-        "title": "src.scan.rules.semgrep.harvey-prototype-pollution: Request body flows into a recursive merge — prototype pollution (a __proto__/constructor key mutates Object.prototype). Validate keys, or merge only an explicit allowlist of fields.",
+        "title": "harvey-prototype-pollution: the request body is deep-merged with lodash defaultsDeep, and a constructor.prototype key in it adds properties to Object.prototype — prototype pollution.",
         "severity": "High",
         "location": "pages/api/settings.ts:7",
-        "evidence": "Request body flows into a recursive merge — prototype pollution (a __proto__/constructor key mutates Object.prototype). Validate keys, or merge only an explicit allowlist of fields.\n",
-        "impact": "Request body flows into a recursive merge — prototype pollution (a __proto__/constructor key mutates Object.prototype). Validate keys, or merge only an explicit allowlist of fields.\n",
-        "fix": "Review the matched code path against the rule's remediation guidance.",
+        "evidence": "pages/api/settings.ts passes the request body to lodash defaultsDeep as a source object, with no key filtering, and package.json pins lodash at 4.17.11. A body with a constructor.prototype key adds its properties to Object.prototype of the server process, so every later request sees them; a __proto__ key does not, in this lodash version. tests/settings-pollution.test.ts drives the route with both bodies and reads the property from a new object. Wording adjusted for this sample.",
+        "impact": "An unauthenticated caller adds properties to Object.prototype of the running server, which every later request and tenant sees wherever code reads an absent property as a flag or an option.",
+        "fix": "Do not merge a request body into an object: copy only the named settings fields, or upgrade lodash past the release that fixed it and validate the body's keys.",
         "review": "Listed in the sample app's answer key"
       },
       {
@@ -3010,7 +3010,7 @@ export const sampleModules: SampleModule[] = [
     "name": "Local pen-test (dynamic)",
     "status": "partial",
     "statusLabel": "Partial",
-    "ran": "pnpm exec tsx src/cli/pentest.ts (dynamic) + dynamic pass (2026-12-16T05:53:39.192Z: dynamic validation (full coverage); 83 finding(s)) [examined 3 surfaces and identity classes the dynamic pass exercised]",
+    "ran": "pnpm exec tsx src/cli/pentest.ts (dynamic) + dynamic pass (2026-12-16T06:18:28.931Z: dynamic validation (full coverage); 83 finding(s)) [examined 3 surfaces and identity classes the dynamic pass exercised]",
     "reason": "The pen-test ran against a running two-tenant copy of the app on a local Supabase stack that Harvey stood up from the app's migrations, not against a deployed system, and the app ran as a single instance, so a rate limit kept per instance was not exercised across instances. The run recorded its result as a complete pass, but the module reads partial because that pass does not list every surface as assessed in full. Assessed in part, with what reached a verdict counted by the run: the database (REST) and GraphQL doors and the anonymous, tenant A, tenant B and admin sessions (19 of 20 tables), Realtime (3 of 23 tables and channel classes), the app's own routes (11 of 12 replay classes), data residue after deletion (4 of 5 checks) and authentication attacks (9 of 11 checks). Probed, not assessed in full: business-logic abuse and file upload, because at least one candidate got no usable answer or no mutation request or effect read could be accounted for. Not probed: concurrency and webhook replay (for the same reason), active exploitation (the run derived no case for it) and a service-account or API-token session (the pen-test's harness reaches the database doors only). The Realtime probe was switched on for this run..",
     "notes": [
       "M2 exercised a Harvey-owned local reconstruction of the target (its committed migrations replayed into a local stack, with synthetic two-tenant data), not the deployed system; M2-SCOPE-RECONSTRUCTION lists what production configuration this does not observe.",
@@ -3100,7 +3100,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Account enumeration via differential auth responses",
         "severity": "Info",
         "location": "http://127.0.0.1:<port>/auth/v1/signup",
-        "evidence": "curl -s -X POST 'http://127.0.0.1:<port>/auth/v1/signup' -H 'apikey: <redacted>' -H 'Content-Type: application/json' -d '{\"email\":\"harvey-tenant-a@pentest.local\",\"password\":\"<redacted>\"}'\nexpected: identical response for an existing and a non-existing email on signup\nactual:   existing → 422|{\"code\":422,\"error_code\":\"user_already_exists\",\"msg\":\"User already registered\"}; absent → 200|{\"access_token\":\"<v>\",\"token_type\":\"bearer\",\"expires_in\":3600,\"expires_at\":1797403799,\"refresh_token\":\"<v>\",\"user\":{",
+        "evidence": "curl -s -X POST 'http://127.0.0.1:<port>/auth/v1/signup' -H 'apikey: <redacted>' -H 'Content-Type: application/json' -d '{\"email\":\"harvey-tenant-a@pentest.local\",\"password\":\"<redacted>\"}'\nexpected: identical response for an existing and a non-existing email on signup\nactual:   existing → 422|{\"code\":422,\"error_code\":\"user_already_exists\",\"msg\":\"User already registered\"}; absent → 200|{\"access_token\":\"<v>\",\"token_type\":\"bearer\",\"expires_in\":3600,\"expires_at\":1797405292,\"refresh_token\":\"<v>\",\"user\":{",
         "impact": "Auth surface(s) return distinguishable responses for an existing vs a non-existing email: signup, recover. An attacker can confirm which emails hold accounts. (Timing-only enumeration needs the live statistical loop, an internal tracker entry, and is not asserted here.) Observed against local GoTrue defaults on the self-stood-up stack, not the audited app's own code — verify against the hosted project's actual auth settings; not necessarily an app defect.",
         "fix": "Remediate the AUTH-ENUMERATION weakness in the auth layer; the attached repro is the exact request that succeeded.",
         "review": "Scanner output, not independently reviewed"
@@ -3130,7 +3130,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Upload accepts HTML/script bytes disguised as an image (no magic-byte validation)",
         "severity": "Medium",
         "location": "http://127.0.0.1:<port>/api/upload",
-        "evidence": "curl -s -X POST 'http://127.0.0.1:<port>/api/upload' -H 'apikey: <redacted>' -H 'Authorization: <redacted>' -H 'Content-Type: multipart/form-data; boundary=----HarveyUploadeop89bn9lv' -d '\"------HarveyUploadeop89bn9lv\\r\\nContent-Disposition: form-data; name=\\\"file\\\"; filename=\\\"harvey_ex4eqwf65g.png.html\\\"\\r\\nContent-Type: image/png\\r\\n\\r\\n<!doctype html><script>/*HARVEY_UPLOAD_ex4eqwf65g*/document.title='xss'</script>\\r\\n------HarveyUploadeop89bn9lv--\\r\\n\"'\nexpected: reject a file whose bytes do not match the declared image type (magic-byte validation)\nactual:   accepted with status 200",
+        "evidence": "curl -s -X POST 'http://127.0.0.1:<port>/api/upload' -H 'apikey: <redacted>' -H 'Authorization: <redacted>' -H 'Content-Type: multipart/form-data; boundary=----HarveyUploadobplvi3b9w' -d '\"------HarveyUploadobplvi3b9w\\r\\nContent-Disposition: form-data; name=\\\"file\\\"; filename=\\\"harvey_po058m4rx3.png.html\\\"\\r\\nContent-Type: image/png\\r\\n\\r\\n<!doctype html><script>/*HARVEY_UPLOAD_po058m4rx3*/document.title='xss'</script>\\r\\n------HarveyUploadobplvi3b9w--\\r\\n\"'\nexpected: reject a file whose bytes do not match the declared image type (magic-byte validation)\nactual:   accepted with status 200",
         "impact": "The endpoint accepted a file whose bytes are HTML/script but whose declared Content-Type is image/png and whose name carries a double extension (.png.html) — the magic bytes are not an image. Type/content validation is missing; the server trusts the client-declared type.",
         "fix": "Remediate the confirmed UPLOAD-DISGUISED-TYPE:route-api-upload upload weakness; the attached repro is the exact request that proved it. Validate magic bytes against the declared type, sanitize filenames to a basename, enforce a size limit, and serve user uploads with Content-Disposition: attachment (or an inert content-type) from an isolated origin.",
         "review": "Scanner output, not independently reviewed"
@@ -3160,7 +3160,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Private storage bucket \"exports\" object list readable by anon (no token)",
         "severity": "High",
         "location": "Supabase Storage bucket \"exports\" — storage.objects SELECT policy",
-        "evidence": "curl -s -X POST 'http://127.0.0.1:<port>/storage/v1/object/list/exports' -H 'apikey: <redacted>' -d '{\"prefix\":\"\",\"limit\":100}'\nexpected: 403/empty — a non-owner cannot list a private bucket's objects\nactual:   200 — 2 entries not owned by anon (no token) listed: 01630306-536a-42c1-97a0-8856ab77105d, c003f628-2d10-465c-b310-9312eaeeb043",
+        "evidence": "curl -s -X POST 'http://127.0.0.1:<port>/storage/v1/object/list/exports' -H 'apikey: <redacted>' -d '{\"prefix\":\"\",\"limit\":100}'\nexpected: 403/empty — a non-owner cannot list a private bucket's objects\nactual:   200 — 2 entries not owned by anon (no token) listed: 41599fef-5466-480c-bb5a-724effb5151b, 716ff758-0d4c-4dd1-a828-3402f7928025",
         "impact": "The bucket \"exports\" is private, but anon (no token) listed 2 object(s) or folder(s) it does not own in it through /storage/v1/object/list/exports. storage.objects has no SELECT policy (or one that does not scope by owner/tenant), so a non-owner can enumerate — and then download — files that belong to another tenant.",
         "fix": "Add a storage.objects SELECT policy scoping objects to their owner/tenant on bucket \"exports\" (e.g. USING (bucket_id = 'exports' AND (storage.foldername(name))[1] = auth.uid()::text)), and audit any object whose path is not owner-prefixed.",
         "review": "Scanner output, not independently reviewed"
@@ -3227,7 +3227,7 @@ export const sampleModules: SampleModule[] = [
     "name": "Duplication",
     "status": "ran",
     "statusLabel": "Ran",
-    "ran": "pnpm quality-scan <target> [examined 5332 source lines compared by jscpd]",
+    "ran": "pnpm quality-scan <target> [examined 5360 source lines compared by jscpd]",
     "reason": "",
     "notes": [
       "Coverage notice M4-97: M4 diverged-clone (near-miss) pass covered only the security-relevant file subset. The diverged-clone comparison ran over 27 security/tenant-relevant file(s) of 232 eligible source file(s) in this scope."
@@ -3524,7 +3524,7 @@ export const sampleModules: SampleModule[] = [
     "name": "Simplification / maintainability",
     "status": "ran",
     "statusLabel": "Ran",
-    "ran": "pnpm simplify-scan (packet) + verdict pass (2026-12-16T05:56:41.898Z: m6-reviewer-A vs m6-reviewer-B: 231/232 agreed, 8 unanimous flag(s), 1 split(s) pending adjudication) [examined 1 recorded M6 verdict artifact]",
+    "ran": "pnpm simplify-scan (packet) + verdict pass (2026-12-16T06:18:36.417Z: m6-reviewer-A vs m6-reviewer-B: 229/231 agreed, 7 unanimous flag(s), 2 split(s) pending adjudication) [examined 1 recorded M6 verdict artifact]",
     "reason": "",
     "findings": [
       {
@@ -3532,9 +3532,9 @@ export const sampleModules: SampleModule[] = [
         "title": "Hand-rolled reinvention: app/api/sync/route.ts",
         "severity": "Info",
         "location": "app/api/sync/route.ts",
-        "evidence": "A hand-rolled retry loop with swallowed errors and no backoff although p-retry is installed and already wrapped in lib/sync.ts; medium because the loop is small. / A hand-rolled retry loop sits beside an existing p-retry wrapper in lib/sync.ts, so the app retries the same kind of call two different ways.",
+        "evidence": "A hand-rolled retry loop (no backoff, swallowed errors) where p-retry is installed and lib/sync.ts already wraps it; the request-controlled attempt count is a separate concern for another module. / A bespoke retry loop re-implements what the installed p-retry dependency already provides and lib/sync.ts already wraps.",
         "impact": "Maintenance and correctness risk from a hand-rolled reimplementation of behavior a maintained library already covers.",
-        "fix": "Replace with pRetry(() => fetch(url), { retries: 3 }) through the existing syncWithRetry in lib/sync.ts, with a fixed retry count.",
+        "fix": "Replace with pRetry(() => fetch(url), { retries: <fixed small constant> }) through the existing lib/sync.ts syncWithRetry.",
         "review": "Scanner output, not independently reviewed"
       }
     ]
@@ -3544,7 +3544,7 @@ export const sampleModules: SampleModule[] = [
     "name": "Performance",
     "status": "ran",
     "statusLabel": "Ran",
-    "ran": "pnpm detect-static (code tier) + Core Web Vitals WERE measured — recorded lighthouse pass (2026-12-16T05:45:08.727Z: Lighthouse run of the built sample app on a checked-free port, 1 page) supplied 2 finding(s), merged into this deliverable. Capacity budgets WERE measured against the engagement contract — recorded capacity pass (2026-12-16T05:45:55.956Z: evidence cfcd54c3c9c0 measured 2026-12-16T05:45:55.476Z: 38 measurement(s), 0 over budget, 10 within budget, 28 not assessed) supplied 6 finding(s) and disclosure(s), merged into this deliverable. Recorded advisors pass (2026-12-16T05:29:45.440Z: recorded advisor input for the sample app, not a response from a hosted Supabase project) [recorded advisor input, not a response from a hosted project] contributed findings for their named scope; those passes do not establish Lighthouse/CWV measurements [examined 231 product source files]",
+    "ran": "pnpm detect-static (code tier) + Core Web Vitals WERE measured — recorded lighthouse pass (2026-12-16T06:09:53.587Z: Lighthouse run of the built sample app on a checked-free port, 1 page) supplied 2 finding(s), merged into this deliverable. Capacity budgets WERE measured against the engagement contract — recorded capacity pass (2026-12-16T06:10:40.935Z: evidence a94943ed3a58 measured 2026-12-16T06:10:40.462Z: 38 measurement(s), 0 over budget, 10 within budget, 28 not assessed) supplied 6 finding(s) and disclosure(s), merged into this deliverable. Recorded advisors pass (2026-12-16T05:29:45.440Z: recorded advisor input for the sample app, not a response from a hosted Supabase project) [recorded advisor input, not a response from a hosted project] contributed findings for their named scope; those passes do not establish Lighthouse/CWV measurements [examined 231 product source files]",
     "reason": "",
     "notes": [
       "code tier ran; the DB advisor input was recorded, not read from a hosted Supabase project (advisors pass (2026-12-16T05:29:45.440Z: recorded advisor input for the sample app, not a response from a hosted Supabase project) [recorded advisor input, not a response from a hosted project]), so these advisor findings describe the recorded input; the Lighthouse/CWV tier came from a recorded pass",
@@ -3562,7 +3562,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Unused JavaScript: 1 page (worst: /, ~23 KiB potential savings)",
         "severity": "Low",
         "location": "/",
-        "evidence": "Lighthouse's unused-javascript audit on / named the specific offending resource(s): http://localhost:<port>/_next/static/chunks/0c93a89c-5a98a4abdb38a18f.js (23 KiB). Audit host load (1-minute average) when each page was measured — /: 2.77 on 10 CPUs. A load near or above the CPU count inflates timings; the findings are not withheld on load.",
+        "evidence": "Lighthouse's unused-javascript audit on / named the specific offending resource(s): http://localhost:<port>/_next/static/chunks/0c93a89c-5a98a4abdb38a18f.js (23 KiB). Audit host load (1-minute average) when each page was measured — /: 1.76 on 10 CPUs. A load near or above the CPU count inflates timings; the findings are not withheld on load.",
         "impact": "JS shipped but never executed on this page — extra bytes parsed/compiled for nothing.",
         "fix": "Address the specific resource(s) Lighthouse named above (http://localhost:<port>/_next/static/chunks/0c93a89c-5a98a4abdb38a18f.js (23 KiB)) — not generic \"unused javascript\" guidance.",
         "review": "Scanner output, not independently reviewed"
@@ -3734,7 +3734,7 @@ export const sampleModules: SampleModule[] = [
     "name": "Test quality",
     "status": "ran",
     "statusLabel": "Ran",
-    "ran": "pnpm mutation-scan <target> + A recorded mutation pass (2026-12-16T05:47:30.954Z) contributed 71 finding(s) to this row; it covers one tier of this module, so it is not by itself evidence the module ran in full [examined 257 source files (test-intent tier, tests included) (mutation tier measured 2099 mutants)]",
+    "ran": "pnpm mutation-scan <target> + A recorded mutation pass (2026-12-16T06:12:14.555Z) contributed 71 finding(s) to this row; it covers one tier of this module, so it is not by itself evidence the module ran in full [examined 257 source files (test-intent tier, tests included) (mutation tier measured 2100 mutants)]",
     "reason": "",
     "findings": [
       {
@@ -3976,8 +3976,8 @@ export const sampleModules: SampleModule[] = [
         "title": "Unbounded loop in a route/edge handler",
         "severity": "Medium",
         "location": "app/api/spin/route.ts:6",
-        "evidence": "`while (true) { ticks += await new Promise<number>((resolve) …` never terminates — its body has no `break`, `return`, or `throw`. Route/edge handlers run per request under a wall-clock limit.",
-        "impact": "The handler spins until the platform kills it (timeout/OOM), burning compute on every request and never returning a response — a self-inflicted denial of service and a runaway bill.",
+        "evidence": "app/api/spin/route.ts:6 `while (true)` awaits a one-second timer on each pass, and its body has no `break`, `return` or `throw`, so the handler never returns a response. tests/spin-route.test.ts drives it with fake timers: after five seconds the request is still pending and the event loop has served five other turns. Wording adjusted for this sample.",
+        "impact": "Every request to the route stays open until something outside the app ends it, such as a deployment's time limit if it has one, and a client that sends many holds many open at once, which is a denial of service and a cost risk. The loop waits on a timer between passes, so it does not occupy the CPU.",
         "fix": "Add a terminating condition (a counter/pagination bound, a `break`, or a timeout) so the loop provably ends.",
         "review": "Listed in the sample app's answer key"
       },

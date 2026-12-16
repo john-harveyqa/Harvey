@@ -1928,19 +1928,19 @@
   {
    "kind": "M2|tax:M2 — Auth attack / JWT signature bypass",
    "locations": [
-    "http://127.0.0.1:55431/auth/v1/user"
+    "http://127.0.0.1:58371/auth/v1/user"
    ]
   },
   {
    "kind": "M2|tax:M2 — Auth attack / account enumeration",
    "locations": [
-    "http://127.0.0.1:55431/auth/v1/signup"
+    "http://127.0.0.1:58371/auth/v1/signup"
    ]
   },
   {
    "kind": "M2|tax:M2 — Auth attack / missing auth rate limit",
    "locations": [
-    "http://127.0.0.1:55431/auth/v1/token?grant_type=password"
+    "http://127.0.0.1:58371/auth/v1/token?grant_type=password"
    ]
   },
   {
@@ -2003,10 +2003,10 @@
   {
    "kind": "M2|tax:Tenant isolation / RLS (GraphQL)",
    "locations": [
-    "http://127.0.0.1:55431/graphql/v1 — billing_exportsCollection",
-    "http://127.0.0.1:55431/graphql/v1 — employee_healthCollection",
-    "http://127.0.0.1:55431/graphql/v1 — invoicesCollection",
-    "http://127.0.0.1:55431/graphql/v1 — tasksCollection"
+    "http://127.0.0.1:58371/graphql/v1 — billing_exportsCollection",
+    "http://127.0.0.1:58371/graphql/v1 — employee_healthCollection",
+    "http://127.0.0.1:58371/graphql/v1 — invoicesCollection",
+    "http://127.0.0.1:58371/graphql/v1 — tasksCollection"
    ]
   },
   {
@@ -2351,7 +2351,7 @@
   },
   {
    "taxonomy": "auth-bypass",
-   "count": 39
+   "count": 40
   },
   {
    "taxonomy": "authenticated_security_definer_function_executable",
@@ -2543,7 +2543,7 @@
   },
   {
    "taxonomy": "M6 — Verdict: hand-rolled reinvention",
-   "count": 8
+   "count": 7
   },
   {
    "taxonomy": "M7 — Capacity evidence scope",
@@ -2692,7 +2692,7 @@
   },
   {
    "taxonomy": "sql-injection",
-   "count": 5
+   "count": 4
   },
   {
    "taxonomy": "ssrf",
