@@ -1,0 +1,90 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { renderReport } from "../report-template/render.mjs";
+import { AUDIT_MODULES } from "./audit-coverage.js";
+import { buildPassArtifact, writePassArtifact } from "./audit-pass-artifact.js";
+import { assembleEngagementDocument } from "./audit-report.js";
+import { runAudit, type ModuleRunner, type RunContext } from "./audit-runner.js";
+import { AUDIT_RUNNERS } from "./audit-runners.js";
+import { validateFindings, type Finding, type ReportMeta } from "./findings.js";
+
+// GitLab #3018: a paid report whose M6 verdict is recorded also runs M6's indicator layer and lists its rows beside the verdict.
+// The M6 runner is the shipping one; the other nine modules are stand-ins and `pnpm detect-static` is a double.
+const META: ReportMeta = {
+  client: "C", subtitle: "s", date: "2026-12-16", commit: "abc", auditor: "a", confidential: true,
+  overallHealth: 7, tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc",
+  methodology: "m", outOfScope: "none",
+};
+const RUNNERS: ModuleRunner[] = AUDIT_MODULES.map((module) =>
+  module === "M6" ? AUDIT_RUNNERS.find((runner) => runner.module === "M6")! : { module, producers: [], run: () => ({ status: "ran", detail: `stand-in for ${module}` }) });
+
+const finding = (id: string, taxonomy: string, location: string): Finding => ({
+  id, title: `${taxonomy} at ${location}`, severity: "Info", confidence: "Review", category: "Maintainability", taxonomy, location, status: "Open",
+  evidence: "e", impact: "i", fix: "f", value: 2, ease: 3, safety: 4,
+});
+const VERDICT = finding("M6VER-01", "M6 — Verdict: hand-rolled reinvention", "src/a.ts");
+const INDICATORS = [
+  finding("M6IND-01", "M6 — Indicator: JSON deep-equal", "src/a.ts"),
+  finding("M6IND-02", "M6 — Indicator: cookie parsing", "src/b.ts"),
+];
+
+const scratch: string[] = [];
+afterEach(() => {
+  for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+const scratchDir = (): string => {
+  const dir = mkdtempSync(join(tmpdir(), "harvey-m6-indicator-"));
+  scratch.push(dir);
+  return dir;
+};
+
+async function deliver(withVerdict: boolean, detectStaticOk = true) {
+  const artifactsDir = scratchDir();
+  if (withVerdict) writePassArtifact(artifactsDir, buildPassArtifact({ module: "M6", target: "/audited", pass: "verdict", generatedAt: new Date().toISOString(), findings: [VERDICT] }));
+  const context: RunContext = {
+    targetDir: "/audited",
+    env: { connected: false, dynamic: false, llm: false },
+    exec: async () => detectStaticOk ? ({ ok: true, output: "loaded 12 source files (10 product source, 1 config, 1 test/story) from /audited" }) : ({ ok: false, output: "detect-static: crashed" }),
+    exists: (path) => existsSync(path),
+    readArtifact: (path) => (existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as unknown) : undefined),
+    readFindings: (path) => (path.endsWith("M6.json") ? INDICATORS : []),
+    captureDir: "/cap",
+    artifactsDir,
+  };
+  const audit = await runAudit(RUNNERS, context);
+  const document = assembleEngagementDocument(audit.recorded, context.env, audit.findings, META);
+  const htmlPath = join(scratchDir(), "report.html");
+  await renderReport(document, { htmlPath });
+  const html = readFileSync(htmlPath, "utf8");
+  return { document, html, m6: /<tr><td class="b">M6<\/td>[\s\S]*?<\/tr>/.exec(html)?.[0] ?? "" };
+}
+
+describe("M6 indicator rows sit beside a recorded verdict in the delivered report (GitLab #3018)", () => {
+  it("a fresh recorded verdict and the indicator layer both reach the rendered report, and the ledger balances", async () => {
+    const { document, html, m6 } = await deliver(true);
+    const m6Ids = document.findings.filter((f) => f.id.startsWith("M6")).map((f) => f.id);
+    expect(m6Ids).toEqual(["M6VER-01", "M6IND-01", "M6IND-02"]);
+    for (const id of m6Ids) expect(html).toContain(`data-finding-id="${id}"`);
+    expect(document.coverage?.find((row) => row.module === "M6")?.status).toBe("ran");
+    expect(m6).toContain("examined 10 product source files (indicator layer) and the recorded M6 verdict artifact");
+    expect(m6).toContain("A verdict row does not replace or hide the indicator rows it was based on");
+    expect(document.conservation).toMatchObject({ ok: true, unaccounted: 0 });
+    expect(validateFindings(document).errors).toEqual([]);
+  });
+
+  it("with no recorded verdict the M6 section is the indicator rows alone, as before", async () => {
+    const { document, m6 } = await deliver(false);
+    expect(document.findings.filter((f) => f.id.startsWith("M6")).map((f) => f.id)).toEqual(["M6IND-01", "M6IND-02"]);
+    expect(m6).not.toContain("beside");
+    expect(document.coverage?.find((row) => row.module === "M6")?.status).toBe("partial");
+  });
+
+  it("when the indicator layer cannot scan, the verdict stays and the row says the indicators are missing instead of reading as a full run", async () => {
+    const { document, m6 } = await deliver(true, false);
+    expect(document.findings.filter((f) => f.id.startsWith("M6")).map((f) => f.id)).toEqual(["M6VER-01"]);
+    expect(document.coverage?.find((row) => row.module === "M6")?.status).toBe("partial");
+    expect(m6).toContain("no indicator rows sit beside the recorded verdict this run");
+  });
+});

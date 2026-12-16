@@ -1781,19 +1781,48 @@ const m6: ModuleRunner = {
     // #416: a fresh verdict artifact is the recorded reviewed judgment #351 said a packet is not. It
     // is the one thing that clears M6's never-run alarm — checked before the packet path so a real
     // verdict reads `ran` regardless of whether the paid tier is flagged this run.
+    // GitLab #3018: the free indicator layer runs on both paths, so a paid report lists the mechanical candidates beside the
+    // reviewers' verdict. The no-verdict path below runs it exactly as before, in the same order.
+    const runIndicatorLayer = async () => {
+      const indicatorOutPath = captureOut(ctx, "M6");
+      const indicatorCommand = `pnpm detect-static ${ctx.targetDir}`;
+      const indicatorRun = await ctx.exec("pnpm", ["detect-static", ctx.targetDir, ...(indicatorOutPath ? ["--out", indicatorOutPath] : [])]);
+      const indicatorScanned = indicatorRun.ok ? productFilesScanned(indicatorRun.output) : undefined;
+      const indicatorReceipt = indicatorRun.ok ? parseSourcePopulationReceipt(indicatorRun.output, "M6") : undefined;
+      const indicatorGap = indicatorReceipt ? populationGap(indicatorReceipt) : indicatorRun.ok ? undefined : noReceiptReason(ctx, "M6 indicator tier", indicatorRun);
+      const indicatorFindings = indicatorScanned ? handrolledFindings(readCaptured(ctx, indicatorOutPath)) : [];
+      return { indicatorCommand, indicatorScanned, indicatorGap, indicatorFindings };
+    };
     const pass = findFreshPass(ctx, "M6");
     if (pass.fresh) {
       const ran = ranFromPass(pass.artifact, "pnpm simplify-scan (packet)", ctx.now ?? Date.now());
-      return { kind: "examined", detail: ran.detail, findings: ran.findings ?? [], unitsExamined: 1, scope: "recorded M6 verdict artifact" };
+      const layer = await runIndicatorLayer();
+      const verdictFindings = ran.findings ?? [];
+      const relation = "M6 rows are of two kinds listed side by side: the M6 — Indicator rows are the free mechanical layer's candidates for hand-rolled reinvention, and the M6 — Verdict rows are the two reviewers' judgment over the review packet built from them. A verdict row does not replace or hide the indicator rows it was based on (GitLab #3018)";
+      if (!layer.indicatorScanned) {
+        // The verdict still stands, but the indicator tier did not execute, so the row says so rather than reading as a full run.
+        return {
+          kind: "examined",
+          subStatus: "sub-step-blocked",
+          detail: `${ran.detail} + ${layer.indicatorCommand}`,
+          unitsExamined: 1,
+          scope: "recorded M6 verdict artifact",
+          reason: `The free M6 indicator layer could not confirm it scanned any product source file (${layer.indicatorGap ?? "detect-static reported 0 JavaScript/TypeScript product files or failed"}), so no indicator rows sit beside the recorded verdict this run (GitLab #3018).`,
+          findings: verdictFindings,
+        };
+      }
+      return {
+        kind: "examined",
+        detail: `${ran.detail} + ${layer.indicatorCommand}`,
+        unitsExamined: layer.indicatorScanned,
+        scope: "product source files (indicator layer) and the recorded M6 verdict artifact",
+        ...(layer.indicatorGap ? { reason: layer.indicatorGap } : {}),
+        notes: [relation],
+        findings: [...verdictFindings, ...layer.indicatorFindings],
+      };
     }
 
-    const indicatorOutPath = captureOut(ctx, "M6");
-    const indicatorCommand = `pnpm detect-static ${ctx.targetDir}`;
-    const indicatorRun = await ctx.exec("pnpm", ["detect-static", ctx.targetDir, ...(indicatorOutPath ? ["--out", indicatorOutPath] : [])]);
-    const indicatorScanned = indicatorRun.ok ? productFilesScanned(indicatorRun.output) : undefined;
-    const indicatorReceipt = indicatorRun.ok ? parseSourcePopulationReceipt(indicatorRun.output, "M6") : undefined;
-    const indicatorGap = indicatorReceipt ? populationGap(indicatorReceipt) : indicatorRun.ok ? undefined : noReceiptReason(ctx, "M6 indicator tier", indicatorRun);
-    const indicatorFindings = indicatorScanned ? handrolledFindings(readCaptured(ctx, indicatorOutPath)) : [];
+    const { indicatorCommand, indicatorScanned, indicatorGap, indicatorFindings } = await runIndicatorLayer();
 
     if (!ctx.env.llm) {
       if (indicatorScanned) {
