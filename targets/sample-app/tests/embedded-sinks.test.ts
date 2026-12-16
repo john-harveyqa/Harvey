@@ -30,11 +30,12 @@ describe("the page that mounts the two client components", () => {
     expect(hooks.node.innerHTML).toBe('<img src=x onerror="alert(1)">');
   });
 
-  it("writes the URL fragment to document.write unescaped", () => {
+  it("writes the decoded URL fragment to document.write, markup included", () => {
     const write = vi.fn();
     vi.stubGlobal("document", { write });
-    vi.stubGlobal("location", { hash: "#<script>alert(1)</script>" });
+    // A browser returns the fragment percent-encoded, so the markup reaches the page only because the component decodes it.
+    vi.stubGlobal("location", { hash: "#%3Cscript%3Ealert(1)%3C%2Fscript%3E" });
     Embed();
-    expect(write).toHaveBeenCalledWith("#<script>alert(1)</script>");
+    expect(write).toHaveBeenCalledWith("<script>alert(1)</script>");
   });
 });
