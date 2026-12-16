@@ -247,7 +247,7 @@ export function classifyRun(findings: readonly Finding[], ctx: KindContext): { n
 }
 
 /** The files M5 lists as unused in a run, in code-unit order. */
-export function unusedFilesOf(findings: readonly Finding[]): string[] {
+function unusedFilesOf(findings: readonly Finding[]): string[] {
   const files = new Set<string>();
   for (const finding of findings) {
     const named = /^Unused (?:security-relevant )?file: (\S+)$/.exec(finding.title);
@@ -260,7 +260,7 @@ export function unusedFilesOf(findings: readonly Finding[]): string[] {
  * Wording that says a request, a link, a page or a caller reaches the code (GitLab #3010): true only where the app's routes
  * and pages do. A shown row in a file the run's own M5 lists as unused may not carry it.
  */
-export const REACH_CLAIM = /crafted (?:link|request|url)|invoc?able directly|public POST endpoints?|\banyone can (?:archive|call|invoke|delete|update|mutate|write|submit)|\bany (?:signed-in |logged-in )?user can (?:pass|mutate|call|invoke)|\ba caller with no session reaches|\bthe write runs for any caller|\ba malicious page can trigger/i;
+const REACH_CLAIM = /crafted (?:link|request|url)|invoc?able directly|public POST endpoints?|\banyone can (?:archive|call|invoke|delete|update|mutate|write|submit)|\bany (?:signed-in |logged-in )?user can (?:pass|mutate|call|invoke)|\ba caller with no session reaches|\bthe write runs for any caller|\ba malicious page can trigger/i;
 
 /** The shown rows that say a request or link reaches code the run lists as unused, by the text a reader is shown. */
 export function reachClaimProblems(findings: readonly Finding[], unusedFiles: readonly string[]): string[] {
