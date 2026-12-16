@@ -328,7 +328,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Send-then-stamp loop with no claim; double email on retry/overlap",
         "severity": "Low",
         "location": "lib/reminders/fire-reminders.ts:10",
-        "evidence": "fireTaskReminders selects all rows with sent_at null (line 7), sends (line 9), and only then stamps sent_at (line 10) with the update error ignored, so overlapping or retried runs re-send. The service-role read is not reached by untrusted input and no caller was found, so this is a reliability/duplicate-send defect, not a tenant-escape. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
+        "evidence": "fireTaskReminders selects all rows with sent_at null (line 7), sends (line 9), and only then stamps sent_at (line 10) with the update error ignored, so overlapping or retried runs re-send. The service-role read is not reached by untrusted input and no caller was found, so this is a reliability/duplicate-send defect, not a tenant-escape.",
         "impact": "Recipients get duplicate reminder emails when runs overlap or crash after sending.",
         "fix": "Claim rows first with update ... where sent_at is null returning id, then send only claimed rows.",
         "review": "Scanner output, not independently reviewed"
@@ -608,7 +608,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Stripe PaymentIntent created without an idempotency key in a retryable context",
         "severity": "Medium",
         "location": "inngest/functions/charge-booking.ts:6",
-        "evidence": "stripe.paymentIntents.create at line 6 passes no idempotencyKey, so a retry after an accepted call creates a second charge. notifyPartner (lines 10-14) posts to Resend without an Idempotency-Key and without credentials. No wiring to an Inngest retry is visible in the repo, so retry behaviour is assumed. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
+        "evidence": "stripe.paymentIntents.create at line 6 passes no idempotencyKey, so a retry after an accepted call creates a second charge. notifyPartner (lines 10-14) posts to Resend without an Idempotency-Key and without credentials. No wiring to an Inngest retry is visible in the repo, so retry behaviour is assumed.",
         "impact": "Duplicate charges and duplicate notifications on retries.",
         "fix": "Pass an idempotencyKey derived from bookingId and operation, and add an Idempotency-Key and credentials to the Resend call.",
         "review": "Scanner output, not independently reviewed"
@@ -1348,7 +1348,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-edgefn-secret-fallback: A secret read from Deno.env falls back to a hardcoded secret-shaped string literal — the literal ships in the deployed function bundle and its git history.",
         "severity": "Critical",
         "location": "supabase/functions/send-digest/index.ts:3",
-        "evidence": "A secret read from Deno.env falls back to a hardcoded secret-shaped string literal — the literal ships in the deployed function bundle and its git history. Fail closed (throw) when the env var is absent; never embed a fallback secret. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it fires only when the fallback literal is SECRET-SHAPED — a known key-format prefix, or a long hex/base64 string. A hardcoded fallback credential that does not look like one (a short password, a project-specific token format) is not assessed by this rule.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
+        "evidence": "A secret read from Deno.env falls back to a hardcoded secret-shaped string literal — the literal ships in the deployed function bundle and its git history. Fail closed (throw) when the env var is absent; never embed a fallback secret. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it fires only when the fallback literal is SECRET-SHAPED — a known key-format prefix, or a long hex/base64 string. A hardcoded fallback credential that does not look like one (a short password, a project-specific token format) is not assessed by this rule.\n",
         "impact": "A secret read from Deno.env falls back to a hardcoded secret-shaped string literal — the literal ships in the deployed function bundle and its git history. Fail closed (throw) when the env var is absent; never embed a fallback secret. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it fires only when the fallback literal is SECRET-SHAPED — a known key-format prefix, or a long hex/base64 string. A hardcoded fallback credential that does not look like one (a short password, a project-specific token format) is not assessed by this rule.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1688,7 +1688,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-next-dev-pm2-production: This process manager app starts the Next.js development server (`next dev`) as the service.",
         "severity": "Medium",
         "location": "deploy/ecosystem.config.js:8",
-        "evidence": "This process manager app starts the Next.js development server (`next dev`) as the service. `next dev` is a debug server: it enables hot reloading and development-mode error reporting that show source and stack detail to every visitor, and it is not built to serve hostile traffic. Build with `next build` and run `next start` (or a Next.js adapter for your platform) in production. SCOPE OF THIS CHECK: it reads an object with a `script` and an `args` (or a `script` that already contains `next dev`) written directly in a JavaScript or TypeScript file, for example a PM2 ecosystem.config.js app. Next named only through an npm script (`script: \"npm\", args: \"run dev\"`), a value held in a variable, and a config whose file is named as development-only are not read, so a process file that is silent here still needs reading by hand.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
+        "evidence": "This process manager app starts the Next.js development server (`next dev`) as the service. `next dev` is a debug server: it enables hot reloading and development-mode error reporting that show source and stack detail to every visitor, and it is not built to serve hostile traffic. Build with `next build` and run `next start` (or a Next.js adapter for your platform) in production. SCOPE OF THIS CHECK: it reads an object with a `script` and an `args` (or a `script` that already contains `next dev`) written directly in a JavaScript or TypeScript file, for example a PM2 ecosystem.config.js app. Next named only through an npm script (`script: \"npm\", args: \"run dev\"`), a value held in a variable, and a config whose file is named as development-only are not read, so a process file that is silent here still needs reading by hand.\n",
         "impact": "This process manager app starts the Next.js development server (`next dev`) as the service. `next dev` is a debug server: it enables hot reloading and development-mode error reporting that show source and stack detail to every visitor, and it is not built to serve hostile traffic. Build with `next build` and run `next start` (or a Next.js adapter for your platform) in production. SCOPE OF THIS CHECK: it reads an object with a `script` and an `args` (or a `script` that already contains `next dev`) written directly in a JavaScript or TypeScript file, for example a PM2 ecosystem.config.js app. Next named only through an npm script (`script: \"npm\", args: \"run dev\"`), a value held in a variable, and a config whose file is named as development-only are not read, so a process file that is silent here still needs reading by hand.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1868,7 +1868,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-public-bucket: This code creates a Supabase Storage bucket with public: true.",
         "severity": "High",
         "location": "lib/storage/seed-public-bucket.js:9",
-        "evidence": "This code creates a Supabase Storage bucket with public: true. A public bucket skips storage RLS for reads — every object in it is readable by anyone who knows or can guess the URL, regardless of policies. If it holds private/user data (documents, uploads, PII), this is a broken object-authorization exposure. Set the bucket private and serve via signed URLs, or confirm it only holds intentionally-public assets.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
+        "evidence": "This code creates a Supabase Storage bucket with public: true. A public bucket skips storage RLS for reads — every object in it is readable by anyone who knows or can guess the URL, regardless of policies. If it holds private/user data (documents, uploads, PII), this is a broken object-authorization exposure. Set the bucket private and serve via signed URLs, or confirm it only holds intentionally-public assets.\n",
         "impact": "This code creates a Supabase Storage bucket with public: true. A public bucket skips storage RLS for reads — every object in it is readable by anyone who knows or can guess the URL, regardless of policies. If it holds private/user data (documents, uploads, PII), this is a broken object-authorization exposure. Set the bucket private and serve via signed URLs, or confirm it only holds intentionally-public assets.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1968,7 +1968,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-serveractions-origin-env: experimental.serverActions.allowedOrigins is built from an environment variable with no validation: allow-list members come from the environment and are not validated.",
         "severity": "Medium",
         "location": "deploy/server-actions-env.config.js:8",
-        "evidence": "experimental.serverActions.allowedOrigins is built from an environment variable with no validation: allow-list members come from the environment and are not validated. An unset variable fails at build instead of failing closed, and a value of '*' silently becomes the wildcard. Validate each origin against an expected shape before it reaches the config. SCOPE OF THIS CHECK: it reports only a list written directly as allowedOrigins and built from an environment read with no more than a split, a trim, a Boolean filter or a spread. A map callback that is a named function or does more than trim, a wrapper call around the read, and a value assigned to a variable first are not reported, because they may validate each origin; a list validated elsewhere in the program is not seen as validated when it matches the reported shapes. Confirm how the list is built.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
+        "evidence": "experimental.serverActions.allowedOrigins is built from an environment variable with no validation: allow-list members come from the environment and are not validated. An unset variable fails at build instead of failing closed, and a value of '*' silently becomes the wildcard. Validate each origin against an expected shape before it reaches the config. SCOPE OF THIS CHECK: it reports only a list written directly as allowedOrigins and built from an environment read with no more than a split, a trim, a Boolean filter or a spread. A map callback that is a named function or does more than trim, a wrapper call around the read, and a value assigned to a variable first are not reported, because they may validate each origin; a list validated elsewhere in the program is not seen as validated when it matches the reported shapes. Confirm how the list is built.\n",
         "impact": "experimental.serverActions.allowedOrigins is built from an environment variable with no validation: allow-list members come from the environment and are not validated. An unset variable fails at build instead of failing closed, and a value of '*' silently becomes the wildcard. Validate each origin against an expected shape before it reaches the config. SCOPE OF THIS CHECK: it reports only a list written directly as allowedOrigins and built from an environment read with no more than a split, a trim, a Boolean filter or a spread. A map callback that is a named function or does more than trim, a wrapper call around the read, and a value assigned to a variable first are not reported, because they may validate each origin; a list validated elsewhere in the program is not seen as validated when it matches the reported shapes. Confirm how the list is built.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -2268,7 +2268,7 @@ export const sampleModules: SampleModule[] = [
         "title": "lib/reminders/fire-reminders.ts — batch job stamps the row after sending, not before",
         "severity": "Medium",
         "location": "lib/reminders/fire-reminders.ts:10",
-        "evidence": "Heuristic \"claim-before-send\" matched `sendReminder(…)` inside a loop, followed by an `.update()` setting a sent-style timestamp on `reminders` — the row is marked sent only after the send returns. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
+        "evidence": "Heuristic \"claim-before-send\" matched `sendReminder(…)` inside a loop, followed by an `.update()` setting a sent-style timestamp on `reminders` — the row is marked sent only after the send returns.",
         "impact": "A retry, or a second overlapping run of the same job, re-sends every row whose stamp had not yet landed. A single-run test passes: the double send needs a crash inside the send window or two concurrent runs.",
         "fix": "CAS-claim the row before sending — `.update({ sent_at: … }).is('sent_at', null).select('id')` — and skip the send when zero rows were claimed.",
         "review": "Listed in the sample app's answer key"
@@ -2318,7 +2318,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Database connection URI with an inline password (harvey-db-uri-credentials)",
         "severity": "Critical",
         "location": "[source] lib/config.ts:6",
-        "evidence": "gitleaks rule \"harvey-db-uri-credentials\" matched: postgres://a…[redacted, 69 chars]. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
+        "evidence": "gitleaks rule \"harvey-db-uri-credentials\" matched: postgres://a…[redacted, 69 chars].",
         "impact": "An unambiguous committed credential; treat it as live until proven otherwise.",
         "fix": "Rotate the credential if live, remove from source/history, and add to .gitignore.",
         "review": "Listed in the sample app's answer key"
@@ -2388,7 +2388,7 @@ export const sampleModules: SampleModule[] = [
         "title": "jobs.emit(\"error\", ...) has no same-file error listener",
         "severity": "High",
         "location": "lib/jobs/job-events.ts:11",
-        "evidence": "`jobs.emit([…], new Error([…]id[…]))` — no `jobs.on(\"error\", ...)`/`.once(\"error\", ...)` anywhere else in lib/jobs/job-events.ts. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
+        "evidence": "`jobs.emit([…], new Error([…]id[…]))` — no `jobs.on(\"error\", ...)`/`.once(\"error\", ...)` anywhere else in lib/jobs/job-events.ts.",
         "impact": "Node re-throws an 'error' event with no listener, crashing the process — a remote denial of service if the emit is reachable from a request.",
         "fix": "Register an error listener on jobs (`jobs.on(\"error\", (err) => { ... })`) before it can emit, or bind `process.on(\"uncaughtException\", ...)` as a last-resort backstop.",
         "review": "Listed in the sample app's answer key"
@@ -2408,7 +2408,7 @@ export const sampleModules: SampleModule[] = [
         "title": "inngest/functions/charge-booking.ts — external send from a retryable job carries no idempotency key",
         "severity": "Medium",
         "location": "inngest/functions/charge-booking.ts:10",
-        "evidence": "Heuristic \"external-send-idempotency\" matched a call to https://api.resend.com from a retryable path (`inngest/functions/charge-booking.ts`) whose exact provider option carries no idempotency key. Unrelated idempotency-looking metadata does not satisfy this check. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
+        "evidence": "Heuristic \"external-send-idempotency\" matched a call to https://api.resend.com from a retryable path (`inngest/functions/charge-booking.ts`) whose exact provider option carries no idempotency key. Unrelated idempotency-looking metadata does not satisfy this check.",
         "impact": "The platform retries this step on any failure after the call was already accepted, so the operation lands twice. The provider's dedup window is minutes to hours and single-run tests never retry, so the duplicate only appears in production.",
         "fix": "Pass an idempotency key derived from the domain's immutable tenant/entity/operation identity — the Stripe SDK's `idempotencyKey` request option, or an `Idempotency-Key` header on the REST call. Hashing is optional; stable scoped identity is the invariant.",
         "review": "Listed in the sample app's answer key"
@@ -2828,7 +2828,7 @@ export const sampleModules: SampleModule[] = [
         "title": "lib/jobs/import-inbound.ts — service-role `select/update` on `tasks` in a background-job path with no tenant predicate",
         "severity": "High",
         "location": "lib/jobs/import-inbound.ts:5",
-        "evidence": "Heuristic \"job-tenant-scope\": a service-role `.select/update()` on `.from(\"tasks\")` in a background-job path (lib/jobs/import-inbound.ts) carries no tenant-scoping predicate (`.eq`/`.in`/`.filter`/`.match` on a tenant/owner column). Found at 2 call site(s) in this file: lib/jobs/import-inbound.ts:5, lib/jobs/import-inbound.ts:7. Annotate a site `// d091-allow:service-role-tenant` if a wrapper or RPC enforces scoping the AST can't see. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
+        "evidence": "Heuristic \"job-tenant-scope\": a service-role `.select/update()` on `.from(\"tasks\")` in a background-job path (lib/jobs/import-inbound.ts) carries no tenant-scoping predicate (`.eq`/`.in`/`.filter`/`.match` on a tenant/owner column). Found at 2 call site(s) in this file: lib/jobs/import-inbound.ts:5, lib/jobs/import-inbound.ts:7. Annotate a site `// d091-allow:service-role-tenant` if a wrapper or RPC enforces scoping the AST can't see.",
         "impact": "A background job runs with no request or session, so the service-role client bypasses RLS and this query reads (or writes) rows across every tenant. With no explicit tenant filter, one tenant's job can expose or mutate another tenant's data — exactly the class of the ATC finding tracked as ATC an internal tracker entry. Every one of the 2 call sites above needs the same fix — patching only the cited line leaves the rest exposed.",
         "fix": "Scope the query to the job's tenant (e.g. `.eq(\"tenant_id\", tenantId)` from the job payload/context) at every cited call site, or if a wrapper/RPC already enforces tenancy, annotate each site `// d091-allow:service-role-tenant`.",
         "review": "Listed in the sample app's answer key"
@@ -3215,7 +3215,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Co-change coupling: app/actions.ts <> lib/billing/webhook-events.ts",
         "severity": "Watch",
         "location": "app/actions.ts <> lib/billing/webhook-events.ts",
-        "evidence": "vitals: app/actions.ts and lib/billing/webhook-events.ts are always committed together. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
+        "evidence": "vitals: app/actions.ts and lib/billing/webhook-events.ts are always committed together.",
         "impact": "Hidden coupling raises the blast radius of a change to either file.",
         "fix": "Confirm the coupling is intentional; if not, decouple.",
         "review": "Listed in the sample app's answer key"
@@ -3602,7 +3602,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Per-item await inside a loop — serial N+1 round-trips (1 loop in lib/jobs/import-inbound.ts)",
         "severity": "Perf",
         "location": "lib/jobs/import-inbound.ts:7",
-        "evidence": "`await admin.from(\"tasks\").update({ archived: true }).eq([…], task.id)` runs once per iteration and each iteration's input is independent of the previous one — n items cost n serial round-trips. This file is off the request path (worker/job/script), so the cost is job runtime and DB load rather than user-facing latency. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
+        "evidence": "`await admin.from(\"tasks\").update({ archived: true }).eq([…], task.id)` runs once per iteration and each iteration's input is independent of the previous one — n items cost n serial round-trips. This file is off the request path (worker/job/script), so the cost is job runtime and DB load rather than user-facing latency.",
         "impact": "Job/batch runtime and DB load scale linearly with collection size; long-running workers hold connections and delay downstream steps.",
         "fix": "Batch into one query (`.in(…)` / a join / an RPC) or run iterations concurrently with `Promise.all` (bounded if n can be large).",
         "review": "Listed in the sample app's answer key"

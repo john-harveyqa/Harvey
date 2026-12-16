@@ -781,15 +781,23 @@ function evidenceEnd(evidence: string): string {
   return at < 0 ? evidence.slice(-80) : `${evidence.slice(Math.max(0, at - 40), at)}${evidence.slice(at)}`;
 }
 
-/** The shown rows that carry the note: a non-M5 row in a file the run's own M5 results list as unused. */
+/**
+ * Files that run without being imported: a platform's own entry points and scheduled jobs and scripts. The run's M5 lists them as
+ * unused, but the note's claim (nothing in the app reaches the file) is false for them (GitLab #3010, 148-R3-1).
+ */
+const ENTRY_POINT_PREFIXES = ["supabase/functions/", "deploy/", "inngest/", "lib/jobs/", "lib/reminders/", "lib/storage/seed-"] as const;
+
+/** The shown rows that carry the note: a row in a file only an import could reach, that no run-time entry point runs, and that is not true regardless of reach (a committed credential, a co-change history). */
 function inUnusedFile(finding: Finding, unusedFiles: readonly string[]): boolean {
+  if (moduleOf(finding) === "M5" || moduleOf(finding) === "M3" || finding.id.startsWith("SEC-GL-")) return false;
   const unused = new Set(unusedFiles);
-  return moduleOf(finding) !== "M5" && citedFiles(finding.location).some((cited) => unused.has(cited.path));
+  const cited = citedFiles(finding.location);
+  return cited.some((file) => unused.has(file.path)) && !cited.some((file) => ENTRY_POINT_PREFIXES.some((prefix) => file.path.startsWith(prefix)));
 }
 
 export function unreachedRule(capture: SampleCapture): string {
   const count = capture.rows.filter((row) => inUnusedFile(row.finding, capture.unusedFiles)).length;
-  return `Code the app's routes and pages do not reach: ${count} rows of this sample are in files that no page, route or other file of the app imports, which the run's own dead-code results list as unused. Each carries the sample note "${UNREACHED_NOTE}" at the end of its evidence. A finding in library code with no caller is shown when its own text says the sink is reached from an exported function's parameter, which is true of the code as written; a row whose text states a fact about this app's visitors or bundle that the note contradicts is reworded and marked as adjusted, or withheld, or its instance set aside, with its reason listed under its module in Module coverage.`;
+  return `Code the app's routes and pages do not reach: ${count} rows of this sample are in files that no page, route or other file of the app imports, which the run's own dead-code results list as unused. Each carries the sample note "${UNREACHED_NOTE}" in its evidence, before the adjusted-wording mark where it has one. The note is not put on a file that runs without being imported (a Supabase edge function, a deploy or process configuration, a job, a seed script: ${ENTRY_POINT_PREFIXES.join(", ")}), nor on a finding that is true regardless of reach (a committed credential, a co-change history). A finding in library code with no caller is shown when its own text says the sink is reached from an exported function's parameter, which is true of the code as written; a row whose text states a fact about this app's visitors or bundle that the note contradicts is reworded and marked as adjusted, or withheld, or its instance set aside, with its reason listed under its module in Module coverage.`;
 }
 
 /** The coverage reasons are the sample author's wording from the run's ledger, not the pipeline's; the methodology says so (GitLab #3024). */
