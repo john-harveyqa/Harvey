@@ -1,5 +1,7 @@
 # Flaky-test policy
 
+> **Scope in Harvey.** Ported from ATC. This file names two paths that do not exist in Harvey: `scripts/check-skipped-tests-stale.ts` ("CI enforcement", which this file itself marks not yet implemented and not wired into CI) and `docs/testing-scope.md` ("Related"). Treat the 7-day rule as a discipline you apply by hand. The `src/` and `vitest.*` files cited elsewhere in this file exist on `main`, and `docs/LOCK-CONTRACT.md` is in the `ci-infrastructure` repository, as its link says.
+
 **Owner:** platform operator + every engineer
 **Spec ref:** §30.10
 **Audience:** anyone whose PR introduces or hits a flaky test

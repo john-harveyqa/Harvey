@@ -4,7 +4,7 @@ Code, CI and merges are on GitHub (`john-harveyqa/Harvey`): use `gh`, pull reque
 
 ## Ported from ATC
 
-Ported from `jharvieux/atc` (`docs/runbooks/`) on 2026-07-01. They reference ATC's tooling (`pnpm check:*`, `slop-check`, agents) — those gates live in ATC, not here. In this repo they serve as **reference material for the audit modules**:
+Ported from ATC (`docs/runbooks/` in `jharvieux/atc` at the time; that repository is now `John-ATC/atc`) on 2026-07-01. They reference ATC's tooling (`pnpm check:*`, `slop-check`, agents) — those gates live in ATC, not here. In this repo they serve as **reference material for the audit modules**:
 
 - `slop-detection.md` — the three-layer slop-detection approach. Methodology behind M5 (slop/dead code).
 - `flaky-test-policy.md` — flaky-test policy; reference for M8 (test quality) recommendations.
@@ -27,7 +27,7 @@ These runbooks describe Harvey's own engagement and repository operations:
 - `false-decline-audit.md` — how to audit this repo for false declines (#1548): the populations with the
   commands that measure them, the zero-population finding for PR reviews, why a naive vocabulary grep
   over-counts, and the unaudited remainder.
-- [acceptance-check-recovery.md](acceptance-check-recovery.md) — **Merge-gate recovery.** The GitLab
+- `acceptance-check-recovery.md` — **Merge-gate recovery.** The GitLab
   procedure for a merge request the pipeline gate refused (October-December 2026), and the GitHub-era
   `acceptance` rollup record (#2204). A GitHub PR is gated by required checks again; the runbook's
   opening says where to start for a stuck PR.

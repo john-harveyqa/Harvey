@@ -11,8 +11,8 @@ the six-hour run budget. Runtime consumers still check freshness when they read 
 payload. A start-of-run receipt covers only the preflight instant; consumers
 validate freshness again at each read.
 
-**State on GitLab, MEASURED 2026-11-05: the early-warning channel above is not running.** The
-daily `corpus-drift` schedule was a GitHub workflow. `ci/gitlab/migration-map.json` records
+**State, MEASURED 2026-11-05 on GitLab and read again 2026-12-15 after the move of code and CI to GitHub: the early-warning channel above is not running.** The
+daily `corpus-drift` schedule was a GitHub workflow of the suspended account, and `.github/workflows/` no longer holds it. `ci/gitlab/migration-map.json` records
 `.github/workflows/corpus-drift.yml` as `blocked` with no replacement job, no GitLab pipeline
 schedule runs it, and no merge-request job runs the snapshot freshness preflight. Every committed
 snapshot in `src/scan/__fixtures__/corpus-advisories/manifest.json` expired at

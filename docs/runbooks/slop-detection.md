@@ -1,5 +1,7 @@
 # AI-slop detection (D-091)
 
+> **Scope in Harvey.** Ported from ATC. Layer 1 (the `CLAUDE.md` doctrine) and "What we deliberately do NOT do" apply here. Layers 2 and 3, "Adding a new pattern" and the calibration log describe ATC's tooling: `packages/config/eslint-rules/`, `scripts/slop-check.ts`, `.github/workflows/slop-check.yml` and `apps/*/.eslintrc.json` do not exist in Harvey, and its `eslint.config.mjs` and `pnpm verify` have no slop rule or slop step.
+
 How this repo detects and discourages low-quality AI-generated code patterns.
 
 ## Three layers
