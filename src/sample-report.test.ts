@@ -8,7 +8,7 @@ import { sampleCounts, sampleModules, sampleSource } from "../site/app/sample-re
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { findingFamilyKind, validateFindings, type Finding, type FindingsDocument } from "./findings.js";
 import { divergedScopeFinding } from "./diverged-clones.js";
-import { cleanLocation } from "./sample-app-kinds.js";
+import { appPlaces, cleanLocation } from "./sample-app-kinds.js";
 import { admitStoredReport, buildHtml } from "../report-template/render.mjs";
 import { journeyCoverageNotAssessed } from "./journey-grade-schema.js";
 import { readEntriesSafe } from "./fs-walk.js";
@@ -157,7 +157,10 @@ describe("the sample report is generated, not written", () => {
     const advisorInput = json<{ recordedSample: string; lints: unknown[] }>(SAMPLE_FILES.advisorInput);
     expect(advisorInput.recordedSample).toContain("not the response of a hosted Supabase project");
     expect(advisorInput.lints.length).toBeGreaterThan(0);
-    expect(document.coverage!.find((row) => row.module === "M7")!.reason ?? "").toMatch(/recorded sample input/);
+    // M7 ran in this run, so the author gives it no reason; the run's own note says the advisor input was recorded.
+    const m7 = document.coverage!.find((row) => row.module === "M7")!;
+    expect(m7.reason).toBeUndefined();
+    expect((m7.notes ?? []).some((note) => /recorded, not read from a hosted Supabase project/.test(note))).toBe(true);
   });
 });
 
@@ -451,17 +454,17 @@ describe("capture picks one finding per kind by a rule that does not depend on t
 
   it("says the advisor rows are recorded input: in the run's ledger, on each finding and in the reason a reader gets", () => {
     const m7 = capture.coverage.find((row) => row.module === "M7")!;
-    expect(m7.reason, "the M7 path names the recorded pass itself").toContain("[recorded advisor input, not a response from a hosted project]");
+    expect(m7.status).toBe("ran");
+    expect(`${m7.detail} ${(m7.notes ?? []).join(" ")}`, "the M7 path names the recorded pass itself").toContain("[recorded advisor input, not a response from a hosted project]");
     const advisor = document.findings.filter((f) => f.module === "M7" && f.taxonomy !== undefined && ["Missing index", "auth_rls_initplan"].includes(f.taxonomy));
     expect(advisor.map((f) => f.taxonomy).sort()).toEqual(["Missing index", "auth_rls_initplan"]);
     for (const finding of advisor) {
       expect(finding.evidence).toMatch(/^Recorded Supabase performance advisor input/);
       expect(finding.confidence).toBe("Likely");
     }
-    expect(sampleModules.find((m) => m.module === "M7")!.reason).toMatch(/recorded sample input/);
-    // A reason that leaves it out is refused, because the ledger says it.
+    expect(sampleModules.find((m) => m.module === "M7")!.notes?.some((note) => /recorded, not read from a hosted Supabase project/.test(note))).toBe(true);
+    // A manifest that tells the reader nowhere is refused, because the ledger says it.
     const silent = clone(manifest);
-    silent.coverageReasons.M7 = "The advisor tier ran.";
     silent.presentation.tierNotes = silent.presentation.tierNotes.filter((note) => !/recorded/i.test(note));
     expect(problems(silent)).toEqual(expect.arrayContaining([expect.stringContaining("names a recorded advisor input")]));
   });
@@ -490,31 +493,55 @@ describe("capture picks one finding per kind by a rule that does not depend on t
     expect(capture.kinds.filter((k) => /harvey-xxe/.test(k.kind) && k.shown !== undefined).map((k) => k.kind).sort()).toEqual(["M1|semgrep:harvey-xxe", "M1|semgrep:harvey-xxe-parse"]);
   });
 
-  it("withholds each injection-type kind the app does not back, with a measured or assumed reason, and shows none of them", () => {
-    const held = manifest.selection.withheld.map((w) => w.kind);
-    for (const kind of ["M1|semgrep:harvey-sql-injection-rpc", "M1|semgrep:harvey-prototype-pollution", "M1|semgrep:harvey-dynamic-require"]) expect(held).toContain(kind);
-    for (const { kind, reason } of manifest.selection.withheld) {
-      expect(reason, kind).toMatch(/\[(MEASURED|ASSUMED):/);
-      expect(capture.kinds.find((k) => k.kind === kind)?.withheld, kind).toBe(reason);
-      expect(capture.rows.some((r) => r.kind === kind), kind).toBe(false);
-    }
+  it("shows each injection-type kind that was withheld until the app backed it, and the app backs each one", () => {
+    expect(manifest.selection.withheld, "nothing is withheld once the app backs every shown kind").toEqual([]);
+    const shownAt = (kind: string) => capture.rows.find((row) => row.kind === kind)?.finding.location;
+    expect(shownAt("M1|semgrep:harvey-sql-injection-rpc")).toBe("pages/api/report.js:10");
+    expect(shownAt("M1|semgrep:harvey-prototype-pollution")).toBe("pages/api/settings.ts:7");
+    expect(shownAt("M1|semgrep:harvey-dynamic-require")).toBe("pages/api/plugin.js:4");
+    expect(shownAt("M1|semgrep:harvey-dom-innerhtml")).toBe("components/Widget.jsx:11");
+    expect(shownAt("M1|semgrep:harvey-document-write")).toBe("components/Embed.jsx:9");
+    // What backs each: a migration that creates the function the route calls, the pinned lodash version and the call, a page that mounts both components.
+    expect(text("targets/sample-app/supabase/migrations/20260804000002_exec_sql.sql")).toMatch(/function public\.exec_sql\(query text\)/);
+    expect(text("targets/sample-app/pages/api/report.js")).toContain('admin.rpc("exec_sql"');
+    expect(text("targets/sample-app/package.json")).toContain('"lodash": "4.17.11"');
+    expect(text("targets/sample-app/pages/api/settings.ts")).toContain("defaultsDeep({}, req.body, defaults)");
+    expect(text("targets/sample-app/pages/api/plugin.js")).toContain("require(req.query.module)");
+    const widgets = text("targets/sample-app/pages/widgets.tsx");
+    expect(widgets).toMatch(/<Widget \/>/);
+    expect(widgets).toMatch(/<Embed \/>/);
+    // The set-aside instance is the one that spreads a database row, and the shown one is the one that spreads the query string.
+    expect(manifest.selection.setAside).toEqual([expect.objectContaining({ kind: "M1|semgrep:harvey-jsx-prop-spread-injection", location: "app/documents/[id]/page.tsx:10" })]);
+    expect(shownAt("M1|semgrep:harvey-jsx-prop-spread-injection")).toBe("components/profile/ProfileForm.tsx:11");
   });
 
-  it("lists every withheld kind with its place and reason in its module's coverage, in the document and on the page", () => {
-    const held = capture.kinds.filter((k) => k.withheld !== undefined);
-    expect(held.length).toBeGreaterThan(0);
-    for (const kind of held) {
-      const line = withheldLine(kind);
-      expect(line, kind.kind).toContain(kind.withheld!.replace(/\[[^\]]*\]/g, "").slice(0, 40));
-      expect(document.coverage!.find((r) => r.module === kind.module)!.notes, kind.kind).toContain(line);
-      expect(text(SAMPLE_FILES.webModule), kind.kind).toContain(JSON.stringify(line).slice(1, -1));
-    }
+  it("lists a withheld kind with its place and reason in its module's coverage, in the document and on the page", () => {
+    // The committed sample withholds nothing, so a kind is held back here and the sample is built again.
+    const rows = capture.rows;
+    const run = {
+      meta: document.meta, findings: rows.map((row) => row.finding), coverage: capture.coverage, journeyCoverage: capture.journeyCoverage,
+      auditContext: { target: { id: "/audited/tideboard", revision: capture.target.revision }, engagementId: capture.producer.engagementId, producerVersions: capture.producer.versions },
+      conservation: { produced: rows.length, unaccounted: 0 },
+    } as unknown as FindingsDocument;
+    const appDir = fileURLToPath(new URL("targets/sample-app", ROOT));
+    const source = { engagementSha256: "0".repeat(64), targetDir: "/audited/tideboard", readTargetFile: targetFile, migrationsCreating: migrationsCreating(appDir), filesUnder: filesUnder(appDir), kinds };
+    const reason = "Held back for a test. [MEASURED: a test]";
+    const heldManifest = { ...manifest, selection: { ...manifest.selection, withheld: [{ kind: rows[5]!.kind, reason }], setAside: [] } };
+    const held = captureSample(heldManifest, run, source);
+    const kind = held.kinds.find((k) => k.withheld !== undefined)!;
+    const line = withheldLine(kind);
+    expect(line).toContain(reason.replace(/\[[^\]]*\]/g, "").slice(0, 40));
+    const out = JSON.parse(sampleOutputs(heldManifest, held, evidence.key).findings) as FindingsDocument;
+    expect(out.coverage!.find((r) => r.module === kind.module)!.notes).toContain(line);
+    expect(sampleOutputs(heldManifest, held, evidence.key).webModule).toContain(JSON.stringify(line).slice(1, -1));
   });
 
   it("fails the check when a shown finding sits where a withheld kind does, unless the manifest says why both are right", () => {
     expect(problems()).toEqual([]);
     const shared = clone(capture);
-    const victim = shared.kinds.find((k) => k.withheld !== undefined)!;
+    // The committed sample withholds nothing, so another kind is marked withheld for the check.
+    const victim = shared.kinds.find((k) => k.kind !== shared.rows[0]!.kind)!;
+    victim.withheld = "Held back for a test. [MEASURED: a test]";
     victim.places = [...(victim.places ?? []), cleanLocation(shared.rows[0]!.finding.location)];
     const mine = (list: string[]) => list.filter((p) => p.startsWith(`${shared.rows[0]!.finding.id} (`) && p.includes("where the withheld kind"));
     const found = mine(problems(manifest, shared));
@@ -563,17 +590,20 @@ describe("capture picks one finding per kind by a rule that does not depend on t
     expect(problems(notice).filter((p) => p.includes("cites line"))).toEqual(["notice M2-UPLOAD-COVERAGE: its adjusted wording cites line 12"]);
   });
 
-  it("does not list the storage refusals as upload validation enforced, and refuses a rewording of a notice the capture lacks", () => {
+  it("words the upload notice from the run's own counts, and refuses a rewording of a notice the capture lacks", () => {
     const upload = document.coverage!.find((r) => r.module === "M2")!.notes!.find((n) => n.startsWith("Coverage notice M2-UPLOAD-COVERAGE:"))!;
-    expect(upload).toContain("not evidence that upload validation is enforced");
-    expect(upload).not.toMatch(/6 probed-clean/);
+    // The rewording states what the run's own notice counts: 20 results, 1 proven, 10 probed-clean, 9 that need a live step.
+    const run = capture.notices.find((n) => n.id === "M2-UPLOAD-COVERAGE")!;
+    expect(run.summary).toContain("20 probe result(s) \u2014 1 proven, 10 probed-clean, 9 requires-live-run");
+    expect(upload).toContain("20 probe results: 1 proven");
+    expect(upload).toContain("10 that the suite scored not-vulnerable and 9 not assessed");
     const unknown = clone(manifest);
     unknown.selection.noticeDisplay["M2-NOT-THERE"] = "x";
     expect(problems(unknown)).toEqual(expect.arrayContaining([expect.stringContaining("a notice the capture does not hold")]));
-    // Without the rewording the run's own count is listed as written, which is what the check above guards against.
+    // Without the rewording the run's own count is listed as written.
     const plain = clone(manifest);
     plain.selection.noticeDisplay = {};
-    expect(sampleOutputs(plain, capture, evidence.key).findings).toMatch(/6 probed-clean/);
+    expect(sampleOutputs(plain, capture, evidence.key).findings).toMatch(/10 probed-clean/);
   });
 
   it("shows the run's notices under their module's coverage, in the report and on the page", () => {
@@ -619,7 +649,7 @@ describe("capture picks one finding per kind by a rule that does not depend on t
       conservation: { produced: rows.length + 1, unaccounted: 0 },
     } as unknown as FindingsDocument;
     const appDir = fileURLToPath(new URL("targets/sample-app", ROOT));
-    const recaptured = captureSample({ ...manifest, selection: { ...manifest.selection, withheld: [] } }, run, { engagementSha256: "0".repeat(64), targetDir: "/audited/tideboard", readTargetFile: targetFile, migrationsCreating: migrationsCreating(appDir), filesUnder: filesUnder(appDir), kinds });
+    const recaptured = captureSample({ ...manifest, selection: { ...manifest.selection, withheld: [], setAside: [] } }, run, { engagementSha256: "0".repeat(64), targetDir: "/audited/tideboard", readTargetFile: targetFile, migrationsCreating: migrationsCreating(appDir), filesUnder: filesUnder(appDir), kinds });
     const kindRow = recaptured.kinds.find((k) => k.kind === baseRow.kind)!;
     expect(kindRow).toMatchObject({ instances: 2, shown: shown.id, worstSeverity: shown.severity, anyInApp: true });
     expect(problems(manifest, recaptured).filter((p) => p.includes("selection rule") || p.includes("most severe"))).toEqual([]);
@@ -634,15 +664,15 @@ describe("capture picks one finding per kind by a rule that does not depend on t
     } as unknown as FindingsDocument;
     const appDir = fileURLToPath(new URL("targets/sample-app", ROOT));
     const source = { engagementSha256: "0".repeat(64), targetDir: "/audited/tideboard", readTargetFile: targetFile, migrationsCreating: migrationsCreating(appDir), filesUnder: filesUnder(appDir), kinds };
-    const withoutWithheld = { ...manifest, selection: { ...manifest.selection, withheld: [] } };
+    const withoutWithheld = { ...manifest, selection: { ...manifest.selection, withheld: [], setAside: [] } };
     const recaptured = captureSample(withoutWithheld, run, source);
     expect(recaptured.rows.map((row) => [row.kind, row.finding.id, row.sha256, row.files])).toEqual(capture.rows.map((row) => [row.kind, row.finding.id, row.sha256, row.files]));
     // A kind the run produced and the manifest withholds keeps its ledger row with the reason, and no row is shown for it.
-    const held = captureSample({ ...manifest, selection: { ...manifest.selection, withheld: [{ kind: rows[5]!.kind, reason: "Held back for a test." }] } }, run, source);
+    const held = captureSample({ ...manifest, selection: { ...manifest.selection, withheld: [{ kind: rows[5]!.kind, reason: "Held back for a test." }], setAside: [] } }, run, source);
     expect(held.rows).toHaveLength(rows.length - 1);
     expect(held.kinds.find((k) => k.kind === rows[5]!.kind)).toMatchObject({ withheld: "Held back for a test.", instances: 1 });
     expect(held.kinds.find((k) => k.kind === rows[5]!.kind)!.shown).toBeUndefined();
-    expect(() => captureSample({ ...manifest, selection: { ...manifest.selection, withheld: [{ kind: "M1|semgrep:harvey-never-produced", reason: "x" }] } }, run, source)).toThrow("which the run did not produce");
+    expect(() => captureSample({ ...manifest, selection: { ...manifest.selection, withheld: [{ kind: "M1|semgrep:harvey-never-produced", reason: "x" }], setAside: [] } }, run, source)).toThrow("which the run did not produce");
     expect(() => captureSample(manifest, run, { ...source, targetDir: "/somewhere/else" })).toThrow("not /somewhere/else");
     expect(() => captureSample(manifest, { meta: document.meta, findings: [] }, source)).toThrow("not a run-audit --findings-out document");
     expect(() => captureSample(manifest, { ...run, journeyCoverage: undefined }, source)).toThrow("Journey Coverage record");
@@ -650,6 +680,27 @@ describe("capture picks one finding per kind by a rule that does not depend on t
     const withPort = clone(run);
     withPort.findings[0] = { ...withPort.findings[0]!, evidence: "reached http://127.0.0.1:57981/rest/v1" };
     expect(JSON.stringify(captureSample(withoutWithheld, withPort, source).rows[0]!.finding)).toContain("127.0.0.1:<port>");
+    // The same holds for the address a Lighthouse run names: it serves the built app on a port of its own.
+    const withLocalhost = clone(run);
+    withLocalhost.findings[0] = { ...withLocalhost.findings[0]!, evidence: "offending resource http://localhost:3917/_next/static/chunks/a.js (23 KiB)" };
+    const named = JSON.stringify(captureSample(withoutWithheld, withLocalhost, source).rows[0]!.finding);
+    expect(named).toContain("localhost:<port>/_next/static/chunks/a.js");
+    expect(named).not.toContain("3917");
+  });
+
+  it("accepts a key kind that the capture holds under the finding's own module, and refuses one it holds under none", () => {
+    const held = capture.kinds.find((k) => k.module === "M5" && k.kind.includes("|tax:"))!;
+    const rest = held.kind.slice(held.kind.indexOf("|") + 1);
+    const withKind = (kind: string) => ({ ...evidence, key: { ...evidence.key, produced: { ...evidence.key.produced, kinds: [...evidence.key.produced.kinds, kind] } } });
+    expect(problems(manifest, capture, withKind(`M1|${rest}`)).filter((p) => p.includes("as produced, and the capture holds no kind"))).toEqual([]);
+    expect(problems(manifest, capture, withKind("M1|tax:A kind no module of the capture holds")).filter((p) => p.includes("as produced, and the capture holds no kind"))).toHaveLength(1);
+  });
+
+  it("does not take a route such as / for a file of the app", () => {
+    const appDir = fileURLToPath(new URL("targets/sample-app", ROOT));
+    const isPlace = appPlaces(appDir);
+    expect(isPlace("/")).toBe(false);
+    expect(isPlace("package.json")).toBe(true);
   });
 });
 
@@ -723,7 +774,7 @@ describe("a kind's example is chosen among the instances the app backs (GitLab #
   });
 
   it("says in the methodology which coverage reasons the sample's author wrote, and states the rule for code the app does not reach", () => {
-    expect(coverageReasonSentence(manifest)).toBe("The coverage reason of M2 and M7 is written by the author of this sample from the run's ledger and is not marked row by row.");
+    expect(coverageReasonSentence(manifest)).toBe("The coverage reason of M2 is written by the author of this sample from the run's ledger and is not marked row by row.");
     expect(coverageReasonSentence({ ...manifest, coverageReasons: { M7: "x" } })).toContain("The coverage reason of M7 is written");
     expect(coverageReasonSentence({ ...manifest, coverageReasons: {} })).toBe("");
     const out = JSON.parse(sampleOutputs(manifest, capture, evidence.key).findings) as FindingsDocument;
@@ -812,9 +863,10 @@ describe("the committed PDF is the render of the committed document", () => {
     expect(rendered.pages).toBe(receipt.pages);
     expect(pdfProblems(rendered.text, document)).toEqual([]);
     for (const identity of clientIdentities) expect(rendered.text).not.toMatch(new RegExp(`(?<![\\w-])${identity.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`));
-    // The renderer's own fixed text may name a tracker entry with its host; no other reference reaches the PDF.
-    // The audited code in a code span (`TODO(#123)`) is not a reference.
-    expect(rendered.text.replace(/GitLab #\d{2,5}/g, "").replace(/`[^`]*`/g, "")).not.toMatch(/#\d{2,5}\b/);
+    // The public sample is rendered without the tracker numbers the renderer's own text would carry (GitLab #3003): no host-named
+    // issue number reaches the PDF, and the audited code in a code span (`TODO(#123)`) is not a reference.
+    expect(rendered.text).not.toMatch(/(?:GitLab|GitHub) ?#\d{2,5}/);
+    expect(rendered.text.replace(/`[^`]*`/g, "")).not.toMatch(/#\d{2,5}\b/);
 
     // The same check, against text that is not this document's render. A PDF wraps lines, so the
     // text is cut with its whitespace removed, which is how pdfProblems reads it.
@@ -824,11 +876,11 @@ describe("the committed PDF is the render of the committed document", () => {
     expect(pdfProblems(without(titled.title), document)).toEqual([`the PDF does not carry finding ${titled.id}`]);
     expect(pdfProblems(`${rendered.text} CONFIDENTIAL`, document)).toEqual(["the PDF is marked confidential, and a public sample is not"]);
     expect(pdfProblems(without(document.legalTerms!.text.split("\n")[0]!), document)).toEqual(["the PDF does not carry the synthetic-source notice"]);
-    // A withheld kind's place and reason are in the PDF: drop one from the text and the check names the module's note.
-    // (A note a page break splits in two is not found whole in the text, so the kinds whose note reads whole are the ones cut.)
-    const cuttable = capture.kinds.filter((k) => k.withheld !== undefined && compact(rendered.text).includes(compact(withheldLine(k))));
+    // A set-aside instance's place and reason are in the PDF: drop one from the text and the check names the module's note.
+    // (A note a page break splits in two is not found whole in the text, so the lines that read whole are the ones cut.)
+    const cuttable = capture.kinds.filter((k) => (k.setAside ?? []).length).flatMap((k) => setAsideLines(k).map((line) => ({ module: k.module, kind: k.kind, line }))).filter(({ line }) => compact(rendered.text).includes(compact(line)));
     expect(cuttable.length).toBeGreaterThan(0);
-    for (const heldKind of cuttable) expect(pdfProblems(without(withheldLine(heldKind)), document), heldKind.kind).toEqual([`the PDF does not carry a ${heldKind.module} coverage note`]);
+    for (const aside of cuttable) expect(pdfProblems(without(aside.line), document), aside.kind).toEqual([`the PDF does not carry a ${aside.module} coverage note`]);
     // The marks reach the PDF: with them cut out of its text the check says so.
     expect(pdfProblems(without(ADJUSTED_MARK), document).some((p) => p.includes("adjusted-wording marks"))).toBe(true);
     // A page break inside a note puts the footer and its page number in the middle of it, and the line after the break may open

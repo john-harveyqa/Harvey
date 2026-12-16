@@ -355,8 +355,8 @@ export function buildInvestorSummaryHtml(data: FindingsDocument, options: { samp
   </div></body></html>`;
 }
 
-/** The synthetic sample's notice: the sample run is source-only, and a real summary is produced for a Full engagement only. */
-const SAMPLE_NOTICE = "Sample. This summary is generated from Harvey's public sample report, a source-only run against a synthetic application that Harvey wrote with defects planted on purpose. A client's summary is produced for a Full engagement only, which also runs the connected and live parts that this sample run did not.";
+/** The synthetic sample's notice: the sample run is a full-tier run on a synthetic app, and a real summary is produced for a Full engagement only. */
+const SAMPLE_NOTICE = "Sample. This summary is generated from Harvey's public sample report, a full-tier run against a synthetic application that Harvey wrote with defects planted on purpose. A client's summary is produced for a Full engagement only.";
 
 export const SAMPLE_SUMMARY_FILES = { html: "report-template/sample-investor-summary.html", figures: "report-template/sample-investor-summary.figures.json" } as const;
 

@@ -127,7 +127,7 @@ const row = (over: Partial<CoverageRow> & Pick<CoverageRow, "module" | "status">
 describe("every module and every coverage gap reaches the summary", () => {
   it("carries M1 to M10 once each, in order, and every not-fully-examined row of the sample with its reason", () => {
     const document = sample();
-    expect((document.coverage ?? []).filter((entry) => entry.status !== "ran").length, "the sample has gaps to conserve").toBeGreaterThan(1);
+    expect((document.coverage ?? []).filter((entry) => entry.status !== "ran").length, "the sample has a gap to conserve").toBeGreaterThan(0);
     expect(conservationProblems(document, buildInvestorSummaryHtml(document))).toEqual([]);
   });
 
@@ -225,7 +225,7 @@ describe("every module and every coverage gap reaches the summary", () => {
 
   it("marks a row whose step was blocked, in the summary's own words", () => {
     const document = sample();
-    document.coverage = (document.coverage ?? []).map((entry) => (entry.module === "M7" ? { ...entry, subStatus: "sub-step-blocked" as const } : entry));
+    document.coverage = (document.coverage ?? []).map((entry) => (entry.module === "M7" ? { ...entry, status: "partial" as const, reason: "One step was blocked.", subStatus: "sub-step-blocked" as const } : entry));
     const html = buildInvestorSummaryHtml(document);
     expect(renderedGaps(html).find((gap) => gap.module === "M7")!.sentence).toBe(`Only part of the review of patterns that slow the application down was carried out on this engagement, so the findings in this area are not the whole picture. One step of it was blocked while another step ran. ${REASON_POINTER}`);
     expect(conservationProblems(document, html)).toEqual([]);
@@ -353,7 +353,9 @@ describe("a real engagement's internal wording does not reach the buyer", () => 
   const captured = JSON.parse(text(SAMPLE_FILES.capture)) as { coverage: CoverageRow[] };
   // The sample app's own run records no file name and no backtick in a coverage reason, and a client's ledger does (a scan
   // that skipped a configuration file). One stand-in row, in the place of the M5 row that ran, carries both kinds.
-  const capture = { coverage: captured.coverage.map((entry) => (entry.module === "M5" ? row({ module: "M5", status: "partial", name: entry.name, reason: "The dead-code pass skipped the files listed in `knip.json`; see CLAUDE.md [MEASURED: the config named files it could not read]." }) : entry)) };
+  // The M7 row of the sample ran in full, so a second stand-in carries the raw reason a run gave it when its performance tiers had not run (a recorded ledger text, with a command line, a tracker number, a tag and a file name).
+  const rawM7Reason = "connected tier flagged but no Supabase project ref was given (run-audit --supabase <ref>) \u2014 perf-scan needs a project ref to reach the advisors API (GitLab #258) Capacity tier not run: it is opt-in and no capacity pass is recorded for this target [MEASURED: the M7 pass slot holds no fresh capacity pass; falsifier: run capacity-scan --out under the engagement contract, record it with tools/harvey-tsx src/cli/capacity-pass.ts, and rerun]";
+  const capture = { coverage: captured.coverage.map((entry) => (entry.module === "M5" ? row({ module: "M5", status: "partial", name: entry.name, reason: "The dead-code pass skipped the files listed in `knip.json`; see CLAUDE.md [MEASURED: the config named files it could not read]." }) : entry.module === "M7" ? row({ module: "M7", status: "partial", name: entry.name, reason: rawM7Reason }) : entry)) };
   const realShaped = (): FindingsDocument => {
     const template = sample().findings.find((finding) => finding.id === "SLOP-15")!;
     const scopeRow: Finding = { ...clone(template), id: "SEM-00", confidence: "N/A", title: "Semgrep pass did not run — see CLAUDE.md and `pnpm semgrep-scan` (#1397)", assessment: { disposition: "not-applicable", evidenceKind: "scope", reviewStatus: "unreviewed", sourceScope: "unknown", reason: "The pass timed out" } };

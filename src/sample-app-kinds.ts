@@ -187,7 +187,8 @@ export function appPlaces(appDir: string): (place: string) => boolean {
     if (!name.endsWith(".sql")) continue;
     for (const m of readRegularFileText(join(migrations, name)).matchAll(/create\s+table\s+(?:if\s+not\s+exists\s+)?(?:[a-z_]+\.)?"?([a-z_0-9]+)"?/gi)) tables.add(m[1]!.toLowerCase());
   }
-  return (place) => existsSync(join(appDir, place)) || tables.has(place.toLowerCase());
+  // A route such as "/" is an address of the running app, not a file of it: joined onto the app's folder it would name the folder.
+  return (place) => (!place.startsWith("/") && existsSync(join(appDir, place))) || tables.has(place.toLowerCase());
 }
 
 /** The registry kinds a run produced, each with the sorted distinct app locations of its findings, and the findings no kind accounts for. */

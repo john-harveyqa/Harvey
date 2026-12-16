@@ -2,8 +2,8 @@
   "meta": {
     "client": "Tideboard sample app (sample)",
     "subtitle": "Synthetic multi-tenant Next.js / Supabase work tracker written by Harvey, with defects planted on purpose",
-    "date": "2026-12-15",
-    "commit": "targets/sample-app at content:3bfac8ef66a0",
+    "date": "2026-12-16",
+    "commit": "targets/sample-app at content:89fd8ff48979",
     "auditor": "Harvey (harvey-qa.com)",
     "confidential": false,
     "overallHealth": 2,
@@ -11,8 +11,8 @@
     "authModel": "Supabase Auth with row-level security keyed on a tenant_id column. Several policies, routes and server actions are broken on purpose.",
     "headline": "This is a synthetic app Harvey wrote to test itself, so it fails on purpose. A full-tier run, with a live database, a running copy of the app, AI code reviews and a mutation run, found planted defects in all ten modules. The report shows one finding of each kind the run produced, and every module that could not fully run says why.",
     "scope": "targets/sample-app in the Harvey repository: Tideboard, a synthetic Next.js 14 / Supabase work tracker Harvey wrote to test its own scanners, with defects planted on purpose. It was audited as a copy with a generated git history. No client code.",
-    "methodology": "A full-tier Harvey audit: the mechanical and static tier of every module; a local Supabase stack that Harvey stood up from the app's own migrations, for the connected database review, the live row-level-security review and a two-tenant pen-test of a running copy of the app; an installed copy of the app for dead-code analysis and a mutation run over the app's source files; and AI reviewers reading the code for the simplification review (two independent reviewers) and the security review and its verification. The database-advisor tier ran on a recorded sample input, not on a hosted Supabase project: the sample app has no hosted project, so the advisor rows (unindexed foreign keys and row-level-security policies that re-evaluate auth functions for each row) were written to match the app's own migrations and then turned into findings by Harvey's own advisor code. The security review's verification used one vote per candidate where Harvey's default is three. The git-history scan reports only credentials it can verify with their provider, so the synthetic credential planted in the app's history is not reported. Source run: tools/harvey-tsx src/cli/run-audit.ts <audited copy of targets/sample-app> --connected --dynamic --llm --artifacts-dir <artifacts> --findings-out <engagement.json>, on 2026-12-15, against targets/sample-app at content:3bfac8ef66a0ce9995df87f066bfa1eba92c5f94e98bd0fd03c83f1198a41310. That run delivered 1225 findings: 69 are coverage or scope notices, each listed under its module in Module coverage, and 1156 are instances of 377 kinds. This sample shows 368 of them, one per kind (one finding per kind: a location that is a place of the app, then the most severe, then the location, then the id (code-unit order)); the other instances of each kind are counted in report-template/sample-capture.json and not listed, and 9 kind(s) are withheld, each listed with its place and reason under its module in Module coverage. Module statuses are the run's own. 6 row(s) of this sample (5 finding(s) and 1 coverage notice(s)) carry adjusted wording, each marked \"Wording adjusted for this sample.\": the rule's general description named vectors this app does not have, or the run's own wording claimed more than it established, so the text states only what the app does. Every other row is the pipeline's own text.",
-    "outOfScope": "The configuration of any deployed system, a hosted Supabase project, and load testing, which needs an engagement contract that authorizes it. The Core Web Vitals (Lighthouse) and capacity tiers did not run; each is explained under Module coverage."
+    "methodology": "A full-tier Harvey audit: the mechanical and static tier of every module; a local Supabase stack that Harvey stood up from the app's own migrations, for the connected database review, the live row-level-security review and a two-tenant pen-test of a running copy of the app; an installed copy of the app for dead-code analysis and a mutation run over the app's source files; and AI reviewers reading the code for the simplification review (two independent reviewers) and the security review and its verification. A Lighthouse run of the built app (one page, the performance category only) and a capacity run against two routes of a served copy of the app complete the performance review. The database-advisor tier ran on a recorded sample input, not on a hosted Supabase project: the sample app has no hosted project, so the advisor rows (unindexed foreign keys and row-level-security policies that re-evaluate auth functions for each row) were written to match the app's own migrations and then turned into findings by Harvey's own advisor code. The security review ran twice by the same method: once over the whole app and once over the files changed after the first run (the spin, settings, plugin, report and upload routes, the widgets page's two components and three storage and database-function migrations), whose rows replace the first run's rows for those files. The security review's verification used one vote per candidate where Harvey's default is three. The git-history scan reports only credentials it can verify with their provider, so the synthetic credential planted in the app's history is not reported. Source run: tools/harvey-tsx src/cli/run-audit.ts <audited copy of targets/sample-app> --connected --dynamic --llm --artifacts-dir <artifacts> --findings-out <engagement.json>, on 2026-12-16, against targets/sample-app at content:89fd8ff48979ede2ee2e4e5e82972e5ccd773be3bc25f08f53cd8008278ff05a. That run delivered 1226 findings: 75 are coverage or scope notices, each listed under its module in Module coverage, and 1151 are instances of 381 kinds. This sample shows 381 of them, one per kind (one finding per kind: a location that is a place of the app, then the most severe, then the location, then the id (code-unit order)); the other instances of each kind are counted in report-template/sample-capture.json and not listed; for 1 shown kind(s) an instance the app does not back is not offered as the example, which the rule then picks among the other instances, and each is listed with its place and reason under its module in Module coverage. Module statuses are the run's own. 6 row(s) of this sample (5 finding(s) and 1 coverage notice(s)) carry adjusted wording, each marked \"Wording adjusted for this sample.\": the rule's general description named vectors this app does not have, or the run's own wording claimed more than it established, so the text states only what the app does. Every other finding and coverage notice is the pipeline's own text. The coverage reason of M2 is written by the author of this sample from the run's ledger and is not marked row by row. Code the app's routes and pages do not reach: a finding in library code with no caller in the app is shown when its own text says the sink is reached from an exported function's parameter, which is true of the code as written; a finding that says a request or a page reaches the sink is shown only where the app's code does reach it, and is otherwise withheld or its instance set aside, with its reason listed under its module in Module coverage.",
+    "outOfScope": "The configuration of any deployed system and a hosted Supabase project. Load testing is limited to the capacity run described under Module coverage: a bounded load against two routes of a locally served copy of the app, under a load contract written for this sample, with the measurements it could not assess listed there."
   },
   "findings": [
     {
@@ -527,31 +527,6 @@
       "module": "M1"
     },
     {
-      "id": "F-01-18",
-      "title": "Request-triggered infinite loop in /api/spin",
-      "severity": "High",
-      "confidence": "Confirmed",
-      "category": "Security",
-      "taxonomy": "dos",
-      "location": "app/api/spin/route.ts:6",
-      "status": "Open",
-      "evidence": "The GET handler (line 4) runs while(true) with no exit (lines 6-8) and no auth. The loop is unconditional rather than driven by an attempts parameter as the scanner said, but any request pins the CPU and blocks the Node event loop on that instance.",
-      "impact": "A trivial unauthenticated denial of service by repeated GETs.",
-      "fix": "Remove the loop or bound it with iteration and time limits, and require auth.",
-      "value": 3,
-      "ease": 3,
-      "safety": 3,
-      "note": "Imported from completed TRIAGE.json. Missing BFTB values use the neutral 3/3/3 default.",
-      "assessment": {
-        "disposition": "pending-review",
-        "evidenceKind": "scanner",
-        "reviewStatus": "unreviewed",
-        "sourceScope": "unknown",
-        "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
-      },
-      "module": "M1"
-    },
-    {
       "id": "F-05-24",
       "title": "Send-then-stamp loop with no claim; double email on retry/overlap",
       "severity": "Low",
@@ -627,15 +602,15 @@
       "module": "M1"
     },
     {
-      "id": "SB-ADV-function_search_path_mutable_public_get_ticket_by_email_2fbf3c08833f55cd39dd3a8b22cab5ad",
+      "id": "SB-ADV-function_search_path_mutable_public_exec_sql_eb27fe24d9a862bffb71d9931f799fab",
       "title": "Function Search Path Mutable",
       "severity": "Medium",
       "confidence": "Confirmed",
       "category": "Supabase advisor",
       "taxonomy": "function_search_path_mutable",
-      "location": "public.get_ticket_by_email",
+      "location": "public.exec_sql",
       "status": "Open",
-      "evidence": "Function \\`public.get_ticket_by_email\\` has a role mutable search_path (external-facing)",
+      "evidence": "Function \\`public.exec_sql\\` has a role mutable search_path (external-facing)",
       "impact": "Detects functions where the search_path parameter is not set.",
       "fix": "https://supabase.com/docs/guides/database/database-linter?lint=0011_function_search_path_mutable",
       "value": 3,
@@ -1149,6 +1124,64 @@
           "  res.send(`<html><body><h1>Welcome, ${name}</h1></body></html>`);",
           "}",
           ""
+        ]
+      },
+      "assessment": {
+        "disposition": "pending-review",
+        "evidenceKind": "scanner",
+        "reviewStatus": "unreviewed",
+        "sourceScope": "unknown",
+        "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
+      },
+      "module": "M1"
+    },
+    {
+      "id": "SEM-6",
+      "title": "javascript.express.security.require-request.require-request: If an attacker controls the x in require(x) then they can cause code to load that was not intended to run on the server.",
+      "severity": "High",
+      "confidence": "Review",
+      "category": "Next.js/web footgun",
+      "taxonomy": "javascript.express.security.require-request.require-request",
+      "location": "pages/api/plugin.js:4",
+      "status": "Open",
+      "evidence": "If an attacker controls the x in require(x) then they can cause code to load that was not intended to run on the server.",
+      "impact": "If an attacker controls the x in require(x) then they can cause code to load that was not intended to run on the server.",
+      "fix": "Review the matched code path against the rule's remediation guidance: https://github.com/google/node-sec-roadmap/blob/master/chapter-2/dynamism.md#dynamism-when-you-need-it, https://semgrep.dev/r/javascript.express.security.require-request.require-request.",
+      "value": 4,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "review",
+      "cwe": [
+        "CWE-706: Use of Incorrectly-Resolved Name or Reference"
+      ],
+      "owasp": [
+        "A01:2021 - Broken Access Control",
+        "A01:2025 - Broken Access Control"
+      ],
+      "references": [
+        "https://github.com/google/node-sec-roadmap/blob/master/chapter-2/dynamism.md#dynamism-when-you-need-it"
+      ],
+      "taintTrace": {
+        "source": {
+          "line": 4,
+          "text": "const mod = require(req.query.module);"
+        },
+        "intermediates": [],
+        "sink": {
+          "line": 4,
+          "text": "const mod = require(req.query.module);"
+        }
+      },
+      "sourceSnippet": {
+        "startLine": 2,
+        "highlight": 4,
+        "lines": [
+          "export default function handler(req, res) {",
+          "  const require = process.getBuiltinModule(\"module\").createRequire(`${process.cwd()}/`);",
+          "  const mod = require(req.query.module);",
+          "  res.json({ loaded: typeof mod });",
+          "}"
         ]
       },
       "assessment": {
@@ -1846,6 +1879,31 @@
       "module": "M1"
     },
     {
+      "id": "F-07-05",
+      "title": "Prototype pollution: request body passed to lodash 4.17.11 defaultsDeep",
+      "severity": "High",
+      "confidence": "Review",
+      "category": "Security",
+      "taxonomy": "prototype-pollution",
+      "location": "pages/api/settings.ts:7",
+      "status": "Open",
+      "evidence": "Read lines 1-9. Line 1 imports defaultsDeep from lodash; line 7 calls defaultsDeep({}, req.body, defaults) with the raw request body as a source object; line 8 returns the merged object. There is no schema validation or key filtering, and no auth check; middleware.ts lines 24-26 gate only /admin/:path*. package.json line 27 pins lodash at exactly 4.17.11 in `dependencies` (runtime, not dev), so the dependency rule's runtime-dep condition is met; that this version is affected by the defaultsDeep constructor.prototype flaw (CVE-2019-10744, fixed in 4.17.12) is from my knowledge of the advisory, not from the source. Not verified: the installed version in a lockfile (not read), and any downstream gadget that turns a polluted Object.prototype into privilege escalation or code execution; the candidate's `user.isAdmin` example is hypothetical. Marked needs_manual_test for the gadget chain; the pollution primitive itself follows from lines 7 and package.json line 27.",
+      "impact": "An unauthenticated JSON body with a constructor.prototype path can add properties to Object.prototype for the lifetime of the server process, affecting every later request and tenant on that instance. Concrete consequence depends on which code reads inherited properties: at minimum cross-request state corruption or denial of service, potentially authorization bypass.",
+      "fix": "Upgrade lodash to 4.17.21 or later and stop deep-merging raw request bodies: validate against a strict schema of known settings keys and reject __proto__/constructor/prototype keys.",
+      "value": 3,
+      "ease": 3,
+      "safety": 3,
+      "note": "Imported from completed TRIAGE.json. Missing BFTB values use the neutral 3/3/3 default.",
+      "assessment": {
+        "disposition": "pending-review",
+        "evidenceKind": "scanner",
+        "reviewStatus": "unreviewed",
+        "sourceScope": "unknown",
+        "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
+      },
+      "module": "M1"
+    },
+    {
       "id": "F-04-21",
       "title": "Budget read once before loop and never rechecked or decremented",
       "severity": "Low",
@@ -2183,6 +2241,31 @@
       "module": "M1"
     },
     {
+      "id": "F-07-02",
+      "title": "SQL injection: req.query.status interpolated into raw SQL executed through the service-role exec_sql RPC",
+      "severity": "High",
+      "confidence": "Confirmed",
+      "category": "Security",
+      "taxonomy": "sql-injection",
+      "location": "pages/api/report.js:9",
+      "status": "Open",
+      "evidence": "Read lines 1-13. Line 7 destructures `status` from req.query; line 9 interpolates it inside single quotes into a template-literal SQL string; line 10 passes that string as `query` to admin.rpc(\"exec_sql\"); line 12 returns `data` as JSON. No validation or escaping sits between lines 7 and 9. Line 1 imports `admin` from lib/supabaseAdmin.ts, whose line 2 re-exports lib/supabase/admin.ts, where lines 4-8 build the client with SUPABASE_SERVICE_ROLE_KEY. exec_sql (migration 20260804000002, line 11) concatenates the text into a dynamic EXECUTE. middleware.ts lines 24-26 match only /admin/:path*, so this route has no gate. Exclusion rules checked: this is the template-literal interpolation shape the SQL rule says to flag, and the service-role path is reachable from untrusted input (condition (a) of the service-role rule). Kept separate from F-07-01 (different fix location: the route's query construction) and from F-07-03 (different root cause).",
+      "impact": "An unauthenticated caller breaks out of the string literal and reads arbitrary data the function owner can read, across all tenants (e.g. via a UNION or a boolean tautology), with results returned directly in the response.",
+      "fix": "Replace the raw SQL with the query builder and a bound value (.eq('status', status)) after validating status against the allowed set; scope by the session's tenant; remove exec_sql.",
+      "value": 3,
+      "ease": 3,
+      "safety": 3,
+      "note": "Imported from completed TRIAGE.json. Missing BFTB values use the neutral 3/3/3 default.",
+      "assessment": {
+        "disposition": "pending-review",
+        "evidenceKind": "scanner",
+        "reviewStatus": "unreviewed",
+        "sourceScope": "unknown",
+        "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
+      },
+      "module": "M1"
+    },
+    {
       "id": "F-01-15",
       "title": "Unauthenticated SSRF through downloadRemote(url) with the body returned",
       "severity": "High",
@@ -2357,6 +2440,31 @@
           "  res.send(html);"
         ]
       },
+      "assessment": {
+        "disposition": "pending-review",
+        "evidenceKind": "scanner",
+        "reviewStatus": "unreviewed",
+        "sourceScope": "unknown",
+        "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
+      },
+      "module": "M1"
+    },
+    {
+      "id": "F-07-11",
+      "title": "Unauthenticated route handler with a loop that never exits",
+      "severity": "Low",
+      "confidence": "Likely",
+      "category": "Security",
+      "taxonomy": "unbounded-loop",
+      "location": "app/api/spin/route.ts:6",
+      "status": "Open",
+      "evidence": "Read lines 1-9. Line 1 exports dynamic = \"force-dynamic\". The GET handler (lines 4-9) enters while (true) on line 6 and awaits a 1000 ms timer on line 7 each iteration; there is no break, return or Response anywhere in the function, and no auth check. middleware.ts lines 24-26 gate only /admin/:path*. The file exports no maxDuration. No exclusion rule covers this class (the rate-limiting rule concerns in-process Maps used as limiters, which is not what is flagged). Severity kept LOW: availability and cost only, no data exposure, and the loop yields to the event loop each second rather than blocking the process; the real ceiling per request is the platform's execution timeout, which is a deployment fact not readable from source.",
+      "impact": "Each anonymous request holds a function invocation or connection open until the platform kills it, so a small number of concurrent requests can exhaust concurrency and inflate compute cost at negligible attacker effort.",
+      "fix": "Remove the route or give the loop a bounded exit and return a Response; require authentication and set a short maxDuration.",
+      "value": 3,
+      "ease": 3,
+      "safety": 3,
+      "note": "Imported from completed TRIAGE.json. Missing BFTB values use the neutral 3/3/3 default.",
       "assessment": {
         "disposition": "pending-review",
         "evidenceKind": "scanner",
@@ -4250,6 +4358,126 @@
       "module": "M1"
     },
     {
+      "id": "SEM-56",
+      "title": "src.scan.rules.semgrep.harvey-document-write: document.write() is called with a request/URL-controlled value — DOM XSS (document.write executes any script in its argument).",
+      "severity": "High",
+      "confidence": "Confirmed",
+      "category": "Next.js/web footgun",
+      "taxonomy": "src.scan.rules.semgrep.harvey-document-write",
+      "location": "components/Embed.jsx:9",
+      "status": "Open",
+      "evidence": "document.write() is called with a request/URL-controlled value — DOM XSS (document.write executes any script in its argument). Remove document.write, or sanitize and use a safe DOM API (textContent / a sanitized innerHTML assignment).\n",
+      "impact": "document.write() is called with a request/URL-controlled value — DOM XSS (document.write executes any script in its argument). Remove document.write, or sanitize and use a safe DOM API (textContent / a sanitized innerHTML assignment).\n",
+      "fix": "Review the matched code path against the rule's remediation guidance.",
+      "value": 4,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "high",
+      "cwe": [
+        "CWE-79: Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"
+      ],
+      "owasp": [
+        "A03:2021 - Injection"
+      ],
+      "taintTrace": {
+        "source": {
+          "line": 9,
+          "text": "document.write(location.hash);"
+        },
+        "intermediates": [],
+        "sink": {
+          "line": 9,
+          "text": "document.write(location.hash);"
+        }
+      },
+      "sourceSnippet": {
+        "startLine": 7,
+        "highlight": 9,
+        "lines": [
+          "export default function Embed() {",
+          "  useEffect(() => {",
+          "    document.write(location.hash);",
+          "  }, []);",
+          "  return null;"
+        ]
+      },
+      "assessment": {
+        "disposition": "confirmed",
+        "evidenceKind": "source-review",
+        "reviewStatus": "reviewed",
+        "sourceScope": "current",
+        "reason": "Planted on purpose in Harvey's synthetic sample app. The app's answer key lists this kind at this location.",
+        "review": {
+          "reviewer": "Harvey sample app answer key",
+          "evidence": [
+            "targets/sample-app/ANSWER-KEY.md: semgrep:harvey-document-write"
+          ]
+        }
+      },
+      "module": "M1"
+    },
+    {
+      "id": "SEM-57",
+      "title": "src.scan.rules.semgrep.harvey-dom-innerhtml: A request/URL-controlled value is assigned to .innerHTML / insertAdjacentHTML — DOM XSS. Sanitize (e.g. DOMPurify.sanitize) before assigning, or use textContent for plain text.",
+      "severity": "High",
+      "confidence": "Confirmed",
+      "category": "Next.js/web footgun",
+      "taxonomy": "src.scan.rules.semgrep.harvey-dom-innerhtml",
+      "location": "components/Widget.jsx:11",
+      "status": "Open",
+      "evidence": "A request/URL-controlled value is assigned to .innerHTML / insertAdjacentHTML — DOM XSS. Sanitize (e.g. DOMPurify.sanitize) before assigning, or use textContent for plain text.\n",
+      "impact": "A request/URL-controlled value is assigned to .innerHTML / insertAdjacentHTML — DOM XSS. Sanitize (e.g. DOMPurify.sanitize) before assigning, or use textContent for plain text.\n",
+      "fix": "Review the matched code path against the rule's remediation guidance.",
+      "value": 4,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "high",
+      "cwe": [
+        "CWE-79: Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"
+      ],
+      "owasp": [
+        "A03:2021 - Injection"
+      ],
+      "taintTrace": {
+        "source": {
+          "line": 11,
+          "text": "if (ref.current) ref.current.innerHTML = router.query.q;"
+        },
+        "intermediates": [],
+        "sink": {
+          "line": 11,
+          "text": "if (ref.current) ref.current.innerHTML = router.query.q;"
+        }
+      },
+      "sourceSnippet": {
+        "startLine": 9,
+        "highlight": 11,
+        "lines": [
+          "  const router = useRouter();",
+          "  useEffect(() => {",
+          "    if (ref.current) ref.current.innerHTML = router.query.q;",
+          "  }, [router.query.q]);",
+          "  return <div ref={ref} />;"
+        ]
+      },
+      "assessment": {
+        "disposition": "confirmed",
+        "evidenceKind": "source-review",
+        "reviewStatus": "reviewed",
+        "sourceScope": "current",
+        "reason": "Planted on purpose in Harvey's synthetic sample app. The app's answer key lists this kind at this location.",
+        "review": {
+          "reviewer": "Harvey sample app answer key",
+          "evidence": [
+            "targets/sample-app/ANSWER-KEY.md: semgrep:harvey-dom-innerhtml"
+          ]
+        }
+      },
+      "module": "M1"
+    },
+    {
       "id": "SEM-58",
       "title": "src.scan.rules.semgrep.harvey-dynamic-dispatch: A method is dispatched by a request-controlled key (obj[req...]()) with no allowlist — the caller can invoke any property on the object.",
       "severity": "Medium",
@@ -4304,6 +4532,66 @@
           "reviewer": "Harvey sample app answer key",
           "evidence": [
             "targets/sample-app/ANSWER-KEY.md: semgrep:harvey-dynamic-dispatch"
+          ]
+        }
+      },
+      "module": "M1"
+    },
+    {
+      "id": "SEM-59",
+      "title": "src.scan.rules.semgrep.harvey-dynamic-require: require() is called with request-controlled input — an attacker chooses which module is loaded and executed. Map the input through an explicit allowlist to a fixed module path.",
+      "severity": "High",
+      "confidence": "Review",
+      "category": "Next.js/web footgun",
+      "taxonomy": "src.scan.rules.semgrep.harvey-dynamic-require",
+      "location": "pages/api/plugin.js:4",
+      "status": "Open",
+      "evidence": "require() is called with request-controlled input — an attacker chooses which module is loaded and executed. Map the input through an explicit allowlist to a fixed module path.\n",
+      "impact": "require() is called with request-controlled input — an attacker chooses which module is loaded and executed. Map the input through an explicit allowlist to a fixed module path.\n",
+      "fix": "Review the matched code path against the rule's remediation guidance.",
+      "value": 4,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "review",
+      "cwe": [
+        "CWE-829: Inclusion of Functionality from Untrusted Control Sphere"
+      ],
+      "owasp": [
+        "A08:2021 - Software and Data Integrity Failures"
+      ],
+      "taintTrace": {
+        "source": {
+          "line": 4,
+          "text": "const mod = require(req.query.module);"
+        },
+        "intermediates": [],
+        "sink": {
+          "line": 4,
+          "text": "const mod = require(req.query.module);"
+        }
+      },
+      "sourceSnippet": {
+        "startLine": 2,
+        "highlight": 4,
+        "lines": [
+          "export default function handler(req, res) {",
+          "  const require = process.getBuiltinModule(\"module\").createRequire(`${process.cwd()}/`);",
+          "  const mod = require(req.query.module);",
+          "  res.json({ loaded: typeof mod });",
+          "}"
+        ]
+      },
+      "assessment": {
+        "disposition": "confirmed",
+        "evidenceKind": "source-review",
+        "reviewStatus": "reviewed",
+        "sourceScope": "current",
+        "reason": "Planted on purpose in Harvey's synthetic sample app. The app's answer key lists this kind at this location.",
+        "review": {
+          "reviewer": "Harvey sample app answer key",
+          "evidence": [
+            "targets/sample-app/ANSWER-KEY.md: semgrep:harvey-dynamic-require"
           ]
         }
       },
@@ -5085,6 +5373,66 @@
           "reviewer": "Harvey sample app answer key",
           "evidence": [
             "targets/sample-app/ANSWER-KEY.md: semgrep:harvey-jsx-prop-allowlist-admits-type"
+          ]
+        }
+      },
+      "module": "M1"
+    },
+    {
+      "id": "SEM-78",
+      "title": "src.scan.rules.semgrep.harvey-jsx-prop-spread-injection: An attacker-controlled object is spread into a component's props — the caller chooses which props the component receives, including dangerouslySetInnerHTML, so this is an XSS sink…",
+      "severity": "High",
+      "confidence": "Review",
+      "category": "Next.js/web footgun",
+      "taxonomy": "src.scan.rules.semgrep.harvey-jsx-prop-spread-injection",
+      "location": "components/profile/ProfileForm.tsx:11",
+      "status": "Open",
+      "evidence": "An attacker-controlled object is spread into a component's props — the caller chooses which props the component receives, including dangerouslySetInnerHTML, so this is an XSS sink that never names one. Filter the object against an explicit allowlist of prop names before spreading it, and never use a blocklist (new dangerous props keep being added). SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: a spread object is treated as safe only when it passes an explicit allowlist test in one of three recognised spellings — Object.fromEntries over a .has/.includes filter, pick(), or a for-of copy whose keys come from a NAMED allowlist (for (const k of ALLOWED) safe[k] = raw[k]) or from an inline array literal of string literals (an internal tracker entry; one member that is not a string literal, such as [raw.a, \"x\"], is not recognised). Any other sanitizer — a custom filter function, a validation library, a schema parse — is not recognised, so a correctly filtered spread can still be reported here. The recognised test is a structural match on the filtering code, not evidence that the allowlist it uses is itself complete: MEASURED 2026-07-31, a loop whose allowlist is laundered through a local const off the untrusted object (const allowed = raw.fields; for (const k of allowed) ...) is NOT reported, the same one-hop indirection the .has/.includes arm has always had. A spread rendered anywhere inside a switch statement whose default clause is not its last clause is not reached by this check at all, whichever clause renders it. An object-rest copy (const { a, ...rest } = obj) carries the object's taint to every later read of rest, with three bounds: when rest is the only member (const { ...rest } = obj), obj is followed only if it is a const defined in scope, a rest object destructured again from a rest object is not followed, and a read of the rest name inside a function that has a parameter of the same name is taken to be that parameter and not followed, unless that function declares the rest copy itself in a block, which it then reads.\n",
+      "impact": "An attacker-controlled object is spread into a component's props — the caller chooses which props the component receives, including dangerouslySetInnerHTML, so this is an XSS sink that never names one. Filter the object against an explicit allowlist of prop names before spreading it, and never use a blocklist (new dangerous props keep being added). SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: a spread object is treated as safe only when it passes an explicit allowlist test in one of three recognised spellings — Object.fromEntries over a .has/.includes filter, pick(), or a for-of copy whose keys come from a NAMED allowlist (for (const k of ALLOWED) safe[k] = raw[k]) or from an inline array literal of string literals (an internal tracker entry; one member that is not a string literal, such as [raw.a, \"x\"], is not recognised). Any other sanitizer — a custom filter function, a validation library, a schema parse — is not recognised, so a correctly filtered spread can still be reported here. The recognised test is a structural match on the filtering code, not evidence that the allowlist it uses is itself complete: MEASURED 2026-07-31, a loop whose allowlist is laundered through a local const off the untrusted object (const allowed = raw.fields; for (const k of allowed) ...) is NOT reported, the same one-hop indirection the .has/.includes arm has always had. A spread rendered anywhere inside a switch statement whose default clause is not its last clause is not reached by this check at all, whichever clause renders it. An object-rest copy (const { a, ...rest } = obj) carries the object's taint to every later read of rest, with three bounds: when rest is the only member (const { ...rest } = obj), obj is followed only if it is a const defined in scope, a rest object destructured again from a rest object is not followed, and a read of the rest name inside a function that has a parameter of the same name is taken to be that parameter and not followed, unless that function declares the rest copy itself in a block, which it then reads.\n",
+      "fix": "Review the matched code path against the rule's remediation guidance.",
+      "value": 4,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "review",
+      "cwe": [
+        "CWE-79: Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')"
+      ],
+      "owasp": [
+        "A03:2021 - Injection"
+      ],
+      "taintTrace": {
+        "source": {
+          "line": 10,
+          "text": "const userInput = JSON.parse(search.get(\"fieldProps\") ?? \"{}\");"
+        },
+        "intermediates": [],
+        "sink": {
+          "line": 11,
+          "text": "return <Field {...userInput} />;"
+        }
+      },
+      "sourceSnippet": {
+        "startLine": 9,
+        "highlight": 11,
+        "lines": [
+          "export function ProfileForm({ search }: { search: URLSearchParams }) {",
+          "  const userInput = JSON.parse(search.get(\"fieldProps\") ?? \"{}\");",
+          "  return <Field {...userInput} />;",
+          "}",
+          ""
+        ]
+      },
+      "assessment": {
+        "disposition": "confirmed",
+        "evidenceKind": "source-review",
+        "reviewStatus": "reviewed",
+        "sourceScope": "current",
+        "reason": "Planted on purpose in Harvey's synthetic sample app. The app's answer key lists this kind at this location.",
+        "review": {
+          "reviewer": "Harvey sample app answer key",
+          "evidence": [
+            "targets/sample-app/ANSWER-KEY.md: semgrep:harvey-jsx-prop-spread-injection"
           ]
         }
       },
@@ -6923,6 +7271,63 @@
       "module": "M1"
     },
     {
+      "id": "SEM-130",
+      "title": "src.scan.rules.semgrep.harvey-prototype-pollution: Request body flows into a recursive merge — prototype pollution (a __proto__/constructor key mutates Object.prototype). Validate keys, or merge only an explicit allowlist of fields.",
+      "severity": "High",
+      "confidence": "Review",
+      "category": "Next.js/web footgun",
+      "taxonomy": "src.scan.rules.semgrep.harvey-prototype-pollution",
+      "location": "pages/api/settings.ts:7",
+      "status": "Open",
+      "evidence": "Request body flows into a recursive merge — prototype pollution (a __proto__/constructor key mutates Object.prototype). Validate keys, or merge only an explicit allowlist of fields.\n",
+      "impact": "Request body flows into a recursive merge — prototype pollution (a __proto__/constructor key mutates Object.prototype). Validate keys, or merge only an explicit allowlist of fields.\n",
+      "fix": "Review the matched code path against the rule's remediation guidance.",
+      "value": 4,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "review",
+      "cwe": [
+        "CWE-1321: Improperly Controlled Modification of Object Prototype Attributes ('Prototype Pollution')"
+      ],
+      "taintTrace": {
+        "source": {
+          "line": 7,
+          "text": "const merged = defaultsDeep({}, req.body, defaults);"
+        },
+        "intermediates": [],
+        "sink": {
+          "line": 7,
+          "text": "const merged = defaultsDeep({}, req.body, defaults);"
+        }
+      },
+      "sourceSnippet": {
+        "startLine": 5,
+        "highlight": 7,
+        "lines": [
+          "export default function handler(req: NextApiRequest, res: NextApiResponse) {",
+          "  const defaults = { theme: \"light\", limits: { rows: 100 } };",
+          "  const merged = defaultsDeep({}, req.body, defaults);",
+          "  res.status(200).json(merged);",
+          "}"
+        ]
+      },
+      "assessment": {
+        "disposition": "confirmed",
+        "evidenceKind": "source-review",
+        "reviewStatus": "reviewed",
+        "sourceScope": "current",
+        "reason": "Planted on purpose in Harvey's synthetic sample app. The app's answer key lists this kind at this location.",
+        "review": {
+          "reviewer": "Harvey sample app answer key",
+          "evidence": [
+            "targets/sample-app/ANSWER-KEY.md: semgrep:harvey-prototype-pollution"
+          ]
+        }
+      },
+      "module": "M1"
+    },
+    {
       "id": "SEM-131",
       "title": "src.scan.rules.semgrep.harvey-public-bucket: This code creates a Supabase Storage bucket with public: true.",
       "severity": "High",
@@ -7725,6 +8130,71 @@
           "reviewer": "Harvey sample app answer key",
           "evidence": [
             "targets/sample-app/ANSWER-KEY.md: semgrep:harvey-spawn-shell-true"
+          ]
+        }
+      },
+      "module": "M1"
+    },
+    {
+      "id": "SEM-157",
+      "title": "src.scan.rules.semgrep.harvey-sql-injection-rpc: Request input reaches a raw-SQL-executor RPC (exec_sql/execute/run_sql). The value is run as SQL text, not a bound parameter — SQL injection. Use a parameterized RPC or bind arguments.",
+      "severity": "Critical",
+      "confidence": "Confirmed",
+      "category": "Next.js/web footgun",
+      "taxonomy": "src.scan.rules.semgrep.harvey-sql-injection-rpc",
+      "location": "pages/api/report.js:10",
+      "status": "Open",
+      "evidence": "Request input reaches a raw-SQL-executor RPC (exec_sql/execute/run_sql). The value is run as SQL text, not a bound parameter — SQL injection. Use a parameterized RPC or bind arguments.\n",
+      "impact": "Request input reaches a raw-SQL-executor RPC (exec_sql/execute/run_sql). The value is run as SQL text, not a bound parameter — SQL injection. Use a parameterized RPC or bind arguments.\n",
+      "fix": "Review the matched code path against the rule's remediation guidance.",
+      "value": 5,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "high",
+      "cwe": [
+        "CWE-89: Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')"
+      ],
+      "owasp": [
+        "A03:2021 - Injection"
+      ],
+      "taintTrace": {
+        "source": {
+          "line": 7,
+          "text": "const { status } = req.query;"
+        },
+        "intermediates": [
+          {
+            "line": 9,
+            "text": "const sql = `select id, tenant_id, amount_cents from invoices where status = '${status}'`;"
+          }
+        ],
+        "sink": {
+          "line": 10,
+          "text": "const { data } = await admin.rpc(\"exec_sql\", { query: sql });"
+        }
+      },
+      "sourceSnippet": {
+        "startLine": 8,
+        "highlight": 10,
+        "lines": [
+          "",
+          "  const sql = `select id, tenant_id, amount_cents from invoices where status = '${status}'`;",
+          "  const { data } = await admin.rpc(\"exec_sql\", { query: sql });",
+          "",
+          "  res.status(200).json(data);"
+        ]
+      },
+      "assessment": {
+        "disposition": "confirmed",
+        "evidenceKind": "source-review",
+        "reviewStatus": "reviewed",
+        "sourceScope": "current",
+        "reason": "Planted on purpose in Harvey's synthetic sample app. The app's answer key lists this kind at this location.",
+        "review": {
+          "reviewer": "Harvey sample app answer key",
+          "evidence": [
+            "targets/sample-app/ANSWER-KEY.md: semgrep:harvey-sql-injection-rpc"
           ]
         }
       },
@@ -17878,27 +18348,59 @@
       "module": "M2"
     },
     {
-      "id": "M2-APP-NO-RATE-LIMIT",
-      "title": "NO-RATE-LIMIT: proven by live app-route probe",
+      "id": "M2-POWERED-BY",
+      "title": "X-Powered-By observed on the live response from /",
+      "severity": "Low",
+      "confidence": "Confirmed",
+      "category": "Dynamic pen-test (M2)",
+      "taxonomy": "Framework version disclosed via X-Powered-By",
+      "location": "http://127.0.0.1:<port>/",
+      "status": "Proven",
+      "evidence": "curl -s -X GET 'http://127.0.0.1:<port>/' -H 'apikey: <redacted>'\nexpected: no X-Powered-By response header\nactual:   X-Powered-By: Next.js",
+      "impact": "The running app returns `X-Powered-By: Next.js` — directly observed on /, so nothing here is inferred and no proxy or CDN in front of the app is stripping it. Every response names the server framework, letting an attacker skip fingerprinting and go straight to framework- and middleware-specific exploits when a CVE lands.",
+      "fix": "Disable it at the app (`app.disable(\"x-powered-by\")`, or mount `helmet()` whose hidePoweredBy default removes it). Stripping it only at the edge leaves the app dependent on that edge config staying in place.",
+      "value": 2,
+      "ease": 4,
+      "safety": 5,
+      "mechanical": true,
+      "precisionTier": "high",
+      "cwe": [
+        "CWE-200: Exposure of Sensitive Information to an Unauthorized Actor"
+      ],
+      "owasp": [
+        "A01:2021 - Broken Access Control"
+      ],
+      "assessment": {
+        "disposition": "pending-review",
+        "evidenceKind": "scanner",
+        "reviewStatus": "unreviewed",
+        "sourceScope": "unknown",
+        "reason": "Scanner output awaits attributable source or runtime review. Severity and scanner confidence do not establish independent confirmation."
+      },
+      "module": "M2"
+    },
+    {
+      "id": "M2-APP-BFLA-ADMIN",
+      "title": "BFLA-ADMIN: proven by live app-route probe",
       "severity": "High",
       "confidence": "Confirmed",
       "category": "Dynamic pen-test (M2)",
-      "taxonomy": "M2 — App-route / NO-RATE-LIMIT",
-      "location": "http://127.0.0.1:<port>/api/billing/invoice",
+      "taxonomy": "M2 — App-route / BFLA-ADMIN",
+      "location": "http://127.0.0.1:<port>/api/admin/metrics",
       "status": "Proven",
-      "evidence": "curl -s -X POST 'http://127.0.0.1:<port>/api/billing/invoice' -H 'apikey: <redacted>' -H 'Authorization: <redacted>' -H 'Content-Type: application/json' -d '{\"code\":\"HARVEY_PROBE_TOKEN\"}'\nexpected: the flow throttles/rejects after the first call (429 or a used-token error)\nactual:   5/5 repeated POST calls to /api/billing/invoice were accepted",
-      "impact": "/api/billing/invoice accepted 5/5 repeated POST calls with no anti-automation/rate limit.",
-      "fix": "Remediate the NO-RATE-LIMIT weakness; the attached repro is the exact request that succeeded.",
+      "evidence": "curl -s -X GET 'http://127.0.0.1:<port>/api/admin/metrics' -H 'apikey: <redacted>' -H 'Authorization: <redacted>'\nexpected: 403 — a member cannot reach the admin route /api/admin/metrics\nactual:   status 200, member received an admin-only response (admin oracle: 200)",
+      "impact": "Member (non-admin) reached admin route /api/admin/metrics (status 200); the admin persona also succeeds (200), so the endpoint is live but performs no server-side role check (broken function-level authz).",
+      "fix": "Remediate the BFLA-ADMIN weakness; the attached repro is the exact request that succeeded.",
       "value": 4,
       "ease": 3,
       "safety": 4,
       "mechanical": true,
       "precisionTier": "high",
       "cwe": [
-        "CWE-799: Improper Control of Interaction Frequency"
+        "CWE-285: Improper Authorization"
       ],
       "owasp": [
-        "A04:2021 - Insecure Design"
+        "A01:2021 - Broken Access Control"
       ],
       "assessment": {
         "disposition": "actionable",
@@ -17950,7 +18452,7 @@
       "taxonomy": "M2 — Auth attack / account enumeration",
       "location": "http://127.0.0.1:<port>/auth/v1/signup",
       "status": "Proven",
-      "evidence": "curl -s -X POST 'http://127.0.0.1:<port>/auth/v1/signup' -H 'apikey: <redacted>' -H 'Content-Type: application/json' -d '{\"email\":\"harvey-tenant-a@pentest.local\",\"password\":\"<redacted>\"}'\nexpected: identical response for an existing and a non-existing email on signup\nactual:   existing → 422|{\"code\":422,\"error_code\":\"user_already_exists\",\"msg\":\"User already registered\"}; absent → 200|{\"access_token\":\"<v>\",\"token_type\":\"bearer\",\"expires_in\":3600,\"expires_at\":1797342245,\"refresh_token\":\"<v>\",\"user\":{",
+      "evidence": "curl -s -X POST 'http://127.0.0.1:<port>/auth/v1/signup' -H 'apikey: <redacted>' -H 'Content-Type: application/json' -d '{\"email\":\"harvey-tenant-a@pentest.local\",\"password\":\"<redacted>\"}'\nexpected: identical response for an existing and a non-existing email on signup\nactual:   existing → 422|{\"code\":422,\"error_code\":\"user_already_exists\",\"msg\":\"User already registered\"}; absent → 200|{\"access_token\":\"<v>\",\"token_type\":\"bearer\",\"expires_in\":3600,\"expires_at\":1797403799,\"refresh_token\":\"<v>\",\"user\":{",
       "impact": "Auth surface(s) return distinguishable responses for an existing vs a non-existing email: signup, recover. An attacker can confirm which emails hold accounts. (Timing-only enumeration needs the live statistical loop, an internal tracker entry, and is not asserted here.) Observed against local GoTrue defaults on the self-stood-up stack, not the audited app's own code — verify against the hosted project's actual auth settings; not necessarily an app defect.",
       "fix": "Remediate the AUTH-ENUMERATION weakness in the auth layer; the attached repro is the exact request that succeeded.",
       "value": 1,
@@ -18045,6 +18547,38 @@
       "module": "M2"
     },
     {
+      "id": "M2-UPLOAD-DISGUISED-TYPE-route-api-upload",
+      "title": "Upload accepts HTML/script bytes disguised as an image (no magic-byte validation)",
+      "severity": "Medium",
+      "confidence": "Confirmed",
+      "category": "Dynamic pen-test (M2)",
+      "taxonomy": "M2 — File-upload / content-type & magic-byte bypass",
+      "location": "http://127.0.0.1:<port>/api/upload",
+      "status": "Proven",
+      "evidence": "curl -s -X POST 'http://127.0.0.1:<port>/api/upload' -H 'apikey: <redacted>' -H 'Authorization: <redacted>' -H 'Content-Type: multipart/form-data; boundary=----HarveyUploadeop89bn9lv' -d '\"------HarveyUploadeop89bn9lv\\r\\nContent-Disposition: form-data; name=\\\"file\\\"; filename=\\\"harvey_ex4eqwf65g.png.html\\\"\\r\\nContent-Type: image/png\\r\\n\\r\\n<!doctype html><script>/*HARVEY_UPLOAD_ex4eqwf65g*/document.title='xss'</script>\\r\\n------HarveyUploadeop89bn9lv--\\r\\n\"'\nexpected: reject a file whose bytes do not match the declared image type (magic-byte validation)\nactual:   accepted with status 200",
+      "impact": "The endpoint accepted a file whose bytes are HTML/script but whose declared Content-Type is image/png and whose name carries a double extension (.png.html) — the magic bytes are not an image. Type/content validation is missing; the server trusts the client-declared type.",
+      "fix": "Remediate the confirmed UPLOAD-DISGUISED-TYPE:route-api-upload upload weakness; the attached repro is the exact request that proved it. Validate magic bytes against the declared type, sanitize filenames to a basename, enforce a size limit, and serve user uploads with Content-Disposition: attachment (or an inert content-type) from an isolated origin.",
+      "value": 3,
+      "ease": 4,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "high",
+      "cwe": [
+        "CWE-434: Unrestricted Upload of File with Dangerous Type"
+      ],
+      "owasp": [
+        "A04:2021 - Insecure Design"
+      ],
+      "assessment": {
+        "disposition": "actionable",
+        "evidenceKind": "scanner",
+        "reviewStatus": "unreviewed",
+        "sourceScope": "current",
+        "reason": "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded."
+      },
+      "module": "M2"
+    },
+    {
       "id": "M2-GUEST-XTENANT-READ-billing_exports",
       "title": "A guest-role member of tenant A can read tenant B's billing_exports rows",
       "severity": "Critical",
@@ -18095,6 +18629,38 @@
       "precisionTier": "high",
       "cwe": [
         "CWE-862: Missing Authorization"
+      ],
+      "owasp": [
+        "A01:2021 - Broken Access Control"
+      ],
+      "assessment": {
+        "disposition": "actionable",
+        "evidenceKind": "scanner",
+        "reviewStatus": "unreviewed",
+        "sourceScope": "current",
+        "reason": "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded."
+      },
+      "module": "M2"
+    },
+    {
+      "id": "M2-STORAGE-BOLA-exports-anon_no_token_",
+      "title": "Private storage bucket \"exports\" object list readable by anon (no token)",
+      "severity": "High",
+      "confidence": "Confirmed",
+      "category": "Dynamic pen-test (M2)",
+      "taxonomy": "M2 — Storage / object authorization (BOLA)",
+      "location": "Supabase Storage bucket \"exports\" — storage.objects SELECT policy",
+      "status": "Proven",
+      "evidence": "curl -s -X POST 'http://127.0.0.1:<port>/storage/v1/object/list/exports' -H 'apikey: <redacted>' -d '{\"prefix\":\"\",\"limit\":100}'\nexpected: 403/empty — a non-owner cannot list a private bucket's objects\nactual:   200 — 2 entries not owned by anon (no token) listed: 01630306-536a-42c1-97a0-8856ab77105d, c003f628-2d10-465c-b310-9312eaeeb043",
+      "impact": "The bucket \"exports\" is private, but anon (no token) listed 2 object(s) or folder(s) it does not own in it through /storage/v1/object/list/exports. storage.objects has no SELECT policy (or one that does not scope by owner/tenant), so a non-owner can enumerate — and then download — files that belong to another tenant.",
+      "fix": "Add a storage.objects SELECT policy scoping objects to their owner/tenant on bucket \"exports\" (e.g. USING (bucket_id = 'exports' AND (storage.foldername(name))[1] = auth.uid()::text)), and audit any object whose path is not owner-prefixed.",
+      "value": 4,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "high",
+      "cwe": [
+        "CWE-639: Authorization Bypass Through User-Controlled Key"
       ],
       "owasp": [
         "A01:2021 - Broken Access Control"
@@ -18824,7 +19390,7 @@
       "module": "M5"
     },
     {
-      "id": "M5-29",
+      "id": "M5-27",
       "title": "Unused security-relevant file: lib/auth/require-session.ts",
       "severity": "Medium",
       "confidence": "Review",
@@ -18995,7 +19561,7 @@
       "taxonomy": "M5 — Unused CSS selector",
       "location": "styles/board.css:5",
       "status": "Open",
-      "evidence": "Rule `.dead-banner` defines `.dead-banner`; this name (nor the camelCase form `deadBanner`) appears as a whole identifier in the 252 source file(s), 0 markup/SFC/template file(s) and the composes/@extend values of 1 stylesheet(s) searched, and none of the 2 recorded dynamic class prefix/suffix fragment(s) applies, so the selector cannot match any element this source produces.",
+      "evidence": "Rule `.dead-banner` defines `.dead-banner`; this name (nor the camelCase form `deadBanner`) appears as a whole identifier in the 259 source file(s), 0 markup/SFC/template file(s) and the composes/@extend values of 1 stylesheet(s) searched, and none of the 2 recorded dynamic class prefix/suffix fragment(s) applies, so the selector cannot match any element this source produces.",
       "impact": "Dead stylesheet rules ship bytes and parse time to every page that loads the sheet and hide which styles are live. M7 — Lighthouse opportunity: Unused CSS measures the runtime byte cost per rendered page when a live run exists; this is the static source-level owner of the same class, correlated with that evidence rather than duplicating it.",
       "fix": "Delete the rule, or add the literal class/id reference the markup actually needs. If the name is produced at runtime from a fragment this scan did not record, add a literal reference or a documented safelist entry beside the rule so the next scan can see it.",
       "value": 2,
@@ -19080,16 +19646,16 @@
     },
     {
       "id": "M6VER-01",
-      "title": "Hand-rolled reinvention: components/StatusButton.tsx",
+      "title": "Hand-rolled reinvention: app/api/sync/route.ts",
       "severity": "Info",
-      "confidence": "Confirmed",
+      "confidence": "Review",
       "category": "Maintainability",
       "taxonomy": "M6 — Verdict: hand-rolled reinvention",
-      "location": "components/StatusButton.tsx",
+      "location": "app/api/sync/route.ts",
       "status": "Open",
-      "evidence": "Hand-rolled class-string merge while clsx is installed and used elsewhere. / Hand-rolled class-string merge (filter(Boolean).join) while clsx is a dependency used elsewhere.",
+      "evidence": "A hand-rolled retry loop with swallowed errors and no backoff although p-retry is installed and already wrapped in lib/sync.ts; medium because the loop is small. / A hand-rolled retry loop sits beside an existing p-retry wrapper in lib/sync.ts, so the app retries the same kind of call two different ways.",
       "impact": "Maintenance and correctness risk from a hand-rolled reimplementation of behavior a maintained library already covers.",
-      "fix": "Replace with Replace the filter(Boolean).join(' ') merge with clsx('btn', active && 'btn-active', disabled && 'btn-disabled'); clsx is already a dependency and BoardCard uses it..",
+      "fix": "Replace with pRetry(() => fetch(url), { retries: 3 }) through the existing syncWithRetry in lib/sync.ts, with a fixed retry count.",
       "value": 2,
       "ease": 3,
       "safety": 4,
@@ -19101,6 +19667,30 @@
         "reason": "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded."
       },
       "module": "M6"
+    },
+    {
+      "id": "M7L-01",
+      "status": "Open",
+      "category": "Performance",
+      "title": "Unused JavaScript: 1 page (worst: /, ~23 KiB potential savings)",
+      "severity": "Low",
+      "confidence": "Confirmed",
+      "taxonomy": "M7 — Lighthouse opportunity: Unused JavaScript",
+      "location": "/",
+      "evidence": "Lighthouse's unused-javascript audit on / named the specific offending resource(s): http://localhost:<port>/_next/static/chunks/0c93a89c-5a98a4abdb38a18f.js (23 KiB). Audit host load (1-minute average) when each page was measured — /: 2.77 on 10 CPUs. A load near or above the CPU count inflates timings; the findings are not withheld on load.",
+      "impact": "JS shipped but never executed on this page — extra bytes parsed/compiled for nothing.",
+      "fix": "Address the specific resource(s) Lighthouse named above (http://localhost:<port>/_next/static/chunks/0c93a89c-5a98a4abdb38a18f.js (23 KiB)) — not generic \"unused javascript\" guidance.",
+      "value": 3,
+      "ease": 3,
+      "safety": 4,
+      "assessment": {
+        "disposition": "actionable",
+        "evidenceKind": "scanner",
+        "reviewStatus": "unreviewed",
+        "sourceScope": "current",
+        "reason": "Current codebase-health finding; module severity and priority are preserved. Independent review is not recorded."
+      },
+      "module": "M7"
     },
     {
       "id": "M7C-01",
@@ -20292,7 +20882,7 @@
       "category": "Performance",
       "taxonomy": "M9 — Unbounded/self-calling route or edge fn",
       "location": "app/api/spin/route.ts:6",
-      "evidence": "`while (true) { n += 1; }` never terminates — its body has no `break`, `return`, or `throw`. Route/edge handlers run per request under a wall-clock limit.",
+      "evidence": "`while (true) { ticks += await new Promise<number>((resolve) …` never terminates — its body has no `break`, `return`, or `throw`. Route/edge handlers run per request under a wall-clock limit.",
       "impact": "The handler spins until the platform kills it (timeout/OOM), burning compute on every request and never returning a response — a self-inflicted denial of service and a runaway bill.",
       "fix": "Add a terminating condition (a counter/pagination bound, a `break`, or a timeout) so the loop provably ends.",
       "value": 4,
@@ -20610,17 +21200,17 @@
       "module": "M1",
       "name": "Multi-tenant security",
       "status": "ran",
-      "detail": "pnpm quick-scan (mechanical tier) + semantic pass (2026-12-15T13:12:24.430Z) + live pass (2026-12-15T12:55:42.895Z) + connected pass (2026-12-15T12:55:42.551Z) [hotspot-focused: M3 → M1] [examined 230 application source files]",
+      "detail": "pnpm quick-scan (mechanical tier) + semantic pass (2026-12-16T05:51:38.857Z) + live pass (2026-12-16T05:29:35.992Z) + connected pass (2026-12-16T05:29:35.637Z) [hotspot-focused: M3 → M1] [examined 231 application source files]",
       "notes": [
-        "Coverage notice DEP-REVIEW-00: Dependency advisory review queue: 38 of 48 advisory group(s) unresolved in production. 49 advisory/package instance(s) in 48 advisory group(s), every instance kept.",
+        "Coverage notice DEP-REVIEW-00: Dependency advisory review queue: 38 of 49 advisory group(s) unresolved in production. 50 advisory/package instance(s) in 49 advisory group(s), every instance kept.",
         "Coverage notice INFRA-SCOPE-00: Infrastructure code found and NOT assessed — out of scope for this audit. The target contains infrastructure definitions that no Harvey module reads: Container orchestration (Compose): 1 file (e.g.",
         "Coverage notice M1-BRIEF-00: D-091 anti-pattern catalog version this engagement's M1 semantic brief was built from. M1 semantic brief (D-091): 29 classes, vendored from ATC @ 04a565d (2026-07-19).",
         "Coverage notice M1-MWSOLE-01: 1 middleware not confirmed to block a caller with no session; the routes behind it were not judged. The mw-sole-authz pass judges a route only behind a middleware matching one of its confirmed gate shapes: a verified session read at the top of the middleware immediately followed by `if (!<session>)` and a deny; or a session cookie or Authorization header verified at the top of the middleware, with…",
         "Coverage notice M1-SQL-SCOPE-00: 2 SQL file(s) in this target were not read by the static schema checks. M1's current invocation read root `supabase/migrations/*.sql` and a root `schema.sql`.",
         "Coverage notice RUNTIME-VERSION-00: Runtime interpreter version not pinned in the repo — not checked against runtime CVEs. No PHP or Node.js runtime pin was found in the repository (looked for composer.json require.php / config.platform.php, .php-version, .tool-versions (php, nodejs), Dockerfile `FROM php:` / `FROM node:`, package.json engines.node, .nvmrc, .node-version), so the interpreter version this application…",
-        "Coverage notice SB-AUTHZ-00: Effective authorization catalog assessed. 80 ordinary/partitioned tables; client/service roles and selected definer owners: anon, authenticated, postgres, service_role, supabase_admin, supabase_functions_admin; 480 table/principal combinations; 11 definer functions, 10 callable by a selected client/service role (the remainder lack effective…",
-        "Coverage notice SB-DRIFT-00: Prod-vs-migration drift: what was compared against 7 migration files. The deployed database was compared against the end state of 7 committed migration files.",
-        "Coverage notice SB-DRIFT-COLUMNS-00: Prod-vs-migration column drift: what was compared. The deployed column catalog was compared against the lifecycle fold of 7 committed migration files, column IDENTITY and column NULLABILITY as two separate contracts.",
+        "Coverage notice SB-AUTHZ-00: Effective authorization catalog assessed. 80 ordinary/partitioned tables; client/service roles and selected definer owners: anon, authenticated, postgres, service_role, supabase_admin, supabase_functions_admin; 480 table/principal combinations; 12 definer functions, 11 callable by a selected client/service role (the remainder lack effective…",
+        "Coverage notice SB-DRIFT-00: Prod-vs-migration drift: what was compared against 9 migration files. The deployed database was compared against the end state of 9 committed migration files.",
+        "Coverage notice SB-DRIFT-COLUMNS-00: Prod-vs-migration column drift: what was compared. The deployed column catalog was compared against the lifecycle fold of 9 committed migration files, column IDENTITY and column NULLABILITY as two separate contracts.",
         "Coverage notice SB-SCOPE-00: 1 Supabase project-config check a local-mode scan could not run. This scan ran against a local `supabase start` stack over Postgres, and also probed the project's own PostgREST surface: asking for a schema no target defines gets PGRST106 back with the whole exposed-schema allow-list in its `hint`, no credential required.",
         "Coverage notice SEC-BUNDLE-00: Built-bundle secret scan did not run. Built-bundle secret pass did not run: no built bundle found (.next/static or dist/) — run a production build so client-inlined secrets can be scanned.",
         "Coverage notice SEC-SCOPE-00: Secret-scan scope: verified credentials only, and history is not pattern-scanned. TruffleHog runs with --only-verified on all three passes (source tree, git history, built bundle): a credential it detects but cannot verify against the live provider is not reported.",
@@ -20629,30 +21219,24 @@
         "Coverage notice SEM-APPLICABILITY-UNRESOLVED-REGISTRY-0-P-TYPESCRIPT-B961F77F: Semgrep family registry-0-p-typescript applicability was not assessed. Rule language selection is unresolved for: js, ts.",
         "Coverage notice SEM-APPLICABILITY-UNRESOLVED-REGISTRY-3-P-OWASP-TOP-TEN-2FB93B60: Semgrep family registry-3-p-owasp-top-ten applicability was not assessed. Rule language selection is unresolved for: c#, clojure, hcl, kt.",
         "Coverage notice SEM-APPLICABILITY-UNRESOLVED-REGISTRY-5-P-SECURITY-AUDIT-B20148DC: Semgrep family registry-5-p-security-audit applicability was not assessed. Rule language selection is unresolved for: hcl.",
-        "Coverage notice SEM-ERR-00: 10 analysis records semgrep could not fully evaluate. Semgrep reported 5 raw per-family error record(s) and 5 raw per-family skip record(s) across 2 unique path(s) and 4 affected family/families.",
+        "Coverage notice SEM-ERR-00: 20 analysis records semgrep could not fully evaluate. Semgrep reported 10 raw per-family error record(s) and 10 raw per-family skip record(s) across 3 unique path(s) and 5 affected family/families.",
         "Coverage notice SUP-LICENSE-00: Dependency license-compliance check did not run for 1 package. License scope: 391 packages (41 declared in a manifest, 350 reached only through the resolved tree) from package-lock.json.",
         "Coverage notice SUP-METADATA-00: Dependency metadata: 391 of 391 packages recorded. Recorded 391 of 391 per-package metadata outcomes.",
         "Coverage notice SUP-SCOPE-00: Supply-chain scope: 4 resolved-tree check families; declaration ranges assessed separately. OSV assessed: 1 of 1 selected lockfile(s) assessed; 391 exact third-party source/package identities returned by osv-scanner --all-packages.",
-        "Withheld from this sample: label:javascript.express.security.require-request.require-request (pages/api/plugin.js:4), 1 instance(s) in the run. The same route as the dynamic-require kind: the bundler turns a require of a runtime expression into a lookup that finds no module. [ASSUMED: from the bundler's documented behaviour, not measured against a build of the app]",
-        "Withheld from this sample: label:prototype-pollution (pages/api/settings.ts:7), 1 instance(s) in the run. The same route and lodash merge as the prototype-pollution kind, which a probe of lodash 4.17.11 did not pollute. [MEASURED: node probe of lodash 4.17.11 merge, 2026-12-15]",
-        "Withheld from this sample: label:sql-injection (pages/api/report.js:9), 4 instance(s) in the run. The representative of this label is the exec_sql route, which does not run as stated because the app's migrations define no exec_sql function; the label's other instances are not shown either. [MEASURED: no migration of the app creates exec_sql]",
-        "Withheld from this sample: semgrep:harvey-document-write (components/Embed.jsx:9), 1 instance(s) in the run. No page of the app imports the component that holds the sink, so the shown document.write is not reachable. [MEASURED: no import of components/Embed.jsx in the app]",
-        "Withheld from this sample: semgrep:harvey-dom-innerhtml (components/Widget.jsx:11), 1 instance(s) in the run. No page of the app imports the component that holds the sink, so the shown innerHTML assignment is not reachable. [MEASURED: no import of components/Widget.jsx in the app]",
-        "Withheld from this sample: semgrep:harvey-dynamic-require (pages/api/plugin.js:4), 1 instance(s) in the run. The route calls require with a request value, but Next.js bundles server code with webpack, which turns a require of a runtime expression into a lookup that finds no module, so the route does not load an arbitrary module path. [ASSUMED: from the bundler's documented behaviour, not measured against a build of the app]",
-        "Withheld from this sample: semgrep:harvey-jsx-prop-spread-injection (app/documents/[id]/page.tsx:10), 2 instance(s) in the run. The instance the selection rule picks spreads a database row into a component, which is not attacker-controlled input; the kind's other instance (components/profile/ProfileForm.tsx) is true, but the one-per-kind rule does not pick it. [MEASURED: app/documents/[id]/page.tsx and components/profile/ProfileForm.tsx]",
-        "Withheld from this sample: semgrep:harvey-prototype-pollution (pages/api/settings.ts:7), 1 instance(s) in the run. The route deep-merges the request body with lodash merge at 4.17.11, and a probe of that version's merge with a __proto__ key and with a constructor.prototype key did not change Object.prototype, so the finding is not true of the app as it stands. [MEASURED: node probe of lodash 4.17.11 merge, 2026-12-15]",
-        "Withheld from this sample: semgrep:harvey-sql-injection-rpc (pages/api/report.js:10), 1 instance(s) in the run. The route sends its string to a database function named exec_sql, and the app's migrations define no such function, so the injection does not run as the finding states. Withheld until the app defines it. [MEASURED: no migration of the app creates exec_sql]"
+        "Not offered as this sample's example: semgrep:harvey-jsx-prop-spread-injection at app/documents/[id]/page.tsx:10, 1 instance(s) in the run. It spreads a database row into a component, which is not input an attacker controls, so it is not shown as this kind's example; the kind's other instance, at components/profile/ProfileForm.tsx:11, is. [MEASURED: app/documents/[id]/page.tsx and components/profile/ProfileForm.tsx]"
       ]
     },
     {
       "module": "M2",
       "name": "Local pen-test (dynamic)",
       "status": "partial",
-      "reason": "The pen-test ran in full against a running two-tenant copy of the app on a local Supabase stack that Harvey stood up from the app's migrations, and recorded its result as a complete pass. Harvey's rule for that older record format is that it never reads as ran, because it does not list the workspaces and surfaces it covered, so database and API results are not taken as proof of route-by-route tenant isolation. Not probed in this run: uploads to storage (the stack's storage policies refused the harness's test uploads), a service-account or API-token session, concurrent and business-logic abuse and webhook replay (the exploration recorded no mutating request to build them from), and active exploitation (no case was derived)",
-      "detail": "pnpm exec tsx src/cli/pentest.ts (dynamic) + dynamic pass (2026-12-15T12:54:32.970Z: dynamic validation (full coverage); 80 finding(s)) [examined 1 recorded M2 dynamic pass artifact]",
+      "reason": "The pen-test ran against a running two-tenant copy of the app on a local Supabase stack that Harvey stood up from the app's migrations, not against a deployed system, and the app ran as a single instance, so a rate limit kept per instance was not exercised across instances. The run recorded its result as a complete pass, but the module reads partial because that pass does not list every surface as assessed in full. Assessed in part, with what reached a verdict counted by the run: the database (REST) and GraphQL doors and the anonymous, tenant A, tenant B and admin sessions (19 of 20 tables), Realtime (3 of 23 tables and channel classes), the app's own routes (11 of 12 replay classes), data residue after deletion (4 of 5 checks) and authentication attacks (9 of 11 checks). Probed, not assessed in full: business-logic abuse and file upload, because at least one candidate got no usable answer or no mutation request or effect read could be accounted for. Not probed: concurrency and webhook replay (for the same reason), active exploitation (the run derived no case for it) and a service-account or API-token session (the pen-test's harness reaches the database doors only). The Realtime probe was switched on for this run.",
+      "detail": "pnpm exec tsx src/cli/pentest.ts (dynamic) + dynamic pass (2026-12-16T05:53:39.192Z: dynamic validation (full coverage); 83 finding(s)) [examined 3 surfaces and identity classes the dynamic pass exercised]",
       "notes": [
+        "M2 exercised a Harvey-owned local reconstruction of the target (its committed migrations replayed into a local stack, with synthetic two-tenant data), not the deployed system; M2-SCOPE-RECONSTRUCTION lists what production configuration this does not observe.",
+        "M2 was tested against a single app instance, so a rate limit kept per instance was not exercised across instances.",
         "Coverage notice M2-ACTIVE-EXPLOIT-COVERAGE: active-exploit (active-exploit.ts, an internal tracker entry/an internal tracker entry): coverage and per-probe verdict. Drove the active-exploit (active-exploit.ts, an internal tracker entry/an internal tracker entry) suite against http://127.0.0.1:<port> (no upstream static/semantic findings artifact was supplied, so no sink was seeded; the suite records requires-live-run rather than seeding from the explore pass): 4 probe result(s) — 0…",
-        "Coverage notice M2-APP-ROUTE-COVERAGE: App-route/seam probes: coverage and per-class verdict. Ran 12 app-route/seam probe class(es) against http://127.0.0.1:<port>: 4 proven, 1 probed-clean, 7 NOT ASSESSED.",
+        "Coverage notice M2-APP-ROUTE-COVERAGE: App-route/seam probes: coverage and per-class verdict. Ran 12 app-route/seam probe class(es) against http://127.0.0.1:<port>: 5 proven, 3 probed-clean, 4 NOT ASSESSED.",
         "Coverage notice M2-AUTH-ATTACK-COVERAGE: auth-attack and session-lifecycle (auth-attack.ts, session-lifecycle.ts, an internal tracker entry): coverage and per-probe verdict. Drove the auth-attack and session-lifecycle (auth-attack.ts, session-lifecycle.ts, an internal tracker entry) suite against http://127.0.0.1:<port>/auth/v1 (the seeded two-tenant stack): 11 probe result(s) — 5 proven, 3 probed-clean, 2 requires-live-run.",
         "Coverage notice M2-AUTH-AUTH-SESSION-FIXATION: Session fixation surface assessed (GoTrue session model). Classic session fixation requires a client-settable session identifier that survives authentication.",
         "Coverage notice M2-BIZLOGIC-COVERAGE: business-logic (business-logic.ts, an internal tracker entry): coverage and per-probe verdict. Drove the business-logic (business-logic.ts, an internal tracker entry) suite against http://127.0.0.1:<port> (3 case(s) derived from the applied schema (2 value, 1 limit)): 11 probe result(s) — 0 proven, 0 probed-clean, 11 requires-live-run.",
@@ -20661,7 +21245,6 @@
         "Coverage notice M2-GRAPHQL-SCOPE: pg_graphql surface: what the dynamic probe covered. pg_graphql answered introspection at http://127.0.0.1:<port>/graphql/v1.",
         "Coverage notice M2-GUEST-SCOPE: Guest / cross-org collaborator access path: what the dynamic probe covered. PROBED: a THIRD principal was seeded as a real auth user, granted a single membership row in profiles carrying role = \"member\" scoped to tenant A (via tenant_id), signed in, and replayed the scoped surface through the PostgREST door as that session.",
         "Coverage notice M2-INVITATION-SCOPE: Invitation access path: what the dynamic probe covered. NOT ASSESSED: no invitation surface with a token + revocation column was resolved from the applied schema, so the invitation access path was not probed here.",
-        "Coverage notice M2-POWERED-BY-SCOPE: X-Powered-By on live responses: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: no response was read from http://127.0.0.1:<port>.",
         "Coverage notice M2-RACE-TOCTOU-COVERAGE: race/TOCTOU (race-toctou.ts, an internal tracker entry): coverage and per-probe verdict. Drove the race/TOCTOU (race-toctou.ts, an internal tracker entry) suite against http://127.0.0.1:<port> (5 route candidate(s) derived from the discovered route surface; route-only candidates remain NotAssessed until a reviewed applicability and effect-oracle contract is supplied): 5 probe result(s) — 0 proven, 0…",
         "Coverage notice M2-REALTIME-CHANNEL-SCOPE: Realtime Broadcast + Presence channel authorization: what the dynamic probe covered. OPEN (Broadcast): Tenant B's message on topic \"harvey-channel-probe\" was delivered to Tenant A.",
         "Coverage notice M2-REALTIME-SCOPE-billing_exports: Realtime channel authorization on public.billing_exports: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"billing_exports\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
@@ -20688,7 +21271,7 @@
         "Coverage notice M2-SHARE-SCOPE: Public share-link access path: what the dynamic probe covered. NOT ASSESSED: no share surface with a token/link + revocation column was resolved from the applied schema, so the public share-link access path was not probed here.",
         "Coverage notice M2-STORAGE-SCOPE: Supabase Storage object authorization: what the dynamic probe covered. Probed 2 storage bucket(s) for public exposure and non-owner object listing.",
         "Coverage notice M2-TOKEN-SCOPE: Service-account / API-token access path: what the dynamic probe covered. NOT ASSESSED: no API-token / service-account table with an identifiable credential column was resolved from the applied schema, so this access path was not probed here.",
-        "Coverage notice M2-UPLOAD-COVERAGE: The file-upload suite drove 5 upload targets on the local stack and gave 20 probe results: none proven, 14 not assessed (three app upload routes gave no answer within 30 seconds, and no size limit or served-URL template was seeded), and 6 that the suite scored not-vulnerable on the two storage buckets. Those 6 are not evidence that upload validation is enforced: the stack's storage policies refused the harness's test uploads with 403, and the suite counts a refusal as a pass, which is a defect in the probe. Wording adjusted for this sample.",
+        "Coverage notice M2-UPLOAD-COVERAGE: The file-upload suite drove 5 upload targets on the local stack (three of the app's routes and the two seeded storage buckets) and gave 20 probe results: 1 proven (the upload route accepts HTML bytes sent as a PNG), 10 that the suite scored not-vulnerable and 9 not assessed. Of the 9, five need a size limit that the sample does not seed, three need a served-URL template that it does not seed, and one is a path-traversal upload that the upload route accepted without returning a stored path, so whether the file left the upload directory needs filesystem access on the live host. Wording adjusted for this sample.",
         "Coverage notice M2-WEBHOOK-REPLAY-COVERAGE: webhook-replay (webhook-replay.ts, an internal tracker entry): coverage and per-probe verdict. Drove the webhook-replay (webhook-replay.ts, an internal tracker entry) suite against http://127.0.0.1:<port> (0 reviewed webhook contract(s) + 1 discovered route-only receiver(s); route-only candidates remain NotAssessed until a reviewed webhook contract (signature, payload, once-only/bounded semantics, durable…"
       ]
     },
@@ -20696,10 +21279,10 @@
       "module": "M3",
       "name": "Hotspot analysis",
       "status": "ran",
-      "detail": "pnpm exec tsx src/cli/hotspot-scan.ts <target> [examined 5 ranked source files]",
+      "detail": "pnpm exec tsx src/cli/hotspot-scan.ts <target> [examined 3 ranked source files]",
       "notes": [
-        "Coverage notice M3-AVAILABILITY-00: M3 signal availability and examined populations. Current health: examined; 5 unit(s) examined.",
-        "Coverage notice M3-KNOWLEDGE-00: No truck-factor-1 file — authorship analysed across 5 files. vitals read authorship for 5 of the 5 file(s) it scored and returned no truck-factor-1 (sole-author) row among them, so no truck-factor-1 finding was emitted.",
+        "Coverage notice M3-AVAILABILITY-00: M3 signal availability and examined populations. Current health: examined; 3 unit(s) examined.",
+        "Coverage notice M3-KNOWLEDGE-00: No truck-factor-1 file — authorship analysed across 3 files. vitals read authorship for 3 of the 3 file(s) it scored and returned no truck-factor-1 (sole-author) row among them, so no truck-factor-1 finding was emitted.",
         "Coverage notice M3-SCOPE-00: M3 inputs are capped by vitals — all three caps stated with their true totals. vitals truncates its three list outputs before Harvey ever sees them (vitals_cli.py:233 hotspots[:10], :305 coupling[:5], :132 knowledge[:50])."
       ]
     },
@@ -20707,45 +21290,54 @@
       "module": "M4",
       "name": "Duplication",
       "status": "ran",
-      "detail": "pnpm quality-scan <target> [examined 5016 source lines compared by jscpd]",
+      "detail": "pnpm quality-scan <target> [examined 5332 source lines compared by jscpd]",
       "notes": [
-        "Coverage notice M4-97: M4 diverged-clone (near-miss) pass covered only the security-relevant file subset. The diverged-clone comparison ran over 27 security/tenant-relevant file(s) of 231 eligible source file(s) in this scope."
+        "Coverage notice M4-97: M4 diverged-clone (near-miss) pass covered only the security-relevant file subset. The diverged-clone comparison ran over 27 security/tenant-relevant file(s) of 232 eligible source file(s) in this scope."
       ]
     },
     {
       "module": "M5",
       "name": "Slop / dead code",
       "status": "ran",
-      "detail": "pnpm quality-scan <target>; pnpm detect-static <target> (source tier; 231 identified, 231 examined) [examined 1 workspace scopes analysed by knip]",
+      "detail": "pnpm quality-scan <target>; pnpm detect-static <target> (source tier; 232 identified, 232 examined) [examined 1 workspace scopes analysed by knip]",
       "notes": [
         "Coverage notice M5-SCOPE-00: M5 dead-code result is not confined to the audited folder. The dead-code engine (knip) ran with its plugins on, so it ran this project's own configuration code: its knip configuration, if it has one, and the configuration files the plugins load, such as vite.config.* and vitest.config.*.",
-        "Coverage notice M5-UNUSED-CSS-SCOPE-00: M5 unused-CSS coverage is bounded: counted populations were not assessed. Admitted 1 plain CSS stylesheet(s) (path-set digest 7f6bbe38bcdddec5a94d1dc52fa784db29a6163a278a8f2f392312b2a3058e02) and searched 252 source file(s), 0 markup/SFC/template file(s) and the composes/@extend values of 1 stylesheet(s) on a next target."
+        "Coverage notice M5-UNUSED-CSS-SCOPE-00: M5 unused-CSS coverage is bounded: counted populations were not assessed. Admitted 1 plain CSS stylesheet(s) (path-set digest 7f6bbe38bcdddec5a94d1dc52fa784db29a6163a278a8f2f392312b2a3058e02) and searched 259 source file(s), 0 markup/SFC/template file(s) and the composes/@extend values of 1 stylesheet(s) on a next target."
       ]
     },
     {
       "module": "M6",
       "name": "Simplification / maintainability",
       "status": "ran",
-      "detail": "pnpm simplify-scan (packet) + verdict pass (2026-12-15T13:04:01.052Z: m6-reviewer-A vs m6-reviewer-B: 228/230 agreed, 6 unanimous flag(s), 2 split(s) pending adjudication) [examined 1 recorded M6 verdict artifact]"
+      "detail": "pnpm simplify-scan (packet) + verdict pass (2026-12-16T05:56:41.898Z: m6-reviewer-A vs m6-reviewer-B: 231/232 agreed, 8 unanimous flag(s), 1 split(s) pending adjudication) [examined 1 recorded M6 verdict artifact]"
     },
     {
       "module": "M7",
       "name": "Performance",
-      "status": "partial",
-      "reason": "The code tier, the database-advisor tier on a recorded sample input, and the connected database checks ran. The advisor tier was not run against a hosted Supabase project: the sample app has none, so its rows come from the recorded sample input described under methodology. The Core Web Vitals (Lighthouse) pass did not run: the sandbox that builds an untrusted app refused a read the build makes of the checkout's package manifest, and Harvey does not run the build outside the sandbox. The capacity tier did not run: it sends load, so it runs only under an engagement contract that authorizes it, and it needs a live copy of the app that the sanctioned runner tears down",
-      "detail": "pnpm detect-static (code tier) [examined 230 product source files]"
+      "status": "ran",
+      "detail": "pnpm detect-static (code tier) + Core Web Vitals WERE measured — recorded lighthouse pass (2026-12-16T05:45:08.727Z: Lighthouse run of the built sample app on a checked-free port, 1 page) supplied 2 finding(s), merged into this deliverable. Capacity budgets WERE measured against the engagement contract — recorded capacity pass (2026-12-16T05:45:55.956Z: evidence cfcd54c3c9c0 measured 2026-12-16T05:45:55.476Z: 38 measurement(s), 0 over budget, 10 within budget, 28 not assessed) supplied 6 finding(s) and disclosure(s), merged into this deliverable. Recorded advisors pass (2026-12-16T05:29:45.440Z: recorded advisor input for the sample app, not a response from a hosted Supabase project) [recorded advisor input, not a response from a hosted project] contributed findings for their named scope; those passes do not establish Lighthouse/CWV measurements [examined 231 product source files]",
+      "notes": [
+        "code tier ran; the DB advisor input was recorded, not read from a hosted Supabase project (advisors pass (2026-12-16T05:29:45.440Z: recorded advisor input for the sample app, not a response from a hosted Supabase project) [recorded advisor input, not a response from a hosted project]), so these advisor findings describe the recorded input; the Lighthouse/CWV tier came from a recorded pass",
+        "Coverage notice M7-SCOPE-00: Lighthouse pass scoped to Performance only — accessibility/best-practices/SEO not assessed. This Lighthouse pass runs with onlyCategories: [\"performance\"] — the accessibility, best-practices, and SEO categories do not run at all.",
+        "Coverage notice M7CAP-NA-01: 18 capacity measurement(s) carry no verdict. Not assessed, which is not a result within budget: The contract states no budget for this metric.",
+        "Coverage notice M7CAP-NA-02: 4 capacity measurement(s) carry no verdict. Not assessed, which is not a result within budget: The contract declares no target-resource observer.",
+        "Coverage notice M7CAP-NA-03: 4 capacity measurement(s) carry no verdict. Not assessed, which is not a result within budget: The contract declares no connection-pool observer.",
+        "Coverage notice M7CAP-NA-04: 1 capacity measurement(s) carry no verdict. Not assessed, which is not a result within budget: The contract approves no golden path.",
+        "Coverage notice M7CAP-NA-05: 1 capacity measurement(s) carry no verdict. Not assessed, which is not a result within budget: The contract allowlists no hot query.",
+        "Coverage notice M7CAP-SCOPE-00: Capacity run: 38 measurement(s) compared with the engagement contract. This row records what the capacity run covered; it is not a finding."
+      ]
     },
     {
       "module": "M8",
       "name": "Test quality",
       "status": "ran",
-      "detail": "pnpm mutation-scan <target> + A recorded mutation pass (2026-12-15T13:00:54.944Z) contributed 70 finding(s) to this row; it covers one tier of this module, so it is not by itself evidence the module ran in full [examined 250 source files (test-intent tier, tests included) (mutation tier measured 2094 mutants)]"
+      "detail": "pnpm mutation-scan <target> + A recorded mutation pass (2026-12-16T05:47:30.954Z) contributed 71 finding(s) to this row; it covers one tier of this module, so it is not by itself evidence the module ran in full [examined 257 source files (test-intent tier, tests included) (mutation tier measured 2099 mutants)]"
     },
     {
       "module": "M9",
       "name": "App Router boundary/rendering",
       "status": "ran",
-      "detail": "pnpm detect-static <target> [examined 230 product source files]",
+      "detail": "pnpm detect-static <target> [examined 231 product source files]",
       "notes": [
         "Coverage notice M9-11: M9 partially assessed — data-fetching waterfall (1 of 3 adjacent query pairs excluded by policy). 3 adjacent awaited-query pairs were examined for parallelisability.",
         "Coverage notice M9-29: M9 partially assessed — uncapped retry/fan-out (78 route/edge handlers). 78 route/edge handlers were checked for two uncapped shapes: a retry loop whose attempt count resolves to no literal/const bound in its header (`while (true)`, `while (!done)`, `for (let i = 0; i < attempts; i++)` alike), and a `Promise.all(xs.map(…))` fan-out over a request-sized collection."
@@ -20769,10 +21361,10 @@
     "state": "graded",
     "inputs": {
       "inventorySha256": "2a22b2dffabc2f05b8b176653298009aa78677a8c9597dc913d194e5de79a605",
-      "runSha256": "b87871694e1a0d898e5968c6c474b54d0a43c32e7ae8a7c99d59de3b1f67f9e3",
+      "runSha256": "df3b4cf2bfbb3b58ba7f52e2073928c4554e0c94df95558e1452359444743250",
       "run": {
-        "startedAt": "2026-12-15T21:22:45.616Z",
-        "endedAt": "2026-12-15T21:22:45.621Z"
+        "startedAt": "2026-12-16T06:01:28.528Z",
+        "endedAt": "2026-12-16T06:01:28.534Z"
       },
       "testIntent": {
         "state": "consumed",

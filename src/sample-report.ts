@@ -276,8 +276,8 @@ export function representative(ctx: KindContext, instances: readonly Finding[]):
   return [...instances].sort((a, b) => compareRepresentatives(ctx, a, b))[0]!;
 }
 
-// The stand-up's loopback port is chosen for each run; it says nothing about the app.
-const normalised = (value: string): string => value.replace(/\b127\.0\.0\.1:\d+/g, "127.0.0.1:<port>");
+// The stand-up's and the Lighthouse run's loopback port is chosen for each run; it says nothing about the app.
+const normalised = (value: string): string => value.replace(/\b(127\.0\.0\.1|localhost):\d+/g, "$1:<port>");
 const normalisedFinding = (finding: Finding): Finding => JSON.parse(normalised(JSON.stringify(finding))) as Finding;
 
 interface CaptureSource {
@@ -635,7 +635,9 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
   // A kind the answer key records as produced by the run is in the capture, as a kind or as a notice: the key and the sample describe one run.
   // A `pii:` class is named inside a classification finding, which is the kind the sample holds.
   const present = new Set([...capture.kinds.map((kind) => kind.kind), ...capture.notices.flatMap((notice) => [notice.kind, `${notice.module}|tax:${notice.taxonomy}`])]);
-  for (const kind of evidence.key.produced.kinds.filter((k) => !k.includes("|pii:"))) if (!present.has(kind)) problems.push(`the answer key records ${kind} as produced, and the capture holds no kind or notice of it`);
+  // The key matches a finding to a kind by its taxonomy in every module whose registry lists it; the capture files the finding under its own module (a live X-Powered-By response is M2's, the same taxonomy is M1's source check).
+  const presentUnderAnyModule = (kind: string): boolean => [...present].some((have) => have.slice(have.indexOf("|")) === kind.slice(kind.indexOf("|")));
+  for (const kind of evidence.key.produced.kinds.filter((k) => !k.includes("|pii:"))) if (!present.has(kind) && !presentUnderAnyModule(kind)) problems.push(`the answer key records ${kind} as produced, and the capture holds no kind or notice of it`);
   for (const label of evidence.key.produced.labels) if (![...present].some((kind) => kind.endsWith(`|label:${label}`))) problems.push(`the answer key records the finding label "${label}" as produced, and the capture holds no kind or notice of it`);
 
   const outputs = { findings: buildSampleDocument(manifest, capture, evidence.key), web: webModel(manifest, capture, evidence.key) };
