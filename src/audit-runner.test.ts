@@ -23,6 +23,7 @@ import { M3_EXPORT_NOT_PRODUCED_EXIT } from "./hotspot-scan.js";
 import { buildHtml, renderReport } from "../report-template/render.mjs";
 import { beginFreshAuditContext } from "./audit-context.js";
 import { lighthouseScopeDisclosureFinding, lighthouseUnavailableFinding } from "./lighthouse.js";
+import { parseAdvisorFindings } from "./perf-scan.js";
 import { runMutationWorkspaces } from "./mutation-workspace-runner.js";
 import { mutationWorkspaceFinding, planMutationWorkspaces } from "./mutation-workspace.js";
 import { createCommandExecutionReceipt } from "./producer-execution-receipt.js";
@@ -3302,7 +3303,7 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
   // visibly rejected — never a silent drop.
   describe("every module record-pass accepts has a consumer (#1042)", () => {
     it("M7 merges a recorded Lighthouse pass's findings and stops asserting the CWV tier did not run", async () => {
-      const lighthouse = withPass("M7", { pass: "lighthouse", findings: [{ id: "M7L-01" }] });
+      const lighthouse = withPass("M7", { pass: "lighthouse", findings: [{ id: "M7L-01" }, lighthouseScopeDisclosureFinding()] });
       const { recorded, findings } = await runAudit(AUDIT_RUNNERS, lighthouse);
       const m7 = recorded.find((r) => r.module === "M7");
       expect(findings.some((f) => (f as { id?: string }).id === "M7L-01")).toBe(true);
@@ -4636,6 +4637,140 @@ describe("ran with notes: the status word and the limits of the method are separ
     const sarif = JSON.stringify(toSarif(document.findings, { coverage: document.coverage! }, { auditContext: document.auditContext }));
     expect(sarif).toContain(PROVENANCE);
     expect(sarif).toContain("harvey/coverage/method-limits");
+  });
+
+  // GitLab #3008 (operator ruling 2026-12-15): a recorded advisor input written by Harvey's own CLI counts as the DB-advisor tier
+  // with a method note; without the marker, or stale, the existing reason stays. A live hosted-project pass is unchanged.
+  describe("a recorded advisor input (GitLab #3008)", () => {
+    const RECORDED_NOTE = "the DB advisor input was recorded, not read from a hosted Supabase project";
+    const NO_REF = "connected tier flagged but no Supabase project ref was given";
+    const NOT_INVOKED = "DB advisors were not invoked";
+    // The findings advisor-input writes, through the same function, so the pass holds what its producer always writes.
+    const advisorFindings = parseAdvisorFindings({ recordedSample: "a recorded sample", lints: [{ name: "unindexed_foreign_keys", title: "Unindexed foreign keys", level: "INFO", detail: "Table public.orders has a foreign key without a covering index", metadata: { schema: "public", name: "orders", type: "table" } }] });
+    const advisorFinding = advisorFindings[0]!;
+    const recordedAdvisors = { ...m7Pass("advisors", advisorFindings), inputKind: "recorded-advisor-input" };
+    const unmarkedAdvisors = m7Pass("advisors", advisorFindings);
+    const staleRecorded = { ...recordedAdvisors, generatedAt: new Date(NOW_2983 - 90 * 24 * 60 * 60 * 1000).toISOString() };
+    const noRef = { supabaseRef: undefined, supabaseRefs: undefined };
+    const notConnected = { ...noRef, env: { connected: false, dynamic: false, llm: false } };
+    const shapes: [string, Partial<RunContext>, string][] = [["connected without a project ref", noRef, NO_REF], ["not connected", notConnected, NOT_INVOKED]];
+    const delivered = async (context: RunContext) => {
+      const result = await runAudit(AUDIT_RUNNERS, context);
+      const document = assembleEngagementDocument(result.recorded, context.env, result.findings, m5137Meta);
+      const dir = mkdtempSync(join(tmpdir(), "harvey-recorded-advisors-"));
+      try {
+        const htmlPath = join(dir, "report.html");
+        await renderReport(document, { htmlPath });
+        const sarif = JSON.stringify(toSarif(document.findings, { coverage: document.coverage! }, { auditContext: document.auditContext }));
+        return { rows: result.recorded.filter((r) => r.module === "M7"), html: readFileSync(htmlPath, "utf8"), sarif };
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+
+    it.each(shapes)("%s: the marked pass with every other tier reads ran, with the note on the row", async (_name, over) => {
+      const { rows } = await delivered(connectedM7([measuredLighthouse, measuredCapacity, recordedAdvisors], true, over));
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.status).toBe("ran");
+      expect(rows[0]?.reason).toBeUndefined();
+      expect(rows[0]?.notes?.join(" ")).toContain(RECORDED_NOTE);
+    });
+
+    it.each(shapes)("%s: the rendered HTML and SARIF carry the Method note and no partial M7 row, whatever the ledger says", async (_name, over) => {
+      const { html, sarif } = await delivered(connectedM7([measuredLighthouse, measuredCapacity, recordedAdvisors], true, over));
+      expect(html).toContain("Method note:");
+      expect(html).toContain(RECORDED_NOTE);
+      expect(html).not.toContain("M7 (partial)");
+      expect(html).not.toContain(NO_REF);
+      expect(html).not.toContain(NOT_INVOKED);
+      expect(sarif).toContain(RECORDED_NOTE);
+      expect(sarif).toContain("harvey/coverage/method-limits");
+    });
+
+    it.each(shapes)("%s: a pass without the marker leaves M7 partial with the existing reason, in the report", async (_name, over, reason) => {
+      const { rows, html } = await delivered(connectedM7([measuredLighthouse, measuredCapacity, unmarkedAdvisors], true, over));
+      expect(rows[0]?.status).toBe("partial");
+      expect(rows[0]?.reason).toContain(reason);
+      expect(html).toContain("M7 (partial)");
+      expect(html).not.toContain(RECORDED_NOTE);
+    });
+
+    it.each(shapes)("%s: a stale marked pass leaves M7 partial with the existing reason, in the report", async (_name, over, reason) => {
+      const { rows, html } = await delivered(connectedM7([measuredLighthouse, measuredCapacity, staleRecorded], true, over));
+      expect(rows[0]?.status).toBe("partial");
+      expect(rows[0]?.reason).toContain(reason);
+      expect(html).toContain("M7 (partial)");
+      expect(html).not.toContain(RECORDED_NOTE);
+    });
+
+    it.each(shapes)("%s: an unmarked advisors pass beside a marked one does not lift the reason", async (_name, over, reason) => {
+      const row = await m7Row(connectedM7([measuredLighthouse, measuredCapacity, recordedAdvisors, unmarkedAdvisors], true, over));
+      expect(row?.status).toBe("partial");
+      expect(row?.reason).toContain(reason);
+    });
+
+    it.each([
+      ["no capacity pass", () => [measuredLighthouse, recordedAdvisors], /Capacity tier not run/],
+      ["no Lighthouse pass", () => [measuredCapacity, recordedAdvisors], /no Supabase project ref|DB advisors were not invoked/],
+      ["a Lighthouse pass that could not run", () => [m7Pass("lighthouse", [lighthouseUnavailableFinding("no chrome")]), measuredCapacity, recordedAdvisors], /Core Web Vitals were NOT measured/],
+    ])("a marked pass with %s: M7 stays partial and names the gap", async (_name, passes, reason) => {
+      for (const [, over] of shapes) {
+        const row = await m7Row(connectedM7(passes(), true, over));
+        expect(row?.status).toBe("partial");
+        expect(row?.reason).toMatch(reason);
+      }
+    });
+
+    // GitLab #3008 (144-R1-1): each tier is decided from content its producer always writes, never from a pass name or a marker field.
+    describe("a pass that holds nothing its producer writes leaves M7 partial", () => {
+      const foreign = { ...lighthouseScopeDisclosureFinding(), id: "M1-01", taxonomy: "M1 — Missing authorization", title: "Another module's finding" };
+      const handEditedAdvisor = { ...advisorFinding, evidence: "Supabase performance advisor: unindexed_foreign_keys." };
+      const marked = (findings: unknown[]) => ({ ...m7Pass("advisors", findings), inputKind: "recorded-advisor-input" });
+      const emptyLighthouse = m7Pass("lighthouse", []);
+      it.each([
+        ["a marked advisors pass with no findings", () => [measuredLighthouse, measuredCapacity, marked([])]],
+        ["a marked advisors pass holding only another module's finding", () => [measuredLighthouse, measuredCapacity, marked([foreign])]],
+        ["a marked advisors pass with an advisor row beside a foreign one", () => [measuredLighthouse, measuredCapacity, marked([advisorFinding, foreign])]],
+        ["a marked advisors pass whose advisor row lacks the recorded-input evidence", () => [measuredLighthouse, measuredCapacity, marked([handEditedAdvisor])]],
+        ["a Lighthouse pass with no findings", () => [emptyLighthouse, measuredCapacity, recordedAdvisors]],
+        ["a Lighthouse pass holding only another module's finding", () => [m7Pass("lighthouse", [foreign]), measuredCapacity, recordedAdvisors]],
+        ["a capacity pass with no findings", () => [measuredLighthouse, m7Pass("capacity", []), recordedAdvisors]],
+        ["a capacity pass holding only another module's finding", () => [measuredLighthouse, m7Pass("capacity", [foreign]), recordedAdvisors]],
+      ])("%s", async (_name, passes) => {
+        for (const [, over] of shapes) {
+          const { rows, html } = await delivered(connectedM7(passes(), true, over));
+          expect(rows[0]?.status).toBe("partial");
+          expect(rows[0]?.reason).toBeTruthy();
+          expect(html).toContain("M7 (partial)");
+          expect(html).not.toContain(RECORDED_NOTE);
+        }
+      });
+
+      it("a Lighthouse pass with no findings is not narrated as measured, and a live-advisors row beside it is partial", async () => {
+        const row = await m7Row(connectedM7([emptyLighthouse, measuredCapacity]));
+        expect(row?.status).toBe("partial");
+        expect(row?.reason).toMatch(/Lighthouse\/CWV tier not run/);
+        expect(row?.reason).toContain("holds no Lighthouse scope row");
+        expect(JSON.stringify(row)).not.toContain("Core Web Vitals WERE measured");
+      });
+    });
+
+    it("a live hosted-project advisors call is unchanged: ran, with no recorded-input note", async () => {
+      const { rows, html, sarif } = await delivered(connectedM7([measuredLighthouse, measuredCapacity]));
+      expect(rows[0]?.status).toBe("ran");
+      expect(JSON.stringify(rows)).not.toContain(RECORDED_NOTE);
+      expect(html).not.toContain(RECORDED_NOTE);
+      expect(sarif).not.toContain(RECORDED_NOTE);
+    });
+
+    it("with two projects the live rows are unchanged and the recorded input adds no note of its own", async () => {
+      const rows = (await runAudit(AUDIT_RUNNERS, connectedM7([measuredLighthouse, measuredCapacity, recordedAdvisors], true, { supabaseRefs: ["proj-main", "proj-rag"], supabaseRef: undefined }))).recorded.filter((r) => r.module === "M7");
+      expect(rows).toHaveLength(2);
+      for (const row of rows) {
+        expect(row.status).toBe("ran");
+        expect(JSON.stringify(row)).not.toContain(RECORDED_NOTE);
+      }
+    });
   });
 
   // GitLab #2989: the gap sentence must reach the rendered deliverable, not only the ledger row.

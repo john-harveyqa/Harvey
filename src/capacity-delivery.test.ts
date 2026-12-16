@@ -1,6 +1,7 @@
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { lighthouseScopeDisclosureFinding } from "./lighthouse.js";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { renderReport } from "../report-template/render.mjs";
@@ -177,7 +178,7 @@ describe("capacity budget verdicts reach the rendered report through the M7 row 
     ]) {
       const auditAt = Date.now();
       const artifactsDir = scratchDir();
-      writePassArtifact(artifactsDir, buildPassArtifact({ module: "M7", target: "/audited", pass: "lighthouse", generatedAt: new Date(auditAt - lighthouseAt).toISOString(), summary: "1 route", findings: [lighthouseFinding] }));
+      writePassArtifact(artifactsDir, buildPassArtifact({ module: "M7", target: "/audited", pass: "lighthouse", generatedAt: new Date(auditAt - lighthouseAt).toISOString(), summary: "1 route", findings: [lighthouseFinding, lighthouseScopeDisclosureFinding()] }));
       const evidence = join(scratchDir(), "evidence");
       cpSync(join(FIXTURES, "accepted-v1"), evidence, { recursive: true });
       const document = JSON.parse(readFileSync(join(evidence, "evidence.json"), "utf8")) as Record<string, unknown>;

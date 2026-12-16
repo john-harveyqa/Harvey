@@ -37,6 +37,14 @@ export const RECORDED_ADVISOR_INPUT = "recorded-advisor-input";
 /** How a finding made from a recorded input begins its evidence: the answer key reads a row's provenance from it. */
 export const RECORDED_ADVISOR_EVIDENCE = "Recorded Supabase performance advisor input (not a response from a hosted project)";
 
+/**
+ * Whether a finding is one `parseAdvisorFindings` wrote from a recorded input: an M7 advisor id and the recorded-input evidence it always
+ * starts with. `record-pass` and the M7 runner both ask this, so the runner never accepts a pass the producer would not have written.
+ */
+export function isRecordedAdvisorFinding(finding: Pick<Finding, "id" | "evidence">): boolean {
+  return /^M7-\d{2,}$/.test(finding.id) && typeof finding.evidence === "string" && finding.evidence.startsWith(RECORDED_ADVISOR_EVIDENCE);
+}
+
 interface LintProfile {
   taxonomy: string;
   impact: string;

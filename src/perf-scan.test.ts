@@ -217,6 +217,10 @@ describe("readRecordedAdvisorReport", () => {
     expect(recordedAdvisorInput(findings), "a bare list is a live producer's").toBeUndefined();
     expect(() => findingsFromRecordPassInput({ ...output, provenance: { kind: RECORDED_ADVISOR_INPUT, statement: " " } })).toThrow("provenance statement");
     expect(() => findingsFromRecordPassInput({ schema: 1, findings })).toThrow();
+    // GitLab #3008 (144-R1-1): record-pass refuses what advisor-input never writes, so the runner never has to accept it.
+    expect(() => findingsFromRecordPassInput({ ...output, findings: [] })).toThrow("at least one finding");
+    expect(() => findingsFromRecordPassInput({ ...output, findings: [{ ...findings[0]!, id: "M1-01" }] })).toThrow("M7 advisor finding");
+    expect(() => findingsFromRecordPassInput({ ...output, findings: [{ ...findings[0]!, evidence: "Supabase performance advisor: x." }] })).toThrow("M7 advisor finding");
     const pass = buildPassArtifact({ module: "M7", target: "/t", pass: "advisors", generatedAt: "2026-12-15T00:00:00.000Z", findings, inputKind: "recorded-advisor-input" });
     expect(passLabel(pass)).toContain("recorded advisor input, not a response from a hosted project");
     expect(ranFromPass(pass, "pnpm detect-static", Date.parse("2026-12-15T01:00:00.000Z")).detail).toContain("[recorded advisor input, not a response from a hosted project]");
