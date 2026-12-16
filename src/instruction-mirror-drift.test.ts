@@ -27,14 +27,6 @@ const CLAUDE_ONLY: ReadonlyArray<readonly [string, string]> = [
     "Claude uses .claude/agents; Codex uses .codex/agents",
   ],
   [
-    "| Score a reviewer profile, tool or model change | `tools/harvey-tsx src/cli/review-replay.ts` (`--dry-run`, `--execute --case <id>`, `--reviewer <name>` for a negative recorded as clean for another reviewer, `--profiles-ref origin/main` for the before score, `--rescore <dir>`); cases in `src/review-replay-cases.json` |",
-    "review-replay is a Claude-side reviewer tool for now; the AGENTS.md mirror is GitLab #1926's (approved for CLAUDE.md 2026-11-16)",
-  ],
-  [
-    "- **Defect and security reviewers** (`.claude/agents/defect-reviewer.md`, `security-reviewer.md`): read-only, each in a context separate from the executor and the acceptance verifier. `tools/harvey-tsx src/cli/review-scope.ts` computes an MR's risk tier and the reviews it takes: Low none of its own, Medium the acceptance verifier, High the defect and security reviews side by side, then the acceptance verifier. Whatever the tier, an MR that closes an issue takes the acceptance verifier. Before merge, `review-scope.ts gate` must exit 0, and a bound `block` verdict still blocks the merge. Before running a review round or merging, read `docs/runbooks/sweep-supervisor-checks.md` (\"Before a merge\") for the commands, the operator's sign-off, verdict binding and the round limit. A reviewer that runs a test file counts as one of the at most two test-running agents this host runs at once.",
-    "the reviewer profiles exist only in .claude/agents so far; their Codex counterparts are GitLab #1926",
-  ],
-  [
     "Model-tier labels `haiku`, `sonnet`, `opus`, and `fable` on issues map natively to the Claude models of those names; no translation is needed. `haiku` = mechanical or small, `sonnet` = standard implementation (the default for unlabeled issues), `opus` = design-heavy or security-sensitive, `fable` = hardest architecture or product-shape reasoning. Claude agent profiles live in `.claude/agents/`; the `.codex/agents/*.toml` files are Codex's.",
     "Claude maps tier labels natively; Codex maps them by responsibility",
   ],
@@ -71,6 +63,10 @@ const AGENTS_ONLY: ReadonlyArray<readonly [string, string]> = [
   [
     "| Sweep open issues | `source-command-issue-sweep` skill and `.codex/agents/`; run their merge-request steps as GitHub PRs (`gh`) and their issue steps on GitLab (`glab`) |",
     "Claude uses .claude/agents; Codex uses .codex/agents",
+  ],
+  [
+    "- **Codex has no defect or security reviewer yet** (`.codex/agents/` holds `acceptance-verifier.toml` and `sweep-executor.toml`; the counterparts are GitLab #1926): a PR from Codex work that `review-scope` sends to those reviews takes the Claude-side reviewers above, under the same tiers and the same `review-scope.ts gate`.",
+    "Codex has no reviewer profiles until GitLab #1926; its PRs take the Claude-side reviewers under the same gate",
   ],
   [
     "Codex custom agents live in `.codex/agents/*.toml`; the `.claude/agents/` profiles are Claude's. Issue tier labels (`haiku`, `sonnet`, `opus`, `fable`) map by responsibility, not by brand name:",
