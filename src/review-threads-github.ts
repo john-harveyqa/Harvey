@@ -108,8 +108,9 @@ function pullRequestOf<K extends string, T>(data: unknown, pr: number): Record<K
 // recall covers only the shapes it knows and this environment's own values (519-S2-1). A credential name
 // followed by `=` or `:` and a value, a credential-named environment read, and a run redactSecrets hides
 // are refused whatever the value, with the rest of the line hidden. Four fix rounds each found a value
-// the next exemption let through (519-S3-1 to 519-S5-1), so there is no exemption: a refused finding is
-// reworded to name the identifier in prose, not in `name = value` form.
+// the next exemption let through (519-S3-1 to 519-S5-1), so the one exemption is a file named with its line
+// (isFileLineReference); any other refused finding is reworded to name the identifier in prose, not in
+// `name = value` form.
 const LOCAL_PATH = "[local path]";
 // Characters that end a path (a character class body). Whitespace goes last: the spawn guard reads a
 // string that opens with an escape and a quote as a piece of a child_process loader.
@@ -147,8 +148,8 @@ const credentialName = (name: string): boolean => {
   return /_(?:KEY|SECRET|TOKEN)$/i.test(n) || environmentCredentialValues({ [n]: "xxxxxxxx" }).length > 0;
 };
 
-// Main's expression, unchanged: a body it refused is refused here for every input, so no change to the expression below can turn
-// a refusal into a send (GitLab #2744: the first rewrite did, three rounds running, each time for another shape of name).
+// Main's expression, unchanged. Apart from a bare file-and-line citation (isFileLineReference), a body it refused is refused here, so no
+// change to the expression below can turn a refusal into a send (GitLab #2744: the first rewrite did, three rounds running, each time for another shape of name).
 const LEGACY_ASSIGNMENT = /(?<![A-Za-z0-9_])(["']?)([A-Za-z_][\w.-]*)\1\s*(?::|=(?![=>]))\s*["'`]?(?:(?:Bearer|Basic|Token|Digest)\s+)?([^\s"'`,;]+)/dgi;
 // The same shape read from the start of a run of name characters only, so it stays linear (GitLab #2744).
 const ASSIGNMENT = /(?<![A-Za-z0-9_.-])(["']?)[.-]*(?:[0-9]\w*[.-]+)*([A-Za-z_][\w.-]*)\1\s*(?::|=(?![=>]))\s*["'`]?(?:(?:Bearer|Basic|Token|Digest)\s+)?([^\s"'`,;]+)/dgi;
@@ -212,11 +213,31 @@ function replacedSpans(text: string, redacted: string): { from: number; to: numb
   return JSON.stringify(left) === JSON.stringify(right) ? left : undefined;
 }
 
+// A file named with its line, `dir/name:400`, `name.ts.txt:400-420` or `name.cs:7:3`: the reference is a place, not a
+// credential-named key with a value, whatever words the file name holds. The file is recognised by shape, with no read of the
+// repository: the name sits after a `/`, or ends in a dot-extension of letters and digits that is not itself a credential name
+// (`.ts`, `.pinned`, `.ts.txt`, but not `.password`). A bare word with no slash and no extension stays a key. The colon must
+// follow the name with no space and a digit after it; the line is one number or two joined by `-` or `:`, each of at most six
+// digits, optionally closed by `)`, `.`, `]` or `}`; and a `=`, `:=` or `:` after the line number (spaces allowed) makes it a
+// name and value again, so only a bare citation is exempt. Residual, sent on purpose: a numeric value of that shape (up to two
+// numbers of six digits) on a file-shaped key is indistinguishable from a line reference.
+const LINE_REFERENCE = /^\d{1,6}(?:[-:]\d{1,6})?[).\]}]*$/;
+const FILE_EXTENSION = /\.([A-Za-z0-9]+)$/;
+function isFileLineReference(text: string, m: RegExpMatchArray): boolean {
+  if (m[1] !== "" || !LINE_REFERENCE.test(m[3]!)) return false;
+  const [keyFrom, keyTo] = m.indices![2]!;
+  if (text[keyTo] !== ":" || !/\d/.test(text[keyTo + 1] ?? "")) return false;
+  if (/^\s*(?::|=)/.test(text.slice(m.indices![3]![1]))) return false;
+  const ext = FILE_EXTENSION.exec(m[2]!)?.[1];
+  return text[keyFrom - 1] === "/" || (ext !== undefined && !credentialName(ext));
+}
+
 function credentialHits(text: string, secrets: readonly string[]): { hits: Hit[]; shown: { from: number; to: number }[] | undefined } {
   const hits: Hit[] = [];
   for (const re of [LEGACY_ASSIGNMENT, ASSIGNMENT]) {
     for (const m of text.matchAll(re)) {
       const [from, to] = m.indices![3]!;
+      if (isFileLineReference(text, m)) continue;
       if (credentialName(m[2]!)) hits.push({ from, to: Math.max(to, lineEnd(text, to)), rule: "credential-named value" });
     }
   }

@@ -761,3 +761,88 @@ describe("createGhApi", () => {
     for (const bad of ["Harvey", "a/b/c", "a/../b c", "-x", ""]) expect(() => parseRepo(bad), bad).toThrow(/owner\/name/);
   });
 });
+
+// GitLab#3029: a source file named with its line is a place, not a credential-named key and value. Every file name here is
+// synthetic; the values are built so this file holds no credential-shaped literal.
+describe("a file reference whose name holds a credential word (GitLab#3029)", () => {
+  const post = (v: unknown): { error?: string; sent?: string } => {
+    const g = fakeGh({ files: ["a.ts"] });
+    try {
+      postFindingsGithub(g.api, REPO, 9, parseVerdict(v), false, NO_SECRETS);
+      return { sent: g.calls.find((c) => c.document === "addThread")!.variables.body as string };
+    } catch (e) {
+      return { error: (e as Error).message };
+    }
+  };
+  const finding = (why: string, instances?: { file: string; line: number }[]): unknown => ({ mr: 9, pass: "defect", findings: [{ id: "9-R1-1", class: "c", severity: "important", why, ...(instances ? { instances } : {}) }] });
+  const refused = (error?: string): boolean => /credential-named value/.test(error ?? "");
+
+  it.each([
+    "the suite counts one probe too few (auth-attack.ts:400)",
+    "the suite counts one probe too few, see auth-attack.ts:400 and auth-attack.ts:627.",
+    "the identity probe reads it at src/pentest/token-identity-probe.ts:300-310",
+    "the secret loader src/pentest/secret-loader.py:12:4 builds it",
+    "the password helper at password-helper.tsx:7, then more text",
+    "the fixture src/detectors/__fixtures__/positive/lib/auth.ts.txt:12 holds it",
+    "the pinned copy src/__fixtures__/secret-redact-main-abc/secret-redact.ts.pinned:88 holds it",
+    "the client file Services/TokenService.cs:41-52 builds it",
+    "the client file ios/Auth/PasswordStore.swift:9 builds it",
+    "the extensionless script src/tools/secret-rotate:30 runs it",
+    "the first (auth-attack.ts:400) and the second (secrets/token-probe.ts.txt:12:3).",
+  ])("sends a file and line in prose: %s", (why) => {
+    const r = post(finding(why));
+    expect(r.error).toBeUndefined();
+    expect(r.sent).toContain(why.slice(0, 30));
+  });
+
+  it("sends a structured instance whose file name holds a credential word", () => {
+    const r = post(finding("w", [{ file: "src/pentest/token-identity-probe.ts", line: 300 }, { file: "src/pentest/auth-attack.ts", line: 400 }]));
+    expect(r.error).toBeUndefined();
+    expect(r.sent).toContain("Instances: src/pentest/token-identity-probe.ts:300, src/pentest/auth-attack.ts:400");
+  });
+
+  it.each([
+    ["a *.ts.txt fixture", "src/detectors/__fixtures__/positive/lib/auth.ts.txt"],
+    ["a *.pinned copy", "src/__fixtures__/secret-redact-main-abc/secret-redact.ts.pinned"],
+    ["a client extension", "Services/TokenService.cs"],
+    ["an extensionless path under a directory", "src/tools/secret-rotate"],
+  ])("sends %s as the second structured instance", (_name, file) => {
+    const r = post(finding("w", [{ file: "src/a.ts", line: 1 }, { file, line: 12 }]));
+    expect(r.error).toBeUndefined();
+    expect(r.sent).toContain(`${file}:12`);
+  });
+
+  it.each([
+    [{ file: "src/a.ts", line: "12" }],
+    [{ file: "src/a.ts", line: 0 }],
+    [{ file: "src/a.ts", line: 1.5 }],
+    [{ file: "src/a.ts" }],
+    [{ file: 7, line: 3 }],
+  ])("rejects an instance that is not a file and a positive integer line: %j", (instance) => {
+    expect(() => parseVerdict(finding("w", [instance as { file: string; line: number }]))).toThrow(/positive integer line/);
+  });
+
+  it.each([
+    ["a name with no extension", "the auth-attack:400 line"],
+    ["an equals sign", "token-probe.ts=400 is set"],
+    ["a space after the colon", "api-key.ts: 400 is set"],
+    ["a non-numeric value", "password.ts:" + "hunter" + "xx9 is set"],
+    ["a number with a letter after it", "secret-probe.ts:400x"],
+    ["a quoted key", '"secret-probe.ts":400'],
+    ["a seven-digit value", "secret-probe.ts:1234567"],
+    ["an equals sign after the line", "auth-attack.ts:400 = " + "hunter" + "xx9"],
+    ["an equals sign after the line, with no space", "auth-attack.ts:400=" + "hunter" + "xx9"],
+    ["a colon-equals after the line", "auth-attack.ts:400 := " + "hunter" + "xx9"],
+    ["a colon after the line", "auth-attack.ts:400: " + "hunter" + "xx9"],
+    ["a colon after the line, with a space before it", "auth-attack.ts:400 : " + "hunter" + "xx9"],
+    ["a credential word as the extension", "db.password:5432 is set"],
+    ["a bare credential word with no slash", "password:400 is set"],
+    ["a bare credential name", "token: 400"],
+    ["a credential name after a reference", "auth-attack.ts:400 and password=" + "hunter" + "xx9"],
+    ["a credential name on the same line after a reference", "see auth-attack.ts:400 then api_key: " + "hunter" + "xx9"],
+  ])("still refuses %s", (_name, why) => {
+    const r = post(finding(why));
+    expect(r.sent).toBeUndefined();
+    expect(refused(r.error) || /credential/.test(r.error ?? "")).toBe(true);
+  });
+});

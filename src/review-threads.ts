@@ -45,6 +45,7 @@ export function parseVerdict(raw: unknown): ReviewFinding[] {
       if (f.severity === "pre-existing") continue; // reported so it gets an issue; never blocks this MR
       if (typeof f.id !== "string" || !/^\d+-[RS]\d+-\d+$/.test(f.id)) throw new Error(`finding without a stable id: ${JSON.stringify(f).slice(0, 120)}`);
       const located = Array.isArray(f.instances) ? (f.instances as { file: string; line: number }[]) : [];
+      for (const i of located) if (!Number.isSafeInteger(i?.line) || i.line < 1 || typeof i.file !== "string") throw new Error(`finding ${f.id} has an instance without a string file and a positive integer line: ${JSON.stringify(i).slice(0, 120)}`);
       const instances = located.map((i) => `${i.file}:${i.line}`).join(", ");
       const body = [`**${str(f.class)}**`, "", str(f.why), instances ? `\nInstances: ${instances}` : "", f.fix ? `\nFix: ${str(f.fix)}` : "", f.confirmation ? `\nConfirmation: ${str(f.confirmation)}` : ""].join("\n").trim();
       out.push({ id: f.id, source: `${pass}-reviewer`, title: str(f.class), body, files: located.map((i) => i.file).filter((x): x is string => typeof x === "string"), severity: str(f.severity) });
