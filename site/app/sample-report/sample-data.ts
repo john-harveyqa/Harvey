@@ -138,7 +138,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Server Action `archiveProject` mutates rows scoped by a client-supplied `id` with no auth check",
         "severity": "High",
         "location": "app/actions.ts:17",
-        "evidence": "`archiveProject` runs on the service-role client (RLS bypassed) and decides which row it writes with `.eq(\"id\", …)` on a value from its own arguments, with no auth/session call in its body and none in any helper it calls that this pass could resolve to a declaration in the scanned tree. No check on the caller's right to that row was found in what it could read. Wording adjusted for this sample.",
+        "evidence": "`archiveProject` runs on the service-role client (RLS bypassed) and decides which row it writes with `.eq(\"id\", …)` on a value from its own arguments, with no auth/session call in its body and none in any helper it calls that this pass could resolve to a declaration in the scanned tree. No check on the caller's right to that row was found in what it could read. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today. Wording adjusted for this sample.",
         "impact": "The action never checks the caller's right to the row: a caller that supplied another user's or tenant's id would mutate that tenant's data, and schema validation would not close this, because a well-formed id from the wrong tenant still passes. No page or form of this app imports or calls the action, so this is what the code does if it is called, not a path a visitor can take in this app today.",
         "fix": "Authenticate the caller in the action body and derive the owner id from that session, or explicitly compare the supplied id against the session's before mutating.",
         "review": "Scanner output, not independently reviewed"
@@ -168,7 +168,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Server Action archiveProject has no auth or tenant check (IDOR)",
         "severity": "High",
         "location": "app/actions.ts:17",
-        "evidence": "archiveProject(id) is a Server Action that updates projects with the service-role client using the caller-supplied id. There is no session check or tenant scoping. No page or form of this app imports or calls it. Wording adjusted for this sample.",
+        "evidence": "archiveProject(id) is a Server Action that updates projects with the service-role client using the caller-supplied id. There is no session check or tenant scoping. No page or form of this app imports or calls it. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today. Wording adjusted for this sample.",
         "impact": "If the action were called, any caller could archive any tenant's project given its id. No page of this app calls it, so this is what the code does, not a path a visitor can take in this app today.",
         "fix": "Verify the session, scope by tenant_id, and validate id.",
         "review": "Scanner output, not independently reviewed"
@@ -238,7 +238,7 @@ export const sampleModules: SampleModule[] = [
         "title": "NODE_ENV forced to development",
         "severity": "Low",
         "location": "lib/env.js:4",
-        "evidence": "lib/env.js:4 assigns process.env.NODE_ENV = 'development' unconditionally at import. If imported on the server path, dev-mode behavior such as verbose errors is enabled in production; no importer was found.",
+        "evidence": "lib/env.js:4 assigns process.env.NODE_ENV = 'development' unconditionally at import. If imported on the server path, dev-mode behavior such as verbose errors is enabled in production; no importer was found. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Possible verbose error output and weaker production behavior.",
         "fix": "Remove the assignment and let the deploy environment set NODE_ENV.",
         "review": "Scanner output, not independently reviewed"
@@ -258,7 +258,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Dashboard cache key omits tenant id",
         "severity": "Low",
         "location": "lib/cache.ts:10",
-        "evidence": "The Map in lib/redis.ts is a plain cache and is fine on its own, but its consumer getDashboard(tenantId, boardId) in lib/cache.ts:10 and :13 keys on dashboard:${boardId} only, so the first tenant to fill an entry serves it to any other tenant asking for the same board id. No caller of getDashboard was found, and exploiting it requires knowing a board id.",
+        "evidence": "The Map in lib/redis.ts is a plain cache and is fine on its own, but its consumer getDashboard(tenantId, boardId) in lib/cache.ts:10 and :13 keys on dashboard:${boardId} only, so the first tenant to fill an entry serves it to any other tenant asking for the same board id. No caller of getDashboard was found, and exploiting it requires knowing a board id. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "A tenant can read another tenant's cached dashboard data.",
         "fix": "Include tenantId in the cache key.",
         "review": "Scanner output, not independently reviewed"
@@ -268,7 +268,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Dashboard cache key omits tenant id",
         "severity": "High",
         "location": "lib/cache.ts:10",
-        "evidence": "getDashboard reads and writes cache key `dashboard:${boardId}` (lines 10 and 13) without tenantId, although loadDashboard is tenant-scoped. No callers were found, but any use would serve tenant A's cached payload to tenant B for the same boardId.",
+        "evidence": "getDashboard reads and writes cache key `dashboard:${boardId}` (lines 10 and 13) without tenantId, although loadDashboard is tenant-scoped. No callers were found, but any use would serve tenant A's cached payload to tenant B for the same boardId. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Cross-tenant disclosure of dashboard data.",
         "fix": "Include tenantId in the cache key and verify board ownership.",
         "review": "Scanner output, not independently reviewed"
@@ -278,7 +278,7 @@ export const sampleModules: SampleModule[] = [
         "title": "AES-GCM decrypt never calls final(); auth tag not verified",
         "severity": "High",
         "location": "lib/aead-nofinal.js:11",
-        "evidence": "decrypt sets the auth tag at line 10 but returns decipher.update() output at line 11 without decipher.final(), which is where Node verifies the GCM tag. Tampered ciphertext is accepted.",
+        "evidence": "decrypt sets the auth tag at line 10 but returns decipher.update() output at line 11 without decipher.final(), which is where Node verifies the GCM tag. Tampered ciphertext is accepted. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Attacker can modify ciphertext (bit-flip) and have it decrypt without error.",
         "fix": "Return update + final so the tag is verified.",
         "review": "Scanner output, not independently reviewed"
@@ -328,7 +328,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Send-then-stamp loop with no claim; double email on retry/overlap",
         "severity": "Low",
         "location": "lib/reminders/fire-reminders.ts:10",
-        "evidence": "fireTaskReminders selects all rows with sent_at null (line 7), sends (line 9), and only then stamps sent_at (line 10) with the update error ignored, so overlapping or retried runs re-send. The service-role read is not reached by untrusted input and no caller was found, so this is a reliability/duplicate-send defect, not a tenant-escape.",
+        "evidence": "fireTaskReminders selects all rows with sent_at null (line 7), sends (line 9), and only then stamps sent_at (line 10) with the update error ignored, so overlapping or retried runs re-send. The service-role read is not reached by untrusted input and no caller was found, so this is a reliability/duplicate-send defect, not a tenant-escape. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Recipients get duplicate reminder emails when runs overlap or crash after sending.",
         "fix": "Claim rows first with update ... where sent_at is null returning id, then send only claimed rows.",
         "review": "Scanner output, not independently reviewed"
@@ -338,7 +338,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Charge failures swallowed; no idempotency key",
         "severity": "Low",
         "location": "lib/billing/collect.ts:10",
-        "evidence": "collectPayment catches every chargeCard error at lines 10-11 and only logs, so callers see success on a failed charge; the fetch at line 3 sends no idempotency key so retries may double charge.",
+        "evidence": "collectPayment catches every chargeCard error at lines 10-11 and only logs, so callers see success on a failed charge; the fetch at line 3 sends no idempotency key so retries may double charge. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Unpaid invoices treated as paid and possible duplicate charges.",
         "fix": "Rethrow failures and send an Idempotency-Key header.",
         "review": "Scanner output, not independently reviewed"
@@ -348,7 +348,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Rate limiter fails open on backing-store error",
         "severity": "Low",
         "location": "lib/rate-limit-store.ts:9",
-        "evidence": "The scanner cited lib/rate-limit.ts, but checkRateLimit lives in lib/rate-limit-store.ts: the catch at line 9 returns true, and redis is only declared (line 1), so incr throws and every request is allowed. No caller of checkRateLimit was found, so it is not currently gating anything.",
+        "evidence": "The scanner cited lib/rate-limit.ts, but checkRateLimit lives in lib/rate-limit-store.ts: the catch at line 9 returns true, and redis is only declared (line 1), so incr throws and every request is allowed. No caller of checkRateLimit was found, so it is not currently gating anything. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Any endpoint adopting this limiter is never throttled.",
         "fix": "Initialize the client, fail closed, and use atomic INCR+EXPIRE.",
         "review": "Scanner output, not independently reviewed"
@@ -368,7 +368,7 @@ export const sampleModules: SampleModule[] = [
         "title": "JWT signing secret falls back to hardcoded default; sessions never expire",
         "severity": "High",
         "location": "lib/security/tokens.ts:5",
-        "evidence": "Line 5 sets JWT_SECRET = process.env.JWT_SECRET || 'tideboard-dev-secret', a committed credential, and signSession (line 9) signs without expiresIn. If the env var is missing anywhere, anyone who reads the repo can forge session tokens.",
+        "evidence": "Line 5 sets JWT_SECRET = process.env.JWT_SECRET || 'tideboard-dev-secret', a committed credential, and signSession (line 9) signs without expiresIn. If the env var is missing anywhere, anyone who reads the repo can forge session tokens. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Session forgery with the known default secret and tokens that never lapse.",
         "fix": "Throw at startup when JWT_SECRET is unset and add expiresIn when signing.",
         "review": "Scanner output, not independently reviewed"
@@ -378,7 +378,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Password reset link built from attacker-controlled Host header",
         "severity": "Medium",
         "location": "lib/reset-link.ts:5",
-        "evidence": "buildResetLink reads headers().get('host') and interpolates it into https://${host}/reset?token=... (lines 5-6) with no allowlist or configured base URL. No caller was found, so reachability depends on a reset-request route adopting it; the pattern is the classic reset-poisoning sink.",
+        "evidence": "buildResetLink reads headers().get('host') and interpolates it into https://${host}/reset?token=... (lines 5-6) with no allowlist or configured base URL. No caller was found, so reachability depends on a reset-request route adopting it; the pattern is the classic reset-poisoning sink. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Victim receives a reset email whose link points to an attacker host, leaking the token and enabling account takeover.",
         "fix": "Build the link from a fixed configured base URL, not the Host header.",
         "review": "Scanner output, not independently reviewed"
@@ -438,7 +438,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Signed URL minted with 1-year expiry; path unvalidated",
         "severity": "Low",
         "location": "lib/signed-url-ttl.js:11",
-        "evidence": "getReportUrl(path) at line 11 always mints a createSignedUrl with 31536000 s TTL and does no tenant-prefix check on path; it also dereferences data without a null check. No caller was found, so the path-from-request scenario is unproven, but the one-year TTL is inherent to every URL it mints.",
+        "evidence": "getReportUrl(path) at line 11 always mints a createSignedUrl with 31536000 s TTL and does no tenant-prefix check on path; it also dereferences data without a null check. No caller was found, so the path-from-request scenario is unproven, but the one-year TTL is inherent to every URL it mints. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "A leaked link grants read of a report for a year.",
         "fix": "Use a TTL of minutes and verify the path belongs to the caller's tenant.",
         "review": "Scanner output, not independently reviewed"
@@ -448,7 +448,7 @@ export const sampleModules: SampleModule[] = [
         "title": "WebSocket over plaintext ws://",
         "severity": "Low",
         "location": "lib/ws-client.js:6",
-        "evidence": "connectLiveFeed hardcodes new WebSocket(\"ws://feed.internal.example.com/stream\") at line 6, so traffic is unencrypted. It is a literal in code rather than operator config, though no caller was found.",
+        "evidence": "connectLiveFeed hardcodes new WebSocket(\"ws://feed.internal.example.com/stream\") at line 6, so traffic is unencrypted. It is a literal in code rather than operator config, though no caller was found. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "On-path attacker can read or tamper with the feed and any tokens sent.",
         "fix": "Use wss://.",
         "review": "Scanner output, not independently reviewed"
@@ -458,7 +458,7 @@ export const sampleModules: SampleModule[] = [
         "title": "javascript.browser.security.open-redirect.js-open-redirect: The application accepts potentially user-controlled input `$PROP` which can control the location of the current window context.",
         "severity": "Medium",
         "location": "components/LocationNav.jsx:10",
-        "evidence": "The application accepts potentially user-controlled input `$PROP` which can control the location of the current window context. This can lead two types of vulnerabilities open-redirection and Cross-Site-Scripting (XSS) with JavaScript URIs. It is recommended to validate user-controllable input before allowing it to control the redirection.",
+        "evidence": "The application accepts potentially user-controlled input `$PROP` which can control the location of the current window context. This can lead two types of vulnerabilities open-redirection and Cross-Site-Scripting (XSS) with JavaScript URIs. It is recommended to validate user-controllable input before allowing it to control the redirection. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "The application accepts potentially user-controlled input `$PROP` which can control the location of the current window context. This can lead two types of vulnerabilities open-redirection and Cross-Site-Scripting (XSS) with JavaScript URIs. It is recommended to validate user-controllable input before allowing it to control the redirection.",
         "fix": "Review the matched code path against the rule's remediation guidance: https://cheatsheetseries.owasp.org/cheatsheets/Unvalidated_Redirects_and_Forwards_Cheat_Sheet.html, https://semgrep.dev/r/javascript.browser.security.open-redirect.js-open-redirect.",
         "review": "Scanner output, not independently reviewed"
@@ -468,7 +468,7 @@ export const sampleModules: SampleModule[] = [
         "title": "javascript.browser.security.wildcard-postmessage-configuration.wildcard-postmessage-configuration: The target origin of the window.postMessage() API is set to \"*\".",
         "severity": "Medium",
         "location": "components/PostMessageWild.jsx:6",
-        "evidence": "The target origin of the window.postMessage() API is set to \"*\". This could allow for information disclosure due to the possibility of any origin allowed to receive the message.",
+        "evidence": "The target origin of the window.postMessage() API is set to \"*\". This could allow for information disclosure due to the possibility of any origin allowed to receive the message. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "The target origin of the window.postMessage() API is set to \"*\". This could allow for information disclosure due to the possibility of any origin allowed to receive the message.",
         "fix": "Review the matched code path against the rule's remediation guidance: https://owasp.org/Top10/A08_2021-Software_and_Data_Integrity_Failures, https://semgrep.dev/r/javascript.browser.security.wildcard-postmessage-configuration.wildcard-postmessage-configuration.",
         "review": "Scanner output, not independently reviewed"
@@ -528,7 +528,7 @@ export const sampleModules: SampleModule[] = [
         "title": "javascript.lang.security.detect-pseudorandombytes.detect-pseudoRandomBytes: Detected usage of crypto.pseudoRandomBytes, which does not produce secure random numbers.",
         "severity": "Medium",
         "location": "lib/pseudorandom.js:8",
-        "evidence": "Detected usage of crypto.pseudoRandomBytes, which does not produce secure random numbers.",
+        "evidence": "Detected usage of crypto.pseudoRandomBytes, which does not produce secure random numbers. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Detected usage of crypto.pseudoRandomBytes, which does not produce secure random numbers.",
         "fix": "Review the matched code path against the rule's remediation guidance: https://owasp.org/Top10/A02_2021-Cryptographic_Failures, https://semgrep.dev/r/javascript.lang.security.detect-pseudorandombytes.detect-pseudoRandomBytes.",
         "review": "Scanner output, not independently reviewed"
@@ -538,7 +538,7 @@ export const sampleModules: SampleModule[] = [
         "title": "javascript.node-crypto.security.aead-no-final.aead-no-final: The 'final' call of a Decipher object checks the authentication tag in a mode for authenticated encryption.",
         "severity": "High",
         "location": "lib/aead-nofinal.js:9",
-        "evidence": "The 'final' call of a Decipher object checks the authentication tag in a mode for authenticated encryption. Failing to call 'final' will invalidate all integrity guarantees of the released ciphertext.",
+        "evidence": "The 'final' call of a Decipher object checks the authentication tag in a mode for authenticated encryption. Failing to call 'final' will invalidate all integrity guarantees of the released ciphertext. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "The 'final' call of a Decipher object checks the authentication tag in a mode for authenticated encryption. Failing to call 'final' will invalidate all integrity guarantees of the released ciphertext.",
         "fix": "Review the matched code path against the rule's remediation guidance: https://nodejs.org/api/crypto.html#deciphersetauthtagbuffer-encoding, https://owasp.org/Top10/A02_2021-Cryptographic_Failures/, https://semgrep.dev/r/javascript.node-crypto.security.aead-no-final.aead-no-final.",
         "review": "Scanner output, not independently reviewed"
@@ -548,7 +548,7 @@ export const sampleModules: SampleModule[] = [
         "title": "javascript.node-crypto.security.create-de-cipher-no-iv.create-de-cipher-no-iv: The deprecated functions 'createCipher' and 'createDecipher' generate the same initialization vector every time.",
         "severity": "High",
         "location": "lib/cipher-noiv.js:9",
-        "evidence": "The deprecated functions 'createCipher' and 'createDecipher' generate the same initialization vector every time. For counter modes such as CTR, GCM, or CCM this leads to break of both confidentiality and integrity, if the key is used more than once. Other modes are still affected in their strength, though they're not completely broken. Use 'createCipheriv' or 'createDecipheriv' instead.",
+        "evidence": "The deprecated functions 'createCipher' and 'createDecipher' generate the same initialization vector every time. For counter modes such as CTR, GCM, or CCM this leads to break of both confidentiality and integrity, if the key is used more than once. Other modes are still affected in their strength, though they're not completely broken. Use 'createCipheriv' or 'createDecipheriv' instead. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "The deprecated functions 'createCipher' and 'createDecipher' generate the same initialization vector every time. For counter modes such as CTR, GCM, or CCM this leads to break of both confidentiality and integrity, if the key is used more than once. Other modes are still affected in their strength, though they're not completely broken. Use 'createCipheriv' or 'createDecipheriv' instead.",
         "fix": "Review the matched code path against the rule's remediation guidance: https://nodejs.org/api/crypto.html#cryptocreatecipheralgorithm-password-options, https://nodejs.org/api/crypto.html#cryptocreatedecipheralgorithm-password-options, https://semgrep.dev/r/javascript.node-crypto.security.create-de-cipher-no-iv.create-de-cipher-no-iv.",
         "review": "Scanner output, not independently reviewed"
@@ -558,7 +558,7 @@ export const sampleModules: SampleModule[] = [
         "title": "javascript.node-crypto.security.gcm-no-tag-length.gcm-no-tag-length: The call to 'createDecipheriv' with the Galois Counter Mode (GCM) mode of operation is missing an expected authentication tag length.",
         "severity": "High",
         "location": "lib/gcm-notag.js:8",
-        "evidence": "The call to 'createDecipheriv' with the Galois Counter Mode (GCM) mode of operation is missing an expected authentication tag length. If the expected authentication tag length is not specified or otherwise checked, the application might be tricked into verifying a shorter-than-expected authentication tag. This can be abused by an attacker to spoof ciphertexts or recover the implicit authentication key of GCM, allowing arbitrary forgeries.",
+        "evidence": "The call to 'createDecipheriv' with the Galois Counter Mode (GCM) mode of operation is missing an expected authentication tag length. If the expected authentication tag length is not specified or otherwise checked, the application might be tricked into verifying a shorter-than-expected authentication tag. This can be abused by an attacker to spoof ciphertexts or recover the implicit authentication key of GCM, allowing arbitrary forgeries. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "The call to 'createDecipheriv' with the Galois Counter Mode (GCM) mode of operation is missing an expected authentication tag length. If the expected authentication tag length is not specified or otherwise checked, the application might be tricked into verifying a shorter-than-expected authentication tag. This can be abused by an attacker to spoof ciphertexts or recover the implicit authentication key of GCM, allowing arbitrary forgeries.",
         "fix": "Review the matched code path against the rule's remediation guidance: https://www.securesystems.de/blog/forging_ciphertexts_under_Galois_Counter_Mode_for_the_Node_js_crypto_module/, https://nodejs.org/api/crypto.html#cryptocreatedecipherivalgorithm-key-iv-options, https://owasp.org/Top10/A02_2021-Cryptographic_Failures/, https://semgrep.dev/r/javascript.node-crypto.security.gcm-no-tag-length.gcm-no-tag-length.",
         "review": "Scanner output, not independently reviewed"
@@ -608,7 +608,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Stripe PaymentIntent created without an idempotency key in a retryable context",
         "severity": "Medium",
         "location": "inngest/functions/charge-booking.ts:6",
-        "evidence": "stripe.paymentIntents.create at line 6 passes no idempotencyKey, so a retry after an accepted call creates a second charge. notifyPartner (lines 10-14) posts to Resend without an Idempotency-Key and without credentials. No wiring to an Inngest retry is visible in the repo, so retry behaviour is assumed.",
+        "evidence": "stripe.paymentIntents.create at line 6 passes no idempotencyKey, so a retry after an accepted call creates a second charge. notifyPartner (lines 10-14) posts to Resend without an Idempotency-Key and without credentials. No wiring to an Inngest retry is visible in the repo, so retry behaviour is assumed. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Duplicate charges and duplicate notifications on retries.",
         "fix": "Pass an idempotencyKey derived from bookingId and operation, and add an Idempotency-Key and credentials to the Resend call.",
         "review": "Scanner output, not independently reviewed"
@@ -688,7 +688,7 @@ export const sampleModules: SampleModule[] = [
         "title": "problem-based-packs.insecure-transport.js-node.bypass-tls-verification.bypass-tls-verification: Checks for setting the environment variable NODE_TLS_REJECT_UNAUTHORIZED to 0, which disables TLS verification.",
         "severity": "Medium",
         "location": "lib/security/network.ts:5",
-        "evidence": "Checks for setting the environment variable NODE_TLS_REJECT_UNAUTHORIZED to 0, which disables TLS verification. This should only be used for debugging purposes. Setting the option rejectUnauthorized to false bypasses verification against the list of trusted CAs, which also leads to insecure transport. These options lead to vulnerability to MTM attacks, and should not be used.",
+        "evidence": "Checks for setting the environment variable NODE_TLS_REJECT_UNAUTHORIZED to 0, which disables TLS verification. This should only be used for debugging purposes. Setting the option rejectUnauthorized to false bypasses verification against the list of trusted CAs, which also leads to insecure transport. These options lead to vulnerability to MTM attacks, and should not be used. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Checks for setting the environment variable NODE_TLS_REJECT_UNAUTHORIZED to 0, which disables TLS verification. This should only be used for debugging purposes. Setting the option rejectUnauthorized to false bypasses verification against the list of trusted CAs, which also leads to insecure transport. These options lead to vulnerability to MTM attacks, and should not be used.",
         "fix": "Review the matched code path against the rule's remediation guidance: https://nodejs.org/api/https.html#https_https_request_options_callback, https://stackoverflow.com/questions/20433287/node-js-request-cert-has-expired#answer-29397100, https://semgrep.dev/r/problem-based-packs.insecure-transport.js-node.bypass-tls-verification.bypass-tls-verification.",
         "review": "Scanner output, not independently reviewed"
@@ -708,7 +708,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Budget read once before loop and never rechecked or decremented",
         "severity": "Low",
         "location": "lib/billing/monthly-batches.ts:9",
-        "evidence": "remaining_cents is read once at line 9 and the loop (lines 11-14) checks the same stale snapshot while runBatch never reserves or decrements budget, so the limit never stops a run and concurrent invocations all pass. No caller was found and exposure is internal.",
+        "evidence": "remaining_cents is read once at line 9 and the loop (lines 11-14) checks the same stale snapshot while runBatch never reserves or decrements budget, so the limit never stops a run and concurrent invocations all pass. No caller was found and exposure is internal. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Tenant budget cap can be exceeded.",
         "fix": "Atomically reserve budget in the database per batch.",
         "review": "Scanner output, not independently reviewed"
@@ -738,7 +738,7 @@ export const sampleModules: SampleModule[] = [
         "title": "ReDoS regex ^(a+)+$ on user input",
         "severity": "Low",
         "location": "lib/parse.js:4",
-        "evidence": "SUFFIX = ^(a+)+$ (line 4) is a genuinely exponential nested quantifier and looksLikeSuffix (line 6) tests arbitrary strings with it. No caller was found, so whether untrusted input reaches it is unproven.",
+        "evidence": "SUFFIX = ^(a+)+$ (line 4) is a genuinely exponential nested quantifier and looksLikeSuffix (line 6) tests arbitrary strings with it. No caller was found, so whether untrusted input reaches it is unproven. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "A ~30-char crafted input would block the event loop.",
         "fix": "Rewrite as ^a+$ and bound input length.",
         "review": "Scanner output, not independently reviewed"
@@ -778,7 +778,7 @@ export const sampleModules: SampleModule[] = [
         "title": "API key in URL query; city unencoded",
         "severity": "Low",
         "location": "lib/weather.js:5",
-        "evidence": "getForecast (line 4-6) puts api_key in the query string and interpolates city without encodeURIComponent, allowing parameter injection (city='x&api_key=...'); the safe variant getForecastSafe exists at line 10. No caller was found; the key is a parameter, not hardcoded.",
+        "evidence": "getForecast (line 4-6) puts api_key in the query string and interpolates city without encodeURIComponent, allowing parameter injection (city='x&api_key=...'); the safe variant getForecastSafe exists at line 10. No caller was found; the key is a parameter, not hardcoded. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Key leaks into logs/proxies and a caller-supplied city can inject query params.",
         "fix": "Send the key in an Authorization header and encode city.",
         "review": "Scanner output, not independently reviewed"
@@ -808,7 +808,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Plaintext password logged",
         "severity": "High",
         "location": "lib/audit-login.js:4",
-        "evidence": "auditLogin writes { email, password } to console.log at line 4 with no redaction. Every call persists the plaintext password in logs.",
+        "evidence": "auditLogin writes { email, password } to console.log at line 4 with no redaction. Every call persists the plaintext password in logs. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Anyone with log access obtains user passwords.",
         "fix": "Remove the password from the log entry.",
         "review": "Scanner output, not independently reviewed"
@@ -858,7 +858,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Query-controlled iframe src and form action accept any http(s) origin",
         "severity": "Medium",
         "location": "components/profile/WidgetFrame.tsx:20",
-        "evidence": "WidgetFrame and ReportForm read the widget and submitTo entries of the page's query string, and schemeOk only checks http and https, so any origin passes. The form would post the user's notes to that URL and the iframe would embed that page. No page of this app mounts either component. Wording adjusted for this sample.",
+        "evidence": "WidgetFrame and ReportForm read the widget and submitTo entries of the page's query string, and schemeOk only checks http and https, so any origin passes. The form would post the user's notes to that URL and the iframe would embed that page. No page of this app mounts either component. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today. Wording adjusted for this sample.",
         "impact": "Were a page to mount them, a link carrying those parameters would make the form post its notes to, and the iframe embed, an origin the link's author chooses: phishing inside the trusted page and exfiltration of form data. No page of this app mounts them, so no link reaches them today.",
         "fix": "Restrict iframe src and form action to an origin allowlist and ignore query-supplied values otherwise.",
         "review": "Scanner output, not independently reviewed"
@@ -868,7 +868,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Third-party CDN script without SRI",
         "severity": "Low",
         "location": "components/CdnScript.jsx:6",
-        "evidence": "Analytics renders a script tag with an external https src (line 6) and no integrity/crossOrigin attributes. Exploitation needs compromise of the third-party CDN, and the host is a placeholder-style domain.",
+        "evidence": "Analytics renders a script tag with an external https src (line 6) and no integrity/crossOrigin attributes. Exploitation needs compromise of the third-party CDN, and the host is a placeholder-style domain. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "A compromised CDN could run arbitrary script in the app origin.",
         "fix": "Add integrity and crossOrigin attributes or self-host the script.",
         "review": "Scanner output, not independently reviewed"
@@ -888,7 +888,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Certificate validation disabled; DB pooler credentials hardcoded with TLS off",
         "severity": "Medium",
         "location": "lib/security/network.ts:5",
-        "evidence": "Line 5 builds an https.Agent with rejectUnauthorized:false, and lines 8-11 create a Pool with a hardcoded postgres://appuser:pw@...pooler.supabase.com connection string and ssl:false. The committed connection string is a presence-based credential finding (the password 'pw' looks weak/placeholder, so liveness is unconfirmed), and no importer of either export was found.",
+        "evidence": "Line 5 builds an https.Agent with rejectUnauthorized:false, and lines 8-11 create a Pool with a hardcoded postgres://appuser:pw@...pooler.supabase.com connection string and ssl:false. The committed connection string is a presence-based credential finding (the password 'pw' looks weak/placeholder, so liveness is unconfirmed), and no importer of either export was found. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "On-path attacker can intercept or alter DB and outbound traffic, and repo readers obtain DB credentials.",
         "fix": "Enable certificate verification and TLS, and move credentials to env.",
         "review": "Scanner output, not independently reviewed"
@@ -958,7 +958,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Webhook processing: unchecked receipt insert, no ordering guard, unscoped invoice update",
         "severity": "Medium",
         "location": "lib/billing/webhook-events.ts:14",
-        "evidence": "processProviderEvent inserts the receipt at line 14 without checking the error (event_id is the primary key), then applyInvoiceEvent runs regardless, so duplicate deliveries are re-applied. Line 19 updates invoices by id=customerRef with no tenant filter via service role, and applySubscriptionEvent line 34 has no timestamp ordering.",
+        "evidence": "processProviderEvent inserts the receipt at line 14 without checking the error (event_id is the primary key), then applyInvoiceEvent runs regardless, so duplicate deliveries are re-applied. Line 19 updates invoices by id=customerRef with no tenant filter via service role, and applySubscriptionEvent line 34 has no timestamp ordering. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Replayed or stale signed events can overwrite newer invoice/subscription state.",
         "fix": "Claim the event_id first, abort on duplicate-key error, compare event timestamps and scope updates by tenant.",
         "review": "Scanner output, not independently reviewed"
@@ -1028,7 +1028,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-aead-decipher-no-final: An AEAD decipher returns decipher.update() directly without calling decipher.final() — .final() is what verifies the authentication tag, so a forged/tampered ciphertext is accepted.",
         "severity": "High",
         "location": "lib/aead-nofinal.js:9",
-        "evidence": "An AEAD decipher returns decipher.update() directly without calling decipher.final() — .final() is what verifies the authentication tag, so a forged/tampered ciphertext is accepted. Always call .final() and let it throw on a bad tag. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it matches the shape where update() is returned directly. A .final() call reached on another path — in a wrapper, a later branch, or a helper this function delegates to — is outside what the rule follows, so confirm no .final() runs on another path before treating this as unmitigated.\n",
+        "evidence": "An AEAD decipher returns decipher.update() directly without calling decipher.final() — .final() is what verifies the authentication tag, so a forged/tampered ciphertext is accepted. Always call .final() and let it throw on a bad tag. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it matches the shape where update() is returned directly. A .final() call reached on another path — in a wrapper, a later branch, or a helper this function delegates to — is outside what the rule follows, so confirm no .final() runs on another path before treating this as unmitigated.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "An AEAD decipher returns decipher.update() directly without calling decipher.final() — .final() is what verifies the authentication tag, so a forged/tampered ciphertext is accepted. Always call .final() and let it throw on a bad tag. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it matches the shape where update() is returned directly. A .final() call reached on another path — in a wrapper, a later branch, or a helper this function delegates to — is outside what the rule follows, so confirm no .final() runs on another path before treating this as unmitigated.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1048,8 +1048,8 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-auth-admin-in-client: supabase.auth.admin.* (the service-role-only GoTrue admin API) is called inside a Client Component (\"use client\") on what looks like the service-role client.",
         "severity": "Critical",
         "location": "components/AdminUsersClient.jsx:10",
-        "evidence": "supabase.auth.admin.* (the service-role-only GoTrue admin API) is called inside a Client Component (\"use client\") on what looks like the service-role client. The privileged admin client ships to the browser. Move all auth.admin usage into a server-only route/action. SCOPE OF THIS CHECK: it keys off the client's BINDING NAME (one reading as admin/service), because there is no cross-file taint here — an admin client bound to a name that does not read that way is not assessed.\n",
-        "impact": "supabase.auth.admin.* (the service-role-only GoTrue admin API) is called inside a Client Component (\"use client\") on what looks like the service-role client. The privileged admin client ships to the browser. Move all auth.admin usage into a server-only route/action. SCOPE OF THIS CHECK: it keys off the client's BINDING NAME (one reading as admin/service), because there is no cross-file taint here — an admin client bound to a name that does not read that way is not assessed.\n",
+        "evidence": "supabase.auth.admin.* (the service-role-only GoTrue admin API) is called inside a Client Component (\"use client\") on what looks like the service-role client. Were a page to import this component, the privileged admin client would ship to the browser. Move all auth.admin usage into a server-only route/action. SCOPE OF THIS CHECK: it keys off the client's BINDING NAME (one reading as admin/service), because there is no cross-file taint here — an admin client bound to a name that does not read that way is not assessed.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today. Wording adjusted for this sample.",
+        "impact": "supabase.auth.admin.* (the service-role-only GoTrue admin API) is called inside a Client Component (\"use client\") on what looks like the service-role client. Were a page to import this component, the privileged admin client would ship to the browser. Move all auth.admin usage into a server-only route/action. SCOPE OF THIS CHECK: it keys off the client's BINDING NAME (one reading as admin/service), because there is no cross-file taint here — an admin client bound to a name that does not read that way is not assessed.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
       },
@@ -1088,7 +1088,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-code-injection-eval-client-url: A client URL parameter reaches eval()/new Function() — browser-local code injection.",
         "severity": "Medium",
         "location": "client-url-source/eval-client.ts:7",
-        "evidence": "A client URL parameter reaches eval()/new Function() — browser-local code injection. Parse the value as data (e.g. JSON.parse) or dispatch against an allowlist; never evaluate an untrusted URL value. This is review-tier rather than the Critical server-request rule because execution is confined to the browser context unless a separate cross-user delivery path is established.\n",
+        "evidence": "A client URL parameter reaches eval()/new Function() — browser-local code injection. Parse the value as data (e.g. JSON.parse) or dispatch against an allowlist; never evaluate an untrusted URL value. This is review-tier rather than the Critical server-request rule because execution is confined to the browser context unless a separate cross-user delivery path is established.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "A client URL parameter reaches eval()/new Function() — browser-local code injection. Parse the value as data (e.g. JSON.parse) or dispatch against an allowlist; never evaluate an untrusted URL value. This is review-tier rather than the Critical server-request rule because execution is confined to the browser context unless a separate cross-user delivery path is established.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1188,7 +1188,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-crypto-createcipher: crypto.createCipher()/createDecipher() derive the key and IV from the passphrase with a weak KDF and reuse the IV for a given passphrase.",
         "severity": "High",
         "location": "lib/cipher-noiv.js:9",
-        "evidence": "crypto.createCipher()/createDecipher() derive the key and IV from the passphrase with a weak KDF and reuse the IV for a given passphrase. Use createCipheriv()/createDecipheriv() with a key and a freshly-random IV per encryption.\n",
+        "evidence": "crypto.createCipher()/createDecipher() derive the key and IV from the passphrase with a weak KDF and reuse the IV for a given passphrase. Use createCipheriv()/createDecipheriv() with a key and a freshly-random IV per encryption.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "crypto.createCipher()/createDecipher() derive the key and IV from the passphrase with a weak KDF and reuse the IV for a given passphrase. Use createCipheriv()/createDecipheriv() with a key and a freshly-random IV per encryption.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1198,7 +1198,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-crypto-pseudorandombytes: crypto.pseudoRandomBytes() is not cryptographically secure (it does not use the CSPRNG) and its output is predictable. Use crypto.randomBytes() for any security-sensitive value.",
         "severity": "High",
         "location": "lib/pseudorandom.js:8",
-        "evidence": "crypto.pseudoRandomBytes() is not cryptographically secure (it does not use the CSPRNG) and its output is predictable. Use crypto.randomBytes() for any security-sensitive value.\n",
+        "evidence": "crypto.pseudoRandomBytes() is not cryptographically secure (it does not use the CSPRNG) and its output is predictable. Use crypto.randomBytes() for any security-sensitive value.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "crypto.pseudoRandomBytes() is not cryptographically secure (it does not use the CSPRNG) and its output is predictable. Use crypto.randomBytes() for any security-sensitive value.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1208,7 +1208,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-csp-nonce-constant: A Content-Security-Policy (CSP) `nonce-` source is built from a constant: the name is bound to a string literal, so every response carries the same nonce.",
         "severity": "Medium",
         "location": "lib/csp/nonce.ts:4",
-        "evidence": "A Content-Security-Policy (CSP) `nonce-` source is built from a constant: the name is bound to a string literal, so every response carries the same nonce. A nonce must be unpredictable and unique for each response; a value an attacker has read once defeats the policy for ever. Generate a fresh random value for each request (for example `crypto.randomUUID()` or `crypto.getRandomValues`) and never cache HTML in a way that reuses one. SCOPE OF THIS CHECK: it reads a `const` bound to a string literal and a `nonce-` interpolation or concatenation of the same name in the same file, within 1,200 characters of each other. A constant imported from another module, a nonce read from a header or environment variable, a literal held in an object or a class field, and a generated nonce that is cached across responses are not seen, so a file that is silent here still needs reading by hand.\n",
+        "evidence": "A Content-Security-Policy (CSP) `nonce-` source is built from a constant: the name is bound to a string literal, so every response carries the same nonce. A nonce must be unpredictable and unique for each response; a value an attacker has read once defeats the policy for ever. Generate a fresh random value for each request (for example `crypto.randomUUID()` or `crypto.getRandomValues`) and never cache HTML in a way that reuses one. SCOPE OF THIS CHECK: it reads a `const` bound to a string literal and a `nonce-` interpolation or concatenation of the same name in the same file, within 1,200 characters of each other. A constant imported from another module, a nonce read from a header or environment variable, a literal held in an object or a class field, and a generated nonce that is cached across responses are not seen, so a file that is silent here still needs reading by hand.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "A Content-Security-Policy (CSP) `nonce-` source is built from a constant: the name is bound to a string literal, so every response carries the same nonce. A nonce must be unpredictable and unique for each response; a value an attacker has read once defeats the policy for ever. Generate a fresh random value for each request (for example `crypto.randomUUID()` or `crypto.getRandomValues`) and never cache HTML in a way that reuses one. SCOPE OF THIS CHECK: it reads a `const` bound to a string literal and a `nonce-` interpolation or concatenation of the same name in the same file, within 1,200 characters of each other. A constant imported from another module, a nonce read from a header or environment variable, a literal held in an object or a class field, and a generated nonce that is cached across responses are not seen, so a file that is silent here still needs reading by hand.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1218,7 +1218,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-csp-unsafe-inline: Content-Security-Policy's script-src allows 'unsafe-inline' or 'unsafe-eval', which defeats CSP's main XSS mitigation (inline/eval'd script executes regardless of the policy).",
         "severity": "Medium",
         "location": "lib/security-headers.js:9",
-        "evidence": "Content-Security-Policy's script-src allows 'unsafe-inline' or 'unsafe-eval', which defeats CSP's main XSS mitigation (inline/eval'd script executes regardless of the policy). Use nonces/hashes for inline scripts instead. SCOPE OF THIS CHECK: a directive that appears only in the development branch of a process.env.NODE_ENV comparison (written inline or held in a constant) is not reported, because a production build never emits it.\n",
+        "evidence": "Content-Security-Policy's script-src allows 'unsafe-inline' or 'unsafe-eval', which defeats CSP's main XSS mitigation (inline/eval'd script executes regardless of the policy). Use nonces/hashes for inline scripts instead. SCOPE OF THIS CHECK: a directive that appears only in the development branch of a process.env.NODE_ENV comparison (written inline or held in a constant) is not reported, because a production build never emits it.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Content-Security-Policy's script-src allows 'unsafe-inline' or 'unsafe-eval', which defeats CSP's main XSS mitigation (inline/eval'd script executes regardless of the policy). Use nonces/hashes for inline scripts instead. SCOPE OF THIS CHECK: a directive that appears only in the development branch of a process.env.NODE_ENV comparison (written inline or held in a constant) is not reported, because a production build never emits it.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1228,7 +1228,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-csrf-missing: This 'use server' Server Action mutates data with no Origin/CSRF check.",
         "severity": "Medium",
         "location": "app/actions.ts:16",
-        "evidence": "This 'use server' Server Action mutates data with no Origin/CSRF check. Cookie-based auth is submitted automatically by the browser on cross-site requests too, so were a page to use this action, without an Origin allowlist or CSRF token a cross-site page could submit it as the logged-in user. No page of this app imports this action. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it looks for an Origin or CSRF comparison inside this function. A global CSRF guard — proxy middleware, a framework default, or a shared action wrapper applied everywhere — is not something this rule reads, so confirm none applies before treating this as unprotected. Wording adjusted for this sample.",
+        "evidence": "This 'use server' Server Action mutates data with no Origin/CSRF check. Cookie-based auth is submitted automatically by the browser on cross-site requests too, so were a page to use this action, without an Origin allowlist or CSRF token a cross-site page could submit it as the logged-in user. No page of this app imports this action. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it looks for an Origin or CSRF comparison inside this function. A global CSRF guard — proxy middleware, a framework default, or a shared action wrapper applied everywhere — is not something this rule reads, so confirm none applies before treating this as unprotected. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today. Wording adjusted for this sample.",
         "impact": "This 'use server' Server Action mutates data with no Origin/CSRF check. Cookie-based auth is submitted automatically by the browser on cross-site requests too, so were a page to use this action, without an Origin allowlist or CSRF token a cross-site page could submit it as the logged-in user. No page of this app imports this action. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it looks for an Origin or CSRF comparison inside this function. A global CSRF guard — proxy middleware, a framework default, or a shared action wrapper applied everywhere — is not something this rule reads, so confirm none applies before treating this as unprotected.",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1248,18 +1248,18 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-csv-formula-injection-client-url: A client URL parameter is serialized by PapaParse or SheetJS into a CSV/spreadsheet export without neutralizing formula prefixes.",
         "severity": "Medium",
         "location": "client-url-source/csv-papaparse-client.ts:8",
-        "evidence": "A client URL parameter is serialized by PapaParse or SheetJS into a CSV/spreadsheet export without neutralizing formula prefixes. A cell starting `=`, `+`, `-`, `@`, tab or CR can be executed by Excel or Google Sheets when another user opens the export. Prefix such cells with a single quote or reject them before export. Node-only CSV serializers are outside this client-source rule and remain covered by the request-source companion.\n",
+        "evidence": "A client URL parameter is serialized by PapaParse or SheetJS into a CSV/spreadsheet export without neutralizing formula prefixes. A cell starting `=`, `+`, `-`, `@`, tab or CR can be executed by Excel or Google Sheets when another user opens the export. Prefix such cells with a single quote or reject them before export. Node-only CSV serializers are outside this client-source rule and remain covered by the request-source companion.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "A client URL parameter is serialized by PapaParse or SheetJS into a CSV/spreadsheet export without neutralizing formula prefixes. A cell starting `=`, `+`, `-`, `@`, tab or CR can be executed by Excel or Google Sheets when another user opens the export. Prefix such cells with a single quote or reject them before export. Node-only CSV serializers are outside this client-source rule and remain covered by the request-source companion.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
       },
       {
         "id": "SEM-47",
-        "title": "src.scan.rules.semgrep.harvey-dangerously-allow-browser: An LLM client is constructed with dangerouslyAllowBrowser: true — this runs in the browser and exposes the API key to every visitor (the key is inlined into the bundle).",
+        "title": "src.scan.rules.semgrep.harvey-dangerously-allow-browser: An LLM client is constructed with dangerouslyAllowBrowser: true — this would run in the browser and expose the API key to every visitor of a page that bundled it.",
         "severity": "High",
         "location": "lib/openaiBrowser.ts:6",
-        "evidence": "An LLM client is constructed with dangerouslyAllowBrowser: true — this runs in the browser and exposes the API key to every visitor (the key is inlined into the bundle). Call the LLM from a server-side route/function and keep the key server-only; never ship it to the client.\n",
-        "impact": "An LLM client is constructed with dangerouslyAllowBrowser: true — this runs in the browser and exposes the API key to every visitor (the key is inlined into the bundle). Call the LLM from a server-side route/function and keep the key server-only; never ship it to the client.\n",
+        "evidence": "An LLM client is constructed with dangerouslyAllowBrowser: true — this would run in the browser and expose the API key to every visitor of a page that bundled it (the key would be inlined into that bundle). Call the LLM from a server-side route/function and keep the key server-only; never ship it to the client.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today. Wording adjusted for this sample.",
+        "impact": "An LLM client is constructed with dangerouslyAllowBrowser: true — this would run in the browser and expose the API key to every visitor of a page that bundled it (the key would be inlined into that bundle). Call the LLM from a server-side route/function and keep the key server-only; never ship it to the client.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
       },
@@ -1348,7 +1348,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-edgefn-secret-fallback: A secret read from Deno.env falls back to a hardcoded secret-shaped string literal — the literal ships in the deployed function bundle and its git history.",
         "severity": "Critical",
         "location": "supabase/functions/send-digest/index.ts:3",
-        "evidence": "A secret read from Deno.env falls back to a hardcoded secret-shaped string literal — the literal ships in the deployed function bundle and its git history. Fail closed (throw) when the env var is absent; never embed a fallback secret. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it fires only when the fallback literal is SECRET-SHAPED — a known key-format prefix, or a long hex/base64 string. A hardcoded fallback credential that does not look like one (a short password, a project-specific token format) is not assessed by this rule.\n",
+        "evidence": "A secret read from Deno.env falls back to a hardcoded secret-shaped string literal — the literal ships in the deployed function bundle and its git history. Fail closed (throw) when the env var is absent; never embed a fallback secret. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it fires only when the fallback literal is SECRET-SHAPED — a known key-format prefix, or a long hex/base64 string. A hardcoded fallback credential that does not look like one (a short password, a project-specific token format) is not assessed by this rule.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "A secret read from Deno.env falls back to a hardcoded secret-shaped string literal — the literal ships in the deployed function bundle and its git history. Fail closed (throw) when the env var is absent; never embed a fallback secret. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it fires only when the fallback literal is SECRET-SHAPED — a known key-format prefix, or a long hex/base64 string. A hardcoded fallback credential that does not look like one (a short password, a project-specific token format) is not assessed by this rule.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1358,7 +1358,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-fail-open: On a backing-store error, this check fails OPEN (returns allowed/true) instead of failing closed.",
         "severity": "Medium",
         "location": "lib/rate-limit-store.ts:5",
-        "evidence": "On a backing-store error, this check fails OPEN (returns allowed/true) instead of failing closed. If the store is unreachable, every caller is treated as authorized/under-limit — an outage becomes an auth or rate-limit bypass. Return a deny/false default on error.\n",
+        "evidence": "On a backing-store error, this check fails OPEN (returns allowed/true) instead of failing closed. If the store is unreachable, every caller is treated as authorized/under-limit — an outage becomes an auth or rate-limit bypass. Return a deny/false default on error.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "On a backing-store error, this check fails OPEN (returns allowed/true) instead of failing closed. If the store is unreachable, every caller is treated as authorized/under-limit — an outage becomes an auth or rate-limit bypass. Return a deny/false default on error.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1368,7 +1368,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-gcm-no-authtaglength: AES-GCM createDecipheriv() is called with no authTagLength option, so the authentication-tag length is not pinned and a truncated tag can be accepted. Pass { authTagLength: 16 }.",
         "severity": "Medium",
         "location": "lib/gcm-notag.js:8",
-        "evidence": "AES-GCM createDecipheriv() is called with no authTagLength option, so the authentication-tag length is not pinned and a truncated tag can be accepted. Pass { authTagLength: 16 }.\n",
+        "evidence": "AES-GCM createDecipheriv() is called with no authTagLength option, so the authentication-tag length is not pinned and a truncated tag can be accepted. Pass { authTagLength: 16 }.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "AES-GCM createDecipheriv() is called with no authTagLength option, so the authentication-tag length is not pinned and a truncated tag can be accepted. Pass { authTagLength: 16 }.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1378,7 +1378,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-hmac-hardcoded-key: crypto.createHmac() is keyed with a hardcoded string literal — anyone with source/bundle access can forge valid signatures. Load the HMAC key from the environment / a secret manager.",
         "severity": "High",
         "location": "lib/security/tokens.ts:24",
-        "evidence": "crypto.createHmac() is keyed with a hardcoded string literal — anyone with source/bundle access can forge valid signatures. Load the HMAC key from the environment / a secret manager.\n",
+        "evidence": "crypto.createHmac() is keyed with a hardcoded string literal — anyone with source/bundle access can forge valid signatures. Load the HMAC key from the environment / a secret manager.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "crypto.createHmac() is keyed with a hardcoded string literal — anyone with source/bundle access can forge valid signatures. Load the HMAC key from the environment / a secret manager.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1388,7 +1388,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-href-js-url: A request-controlled value reaches an <a href> with no scheme allowlist — an attacker can supply javascript: to run script in the victim's session (XSS) on click.",
         "severity": "Medium",
         "location": "components/AnchorLink.jsx:9",
-        "evidence": "A request-controlled value reaches an <a href> with no scheme allowlist — an attacker can supply javascript: to run script in the victim's session (XSS) on click. SCOPE OF THIS CHECK: the sink is a plain <a href>. next/link's <Link>, a router.push(), and a scheme allowlist applied elsewhere before render are not assessed — review tier, confirm first.\n",
+        "evidence": "A request-controlled value reaches an <a href> with no scheme allowlist — an attacker can supply javascript: to run script in the victim's session (XSS) on click. SCOPE OF THIS CHECK: the sink is a plain <a href>. next/link's <Link>, a router.push(), and a scheme allowlist applied elsewhere before render are not assessed — review tier, confirm first.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "A request-controlled value reaches an <a href> with no scheme allowlist — an attacker can supply javascript: to run script in the victim's session (XSS) on click. SCOPE OF THIS CHECK: the sink is a plain <a href>. next/link's <Link>, a router.push(), and a scheme allowlist applied elsewhere before render are not assessed — review tier, confirm first.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1428,7 +1428,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-incomplete-sanitize: A .replace() with a plain string needle replaces only the FIRST match, so this \"sanitizer\" leaves later dangerous characters intact.",
         "severity": "Medium",
         "location": "lib/sanitize-bad.js:5",
-        "evidence": "A .replace() with a plain string needle replaces only the FIRST match, so this \"sanitizer\" leaves later dangerous characters intact. Use a global regex (/.../g) or a real sanitizer. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it flags the single string-needle .replace() shape wherever it appears. Some single-replace calls legitimately mean to change only the first occurrence, so this is a shape to review rather than a proven defect, and a genuinely incomplete sanitizer written some other way is not assessed by this rule.\n",
+        "evidence": "A .replace() with a plain string needle replaces only the FIRST match, so this \"sanitizer\" leaves later dangerous characters intact. Use a global regex (/.../g) or a real sanitizer. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it flags the single string-needle .replace() shape wherever it appears. Some single-replace calls legitimately mean to change only the first occurrence, so this is a shape to review rather than a proven defect, and a genuinely incomplete sanitizer written some other way is not assessed by this rule.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "A .replace() with a plain string needle replaces only the FIRST match, so this \"sanitizer\" leaves later dangerous characters intact. Use a global regex (/.../g) or a real sanitizer. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it flags the single string-needle .replace() shape wherever it appears. Some single-replace calls legitimately mean to change only the first occurrence, so this is a shape to review rather than a proven defect, and a genuinely incomplete sanitizer written some other way is not assessed by this rule.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1438,7 +1438,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-insecure-random-token: Math.random() is a non-cryptographic PRNG — its internal state is predictable and seedable — and this function's name signals a security-sensitive value (token/secret/session/otp).",
         "severity": "Medium",
         "location": "lib/security/tokens.ts:19",
-        "evidence": "Math.random() is a non-cryptographic PRNG — its internal state is predictable and seedable — and this function's name signals a security-sensitive value (token/secret/session/otp). Use crypto.randomBytes()/crypto.randomUUID() for anything security-relevant.\n",
+        "evidence": "Math.random() is a non-cryptographic PRNG — its internal state is predictable and seedable — and this function's name signals a security-sensitive value (token/secret/session/otp). Use crypto.randomBytes()/crypto.randomUUID() for anything security-relevant.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Math.random() is a non-cryptographic PRNG — its internal state is predictable and seedable — and this function's name signals a security-sensitive value (token/secret/session/otp). Use crypto.randomBytes()/crypto.randomUUID() for anything security-relevant.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1448,7 +1448,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-insecure-ws-url: A WebSocket is opened over the plaintext ws:// scheme — traffic (including any auth token) is unencrypted and tamperable by an on-path attacker. Use wss:// (TLS).",
         "severity": "High",
         "location": "lib/ws-client.js:6",
-        "evidence": "A WebSocket is opened over the plaintext ws:// scheme — traffic (including any auth token) is unencrypted and tamperable by an on-path attacker. Use wss:// (TLS).\n",
+        "evidence": "A WebSocket is opened over the plaintext ws:// scheme — traffic (including any auth token) is unencrypted and tamperable by an on-path attacker. Use wss:// (TLS).\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "A WebSocket is opened over the plaintext ws:// scheme — traffic (including any auth token) is unencrypted and tamperable by an on-path attacker. Use wss:// (TLS).\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1478,18 +1478,18 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-json-state-injection: Server state is serialized with JSON.stringify (or a serializer that does not escape `<`) into an inline <script>.",
         "severity": "Medium",
         "location": "components/profile/ServerStateDocument.tsx:10",
-        "evidence": "Server state is serialized with JSON.stringify (or a serializer that does not escape `<`) into an inline <script>. JSON.stringify leaves `</script>` intact, so any attacker-influenced string in the state closes the element and injects markup (OWASP React Security Cheat Sheet, \"JSON State Serialization\"). Serialize with serialize-javascript (its default HTML escaping on), or escape every `<` in the serialized string (as \\u003c) before embedding. SCOPE OF THIS CHECK, stated so its silence is not read as a clean bill of health: it reads a JSON.stringify(...) or serialize(...) call written directly inside the body of an inline <script>, in a JSX dangerouslySetInnerHTML on a <script> element or in a template literal that opens a <script> tag in the same string. State serialized earlier into a variable and then embedded, an escaping step applied after the call, and whether any field of the state is attacker-controlled are not read, so it can both miss a case and report a state that holds only server constants.\n",
+        "evidence": "Server state is serialized with JSON.stringify (or a serializer that does not escape `<`) into an inline <script>. JSON.stringify leaves `</script>` intact, so any attacker-influenced string in the state closes the element and injects markup (OWASP React Security Cheat Sheet, \"JSON State Serialization\"). Serialize with serialize-javascript (its default HTML escaping on), or escape every `<` in the serialized string (as \\u003c) before embedding. SCOPE OF THIS CHECK, stated so its silence is not read as a clean bill of health: it reads a JSON.stringify(...) or serialize(...) call written directly inside the body of an inline <script>, in a JSX dangerouslySetInnerHTML on a <script> element or in a template literal that opens a <script> tag in the same string. State serialized earlier into a variable and then embedded, an escaping step applied after the call, and whether any field of the state is attacker-controlled are not read, so it can both miss a case and report a state that holds only server constants.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Server state is serialized with JSON.stringify (or a serializer that does not escape `<`) into an inline <script>. JSON.stringify leaves `</script>` intact, so any attacker-influenced string in the state closes the element and injects markup (OWASP React Security Cheat Sheet, \"JSON State Serialization\"). Serialize with serialize-javascript (its default HTML escaping on), or escape every `<` in the serialized string (as \\u003c) before embedding. SCOPE OF THIS CHECK, stated so its silence is not read as a clean bill of health: it reads a JSON.stringify(...) or serialize(...) call written directly inside the body of an inline <script>, in a JSX dangerouslySetInnerHTML on a <script> element or in a template literal that opens a <script> tag in the same string. State serialized earlier into a variable and then embedded, an escaping step applied after the call, and whether any field of the state is attacker-controlled are not read, so it can both miss a case and report a state that holds only server constants.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
       },
       {
         "id": "SEM-76",
-        "title": "src.scan.rules.semgrep.harvey-jsx-prop-allowlist-admits-type: An attacker-controlled object is filtered through an allow-list that names \"type\" and then spread onto a native <input>: a mass assignment of the caller's props onto the…",
+        "title": "src.scan.rules.semgrep.harvey-jsx-prop-allowlist-admits-type: A caller-supplied object is filtered through an allow-list that names \"type\" and then spread onto a native <input>: a mass assignment of the caller's props onto the…",
         "severity": "Medium",
         "location": "components/profile/InlineTypeField.tsx:12",
-        "evidence": "An attacker-controlled object is filtered through an allow-list that names \"type\" and then spread onto a native <input>: a mass assignment of the caller's props onto the element, so the caller still chooses the input's type. A type=\"image\" input accepts src and formAction, so this widens what the caller can make the element do even though the allow-list is otherwise sound. Drop \"type\" from the allow-list, or constrain it in a form this check recognises: set type=\"...\" as an attribute after the spread, or return early when the value is not in a fixed list. The check's full rule text lists every accepted form and its bounds; it is shortened here. Wording adjusted for this sample.",
-        "impact": "An attacker-controlled object is filtered through an allow-list that names \"type\" and then spread onto a native <input>: a mass assignment of the caller's props onto the element, so the caller still chooses the input's type. A type=\"image\" input accepts src and formAction, so this widens what the caller can make the element do even though the allow-list is otherwise sound. Drop \"type\" from the allow-list, or constrain it in a form this check recognises: set type=\"...\" as an attribute after the spread, or return early when the value is not in a fixed list. The check's full rule text lists every accepted form and its bounds; it is shortened here.",
+        "evidence": "An object supplied by whoever uses this component is filtered through an allow-list that names \"type\" and then spread onto a native <input>: a mass assignment of the caller's props onto the element, so the caller still chooses the input's type. A type=\"image\" input accepts src and formAction, so this widens what the caller can make the element do even though the allow-list is otherwise sound. Drop \"type\" from the allow-list, or constrain it in a form this check recognises: set type=\"...\" as an attribute after the spread, or return early when the value is not in a fixed list. The check's full rule text lists every accepted form and its bounds; it is shortened here. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today. Wording adjusted for this sample.",
+        "impact": "An object supplied by whoever uses this component is filtered through an allow-list that names \"type\" and then spread onto a native <input>: a mass assignment of the caller's props onto the element, so the caller still chooses the input's type. A type=\"image\" input accepts src and formAction, so this widens what the caller can make the element do even though the allow-list is otherwise sound. Drop \"type\" from the allow-list, or constrain it in a form this check recognises: set type=\"...\" as an attribute after the spread, or return early when the value is not in a fixed list. The check's full rule text lists every accepted form and its bounds; it is shortened here.",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
       },
@@ -1498,7 +1498,7 @@ export const sampleModules: SampleModule[] = [
         "title": "harvey-jsx-prop-spread-injection: an object parsed from a URLSearchParams is spread onto a component that forwards its props to an <input>.",
         "severity": "High",
         "location": "components/profile/ProfileForm.tsx:11",
-        "evidence": "components/profile/ProfileForm.tsx takes a URLSearchParams as a prop, parses its fieldProps entry as JSON and spreads the result onto <Field>, which spreads its props onto a native <input> (components/profile/Field.tsx), with no allow-list, so whoever supplies that prop chooses every attribute of the input, type, src and formAction included. No page of this app mounts ProfileForm, so no link reaches it today. The rule's general text calls the spread an XSS sink through dangerouslySetInnerHTML; on an <input> React refuses that prop (measured: rendering an input with it throws, React 18.3.1), so what the supplier controls here is the input's attributes, not its markup. The check's full rule text lists the spellings of allow-list it recognises and its bounds; it is shortened here. Wording adjusted for this sample.",
+        "evidence": "components/profile/ProfileForm.tsx takes a URLSearchParams as a prop, parses its fieldProps entry as JSON and spreads the result onto <Field>, which spreads its props onto a native <input> (components/profile/Field.tsx), with no allow-list, so whoever supplies that prop chooses every attribute of the input, type, src and formAction included. No page of this app mounts ProfileForm, so no link reaches it today. The rule's general text calls the spread an XSS sink through dangerouslySetInnerHTML; on an <input> React refuses that prop (measured: rendering an input with it throws, React 18.3.1), so what the supplier controls here is the input's attributes, not its markup. The check's full rule text lists the spellings of allow-list it recognises and its bounds; it is shortened here. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today. Wording adjusted for this sample.",
         "impact": "A page that passed the URL's query string to this component would let the link's author choose the attributes of the profile form's input, for example making it an image input with a formAction of their choice. The input's markup cannot be injected.",
         "fix": "Filter the parsed object against an explicit allow-list of prop names before spreading it, and never use a block-list.",
         "review": "Listed in the sample app's answer key"
@@ -1508,7 +1508,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-jwt-decode-noverify: jwt.decode() reads the token's claims WITHOUT verifying the signature.",
         "severity": "High",
         "location": "lib/security/claims.ts:5",
-        "evidence": "jwt.decode() reads the token's claims WITHOUT verifying the signature. If the result feeds an authorization decision, anyone can forge a token with an arbitrary claim (no key needed). Use jwt.verify() (with an explicit algorithms allowlist) for anything security-relevant. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it flags EVERY jwt.decode() call. Telling a decode that feeds an authorization decision from one that only reads a claim for display or refresh timing needs the caller's control flow, which this rule does not follow — so an informational decode is expected to appear here and is not, on its own, a defect.\n",
+        "evidence": "jwt.decode() reads the token's claims WITHOUT verifying the signature. If the result feeds an authorization decision, anyone can forge a token with an arbitrary claim (no key needed). Use jwt.verify() (with an explicit algorithms allowlist) for anything security-relevant. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it flags EVERY jwt.decode() call. Telling a decode that feeds an authorization decision from one that only reads a claim for display or refresh timing needs the caller's control flow, which this rule does not follow — so an informational decode is expected to appear here and is not, on its own, a defect.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "jwt.decode() reads the token's claims WITHOUT verifying the signature. If the result feeds an authorization decision, anyone can forge a token with an arbitrary claim (no key needed). Use jwt.verify() (with an explicit algorithms allowlist) for anything security-relevant. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it flags EVERY jwt.decode() call. Telling a decode that feeds an authorization decision from one that only reads a claim for display or refresh timing needs the caller's control flow, which this rule does not follow — so an informational decode is expected to appear here and is not, on its own, a defect.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1528,7 +1528,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-jwt-ignore-exp: jwt.verify() is called with { ignoreExpiration: true } — expired tokens are accepted, so a revoked/stale session token is honoured forever. Remove the option (expiry is enforced by default).",
         "severity": "High",
         "location": "lib/jwt-ignore-exp.js:8",
-        "evidence": "jwt.verify() is called with { ignoreExpiration: true } — expired tokens are accepted, so a revoked/stale session token is honoured forever. Remove the option (expiry is enforced by default).\n",
+        "evidence": "jwt.verify() is called with { ignoreExpiration: true } — expired tokens are accepted, so a revoked/stale session token is honoured forever. Remove the option (expiry is enforced by default).\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "jwt.verify() is called with { ignoreExpiration: true } — expired tokens are accepted, so a revoked/stale session token is honoured forever. Remove the option (expiry is enforced by default).\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1538,7 +1538,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-jwt-none-alg: jwt.verify() allows the \"none\" algorithm — an attacker can present an unsigned token with an arbitrary payload and it will verify successfully.",
         "severity": "Critical",
         "location": "lib/security/tokens.ts:14",
-        "evidence": "jwt.verify() allows the \"none\" algorithm — an attacker can present an unsigned token with an arbitrary payload and it will verify successfully. Remove \"none\" from the algorithms allowlist (allowlist only the specific algorithm your signing key uses, e.g. RS256).\n",
+        "evidence": "jwt.verify() allows the \"none\" algorithm — an attacker can present an unsigned token with an arbitrary payload and it will verify successfully. Remove \"none\" from the algorithms allowlist (allowlist only the specific algorithm your signing key uses, e.g. RS256).\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "jwt.verify() allows the \"none\" algorithm — an attacker can present an unsigned token with an arbitrary payload and it will verify successfully. Remove \"none\" from the algorithms allowlist (allowlist only the specific algorithm your signing key uses, e.g. RS256).\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1548,7 +1548,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-jwt-sign-noexpiry: jwt.sign() is called with no `expiresIn` — the token never expires, so a leaked or stolen token is valid forever and cannot be revoked by time.",
         "severity": "Medium",
         "location": "lib/security/tokens.ts:9",
-        "evidence": "jwt.sign() is called with no `expiresIn` — the token never expires, so a leaked or stolen token is valid forever and cannot be revoked by time. Pass { expiresIn: '<duration>' } (and verify with a matching maxAge), unless this token is intentionally long-lived with its own revocation path. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it assesses the two-argument form and the three-argument form whose options are written inline. A jwt.sign() whose options are held in a VARIABLE is deliberately not flagged — this rule does not read whether `expiresIn` lives inside it — so a missing expiry behind a variable options object is not assessed anywhere in this report.\n",
+        "evidence": "jwt.sign() is called with no `expiresIn` — the token never expires, so a leaked or stolen token is valid forever and cannot be revoked by time. Pass { expiresIn: '<duration>' } (and verify with a matching maxAge), unless this token is intentionally long-lived with its own revocation path. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it assesses the two-argument form and the three-argument form whose options are written inline. A jwt.sign() whose options are held in a VARIABLE is deliberately not flagged — this rule does not read whether `expiresIn` lives inside it — so a missing expiry behind a variable options object is not assessed anywhere in this report.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "jwt.sign() is called with no `expiresIn` — the token never expires, so a leaked or stolen token is valid forever and cannot be revoked by time. Pass { expiresIn: '<duration>' } (and verify with a matching maxAge), unless this token is intentionally long-lived with its own revocation path. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it assesses the two-argument form and the three-argument form whose options are written inline. A jwt.sign() whose options are held in a VARIABLE is deliberately not flagged — this rule does not read whether `expiresIn` lives inside it — so a missing expiry behind a variable options object is not assessed anywhere in this report.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1558,7 +1558,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-jwt-verify-noalg: jwt.verify() is called with no `algorithms` allowlist. With an asymmetric key this enables the RS256/HS256 algorithm-confusion bypass. Always pass { algorithms: ['<your-alg>'] }.",
         "severity": "High",
         "location": "lib/jwt-verify-noalg.js:8",
-        "evidence": "jwt.verify() is called with no `algorithms` allowlist. With an asymmetric key this enables the RS256/HS256 algorithm-confusion bypass. Always pass { algorithms: ['<your-alg>'] }.\n",
+        "evidence": "jwt.verify() is called with no `algorithms` allowlist. With an asymmetric key this enables the RS256/HS256 algorithm-confusion bypass. Always pass { algorithms: ['<your-alg>'] }.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "jwt.verify() is called with no `algorithms` allowlist. With an asymmetric key this enables the RS256/HS256 algorithm-confusion bypass. Always pass { algorithms: ['<your-alg>'] }.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1578,7 +1578,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-lib-code-injection: An exported library function's parameter reaches eval()/new Function() — arbitrary code execution.",
         "severity": "Critical",
         "location": "lib/lib-exec-runner.js:13",
-        "evidence": "An exported library function's parameter reaches eval()/new Function() — arbitrary code execution. Parse the argument as data (e.g. JSON.parse) or dispatch against an allowlist; never evaluate an untrusted argument.\n",
+        "evidence": "An exported library function's parameter reaches eval()/new Function() — arbitrary code execution. Parse the argument as data (e.g. JSON.parse) or dispatch against an allowlist; never evaluate an untrusted argument.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "An exported library function's parameter reaches eval()/new Function() — arbitrary code execution. Parse the argument as data (e.g. JSON.parse) or dispatch against an allowlist; never evaluate an untrusted argument.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1588,7 +1588,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-lib-command-injection: An exported library function's parameter flows into a shell command (child_process exec/ execSync) — OS command injection.",
         "severity": "Critical",
         "location": "lib/lib-exec-runner.js:7",
-        "evidence": "An exported library function's parameter flows into a shell command (child_process exec/ execSync) — OS command injection. Use execFile/spawn with an argument array and no shell, and validate the argument against an allowlist.\n",
+        "evidence": "An exported library function's parameter flows into a shell command (child_process exec/ execSync) — OS command injection. Use execFile/spawn with an argument array and no shell, and validate the argument against an allowlist.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "An exported library function's parameter flows into a shell command (child_process exec/ execSync) — OS command injection. Use execFile/spawn with an argument array and no shell, and validate the argument against an allowlist.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1598,7 +1598,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-lib-path-traversal: A library entry-point parameter (a raw http/https server request, or an exported function's argument) reaches a filesystem read/write unsanitized — path traversal (../ escapes the intended…",
         "severity": "High",
         "location": "lib/unzip.js:11",
-        "evidence": "A library entry-point parameter (a raw http/https server request, or an exported function's argument) reaches a filesystem read/write unsanitized — path traversal (../ escapes the intended directory). Confine the path with path.basename and a base-directory containment check.\n",
+        "evidence": "A library entry-point parameter (a raw http/https server request, or an exported function's argument) reaches a filesystem read/write unsanitized — path traversal (../ escapes the intended directory). Confine the path with path.basename and a base-directory containment check.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "A library entry-point parameter (a raw http/https server request, or an exported function's argument) reaches a filesystem read/write unsanitized — path traversal (../ escapes the intended directory). Confine the path with path.basename and a base-directory containment check.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1668,7 +1668,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-missing-server-only: This module reads a server secret from process.env but has no \"import 'server-only'\" guard — nothing stops it from being imported into a Client Component by mistake, which would ship the…",
         "severity": "Low",
         "location": "lib/billing/provider-signature.ts:6",
-        "evidence": "This module reads a server secret from process.env but has no \"import 'server-only'\" guard — nothing stops it from being imported into a Client Component by mistake, which would ship the secret to the browser bundle. Add import \"server-only\" as the first line of the module.\n",
+        "evidence": "This module reads a server secret from process.env but has no \"import 'server-only'\" guard — nothing stops it from being imported into a Client Component by mistake, which would ship the secret to the browser bundle. Add import \"server-only\" as the first line of the module.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "This module reads a server secret from process.env but has no \"import 'server-only'\" guard — nothing stops it from being imported into a Client Component by mistake, which would ship the secret to the browser bundle. Add import \"server-only\" as the first line of the module.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1678,7 +1678,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-missing-sri: A third-party CDN <script> is loaded with no Subresource Integrity (integrity=) hash — a compromised CDN can serve arbitrary script into your origin.",
         "severity": "Medium",
         "location": "components/CdnScript.jsx:6",
-        "evidence": "A third-party CDN <script> is loaded with no Subresource Integrity (integrity=) hash — a compromised CDN can serve arbitrary script into your origin. Add integrity=\"sha384-...\" and crossOrigin, or self-host the script.\n",
+        "evidence": "A third-party CDN <script> is loaded with no Subresource Integrity (integrity=) hash — a compromised CDN can serve arbitrary script into your origin. Add integrity=\"sha384-...\" and crossOrigin, or self-host the script.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "A third-party CDN <script> is loaded with no Subresource Integrity (integrity=) hash — a compromised CDN can serve arbitrary script into your origin. Add integrity=\"sha384-...\" and crossOrigin, or self-host the script.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1688,7 +1688,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-next-dev-pm2-production: This process manager app starts the Next.js development server (`next dev`) as the service.",
         "severity": "Medium",
         "location": "deploy/ecosystem.config.js:8",
-        "evidence": "This process manager app starts the Next.js development server (`next dev`) as the service. `next dev` is a debug server: it enables hot reloading and development-mode error reporting that show source and stack detail to every visitor, and it is not built to serve hostile traffic. Build with `next build` and run `next start` (or a Next.js adapter for your platform) in production. SCOPE OF THIS CHECK: it reads an object with a `script` and an `args` (or a `script` that already contains `next dev`) written directly in a JavaScript or TypeScript file, for example a PM2 ecosystem.config.js app. Next named only through an npm script (`script: \"npm\", args: \"run dev\"`), a value held in a variable, and a config whose file is named as development-only are not read, so a process file that is silent here still needs reading by hand.\n",
+        "evidence": "This process manager app starts the Next.js development server (`next dev`) as the service. `next dev` is a debug server: it enables hot reloading and development-mode error reporting that show source and stack detail to every visitor, and it is not built to serve hostile traffic. Build with `next build` and run `next start` (or a Next.js adapter for your platform) in production. SCOPE OF THIS CHECK: it reads an object with a `script` and an `args` (or a `script` that already contains `next dev`) written directly in a JavaScript or TypeScript file, for example a PM2 ecosystem.config.js app. Next named only through an npm script (`script: \"npm\", args: \"run dev\"`), a value held in a variable, and a config whose file is named as development-only are not read, so a process file that is silent here still needs reading by hand.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "This process manager app starts the Next.js development server (`next dev`) as the service. `next dev` is a debug server: it enables hot reloading and development-mode error reporting that show source and stack detail to every visitor, and it is not built to serve hostile traffic. Build with `next build` and run `next start` (or a Next.js adapter for your platform) in production. SCOPE OF THIS CHECK: it reads an object with a `script` and an `args` (or a `script` that already contains `next dev`) written directly in a JavaScript or TypeScript file, for example a PM2 ecosystem.config.js app. Next named only through an npm script (`script: \"npm\", args: \"run dev\"`), a value held in a variable, and a config whose file is named as development-only are not read, so a process file that is silent here still needs reading by hand.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1718,7 +1718,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-node-env-not-prod: NODE_ENV is force-assigned to a non-production value in application code, overriding whatever the deploy environment actually set — this can ship dev-mode behavior (verbose errors, disabled…",
         "severity": "Low",
         "location": "lib/env.js:4",
-        "evidence": "NODE_ENV is force-assigned to a non-production value in application code, overriding whatever the deploy environment actually set — this can ship dev-mode behavior (verbose errors, disabled optimizations) to production.\n",
+        "evidence": "NODE_ENV is force-assigned to a non-production value in application code, overriding whatever the deploy environment actually set — this can ship dev-mode behavior (verbose errors, disabled optimizations) to production.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "NODE_ENV is force-assigned to a non-production value in application code, overriding whatever the deploy environment actually set — this can ship dev-mode behavior (verbose errors, disabled optimizations) to production.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1758,7 +1758,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-open-url-sink: A request/URL-controlled value is assigned directly to window.location — an attacker-chosen javascript:/data: value can execute script, and any URL enables phishing/open-redirect.",
         "severity": "Medium",
         "location": "components/LocationNav.jsx:10",
-        "evidence": "A request/URL-controlled value is assigned directly to window.location — an attacker-chosen javascript:/data: value can execute script, and any URL enables phishing/open-redirect. Validate against a host allowlist first. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it reports the assignment at this call site. A host allowlist that runs first — earlier in the function, in a wrapper, or in shared validation — is outside what a single-file static rule reads, so confirm no such guard applies before treating this as unmitigated.\n",
+        "evidence": "A request/URL-controlled value is assigned directly to window.location — an attacker-chosen javascript:/data: value can execute script, and any URL enables phishing/open-redirect. Validate against a host allowlist first. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it reports the assignment at this call site. A host allowlist that runs first — earlier in the function, in a wrapper, or in shared validation — is outside what a single-file static rule reads, so confirm no such guard applies before treating this as unmitigated.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "A request/URL-controlled value is assigned directly to window.location — an attacker-chosen javascript:/data: value can execute script, and any URL enables phishing/open-redirect. Validate against a host allowlist first. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it reports the assignment at this call site. A host allowlist that runs first — earlier in the function, in a wrapper, or in shared validation — is outside what a single-file static rule reads, so confirm no such guard applies before treating this as unmitigated.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1798,7 +1798,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-pg-ssl-disabled: A pg Pool connects to a Supabase pooler host with ssl: false — the connection to the pooler crosses the public internet unencrypted.",
         "severity": "High",
         "location": "lib/security/network.ts:9",
-        "evidence": "A pg Pool connects to a Supabase pooler host with ssl: false — the connection to the pooler crosses the public internet unencrypted. Set ssl: { rejectUnauthorized: true } (or remove the ssl:false override) so the pooler connection is TLS-verified.\n",
+        "evidence": "A pg Pool connects to a Supabase pooler host with ssl: false — the connection to the pooler crosses the public internet unencrypted. Set ssl: { rejectUnauthorized: true } (or remove the ssl:false override) so the pooler connection is TLS-verified.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "A pg Pool connects to a Supabase pooler host with ssl: false — the connection to the pooler crosses the public internet unencrypted. Set ssl: { rejectUnauthorized: true } (or remove the ssl:false override) so the pooler connection is TLS-verified.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1825,11 +1825,11 @@ export const sampleModules: SampleModule[] = [
       },
       {
         "id": "SEM-127",
-        "title": "src.scan.rules.semgrep.harvey-postmessage-no-origin: A window 'message' event listener uses event.data with no event.origin check — any page can post data into your app.",
+        "title": "src.scan.rules.semgrep.harvey-postmessage-no-origin: A window 'message' event listener uses event.data with no event.origin check — any page could post data to a page that mounted this listener (no page of this app mounts it).",
         "severity": "Medium",
         "location": "components/MessageListener.jsx:9",
-        "evidence": "A window 'message' event listener uses event.data with no event.origin check — any page can post data into your app. Validate event.origin against an allowlist before trusting the message. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it looks for the origin comparison inside the listener it matched. An origin check that lives in a callback the listener delegates to, or in a shared message router, is outside what this rule reads.\n",
-        "impact": "A window 'message' event listener uses event.data with no event.origin check — any page can post data into your app. Validate event.origin against an allowlist before trusting the message. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it looks for the origin comparison inside the listener it matched. An origin check that lives in a callback the listener delegates to, or in a shared message router, is outside what this rule reads.\n",
+        "evidence": "A window 'message' event listener uses event.data with no event.origin check — any page could post data to a page that mounted this listener (no page of this app mounts it). Validate event.origin against an allowlist before trusting the message. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it looks for the origin comparison inside the listener it matched. An origin check that lives in a callback the listener delegates to, or in a shared message router, is outside what this rule reads.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today. Wording adjusted for this sample.",
+        "impact": "A window 'message' event listener uses event.data with no event.origin check — any page could post data to a page that mounted this listener (no page of this app mounts it). Validate event.origin against an allowlist before trusting the message. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it looks for the origin comparison inside the listener it matched. An origin check that lives in a callback the listener delegates to, or in a shared message router, is outside what this rule reads.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
       },
@@ -1838,7 +1838,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-postmessage-wildcard: postMessage() is called with targetOrigin '*' — the message is delivered to any site that frames this page.",
         "severity": "Medium",
         "location": "components/PostMessageWild.jsx:6",
-        "evidence": "postMessage() is called with targetOrigin '*' — the message is delivered to any site that frames this page. That is a cross-origin leak only if the data is sensitive (session/auth material), which this scan cannot verify — confirm, or pass the exact expected origin as the second argument instead of '*'. Not counted in the grade; the deep scan judges the payload's sensitivity.\n",
+        "evidence": "postMessage() is called with targetOrigin '*' — the message is delivered to any site that frames this page. That is a cross-origin leak only if the data is sensitive (session/auth material), which this scan cannot verify — confirm, or pass the exact expected origin as the second argument instead of '*'. Not counted in the grade; the deep scan judges the payload's sensitivity.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "postMessage() is called with targetOrigin '*' — the message is delivered to any site that frames this page. That is a cross-origin leak only if the data is sensitive (session/auth material), which this scan cannot verify — confirm, or pass the exact expected origin as the second argument instead of '*'. Not counted in the grade; the deep scan judges the payload's sensitivity.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1868,7 +1868,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-public-bucket: This code creates a Supabase Storage bucket with public: true.",
         "severity": "High",
         "location": "lib/storage/seed-public-bucket.js:9",
-        "evidence": "This code creates a Supabase Storage bucket with public: true. A public bucket skips storage RLS for reads — every object in it is readable by anyone who knows or can guess the URL, regardless of policies. If it holds private/user data (documents, uploads, PII), this is a broken object-authorization exposure. Set the bucket private and serve via signed URLs, or confirm it only holds intentionally-public assets.\n",
+        "evidence": "This code creates a Supabase Storage bucket with public: true. A public bucket skips storage RLS for reads — every object in it is readable by anyone who knows or can guess the URL, regardless of policies. If it holds private/user data (documents, uploads, PII), this is a broken object-authorization exposure. Set the bucket private and serve via signed URLs, or confirm it only holds intentionally-public assets.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "This code creates a Supabase Storage bucket with public: true. A public bucket skips storage RLS for reads — every object in it is readable by anyone who knows or can guess the URL, regardless of policies. If it holds private/user data (documents, uploads, PII), this is a broken object-authorization exposure. Set the bucket private and serve via signed URLs, or confirm it only holds intentionally-public assets.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1878,7 +1878,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-redos: Regex with a nested quantifier ((x+)+ / (x*)* style) — catastrophic backtracking (ReDoS) on adversarial input. Rewrite without nested quantifiers, or bound input length / use RE2.",
         "severity": "Medium",
         "location": "lib/parse.js:4",
-        "evidence": "Regex with a nested quantifier ((x+)+ / (x*)* style) — catastrophic backtracking (ReDoS) on adversarial input. Rewrite without nested quantifiers, or bound input length / use RE2.\n",
+        "evidence": "Regex with a nested quantifier ((x+)+ / (x*)* style) — catastrophic backtracking (ReDoS) on adversarial input. Rewrite without nested quantifiers, or bound input length / use RE2.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Regex with a nested quantifier ((x+)+ / (x*)* style) — catastrophic backtracking (ReDoS) on adversarial input. Rewrite without nested quantifiers, or bound input length / use RE2.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1918,7 +1918,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-secret-in-url-param: A secret is passed as a URL query parameter (api_key/access_token/token/secret).",
         "severity": "Medium",
         "location": "lib/weather.js:5",
-        "evidence": "A secret is passed as a URL query parameter (api_key/access_token/token/secret). Secrets in URLs leak into logs, proxies, browser history, and Referer headers. Send it in an Authorization header instead. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it recognises secrets by the PARAMETER NAME only. Names deliberately left out — `session`, `code`, and anything project-specific — are not assessed, so a credential carried under a different parameter name will not appear here.\n",
+        "evidence": "A secret is passed as a URL query parameter (api_key/access_token/token/secret). Secrets in URLs leak into logs, proxies, browser history, and Referer headers. Send it in an Authorization header instead. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it recognises secrets by the PARAMETER NAME only. Names deliberately left out — `session`, `code`, and anything project-specific — are not assessed, so a credential carried under a different parameter name will not appear here.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "A secret is passed as a URL query parameter (api_key/access_token/token/secret). Secrets in URLs leak into logs, proxies, browser history, and Referer headers. Send it in an Authorization header instead. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it recognises secrets by the PARAMETER NAME only. Names deliberately left out — `session`, `code`, and anything project-specific — are not assessed, so a credential carried under a different parameter name will not appear here.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1948,7 +1948,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-server-action-noauth: This 'use server' Server Action mutates data with no authority/permission check (assertPermission/requirePermission/requireRole) anywhere in the function.",
         "severity": "Medium",
         "location": "app/actions.ts:16",
-        "evidence": "This 'use server' Server Action mutates data with no authority/permission check (assertPermission/requirePermission/requireRole) anywhere in the function. An Origin check alone (see harvey-csrf-missing) proves the request is same-site, not that the caller is authorized to perform this specific mutation. SCOPE OF THIS CHECK: the guard is recognised by NAME, from a fixed list. A real authority check under a different name is not recognised, so this is a prompt to confirm the action is guarded, not proof that it is not.\n",
+        "evidence": "This 'use server' Server Action mutates data with no authority/permission check (assertPermission/requirePermission/requireRole) anywhere in the function. An Origin check alone (see harvey-csrf-missing) proves the request is same-site, not that the caller is authorized to perform this specific mutation. SCOPE OF THIS CHECK: the guard is recognised by NAME, from a fixed list. A real authority check under a different name is not recognised, so this is a prompt to confirm the action is guarded, not proof that it is not.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "This 'use server' Server Action mutates data with no authority/permission check (assertPermission/requirePermission/requireRole) anywhere in the function. An Origin check alone (see harvey-csrf-missing) proves the request is same-site, not that the caller is authorized to perform this specific mutation. SCOPE OF THIS CHECK: the guard is recognised by NAME, from a fixed list. A real authority check under a different name is not recognised, so this is a prompt to confirm the action is guarded, not proof that it is not.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1968,7 +1968,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-serveractions-origin-env: experimental.serverActions.allowedOrigins is built from an environment variable with no validation: allow-list members come from the environment and are not validated.",
         "severity": "Medium",
         "location": "deploy/server-actions-env.config.js:8",
-        "evidence": "experimental.serverActions.allowedOrigins is built from an environment variable with no validation: allow-list members come from the environment and are not validated. An unset variable fails at build instead of failing closed, and a value of '*' silently becomes the wildcard. Validate each origin against an expected shape before it reaches the config. SCOPE OF THIS CHECK: it reports only a list written directly as allowedOrigins and built from an environment read with no more than a split, a trim, a Boolean filter or a spread. A map callback that is a named function or does more than trim, a wrapper call around the read, and a value assigned to a variable first are not reported, because they may validate each origin; a list validated elsewhere in the program is not seen as validated when it matches the reported shapes. Confirm how the list is built.\n",
+        "evidence": "experimental.serverActions.allowedOrigins is built from an environment variable with no validation: allow-list members come from the environment and are not validated. An unset variable fails at build instead of failing closed, and a value of '*' silently becomes the wildcard. Validate each origin against an expected shape before it reaches the config. SCOPE OF THIS CHECK: it reports only a list written directly as allowedOrigins and built from an environment read with no more than a split, a trim, a Boolean filter or a spread. A map callback that is a named function or does more than trim, a wrapper call around the read, and a value assigned to a variable first are not reported, because they may validate each origin; a list validated elsewhere in the program is not seen as validated when it matches the reported shapes. Confirm how the list is built.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "experimental.serverActions.allowedOrigins is built from an environment variable with no validation: allow-list members come from the environment and are not validated. An unset variable fails at build instead of failing closed, and a value of '*' silently becomes the wildcard. Validate each origin against an expected shape before it reaches the config. SCOPE OF THIS CHECK: it reports only a list written directly as allowedOrigins and built from an environment read with no more than a split, a trim, a Boolean filter or a spread. A map callback that is a named function or does more than trim, a wrapper call around the read, and a value assigned to a variable first are not reported, because they may validate each origin; a list validated elsewhere in the program is not seen as validated when it matches the reported shapes. Confirm how the list is built.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -1998,7 +1998,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-set-attribute-xss: A request-controlled value is passed to setAttribute(\"href\"/\"src\", ...) with no scheme allowlist — an attacker can supply a javascript: URL that runs script on click/load.",
         "severity": "Medium",
         "location": "components/ImgAttr.jsx:12",
-        "evidence": "A request-controlled value is passed to setAttribute(\"href\"/\"src\", ...) with no scheme allowlist — an attacker can supply a javascript: URL that runs script on click/load.\n",
+        "evidence": "A request-controlled value is passed to setAttribute(\"href\"/\"src\", ...) with no scheme allowlist — an attacker can supply a javascript: URL that runs script on click/load.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "A request-controlled value is passed to setAttribute(\"href\"/\"src\", ...) with no scheme allowlist — an attacker can supply a javascript: URL that runs script on click/load.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -2008,7 +2008,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-signed-url-ttl: createSignedUrl is called with an excessive expiry (> 7 days).",
         "severity": "Medium",
         "location": "lib/signed-url-ttl.js:11",
-        "evidence": "createSignedUrl is called with an excessive expiry (> 7 days). A long-lived signed URL is effectively a public link that outlives access revocation and leaks via logs/Referer/history. Use a short TTL (seconds to minutes) sized to the actual use.\n",
+        "evidence": "createSignedUrl is called with an excessive expiry (> 7 days). A long-lived signed URL is effectively a public link that outlives access revocation and leaks via logs/Referer/history. Use a short TTL (seconds to minutes) sized to the actual use.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "createSignedUrl is called with an excessive expiry (> 7 days). A long-lived signed URL is effectively a public link that outlives access revocation and leaks via logs/Referer/history. Use a short TTL (seconds to minutes) sized to the actual use.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -2058,7 +2058,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-static-iv: The IV passed to createCipheriv/createDecipheriv is a hardcoded literal, not freshly random per encryption.",
         "severity": "Medium",
         "location": "lib/security/tokens.ts:29",
-        "evidence": "The IV passed to createCipheriv/createDecipheriv is a hardcoded literal, not freshly random per encryption. Reusing an IV with the same key breaks CBC/CTR/GCM's security guarantees (CBC leaks identical plaintext blocks; CTR/GCM can be fully broken). Generate it with crypto.randomBytes() for every call. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it matches an IV written as a literal at the call site. An IV built at runtime — read from config, imported from a constants module, or derived from a key — is not assessed here, so an IV that is not freshly random per call but never appears as a literal will not be reported.\n",
+        "evidence": "The IV passed to createCipheriv/createDecipheriv is a hardcoded literal, not freshly random per encryption. Reusing an IV with the same key breaks CBC/CTR/GCM's security guarantees (CBC leaks identical plaintext blocks; CTR/GCM can be fully broken). Generate it with crypto.randomBytes() for every call. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it matches an IV written as a literal at the call site. An IV built at runtime — read from config, imported from a constants module, or derived from a key — is not assessed here, so an IV that is not freshly random per call but never appears as a literal will not be reported.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "The IV passed to createCipheriv/createDecipheriv is a hardcoded literal, not freshly random per encryption. Reusing an IV with the same key breaks CBC/CTR/GCM's security guarantees (CBC leaks identical plaintext blocks; CTR/GCM can be fully broken). Generate it with crypto.randomBytes() for every call. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it matches an IV written as a literal at the call site. An IV built at runtime — read from config, imported from a constants module, or derived from a key — is not assessed here, so an IV that is not freshly random per call but never appears as a literal will not be reported.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -2068,7 +2068,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-template-autoescape-off: A template is compiled with HTML autoescaping disabled (noEscape / escape:false) — every interpolation renders raw, so any user data through it is an XSS sink.",
         "severity": "High",
         "location": "lib/render-template.js:7",
-        "evidence": "A template is compiled with HTML autoescaping disabled (noEscape / escape:false) — every interpolation renders raw, so any user data through it is an XSS sink. Leave autoescaping on and mark only known-safe values as raw. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it reports the compile-time setting. Whether user data actually flows through this template is not traced here, so a template that only ever renders trusted content will appear too.\n",
+        "evidence": "A template is compiled with HTML autoescaping disabled (noEscape / escape:false) — every interpolation renders raw, so any user data through it is an XSS sink. Leave autoescaping on and mark only known-safe values as raw. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it reports the compile-time setting. Whether user data actually flows through this template is not traced here, so a template that only ever renders trusted content will appear too.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "A template is compiled with HTML autoescaping disabled (noEscape / escape:false) — every interpolation renders raw, so any user data through it is an XSS sink. Leave autoescaping on and mark only known-safe values as raw. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it reports the compile-time setting. Whether user data actually flows through this template is not traced here, so a template that only ever renders trusted content will appear too.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -2088,7 +2088,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-tls-verify-disabled: TLS certificate verification is explicitly disabled (rejectUnauthorized: false, or NODE_TLS_REJECT_UNAUTHORIZED=0).",
         "severity": "Critical",
         "location": "lib/security/network.ts:5",
-        "evidence": "TLS certificate verification is explicitly disabled (rejectUnauthorized: false, or NODE_TLS_REJECT_UNAUTHORIZED=0). Any man-in-the-middle can present an arbitrary certificate and this client will trust it silently — fix the underlying certificate problem instead.\n",
+        "evidence": "TLS certificate verification is explicitly disabled (rejectUnauthorized: false, or NODE_TLS_REJECT_UNAUTHORIZED=0). Any man-in-the-middle can present an arbitrary certificate and this client will trust it silently — fix the underlying certificate problem instead.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "TLS certificate verification is explicitly disabled (rejectUnauthorized: false, or NODE_TLS_REJECT_UNAUTHORIZED=0). Any man-in-the-middle can present an arbitrary certificate and this client will trust it silently — fix the underlying certificate problem instead.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -2098,7 +2098,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-token-in-webstorage: An auth/session token is written to Web Storage (localStorage/sessionStorage), which is readable by any injected script — an XSS can steal the session.",
         "severity": "Medium",
         "location": "lib/security/tokens.ts:41",
-        "evidence": "An auth/session token is written to Web Storage (localStorage/sessionStorage), which is readable by any injected script — an XSS can steal the session. Keep session tokens in an HttpOnly cookie instead.\n",
+        "evidence": "An auth/session token is written to Web Storage (localStorage/sessionStorage), which is readable by any injected script — an XSS can steal the session. Keep session tokens in an HttpOnly cookie instead.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "An auth/session token is written to Web Storage (localStorage/sessionStorage), which is readable by any injected script — an XSS can steal the session. Keep session tokens in an HttpOnly cookie instead.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -2108,7 +2108,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-unchecked-mutation: Awaited Supabase mutation whose { error } result is discarded.",
         "severity": "Medium",
         "location": "app/actions.ts:12",
-        "evidence": "Awaited Supabase mutation whose { error } result is discarded. Supabase JS v2 does not throw on a database error, so this write can fail silently and the handler still returns success. Destructure { error } and return a non-2xx response when it is truthy.\n",
+        "evidence": "Awaited Supabase mutation whose { error } result is discarded. Supabase JS v2 does not throw on a database error, so this write can fail silently and the handler still returns success. Destructure { error } and return a non-2xx response when it is truthy.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Awaited Supabase mutation whose { error } result is discarded. Supabase JS v2 does not throw on a database error, so this write can fail silently and the handler still returns success. Destructure { error } and return a non-2xx response when it is truthy.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -2128,8 +2128,8 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-unvalidated-resource-origin: A URL taken from the page's own address (query string, hash, router query) reaches a prop that LOADS or SUBMITS TO a resource: iframe/script/embed src, object data, or a form…",
         "severity": "Medium",
         "location": "components/profile/WidgetFrame.tsx:20",
-        "evidence": "A URL taken from the page's own address (query string, hash, router query) reaches a prop that LOADS or SUBMITS TO a resource: iframe/script/embed src, object data, or a form action or formAction. A scheme check does not make that safe: any https: URL can load attacker-controlled code or content, or send the form's data to the attacker, so the page includes functionality from an untrusted control sphere. Compare the parsed URL's origin against an allow-list of expected origins and render only an allowed value. SCOPE OF THIS CHECK, stated so its silence is not read as a clean bill of health: it follows the value within this file, and it recognises one remedy, a function in the same file whose return is gated on an origin, host or hostname membership test (`allowed.has(url.origin)`). An allow-list applied in another module, in middleware or in a CSP frame-src/form-action directive is not read, so a correctly restricted value can still appear here; a URL arriving as a component prop from a caller is not treated as untrusted, so that case is not assessed. The page address is recognised as: location.search / location.hash (also through window. or document., a local copy of the location object, or `search`/`hash` destructured from it and read under the same name), a parameter typed `Location` (also a key typed `Location` in a destructured props object), useSearchParams(), a pages-router `query` on a useRouter() result, destructured from useRouter() (directly or from a variable assigned useRouter()), or on a router-named variable, and new URL(...) over the page's href (also through a local copy or a destructured `href`). A props type declared elsewhere (`{ loc }: Props`) is not followed.\n",
-        "impact": "A URL taken from the page's own address (query string, hash, router query) reaches a prop that LOADS or SUBMITS TO a resource: iframe/script/embed src, object data, or a form action or formAction. A scheme check does not make that safe: any https: URL can load attacker-controlled code or content, or send the form's data to the attacker, so the page includes functionality from an untrusted control sphere. Compare the parsed URL's origin against an allow-list of expected origins and render only an allowed value. SCOPE OF THIS CHECK, stated so its silence is not read as a clean bill of health: it follows the value within this file, and it recognises one remedy, a function in the same file whose return is gated on an origin, host or hostname membership test (`allowed.has(url.origin)`). An allow-list applied in another module, in middleware or in a CSP frame-src/form-action directive is not read, so a correctly restricted value can still appear here; a URL arriving as a component prop from a caller is not treated as untrusted, so that case is not assessed. The page address is recognised as: location.search / location.hash (also through window. or document., a local copy of the location object, or `search`/`hash` destructured from it and read under the same name), a parameter typed `Location` (also a key typed `Location` in a destructured props object), useSearchParams(), a pages-router `query` on a useRouter() result, destructured from useRouter() (directly or from a variable assigned useRouter()), or on a router-named variable, and new URL(...) over the page's href (also through a local copy or a destructured `href`). A props type declared elsewhere (`{ loc }: Props`) is not followed.\n",
+        "evidence": "A URL taken from the page's own address (query string, hash, router query) reaches a prop that LOADS or SUBMITS TO a resource: iframe/script/embed src, object data, or a form action or formAction. A scheme check does not make that safe: any https: URL can load attacker-controlled code or content, or send the form's data to the attacker, so a page that mounted this component would include functionality from an untrusted control sphere (no page of this app mounts it). Compare the parsed URL's origin against an allow-list of expected origins and render only an allowed value. SCOPE OF THIS CHECK, stated so its silence is not read as a clean bill of health: it follows the value within this file, and it recognises one remedy, a function in the same file whose return is gated on an origin, host or hostname membership test (`allowed.has(url.origin)`). An allow-list applied in another module, in middleware or in a CSP frame-src/form-action directive is not read, so a correctly restricted value can still appear here; a URL arriving as a component prop from a caller is not treated as untrusted, so that case is not assessed. The page address is recognised as: location.search / location.hash (also through window. or document., a local copy of the location object, or `search`/`hash` destructured from it and read under the same name), a parameter typed `Location` (also a key typed `Location` in a destructured props object), useSearchParams(), a pages-router `query` on a useRouter() result, destructured from useRouter() (directly or from a variable assigned useRouter()), or on a router-named variable, and new URL(...) over the page's href (also through a local copy or a destructured `href`). A props type declared elsewhere (`{ loc }: Props`) is not followed.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today. Wording adjusted for this sample.",
+        "impact": "A URL taken from the page's own address (query string, hash, router query) reaches a prop that LOADS or SUBMITS TO a resource: iframe/script/embed src, object data, or a form action or formAction. A scheme check does not make that safe: any https: URL can load attacker-controlled code or content, or send the form's data to the attacker, so a page that mounted this component would include functionality from an untrusted control sphere (no page of this app mounts it). Compare the parsed URL's origin against an allow-list of expected origins and render only an allowed value. SCOPE OF THIS CHECK, stated so its silence is not read as a clean bill of health: it follows the value within this file, and it recognises one remedy, a function in the same file whose return is gated on an origin, host or hostname membership test (`allowed.has(url.origin)`). An allow-list applied in another module, in middleware or in a CSP frame-src/form-action directive is not read, so a correctly restricted value can still appear here; a URL arriving as a component prop from a caller is not treated as untrusted, so that case is not assessed. The page address is recognised as: location.search / location.hash (also through window. or document., a local copy of the location object, or `search`/`hash` destructured from it and read under the same name), a parameter typed `Location` (also a key typed `Location` in a destructured props object), useSearchParams(), a pages-router `query` on a useRouter() result, destructured from useRouter() (directly or from a variable assigned useRouter()), or on a router-named variable, and new URL(...) over the page's href (also through a local copy or a destructured `href`). A props type declared elsewhere (`{ loc }: Props`) is not followed.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
       },
@@ -2168,7 +2168,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-weak-cipher: A cryptographically weak or broken cipher (DES/3DES/RC2/RC4/Blowfish, or any cipher in ECB mode) is used for encryption.",
         "severity": "High",
         "location": "lib/crypto.js:8",
-        "evidence": "A cryptographically weak or broken cipher (DES/3DES/RC2/RC4/Blowfish, or any cipher in ECB mode) is used for encryption. DES/RC4 fall to brute force; ECB mode leaks plaintext structure. Use AES-256-GCM (or another authenticated mode) with a freshly-random IV per encryption.\n",
+        "evidence": "A cryptographically weak or broken cipher (DES/3DES/RC2/RC4/Blowfish, or any cipher in ECB mode) is used for encryption. DES/RC4 fall to brute force; ECB mode leaks plaintext structure. Use AES-256-GCM (or another authenticated mode) with a freshly-random IV per encryption.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "A cryptographically weak or broken cipher (DES/3DES/RC2/RC4/Blowfish, or any cipher in ECB mode) is used for encryption. DES/RC4 fall to brute force; ECB mode leaks plaintext structure. Use AES-256-GCM (or another authenticated mode) with a freshly-random IV per encryption.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -2178,7 +2178,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-weak-hash-security: MD5/SHA-1 hashes a password/token/secret/signature value directly — both are cryptographically broken (collision + rainbow-table attacks) and unsafe for anything security-sensitive.",
         "severity": "High",
         "location": "lib/security/tokens.ts:35",
-        "evidence": "MD5/SHA-1 hashes a password/token/secret/signature value directly — both are cryptographically broken (collision + rainbow-table attacks) and unsafe for anything security-sensitive. Use bcrypt/argon2 for passwords, HMAC-SHA256+ for signatures/integrity.\n",
+        "evidence": "MD5/SHA-1 hashes a password/token/secret/signature value directly — both are cryptographically broken (collision + rainbow-table attacks) and unsafe for anything security-sensitive. Use bcrypt/argon2 for passwords, HMAC-SHA256+ for signatures/integrity.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "MD5/SHA-1 hashes a password/token/secret/signature value directly — both are cryptographically broken (collision + rainbow-table attacks) and unsafe for anything security-sensitive. Use bcrypt/argon2 for passwords, HMAC-SHA256+ for signatures/integrity.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -2228,7 +2228,7 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-zip-slip: An archive entry name is joined into a write path with no containment check — zip-slip (a ../ entry writes outside the extraction dir). Resolve and verify the path stays under it.",
         "severity": "High",
         "location": "lib/unzip.js:11",
-        "evidence": "An archive entry name is joined into a write path with no containment check — zip-slip (a ../ entry writes outside the extraction dir). Resolve and verify the path stays under it.\n",
+        "evidence": "An archive entry name is joined into a write path with no containment check — zip-slip (a ../ entry writes outside the extraction dir). Resolve and verify the path stays under it.\n Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "An archive entry name is joined into a write path with no containment check — zip-slip (a ../ entry writes outside the extraction dir). Resolve and verify the path stays under it.\n",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
@@ -2238,7 +2238,7 @@ export const sampleModules: SampleModule[] = [
         "title": "lib/quotes/list-quotes.ts — reads `quotes.legacy_grade`, a column the migrations already removed",
         "severity": "High",
         "location": "lib/quotes/list-quotes.ts:6",
-        "evidence": "Heuristic \"migration-column-drift\" matched `legacy_grade` named as a string inside a `.from(\"quotes\")` chain, on a column dropped by supabase/migrations/20260802000001_ops_and_extensions.sql:15 and never re-added by a later migration.",
+        "evidence": "Heuristic \"migration-column-drift\" matched `legacy_grade` named as a string inside a `.from(\"quotes\")` chain, on a column dropped by supabase/migrations/20260802000001_ops_and_extensions.sql:15 and never re-added by a later migration. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "The query fails at runtime the first time this path is exercised. Column names are strings inside the query chain, so the type checker cannot see the break and happy-path tests written against the new schema still pass — the contract migration shipped before the readers were switched over.",
         "fix": "Switch this reader off `legacy_grade` and deploy that first; expand-migrate-contract is three separate merges, and the drop belongs only in the third, after every reader is live on the new column.",
         "review": "Listed in the sample app's answer key"
@@ -2248,7 +2248,7 @@ export const sampleModules: SampleModule[] = [
         "title": "lib/audit.ts — audit log entry records the actor but no tenant",
         "severity": "Medium",
         "location": "lib/audit.ts:5",
-        "evidence": "Heuristic \"audit-log-tenant\" matched a `logger` entry that names the actor `userId` and a state change, with no tenant/organisation/workspace discriminator in its arguments. Assumes a multi-tenant target and a sink that does not inject the tenant upstream — a bound child logger is invisible to a static pass, so confirm before acting.",
+        "evidence": "Heuristic \"audit-log-tenant\" matched a `logger` entry that names the actor `userId` and a state change, with no tenant/organisation/workspace discriminator in its arguments. Assumes a multi-tenant target and a sink that does not inject the tenant upstream — a bound child logger is invisible to a static pass, so confirm before acting. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "A cross-tenant access cannot be reconstructed or alerted on after the fact: the trail records who and what, but not which tenant's data was touched, so entries cannot be grouped or scoped per tenant during an investigation.",
         "fix": "Include the tenant identifier in every audit entry — as a structured field (`logger.info({ tenantId, userId, action })`) or via a per-request child logger bound with the tenant — and keep audit trails tenant-isolated.",
         "review": "Listed in the sample app's answer key"
@@ -2268,7 +2268,7 @@ export const sampleModules: SampleModule[] = [
         "title": "lib/reminders/fire-reminders.ts — batch job stamps the row after sending, not before",
         "severity": "Medium",
         "location": "lib/reminders/fire-reminders.ts:10",
-        "evidence": "Heuristic \"claim-before-send\" matched `sendReminder(…)` inside a loop, followed by an `.update()` setting a sent-style timestamp on `reminders` — the row is marked sent only after the send returns.",
+        "evidence": "Heuristic \"claim-before-send\" matched `sendReminder(…)` inside a loop, followed by an `.update()` setting a sent-style timestamp on `reminders` — the row is marked sent only after the send returns. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "A retry, or a second overlapping run of the same job, re-sends every row whose stamp had not yet landed. A single-run test passes: the double send needs a crash inside the send window or two concurrent runs.",
         "fix": "CAS-claim the row before sending — `.update({ sent_at: … }).is('sent_at', null).select('id')` — and skip the send when zero rows were claimed.",
         "review": "Listed in the sample app's answer key"
@@ -2278,8 +2278,8 @@ export const sampleModules: SampleModule[] = [
         "title": "components/ArticleBody.tsx — browser-only sanitizer runs on the server",
         "severity": "High",
         "location": "components/ArticleBody.tsx:10",
-        "evidence": "`purify.sanitize(…)` — `dompurify` is imported here and `ArticleBody` is an async component — React has no async Client Components, so it renders on the server. DOMPurify depends on browser DOM APIs it does not have in Node.",
-        "impact": "The sanitizer call reads as protection to reviewers and to every dangerouslySetInnerHTML rule (all of them exclude an import-bound sanitizer wrap), but on the server it throws or returns the input unchanged. The raw HTML renders during SSR — before hydration, and before any client-side guard can run.",
+        "evidence": "`purify.sanitize(…)` — `dompurify` is imported here and `ArticleBody` is an async component — React has no async Client Components, so it renders on the server. DOMPurify depends on browser DOM APIs it does not have in Node. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today. Wording adjusted for this sample.",
+        "impact": "The sanitizer call reads as protection to reviewers and to every dangerouslySetInnerHTML rule (all of them exclude an import-bound sanitizer wrap), but on the server it throws or returns the input unchanged. If a page rendered this component, the raw HTML would render during SSR — before hydration, and before any client-side guard can run.",
         "fix": "Swap `dompurify` for a server-compatible sanitizer (`isomorphic-dompurify` or `sanitize-html`), or construct DOMPurify against a supplied DOM (`createDOMPurify(new JSDOM('').window)`).",
         "review": "Listed in the sample app's answer key"
       },
@@ -2288,7 +2288,7 @@ export const sampleModules: SampleModule[] = [
         "title": "lib/cache.ts — cache key has no tenant discriminator, though `tenantId` is in scope",
         "severity": "Medium",
         "location": "lib/cache.ts:13",
-        "evidence": "Heuristic \"cache-tenant-scope\" matched a .get/.set read-through cache pair keyed on `[…]boardId[…]`, which does not mention the in-scope tenant parameter `tenantId`.",
+        "evidence": "Heuristic \"cache-tenant-scope\" matched a .get/.set read-through cache pair keyed on `[…]boardId[…]`, which does not mention the in-scope tenant parameter `tenantId`. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "The first tenant to populate this cache entry serves its rows to every other tenant that requests the same resource id — OWASP's 'Shared Resource Poisoning' risk.",
         "fix": "Prefix the cache key with the tenant discriminator, e.g. `t:${tenantId}:...`, or use a per-tenant cache namespace.",
         "review": "Listed in the sample app's answer key"
@@ -2318,7 +2318,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Database connection URI with an inline password (harvey-db-uri-credentials)",
         "severity": "Critical",
         "location": "[source] lib/config.ts:6",
-        "evidence": "gitleaks rule \"harvey-db-uri-credentials\" matched: postgres://a…[redacted, 69 chars].",
+        "evidence": "gitleaks rule \"harvey-db-uri-credentials\" matched: postgres://a…[redacted, 69 chars]. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "An unambiguous committed credential; treat it as live until proven otherwise.",
         "fix": "Rotate the credential if live, remove from source/history, and add to .gitignore.",
         "review": "Listed in the sample app's answer key"
@@ -2388,7 +2388,7 @@ export const sampleModules: SampleModule[] = [
         "title": "jobs.emit(\"error\", ...) has no same-file error listener",
         "severity": "High",
         "location": "lib/jobs/job-events.ts:11",
-        "evidence": "`jobs.emit([…], new Error([…]id[…]))` — no `jobs.on(\"error\", ...)`/`.once(\"error\", ...)` anywhere else in lib/jobs/job-events.ts.",
+        "evidence": "`jobs.emit([…], new Error([…]id[…]))` — no `jobs.on(\"error\", ...)`/`.once(\"error\", ...)` anywhere else in lib/jobs/job-events.ts. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Node re-throws an 'error' event with no listener, crashing the process — a remote denial of service if the emit is reachable from a request.",
         "fix": "Register an error listener on jobs (`jobs.on(\"error\", (err) => { ... })`) before it can emit, or bind `process.on(\"uncaughtException\", ...)` as a last-resort backstop.",
         "review": "Listed in the sample app's answer key"
@@ -2408,7 +2408,7 @@ export const sampleModules: SampleModule[] = [
         "title": "inngest/functions/charge-booking.ts — external send from a retryable job carries no idempotency key",
         "severity": "Medium",
         "location": "inngest/functions/charge-booking.ts:10",
-        "evidence": "Heuristic \"external-send-idempotency\" matched a call to https://api.resend.com from a retryable path (`inngest/functions/charge-booking.ts`) whose exact provider option carries no idempotency key. Unrelated idempotency-looking metadata does not satisfy this check.",
+        "evidence": "Heuristic \"external-send-idempotency\" matched a call to https://api.resend.com from a retryable path (`inngest/functions/charge-booking.ts`) whose exact provider option carries no idempotency key. Unrelated idempotency-looking metadata does not satisfy this check. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "The platform retries this step on any failure after the call was already accepted, so the operation lands twice. The provider's dedup window is minutes to hours and single-run tests never retry, so the duplicate only appears in production.",
         "fix": "Pass an idempotency key derived from the domain's immutable tenant/entity/operation identity — the Stripe SDK's `idempotencyKey` request option, or an `Idempotency-Key` header on the REST call. Hashing is optional; stable scoped identity is the invariant.",
         "review": "Listed in the sample app's answer key"
@@ -2428,8 +2428,8 @@ export const sampleModules: SampleModule[] = [
         "title": "lib/reset-link.ts — an absolute URL is built from the request's Host / X-Forwarded-Host header",
         "severity": "High",
         "location": "lib/reset-link.ts",
-        "evidence": "Heuristic \"host-header-url\" matched in lib/reset-link.ts.",
-        "impact": "Both Host and X-Forwarded-Host are set by the caller, and most proxies forward them untouched, so an attacker who triggers a password-reset/verification mail gets the victim's real token delivered inside a link pointing at a domain they control.",
+        "evidence": "Heuristic \"host-header-url\" matched in lib/reset-link.ts. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today. Wording adjusted for this sample.",
+        "impact": "Both Host and X-Forwarded-Host are set by the caller, and most proxies forward them untouched, so, were a reset route to use this function (no route of this app calls it), an attacker who triggers a password-reset/verification mail would get the victim's real token delivered inside a link pointing at a domain they control.",
         "fix": "Build absolute links from a fixed deploy-time origin (an env var), or validate the incoming host against an allowlist before it reaches the URL.",
         "review": "Listed in the sample app's answer key"
       },
@@ -2438,7 +2438,7 @@ export const sampleModules: SampleModule[] = [
         "title": "lib/billing/webhook-events.ts — idempotency row written before the handler it guards",
         "severity": "Medium",
         "location": "lib/billing/webhook-events.ts:14",
-        "evidence": "Heuristic \"dedup-before-dispatch\" matched an insert into `webhook_events` followed by `applyInvoiceEvent(…)` — the dedup row lands before the work it guards runs.",
+        "evidence": "Heuristic \"dedup-before-dispatch\" matched an insert into `webhook_events` followed by `applyInvoiceEvent(…)` — the dedup row lands before the work it guards runs. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "A crash between the insert and the handler makes the provider's genuine retry look like a duplicate, so the work never completes and nothing reports it: the row says 'processed' when it means 'received'.",
         "fix": "Write the idempotency row AFTER the dispatched handler completes, so its existence means 'fully processed'. Track in-flight work with a separate `processing_started_at` if reconciliation needs it.",
         "review": "Listed in the sample app's answer key"
@@ -2498,7 +2498,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Server Action `updateProfile` writes data without denying a caller who has no session",
         "severity": "High",
         "location": "app/actions.ts:12",
-        "evidence": "`updateProfile` is a Server Action that writes data (`update`) and reads the caller's session with `getServerSession`, but nothing in it acts on that result: no return, throw or redirect on it, no property read that throws when it is empty, and no condition on it. If it were called without a session, the write would still run. No page or form of this app imports or calls this action. Wording adjusted for this sample.",
+        "evidence": "`updateProfile` is a Server Action that writes data (`update`) and reads the caller's session with `getServerSession`, but nothing in it acts on that result: no return, throw or redirect on it, no property read that throws when it is empty, and no condition on it. If it were called without a session, the write would still run. No page or form of this app imports or calls this action. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today. Wording adjusted for this sample.",
         "impact": "A Server Action is exposed as a POST endpoint once a page uses it. Reading the session does not stop a caller who has none: the write would run for any caller. No page of this app uses this action, so this is what the code does if it is called.",
         "fix": "Run the caller check (`await requireUser()`, or the session read and the denial that acts on it) before every write, on every path that reaches it.",
         "review": "Listed in the sample app's answer key"
@@ -2548,7 +2548,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Empty catch silently discards a failure at a auth/security boundary",
         "severity": "Medium",
         "location": "lib/auth/require-session.ts:8",
-        "evidence": "`catch (error)`: the catch body is empty and contains no explicit ignored-error rationale.",
+        "evidence": "`catch (error)`: the catch body is empty and contains no explicit ignored-error rationale. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "A failed security- or request-boundary operation can continue as though it succeeded, weakening denial and transaction guarantees.",
         "fix": "Propagate or wrap the error, return an explicit typed failure, terminate the path, or perform a documented compensating action.",
         "review": "Listed in the sample app's answer key"
@@ -2558,7 +2558,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Log-only catch continues after a failure at a billing/payment boundary",
         "severity": "Medium",
         "location": "lib/billing/collect.ts:10",
-        "evidence": "`catch (error)`: the catch only records the error and then falls through without recovery or a typed failure.",
+        "evidence": "`catch (error)`: the catch only records the error and then falls through without recovery or a typed failure. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "A failed security- or request-boundary operation can continue as though it succeeded, weakening denial and transaction guarantees.",
         "fix": "Propagate or wrap the error, return an explicit typed failure, terminate the path, or perform a documented compensating action.",
         "review": "Listed in the sample app's answer key"
@@ -2718,7 +2718,7 @@ export const sampleModules: SampleModule[] = [
         "title": "lib/billing/monthly-batches.ts — allowance `budget` read once, then consumed across a loop without re-reading",
         "severity": "Medium",
         "location": "lib/billing/monthly-batches.ts:12",
-        "evidence": "Heuristic \"stale-quota-read\" matched `budget`, bound from `admin.from([…]).select([…]).eq([…], tenantId).single()`, compared inside a loop whose body awaits work and contains no re-read of that value.",
+        "evidence": "Heuristic \"stale-quota-read\" matched `budget`, bound from `admin.from([…]).select([…]).eq([…], tenantId).single()`, compared inside a loop whose body awaits work and contains no re-read of that value. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "From the second iteration on, the cap is enforced against a value that stopped being true. Two overlapping runs, or a long enough batch, overrun the budget without any error — sequential single-run tests pass because a single iteration is always within the cap.",
         "fix": "Re-read the allowance between consuming operations, or make the gate atomic at the database level — an advisory lock, or a transactional reserve-row that debits the allowance in the same statement that checks it.",
         "review": "Listed in the sample app's answer key"
@@ -2788,7 +2788,7 @@ export const sampleModules: SampleModule[] = [
         "title": "lib/contacts.ts — SELECT-then-INSERT dedup on `contacts` with no unique constraint behind it",
         "severity": "Medium",
         "location": "lib/contacts.ts:5",
-        "evidence": "Heuristic \"dedup-without-unique\" matched a single-row read of `contacts` on `tenant_id`, `external_ref` followed in the same function by an insert writing those same columns, while no UNIQUE or PRIMARY KEY constraint on `contacts` covers them.",
+        "evidence": "Heuristic \"dedup-without-unique\" matched a single-row read of `contacts` on `tenant_id`, `external_ref` followed in the same function by an insert writing those same columns, while no UNIQUE or PRIMARY KEY constraint on `contacts` covers them. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "The read and the insert are two round trips with no lock between them, so two concurrent callers both see 'absent' and both insert. The duplicate is silent at write time and surfaces later as an error on every `.maybeSingle()` reading that predicate — a read-path outage produced by a write-path race, long after the deploy. SCOPE: constraints are read from the migration DDL and a root schema snapshot only, so one added by hand in a dashboard is not seen; the read and the insert must be in the same function, so a dedup split across a helper is not assessed; and a table this pass never saw declared is skipped rather than reported.",
         "fix": "Add `unique (tenant_id, external_ref)` on `contacts` in a migration and let the database arbitrate — then either upsert on that constraint (`.upsert(…, { onConflict: \"tenant_id,external_ref\" })`) or catch the duplicate-key error and re-read. Application-side dedup cannot be made correct without it.",
         "review": "Listed in the sample app's answer key"
@@ -2798,7 +2798,7 @@ export const sampleModules: SampleModule[] = [
         "title": "components/profile/AccountHeader.tsx — whole object passed as a prop carries sensitive fields",
         "severity": "Medium",
         "location": "components/profile/AccountHeader.tsx:13",
-        "evidence": "`<Avatar user={account} />` hands `Avatar` the whole `account`, whose declared type carries `ssn`, `sessionToken`.",
+        "evidence": "`<Avatar user={account} />` hands `Avatar` the whole `account`, whose declared type carries `ssn`, `sessionToken`. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Every field of the object reaches React's Fiber tree and the serialized props of any SSR payload, whether or not the component renders it — readable by browser extensions, React DevTools and session-recording scripts. SCOPE: the type must be declared in the same file (an imported one is not resolved), only declared types are read, and the sensitive-name list is fixed, so an app's own vocabulary for a sensitive field is not recognised.",
         "fix": "Pass only the fields `Avatar` renders (`const { … } = account`), or project the object into a view model before it crosses the component boundary.",
         "review": "Listed in the sample app's answer key"
@@ -2818,7 +2818,7 @@ export const sampleModules: SampleModule[] = [
         "title": "lib/audit-login.js — a password/secret/token is written to the console",
         "severity": "High",
         "location": "lib/audit-login.js",
-        "evidence": "Heuristic \"sensitive-console-log\" matched in lib/audit-login.js.",
+        "evidence": "Heuristic \"sensitive-console-log\" matched in lib/audit-login.js. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "The credential persists in log aggregation, CI output, and crash dumps.",
         "fix": "Log only non-sensitive identifiers and the outcome; never the credential itself.",
         "review": "Listed in the sample app's answer key"
@@ -2828,7 +2828,7 @@ export const sampleModules: SampleModule[] = [
         "title": "lib/jobs/import-inbound.ts — service-role `select/update` on `tasks` in a background-job path with no tenant predicate",
         "severity": "High",
         "location": "lib/jobs/import-inbound.ts:5",
-        "evidence": "Heuristic \"job-tenant-scope\": a service-role `.select/update()` on `.from(\"tasks\")` in a background-job path (lib/jobs/import-inbound.ts) carries no tenant-scoping predicate (`.eq`/`.in`/`.filter`/`.match` on a tenant/owner column). Found at 2 call site(s) in this file: lib/jobs/import-inbound.ts:5, lib/jobs/import-inbound.ts:7. Annotate a site `// d091-allow:service-role-tenant` if a wrapper or RPC enforces scoping the AST can't see.",
+        "evidence": "Heuristic \"job-tenant-scope\": a service-role `.select/update()` on `.from(\"tasks\")` in a background-job path (lib/jobs/import-inbound.ts) carries no tenant-scoping predicate (`.eq`/`.in`/`.filter`/`.match` on a tenant/owner column). Found at 2 call site(s) in this file: lib/jobs/import-inbound.ts:5, lib/jobs/import-inbound.ts:7. Annotate a site `// d091-allow:service-role-tenant` if a wrapper or RPC enforces scoping the AST can't see. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "A background job runs with no request or session, so the service-role client bypasses RLS and this query reads (or writes) rows across every tenant. With no explicit tenant filter, one tenant's job can expose or mutate another tenant's data — exactly the class of the ATC finding tracked as ATC an internal tracker entry. Every one of the 2 call sites above needs the same fix — patching only the cited line leaves the rest exposed.",
         "fix": "Scope the query to the job's tenant (e.g. `.eq(\"tenant_id\", tenantId)` from the job payload/context) at every cited call site, or if a wrapper/RPC already enforces tenancy, annotate each site `// d091-allow:service-role-tenant`.",
         "review": "Listed in the sample app's answer key"
@@ -2858,7 +2858,7 @@ export const sampleModules: SampleModule[] = [
         "title": "lib/crossFileServiceClient.ts — service_role key hardcoded as a JWT literal and passed to createClient",
         "severity": "Critical",
         "location": "lib/crossFileServiceClient.ts:5",
-        "evidence": "Heuristic \"service-role-literal\": the decoded JWT payload carries role:\"service_role\" (iss !== \"supabase-demo\"). The key is imported from lib/serviceRoleKeyStore.ts.",
+        "evidence": "Heuristic \"service-role-literal\": the decoded JWT payload carries role:\"service_role\" (iss !== \"supabase-demo\"). The key is imported from lib/serviceRoleKeyStore.ts. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Anyone with the source (or the shipped bundle, in a Vite/no-code SPA) gets full RLS bypass.",
         "fix": "Never inline a service_role key; keep it server-side and read it from a secret store/env var.",
         "review": "Listed in the sample app's answer key"
@@ -2868,7 +2868,7 @@ export const sampleModules: SampleModule[] = [
         "title": "lib/db/tenant-context.ts:7 — tenant GUC set with SET, not SET LOCAL",
         "severity": "High",
         "location": "lib/db/tenant-context.ts:7",
-        "evidence": "Heuristic \"tenant-guc-scope\" matched `SET app.current_tenant =` in a query call in lib/db/tenant-context.ts:7. No LOCAL / third `true` argument was found on the same line.",
+        "evidence": "Heuristic \"tenant-guc-scope\" matched `SET app.current_tenant =` in a query call in lib/db/tenant-context.ts:7. No LOCAL / third `true` argument was found on the same line. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Under transaction-mode pooling this setting outlives the transaction and stays on the connection when it returns to the pool, so the next request to borrow that connection is evaluated against the PREVIOUS tenant's identifier — a cross-tenant read that leaves the RLS policy, schema and application code all looking correct.",
         "fix": "Use `SET LOCAL <guc> = …` or `set_config('<guc>', …, true)` so the setting is scoped to the current transaction and cannot outlive it in the pool.",
         "review": "Listed in the sample app's answer key"
@@ -2938,7 +2938,7 @@ export const sampleModules: SampleModule[] = [
         "title": "lib/billing/provider-signature.ts — webhook signature decoded as hex, but Svix (Resend/Clerk) sends base64",
         "severity": "High",
         "location": "lib/billing/provider-signature.ts:8",
-        "evidence": "Heuristic \"webhook-signature-encoding\" matched the `svix-signature` header (Svix (Resend/Clerk), documented encoding `base64`) verified with `hex` and no `base64` decode anywhere in the same function.",
+        "evidence": "Heuristic \"webhook-signature-encoding\" matched the `svix-signature` header (Svix (Resend/Clerk), documented encoding `base64`) verified with `hex` and no `base64` decode anywhere in the same function. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Every genuine delivery fails signature verification, so the handler never runs and everything it enforces is inoperative — silently, since a mismatch produces no error and unit tests built on the same wrong decode still pass.",
         "fix": "Decode the `svix-signature` signature as `base64`, and add a verification test built from a real recorded delivery from Svix (Resend/Clerk) rather than a self-generated mock.",
         "review": "Listed in the sample app's answer key"
@@ -2948,7 +2948,7 @@ export const sampleModules: SampleModule[] = [
         "title": "lib/billing/webhook-events.ts — webhook state applied with no ordering guard",
         "severity": "Medium",
         "location": "lib/billing/webhook-events.ts:34",
-        "evidence": "Heuristic \"webhook-ordering\" matched a handler whose event parameter `event` carries the ordering field `created`, writing event-derived state into `subscriptions`, with no comparison against a stored last-applied value anywhere in this function. SCOPE OF THIS CHECK: it reads THIS FUNCTION BODY only, with NO webhook-path prefilter. A comparison performed inside a wrapper in another module, a database trigger, or a conditional `WHERE created > …` built elsewhere is OUTSIDE what this pass can see. FIELD PRECISION IS UNMEASURED: MEASURED 2026-08-15 with `pnpm corpus-drift --install --shard N/3 --json corpus-drift-shardN.json --baseline-findings prior-drift/corpus-drift.json` for N=1,2,3 in Actions run 31873008063, the production `idempotency` registry ledger examined 13,104 source units across 17 pinned targets and emitted ZERO findings (merged artifact SHA-256 `5eaeb965920aacf2e83c1f78def674691b2f214935990d8ffb85b3d7f73311ff`). Zero firings leave the false-positive rate undefined — treat this as a prompt to check, not as a confirmed defect.",
+        "evidence": "Heuristic \"webhook-ordering\" matched a handler whose event parameter `event` carries the ordering field `created`, writing event-derived state into `subscriptions`, with no comparison against a stored last-applied value anywhere in this function. SCOPE OF THIS CHECK: it reads THIS FUNCTION BODY only, with NO webhook-path prefilter. A comparison performed inside a wrapper in another module, a database trigger, or a conditional `WHERE created > …` built elsewhere is OUTSIDE what this pass can see. FIELD PRECISION IS UNMEASURED: MEASURED 2026-08-15 with `pnpm corpus-drift --install --shard N/3 --json corpus-drift-shardN.json --baseline-findings prior-drift/corpus-drift.json` for N=1,2,3 in Actions run 31873008063, the production `idempotency` registry ledger examined 13,104 source units across 17 pinned targets and emitted ZERO findings (merged artifact SHA-256 `5eaeb965920aacf2e83c1f78def674691b2f214935990d8ffb85b3d7f73311ff`). Zero firings leave the false-positive rate undefined — treat this as a prompt to check, not as a confirmed defect. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Under at-least-once, unordered delivery a stale event arriving after a fresher one overwrites newer state — a cancelled subscription reactivated by a late `updated` delivery, a downgraded plan restored. Replay dedup does not prevent it: the two deliveries are genuinely different events.",
         "fix": "Compare the event's `created` against the last-applied value on the row and skip the write when it is not newer — a conditional update (`... .gt(\"created\", stored)`, or `WHERE created < $new`) keeps the check atomic with the write.",
         "review": "Listed in the sample app's answer key"
@@ -3215,7 +3215,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Co-change coupling: app/actions.ts <> lib/billing/webhook-events.ts",
         "severity": "Watch",
         "location": "app/actions.ts <> lib/billing/webhook-events.ts",
-        "evidence": "vitals: app/actions.ts and lib/billing/webhook-events.ts are always committed together.",
+        "evidence": "vitals: app/actions.ts and lib/billing/webhook-events.ts are always committed together. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Hidden coupling raises the blast radius of a change to either file.",
         "fix": "Confirm the coupling is intentional; if not, decouple.",
         "review": "Listed in the sample app's answer key"
@@ -3602,7 +3602,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Per-item await inside a loop — serial N+1 round-trips (1 loop in lib/jobs/import-inbound.ts)",
         "severity": "Perf",
         "location": "lib/jobs/import-inbound.ts:7",
-        "evidence": "`await admin.from(\"tasks\").update({ archived: true }).eq([…], task.id)` runs once per iteration and each iteration's input is independent of the previous one — n items cost n serial round-trips. This file is off the request path (worker/job/script), so the cost is job runtime and DB load rather than user-facing latency.",
+        "evidence": "`await admin.from(\"tasks\").update({ archived: true }).eq([…], task.id)` runs once per iteration and each iteration's input is independent of the previous one — n items cost n serial round-trips. This file is off the request path (worker/job/script), so the cost is job runtime and DB load rather than user-facing latency. Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Job/batch runtime and DB load scale linearly with collection size; long-running workers hold connections and delay downstream steps.",
         "fix": "Batch into one query (`.in(…)` / a join / an RPC) or run iterations concurrently with `Promise.all` (bounded if n can be large).",
         "review": "Listed in the sample app's answer key"
@@ -3886,7 +3886,7 @@ export const sampleModules: SampleModule[] = [
         "title": "Server Action `archiveProject` has no input schema validation",
         "severity": "High",
         "location": "app/actions.ts:16",
-        "evidence": "`archiveProject` reads its arguments/formData straight into a DB mutation with no Zod/valibot (or similar) `.parse`/`.safeParse` call found in its body, and none in any helper it calls that this pass could resolve to a declaration in the scanned tree (an internal tracker entry — a validator reached only through a package import stays invisible here).",
+        "evidence": "`archiveProject` reads its arguments/formData straight into a DB mutation with no Zod/valibot (or similar) `.parse`/`.safeParse` call found in its body, and none in any helper it calls that this pass could resolve to a declaration in the scanned tree (an internal tracker entry — a validator reached only through a package import stays invisible here). Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.",
         "impact": "Unvalidated input is type-unsafe and injectable, and any id/tenant field on it is trusted from the client.",
         "fix": "Parse the action's input through a schema (Zod/valibot) before using any field in the DB call.",
         "review": "Listed in the sample app's answer key"

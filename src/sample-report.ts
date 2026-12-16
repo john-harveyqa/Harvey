@@ -586,7 +586,7 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
   }
   if (!reportDocument.meta.methodology.includes(coverageReasonSentence(manifest))) problems.push("methodology: it does not say that the module coverage reasons are written by the sample's author");
   problems.push(...reachClaimProblems(reportDocument.findings, capture.unusedFiles));
-  if (!reportDocument.meta.methodology.includes(UNREACHED_RULE)) problems.push("methodology: it does not state the rule for code the app does not reach");
+  if (!reportDocument.meta.methodology.includes(unreachedRule(capture))) problems.push("methodology: it does not state the rule for code the app does not reach");
   // Adjusted wording is marked, counted in the methodology, and carries no line number the row's own location does not.
   const adjusted = adjustedRows(manifest, capture);
   if (!reportDocument.meta.methodology.includes(adjustedSentence(manifest, capture))) problems.push("methodology: it does not state the count of rows with adjusted wording");
@@ -711,6 +711,8 @@ function sampleFindings(manifest: SampleManifest, capture: SampleCapture, key: S
     const display = manifest.selection.display[row.kind];
     const reworded = { ...finding, ...display };
     // A row whose wording the manifest adjusts says so in its own text, which the PDF and the page both print.
+    // The sample's own notes follow the row's text, the note first and the adjusted mark last.
+    if (inUnusedFile(finding, capture.unusedFiles)) reworded.evidence = `${reworded.evidence} ${UNREACHED_NOTE}`;
     if (display) reworded.evidence = `${reworded.evidence} ${ADJUSTED_MARK}`;
     return { ...reworded, module: row.module, ...(review ? { assessment: review } : {}) };
   });
@@ -771,7 +773,24 @@ const adjustedSentence = (manifest: SampleManifest, capture: SampleCapture): str
 };
 
 /** The rule for code the app's own routes and pages do not reach (GitLab #3020), applied to every such row of the sample. */
-export const UNREACHED_RULE = "Code the app's routes and pages do not reach: a finding in library code with no caller in the app is shown when its own text says the sink is reached from an exported function's parameter, which is true of the code as written; a finding that says a request or a page reaches the sink is shown only where the app's code does reach it, and is otherwise withheld or its instance set aside, with its reason listed under its module in Module coverage.";
+export const UNREACHED_NOTE = "Sample note: No page or route of this sample app imports this file, so the path described is what the code does when used, not one a visitor can take in this app today.";
+
+/** The end of a row's evidence, long enough to be its own: past the sample note, the words before it. */
+function evidenceEnd(evidence: string): string {
+  const at = evidence.indexOf(UNREACHED_NOTE);
+  return at < 0 ? evidence.slice(-80) : `${evidence.slice(Math.max(0, at - 40), at)}${evidence.slice(at)}`;
+}
+
+/** The shown rows that carry the note: a non-M5 row in a file the run's own M5 results list as unused. */
+function inUnusedFile(finding: Finding, unusedFiles: readonly string[]): boolean {
+  const unused = new Set(unusedFiles);
+  return moduleOf(finding) !== "M5" && citedFiles(finding.location).some((cited) => unused.has(cited.path));
+}
+
+export function unreachedRule(capture: SampleCapture): string {
+  const count = capture.rows.filter((row) => inUnusedFile(row.finding, capture.unusedFiles)).length;
+  return `Code the app's routes and pages do not reach: ${count} rows of this sample are in files that no page, route or other file of the app imports, which the run's own dead-code results list as unused. Each carries the sample note "${UNREACHED_NOTE}" at the end of its evidence. A finding in library code with no caller is shown when its own text says the sink is reached from an exported function's parameter, which is true of the code as written; a row whose text states a fact about this app's visitors or bundle that the note contradicts is reworded and marked as adjusted, or withheld, or its instance set aside, with its reason listed under its module in Module coverage.`;
+}
 
 /** The coverage reasons are the sample author's wording from the run's ledger, not the pipeline's; the methodology says so (GitLab #3024). */
 export const coverageReasonSentence = (manifest: SampleManifest): string => {
@@ -797,7 +816,7 @@ function buildSampleDocument(manifest: SampleManifest, capture: SampleCapture, k
       commit: `${capture.target.path} at ${capture.target.revision.slice(0, 20)}`,
       auditor: p.auditor, confidential: false, overallHealth: p.overallHealth,
       tenantIsolation: p.tenantIsolation, authModel: p.authModel, headline: p.headline,
-      scope: p.scope, methodology: `${p.methodology} ${p.tierNotes.join(" ")} ${provenanceSentence(capture, findings.length)} ${adjustedSentence(manifest, capture)} ${coverageReasonSentence(manifest)} ${UNREACHED_RULE}`, outOfScope: p.outOfScope,
+      scope: p.scope, methodology: `${p.methodology} ${p.tierNotes.join(" ")} ${provenanceSentence(capture, findings.length)} ${adjustedSentence(manifest, capture)} ${coverageReasonSentence(manifest)} ${unreachedRule(capture)}`, outOfScope: p.outOfScope,
     },
     findings,
     coverage: sampleCoverage(manifest, capture),
@@ -932,7 +951,9 @@ export function pdfProblems(text: string, document: FindingsDocument): string[] 
     ["the audited target", document.meta.commit],
     ...document.findings.map((f): [string, string] => [`finding ${f.id}`, f.title]),
     // The mark ends the evidence it marks (GitLab #3024): the end of each marked evidence, mark included, is in the render.
-    ...document.findings.filter((f) => f.evidence.endsWith(ADJUSTED_MARK)).map((f): [string, string] => [`the adjusted-wording mark of finding ${f.id}`, f.evidence.slice(-80)]),
+    ...document.findings.filter((f) => f.evidence.endsWith(ADJUSTED_MARK)).map((f): [string, string] => [`the adjusted-wording mark of finding ${f.id}`, evidenceEnd(f.evidence)]),
+    // The sample note ends the evidence of a row in an unused file: the words before it, so the key is the row's own, and the note are in the render.
+    ...document.findings.filter((f) => f.evidence.includes(UNREACHED_NOTE) && !f.evidence.endsWith(ADJUSTED_MARK)).map((f): [string, string] => [`the sample note of finding ${f.id}`, evidenceEnd(f.evidence)]),
     ...(document.coverage ?? []).flatMap((row): [string, string][] => [...(row.reason ? [[`the ${row.module} coverage reason`, row.reason] as [string, string]] : []), ...(row.notes ?? []).map((note): [string, string] => [`a ${row.module} coverage note`, note])]),
     ...journeyCoverageText(document.journeyCoverage),
   ];

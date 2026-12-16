@@ -13,7 +13,7 @@ import { admitStoredReport, buildHtml } from "../report-template/render.mjs";
 import { journeyCoverageNotAssessed } from "./journey-grade-schema.js";
 import { readEntriesSafe } from "./fs-walk.js";
 import {
-  ADJUSTED_MARK, UNREACHED_RULE, adjustedRows, captureSample, classifyRun, coverageReasonSentence, filesUnder, isNotice, lineReferences, marksItselfScope, migrationsCreating, reachClaimProblems, pdfProblems, pdfReceipt, readPdfText, representative, ruledSeverity, sampleEvidence, sampleKeyEvidence, sampleOutputs, sampleProblems, setAsideLines, withheldLine,
+  ADJUSTED_MARK, UNREACHED_NOTE, unreachedRule, adjustedRows, captureSample, classifyRun, coverageReasonSentence, filesUnder, isNotice, lineReferences, marksItselfScope, migrationsCreating, reachClaimProblems, pdfProblems, pdfReceipt, readPdfText, representative, ruledSeverity, sampleEvidence, sampleKeyEvidence, sampleOutputs, sampleProblems, setAsideLines, withheldLine,
   SAMPLE_FILES, SELECTION_RULE, TITLE_LIMIT, publicTitle, withoutTrackerReferences, type SampleCapture, type SampleManifest, type SamplePdfReceipt,
 } from "./sample-report.js";
 
@@ -140,7 +140,7 @@ describe("the sample report is generated, not written", () => {
       // A row with any adjusted wording also carries the mark at the end of its evidence.
       const display = manifest.selection.display[capture.rows[i]!.kind];
       const reworded = display ? [...Object.keys(display), "evidence"] : [];
-      for (const key of ["title", "evidence", "impact", "fix"] as const) if (!reworded.includes(key)) expect(finding[key], `${finding.id}.${key}`).toBe(key === "title" ? publicTitle(produced[key]) : withoutTrackerReferences(produced[key]));
+      for (const key of ["title", "evidence", "impact", "fix"] as const) if (!reworded.includes(key)) expect(finding[key], `${finding.id}.${key}`).toBe(key === "title" ? publicTitle(produced[key]) : withoutTrackerReferences(produced[key]) + (key === "evidence" && finding.evidence.endsWith(UNREACHED_NOTE) ? ` ${UNREACHED_NOTE}` : ""));
     });
     // The only assessment the generator writes is the answer-key review; every other row keeps the run's.
     const reviewed = document.findings.filter((f) => f.assessment?.reviewStatus === "reviewed");
@@ -781,21 +781,48 @@ describe("a kind's example is chosen among the instances the app backs (GitLab #
     expect(coverageReasonSentence({ ...manifest, coverageReasons: {} })).toBe("");
     const out = JSON.parse(sampleOutputs(manifest, capture, evidence.key).findings) as FindingsDocument;
     expect(out.meta.methodology).toContain(coverageReasonSentence(manifest));
-    expect(out.meta.methodology).toContain(UNREACHED_RULE);
+    expect(out.meta.methodology).toContain(unreachedRule(capture));
     expect(out.meta.methodology).toContain("Every other finding and coverage notice is the pipeline's own text.");
   });
 });
 
 describe("a shown row that says a request or link reaches code the run lists as unused is refused (GitLab #3010)", () => {
   const shown = () => (JSON.parse(text(SAMPLE_FILES.findings)) as FindingsDocument).findings;
-  const inUnused = (f: Finding) => capture.unusedFiles.includes(cleanLocation(f.location).replace(/:\d+(-\d+)?$/, ""));
+  const inUnused = (f: Finding) => f.module !== "M5" && f.location.replace(/^\[source\] /, "").split(/ (?:\u2194|<>) /).some((part) => capture.unusedFiles.includes(part.replace(/ \(.*\)$/, "").replace(/:\d+(-\d+)?$/, "")));
 
   it("sweeps every shown row: the population is the rows in files the run's M5 lists, and none claims delivery", () => {
     const rows = shown();
     expect(rows).toHaveLength(381);
     expect(capture.unusedFiles).toEqual(expect.arrayContaining(["app/actions.ts", "components/profile/ProfileForm.tsx", "components/profile/WidgetFrame.tsx"]));
-    expect(rows.filter((f) => inUnused(f) && !f.id.startsWith("M5")).length, "the sweep has rows to judge").toBeGreaterThan(50);
+    expect(rows.filter(inUnused).length, "the sweep has rows to judge").toBeGreaterThan(50);
     expect(reachClaimProblems(rows, capture.unusedFiles)).toEqual([]);
+  });
+
+  it("puts the sample note on every shown non-M5 row in an unused file, and on no other row, in the document and the page data", () => {
+    const rows = shown();
+    const withNote = rows.filter((f) => f.evidence.includes(UNREACHED_NOTE));
+    expect(withNote.map((f) => f.id).sort()).toEqual(rows.filter(inUnused).map((f) => f.id).sort());
+    expect(withNote.length).toBeGreaterThan(100);
+    for (const id of ["SEM-64", "SEM-154", "SEM-118", "SEM-1", "SEM-19", "SEM-45", "SEM-127", "SEM-78"]) expect(withNote.map((f) => f.id), id).toContain(id);
+    expect(unreachedRule(capture)).toContain(`${withNote.length} rows of this sample`);
+    expect(text(SAMPLE_FILES.webModule)).toContain(UNREACHED_NOTE);
+    // The note ends the evidence of an unadjusted row and sits before the mark on an adjusted one.
+    for (const f of withNote) expect(f.evidence.endsWith(UNREACHED_NOTE) || f.evidence.endsWith(`${UNREACHED_NOTE} ${ADJUSTED_MARK}`), f.id).toBe(true);
+  });
+
+  it("fails the check's comparison with the committed document when the note is missing from, or added to, a row", () => {
+    // `check` compares the committed document with what the manifest and capture generate, so a document without the note on a row in an unused file differs from it.
+    const committed = JSON.parse(text(SAMPLE_FILES.findings)) as FindingsDocument;
+    expect(JSON.parse(sampleOutputs(manifest, capture, evidence.key).findings)).toEqual(committed);
+    const lacking = clone(capture);
+    lacking.unusedFiles = lacking.unusedFiles.filter((f) => f !== "app/actions.ts");
+    const regenerated = JSON.parse(sampleOutputs(manifest, lacking, evidence.key).findings) as FindingsDocument;
+    expect(regenerated).not.toEqual(committed);
+    expect(regenerated.findings.find((f) => f.id === "F-01-11")!.evidence).not.toContain(UNREACHED_NOTE);
+    const added = clone(capture);
+    const usedFile = shown().find((f) => f.module !== "M5" && !inUnused(f) && /^[\w./[\]-]+:\d+$/.test(f.location))!.location.replace(/:\d+$/, "");
+    added.unusedFiles = [...added.unusedFiles, usedFile];
+    expect(JSON.parse(sampleOutputs(manifest, added, evidence.key).findings)).not.toEqual(committed);
   });
 
   it("names a row in an unused file whose text says a link or a caller reaches it, and nothing else", () => {
@@ -848,7 +875,7 @@ describe("the adjusted-wording and line checks read every mark and every line nu
     const compact = (value: string) => value.normalize("NFKC").replace(/\s+/g, "");
     const marked = document.findings.filter((f) => f.evidence.endsWith(ADJUSTED_MARK));
     expect(marked.length).toBeGreaterThan(1);
-    const victim = marked[0]!;
+    const victim = marked.find((f) => !f.evidence.includes(UNREACHED_NOTE))!;
     const tail = compact(victim.evidence.slice(-80));
     expect(compact(rendered).includes(tail), "the committed PDF carries the victim's evidence end").toBe(true);
     const cut = compact(rendered).split(tail).join(tail.slice(0, -compact(ADJUSTED_MARK).length));
