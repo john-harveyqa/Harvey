@@ -108,8 +108,9 @@ function pullRequestOf<K extends string, T>(data: unknown, pr: number): Record<K
 // recall covers only the shapes it knows and this environment's own values (519-S2-1). A credential name
 // followed by `=` or `:` and a value, a credential-named environment read, and a run redactSecrets hides
 // are refused whatever the value, with the rest of the line hidden. Four fix rounds each found a value
-// the next exemption let through (519-S3-1 to 519-S5-1), so there is no exemption: a refused finding is
-// reworded to name the identifier in prose, not in `name = value` form.
+// the next exemption let through (519-S3-1 to 519-S5-1), so the one exemption is a file named with its line
+// (isFileLineReference); any other refused finding is reworded to name the identifier in prose, not in
+// `name = value` form.
 const LOCAL_PATH = "[local path]";
 // Characters that end a path (a character class body). Whitespace goes last: the spawn guard reads a
 // string that opens with an escape and a quote as a piece of a child_process loader.
@@ -212,11 +213,23 @@ function replacedSpans(text: string, redacted: string): { from: number; to: numb
   return JSON.stringify(left) === JSON.stringify(right) ? left : undefined;
 }
 
+// A source file named with its line, `name.ts:400` or `name.ts:400-420`: the reference is a place, not a credential-named
+// key with a value, whatever words the file name holds. Only the shape is exempt (a colon right after a name that ends in a
+// source extension, an unquoted value of at most six digits with an optional line range or column), so `token = 400`,
+// `token.ts = 400`, `token: 400`, `token.ts: 400`, a quoted key and every non-numeric value still read as before.
+const SOURCE_EXTENSION = /\.(?:[cm]?[jt]sx?|py|rb|go|rs|java|kt|php|sh|sql|json|ya?ml|toml|md|html?|css|scss|vue|svelte|mjs|cjs)$/i;
+const LINE_REFERENCE = /^\d{1,6}(?:[-:]\d{1,6})?[).\]}:!?]*$/;
+function isFileLineReference(text: string, m: RegExpMatchArray): boolean {
+  const keyTo = m.indices![2]![1];
+  return m[1] === "" && SOURCE_EXTENSION.test(m[2]!) && text[keyTo] === ":" && /\d/.test(text[keyTo + 1] ?? "") && LINE_REFERENCE.test(m[3]!);
+}
+
 function credentialHits(text: string, secrets: readonly string[]): { hits: Hit[]; shown: { from: number; to: number }[] | undefined } {
   const hits: Hit[] = [];
   for (const re of [LEGACY_ASSIGNMENT, ASSIGNMENT]) {
     for (const m of text.matchAll(re)) {
       const [from, to] = m.indices![3]!;
+      if (isFileLineReference(text, m)) continue;
       if (credentialName(m[2]!)) hits.push({ from, to: Math.max(to, lineEnd(text, to)), rule: "credential-named value" });
     }
   }
