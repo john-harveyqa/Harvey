@@ -56,4 +56,5 @@ harvey-readiness-e2e-*/
 # ignoring it also stops the environment-dependency census writing rows for it into a committed
 # artifact. The DURABLE record of a finished sweep is the committed digest under sweeps/; see
 # sweeps/README.md. Do not move this file into `.git/`: the last copy kept there was deleted.
-/issue-sweep-ledger.json
+# The trailing `*` also covers its backups (`.bak-*`, `.prev`), which carry the same working state.
+/issue-sweep-ledger.json*
