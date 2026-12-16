@@ -155,6 +155,8 @@ export interface SampleCapture {
   engagement: { sha256: string; findings: number; produced: number; unaccounted: number };
   /** Findings that are a coverage or scope disclosure, not a kind: each is shown under its module's coverage. */
   notices: CapturedNotice[];
+  /** The files the same run's M5 results list as unused ("Unused file: <path>"): no page, route or other file of the app imports them. */
+  unusedFiles: string[];
   rule: typeof SELECTION_RULE;
   kinds: KindRow[];
   coverage: CoverageRow[];
@@ -242,6 +244,33 @@ export function classifyRun(findings: readonly Finding[], ctx: KindContext): { n
     kinds.set(kind, entry);
   }
   return { notices, kinds };
+}
+
+/** The files M5 lists as unused in a run, in code-unit order. */
+export function unusedFilesOf(findings: readonly Finding[]): string[] {
+  const files = new Set<string>();
+  for (const finding of findings) {
+    const named = /^Unused (?:security-relevant )?file: (\S+)$/.exec(finding.title);
+    if (named && moduleOf(finding) === "M5") files.add(named[1]!);
+  }
+  return [...files].sort(byCodeUnit);
+}
+
+/**
+ * Wording that says a request, a link, a page or a caller reaches the code (GitLab #3010): true only where the app's routes
+ * and pages do. A shown row in a file the run's own M5 lists as unused may not carry it.
+ */
+export const REACH_CLAIM = /crafted (?:link|request|url)|invoc?able directly|public POST endpoints?|\banyone can (?:archive|call|invoke|delete|update|mutate|write|submit)|\bany (?:signed-in |logged-in )?user can (?:pass|mutate|call|invoke)|\ba caller with no session reaches|\bthe write runs for any caller|\ba malicious page can trigger/i;
+
+/** The shown rows that say a request or link reaches code the run lists as unused, by the text a reader is shown. */
+export function reachClaimProblems(findings: readonly Finding[], unusedFiles: readonly string[]): string[] {
+  const unused = new Set(unusedFiles);
+  return findings.flatMap((finding) => {
+    const file = citedFiles(finding.location).find((cited) => unused.has(cited.path));
+    if (!file || moduleOf(finding) === "M5") return [];
+    const claim = PROSE_FIELDS.map((field) => REACH_CLAIM.exec((finding[field] ?? "").split(ADJUSTED_MARK).join(""))?.[0]).find((hit) => hit !== undefined);
+    return claim ? [`${finding.id}: says "${claim}", but ${file.path} is a file the run's M5 results list as unused, so no request or page of the app reaches it; reword it in selection.display without the claim, or withhold it or set its instance aside`] : [];
+  });
 }
 
 /** The notices of a run in the order the report lists them: by module, then id. */
@@ -350,6 +379,7 @@ export function captureSample(manifest: SampleManifest, engagement: FindingsDocu
     target: { path: TARGET, revision: context.target.revision },
     engagement: { sha256: source.engagementSha256, findings: engagement.findings.length, produced: ledger.produced, unaccounted: ledger.unaccounted },
     notices: noticeRows(notices, source.kinds),
+    unusedFiles: unusedFilesOf(engagement.findings),
     rule: SELECTION_RULE,
     kinds: kindRows,
     // The ledger names the audited directory by its absolute path on the machine that ran it.
@@ -555,6 +585,7 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
     if (row && (kind.setAside ?? []).some((a) => a.location === cleanLocation(row.finding.location))) problems.push(`${row.finding.id} (${row.kind}): the example shown sits at a place the manifest sets aside`);
   }
   if (!reportDocument.meta.methodology.includes(coverageReasonSentence(manifest))) problems.push("methodology: it does not say that the module coverage reasons are written by the sample's author");
+  problems.push(...reachClaimProblems(reportDocument.findings, capture.unusedFiles));
   if (!reportDocument.meta.methodology.includes(UNREACHED_RULE)) problems.push("methodology: it does not state the rule for code the app does not reach");
   // Adjusted wording is marked, counted in the methodology, and carries no line number the row's own location does not.
   const adjusted = adjustedRows(manifest, capture);

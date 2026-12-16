@@ -13,7 +13,7 @@ import { admitStoredReport, buildHtml } from "../report-template/render.mjs";
 import { journeyCoverageNotAssessed } from "./journey-grade-schema.js";
 import { readEntriesSafe } from "./fs-walk.js";
 import {
-  ADJUSTED_MARK, UNREACHED_RULE, adjustedRows, captureSample, classifyRun, coverageReasonSentence, filesUnder, isNotice, lineReferences, marksItselfScope, migrationsCreating, pdfProblems, pdfReceipt, readPdfText, representative, ruledSeverity, sampleEvidence, sampleKeyEvidence, sampleOutputs, sampleProblems, setAsideLines, withheldLine,
+  ADJUSTED_MARK, UNREACHED_RULE, adjustedRows, captureSample, classifyRun, coverageReasonSentence, filesUnder, isNotice, lineReferences, marksItselfScope, migrationsCreating, reachClaimProblems, pdfProblems, pdfReceipt, readPdfText, representative, ruledSeverity, sampleEvidence, sampleKeyEvidence, sampleOutputs, sampleProblems, setAsideLines, withheldLine,
   SAMPLE_FILES, SELECTION_RULE, TITLE_LIMIT, publicTitle, withoutTrackerReferences, type SampleCapture, type SampleManifest, type SamplePdfReceipt,
 } from "./sample-report.js";
 
@@ -781,6 +781,43 @@ describe("a kind's example is chosen among the instances the app backs (GitLab #
     expect(out.meta.methodology).toContain(coverageReasonSentence(manifest));
     expect(out.meta.methodology).toContain(UNREACHED_RULE);
     expect(out.meta.methodology).toContain("Every other finding and coverage notice is the pipeline's own text.");
+  });
+});
+
+describe("a shown row that says a request or link reaches code the run lists as unused is refused (GitLab #3010)", () => {
+  const shown = () => (JSON.parse(text(SAMPLE_FILES.findings)) as FindingsDocument).findings;
+  const inUnused = (f: Finding) => capture.unusedFiles.includes(cleanLocation(f.location).replace(/:\d+(-\d+)?$/, ""));
+
+  it("sweeps every shown row: the population is the rows in files the run's M5 lists, and none claims delivery", () => {
+    const rows = shown();
+    expect(rows).toHaveLength(381);
+    expect(capture.unusedFiles).toEqual(expect.arrayContaining(["app/actions.ts", "components/profile/ProfileForm.tsx", "components/profile/WidgetFrame.tsx"]));
+    expect(rows.filter((f) => inUnused(f) && !f.id.startsWith("M5")).length, "the sweep has rows to judge").toBeGreaterThan(50);
+    expect(reachClaimProblems(rows, capture.unusedFiles)).toEqual([]);
+  });
+
+  it("names a row in an unused file whose text says a link or a caller reaches it, and nothing else", () => {
+    const rows = shown();
+    const spread = rows.find((f) => f.id === "SEM-78")!;
+    const claim = { ...spread, impact: "A crafted link chooses the attributes of the profile form's input." };
+    expect(reachClaimProblems([claim], capture.unusedFiles)).toEqual([expect.stringContaining("SEM-78: says \"crafted link\"")]);
+    // The same words in a file the run does not list as unused are not this check's business, and the adjusted text that drops the claim passes.
+    expect(reachClaimProblems([{ ...claim, location: "app/api/public/route.ts:11" }], capture.unusedFiles)).toEqual([]);
+    expect(reachClaimProblems([spread], capture.unusedFiles)).toEqual([]);
+    for (const [id, said] of [["F-01-11", "Anyone can archive any tenant's project."], ["M9-13", "invocable directly with a crafted request"], ["M9-01", "any user can pass another id"], ["SEM-44", "a malicious page can trigger this mutation"]] as const) {
+      const row = rows.find((f) => f.id === id)!;
+      expect(reachClaimProblems([{ ...row, impact: said }], capture.unusedFiles), id).toHaveLength(1);
+    }
+  });
+
+  it("fails the sample check when the manifest's rewording of such a row is removed", () => {
+    for (const kind of ["M1|semgrep:harvey-jsx-prop-spread-injection", "M1|label:auth-bypass", "M1|label:ssrf-unsafe-url", "M1|tax:M1 \u2014 ${noun} missing authorization check"]) {
+      expect(manifest.selection.display[kind], kind).toBeDefined();
+      const without = clone(manifest);
+      delete without.selection.display[kind];
+      expect(problems(without).some((p) => p.includes("no request or page of the app reaches it")), kind).toBe(true);
+    }
+    expect(problems()).toEqual([]);
   });
 });
 

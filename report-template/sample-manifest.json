@@ -17,7 +17,7 @@
     "runLabel": "Full-tier run",
     "tierNotes": [
       "The database-advisor tier ran on a recorded sample input, not on a hosted Supabase project: the sample app has no hosted project, so the advisor rows (unindexed foreign keys and row-level-security policies that re-evaluate auth functions for each row) were written to match the app's own migrations and then turned into findings by Harvey's own advisor code.",
-      "The security review ran twice by the same method: once over the whole app and once over the files changed after the first run (the spin, settings, plugin, report and upload routes, the widgets page's two components and three storage and database-function migrations), whose rows replace the first run's rows for those files.",
+      "The security review ran twice by the same method: once over the whole app and once over the files re-read after the first run (the spin, settings, plugin, report and upload routes, the widgets page's two components and three storage and database-function migrations), whose rows replace the first run's rows for those files.",
       "The security review's verification used one vote per candidate where Harvey's default is three.",
       "The git-history scan reports only credentials it can verify with their provider, so the synthetic credential planted in the app's history is not reported."
     ]
@@ -63,14 +63,33 @@
         "fix": "Do not merge a request body into an object: copy only the named settings fields, or upgrade lodash past the release that fixed it and validate the body's keys."
       },
       "M1|semgrep:harvey-jsx-prop-spread-injection": {
-        "title": "harvey-jsx-prop-spread-injection: an object parsed from the query string is spread onto a component that forwards its props to an <input>.",
-        "evidence": "components/profile/ProfileForm.tsx parses the fieldProps query parameter as JSON and spreads the result onto <Field>, which spreads its props onto a native <input> (components/profile/Field.tsx), with no allow-list, so the caller chooses every attribute of the input, type, src and formAction included. The rule's general text calls the spread an XSS sink through dangerouslySetInnerHTML; on an <input> React refuses that prop (measured: rendering an input with it throws, React 18.3.1), so what the caller controls here is the input's attributes, not its markup. The check's full rule text lists the spellings of allow-list it recognises and its bounds; it is shortened here.",
-        "impact": "A crafted link chooses the attributes of the profile form's input, for example making it an image input with a formAction of the attacker's choice. The input's markup cannot be injected.",
+        "title": "harvey-jsx-prop-spread-injection: an object parsed from a URLSearchParams is spread onto a component that forwards its props to an <input>.",
+        "evidence": "components/profile/ProfileForm.tsx takes a URLSearchParams as a prop, parses its fieldProps entry as JSON and spreads the result onto <Field>, which spreads its props onto a native <input> (components/profile/Field.tsx), with no allow-list, so whoever supplies that prop chooses every attribute of the input, type, src and formAction included. No page of this app mounts ProfileForm, so no link reaches it today. The rule's general text calls the spread an XSS sink through dangerouslySetInnerHTML; on an <input> React refuses that prop (measured: rendering an input with it throws, React 18.3.1), so what the supplier controls here is the input's attributes, not its markup. The check's full rule text lists the spellings of allow-list it recognises and its bounds; it is shortened here.",
+        "impact": "A page that passed the URL's query string to this component would let the link's author choose the attributes of the profile form's input, for example making it an image input with a formAction of their choice. The input's markup cannot be injected.",
         "fix": "Filter the parsed object against an explicit allow-list of prop names before spreading it, and never use a block-list."
       },
       "M9|tax:M9 — Unbounded/self-calling route or edge fn": {
         "evidence": "app/api/spin/route.ts:6 `while (true)` awaits a one-second timer on each pass, and its body has no `break`, `return` or `throw`, so the handler never returns a response. tests/spin-route.test.ts drives it with fake timers: after five seconds the request is still pending and the event loop has served five other turns.",
         "impact": "Every request to the route stays open until something outside the app ends it, such as a deployment's time limit if it has one, and a client that sends many holds many open at once, which is a denial of service and a cost risk. The loop waits on a timer between passes, so it does not occupy the CPU."
+      },
+      "M1|label:M1 — Client-supplied owner id trusted by unauthenticated service-role action": {
+        "impact": "The action never checks the caller's right to the row: a caller that supplied another user's or tenant's id would mutate that tenant's data, and schema validation would not close this, because a well-formed id from the wrong tenant still passes. No page or form of this app imports or calls the action, so this is what the code does if it is called, not a path a visitor can take in this app today."
+      },
+      "M1|label:auth-bypass": {
+        "evidence": "archiveProject(id) is a Server Action that updates projects with the service-role client using the caller-supplied id. There is no session check or tenant scoping. No page or form of this app imports or calls it.",
+        "impact": "If the action were called, any caller could archive any tenant's project given its id. No page of this app calls it, so this is what the code does, not a path a visitor can take in this app today."
+      },
+      "M1|label:ssrf-unsafe-url": {
+        "evidence": "WidgetFrame and ReportForm read the widget and submitTo entries of the page's query string, and schemeOk only checks http and https, so any origin passes. The form would post the user's notes to that URL and the iframe would embed that page. No page of this app mounts either component.",
+        "impact": "Were a page to mount them, a link carrying those parameters would make the form post its notes to, and the iframe embed, an origin the link's author chooses: phishing inside the trusted page and exfiltration of form data. No page of this app mounts them, so no link reaches them today."
+      },
+      "M1|semgrep:harvey-csrf-missing": {
+        "evidence": "This 'use server' Server Action mutates data with no Origin/CSRF check. Cookie-based auth is submitted automatically by the browser on cross-site requests too, so were a page to use this action, without an Origin allowlist or CSRF token a cross-site page could submit it as the logged-in user. No page of this app imports this action. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it looks for an Origin or CSRF comparison inside this function. A global CSRF guard — proxy middleware, a framework default, or a shared action wrapper applied everywhere — is not something this rule reads, so confirm none applies before treating this as unprotected.",
+        "impact": "This 'use server' Server Action mutates data with no Origin/CSRF check. Cookie-based auth is submitted automatically by the browser on cross-site requests too, so were a page to use this action, without an Origin allowlist or CSRF token a cross-site page could submit it as the logged-in user. No page of this app imports this action. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it looks for an Origin or CSRF comparison inside this function. A global CSRF guard — proxy middleware, a framework default, or a shared action wrapper applied everywhere — is not something this rule reads, so confirm none applies before treating this as unprotected."
+      },
+      "M1|tax:M1 — ${noun} missing authorization check": {
+        "evidence": "`updateProfile` is a Server Action that writes data (`update`) and reads the caller's session with `getServerSession`, but nothing in it acts on that result: no return, throw or redirect on it, no property read that throws when it is empty, and no condition on it. If it were called without a session, the write would still run. No page or form of this app imports or calls this action.",
+        "impact": "A Server Action is exposed as a POST endpoint once a page uses it. Reading the session does not stop a caller who has none: the write would run for any caller. No page of this app uses this action, so this is what the code does if it is called."
       }
     },
     "noticeDisplay": {
@@ -81,7 +100,7 @@
       {
         "kind": "M1|semgrep:harvey-jsx-prop-spread-injection",
         "location": "app/documents/[id]/page.tsx:10",
-        "reason": "It spreads a database row into a component, which is not input an attacker controls, so it is not shown as this kind's example; the kind's other instance, at components/profile/ProfileForm.tsx:11, is. [MEASURED: app/documents/[id]/page.tsx and components/profile/ProfileForm.tsx]"
+        "reason": "It spreads a database row into a component, which is not input an attacker supplies. The kind's other instance, at components/profile/ProfileForm.tsx:11, is shown as the example, but no page of this app mounts that component either, so neither instance is reached by a request; the example's text says what the component does with the props it is given. [MEASURED: app/documents/[id]/page.tsx and components/profile/ProfileForm.tsx]"
       }
     ]
   }

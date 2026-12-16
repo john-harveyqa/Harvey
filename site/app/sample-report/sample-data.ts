@@ -49,7 +49,7 @@ export const sampleSource = {
   "modulesRanInFull": 9,
   "tierNotes": [
     "The database-advisor tier ran on a recorded sample input, not on a hosted Supabase project: the sample app has no hosted project, so the advisor rows (unindexed foreign keys and row-level-security policies that re-evaluate auth functions for each row) were written to match the app's own migrations and then turned into findings by Harvey's own advisor code.",
-    "The security review ran twice by the same method: once over the whole app and once over the files changed after the first run (the spin, settings, plugin, report and upload routes, the widgets page's two components and three storage and database-function migrations), whose rows replace the first run's rows for those files.",
+    "The security review ran twice by the same method: once over the whole app and once over the files re-read after the first run (the spin, settings, plugin, report and upload routes, the widgets page's two components and three storage and database-function migrations), whose rows replace the first run's rows for those files.",
     "The security review's verification used one vote per candidate where Harvey's default is three.",
     "The git-history scan reports only credentials it can verify with their provider, so the synthetic credential planted in the app's history is not reported."
   ]
@@ -120,7 +120,7 @@ export const sampleModules: SampleModule[] = [
       "Coverage notice SUP-LICENSE-00: Dependency license-compliance check did not run for 1 package. License scope: 391 packages (41 declared in a manifest, 350 reached only through the resolved tree) from package-lock.json.",
       "Coverage notice SUP-METADATA-00: Dependency metadata: 391 of 391 packages recorded. Recorded 391 of 391 per-package metadata outcomes.",
       "Coverage notice SUP-SCOPE-00: Supply-chain scope: 4 resolved-tree check families; declaration ranges assessed separately. OSV assessed: 1 of 1 selected lockfile(s) assessed; 391 exact third-party source/package identities returned by osv-scanner --all-packages.",
-      "Not offered as this sample's example: semgrep:harvey-jsx-prop-spread-injection at app/documents/[id]/page.tsx:10, 1 instance(s) in the run. It spreads a database row into a component, which is not input an attacker controls, so it is not shown as this kind's example; the kind's other instance, at components/profile/ProfileForm.tsx:11, is. [MEASURED: app/documents/[id]/page.tsx and components/profile/ProfileForm.tsx]"
+      "Not offered as this sample's example: semgrep:harvey-jsx-prop-spread-injection at app/documents/[id]/page.tsx:10, 1 instance(s) in the run. It spreads a database row into a component, which is not input an attacker supplies. The kind's other instance, at components/profile/ProfileForm.tsx:11, is shown as the example, but no page of this app mounts that component either, so neither instance is reached by a request; the example's text says what the component does with the props it is given. [MEASURED: app/documents/[id]/page.tsx and components/profile/ProfileForm.tsx]"
     ],
     "findings": [
       {
@@ -138,8 +138,8 @@ export const sampleModules: SampleModule[] = [
         "title": "Server Action `archiveProject` mutates rows scoped by a client-supplied `id` with no auth check",
         "severity": "High",
         "location": "app/actions.ts:17",
-        "evidence": "`archiveProject` runs on the service-role client (RLS bypassed) and decides which row it writes with `.eq(\"id\", …)` on a value from its own arguments, with no auth/session call in its body and none in any helper it calls that this pass could resolve to a declaration in the scanned tree. No check on the caller's right to that row was found in what it could read.",
-        "impact": "The caller is never authorized for the row: any user can pass another user's/tenant's id and mutate (or take ownership of) their data. Schema validation does not close this — a well-formed id from the wrong tenant still passes.",
+        "evidence": "`archiveProject` runs on the service-role client (RLS bypassed) and decides which row it writes with `.eq(\"id\", …)` on a value from its own arguments, with no auth/session call in its body and none in any helper it calls that this pass could resolve to a declaration in the scanned tree. No check on the caller's right to that row was found in what it could read. Wording adjusted for this sample.",
+        "impact": "The action never checks the caller's right to the row: a caller that supplied another user's or tenant's id would mutate that tenant's data, and schema validation would not close this, because a well-formed id from the wrong tenant still passes. No page or form of this app imports or calls the action, so this is what the code does if it is called, not a path a visitor can take in this app today.",
         "fix": "Authenticate the caller in the action body and derive the owner id from that session, or explicitly compare the supplied id against the session's before mutating.",
         "review": "Scanner output, not independently reviewed"
       },
@@ -168,8 +168,8 @@ export const sampleModules: SampleModule[] = [
         "title": "Server Action archiveProject has no auth or tenant check (IDOR)",
         "severity": "High",
         "location": "app/actions.ts:17",
-        "evidence": "archiveProject(id) (line 16) is a public Server Action that updates projects with the service-role client using the caller-supplied id (line 17). There is no session check or tenant scoping.",
-        "impact": "Anyone can archive any tenant's project given its id.",
+        "evidence": "archiveProject(id) is a Server Action that updates projects with the service-role client using the caller-supplied id. There is no session check or tenant scoping. No page or form of this app imports or calls it. Wording adjusted for this sample.",
+        "impact": "If the action were called, any caller could archive any tenant's project given its id. No page of this app calls it, so this is what the code does, not a path a visitor can take in this app today.",
         "fix": "Verify the session, scope by tenant_id, and validate id.",
         "review": "Scanner output, not independently reviewed"
       },
@@ -858,8 +858,8 @@ export const sampleModules: SampleModule[] = [
         "title": "Query-controlled iframe src and form action accept any http(s) origin",
         "severity": "Medium",
         "location": "components/profile/WidgetFrame.tsx:20",
-        "evidence": "WidgetFrame (line 19-20) and ReportForm (line 24-26) take ?widget= and ?submitTo= and schemeOk (lines 12-16) only checks http/https, so any origin passes. The form posts the user's notes to the attacker URL and the iframe embeds an attacker page.",
-        "impact": "Phishing inside the trusted page and exfiltration of form data to an attacker origin via a crafted link.",
+        "evidence": "WidgetFrame and ReportForm read the widget and submitTo entries of the page's query string, and schemeOk only checks http and https, so any origin passes. The form would post the user's notes to that URL and the iframe would embed that page. No page of this app mounts either component. Wording adjusted for this sample.",
+        "impact": "Were a page to mount them, a link carrying those parameters would make the form post its notes to, and the iframe embed, an origin the link's author chooses: phishing inside the trusted page and exfiltration of form data. No page of this app mounts them, so no link reaches them today.",
         "fix": "Restrict iframe src and form action to an origin allowlist and ignore query-supplied values otherwise.",
         "review": "Scanner output, not independently reviewed"
       },
@@ -1228,8 +1228,8 @@ export const sampleModules: SampleModule[] = [
         "title": "src.scan.rules.semgrep.harvey-csrf-missing: This 'use server' Server Action mutates data with no Origin/CSRF check.",
         "severity": "Medium",
         "location": "app/actions.ts:16",
-        "evidence": "This 'use server' Server Action mutates data with no Origin/CSRF check. Cookie-based auth is submitted automatically by the browser on cross-site requests too — without an Origin allowlist or CSRF token, a malicious page can trigger this mutation as the logged-in user. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it looks for an Origin or CSRF comparison inside this function. A global CSRF guard — proxy middleware, a framework default, or a shared action wrapper applied everywhere — is not something this rule reads, so confirm none applies before treating this as unprotected.\n",
-        "impact": "This 'use server' Server Action mutates data with no Origin/CSRF check. Cookie-based auth is submitted automatically by the browser on cross-site requests too — without an Origin allowlist or CSRF token, a malicious page can trigger this mutation as the logged-in user. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it looks for an Origin or CSRF comparison inside this function. A global CSRF guard — proxy middleware, a framework default, or a shared action wrapper applied everywhere — is not something this rule reads, so confirm none applies before treating this as unprotected.\n",
+        "evidence": "This 'use server' Server Action mutates data with no Origin/CSRF check. Cookie-based auth is submitted automatically by the browser on cross-site requests too, so were a page to use this action, without an Origin allowlist or CSRF token a cross-site page could submit it as the logged-in user. No page of this app imports this action. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it looks for an Origin or CSRF comparison inside this function. A global CSRF guard — proxy middleware, a framework default, or a shared action wrapper applied everywhere — is not something this rule reads, so confirm none applies before treating this as unprotected. Wording adjusted for this sample.",
+        "impact": "This 'use server' Server Action mutates data with no Origin/CSRF check. Cookie-based auth is submitted automatically by the browser on cross-site requests too, so were a page to use this action, without an Origin allowlist or CSRF token a cross-site page could submit it as the logged-in user. No page of this app imports this action. SCOPE OF THIS CHECK, so its silence elsewhere is not read as a clean bill of health: it looks for an Origin or CSRF comparison inside this function. A global CSRF guard — proxy middleware, a framework default, or a shared action wrapper applied everywhere — is not something this rule reads, so confirm none applies before treating this as unprotected.",
         "fix": "Review the matched code path against the rule's remediation guidance.",
         "review": "Listed in the sample app's answer key"
       },
@@ -1495,11 +1495,11 @@ export const sampleModules: SampleModule[] = [
       },
       {
         "id": "SEM-78",
-        "title": "harvey-jsx-prop-spread-injection: an object parsed from the query string is spread onto a component that forwards its props to an <input>.",
+        "title": "harvey-jsx-prop-spread-injection: an object parsed from a URLSearchParams is spread onto a component that forwards its props to an <input>.",
         "severity": "High",
         "location": "components/profile/ProfileForm.tsx:11",
-        "evidence": "components/profile/ProfileForm.tsx parses the fieldProps query parameter as JSON and spreads the result onto <Field>, which spreads its props onto a native <input> (components/profile/Field.tsx), with no allow-list, so the caller chooses every attribute of the input, type, src and formAction included. The rule's general text calls the spread an XSS sink through dangerouslySetInnerHTML; on an <input> React refuses that prop (measured: rendering an input with it throws, React 18.3.1), so what the caller controls here is the input's attributes, not its markup. The check's full rule text lists the spellings of allow-list it recognises and its bounds; it is shortened here. Wording adjusted for this sample.",
-        "impact": "A crafted link chooses the attributes of the profile form's input, for example making it an image input with a formAction of the attacker's choice. The input's markup cannot be injected.",
+        "evidence": "components/profile/ProfileForm.tsx takes a URLSearchParams as a prop, parses its fieldProps entry as JSON and spreads the result onto <Field>, which spreads its props onto a native <input> (components/profile/Field.tsx), with no allow-list, so whoever supplies that prop chooses every attribute of the input, type, src and formAction included. No page of this app mounts ProfileForm, so no link reaches it today. The rule's general text calls the spread an XSS sink through dangerouslySetInnerHTML; on an <input> React refuses that prop (measured: rendering an input with it throws, React 18.3.1), so what the supplier controls here is the input's attributes, not its markup. The check's full rule text lists the spellings of allow-list it recognises and its bounds; it is shortened here. Wording adjusted for this sample.",
+        "impact": "A page that passed the URL's query string to this component would let the link's author choose the attributes of the profile form's input, for example making it an image input with a formAction of their choice. The input's markup cannot be injected.",
         "fix": "Filter the parsed object against an explicit allow-list of prop names before spreading it, and never use a block-list.",
         "review": "Listed in the sample app's answer key"
       },
@@ -2498,8 +2498,8 @@ export const sampleModules: SampleModule[] = [
         "title": "Server Action `updateProfile` writes data without denying a caller who has no session",
         "severity": "High",
         "location": "app/actions.ts:12",
-        "evidence": "`updateProfile` is a Server Action that writes data (`update`) and reads the caller's session with `getServerSession`, but nothing in it acts on that result: no return, throw or redirect on it, no property read that throws when it is empty, and no condition on it. A caller with no session reaches the write. (an internal tracker entry.)",
-        "impact": "Server Actions are public POST endpoints, invocable directly with a crafted request. Reading the session does not stop a caller who has none: the write runs for any caller.",
+        "evidence": "`updateProfile` is a Server Action that writes data (`update`) and reads the caller's session with `getServerSession`, but nothing in it acts on that result: no return, throw or redirect on it, no property read that throws when it is empty, and no condition on it. If it were called without a session, the write would still run. No page or form of this app imports or calls this action. Wording adjusted for this sample.",
+        "impact": "A Server Action is exposed as a POST endpoint once a page uses it. Reading the session does not stop a caller who has none: the write would run for any caller. No page of this app uses this action, so this is what the code does if it is called.",
         "fix": "Run the caller check (`await requireUser()`, or the session read and the denial that acts on it) before every write, on every path that reaches it.",
         "review": "Listed in the sample app's answer key"
       },
