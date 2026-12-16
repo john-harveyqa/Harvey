@@ -63,7 +63,7 @@
 // --artifacts-dir (#416): where the out-of-orchestrator passes leave their dated results artifact
 // (<module>.pass.json — see docs/design/audit-pass-artifacts.md). When a fresh, target-matching
 // artifact is present, the M1/M2/M3/M6 probes DERIVE `ran` from it instead of reporting partial/
-// requires-live-run. Omit it and those passes stay honestly not-run under the orchestrator.
+// requires-live-run (M6 also runs its indicator layer and reads `ran` only when that scanned fully, else partial). Omit it and those passes stay honestly not-run under the orchestrator.
 //
 // (No `pnpm run-audit` alias yet — adding one edits package.json, which is operator-owned.)
 //
