@@ -114,6 +114,8 @@ interface ModuleLine {
   module: AuditModule;
   name: string;
   status: ModuleStatus;
+  /** Items the full report lists for this module as "not assessed in this run" (GitLab #3037): scope the engagement left out, on a module that still ran. */
+  notAssessed: number;
   total: number;
   populations: { population: Population; severities: string[] }[];
   shown: string[];
@@ -176,7 +178,9 @@ function investorSummaryModel(data: FindingsDocument): InvestorSummaryModel {
   const modules = AUDIT_MODULES.map((module): ModuleLine => {
     const rows = ledger.filter((row) => row.module === module);
     if (rows.length === 0) gaps.push({ module, kind: "no-row", blocked: false });
-    const noteCount = rows.filter((row) => row.status === "ran").reduce((sum, row) => sum + (row.notes ?? []).filter((note) => note && note.trim()).length, 0);
+    const ranRows = rows.filter((row) => row.status === "ran");
+    const notAssessed = ranRows.reduce((sum, row) => sum + (row.notices ?? []).filter((notice) => notice.class === "optional").length, 0);
+    const noteCount = ranRows.reduce((sum, row) => sum + (row.notes ?? []).filter((note) => note && note.trim()).length + (row.notices ?? []).length, 0);
     const states = new Set(rows.map((row) => ROW_STATUS[row.status] ?? "not"));
     const status: ModuleStatus = rows.length === 0 ? "not" : states.size === 1 ? (states.has("fully") && noteCount > 0 ? "limited" : [...states][0]!) : "partly";
     const found = all.filter((finding) => findingModule(finding) === module);
@@ -192,7 +196,7 @@ function investorSummaryModel(data: FindingsDocument): InvestorSummaryModel {
       return { population, severities: rated };
     });
     return {
-      module, name: MODULES[module].name, status,
+      module, name: MODULES[module].name, status, notAssessed,
       total: found.length, populations: linePopulations, shown: order.slice(0, IDS_SHOWN),
     };
   });
@@ -299,7 +303,7 @@ export function buildInvestorSummaryHtml(data: FindingsDocument, options: { samp
       : `${n(`module:${line.module}`)} in the full report: ${line.populations.map(({ population, severities }) =>
         `${esc(POPULATION_LABELS[population])} ${n(`module:${line.module}:${population}`)}${severities.length ? ` (${severities.map((severity) => `${esc(severity)} ${n(`module:${line.module}:${population}:${severity}`)}`).join(", ")})` : ""}`).join("; ")}. Look up ${idList(`module:${line.module}`, line.shown)}.`;
     return `<tr data-module="${line.module}" data-module-status="${line.status}"><td class="b">${line.module}</td><td><b>${esc(line.name)}</b><br>${esc(EXAMINES[line.module])}</td>
-      <td><b>${STATUS_LABEL[line.status]}</b>${line.status === "limited" ? `<br><span data-module-limits>The full report's Module coverage table states, beside this module's row, notes on what it covered and did not cover.</span>` : ""}</td><td data-module-found>${found}</td></tr>`;
+      <td><b>${STATUS_LABEL[line.status]}</b>${line.status === "limited" ? `<br><span data-module-limits>The full report's Module coverage table states, beside this module's row, notes on what it covered and did not cover.${line.notAssessed ? ` It lists ${line.notAssessed} item(s) as not assessed in this run, which the engagement left out of its scope.` : ""}</span>` : ""}</td><td data-module-found>${found}</td></tr>`;
   }).join("\n");
 
   // The row is named by its module and, where the ledger gives one, its instance: the one piece of the row's own text

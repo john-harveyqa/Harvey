@@ -141,6 +141,16 @@ export interface DataClassMatch {
   reason: string;
 }
 
+// GitLab #3037: a coverage or scope notice a producer raised on a module (src/coverage-notice-classes.ts says what each
+// class does). It is never a method note: `statement` says what a step covered, `optional` is scope the engagement left
+// out (the module stays `ran`, and the report lists the item as "not assessed in this run"), and `core` is a step of the
+// module's own method that did not run, which the row's status must say (`partial`).
+export interface CoverageNotice {
+  id?: string;
+  text: string;
+  class: "statement" | "optional" | "core";
+}
+
 export interface CoverageRow {
   module: string; // "M1".."M10"
   name: string;
@@ -153,6 +163,8 @@ export interface CoverageRow {
   // GitLab #2983: limits of the method, shown beside the row. A row whose every applicable tier executed
   // reads `ran` and carries them here; a tier that did not run or a population not examined is a `reason`.
   notes?: string[];
+  // GitLab #3037: coverage notices on this module, apart from the method notes above.
+  notices?: CoverageNotice[];
   // #506: which app/Supabase project this row covers, on a monorepo per-app/per-DB tier. Absent ⇒
   // a whole-target row.
   instance?: string;
@@ -1208,6 +1220,14 @@ function validateCoverage(coverage: unknown, errors: string[]): void {
     }
     if (row.detail !== undefined && typeof row.detail !== "string") errors.push(`${at}.detail: expected string`);
     if (row.notes !== undefined && (!Array.isArray(row.notes) || row.notes.some((note: unknown) => typeof note !== "string" || note.trim() === ""))) errors.push(`${at}.notes: expected an array of non-empty strings`);
+    if (row.notices !== undefined) {
+      if (!Array.isArray(row.notices)) errors.push(`${at}.notices: expected an array of coverage notices`);
+      else row.notices.forEach((notice: unknown, n: number) => {
+        if (!isRecord(notice) || typeof notice.text !== "string" || notice.text.trim() === "" || !["statement", "optional", "core"].includes(String(notice.class)) || (notice.id !== undefined && typeof notice.id !== "string")) errors.push(`${at}.notices[${n}]: expected { id?, text, class: statement|optional|core }`);
+        // A step that did not run cannot sit under a badge that says every step ran (GitLab #3037).
+        else if (notice.class === "core" && row.status === "ran") errors.push(`${at}.notices[${n}]: a core notice (a step that did not run) cannot sit on a row that reads "ran"; the row must read partial`);
+      });
+    }
     if (row.instance !== undefined && typeof row.instance !== "string") errors.push(`${at}.instance: expected string`);
     if (row.subStatus !== undefined && !SUB_STATUSES.includes(row.subStatus as SubStatus)) {
       errors.push(`${at}.subStatus: "${String(row.subStatus)}" not one of ${SUB_STATUSES.join("/")}`);
