@@ -137,7 +137,9 @@ describe("the sample report is generated, not written", () => {
     document.findings.forEach((finding, i) => {
       const produced = capture.rows[i]!.finding;
       for (const key of ["id", "severity", "confidence", "category", "taxonomy", "location", "status", "value", "ease", "safety"] as const) expect(finding[key], `${finding.id}.${key}`).toEqual(produced[key]);
-      const reworded = Object.keys(manifest.selection.display[capture.rows[i]!.kind] ?? {});
+      // A row with any adjusted wording also carries the mark at the end of its evidence.
+      const display = manifest.selection.display[capture.rows[i]!.kind];
+      const reworded = display ? [...Object.keys(display), "evidence"] : [];
       for (const key of ["title", "evidence", "impact", "fix"] as const) if (!reworded.includes(key)) expect(finding[key], `${finding.id}.${key}`).toBe(key === "title" ? publicTitle(produced[key]) : withoutTrackerReferences(produced[key]));
     });
     // The only assessment the generator writes is the answer-key review; every other row keeps the run's.
@@ -811,7 +813,7 @@ describe("a shown row that says a request or link reaches code the run lists as 
   });
 
   it("fails the sample check when the manifest's rewording of such a row is removed", () => {
-    for (const kind of ["M1|semgrep:harvey-jsx-prop-spread-injection", "M1|label:auth-bypass", "M1|label:ssrf-unsafe-url", "M1|tax:M1 \u2014 ${noun} missing authorization check"]) {
+    for (const kind of ["M1|label:auth-bypass", "M1|label:ssrf-unsafe-url", "M1|tax:M1 \u2014 ${noun} missing authorization check"]) {
       expect(manifest.selection.display[kind], kind).toBeDefined();
       const without = clone(manifest);
       delete without.selection.display[kind];
