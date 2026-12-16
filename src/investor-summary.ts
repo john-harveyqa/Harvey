@@ -53,7 +53,10 @@ const EXAMINES: Record<AuditModule, string> = {
   M10: "What personal, health and payment data the application stores, and where it is held.",
 };
 
-type ModuleStatus = "fully" | "partly" | "not";
+// `limited`: every row of the module ran and at least one states method notes, the limits of what that kind of assessment
+// establishes (GitLab #3032). The full report labels such a row "Assessed" and prints the notes beside it, so the summary
+// does not call the module fully examined; it counts the notes and sends the reader to the same row.
+type ModuleStatus = "fully" | "limited" | "partly" | "not";
 type GapKind = "partly" | "not" | "no-row";
 /**
  * What a row that did not run lets the summary say (100-R3-1). The row's status alone does not show that nothing of the
@@ -91,7 +94,7 @@ const NOT_EXAMINED: Record<NotRunClaim, (module: AuditModule) => string> = {
 };
 const STEP_BLOCKED = "One step of it was blocked while another step ran.";
 const NO_LEDGER_ROW = "The full report's Module coverage table holds no row for this module, so nothing shows that it was examined.";
-const STATUS_LABEL: Record<ModuleStatus, string> = { fully: "Fully examined", partly: "Partly examined", not: "Not examined" };
+const STATUS_LABEL: Record<ModuleStatus, string> = { fully: "Fully examined", limited: "Assessed, with limits", partly: "Partly examined", not: "Not examined" };
 const ROW_STATUS: Record<CoverageRow["status"], ModuleStatus> = { ran: "fully", partial: "partly", "requires-live-run": "not" };
 const SEVERITY_ORDER = ["Critical", "High", "Medium", "Low", "Perf", "Info", "Watch"];
 /** How many finding ids one line names before it states the rest as a count. The figures file names every one. */
@@ -173,8 +176,9 @@ function investorSummaryModel(data: FindingsDocument): InvestorSummaryModel {
   const modules = AUDIT_MODULES.map((module): ModuleLine => {
     const rows = ledger.filter((row) => row.module === module);
     if (rows.length === 0) gaps.push({ module, kind: "no-row", blocked: false });
+    const noteCount = rows.filter((row) => row.status === "ran").reduce((sum, row) => sum + (row.notes ?? []).filter((note) => note && note.trim()).length, 0);
     const states = new Set(rows.map((row) => ROW_STATUS[row.status] ?? "not"));
-    const status: ModuleStatus = rows.length === 0 ? "not" : states.size === 1 ? [...states][0]! : "partly";
+    const status: ModuleStatus = rows.length === 0 ? "not" : states.size === 1 ? (states.has("fully") && noteCount > 0 ? "limited" : [...states][0]!) : "partly";
     const found = all.filter((finding) => findingModule(finding) === module);
     figure(`module:${module}`, `${module} rows in the full report`, ids(found));
     // The ids a line names lead with what a buyer acts on first: population order, then severity, then document order.
@@ -193,7 +197,7 @@ function investorSummaryModel(data: FindingsDocument): InvestorSummaryModel {
     };
   });
   figure("modules:total", "Modules of the audit", modules.map((line) => line.module), "modules");
-  for (const status of ["fully", "partly", "not"] as const) figure(`modules:${status}`, `Modules: ${STATUS_LABEL[status].toLowerCase()}`, modules.filter((line) => line.status === status).map((line) => line.module), "modules");
+  for (const status of ["fully", "limited", "partly", "not"] as const) figure(`modules:${status}`, `Modules: ${STATUS_LABEL[status].toLowerCase()}`, modules.filter((line) => line.status === status).map((line) => line.module), "modules");
 
   const unattributed = all.filter((finding) => !isModule(findingModule(finding)));
   figure("unattributed", "Rows not attributed to one of the ten modules", ids(unattributed));
@@ -278,18 +282,22 @@ export function buildInvestorSummaryHtml(data: FindingsDocument, options: { samp
     `${ids.map((id) => `<span class="id">${esc(id)}</span>`).join(", ")}${model.figures.has(`${key}:more`) ? ` and ${n(`${key}:more`)} more, each listed in the full report` : ""}`;
   const refs = (key: string): string => idList(key, model.figures.get(key)!.ids.slice(0, IDS_SHOWN));
   // Counted in modules, from the lines printed below: "all examined" is said only when every one of the ten is.
-  const short = model.modules.filter((line) => line.status !== "fully");
+  const short = model.modules.filter((line) => line.status === "partly" || line.status === "not");
+  const limited = model.modules.filter((line) => line.status === "limited");
+  const limitsSentence = limited.length ? ` ${n("modules:limited")} assessed with limits, which the full report states as method notes beside each module's coverage row: ${limited.map((line) => `<span data-module-ref>${line.module}</span>`).join(", ")}.` : "";
   const completeness = short.length === 0 && model.gaps.length === 0
-    ? `<div class="headline" data-completeness="full"><b>Full audit: all ${n("modules:total")} modules fully examined.</b></div>`
-    : `<div class="headline partial" data-completeness="partial"><b>Partial audit: ${n("modules:fully")} of ${n("modules:total")} modules fully examined.</b> Not fully examined: ${short.map((line) => `<span data-module-ref>${line.module}</span> (${STATUS_LABEL[line.status].toLowerCase()})`).join(", ")}. The reasons are under Module coverage below.</div>`;
+    ? limited.length === 0
+      ? `<div class="headline" data-completeness="full"><b>Full audit: all ${n("modules:total")} modules fully examined.</b></div>`
+      : `<div class="headline" data-completeness="full"><b>Full audit: all ${n("modules:total")} modules ran.</b>${limitsSentence}</div>`
+    : `<div class="headline partial" data-completeness="partial"><b>Partial audit: ${n("modules:fully")} of ${n("modules:total")} modules fully examined.</b>${limitsSentence} Not fully examined: ${short.map((line) => `<span data-module-ref>${line.module}</span> (${STATUS_LABEL[line.status].toLowerCase()})`).join(", ")}. The reasons are under Module coverage below.</div>`;
 
   const moduleRows = model.modules.map((line) => {
     const found = line.total === 0
-      ? `${n(`module:${line.module}`)} findings recorded.${line.status === "fully" ? "" : " This is not a clean result: the module was not fully examined, for the reason given below."}`
+      ? `${n(`module:${line.module}`)} findings recorded.${line.status === "fully" || line.status === "limited" ? "" : " This is not a clean result: the module was not fully examined, for the reason given below."}`
       : `${n(`module:${line.module}`)} in the full report: ${line.populations.map(({ population, severities }) =>
         `${esc(POPULATION_LABELS[population])} ${n(`module:${line.module}:${population}`)}${severities.length ? ` (${severities.map((severity) => `${esc(severity)} ${n(`module:${line.module}:${population}:${severity}`)}`).join(", ")})` : ""}`).join("; ")}. Look up ${idList(`module:${line.module}`, line.shown)}.`;
     return `<tr data-module="${line.module}" data-module-status="${line.status}"><td class="b">${line.module}</td><td><b>${esc(line.name)}</b><br>${esc(EXAMINES[line.module])}</td>
-      <td><b>${STATUS_LABEL[line.status]}</b></td><td data-module-found>${found}</td></tr>`;
+      <td><b>${STATUS_LABEL[line.status]}</b>${line.status === "limited" ? `<br><span data-module-limits>The full report's Module coverage table states method notes for this module, the limits of what this kind of assessment establishes.</span>` : ""}</td><td data-module-found>${found}</td></tr>`;
   }).join("\n");
 
   // The row is named by its module and, where the ledger gives one, its instance: the one piece of the row's own text
@@ -330,7 +338,7 @@ export function buildInvestorSummaryHtml(data: FindingsDocument, options: { samp
       ${completeness}
       <div class="stats">
         <div class="stat"><div class="n">${n("actionable")}</div>findings to act on${model.severities.length ? `: ${model.severities.map((severity) => `${esc(severity)} ${n(`severity:${severity}`)}`).join(", ")}` : ""}.</div>
-        <div class="stat"><div class="n">${n("modules:fully")} of ${n("modules:total")}</div>modules fully examined; ${n("modules:partly")} partly examined; ${n("modules:not")} not examined.</div>
+        <div class="stat"><div class="n">${n("modules:fully")} of ${n("modules:total")}</div>modules fully examined; ${n("modules:limited")} assessed with limits; ${n("modules:partly")} partly examined; ${n("modules:not")} not examined.</div>
         <div class="stat"><div class="n">${n("total")}</div>rows the full report accounts for: ${model.populations.map((population) => `${esc(POPULATION_LABELS[population])} ${n(`population:${population}`)}`).join(", ")}.</div>
       </div>
     </section>
@@ -345,7 +353,7 @@ export function buildInvestorSummaryHtml(data: FindingsDocument, options: { samp
     ${baselineHtml}
 
     <section data-summary="coverage-gaps"><h2>Module coverage: what was not fully examined, and why</h2>
-      ${model.gaps.length ? `<div class="note">Where a module, or a part of one, was not examined, an absence of findings there means only that it did not run. That is not a clean result. Each line below says in plain words what was left out; the engagement's own technical reason for it is in the full report.</div>${gapRows}` : "<div>Every module row in the coverage ledger was fully examined.</div>"}
+      ${model.gaps.length ? `<div class="note">Where a module, or a part of one, was not examined, an absence of findings there means only that it did not run. That is not a clean result. Each line below says in plain words what was left out; the engagement's own technical reason for it is in the full report.</div>${gapRows}` : `<div>${limited.length ? "Every module row in the coverage ledger ran; the modules assessed with limits are named above, and the full report states each limit as a method note." : "Every module row in the coverage ledger was fully examined."}</div>`}
       ${model.figures.has("population:not-applicable") ? `<div class="note" data-summary="scope-notes">The full report also lists ${n("population:not-applicable")} narrower scope statements under "Checked &amp; ruled out", each with its reason: ${refs("population:not-applicable")}.</div>` : ""}
     </section>
 

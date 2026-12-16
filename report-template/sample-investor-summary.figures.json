@@ -3381,16 +3381,24 @@
     {
       "key": "modules:fully",
       "label": "Modules: fully examined",
-      "count": 9,
+      "count": 2,
+      "counts": "modules",
+      "ids": [
+        "M6",
+        "M8"
+      ]
+    },
+    {
+      "key": "modules:limited",
+      "label": "Modules: assessed, with limits",
+      "count": 7,
       "counts": "modules",
       "ids": [
         "M1",
         "M3",
         "M4",
         "M5",
-        "M6",
         "M7",
-        "M8",
         "M9",
         "M10"
       ]
