@@ -3379,8 +3379,8 @@
       ]
     },
     {
-      "key": "modules:fully",
-      "label": "Modules: fully examined",
+      "key": "modules:ran",
+      "label": "Modules that ran (fully examined, or assessed with notes in the full report)",
       "count": 9,
       "counts": "modules",
       "ids": [
@@ -3391,6 +3391,31 @@
         "M6",
         "M7",
         "M8",
+        "M9",
+        "M10"
+      ]
+    },
+    {
+      "key": "modules:fully",
+      "label": "Modules: fully examined",
+      "count": 2,
+      "counts": "modules",
+      "ids": [
+        "M6",
+        "M8"
+      ]
+    },
+    {
+      "key": "modules:limited",
+      "label": "Modules: assessed, with notes",
+      "count": 7,
+      "counts": "modules",
+      "ids": [
+        "M1",
+        "M3",
+        "M4",
+        "M5",
+        "M7",
         "M9",
         "M10"
       ]
