@@ -29,8 +29,10 @@ import type { Finding } from "./findings.js";
 import { mechanicalFinding } from "./scan/common.js";
 import { childOutputExcerpt, stripTerminalControls } from "./terminal-text.js";
 import { environmentCredentialValues, redactSecretsThen, redactSecretsWithoutQuotedValues } from "./secret-redact.js";
-import { reconcileIdentityRowsWithDoors } from "./pentest/identity-classes.js";
+import { identityDoorOutcomes, reconcileIdentityRowsWithDoors } from "./pentest/identity-classes.js";
+import { settleOutcomes } from "./pentest/surface-outcomes.js";
 import { buildScopeLedger, type AppBehaviorProbed, type ScopeRow } from "./pentest/scope-ledger.js";
+import { buildM2ScopeProject, type SurfaceOutcome } from "./m2-scope-receipt.js";
 import { readDriftPassEvidence, type DriftPassEvidence } from "./scan/supabase-drift.js";
 import { buildTwoTenantSeed, type SeedSkip, type TwoTenantSeed } from "./pentest/two-tenant-seed.js";
 
@@ -616,6 +618,8 @@ export interface StandUpResult {
   // #876/#877 — surface + identity-class rows the runner observed (which access paths and which API
   // surfaces this stand-up could exercise, and which it could not). Folded into the scope ledger.
   scopeRows?: ScopeRow[];
+  // GitLab #3002 — what the stand-up's own steps reported for the families they wrote rows for (storage object seeding).
+  surfaceOutcomes?: SurfaceOutcome[];
   // #907 — scoped tables with a soft-delete column the data-residue probe received; when present the
   // scope ledger's DATA_RESIDUE_ROW flips from "not probed" to "probed" for the soft-delete class.
   softDeleteTables?: string[];
@@ -628,7 +632,7 @@ export interface StandUpRunner {
   // 438-S6-1 — `installNote`: --checkout-root let the install's copy take a root above the target (checkoutRootCopyNote).
   runApp: (targetDir: string) => { ok: boolean; output: string; prunedDeps?: PrunedDep[]; manifestNote?: string; refused?: boolean; installNote?: string };
   // GitLab #1786 — `scopeRows`: ledger rows only the pentest step can know (the app-route URL derivation).
-  pentest: (targetDir: string, coverage: Coverage) => { ok: boolean; findings: Finding[]; output: string; appBehaviorProbed?: AppBehaviorProbed; producerExecutionReceipts?: ProducerExecutionReceipt[]; scopeRows?: ScopeRow[] };
+  pentest: (targetDir: string, coverage: Coverage) => { ok: boolean; findings: Finding[]; output: string; appBehaviorProbed?: AppBehaviorProbed; producerExecutionReceipts?: ProducerExecutionReceipt[]; scopeRows?: ScopeRow[]; surfaceOutcomes?: SurfaceOutcome[] };
   clientSuite?: (targetDir: string, suite: ClientSecuritySuite) => { ok: boolean; output: string };
   // GitLab #2082 — the environment the stand-up gives its children (HARVEY_APP_COOKIE_A/B, the session JWTs, the keys),
   // so text quoted from a child's output is redacted by those values as well as by pattern.
@@ -678,6 +682,8 @@ interface ProbeResult {
   producedEvidence: boolean; // stood up + probed, OR a migration-apply M2 finding — warrants an artifact
   artifactSummary?: string; // the summary to use when this project's evidence is the whole artifact
   producerExecutionReceipts?: ProducerExecutionReceipt[];
+  scopeRows?: ScopeRow[]; // GitLab #3002 — the ledger rows the scope receipt carries; absent when no ledger was built
+  surfaceOutcomes?: SurfaceOutcome[]; // GitLab #3002 — what each family's own probe reported, beside those rows
 }
 
 const errorText = (error: unknown): string => error instanceof Error ? error.message : String(error);
@@ -775,6 +781,12 @@ function probeOneProject(opts: {
   // #875 — every M2 run that actually probed ships the scope statement WITH its results: what was
   // stood up, from which schema at which commit, which surfaces/identities were exercised, and that
   // production configuration was not observed. Without it a clean matrix reads as a clean production.
+  // GitLab #3002 — a runner that reports each family's outcome (the live stand-up reads them from its probes' envelopes) decides every
+  // row from them, the invitation, share and token classes included. Only a runner that reports none keeps the earlier reading of the
+  // door's own scope row (#1833), which flips a row to "not probed" from the row's wording and records that reconciled status.
+  const structured = pt.surfaceOutcomes !== undefined;
+  const identityRows = structured ? (db.scopeRows ?? []) : reconcileIdentityRowsWithDoors(db.scopeRows ?? [], pt.findings);
+  const surfaceOutcomes = settleOutcomes([...(db.surfaceOutcomes ?? []), ...(pt.surfaceOutcomes ?? []), ...(structured ? [] : identityDoorOutcomes(identityRows))]);
   const scope = buildScopeLedger({
     targetDir,
     stack: "a Harvey-owned local Supabase stack (`supabase start`)",
@@ -782,7 +794,8 @@ function probeOneProject(opts: {
     revision: db.revision ?? null,
     ...(db.revisionRefusal ? { revisionRefusal: db.revisionRefusal } : {}),
     coverage,
-    rows: [...reconcileIdentityRowsWithDoors(db.scopeRows ?? [], pt.findings), ...(pt.scopeRows ?? []), ...refusedSourcesRows(layout)], // #1833: a door's own outcome overrides the seed-time "probed"
+    rows: [...identityRows, ...(pt.scopeRows ?? []), ...refusedSourcesRows(layout)], // #1833: a door's own outcome overrides the seed-time "probed"
+    ...(pt.surfaceOutcomes || db.surfaceOutcomes ? { surfaceOutcomes } : {}), // a runner that reports no outcomes leaves the ledger as given; the receipt then records none, which is not assessed
     standUpNotes: db.reconstructionNotes,
     softDeleteProbed: db.softDeleteTables,
     driftPass,
@@ -806,7 +819,7 @@ function probeOneProject(opts: {
     }
   }
 
-  return { standUp: true, coverage, reason: `dynamic validation ran (${coverage})`, limitations, notes, findings, producedEvidence: true, producerExecutionReceipts: pt.producerExecutionReceipts ?? [] };
+  return { standUp: true, coverage, reason: `dynamic validation ran (${coverage})`, limitations, notes, findings, producedEvidence: true, producerExecutionReceipts: pt.producerExecutionReceipts ?? [], scopeRows: scope.rows, surfaceOutcomes };
 }
 
 // Orchestrate one target: assess → stand up DB (apply client migrations + seed two tenants) →
@@ -891,6 +904,7 @@ function emitDynamicPass(
       summary: withRefusedNote(r.artifactSummary ?? `dynamic validation (${r.coverage} coverage); ${r.findings.length} finding(s)`, refusedNote),
       findings: r.findings,
       producerExecutionReceipts: r.producerExecutionReceipts,
+      m2Scope: { version: 1, projects: [buildM2ScopeProject(basename(targetDir), r.coverage, r.scopeRows ?? [], r.surfaceOutcomes ?? [])] },
     });
     artifactPath = writeArtifact(artifactsDir, artifact);
     if (artifact.producerExecutionReceipts?.length) {
@@ -1050,6 +1064,7 @@ export function runMultiProjectDynamicValidation(opts: {
         : `dynamic validation (${coverage} coverage); ${findings.length} finding(s)`, refusedNote),
       findings,
       producerExecutionReceipts,
+      m2Scope: { version: 1, projects: projects.map((p, i) => buildM2ScopeProject(p.label, results[i]!.coverage, results[i]!.scopeRows ?? [], results[i]!.surfaceOutcomes ?? [])) },
     });
     artifactPath = writeArtifact(artifactsDir, artifact);
     if (artifact.producerExecutionReceipts?.length) {

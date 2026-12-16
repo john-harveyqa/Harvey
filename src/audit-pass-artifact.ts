@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AuditModule } from "./audit-coverage.js";
 import type { Finding, TestQuality } from "./findings.js";
+import type { M2ScopeReceiptV1 } from "./m2-scope-receipt.js";
 import {
   assertProducerExecutionReceipt,
   assertUniqueProducerExecutionReceipts,
@@ -45,6 +46,8 @@ export interface RecordedPass {
   producerExecutionReceipts?: ProducerExecutionReceipt[];
   /** Set when the findings came from a recorded input and not from a live producer. The row and its coverage text say so. */
   inputKind?: "recorded-advisor-input";
+  /** GitLab #3002: for the M2 dynamic pass, which surfaces the run exercised (src/m2-scope-receipt.ts). Absent on a legacy pass. */
+  m2Scope?: M2ScopeReceiptV1;
 }
 
 // The file at <artifacts-dir>/<module>.pass.json: the most recently recorded pass, plus the tiers
@@ -226,6 +229,7 @@ export function buildPassArtifact(parts: {
   testQuality?: TestQuality;
   producerExecutionReceipts?: readonly ProducerExecutionReceipt[];
   inputKind?: "recorded-advisor-input";
+  m2Scope?: M2ScopeReceiptV1;
 }): PassArtifact {
   if (!parts.target.trim()) throw new Error("pass artifact needs a non-empty target (the audited directory)");
   if (!parts.pass.trim()) throw new Error("pass artifact needs a non-empty pass name (e.g. semantic, dynamic, verdict)");
@@ -249,6 +253,7 @@ export function buildPassArtifact(parts: {
     ...(parts.testQuality ? { testQuality: parts.testQuality } : {}),
     ...(producerExecutionReceipts?.length ? { producerExecutionReceipts } : {}),
     ...(parts.inputKind ? { inputKind: parts.inputKind } : {}),
+    ...(parts.m2Scope ? { m2Scope: parts.m2Scope } : {}),
   };
 }
 
