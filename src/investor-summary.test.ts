@@ -12,6 +12,7 @@ import {
 } from "./investor-summary.js";
 import { SAMPLE_FILES } from "./sample-report.js";
 import { assessmentFor, findingModule } from "../report-template/dispositions.mjs";
+import { completenessBanner } from "../report-template/render.mjs";
 import { DRAFT_NOTICE, DRAFT_TERMS, esc } from "../report-template/sections.mjs";
 
 // The investor-ready summary (GitLab #2900). It is a second reading of one engagement's findings document, so each guard
@@ -92,7 +93,7 @@ function independentCount(document: FindingsDocument, key: string): number {
     case "actionable": return actionable.length;
     case "severity": return actionable.filter((row) => row.finding.severity === parts[1]).length;
     case "population": return rows.filter((row) => population(row) === parts[1]).length;
-    case "modules": return parts[1] === "total" ? 10 : AUDIT_MODULES.filter((module) => moduleState(module) === parts[1]).length;
+    case "modules": return parts[1] === "total" ? 10 : AUDIT_MODULES.filter((module) => (parts[1] === "ran" ? ["fully", "limited"].includes(moduleState(module)) : moduleState(module) === parts[1])).length;
     case "unattributed": return rows.filter((row) => !(AUDIT_MODULES as readonly string[]).includes(row.module ?? "")).length;
     case "module": return rows.filter((row) => row.module === parts[1] && (parts[2] === undefined || population(row) === parts[2]) && (parts[3] === undefined || row.finding.severity === parts[3])).length;
     case "baseline":
@@ -175,7 +176,7 @@ describe("every module and every coverage gap reaches the summary", () => {
     expect(html).not.toContain("12 product source files");
     // 100-R1-1: thirteen ledger rows are still ten modules, and the headline counts what the lines below it count.
     expect(document.coverage).toHaveLength(13);
-    expect(headline(html)).toBe("Partial audit: 2 of 10 modules fully examined. 5 assessed with limits, which the full report states as method notes beside each module's coverage row: M1, M3, M4, M5, M9. Not fully examined: M2 (partly examined), M7 (partly examined), M10 (not examined). The reasons are under Module coverage below.");
+    expect(headline(html)).toBe("Partial audit: 7 of 10 modules ran, 5 of them with notes in the full report on what was and was not covered: M1, M3, M4, M5, M9. Not fully run: M2 (partly examined), M7 (partly examined), M10 (not examined). The reasons are under Module coverage below.");
     expect(figureProblems(document, html)).toEqual([]);
   });
 
@@ -200,19 +201,46 @@ describe("every module and every coverage gap reaches the summary", () => {
     const line = (module: string): string => html.match(new RegExp(`<tr data-module="${module}"[\\s\\S]*?</tr>`))![0];
     for (const module of ["M7", "M10"]) {
       expect(line(module)).toContain(`data-module-status="limited"`);
-      expect(line(module)).toContain("<b>Assessed, with limits</b>");
-      expect(line(module)).toContain("states method notes for this module");
+      expect(line(module)).toContain("<b>Assessed, with notes</b>");
+      expect(line(module)).toContain("states, beside this module's row, notes on what it covered and did not cover");
       expect(line(module)).not.toContain("Fully examined");
     }
     expect(line("M1")).toContain("<b>Fully examined</b>");
     expect(line("M1")).not.toContain("data-module-limits");
-    expect(headline(html)).toBe("Full audit: all 10 modules ran. 2 assessed with limits, which the full report states as method notes beside each module's coverage row: M7, M10.");
-    expect(html).not.toContain("modules fully examined.</b>");
-    expect(conservationProblems(document, html)).toEqual([]);
+    expect(headline(html)).toBe("Full audit: all 10 modules ran, 2 of them with notes in the full report on what was and was not covered: M7, M10.");
+        expect(conservationProblems(document, html)).toEqual([]);
     expect(figureProblems(document, html)).toEqual([]);
     // A partial row beside them keeps the partial wording and the count of fully examined modules.
     document.coverage = [...document.coverage, row({ module: "M3", status: "partial", instance: "apps/admin", reason: "x" })];
-    expect(headline(buildInvestorSummaryHtml(document))).toContain("Partial audit: 7 of 10 modules fully examined.");
+    expect(headline(buildInvestorSummaryHtml(document))).toBe("Partial audit: 9 of 10 modules ran, 2 of them with notes in the full report on what was and was not covered: M7, M10. Not fully run: M3 (partly examined). The reasons are under Module coverage below.");
+  });
+
+  // GitLab #3032, review 151-R1-1: the summary and the full report's banner beside it count the same ten modules, so the
+  // number that ran and the modules that did not fully run must agree, with and without notes on the ran modules.
+  it("states the same ran count and not-fully-run modules as the full report's banner, from one document", () => {
+    const banner = (document: FindingsDocument): { ran: number; short: string[] } => {
+      const text = String(completenessBanner(document.coverage)).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+      const ran = Number(/(\d+)\/\d+ modules fully assessed/.exec(text)?.[1] ?? NaN);
+      const list = /Not fully run: (.*?)\. See/.exec(text)?.[1] ?? "";
+      return { ran, short: [...list.matchAll(/(M\d+) \(/g)].map((match) => match[1]!).sort() };
+    };
+    const summary = (document: FindingsDocument): { ran: number; short: string[] } => {
+      const text = headline(buildInvestorSummaryHtml(document));
+      const [lead, rest = ""] = text.split(" Not fully run: ");
+      return { ran: Number(/(\d+) of 10 modules ran/.exec(lead!)?.[1] ?? NaN), short: [...rest.matchAll(/(M\d+) \(/g)].map((match) => match[1]!).sort() };
+    };
+    const document = sample();
+    expect(banner(document).short.length, "the sample has a gap").toBeGreaterThan(0);
+    expect((document.coverage ?? []).some((entry) => entry.status === "ran" && entry.notes?.length), "the sample has a ran row with notes").toBe(true);
+    expect(summary(document)).toEqual(banner(document));
+    // Several modules in one run, in two orders, each with notes: the counts must still agree.
+    const ran = (module: string): CoverageRow => row({ module, status: "ran", detail: `scan [examined 5 files of ${module}]`, notes: ["a note"] });
+    const rows = [...AUDIT_MODULES.filter((module) => module !== "M2" && module !== "M5").map(ran), row({ module: "M2", status: "partial", reason: "x" }), row({ module: "M5", status: "requires-live-run", reason: "y" })];
+    for (const ledger of [rows, [...rows].reverse()]) {
+      const mixed = { ...clone(document), coverage: clone(ledger) };
+      expect(summary(mixed)).toEqual(banner(mixed));
+      expect(summary(mixed)).toEqual({ ran: 8, short: ["M2", "M5"] });
+    }
   });
 
   // 100-R1-1: the full report's banner counts ledger rows. With no M4 row and nine rows that ran it reads "Full 9-module
@@ -223,7 +251,7 @@ describe("every module and every coverage gap reaches the summary", () => {
     document.coverage = AUDIT_MODULES.filter((module) => module !== "M4").map(ran);
     document.findings = document.findings.filter((finding) => findingModule(finding) !== "M4");
     const html = buildInvestorSummaryHtml(document);
-    expect(headline(html)).toBe("Partial audit: 9 of 10 modules fully examined. Not fully examined: M4 (not examined). The reasons are under Module coverage below.");
+    expect(headline(html)).toBe("Partial audit: 9 of 10 modules ran. Not fully run: M4 (not examined). The reasons are under Module coverage below.");
     expect(html).toContain('data-completeness="partial"');
     expect(html).not.toMatch(/Full audit|all modules assessed|9-module/);
     expect(conservationProblems(document, html)).toEqual([]);
@@ -232,11 +260,11 @@ describe("every module and every coverage gap reaches the summary", () => {
     // All ten, each fully examined, is the one case that reads as a full audit; a second row that fell short ends it.
     document.coverage = AUDIT_MODULES.map(ran);
     const full = buildInvestorSummaryHtml(document);
-    expect(headline(full)).toBe("Full audit: all 10 modules fully examined.");
-    expect(full).toContain("Every module row in the coverage ledger was fully examined.");
+    expect(headline(full)).toBe("Full audit: all 10 modules ran.");
+    expect(full).toContain("Every module row in the coverage ledger ran.");
     expect(figureProblems(document, full)).toEqual([]);
     document.coverage = [...AUDIT_MODULES.map(ran), row({ module: "M7", status: "partial", instance: "apps/admin", reason: "No database was named for apps/admin" })];
-    expect(headline(buildInvestorSummaryHtml(document))).toBe("Partial audit: 9 of 10 modules fully examined. Not fully examined: M7 (partly examined). The reasons are under Module coverage below.");
+    expect(headline(buildInvestorSummaryHtml(document))).toBe("Partial audit: 9 of 10 modules ran. Not fully run: M7 (partly examined). The reasons are under Module coverage below.");
   });
 
   it("is a check that fails: a dropped gap, a dropped module line, a wrong status and a missing reason sentence are each named", () => {
@@ -270,7 +298,7 @@ describe("every number in the summary is derived from the findings document", ()
     const html = buildInvestorSummaryHtml(document);
     expect(figureProblems(document, html)).toEqual([]);
     const keys = new Set(renderedFigures(html).map(([key]) => key));
-    for (const key of ["total", "actionable", "modules:fully", "modules:partly", "modules:not", ...AUDIT_MODULES.map((module) => `module:${module}`)]) expect(keys, key).toContain(key);
+    for (const key of ["total", "actionable", "modules:ran", "modules:limited", "modules:partly", "modules:not", ...AUDIT_MODULES.map((module) => `module:${module}`)]) expect(keys, key).toContain(key);
     // No digit run in the reader-facing copy stands outside a figure or a quoted ledger statement, the headline included.
     const copy = html.replace(/<style>[\s\S]*?<\/style>/, "").replace(/<span data-figure="[^"]*">\d+<\/span>/g, "")
       .replace(/<span class="id">[^<]*<\/span>|<div class="sub">[^<]*<\/div>|<td class="b">M\d+<\/td>|<span data-module-ref>M\d+<\/span>|<div class="gap"[^>]*><b>[^<]*<\/b>|<td><b>[^<]*<\/b>|data-[a-z-]+="[^"]*"/g, "")
