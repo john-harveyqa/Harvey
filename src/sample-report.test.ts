@@ -718,7 +718,7 @@ describe("a kind's example is chosen among the instances the app backs (GitLab #
     auditContext: { target: { id: "/audited/tideboard", revision: capture.target.revision }, engagementId: capture.producer.engagementId, producerVersions: capture.producer.versions },
     conservation: { produced: findings.length, unaccounted: 0 },
   }) as unknown as FindingsDocument;
-  const source = { engagementSha256: "0".repeat(64), targetDir: "/audited/tideboard", readTargetFile: targetFile, migrationsCreating: migrationsCreating(appDir), filesUnder: filesUnder(appDir), kinds };
+  const source = lazily(() => ({ engagementSha256: "0".repeat(64), targetDir: "/audited/tideboard", readTargetFile: targetFile, migrationsCreating: migrationsCreating(appDir), filesUnder: filesUnder(appDir), kinds }));
   const base = capture.rows.map((row) => row.finding).filter((f) => f.id !== rowA!.finding.id && f.id !== rowB!.finding.id);
   const aside = { kind: rowA!.kind, location: cleanLocation(rowA!.finding.location), reason: "The app does not back this instance." };
   const manifestWith = (setAside: NonNullable<SampleManifest["selection"]["setAside"]>): SampleManifest => ({ ...manifest, selection: { ...manifest.selection, withheld: [], setAside } });
