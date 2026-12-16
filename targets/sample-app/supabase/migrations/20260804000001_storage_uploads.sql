@@ -4,4 +4,4 @@
 create policy storage_owner_upload on storage.objects
   for insert
   to authenticated
-  with check ((storage.foldername(name))[1] = auth.uid()::text);
+  with check ((storage.foldername(name))[1] = (select auth.uid())::text);

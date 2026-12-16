@@ -2,9 +2,9 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
-const rpc = vi.hoisted(() => vi.fn(async () => ({ data: [{ id: "i1", tenant_id: "t1", amount_cents: 100 }] })));
-vi.mock("../lib/supabaseAdmin", () => ({ admin: { rpc } }));
+vi.mock("../lib/supabaseAdmin", () => ({ admin: { rpc: vi.fn(async () => ({ data: [{ id: "i1", tenant_id: "t1", amount_cents: 100 }] })) } }));
 
+import { admin } from "../lib/supabaseAdmin";
 import reportRoute from "../pages/api/report";
 
 const dir = join(__dirname, "..", "supabase", "migrations");
@@ -15,7 +15,7 @@ describe("the report route", () => {
   it("sends the request's status, unescaped, inside the SQL text it hands the exec_sql function", async () => {
     let answer: unknown;
     await reportRoute({ query: { status: "x' or '1'='1" } }, { status: () => ({ json: (value: unknown) => { answer = value; } }) });
-    expect(rpc).toHaveBeenCalledWith("exec_sql", { query: "select id, tenant_id, amount_cents from invoices where status = 'x' or '1'='1'" });
+    expect(admin.rpc).toHaveBeenCalledWith("exec_sql", { query: "select id, tenant_id, amount_cents from invoices where status = 'x' or '1'='1'" });
     expect(answer).toEqual([{ id: "i1", tenant_id: "t1", amount_cents: 100 }]);
   });
 

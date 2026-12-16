@@ -15,7 +15,7 @@ describe("the storage policies the migrations apply", () => {
     const upload = policy("storage_owner_upload");
     expect(upload).toMatch(/for insert/i);
     expect(upload).toMatch(/to authenticated/i);
-    expect(upload).toMatch(/with check \(\(storage\.foldername\(name\)\)\[1\] = auth\.uid\(\)::text\)/i);
+    expect(upload).toMatch(/with check \(\(storage\.foldername\(name\)\)\[1\] = \(select auth\.uid\(\)\)::text\)/i);
   });
 
   it("names no bucket in the upload policy, so the per-bucket policy count of the public buckets stays as it was", () => {
