@@ -78,6 +78,12 @@ export interface SampleSelection {
   noticeDisplay: Record<string, string>;
   /** A shown finding that sits at the same file and line as a withheld kind, where both are right: the shown kind, the withheld kind and why. */
   sharedPlaces: { shown: string; withheld: string; reason: string }[];
+  /**
+   * An instance of a shown kind that is not a candidate for the example (GitLab #3020): the app does not back what that instance states, while
+   * another instance of the kind is true. The example is chosen among the other instances by the same rule, and the set-aside instance is
+   * counted in the kind and listed with its place and reason in its module's coverage. A kind with no true instance is withheld instead.
+   */
+  setAside?: { kind: string; location: string; reason: string }[];
 }
 
 export interface SampleManifest {
@@ -110,6 +116,8 @@ export interface KindRow {
   /** The id of the finding shown. Absent when the kind is withheld. */
   shown?: string;
   withheld?: string;
+  /** For a shown kind: the places of the app whose instances the manifest sets aside as examples, with the reason and the number of instances there. */
+  setAside?: { location: string; reason: string; instances: number }[];
   /** For a withheld kind: where the row the rule would have shown sits, and every place of the app one of its instances names. */
   location?: string;
   places?: string[];
@@ -301,14 +309,22 @@ export function captureSample(manifest: SampleManifest, engagement: FindingsDocu
   const order = [...kinds.keys()].sort((a, b) => AUDIT_MODULES.indexOf(kinds.get(a)!.module) - AUDIT_MODULES.indexOf(kinds.get(b)!.module) || byCodeUnit(a, b));
   for (const kind of order) {
     const { module, findings: instances } = kinds.get(kind)!;
-    const base = { kind, module, instances: instances.length, worstSeverity: ruledSeverity(source.kinds, instances), anyInApp: instances.some((f) => placeIn(source.kinds, f.location)) };
     const reason = withheld.get(kind);
+    // An instance the manifest sets aside is still an instance of the kind, but the example is chosen among the rest.
+    const aside = (manifest.selection.setAside ?? []).filter((rule) => rule.kind === kind);
+    const candidates = reason === undefined ? instances.filter((f) => !aside.some((rule) => rule.location === cleanLocation(f.location))) : instances;
+    const setAside = aside.map((rule) => ({ location: rule.location, reason: rule.reason, instances: instances.filter((f) => cleanLocation(f.location) === rule.location).length }));
+    for (const rule of setAside) if (!rule.instances) problems.push(`the manifest sets aside ${kind} at ${rule.location}, where the run has no instance of it`);
+    if (aside.length && reason !== undefined) problems.push(`the manifest both withholds and sets aside ${kind}; a withheld kind shows no example`);
+    if (aside.length && !candidates.length) problems.push(`the manifest sets aside every instance of ${kind}; withhold the kind instead`);
+    if (!candidates.length) continue;
+    const base = { kind, module, instances: instances.length, worstSeverity: ruledSeverity(source.kinds, candidates), anyInApp: candidates.some((f) => placeIn(source.kinds, f.location)) };
     if (reason !== undefined) {
       const held = representative(source.kinds, instances);
       kindRows.push({ ...base, withheld: reason, location: cleanLocation(held.location), places: [...new Set(instances.map((f) => cleanLocation(f.location)))].sort(byCodeUnit) });
       continue;
     }
-    const finding = representative(source.kinds, instances);
+    const finding = representative(source.kinds, candidates);
     const tables = [...finding.location.matchAll(/\bpublic\.([a-z_0-9]+)/g)].map((m) => m[1]!).concat(placeIn(source.kinds, finding.location) ? [cleanLocation(finding.location).replace(/^public\./, "")] : []);
     const cited = citedFiles(finding.location);
     const place = cleanLocation(finding.location);
@@ -318,7 +334,7 @@ export function captureSample(manifest: SampleManifest, engagement: FindingsDocu
       if (!bytes && cited.some((file) => file.path === path && file.known)) problems.push(`${finding.id}: ${TARGET}/${path} does not exist`);
       return bytes ? [{ path, sha256: sha256(bytes) }] : [];
     });
-    kindRows.push({ ...base, shown: finding.id });
+    kindRows.push({ ...base, shown: finding.id, ...(setAside.length ? { setAside } : {}) });
     rows.push({ module, kind, finding, sha256: rowDigest(finding), files });
   }
   if (problems.length) throw new Error(problems.join("\n"));
@@ -511,6 +527,15 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
     if (!capture.notices.some((notice) => notice.id === id)) problems.push(`selection: noticeDisplay for ${id}, a notice the capture does not hold`);
     if (!manifest.selection.noticeDisplay[id]?.trim()) problems.push(`selection: noticeDisplay for ${id} is empty`);
   }
+  // A set-aside instance is disclosed like a withheld kind, and the capture's ledger says what the manifest says.
+  const asideRules = manifest.selection.setAside ?? [];
+  for (const rule of asideRules) {
+    const row = capture.kinds.find((k) => k.kind === rule.kind);
+    if (!rule.reason?.trim()) problems.push(`selection: the set-aside instance of ${rule.kind} at ${rule.location} has no reason`);
+    if (!row || row.shown === undefined) problems.push(`selection: setAside for ${rule.kind}, a kind the sample does not show`);
+    else if (!(row.setAside ?? []).some((a) => a.location === rule.location && a.reason === rule.reason)) problems.push(`selection: the capture does not record the set-aside instance of ${rule.kind} at ${rule.location}; re-run capture`);
+  }
+  for (const kind of capture.kinds) for (const a of kind.setAside ?? []) if (!asideRules.some((rule) => rule.kind === kind.kind && rule.location === a.location)) problems.push(`kind ${kind.kind}: the capture sets aside ${a.location}, which the manifest does not; re-run capture`);
   // A withheld kind is a finding the run delivered and the report does not list: its kind, place and reason reach every output.
   const generated = sampleOutputs(manifest, capture, evidence.key);
   const reportDocument = JSON.parse(generated.findings) as FindingsDocument;
@@ -520,6 +545,17 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
     if (!notes.includes(line)) problems.push(`withheld ${kind.kind}: its kind, place and reason are not in the ${kind.module} coverage of the report document`);
     if (!generated.webModule.includes(JSON.stringify(line).slice(1, -1))) problems.push(`withheld ${kind.kind}: its kind, place and reason are not in the page's data`);
   }
+  for (const kind of capture.kinds.filter((k) => (k.setAside ?? []).length)) {
+    const notes = reportDocument.coverage?.find((row) => row.module === kind.module)?.notes ?? [];
+    for (const line of setAsideLines(kind)) {
+      if (!notes.includes(line)) problems.push(`set aside ${kind.kind}: its place and reason are not in the ${kind.module} coverage of the report document`);
+      if (!generated.webModule.includes(JSON.stringify(line).slice(1, -1))) problems.push(`set aside ${kind.kind}: its place and reason are not in the page's data`);
+    }
+    const row = capture.rows.find((r) => r.kind === kind.kind);
+    if (row && (kind.setAside ?? []).some((a) => a.location === cleanLocation(row.finding.location))) problems.push(`${row.finding.id} (${row.kind}): the example shown sits at a place the manifest sets aside`);
+  }
+  if (!reportDocument.meta.methodology.includes(coverageReasonSentence(manifest))) problems.push("methodology: it does not say that the module coverage reasons are written by the sample's author");
+  if (!reportDocument.meta.methodology.includes(UNREACHED_RULE)) problems.push("methodology: it does not state the rule for code the app does not reach");
   // Adjusted wording is marked, counted in the methodology, and carries no line number the row's own location does not.
   const adjusted = adjustedRows(manifest, capture);
   if (!reportDocument.meta.methodology.includes(adjustedSentence(manifest, capture))) problems.push("methodology: it does not state the count of rows with adjusted wording");
@@ -659,9 +695,11 @@ export function adjustedRows(manifest: SampleManifest, capture: SampleCapture): 
 }
 
 /** One disclosure of the run, worded for the Module coverage section. The id is the run's own, so a reader can find the same row in the capture. */
-/** The line numbers a text cites: "line 8", "lines 8", or "path.ext:8". */
-function lineReferences(text: string): string[] {
-  return [...text.matchAll(/\blines?\s+(\d+)\b/gi)].map((m) => m[1]!).concat([...text.matchAll(/[\w\])]\.[a-z]{1,4}:(\d+)\b/g)].map((m) => m[1]!));
+/** The line numbers a text cites: after "line" or "lines" (a range or a list too), or after "path.ext:". */
+export function lineReferences(text: string): string[] {
+  // Every number of "line 8", "lines 8-9", "lines 8 and 12" and "lines 8, 9 and 12", and the number after "path.ext:".
+  const listed = [...text.matchAll(/\blines?\s+(\d+(?:\s*(?:[-–—,&]|and\b|to\b)\s*\d+)*)/gi)].flatMap((m) => m[1]!.match(/\d+/g) ?? []);
+  return listed.concat([...text.matchAll(/[\w\])]\.[a-z]{1,4}:(\d+)\b/g)].map((m) => m[1]!));
 }
 
 function noticeLine(notice: CapturedNotice, display: SampleManifest["selection"]["noticeDisplay"]): string {
@@ -680,24 +718,40 @@ export function withheldLine(kind: KindRow): string {
   return withoutTrackerReferences(`Withheld from this sample: ${name} (${kind.location ?? "no place of the app"}), ${kind.instances} instance(s) in the run. ${kind.withheld}`);
 }
 
+/** A set-aside instance of a shown kind is a finding the run delivered and the report does not offer as the example: its module's coverage says which, where and why. */
+export function setAsideLines(kind: KindRow): string[] {
+  const name = kind.kind.slice(kind.kind.indexOf("|") + 1);
+  return (kind.setAside ?? []).map((a) => withoutTrackerReferences(`Not offered as this sample's example: ${name} at ${a.location}, ${a.instances} instance(s) in the run. ${a.reason}`));
+}
+
 function sampleCoverage(manifest: SampleManifest, capture: SampleCapture): CoverageRow[] {
   return capture.coverage.map((row) => {
     const reason = manifest.coverageReasons[row.module as AuditModule];
-    const notes = [...(row.notes ?? []).map(withoutTrackerReferences), ...capture.notices.filter((notice) => notice.module === row.module).map((notice) => noticeLine(notice, manifest.selection.noticeDisplay)), ...withheldLines(capture, row.module)];
+    const notes = [...(row.notes ?? []).map(withoutTrackerReferences), ...capture.notices.filter((notice) => notice.module === row.module).map((notice) => noticeLine(notice, manifest.selection.noticeDisplay)), ...withheldLines(capture, row.module), ...capture.kinds.filter((kind) => kind.module === row.module).flatMap(setAsideLines)];
     return { module: row.module, name: row.name, status: row.status, ...(reason ? { reason } : {}), ...(row.detail ? { detail: withoutTrackerReferences(row.detail) } : {}), ...(notes.length ? { notes } : {}) };
   });
 }
 
 const adjustedSentence = (manifest: SampleManifest, capture: SampleCapture): string => {
   const { findings, notices } = adjustedRows(manifest, capture);
-  return `${findings.length + notices.length} row(s) of this sample (${findings.length} finding(s) and ${notices.length} coverage notice(s)) carry adjusted wording, each marked "${ADJUSTED_MARK}": the rule's general description named vectors this app does not have, or the run's own wording claimed more than it established, so the text states only what the app does. Every other row is the pipeline's own text.`;
+  return `${findings.length + notices.length} row(s) of this sample (${findings.length} finding(s) and ${notices.length} coverage notice(s)) carry adjusted wording, each marked "${ADJUSTED_MARK}": the rule's general description named vectors this app does not have, or the run's own wording claimed more than it established, so the text states only what the app does. Every other finding and coverage notice is the pipeline's own text.`;
+};
+
+/** The rule for code the app's own routes and pages do not reach (GitLab #3020), applied to every such row of the sample. */
+export const UNREACHED_RULE = "Code the app's routes and pages do not reach: a finding in library code with no caller in the app is shown when its own text says the sink is reached from an exported function's parameter, which is true of the code as written; a finding that says a request or a page reaches the sink is shown only where the app's code does reach it, and is otherwise withheld or its instance set aside, with its reason listed under its module in Module coverage.";
+
+/** The coverage reasons are the sample author's wording from the run's ledger, not the pipeline's; the methodology says so (GitLab #3024). */
+export const coverageReasonSentence = (manifest: SampleManifest): string => {
+  const modules = Object.keys(manifest.coverageReasons).sort((a, b) => AUDIT_MODULES.indexOf(a as AuditModule) - AUDIT_MODULES.indexOf(b as AuditModule));
+  return modules.length ? `The coverage reason of ${modules.join(" and ")} is written by the author of this sample from the run's ledger and is not marked row by row.` : "";
 };
 
 const provenanceSentence = (capture: SampleCapture, shown: number): string => {
   const withheld = capture.kinds.filter((kind) => kind.withheld !== undefined).length;
+  const aside = capture.kinds.filter((kind) => (kind.setAside ?? []).length).length;
   return `Source run: ${capture.producer.command}, on ${capture.producer.capturedAt}, against ${capture.target.path} at ${capture.target.revision}. ` +
     `That run delivered ${capture.engagement.findings} findings: ${capture.notices.length} are coverage or scope notices, each listed under its module in Module coverage, and ${capture.engagement.findings - capture.notices.length} are instances of ${capture.kinds.length} kinds. ` +
-    `This sample shows ${shown} of them, one per kind (${capture.rule}); the other instances of each kind are counted in ${SAMPLE_FILES.capture} and not listed${withheld ? `, and ${withheld} kind(s) are withheld, each listed with its place and reason under its module in Module coverage` : ""}. Module statuses are the run's own.`;
+    `This sample shows ${shown} of them, one per kind (${capture.rule}); the other instances of each kind are counted in ${SAMPLE_FILES.capture} and not listed${withheld ? `, and ${withheld} kind(s) are withheld, each listed with its place and reason under its module in Module coverage` : ""}${aside ? `; for ${aside} shown kind(s) an instance the app does not back is not offered as the example, which the rule then picks among the other instances, and each is listed with its place and reason under its module in Module coverage` : ""}. Module statuses are the run's own.`;
 };
 
 /** report-template/sample-findings.json: the document the committed PDF is rendered from. */
@@ -710,7 +764,7 @@ function buildSampleDocument(manifest: SampleManifest, capture: SampleCapture, k
       commit: `${capture.target.path} at ${capture.target.revision.slice(0, 20)}`,
       auditor: p.auditor, confidential: false, overallHealth: p.overallHealth,
       tenantIsolation: p.tenantIsolation, authModel: p.authModel, headline: p.headline,
-      scope: p.scope, methodology: `${p.methodology} ${p.tierNotes.join(" ")} ${provenanceSentence(capture, findings.length)} ${adjustedSentence(manifest, capture)}`, outOfScope: p.outOfScope,
+      scope: p.scope, methodology: `${p.methodology} ${p.tierNotes.join(" ")} ${provenanceSentence(capture, findings.length)} ${adjustedSentence(manifest, capture)} ${coverageReasonSentence(manifest)} ${UNREACHED_RULE}`, outOfScope: p.outOfScope,
     },
     findings,
     coverage: sampleCoverage(manifest, capture),
@@ -844,13 +898,19 @@ export function pdfProblems(text: string, document: FindingsDocument): string[] 
     ["the synthetic-source notice", document.legalTerms?.text.split("\n")[0] ?? ""],
     ["the audited target", document.meta.commit],
     ...document.findings.map((f): [string, string] => [`finding ${f.id}`, f.title]),
+    // The mark ends the evidence it marks (GitLab #3024): the end of each marked evidence, mark included, is in the render.
+    ...document.findings.filter((f) => f.evidence.endsWith(ADJUSTED_MARK)).map((f): [string, string] => [`the adjusted-wording mark of finding ${f.id}`, f.evidence.slice(-80)]),
     ...(document.coverage ?? []).flatMap((row): [string, string][] => [...(row.reason ? [[`the ${row.module} coverage reason`, row.reason] as [string, string]] : []), ...(row.notes ?? []).map((note): [string, string] => [`a ${row.module} coverage note`, note])]),
     ...journeyCoverageText(document.journeyCoverage),
   ];
   const problems = required.filter(([what, value]) => !value || !(what === "the sample's name" ? [whole] : haystacks).some((text) => text.includes(compact(value)))).map(([what]) => `the PDF does not carry ${what}`);
   const marks = (document.findings.filter((f) => f.evidence.endsWith(ADJUSTED_MARK)).length) + (document.coverage ?? []).reduce((n, row) => n + (row.notes ?? []).filter((note) => note.endsWith(ADJUSTED_MARK)).length, 0);
   const markCount = (value: string) => value.split(compact(ADJUSTED_MARK)).length - 1;
-  if (haystacks.every((value) => markCount(value) < marks)) problems.push(`the PDF carries fewer than the ${marks} adjusted-wording marks of the document`);
+  // The methodology quotes the mark once to explain it; that quotation is not a row's mark.
+  const quoted = document.meta.methodology.split(ADJUSTED_MARK).length - 1;
+  if (haystacks.every((value) => markCount(value) < marks + quoted)) problems.push(`the PDF carries fewer than the ${marks} adjusted-wording marks of the document, beside the ${quoted} the methodology quotes`);
+  // A public sample's capped-table notes carry no issue number (GitLab #3003): it is rendered with the renderer's public-sample mode.
+  if (/(?:GitLab|GitHub) ?#\d{2,5}\b/.test(text)) problems.push("the PDF cites an internal tracker number; render it with `--public-sample`");
   for (const module of AUDIT_MODULES) if (!new RegExp(`${module}(?!\\d)`).test(haystack)) problems.push(`the PDF does not name ${module}`);
   if (/\bconfidential\b/i.test(text)) problems.push("the PDF is marked confidential, and a public sample is not");
   return problems;

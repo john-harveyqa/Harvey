@@ -9,10 +9,11 @@ import { AUDIT_MODULES } from "./audit-coverage.js";
 import { findingFamilyKind, validateFindings, type Finding, type FindingsDocument } from "./findings.js";
 import { divergedScopeFinding } from "./diverged-clones.js";
 import { cleanLocation } from "./sample-app-kinds.js";
+import { admitStoredReport, buildHtml } from "../report-template/render.mjs";
 import { journeyCoverageNotAssessed } from "./journey-grade-schema.js";
 import { readEntriesSafe } from "./fs-walk.js";
 import {
-  ADJUSTED_MARK, adjustedRows, captureSample, classifyRun, filesUnder, isNotice, marksItselfScope, migrationsCreating, pdfProblems, pdfReceipt, readPdfText, representative, ruledSeverity, sampleEvidence, sampleKeyEvidence, sampleOutputs, sampleProblems, withheldLine,
+  ADJUSTED_MARK, UNREACHED_RULE, adjustedRows, captureSample, classifyRun, coverageReasonSentence, filesUnder, isNotice, lineReferences, marksItselfScope, migrationsCreating, pdfProblems, pdfReceipt, readPdfText, representative, ruledSeverity, sampleEvidence, sampleKeyEvidence, sampleOutputs, sampleProblems, setAsideLines, withheldLine,
   SAMPLE_FILES, SELECTION_RULE, TITLE_LIMIT, publicTitle, withoutTrackerReferences, type SampleCapture, type SampleManifest, type SamplePdfReceipt,
 } from "./sample-report.js";
 
@@ -649,6 +650,150 @@ describe("capture picks one finding per kind by a rule that does not depend on t
     const withPort = clone(run);
     withPort.findings[0] = { ...withPort.findings[0]!, evidence: "reached http://127.0.0.1:57981/rest/v1" };
     expect(JSON.stringify(captureSample(withoutWithheld, withPort, source).rows[0]!.finding)).toContain("127.0.0.1:<port>");
+  });
+});
+
+describe("a kind's example is chosen among the instances the app backs (GitLab #3020)", () => {
+  const kinds = lazily(() => evidence.kinds);
+  const appDir = fileURLToPath(new URL("targets/sample-app", ROOT));
+  // Two kinds that each hold several instances in one run, in more than one order: the set-aside rule of one must not touch the other.
+  const [rowA, rowB] = capture.rows.filter((row) => row.module === "M5" && row.files.length === 1 && /:\d+$/.test(row.finding.location)).slice(0, 2);
+  const siblings = (row: SampleCapture["rows"][number], tag: string): Finding[] => [
+    { ...clone(row.finding), id: `${tag}-2`, location: `${row.files[0]!.path}:901`, severity: "Watch" },
+    { ...clone(row.finding), id: `${tag}-3`, location: `${row.files[0]!.path}:902`, severity: "Watch" },
+  ];
+  const run = (findings: Finding[]) => ({
+    meta: document.meta, findings, coverage: capture.coverage, journeyCoverage: capture.journeyCoverage,
+    auditContext: { target: { id: "/audited/tideboard", revision: capture.target.revision }, engagementId: capture.producer.engagementId, producerVersions: capture.producer.versions },
+    conservation: { produced: findings.length, unaccounted: 0 },
+  }) as unknown as FindingsDocument;
+  const source = { engagementSha256: "0".repeat(64), targetDir: "/audited/tideboard", readTargetFile: targetFile, migrationsCreating: migrationsCreating(appDir), filesUnder: filesUnder(appDir), kinds };
+  const base = capture.rows.map((row) => row.finding).filter((f) => f.id !== rowA!.finding.id && f.id !== rowB!.finding.id);
+  const aside = { kind: rowA!.kind, location: cleanLocation(rowA!.finding.location), reason: "The app does not back this instance." };
+  const manifestWith = (setAside: NonNullable<SampleManifest["selection"]["setAside"]>): SampleManifest => ({ ...manifest, selection: { ...manifest.selection, withheld: [], setAside } });
+  const findings = [rowA!.finding, ...siblings(rowA!, "A"), rowB!.finding, ...siblings(rowB!, "B"), ...base];
+
+  it("shows the next instance by the same rule when the manifest sets one aside, and still counts the one set aside, in any order of the run", () => {
+    const rowsOf = (list: Finding[], m: SampleManifest) => captureSample(m, run(list), source);
+    for (const list of [findings, [...findings].reverse(), [...base, ...siblings(rowB!, "B"), ...siblings(rowA!, "A"), rowB!.finding, rowA!.finding]]) {
+      const plain = rowsOf(list, manifestWith([]));
+      expect(plain.rows.find((r) => r.kind === rowA!.kind)!.finding.id).toBe(rowA!.finding.id);
+      const set = rowsOf(list, manifestWith([aside]));
+      const kind = set.kinds.find((k) => k.kind === rowA!.kind)!;
+      expect(kind.shown).toBe("A-2");
+      expect(kind.instances).toBe(3);
+      expect(kind.setAside).toEqual([{ location: aside.location, reason: aside.reason, instances: 1 }]);
+      expect(kind.worstSeverity).toBe("Watch");
+      // The other kind of the same run is untouched.
+      expect(set.rows.find((r) => r.kind === rowB!.kind)!.finding.id).toBe(rowB!.finding.id);
+      expect(set.kinds.find((k) => k.kind === rowB!.kind)!.setAside).toBeUndefined();
+    }
+  });
+
+  it("refuses a set-aside rule for a place the run has no instance at, one that sets every instance aside, and one for a withheld kind", () => {
+    const only = [rowA!.finding, ...base];
+    expect(() => captureSample(manifestWith([aside]), run(only), source)).toThrow("sets aside every instance");
+    expect(() => captureSample(manifestWith([{ ...aside, location: "nowhere.ts:1" }]), run(findings), source)).toThrow("where the run has no instance of it");
+    expect(() => captureSample({ ...manifestWith([aside]), selection: { ...manifestWith([aside]).selection, withheld: [{ kind: aside.kind, reason: "x" }] } }, run(findings), source)).toThrow("both withholds and sets aside");
+  });
+
+  it("lists each set-aside instance with its place and reason in its module's coverage, and fails the check when the manifest and the ledger disagree", () => {
+    const m = manifestWith([aside]);
+    const c = captureSample(m, run(findings), source);
+    const kind = c.kinds.find((k) => k.kind === rowA!.kind)!;
+    const [line] = setAsideLines(kind);
+    expect(line).toContain(aside.reason);
+    expect(line).toContain(aside.location);
+    const out = JSON.parse(sampleOutputs(m, c, evidence.key).findings) as FindingsDocument;
+    expect(out.coverage!.find((r) => r.module === kind.module)!.notes).toContain(line);
+    expect(out.meta.methodology).toContain("not offered as the example");
+    const mine = (list: string[]) => list.filter((p) => /sets? aside|set-aside|setAside/.test(p));
+    expect(mine(problems(m, c))).toEqual([]);
+    // The manifest drops the rule, or the ledger loses it: each is refused.
+    expect(mine(problems(manifestWith([]), c)).join("\n")).toContain("the capture sets aside");
+    const lost = clone(c);
+    delete lost.kinds.find((k) => k.kind === rowA!.kind)!.setAside;
+    expect(mine(problems(m, lost)).join("\n")).toContain("does not record the set-aside instance");
+    const blank = manifestWith([{ ...aside, reason: " " }]);
+    expect(mine(problems(blank, c)).join("\n")).toContain("has no reason");
+    // The example shown may not sit at a place that is set aside.
+    const moved = clone(c);
+    moved.kinds.find((k) => k.kind === rowA!.kind)!.setAside = [{ location: cleanLocation(c.rows.find((r) => r.kind === rowA!.kind)!.finding.location), reason: aside.reason, instances: 1 }];
+    expect(mine(problems(manifestWith([{ ...aside, location: moved.kinds.find((k) => k.kind === rowA!.kind)!.setAside![0]!.location }]), moved)).join("\n")).toContain("sits at a place the manifest sets aside");
+  });
+
+  it("says in the methodology which coverage reasons the sample's author wrote, and states the rule for code the app does not reach", () => {
+    expect(coverageReasonSentence(manifest)).toBe("The coverage reason of M2 and M7 is written by the author of this sample from the run's ledger and is not marked row by row.");
+    expect(coverageReasonSentence({ ...manifest, coverageReasons: { M7: "x" } })).toContain("The coverage reason of M7 is written");
+    expect(coverageReasonSentence({ ...manifest, coverageReasons: {} })).toBe("");
+    const out = JSON.parse(sampleOutputs(manifest, capture, evidence.key).findings) as FindingsDocument;
+    expect(out.meta.methodology).toContain(coverageReasonSentence(manifest));
+    expect(out.meta.methodology).toContain(UNREACHED_RULE);
+    expect(out.meta.methodology).toContain("Every other finding and coverage notice is the pipeline's own text.");
+  });
+});
+
+describe("the adjusted-wording and line checks read every mark and every line number (GitLab #3024)", () => {
+  it("reads every number after line or lines: a range, a list and an and-list, and the number after a path", () => {
+    expect(lineReferences("Seen at line 8.")).toEqual(["8"]);
+    expect(lineReferences("lines 8-9")).toEqual(["8", "9"]);
+    expect(lineReferences("lines 8 and 12")).toEqual(["8", "12"]);
+    expect(lineReferences("Lines 8, 9 and 12 and app.ts:14")).toEqual(["8", "9", "12", "14"]);
+    expect(lineReferences("line 8 to 10")).toEqual(["8", "10"]);
+    expect(lineReferences("the 3 lines of code")).toEqual([]);
+  });
+
+  it("refuses an adjusted text that cites a second line of a range or a list", () => {
+    const kind = capture.rows.find((r) => manifest.selection.display[r.kind] && /:(\d+)/.test(r.finding.location))!;
+    const own = /:(\d+)/.exec(cleanLocation(kind.finding.location))![1]!;
+    for (const cited of [`lines ${own}-${Number(own) + 1}`, `lines ${own} and ${Number(own) + 3}`]) {
+      const m = clone(manifest);
+      m.selection.display[kind.kind] = { ...m.selection.display[kind.kind], impact: `Seen at ${cited}.` };
+      expect(problems(m).filter((p) => p.includes("cites line")), cited).toHaveLength(1);
+    }
+  });
+
+  it("counts a row's own mark in the PDF: cutting exactly one finding's mark is refused, and so is a missing mark when the methodology quotes one", async () => {
+    const { text: rendered } = await readPdfText(readFileSync(new URL(SAMPLE_FILES.pdf, ROOT)));
+    const compact = (value: string) => value.normalize("NFKC").replace(/\s+/g, "");
+    const marked = document.findings.filter((f) => f.evidence.endsWith(ADJUSTED_MARK));
+    expect(marked.length).toBeGreaterThan(1);
+    const victim = marked[0]!;
+    const tail = compact(victim.evidence.slice(-80));
+    expect(compact(rendered).includes(tail), "the committed PDF carries the victim's evidence end").toBe(true);
+    const cut = compact(rendered).split(tail).join(tail.slice(0, -compact(ADJUSTED_MARK).length));
+    const mine = pdfProblems(cut, document).filter((p) => p.includes("adjusted-wording"));
+    expect(mine).toContain(`the PDF does not carry the adjusted-wording mark of finding ${victim.id}`);
+    expect(mine.filter((p) => p.includes("mark of finding"))).toHaveLength(1);
+    // The quotation of the mark in the methodology is one more than the rows' marks, so one cut mark leaves the old total unmet.
+    expect(mine.some((p) => p.includes("fewer than"))).toBe(true);
+  });
+
+  it("refuses a PDF that cites a tracker number, and accepts one that does not", async () => {
+    const { text: rendered } = await readPdfText(readFileSync(new URL(SAMPLE_FILES.pdf, ROOT)));
+    const clean = rendered.replace(/\s*\(?GitLab #\d{2,5}:?\)?/g, "");
+    expect(pdfProblems(`${clean} GitLab #547`, document).filter((p) => p.includes("tracker"))).toHaveLength(1);
+    expect(pdfProblems(`${clean} GitHub #12 (archived)`, document).filter((p) => p.includes("tracker"))).toHaveLength(1);
+    expect(pdfProblems(clean, document).filter((p) => p.includes("tracker"))).toEqual([]);
+  });
+});
+
+describe("a public sample's capped-table notes carry no tracker number, a client report's do (GitLab #3003)", () => {
+  it("renders both capped-table notes without the number in public-sample mode, and with it by default", async () => {
+    // The committed sample caps its action table; eleven more findings of one shape make the findings list roll that shape up as well.
+    const model = document.findings.find((f) => ["confirmed", "actionable"].includes(f.assessment?.disposition ?? ""))!;
+    const bulky = clone(document);
+    for (let i = 0; i < 11; i += 1) bulky.findings.push({ ...clone(model), id: `${model.id}-copy${i}` });
+    const admitted = await admitStoredReport(bulky);
+    expect(admitted.ok, admitted.errors.join("; ")).toBe(true);
+    const publicHtml = buildHtml(admitted.data!, {}, { publicSample: true });
+    const clientHtml = buildHtml(admitted.data!);
+    for (const html of [publicHtml, clientHtml]) {
+      expect(html).toContain("more qualifying action(s) beyond this table's");
+      expect(html).toContain("High-volume shapes are rolled up");
+    }
+    expect(publicHtml).not.toMatch(/(?:GitLab|GitHub) ?#\d{2,5}/);
+    expect(clientHtml.match(/GitLab #547/g)).toHaveLength(2);
   });
 });
 

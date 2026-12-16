@@ -620,7 +620,9 @@ export function reconcileBuiltBundleFindingsHtml(original, readiness, findings, 
   return { ok: errors.length === 0, errors };
 }
 
-export function buildHtml(data, validationContext = {}) {
+// `publicSample` (GitLab #3003): the published sample report is read by people with no access to Harvey's tracker, so its
+// capped-table notes leave out the issue number. A client report keeps it.
+export function buildHtml(data, validationContext = {}, { publicSample = false } = {}) {
   const builtBundle = reportBuiltBundle(data, validationContext);
   const bundleHtml = builtBundleSection(builtBundle, data.readiness);
   const readinessHtml = readinessSection(data.readiness);
@@ -825,7 +827,7 @@ export function buildHtml(data, validationContext = {}) {
     <table class="action"><tr><th>#</th><th>Action</th><th>Why</th><th>BFTB</th><th>Owner</th></tr>
     ${action.length ? action.map((x, i) => `<tr><td>${i + 1}</td><td class="b">${findingLink(x, x.fix)}</td><td>${esc(x.title)} — ${esc(x.severity)}</td><td class="b" style="color:${bftbColor(x._bftb)}">${x._bftb}</td><td>${x.category === "Security" ? "Operator" : "Eng"}</td></tr>`).join("")
       : '<tr><td colspan="5">No critical/high security findings and nothing above BFTB 75.</td></tr>'}
-    ${actionWithheld ? `<tr><td colspan="5"><b>+ ${actionWithheld} more qualifying action(s) beyond this table's ${action.length}-row cap</b> — every one appears in the Findings section and in the machine-readable findings.json (GitLab #547: a capped table always states what it capped).</td></tr>` : ""}
+    ${actionWithheld ? `<tr><td colspan="5"><b>+ ${actionWithheld} more qualifying action(s) beyond this table's ${action.length}-row cap</b> — every one appears in the Findings section and in the machine-readable findings.json${publicSample ? "" : " (GitLab #547: a capped table always states what it capped)"}.</td></tr>` : ""}
     </table>
     ${["Critical", "High"].every((s) => sevCount(s) === 0) ? '<div style="margin-top:8px;font-size:11.5px">No Critical/High M1 defects independently confirmed in this population. Pending review and assessment gaps remain separate.</div>' : ""}
   </div>
@@ -848,7 +850,7 @@ export function buildHtml(data, validationContext = {}) {
     ${journeyCoverageSection(data.journeyCoverage, data.coverage)}
     ${data.auditEvidence ? evidenceSection(data.auditEvidence) : ""}
     <h2>Findings</h2>
-    ${rolledUp.length ? `<div style="font-size:11px;color:var(--muted);margin-bottom:8px">High-volume shapes are rolled up (GitLab #547): ${rolledUp.length} shape(s) totalling ${rolledUp.reduce((s, g) => s + g.count, 0)} findings render as grouped blocks — representatives and linked members in full, the remaining members disclosed by count with every location listed. Nothing is omitted from the underlying findings.json.</div>` : ""}
+    ${rolledUp.length ? `<div style="font-size:11px;color:var(--muted);margin-bottom:8px">High-volume shapes are rolled up${publicSample ? "" : " (GitLab #547)"}: ${rolledUp.length} shape(s) totalling ${rolledUp.reduce((s, g) => s + g.count, 0)} findings render as grouped blocks — representatives and linked members in full, the remaining members disclosed by count with every location listed. Nothing is omitted from the underlying findings.json.</div>` : ""}
     ${findingItems.map((item) => (item.kind === "group" ? groupCard(item) : findingCard(item.finding))).join("")}
     ${separated}
     ${data.fixHandoff ? fixSection(data.fixHandoff, byId) : ""}
@@ -903,8 +905,8 @@ function canonicalPath(file) {
   try { return fs.realpathSync(file); } catch { return path.resolve(file); }
 }
 const isMain = Boolean(process.argv[1]) && canonicalPath(fileURLToPath(import.meta.url)) === canonicalPath(process.argv[1]);
-export async function renderReport(data, { htmlPath, pdfPath, screenshotPath, validationContext = {} } = {}) {
-  const html = buildHtml(data, validationContext);
+export async function renderReport(data, { htmlPath, pdfPath, screenshotPath, validationContext = {}, publicSample = false } = {}) {
+  const html = buildHtml(data, validationContext, { publicSample });
   if (htmlPath) fs.writeFileSync(htmlPath, html);
   if (!pdfPath && !screenshotPath) return;
   await printHtml(html, { pdfPath, screenshotPath, footer: footerLabel(data.meta) });
@@ -969,7 +971,8 @@ if (isMain) {
   // `--html-only` writes report.html and findings.report.json and starts no browser (GitLab #2807: the light suite runs the
   // entry this way; src/report-render-entry.test.ts runs the browser path).
   const htmlOnly = process.argv.includes("--html-only");
-  const [findingsPath, outDirArg] = process.argv.slice(2).filter((arg) => arg !== "--html-only");
+  const publicSample = process.argv.includes("--public-sample");
+  const [findingsPath, outDirArg] = process.argv.slice(2).filter((arg) => arg !== "--html-only" && arg !== "--public-sample");
   const raw = JSON.parse(fs.readFileSync(findingsPath, "utf8"));
   const outDir = outDirArg ?? path.join(path.dirname(findingsPath), "out");
   for (const name of ["report.pdf", "report.html", "page1.png", "findings.report.json"]) fs.rmSync(path.join(outDir, name), { force: true });
@@ -984,7 +987,7 @@ if (isMain) {
   }
   const data = admission.data;
   fs.mkdirSync(outDir, { recursive: true });
-  await renderReport(data, { htmlPath: path.join(outDir, "report.html"), ...(htmlOnly ? {} : { pdfPath: path.join(outDir, "report.pdf"), screenshotPath: path.join(outDir, "page1.png") }) });
+  await renderReport(data, { htmlPath: path.join(outDir, "report.html"), publicSample, ...(htmlOnly ? {} : { pdfPath: path.join(outDir, "report.pdf"), screenshotPath: path.join(outDir, "page1.png") }) });
   fs.writeFileSync(path.join(outDir, "findings.report.json"), JSON.stringify(data, null, 2) + "\n");
   console.log("wrote", path.join(outDir, htmlOnly ? "report.html" : "report.pdf"));
 }
