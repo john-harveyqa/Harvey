@@ -238,6 +238,23 @@ describe("M2 reads ran from a recorded dynamic pass that accounts for every surf
     });
   });
 
+  // PR 143 round 5: "probed" is said only when the surface sent something. A suite, the app-route replay or the auth-attack run that ran
+  // and sent nothing arrives with a source row of "probed, not assessed in full" (or "probed") and the outcome not assessed; the client reads it
+  // as not probed, in the reason and in the ledger row, whatever the source row said.
+  it.each(M2_REQUIRED_FAMILIES.map(({ id, label }) => [id, label] as const))("%s: a surface that ran but sent nothing reads not probed whatever its source row said (PR 143 round 5)", (id, label) => {
+    const surface = ({ "identity-anon": "identity: unauthenticated (anon)", "identity-tenant-a": "identity: tenant A member", "identity-tenant-b": "identity: tenant B member", postgrest: "PostgREST /rest/v1", graphql: "pg_graphql /graphql/v1", realtime: "Realtime channel authorization", storage: "Storage /storage/v1 (buckets)", "app-routes": "app HTTP routes (Next.js)", "data-residue": "data residue after deletion", "auth-attack": "authentication attacks and session lifecycle", concurrency: "concurrency / TOCTOU", "business-logic": "business-logic abuse", "file-upload": "file-upload validation", "webhook-replay": "webhook replay", "active-exploit": "active exploitation" } as Record<string, string>)[id]!;
+    for (const source of ["probed", "probed, not assessed in full"] as const) {
+      const outcomes = ALL_ASSESSED.map((o) => (o.family === id ? { family: id, outcome: "not-assessed" as const } : o));
+      const project = buildM2ScopeProject("a", "full", M2_REQUIRED_FAMILIES.map((f) => ({ surface: f.id === id ? surface : "x", status: f.id === id ? source : ("probed" as const) })), outcomes);
+      const gaps = m2ScopeVerdict({ version: 1, projects: [project] }).gaps.filter((g) => g.startsWith(`${label}:`));
+      expect(gaps, `${id} ${source}`).toHaveLength(1);
+      expect(gaps[0]).toMatch(/: not probed on this run;/);
+      expect(gaps[0]).not.toContain("probed on this run, not assessed in full");
+      const ledger = reconcileRowsWithOutcomes([{ surface, status: source, detail: "ran" }], [{ family: id, outcome: "not-assessed" }])[0]!;
+      expect(ledger.status, `${id} ${source}`).toBe("not probed");
+    }
+  });
+
   it("the method notes reach the SARIF export of a complete run (GitLab #3022)", async () => {
     const { target, artifacts } = fixture();
     record(target, artifacts);

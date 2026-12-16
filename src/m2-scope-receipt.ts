@@ -174,11 +174,13 @@ type M2State = "assessed" | "in-part" | "none-reached" | "unfinished" | "not-pro
 
 export function m2State(outcome: M2Outcome, status: ScopeRowStatus | undefined, units?: { assessed: number; total: number }): M2State {
   if (outcome === "failed") return "failed";
+  // The probe's own outcome says it measured nothing: whatever its ledger row says, the surface did not send anything to read as probed.
+  if (outcome === "not-assessed") return "not-probed";
   if (outcome === "partial" || status === "assessed in part" || status === "probed, not assessed in full") {
     if (units === undefined || units.total <= 0 || units.assessed >= units.total) return "unfinished";
     return units.assessed === 0 ? "none-reached" : "in-part";
   }
-  if (outcome === "not-assessed" || status === "not probed") return "not-probed";
+  if (status === "not probed") return "not-probed";
   return "assessed";
 }
 
