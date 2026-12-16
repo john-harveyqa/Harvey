@@ -19,6 +19,7 @@ import { type Examined, type ModuleRunner, type NotAssessed, type ProbeReport, t
 import { briefFreshnessBanner } from "./brief-freshness.js";
 import { renderClientText, reportFrame } from "./client-path-text.js";
 import { CAPACITY_PASS, capacityTierNote, capacityTierState } from "./capacity-findings.js";
+import { isRecordedAdvisorFinding } from "./perf-scan.js";
 import { protectionScopeComplete, readProtectionScopeVerdict } from "./pii-protection-review-catalog.js";
 import { type DataClassMap, isDataClassMap } from "./data-class-escalation.js";
 import type {
@@ -1817,6 +1818,8 @@ const m6: ModuleRunner = {
 // never measured. M7 therefore tops out at `partial` under the orchestrator with this reason, so an
 // advisors-success can never read as a bare `ran` (a composite claim reading as complete — the exact
 // shape the coverage guard exists to catch). Run `pnpm lighthouse-scan` separately for the CWV tier.
+// The row lighthouse-scan appends only to a run that measured (src/lighthouse.ts lighthouseScopeDisclosureFinding).
+const LIGHTHOUSE_SCOPE_ID = "M7-SCOPE-00";
 const M7_LIGHTHOUSE_NOT_RUN =
   "Lighthouse/CWV tier not run: the orchestrator does not invoke the local build+serve+Chrome Lighthouse pass (opt-in; end-to-end validation GitLab #274) — run `pnpm lighthouse-scan` separately. Core Web Vitals were not measured this pass (GitLab #293)";
 
@@ -1874,8 +1877,13 @@ const m7: ModuleRunner = {
     // (MEASURED 2026-10-21: bad LIGHTHOUSE_CHROME_PATH -> record-pass -> run-audit -> rendered HTML).
     const isUnmeasuredPass = (p: RecordedPass): boolean =>
       (p.findings ?? []).length > 0 && (p.findings ?? []).every((f) => (f as { id?: string }).id === "M7L-00");
-    const measuredLh = lighthouse.filter((p) => !isUnmeasuredPass(p));
+    // GitLab #3008 (144-R1-1): "measured" rests on content lighthouse-scan always writes for a run that measured, its M7-SCOPE-00
+    // scope row, the way the capacity tier rests on M7CAP-SCOPE-00. A pass named `lighthouse` that holds no such row (empty, or
+    // holding another module's findings) is neither measured nor a recorded failure, so it is named and does not count.
+    const holdsScopeRow = (p: RecordedPass): boolean => (p.findings ?? []).some((f) => (f as { id?: string }).id === LIGHTHOUSE_SCOPE_ID);
     const unmeasuredLh = lighthouse.filter(isUnmeasuredPass);
+    const measuredLh = lighthouse.filter((p) => !isUnmeasuredPass(p) && holdsScopeRow(p));
+    const unestablishedLh = lighthouse.filter((p) => !isUnmeasuredPass(p) && !holdsScopeRow(p));
     const cwv = [
       measuredLh.length
         ? `Core Web Vitals WERE measured — recorded ${measuredLh.map(passLabel).join(", ")} supplied ${measuredLh.flatMap((p) => p.findings ?? []).length} finding(s), merged into this deliverable (GitLab #602)`
@@ -1886,10 +1894,13 @@ const m7: ModuleRunner = {
     ]
       .filter(Boolean)
       .join(". ") || undefined;
+    const unestablishedNote = unestablishedLh.length
+      ? `Recorded ${unestablishedLh.map(passLabel).join(", ")} holds no Lighthouse scope row (${LIGHTHOUSE_SCOPE_ID}) that lighthouse-scan writes for a run that measured, so it does not establish that Core Web Vitals were measured`
+      : undefined;
     // GitLab #2989: no capacity pass recorded, a stale one, a refused one, or one that measured nothing is a tier
     // that did not execute, so its sentence is a reason and the row is partial. Only a fresh measured pass lets M7 read ran.
     const capacityState = capacityTierState(lhFresh, lhCensus.stale);
-    const recordedNote = [cwv, ...(capacityState === "measured" ? [capacityNote] : []), ...(otherPasses.length ? [`Recorded ${otherPasses.map(passLabel).join(", ")} contributed findings for their named scope; those passes do not establish Lighthouse/CWV measurements`] : [])].filter(Boolean).join(". ");
+    const recordedNote = [cwv, unestablishedNote, ...(capacityState === "measured" ? [capacityNote] : []), ...(otherPasses.length ? [`Recorded ${otherPasses.map(passLabel).join(", ")} contributed findings for their named scope; those passes do not establish Lighthouse/CWV measurements`] : [])].filter(Boolean).join(". ");
     const rejectedCwv = lh.fresh ? lhCensus.stale.map((pass) => rejectedPassLabel(pass, ctx.now ?? Date.now())).join(", ") : lh.reason;
     // Only a fresh pass changes a row (merging its findings, upgrading a not-run to partial because
     // something demonstrably ran). Without one, behaviour is exactly as before — except that a
@@ -1933,8 +1944,12 @@ const m7: ModuleRunner = {
     // counts as the database-advisor tier when no hosted project is reached, but only beside a measured Lighthouse pass and a
     // fresh measured capacity pass, and every fresh advisors pass in the slot carries the marker. Anything else keeps its reason.
     const advisorPasses = otherPasses.filter((pass) => pass.pass === "advisors");
-    const recordedAdvisorsCount = advisorPasses.length > 0 && advisorPasses.every((pass) => pass.inputKind === "recorded-advisor-input")
-      && measuredLh.length > 0 && !unmeasuredLh.length && capacityState === "measured" && !rejectedCwv;
+    // GitLab #3008 (144-R1-1): the marker alone is set on any input of the right shape, so the pass must also hold content `advisor-input`
+    // always writes: at least one finding, every one an M7 advisor row with the recorded-input evidence (`isRecordedAdvisorFinding`).
+    const writtenByAdvisorInput = (pass: RecordedPass): boolean =>
+      pass.inputKind === "recorded-advisor-input" && (pass.findings ?? []).length > 0 && (pass.findings ?? []).every(isRecordedAdvisorFinding);
+    const recordedAdvisorsCount = advisorPasses.length > 0 && advisorPasses.every(writtenByAdvisorInput)
+      && measuredLh.length > 0 && !unmeasuredLh.length && !unestablishedLh.length && capacityState === "measured" && !rejectedCwv;
     const recordedAdvisorTier = (): ProbeResult => withCode(withCwv(codeTier({
       notes: [`code tier ran; the DB advisor input was recorded, not read from a hosted Supabase project (${advisorPasses.map(passLabel).join(", ")}), so these advisor findings describe the recorded input; the Lighthouse/CWV tier came from a recorded pass (GitLab #293, GitLab #602)`],
     })));

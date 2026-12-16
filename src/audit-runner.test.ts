@@ -23,6 +23,7 @@ import { M3_EXPORT_NOT_PRODUCED_EXIT } from "./hotspot-scan.js";
 import { buildHtml, renderReport } from "../report-template/render.mjs";
 import { beginFreshAuditContext } from "./audit-context.js";
 import { lighthouseScopeDisclosureFinding, lighthouseUnavailableFinding } from "./lighthouse.js";
+import { parseAdvisorFindings } from "./perf-scan.js";
 import { runMutationWorkspaces } from "./mutation-workspace-runner.js";
 import { mutationWorkspaceFinding, planMutationWorkspaces } from "./mutation-workspace.js";
 import { createCommandExecutionReceipt } from "./producer-execution-receipt.js";
@@ -3302,7 +3303,7 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
   // visibly rejected — never a silent drop.
   describe("every module record-pass accepts has a consumer (#1042)", () => {
     it("M7 merges a recorded Lighthouse pass's findings and stops asserting the CWV tier did not run", async () => {
-      const lighthouse = withPass("M7", { pass: "lighthouse", findings: [{ id: "M7L-01" }] });
+      const lighthouse = withPass("M7", { pass: "lighthouse", findings: [{ id: "M7L-01" }, lighthouseScopeDisclosureFinding()] });
       const { recorded, findings } = await runAudit(AUDIT_RUNNERS, lighthouse);
       const m7 = recorded.find((r) => r.module === "M7");
       expect(findings.some((f) => (f as { id?: string }).id === "M7L-01")).toBe(true);
@@ -4644,9 +4645,11 @@ describe("ran with notes: the status word and the limits of the method are separ
     const RECORDED_NOTE = "the DB advisor input was recorded, not read from a hosted Supabase project";
     const NO_REF = "connected tier flagged but no Supabase project ref was given";
     const NOT_INVOKED = "DB advisors were not invoked";
-    const advisorFinding = { ...lighthouseScopeDisclosureFinding(), id: "M7-ADV-1", title: "Missing index" };
-    const recordedAdvisors = { ...m7Pass("advisors", [advisorFinding]), inputKind: "recorded-advisor-input" };
-    const unmarkedAdvisors = m7Pass("advisors", [advisorFinding]);
+    // The findings advisor-input writes, through the same function, so the pass holds what its producer always writes.
+    const advisorFindings = parseAdvisorFindings({ recordedSample: "a recorded sample", lints: [{ name: "unindexed_foreign_keys", title: "Unindexed foreign keys", level: "INFO", detail: "Table public.orders has a foreign key without a covering index", metadata: { schema: "public", name: "orders", type: "table" } }] });
+    const advisorFinding = advisorFindings[0]!;
+    const recordedAdvisors = { ...m7Pass("advisors", advisorFindings), inputKind: "recorded-advisor-input" };
+    const unmarkedAdvisors = m7Pass("advisors", advisorFindings);
     const staleRecorded = { ...recordedAdvisors, generatedAt: new Date(NOW_2983 - 90 * 24 * 60 * 60 * 1000).toISOString() };
     const noRef = { supabaseRef: undefined, supabaseRefs: undefined };
     const notConnected = { ...noRef, env: { connected: false, dynamic: false, llm: false } };
@@ -4716,6 +4719,40 @@ describe("ran with notes: the status word and the limits of the method are separ
         expect(row?.status).toBe("partial");
         expect(row?.reason).toMatch(reason);
       }
+    });
+
+    // GitLab #3008 (144-R1-1): each tier is decided from content its producer always writes, never from a pass name or a marker field.
+    describe("a pass that holds nothing its producer writes leaves M7 partial", () => {
+      const foreign = { ...lighthouseScopeDisclosureFinding(), id: "M1-01", taxonomy: "M1 — Missing authorization", title: "Another module's finding" };
+      const handEditedAdvisor = { ...advisorFinding, evidence: "Supabase performance advisor: unindexed_foreign_keys." };
+      const marked = (findings: unknown[]) => ({ ...m7Pass("advisors", findings), inputKind: "recorded-advisor-input" });
+      const emptyLighthouse = m7Pass("lighthouse", []);
+      it.each([
+        ["a marked advisors pass with no findings", () => [measuredLighthouse, measuredCapacity, marked([])]],
+        ["a marked advisors pass holding only another module's finding", () => [measuredLighthouse, measuredCapacity, marked([foreign])]],
+        ["a marked advisors pass with an advisor row beside a foreign one", () => [measuredLighthouse, measuredCapacity, marked([advisorFinding, foreign])]],
+        ["a marked advisors pass whose advisor row lacks the recorded-input evidence", () => [measuredLighthouse, measuredCapacity, marked([handEditedAdvisor])]],
+        ["a Lighthouse pass with no findings", () => [emptyLighthouse, measuredCapacity, recordedAdvisors]],
+        ["a Lighthouse pass holding only another module's finding", () => [m7Pass("lighthouse", [foreign]), measuredCapacity, recordedAdvisors]],
+        ["a capacity pass with no findings", () => [measuredLighthouse, m7Pass("capacity", []), recordedAdvisors]],
+        ["a capacity pass holding only another module's finding", () => [measuredLighthouse, m7Pass("capacity", [foreign]), recordedAdvisors]],
+      ])("%s", async (_name, passes) => {
+        for (const [, over] of shapes) {
+          const { rows, html } = await delivered(connectedM7(passes(), true, over));
+          expect(rows[0]?.status).toBe("partial");
+          expect(rows[0]?.reason).toBeTruthy();
+          expect(html).toContain("M7 (partial)");
+          expect(html).not.toContain(RECORDED_NOTE);
+        }
+      });
+
+      it("a Lighthouse pass with no findings is not narrated as measured, and a live-advisors row beside it is partial", async () => {
+        const row = await m7Row(connectedM7([emptyLighthouse, measuredCapacity]));
+        expect(row?.status).toBe("partial");
+        expect(row?.reason).toMatch(/Lighthouse\/CWV tier not run/);
+        expect(row?.reason).toContain("holds no Lighthouse scope row");
+        expect(JSON.stringify(row)).not.toContain("Core Web Vitals WERE measured");
+      });
     });
 
     it("a live hosted-project advisors call is unchanged: ran, with no recorded-input note", async () => {

@@ -1,4 +1,5 @@
 import type { Confidence, Finding, Severity } from "./findings.js";
+import { isRecordedAdvisorFinding } from "./perf-scan.js";
 
 const TRIAGE_VERDICTS = ["true_positive", "false_positive", "duplicate"] as const;
 const VERIFY_VERDICTS = ["exploitable", "mitigated", "needs_manual_test"] as const;
@@ -255,6 +256,11 @@ export function recordedAdvisorInput(raw: unknown): RecordedAdvisorInput | undef
   if (value.provenance?.kind !== "recorded-advisor-input") return undefined;
   if (value.schema !== 1 || typeof value.provenance.statement !== "string" || !value.provenance.statement.trim() || !Array.isArray(value.findings)) {
     throw new Error("a recorded advisor input needs schema 1, a provenance statement and a findings array");
+  }
+  // advisor-input refuses an input with no lints, so it never writes one with no findings; a marked file that holds none, or holds
+  // a row advisor-input did not write, is refused here and never reaches a pass the M7 row would count as the advisor tier.
+  if (value.findings.length === 0 || !value.findings.every((finding) => finding && typeof finding === "object" && isRecordedAdvisorFinding(finding))) {
+    throw new Error("a recorded advisor input must hold at least one finding, and every finding must be an M7 advisor finding that advisor-input wrote (id M7-NN, recorded-input evidence)");
   }
   return value as RecordedAdvisorInput;
 }
