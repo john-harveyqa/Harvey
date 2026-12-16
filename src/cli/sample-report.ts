@@ -9,7 +9,8 @@
 //        selection rule, and binds each to the app's files -> report-template/sample-capture.json
 //   3. tools/harvey-tsx src/cli/sample-report.ts generate
 //        -> report-template/sample-findings.json and site/app/sample-report/sample-data.ts
-//   4. node report-template/render.mjs report-template/sample-findings.json <out-dir>
+//   4. node report-template/render.mjs report-template/sample-findings.json <out-dir> --public-sample
+//        (--public-sample leaves the internal tracker number out of the capped-table notes; `pdf` refuses a render that carries one)
 //   5. tools/harvey-tsx src/cli/sample-report.ts pdf <out-dir>/report.pdf
 //        refuses a PDF that is not the render of the committed document, then installs it as
 //        site/public/harvey-sample-report.pdf with its receipt
@@ -89,6 +90,8 @@ if (command === "generate") {
   const pdf = readFileSync(at(SAMPLE_FILES.pdf));
   const expected = pdfReceipt(outputs.findings, pdf, receipt.pages);
   if (JSON.stringify(receipt) !== JSON.stringify(expected)) drift.push(`${SAMPLE_FILES.receipt} does not describe the committed document and PDF; render and install the PDF again`);
+  // The published text is read too: the PDF carries every finding, note and mark of the document and no tracker number (GitLab #3003, #3024).
+  for (const problem of pdfProblems((await readPdfText(pdf)).text, JSON.parse(outputs.findings) as FindingsDocument)) drift.push(`${SAMPLE_FILES.pdf}: ${problem}`);
   if (drift.length) fail(drift, "DRIFT: regenerate with `tools/harvey-tsx src/cli/sample-report.ts generate`, then render and install the PDF.");
   console.log(`sample report in sync: ${capture.rows.length} findings (one per kind, of ${capture.kinds.length} kinds), ${receipt.pages}-page PDF ${receipt.pdfSha256.slice(0, 12)}`);
 } else {

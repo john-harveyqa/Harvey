@@ -966,6 +966,7 @@
     "package-lock.json (node-serialize@0.0.4)",
     "package-lock.json (postcss@8.4.31)",
     "package-lock.json (qs@6.15.1)",
+    "package-lock.json (semver@7.7.4)",
     "package-lock.json (tinypool@1.1.1)",
     "package-lock.json (vitest@3.2.7)",
     "package-lock.json (zod@3.25.76)"
@@ -1269,7 +1270,8 @@
   {
    "kind": "M1|tax:plpgsql dynamic SQL injection (static)",
    "locations": [
-    "supabase/migrations/20260801000003_functions.sql:4 (public.search_tickets)"
+    "supabase/migrations/20260801000003_functions.sql:4 (public.search_tickets)",
+    "supabase/migrations/20260804000002_exec_sql.sql:3 (public.exec_sql)"
    ]
   },
   {
@@ -1432,14 +1434,12 @@
     "components/AnchorLink.jsx",
     "components/ArticleBody.tsx",
     "components/CdnScript.jsx",
-    "components/Embed.jsx",
     "components/ImgAttr.jsx",
     "components/LocationNav.jsx",
     "components/MessageListener.jsx",
     "components/PostMessageWild.jsx",
     "components/TenantBanner.tsx",
     "components/ThemeProvider.tsx",
-    "components/Widget.jsx",
     "components/board/TaskTable.tsx",
     "components/board/TelemetryPanel.tsx",
     "components/profile/AccountHeader.tsx",
@@ -1867,6 +1867,12 @@
    ]
   },
   {
+   "kind": "M1|tax:Framework version disclosed via X-Powered-By",
+   "locations": [
+    "http://127.0.0.1:3000/"
+   ]
+  },
+  {
    "kind": "M1|tax:Known-vulnerable dependency — reachability review coverage",
    "locations": [
     "(repo-wide)"
@@ -1904,8 +1910,15 @@
    ]
   },
   {
+   "kind": "M2|tax:Framework version disclosed via X-Powered-By",
+   "locations": [
+    "http://127.0.0.1:3000/"
+   ]
+  },
+  {
    "kind": "M2|tax:M2 — App-route / ${r.findingId}",
    "locations": [
+    "http://127.0.0.1:3000/api/admin/metrics",
     "http://127.0.0.1:3000/api/ar-mass-bare",
     "http://127.0.0.1:3000/api/billing/invoice",
     "http://127.0.0.1:3000/api/invoices-export",
@@ -1915,19 +1928,19 @@
   {
    "kind": "M2|tax:M2 — Auth attack / JWT signature bypass",
    "locations": [
-    "http://127.0.0.1:57981/auth/v1/user"
+    "http://127.0.0.1:58371/auth/v1/user"
    ]
   },
   {
    "kind": "M2|tax:M2 — Auth attack / account enumeration",
    "locations": [
-    "http://127.0.0.1:57981/auth/v1/signup"
+    "http://127.0.0.1:58371/auth/v1/signup"
    ]
   },
   {
    "kind": "M2|tax:M2 — Auth attack / missing auth rate limit",
    "locations": [
-    "http://127.0.0.1:57981/auth/v1/token?grant_type=password"
+    "http://127.0.0.1:58371/auth/v1/token?grant_type=password"
    ]
   },
   {
@@ -1941,6 +1954,12 @@
    "locations": [
     "PostgREST /rest/v1/projects — SELECT policy on public.projects",
     "PostgREST /rest/v1/tasks — SELECT policy on public.tasks"
+   ]
+  },
+  {
+   "kind": "M2|tax:M2 — File-upload / content-type & magic-byte bypass",
+   "locations": [
+    "http://127.0.0.1:3000/api/upload"
    ]
   },
   {
@@ -1961,6 +1980,12 @@
    ]
   },
   {
+   "kind": "M2|tax:M2 — Storage / object authorization (BOLA)",
+   "locations": [
+    "Supabase Storage bucket \"exports\" — storage.objects SELECT policy"
+   ]
+  },
+  {
    "kind": "M2|tax:M2 — Storage / public bucket",
    "locations": [
     "Supabase Storage bucket \"attachments\" — public flag / storage.buckets"
@@ -1978,10 +2003,10 @@
   {
    "kind": "M2|tax:Tenant isolation / RLS (GraphQL)",
    "locations": [
-    "http://127.0.0.1:57981/graphql/v1 — billing_exportsCollection",
-    "http://127.0.0.1:57981/graphql/v1 — employee_healthCollection",
-    "http://127.0.0.1:57981/graphql/v1 — invoicesCollection",
-    "http://127.0.0.1:57981/graphql/v1 — tasksCollection"
+    "http://127.0.0.1:58371/graphql/v1 — billing_exportsCollection",
+    "http://127.0.0.1:58371/graphql/v1 — employee_healthCollection",
+    "http://127.0.0.1:58371/graphql/v1 — invoicesCollection",
+    "http://127.0.0.1:58371/graphql/v1 — tasksCollection"
    ]
   },
   {
@@ -2317,7 +2342,7 @@
  "unmatched": [
   {
    "taxonomy": "anon_security_definer_function_executable",
-   "count": 3
+   "count": 4
   },
   {
    "taxonomy": "auth_rls_initplan",
@@ -2326,11 +2351,11 @@
   },
   {
    "taxonomy": "auth-bypass",
-   "count": 36
+   "count": 40
   },
   {
    "taxonomy": "authenticated_security_definer_function_executable",
-   "count": 3
+   "count": 4
   },
   {
    "taxonomy": "cache-poisoning",
@@ -2385,10 +2410,6 @@
    "count": 1
   },
   {
-   "taxonomy": "dos",
-   "count": 1
-  },
-  {
    "taxonomy": "double-send",
    "count": 1
   },
@@ -2406,7 +2427,7 @@
   },
   {
    "taxonomy": "function_search_path_mutable",
-   "count": 2
+   "count": 3
   },
   {
    "taxonomy": "hardcoded-secret",
@@ -2522,7 +2543,23 @@
   },
   {
    "taxonomy": "M6 — Verdict: hand-rolled reinvention",
-   "count": 6
+   "count": 7
+  },
+  {
+   "taxonomy": "M7 — Capacity evidence scope",
+   "count": 1
+  },
+  {
+   "taxonomy": "M7 — Capacity not assessed",
+   "count": 5
+  },
+  {
+   "taxonomy": "M7 — Lighthouse categories out of scope",
+   "count": 1
+  },
+  {
+   "taxonomy": "M7 — Lighthouse opportunity: Unused JavaScript",
+   "count": 1
   },
   {
    "taxonomy": "M7 — Raw <img> instead of next/image",
@@ -2530,11 +2567,11 @@
   },
   {
    "taxonomy": "M8 — Denial/boundary path untested",
-   "count": 18
+   "count": 11
   },
   {
    "taxonomy": "M8 — Module has no mutation test coverage",
-   "count": 70
+   "count": 57
   },
   {
    "taxonomy": "M8 — Vacuous test (executes code, kills zero mutants)",
@@ -2571,7 +2608,7 @@
   },
   {
    "taxonomy": "path-traversal",
-   "count": 3
+   "count": 2
   },
   {
    "taxonomy": "pg_graphql_anon_table_exposed",
@@ -2631,7 +2668,7 @@
   },
   {
    "taxonomy": "SECURITY DEFINER effective authorization context",
-   "count": 10
+   "count": 11
   },
   {
    "taxonomy": "sensitive-data",
@@ -2679,6 +2716,10 @@
   },
   {
    "taxonomy": "typescript.react.security.audit.react-dangerouslysetinnerhtml.react-dangerouslysetinnerhtml",
+   "count": 1
+  },
+  {
+   "taxonomy": "unbounded-loop",
    "count": 1
   },
   {

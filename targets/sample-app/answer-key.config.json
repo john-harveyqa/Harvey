@@ -4,7 +4,7 @@
    "match": [
     "M2|*"
    ],
-   "reason": "M2 is the live tier: its probes drive a running copy of the app against a seeded two-tenant Supabase stack. A source-tier run reports requires-live-run for it. [MEASURED: `tools/harvey-tsx src/cli/dynamic-validate.ts targets/sample-app --execute` reached verdict GO (full) with 59 M2 findings, see Live stand-up]"
+   "reason": "M2 is the live tier: its probes drive a running copy of the app against a seeded two-tenant Supabase stack. A source-tier run reports requires-live-run for it. [MEASURED: `tools/harvey-tsx src/cli/dynamic-validate.ts targets/sample-app --execute` reached verdict GO (full) and wrote the M2 findings of the sample run, see Live stand-up]"
   },
   {
    "match": [
@@ -294,6 +294,25 @@
     "M4 — Diverged *"
    ],
    "reason": "A clone-divergence row written by src/diverged-clones.ts; no registry lists its label."
+  },
+  {
+   "match": [
+    "M7 — Lighthouse opportunity: *"
+   ],
+   "reason": "A measured result of src/cli/lighthouse-scan.ts on the built app (the opportunity Lighthouse reports for a page); it is a measurement, not a planted defect, and no registry lists its label."
+  },
+  {
+   "match": [
+    "M7 — Capacity evidence scope",
+    "M7 — Capacity not assessed"
+   ],
+   "reason": "A disclosure written by src/capacity-findings.ts from the recorded capacity pass (what the engagement contract's load run measured and what it could not assess); no registry lists its label."
+  },
+  {
+   "match": [
+    "M7 — Lighthouse categories out of scope"
+   ],
+   "reason": "A disclosure written by src/lighthouse.ts that the Lighthouse pass scored performance only; no registry lists its label."
   },
   {
    "match": [
