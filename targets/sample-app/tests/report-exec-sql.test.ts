@@ -31,6 +31,6 @@ describe("the exec_sql function the migrations define", () => {
   });
 
   it("executes the text it is given, concatenated into its dynamic SQL", () => {
-    expect(defined!.groups!.body).toMatch(/execute\s+'[^']*'\s*\|\|\s*query\s*\|\|/i);
+    expect(defined!.groups!.body).toMatch(/execute\s+'(?:[^']|'')*'\s*\|\|\s*query\s*\|\|/i);
   });
 });
