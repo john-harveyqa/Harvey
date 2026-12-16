@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { completenessBanner, coverageSection } from "../report-template/render.mjs";
+import type { AuditModule } from "./audit-coverage.js";
 import { classifyNotice, NOTICE_RULES } from "./coverage-notice-classes.js";
 import { validateFindings, type CoverageRow, type FindingsDocument } from "./findings.js";
 import { summaryFigures } from "./investor-summary.js";
-import { sampleEvidence, sampleOutputs, SAMPLE_FILES, type SampleCapture, type SampleManifest } from "./sample-report.js";
+import { sampleEvidence, sampleOutputs, SAMPLE_FILES, type CapturedNotice, type SampleCapture, type SampleManifest } from "./sample-report.js";
 
 // GitLab #3037: a coverage notice is never a "Method note". Scope left out of a run keeps the module at Assessed and is
 // listed as not assessed in this run; a step of the module's own method that did not run makes it Partial; a notice
@@ -19,7 +20,7 @@ const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 // Read on first use, inside a test: a production read at collection time is barred by the covering-guard ratchet.
 const regenerate = (c: SampleCapture): FindingsDocument => JSON.parse(sampleOutputs(manifest, c, sampleEvidence(new URL("..", import.meta.url).pathname).key).findings) as FindingsDocument;
 const statusOf = (doc: FindingsDocument, module: string) => doc.coverage!.find((row) => row.module === module)!.status;
-const notice = (module: string, id: string) => ({ module, id, kind: `${module}|tax:test`, location: "(repo-wide)", taxonomy: "Coverage - test", title: `Test notice ${id}`, summary: "A test notice.", sha256: "0".repeat(64) });
+const notice = (module: AuditModule, id: string): CapturedNotice => ({ module, id, kind: `${module}|tax:test`, location: "(repo-wide)", taxonomy: "Coverage - test", title: `Test notice ${id}`, summary: "A test notice.", sha256: "0".repeat(64) });
 
 describe("the notice class table", () => {
   it("treats a notice id it does not list as a step that did not run", () => {
