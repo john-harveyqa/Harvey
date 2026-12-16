@@ -164,7 +164,7 @@ export function readM2ScopeReceipt(value: unknown): M2ScopeReceiptV1 | undefined
 }
 
 // The one rule for what a client reads about a surface, held here so the coverage reason below and the ledger row (scope-ledger.ts)
-// cannot drift apart. A surface is in exactly one of these states:
+// stay in step. A surface is in exactly one of these states:
 //   assessed        its probe reached a verdict on every unit (no line: the surface is not a gap)
 //   in-part         the probe ran and K of its N units reached a verdict, 1 <= K < N
 //   none-reached    the probe ran and none of its N units reached a verdict (never worded "assessed in part", never "not probed")
