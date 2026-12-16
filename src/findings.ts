@@ -1224,7 +1224,7 @@ function validateCoverage(coverage: unknown, errors: string[]): void {
       if (!Array.isArray(row.notices)) errors.push(`${at}.notices: expected an array of coverage notices`);
       else row.notices.forEach((notice: unknown, n: number) => {
         if (!isRecord(notice) || typeof notice.text !== "string" || notice.text.trim() === "" || !["statement", "optional", "core"].includes(String(notice.class)) || (notice.id !== undefined && typeof notice.id !== "string")) errors.push(`${at}.notices[${n}]: expected { id?, text, class: statement|optional|core }`);
-        // A step that did not run cannot sit under a badge that says every step ran (GitLab #3037).
+        // A step that did not run is not shown under a badge that says every step ran (GitLab #3037).
         else if (notice.class === "core" && row.status === "ran") errors.push(`${at}.notices[${n}]: a core notice (a step that did not run) cannot sit on a row that reads "ran"; the row must read partial`);
       });
     }
