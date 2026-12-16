@@ -1798,7 +1798,7 @@ const m6: ModuleRunner = {
       const ran = ranFromPass(pass.artifact, "pnpm simplify-scan (packet)", ctx.now ?? Date.now());
       const layer = await runIndicatorLayer();
       const verdictFindings = ran.findings ?? [];
-      const relation = "M6 rows are of two kinds listed side by side: the M6 — Indicator rows are the free mechanical layer's candidates for hand-rolled reinvention, and the M6 — Verdict rows are the two reviewers' judgment over the review packet built from them. A verdict row does not replace or hide the indicator rows it was based on (GitLab #3018)";
+      const relation = "M6 rows are of two kinds listed side by side: the M6 — Indicator rows are the free mechanical layer's candidates for hand-rolled reinvention, and the M6 — Verdict rows are the two reviewers' judgment over the review packet built from them. A verdict row does not replace or hide the indicator rows it was based on";
       if (!layer.indicatorScanned) {
         // The verdict still stands, but the indicator tier did not execute, so the row says so rather than reading as a full run.
         return {
@@ -1807,7 +1807,7 @@ const m6: ModuleRunner = {
           detail: `${ran.detail} + ${layer.indicatorCommand}`,
           unitsExamined: 1,
           scope: "recorded M6 verdict artifact",
-          reason: `The free M6 indicator layer could not confirm it scanned any product source file (${layer.indicatorGap ?? "detect-static reported 0 JavaScript/TypeScript product files or failed"}), so no indicator rows sit beside the recorded verdict this run (GitLab #3018).`,
+          reason: `The free M6 indicator layer could not confirm it scanned any product source file (${layer.indicatorGap ?? "detect-static reported 0 JavaScript/TypeScript product files or failed"}), so no indicator rows sit beside the recorded verdict this run.`,
           findings: verdictFindings,
         };
       }
