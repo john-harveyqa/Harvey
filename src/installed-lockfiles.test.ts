@@ -234,7 +234,7 @@ const REVIEWED: Readonly<Record<string, Row>> = {
   "src/paired-audit-comparison.test.ts": { calls: 1, none: EXPECTED },
   "src/pentest/app-bind.ts": { calls: 2, none: `the start command of a client's app (\`npx next start\`, \`npm run start\`), which ${RUN_TIME_TARGET}` },
   "src/pentest/live-standup.test.ts": { calls: 2, none: EXPECTED },
-  "src/pentest/live-standup.ts": { calls: 14, none: `the app's install ${RUN_TIME_TARGET}; the rest ${HARVEY_CLI}` },
+  "src/pentest/live-standup.ts": { calls: 10, none: `the app's install ${RUN_TIME_TARGET}; the rest ${HARVEY_CLI}` },
   "src/pentest/prisma-standup.test.ts": { calls: 1, none: LOCKFILE_ONLY },
   "src/pentest/prisma-standup.ts": { calls: 2, none: `\`npx --yes prisma\` in a client's run copy, which ${RUN_TIME_TARGET}; and ${HARVEY_CLI}` },
   "src/pentest/prisma-v7-cli.test.ts": { calls: 4, none: TEMPORARY },
