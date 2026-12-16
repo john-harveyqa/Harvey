@@ -303,7 +303,7 @@ export function buildInvestorSummaryHtml(data: FindingsDocument, options: { samp
       : `${n(`module:${line.module}`)} in the full report: ${line.populations.map(({ population, severities }) =>
         `${esc(POPULATION_LABELS[population])} ${n(`module:${line.module}:${population}`)}${severities.length ? ` (${severities.map((severity) => `${esc(severity)} ${n(`module:${line.module}:${population}:${severity}`)}`).join(", ")})` : ""}`).join("; ")}. Look up ${idList(`module:${line.module}`, line.shown)}.`;
     return `<tr data-module="${line.module}" data-module-status="${line.status}"><td class="b">${line.module}</td><td><b>${esc(line.name)}</b><br>${esc(EXAMINES[line.module])}</td>
-      <td><b>${STATUS_LABEL[line.status]}</b>${line.status === "limited" ? `<br><span data-module-limits>The full report's Module coverage table states, beside this module's row, notes on what it covered and did not cover.${line.notAssessed ? ` It lists ${line.notAssessed} item(s) as not assessed in this run, which the engagement left out of its scope.` : ""}</span>` : ""}</td><td data-module-found>${found}</td></tr>`;
+      <td><b>${STATUS_LABEL[line.status]}</b>${line.status === "limited" ? `<br><span data-module-limits>The full report's Module coverage table states, beside this module's row, notes on what it covered and did not cover.${line.notAssessed ? ` It lists, apart from those notes, what was not assessed in this run, scope the engagement left out.` : ""}</span>` : ""}</td><td data-module-found>${found}</td></tr>`;
   }).join("\n");
 
   // The row is named by its module and, where the ledger gives one, its instance: the one piece of the row's own text
