@@ -99,8 +99,7 @@ Stop at the first step that resolves it, and re-record the evidence above afterw
    reached its measuring phase — a gate-liveness receipt in the job log, not the rollup colour.
 
 5. **If the branch does not merge cleanly into `main`**, or the gate refuses its head because the rule
-   code of `review-scope` changed on `main` under it, rebase it locally (`CLAUDE.md`, "Git and pull
-   requests") and let a fresh run of the checks finish. A branch that is only behind `main` merges on
+   code of `review-scope` changed on `main` under it, rebase it locally (`sweep-supervisor-checks.md`, "Hosted checks") and let a fresh run of the checks finish. A branch that is only behind `main` merges on
    green with no rebase first (operator ruling 2026-12-10); read `main`'s push run after the merge.
 
 ### Never, in any step

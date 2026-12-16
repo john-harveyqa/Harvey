@@ -1,7 +1,7 @@
 <!-- host-era: mixed -->
 # Agent doctrine
 
-This document preserves the reasoning behind Harvey's always-on agent rules without forcing every Codex run to load the full history. `AGENTS.md` states the binding rules; this file explains why they exist and where to look for current measurements.
+This document preserves the reasoning behind Harvey's always-on agent rules without forcing every agent run, Codex or Claude Code, to load the full history. `AGENTS.md` (Codex) and `CLAUDE.md` (Claude Code) state the binding rules; this file explains why they exist and where to look for current measurements.
 
 ## Scope and judgment are separate guards
 
