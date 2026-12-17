@@ -31,7 +31,13 @@ export function foldCoverageNotices(row: CoverageRow, declared: readonly Declare
   return { ...row, ...(demote ? { status: "partial" as const } : {}), ...(reason ? { reason } : {}), notices: [...(row.notices ?? []), ...notices] };
 }
 
-const moduleOf = (finding: Finding): string => findingModule(finding) ?? /^M(?:10|[1-9])-/.exec(finding.id)?.[0].slice(0, -1) ?? moduleOfFinding(finding.taxonomy);
+// A repeated id is renamed `<id>~<content key>-<n>` when findings are prepared (report-template/dispositions.mjs), which
+// keeps the producer's own id in `origin.producerId`. The instance and the module are read from that id; a finding that
+// lost its origin (a replayed document, a raw import) has the rename stripped instead.
+const RENAME_SUFFIX = /~[0-9a-f]{64}-\d+(?:~\d+)?$/;
+const producerIdOf = (finding: Finding): string => finding.origin?.producerId ?? finding.id.replace(RENAME_SUFFIX, "");
+
+const moduleOf = (finding: Finding): string => findingModule(finding) ?? /^M(?:10|[1-9])-/.exec(producerIdOf(finding))?.[0].slice(0, -1) ?? moduleOfFinding(finding.taxonomy);
 
 /**
  * The rows a declared notice belongs to. A per-app or per-database tier writes one row per instance and the audit runner
@@ -63,9 +69,10 @@ const hasRowEffect = (finding: Finding): boolean => finding.coverageClass !== un
 export function unmatchedCoverageNotices(rows: readonly CoverageRow[], findings: readonly Finding[]): UnmatchedNotice[] {
   const found = new Map<string, UnmatchedNotice>();
   for (const finding of findings) {
-    if (!hasRowEffect(finding) || found.has(finding.id)) continue;
+    const id = producerIdOf(finding);
+    if (!hasRowEffect(finding) || found.has(id)) continue;
     const module = moduleOf(finding);
-    if (rowsOf(rows, module, finding.id).unmatched) found.set(finding.id, { id: finding.id, module, instance: finding.id.includes("@") ? finding.id.slice(finding.id.indexOf("@") + 1) : "(no instance in the id)" });
+    if (rowsOf(rows, module, id).unmatched) found.set(id, { id, module, instance: id.includes("@") ? id.slice(id.indexOf("@") + 1) : "(no instance in the id)" });
   }
   return [...found.values()].sort((a, b) => a.id.localeCompare(b.id));
 }
@@ -113,7 +120,7 @@ export function applyCoverageClasses(rows: readonly CoverageRow[], findings: rea
     const key = `${finding.id}\u0000${finding.title}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    for (const index of rowsOf(rows, moduleOf(finding), finding.id).indices) byRow.set(index, [...(byRow.get(index) ?? []), { id: finding.id, text: finding.title, class: finding.coverageClass! }]);
+    for (const index of rowsOf(rows, moduleOf(finding), producerIdOf(finding)).indices) byRow.set(index, [...(byRow.get(index) ?? []), { id: finding.id, text: finding.title, class: finding.coverageClass! }]);
   }
   return rows.map((row, index) => foldCoverageNotices(row, byRow.get(index) ?? []));
 }

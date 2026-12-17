@@ -101,6 +101,38 @@ describe("a per-app notice on a module whose rows are per project (GitLab #3068)
     expect(again.findings.filter((f) => f.id === NOTICE_FALLBACK_ID)).toHaveLength(1);
   });
 
+  it("matches a repeated id on its own instance: the same id with different text lands on its row only, with no disclosure", () => {
+    const first = notice("M7H-00@apps/web");
+    const second = { ...first, title: "M7H-00 did not run on a second set of files" };
+    const other = { ...notice("M7H-00@apps/admin"), title: "M7H-00 did not run on the admin files" };
+    for (const order of [[first, second], [second, first]]) {
+      for (const instances of [["apps/web", "apps/admin"], ["apps/admin", "apps/web"]]) {
+        const doc = assembleEngagementDocument(recordedWith("M7", instances), env, order, meta);
+        expect(doc.findings.filter((f) => f.id.startsWith("M7H-00@apps/web~")).length).toBe(2);
+        const byInstance: Record<string, CoverageRow> = Object.fromEntries(doc.coverage!.filter((r) => r.module === "M7").map((r) => [r.instance ?? "", r]));
+        expect(byInstance["apps/web"]!.status).toBe("partial");
+        expect(byInstance["apps/web"]!.notices).toHaveLength(2);
+        expect(byInstance["apps/admin"]).toMatchObject({ status: "ran" });
+        expect(byInstance["apps/admin"]!.notices).toBeUndefined();
+        expect(doc.findings.some((f) => f.id === NOTICE_FALLBACK_ID)).toBe(false);
+      }
+      // Two instances, each repeated.
+      const both = assembleEngagementDocument(recordedWith("M7", ["apps/web", "apps/admin"]), env, [...order, other, { ...other, title: "M7H-00 did not run on more admin files" }], meta);
+      const rows: Record<string, CoverageRow> = Object.fromEntries(both.coverage!.filter((r) => r.module === "M7").map((r) => [r.instance ?? "", r]));
+      expect([rows["apps/web"]!.notices!.length, rows["apps/admin"]!.notices!.length]).toEqual([2, 2]);
+      expect(both.findings.some((f) => f.id === NOTICE_FALLBACK_ID)).toBe(false);
+    }
+  });
+
+  it("reads the producer's id from the rename suffix when a replayed finding carries no origin, and names that id in the disclosure", () => {
+    const suffixed = `M7H-00@apps/web~${"a".repeat(64)}-1`;
+    const rows: CoverageRow[] = [{ module: "M7", name: "n", status: "ran", instance: "apps/web" }, { module: "M7", name: "n", status: "ran", instance: "apps/admin" }];
+    expect(applyCoverageClasses(rows, [notice(suffixed)]).map((r) => r.status)).toEqual(["partial", "ran"]);
+    expect(applyCoverageClasses(rows, [notice(`${suffixed}~1`)]).map((r) => r.status)).toEqual(["partial", "ran"]);
+    const stray = notice(`M7H-00@apps/other~${"b".repeat(64)}-2`);
+    expect(unmatchedCoverageNotices(rows, [stray])).toEqual([{ id: "M7H-00@apps/other", module: "M7", instance: "apps/other" }]);
+  });
+
   it("still throws for a module that holds no row at all, which an assembled ledger never has", () => {
     expect(() => applyCoverageClasses([{ module: "M1", name: "n", status: "ran" }], [notice("M7H-00@apps/web")])).toThrow(/the module has no row/);
   });
@@ -167,12 +199,14 @@ describe("every producer that declares a coverage class assembles in the three r
       for (const [label, instances, tag] of shapes) {
         for (const cls of ["core-not-run", "optional-scope", "not-applicable"] as const) {
           const finding: Finding = { ...bundleScanSkippedFinding(), id: `${producer.id}@${tag}`, taxonomy: producer.taxonomy || `${producer.module} — discovered`, coverageClass: cls };
-          const doc = assembleEngagementDocument(recordedWith(producer.module, instances), env, [finding], meta);
+          // Twice, with different text: the assembler renames a repeated id, and the instance is still the producer's.
+          const doc = assembleEngagementDocument(recordedWith(producer.module, instances), env, [finding, { ...finding, title: `${finding.title} (second pass)` }], meta);
+          const tagMatched = instances.length === 1 || instances.includes(tag);
           const where = `${producer.file} ${producer.id} ${cls} on ${label}`;
           expect(validateFindings(doc).ok, where).toBe(true);
           const rows = doc.coverage!.filter((row) => row.module === producer.module);
-          expect(rows.some((row) => row.notices?.some((n) => n.id === finding.id)), where).toBe(true);
-          const tagMatched = instances.length === 1 || instances.includes(tag);
+          expect(rows.some((row) => row.notices?.some((n) => n.id?.startsWith(finding.id))), where).toBe(true);
+          if (tagMatched && instances.length > 1) expect(rows.filter((row) => row.notices?.length).map((row) => row.instance), where).toEqual([tag]);
           expect(doc.findings.some((f) => f.id === NOTICE_FALLBACK_ID), where).toBe(!tagMatched);
           if (cls !== "core-not-run") expect(rows.every((row) => row.status === "ran"), where).toBe(true);
           documents += 1;
