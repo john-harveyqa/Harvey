@@ -1985,6 +1985,7 @@
       "taxonomy": "Client-inlined secret — coverage not assessed",
       "location": "(bundle)",
       "status": "Open",
+      "coverageClass": "core-not-run",
       "evidence": "Built-bundle secret pass did not run: the bundle pass is pinned off on this path so the committed artifact stays deterministic — local build state must not change it.",
       "impact": "Client-inlined secrets (VITE_*/NEXT_PUBLIC_*/REACT_APP_* baked into the shipped JS) are not covered — a disclosed coverage gap, not a finding of zero secrets in the bundle.",
       "fix": "Produce a production build (`next build` -> .next/static, or `vite build` -> dist/) and re-run the scan, or pass --bundle <dir> at the built assets.",
@@ -76733,6 +76734,7 @@
     },
     {
       "id": "SEM-APPLICABILITY-UNRESOLVED-REGISTRY-0-P-TYPESCRIPT-B961F77F",
+      "coverageClass": "core-not-run",
       "title": "Semgrep family registry-0-p-typescript applicability was not assessed",
       "severity": "Info",
       "confidence": "N/A",
@@ -76759,6 +76761,7 @@
     },
     {
       "id": "SEM-APPLICABILITY-NA-REGISTRY-1-P-REACT-C795C39B",
+      "coverageClass": "method-limit",
       "title": "Semgrep family registry-1-p-react had no applicable target files",
       "severity": "Info",
       "confidence": "N/A",
@@ -76785,6 +76788,7 @@
     },
     {
       "id": "SEM-APPLICABILITY-NA-REGISTRY-2-P-NEXTJS-58DC4BEB",
+      "coverageClass": "method-limit",
       "title": "Semgrep family registry-2-p-nextjs had no applicable target files",
       "severity": "Info",
       "confidence": "N/A",
@@ -76811,6 +76815,7 @@
     },
     {
       "id": "SEM-APPLICABILITY-UNRESOLVED-REGISTRY-3-P-OWASP-TOP-TEN-2FB93B60",
+      "coverageClass": "core-not-run",
       "title": "Semgrep family registry-3-p-owasp-top-ten applicability was not assessed",
       "severity": "Info",
       "confidence": "N/A",
@@ -76837,6 +76842,7 @@
     },
     {
       "id": "SEM-APPLICABILITY-UNRESOLVED-REGISTRY-5-P-SECURITY-AUDIT-B20148DC",
+      "coverageClass": "core-not-run",
       "title": "Semgrep family registry-5-p-security-audit applicability was not assessed",
       "severity": "Info",
       "confidence": "N/A",
@@ -130196,7 +130202,8 @@
       "ease": 5,
       "safety": 5,
       "mechanical": true,
-      "precisionTier": "review"
+      "precisionTier": "review",
+      "coverageClass": "core-not-run"
     },
     {
       "id": "M5-GO-LIBRARY-PANIC-src-m5-polyglot-library-positive-go-79",
@@ -151499,7 +151506,7 @@
   ],
   "artifactLinkage": {
     "schemaVersion": 1,
-    "rawSha256": "ff59e44ce91da318a53cdfc9b419b07aa0c9e740c91a7abb75fff79118b59946",
+    "rawSha256": "1cc32618583d7818679cd11cae614f1040edd88285a53617f3ab46e1467e74ac",
     "targetTree": "77885045eb80ba9886adaf0ef2b537b1600b0c83",
     "dynamicSha256": "c3d0ebf9a25a35dd8be1071bfb1c591f6034fc603da3bec48d19c4f83fd26b32",
     "semgrepRegistryIdentity": "3f8e0777b76ae28a0d1673cbd54cac3f828e94041cecb5e7c438012eca70a647"

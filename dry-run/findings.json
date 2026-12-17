@@ -1969,6 +1969,7 @@
     "taxonomy": "Client-inlined secret — coverage not assessed",
     "location": "(bundle)",
     "status": "Open",
+    "coverageClass": "core-not-run",
     "evidence": "Built-bundle secret pass did not run: the bundle pass is pinned off on this path so the committed artifact stays deterministic — local build state must not change it.",
     "impact": "Client-inlined secrets (VITE_*/NEXT_PUBLIC_*/REACT_APP_* baked into the shipped JS) are not covered — a disclosed coverage gap, not a finding of zero secrets in the bundle.",
     "fix": "Produce a production build (`next build` -> .next/static, or `vite build` -> dist/) and re-run the scan, or pass --bundle <dir> at the built assets.",
@@ -76717,6 +76718,7 @@
   },
   {
     "id": "SEM-APPLICABILITY-UNRESOLVED-REGISTRY-0-P-TYPESCRIPT-B961F77F",
+    "coverageClass": "core-not-run",
     "title": "Semgrep family registry-0-p-typescript applicability was not assessed",
     "severity": "Info",
     "confidence": "N/A",
@@ -76743,6 +76745,7 @@
   },
   {
     "id": "SEM-APPLICABILITY-NA-REGISTRY-1-P-REACT-C795C39B",
+    "coverageClass": "method-limit",
     "title": "Semgrep family registry-1-p-react had no applicable target files",
     "severity": "Info",
     "confidence": "N/A",
@@ -76769,6 +76772,7 @@
   },
   {
     "id": "SEM-APPLICABILITY-NA-REGISTRY-2-P-NEXTJS-58DC4BEB",
+    "coverageClass": "method-limit",
     "title": "Semgrep family registry-2-p-nextjs had no applicable target files",
     "severity": "Info",
     "confidence": "N/A",
@@ -76795,6 +76799,7 @@
   },
   {
     "id": "SEM-APPLICABILITY-UNRESOLVED-REGISTRY-3-P-OWASP-TOP-TEN-2FB93B60",
+    "coverageClass": "core-not-run",
     "title": "Semgrep family registry-3-p-owasp-top-ten applicability was not assessed",
     "severity": "Info",
     "confidence": "N/A",
@@ -76821,6 +76826,7 @@
   },
   {
     "id": "SEM-APPLICABILITY-UNRESOLVED-REGISTRY-5-P-SECURITY-AUDIT-B20148DC",
+    "coverageClass": "core-not-run",
     "title": "Semgrep family registry-5-p-security-audit applicability was not assessed",
     "severity": "Info",
     "confidence": "N/A",
@@ -130180,7 +130186,8 @@
     "ease": 5,
     "safety": 5,
     "mechanical": true,
-    "precisionTier": "review"
+    "precisionTier": "review",
+    "coverageClass": "core-not-run"
   },
   {
     "id": "M5-GO-LIBRARY-PANIC-src-m5-polyglot-library-positive-go-79",

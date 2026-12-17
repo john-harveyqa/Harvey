@@ -211,8 +211,8 @@ function coverageNotifications(input: CoverageInput): SarifNotification[] {
   // notification, so the sentences that left the status word are still in it.
   // GitLab #3037: a coverage notice is not a method limit. Scope left out of the run is stated as "not assessed in this run".
   const noticeText = (row: CoverageRow): string => {
-    const left = (row.notices ?? []).filter((n) => n.class === "optional").map((n) => (n.id ? `${n.id}: ${n.text}` : n.text));
-    const said = (row.notices ?? []).filter((n) => n.class !== "optional").map((n) => (n.id ? `${n.id}: ${n.text}` : n.text));
+    const left = (row.notices ?? []).filter((n) => n.class === "optional-scope").map((n) => (n.id ? `${n.id}: ${n.text}` : n.text));
+    const said = (row.notices ?? []).filter((n) => n.class !== "optional-scope").map((n) => (n.id ? `${n.id}: ${n.text}` : n.text));
     return `${left.length ? ` Not assessed in this run: ${left.join(" ")}` : ""}${said.length ? ` Coverage notices: ${said.join(" ")}` : ""}`;
   };
   const methodLimits = input.coverage.filter((r) => r.status === "ran" && (r.notes?.length || r.notices?.length)).map((row) => ({

@@ -14,6 +14,7 @@ import { type DataClassMap, dataClassJoinNotAssessed, escalateFindingsByDataClas
 import type { AuditContext, CoverageRow, Finding, FindingsDocument, ReportMeta, TestQuality } from "./findings.js";
 import { enrichFindingsWithHotspots } from "./hotspot-scan.js";
 import { populationSummary, prepareFindings } from "../report-template/dispositions.mjs";
+import { applyCoverageClasses } from "./coverage-notices.js";
 import { conservationLedger } from "./conservation-ledger.js";
 import { validateReadinessDeliveryV1, type ReadinessDeliveryV1 } from "./audit-readiness-delivery.js";
 import { stripTerminalControls } from "./terminal-text.js";
@@ -86,7 +87,7 @@ export function assembleEngagementDocument(recorded: ModuleCoverage[], env: Enga
   // Operator metadata supplies presentation, while only the execution owner supplies context.
   const presentation = { ...meta };
   delete presentation.auditContext;
-  return { meta: { ...presentation, ...(auditContext ? { auditContext } : {}) }, ...(auditContext ? { auditContext } : {}), coverage: coverageLedger(recorded, env), findings: prepared, populations: populationSummary(prepared), conservation: conservationLedger(findings, prepared), ...(meta.identityMigrations ? { identityMigrations: meta.identityMigrations } : {}), ...(testQuality ? { testQuality } : {}), ...(journeyCoverage === undefined ? {} : { journeyCoverage: parseJourneyCoverageV1(journeyCoverage) }), ...(readiness === undefined ? {} : { readiness: validateReadinessDeliveryV1(readiness) }), ...(member === undefined ? {} : { builtBundle: member }) };
+  return { meta: { ...presentation, ...(auditContext ? { auditContext } : {}) }, ...(auditContext ? { auditContext } : {}), coverage: applyCoverageClasses(coverageLedger(recorded, env), prepared), findings: prepared, populations: populationSummary(prepared), conservation: conservationLedger(findings, prepared), ...(meta.identityMigrations ? { identityMigrations: meta.identityMigrations } : {}), ...(testQuality ? { testQuality } : {}), ...(journeyCoverage === undefined ? {} : { journeyCoverage: parseJourneyCoverageV1(journeyCoverage) }), ...(readiness === undefined ? {} : { readiness: validateReadinessDeliveryV1(readiness) }), ...(member === undefined ? {} : { builtBundle: member }) };
 }
 
 // The M10 rows' own words for why nothing was classified — quoted into M10-ESCALATION-00 so the

@@ -16,7 +16,7 @@ import { PAID_FOOTNOTE, PII_FOOTNOTE, PII_HEADLINE } from "./components/ClaimMar
 // cover, the description and every other word of the page are still read.
 vi.mock("./sample-report/sample-data", async (importOriginal) => {
   const real = await importOriginal<typeof import("./sample-report/sample-data")>();
-  return { ...real, sampleModules: real.sampleModules.map((module) => ({ ...module, findings: [], notes: [], notices: [] })) };
+  return { ...real, sampleModules: real.sampleModules.map((module) => ({ ...module, findings: [], notes: [] })) };
 });
 
 const APP = fileURLToPath(new URL(".", import.meta.url));

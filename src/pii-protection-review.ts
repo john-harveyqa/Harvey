@@ -1,5 +1,5 @@
 import { ENGAGEMENT_REQUIREMENTS_VERSION, engagementRequirement } from "./engagement-requirements.js";
-import type { Finding, Severity } from "./findings.js";
+import type { CoverageClass, Finding, Severity } from "./findings.js";
 import { reviewFinding } from "./review-tier.js";
 
 export interface ClassifiedColumn {
@@ -65,14 +65,15 @@ export function reviewPiiColumn(col: ClassifiedColumn, facts: ExposureFacts): Pi
 }
 
 export function piiProtectionScope(
-  scope: { assessed: false; reason: string } | { assessed: true; detail: string; columnsChecked: number; unprotected: number },
+  scope: { assessed: false; reason: string } | { assessed: true; detail: string; columnsChecked: number; unprotected: number; coverage?: { coverageClass: CoverageClass; leftOutSchemas: number } },
 ): Finding {
   const requirements = ["database.schema-scope", "database.catalog", "database.api-configuration", "database.authorization", "database.encryption-boundaries"].map(engagementRequirement);
   const prerequisites = `Prerequisite contract ${ENGAGEMENT_REQUIREMENTS_VERSION}. ` + requirements.map((r) => `${r.id}: ${r.limitation} Metadata needed: ${r.metadata.join("; ")}. Access needed: ${r.access.join("; ")}. Falsifier: ${r.falsifier} Next step: ${r.nextStep}`).join(" ");
   return {
     id: "M10-PROT-00",
+    ...(scope.assessed && scope.coverage ? { coverageClass: scope.coverage.coverageClass } : {}),
     title: scope.assessed
-      ? `PII protection review — ${scope.columnsChecked} classified column(s), ${scope.unprotected} access/protection question(s)`
+      ? `PII protection review — ${scope.columnsChecked} classified column(s), ${scope.unprotected} access/protection question(s)${scope.coverage?.coverageClass === "optional-scope" ? `; ${scope.coverage.leftOutSchemas} schema(s) outside the operator's allowlist not assessed in this run` : ""}`
       : "PII protection NOT verified — protection evidence unavailable on this run",
     severity: "Info",
     confidence: "N/A",

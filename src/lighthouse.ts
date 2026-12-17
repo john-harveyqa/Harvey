@@ -451,6 +451,8 @@ const withNote = (text: string, note: string | undefined): string => (note ? `${
 export function lighthouseScopeDisclosureFinding(note?: string): Finding {
   return {
     id: "M7-SCOPE-00",
+    // Categories this run was configured not to run: scope left out of the run (GitLab #3037).
+    coverageClass: "optional-scope",
     status: "Open",
     category: "Performance",
     title: "Lighthouse pass scoped to Performance only — accessibility/best-practices/SEO not assessed",

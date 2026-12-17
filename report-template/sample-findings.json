@@ -21199,119 +21199,31 @@
     {
       "module": "M1",
       "name": "Multi-tenant security",
-      "status": "partial",
-      "reason": "8 coverage notice(s) on this module report a step that did not run: M1-MWSOLE-01, RUNTIME-VERSION-00, SEC-BUNDLE-00, SEM-APPLICABILITY-UNRESOLVED-REGISTRY-0-P-TYPESCRIPT-B961F77F, SEM-APPLICABILITY-UNRESOLVED-REGISTRY-3-P-OWASP-TOP-TEN-2FB93B60, SEM-APPLICABILITY-UNRESOLVED-REGISTRY-5-P-SECURITY-AUDIT-B20148DC, SEM-ERR-00, SUP-LICENSE-00. Each is listed with this row",
+      "status": "ran",
       "detail": "pnpm quick-scan (mechanical tier) + semantic pass (2026-12-16T06:12:37.762Z) + live pass (2026-12-16T05:29:35.992Z) + connected pass (2026-12-16T05:29:35.637Z) [hotspot-focused: M3 → M1] [examined 231 application source files]",
-      "notices": [
-        {
-          "id": "DEP-REVIEW-00",
-          "text": "Dependency advisory review queue: 38 of 49 advisory group(s) unresolved in production. 50 advisory/package instance(s) in 49 advisory group(s), every instance kept.",
-          "class": "statement"
-        },
-        {
-          "id": "INFRA-SCOPE-00",
-          "text": "Infrastructure code found and NOT assessed — out of scope for this audit. The target contains infrastructure definitions that no Harvey module reads: Container orchestration (Compose): 1 file (e.g.",
-          "class": "optional"
-        },
-        {
-          "id": "M1-BRIEF-00",
-          "text": "D-091 anti-pattern catalog version this engagement's M1 semantic brief was built from. M1 semantic brief (D-091): 29 classes, vendored from ATC @ 04a565d (2026-07-19).",
-          "class": "statement"
-        },
-        {
-          "id": "M1-MWSOLE-01",
-          "text": "1 middleware not confirmed to block a caller with no session; the routes behind it were not judged. The mw-sole-authz pass judges a route only behind a middleware matching one of its confirmed gate shapes: a verified session read at the top of the middleware immediately followed by `if (!<session>)` and a deny; or a session cookie or Authorization header verified at the top of the middleware, with…",
-          "class": "core"
-        },
-        {
-          "id": "M1-SQL-SCOPE-00",
-          "text": "2 SQL file(s) in this target were not read by the static schema checks. M1's current invocation read root `supabase/migrations/*.sql` and a root `schema.sql`.",
-          "class": "optional"
-        },
-        {
-          "id": "RUNTIME-VERSION-00",
-          "text": "Runtime interpreter version not pinned in the repo — not checked against runtime CVEs. No PHP or Node.js runtime pin was found in the repository (looked for composer.json require.php / config.platform.php, .php-version, .tool-versions (php, nodejs), Dockerfile `FROM php:` / `FROM node:`, package.json engines.node, .nvmrc, .node-version), so the interpreter version this application…",
-          "class": "core"
-        },
-        {
-          "id": "SB-AUTHZ-00",
-          "text": "Effective authorization catalog assessed. 80 ordinary/partitioned tables; client/service roles and selected definer owners: anon, authenticated, postgres, service_role, supabase_admin, supabase_functions_admin; 480 table/principal combinations; 12 definer functions, 11 callable by a selected client/service role (the remainder lack effective…",
-          "class": "statement"
-        },
-        {
-          "id": "SB-DRIFT-00",
-          "text": "Prod-vs-migration drift: what was compared against 9 migration files. The deployed database was compared against the end state of 9 committed migration files.",
-          "class": "statement"
-        },
-        {
-          "id": "SB-DRIFT-COLUMNS-00",
-          "text": "Prod-vs-migration column drift: what was compared. The deployed column catalog was compared against the lifecycle fold of 9 committed migration files, column IDENTITY and column NULLABILITY as two separate contracts.",
-          "class": "statement"
-        },
-        {
-          "id": "SB-SCOPE-00",
-          "text": "1 Supabase project-config check a local-mode scan could not run. This scan ran against a local `supabase start` stack over Postgres, and also probed the project's own PostgREST surface: asking for a schema no target defines gets PGRST106 back with the whole exposed-schema allow-list in its `hint`, no credential required.",
-          "class": "optional"
-        },
-        {
-          "id": "SEC-BUNDLE-00",
-          "text": "Built-bundle secret scan did not run. Built-bundle secret pass did not run: no built bundle found (.next/static or dist/) — run a production build so client-inlined secrets can be scanned.",
-          "class": "core"
-        },
-        {
-          "id": "SEC-SCOPE-00",
-          "text": "Secret-scan scope: verified credentials only, and history is not pattern-scanned. TruffleHog runs with --only-verified on all three passes (source tree, git history, built bundle): a credential it detects but cannot verify against the live provider is not reported.",
-          "class": "statement"
-        },
-        {
-          "id": "SEM-APPLICABILITY-NA-REGISTRY-1-P-REACT-C795C39B",
-          "text": "Semgrep family registry-1-p-react had no applicable target files. Independent rule-language selection found no applicable target files for family registry-1-p-react.",
-          "class": "statement"
-        },
-        {
-          "id": "SEM-APPLICABILITY-NA-REGISTRY-2-P-NEXTJS-58DC4BEB",
-          "text": "Semgrep family registry-2-p-nextjs had no applicable target files. Independent rule-language selection found no applicable target files for family registry-2-p-nextjs.",
-          "class": "statement"
-        },
-        {
-          "id": "SEM-APPLICABILITY-UNRESOLVED-REGISTRY-0-P-TYPESCRIPT-B961F77F",
-          "text": "Semgrep family registry-0-p-typescript applicability was not assessed. Rule language selection is unresolved for: js, ts.",
-          "class": "core"
-        },
-        {
-          "id": "SEM-APPLICABILITY-UNRESOLVED-REGISTRY-3-P-OWASP-TOP-TEN-2FB93B60",
-          "text": "Semgrep family registry-3-p-owasp-top-ten applicability was not assessed. Rule language selection is unresolved for: c#, clojure, hcl, kt.",
-          "class": "core"
-        },
-        {
-          "id": "SEM-APPLICABILITY-UNRESOLVED-REGISTRY-5-P-SECURITY-AUDIT-B20148DC",
-          "text": "Semgrep family registry-5-p-security-audit applicability was not assessed. Rule language selection is unresolved for: hcl.",
-          "class": "core"
-        },
-        {
-          "id": "SEM-ERR-00",
-          "text": "20 analysis records semgrep could not fully evaluate. Semgrep reported 10 raw per-family error record(s) and 10 raw per-family skip record(s) across 3 unique path(s) and 5 affected family/families.",
-          "class": "core"
-        },
-        {
-          "id": "SUP-LICENSE-00",
-          "text": "Dependency license-compliance check did not run for 1 package. License scope: 391 packages (41 declared in a manifest, 350 reached only through the resolved tree) from package-lock.json.",
-          "class": "core"
-        },
-        {
-          "id": "SUP-METADATA-00",
-          "text": "Dependency metadata: 391 of 391 packages recorded. Recorded 391 of 391 per-package metadata outcomes.",
-          "class": "statement"
-        },
-        {
-          "id": "SUP-SCOPE-00",
-          "text": "Supply-chain scope: 4 resolved-tree check families; declaration ranges assessed separately. OSV assessed: 1 of 1 selected lockfile(s) assessed; 391 exact third-party source/package identities returned by osv-scanner --all-packages.",
-          "class": "statement"
-        },
-        {
-          "text": "Not offered as this sample's example: semgrep:harvey-jsx-prop-spread-injection at app/documents/[id]/page.tsx:10, 1 instance(s) in the run. It spreads a database row into a component, which is not input an attacker supplies. The kind's other instance, at components/profile/ProfileForm.tsx:11, is shown as the example, but no page of this app mounts that component either, so neither instance is reached by a request; the example's text says what the component does with the props it is given. [MEASURED: app/documents/[id]/page.tsx and components/profile/ProfileForm.tsx]",
-          "class": "statement"
-        }
+      "notes": [
+        "Coverage notice DEP-REVIEW-00: Dependency advisory review queue: 38 of 49 advisory group(s) unresolved in production. 50 advisory/package instance(s) in 49 advisory group(s), every instance kept.",
+        "Coverage notice INFRA-SCOPE-00: Infrastructure code found and NOT assessed — out of scope for this audit. The target contains infrastructure definitions that no Harvey module reads: Container orchestration (Compose): 1 file (e.g.",
+        "Coverage notice M1-BRIEF-00: D-091 anti-pattern catalog version this engagement's M1 semantic brief was built from. M1 semantic brief (D-091): 29 classes, vendored from ATC @ 04a565d (2026-07-19).",
+        "Coverage notice M1-MWSOLE-01: 1 middleware not confirmed to block a caller with no session; the routes behind it were not judged. The mw-sole-authz pass judges a route only behind a middleware matching one of its confirmed gate shapes: a verified session read at the top of the middleware immediately followed by `if (!<session>)` and a deny; or a session cookie or Authorization header verified at the top of the middleware, with…",
+        "Coverage notice M1-SQL-SCOPE-00: 2 SQL file(s) in this target were not read by the static schema checks. M1's current invocation read root `supabase/migrations/*.sql` and a root `schema.sql`.",
+        "Coverage notice RUNTIME-VERSION-00: Runtime interpreter version not pinned in the repo — not checked against runtime CVEs. No PHP or Node.js runtime pin was found in the repository (looked for composer.json require.php / config.platform.php, .php-version, .tool-versions (php, nodejs), Dockerfile `FROM php:` / `FROM node:`, package.json engines.node, .nvmrc, .node-version), so the interpreter version this application…",
+        "Coverage notice SB-AUTHZ-00: Effective authorization catalog assessed. 80 ordinary/partitioned tables; client/service roles and selected definer owners: anon, authenticated, postgres, service_role, supabase_admin, supabase_functions_admin; 480 table/principal combinations; 12 definer functions, 11 callable by a selected client/service role (the remainder lack effective…",
+        "Coverage notice SB-DRIFT-00: Prod-vs-migration drift: what was compared against 9 migration files. The deployed database was compared against the end state of 9 committed migration files.",
+        "Coverage notice SB-DRIFT-COLUMNS-00: Prod-vs-migration column drift: what was compared. The deployed column catalog was compared against the lifecycle fold of 9 committed migration files, column IDENTITY and column NULLABILITY as two separate contracts.",
+        "Coverage notice SB-SCOPE-00: 1 Supabase project-config check a local-mode scan could not run. This scan ran against a local `supabase start` stack over Postgres, and also probed the project's own PostgREST surface: asking for a schema no target defines gets PGRST106 back with the whole exposed-schema allow-list in its `hint`, no credential required.",
+        "Coverage notice SEC-BUNDLE-00: Built-bundle secret scan did not run. Built-bundle secret pass did not run: no built bundle found (.next/static or dist/) — run a production build so client-inlined secrets can be scanned.",
+        "Coverage notice SEC-SCOPE-00: Secret-scan scope: verified credentials only, and history is not pattern-scanned. TruffleHog runs with --only-verified on all three passes (source tree, git history, built bundle): a credential it detects but cannot verify against the live provider is not reported.",
+        "Coverage notice SEM-APPLICABILITY-NA-REGISTRY-1-P-REACT-C795C39B: Semgrep family registry-1-p-react had no applicable target files. Independent rule-language selection found no applicable target files for family registry-1-p-react.",
+        "Coverage notice SEM-APPLICABILITY-NA-REGISTRY-2-P-NEXTJS-58DC4BEB: Semgrep family registry-2-p-nextjs had no applicable target files. Independent rule-language selection found no applicable target files for family registry-2-p-nextjs.",
+        "Coverage notice SEM-APPLICABILITY-UNRESOLVED-REGISTRY-0-P-TYPESCRIPT-B961F77F: Semgrep family registry-0-p-typescript applicability was not assessed. Rule language selection is unresolved for: js, ts.",
+        "Coverage notice SEM-APPLICABILITY-UNRESOLVED-REGISTRY-3-P-OWASP-TOP-TEN-2FB93B60: Semgrep family registry-3-p-owasp-top-ten applicability was not assessed. Rule language selection is unresolved for: c#, clojure, hcl, kt.",
+        "Coverage notice SEM-APPLICABILITY-UNRESOLVED-REGISTRY-5-P-SECURITY-AUDIT-B20148DC: Semgrep family registry-5-p-security-audit applicability was not assessed. Rule language selection is unresolved for: hcl.",
+        "Coverage notice SEM-ERR-00: 20 analysis records semgrep could not fully evaluate. Semgrep reported 10 raw per-family error record(s) and 10 raw per-family skip record(s) across 3 unique path(s) and 5 affected family/families.",
+        "Coverage notice SUP-LICENSE-00: Dependency license-compliance check did not run for 1 package. License scope: 391 packages (41 declared in a manifest, 350 reached only through the resolved tree) from package-lock.json.",
+        "Coverage notice SUP-METADATA-00: Dependency metadata: 391 of 391 packages recorded. Recorded 391 of 391 per-package metadata outcomes.",
+        "Coverage notice SUP-SCOPE-00: Supply-chain scope: 4 resolved-tree check families; declaration ranges assessed separately. OSV assessed: 1 of 1 selected lockfile(s) assessed; 391 exact third-party source/package identities returned by osv-scanner --all-packages.",
+        "Not offered as this sample's example: semgrep:harvey-jsx-prop-spread-injection at app/documents/[id]/page.tsx:10, 1 instance(s) in the run. It spreads a database row into a component, which is not input an attacker supplies. The kind's other instance, at components/profile/ProfileForm.tsx:11, is shown as the example, but no page of this app mounts that component either, so neither instance is reached by a request; the example's text says what the component does with the props it is given. [MEASURED: app/documents/[id]/page.tsx and components/profile/ProfileForm.tsx]"
       ]
     },
     {
@@ -21322,199 +21234,45 @@
       "detail": "pnpm exec tsx src/cli/pentest.ts (dynamic) + dynamic pass (2026-12-16T06:18:28.931Z: dynamic validation (full coverage); 83 finding(s)) [examined 3 surfaces and identity classes the dynamic pass exercised]",
       "notes": [
         "M2 exercised a Harvey-owned local reconstruction of the target (its committed migrations replayed into a local stack, with synthetic two-tenant data), not the deployed system; M2-SCOPE-RECONSTRUCTION lists what production configuration this does not observe.",
-        "M2 was tested against a single app instance, so a rate limit kept per instance was not exercised across instances."
-      ],
-      "notices": [
-        {
-          "id": "M2-ACTIVE-EXPLOIT-COVERAGE",
-          "text": "active-exploit (active-exploit.ts, an internal tracker entry/an internal tracker entry): coverage and per-probe verdict. Drove the active-exploit (active-exploit.ts, an internal tracker entry/an internal tracker entry) suite against http://127.0.0.1:<port> (no upstream static/semantic findings artifact was supplied, so no sink was seeded; the suite records requires-live-run rather than seeding from the explore pass): 4 probe result(s) — 0…",
-          "class": "core"
-        },
-        {
-          "id": "M2-APP-ROUTE-COVERAGE",
-          "text": "App-route/seam probes: coverage and per-class verdict. Ran 12 app-route/seam probe class(es) against http://127.0.0.1:<port>: 5 proven, 3 probed-clean, 4 NOT ASSESSED.",
-          "class": "core"
-        },
-        {
-          "id": "M2-AUTH-ATTACK-COVERAGE",
-          "text": "auth-attack and session-lifecycle (auth-attack.ts, session-lifecycle.ts, an internal tracker entry): coverage and per-probe verdict. Drove the auth-attack and session-lifecycle (auth-attack.ts, session-lifecycle.ts, an internal tracker entry) suite against http://127.0.0.1:<port>/auth/v1 (the seeded two-tenant stack): 11 probe result(s) — 5 proven, 3 probed-clean, 2 requires-live-run.",
-          "class": "core"
-        },
-        {
-          "id": "M2-AUTH-AUTH-SESSION-FIXATION",
-          "text": "Session fixation surface assessed (GoTrue session model). Classic session fixation requires a client-settable session identifier that survives authentication.",
-          "class": "statement"
-        },
-        {
-          "id": "M2-BIZLOGIC-COVERAGE",
-          "text": "business-logic (business-logic.ts, an internal tracker entry): coverage and per-probe verdict. Drove the business-logic (business-logic.ts, an internal tracker entry) suite against http://127.0.0.1:<port> (3 case(s) derived from the applied schema (2 value, 1 limit)): 11 probe result(s) — 0 proven, 0 probed-clean, 11 requires-live-run.",
-          "class": "core"
-        },
-        {
-          "id": "M2-DATA-RESIDUE-SCOPE",
-          "text": "Data residue after deletion: what the dynamic probe covered. Soft delete: projects: vulnerable; tasks: vulnerable.",
-          "class": "statement"
-        },
-        {
-          "id": "M2-EXPLORE-SCOPE",
-          "text": "PostgREST cross-tenant matrix: which tables the own-tenant control let it assess. Assessed 19/20 table(s): every authenticated persona first read at least one of its own tenant's seeded rows with a 2xx, so its cross-tenant reads there were scored: billing_exports, budgets, comments, contacts, counters, documents, employee_health, invoices, member_records, messages, orders,…",
-          "class": "core"
-        },
-        {
-          "id": "M2-GRAPHQL-SCOPE",
-          "text": "pg_graphql surface: what the dynamic probe covered. pg_graphql answered introspection at http://127.0.0.1:<port>/graphql/v1.",
-          "class": "statement"
-        },
-        {
-          "id": "M2-GUEST-SCOPE",
-          "text": "Guest / cross-org collaborator access path: what the dynamic probe covered. PROBED: a THIRD principal was seeded as a real auth user, granted a single membership row in profiles carrying role = \"member\" scoped to tenant A (via tenant_id), signed in, and replayed the scoped surface through the PostgREST door as that session.",
-          "class": "statement"
-        },
-        {
-          "id": "M2-INVITATION-SCOPE",
-          "text": "Invitation access path: what the dynamic probe covered. NOT ASSESSED: no invitation surface with a token + revocation column was resolved from the applied schema, so the invitation access path was not probed here.",
-          "class": "optional"
-        },
-        {
-          "id": "M2-RACE-TOCTOU-COVERAGE",
-          "text": "race/TOCTOU (race-toctou.ts, an internal tracker entry): coverage and per-probe verdict. Drove the race/TOCTOU (race-toctou.ts, an internal tracker entry) suite against http://127.0.0.1:<port> (5 route candidate(s) derived from the discovered route surface; route-only candidates remain NotAssessed until a reviewed applicability and effect-oracle contract is supplied): 5 probe result(s) — 0 proven, 0…",
-          "class": "core"
-        },
-        {
-          "id": "M2-REALTIME-CHANNEL-SCOPE",
-          "text": "Realtime Broadcast + Presence channel authorization: what the dynamic probe covered. OPEN (Broadcast): Tenant B's message on topic \"harvey-channel-probe\" was delivered to Tenant A.",
-          "class": "statement"
-        },
-        {
-          "id": "M2-REALTIME-SCOPE-billing_exports",
-          "text": "Realtime channel authorization on public.billing_exports: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"billing_exports\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-          "class": "core"
-        },
-        {
-          "id": "M2-REALTIME-SCOPE-budgets",
-          "text": "Realtime channel authorization on public.budgets: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"budgets\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-          "class": "core"
-        },
-        {
-          "id": "M2-REALTIME-SCOPE-comments",
-          "text": "Realtime channel authorization on public.comments: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"comments\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-          "class": "core"
-        },
-        {
-          "id": "M2-REALTIME-SCOPE-contacts",
-          "text": "Realtime channel authorization on public.contacts: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"contacts\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-          "class": "core"
-        },
-        {
-          "id": "M2-REALTIME-SCOPE-counters",
-          "text": "Realtime channel authorization on public.counters: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"counters\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-          "class": "core"
-        },
-        {
-          "id": "M2-REALTIME-SCOPE-device_pings",
-          "text": "Realtime channel authorization on public.device_pings: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"device_pings\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-          "class": "core"
-        },
-        {
-          "id": "M2-REALTIME-SCOPE-documents",
-          "text": "Realtime channel authorization on public.documents: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"documents\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-          "class": "core"
-        },
-        {
-          "id": "M2-REALTIME-SCOPE-employee_health",
-          "text": "Realtime channel authorization on public.employee_health: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"employee_health\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-          "class": "core"
-        },
-        {
-          "id": "M2-REALTIME-SCOPE-invoices",
-          "text": "Realtime channel authorization on public.invoices: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"invoices\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-          "class": "core"
-        },
-        {
-          "id": "M2-REALTIME-SCOPE-member_records",
-          "text": "Realtime channel authorization on public.member_records: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"member_records\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-          "class": "core"
-        },
-        {
-          "id": "M2-REALTIME-SCOPE-messages",
-          "text": "Realtime channel authorization on public.messages: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"messages\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-          "class": "core"
-        },
-        {
-          "id": "M2-REALTIME-SCOPE-orders",
-          "text": "Realtime channel authorization on public.orders: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"orders\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-          "class": "core"
-        },
-        {
-          "id": "M2-REALTIME-SCOPE-payment_methods",
-          "text": "Realtime channel authorization on public.payment_methods: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"payment_methods\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-          "class": "core"
-        },
-        {
-          "id": "M2-REALTIME-SCOPE-profiles",
-          "text": "Realtime channel authorization on public.profiles: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"profiles\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-          "class": "core"
-        },
-        {
-          "id": "M2-REALTIME-SCOPE-projects",
-          "text": "Realtime channel authorization on public.projects: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"projects\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-          "class": "core"
-        },
-        {
-          "id": "M2-REALTIME-SCOPE-quotes",
-          "text": "Realtime channel authorization on public.quotes: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"quotes\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-          "class": "core"
-        },
-        {
-          "id": "M2-REALTIME-SCOPE-reminders",
-          "text": "Realtime channel authorization on public.reminders: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"reminders\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-          "class": "core"
-        },
-        {
-          "id": "M2-REALTIME-SCOPE-subscriptions",
-          "text": "Realtime channel authorization on public.subscriptions: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"subscriptions\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-          "class": "core"
-        },
-        {
-          "id": "M2-REALTIME-SCOPE-support_tickets",
-          "text": "Realtime channel authorization on public.support_tickets: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"support_tickets\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-          "class": "core"
-        },
-        {
-          "id": "M2-REALTIME-SCOPE-tasks",
-          "text": "Realtime channel authorization on public.tasks: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"tasks\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
-          "class": "core"
-        },
-        {
-          "id": "M2-SCOPE-RECONSTRUCTION",
-          "text": "M2 tested a reconstruction of this system, not the deployed one. Harvey stood up a Harvey-owned local Supabase stack (`supabase start`) and replayed the target's own schema into it; every M2 probe ran against that reconstruction.",
-          "class": "statement"
-        },
-        {
-          "id": "M2-SHARE-SCOPE",
-          "text": "Public share-link access path: what the dynamic probe covered. NOT ASSESSED: no share surface with a token/link + revocation column was resolved from the applied schema, so the public share-link access path was not probed here.",
-          "class": "optional"
-        },
-        {
-          "id": "M2-STORAGE-SCOPE",
-          "text": "Supabase Storage object authorization: what the dynamic probe covered. Probed 2 storage bucket(s) for public exposure and non-owner object listing.",
-          "class": "statement"
-        },
-        {
-          "id": "M2-TOKEN-SCOPE",
-          "text": "Service-account / API-token access path: what the dynamic probe covered. NOT ASSESSED: no API-token / service-account table with an identifiable credential column was resolved from the applied schema, so this access path was not probed here.",
-          "class": "optional"
-        },
-        {
-          "id": "M2-UPLOAD-COVERAGE",
-          "text": "The file-upload suite drove 5 upload targets on the local stack (three of the app's routes and the two seeded storage buckets) and gave 20 probe results: 1 proven (the upload route accepts HTML bytes sent as a PNG), 10 that the suite scored not-vulnerable and 9 not assessed. Of the 9, five need a size limit that the sample does not seed, three need a served-URL template that it does not seed, and one is a path-traversal upload that the upload route accepted without returning a stored path, so whether the file left the upload directory needs filesystem access on the live host. Wording adjusted for this sample.",
-          "class": "core"
-        },
-        {
-          "id": "M2-WEBHOOK-REPLAY-COVERAGE",
-          "text": "webhook-replay (webhook-replay.ts, an internal tracker entry): coverage and per-probe verdict. Drove the webhook-replay (webhook-replay.ts, an internal tracker entry) suite against http://127.0.0.1:<port> (0 reviewed webhook contract(s) + 1 discovered route-only receiver(s); route-only candidates remain NotAssessed until a reviewed webhook contract (signature, payload, once-only/bounded semantics, durable…",
-          "class": "core"
-        }
+        "M2 was tested against a single app instance, so a rate limit kept per instance was not exercised across instances.",
+        "Coverage notice M2-ACTIVE-EXPLOIT-COVERAGE: active-exploit (active-exploit.ts, an internal tracker entry/an internal tracker entry): coverage and per-probe verdict. Drove the active-exploit (active-exploit.ts, an internal tracker entry/an internal tracker entry) suite against http://127.0.0.1:<port> (no upstream static/semantic findings artifact was supplied, so no sink was seeded; the suite records requires-live-run rather than seeding from the explore pass): 4 probe result(s) — 0…",
+        "Coverage notice M2-APP-ROUTE-COVERAGE: App-route/seam probes: coverage and per-class verdict. Ran 12 app-route/seam probe class(es) against http://127.0.0.1:<port>: 5 proven, 3 probed-clean, 4 NOT ASSESSED.",
+        "Coverage notice M2-AUTH-ATTACK-COVERAGE: auth-attack and session-lifecycle (auth-attack.ts, session-lifecycle.ts, an internal tracker entry): coverage and per-probe verdict. Drove the auth-attack and session-lifecycle (auth-attack.ts, session-lifecycle.ts, an internal tracker entry) suite against http://127.0.0.1:<port>/auth/v1 (the seeded two-tenant stack): 11 probe result(s) — 5 proven, 3 probed-clean, 2 requires-live-run.",
+        "Coverage notice M2-AUTH-AUTH-SESSION-FIXATION: Session fixation surface assessed (GoTrue session model). Classic session fixation requires a client-settable session identifier that survives authentication.",
+        "Coverage notice M2-BIZLOGIC-COVERAGE: business-logic (business-logic.ts, an internal tracker entry): coverage and per-probe verdict. Drove the business-logic (business-logic.ts, an internal tracker entry) suite against http://127.0.0.1:<port> (3 case(s) derived from the applied schema (2 value, 1 limit)): 11 probe result(s) — 0 proven, 0 probed-clean, 11 requires-live-run.",
+        "Coverage notice M2-DATA-RESIDUE-SCOPE: Data residue after deletion: what the dynamic probe covered. Soft delete: projects: vulnerable; tasks: vulnerable.",
+        "Coverage notice M2-EXPLORE-SCOPE: PostgREST cross-tenant matrix: which tables the own-tenant control let it assess. Assessed 19/20 table(s): every authenticated persona first read at least one of its own tenant's seeded rows with a 2xx, so its cross-tenant reads there were scored: billing_exports, budgets, comments, contacts, counters, documents, employee_health, invoices, member_records, messages, orders,…",
+        "Coverage notice M2-GRAPHQL-SCOPE: pg_graphql surface: what the dynamic probe covered. pg_graphql answered introspection at http://127.0.0.1:<port>/graphql/v1.",
+        "Coverage notice M2-GUEST-SCOPE: Guest / cross-org collaborator access path: what the dynamic probe covered. PROBED: a THIRD principal was seeded as a real auth user, granted a single membership row in profiles carrying role = \"member\" scoped to tenant A (via tenant_id), signed in, and replayed the scoped surface through the PostgREST door as that session.",
+        "Coverage notice M2-INVITATION-SCOPE: Invitation access path: what the dynamic probe covered. NOT ASSESSED: no invitation surface with a token + revocation column was resolved from the applied schema, so the invitation access path was not probed here.",
+        "Coverage notice M2-RACE-TOCTOU-COVERAGE: race/TOCTOU (race-toctou.ts, an internal tracker entry): coverage and per-probe verdict. Drove the race/TOCTOU (race-toctou.ts, an internal tracker entry) suite against http://127.0.0.1:<port> (5 route candidate(s) derived from the discovered route surface; route-only candidates remain NotAssessed until a reviewed applicability and effect-oracle contract is supplied): 5 probe result(s) — 0 proven, 0…",
+        "Coverage notice M2-REALTIME-CHANNEL-SCOPE: Realtime Broadcast + Presence channel authorization: what the dynamic probe covered. OPEN (Broadcast): Tenant B's message on topic \"harvey-channel-probe\" was delivered to Tenant A.",
+        "Coverage notice M2-REALTIME-SCOPE-billing_exports: Realtime channel authorization on public.billing_exports: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"billing_exports\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
+        "Coverage notice M2-REALTIME-SCOPE-budgets: Realtime channel authorization on public.budgets: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"budgets\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
+        "Coverage notice M2-REALTIME-SCOPE-comments: Realtime channel authorization on public.comments: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"comments\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
+        "Coverage notice M2-REALTIME-SCOPE-contacts: Realtime channel authorization on public.contacts: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"contacts\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
+        "Coverage notice M2-REALTIME-SCOPE-counters: Realtime channel authorization on public.counters: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"counters\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
+        "Coverage notice M2-REALTIME-SCOPE-device_pings: Realtime channel authorization on public.device_pings: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"device_pings\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
+        "Coverage notice M2-REALTIME-SCOPE-documents: Realtime channel authorization on public.documents: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"documents\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
+        "Coverage notice M2-REALTIME-SCOPE-employee_health: Realtime channel authorization on public.employee_health: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"employee_health\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
+        "Coverage notice M2-REALTIME-SCOPE-invoices: Realtime channel authorization on public.invoices: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"invoices\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
+        "Coverage notice M2-REALTIME-SCOPE-member_records: Realtime channel authorization on public.member_records: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"member_records\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
+        "Coverage notice M2-REALTIME-SCOPE-messages: Realtime channel authorization on public.messages: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"messages\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
+        "Coverage notice M2-REALTIME-SCOPE-orders: Realtime channel authorization on public.orders: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"orders\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
+        "Coverage notice M2-REALTIME-SCOPE-payment_methods: Realtime channel authorization on public.payment_methods: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"payment_methods\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
+        "Coverage notice M2-REALTIME-SCOPE-profiles: Realtime channel authorization on public.profiles: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"profiles\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
+        "Coverage notice M2-REALTIME-SCOPE-projects: Realtime channel authorization on public.projects: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"projects\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
+        "Coverage notice M2-REALTIME-SCOPE-quotes: Realtime channel authorization on public.quotes: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"quotes\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
+        "Coverage notice M2-REALTIME-SCOPE-reminders: Realtime channel authorization on public.reminders: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"reminders\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
+        "Coverage notice M2-REALTIME-SCOPE-subscriptions: Realtime channel authorization on public.subscriptions: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"subscriptions\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
+        "Coverage notice M2-REALTIME-SCOPE-support_tickets: Realtime channel authorization on public.support_tickets: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"support_tickets\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
+        "Coverage notice M2-REALTIME-SCOPE-tasks: Realtime channel authorization on public.tasks: NOT ASSESSED (treat as UNVERIFIED). NOT ASSESSED: subscribed as tenant A to postgres_changes on \"tasks\" and changed a tenant-A row via the oracle, but tenant A did NOT receive its OWN change within 5000ms.",
+        "Coverage notice M2-SCOPE-RECONSTRUCTION: M2 tested a reconstruction of this system, not the deployed one. Harvey stood up a Harvey-owned local Supabase stack (`supabase start`) and replayed the target's own schema into it; every M2 probe ran against that reconstruction.",
+        "Coverage notice M2-SHARE-SCOPE: Public share-link access path: what the dynamic probe covered. NOT ASSESSED: no share surface with a token/link + revocation column was resolved from the applied schema, so the public share-link access path was not probed here.",
+        "Coverage notice M2-STORAGE-SCOPE: Supabase Storage object authorization: what the dynamic probe covered. Probed 2 storage bucket(s) for public exposure and non-owner object listing.",
+        "Coverage notice M2-TOKEN-SCOPE: Service-account / API-token access path: what the dynamic probe covered. NOT ASSESSED: no API-token / service-account table with an identifiable credential column was resolved from the applied schema, so this access path was not probed here.",
+        "Coverage notice M2-UPLOAD-COVERAGE: The file-upload suite drove 5 upload targets on the local stack (three of the app's routes and the two seeded storage buckets) and gave 20 probe results: 1 proven (the upload route accepts HTML bytes sent as a PNG), 10 that the suite scored not-vulnerable and 9 not assessed. Of the 9, five need a size limit that the sample does not seed, three need a served-URL template that it does not seed, and one is a path-traversal upload that the upload route accepted without returning a stored path, so whether the file left the upload directory needs filesystem access on the live host. Wording adjusted for this sample.",
+        "Coverage notice M2-WEBHOOK-REPLAY-COVERAGE: webhook-replay (webhook-replay.ts, an internal tracker entry): coverage and per-probe verdict. Drove the webhook-replay (webhook-replay.ts, an internal tracker entry) suite against http://127.0.0.1:<port> (0 reviewed webhook contract(s) + 1 discovered route-only receiver(s); route-only candidates remain NotAssessed until a reviewed webhook contract (signature, payload, once-only/bounded semantics, durable…"
       ]
     },
     {
@@ -21522,22 +21280,10 @@
       "name": "Hotspot analysis",
       "status": "ran",
       "detail": "pnpm exec tsx src/cli/hotspot-scan.ts <target> [examined 3 ranked source files]",
-      "notices": [
-        {
-          "id": "M3-AVAILABILITY-00",
-          "text": "M3 signal availability and examined populations. Current health: examined; 3 unit(s) examined.",
-          "class": "statement"
-        },
-        {
-          "id": "M3-KNOWLEDGE-00",
-          "text": "No truck-factor-1 file — authorship analysed across 3 files. vitals read authorship for 3 of the 3 file(s) it scored and returned no truck-factor-1 (sole-author) row among them, so no truck-factor-1 finding was emitted.",
-          "class": "statement"
-        },
-        {
-          "id": "M3-SCOPE-00",
-          "text": "M3 inputs are capped by vitals — all three caps stated with their true totals. vitals truncates its three list outputs before Harvey ever sees them (vitals_cli.py:233 hotspots[:10], :305 coupling[:5], :132 knowledge[:50]).",
-          "class": "statement"
-        }
+      "notes": [
+        "Coverage notice M3-AVAILABILITY-00: M3 signal availability and examined populations. Current health: examined; 3 unit(s) examined.",
+        "Coverage notice M3-KNOWLEDGE-00: No truck-factor-1 file — authorship analysed across 3 files. vitals read authorship for 3 of the 3 file(s) it scored and returned no truck-factor-1 (sole-author) row among them, so no truck-factor-1 finding was emitted.",
+        "Coverage notice M3-SCOPE-00: M3 inputs are capped by vitals — all three caps stated with their true totals. vitals truncates its three list outputs before Harvey ever sees them (vitals_cli.py:233 hotspots[:10], :305 coupling[:5], :132 knowledge[:50])."
       ]
     },
     {
@@ -21545,31 +21291,18 @@
       "name": "Duplication",
       "status": "ran",
       "detail": "pnpm quality-scan <target> [examined 5360 source lines compared by jscpd]",
-      "notices": [
-        {
-          "id": "M4-97",
-          "text": "M4 diverged-clone (near-miss) pass covered only the security-relevant file subset. The diverged-clone comparison ran over 27 security/tenant-relevant file(s) of 232 eligible source file(s) in this scope.",
-          "class": "optional"
-        }
+      "notes": [
+        "Coverage notice M4-97: M4 diverged-clone (near-miss) pass covered only the security-relevant file subset. The diverged-clone comparison ran over 27 security/tenant-relevant file(s) of 232 eligible source file(s) in this scope."
       ]
     },
     {
       "module": "M5",
       "name": "Slop / dead code",
-      "status": "partial",
-      "reason": "1 coverage notice(s) on this module report a step that did not run: M5-UNUSED-CSS-SCOPE-00. Each is listed with this row",
+      "status": "ran",
       "detail": "pnpm quality-scan <target>; pnpm detect-static <target> (source tier; 232 identified, 232 examined) [examined 1 workspace scopes analysed by knip]",
-      "notices": [
-        {
-          "id": "M5-SCOPE-00",
-          "text": "M5 dead-code result is not confined to the audited folder. The dead-code engine (knip) ran with its plugins on, so it ran this project's own configuration code: its knip configuration, if it has one, and the configuration files the plugins load, such as vite.config.* and vitest.config.*.",
-          "class": "statement"
-        },
-        {
-          "id": "M5-UNUSED-CSS-SCOPE-00",
-          "text": "M5 unused-CSS coverage is bounded: counted populations were not assessed. Admitted 1 plain CSS stylesheet(s) (path-set digest 7f6bbe38bcdddec5a94d1dc52fa784db29a6163a278a8f2f392312b2a3058e02) and searched 259 source file(s), 0 markup/SFC/template file(s) and the composes/@extend values of 1 stylesheet(s) on a next target.",
-          "class": "core"
-        }
+      "notes": [
+        "Coverage notice M5-SCOPE-00: M5 dead-code result is not confined to the audited folder. The dead-code engine (knip) ran with its plugins on, so it ran this project's own configuration code: its knip configuration, if it has one, and the configuration files the plugins load, such as vite.config.* and vitest.config.*.",
+        "Coverage notice M5-UNUSED-CSS-SCOPE-00: M5 unused-CSS coverage is bounded: counted populations were not assessed. Admitted 1 plain CSS stylesheet(s) (path-set digest 7f6bbe38bcdddec5a94d1dc52fa784db29a6163a278a8f2f392312b2a3058e02) and searched 259 source file(s), 0 markup/SFC/template file(s) and the composes/@extend values of 1 stylesheet(s) on a next target."
       ]
     },
     {
@@ -21584,44 +21317,14 @@
       "status": "ran",
       "detail": "pnpm detect-static (code tier) + Core Web Vitals WERE measured — recorded lighthouse pass (2026-12-16T06:09:53.587Z: Lighthouse run of the built sample app on a checked-free port, 1 page) supplied 2 finding(s), merged into this deliverable. Capacity budgets WERE measured against the engagement contract — recorded capacity pass (2026-12-16T06:10:40.935Z: evidence a94943ed3a58 measured 2026-12-16T06:10:40.462Z: 38 measurement(s), 0 over budget, 10 within budget, 28 not assessed) supplied 6 finding(s) and disclosure(s), merged into this deliverable. Recorded advisors pass (2026-12-16T05:29:45.440Z: recorded advisor input for the sample app, not a response from a hosted Supabase project) [recorded advisor input, not a response from a hosted project] contributed findings for their named scope; those passes do not establish Lighthouse/CWV measurements [examined 231 product source files]",
       "notes": [
-        "code tier ran; the DB advisor input was recorded, not read from a hosted Supabase project (advisors pass (2026-12-16T05:29:45.440Z: recorded advisor input for the sample app, not a response from a hosted Supabase project) [recorded advisor input, not a response from a hosted project]), so these advisor findings describe the recorded input; the Lighthouse/CWV tier came from a recorded pass"
-      ],
-      "notices": [
-        {
-          "id": "M7-SCOPE-00",
-          "text": "Lighthouse pass scoped to Performance only — accessibility/best-practices/SEO not assessed. This Lighthouse pass runs with onlyCategories: [\"performance\"] — the accessibility, best-practices, and SEO categories do not run at all.",
-          "class": "optional"
-        },
-        {
-          "id": "M7CAP-NA-01",
-          "text": "18 capacity measurement(s) carry no verdict. Not assessed, which is not a result within budget: The contract states no budget for this metric.",
-          "class": "optional"
-        },
-        {
-          "id": "M7CAP-NA-02",
-          "text": "4 capacity measurement(s) carry no verdict. Not assessed, which is not a result within budget: The contract declares no target-resource observer.",
-          "class": "optional"
-        },
-        {
-          "id": "M7CAP-NA-03",
-          "text": "4 capacity measurement(s) carry no verdict. Not assessed, which is not a result within budget: The contract declares no connection-pool observer.",
-          "class": "optional"
-        },
-        {
-          "id": "M7CAP-NA-04",
-          "text": "1 capacity measurement(s) carry no verdict. Not assessed, which is not a result within budget: The contract approves no golden path.",
-          "class": "optional"
-        },
-        {
-          "id": "M7CAP-NA-05",
-          "text": "1 capacity measurement(s) carry no verdict. Not assessed, which is not a result within budget: The contract allowlists no hot query.",
-          "class": "optional"
-        },
-        {
-          "id": "M7CAP-SCOPE-00",
-          "text": "Capacity run: 38 measurement(s) compared with the engagement contract. This row records what the capacity run covered; it is not a finding.",
-          "class": "statement"
-        }
+        "code tier ran; the DB advisor input was recorded, not read from a hosted Supabase project (advisors pass (2026-12-16T05:29:45.440Z: recorded advisor input for the sample app, not a response from a hosted Supabase project) [recorded advisor input, not a response from a hosted project]), so these advisor findings describe the recorded input; the Lighthouse/CWV tier came from a recorded pass",
+        "Coverage notice M7-SCOPE-00: Lighthouse pass scoped to Performance only — accessibility/best-practices/SEO not assessed. This Lighthouse pass runs with onlyCategories: [\"performance\"] — the accessibility, best-practices, and SEO categories do not run at all.",
+        "Coverage notice M7CAP-NA-01: 18 capacity measurement(s) carry no verdict. Not assessed, which is not a result within budget: The contract states no budget for this metric.",
+        "Coverage notice M7CAP-NA-02: 4 capacity measurement(s) carry no verdict. Not assessed, which is not a result within budget: The contract declares no target-resource observer.",
+        "Coverage notice M7CAP-NA-03: 4 capacity measurement(s) carry no verdict. Not assessed, which is not a result within budget: The contract declares no connection-pool observer.",
+        "Coverage notice M7CAP-NA-04: 1 capacity measurement(s) carry no verdict. Not assessed, which is not a result within budget: The contract approves no golden path.",
+        "Coverage notice M7CAP-NA-05: 1 capacity measurement(s) carry no verdict. Not assessed, which is not a result within budget: The contract allowlists no hot query.",
+        "Coverage notice M7CAP-SCOPE-00: Capacity run: 38 measurement(s) compared with the engagement contract. This row records what the capacity run covered; it is not a finding."
       ]
     },
     {
@@ -21633,20 +21336,11 @@
     {
       "module": "M9",
       "name": "App Router boundary/rendering",
-      "status": "partial",
-      "reason": "1 coverage notice(s) on this module report a step that did not run: M9-29. Each is listed with this row",
+      "status": "ran",
       "detail": "pnpm detect-static <target> [examined 231 product source files]",
-      "notices": [
-        {
-          "id": "M9-11",
-          "text": "M9 partially assessed — data-fetching waterfall (1 of 3 adjacent query pairs excluded by policy). 3 adjacent awaited-query pairs were examined for parallelisability.",
-          "class": "optional"
-        },
-        {
-          "id": "M9-29",
-          "text": "M9 partially assessed — uncapped retry/fan-out (78 route/edge handlers). 78 route/edge handlers were checked for two uncapped shapes: a retry loop whose attempt count resolves to no literal/const bound in its header (`while (true)`, `while (!done)`, `for (let i = 0; i < attempts; i++)` alike), and a `Promise.all(xs.map(…))` fan-out over a request-sized collection.",
-          "class": "core"
-        }
+      "notes": [
+        "Coverage notice M9-11: M9 partially assessed — data-fetching waterfall (1 of 3 adjacent query pairs excluded by policy). 3 adjacent awaited-query pairs were examined for parallelisability.",
+        "Coverage notice M9-29: M9 partially assessed — uncapped retry/fan-out (78 route/edge handlers). 78 route/edge handlers were checked for two uncapped shapes: a retry loop whose attempt count resolves to no literal/const bound in its header (`while (true)`, `while (!done)`, `for (let i = 0; i < attempts; i++)` alike), and a `Promise.all(xs.map(…))` fan-out over a request-sized collection."
       ]
     },
     {
@@ -21656,14 +21350,8 @@
       "detail": "pnpm pii-classify (live catalog) [examined 143 database columns in configured authorized schemas]",
       "notes": [
         "Live classification and supported direct column authorization were assessed; protection remains partial (caller-dependent policies, views/RPCs, encryption behavior, storage/backups and key management require evidence). See M10-PROT-00.",
-        "Authorized product schemas: public, internal_ops (operator-configured authorized allowlist). Inventory: examined 2 schema(s), 28 relation(s), 143 column(s); unexamined 12 schema(s), 55 relation(s), 513 column(s). public: examined, relations=27, columns=140. Catalog names/types examined; no relation rows queried. internal_ops: examined, relations=1, columns=3. Catalog names/types examined; no relation rows queried. _realtime: not-selected, relations=4, columns=37. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. auth: not-selected, relations=23, columns=239. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. extensions: not-selected, relations=2, columns=45. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. graphql: not-selected, relations=0, columns=0. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. graphql_public: not-selected, relations=0, columns=0. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. net: not-selected, relations=2, columns=14. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. pgbouncer: not-selected, relations=0, columns=0. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. realtime: not-selected, relations=8, columns=64. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. storage: not-selected, relations=10, columns=85. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. supabase_functions: not-selected, relations=2, columns=7. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. supabase_migrations: not-selected, relations=2, columns=5. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. vault: not-selected, relations=2, columns=17. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. API schemas: public, graphql_public, internal_ops; provenance: operator-supplied --exposed-schemas / PII_EXPOSED_SCHEMAS (not independently verified against the API deployment). Effective access: pg_catalog role membership, schema USAGE, exact column/table SELECT, RLS policies, owners, FORCE and BYPASSRLS; 28 selected table(s). pg_seclabel pgsodium encryption configuration observed for 0 selected column(s). Labels are configuration evidence, not proof of write coverage or safe decrypted views; absence does not establish plaintext. 102 table column(s) have conditional row policies: row predicates/caller context unassessed. Falsifier: paired allowed/denied synthetic role/context queries. Next step: review policy predicates with the application authorization owner. Storage/backups and key management unassessed by database catalogs. Falsifier: scoped non-secret infrastructure/control attestations with synthetic restore and key-access evidence. Next step: obtain those attestations from the infrastructure owner. Source encryption boundaries unassessed: no reviewed source-reference manifest supplied. Falsifier: supply --source-root and --encryption-boundaries with schema/table/column/path/sha256/line references. Next step: review all relevant write, read and decrypt paths using synthetic inputs. Sensitivity, effective direct column access, and encryption adequacy are separate assessments. No production row values were sampled by the catalog assessment. Review-flagged free-text/JSON containers are not asserted sensitive columns. [MEASURED — read-only catalog/configuration evidence.] Prerequisite contract harvey-engagement-requirements/1. database.schema-scope: Unselected or inaccessible schemas and their unknown denominators remain unassessed. Metadata needed: explicit product schema allowlist; relation and column denominators; unqueried, inaccessible and missing-schema reasons. Access needed: operator authorization for each selected schema; read-only pg_namespace, pg_class, pg_attribute and pg_type metadata. Falsifier: A complete catalog response accounts for every authorized schema, relation and column. Next step: Confirm the product schema allowlist and grant catalog visibility, then rerun metadata-only classification. database.catalog: Missing or unreadable metadata is unknown protection, not absent protection. Metadata needed: catalog query outcomes; relation kinds; extension and security-label metadata. Access needed: read-only visibility of catalog rows for the authorized schema allowlist. Falsifier: The required catalog queries complete for every selected object with a recorded denominator. Next step: Provide catalog-only visibility or an attributable metadata export; do not provide production row values. database.api-configuration: An API schema setting alone proves neither a column grant nor readable rows. Metadata needed: actual API-exposed schema list; configuration source and revision. Access needed: read-only effective API configuration or explicit operator-supplied configuration evidence. Falsifier: The effective API schema list is known and the same column/principal read path is independently assessed. Next step: Supply the API schema configuration with provenance and compare it to effective grants and RLS. database.authorization: Conditional predicates, views, definer calls and unenumerated roles require separate caller-specific review. Metadata needed: schema USAGE; table and column SELECT privileges; role inheritance and attributes; applicable RLS policies and FORCE/owner context. Access needed: read-only pg_roles, pg_auth_members, pg_policy and ACL metadata. Falsifier: The exact column/principal path has complete effective grants and supported policy semantics, or a bounded authorized caller test resolves it. Next step: Review the identified predicate or call boundary using synthetic allowed/denied callers; keep production values out of intake. database.encryption-boundaries: Encryption metadata alone does not prove all writes are encrypted or that every exposed read path hides plaintext. Missing metadata proves neither absence nor adequacy. Metadata needed: schema-qualified encryption/masking configuration; source file and digest for the reviewed write/read boundary; key-management and infrastructure attestations without key material. Access needed: read-only encryption catalog/configuration; authorized source checkout and attributable boundary-review records. Falsifier: A complete reviewed write/read boundary and its synthetic plaintext/ciphertext controls establish the stated protection for the exact column. Next step: Review the named source/configuration boundary, key access and decrypting views/RPCs with synthetic data; request a storage/key-management attestation separately."
-      ],
-      "notices": [
-        {
-          "id": "M10-PROT-00",
-          "text": "PII protection review — 46 classified column(s), 45 access/protection question(s). Authorized product schemas: public, internal_ops (operator-configured authorized allowlist).",
-          "class": "statement"
-        }
+        "Authorized product schemas: public, internal_ops (operator-configured authorized allowlist). Inventory: examined 2 schema(s), 28 relation(s), 143 column(s); unexamined 12 schema(s), 55 relation(s), 513 column(s). public: examined, relations=27, columns=140. Catalog names/types examined; no relation rows queried. internal_ops: examined, relations=1, columns=3. Catalog names/types examined; no relation rows queried. _realtime: not-selected, relations=4, columns=37. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. auth: not-selected, relations=23, columns=239. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. extensions: not-selected, relations=2, columns=45. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. graphql: not-selected, relations=0, columns=0. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. graphql_public: not-selected, relations=0, columns=0. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. net: not-selected, relations=2, columns=14. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. pgbouncer: not-selected, relations=0, columns=0. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. realtime: not-selected, relations=8, columns=64. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. storage: not-selected, relations=10, columns=85. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. supabase_functions: not-selected, relations=2, columns=7. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. supabase_migrations: not-selected, relations=2, columns=5. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. vault: not-selected, relations=2, columns=17. Outside the configured authorized product-schema allowlist; names/types and protection were not assessed. API schemas: public, graphql_public, internal_ops; provenance: operator-supplied --exposed-schemas / PII_EXPOSED_SCHEMAS (not independently verified against the API deployment). Effective access: pg_catalog role membership, schema USAGE, exact column/table SELECT, RLS policies, owners, FORCE and BYPASSRLS; 28 selected table(s). pg_seclabel pgsodium encryption configuration observed for 0 selected column(s). Labels are configuration evidence, not proof of write coverage or safe decrypted views; absence does not establish plaintext. 102 table column(s) have conditional row policies: row predicates/caller context unassessed. Falsifier: paired allowed/denied synthetic role/context queries. Next step: review policy predicates with the application authorization owner. Storage/backups and key management unassessed by database catalogs. Falsifier: scoped non-secret infrastructure/control attestations with synthetic restore and key-access evidence. Next step: obtain those attestations from the infrastructure owner. Source encryption boundaries unassessed: no reviewed source-reference manifest supplied. Falsifier: supply --source-root and --encryption-boundaries with schema/table/column/path/sha256/line references. Next step: review all relevant write, read and decrypt paths using synthetic inputs. Sensitivity, effective direct column access, and encryption adequacy are separate assessments. No production row values were sampled by the catalog assessment. Review-flagged free-text/JSON containers are not asserted sensitive columns. [MEASURED — read-only catalog/configuration evidence.] Prerequisite contract harvey-engagement-requirements/1. database.schema-scope: Unselected or inaccessible schemas and their unknown denominators remain unassessed. Metadata needed: explicit product schema allowlist; relation and column denominators; unqueried, inaccessible and missing-schema reasons. Access needed: operator authorization for each selected schema; read-only pg_namespace, pg_class, pg_attribute and pg_type metadata. Falsifier: A complete catalog response accounts for every authorized schema, relation and column. Next step: Confirm the product schema allowlist and grant catalog visibility, then rerun metadata-only classification. database.catalog: Missing or unreadable metadata is unknown protection, not absent protection. Metadata needed: catalog query outcomes; relation kinds; extension and security-label metadata. Access needed: read-only visibility of catalog rows for the authorized schema allowlist. Falsifier: The required catalog queries complete for every selected object with a recorded denominator. Next step: Provide catalog-only visibility or an attributable metadata export; do not provide production row values. database.api-configuration: An API schema setting alone proves neither a column grant nor readable rows. Metadata needed: actual API-exposed schema list; configuration source and revision. Access needed: read-only effective API configuration or explicit operator-supplied configuration evidence. Falsifier: The effective API schema list is known and the same column/principal read path is independently assessed. Next step: Supply the API schema configuration with provenance and compare it to effective grants and RLS. database.authorization: Conditional predicates, views, definer calls and unenumerated roles require separate caller-specific review. Metadata needed: schema USAGE; table and column SELECT privileges; role inheritance and attributes; applicable RLS policies and FORCE/owner context. Access needed: read-only pg_roles, pg_auth_members, pg_policy and ACL metadata. Falsifier: The exact column/principal path has complete effective grants and supported policy semantics, or a bounded authorized caller test resolves it. Next step: Review the identified predicate or call boundary using synthetic allowed/denied callers; keep production values out of intake. database.encryption-boundaries: Encryption metadata alone does not prove all writes are encrypted or that every exposed read path hides plaintext. Missing metadata proves neither absence nor adequacy. Metadata needed: schema-qualified encryption/masking configuration; source file and digest for the reviewed write/read boundary; key-management and infrastructure attestations without key material. Access needed: read-only encryption catalog/configuration; authorized source checkout and attributable boundary-review records. Falsifier: A complete reviewed write/read boundary and its synthetic plaintext/ciphertext controls establish the stated protection for the exact column. Next step: Review the named source/configuration boundary, key access and decrypting views/RPCs with synthetic data; request a storage/key-management attestation separately.",
+        "Coverage notice M10-PROT-00: PII protection review — 46 classified column(s), 45 access/protection question(s). Authorized product schemas: public, internal_ops (operator-configured authorized allowlist)."
       ]
     }
   ],

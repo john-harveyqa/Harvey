@@ -69,6 +69,8 @@ interface MechanicalFindingInput {
   affectedRange?: Finding["affectedRange"];
   // GitLab #1449 — the vulnerable functions the advisory record names, for the review queue.
   vulnerableFunctions?: Finding["vulnerableFunctions"];
+  // GitLab #3037 — what a coverage notice does to its module's row, declared by the producer from what it measured.
+  coverageClass?: Finding["coverageClass"];
 }
 
 // "high" precision-tier findings are ground-truth (verified secret, decoded service-role
@@ -97,5 +99,6 @@ export function mechanicalFinding(input: MechanicalFindingInput): Finding {
     ...(input.fixedBoundaries?.length ? { fixedBoundaries: input.fixedBoundaries } : {}),
     ...(input.affectedRange ? { affectedRange: input.affectedRange } : {}),
     ...(input.vulnerableFunctions?.length ? { vulnerableFunctions: input.vulnerableFunctions } : {}),
+    ...(input.coverageClass ? { coverageClass: input.coverageClass } : {}),
   };
 }

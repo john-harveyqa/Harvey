@@ -446,9 +446,13 @@ export function capacityEvidenceFindings(document: CapacityEvidenceDocument, evi
       return `${rowName(row)} (${seen}; ${stated})`;
     });
     const provenance = records.map((record) => `${clean(record.subject)}: ${sentence(clean(record.provenance))} What would change this: ${sentence(clean(record.falsifier))}`);
+    // A row with no stated budget is scope the contract left out; a record of what the collector could not observe, or a row
+    // that has a budget and no verdict, is a measurement that did not happen (GitLab #3037). One core member makes the group core.
+    const stepDidNotRun = records.length > 0 || rows.some((row) => row.budget !== null);
     return {
       ...base,
       id,
+      coverageClass: stepDidNotRun ? "core-not-run" : "optional-scope",
       title: rows.length > 0 ? `${rows.length} capacity measurement(s) carry no verdict` : `Capacity collector observed nothing: ${clean(records[0]!.subject)}`,
       severity: "Info",
       confidence: "N/A",
@@ -474,6 +478,8 @@ export function capacityEvidenceFindings(document: CapacityEvidenceDocument, evi
   const scope: Finding = {
     ...base,
     id: CAPACITY_SCOPE_ID,
+    // States what the run covered; nothing was left out by it.
+    coverageClass: "method-limit",
     title: `Capacity run: ${document.verdicts.length} measurement(s) compared with the engagement contract`,
     severity: "Info",
     confidence: "N/A",
@@ -515,6 +521,8 @@ export function capacityEvidenceFindings(document: CapacityEvidenceDocument, evi
 export function capacityUnavailableFinding(reason: string, provenance: string, falsifier: string, secrets: readonly string[] = []): Finding {
   return redactFinding({
     id: CAPACITY_UNAVAILABLE_ID,
+    // The tier was asked for and produced no accepted evidence: a step that did not run (GitLab #3037).
+    coverageClass: "core-not-run",
     status: "Open",
     category: "Performance",
     title: "Capacity budgets not measured",

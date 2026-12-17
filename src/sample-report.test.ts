@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { sampleCounts, sampleModules, sampleSource } from "../site/app/sample-report/sample-data.js";
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { findingFamilyKind, validateFindings, type Finding, type FindingsDocument } from "./findings.js";
-import { classifyNotice } from "./coverage-notice-classes.js";
+import { bundleScanSkippedFinding } from "./scan/secrets.js";
 import { divergedScopeFinding } from "./diverged-clones.js";
 import { appPlaces, cleanLocation } from "./sample-app-kinds.js";
 import { admitStoredReport, buildHtml } from "../report-template/render.mjs";
@@ -110,9 +110,7 @@ describe("the sample report is generated, not written", () => {
     expect(document.coverage!.map((row) => row.module)).toEqual([...AUDIT_MODULES]);
     for (const row of document.coverage!) {
       const captured = capture.coverage.find((c) => c.module === row.module)!;
-      // The run's own status, except that a step the module's notices say did not run keeps a ran module from reading ran (GitLab #3037).
-      const demoted = captured.status === "ran" && capture.notices.some((n) => n.module === row.module && classifyNotice(n.id).class === "core");
-      expect(row.status, `${row.module} status is the run's own, or partial for a core notice`).toBe(demoted ? "partial" : captured.status);
+      expect(row.status, `${row.module} status is the run's own`).toBe(captured.status);
       expect(Boolean(row.reason), `${row.module} carries a reason exactly when it did not fully run`).toBe(row.status !== "ran");
     }
     // Every module that ran shows a finding of its own, so no module is a heading with nothing under it.
@@ -480,7 +478,7 @@ describe("capture picks one finding per kind by a rule that does not depend on t
     // Over the whole capture: a row that marks itself scope is a notice and no kind's shown row is one.
     for (const row of capture.rows) expect(marksItselfScope(row.finding), `${row.finding.id} is shown as a kind`).toBe(false);
     for (const row of capture.rows) expect(isNotice(row.finding, kinds), `${row.finding.id} is a disclosure shown as a kind`).toBe(false);
-    for (const notice of capture.notices) expect(document.coverage!.find((r) => r.module === notice.module)!.notices!.some((n) => n.id === notice.id), notice.id).toBe(true);
+    for (const notice of capture.notices) expect(document.coverage!.find((r) => r.module === notice.module)!.notes!.some((note) => note.startsWith(`Coverage notice ${notice.id}:`)), notice.id).toBe(true);
     expect(capture.notices.some((n) => n.id === "M4-97")).toBe(true);
     expect(capture.kinds.some((k) => k.shown === "M4-97")).toBe(false);
     // M4-00 is a jscpd result with its two clone locations and a measured line count: a small real finding, not a disclosure.
@@ -537,7 +535,7 @@ describe("capture picks one finding per kind by a rule that does not depend on t
     const line = withheldLine(kind);
     expect(line).toContain(reason.replace(/\[[^\]]*\]/g, "").slice(0, 40));
     const out = JSON.parse(sampleOutputs(heldManifest, held, evidence.key).findings) as FindingsDocument;
-    expect(out.coverage!.find((r) => r.module === kind.module)!.notices!.map((n) => n.text)).toContain(line);
+    expect(out.coverage!.find((r) => r.module === kind.module)!.notes).toContain(line);
     expect(sampleOutputs(heldManifest, held, evidence.key).webModule).toContain(JSON.stringify(line).slice(1, -1));
   });
 
@@ -596,7 +594,7 @@ describe("capture picks one finding per kind by a rule that does not depend on t
   });
 
   it("words the upload notice from the run's own counts, and refuses a rewording of a notice the capture lacks", () => {
-    const upload = document.coverage!.find((r) => r.module === "M2")!.notices!.find((n) => n.id === "M2-UPLOAD-COVERAGE")!.text;
+    const upload = document.coverage!.find((r) => r.module === "M2")!.notes!.find((n) => n.startsWith("Coverage notice M2-UPLOAD-COVERAGE:"))!;
     // The rewording states what the run's own notice counts: 20 results, 1 proven, 10 probed-clean, 9 that need a live step.
     const run = capture.notices.find((n) => n.id === "M2-UPLOAD-COVERAGE")!;
     expect(run.summary).toContain("20 probe result(s) \u2014 1 proven, 10 probed-clean, 9 requires-live-run");
@@ -615,8 +613,8 @@ describe("capture picks one finding per kind by a rule that does not depend on t
     expect(capture.notices.length, "the run has coverage and scope notices").toBeGreaterThan(0);
     for (const notice of capture.notices) {
       const row = document.coverage!.find((r) => r.module === notice.module)!;
-      expect(row.notices?.some((n) => n.id === notice.id), notice.id).toBe(true);
-      expect(sampleModules.find((m) => m.module === notice.module)!.notices?.some((n) => n.id === notice.id), `${notice.id} on the page`).toBe(true);
+      expect(row.notes?.some((note) => note.startsWith(`Coverage notice ${notice.id}:`)), notice.id).toBe(true);
+      expect(sampleModules.find((m) => m.module === notice.module)!.notes?.some((note) => note.startsWith(`Coverage notice ${notice.id}:`)), `${notice.id} on the page`).toBe(true);
     }
     // The M10 note points at a notice, and that notice is there.
     expect(document.coverage!.find((r) => r.module === "M10")!.notes!.join(" ")).toContain("See M10-PROT-00");
@@ -729,6 +727,37 @@ describe("a kind's example is chosen among the instances the app backs (GitLab #
   const manifestWith = (setAside: NonNullable<SampleManifest["selection"]["setAside"]>): SampleManifest => ({ ...manifest, selection: { ...manifest.selection, withheld: [], setAside } });
   const findings = [rowA!.finding, ...siblings(rowA!, "A"), rowB!.finding, ...siblings(rowB!, "B"), ...base];
 
+  // GitLab #3037: the capture records the class each producer declared for a notice, so the full-tier re-capture needs no second change.
+  it("records the class a notice's producer declared, and nothing for a notice that declared none", () => {
+    const declared = bundleScanSkippedFinding();
+    const undeclared: Finding = { ...bundleScanSkippedFinding(), id: "SEC-UNDECLARED-00" };
+    delete undeclared.coverageClass;
+    const captured = captureSample(manifestWith([]), run([...base, declared, undeclared]), source);
+    expect(captured.notices.find((n) => n.id === "SEC-BUNDLE-00")!.coverageClass).toBe("core-not-run");
+    expect("coverageClass" in captured.notices.find((n) => n.id === "SEC-UNDECLARED-00")!).toBe(false);
+  });
+
+  it("applies a recorded class to the sample through the shared derivation, and leaves a capture without one as committed", () => {
+    const withClasses = clone(capture);
+    for (const [id, coverageClass] of [["SEC-BUNDLE-00", "core-not-run"], ["M7-SCOPE-00", "optional-scope"], ["M3-SCOPE-00", "method-limit"]] as const) withClasses.notices.find((n) => n.id === id)!.coverageClass = coverageClass;
+    const doc = JSON.parse(sampleOutputs(manifest, withClasses, evidence.key).findings) as FindingsDocument;
+    const row = (module: string) => doc.coverage!.find((r) => r.module === module)!;
+    expect(row("M1").status).toBe("partial");
+    expect(row("M1").notices!.map((n) => n.id)).toEqual(["SEC-BUNDLE-00"]);
+    expect(row("M1").notes!.some((n) => n.startsWith("Coverage notice SEC-BUNDLE-00:"))).toBe(false);
+    expect(row("M7").status).toBe("ran");
+    expect(row("M7").notices!.map((n) => n.class)).toEqual(["optional-scope"]);
+    // A method limit stays a note, as before the field existed.
+    expect(row("M3").notices).toBeUndefined();
+    expect(row("M3").notes!.some((n) => n.startsWith("Coverage notice M3-SCOPE-00:"))).toBe(true);
+    expect(validateFindings(doc).ok).toBe(true);
+    const page = sampleOutputs(manifest, withClasses, evidence.key).webModule;
+    expect(page).toContain("Not assessed in this run: M7-SCOPE-00:");
+    // The committed capture carries no class, so it generates the committed bytes.
+    expect(sampleOutputs(manifest, capture, evidence.key).findings).toBe(text(SAMPLE_FILES.findings));
+    expect(capture.notices.some((n) => n.coverageClass !== undefined)).toBe(false);
+  });
+
   it("shows the next instance by the same rule when the manifest sets one aside, and still counts the one set aside, in any order of the run", () => {
     const rowsOf = (list: Finding[], m: SampleManifest) => captureSample(m, run(list), source);
     for (const list of [findings, [...findings].reverse(), [...base, ...siblings(rowB!, "B"), ...siblings(rowA!, "A"), rowB!.finding, rowA!.finding]]) {
@@ -761,7 +790,7 @@ describe("a kind's example is chosen among the instances the app backs (GitLab #
     expect(line).toContain(aside.reason);
     expect(line).toContain(aside.location);
     const out = JSON.parse(sampleOutputs(m, c, evidence.key).findings) as FindingsDocument;
-    expect(out.coverage!.find((r) => r.module === kind.module)!.notices!.map((n) => n.text)).toContain(line);
+    expect(out.coverage!.find((r) => r.module === kind.module)!.notes).toContain(line);
     expect(out.meta.methodology).toContain("not offered as the example");
     const mine = (list: string[]) => list.filter((p) => /sets? aside|set-aside|setAside/.test(p));
     expect(mine(problems(m, c))).toEqual([]);
@@ -956,7 +985,7 @@ describe("the committed PDF is the render of the committed document", () => {
     // (A note a page break splits in two is not found whole in the text, so the lines that read whole are the ones cut.)
     const cuttable = capture.kinds.filter((k) => (k.setAside ?? []).length).flatMap((k) => setAsideLines(k).map((line) => ({ module: k.module, kind: k.kind, line }))).filter(({ line }) => compact(rendered.text).includes(compact(line)));
     expect(cuttable.length).toBeGreaterThan(0);
-    for (const aside of cuttable) expect(pdfProblems(without(aside.line), document), aside.kind).toEqual([`the PDF does not carry a ${aside.module} coverage notice`]);
+    for (const aside of cuttable) expect(pdfProblems(without(aside.line), document), aside.kind).toEqual([`the PDF does not carry a ${aside.module} coverage note`]);
     // The marks reach the PDF: with them cut out of its text the check says so.
     expect(pdfProblems(without(ADJUSTED_MARK), document).some((p) => p.includes("adjusted-wording marks"))).toBe(true);
     // A page break inside a note puts the footer and its page number in the middle of it, and the line after the break may open

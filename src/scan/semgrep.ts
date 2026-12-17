@@ -2954,6 +2954,8 @@ export function semgrepApplicabilityFindings(execution: SemgrepExecutionOutcomeR
         const falsifier = "Add an admitted target-language file or change the owned rule-language population, then rerun.";
         return {
           id: `SEM-APPLICABILITY-NA-${identity}`,
+          // No target file for this family: nothing was left out (GitLab #3037).
+          coverageClass: "method-limit",
           title: `Semgrep family ${family.id} had no applicable target files`,
           severity: "Info",
           confidence: "N/A",
@@ -2974,6 +2976,8 @@ export function semgrepApplicabilityFindings(execution: SemgrepExecutionOutcomeR
       const unresolved = family.applicability;
       return {
         id: `SEM-APPLICABILITY-UNRESOLVED-${identity}`,
+        // No successful execution receipt for the family: a step that did not run (GitLab #3037).
+        coverageClass: "core-not-run",
         title: `Semgrep family ${family.id} applicability was not assessed`,
         severity: "Info",
         confidence: "N/A",

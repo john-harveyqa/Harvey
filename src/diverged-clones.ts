@@ -1822,7 +1822,8 @@ function volumeCapFinding(consideredCount: number, cap: number): Finding {
 // caller when the whole-repo pass DID run (nothing was skipped in that case).
 export function divergedScopeFinding(narrowFileCount: number, eligibleFileCount: number): Finding {
   const uncovered = eligibleFileCount - narrowFileCount;
-  return reviewFinding({
+  // The pass compares the security-relevant subset by design; the rest of the tree is scope this run left out (GitLab #3037).
+  return { ...reviewFinding({
     id: "M4-97",
     title: "M4 diverged-clone (near-miss) pass covered only the security-relevant file subset",
     severity: "Info",
@@ -1835,7 +1836,7 @@ export function divergedScopeFinding(narrowFileCount: number, eligibleFileCount:
     fix: "Re-run `pnpm quality-scan` with `--whole-repo-diverged` to cover the remainder (opt-in — noisier, review tier, no security guarantee attached, see M4-DIVW-* findings).",
     okWhen: "The engagement's risk focus is genuinely the security/tenant-isolation surface this pass already covers, or a separate --whole-repo-diverged run already covered the remainder.",
     notOkWhen: "No --whole-repo-diverged run ever covers the remainder and the codebase has significant non-security business logic where drifted duplication would matter.",
-  });
+  }), coverageClass: "optional-scope" };
 }
 
 // PR 47 review 47-R2-1: the disclosure that the tenant-key comparison (GitLab #2146) ran without one or more of the

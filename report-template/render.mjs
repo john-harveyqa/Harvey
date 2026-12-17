@@ -415,11 +415,11 @@ export function coverageSection(rows, m) {
     // assessment does not establish. They render last, labelled, so they are never read as a gap.
     const note = [r.detail, r.reason].filter((t) => t && t.trim()).map(esc).join("<br>");
     const limits = (r.notes ?? []).filter((t) => t && t.trim()).map((t) => `<span class="cov-note"><b>Method note:</b> ${esc(t)}</span>`).join("<br>");
-    // GitLab #3037: a coverage notice is never a method note. Scope the engagement left out of the run (class "optional")
-    // is listed under its own label and leaves the badge at Assessed; a statement or a step that did not run ("core", which
-    // the row's status already reads as Partial) is a coverage notice.
+    // GitLab #3037: a coverage notice is never a method note. Scope the engagement left out of the run ("optional-scope")
+    // is listed under its own label and leaves the badge at Assessed; a step that did not run ("core-not-run", which the
+    // row's status already reads as Partial) is a coverage notice.
     const notices = (r.notices ?? []).filter((n) => n && n.text && n.text.trim()).map((n) => {
-      const label = n.class === "optional" ? "Not assessed in this run:" : "Coverage notice:";
+      const label = n.class === "optional-scope" ? "Not assessed in this run:" : "Coverage notice:";
       return `<span class="cov-note"><b>${label}</b> ${esc(n.id ? `${n.id}: ${n.text}` : n.text)}</span>`;
     }).join("<br>");
     // #506: a per-app/per-DB row names its instance so a monorepo's second app/DB is a visible row,

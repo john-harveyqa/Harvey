@@ -54,6 +54,7 @@ export const FINDING_BOUNDARY: readonly BoundaryRow[] = [
   row("category", "open", "string"),
   row("affectedRange", "structured", "{ package, intervals, versions }"),
   row("confidence", "closed", "one of CONFIDENCES"),
+  row("coverageClass", "closed", "one of COVERAGE_CLASSES (GitLab #3037)", ["admission", "json-export"]),
   row("cwe", "structured", "string[]"),
   row("dataClass", "structured", "DataClassMatch with a stated reason"),
   row("dependency", "open", "string"),

@@ -4553,12 +4553,15 @@ describe("ran with notes: the status word and the limits of the method are separ
   const m10Row = async (context: RunContext) => (await runAudit(AUDIT_RUNNERS, context)).recorded.find((r) => r.module === "M10");
   const COMPLETE_SCOPE = "Authorized product schemas: public (operator-configured authorized allowlist). Inventory: examined 1 schema(s), 4 relation(s), 20 column(s); unexamined 0 schema(s), 0 relation(s), 0 column(s). public: examined, relations=4, columns=20. Catalog names/types examined.";
 
-  it("M10 live with a complete structured scope reads ran; the method limits and the scope travel as notes", async () => {
+  // GitLab #3037: the scope evidence lists what the run left out or did not assess, so it is not a method note; M10-PROT-00 carries it
+  // with the class its producer declared (src/pii-protection-review.ts), and only the method limit stays a note.
+  it("M10 live with a complete structured scope reads ran; only the method limits travel as notes", async () => {
     const row = await m10Row(liveM10(COMPLETE_SCOPE));
     expect(row?.status).toBe("ran");
     expect(row?.reason).toBeUndefined();
     expect(row?.notes?.join(" ")).toContain("protection remains partial (caller-dependent policies, views/RPCs, encryption behavior");
-    expect(row?.notes?.join(" ")).toContain(COMPLETE_SCOPE);
+    expect(row?.notes?.join(" ")).not.toContain(COMPLETE_SCOPE);
+    expect(row?.notes).toHaveLength(1);
   });
 
   // Operator ruling 2026-12-15 (GitLab#2989): an operator-supplied allowlist that leaves schemas unselected is scoped

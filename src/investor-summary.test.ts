@@ -82,7 +82,7 @@ function independentCount(document: FindingsDocument, key: string): number {
   const moduleState = (module: string): string => {
     const states = new Set(ledger.filter((row) => row.module === module).map((row) => row.status));
     if (states.size === 0 || (states.size === 1 && states.has("requires-live-run"))) return "not";
-    if (states.size === 1 && states.has("ran")) return ledger.some((row) => row.module === module && ((row.notes ?? []).some((note) => note.trim()) || (row.notices ?? []).length > 0)) ? "limited" : "fully";
+    if (states.size === 1 && states.has("ran")) return ledger.some((row) => row.module === module && (row.notes ?? []).some((note) => note.trim())) ? "limited" : "fully";
     return "partly";
   };
   // "and N more" after a list of named ids: what the list's own count leaves once the named ones are taken off.
@@ -176,7 +176,7 @@ describe("every module and every coverage gap reaches the summary", () => {
     expect(html).not.toContain("12 product source files");
     // 100-R1-1: thirteen ledger rows are still ten modules, and the headline counts what the lines below it count.
     expect(document.coverage).toHaveLength(13);
-    expect(headline(html)).toBe("Partial audit: 4 of 10 modules ran, 2 of them with notes in the full report on what was and was not covered: M3, M4. Not fully run: M1 (partly examined), M2 (partly examined), M5 (partly examined), M7 (partly examined), M9 (partly examined), M10 (not examined). The reasons are under Module coverage below.");
+    expect(headline(html)).toBe("Partial audit: 7 of 10 modules ran, 5 of them with notes in the full report on what was and was not covered: M1, M3, M4, M5, M9. Not fully run: M2 (partly examined), M7 (partly examined), M10 (not examined). The reasons are under Module coverage below.");
     expect(figureProblems(document, html)).toEqual([]);
   });
 

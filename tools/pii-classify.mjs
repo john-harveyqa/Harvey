@@ -55,7 +55,7 @@ import { readEntriesSafe, readFileInside, RefusedTargetFileError, statSafe, Walk
 import { encodedTargetPath } from "../src/scan/target-path-identity.js";
 import { parseClassifiableColumns } from "../src/migration-sql-parse.js";
 import { piiProtectionFindings, piiProtectionScope } from "../src/pii-protection-review.js";
-import { loadProtectionCatalog, reviewSourceEncryptionBoundaries } from "../src/pii-protection-review-catalog.js";
+import { loadProtectionCatalog, protectionScopeClass, reviewSourceEncryptionBoundaries } from "../src/pii-protection-review-catalog.js";
 import { parsePrismaSchema } from "../src/prisma-schema-parse.js";
 import { environmentCredentialValues, redactSecrets } from "../src/secret-redact.js";
 
@@ -1110,7 +1110,7 @@ function protectionReview(dataMap, protection, tier) {
   writeScopeOut(protection.verdict);
   console.log("M10 limitations: protection remains a scoped review; encryption behavior, caller-dependent policies, views/RPCs, storage/backups and key management require separate evidence.");
   console.log(`PII protection review: ${columns.length} classified column(s), ${findings.length} access/protection question(s).`);
-  return [piiProtectionScope({ assessed: true, detail: protection.detail, columnsChecked: columns.length, unprotected: findings.length }), ...findings];
+  return [piiProtectionScope({ assessed: true, detail: protection.detail, columnsChecked: columns.length, unprotected: findings.length, coverage: protectionScopeClass(protection.verdict) }), ...findings];
 }
 
 // #855: the shared classify → report → emit tail for both CLI tiers. The semantic pass slots in

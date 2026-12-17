@@ -4264,6 +4264,8 @@ function waterfallScopeNote(nextId: NextId, pairsExamined: number, diverted: num
   return [
     {
       id: nextId(),
+      // Emitted only when a pair was set aside, so a population of this target was not assessed (GitLab #3037).
+      coverageClass: "core-not-run",
       title: `M9 partially assessed — data-fetching waterfall (${excluded} of ${pairsExamined} adjacent query pair${pairsExamined === 1 ? "" : "s"} excluded by policy)`,
       severity: "Info",
       confidence: "N/A",
@@ -5685,6 +5687,8 @@ function uncappedRetryScopeNote(sources: Map<string, ts.SourceFile>, nextId: Nex
   return [
     {
       id: nextId(),
+      // The two counted sub-shapes are populations this pass could not judge; with both at zero the row states the method's limits only (GitLab #3037).
+      coverageClass: retryLibFiles + unscopedFanOuts > 0 ? "core-not-run" : "method-limit",
       title: `M9 partially assessed — uncapped retry/fan-out (${handlers} route/edge handler${handlers === 1 ? "" : "s"})`,
       severity: "Info",
       confidence: "N/A",
