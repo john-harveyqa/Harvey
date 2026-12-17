@@ -40,7 +40,7 @@ const moduleOf = (finding: Finding): string => findingModule(finding) ?? /^M(?:1
  * the module's one row without an instance. A notice that names an instance matching no row is an error: landing it on
  * another instance's row would demote the wrong app. A notice that names no instance (its id holds no `@`) on a module that
  * has only per-instance rows is a module-wide statement, not a statement about one app, so it goes to every row of the
- * module (GitLab #3057); it cannot belong to a module with no row at all.
+ * module (GitLab #3057); a module with no row at all has none to receive it.
  */
 function rowsOf(rows: readonly CoverageRow[], module: string, id: string): number[] {
   const mine = rows.flatMap((row, index) => (row.module === module ? [index] : []));

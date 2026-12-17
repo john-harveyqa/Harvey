@@ -150,8 +150,8 @@ export interface DataClassMatch {
 //   not-applicable  a feature or layer the audited app does not hold (no migrations, no invitation or share features, no
 //                   served app to measure); the module stays `ran` and the report lists the item as "not applicable to this app".
 //                   Declare it only from a fact the producer measured that the layer is absent from the target. Never from the
-//                   row's id or name, never when Harvey lacks the check, the step failed, or the producer cannot tell absent
-//                   from not run: those are `core-not-run` (or undeclared). It is not a way to quiet a gap.
+//                   row's id or name, and not when Harvey has no such check, the step failed, or absent and not run look the same to
+//                   the producer: those are `core-not-run` (or undeclared). It is not a way to quiet a gap.
 // A notice that declares nothing keeps the behaviour it had before the field existed, until its producer is migrated.
 export const COVERAGE_CLASSES = ["method-limit", "optional-scope", "core-not-run", "not-applicable"] as const;
 export type CoverageClass = (typeof COVERAGE_CLASSES)[number];
