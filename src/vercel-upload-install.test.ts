@@ -4,11 +4,13 @@
 // directory inside that upload. A git or tarball resolution, or a link or directory out of the upload, fails here, before
 // a deploy finds it. A public git dependency fails here too: whether one installs credential-less is what
 // `tools/vercel-install-falsifier.sh` measures, and loosening this check for one should cite that run.
-import { readFileSync } from "node:fs";
-import { join, posix } from "node:path";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, posix, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+import { readRecursiveSafe } from "./fs-walk.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const read = (path: string): string => readFileSync(join(ROOT, path), "utf8");
@@ -93,5 +95,48 @@ describe("a credential-less install of the Vercel upload (GitLab #1902)", () => 
 
   it("refuses a .vercelignore that is not an allowlist rather than reading it as one", () => {
     expect(() => uploaded("site/.next\n")).toThrow(/not an allowlist/);
+  });
+});
+
+// GitLab #3064: the build runs on what the upload carries, so a site source that imports a file outside it builds in a full
+// checkout (the hosted site-build) and fails to resolve on the deploy.
+const SITE_SOURCE = /\.(?:tsx?|mjs|jsx?)$/;
+const SPECIFIER = /(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+|\brequire\s*\(\s*)["'](\.{1,2}\/[^"']*)["']/g;
+const TRY = ["", ".ts", ".tsx", ".mts", ".mjs", ".js", "/index.ts", "/index.tsx", "/index.mjs", "/index.js"];
+
+/** Every relative import of a site source (tests excluded, they are not built) that resolves to a file outside the upload. */
+function importsOutsideUpload(siteDir: string, root: string, vercelignore: string): string[] {
+  const upload = uploaded(vercelignore);
+  const problems: string[] = [];
+  for (const path of readRecursiveSafe(siteDir).filter((p) => SITE_SOURCE.test(p) && !/\.test\.tsx?$/.test(p) && !/(?:^|\/)(?:node_modules|\.next)\//.test(p))) {
+    const from = join(siteDir, path);
+    for (const [, specifier] of readFileSync(from, "utf8").matchAll(SPECIFIER)) {
+      const base = join(dirname(from), specifier!);
+      const target = [base, base.replace(/\.js$/, "")].flatMap((b) => TRY.map((ext) => b + ext)).find((c) => existsSync(c) && statSync(c).isFile()) ?? base;
+      const repoRelative = relative(root, target).split("\\").join("/");
+      if (repoRelative.startsWith("..") || !upload.has(repoRelative.split("/")[0]!)) problems.push(`${relative(root, from)} imports ${specifier}, which is ${repoRelative}, outside the .vercelignore upload`);
+    }
+  }
+  return problems;
+}
+
+describe("the site's relative imports stay inside the Vercel upload (GitLab #3064)", () => {
+  it("holds for this checkout's site sources", () => {
+    const sources = readRecursiveSafe(join(ROOT, "site")).filter((p) => /^app\/sample-report\/SampleReportClient\.tsx$/.test(p));
+    expect(sources, "the walk went blind").toHaveLength(1);
+    expect(importsOutsideUpload(join(ROOT, "site"), ROOT, read(".vercelignore"))).toEqual([]);
+  });
+
+  it("names an import of report-template/, which the upload leaves out", () => {
+    const dir = mkdtempSync(join(tmpdir(), "upload-imports-"));
+    mkdirSync(join(dir, "site/app"), { recursive: true });
+    mkdirSync(join(dir, "report-template"));
+    mkdirSync(join(dir, "src"));
+    writeFileSync(join(dir, "report-template/note-labels.mjs"), "export const x = 1;\n");
+    writeFileSync(join(dir, "src/inside.mjs"), "export const y = 1;\n");
+    writeFileSync(join(dir, "site/app/page.tsx"), 'import { x } from "../../report-template/note-labels.mjs";\nimport { y } from "../../src/inside.mjs";\n');
+    expect(importsOutsideUpload(join(dir, "site"), dir, IGNORE)).toEqual([
+      "site/app/page.tsx imports ../../report-template/note-labels.mjs, which is report-template/note-labels.mjs, outside the .vercelignore upload",
+    ]);
   });
 });

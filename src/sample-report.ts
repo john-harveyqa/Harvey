@@ -31,6 +31,7 @@
 // The synthetic target is the whole source. An engagement document is opened for one thing only,
 // its client's name, so that a sample carrying one is refused (sampleEvidence).
 
+import { isLabelledNote } from "./sample-note-labels.mjs";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -981,6 +982,9 @@ export function pdfProblems(text: string, document: FindingsDocument): string[] 
     ...journeyCoverageText(document.journeyCoverage),
   ];
   const problems = required.filter(([what, value]) => !value || !(what === "the sample's name" ? [whole] : haystacks).some((text) => text.includes(compact(value)))).map(([what]) => `the PDF does not carry ${what}`);
+  // A note the generator labelled is shown as written, never under "Method note:" (GitLab #3064): a PDF rendered before that rule carries every such note's text and fails the check above on none of it.
+  const mislabelled = (document.coverage ?? []).flatMap((row) => row.notes ?? []).filter((note) => isLabelledNote(note) && haystacks.some((value) => value.includes(compact(`Method note: ${note.slice(0, 60)}`))));
+  if (mislabelled.length) problems.push(`the PDF labels ${mislabelled.length} set-aside, withheld or notice note(s) "Method note:"; render it again`);
   const marks = (document.findings.filter((f) => f.evidence.endsWith(ADJUSTED_MARK)).length) + (document.coverage ?? []).reduce((n, row) => n + (row.notes ?? []).filter((note) => note.endsWith(ADJUSTED_MARK)).length + (row.notices ?? []).filter((notice) => notice.text.endsWith(ADJUSTED_MARK)).length, 0);
   const markCount = (value: string) => value.split(compact(ADJUSTED_MARK)).length - 1;
   // The methodology quotes the mark once to explain it; that quotation is not a row's mark.

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { sampleCounts, sampleModules, sampleSource } from "../site/app/sample-report/sample-data.js";
-import { LABELLED_NOTE_PREFIXES, sampleNoteText } from "../report-template/note-labels.mjs";
+import { LABELLED_NOTE_PREFIXES, sampleNoteText } from "./sample-note-labels.mjs";
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { findingFamilyKind, validateFindings, type Finding, type FindingsDocument } from "./findings.js";
 import { bundleScanSkippedFinding } from "./scan/secrets.js";
@@ -772,7 +772,7 @@ describe("a kind's example is chosen among the instances the app backs (GitLab #
     expect(validateFindings(doc).ok).toBe(true);
   });
 
-  // The page words a note by its label (report-template/note-labels.mjs). The notes the capture itself carries are genuine
+  // The page words a note by its label (src/sample-note-labels.mjs). The notes the capture itself carries are genuine
   // limits of the method; every other note in the page's data was added by the generator, with a label of its own, and the page
   // must show it as written. The split is taken from the capture, not from a list of labels, so a label the generator adds
   // later is held to the same rule.
@@ -1030,6 +1030,13 @@ describe("the renderer words a row note by its label (GitLab #3064)", () => {
       expect(html, note).toContain(`<span class="cov-note">${escaped}</span>`);
     }
     expect(html).toContain("<b>Method note:</b>");
+  });
+
+  it("refuses a committed PDF whose text still labels a set-aside or notice note a method note", () => {
+    const labelled = (document.coverage ?? []).flatMap((row) => row.notes ?? []).find((note) => LABELLED_NOTE_PREFIXES.some((prefix) => note.startsWith(prefix)))!;
+    expect(labelled).toBeDefined();
+    expect(pdfProblems(labelled, document).filter((p) => p.includes('"Method note:"'))).toEqual([]);
+    expect(pdfProblems(`Method note: ${labelled}`, document).filter((p) => p.includes('"Method note:"'))).toHaveLength(1);
   });
 
   it("renders an ordinary engagement note exactly as before", () => {

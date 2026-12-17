@@ -121,7 +121,7 @@ describe("sample-report PDF request: what the page says is what the route does",
   });
 
   it("words every coverage note through the shared sampleNoteText, never as a fixed label (GitLab #3064)", () => {
-    expect(page).toContain('import { sampleNoteText } from "../../../report-template/note-labels.mjs";');
+    expect(page).toContain('import { sampleNoteText } from "../../../src/sample-note-labels.mjs";');
     expect(page).toMatch(/\{sampleNoteText\(note\)\}/);
     expect(page).not.toMatch(/Method note/);
   });

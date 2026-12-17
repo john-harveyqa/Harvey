@@ -18,7 +18,7 @@
 // The bottom of this file (reading argv, launching Chromium) stays a script, not a library.
 
 import fs from "node:fs";
-import { isLabelledNote } from "./note-labels.mjs";
+import { isLabelledNote } from "../src/sample-note-labels.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadTs } from "./load-ts.mjs";
