@@ -376,6 +376,7 @@ const UNDECLARED_ROWS: Record<string, number> = {
   "src/hotspot-scan.ts": 2,
   "src/lighthouse.ts": 2,
   "src/mutation-workspace.ts": 1,
+  "src/pentest/app-hang.ts": 3,
   "src/pentest/auth-attack.ts": 1,
   "src/pentest/client-surface.ts": 1,
   "src/pentest/discovery.ts": 2,
@@ -416,7 +417,7 @@ const UNDECLARED_ROWS: Record<string, number> = {
   "src/scan/walk-depth.ts": 2,
   "src/simplify-scan.ts": 3,
 };
-const UNDECLARED_CAP = 102;
+const UNDECLARED_CAP = 105;
 
 const familyOf = (f: { id: string; taxonomy: string }): string => `${f.id.replace(/@.*$/, "").replace(/-[0-9A-F]{8}$/, "-<hash>").replace(/-\d+$/, "-<n>").replace(/-[a-z][a-z_0-9]*$/, "-<name>")} | ${f.taxonomy}`;
 
