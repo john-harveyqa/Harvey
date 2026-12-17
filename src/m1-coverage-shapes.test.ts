@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { AUDIT_MODULES, type ModuleCoverage } from "./audit-coverage.js";
 import { assembleEngagementDocument } from "./audit-report.js";
+import { NOTICE_FALLBACK_ID } from "./coverage-notices.js";
 import { validateFindings, type Finding, type ReportMeta } from "./findings.js";
 import { checkWorkspaceNextEol, osvUnavailableFinding } from "./scan/dependencies.js";
 import { unrankedCveDisclosure } from "./scan/dep-reachability.js";
@@ -143,14 +144,21 @@ describe("every M1 row this change declares assembles in each coverage-row shape
   });
 
   it("does not throw for the same id emitted twice with different text", () => {
-    // A row of a module that has per-instance coverage rows, emitted twice under one instance tag, throws in assembly on main
-    // (GitLab#3068: the second id is rewritten after the instance tag). Those rows are left out of the per-instance shapes until that
-    // is fixed; every other row, and every row in the single-row shape, is held to it.
     for (const shape of SHAPES) {
-      const rows = declaredRows().filter((row) => shape.instances[row.runner] === undefined);
+      const rows = declaredRows();
       const twice = rows.flatMap((row) => [row, { ...row, finding: { ...row.finding, title: `${row.finding.title} (again)` } }]);
       const doc = assemble(twice, shape, "as-is");
       expect(validateFindings(doc).ok).toBe(true);
     }
+  });
+
+  it("does not throw when a row's instance tag matches no coverage row of its module: the fallback row is added and the document validates", () => {
+    const shape = SHAPES[1]!;
+    const row = declaredRows().find((r) => r.finding.id === "M4-UNREAD-00")!;
+    const doc = assembleEngagementDocument(
+      AUDIT_MODULES.flatMap((module) => (shape.instances[module as Runner] ?? [undefined]).map((instance) => ({ module, status: "ran" as const, detail: `ran ${module}`, ...(instance ? { instance } : {}) }))),
+      env, [{ ...row.finding, id: `${row.finding.id}@apps/unknown` }], meta);
+    expect(validateFindings(doc).ok).toBe(true);
+    expect(doc.findings.some((f) => f.id === NOTICE_FALLBACK_ID)).toBe(true);
   });
 });
