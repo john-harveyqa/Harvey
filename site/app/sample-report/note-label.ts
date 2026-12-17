@@ -1,7 +1,7 @@
-// How the public sample page words a module's note. The generator (src/sample-report.ts) writes a coverage notice, scope the
-// run left out, a layer the app does not hold, a kind the sample withholds and an instance it sets aside with the label already
-// in the text; only a genuine limit of the method is a "Method note". src/sample-report.test.ts ties this list to the
-// generator's own lines, so a label the generator adds cannot be shown here as a method note.
+// How the public sample page words a module's note. The notes the capture carries are genuine limits of the method and read
+// "Method note"; every other note in the page's data is a line the generator (src/sample-report.ts) added with a label of its
+// own, and is shown as written. src/sample-report.test.ts splits the page's notes by the capture's own notes and requires each
+// added one to pass through unchanged, so a generator line whose label is missing here fails that test.
 export const LABELLED_NOTE_PREFIXES = [
   "Coverage notice ",
   "Not assessed in this run: ",

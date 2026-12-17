@@ -772,32 +772,36 @@ describe("a kind's example is chosen among the instances the app backs (GitLab #
     expect(validateFindings(doc).ok).toBe(true);
   });
 
-  // The page words a note by its label (site/app/sample-report/note-label.ts): every line the generator writes with a label of its
-  // own reaches the page as written, and only a genuine limit of the method is a "Method note".
-  it("shows every labelled line the generator writes as written on the page, and a genuine limit as a method note (GitLab #3061)", () => {
+  // The page words a note by its label (site/app/sample-report/note-label.ts). The notes the capture itself carries are genuine
+  // limits of the method; every other note in the page's data was added by the generator, with a label of its own, and the page
+  // must show it as written. The split is taken from the capture, not from a list of labels, so a label the generator adds
+  // later is held to the same rule.
+  it("shows every note the generator adds as written on the page, and only the capture's own limits as method notes (GitLab #3061)", () => {
     const withClasses = clone(capture);
     withClasses.notices.find((n) => n.id === "M7-SCOPE-00")!.coverageClass = "optional-scope";
     withClasses.notices.find((n) => n.id === "M3-SCOPE-00")!.coverageClass = "not-applicable";
+    // A withheld kind and a set-aside instance make the generator write its lines for them.
+    const [withheldKind, asideKind] = withClasses.kinds.filter((k) => k.withheld === undefined && k.setAside === undefined);
+    withheldKind!.withheld = "Held back for a test.";
+    asideKind!.setAside = [{ location: aside.location, reason: aside.reason, instances: 1 }];
     const outputs = sampleOutputs(manifest, withClasses, evidence.key);
-    const doc = JSON.parse(outputs.findings) as FindingsDocument;
     // The notes the page is given: the generator's data literal, read back.
-    const literal = outputs.webModule.slice(outputs.webModule.indexOf("export const sampleModules: SampleModule[] = ") + "export const sampleModules: SampleModule[] = ".length, outputs.webModule.lastIndexOf("];") + 1);
-    const pageNotes = (JSON.parse(literal) as { notes?: string[] }[]).flatMap((module) => module.notes ?? []);
-    // A genuine limit of the method is a note of the ledger row; every other note the generator wrote carries its own label.
-    const limits = new Set(doc.coverage!.flatMap((row) => row.notes ?? []));
-    const labelled = pageNotes.filter((note) => !limits.has(note));
-    expect(labelled.length).toBeGreaterThan(0);
-    for (const note of labelled) expect(sampleNoteText(note), note).toBe(note);
-    for (const note of pageNotes.filter((n) => limits.has(n) && !LABELLED_NOTE_PREFIXES.some((prefix) => n.startsWith(prefix)))) expect(sampleNoteText(note)).toBe(`Method note: ${note}`);
-    // Each label the generator can write is on the list the page reads.
-    const kind = captureSample(manifestWith([aside]), run(findings), source).kinds.find((k) => k.kind === rowA!.kind)!;
-    const lines = [...setAsideLines(kind), withheldLine({ ...kind, withheld: "Held back for a test." }), ...labelled, ...pageNotes.filter((note) => note.startsWith("Coverage notice "))];
-    for (const prefix of ["Not assessed in this run: ", "Not applicable to this app: ", "Withheld from this sample: ", "Not offered as this sample's example: ", "Coverage notice "]) {
-      expect([prefix, lines.some((line) => line.startsWith(prefix))]).toEqual([prefix, true]);
+    const head = "export const sampleModules: SampleModule[] = ";
+    const literal = outputs.webModule.slice(outputs.webModule.indexOf(head) + head.length, outputs.webModule.lastIndexOf("];") + 1);
+    const pageNotes = (JSON.parse(literal) as { module: string; notes?: string[] }[]).flatMap((module) => (module.notes ?? []).map((note) => ({ module: module.module, note })));
+    const limits = new Set(withClasses.coverage.flatMap((row) => (row.notes ?? []).map((note) => `${row.module}\u0000${withoutTrackerReferences(note)}`)));
+    const isLimit = ({ module, note }: { module: string; note: string }) => limits.has(`${module}\u0000${note}`);
+    const added = pageNotes.filter((entry) => !isLimit(entry));
+    // The generator wrote each kind of line this test set up, so the check below is not an empty one.
+    for (const label of ["Not assessed in this run: ", "Not applicable to this app: ", "Withheld from this sample: ", "Not offered as this sample's example: ", "Coverage notice "]) {
+      expect(added.some(({ note }) => note.startsWith(label)), label).toBe(true);
     }
-    for (const line of lines) expect(sampleNoteText(line), line).toBe(line);
-    expect(LABELLED_NOTE_PREFIXES.filter((prefix) => !lines.some((line) => line.startsWith(prefix)))).toEqual([]);
-    expect(sampleNoteText("A genuine limit of the method.")).toBe("Method note: A genuine limit of the method.");
+    for (const { note } of added) expect(sampleNoteText(note), note).toBe(note);
+    const genuine = pageNotes.filter(isLimit);
+    expect(genuine.length).toBeGreaterThan(0);
+    for (const { note } of genuine) expect(sampleNoteText(note), note).toBe(`Method note: ${note}`);
+    // The page's own list is the labels the generator writes: none is on it that the generator does not use.
+    expect(LABELLED_NOTE_PREFIXES.filter((prefix) => !added.some(({ note }) => note.startsWith(prefix)))).toEqual([]);
     // The published sample's own set-aside line is shown as written.
     const published = sampleModules.flatMap((module) => module.notes ?? []).filter((note) => note.startsWith("Not offered as this sample's example: "));
     expect(published.length).toBeGreaterThan(0);
