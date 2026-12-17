@@ -136,34 +136,37 @@ describe("a producer that emits one id for different situations declares the cla
     expect(lighthouseScopeDisclosureFinding().coverageClass).toBe("optional-scope");
   });
 
-  it("Semgrep applicability: the class follows what the family measured, not the unresolved status", () => {
+  it("Semgrep applicability: the class follows what the family and its command measured, not the unresolved status", () => {
     const population = { candidatePaths: [], ownedRuleIds: [], policy: "p", sha256: "0".repeat(64), configSha256: "1".repeat(64), unresolvedLanguages: ["js"] };
     const examined = [{ scanned: ["app/a.ts"], resultCount: 2, errors: [], skipped: [], skippedRules: [] }];
-    const nothing = [{ scanned: [], resultCount: 0, errors: [], skipped: [], skippedRules: [] }];
-    const unresolved = (id: string, evidence: string, loaded: string[], attempts: object[]) => ({ id, status: "not-assessed", loadedRuleIds: loaded, attempts, applicability: { status: "not-assessed", evidence, reason: "r", falsifier: "f", provenance: ["p"], population } });
-    const rows = semgrepApplicabilityFindings({
-      families: [
-        { id: "fam-na", status: "not-applicable", loadedRuleIds: [], attempts: [], applicability: { status: "not-applicable", population } },
-        unresolved("fam-ran", "selection-semantics-unresolved", ["r1"], examined),
-        unresolved("fam-idle", "selection-semantics-unresolved", ["r1"], nothing),
-        unresolved("fam-unloaded", "selection-semantics-unresolved", [], examined),
-        unresolved("fam-owned", "owned-rules-not-loaded", [], examined),
-        unresolved("fam-empty", "engine-empty-with-candidates", ["r1"], examined),
-      ],
-    } as never);
-    const byFamily = Object.fromEntries(rows.map((f) => [f.title.split(" ")[2], f.coverageClass]));
-    expect(byFamily).toEqual({
-      "fam-na": "method-limit",
-      // A language-table gap on a family that loaded rules and scanned paths: its rows stand, the notice states a limit.
-      "fam-ran": "method-limit",
-      "fam-idle": "core-not-run",
-      "fam-unloaded": "core-not-run",
-      "fam-owned": "core-not-run",
-      "fam-empty": "core-not-run",
-    });
-    // The client-path document: a family that ran leaves M1 Assessed, one that did not run makes it Partial.
-    expect(statusOf(document(rows.filter((f) => f.title.includes("fam-ran"))).coverage, "M1")).toBe("ran");
-    expect(statusOf(document(rows.filter((f) => f.title.includes("fam-idle"))).coverage, "M1")).toBe("partial");
+    // What a family of the shared command keeps: only the paths of its own results, so a family with no results has none.
+    const noResults = [{ scanned: [], resultCount: 0, errors: [], skipped: [], skippedRules: [] }];
+    const family = (id: string, evidence: string, loaded: string[], attempts: object[], verification = "single") => ({ id, status: "not-assessed", verification, loadedRuleIds: loaded, attempts, applicability: { status: "not-assessed", evidence, reason: "r", falsifier: "f", provenance: ["p"], population } });
+    const classes = (families: object[], monolithicScanned?: number) => Object.fromEntries(semgrepApplicabilityFindings({ families } as never, monolithicScanned).map((f) => [f.title.split(" ")[2], f.coverageClass]));
+    const unresolved = [
+      family("fam-na", "x", [], []),
+      family("fam-found", "selection-semantics-unresolved", ["r1"], examined),
+      family("fam-idle", "selection-semantics-unresolved", ["r1"], noResults),
+      family("fam-unloaded", "selection-semantics-unresolved", [], noResults),
+      family("fam-owned", "owned-rules-not-loaded", [], noResults),
+      family("fam-empty", "engine-empty-with-candidates", ["r1"], noResults),
+    ].filter((f) => f.id !== "fam-na");
+    // The shared command scanned 120 paths: a family that loaded its rules and found nothing is a method limit; the rest did not run.
+    expect(classes(unresolved, 120)).toEqual({ "fam-found": "method-limit", "fam-idle": "method-limit", "fam-unloaded": "core-not-run", "fam-owned": "core-not-run", "fam-empty": "core-not-run" });
+    // The shared command scanned nothing: no family of it examined anything.
+    expect(classes(unresolved, 0)).toMatchObject({ "fam-found": "core-not-run", "fam-idle": "core-not-run" });
+    // A family run in its own command reads that command's receipt, whether or not the shared count is known.
+    const own = [family("own-ran", "selection-semantics-unresolved", ["r1"], examined, "paired-cold-exact"), family("own-idle", "selection-semantics-unresolved", ["r1"], noResults, "paired-cold-exact")];
+    expect(classes(own, 120)).toEqual({ "own-ran": "method-limit", "own-idle": "core-not-run" });
+    expect(classes(own)).toEqual({ "own-ran": "method-limit", "own-idle": "core-not-run" });
+    // A family with no applicable files states a method limit.
+    const na = { id: "fam-na", status: "not-applicable", loadedRuleIds: [], attempts: [], applicability: { status: "not-applicable", population } };
+    expect(classes([na], 120)).toEqual({ "fam-na": "method-limit" });
+    // The client-path document: a clean target whose unresolved family ran reads Assessed; a family whose rules did not load reads Partial.
+    const rows = (families: object[], scanned: number) => semgrepApplicabilityFindings({ families } as never, scanned);
+    expect(statusOf(document(rows([unresolved[1]!], 120)).coverage, "M1")).toBe("ran");
+    expect(statusOf(document(rows([unresolved[2]!], 120)).coverage, "M1")).toBe("partial");
+    expect(statusOf(document(rows([unresolved[1]!], 0)).coverage, "M1")).toBe("partial");
   });
 
   it("M10 protection review: the class follows the measured scope verdict", () => {
@@ -416,8 +419,9 @@ const UNDECLARED_ROWS: Record<string, number> = {
   "src/scan/unstaged-scope.ts": 1,
   "src/scan/walk-depth.ts": 2,
   "src/simplify-scan.ts": 3,
+  "tools/pii-classify.mjs": 1,
 };
-const UNDECLARED_CAP = 105;
+const UNDECLARED_CAP = 106;
 
 const familyOf = (f: { id: string; taxonomy: string }): string => `${f.id.replace(/@.*$/, "").replace(/-[0-9A-F]{8}$/, "-<hash>").replace(/-\d+$/, "-<n>").replace(/-[a-z][a-z_0-9]*$/, "-<name>")} | ${f.taxonomy}`;
 
@@ -439,7 +443,6 @@ function undeclaredRowsIn(text: string, name = "probe.ts"): number {
 }
 
 describe("the undeclared coverage-notice producers, found by discovery", () => {
-  const SRC = fileURLToPath(new URL(".", import.meta.url));
   const ROOT = fileURLToPath(new URL("..", import.meta.url));
   const read = (path: string) => JSON.parse(readFileSync(`${ROOT}${path}`, "utf8")) as Finding[] | { findings?: Finding[]; notices?: { id: string; taxonomy: string }[] };
   const dryRun = (): Finding[] => { const doc = read("dry-run/findings.json"); return Array.isArray(doc) ? doc : doc.findings ?? []; };
@@ -456,12 +459,16 @@ describe("the undeclared coverage-notice producers, found by discovery", () => {
   });
 
   it("lists exactly the files that still hold an undeclared disclosure row, and the list does not grow", () => {
-    const found = Object.fromEntries(readRecursiveSafe(SRC)
-      .filter((path) => /\.ts$/.test(path) && !/(\.test\.|__fixtures__|\.pinned)/.test(path))
+    // Every directory that holds a finding producer: the whole repository outside src and docs was searched for a "N/A"
+    // confidence (git grep), and only tools/pii-classify.mjs writes one there (report-template and the other tools read it).
+    // The same count runs over those directories, so a producer added to any of them is found.
+    const roots: [string, RegExp][] = [["src", /\.(ts|mjs)$/], ["tools", /\.(ts|mjs)$/], ["report-template", /\.mjs$/]];
+    const found = Object.fromEntries(roots.flatMap(([root, extension]) => readRecursiveSafe(`${ROOT}${root}`)
+      .filter((path) => extension.test(path) && !/(\.test\.|__fixtures__|\.pinned|node_modules|\.d\.)/.test(path))
       .flatMap((path) => {
-        const rows = undeclaredRowsIn(readFileSync(`${SRC}${path}`, "utf8"), path);
-        return rows > 0 ? [[`src/${path}`, rows] as [string, number]] : [];
-      }).sort(([a], [b]) => a.localeCompare(b)));
+        const rows = undeclaredRowsIn(readFileSync(`${ROOT}${root}/${path}`, "utf8"), path);
+        return rows > 0 ? [[`${root}/${path}`, rows] as [string, number]] : [];
+      })).sort(([x], [y]) => x.localeCompare(y)));
     expect(found).toEqual(UNDECLARED_ROWS);
     expect(Object.values(found).reduce((sum, n) => sum + n, 0)).toBeLessThanOrEqual(UNDECLARED_CAP);
   });
