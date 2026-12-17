@@ -362,7 +362,7 @@ describe("capacity plan verdicts", () => {
     const refused = verdicts(budgets, { plans: { sessionClosed: true, results: [refusedStatement] } });
     for (const metric of ["plan.totalCost", "plan.executionMs"]) expect(refused.row(HOT, metric)).toMatchObject({ verdict: "not-assessed", observed: null, reason: "The statement was not sent: it begins with DELETE." });
 
-    const noDatabase = verdicts(budgets, { plans: capacityNotAssessed("No database connection was given, so no query plan was collected.", "MEASURED: the environment variable HARVEY_CAPACITY_DB_URL is unset.", "Set it and rerun.") });
+    const noDatabase = verdicts(budgets, { plans: capacityNotAssessed("No database connection was given, so no query plan was collected.", "MEASURED: the environment variable HARVEY_CAPACITY_DB_URL is unset.", "Set it and rerun.", "not-observed") });
     for (const metric of ["plan.totalCost", "plan.executionMs"]) expect(noDatabase.row(HOT, metric)).toMatchObject({ verdict: "not-assessed", reason: "No database connection was given, so no query plan was collected." });
   });
 });
@@ -399,7 +399,7 @@ describe("capacity not-assessed records", () => {
   it("carries a reason, what was measured and what would change it for every collector that did not read its subject", () => {
     const refusedStatement: CapacityPlanResult = { id: "orders-by-note", status: "refused", refusal: "mutation", reason: "The statement was not sent: it begins with DELETE.", statementsSent: 0 };
     const refusedExecution = collected({ status: "refused", reason: "The statement was not executed, because it is not proven read-only: it calls made_up_side_effect." });
-    const undeclared = capacityNotAssessed("The contract declares no connection-pool observer.", "MEASURED: contract.evidence.pool is null.", "State contract.evidence.pool and rerun.");
+    const undeclared = capacityNotAssessed("The contract declares no connection-pool observer.", "MEASURED: contract.evidence.pool is null.", "State contract.evidence.pool and rerun.", "contract-left-out");
 
     const { records } = verdicts({}, {
       pool: undeclared,

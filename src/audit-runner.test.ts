@@ -14,6 +14,7 @@ import { conservationLedger } from "./conservation-ledger.js";
 import type { TargetOrm } from "./scan/framework-detect.js";
 import { runAudit } from "./audit-runner.js";
 import { probeExec } from "./probe-exec.js";
+import { piiProtectionScope } from "./pii-protection-review.js";
 import { AUDIT_RUNNERS, setDeclaredCredentials } from "./audit-runners.js";
 import { checkConservation, STOPPED_CHILD_REASON } from "./audit-conservation.js";
 import { assembleEngagementDocument } from "./audit-report.js";
@@ -4553,12 +4554,15 @@ describe("ran with notes: the status word and the limits of the method are separ
   const m10Row = async (context: RunContext) => (await runAudit(AUDIT_RUNNERS, context)).recorded.find((r) => r.module === "M10");
   const COMPLETE_SCOPE = "Authorized product schemas: public (operator-configured authorized allowlist). Inventory: examined 1 schema(s), 4 relation(s), 20 column(s); unexamined 0 schema(s), 0 relation(s), 0 column(s). public: examined, relations=4, columns=20. Catalog names/types examined.";
 
-  it("M10 live with a complete structured scope reads ran; the method limits and the scope travel as notes", async () => {
+  // GitLab #3037: the scope evidence lists what the run left out or did not assess, so it is not a method note; M10-PROT-00 carries it
+  // with the class its producer declared (src/pii-protection-review.ts), and only the method limit stays a note.
+  it("M10 live with a complete structured scope reads ran; only the method limits travel as notes", async () => {
     const row = await m10Row(liveM10(COMPLETE_SCOPE));
     expect(row?.status).toBe("ran");
     expect(row?.reason).toBeUndefined();
     expect(row?.notes?.join(" ")).toContain("protection remains partial (caller-dependent policies, views/RPCs, encryption behavior");
-    expect(row?.notes?.join(" ")).toContain(COMPLETE_SCOPE);
+    expect(row?.notes?.join(" ")).not.toContain(COMPLETE_SCOPE);
+    expect(row?.notes).toHaveLength(1);
   });
 
   // Operator ruling 2026-12-15 (GitLab#2989): an operator-supplied allowlist that leaves schemas unselected is scoped
@@ -4612,6 +4616,21 @@ describe("ran with notes: the status word and the limits of the method are separ
     const row = await m10Row(ctx({ captureDir: "/cap", readFindings: () => [] }));
     expect(row?.status).toBe("partial");
     expect(row?.reason).toMatch(/schema tier only/);
+  });
+
+  // GitLab #3037: the schema-tier M10 row already reads partial through its own reason, so declaring the not-verified protection
+  // notice core-not-run changes no status; the notice is attached and the row keeps its reason.
+  it("M10 schema tier with the protection-not-verified notice stays partial with its own reason", async () => {
+    const context = ctx({ captureDir: "/cap", readFindings: () => [] });
+    const result = await runAudit(AUDIT_RUNNERS, context);
+    const notVerified = piiProtectionScope({ assessed: false, reason: "this run classified static schema declarations" });
+    expect(notVerified.coverageClass).toBe("core-not-run");
+    const before = assembleEngagementDocument(result.recorded, context.env, result.findings, m5137Meta).coverage!.find((r) => r.module === "M10")!;
+    const after = assembleEngagementDocument(result.recorded, context.env, [...result.findings, notVerified], m5137Meta).coverage!.find((r) => r.module === "M10")!;
+    expect(before.status).toBe("partial");
+    expect(after.status).toBe("partial");
+    expect(after.reason).toBe(before.reason);
+    expect(after.notices!.map((n) => n.id)).toEqual(["M10-PROT-00"]);
   });
 
   it("the notes reach the assembled report, the SARIF export and the findings validator; no disclosure sentence is lost", async () => {

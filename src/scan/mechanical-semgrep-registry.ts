@@ -232,7 +232,7 @@ async function runSemgrepEngine({ context, phaseCache, authGuards, semgrepRegist
       };
       const partitionedFindings = [
         ...findingsFor(semgrep.result),
-        ...(semgrep.executionPlan ? semgrepApplicabilityFindings(semgrep.executionPlan) : []),
+        ...(semgrep.executionPlan ? semgrepApplicabilityFindings(semgrep.executionPlan, "monolithicScanned" in semgrep ? semgrep.monolithicScanned : undefined) : []),
         ...(semgrep.executionPlan ? semgrepTaintNotAssessedFindings(semgrep.executionPlan) : []),
         ...semgrepPinnedRuleExclusionFindings(semgrep.pinnedExclusions ?? []),
       ];

@@ -142,6 +142,7 @@ describe("capacity-scan CLI", () => {
       reason: "No database connection was given, so no query plan was collected.",
       provenance: "MEASURED: the environment variable HARVEY_CAPACITY_DB_URL is unset.",
       falsifier: "Set HARVEY_CAPACITY_DB_URL to a connection URI for 127.0.0.1:54322/postgres, the database the contract names, and rerun.",
+      cause: "not-observed",
     }]);
     expect(fixture.oracle().load).toMatchObject({ total: 16, byPath: { [CAPACITY_FIXTURE_PATHS.fast]: 8, [CAPACITY_FIXTURE_PATHS.orders]: 8 } });
   });
@@ -309,6 +310,7 @@ describe("capacity-scan CLI", () => {
         reason: "The database could not be reached, so no query plan was collected.",
         provenance: "TRIED: connecting with HARVEY_CAPACITY_DB_URL failed (CONNECT_ATTEMPT_LIMIT).",
         falsifier: `Set HARVEY_CAPACITY_DB_URL to a connection URI for 127.0.0.1:${port}/app, the database the contract names, and rerun.`,
+        cause: "not-observed",
       }]);
       expect(readNamesSafe(outDir).sort()).toEqual(["evidence.json", "plans.json", "pool.json", "queries.json", "resources.json", "samples.json"]);
     } finally {

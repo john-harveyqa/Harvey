@@ -40,6 +40,7 @@ function undeclared(subject: string, field: string, declare: string): CapacityNo
     `The contract ${subject}.`,
     `MEASURED: contract.evidence.${field} is null, or the contract is version 1 and states no evidence terms.`,
     `State contract.evidence.${field} (${declare}) in a version 2 contract and rerun.`,
+    "contract-left-out",
   );
 }
 
@@ -108,6 +109,7 @@ export async function collectCapacityEvidence(input: unknown, options: CapacityE
         "The query trace could not be read, so no query count is reported.",
         `MEASURED: GET ${traceUrl} after the run: ${error instanceof Error ? error.message : "unreadable response"}.`,
         `GET ${traceUrl} must answer 200 with the query-trace JSON capacity-observers.ts documents; rerun once it does.`,
+        "not-observed",
       );
     }
   }

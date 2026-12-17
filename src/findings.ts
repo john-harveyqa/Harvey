@@ -141,6 +141,23 @@ export interface DataClassMatch {
   reason: string;
 }
 
+// GitLab #3037: what a coverage notice does to the module it sits on. The producer that emits the notice declares it,
+// from what it measured on this run (src/coverage-notices.ts holds the one derivation every consumer reads):
+//   method-limit    what a fully executed method does not establish, whatever this run did; a method note, no status effect.
+//   optional-scope  scope present in this target that this run left out; the module stays `ran` and the report lists the
+//                   item as "not assessed in this run".
+//   core-not-run    a step that did not run, or a population that was not assessed; the module reads `partial`.
+// A notice that declares nothing keeps the behaviour it had before the field existed, until its producer is migrated.
+export const COVERAGE_CLASSES = ["method-limit", "optional-scope", "core-not-run"] as const;
+export type CoverageClass = (typeof COVERAGE_CLASSES)[number];
+
+// A notice attached to a coverage row: only the two classes that have an effect on how the row reads.
+export interface CoverageNotice {
+  id?: string;
+  text: string;
+  class: "optional-scope" | "core-not-run";
+}
+
 export interface CoverageRow {
   module: string; // "M1".."M10"
   name: string;
@@ -153,6 +170,8 @@ export interface CoverageRow {
   // GitLab #2983: limits of the method, shown beside the row. A row whose every applicable tier executed
   // reads `ran` and carries them here; a tier that did not run or a population not examined is a `reason`.
   notes?: string[];
+  // GitLab #3037: coverage notices on this module, apart from the method notes above.
+  notices?: CoverageNotice[];
   // #506: which app/Supabase project this row covers, on a monorepo per-app/per-DB tier. Absent ⇒
   // a whole-target row.
   instance?: string;
@@ -472,6 +491,8 @@ export interface Finding {
   // Set by scan modules (src/scan/**) on findings produced by a deterministic tool pass,
   // as opposed to a human/LLM-authored engagement finding.
   mechanical?: boolean;
+  // GitLab #3037: set by the producer of a coverage notice, from what it measured (see CoverageClass).
+  coverageClass?: CoverageClass;
   precisionTier?: PrecisionTier;
   // M10 (#459): columns flagged by the OPAQUE_JSON_BLOB review class (#377) — a container column
   // whose name suggests nested PII, not asserted. reviewFlagOnly is true when a table has ONLY
@@ -1208,6 +1229,14 @@ function validateCoverage(coverage: unknown, errors: string[]): void {
     }
     if (row.detail !== undefined && typeof row.detail !== "string") errors.push(`${at}.detail: expected string`);
     if (row.notes !== undefined && (!Array.isArray(row.notes) || row.notes.some((note: unknown) => typeof note !== "string" || note.trim() === ""))) errors.push(`${at}.notes: expected an array of non-empty strings`);
+    if (row.notices !== undefined) {
+      if (!Array.isArray(row.notices)) errors.push(`${at}.notices: expected an array of coverage notices`);
+      else row.notices.forEach((notice: unknown, n: number) => {
+        if (!isRecord(notice) || typeof notice.text !== "string" || notice.text.trim() === "" || !["optional-scope", "core-not-run"].includes(String(notice.class)) || (notice.id !== undefined && typeof notice.id !== "string")) errors.push(`${at}.notices[${n}]: expected { id?, text, class: optional-scope|core-not-run }`);
+        // A step that did not run is not shown under a badge that says every step ran (GitLab #3037).
+        else if (notice.class === "core-not-run" && row.status === "ran") errors.push(`${at}.notices[${n}]: a core-not-run notice (a step that did not run) cannot sit on a row that reads "ran"; the row must read partial`);
+      });
+    }
     if (row.instance !== undefined && typeof row.instance !== "string") errors.push(`${at}.instance: expected string`);
     if (row.subStatus !== undefined && !SUB_STATUSES.includes(row.subStatus as SubStatus)) {
       errors.push(`${at}.subStatus: "${String(row.subStatus)}" not one of ${SUB_STATUSES.join("/")}`);
@@ -1516,6 +1545,9 @@ export function validateFindings(data: unknown, context: FindingsValidationConte
     }
     if (!SEVERITIES.includes(f.severity as Severity)) {
       errors.push(`${at}.severity: "${String(f.severity)}" not one of ${SEVERITIES.join("/")}`);
+    }
+    if (f.coverageClass !== undefined && !COVERAGE_CLASSES.includes(f.coverageClass as CoverageClass)) {
+      errors.push(`${at}.coverageClass: "${String(f.coverageClass)}" not one of ${COVERAGE_CLASSES.join("/")}`);
     }
     if (!CONFIDENCES.includes(f.confidence as Confidence)) {
       errors.push(`${at}.confidence: "${String(f.confidence)}" not one of ${CONFIDENCES.join("/")}`);

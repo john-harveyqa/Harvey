@@ -423,6 +423,8 @@ function referencePopulationGap(stylesheets: readonly SourceInput[], admitted: n
 
 function notAssessedFinding(receipt: UnusedCssNotAssessed): Finding {
   return mechanicalFinding({
+    // The classifier judged no selector at all: a step of M5 that did not run (GitLab #3037).
+    coverageClass: "core-not-run",
     id: M5_UNUSED_CSS_NOT_ASSESSED_ID,
     title: "M5 unused-CSS classifier could not judge any stylesheet selector",
     severity: "Info",
@@ -463,7 +465,12 @@ function scopeFinding(counts: ScopeCounts): Finding {
     `Known bounds on this model: a class whose name also occurs as an unrelated identifier is treated as referenced (a recall cost, never a false report); a class name computed entirely at runtime with no literal fragment cannot be modelled, so a selector matching only such a name would be reported and must be triaged; a class referenced only from a file type outside the markup extensions read (${MARKUP_EXTENSIONS.map((extension) => `.${extension}`).join(", ")}) is not seen either, so its selector would also be reported and must be triaged — the unread class-bearing count above measures that population on this target; template-syntax fragments (\`{\`, \`<?\`, \`<%\`, \`#{\`, \`$v\`, \`@v\`, PHP \`.\`/Twig \`~\` concatenation) are recorded from markup and template files outside element text, so in a template without tag delimiters (Pug, HAML, Slim, plain MDX text) or inside a template code block incidental text that happens to open with a dead selector's name still hides it (a recall cost); printf (\`%s\`, \`%d\`, \`%(name)s\`) and interpolated-string (Python f"", C# $"") fragments in other source are recorded only from a single-line string literal in a class attribute or class-helper argument (class=, className=, cn(), clsx() …) or made only of the fragment and names the admitted stylesheets define, so a literal that is exactly such a fragment, like a log line "user-%s", still hides a dead selector (a recall cost), and a class assembled from such a literal outside those shapes is not recorded, so its selector would be reported and must be triaged.`,
     "Provenance: MEASURED by src/detectors/m5-unused-css.ts over the shared stylesheet, markup and source inventories of this scan. Falsifier: compile preprocessor sources to tracked CSS, replace escaped or dynamically built class names with literal references, and add each counted unread class-bearing file type to MARKUP_EXTENSIONS (src/detectors/load-sources.ts), then rerun — the bounded counts above, the unread class-bearing count included, must fall to zero.",
   ].filter(Boolean);
+  // Emitted on every run that admits a sheet, so the class comes from what this run measured: a bounded population above
+  // zero is a population that was not assessed; with every count at zero the row states the method's built-in bounds only.
+  const unassessed = bounds.preprocessor.length + bounds.excludedPath.length + bounds.generated.length + counts.unparseable.length + counts.escapedSelectors
+    + counts.dynamicSuppressed.length + index.sfcStyleBlocks + counts.unread.length;
   return mechanicalFinding({
+    coverageClass: unassessed > 0 ? "core-not-run" : "method-limit",
     id: M5_UNUSED_CSS_SCOPE_ID,
     title: "M5 unused-CSS coverage is bounded: counted populations were not assessed",
     severity: "Info",

@@ -18,6 +18,7 @@ import { readEntriesSafe } from "./fs-walk.js";
 import {
   CapacityEvidenceError,
   capacityNotAssessed,
+  type CapacityNotAssessedCause,
   inCapacityWindow,
   summarizeProcessSamples,
   type CapacityNotAssessed,
@@ -132,8 +133,10 @@ export interface CapacityPoolPhase {
   readonly gap: string | null;
 }
 
-export interface CapacityNotAssessedRecord extends CapacityNotAssessed {
+export interface CapacityNotAssessedRecord extends Omit<CapacityNotAssessed, "cause"> {
   readonly subject: string;
+  /** Written by every collector; absent only in a document recorded before the field existed (GitLab #3037). */
+  readonly cause?: CapacityNotAssessedCause;
 }
 
 /** The one version this tree writes. The reader in capacity-findings.ts accepts exactly this and rejects every other value (GitLab #1151). */
@@ -319,7 +322,7 @@ function planVerdicts(contract: CapacityEngagementContract, raw: CapacityRawEvid
 function notAssessedRecords(raw: CapacityRawEvidence): readonly CapacityNotAssessedRecord[] {
   const records: CapacityNotAssessedRecord[] = [];
   const add = (subject: string, record: CapacityNotAssessed): void => {
-    records.push(Object.freeze({ subject, status: record.status, reason: record.reason, provenance: record.provenance, falsifier: record.falsifier }));
+    records.push(Object.freeze({ subject, status: record.status, reason: record.reason, provenance: record.provenance, falsifier: record.falsifier, cause: record.cause }));
   };
   const unread = (subject: string, series: CapacityObserverSeries<unknown>): void => {
     if (series.failures.length === 0) return;
@@ -327,6 +330,7 @@ function notAssessedRecords(raw: CapacityRawEvidence): readonly CapacityNotAsses
       `${series.failures.length} of ${series.requests} sample(s) from the ${subject} observer could not be read; a phase holding one is not called within budget.`,
       `MEASURED: GET ${series.url} at offset ${Math.round(series.failures[0]!.atOffsetMs)} ms: ${series.failures[0]!.error}.`,
       `GET ${series.url} must answer 200 with the JSON shape capacity-observers.ts documents, for every sample of a rerun.`,
+      "not-observed",
     ));
   };
 
@@ -344,6 +348,7 @@ function notAssessedRecords(raw: CapacityRawEvidence): readonly CapacityNotAsses
           result.reason,
           `MEASURED: the statement classifier read the allowlisted text and refused it as ${result.refusal}; ${result.statementsSent} statements reached the database for it.`,
           "Allowlist the statement as one SELECT (or WITH ... SELECT) with literal values and no comment; classifyCapacityStatement must accept it.",
+          "not-observed",
         ));
       } else if (result.analyze.status === "not-assessed") add(`hot query ${result.id} (EXPLAIN ANALYZE)`, result.analyze);
       else if (result.analyze.status === "refused") {
@@ -351,6 +356,7 @@ function notAssessedRecords(raw: CapacityRawEvidence): readonly CapacityNotAsses
           result.analyze.reason,
           "MEASURED: EXPLAIN was collected; the three gates on executing the statement were checked, and it was not sent under EXPLAIN ANALYZE.",
           "State contract.evidence.plans.analyzeAuthorization, and allowlist a statement that calls only the built-in functions capacity-postgres.ts lists; rerun.",
+          "contract-left-out",
         ));
       }
     }

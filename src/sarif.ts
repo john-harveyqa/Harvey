@@ -209,10 +209,16 @@ function coverageNotifications(input: CoverageInput): SarifNotification[] {
   const gaps = input.coverage.filter((r) => r.status !== "ran");
   // GitLab #2983: a `ran` row's notes are the limits of its method; they reach the export as their own
   // notification, so the sentences that left the status word are still in it.
-  const methodLimits = input.coverage.filter((r) => r.status === "ran" && r.notes?.length).map((row) => ({
+  // GitLab #3037: a coverage notice is not a method limit. Scope left out of the run is stated as "not assessed in this run".
+  const noticeText = (row: CoverageRow): string => {
+    const left = (row.notices ?? []).filter((n) => n.class === "optional-scope").map((n) => (n.id ? `${n.id}: ${n.text}` : n.text));
+    const said = (row.notices ?? []).filter((n) => n.class !== "optional-scope").map((n) => (n.id ? `${n.id}: ${n.text}` : n.text));
+    return `${left.length ? ` Not assessed in this run: ${left.join(" ")}` : ""}${said.length ? ` Coverage notices: ${said.join(" ")}` : ""}`;
+  };
+  const methodLimits = input.coverage.filter((r) => r.status === "ran" && (r.notes?.length || r.notices?.length)).map((row) => ({
     descriptor: { id: "harvey/coverage/method-limits" },
     level: "note" as const,
-    message: { text: `${row.module} (${row.name})${row.instance ? ` [${row.instance}]` : ""}: ran. Limits of the method: ${row.notes!.join(" ")}` },
+    message: { text: `${row.module} (${row.name})${row.instance ? ` [${row.instance}]` : ""}: ran.${row.notes?.length ? ` Limits of the method: ${row.notes.join(" ")}` : ""}${noticeText(row)}` },
     properties: { module: row.module, status: row.status, ...(row.instance ? { instance: row.instance } : {}) },
   }));
   return [...gaps.map((row) => ({
@@ -220,7 +226,7 @@ function coverageNotifications(input: CoverageInput): SarifNotification[] {
     level: "warning" as const,
     message: {
       text: `${row.module} (${row.name})${row.instance ? ` [${row.instance}]` : ""}: ${row.status} — ${row.reason ?? "no reason recorded"}. ` +
-        (row.notes?.length ? `Limits of the method: ${row.notes.join(" ")} ` : "") +
+        (row.notes?.length ? `Limits of the method: ${row.notes.join(" ")} ` : "") + (row.notices?.length ? `${noticeText(row).trim()} ` : "") +
         "An absent finding from this module means it was not assessed, not that it is clean.",
     },
     properties: { module: row.module, status: row.status, ...(row.instance ? { instance: row.instance } : {}) },

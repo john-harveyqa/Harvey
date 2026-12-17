@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { loadEffectiveAuthorization } from "./scan/supabase-authorization.js";
+import type { CoverageClass } from "./findings.js";
 import type { ExposureFacts } from "./pii-protection-review.js";
 
 interface InventoryColumn {
@@ -64,6 +65,17 @@ export function protectionScopeComplete(verdict: ProtectionScopeVerdict | undefi
   if (verdict.schemas.some((row) => row.status === "unavailable")) return false;
   if (!verdict.schemas.some((row) => row.status === "examined")) return false;
   return verdict.allowlistSource === "operator" || verdict.schemas.every((row) => row.status === "examined" || row.columns === 0);
+}
+
+/**
+ * What the protection review does to the M10 row (GitLab #3037), from the verdict the live tier measured. A read that
+ * failed or a schema that could not be reached is a population that was not assessed; schemas the operator's allowlist
+ * left out are scope this run left out; a review that examined everything it was asked to states its method limits only.
+ */
+export function protectionScopeClass(verdict: ProtectionScopeVerdict | undefined): { coverageClass: CoverageClass; leftOutSchemas: number } {
+  const leftOut = verdict?.schemas.filter((row) => row.status === "not-selected" && row.columns !== 0).length ?? 0;
+  if (!protectionScopeComplete(verdict)) return { coverageClass: "core-not-run", leftOutSchemas: leftOut };
+  return { coverageClass: verdict!.allowlistSource === "operator" && leftOut > 0 ? "optional-scope" : "method-limit", leftOutSchemas: leftOut };
 }
 
 interface ProtectionCatalog {

@@ -332,3 +332,51 @@ describe("a registry taint rule's trace reaches the finding through the Semgrep 
     expect(finding!.taintTrace).toEqual({ source: { line: 2, text: "const id = req.query.id;" }, intermediates: [], sink: { line: 4, text: "return db.query(q);" } });
   });
 });
+
+// GitLab #3037: a registry pack run in the shared monolithic command keeps, in its own receipt, only the paths of its own
+// results, so an unresolved-selection pack that found nothing has no scanned path there. The class of its notice reads the
+// shared command's own scanned count, which runSemgrep returns and this engine passes on.
+describe("the class of an unresolved Semgrep pack's notice through the engine (GitLab #3037)", () => {
+  const unresolvedPacks = (shared: boolean) => {
+    const root = mkdtempSync(join(tmpdir(), "harvey-unresolved-pack-class-"));
+    temporary.push(root);
+    mkdirSync(join(root, "src"));
+    writeFileSync(join(root, "src", "app.ts"), "export const authored = true;\n");
+    const files = REGISTRY_PACKS.map((_pack, ordinal) => {
+      const path = join(root, `registry-${ordinal}.yml`);
+      // p/owasp-top-ten and p/security-audit run in the shared command; the second rule names a language the selection policy lacks.
+      const extra = ordinal === 3 || ordinal === 5 ? "  - id: fixture-unresolved-" + ordinal + "\n    message: fixture\n    severity: WARNING\n    languages: [fixture-unresolved-language]\n    pattern: $X\n" : "";
+      writeFileSync(path, `rules:\n  - id: fixture-${ordinal}\n    message: fixture\n    severity: WARNING\n    languages: [typescript]\n    pattern: $X\n${extra}`);
+      return path;
+    });
+    const cache: MechanicalPhaseCacheOptions = {
+      dir: join(root, "cache"), mode: "off", targetRevision: "unresolved-pack", targetTree: "unresolved-pack",
+      implementation: Object.fromEntries(MECHANICAL_PHASES.map((phase) => [phase, "unresolved-pack-fixture"])),
+      externalInputs: {}, materializedInputs: { semgrep: files },
+    };
+    // Every rule loads; the command scans the one source file and finds nothing, or scans nothing.
+    binary.respond = (args) => {
+      if (args[0] === "scan" && args.includes("--strict")) return undefined;
+      const loaded = args.flatMap((arg, index) => (arg === "--config" ? [...readFileSync(args[index + 1]!, "utf8").matchAll(/^\s*-\s+id: (.+)$/gm)].map((match) => match[1]!) : []));
+      return JSON.stringify({ version: "1.173.0", results: [], errors: [], skipped_rules: [], paths: { scanned: shared ? [join(args.at(-1)!, "src", "app.ts")] : [], skipped: [] }, time: { rules: loaded, fixpoint_timeouts: [] } });
+    };
+    return { root, cache };
+  };
+  const unresolvedRows = (findings: { id: string; coverageClass?: string }[]) => findings.filter((finding) => finding.id.startsWith("SEM-APPLICABILITY-UNRESOLVED-") && /OWASP-TOP-TEN|SECURITY-AUDIT/.test(finding.id));
+
+  it("reads method-limit for packs whose rules loaded and whose shared command scanned a file and found nothing", async () => {
+    const { root, cache } = unresolvedPacks(true);
+    const scan = await runMechanicalScanDetailed({ dir: root, skipNetworkChecks: true, skipBundleScan: true, phaseCache: cache });
+    const rows = unresolvedRows(scan.findings);
+    expect(rows).toHaveLength(2);
+    expect(rows.map((row) => row.coverageClass)).toEqual(["method-limit", "method-limit"]);
+  });
+
+  it("reads core-not-run for the same packs when the shared command scanned nothing", async () => {
+    const { root, cache } = unresolvedPacks(false);
+    const scan = await runMechanicalScanDetailed({ dir: root, skipNetworkChecks: true, skipBundleScan: true, phaseCache: cache });
+    const rows = unresolvedRows(scan.findings);
+    expect(rows).toHaveLength(2);
+    expect(rows.map((row) => row.coverageClass)).toEqual(["core-not-run", "core-not-run"]);
+  });
+});

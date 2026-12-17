@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { sampleCounts, sampleModules, sampleSource } from "../site/app/sample-report/sample-data.js";
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { findingFamilyKind, validateFindings, type Finding, type FindingsDocument } from "./findings.js";
+import { bundleScanSkippedFinding } from "./scan/secrets.js";
 import { divergedScopeFinding } from "./diverged-clones.js";
 import { appPlaces, cleanLocation } from "./sample-app-kinds.js";
 import { admitStoredReport, buildHtml } from "../report-template/render.mjs";
@@ -725,6 +726,37 @@ describe("a kind's example is chosen among the instances the app backs (GitLab #
   const aside = { kind: rowA!.kind, location: cleanLocation(rowA!.finding.location), reason: "The app does not back this instance." };
   const manifestWith = (setAside: NonNullable<SampleManifest["selection"]["setAside"]>): SampleManifest => ({ ...manifest, selection: { ...manifest.selection, withheld: [], setAside } });
   const findings = [rowA!.finding, ...siblings(rowA!, "A"), rowB!.finding, ...siblings(rowB!, "B"), ...base];
+
+  // GitLab #3037: the capture records the class each producer declared for a notice, so the full-tier re-capture needs no second change.
+  it("records the class a notice's producer declared, and nothing for a notice that declared none", () => {
+    const declared = bundleScanSkippedFinding();
+    const undeclared: Finding = { ...bundleScanSkippedFinding(), id: "SEC-UNDECLARED-00" };
+    delete undeclared.coverageClass;
+    const captured = captureSample(manifestWith([]), run([...base, declared, undeclared]), source);
+    expect(captured.notices.find((n) => n.id === "SEC-BUNDLE-00")!.coverageClass).toBe("core-not-run");
+    expect("coverageClass" in captured.notices.find((n) => n.id === "SEC-UNDECLARED-00")!).toBe(false);
+  });
+
+  it("applies a recorded class to the sample through the shared derivation, and leaves a capture without one as committed", () => {
+    const withClasses = clone(capture);
+    for (const [id, coverageClass] of [["SEC-BUNDLE-00", "core-not-run"], ["M7-SCOPE-00", "optional-scope"], ["M3-SCOPE-00", "method-limit"]] as const) withClasses.notices.find((n) => n.id === id)!.coverageClass = coverageClass;
+    const doc = JSON.parse(sampleOutputs(manifest, withClasses, evidence.key).findings) as FindingsDocument;
+    const row = (module: string) => doc.coverage!.find((r) => r.module === module)!;
+    expect(row("M1").status).toBe("partial");
+    expect(row("M1").notices!.map((n) => n.id)).toEqual(["SEC-BUNDLE-00"]);
+    expect(row("M1").notes!.some((n) => n.startsWith("Coverage notice SEC-BUNDLE-00:"))).toBe(false);
+    expect(row("M7").status).toBe("ran");
+    expect(row("M7").notices!.map((n) => n.class)).toEqual(["optional-scope"]);
+    // A method limit stays a note, as before the field existed.
+    expect(row("M3").notices).toBeUndefined();
+    expect(row("M3").notes!.some((n) => n.startsWith("Coverage notice M3-SCOPE-00:"))).toBe(true);
+    expect(validateFindings(doc).ok).toBe(true);
+    const page = sampleOutputs(manifest, withClasses, evidence.key).webModule;
+    expect(page).toContain("Not assessed in this run: M7-SCOPE-00:");
+    // The committed capture carries no class, so it generates the committed bytes.
+    expect(sampleOutputs(manifest, capture, evidence.key).findings).toBe(text(SAMPLE_FILES.findings));
+    expect(capture.notices.some((n) => n.coverageClass !== undefined)).toBe(false);
+  });
 
   it("shows the next instance by the same rule when the manifest sets one aside, and still counts the one set aside, in any order of the run", () => {
     const rowsOf = (list: Finding[], m: SampleManifest) => captureSample(m, run(list), source);

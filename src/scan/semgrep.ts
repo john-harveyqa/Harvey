@@ -1704,7 +1704,7 @@ function monolithicFamilyOutput(output: SemgrepOutput, targetRoot: string, famil
  * left in place and named in `registryFiles`, so the caller can still read the rules after the run (the taint
  * trace re-run needs them). Without it the packs go to a directory removed before this returns.
  */
-export function runSemgrep(dir: string, registryConfigs?: readonly string[], materializeInto?: string): { result: SemgrepOutput; executionPlan?: SemgrepExecutionOutcomeReceipt; pinnedExclusions?: SemgrepPinnedRuleExclusion[]; registryFiles?: readonly string[]; failure?: string } {
+export function runSemgrep(dir: string, registryConfigs?: readonly string[], materializeInto?: string): { result: SemgrepOutput; executionPlan?: SemgrepExecutionOutcomeReceipt; pinnedExclusions?: SemgrepPinnedRuleExclusion[]; registryFiles?: readonly string[]; monolithicScanned?: number; failure?: string } {
   const materializedRoot = registryConfigs || materializeInto ? undefined : mkdtempSync(join(tmpdir(), "harvey-semgrep-monolithic-registry-"));
   const ownedRoot = mkdtempSync(join(tmpdir(), "harvey-semgrep-monolithic-owned-"));
   try {
@@ -1769,6 +1769,9 @@ export function runSemgrep(dir: string, registryConfigs?: readonly string[], mat
     return {
       result: mergeSemgrepFamilyOutputs(records, resolve(dir)),
       pinnedExclusions: exclusions,
+      // How many paths the shared command itself scanned, from its own raw output (a family receipt keeps only the paths
+      // attributable to the family, which for an unresolved language selection are the paths of its own results).
+      monolithicScanned: new Set(parsed.result.paths?.scanned ?? []).size,
       ...(materializeInto && !registryConfigs ? { registryFiles: resolved } : {}),
       executionPlan: { schema: 10, timeoutPolicy: SEMGREP_TIMEOUT_POLICY, status: executions.every((family) => family.status === "succeeded") ? "succeeded" : "partial", strategy: planned.strategy, ownershipSha256: planned.ownershipSha256, families: executions } as SemgrepExecutionOutcomeReceipt,
     };
@@ -2941,8 +2944,19 @@ export function semgrepPinnedRuleExclusionFindings(exclusions: readonly SemgrepP
   }];
 }
 
+/**
+ * Whether the family's rules loaded and the command that ran it scanned paths. A family run in its own command reads that
+ * command's output from its receipt. A family run in the shared monolithic command (verification "single") has only the
+ * paths attributable to it in its receipt, so the shared command's own count is passed in (`monolithicScanned`).
+ */
+const familyExaminedOutput = (family: SemgrepFamilyAssessmentReceipt, monolithicScanned: number | undefined): boolean => {
+  if (family.loadedRuleIds.length === 0) return false;
+  if (monolithicScanned !== undefined && family.verification === "single") return monolithicScanned > 0;
+  return (family.attempts ?? []).some((attempt) => attempt.scanned.length > 0 || attempt.resultCount > 0 || attempt.errors.length > 0 || attempt.skipped.length > 0 || attempt.skippedRules.length > 0);
+};
+
 /** Surface every family that did not produce an examined execution receipt. */
-export function semgrepApplicabilityFindings(execution: SemgrepExecutionOutcomeReceipt): Finding[] {
+export function semgrepApplicabilityFindings(execution: SemgrepExecutionOutcomeReceipt, monolithicScanned?: number): Finding[] {
   const assessments = execution.families.filter((family) => family.status !== "succeeded") as SemgrepFamilyAssessmentReceipt[];
   return assessments.map((family) => {
       const population = family.applicability.population;
@@ -2954,6 +2968,8 @@ export function semgrepApplicabilityFindings(execution: SemgrepExecutionOutcomeR
         const falsifier = "Add an admitted target-language file or change the owned rule-language population, then rerun.";
         return {
           id: `SEM-APPLICABILITY-NA-${identity}`,
+          // No target file for this family: nothing was left out (GitLab #3037).
+          coverageClass: "method-limit",
           title: `Semgrep family ${family.id} had no applicable target files`,
           severity: "Info",
           confidence: "N/A",
@@ -2974,6 +2990,11 @@ export function semgrepApplicabilityFindings(execution: SemgrepExecutionOutcomeR
       const unresolved = family.applicability;
       return {
         id: `SEM-APPLICABILITY-UNRESOLVED-${identity}`,
+        // The class follows what the run measured, not the status word (GitLab #3037). An unresolved language selection
+        // is a gap in Harvey's own language table (GitLab#3049): when the family's owned rules loaded and the command that
+        // ran it scanned paths, the notice states a method limit, whether or not the family found anything. When its rules
+        // did not load, the command scanned nothing, or the engine returned nothing for candidates, the step did not run.
+        coverageClass: unresolved.evidence === "selection-semantics-unresolved" && familyExaminedOutput(family, monolithicScanned) ? "method-limit" : "core-not-run",
         title: `Semgrep family ${family.id} applicability was not assessed`,
         severity: "Info",
         confidence: "N/A",

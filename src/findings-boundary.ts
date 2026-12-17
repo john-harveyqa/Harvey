@@ -54,6 +54,9 @@ export const FINDING_BOUNDARY: readonly BoundaryRow[] = [
   row("category", "open", "string"),
   row("affectedRange", "structured", "{ package, intervals, versions }"),
   row("confidence", "closed", "one of CONFIDENCES"),
+  // GitLab #3037: assembly reads it through applyCoverageClasses (src/coverage-notices.ts). The trace missed that while the maximal
+  // fixture lacked the field: it records a read of a key the fixture holds, and assembly reads a copy of each finding.
+  row("coverageClass", "closed", "one of COVERAGE_CLASSES (GitLab #3037)"),
   row("cwe", "structured", "string[]"),
   row("dataClass", "structured", "DataClassMatch with a stated reason"),
   row("dependency", "open", "string"),

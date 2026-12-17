@@ -415,12 +415,19 @@ export function coverageSection(rows, m) {
     // assessment does not establish. They render last, labelled, so they are never read as a gap.
     const note = [r.detail, r.reason].filter((t) => t && t.trim()).map(esc).join("<br>");
     const limits = (r.notes ?? []).filter((t) => t && t.trim()).map((t) => `<span class="cov-note"><b>Method note:</b> ${esc(t)}</span>`).join("<br>");
+    // GitLab #3037: a coverage notice is never a method note. Scope the engagement left out of the run ("optional-scope")
+    // is listed under its own label and leaves the badge at Assessed; a step that did not run ("core-not-run", which the
+    // row's status already reads as Partial) is a coverage notice.
+    const notices = (r.notices ?? []).filter((n) => n && n.text && n.text.trim()).map((n) => {
+      const label = n.class === "optional-scope" ? "Not assessed in this run:" : "Coverage notice:";
+      return `<span class="cov-note"><b>${label}</b> ${esc(n.id ? `${n.id}: ${n.text}` : n.text)}</span>`;
+    }).join("<br>");
     // #506: a per-app/per-DB row names its instance so a monorepo's second app/DB is a visible row,
     // never folded into the module's headline.
     const area = r.instance ? `${esc(r.name)} <span style="color:var(--muted)">· ${esc(r.instance)}</span>` : esc(r.name);
     return `<tr><td class="b">${esc(r.module)}</td><td>${area}</td>
       <td><span class="cov-badge" style="color:${s.c};background:${s.bg};border:1px solid ${s.bd}">${s.label}</span></td>
-      <td>${[note, limits].filter(Boolean).join("<br>")}</td></tr>`;
+      <td>${[note, limits, notices].filter(Boolean).join("<br>")}</td></tr>`;
   }).join("");
   const notAssessed = rows.filter((r) => r.status === "requires-live-run").length;
   const intro = notAssessed

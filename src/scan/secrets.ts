@@ -1102,6 +1102,8 @@ function bundleScanUnavailableFinding(reason: string): Finding {
     taxonomy: "Client-inlined secret — coverage not assessed",
     location: "(bundle)",
     status: "Open",
+    // A step of M1's secret scan that did not run (GitLab #3037).
+    coverageClass: "core-not-run",
     evidence: `Built-bundle secret pass did not run: ${reason}.`,
     impact: "Client-inlined secrets (VITE_*/NEXT_PUBLIC_*/REACT_APP_* baked into the shipped JS) are not covered — a disclosed coverage gap, not a finding of zero secrets in the bundle.",
     fix: "Produce a production build (`next build` -> .next/static, or `vite build` -> dist/) and re-run the scan, or pass --bundle <dir> at the built assets.",

@@ -36,10 +36,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { findingModule } from "../report-template/dispositions.mjs";
 import { auditTargetId } from "./audit-diff.js";
+import { foldCoverageNotices, type DeclaredNotice } from "./coverage-notices.js";
 import { AUDIT_MODULES, MODULES, moduleOfFinding, type AuditModule } from "./audit-coverage.js";
 import { effectivenessProducerBindings, patternMatches } from "./effectiveness-registry.js";
 import type { ProducerFindingFamily } from "./effectiveness-schema.js";
-import { findingFamilyKind, type CoverageRow, type CoverageStatus, type Finding, type FindingAssessment, type FindingsDocument, type Severity } from "./findings.js";
+import { findingFamilyKind, type CoverageClass, type CoverageRow, type CoverageStatus, type Finding, type FindingAssessment, type FindingsDocument, type Severity } from "./findings.js";
 import { isDirectorySafe, readEntriesSafe, readNamesSafe, readRegularFileText } from "./fs-walk.js";
 import type { JourneyCoverageV1 } from "./journey-grade-schema.js";
 import {
@@ -146,6 +147,8 @@ export interface CapturedNotice {
   summary: string;
   /** SHA-256 of the whole finding, keys sorted. */
   sha256: string;
+  /** What the producer declared this notice does to its module's row (GitLab #3037); absent when it declared nothing, or the capture predates the field. */
+  coverageClass?: CoverageClass;
 }
 
 export interface SampleCapture {
@@ -282,6 +285,7 @@ function noticeRows(notices: readonly Finding[], ctx: KindContext): CapturedNoti
       module, id: finding.id, kind: kindOfFinding(ctx.registry, finding, module, ctx.labels) ?? `${module}|label:${finding.taxonomy}`,
       location: finding.location, taxonomy: finding.taxonomy, title: finding.title, summary: first.length > NOTICE_SUMMARY_LIMIT ? `${first.slice(0, first.lastIndexOf(" ", NOTICE_SUMMARY_LIMIT))}…` : first,
       sha256: rowDigest(finding),
+      ...(finding.coverageClass ? { coverageClass: finding.coverageClass } : {}),
     };
   }).sort((a, b) => AUDIT_MODULES.indexOf(a.module) - AUDIT_MODULES.indexOf(b.module) || byCodeUnit(a.id, b.id));
 }
@@ -601,7 +605,7 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
     }
   }
   for (const id of adjusted.notices) {
-    if (!manifest.selection.noticeDisplay[id] || !(reportDocument.coverage ?? []).some((c) => c.notes?.some((n) => n.startsWith(`Coverage notice ${id}:`) && n.endsWith(ADJUSTED_MARK)))) problems.push(`notice ${id}: its adjusted wording lacks the mark`);
+    if (!manifest.selection.noticeDisplay[id] || !(reportDocument.coverage ?? []).some((c) => (c.notes?.some((n) => n.startsWith(`Coverage notice ${id}:`) && n.endsWith(ADJUSTED_MARK)) || c.notices?.some((n) => n.id === id && n.text.endsWith(ADJUSTED_MARK))))) problems.push(`notice ${id}: its adjusted wording lacks the mark`);
     for (const line of lineReferences(manifest.selection.noticeDisplay[id] ?? "")) problems.push(`notice ${id}: its adjusted wording cites line ${line}`);
   }
   if ((generated.webModule.split(ADJUSTED_MARK).length - 1) < adjusted.findings.length + adjusted.notices.length) problems.push("the page's data carries fewer adjusted-wording marks than there are adjusted rows");
@@ -737,12 +741,16 @@ export function lineReferences(text: string): string[] {
   return listed.concat([...text.matchAll(/[\w\])]\.[a-z]{1,4}:(\d+)\b/g)].map((m) => m[1]!));
 }
 
-function noticeLine(notice: CapturedNotice, display: SampleManifest["selection"]["noticeDisplay"]): string {
-  if (display[notice.id] !== undefined) return `Coverage notice ${notice.id}: ${display[notice.id]} ${ADJUSTED_MARK}`;
+function noticeBody(notice: CapturedNotice, display: SampleManifest["selection"]["noticeDisplay"]): string {
+  if (display[notice.id] !== undefined) return `${display[notice.id]} ${ADJUSTED_MARK}`;
   const title = publicTitle(notice.title).replace(/[.:]$/, "");
   const summary = withoutTrackerReferences(notice.summary);
-  return `Coverage notice ${notice.id}: ${title}.${summary && !title.startsWith(summary.replace(/[.…]+$/, "")) && !summary.startsWith(title) ? ` ${summary}` : ""}`;
+  return `${title}.${summary && !title.startsWith(summary.replace(/[.…]+$/, "")) && !summary.startsWith(title) ? ` ${summary}` : ""}`;
 }
+const noticeLine = (notice: CapturedNotice, display: SampleManifest["selection"]["noticeDisplay"]): string => `Coverage notice ${notice.id}: ${noticeBody(notice, display)}`;
+
+/** A notice whose producer declared that it changes how its module reads: the row's notices carry it, and its status follows (src/coverage-notices.ts). */
+const declaredEffect = (notice: CapturedNotice): boolean => notice.coverageClass === "optional-scope" || notice.coverageClass === "core-not-run";
 
 /** A kind the sample withholds is a finding the run delivered and the report does not list: its module's coverage says which, where and why. */
 function withheldLines(capture: SampleCapture, module: string): string[] {
@@ -762,8 +770,12 @@ export function setAsideLines(kind: KindRow): string[] {
 function sampleCoverage(manifest: SampleManifest, capture: SampleCapture): CoverageRow[] {
   return capture.coverage.map((row) => {
     const reason = manifest.coverageReasons[row.module as AuditModule];
-    const notes = [...(row.notes ?? []).map(withoutTrackerReferences), ...capture.notices.filter((notice) => notice.module === row.module).map((notice) => noticeLine(notice, manifest.selection.noticeDisplay)), ...withheldLines(capture, row.module), ...capture.kinds.filter((kind) => kind.module === row.module).flatMap(setAsideLines)];
-    return { module: row.module, name: row.name, status: row.status, ...(reason ? { reason } : {}), ...(row.detail ? { detail: withoutTrackerReferences(row.detail) } : {}), ...(notes.length ? { notes } : {}) };
+    const mine = capture.notices.filter((notice) => notice.module === row.module);
+    // A notice with no declared effect, or a method limit, stays a note exactly as before the field existed.
+    const notes = [...(row.notes ?? []).map(withoutTrackerReferences), ...mine.filter((notice) => !declaredEffect(notice)).map((notice) => noticeLine(notice, manifest.selection.noticeDisplay)), ...withheldLines(capture, row.module), ...capture.kinds.filter((kind) => kind.module === row.module).flatMap(setAsideLines)];
+    const declared = mine.filter(declaredEffect).map((notice): DeclaredNotice => ({ id: notice.id, text: noticeBody(notice, manifest.selection.noticeDisplay), class: notice.coverageClass! }));
+    const base: CoverageRow = { module: row.module, name: row.name, status: row.status, ...(reason ? { reason } : {}), ...(row.detail ? { detail: withoutTrackerReferences(row.detail) } : {}), ...(notes.length ? { notes } : {}) };
+    return foldCoverageNotices(base, declared);
   });
 }
 
@@ -865,7 +877,7 @@ function webModel(manifest: SampleManifest, capture: SampleCapture, key: SampleK
       ran: row.detail ?? "",
       // The ledger's reasons carry no closing full stop: the report adds its own punctuation.
       reason: row.reason ? `${row.reason}.` : "",
-      ...(row.notes?.length ? { notes: row.notes.map(withoutTrackerReferences) } : {}),
+      ...(row.notes?.length || row.notices?.length ? { notes: [...(row.notes ?? []), ...(row.notices ?? []).map((notice) => (notice.class === "optional-scope" ? `Not assessed in this run: ${notice.id ? `${notice.id}: ` : ""}${notice.text}` : `Coverage notice ${notice.id ? `${notice.id}: ` : ""}${notice.text}`))].map(withoutTrackerReferences) } : {}),
       findings: findings.filter((f) => f.module === row.module).map((f) => ({
         id: f.id, title: f.title, severity: f.severity, location: f.location, evidence: f.evidence, impact: f.impact, fix: f.fix,
         review: f.assessment?.reviewStatus === "reviewed" ? "Listed in the sample app's answer key" : "Scanner output, not independently reviewed",
@@ -965,11 +977,11 @@ export function pdfProblems(text: string, document: FindingsDocument): string[] 
     ...document.findings.filter((f) => f.evidence.endsWith(ADJUSTED_MARK)).map((f): [string, string] => [`the adjusted-wording mark of finding ${f.id}`, evidenceEnd(f.evidence)]),
     // The sample note ends the evidence of a row in an unused file: the words before it, so the key is the row's own, and the note are in the render.
     ...document.findings.filter((f) => f.evidence.includes(UNREACHED_NOTE) && !f.evidence.endsWith(ADJUSTED_MARK)).map((f): [string, string] => [`the sample note of finding ${f.id}`, evidenceEnd(f.evidence)]),
-    ...(document.coverage ?? []).flatMap((row): [string, string][] => [...(row.reason ? [[`the ${row.module} coverage reason`, row.reason] as [string, string]] : []), ...(row.notes ?? []).map((note): [string, string] => [`a ${row.module} coverage note`, note])]),
+    ...(document.coverage ?? []).flatMap((row): [string, string][] => [...(row.reason ? [[`the ${row.module} coverage reason`, row.reason] as [string, string]] : []), ...(row.notes ?? []).map((note): [string, string] => [`a ${row.module} coverage note`, note]), ...(row.notices ?? []).map((notice): [string, string] => [`a ${row.module} coverage notice`, notice.text])]),
     ...journeyCoverageText(document.journeyCoverage),
   ];
   const problems = required.filter(([what, value]) => !value || !(what === "the sample's name" ? [whole] : haystacks).some((text) => text.includes(compact(value)))).map(([what]) => `the PDF does not carry ${what}`);
-  const marks = (document.findings.filter((f) => f.evidence.endsWith(ADJUSTED_MARK)).length) + (document.coverage ?? []).reduce((n, row) => n + (row.notes ?? []).filter((note) => note.endsWith(ADJUSTED_MARK)).length, 0);
+  const marks = (document.findings.filter((f) => f.evidence.endsWith(ADJUSTED_MARK)).length) + (document.coverage ?? []).reduce((n, row) => n + (row.notes ?? []).filter((note) => note.endsWith(ADJUSTED_MARK)).length + (row.notices ?? []).filter((notice) => notice.text.endsWith(ADJUSTED_MARK)).length, 0);
   const markCount = (value: string) => value.split(compact(ADJUSTED_MARK)).length - 1;
   // The methodology quotes the mark once to explain it; that quotation is not a row's mark.
   const quoted = document.meta.methodology.split(ADJUSTED_MARK).length - 1;

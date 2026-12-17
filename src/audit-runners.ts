@@ -2482,7 +2482,8 @@ const m10Live = async (ctx: RunContext, instanceName?: string, dbUrl?: string): 
     ...(outPath ? [] : [M10_NOT_COLLECTED]),
     ...(scopeComplete ? [] : [scopeEvidence ?? "Detailed catalog scope was unavailable."]),
   ];
-  const notes = [M10_LIVE_METHOD_LIMITS, ...(scopeComplete ? [scopeEvidence!] : [])];
+  // The scope evidence is not a method note: it lists what was left out or not assessed, and M10-PROT-00 carries it with its declared class (GitLab #3037).
+  const notes = [M10_LIVE_METHOD_LIMITS];
   return {
     kind: "examined",
     detail: "pnpm pii-classify (live catalog)",

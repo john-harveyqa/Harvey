@@ -12,16 +12,24 @@ export class CapacityEvidenceError extends Error {
   override readonly name = "CapacityEvidenceError";
 }
 
+/**
+ * Why a subject was not assessed, set where the record is made (GitLab #3037): `contract-left-out` is an evidence term the
+ * contract leaves null (scope the engagement chose not to measure); `not-observed` is a measurement that was asked for and
+ * did not happen (an observer that could not be read, a trace or plan that failed, a statement refused).
+ */
+export type CapacityNotAssessedCause = "contract-left-out" | "not-observed";
+
 /** A collector that did not observe its subject says so, with what it tried and what would change the answer. */
 export interface CapacityNotAssessed {
   readonly status: "not-assessed";
   readonly reason: string;
   readonly provenance: string;
   readonly falsifier: string;
+  readonly cause: CapacityNotAssessedCause;
 }
 
-export function capacityNotAssessed(reason: string, provenance: string, falsifier: string): CapacityNotAssessed {
-  return Object.freeze({ status: "not-assessed", reason, provenance, falsifier });
+export function capacityNotAssessed(reason: string, provenance: string, falsifier: string, cause: CapacityNotAssessedCause): CapacityNotAssessed {
+  return Object.freeze({ status: "not-assessed", reason, provenance, falsifier, cause });
 }
 
 type CapacitySample = CapacitySchedulerTrace["results"][number];
