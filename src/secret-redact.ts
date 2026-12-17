@@ -1006,7 +1006,109 @@ function rewriteBeforeCredentialWords(text: string, userinfo: (scheme: string, r
   return out;
 }
 
+// GitLab #3038: characters that read as nothing between a credential name and its operator (format characters such as U+200B,
+// U+00AD and U+2060, combining marks, and the other default-ignorable code points). A rule that reads the name and the
+// operator side by side misses the assignment when one sits between them. Control characters other than whitespace count
+// too for a caller that only refuses (`controls`); redactSecrets leaves them, because its callers join text with one (the
+// boundary line's field join is U+0001) and a join taken out would change what is hidden.
+const INVISIBLE = /[\p{Cf}\p{M}\p{Default_Ignorable_Code_Point}]/u;
+const INVISIBLE_OR_CONTROL = /(?![\t\n\v\f\r])[\p{Cc}\p{Cf}\p{M}\p{Default_Ignorable_Code_Point}]/u;
+
+// `text` with those characters taken out, and for each character of that text its offset in `text`; undefined when there is
+// none to take out. Offsets are UTF-16 units, so a range of the stripped text maps to one of `text` through `kept`.
+export interface InvisibleFree { text: string; kept: Int32Array; length: number }
+export function withoutInvisible(text: string, controls = false): InvisibleFree | undefined {
+  const re = controls ? INVISIBLE_OR_CONTROL : INVISIBLE;
+  if (!re.test(text)) return undefined;
+  const kept = new Int32Array(text.length);
+  const pieces: string[] = [];
+  let n = 0;
+  let at = 0;
+  for (const ch of text) {
+    if (!re.test(ch)) {
+      pieces.push(ch);
+      for (let k = 0; k < ch.length; k++) kept[n++] = at + k;
+    }
+    at += ch.length;
+  }
+  return { text: pieces.join(""), kept: kept.subarray(0, n), length: text.length };
+}
+
+// Each held value as written and with its own invisible characters taken out, so a held value that holds one still matches in
+// the stripped reading.
+export function withStrippedHeld(secrets: readonly string[], controls = false): string[] {
+  return secrets.flatMap((secret) => {
+    const plain = withoutInvisible(secret, controls)?.text;
+    return plain === undefined || plain === "" ? [secret] : [secret, plain];
+  });
+}
+
+// Where each run redactSecrets replaced lies in `text`. The leftmost and rightmost readings must agree; otherwise the
+// replaced text is not known and the caller refuses.
+export function replacedSpans(text: string, redacted: string): { from: number; to: number }[] | undefined {
+  if (redacted === text) return [];
+  const pieces = redacted.split("[REDACTED]");
+  const first = pieces[0]!;
+  const last = pieces.at(-1)!;
+  if (!text.startsWith(first) || !text.endsWith(last) || text.length - last.length <= first.length) return undefined;
+  const left: { from: number; to: number }[] = [];
+  let pos = first.length;
+  for (let i = 1; i < pieces.length; i++) {
+    const at = i === pieces.length - 1 ? text.length - last.length : text.indexOf(pieces[i]!, pos + 1);
+    if (at <= pos) return undefined;
+    left.push({ from: pos, to: at });
+    pos = at + pieces[i]!.length;
+  }
+  const right: { from: number; to: number }[] = [];
+  pos = text.length - last.length;
+  for (let i = pieces.length - 2; i >= 1; i--) {
+    const at = text.lastIndexOf(pieces[i]!, pos - 1 - pieces[i]!.length);
+    if (at < first.length + 1 || at + pieces[i]!.length >= pos) return undefined;
+    right.unshift({ from: at + pieces[i]!.length, to: pos });
+    pos = at;
+  }
+  right.unshift({ from: first.length, to: pos });
+  return JSON.stringify(left) === JSON.stringify(right) ? left : undefined;
+}
+
+// The ranges of `text` that `redacted` (a redaction of `view.text`) may hide, as ranges of `text`. Where a hidden run could lie
+// in more than one place (two markers side by side, a separator that also occurs inside a hidden block), every character that
+// any placement could cover is a range; undefined where the shown pieces have no placement at all. A range runs to
+// the next character the stripped text keeps, so the invisible characters and marks after a hidden value go with it.
+function rangesOfStripped(view: InvisibleFree, redacted: string): [number, number][] | undefined {
+  const span = piecesIn(view.text, redacted);
+  if (!span) return undefined;
+  const shown = new Uint8Array(view.text.length);
+  span.pieces.forEach((piece, i) => {
+    if (span.right[i]! < span.left[i]! + piece.length) shown.fill(1, span.right[i]!, span.left[i]! + piece.length);
+  });
+  const ranges: [number, number][] = [];
+  for (let at = 0; at < shown.length;) {
+    if (shown[at]) { at++; continue; }
+    let end = at;
+    while (end < shown.length && !shown[end]) end++;
+    ranges.push([view.kept[at]!, end < shown.length ? view.kept[end]! : view.length]);
+    at = end;
+  }
+  return ranges;
+}
+
+// GitLab #3038: the text is read as written, and again with those characters taken out; what the second reading hides is
+// hidden on top of the first, on the text as written. The output is always the text as written with runs hidden, never the
+// stripped text, so a value main hid is hidden here, a visible mark is never removed, and a text whose second reading adds
+// nothing prints as main prints it. Where the second reading's hidden runs have more than one possible place, every place they
+// could be is hidden. Where they have none, the text is withheld whole and the output says so (UNPLACED_WITHHELD), which a
+// bare marker would not: it reads as "a secret was here".
+const UNPLACED_WITHHELD = "[REDACTED: text withheld because its credential-bearing runs could not be placed in it]";
 export function redactSecrets(text: string, configuredSecrets: readonly string[] = []): string {
+  const direct = redactAsWritten(text, configuredSecrets);
+  const view = withoutInvisible(text);
+  if (!view) return direct;
+  const seen = rangesOfStripped(view, redactAsWritten(view.text, withStrippedHeld(configuredSecrets)));
+  return seen ? withExtraHidden(direct, text, seen) : UNPLACED_WITHHELD;
+}
+
+function redactAsWritten(text: string, configuredSecrets: readonly string[]): string {
   return withWideHidden(redactCarrying(text, configuredSecrets, []), text);
 }
 
@@ -1106,12 +1208,16 @@ function withoutQuotedPass<T>(run: () => T): T {
 // matched whole and its other parts printed. The output is the pattern-only output with every character it still shows
 // that a held value covers, or that the held-first output hid, hidden as well: it hides at least what each of the two
 // orders hid, and every held value whole.
+const MARKER = "[REDACTED]";
 function redactCarrying(text: string, configuredSecrets: readonly string[], carried: readonly string[]): string {
   // GitLab #2495 (461-S2-1's rule): the after-pass values, and whether their total passes the cover budget, are main's
   // (the quoted-value pass off); the quoted values a scheme tail holds are hidden by value on top.
-  const after = [...carried, ...withoutQuotedPass(() => afterPassValues(text))];
+  // GitLab #3038 (154-S3-1): a value that is part of the marker's own text (a sample key whose body is the placeholder word
+  // REDACTED) would be found inside every marker already written and turn it into `[[REDACTED]]`, which no placement of a
+  // second reading fits. The key it came from is hidden whole by its block, so the word alone is not carried.
+  const after = [...carried, ...withoutQuotedPass(() => afterPassValues(text))].filter((value) => !MARKER.includes(value));
   const afterSet = new Set(after);
-  const quotedAfter = quotedPass.read ? schemeCredentialValues(text).filter((value) => !afterSet.has(value)) : [];
+  const quotedAfter = quotedPass.read ? schemeCredentialValues(text).filter((value) => !afterSet.has(value) && !MARKER.includes(value)) : [];
   const rules = (held: readonly string[]): string => {
     const out = redactSecretsWith(text, held, true);
     const asMain = after.length === 0 ? out : redactConfiguredSecrets(out, after);
@@ -2532,6 +2638,7 @@ const TAIL_WINDOW = 1_048_576;
 const TAIL_LOOKBACK = 4_096;
 // 2^26, written out: the environment census models no operator in a module constant.
 const TAIL_PREPASS_WORK = 67_108_864;
+const UNPLACED_TAIL_WITHHELD = "[REDACTED: output tail withheld because its credential-bearing runs could not be placed in it]";
 const TAIL_WITHHELD = "[REDACTED: output tail withheld because the earlier output holds more credential-bearing text than Harvey's redaction budget covers]";
 export function redactSecretsTail(text: string, lines: number, configuredSecrets: readonly string[] = []): string {
   const lastLines = (redacted: string): string => {
@@ -2558,7 +2665,11 @@ export function redactSecretsTail(text: string, lines: number, configuredSecrets
     .map(([from, to]): [number, number] => [from + lineStart - start + replay.length, to + lineStart - start + replay.length]);
   // GitLab #2756: this change's ranges, read on the window's own text, hidden on top of that output, line breaks kept.
   const shown = withExtraHidden(redactCarrying(window, configuredSecrets, carried), window, opened.map(([from, to]) => [Math.max(from, replay.length), to]));
-  return lastLines(withExtraHidden(shown, window, wideRangesOn(window).map(([from, to]) => [Math.max(from, replay.length), to]), true));
+  // GitLab #3038: the window read again with invisible characters taken out, what that hides hidden on the window as written.
+  const view = withoutInvisible(window);
+  const stripped = view ? rangesOfStripped(view, withExtraHidden(redactCarrying(view.text, withStrippedHeld(configuredSecrets), carried), view.text, wideRangesOn(view.text))) : [];
+  if (!stripped) return UNPLACED_TAIL_WITHHELD;
+  return lastLines(withExtraHidden(shown, window, [...wideRangesOn(window), ...stripped].map(([from, to]): [number, number] => [Math.max(from, replay.length), to]), true));
 }
 
 // The distinct after-pass values of `prefix`; "cover" once their length passes COVER_BUDGET (the cover would hide the

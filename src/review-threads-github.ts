@@ -29,7 +29,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { classifyThread, findingIdOf, planPosts, threadBody, type Discussion, type Resolution, type ReviewFinding } from "./review-threads.js";
-import { environmentCredentialValues, redactSecrets } from "./secret-redact.js";
+import { environmentCredentialValues, redactSecrets, replacedSpans, withStrippedHeld, withoutInvisible } from "./secret-redact.js";
 
 interface GhRepo { owner: string; name: string }
 
@@ -139,7 +139,25 @@ interface Hit { from: number; to: number; rule: string }
 // literal) is hidden with it.
 const ENV_NAMED = /(?:process\.env|import\.meta\.env|os\.environ|Deno\.env)(?:\.get\(\s*["']([A-Za-z_]\w*)["']|\.([A-Za-z_]\w*)|\[\s*["']([A-Za-z_]\w*)["'])|(?<![\w$])(?:os\.getenv|System\.getenv|getenv|ENV\.fetch)\(\s*["']([A-Za-z_]\w*)["']|(?<![\w$.])ENV\[\s*["']([A-Za-z_]\w*)["']/g;
 
-const lineEnd = (text: string, at: number): number => (text.indexOf("\n", at) < 0 ? text.length : text.indexOf("\n", at));
+// The end of the line `at` sits on, from the line breaks of `text` read once (a text of many hits on one long line would
+// otherwise search to its end from each hit).
+let breaksRead: { text: string; at: number[] } | undefined;
+function lineEnd(text: string, at: number): number {
+  if (breaksRead?.text !== text) {
+    const found: number[] = [];
+    for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", i + 1)) found.push(i);
+    breaksRead = { text, at: found };
+  }
+  const breaks = breaksRead.at;
+  let low = 0;
+  let high = breaks.length;
+  while (low < high) {
+    const mid = (low + high) >> 1;
+    if (breaks[mid]! >= at) high = mid;
+    else low = mid + 1;
+  }
+  return breaks[low] ?? text.length;
+}
 
 // The name test is redact-secrets' own (environmentCredentialValues holds a value only under a credential
 // name), so the two never disagree; a name ending in _KEY, _SECRET or _TOKEN counts as well.
@@ -185,59 +203,47 @@ const GIT_SHA = /^[0-9a-f]{40}$/;
 // A vendor hit covers the whole token it sits in, so an excerpt never shows the token's other pieces.
 const TOKEN_CHAR = /[A-Za-z0-9._~+/=-]/;
 
-// Where each run redactSecrets replaced lies in `text`. The leftmost and rightmost readings must agree;
-// otherwise the replaced text is not known and the caller refuses.
-function replacedSpans(text: string, redacted: string): { from: number; to: number }[] | undefined {
-  if (redacted === text) return [];
-  const pieces = redacted.split("[REDACTED]");
-  const first = pieces[0]!;
-  const last = pieces.at(-1)!;
-  if (!text.startsWith(first) || !text.endsWith(last) || text.length - last.length <= first.length) return undefined;
-  const left: { from: number; to: number }[] = [];
-  let pos = first.length;
-  for (let i = 1; i < pieces.length; i++) {
-    const at = i === pieces.length - 1 ? text.length - last.length : text.indexOf(pieces[i]!, pos + 1);
-    if (at <= pos) return undefined;
-    left.push({ from: pos, to: at });
-    pos = at + pieces[i]!.length;
-  }
-  const right: { from: number; to: number }[] = [];
-  pos = text.length - last.length;
-  for (let i = pieces.length - 2; i >= 1; i--) {
-    const at = text.lastIndexOf(pieces[i]!, pos - 1 - pieces[i]!.length);
-    if (at < first.length + 1 || at + pieces[i]!.length >= pos) return undefined;
-    right.unshift({ from: at + pieces[i]!.length, to: pos });
-    pos = at;
-  }
-  right.unshift({ from: first.length, to: pos });
-  return JSON.stringify(left) === JSON.stringify(right) ? left : undefined;
-}
-
 // A file named with its line, `dir/name:400`, `name.ts.txt:400-420` or `name.cs:7:3`: the reference is a place, not a
 // credential-named key with a value, whatever words the file name holds. The file is recognised by shape, with no read of the
-// repository: the name sits after a `/`, or ends in a dot-extension of letters and digits that is not itself a credential name
-// (`.ts`, `.pinned`, `.ts.txt`, but not `.password`). A bare word with no slash and no extension stays a key. The colon must
-// follow the name with no space and a digit after it; the line is one number or two joined by `-` or `:`, each of at most six
-// digits, optionally closed by `)`, `.`, `]` or `}`; and a `=`, `:=` or `:` after the line number (spaces allowed) makes it a
-// name and value again, so only a bare citation is exempt. Residual, sent on purpose: a numeric value of that shape (up to two
-// numbers of six digits) on a file-shaped key is indistinguishable from a line reference.
+// repository: the name follows a `/` that itself follows a path-name character (`src/name`, not `/name`, `//name` or
+// `scheme://name`), or ends in a dot-extension of letters and digits that is not itself a credential name (`.ts`, `.pinned`,
+// `.ts.txt`, but not `.password`). A bare word with no slash and no extension stays a key. The colon must follow the name with no
+// space and a digit after it; the line is one number or two joined by `-` or `:`, each of at most six digits, optionally closed
+// by `)`, `.`, `]` or `}`; and a `=`, `:=` or `:` after the line number makes it a name and value again, whether it follows at
+// once or after spaces, commas, semicolons, closing brackets, quotes or backticks, so text joined to a citation by those is
+// refused. Residual, sent on purpose: a numeric value of that shape (up to two numbers of six digits) on a file-shaped key is
+// indistinguishable from a line reference.
 const LINE_REFERENCE = /^\d{1,6}(?:[-:]\d{1,6})?[).\]}]*$/;
 const FILE_EXTENSION = /\.([A-Za-z0-9]+)$/;
-function isFileLineReference(text: string, m: RegExpMatchArray): boolean {
+const NAME_AGAIN = /[\s,;)\]}"'`]*(?::|=)/y;
+function isFileLineReference(text: string, m: RegExpMatchArray, clean: (from: number, to: number) => boolean): boolean {
   if (m[1] !== "" || !LINE_REFERENCE.test(m[3]!)) return false;
   const [keyFrom, keyTo] = m.indices![2]!;
   if (text[keyTo] !== ":" || !/\d/.test(text[keyTo + 1] ?? "")) return false;
-  if (/^\s*(?::|=)/.test(text.slice(m.indices![3]![1]))) return false;
+  // A citation that holds an invisible character in the original is not a bare citation, so it is not exempt.
+  if (!clean(keyFrom, m.indices![3]![1])) return false;
+  NAME_AGAIN.lastIndex = m.indices![3]![1];
+  if (NAME_AGAIN.test(text)) return false;
   const ext = FILE_EXTENSION.exec(m[2]!)?.[1];
-  return text[keyFrom - 1] === "/" || (ext !== undefined && !credentialName(ext));
+  return (text[keyFrom - 1] === "/" && /[\w.-]/.test(text[keyFrom - 2] ?? "")) || (ext !== undefined && !credentialName(ext));
 }
 
-function credentialHits(text: string, secrets: readonly string[]): { hits: Hit[]; shown: { from: number; to: number }[] | undefined } {
+// GitLab #3038: a format, control, combining or default-ignorable character between a name and its operator hides the
+// assignment from the rules above and still reads as nothing on a page. Every body is read twice, as written and with those
+// characters taken out, and a hit in either refuses; the stripped reading is only ever used to refuse, never to send.
+const ALWAYS_CLEAN = (): boolean => true;
+function strippedView(text: string): { text: string; clean: (from: number, to: number) => boolean } | undefined {
+  const view = withoutInvisible(text, true);
+  if (!view) return undefined;
+  return { text: view.text, clean: (from, to) => view.kept[to - 1]! - view.kept[from]! === to - 1 - from };
+}
+
+function credentialHits(text: string, secrets: readonly string[], clean: (from: number, to: number) => boolean = ALWAYS_CLEAN): { hits: Hit[]; shown: { from: number; to: number }[] | undefined } {
   const hits: Hit[] = [];
   for (const re of [LEGACY_ASSIGNMENT, ASSIGNMENT]) {
     for (const m of text.matchAll(re)) {
       const [from, to] = m.indices![3]!;
-      if (isFileLineReference(text, m)) continue;
+      if (isFileLineReference(text, m, clean)) continue;
       if (credentialName(m[2]!)) hits.push({ from, to: Math.max(to, lineEnd(text, to)), rule: "credential-named value" });
     }
   }
@@ -301,6 +307,11 @@ function publishable(bodies: { id: string; body: string }[], secrets: readonly s
     if (count) rewritten.push(`${id}: ${count} local path${count === 1 ? "" : "s"} replaced with ${LOCAL_PATH}`);
     const { hits, shown } = credentialHits(text, secrets);
     if (hits.length) refused.push(...excerpts(text, hits, shown).map((line) => `  ${id}: ${line}`));
+    const seen = strippedView(text);
+    if (seen) {
+      const again = credentialHits(seen.text, withStrippedHeld(secrets, true), seen.clean);
+      if (again.hits.length) refused.push(...excerpts(seen.text, again.hits, again.shown).map((line) => `  ${id}: (invisible characters taken out) ${line}`));
+    }
     return text;
   });
   if (refused.length) throw new Error(`refusing to publish to GitHub; nothing was sent. Each line names a finding, the rule that fired and the text around the match with the match hidden; reword those findings and run again:\n${refused.join("\n")}`);

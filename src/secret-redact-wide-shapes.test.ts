@@ -8,21 +8,23 @@ import { postFindingsGithub, type GhApi } from "./review-threads-github.js";
 import { parseVerdict } from "./review-threads.js";
 import { redactedLines } from "./scan/source-excerpt.js";
 import { cpuMsPerPass } from "./cli/thread-cpu-test-support.js";
-import { createBoundedLineRedactor, hideQuotedValues, redactSecrets, redactSecretsTail } from "./secret-redact.js";
+import { createBoundedLineRedactor, hideQuotedValues, redactSecrets, redactSecretsKeepingNames, redactSecretsTail } from "./secret-redact.js";
 
 // GitLab #2756: credential shapes main's redactor and GitHub egress check left readable (a suffixed name, a wrapped or
 // annotated value, a setter's second argument, a positional credential, a heredoc, a value on the next line, a quoted
 // value of several words after a compound name, and the rest the issue lists). The change only ADDS hidden ranges, so
 // this tree must hide and refuse a superset of what main hides and refuses. Main's two files are pinned byte for byte
-// (checked by git blob id against main 9f33cc921) and loaded from a temporary copy; the `.pinned` extension keeps them out
+// (checked by git blob id; the redactor and the excerpt are main 632be6b1e, the egress check is main 9f33cc921, before its GitLab#3029 exemption, which the GitLab#3039 rows measure) and loaded from a temporary copy; the `.pinned` extension keeps them out
 // of typecheck, lint, knip and the duplication check. Every planted value is built from pieces, so this file holds no
 // whole credential-shaped literal.
-const MAIN_BLOBS = { "secret-redact.ts": "af883891da807a5d9c6c354631833c83a35f9e2c", "review-threads-github.ts": "bbdcbede74fec9a6e2e7f2a136db8288b4742309" } as const;
-// The source excerpt is pinned the same way (main 5fc5dc5aa, GitLab #2848): a time reference built from this tree's own
+// The egress copy below is main 9f33cc921, which loads here against the base redactor copy: a pair that never existed on main,
+// kept because the GitLab#3039 rows need an egress check from before its GitLab#3029 exemption. The folder is named for the base.
+const MAIN_BLOBS = { "secret-redact.ts": "d0119683d6433c9b33863f3b36c005973432b855", "review-threads-github.ts": "bbdcbede74fec9a6e2e7f2a136db8288b4742309" } as const;
+// The source excerpt is pinned the same way (main 632be6b1e, GitLab #2848): a time reference built from this tree's own
 // source-excerpt.ts would slow with it, so the excerpt is timed against main's bytes.
-const MAIN_EXCERPT_BLOB = "5d504b446405be6d36a9ed11c5585aebbbd1471f";
+const MAIN_EXCERPT_BLOB = "594682bf2164d5656c510c366eccd585285e321a";
 const HERE = dirname(fileURLToPath(import.meta.url));
-const FIXTURE = join(HERE, "__fixtures__", "secret-redact-main-9f33cc921");
+const FIXTURE = join(HERE, "__fixtures__", "secret-redact-main-632be6b1e");
 const gitBlobId = (bytes: Buffer): string => createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
 
 let mainRedact: typeof redactSecrets;
@@ -348,10 +350,11 @@ function generatedBodies(count: number): string[] {
 
 describe("this tree hides and refuses a superset of what main hides and refuses (seeded, 4,000 distinct bodies)", () => {
   const BODIES = generatedBodies(4_000);
-  it("generates 4,000 distinct bodies, many of which main hides something in and many of which this tree hides more in", () => {
+  it("generates 4,000 distinct bodies, many of which main hides something in", () => {
     expect(new Set(BODIES).size).toBe(4_000);
     expect(BODIES.filter((body) => mainRedact(body) !== body).length).toBeGreaterThan(800);
-    expect(BODIES.filter((body) => redactSecrets(body) !== mainRedact(body)).length).toBeGreaterThan(500);
+    // This tree changes nothing for a body with no invisible character (the redactor pinned here is the base's).
+    expect(BODIES.filter((body) => redactSecrets(body) !== mainRedact(body))).toEqual([]);
   });
   it.each([0, 1, 2, 3])("hides at head every character main hides (quarter %i)", (quarter) => {
     const shown = BODIES.slice(quarter * 1_000, (quarter + 1) * 1_000).filter((body) => !shownInside(redactSecrets(body), mainRedact(body)));
@@ -386,6 +389,260 @@ describe("this tree hides and refuses a superset of what main hides and refuses 
     expect(shownInside(`password = ${V}`, "password = [REDACTED]")).toBe(false);
     expect(shownInside("a [REDACTED] b", "a [REDACTED] b")).toBe(true);
     expect(shownInside("[REDACTED]", "a [REDACTED] b")).toBe(true);
+  });
+});
+
+// GitLab#3038: the redactor reads a credential through an invisible character between its name and operator, and prints a text
+// whose invisible characters hide nothing as it was written.
+describe("the redactor sees through invisible characters (GitLab#3038)", () => {
+  const INVISIBLES = ["\u200B", "\u00AD", "\u2060", "\u200D", "\uFEFF", "\u034F", "\u061C", "\u202E", "\u0301", "\u{E0041}"];
+  it.each(INVISIBLES.flatMap((c) => [[c, `password${c}=${V}`], [c, `password${c}: ${V}`], [c, `pass${c}word = ${V}`], [c, `api_key =${c} ${V}`]] as const))("hides the value: %j in %j", (_c, text) => {
+    const out = redactSecrets(text);
+    expect(out).not.toContain(V);
+    expect(out).toContain("[REDACTED]");
+  });
+  it("prints a text unchanged when its invisible characters hide nothing", () => {
+    const text = "the label\u200B reads caf\u00E9\u0301 and a soft\u00ADhyphen, password\u200B";
+    expect(redactSecrets(text)).toBe(text);
+  });
+  it("leaves a control character as it was, because callers join text with one (the run-audit boundary line's field join)", () => {
+    const text = `code\u0001message ${"hunter" + "xx9"}`;
+    expect(redactSecrets(text)).toBe(text);
+  });
+  // 154-R1-1, 154-S1-1: the reading with the characters taken out only ever ADDS hidden runs, on the text as written. Seeded
+  // texts with invisible characters, marks, emoji joined with ZWJ or VS16, Thai and Devanagari values and held values that
+  // hold such characters, several units to a text in both orders: head hides every character main hides, and every visible
+  // piece of head's output is the text's own, in order (no mark is removed outside a hidden run).
+  const MARKS = ["\u200B", "\u00AD", "\u2060", "\uFEFF", "\u200D", "\uFE0F", "\u0301", "\u0E31", "\u093F", "\u034F", "\u{E0041}"];
+  const HELD = ["ab\u2764\uFE0F cd", "cafe\u0301ine9", "\u0E23\u0E2B\u0E31\u0E2A\u0E1C\u0E48\u0E32\u0E19x", "\u092A\u093E\u0938\u0935\u0930\u094D\u0921", "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}x", "Zq9\u200Bw" + "X7vB"];
+  const invisibleTexts = (count: number): { text: string; held: string[] }[] => {
+    let seed = 154_001;
+    const rand = (n: number): number => {
+      seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
+      return Math.floor((seed / 4_294_967_296) * n);
+    };
+    const pick = <T,>(items: readonly T[]): T => items[rand(items.length)]!;
+    const names = ["password", "api_key", "token", "client_secret"];
+    const values = [V, "caf\u00E9ine9", "e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301", "\u0E23\u0E2B\u0E31\u0E2A\u0E1C\u0E48\u0E32\u0E19", "\u092A\u093E\u0938\u0935\u0930\u094D\u0921", "ab\u2764\uFE0F", "\u{1F468}\u200D\u{1F469}"];
+    const vendor = "ghp" + "_" + "Zq9wX7vB3nKd5M2pQrStUvWxYz0123456789";
+    const keyBlock = ["-----" + "BEGIN RSA PRIVATE KEY-----", "MIIEow" + "IBAAKC" + "AQEA", "-----" + "END RSA PRIVATE KEY-----"].join("\n");
+    const placeholderKey = ["-----" + "BEGIN RSA PRIVATE KEY-----", "REDACTED", "-----" + "END RSA PRIVATE KEY-----"].join("\n");
+    const accessIds = ["AKIA" + "ZQ9WX7VB3NKD5M2P", "AKIA" + "ZQ9WX7VB3NKD5M2Q"];
+    const unit = (held: string[]): string => {
+      const kind = rand(10);
+      // 154-R2-1: two hidden runs side by side, a key block after a value on the line before it, and markers typed into the text.
+      if (kind === 5) return `${pick(["a ", ""])}${accessIds[0]}${accessIds[1]}${pick([" ", "\n"])}${pick(names)}${pick(MARKS)}=${V}`;
+      if (kind === 6) return `${pick(names)}${pick(MARKS)}=${V}${pick(["\n", " "])}${keyBlock}`;
+      if (kind === 7) return `[REDACTED][REDACTED] ${pick(names)}${pick(MARKS)}: ${V}`;
+      // 154-S3-1: a sample key whose body is the placeholder word, with code around it.
+      if (kind === 9) return `function a() {}${pick(MARKS)}\nconst k = \`${placeholderKey}\`;\nfunction b() {}`;
+      if (kind === 8) return `${keyBlock}\n${pick(names)}${pick(MARKS)}=${V}`;
+      if (kind === 0) return `${pick(names)}${rand(2) ? pick(MARKS) : ""}${pick(["=", ": ", " = "])}${rand(2) ? pick(MARKS) : ""}${pick(values)}`;
+      if (kind === 1) { const h = pick(HELD); held.push(h); return `see ${h} here`; }
+      if (kind === 2) return `${pick(["a", "x1", "_"])}${pick(MARKS)}${vendor}`;
+      if (kind === 3) return `${pick(["\u0E23\u0E2B\u0E31\u0E2A", "\u092A\u093E\u0938", "caf\u00E9", "ok"])} ${pick(MARKS)}end`;
+      return `${pick(names)}${pick(MARKS)}=${V} and ${pick(names)}=${V}`;
+    };
+    return Array.from({ length: count }, () => {
+      const held: string[] = [];
+      const units = Array.from({ length: 1 + rand(3) }, () => unit(held));
+      const joiner = pick([" ", "\n", "; "]);
+      return { text: (rand(2) ? units : [...units].reverse()).join(joiner), held };
+    });
+  };
+  it.each([0, 1])("hides at head every character main hides, and shows only the text's own characters, over invisible characters and marks (half %i)", (half) => {
+    const all = invisibleTexts(1_000);
+    const slice = all.slice(half * 500, (half + 1) * 500);
+    expect(all.filter((t) => redactSecrets(t.text, t.held) !== mainRedact(t.text, t.held)).length).toBeGreaterThan(150);
+    // (A text main hid whole, as one marker, only because a placeholder-bodied key made its held-value line-up fail, is not compared:
+    // head prints the code around that key, which is what 154-S3-1 asks for.)
+    const lost = slice.filter((t) => mainRedact(t.text, t.held) !== "[REDACTED]" && !shownInside(redactSecrets(t.text, t.held), mainRedact(t.text, t.held)));
+    expect(lost.slice(0, 3).map((t) => "lost " + JSON.stringify(t))).toEqual([]);
+    const rewritten = slice.filter((t) => !shownInside(redactSecrets(t.text, t.held), t.text));
+    expect(rewritten.slice(0, 3).map((t) => "rewritten " + JSON.stringify(t))).toEqual([]);
+    // Reading what was already read again hides nothing more: every visible piece of the first output is still visible in the
+    // second (main's own rules rewrite a `;` after a marker, so only the hiding is compared).
+    const again = slice.filter((t) => { const out = redactSecrets(t.text, t.held); return !shownInside(out.replaceAll(";", ""), redactSecrets(out, t.held).replaceAll(";", "")); });
+    expect(again.slice(0, 3).map((t) => "again " + JSON.stringify(t))).toEqual([]);
+    // A text of these shapes is never withheld whole: the line-up places every one of them.
+    const withheld = slice.filter((t) => { const out = redactSecrets(t.text, t.held); return out.startsWith("[REDACTED: text withheld") || (out === "[REDACTED]" && mainRedact(t.text, t.held) !== "[REDACTED]"); });
+    expect(withheld.slice(0, 3).map((t) => "withheld " + JSON.stringify(t))).toEqual([]);
+    const printed = slice.filter((t) => redactSecrets(t.text, t.held).includes(V));
+    expect(printed.slice(0, 3).map((t) => "printed " + JSON.stringify(t))).toEqual([]);
+  });
+  // 154-R2-1: where the second reading's hidden runs have more than one possible place, every place they could be is hidden.
+  const KEY = ["-----" + "BEGIN RSA PRIVATE KEY-----", "MIIEow" + "IBAAKC" + "AQEA", "-----" + "END RSA PRIVATE KEY-----"].join("\n");
+  const IDS = "AKIA" + "ZQ9WX7VB3NKD5M2P" + "AKIA" + "ZQ9WX7VB3NKD5M2Q";
+  const HIDDEN_BEHIND_MARK = `password\u200B=${V}`;
+  const SHAPES: [string, string][] = [
+    ["two hidden runs side by side before it", `${IDS} ${HIDDEN_BEHIND_MARK}`],
+    ["two hidden runs side by side after it", `${HIDDEN_BEHIND_MARK} ${IDS}`],
+    ["a private key block on the next line", `${HIDDEN_BEHIND_MARK}\n${KEY}`],
+    ["a private key block after a space", `${HIDDEN_BEHIND_MARK} ${KEY}`],
+    ["a private key block before it", `${KEY}\n${HIDDEN_BEHIND_MARK}`],
+    ["markers typed into the text", `[REDACTED][REDACTED] ${HIDDEN_BEHIND_MARK}`],
+    ["markers typed after it", `${HIDDEN_BEHIND_MARK} [REDACTED][REDACTED] more`],
+  ];
+  it.each(SHAPES)("hides the value behind an invisible character with %s, in redactSecrets and the keeping-names path", (_name, text) => {
+    expect(redactSecrets(text)).not.toContain(V);
+    expect(redactSecretsKeepingNames(text, [], () => false)).not.toContain(V);
+    expect(shownInside(redactSecrets(text), mainRedact(text))).toBe(true);
+  });
+  it.each(SHAPES)("hides the value behind an invisible character with %s, in a tail over the window", (_name, text) => {
+    const tail = `${"caf\u00E9 ok\n".repeat(200_000)}${text}\nlast line`;
+    expect(tail.length).toBeGreaterThan(1_048_576);
+    const out = redactSecretsTail(tail, 12);
+    expect(out).not.toContain(V);
+    expect(out).toContain("last line");
+  });
+  // 154-S3-1: a sample key whose body is the placeholder word, and an invisible character anywhere in the text, printed one bare
+  // marker for the whole text; the surrounding code prints as main prints it, in the redactor, the keeping-names path and a
+  // tail over the window, with and without a held value.
+  const PLACEHOLDER_KEY = ["-----" + "BEGIN RSA PRIVATE KEY-----", "REDACTED", "-----" + "END RSA PRIVATE KEY-----"].join("\n");
+  const CODE = `function a() {}\nconst x = '\u2764\uFE0F';\nconst k = \`${PLACEHOLDER_KEY}\`;\nfunction b() {}\n`;
+  it.each([[[]], [["Zq9wX7vB3nKd5M"]]] as [string[]][])("prints the code around a placeholder-bodied key when the text holds an invisible character (held %j)", (held) => {
+    for (const out of [redactSecrets(CODE, held), redactSecretsKeepingNames(CODE, held, () => false), redactSecretsTail(`${"ok\n".repeat(400_000)}${CODE}`, 8, held)]) {
+      expect(out).toContain("function a() {}");
+      expect(out).toContain("function b() {}");
+      expect(out).not.toContain("BEGIN RSA");
+      expect(out).not.toContain("[[REDACTED]]");
+    }
+  });
+  // Input whose hidden runs have no placement at all is withheld whole and says so, not one bare marker (GitLab #2241's rule).
+  const UNPLACEABLE = `ok \u200Bauthorization: Bearer = abcdefghijklmnop${"AKIA" + "ZQ9WX7VB3NKD5M2P"}authorization: Bearer = abcdefghijklmnop[ tail`;
+  it("withholds, with a notice, a text whose hidden runs have no placement", () => {
+    expect(redactSecrets(UNPLACEABLE)).toMatch(/^\[REDACTED: text withheld because .* could not be placed/);
+    expect(redactSecretsTail(`${"ok\n".repeat(400_000)}${UNPLACEABLE}\nlast`, 4)).toMatch(/^\[REDACTED: output tail withheld because .* could not be placed/);
+    expect(redactSecrets(UNPLACEABLE.replace("\u200B", ""))).toContain("ok ");
+  });
+  it.each([
+    ["Thai", `password\u200B=\u0E23\u0E2B\u0E31\u0E2A\u0E1C\u0E48\u0E32\u0E19\u0E01\u0E32\u0E23\u0E48`, /[\u0E48\u0E31]/],
+    ["Devanagari", `api_key\u200B: \u092A\u093E\u0938\u0935\u0930\u094D\u0921\u0915\u0930\u0928\u093F`, /[\u093F\u094D]/],
+  ])("hides the trailing marks of a %s value with it", (_name, text, marks) => {
+    const out = redactSecrets(`${text} end`);
+    expect(out).not.toMatch(marks);
+    expect(out).toContain("[REDACTED]");
+    expect(out.endsWith(" end")).toBe(true);
+  });
+  it("hides a held value that holds a variation selector, a joiner or a mark, as main does", () => {
+    for (const held of HELD) {
+      const text = `the log says ${held} and more`;
+      expect(redactSecrets(text, [held])).toBe(mainRedact(text, [held]));
+      expect(redactSecrets(text, [held])).not.toContain(held);
+    }
+  });
+  it("prints a vendor key after a letter and an invisible character hidden, and the letter and its mark as written", () => {
+    const text = "x\u200B" + "ghp" + "_" + "Zq9wX7vB3nKd5M2pQrStUvWxYz0123456789" + " and \u0E23\u0E2B\u0E31\u0E2A";
+    const out = redactSecrets(text);
+    expect(out).toContain("\u0E23\u0E2B\u0E31\u0E2A");
+    expect(out).not.toContain("Zq9wX7vB3nKd5M2p");
+    expect(out).toContain("x\u200B");
+  });
+  it("hides a value behind an invisible character on the last line of a tail over the window, and keeps the marks of the other lines", () => {
+    const filler = "caf\u00E9 \u0E23\u0E2B\u0E31\u0E2A ok\n".repeat(90_000);
+    const tail = `${filler}password\u200B=${V}\nfinal \u0301line`;
+    expect(tail.length).toBeGreaterThan(1_048_576);
+    const out = redactSecretsTail(tail, 2);
+    expect(out).not.toContain(V);
+    expect(out).toContain("final \u0301line");
+    const small = redactSecretsTail(`ok\npassword\u200B=${V}`, 2);
+    expect(small).not.toContain(V);
+  });
+  it("hides every value when several units share one text, in both orders", () => {
+    const units = [`password\u200B=${V}`, `token: ${V}`, `api\u2060_key = ${V}`, `note\u200B plain`];
+    for (const order of [units, [...units].reverse()]) {
+      const out = redactSecrets(order.join("\n"));
+      expect(out).not.toContain(V);
+      expect(out).toContain("note");
+    }
+  });
+});
+
+// GitLab#3039: the generated bodies above hold no file-named key, so they do not reach the file-and-line exemption (GitLab#3029)
+// or a widening of it. Here every unit is a file-named key: a bare citation (a credential word in a file name, with or without
+// an extension, under a directory, a colon and a line) or a shape that is not one (a bare name, an equals sign, `:=` or `:` and a
+// word after the line, a credential word as the extension, a leading slash). Main refuses all of them; this tree may send exactly
+// the bare citations. A body takes up to four units on one line or several, in both orders. The oracle is built from the units,
+// not from the code: the body with its bare citations replaced by prose must be refused here whenever main refuses it, and
+// every body main refuses and this tree sends must be refused by main only for its bare citations.
+function fileNamedBodies(count: number): { body: string; neutral: string }[] {
+  let seed = 3_039;
+  const rand = (n: number): number => {
+    seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
+    return Math.floor((seed / 4_294_967_296) * n);
+  };
+  const pick = <T,>(items: readonly T[]): T => items[rand(items.length)]!;
+  const words = ["auth", "token", "secret", "password", "api-key", "auth-attack", "token-probe", "secret-loader", "PasswordStore", "client_secret"];
+  const dirs = ["", "src/", "src/pentest/", "ios/Auth/", "Services/", "__fixtures__/positive/lib/", "a/b/c/"];
+  const extensions = [".ts", ".py", ".cs", ".swift", ".ts.txt", ".pinned", ".md", ".mjs"];
+  const lines = ["1", "12", "400", "300-310", "7:3", "999999", "12:4"];
+  const closers = ["", "", ")", ".", "]"];
+  const value = "hunter" + "xx9";
+  // A bare citation: with an extension, or extensionless under a directory.
+  const bare = (): string => {
+    const word = pick(words);
+    const withExtension = rand(3) > 0;
+    const dir = withExtension ? pick(dirs) : pick(dirs.filter((d) => d !== ""));
+    return `${dir}${word}${withExtension ? pick(extensions) : ""}:${pick(lines)}${pick(closers)}`;
+  };
+  // Not a bare citation, and refused by main.
+  const other = (): string => {
+    const word = pick(words);
+    const ref = `${pick(dirs)}${word}${pick(extensions)}:${pick(lines)}`;
+    return pick([
+      () => `${word}:${pick(lines)}`,
+      () => `${ref} = ${value}`,
+      () => `${ref}=${value}`,
+      () => `${ref} := ${value}`,
+      () => `${ref}: ${value}`,
+      () => `${ref} : ${value}`,
+      () => `${word}.password:${pick(lines)}`,
+      () => `/${word}:${pick(lines)}`,
+      () => `//${word}:${pick(lines)}`,
+      () => `${ref}] = ${value}`,
+      () => `${ref}, = ${value}`,
+      () => `${word}.ts: ${pick(lines)}`,
+      () => `${word}${pick(extensions)}=${pick(lines)}`,
+      () => `${word}${pick(extensions)}:${value}`,
+      () => `${pick(dirs)}${word}${pick(extensions)}:1234567`,
+    ])();
+  };
+  const out: { body: string; neutral: string }[] = [];
+  const seen = new Set<string>();
+  while (out.length < count) {
+    const units = Array.from({ length: 1 + rand(4) }, () => (rand(2) === 0 ? { text: bare(), bare: true } : { text: other(), bare: false }));
+    const joiner = pick([" ", "\n", "; ", ", ", " and ", "\n\n"]);
+    for (const order of units.length > 1 ? [units, [...units].reverse()] : [units]) {
+      const body = `see ${order.map((u) => u.text).join(joiner)} end`;
+      if (seen.has(body)) continue;
+      seen.add(body);
+      out.push({ body, neutral: `see ${order.map((u) => (u.bare ? "the call site" : u.text)).join(joiner)} end` });
+    }
+  }
+  return out.slice(0, count);
+}
+
+describe("the egress check sends, of what main refuses, only bare file-and-line citations (GitLab#3039)", () => {
+  const BODIES = fileNamedBodies(2_000);
+  it("generates 2,000 distinct bodies, most of which main refuses and several of which hold only citations", () => {
+    expect(new Set(BODIES.map((b) => b.body)).size).toBe(2_000);
+    expect(BODIES.filter((b) => refuses(mainPost, b.body)).length).toBeGreaterThan(1_500);
+    expect(BODIES.filter((b) => b.body === b.neutral).length).toBeLessThan(500);
+    expect(BODIES.filter((b) => b.body !== b.neutral && !refuses(mainPost, b.neutral)).length).toBeGreaterThan(100);
+  });
+  it.each([0, 1])("sends nothing main refuses except bare citations, and refuses everything else main refuses (half %i)", (half) => {
+    const slice = BODIES.slice(half * 1_000, (half + 1) * 1_000);
+    // Sent here, refused by main, though main still refuses the body once its bare citations are put in prose: a widening.
+    const widened = slice.filter((b) => refuses(mainPost, b.body) && !refuses(postFindingsGithub, b.body) && refuses(mainPost, b.neutral));
+    expect(widened.slice(0, 5).map((b) => b.body)).toEqual([]);
+    // A body main refuses for something other than a bare citation is refused here too.
+    const sent = slice.filter((b) => refuses(mainPost, b.neutral) && !refuses(postFindingsGithub, b.body));
+    expect(sent.slice(0, 5).map((b) => b.body)).toEqual([]);
+  });
+  it("sends some body main refuses (the exemption is exercised), and only a body of bare citations", () => {
+    const exempt = BODIES.filter((b) => refuses(mainPost, b.body) && !refuses(postFindingsGithub, b.body));
+    expect(exempt.length).toBeGreaterThan(100);
+    for (const b of exempt) expect(refuses(mainPost, b.neutral), b.body).toBe(false);
   });
 });
 
@@ -523,6 +780,21 @@ describe("the shapes are read in time linear in the text (GitLab #2756)", () => 
   // The counter does not see the steps inside one expression, so each new expression either starts only at the start of a
   // run (a lookbehind on name characters, a literal `<<`, `(` or `-`) or is sticky, and holds no unbounded repeat that is
   // then followed by something it must match after the end of a line.
+  // GitLab#3038 (and the review's P3: the egress check had no linear-time test of its own): the work the egress check and the
+  // redactor do per character stays flat on text full of invisible characters, citations and credential names.
+  it.each([
+    ["names with an invisible character before the operator", (n: number) => fill("password\u200B= x ", n)],
+    ["an invisible character before every character", (n: number) => fill("\u00ADa", n)],
+    ["invisible characters in a name", (n: number) => "pass" + fill("\u2060", n) + "word = x"],
+    ["credential assignments on one long line", (n: number) => fill("password= x ", n)],
+    ["file citations", (n: number) => fill("src/auth-attack.ts:400 ", n)],
+    ["file citations with an invisible character", (n: number) => fill("src/auth-attack.ts:4\u200B00 ", n)],
+    ["citations followed by closers", (n: number) => fill("auth.ts:12] , ", n)],
+    ["a long run of closers after a line", (n: number) => "auth.ts:12" + fill(") ", n) + "x"],
+  ])("does work in proportion to the text, in the egress check and the redactor: %s", (_name, make) => {
+    expect(growth(make, (text) => void refuses(postFindingsGithub, text))).toBeLessThan(1.5);
+    expect(growth(make, (text) => void redactSecrets(text))).toBeLessThan(1.5);
+  });
   it("anchors every new expression", () => {
     const source = readFileSync(new URL("./secret-redact.ts", import.meta.url), "utf8");
     const names = ["WIDE_HEAD", "WRAPPER", "TYPE_RUN", "HEREDOC_HEAD", "KEYED_SETTER_HEAD", "POSITIONAL_CALL_HEAD", "WIDE_LONG_FLAG_HEAD", "WIDE_SHORT_FLAG_HEAD"];
