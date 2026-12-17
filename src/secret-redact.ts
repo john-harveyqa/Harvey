@@ -1016,7 +1016,7 @@ const INVISIBLE_OR_CONTROL = /(?![\t\n\v\f\r])[\p{Cc}\p{Cf}\p{M}\p{Default_Ignor
 
 // `text` with those characters taken out, and for each character of that text its offset in `text`; undefined when there is
 // none to take out. Offsets are UTF-16 units, so a range of the stripped text maps to one of `text` through `kept`.
-export interface InvisibleFree { text: string; kept: Int32Array }
+export interface InvisibleFree { text: string; kept: Int32Array; length: number }
 export function withoutInvisible(text: string, controls = false): InvisibleFree | undefined {
   const re = controls ? INVISIBLE_OR_CONTROL : INVISIBLE;
   if (!re.test(text)) return undefined;
@@ -1031,7 +1031,7 @@ export function withoutInvisible(text: string, controls = false): InvisibleFree 
     }
     at += ch.length;
   }
-  return { text: pieces.join(""), kept: kept.subarray(0, n) };
+  return { text: pieces.join(""), kept: kept.subarray(0, n), length: text.length };
 }
 
 // Each held value as written and with its own invisible characters taken out, so a held value that holds one still matches in
@@ -1071,24 +1071,38 @@ export function replacedSpans(text: string, redacted: string): { from: number; t
   return JSON.stringify(left) === JSON.stringify(right) ? left : undefined;
 }
 
-// The ranges of `text` that `redacted` (a redaction of `view.text`) hides, as ranges of `text`; undefined when they are not
-// known. A range covers the invisible characters that sit inside it.
-function rangesOfStripped(view: InvisibleFree, redacted: string): [number, number][] | undefined {
-  const spans = replacedSpans(view.text, redacted);
-  return spans?.map(({ from, to }): [number, number] => [view.kept[from]!, view.kept[to - 1]! + 1]);
+// The ranges of `text` that `redacted` (a redaction of `view.text`) may hide, as ranges of `text`. Where a hidden run could lie
+// in more than one place (two markers side by side, a separator that also occurs inside a hidden block), every character that
+// any placement could cover is a range; where the shown pieces have no placement at all, the whole text is. A range runs to
+// the next character the stripped text keeps, so the invisible characters and marks after a hidden value go with it.
+function rangesOfStripped(view: InvisibleFree, redacted: string): [number, number][] {
+  const span = piecesIn(view.text, redacted);
+  if (!span) return [[0, view.length]];
+  const shown = new Uint8Array(view.text.length);
+  span.pieces.forEach((piece, i) => {
+    if (span.right[i]! < span.left[i]! + piece.length) shown.fill(1, span.right[i]!, span.left[i]! + piece.length);
+  });
+  const ranges: [number, number][] = [];
+  for (let at = 0; at < shown.length;) {
+    if (shown[at]) { at++; continue; }
+    let end = at;
+    while (end < shown.length && !shown[end]) end++;
+    ranges.push([view.kept[at]!, end < shown.length ? view.kept[end]! : view.length]);
+    at = end;
+  }
+  return ranges;
 }
 
 // GitLab #3038: the text is read as written, and again with those characters taken out; what the second reading hides is
 // hidden on top of the first, on the text as written. The output is always the text as written with runs hidden, never the
 // stripped text, so a value main hid is hidden here, a visible mark is never removed, and a text whose second reading adds
-// nothing prints as main prints it. When the second reading's hidden runs do not line up with the text, the first reading
-// is the output.
+// nothing prints as main prints it. Where the second reading's hidden runs have more than one possible place, every place they
+// could be is hidden, and where they have none the whole text is (rangesOfStripped).
 export function redactSecrets(text: string, configuredSecrets: readonly string[] = []): string {
   const direct = redactAsWritten(text, configuredSecrets);
   const view = withoutInvisible(text);
   if (!view) return direct;
-  const seen = rangesOfStripped(view, redactAsWritten(view.text, withStrippedHeld(configuredSecrets)));
-  return seen ? withExtraHidden(direct, text, seen) : direct;
+  return withExtraHidden(direct, text, rangesOfStripped(view, redactAsWritten(view.text, withStrippedHeld(configuredSecrets))));
 }
 
 function redactAsWritten(text: string, configuredSecrets: readonly string[]): string {
@@ -2645,8 +2659,8 @@ export function redactSecretsTail(text: string, lines: number, configuredSecrets
   const shown = withExtraHidden(redactCarrying(window, configuredSecrets, carried), window, opened.map(([from, to]) => [Math.max(from, replay.length), to]));
   // GitLab #3038: the window read again with invisible characters taken out, what that hides hidden on the window as written.
   const view = withoutInvisible(window);
-  const stripped = view && rangesOfStripped(view, withExtraHidden(redactCarrying(view.text, withStrippedHeld(configuredSecrets), carried), view.text, wideRangesOn(view.text)));
-  return lastLines(withExtraHidden(shown, window, [...wideRangesOn(window), ...(stripped ?? [])].map(([from, to]): [number, number] => [Math.max(from, replay.length), to]), true));
+  const stripped = view ? rangesOfStripped(view, withExtraHidden(redactCarrying(view.text, withStrippedHeld(configuredSecrets), carried), view.text, wideRangesOn(view.text))) : [];
+  return lastLines(withExtraHidden(shown, window, [...wideRangesOn(window), ...stripped].map(([from, to]): [number, number] => [Math.max(from, replay.length), to]), true));
 }
 
 // The distinct after-pass values of `prefix`; "cover" once their length passes COVER_BUDGET (the cover would hide the

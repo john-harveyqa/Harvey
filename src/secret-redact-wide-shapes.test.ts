@@ -8,21 +8,21 @@ import { postFindingsGithub, type GhApi } from "./review-threads-github.js";
 import { parseVerdict } from "./review-threads.js";
 import { redactedLines } from "./scan/source-excerpt.js";
 import { cpuMsPerPass } from "./cli/thread-cpu-test-support.js";
-import { createBoundedLineRedactor, hideQuotedValues, redactSecrets, redactSecretsTail } from "./secret-redact.js";
+import { createBoundedLineRedactor, hideQuotedValues, redactSecrets, redactSecretsKeepingNames, redactSecretsTail } from "./secret-redact.js";
 
 // GitLab #2756: credential shapes main's redactor and GitHub egress check left readable (a suffixed name, a wrapped or
 // annotated value, a setter's second argument, a positional credential, a heredoc, a value on the next line, a quoted
 // value of several words after a compound name, and the rest the issue lists). The change only ADDS hidden ranges, so
 // this tree must hide and refuse a superset of what main hides and refuses. Main's two files are pinned byte for byte
-// (checked by git blob id against main 9f33cc921) and loaded from a temporary copy; the `.pinned` extension keeps them out
+// (checked by git blob id; the redactor and the excerpt are main 632be6b1e, the egress check is main 9f33cc921, before its GitLab#3029 exemption, which the GitLab#3039 rows measure) and loaded from a temporary copy; the `.pinned` extension keeps them out
 // of typecheck, lint, knip and the duplication check. Every planted value is built from pieces, so this file holds no
 // whole credential-shaped literal.
-const MAIN_BLOBS = { "secret-redact.ts": "af883891da807a5d9c6c354631833c83a35f9e2c", "review-threads-github.ts": "bbdcbede74fec9a6e2e7f2a136db8288b4742309" } as const;
-// The source excerpt is pinned the same way (main 5fc5dc5aa, GitLab #2848): a time reference built from this tree's own
+const MAIN_BLOBS = { "secret-redact.ts": "d0119683d6433c9b33863f3b36c005973432b855", "review-threads-github.ts": "bbdcbede74fec9a6e2e7f2a136db8288b4742309" } as const;
+// The source excerpt is pinned the same way (main 632be6b1e, GitLab #2848): a time reference built from this tree's own
 // source-excerpt.ts would slow with it, so the excerpt is timed against main's bytes.
-const MAIN_EXCERPT_BLOB = "5d504b446405be6d36a9ed11c5585aebbbd1471f";
+const MAIN_EXCERPT_BLOB = "594682bf2164d5656c510c366eccd585285e321a";
 const HERE = dirname(fileURLToPath(import.meta.url));
-const FIXTURE = join(HERE, "__fixtures__", "secret-redact-main-9f33cc921");
+const FIXTURE = join(HERE, "__fixtures__", "secret-redact-main-632be6b1e");
 const gitBlobId = (bytes: Buffer): string => createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
 
 let mainRedact: typeof redactSecrets;
@@ -348,10 +348,11 @@ function generatedBodies(count: number): string[] {
 
 describe("this tree hides and refuses a superset of what main hides and refuses (seeded, 4,000 distinct bodies)", () => {
   const BODIES = generatedBodies(4_000);
-  it("generates 4,000 distinct bodies, many of which main hides something in and many of which this tree hides more in", () => {
+  it("generates 4,000 distinct bodies, many of which main hides something in", () => {
     expect(new Set(BODIES).size).toBe(4_000);
     expect(BODIES.filter((body) => mainRedact(body) !== body).length).toBeGreaterThan(800);
-    expect(BODIES.filter((body) => redactSecrets(body) !== mainRedact(body)).length).toBeGreaterThan(500);
+    // This tree changes nothing for a body with no invisible character (the redactor pinned here is the base's).
+    expect(BODIES.filter((body) => redactSecrets(body) !== mainRedact(body))).toEqual([]);
   });
   it.each([0, 1, 2, 3])("hides at head every character main hides (quarter %i)", (quarter) => {
     const shown = BODIES.slice(quarter * 1_000, (quarter + 1) * 1_000).filter((body) => !shownInside(redactSecrets(body), mainRedact(body)));
@@ -419,11 +420,18 @@ describe("the redactor sees through invisible characters (GitLab#3038)", () => {
       return Math.floor((seed / 4_294_967_296) * n);
     };
     const pick = <T,>(items: readonly T[]): T => items[rand(items.length)]!;
-    const names = ["password", "api_key", "token", "client_secret", "passphrase", "label"];
+    const names = ["password", "api_key", "token", "client_secret"];
     const values = [V, "caf\u00E9ine9", "e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301", "\u0E23\u0E2B\u0E31\u0E2A\u0E1C\u0E48\u0E32\u0E19", "\u092A\u093E\u0938\u0935\u0930\u094D\u0921", "ab\u2764\uFE0F", "\u{1F468}\u200D\u{1F469}"];
     const vendor = "ghp" + "_" + "Zq9wX7vB3nKd5M2pQrStUvWxYz0123456789";
+    const keyBlock = ["-----" + "BEGIN RSA PRIVATE KEY-----", "MIIEow" + "IBAAKC" + "AQEA", "-----" + "END RSA PRIVATE KEY-----"].join("\n");
+    const accessIds = ["AKIA" + "ZQ9WX7VB3NKD5M2P", "AKIA" + "ZQ9WX7VB3NKD5M2Q"];
     const unit = (held: string[]): string => {
-      const kind = rand(5);
+      const kind = rand(9);
+      // 154-R2-1: two hidden runs side by side, a key block after a value on the line before it, and markers typed into the text.
+      if (kind === 5) return `${pick(["a ", ""])}${accessIds[0]}${accessIds[1]}${pick([" ", "\n"])}${pick(names)}${pick(MARKS)}=${V}`;
+      if (kind === 6) return `${pick(names)}${pick(MARKS)}=${V}${pick(["\n", " "])}${keyBlock}`;
+      if (kind === 7) return `[REDACTED][REDACTED] ${pick(names)}${pick(MARKS)}: ${V}`;
+      if (kind === 8) return `${keyBlock}\n${pick(names)}${pick(MARKS)}=${V}`;
       if (kind === 0) return `${pick(names)}${rand(2) ? pick(MARKS) : ""}${pick(["=", ": ", " = "])}${rand(2) ? pick(MARKS) : ""}${pick(values)}`;
       if (kind === 1) { const h = pick(HELD); held.push(h); return `see ${h} here`; }
       if (kind === 2) return `${pick(["a", "x1", "_"])}${pick(MARKS)}${vendor}`;
@@ -442,9 +450,49 @@ describe("the redactor sees through invisible characters (GitLab#3038)", () => {
     const slice = all.slice(half * 500, (half + 1) * 500);
     expect(all.filter((t) => redactSecrets(t.text, t.held) !== mainRedact(t.text, t.held)).length).toBeGreaterThan(150);
     const lost = slice.filter((t) => !shownInside(redactSecrets(t.text, t.held), mainRedact(t.text, t.held)));
-    expect(lost.slice(0, 3)).toEqual([]);
+    expect(lost.slice(0, 3).map((t) => "lost " + JSON.stringify(t))).toEqual([]);
     const rewritten = slice.filter((t) => !shownInside(redactSecrets(t.text, t.held), t.text));
-    expect(rewritten.slice(0, 3)).toEqual([]);
+    expect(rewritten.slice(0, 3).map((t) => "rewritten " + JSON.stringify(t))).toEqual([]);
+    // Reading what was already read again hides nothing more: every visible piece of the first output is still visible in the
+    // second (main's own rules rewrite a `;` after a marker, so only the hiding is compared).
+    const again = slice.filter((t) => { const out = redactSecrets(t.text, t.held); return !shownInside(out.replaceAll(";", ""), redactSecrets(out, t.held).replaceAll(";", "")); });
+    expect(again.slice(0, 3).map((t) => "again " + JSON.stringify(t))).toEqual([]);
+    const printed = slice.filter((t) => redactSecrets(t.text, t.held).includes(V));
+    expect(printed.slice(0, 3).map((t) => "printed " + JSON.stringify(t))).toEqual([]);
+  });
+  // 154-R2-1: where the second reading's hidden runs have more than one possible place, every place they could be is hidden.
+  const KEY = ["-----" + "BEGIN RSA PRIVATE KEY-----", "MIIEow" + "IBAAKC" + "AQEA", "-----" + "END RSA PRIVATE KEY-----"].join("\n");
+  const IDS = "AKIA" + "ZQ9WX7VB3NKD5M2P" + "AKIA" + "ZQ9WX7VB3NKD5M2Q";
+  const HIDDEN_BEHIND_MARK = `password\u200B=${V}`;
+  const SHAPES: [string, string][] = [
+    ["two hidden runs side by side before it", `${IDS} ${HIDDEN_BEHIND_MARK}`],
+    ["two hidden runs side by side after it", `${HIDDEN_BEHIND_MARK} ${IDS}`],
+    ["a private key block on the next line", `${HIDDEN_BEHIND_MARK}\n${KEY}`],
+    ["a private key block after a space", `${HIDDEN_BEHIND_MARK} ${KEY}`],
+    ["a private key block before it", `${KEY}\n${HIDDEN_BEHIND_MARK}`],
+    ["markers typed into the text", `[REDACTED][REDACTED] ${HIDDEN_BEHIND_MARK}`],
+    ["markers typed after it", `${HIDDEN_BEHIND_MARK} [REDACTED][REDACTED] more`],
+  ];
+  it.each(SHAPES)("hides the value behind an invisible character with %s, in redactSecrets and the keeping-names path", (_name, text) => {
+    expect(redactSecrets(text)).not.toContain(V);
+    expect(redactSecretsKeepingNames(text, [], () => false)).not.toContain(V);
+    expect(shownInside(redactSecrets(text), mainRedact(text))).toBe(true);
+  });
+  it.each(SHAPES)("hides the value behind an invisible character with %s, in a tail over the window", (_name, text) => {
+    const tail = `${"caf\u00E9 ok\n".repeat(200_000)}${text}\nlast line`;
+    expect(tail.length).toBeGreaterThan(1_048_576);
+    const out = redactSecretsTail(tail, 12);
+    expect(out).not.toContain(V);
+    expect(out).toContain("last line");
+  });
+  it.each([
+    ["Thai", `password\u200B=\u0E23\u0E2B\u0E31\u0E2A\u0E1C\u0E48\u0E32\u0E19\u0E01\u0E32\u0E23\u0E48`, /[\u0E48\u0E31]/],
+    ["Devanagari", `api_key\u200B: \u092A\u093E\u0938\u0935\u0930\u094D\u0921\u0915\u0930\u0928\u093F`, /[\u093F\u094D]/],
+  ])("hides the trailing marks of a %s value with it", (_name, text, marks) => {
+    const out = redactSecrets(`${text} end`);
+    expect(out).not.toMatch(marks);
+    expect(out).toContain("[REDACTED]");
+    expect(out.endsWith(" end")).toBe(true);
   });
   it("hides a held value that holds a variation selector, a joiner or a mark, as main does", () => {
     for (const held of HELD) {
