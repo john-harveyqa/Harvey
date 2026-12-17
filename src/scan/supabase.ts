@@ -627,7 +627,7 @@ function bucketPolicyCounts(rows: { bucket_id: string; count: number }[]): Recor
   return Object.fromEntries(rows.map((r) => [r.bucket_id, Number(r.count)]));
 }
 
-async function scanHosted(ref: string, token: string, fetchImpl: typeof fetch, migrations: MigrationFile[], driftReason?: string, driftSchemas: string[] = ["public"], limits: ProbeLimits = MANAGEMENT_API_LIMITS, noMigrationFiles = false): Promise<Finding[]> {
+async function scanHosted(ref: string, token: string, fetchImpl: typeof fetch, migrations: MigrationFile[], driftReason?: string, driftSchemas: string[] = ["public"], limits: ProbeLimits = MANAGEMENT_API_LIMITS): Promise<Finding[]> {
   const findings: Finding[] = [];
 
   // #671 — read the auth config first so its enabled-methods signal (external_email_enabled /
@@ -684,8 +684,8 @@ async function scanHosted(ref: string, token: string, fetchImpl: typeof fetch, m
   // no point spending two round trips on a client's project to feed a comparison with no expectation.
   // checkMigrationDrift is still called either way: it owns the SB-DRIFT-00 row in both cases.
   const drift = migrations.length > 0 ? await queryDriftCatalog((sql) => managementApiQuery(ref, sql, token, fetchImpl, limits), driftSchemas) : undefined;
-  findings.push(...checkMigrationDrift(drift?.tables ?? [], drift?.policies ?? [], migrations, driftReason, drift?.scope, noMigrationFiles));
-  findings.push(...checkColumnDrift(drift?.columns ?? [], drift?.tables ?? [], migrations, driftReason, drift?.columnScope, noMigrationFiles));
+  findings.push(...checkMigrationDrift(drift?.tables ?? [], drift?.policies ?? [], migrations, driftReason, drift?.scope));
+  findings.push(...checkColumnDrift(drift?.columns ?? [], drift?.tables ?? [], migrations, driftReason, drift?.columnScope));
 
   return findings;
 }
@@ -727,8 +727,6 @@ function localScopeFinding(restProbe?: { schemas: string[] } | { unavailable: st
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — Supabase checks local mode could not run",
-      // A REST probe the scan was given and that did not answer left checks it tried unrun; checks local mode has no credential for are scope this run left out (GitLab#3042).
-      coverageClass: unavailableWhy !== undefined ? "core-not-run" : "optional-scope",
       location: "(supabase project config)",
       status: "Open",
       evidence: probed
@@ -996,7 +994,6 @@ async function scanLocal(
   fetchImpl: typeof fetch = fetch,
   driftSchemas: string[] = ["public"],
   probeLimits: ProbeLimits = PROBE_LIMITS,
-  noMigrationFiles = false,
 ): Promise<Finding[]> {
   // GitLab #1798 — every connection this scan opens is read-only: the postgres.js session and the Splinter
   // psql child below, which signs in where that session did (GitLab #2207) and confirms its own session
@@ -1064,8 +1061,8 @@ async function scanLocal(
 
     return [
       ...authorization.findings,
-      ...checkMigrationDrift(drift?.tables ?? [], drift?.policies ?? [], migrations, driftReason, drift?.scope, noMigrationFiles),
-      ...checkColumnDrift(drift?.columns ?? [], drift?.tables ?? [], migrations, driftReason, drift?.columnScope, noMigrationFiles),
+      ...checkMigrationDrift(drift?.tables ?? [], drift?.policies ?? [], migrations, driftReason, drift?.scope),
+      ...checkColumnDrift(drift?.columns ?? [], drift?.tables ?? [], migrations, driftReason, drift?.columnScope),
       ...localScopeFinding(restProbe),
       ...rlsFilteredReadFinding(role, rlsFiltered),
       ...restScopeFindings,
@@ -1103,13 +1100,10 @@ export async function runSupabaseScan(opts: SupabaseScanOptions): Promise<Findin
       ? `The migrations path supplied (${opts.migrationsDir}) contains no .sql files, either at it or at its supabase/migrations subdirectory, so there is no expectation to compare the deployed schema against.`
       : undefined;
 
-  // Measured: a migrations path was supplied and holds no .sql file, so the project has no committed migration history to compare against.
-  const noMigrationFiles = opts.migrationsDir !== undefined && opts.migrationsDir !== "" && migrations.length === 0;
-
   let findings: Finding[];
   if (opts.local) {
     try {
-      findings = await scanLocal(opts, opts.splinterImpl, migrations, driftReason, opts.restUrl, opts.fetchImpl ?? fetch, driftSchemas, opts.probeLimits, noMigrationFiles);
+      findings = await scanLocal(opts, opts.splinterImpl, migrations, driftReason, opts.restUrl, opts.fetchImpl ?? fetch, driftSchemas, opts.probeLimits);
     } catch (e) {
       if (!(e instanceof SessionTlsRefused)) throw e;
       // 365-R1-2: the checks that need no database session are still not run on this path, and SB-SCOPE-00 is the row
@@ -1120,7 +1114,7 @@ export async function runSupabaseScan(opts: SupabaseScanOptions): Promise<Findin
     if (!opts.projectRef) throw new Error("runSupabaseScan requires projectRef unless local is set");
     const token = opts.managementApiToken ?? process.env.SUPABASE_ACCESS_TOKEN;
     if (!token) throw new Error("Supabase Management API token required (SUPABASE_ACCESS_TOKEN env var or managementApiToken option)");
-    findings = await scanHosted(opts.projectRef, token, opts.fetchImpl ?? fetch, migrations, driftReason, driftSchemas, opts.managementApiLimits, noMigrationFiles);
+    findings = await scanHosted(opts.projectRef, token, opts.fetchImpl ?? fetch, migrations, driftReason, driftSchemas, opts.managementApiLimits);
   }
 
   if (opts.functionsDir) {

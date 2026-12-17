@@ -122,7 +122,7 @@ export function driftScopeCompared(scope: { evidence?: string }): boolean {
   return typeof scope.evidence === "string" && !scope.evidence.startsWith(DRIFT_NOT_ASSESSED_PREFIX);
 }
 
-function driftScopeFinding(migrationCount: number, reason?: string, scopeDetail = "", unassessedSchemas = 0, noMigrationFiles = false): Finding {
+function driftScopeFinding(migrationCount: number, reason?: string, scopeDetail = "", unassessedSchemas = 0): Finding {
   const ran = migrationCount > 0 && !reason;
   const finding = mechanicalFinding({
     id: "SB-DRIFT-00",
@@ -133,8 +133,8 @@ function driftScopeFinding(migrationCount: number, reason?: string, scopeDetail 
     confidence: "N/A",
     category: "Coverage",
     taxonomy: "Coverage — prod-vs-migration drift scope",
-    // A migrations path that was supplied and holds no .sql file is a layer the project does not have (GitLab#3054). Any other missing comparison, or one that left schemas unassessed, is a step or population not run; a full one states what the method cannot see (GitLab#3042).
-    coverageClass: ran ? (unassessedSchemas === 0 ? "method-limit" : "core-not-run") : noMigrationFiles ? "not-applicable" : "core-not-run",
+    // No comparison (no migration files at the path supplied, a catalog not read), or one that left schemas unassessed, is a step or population not run; a full one states what the method cannot see (GitLab#3042). A path with no .sql file is not read as an absent layer: the producer cannot tell a project with no migrations from a path that is not where they live.
+    coverageClass: ran && unassessedSchemas === 0 ? "method-limit" : "core-not-run",
     location: "(supabase project schema)",
     evidence: ran
       ? `The deployed database was compared against the end state of ${migrationCount} committed migration file${migrationCount === 1 ? "" : "s"}. COMPARED: which tables exist on each side within the explicitly compared schema set; whether row-level security is enabled on each table; and the identities (schema, table, name) of the RLS policies on each side. Column identity and nullability are compared separately and scoped on SB-DRIFT-COLUMNS-00. NOT COMPARED: column types, defaults and constraints; indexes and constraints; triggers; functions, including SECURITY DEFINER bodies; grants, roles and default privileges; installed extensions; and the BODIES of policies — Postgres stores a policy's USING/WITH CHECK clause as a normalised expression tree rather than the text the migration wrote, so a textual diff reports every policy as drifted and is not attempted here.`
@@ -160,7 +160,6 @@ export function checkMigrationDrift(
   migrations: MigrationFile[],
   notAssessedReason?: string,
   scope: DriftComparisonScope = { schemas: [{ schema: "public", status: "queried" }], queriesAttempted: 0, queriesCompleted: 0 },
-  noMigrationFiles = false,
 ): Finding[] {
   // Exactly one SB-DRIFT-00 on every run, from here — the caller does not emit its own, so there is
   // no path on which the topic appears twice or not at all.
@@ -170,9 +169,6 @@ export function checkMigrationDrift(
         0,
         notAssessedReason ??
           "No committed migration files were found at the path supplied, so there is no expectation to compare the deployed schema against.",
-        "",
-        0,
-        noMigrationFiles && migrations.length === 0,
       ),
     ];
   }

@@ -463,7 +463,7 @@ const colId = (schema: string, table: string, column: string): string => `${idPa
 
 const FALSIFIER = "Re-run the connected scan with a role that has USAGE on every listed schema and with the listed statements rewritten as plain ALTER TABLE column actions; every table named here must move into the compared population.";
 
-function columnScopeFinding(evidence: string, ran: boolean, unassessedUnits = 0, noMigrationFiles = false): Finding {
+function columnScopeFinding(evidence: string, ran: boolean, unassessedUnits = 0): Finding {
   return mechanicalFinding({
     id: COLUMN_DRIFT_SCOPE_ID,
     title: ran ? "Prod-vs-migration column drift: what was compared" : "Prod-vs-migration column drift was NOT assessed on this run",
@@ -471,8 +471,8 @@ function columnScopeFinding(evidence: string, ran: boolean, unassessedUnits = 0,
     confidence: "N/A",
     category: "Coverage",
     taxonomy: "Coverage — prod-vs-migration column drift scope",
-    // A migrations path that was supplied and holds no .sql file is a layer the project does not have (GitLab#3054). Any other missing comparison, or tables or schemas left unassessed, is a step or population not run; a full one states what the method cannot see (GitLab#3042).
-    coverageClass: ran ? (unassessedUnits === 0 ? "method-limit" : "core-not-run") : noMigrationFiles ? "not-applicable" : "core-not-run",
+    // No comparison, or tables or schemas left unassessed, is a step or population not run; a full one states what the method cannot see (GitLab#3042). A path with no .sql file is not read as an absent layer (see SB-DRIFT-00).
+    coverageClass: ran && unassessedUnits === 0 ? "method-limit" : "core-not-run",
     location: "(supabase project schema)",
     evidence,
     impact: ran
@@ -506,10 +506,9 @@ export function checkColumnDrift(
   migrations: MigrationFile[],
   notAssessedReason?: string,
   scope?: DriftColumnScope,
-  noMigrationFiles = false,
 ): Finding[] {
   if (migrations.length === 0 || notAssessedReason || !scope) {
-    return [columnScopeFinding(`${COLUMN_NOT_ASSESSED_PREFIX} ${notAssessedReason ?? (migrations.length === 0 ? "No committed migration files were found at the path supplied." : "The live column catalog was not read on this run.")} PROVENANCE: src/scan/supabase-column-drift.ts. FALSIFIER: supply --migrations and catalog access; this row must report a compared population.`, false, 0, noMigrationFiles && migrations.length === 0)];
+    return [columnScopeFinding(`${COLUMN_NOT_ASSESSED_PREFIX} ${notAssessedReason ?? (migrations.length === 0 ? "No committed migration files were found at the path supplied." : "The live column catalog was not read on this run.")} PROVENANCE: src/scan/supabase-column-drift.ts. FALSIFIER: supply --migrations and catalog access; this row must report a compared population.`, false)];
   }
   const compared = new Set(scope.schemas.filter(s => s.status === "queried").map(s => s.schema));
   const expectation = expectedColumns(migrations);

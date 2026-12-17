@@ -78525,7 +78525,6 @@
       "confidence": "N/A",
       "category": "Multi-tenant security",
       "taxonomy": "Coverage — SQL outside the schema surfaces M1 reads",
-      "coverageClass": "optional-scope",
       "location": "(repo-wide)",
       "status": "Open",
       "evidence": "M1's current invocation read root `supabase/migrations/*.sql` and a root `schema.sql`. 2 other .sql file(s) are present: public/backup.sql, supabase/seed.sql. Placement census: 0 nested Supabase migration(s), 0 schema snapshot(s), 2 seed/fixture/dump file(s), and 0 unrelated SQL file(s). The lifecycle parser examined all 0 supported nested migration/schema file(s), retained 0 live policy identity/clauses, and retained 0 parse failure(s). This placement parse does not claim the full RLS, SECURITY DEFINER, dynamic-SQL or storage checks ran on a nested project; those require its workspace scan. Unrelated SQL is not treated as deployed schema history.",
@@ -151538,7 +151537,7 @@
   ],
   "artifactLinkage": {
     "schemaVersion": 1,
-    "rawSha256": "6b0e977a58ad4adec7c99e69ddaa96194e78aa130a0d54d7fb0f021aad363914",
+    "rawSha256": "11951888809e8044cc0bddaf2321ce9bc454ceb498899f51cd9b7e69ef1e27f4",
     "targetTree": "77885045eb80ba9886adaf0ef2b537b1600b0c83",
     "dynamicSha256": "c3d0ebf9a25a35dd8be1071bfb1c591f6034fc603da3bec48d19c4f83fd26b32",
     "semgrepRegistryIdentity": "3f8e0777b76ae28a0d1673cbd54cac3f828e94041cecb5e7c438012eca70a647"

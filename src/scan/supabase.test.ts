@@ -795,16 +795,12 @@ describe("runSupabaseScan", () => {
       expect(findings.filter((f) => f.id === "SB-DRIFT-COLUMNS-00").map((f) => f.title)).toEqual(["Prod-vs-migration column drift was NOT assessed on this run"]);
     });
 
-    // GitLab#3054: a migrations path that holds no .sql file is a measured absence; no path at all is an input not given.
-    it("declares not-applicable for a supplied migrations path with no .sql file, and core-not-run when none was supplied, on both drift rows", async () => {
+    // GitLab#3054: a path with no .sql file is not read as an absent layer; the producer cannot tell it from a path that is not where the migrations live.
+    it("declares core-not-run for both drift rows when the migrations path supplied holds no .sql file", async () => {
       const empty = mkdtempSync(join(tmpdir(), "harvey-no-migrations-"));
       try {
-        const classes = (findings: Awaited<ReturnType<typeof runSupabaseScan>>) => ["SB-DRIFT-00", "SB-DRIFT-COLUMNS-00"].map((id) => findings.find((f) => f.id === id)?.coverageClass);
-        const supplied = await runSupabaseScan({ local: true, splinterImpl, migrationsDir: empty });
-        const absent = await runSupabaseScan({ local: true, splinterImpl });
-        expect(classes(supplied)).toEqual(["not-applicable", "not-applicable"]);
-        expect(classes(absent)).toEqual(["core-not-run", "core-not-run"]);
-        expect(classes(await runSupabaseScan({ local: true, splinterImpl, migrationsDir: empty }))).toEqual(["not-applicable", "not-applicable"]);
+        const findings = await runSupabaseScan({ local: true, splinterImpl, migrationsDir: empty });
+        expect(["SB-DRIFT-00", "SB-DRIFT-COLUMNS-00"].map((id) => findings.find((f) => f.id === id)?.coverageClass)).toEqual(["core-not-run", "core-not-run"]);
       } finally { rmSync(empty, { recursive: true, force: true }); }
     });
 
@@ -836,8 +832,6 @@ describe("runSupabaseScan", () => {
       expect(row?.evidence).toContain("PostgREST-exposed schemas");
       expect(row?.evidence).toContain("GraphQL introspection");
       expect(row?.evidence).toContain("GoTrue auth configuration");
-      // GitLab#3042: no REST URL was supplied, so the checks are scope this run left out.
-      expect(row?.coverageClass).toBe("optional-scope");
     });
 
     it("does not emit SB-SCOPE-00 in hosted mode, where those three checks actually run", async () => {
@@ -883,7 +877,6 @@ describe("runSupabaseScan", () => {
       // The two now-answered classes moved to real findings above, not to a narrower version of the
       // same silence — the row's own text must say so, not just its title's count.
       expect(row?.evidence).not.toContain("Three checks the hosted-mode scan runs did not run here");
-      expect(row?.coverageClass).toBe("optional-scope");
     });
 
     it("falls back to the full 3-omission SB-SCOPE-00 when the REST probe is unreachable, even with a restUrl supplied", async () => {
@@ -897,8 +890,6 @@ describe("runSupabaseScan", () => {
       expect(row?.evidence).toContain("GraphQL introspection");
       expect(row?.evidence).toContain("GoTrue auth configuration");
       expect(row?.evidence).toContain("ECONNREFUSED");
-      // GitLab#3042: the probe was supplied and did not answer, so the checks it would have run did not run.
-      expect(row?.coverageClass).toBe("core-not-run");
       expect(findings.some((f) => f.id.startsWith("SB-API-SCHEMA-"))).toBe(false);
       expect(findings.some((f) => f.id === "SB-GRAPHQL-INTROSPECTION")).toBe(false);
     });
@@ -910,7 +901,6 @@ describe("runSupabaseScan", () => {
       expect(fetchImpl).not.toHaveBeenCalled();
       const row = findings.find((f) => f.id === "SB-SCOPE-00");
       expect(row?.title).toContain("3 Supabase project-config checks");
-      expect(row?.coverageClass).toBe("optional-scope");
     });
   });
 

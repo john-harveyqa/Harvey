@@ -19,6 +19,7 @@ import { deterministicSecretCandidateScopeFinding, gitHistorySecretsUnavailableF
 import { crossFileGuardListUnreadFinding, crossFilePathBuilderUncheckedFinding, semgrepErrorFinding, semgrepPinnedRuleExclusionFindings, semgrepScopeFinding, semgrepSuppressionFinding, semgrepUnavailableFinding } from "./scan/semgrep.js";
 import { checkColumnDrift } from "./scan/supabase-column-drift.js";
 import { checkMigrationDrift } from "./scan/supabase-drift.js";
+import { gateOnAuthMethod } from "./scan/supabase-config.js";
 import { checkUnreadSqlSurfaces } from "./scan/supabase-static.js";
 import { licenseCoverageFinding, slopsquatCoverageFinding, supplyChainScopeFinding } from "./scan/supply-chain.js";
 import { detectUnwalkableSourceFindings } from "./scan/walk-depth.js";
@@ -47,7 +48,6 @@ const scratch = (files: Record<string, string>): string => {
   }
   return dir;
 };
-const classOf = (findings: Finding[], id: string): CoverageClass | undefined => only(findings, id).coverageClass;
 
 describe("a producer that is called once for one situation declares that situation's class", () => {
   const dir = scratch({ "a.ts": "export const a = 1;\n", "b.ts": "export const b = 1;\n" });
@@ -79,7 +79,6 @@ describe("a producer that is called once for one situation declares that situati
     ["M1-EXT-00", only(checkUnreadSourceExtensions(dir, []), "M1-EXT-00"), "core-not-run"],
     ["INFRA-SCOPE-00", only(checkInfrastructureScope(scratch({ Dockerfile: "FROM node\n" })), "INFRA-SCOPE-00"), "optional-scope"],
     ["M1-LANG-00", only(checkUnanalysedLanguages(scratch({ "svc/app.py": "print(1)\n" })), "M1-LANG-00"), "core-not-run"],
-    ["M1-ARCH-PRISMA", only(architectureFindings("prisma"), "M1-ARCH-PRISMA"), "not-applicable"],
     ["M1-ARCH-DRIZZLE", only(architectureFindings("drizzle"), "M1-ARCH-DRIZZLE"), "core-not-run"],
     ["M1-ARCH-KNEX", only(architectureFindings("knex"), "M1-ARCH-KNEX"), "core-not-run"],
     ["DEP-OSV-00 (the scanner did not run)", osvUnavailableFinding("osv-scanner is missing"), "core-not-run"],
@@ -107,12 +106,10 @@ describe("a producer that is called once for one situation declares that situati
     expect(validateFindings(doc).ok).toBe(true);
   });
 
-  it("keeps M1 Assessed and lists the layer the app does not hold as not applicable", () => {
-    const doc = document(architectureFindings("prisma"));
-    const m1 = doc.coverage!.find((row) => row.module === "M1")!;
-    expect(m1.status).toBe("ran");
-    expect(m1.notices).toEqual([expect.objectContaining({ id: "M1-ARCH-PRISMA", class: "not-applicable" })]);
-    expect(validateFindings(doc).ok).toBe(true);
+  it("leaves the rows whose class has no deciding fact undeclared, so they keep the behaviour main gives them (GitLab#3072)", () => {
+    expect(architectureFindings("prisma").map((f) => f.coverageClass)).toEqual([undefined]);
+    expect(checkUnreadSqlSurfaces(scratch({ "seeds/seed.sql": "insert into a values (1);\n" })).map((f) => f.coverageClass)).toEqual([undefined]);
+    expect(gateOnAuthMethod({ id: "X", title: "t", severity: "Medium", category: "c", taxonomy: "x", location: "l", evidence: "e", impact: "i", fix: "f" } as never, "email", undefined).coverageClass).toBeUndefined();
   });
 
   it("states a method note without changing the row", () => {
@@ -151,7 +148,6 @@ describe("SB-DRIFT-00 and SB-DRIFT-COLUMNS-00: a full comparison states what the
     const cases: [string, () => CoverageClass | undefined, CoverageClass][] = [
       ["full", () => drift(checkMigrationDrift(tables, [], migrations, undefined, full)), "method-limit"],
       ["no migrations", () => drift(checkMigrationDrift(tables, [], [])), "core-not-run"],
-      ["a supplied path with no migration files", () => drift(checkMigrationDrift(tables, [], [], undefined, undefined, true)), "not-applicable"],
       ["partial scope", () => drift(checkMigrationDrift(tables, [], migrations, undefined, partial)), "core-not-run"],
       ["reason given", () => drift(checkMigrationDrift(tables, [], migrations, "catalog not read", full)), "core-not-run"],
     ];
@@ -162,23 +158,9 @@ describe("SB-DRIFT-00 and SB-DRIFT-COLUMNS-00: a full comparison states what the
     const cases: [string, () => CoverageClass | undefined, CoverageClass][] = [
       ["full", () => columnDrift(checkColumnDrift(columns, tables, migrations, undefined, full)), "method-limit"],
       ["no migrations", () => columnDrift(checkColumnDrift(columns, tables, [])), "core-not-run"],
-      ["a supplied path with no migration files", () => columnDrift(checkColumnDrift(columns, tables, [], undefined, undefined, true)), "not-applicable"],
       ["partial scope", () => columnDrift(checkColumnDrift(columns, tables, migrations, undefined, partial)), "core-not-run"],
     ];
     for (const order of [cases, [...cases].reverse()]) expect(order.map(([label, run]) => [label, run()])).toEqual(order.map(([label, , expected]) => [label, expected]));
-  });
-});
-
-describe("M1-SQL-SCOPE-00: a schema surface the static checks did not read is not assessed; seeds and unrelated SQL are scope left out", () => {
-  const classFor = (files: Record<string, string>) => classOf(checkUnreadSqlSurfaces(scratch(files)), "M1-SQL-SCOPE-00");
-  const migration = "create table public.a (id int not null);\n";
-  it("reads the class from which unread files exist, in either order", () => {
-    const cases: [string, Record<string, string>, CoverageClass][] = [
-      ["a nested Supabase migration", { "nested/supabase/migrations/001.sql": migration }, "core-not-run"],
-      ["only a seed and an unrelated query", { "seeds/seed.sql": "insert into a values (1);\n", "reports/q.sql": "select 1;\n" }, "optional-scope"],
-      ["a seed beside a nested migration", { "seeds/seed.sql": "insert into a values (1);\n", "nested/supabase/migrations/001.sql": migration }, "core-not-run"],
-    ];
-    for (const order of [cases, [...cases].reverse()]) expect(order.map(([label, files]) => [label, classFor(files)])).toEqual(order.map(([label, , expected]) => [label, expected]));
   });
 });
 
