@@ -261,12 +261,12 @@ function isFileLineReference(text: string, m: RegExpMatchArray, clean: (from: nu
 // characters taken out, and a hit in either refuses; the stripped reading is only ever used to refuse, never to send.
 const ALWAYS_CLEAN = (): boolean => true;
 function strippedView(text: string): { text: string; clean: (from: number, to: number) => boolean } | undefined {
-  const plain = withoutInvisible(text);
+  const plain = withoutInvisible(text, true);
   if (plain === text) return undefined;
   const kept: number[] = [];
   let at = 0;
   for (const ch of text) {
-    if (!isInvisible(ch)) for (let k = 0; k < ch.length; k++) kept.push(at + k);
+    if (!isInvisible(ch, true)) for (let k = 0; k < ch.length; k++) kept.push(at + k);
     at += ch.length;
   }
   return { text: plain, clean: (from, to) => kept[to - 1]! - kept[from]! === to - 1 - from };

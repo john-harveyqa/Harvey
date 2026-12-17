@@ -1007,12 +1007,18 @@ function rewriteBeforeCredentialWords(text: string, userinfo: (scheme: string, r
 }
 
 // GitLab #3038: characters that read as nothing between a credential name and its operator (format characters such as U+200B,
-// U+00AD and U+2060, combining marks, the other default-ignorable code points, and control characters other than the
-// whitespace ones). A rule that reads the name and the operator side by side misses the assignment when one sits between them.
-const INVISIBLE = /(?![\t\n\v\f\r])[\p{Cf}\p{Cc}\p{M}\p{Default_Ignorable_Code_Point}]/u;
-const INVISIBLE_RUN = new RegExp(INVISIBLE.source, "gu");
-export const isInvisible = (ch: string): boolean => INVISIBLE.test(ch);
-export const withoutInvisible = (text: string): string => (INVISIBLE.test(text) ? text.replace(INVISIBLE_RUN, "") : text);
+// U+00AD and U+2060, combining marks, and the other default-ignorable code points). A rule that reads the name and the
+// operator side by side misses the assignment when one sits between them. Control characters other than whitespace count
+// too for a caller that only refuses (`controls`); redactSecrets leaves them, because its callers join text with one (the
+// boundary line's field join is U+0001) and a join taken out would change what is hidden.
+const INVISIBLE = /[\p{Cf}\p{M}\p{Default_Ignorable_Code_Point}]/u;
+const INVISIBLE_OR_CONTROL = /(?![\t\n\v\f\r])[\p{Cc}\p{Cf}\p{M}\p{Default_Ignorable_Code_Point}]/u;
+const invisibleOf = (controls: boolean): RegExp => (controls ? INVISIBLE_OR_CONTROL : INVISIBLE);
+export const isInvisible = (ch: string, controls = false): boolean => invisibleOf(controls).test(ch);
+export function withoutInvisible(text: string, controls = false): string {
+  const re = invisibleOf(controls);
+  return re.test(text) ? text.replace(new RegExp(re.source, "gu"), "") : text;
+}
 
 export function redactSecrets(text: string, configuredSecrets: readonly string[] = []): string {
   const direct = redactAsWritten(text, configuredSecrets);

@@ -402,6 +402,10 @@ describe("the redactor sees through invisible characters (GitLab#3038)", () => {
     const text = "the label\u200B reads caf\u00E9\u0301 and a soft\u00ADhyphen, password\u200B";
     expect(redactSecrets(text)).toBe(text);
   });
+  it("leaves a control character as it was, because callers join text with one (the run-audit boundary line's field join)", () => {
+    const text = `code\u0001message ${"hunter" + "xx9"}`;
+    expect(redactSecrets(text)).toBe(text);
+  });
   it("hides every value when several units share one text, in both orders", () => {
     const units = [`password\u200B=${V}`, `token: ${V}`, `api\u2060_key = ${V}`, `note\u200B plain`];
     for (const order of [units, [...units].reverse()]) {
