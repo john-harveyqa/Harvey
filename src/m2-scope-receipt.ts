@@ -31,7 +31,7 @@ const FAMILIES = [
   { id: "graphql", label: "GraphQL door", required: true, prefix: "pg_graphql", unit: "tables" },
   { id: "realtime", label: "Realtime door", required: true, prefix: "realtime", unit: "tables and channel classes" },
   { id: "storage", label: "Storage door", required: true, prefix: "storage /storage/v1", unit: "bucket object-authorization checks" },
-  { id: "app-routes", label: "application HTTP routes", required: true, prefix: "app http routes", unit: "replay classes" },
+  { id: "app-routes", label: "application HTTP routes", required: true, prefix: "app http routes", unit: "replay classes and routes" },
   { id: "data-residue", label: "data residue after deletion", required: true, prefix: "data residue", unit: "checks" },
   { id: "auth-attack", label: "authentication attacks and session lifecycle", required: true, prefix: "authentication attacks and session lifecycle", unit: "checks" },
   { id: "concurrency", label: "concurrency", required: true, prefix: "concurrency", unit: "candidates" },

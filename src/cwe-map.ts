@@ -318,6 +318,9 @@ const SECURITY: Record<string, [string, string | null]> = {
   // Cross-tenant object access confirmed through an app route or ORM (BOLA) — the user-controlled-key
   // class, same as the static "Object-level authorization gap" rows.
   "M2 — App-route / cross-tenant (BOLA)": ["639", "A01"],
+  // GitLab #3031 — a route that sent no response headers on two attempts: the resource-exhaustion class. The row states what was
+  // measured (two attempts of one bound each), so it carries the class and no stronger claim.
+  "M2 — App-route / availability (route sends no response)": ["770", null],
   "M2 — Guest / cross-org collaborator identity / cross-tenant": ["639", "A01"],
   "M2 — Non-role identity / invitation BOLA": ["639", "A01"],
   "M2 — Non-role identity / share-link BOLA": ["639", "A01"],
