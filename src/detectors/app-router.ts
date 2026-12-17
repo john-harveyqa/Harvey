@@ -5146,9 +5146,10 @@ function nonSsrSpaCoverageNote(nextId: NextId, framework: TargetFramework, scope
   const subject = isWorkspace ? `Workspace \`${scope}\`` : "Target";
   return {
     id: nextId(),
-    // Framework detection measured a non-SSR SPA: it has no render path, Server Actions or route cache for these checks to
-    // read, so the layer is absent from the app. The SPA check that does apply runs beside this row (GitLab #3046, #3055).
-    coverageClass: "not-applicable",
+    // Detection resolves any Vite project that matches none of the six recognised SSR frameworks to `vite`, so a server-rendering
+    // one (Qwik City, Vike, SolidStart) lands here too: the absence of the layer is not measured, and the M9 checks did not run on
+    // it. Not applicable waits for a positive client-only test (GitLab #3065). The SPA check that applies runs beside this row.
+    coverageClass: "core-not-run",
     title: isWorkspace ? `M9 N/A — non-SSR SPA workspace (${scope})` : "M9 N/A — non-SSR SPA",
     severity: "Info",
     confidence: "N/A",

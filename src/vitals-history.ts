@@ -777,6 +777,8 @@ export function vitalsAvailability(report: VitalsReport, binding?: VitalsHistory
 function vitalsAvailabilityClass(availability: VitalsAvailability): CoverageClass {
   if (availability.currentHealth.status !== "examined") return "core-not-run";
   const subSignals = [availability.historyTrend, availability.knowledgeRisk, availability.aiProvenance];
+  // A step that was attempted and failed (a history snapshot that could not be copied or was rejected, git refused) did not run.
+  if (subSignals.some((signal) => signal.status === "failed")) return "core-not-run";
   return subSignals.some((signal) => signal.status !== "examined") ? "optional-scope" : "method-limit";
 }
 

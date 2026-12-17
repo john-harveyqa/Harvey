@@ -12,6 +12,7 @@ import { parseBundleStats, parseViteBundleStats } from "./detectors/bundle-stats
 import { detectHookDepFindings } from "./detectors/hook-deps.js";
 import { detectM5HardcodedDeploymentFindings } from "./detectors/m5-hardcoded-deployment.js";
 import { tenantKeySchemaFinding } from "./diverged-clones.js";
+import { detectTargetFramework } from "./scan/framework-detect.js";
 import { validateFindings, type CoverageRow, type Finding, type ReportMeta } from "./findings.js";
 import { capScopeFinding, knowledgeRiskNotAssessed, type VitalsReport } from "./hotspot-scan.js";
 import { lighthouseUnavailableFinding, parseLighthouseFindings } from "./lighthouse.js";
@@ -134,13 +135,14 @@ describe("M7 bundle, hook and Lighthouse rows (GitLab #3046)", () => {
     });
   });
 
-  it("the hook lint row exists only when a file could not be parsed, and then it is core", () => {
+  it("the hook lint row exists only when a file could not be parsed, and stays undeclared: it is routed through the M9 runner's instance, a module-less taxonomy would land it on M1", () => {
     const parses = { path: "src/a.tsx", text: "import { useEffect } from 'react';\nexport const A = () => { useEffect(() => {}, []); return null; };\n" };
     expect(detectHookDepFindings([parses]).filter((f) => f.id === "M7H-00")).toEqual([]);
     const broken = { path: "src/b.tsx", text: "useEffect(() => { const = ;\n" };
     const rows = detectHookDepFindings([parses, broken]).filter((f) => f.id === "M7H-00");
-    expect(rows.map((f) => f.coverageClass)).toEqual(["core-not-run"]);
-    expect(statusOf(documentOf(rows).coverage, "M7")).toBe("partial");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.coverageClass).toBeUndefined();
+    expect(rows[0]!.module).toBeUndefined();
   });
 
   it("Lighthouse: an errored metric audit and a tier that could not run are measurements that did not happen", () => {
@@ -181,9 +183,17 @@ describe("M9 and M1 rows of the App Router detector (GitLab #3046)", () => {
     expect(unsupported.map((f) => f.coverageClass)).toEqual(["core-not-run"]);
     expect(statusOf(documentOf(unsupported).coverage, "M9")).toBe("partial");
     const spa = rows([{ path: "apps/web/src/main.tsx", text: "export const x = 1;\n" }], "other", [{ rel: "apps/web", framework: "vite" }]).filter((f) => f.taxonomy === "M9 — Not applicable (non-Next SPA)");
-    expect(spa.map((f) => f.coverageClass)).toEqual(["not-applicable"]);
-    expect(statusOf(documentOf(spa).coverage, "M9")).toBe("ran");
-    expect(documentOf(spa).coverage!.find((row) => row.module === "M9")!.notices).toEqual([expect.objectContaining({ class: "not-applicable" })]);
+    expect(spa.map((f) => f.coverageClass)).toEqual(["core-not-run"]);
+  });
+
+  it.each([["Qwik City", { "@builder.io/qwik-city": "1" }], ["Vike", { vike: "1" }], ["SolidStart", { "@solidjs/start": "1" }]])("%s, which renders on the server, resolves to the Vite fallback and is not read as not applicable", (_name, dependency) => {
+    withTree({ "package.json": JSON.stringify({ dependencies: { vite: "5", ...dependency } }), "src/main.tsx": "export const x = 1;\n" }, (root) => {
+      const framework = detectTargetFramework(root);
+      expect(framework).toBe("vite");
+      const row = detectAppRouterFindings([{ path: "src/main.tsx", text: "export const x = 1;\n" }], framework).filter((f) => f.taxonomy === "M9 — Not applicable (non-Next SPA)");
+      expect(row.map((f) => f.coverageClass)).toEqual(["core-not-run"]);
+      expect(statusOf(documentOf(row).coverage, "M9")).toBe("partial");
+    });
   });
 
   it("a recognised non-Supabase data layer skips three checks, each a core row; a Supabase target draws none", () => {
@@ -211,15 +221,15 @@ describe("M10 rows (GitLab #3046, #3047)", () => {
     expect(mapped.coverage!.filter((row) => row.module === "M10").every((row) => row.status === "ran")).toBe(true);
   });
 
-  it("value sampling: candidates it could not read are scope left out; with none unread the row states its method", () => {
+  it("value sampling: candidates it failed to read are a step that did not complete; with none unread the row states its method", () => {
     const sampled = (over: Record<string, unknown>) => valueSamplingToFindings({ candidateCount: 4, sampledCount: 4, errorCount: 0, results: [], ...over }).find((f: Finding) => f.id === "M10-VS-00") as Finding;
     expect(classOf(sampled({}))).toBe("method-limit");
-    expect(classOf(sampled({ sampledCount: 3, errorCount: 1 }))).toBe("optional-scope");
+    expect(classOf(sampled({ sampledCount: 3, errorCount: 1 }))).toBe("core-not-run");
     // The two runs in one process keep their own class.
     expect(classOf(sampled({}))).toBe("method-limit");
     const doc = documentOf([sampled({ sampledCount: 3, errorCount: 1 })]);
-    expect(statusOf(doc.coverage, "M10")).toBe("ran");
-    expect(doc.coverage!.find((row) => row.module === "M10")!.notices).toEqual([expect.objectContaining({ id: "M10-VS-00", class: "optional-scope" })]);
+    expect(statusOf(doc.coverage, "M10")).toBe("partial");
+    expect(doc.coverage!.find((row) => row.module === "M10")!.notices).toEqual([expect.objectContaining({ id: "M10-VS-00", class: "core-not-run" })]);
   });
 });
 
@@ -244,30 +254,25 @@ describe("M3 rows (GitLab #3046)", () => {
     expect(statusOf(documentOf([underivable]).coverage, "M3")).toBe("ran");
   });
 
-  it("M3-KNOWLEDGE-00: a measured clean result declares nothing; with no authorship history the item is scope listed as not assessed", () => {
+  it("M3-KNOWLEDGE-00: a measured clean result and an unmeasured one both stay undeclared, since the report cannot separate a target without history from a step that did not run", () => {
     const clean = { ...vitals, knowledge_risk: [] } as VitalsReport;
     const noGit = { ...vitals, knowledge_risk: [], mode: "complexity-only" } as VitalsReport;
     const starved = { ...vitals, knowledge_risk: [], file_health: {}, files_analyzed: undefined } as unknown as VitalsReport;
     expect(knowledgeRiskNotAssessed(clean)[0]).toMatchObject({ confidence: "Confirmed" });
-    expect(classOf(knowledgeRiskNotAssessed(clean)[0])).toBeUndefined();
-    for (const shape of [noGit, starved]) {
-      const row = knowledgeRiskNotAssessed(shape)[0]!;
-      expect([row.confidence, classOf(row)]).toEqual(["N/A", "optional-scope"]);
-    }
-    // In one process, in the other order, the measured run is still undeclared.
-    expect(classOf(knowledgeRiskNotAssessed(clean)[0])).toBeUndefined();
-    const doc = documentOf(knowledgeRiskNotAssessed(noGit));
-    expect(statusOf(doc.coverage, "M3")).toBe("ran");
-    expect(doc.coverage!.find((row) => row.module === "M3")!.notices).toEqual([expect.objectContaining({ id: "M3-KNOWLEDGE-00", class: "optional-scope" })]);
+    for (const shape of [clean, noGit, starved]) expect(classOf(knowledgeRiskNotAssessed(shape)[0])).toBeUndefined();
+    expect(knowledgeRiskNotAssessed(noGit)[0]).toMatchObject({ confidence: "N/A" });
   });
 
-  it("M3-AVAILABILITY-00: file health not examined is core; a sub-signal not examined is scope; all examined is a statement", () => {
+  it("M3-AVAILABILITY-00: file health not examined or a sub-signal that failed is core; a sub-signal not available is scope; all examined is a statement", () => {
     const row = (over: Parameters<typeof availability>[0]) => vitalsAvailabilityFinding(availability(over));
     expect(classOf(row({}))).toBe("method-limit");
     // A first run has no prior snapshot and a repository may hold no AI files: neither demotes M3.
     expect(classOf(row({ historyTrend: { status: "not-assessed", unitsExamined: 0, reason: "no prior snapshot" } }))).toBe("optional-scope");
     expect(classOf(row({ aiProvenance: { status: "not-assessed", unitsExamined: 0, reason: "no AI files" } }))).toBe("optional-scope");
-    expect(classOf(row({ knowledgeRisk: { status: "failed", unitsExamined: 0, reason: "git refused" } }))).toBe("optional-scope");
+    // A step that was attempted and failed did not run: a history snapshot that could not be copied, git refused.
+    expect(classOf(row({ knowledgeRisk: { status: "failed", unitsExamined: 0, reason: "git refused" } }))).toBe("core-not-run");
+    expect(classOf(row({ historyTrend: { status: "failed", unitsExamined: 0, reason: "the prior snapshot could not be copied" } }))).toBe("core-not-run");
+    expect(statusOf(documentOf([row({ historyTrend: { status: "failed", unitsExamined: 0 } })]).coverage, "M3")).toBe("partial");
     const reduced = row({ currentHealth: { status: "not-assessed", unitsExamined: 0, reason: "the reduced tier does not compute Vitals file health" } });
     expect(classOf(reduced)).toBe("core-not-run");
     expect(classOf(row({ currentHealth: { status: "failed", unitsExamined: 0, reason: "vitals exited 1" }, aiProvenance: { status: "not-assessed", unitsExamined: 0 } }))).toBe("core-not-run");
@@ -279,13 +284,20 @@ describe("M3 rows (GitLab #3046)", () => {
 });
 
 describe("M4 tenant-key schema row and database authorization (GitLab #3046)", () => {
-  it("a Prisma schema not read leaves the tenant-key comparison out for it and keeps every other M4 check: scope", () => {
-    const row = tenantKeySchemaFinding([{ path: "prisma/schema.prisma", reason: "over 2 MiB" }])[0]!;
-    expect(classOf(row)).toBe("optional-scope");
+  it("a Prisma schema left out by design is scope; one refused for permissions or over the size bound is a read that failed", () => {
+    const by = (reasons: string[]) => tenantKeySchemaFinding(reasons.map((reason, i) => ({ path: `p${i}/schema.prisma`, reason })))[0]!;
+    const designed = by(["it is not a regular file", "it is a link that resolves outside the target"]);
+    expect(classOf(designed)).toBe("optional-scope");
+    expect(classOf(by(["the audit was not permitted to read it"]))).toBe("core-not-run");
+    expect(classOf(by(["it is larger than the 2 MiB bound"]))).toBe("core-not-run");
+    // One failed read among designed exclusions decides the row, in both orders.
+    expect(classOf(by(["it is not a regular file", "the audit was not permitted to read it"]))).toBe("core-not-run");
+    expect(classOf(by(["the audit was not permitted to read it", "it is not a regular file"]))).toBe("core-not-run");
     expect(tenantKeySchemaFinding([])).toEqual([]);
-    const doc = documentOf([row]);
+    const doc = documentOf([designed]);
     expect(statusOf(doc.coverage, "M4")).toBe("ran");
     expect(doc.coverage!.find((r) => r.module === "M4")!.notices).toEqual([expect.objectContaining({ id: "M4-TKEY-00", class: "optional-scope" })]);
+    expect(statusOf(documentOf([by(["it is larger than the 2 MiB bound"])]).coverage, "M4")).toBe("partial");
   });
 
   const snapshotUrl = new URL("./scan/__fixtures__/supabase/effective-authorization-catalog.json", import.meta.url);

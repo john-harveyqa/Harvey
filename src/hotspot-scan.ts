@@ -503,9 +503,9 @@ export function knowledgeRiskNotAssessed(report: VitalsReport): Finding[] {
   return [
     {
       id: "M3-KNOWLEDGE-00",
-      // A measured clean result is no notice and declares nothing. Without authorship the truck-factor sub-signal is
-      // left out and listed as not assessed in this run; M3's own health step is declared by M3-AVAILABILITY-00 (GitLab #3046).
-      ...(measured ? {} : { coverageClass: "optional-scope" as const }),
+      // A measured clean result is no notice and declares nothing. Without authorship the row names four causes (no churn gate
+      // cleared, no git history, a reduced tier, a capture without file_health); the report holds nothing that separates a
+      // target without history from a step that did not run, so the row stays undeclared (GitLab #3046).
       title: measured
         ? `No truck-factor-1 file — authorship analysed across ${analysed} file${analysed === 1 ? "" : "s"}`
         : "Knowledge risk (truck-factor) NOT assessed — no authorship history to analyse",

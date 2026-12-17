@@ -383,6 +383,7 @@ const UNDECLARED_DRY_RUN_FAMILIES: readonly string[] = [
   "SUP-SLOPSQUAT-<n> | Coverage — npm-registry existence check not assessed",
 ];
 const UNDECLARED_CAPTURE_FAMILIES: readonly string[] = [
+  "M3-KNOWLEDGE-<n> | M3 — Knowledge risk coverage",
   "M2-ACTIVE-EXPLOIT-COVERAGE | M2 — Scope disclosure",
   "M2-APP-ROUTE-COVERAGE | M2 — Scope disclosure",
   "M2-AUTH-ATTACK-COVERAGE | M2 — Scope disclosure",
@@ -411,7 +412,6 @@ const DECLARED_CAPTURE_FAMILIES: readonly string[] = [
   "M1-BRIEF-<n> | Coverage — M1 semantic brief provenance",
   "M10-PROT-<n> | M10 — PII/PHI/PCI protection",
   "M3-AVAILABILITY-<n> | M3 — Signal availability",
-  "M3-KNOWLEDGE-<n> | M3 — Knowledge risk coverage",
   "M3-SCOPE-<n> | M3 — Input scope",
   "M2-REALTIME-SCOPE-<name> | M2 — Scope disclosure",
   "M4-<n> | M4 — Diverged clone (whole-repo)",
@@ -425,6 +425,8 @@ const DECLARED_CAPTURE_FAMILIES: readonly string[] = [
 
 const UNDECLARED_ROWS: Record<string, number> = {
   "src/detectors/boundary-model.ts": 1,
+  "src/detectors/hook-deps.ts": 1,
+  "src/hotspot-scan.ts": 1,
   "src/dynamic-validate.ts": 2,
   "src/pentest/app-hang.ts": 3,
   "src/pentest/auth-attack.ts": 1,
@@ -466,7 +468,7 @@ const UNDECLARED_ROWS: Record<string, number> = {
   "src/scan/walk-depth.ts": 2,
   "src/simplify-scan.ts": 1,
 };
-const UNDECLARED_CAP = 76;
+const UNDECLARED_CAP = 78;
 
 const familyOf = (f: { id: string; taxonomy: string }): string => `${f.id.replace(/@.*$/, "").replace(/-[0-9A-F]{8}$/, "-<hash>").replace(/-\d+$/, "-<n>").replace(/-[a-z][a-z_0-9]*$/, "-<name>")} | ${f.taxonomy}`;
 

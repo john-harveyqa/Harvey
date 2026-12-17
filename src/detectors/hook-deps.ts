@@ -100,10 +100,6 @@ export function detectHookDepFindings(files: SourceInput[]): Finding[] {
   if (unparseable.length > 0) {
     findings.push({
       id: "M7H-00",
-      // The id and taxonomy name no module, so the row would land on M1 (the fallback for a notice without one).
-      module: "M7",
-      // Emitted only when the lint could not parse at least one file, so that population of this pass went unassessed (GitLab #3046).
-      coverageClass: "core-not-run",
       status: "Open",
       category: "Coverage",
       title: `Hook-dependency lint could not parse ${unparseable.length} file${unparseable.length === 1 ? "" : "s"}`,

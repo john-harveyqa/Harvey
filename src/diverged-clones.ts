@@ -1842,14 +1842,18 @@ export function divergedScopeFinding(narrowFileCount: number, eligibleFileCount:
 // PR 47 review 47-R2-1: the disclosure that the tenant-key comparison (GitLab #2146) ran without one or more of the
 // target's Prisma schemas, each named by its path relative to the target with the reason it was left out. No row when
 // every schema was read, or when the target has none.
+/** The reasons readTextsInside gives for a file it leaves out by policy; every other reason is a read that failed or hit its bound. */
+const DESIGNED_SCHEMA_EXCLUSION = /^it (?:is not a regular file|is a link that resolves outside the target)$/;
+
 export function tenantKeySchemaFinding(skipped: readonly { path: string; reason: string }[]): Finding[] {
   if (skipped.length === 0) return [];
   const listed = [...skipped].sort((a, b) => a.path.localeCompare(b.path)).map((s) => `${s.path} (${s.reason})`).join("; ");
   return [{
     id: "M4-TKEY-00",
-    // Emitted only for a Prisma schema file that was not read; the row itself states that every other M4 check ran. The tenant
-    // key those schemas declare is an optional input of the diverged-clone comparison, left out and listed (GitLab #3046).
-    coverageClass: "optional-scope",
+    // Emitted only for a Prisma schema file that was not read. A schema left out by design (not a regular file, a link out of the
+    // target) is optional scope; one refused for permissions or over the size bound is a read that failed, and any such reason
+    // makes the row core-not-run (GitLab #3046).
+    coverageClass: skipped.every((s) => DESIGNED_SCHEMA_EXCLUSION.test(s.reason)) ? "optional-scope" : "core-not-run",
     title: `${skipped.length} Prisma schema file${skipped.length === 1 ? "" : "s"} not read for the M4 tenant-key check`,
     severity: "Info",
     confidence: "N/A",

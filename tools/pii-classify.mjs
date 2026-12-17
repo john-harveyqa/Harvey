@@ -811,9 +811,9 @@ export function valueSamplingToFindings(sampling) {
   const { candidateCount, sampledCount, errorCount, results } = sampling;
   const disclosure = {
     id: "M10-VS-00",
-    // Value-sampling is opt-in. Candidates it could not read are left out and listed; with none unread the row only states the
-    // method's redaction guarantee (GitLab #3046).
-    coverageClass: errorCount > 0 ? "optional-scope" : "method-limit",
+    // Candidates the sampling could not read are reads that failed, not scope left out by design: those are core-not-run. With
+    // none unread the row only states the method's redaction guarantee (GitLab #3046).
+    coverageClass: errorCount > 0 ? "core-not-run" : "method-limit",
     title: `Value-sampling ran over ${sampledCount} candidate column(s) — ${results.length} classified by content`,
     severity: "Info",
     confidence: "N/A",
