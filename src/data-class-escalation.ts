@@ -103,6 +103,10 @@ export function escalateFindingsByDataClass(findings: Finding[], dataMap: DataCl
 export function dataClassJoinNotAssessed(reason: string): Finding {
   return {
     id: "M10-ESCALATION-00",
+    // The join weights the other modules' severities by M10's data map. This states what those severities mean, not whether
+    // M10 assessed its population: M10's own rows say when it did not run, and the producer cannot tell an app with no data
+    // layer from a failed capture, so it claims neither not-applicable nor core-not-run (GitLab #3062).
+    coverageClass: "method-limit",
     title: "Data-aware severity escalation NOT applied — no M10 data map for this run",
     severity: "Info",
     confidence: "N/A",

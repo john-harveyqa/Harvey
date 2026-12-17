@@ -424,7 +424,6 @@ const DECLARED_CAPTURE_FAMILIES: readonly string[] = [
 ];
 
 const UNDECLARED_ROWS: Record<string, number> = {
-  "src/data-class-escalation.ts": 1,
   "src/detectors/boundary-model.ts": 1,
   "src/dynamic-validate.ts": 2,
   "src/pentest/app-hang.ts": 3,
@@ -467,7 +466,7 @@ const UNDECLARED_ROWS: Record<string, number> = {
   "src/scan/walk-depth.ts": 2,
   "src/simplify-scan.ts": 1,
 };
-const UNDECLARED_CAP = 77;
+const UNDECLARED_CAP = 76;
 
 const familyOf = (f: { id: string; taxonomy: string }): string => `${f.id.replace(/@.*$/, "").replace(/-[0-9A-F]{8}$/, "-<hash>").replace(/-\d+$/, "-<n>").replace(/-[a-z][a-z_0-9]*$/, "-<name>")} | ${f.taxonomy}`;
 

@@ -173,7 +173,7 @@ describe("M9 and M1 rows of the App Router detector (GitLab #3046)", () => {
     expect(statusOf(documentOf(row).coverage, "M1")).toBe("partial");
   });
 
-  it("a framework no M9 check reads is core; a non-SSR SPA, which has none of the surfaces, is not applicable and changes no row", () => {
+  it("a framework no M9 check reads is core; a non-SSR SPA, which has none of the surfaces, is not applicable and keeps M9 assessed", () => {
     const files = [{ path: "src/main.tsx", text: "export const x = 1;\n" }];
     const astro = rows(files, "other", [{ rel: "apps/site", framework: "astro" }]).filter((f) => f.taxonomy === "M9 — Not assessed (framework unsupported)");
     expect(astro).toEqual([]);
@@ -181,8 +181,9 @@ describe("M9 and M1 rows of the App Router detector (GitLab #3046)", () => {
     expect(unsupported.map((f) => f.coverageClass)).toEqual(["core-not-run"]);
     expect(statusOf(documentOf(unsupported).coverage, "M9")).toBe("partial");
     const spa = rows([{ path: "apps/web/src/main.tsx", text: "export const x = 1;\n" }], "other", [{ rel: "apps/web", framework: "vite" }]).filter((f) => f.taxonomy === "M9 — Not applicable (non-Next SPA)");
-    expect(spa.map((f) => f.coverageClass)).toEqual(["method-limit"]);
+    expect(spa.map((f) => f.coverageClass)).toEqual(["not-applicable"]);
     expect(statusOf(documentOf(spa).coverage, "M9")).toBe("ran");
+    expect(documentOf(spa).coverage!.find((row) => row.module === "M9")!.notices).toEqual([expect.objectContaining({ class: "not-applicable" })]);
   });
 
   it("a recognised non-Supabase data layer skips three checks, each a core row; a Supabase target draws none", () => {
@@ -195,12 +196,15 @@ describe("M9 and M1 rows of the App Router detector (GitLab #3046)", () => {
 });
 
 describe("M10 rows (GitLab #3046, #3047)", () => {
-  it("the severity join row stays undeclared: the assembler writes it with no instance, and a class would throw on a module whose rows are per app", () => {
-    expect(classOf(dataClassJoinNotAssessed("no schema"))).toBeUndefined();
+  it("the severity join row is a method note: it assembles beside per-app M10 rows, lands on each, and demotes nothing", () => {
+    expect(classOf(dataClassJoinNotAssessed("no schema"))).toBe("method-limit");
     const perApp: ModuleCoverage[] = [...everyModuleRan().filter((row) => row.module !== "M10"), { module: "M10", status: "ran", detail: "a", instance: "apps/a" }, { module: "M10", status: "ran", detail: "b", instance: "apps/b" }];
-    const doc = assembleEngagementDocument(perApp, env, [], meta);
-    expect(doc.findings.find((f) => f.id === "M10-ESCALATION-00")).toBeDefined();
-    expect(doc.coverage!.filter((row) => row.module === "M10").map((row) => row.status)).toEqual(["ran", "ran"]);
+    for (const rows of [perApp, [...perApp].reverse(), everyModuleRan()]) {
+      const doc = assembleEngagementDocument(rows, env, [], meta);
+      expect(doc.findings.find((f) => f.id === "M10-ESCALATION-00")?.coverageClass).toBe("method-limit");
+      expect(doc.coverage!.filter((row) => row.module === "M10").every((row) => row.status === "ran")).toBe(true);
+      expect(validateFindings(doc).ok).toBe(true);
+    }
   });
 
   it("value sampling: candidates it could not read are scope left out; with none unread the row states its method", () => {

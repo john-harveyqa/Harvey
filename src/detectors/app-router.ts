@@ -5146,9 +5146,9 @@ function nonSsrSpaCoverageNote(nextId: NextId, framework: TargetFramework, scope
   const subject = isWorkspace ? `Workspace \`${scope}\`` : "Target";
   return {
     id: nextId(),
-    // A non-SSR SPA has no render path, Server Actions or route cache for these checks to read: not applicable by the target's
-    // architecture, so no step failed to run. The SPA check that does apply runs beside this row (GitLab #3046).
-    coverageClass: "method-limit",
+    // Framework detection measured a non-SSR SPA: it has no render path, Server Actions or route cache for these checks to
+    // read, so the layer is absent from the app. The SPA check that does apply runs beside this row (GitLab #3046, #3055).
+    coverageClass: "not-applicable",
     title: isWorkspace ? `M9 N/A — non-SSR SPA workspace (${scope})` : "M9 N/A — non-SSR SPA",
     severity: "Info",
     confidence: "N/A",
