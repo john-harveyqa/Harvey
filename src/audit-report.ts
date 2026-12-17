@@ -14,7 +14,7 @@ import { type DataClassMap, dataClassJoinNotAssessed, escalateFindingsByDataClas
 import type { AuditContext, CoverageRow, Finding, FindingsDocument, ReportMeta, TestQuality } from "./findings.js";
 import { enrichFindingsWithHotspots } from "./hotspot-scan.js";
 import { populationSummary, prepareFindings } from "../report-template/dispositions.mjs";
-import { applyCoverageClasses } from "./coverage-notices.js";
+import { applyCoverageClasses, NOTICE_FALLBACK_ID, noticeFallbackDisclosure, unmatchedCoverageNotices } from "./coverage-notices.js";
 import { conservationLedger } from "./conservation-ledger.js";
 import { validateReadinessDeliveryV1, type ReadinessDeliveryV1 } from "./audit-readiness-delivery.js";
 import { stripTerminalControls } from "./terminal-text.js";
@@ -82,12 +82,16 @@ export function assembleEngagementDocument(recorded: ModuleCoverage[], env: Enga
     : enriched.some((finding) => finding.id === "M10-ESCALATION-00")
       ? enriched
       : [...enriched, dataClassJoinNotAssessed(m10NotRunReason(recorded))];
-  const prepared = prepareFindings(weighted);
+  // The ledger is derived once: the notices that matched no row of their module are found against it, stated as a row
+  // of their own, and then applied to it (GitLab #3068).
+  const ledger = coverageLedger(recorded, env);
+  const unmatched = unmatchedCoverageNotices(ledger, weighted);
+  const prepared = prepareFindings(unmatched.length === 0 || weighted.some((finding) => finding.id === NOTICE_FALLBACK_ID) ? weighted : [...weighted, noticeFallbackDisclosure(unmatched)]);
   if (member !== undefined) reconcileReadinessBuiltBundleFindingsV1(member, prepared, readiness);
   // Operator metadata supplies presentation, while only the execution owner supplies context.
   const presentation = { ...meta };
   delete presentation.auditContext;
-  return { meta: { ...presentation, ...(auditContext ? { auditContext } : {}) }, ...(auditContext ? { auditContext } : {}), coverage: applyCoverageClasses(coverageLedger(recorded, env), prepared), findings: prepared, populations: populationSummary(prepared), conservation: conservationLedger(findings, prepared), ...(meta.identityMigrations ? { identityMigrations: meta.identityMigrations } : {}), ...(testQuality ? { testQuality } : {}), ...(journeyCoverage === undefined ? {} : { journeyCoverage: parseJourneyCoverageV1(journeyCoverage) }), ...(readiness === undefined ? {} : { readiness: validateReadinessDeliveryV1(readiness) }), ...(member === undefined ? {} : { builtBundle: member }) };
+  return { meta: { ...presentation, ...(auditContext ? { auditContext } : {}) }, ...(auditContext ? { auditContext } : {}), coverage: applyCoverageClasses(ledger, prepared), findings: prepared, populations: populationSummary(prepared), conservation: conservationLedger(findings, prepared), ...(meta.identityMigrations ? { identityMigrations: meta.identityMigrations } : {}), ...(testQuality ? { testQuality } : {}), ...(journeyCoverage === undefined ? {} : { journeyCoverage: parseJourneyCoverageV1(journeyCoverage) }), ...(readiness === undefined ? {} : { readiness: validateReadinessDeliveryV1(readiness) }), ...(member === undefined ? {} : { builtBundle: member }) };
 }
 
 // The M10 rows' own words for why nothing was classified — quoted into M10-ESCALATION-00 so the
