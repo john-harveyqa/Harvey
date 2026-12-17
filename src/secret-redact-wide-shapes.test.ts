@@ -17,6 +17,8 @@ import { createBoundedLineRedactor, hideQuotedValues, redactSecrets, redactSecre
 // (checked by git blob id; the redactor and the excerpt are main 632be6b1e, the egress check is main 9f33cc921, before its GitLab#3029 exemption, which the GitLab#3039 rows measure) and loaded from a temporary copy; the `.pinned` extension keeps them out
 // of typecheck, lint, knip and the duplication check. Every planted value is built from pieces, so this file holds no
 // whole credential-shaped literal.
+// The egress copy below is main 9f33cc921, which loads here against the base redactor copy: a pair that never existed on main,
+// kept because the GitLab#3039 rows need an egress check from before its GitLab#3029 exemption. The folder is named for the base.
 const MAIN_BLOBS = { "secret-redact.ts": "d0119683d6433c9b33863f3b36c005973432b855", "review-threads-github.ts": "bbdcbede74fec9a6e2e7f2a136db8288b4742309" } as const;
 // The source excerpt is pinned the same way (main 632be6b1e, GitLab #2848): a time reference built from this tree's own
 // source-excerpt.ts would slow with it, so the excerpt is timed against main's bytes.
@@ -424,13 +426,16 @@ describe("the redactor sees through invisible characters (GitLab#3038)", () => {
     const values = [V, "caf\u00E9ine9", "e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301", "\u0E23\u0E2B\u0E31\u0E2A\u0E1C\u0E48\u0E32\u0E19", "\u092A\u093E\u0938\u0935\u0930\u094D\u0921", "ab\u2764\uFE0F", "\u{1F468}\u200D\u{1F469}"];
     const vendor = "ghp" + "_" + "Zq9wX7vB3nKd5M2pQrStUvWxYz0123456789";
     const keyBlock = ["-----" + "BEGIN RSA PRIVATE KEY-----", "MIIEow" + "IBAAKC" + "AQEA", "-----" + "END RSA PRIVATE KEY-----"].join("\n");
+    const placeholderKey = ["-----" + "BEGIN RSA PRIVATE KEY-----", "REDACTED", "-----" + "END RSA PRIVATE KEY-----"].join("\n");
     const accessIds = ["AKIA" + "ZQ9WX7VB3NKD5M2P", "AKIA" + "ZQ9WX7VB3NKD5M2Q"];
     const unit = (held: string[]): string => {
-      const kind = rand(9);
+      const kind = rand(10);
       // 154-R2-1: two hidden runs side by side, a key block after a value on the line before it, and markers typed into the text.
       if (kind === 5) return `${pick(["a ", ""])}${accessIds[0]}${accessIds[1]}${pick([" ", "\n"])}${pick(names)}${pick(MARKS)}=${V}`;
       if (kind === 6) return `${pick(names)}${pick(MARKS)}=${V}${pick(["\n", " "])}${keyBlock}`;
       if (kind === 7) return `[REDACTED][REDACTED] ${pick(names)}${pick(MARKS)}: ${V}`;
+      // 154-S3-1: a sample key whose body is the placeholder word, with code around it.
+      if (kind === 9) return `function a() {}${pick(MARKS)}\nconst k = \`${placeholderKey}\`;\nfunction b() {}`;
       if (kind === 8) return `${keyBlock}\n${pick(names)}${pick(MARKS)}=${V}`;
       if (kind === 0) return `${pick(names)}${rand(2) ? pick(MARKS) : ""}${pick(["=", ": ", " = "])}${rand(2) ? pick(MARKS) : ""}${pick(values)}`;
       if (kind === 1) { const h = pick(HELD); held.push(h); return `see ${h} here`; }
@@ -449,7 +454,9 @@ describe("the redactor sees through invisible characters (GitLab#3038)", () => {
     const all = invisibleTexts(1_000);
     const slice = all.slice(half * 500, (half + 1) * 500);
     expect(all.filter((t) => redactSecrets(t.text, t.held) !== mainRedact(t.text, t.held)).length).toBeGreaterThan(150);
-    const lost = slice.filter((t) => !shownInside(redactSecrets(t.text, t.held), mainRedact(t.text, t.held)));
+    // (A text main hid whole, as one marker, only because a placeholder-bodied key made its held-value line-up fail, is not compared:
+    // head prints the code around that key, which is what 154-S3-1 asks for.)
+    const lost = slice.filter((t) => mainRedact(t.text, t.held) !== "[REDACTED]" && !shownInside(redactSecrets(t.text, t.held), mainRedact(t.text, t.held)));
     expect(lost.slice(0, 3).map((t) => "lost " + JSON.stringify(t))).toEqual([]);
     const rewritten = slice.filter((t) => !shownInside(redactSecrets(t.text, t.held), t.text));
     expect(rewritten.slice(0, 3).map((t) => "rewritten " + JSON.stringify(t))).toEqual([]);
@@ -457,6 +464,9 @@ describe("the redactor sees through invisible characters (GitLab#3038)", () => {
     // second (main's own rules rewrite a `;` after a marker, so only the hiding is compared).
     const again = slice.filter((t) => { const out = redactSecrets(t.text, t.held); return !shownInside(out.replaceAll(";", ""), redactSecrets(out, t.held).replaceAll(";", "")); });
     expect(again.slice(0, 3).map((t) => "again " + JSON.stringify(t))).toEqual([]);
+    // A text of these shapes is never withheld whole: the line-up places every one of them.
+    const withheld = slice.filter((t) => { const out = redactSecrets(t.text, t.held); return out.startsWith("[REDACTED: text withheld") || (out === "[REDACTED]" && mainRedact(t.text, t.held) !== "[REDACTED]"); });
+    expect(withheld.slice(0, 3).map((t) => "withheld " + JSON.stringify(t))).toEqual([]);
     const printed = slice.filter((t) => redactSecrets(t.text, t.held).includes(V));
     expect(printed.slice(0, 3).map((t) => "printed " + JSON.stringify(t))).toEqual([]);
   });
@@ -484,6 +494,26 @@ describe("the redactor sees through invisible characters (GitLab#3038)", () => {
     const out = redactSecretsTail(tail, 12);
     expect(out).not.toContain(V);
     expect(out).toContain("last line");
+  });
+  // 154-S3-1: a sample key whose body is the placeholder word, and an invisible character anywhere in the text, printed one bare
+  // marker for the whole text; the surrounding code prints as main prints it, in the redactor, the keeping-names path and a
+  // tail over the window, with and without a held value.
+  const PLACEHOLDER_KEY = ["-----" + "BEGIN RSA PRIVATE KEY-----", "REDACTED", "-----" + "END RSA PRIVATE KEY-----"].join("\n");
+  const CODE = `function a() {}\nconst x = '\u2764\uFE0F';\nconst k = \`${PLACEHOLDER_KEY}\`;\nfunction b() {}\n`;
+  it.each([[[]], [["Zq9wX7vB3nKd5M"]]] as [string[]][])("prints the code around a placeholder-bodied key when the text holds an invisible character (held %j)", (held) => {
+    for (const out of [redactSecrets(CODE, held), redactSecretsKeepingNames(CODE, held, () => false), redactSecretsTail(`${"ok\n".repeat(400_000)}${CODE}`, 8, held)]) {
+      expect(out).toContain("function a() {}");
+      expect(out).toContain("function b() {}");
+      expect(out).not.toContain("BEGIN RSA");
+      expect(out).not.toContain("[[REDACTED]]");
+    }
+  });
+  // Input whose hidden runs have no placement at all is withheld whole and says so, not one bare marker (GitLab #2241's rule).
+  const UNPLACEABLE = `ok \u200Bauthorization: Bearer = abcdefghijklmnop${"AKIA" + "ZQ9WX7VB3NKD5M2P"}authorization: Bearer = abcdefghijklmnop[ tail`;
+  it("withholds, with a notice, a text whose hidden runs have no placement", () => {
+    expect(redactSecrets(UNPLACEABLE)).toMatch(/^\[REDACTED: text withheld because .* could not be placed/);
+    expect(redactSecretsTail(`${"ok\n".repeat(400_000)}${UNPLACEABLE}\nlast`, 4)).toMatch(/^\[REDACTED: output tail withheld because .* could not be placed/);
+    expect(redactSecrets(UNPLACEABLE.replace("\u200B", ""))).toContain("ok ");
   });
   it.each([
     ["Thai", `password\u200B=\u0E23\u0E2B\u0E31\u0E2A\u0E1C\u0E48\u0E32\u0E19\u0E01\u0E32\u0E23\u0E48`, /[\u0E48\u0E31]/],

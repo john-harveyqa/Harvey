@@ -1073,11 +1073,11 @@ export function replacedSpans(text: string, redacted: string): { from: number; t
 
 // The ranges of `text` that `redacted` (a redaction of `view.text`) may hide, as ranges of `text`. Where a hidden run could lie
 // in more than one place (two markers side by side, a separator that also occurs inside a hidden block), every character that
-// any placement could cover is a range; where the shown pieces have no placement at all, the whole text is. A range runs to
+// any placement could cover is a range; undefined where the shown pieces have no placement at all. A range runs to
 // the next character the stripped text keeps, so the invisible characters and marks after a hidden value go with it.
-function rangesOfStripped(view: InvisibleFree, redacted: string): [number, number][] {
+function rangesOfStripped(view: InvisibleFree, redacted: string): [number, number][] | undefined {
   const span = piecesIn(view.text, redacted);
-  if (!span) return [[0, view.length]];
+  if (!span) return undefined;
   const shown = new Uint8Array(view.text.length);
   span.pieces.forEach((piece, i) => {
     if (span.right[i]! < span.left[i]! + piece.length) shown.fill(1, span.right[i]!, span.left[i]! + piece.length);
@@ -1097,12 +1097,15 @@ function rangesOfStripped(view: InvisibleFree, redacted: string): [number, numbe
 // hidden on top of the first, on the text as written. The output is always the text as written with runs hidden, never the
 // stripped text, so a value main hid is hidden here, a visible mark is never removed, and a text whose second reading adds
 // nothing prints as main prints it. Where the second reading's hidden runs have more than one possible place, every place they
-// could be is hidden, and where they have none the whole text is (rangesOfStripped).
+// could be is hidden. Where they have none, the text is withheld whole and the output says so (UNPLACED_WITHHELD), which a
+// bare marker would not: it reads as "a secret was here".
+const UNPLACED_WITHHELD = "[REDACTED: text withheld because its credential-bearing runs could not be placed in it]";
 export function redactSecrets(text: string, configuredSecrets: readonly string[] = []): string {
   const direct = redactAsWritten(text, configuredSecrets);
   const view = withoutInvisible(text);
   if (!view) return direct;
-  return withExtraHidden(direct, text, rangesOfStripped(view, redactAsWritten(view.text, withStrippedHeld(configuredSecrets))));
+  const seen = rangesOfStripped(view, redactAsWritten(view.text, withStrippedHeld(configuredSecrets)));
+  return seen ? withExtraHidden(direct, text, seen) : UNPLACED_WITHHELD;
 }
 
 function redactAsWritten(text: string, configuredSecrets: readonly string[]): string {
@@ -1205,12 +1208,16 @@ function withoutQuotedPass<T>(run: () => T): T {
 // matched whole and its other parts printed. The output is the pattern-only output with every character it still shows
 // that a held value covers, or that the held-first output hid, hidden as well: it hides at least what each of the two
 // orders hid, and every held value whole.
+const MARKER = "[REDACTED]";
 function redactCarrying(text: string, configuredSecrets: readonly string[], carried: readonly string[]): string {
   // GitLab #2495 (461-S2-1's rule): the after-pass values, and whether their total passes the cover budget, are main's
   // (the quoted-value pass off); the quoted values a scheme tail holds are hidden by value on top.
-  const after = [...carried, ...withoutQuotedPass(() => afterPassValues(text))];
+  // GitLab #3038 (154-S3-1): a value that is part of the marker's own text (a sample key whose body is the placeholder word
+  // REDACTED) would be found inside every marker already written and turn it into `[[REDACTED]]`, which no placement of a
+  // second reading fits. The key it came from is hidden whole by its block, so the word alone is not carried.
+  const after = [...carried, ...withoutQuotedPass(() => afterPassValues(text))].filter((value) => !MARKER.includes(value));
   const afterSet = new Set(after);
-  const quotedAfter = quotedPass.read ? schemeCredentialValues(text).filter((value) => !afterSet.has(value)) : [];
+  const quotedAfter = quotedPass.read ? schemeCredentialValues(text).filter((value) => !afterSet.has(value) && !MARKER.includes(value)) : [];
   const rules = (held: readonly string[]): string => {
     const out = redactSecretsWith(text, held, true);
     const asMain = after.length === 0 ? out : redactConfiguredSecrets(out, after);
@@ -2631,6 +2638,7 @@ const TAIL_WINDOW = 1_048_576;
 const TAIL_LOOKBACK = 4_096;
 // 2^26, written out: the environment census models no operator in a module constant.
 const TAIL_PREPASS_WORK = 67_108_864;
+const UNPLACED_TAIL_WITHHELD = "[REDACTED: output tail withheld because its credential-bearing runs could not be placed in it]";
 const TAIL_WITHHELD = "[REDACTED: output tail withheld because the earlier output holds more credential-bearing text than Harvey's redaction budget covers]";
 export function redactSecretsTail(text: string, lines: number, configuredSecrets: readonly string[] = []): string {
   const lastLines = (redacted: string): string => {
@@ -2660,6 +2668,7 @@ export function redactSecretsTail(text: string, lines: number, configuredSecrets
   // GitLab #3038: the window read again with invisible characters taken out, what that hides hidden on the window as written.
   const view = withoutInvisible(window);
   const stripped = view ? rangesOfStripped(view, withExtraHidden(redactCarrying(view.text, withStrippedHeld(configuredSecrets), carried), view.text, wideRangesOn(view.text))) : [];
+  if (!stripped) return UNPLACED_TAIL_WITHHELD;
   return lastLines(withExtraHidden(shown, window, [...wideRangesOn(window), ...stripped].map(([from, to]): [number, number] => [Math.max(from, replay.length), to]), true));
 }
 
