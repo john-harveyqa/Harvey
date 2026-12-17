@@ -34,6 +34,7 @@ import {
   runViteConfigExplicitPass,
   withExplicitPassResults,
   semgrepExecutionPlanReceipt,
+  semgrepApplicabilityFindings,
   semgrepErrorFinding,
   semgrepScopeFinding,
   semgrepSuppressionFinding,
@@ -2438,6 +2439,48 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
       const noApplicable = run.executionPlan!.families.filter((family) => family.status === "not-applicable");
       expect(noApplicable.length).toBeGreaterThan(10);
       expect(noApplicable.every((family) => family.attempts.every((attempt) => attempt.scanned.length === 0 && attempt.resultCount === 0))).toBe(true);
+    } finally {
+      semgrepMock.handler = undefined;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // GitLab #3037: a pack run in the shared command keeps only the paths of its own results in its receipt, so one that found
+  // nothing has none; the shared command's own count, returned by runSemgrep, is what its notice's class reads.
+  it("returns the shared command's own scanned count, and reads method-limit for an unresolved pack that found nothing", () => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-semgrep-monolithic-scanned-count-"));
+    const target = join(dir, "target");
+    mkdirSync(target);
+    writeFileSync(join(target, "a.ts"), "export const x = 1;\n");
+    const registry = CACHE_REGISTRY_PACKS.map((_pack, index) => {
+      const path = join(dir, `registry-${index}.yml`);
+      const extra = index === 3 || index === 5 ? `  - id: unresolved-${index}\n    message: m\n    severity: WARNING\n    languages: [fixture-unresolved-language]\n    pattern: $X\n` : "";
+      writeFileSync(path, `rules:\n  - id: fixture-${index}\n    message: m\n    severity: WARNING\n    languages: [typescript]\n    pattern: eval($X)\n${extra}`);
+      return path;
+    });
+    // Every rule loads, the command scans the one file and finds nothing.
+    let scanned = [join(target, "a.ts")];
+    semgrepMock.handler = (argv) => {
+      const configs = argv.flatMap((arg, index) => arg === "--config" ? [argv[index + 1]!] : []);
+      const loaded = configs.flatMap((config) => [...readFileSync(config, "utf8").matchAll(/^\s*-\s+id: (.+)$/gm)].map((match) => match[1]!));
+      return JSON.stringify({ version: "1.173.0", results: [], errors: [], skipped_rules: [], paths: { scanned: scanned.map((path) => path.replace(target, argv.at(-1)!)), skipped: [] }, time: { rules: loaded, fixpoint_timeouts: [] } });
+    };
+    try {
+      const run = runSemgrep(target, registry);
+      expect(run.failure).toBeUndefined();
+      expect(run.monolithicScanned).toBeGreaterThan(0);
+      const unresolved = run.executionPlan!.families.filter((family) => family.status === "not-assessed" && family.verification === "single");
+      expect(unresolved.length).toBeGreaterThanOrEqual(2);
+      // The family's own receipt has no scanned path: the defect this count answers.
+      expect(unresolved.every((family) => family.attempts.every((attempt) => attempt.scanned.length === 0 && attempt.resultCount === 0))).toBe(true);
+      const rows = semgrepApplicabilityFindings(run.executionPlan!, run.monolithicScanned).filter((finding) => finding.id.startsWith("SEM-APPLICABILITY-UNRESOLVED-"));
+      expect(rows.length).toBeGreaterThanOrEqual(2);
+      expect(rows.map((row) => row.coverageClass)).toEqual(rows.map(() => "method-limit"));
+      // The same receipt without the command's count reads core-not-run: the count is what carries the decision.
+      expect(semgrepApplicabilityFindings(run.executionPlan!).filter((finding) => finding.id.startsWith("SEM-APPLICABILITY-UNRESOLVED-")).every((row) => row.coverageClass === "core-not-run")).toBe(true);
+      // A command that scanned nothing returns zero.
+      scanned = [];
+      expect(runSemgrep(target, registry).monolithicScanned).toBe(0);
     } finally {
       semgrepMock.handler = undefined;
       rmSync(dir, { recursive: true, force: true });
