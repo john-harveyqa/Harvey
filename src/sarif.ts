@@ -212,8 +212,9 @@ function coverageNotifications(input: CoverageInput): SarifNotification[] {
   // GitLab #3037: a coverage notice is not a method limit. Scope left out of the run is stated as "not assessed in this run".
   const noticeText = (row: CoverageRow): string => {
     const left = (row.notices ?? []).filter((n) => n.class === "optional-scope").map((n) => (n.id ? `${n.id}: ${n.text}` : n.text));
-    const said = (row.notices ?? []).filter((n) => n.class !== "optional-scope").map((n) => (n.id ? `${n.id}: ${n.text}` : n.text));
-    return `${left.length ? ` Not assessed in this run: ${left.join(" ")}` : ""}${said.length ? ` Coverage notices: ${said.join(" ")}` : ""}`;
+    const absent = (row.notices ?? []).filter((n) => n.class === "not-applicable").map((n) => (n.id ? `${n.id}: ${n.text}` : n.text));
+    const said = (row.notices ?? []).filter((n) => n.class === "core-not-run").map((n) => (n.id ? `${n.id}: ${n.text}` : n.text));
+    return `${left.length ? ` Not assessed in this run: ${left.join(" ")}` : ""}${absent.length ? ` Not applicable to this app: ${absent.join(" ")}` : ""}${said.length ? ` Coverage notices: ${said.join(" ")}` : ""}`;
   };
   const methodLimits = input.coverage.filter((r) => r.status === "ran" && (r.notes?.length || r.notices?.length)).map((row) => ({
     descriptor: { id: "harvey/coverage/method-limits" },

@@ -5,6 +5,7 @@
 // completeness banner and the investor summary all read the same row:
 //   optional-scope  the module stays "ran" and the item is listed as "not assessed in this run";
 //   core-not-run    the module reads "partial", with the notices as its reason;
+//   not-applicable  the module stays "ran" and the item is listed as "not applicable to this app" (the layer is absent from the target);
 //   method-limit    no effect on the row; the notice stays a method note.
 // No class is ever guessed. A notice that declares none is left as it was before the field existed, and the undeclared
 // producers are listed by src/coverage-notices.test.ts, which fails when that list grows. When it is empty the field
@@ -17,7 +18,7 @@ import type { CoverageClass, CoverageNotice, CoverageRow, Finding } from "./find
 /** A notice as a producer declared it: the class decides what it does to a row. */
 export interface DeclaredNotice { id?: string; text: string; class: CoverageClass }
 
-const hasEffect = (notice: DeclaredNotice): notice is CoverageNotice => notice.class === "optional-scope" || notice.class === "core-not-run";
+const hasEffect = (notice: DeclaredNotice): notice is CoverageNotice => notice.class !== "method-limit";
 
 /** One row with its declared notices applied. A row that is already partial or not run keeps its status and reason. */
 export function foldCoverageNotices(row: CoverageRow, declared: readonly DeclaredNotice[]): CoverageRow {
@@ -36,15 +37,18 @@ const moduleOf = (finding: Finding): string => findingModule(finding) ?? /^M(?:1
  * The row a declared notice belongs to. A per-app or per-database tier writes one row per instance and the audit runner
  * namespaces that instance's finding ids as `<id>@<instance>` (src/audit-runner.ts), so a notice is matched to the row whose
  * instance its id ends with (the longest, because an instance name may itself hold an `@`). A notice with no instance goes to
- * the module's one row without an instance. A notice that matches no row is an error: landing it on another instance's row
- * would demote the wrong app.
+ * the module's one row without an instance. A notice that names an instance matching no row is an error: landing it on
+ * another instance's row would demote the wrong app. A notice that names no instance (its id holds no `@`) on a module that
+ * has only per-instance rows is a module-wide statement, not a statement about one app, so it goes to every row of the
+ * module (GitLab #3057); it cannot belong to a module with no row at all.
  */
-function rowOf(rows: readonly CoverageRow[], module: string, id: string): number {
+function rowsOf(rows: readonly CoverageRow[], module: string, id: string): number[] {
   const mine = rows.flatMap((row, index) => (row.module === module ? [index] : []));
   const named = mine.filter((index) => rows[index]!.instance !== undefined && id.endsWith(`@${rows[index]!.instance}`));
-  if (named.length > 0) return named.reduce((best, index) => (rows[index]!.instance!.length > rows[best]!.instance!.length ? index : best));
+  if (named.length > 0) return [named.reduce((best, index) => (rows[index]!.instance!.length > rows[best]!.instance!.length ? index : best))];
   const whole = mine.filter((index) => rows[index]!.instance === undefined);
-  if (whole.length === 1) return whole[0]!;
+  if (whole.length === 1) return [whole[0]!];
+  if (whole.length === 0 && mine.length > 0 && !id.includes("@")) return mine;
   throw new Error(`coverage notice ${id} belongs to module ${module}, but its instance matches no coverage row (${mine.length ? mine.map((index) => rows[index]!.instance ?? "(whole target)").join(", ") : "the module has no row"})`);
 }
 
@@ -61,8 +65,7 @@ export function applyCoverageClasses(rows: readonly CoverageRow[], findings: rea
     const key = `${finding.id}\u0000${finding.title}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    const index = rowOf(rows, moduleOf(finding), finding.id);
-    byRow.set(index, [...(byRow.get(index) ?? []), { id: finding.id, text: finding.title, class: finding.coverageClass }]);
+    for (const index of rowsOf(rows, moduleOf(finding), finding.id)) byRow.set(index, [...(byRow.get(index) ?? []), { id: finding.id, text: finding.title, class: finding.coverageClass }]);
   }
   return rows.map((row, index) => foldCoverageNotices(row, byRow.get(index) ?? []));
 }

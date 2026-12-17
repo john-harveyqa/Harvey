@@ -758,6 +758,19 @@ describe("a kind's example is chosen among the instances the app backs (GitLab #
     expect(capture.notices.some((n) => n.coverageClass !== undefined)).toBe(false);
   });
 
+  it("lists a layer the app does not hold as not applicable to this app, leaving the module Assessed (GitLab #3061)", () => {
+    const withClass = clone(capture);
+    withClass.notices.find((n) => n.id === "M3-SCOPE-00")!.coverageClass = "not-applicable";
+    const outputs = sampleOutputs(manifest, withClass, evidence.key);
+    const doc = JSON.parse(outputs.findings) as FindingsDocument;
+    const m3 = doc.coverage!.find((r) => r.module === "M3")!;
+    expect(m3.status).toBe("ran");
+    expect(m3.notices!.map((n) => n.class)).toEqual(["not-applicable"]);
+    expect(m3.notes!.some((n) => n.startsWith("Coverage notice M3-SCOPE-00:"))).toBe(false);
+    expect(outputs.webModule).toContain("Not applicable to this app: M3-SCOPE-00:");
+    expect(validateFindings(doc).ok).toBe(true);
+  });
+
   it("shows the next instance by the same rule when the manifest sets one aside, and still counts the one set aside, in any order of the run", () => {
     const rowsOf = (list: Finding[], m: SampleManifest) => captureSample(m, run(list), source);
     for (const list of [findings, [...findings].reverse(), [...base, ...siblings(rowB!, "B"), ...siblings(rowA!, "A"), rowB!.finding, rowA!.finding]]) {
