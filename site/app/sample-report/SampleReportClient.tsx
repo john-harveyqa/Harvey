@@ -4,6 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import SiteHeader from "../components/SiteHeader";
 import SiteFooter from "../components/SiteFooter";
+import { sampleNoteText } from "./note-label";
 import { sampleMeta, sampleCounts, sampleModules, sampleSource } from "./sample-data";
 import { SUPPORT_EMAIL } from "../lib/constants";
 import { ClaimFootnotes, Paid } from "../components/ClaimMarks";
@@ -139,7 +140,7 @@ export default function SampleReportClient() {
                     {m.module} · {m.name}
                     {m.reason && <span className="why ledger-reason">{m.reason}</span>}
                     {m.notes?.map((note) => (
-                      <span className="why ledger-reason" key={note}>{note.startsWith("Coverage notice ") || note.startsWith("Not assessed in this run: ") ? note : `Method note: ${note}`}</span>
+                      <span className="why ledger-reason" key={note}>{sampleNoteText(note)}</span>
                     ))}
                   </span>
                   <span className={`pill ${PILL[m.status]}`}>{m.statusLabel}</span>

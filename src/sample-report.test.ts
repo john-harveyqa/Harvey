@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { sampleCounts, sampleModules, sampleSource } from "../site/app/sample-report/sample-data.js";
+import { LABELLED_NOTE_PREFIXES, sampleNoteText } from "../site/app/sample-report/note-label.js";
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { findingFamilyKind, validateFindings, type Finding, type FindingsDocument } from "./findings.js";
 import { bundleScanSkippedFinding } from "./scan/secrets.js";
@@ -769,6 +770,38 @@ describe("a kind's example is chosen among the instances the app backs (GitLab #
     expect(m3.notes!.some((n) => n.startsWith("Coverage notice M3-SCOPE-00:"))).toBe(false);
     expect(outputs.webModule).toContain("Not applicable to this app: M3-SCOPE-00:");
     expect(validateFindings(doc).ok).toBe(true);
+  });
+
+  // The page words a note by its label (site/app/sample-report/note-label.ts): every line the generator writes with a label of its
+  // own reaches the page as written, and only a genuine limit of the method is a "Method note".
+  it("shows every labelled line the generator writes as written on the page, and a genuine limit as a method note (GitLab #3061)", () => {
+    const withClasses = clone(capture);
+    withClasses.notices.find((n) => n.id === "M7-SCOPE-00")!.coverageClass = "optional-scope";
+    withClasses.notices.find((n) => n.id === "M3-SCOPE-00")!.coverageClass = "not-applicable";
+    const outputs = sampleOutputs(manifest, withClasses, evidence.key);
+    const doc = JSON.parse(outputs.findings) as FindingsDocument;
+    // The notes the page is given: the generator's data literal, read back.
+    const literal = outputs.webModule.slice(outputs.webModule.indexOf("export const sampleModules: SampleModule[] = ") + "export const sampleModules: SampleModule[] = ".length, outputs.webModule.lastIndexOf("];") + 1);
+    const pageNotes = (JSON.parse(literal) as { notes?: string[] }[]).flatMap((module) => module.notes ?? []);
+    // A genuine limit of the method is a note of the ledger row; every other note the generator wrote carries its own label.
+    const limits = new Set(doc.coverage!.flatMap((row) => row.notes ?? []));
+    const labelled = pageNotes.filter((note) => !limits.has(note));
+    expect(labelled.length).toBeGreaterThan(0);
+    for (const note of labelled) expect(sampleNoteText(note), note).toBe(note);
+    for (const note of pageNotes.filter((n) => limits.has(n) && !LABELLED_NOTE_PREFIXES.some((prefix) => n.startsWith(prefix)))) expect(sampleNoteText(note)).toBe(`Method note: ${note}`);
+    // Each label the generator can write is on the list the page reads.
+    const kind = captureSample(manifestWith([aside]), run(findings), source).kinds.find((k) => k.kind === rowA!.kind)!;
+    const lines = [...setAsideLines(kind), withheldLine({ ...kind, withheld: "Held back for a test." }), ...labelled, ...pageNotes.filter((note) => note.startsWith("Coverage notice "))];
+    for (const prefix of ["Not assessed in this run: ", "Not applicable to this app: ", "Withheld from this sample: ", "Not offered as this sample's example: ", "Coverage notice "]) {
+      expect([prefix, lines.some((line) => line.startsWith(prefix))]).toEqual([prefix, true]);
+    }
+    for (const line of lines) expect(sampleNoteText(line), line).toBe(line);
+    expect(LABELLED_NOTE_PREFIXES.filter((prefix) => !lines.some((line) => line.startsWith(prefix)))).toEqual([]);
+    expect(sampleNoteText("A genuine limit of the method.")).toBe("Method note: A genuine limit of the method.");
+    // The published sample's own set-aside line is shown as written.
+    const published = sampleModules.flatMap((module) => module.notes ?? []).filter((note) => note.startsWith("Not offered as this sample's example: "));
+    expect(published.length).toBeGreaterThan(0);
+    for (const note of published) expect(sampleNoteText(note)).toBe(note);
   });
 
   it("shows the next instance by the same rule when the manifest sets one aside, and still counts the one set aside, in any order of the run", () => {
