@@ -471,7 +471,7 @@ function columnScopeFinding(evidence: string, ran: boolean, unassessedUnits = 0)
     confidence: "N/A",
     category: "Coverage",
     taxonomy: "Coverage — prod-vs-migration column drift scope",
-    // No comparison, or tables or schemas left unassessed, is a step or population not run; a full one states what the method cannot see (GitLab#3042). A path with no .sql file is not read as an absent layer (see SB-DRIFT-00).
+    // No comparison, or tables or schemas left unassessed, is a step or population not run; a full one states what the method does not see (GitLab#3042). A path with no .sql file is not read as an absent layer (see SB-DRIFT-00).
     coverageClass: ran && unassessedUnits === 0 ? "method-limit" : "core-not-run",
     location: "(supabase project schema)",
     evidence,

@@ -983,7 +983,7 @@ export function secretScanScopeFinding(tier: SecretVerificationTier): Finding {
     confidence: "N/A",
     category: "Secret exposure",
     taxonomy: "Committed credential — scope of assessment",
-    // What --only-verified and a working-tree gitleaks pass cannot see: a limit of passes that ran (GitLab#3042).
+    // What --only-verified and a working-tree gitleaks pass do not see: a limit of passes that ran (GitLab#3042).
     coverageClass: "method-limit",
     location: "(repo-wide)",
     status: "Open",

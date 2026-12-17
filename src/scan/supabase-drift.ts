@@ -133,7 +133,7 @@ function driftScopeFinding(migrationCount: number, reason?: string, scopeDetail 
     confidence: "N/A",
     category: "Coverage",
     taxonomy: "Coverage — prod-vs-migration drift scope",
-    // No comparison (no migration files at the path supplied, a catalog not read), or one that left schemas unassessed, is a step or population not run; a full one states what the method cannot see (GitLab#3042). A path with no .sql file is not read as an absent layer: the producer cannot tell a project with no migrations from a path that is not where they live.
+    // No comparison (no migration files at the path supplied, a catalog not read), or one that left schemas unassessed, is a step or population not run; a full one states what the method does not see (GitLab#3042). A path with no .sql file is not read as an absent layer: the producer does not tell a project with no migrations from a path that is not where they live.
     coverageClass: ran && unassessedSchemas === 0 ? "method-limit" : "core-not-run",
     location: "(supabase project schema)",
     evidence: ran

@@ -795,7 +795,7 @@ describe("runSupabaseScan", () => {
       expect(findings.filter((f) => f.id === "SB-DRIFT-COLUMNS-00").map((f) => f.title)).toEqual(["Prod-vs-migration column drift was NOT assessed on this run"]);
     });
 
-    // GitLab#3054: a path with no .sql file is not read as an absent layer; the producer cannot tell it from a path that is not where the migrations live.
+    // GitLab#3054: a path with no .sql file is not read as an absent layer; the producer does not tell it from a path that is not where the migrations live.
     it("declares core-not-run for both drift rows when the migrations path supplied holds no .sql file", async () => {
       const empty = mkdtempSync(join(tmpdir(), "harvey-no-migrations-"));
       try {

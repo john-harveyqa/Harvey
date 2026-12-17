@@ -2786,7 +2786,7 @@ export function declareSemgrepIntake(received: SemgrepResult[], dir: string, fro
 
 // Operator ruling 2026-12-17 (GitLab#3054): files semgrep did not scan, or errored on or skipped, are proportionate. At or
 // below this share of the files the pass targeted the row is a method note and M1 stays assessed; above it, or when the
-// share cannot be computed, the pass is reported as partly not run.
+// share is not known, the pass is reported as partly not run.
 const SEMGREP_UNASSESSED_SHARE_PERCENT = 5;
 
 function proportionateFileGap(affected: number, targeted: number | undefined): { coverageClass: "method-limit" | "core-not-run"; sentence: string } {
@@ -2890,7 +2890,7 @@ export function semgrepErrorFinding(dir: string, output: SemgrepOutput): Finding
     .map((row) => `${row.family}: ${row.errorRecords} error/${row.skippedRecords} skip record(s), ${new Set([...row.errorPaths, ...row.skippedPaths]).size} unique path(s), loaded rule candidates [${row.loadedRuleCandidates.join(", ") || "none"}] (candidate family only; exact rule attribution unavailable)`)
     .join("; ");
   const shown = all.slice(0, 25);
-  // Error records that name no path cannot be counted as files, and a pass that listed no scanned paths has no denominator.
+  // Error records that name no path are not countable as files, and a pass that listed no scanned paths has no denominator.
   const unattributed = errors.some((row) => !row.path) || (census !== undefined && census.errorRecords > 0 && census.errorPaths.length === 0);
   const targeted = output.paths?.scanned === undefined ? undefined : new Set([...output.paths.scanned, ...skipped.map((row) => row.path!), ...uniquePaths]).size;
   const gap = unattributed ? { coverageClass: "core-not-run" as const, sentence: "At least one error record names no file, so the share of the targeted files cannot be computed and the module reads partial." } : proportionateFileGap(uniquePaths.length, targeted);
