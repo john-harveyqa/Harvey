@@ -107,6 +107,8 @@ export function notRegularFileFinding(paths: readonly string[]): Finding[] {
   const shown = [...paths].sort().slice(0, 10).map(encodedTargetPath).join("; ") + (paths.length > 10 ? `; and ${paths.length - 10} more` : "");
   return [{
     id: "M6-UNREAD-01",
+    // A named pipe, device or link to one holds no reviewable source and the audit never opens it by design: left out of the packet, listed (GitLab #3046).
+    coverageClass: "optional-scope",
     title: `${paths.length} file${paths.length === 1 ? "" : "s"} that ${paths.length === 1 ? "is" : "are"} not regular files not assessed`,
     severity: "Info",
     confidence: "N/A",
@@ -132,6 +134,8 @@ export function outsideTargetLinkFinding(paths: readonly string[]): Finding[] {
   const shown = [...paths].sort().slice(0, 10).map(encodedTargetPath).join("; ") + (paths.length > 10 ? `; and ${paths.length - 10} more` : "");
   return [{
     id: "M6-ALIAS-00",
+    // A link whose real path leaves the target points outside the audited tree, which the audit never follows: scope left out, listed (GitLab #3046).
+    coverageClass: "optional-scope",
     title: many ? `${paths.length} symbolic links that leave the scanned tree not assessed` : "1 symbolic link that leaves the scanned tree not assessed",
     severity: "Info",
     confidence: "N/A",

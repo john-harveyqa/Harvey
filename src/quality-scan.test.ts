@@ -1544,6 +1544,19 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         expect(evidenceOf(scanWith(pair("")).runs).flat().some((evidence) => evidence.includes(`${MARKER}0`))).toBe(true);
       });
 
+      // GitLab #3046: the row states a limit of what the previews print, in both of its situations, and leaves the clones alone.
+      it("declares M4-CRED-00 a method limit whether a file left out was read or the listing did not complete", () => {
+        const read = scanWith([[".gitignore", "secrets.json"], ["secrets.json", jsonOf("")], ...pair("")]);
+        const unlisted = scanWith(pair(""), undefined, {}, { edit: (r) => ({ ...r, credentialFilesUnlisted: true }) });
+        for (const { runs } of [read, unlisted, read]) {
+          for (const findings of runs) {
+            expect(credRow(findings)?.coverageClass).toBe("method-limit");
+            expect(clonesOf(findings).length).toBe(1);
+          }
+        }
+        expect(credRow(unlisted.runs[0]!)?.title).toContain("were not checked");
+      });
+
       // Several units in one run: two gitignored files and one skipped for its size, each holding the values of its own clone,
       // with the files' names in both orders and the report's clones in both orders.
       it.each([["aa", "zz"], ["zz", "aa"]])("hides each clone's values when two gitignored files and a skipped one share the run (%s/, %s/)", (first, second) => {

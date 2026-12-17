@@ -208,7 +208,8 @@ export async function loadEffectiveAuthorization(query: (sql: string) => Promise
         fix: "Review the function body, caller constraints, owner grants and each referenced relation under the effective owner. Test allowed and disallowed callers separately.",
       }));
     }
-    findings.push(mechanicalFinding({ id: "SB-AUTHZ-00", title: "Effective authorization catalog assessed", severity: "Info", category: "Coverage",
+    // The catalog was read in full: what the row lists as left for review (views, other roles, dynamic SQL) is a limit of the method (GitLab #3046).
+    findings.push(mechanicalFinding({ id: "SB-AUTHZ-00", coverageClass: "method-limit", title: "Effective authorization catalog assessed", severity: "Info", category: "Coverage",
       taxonomy: "Coverage — effective database authorization", location: "(database authorization)", precisionTier: "review",
       evidence: `${groups.size} ordinary/partitioned tables; client/service roles and selected definer owners: ${roles.join(", ")}; ${data.tables.length} table/principal combinations; ${data.definers.length} definer functions, ${data.definers.filter((fn) => fn.callers.length).length} callable by a selected client/service role (the remainder lack effective schema/EXECUTE access for these callers). Read-only catalog snapshot. Views, other application roles, dynamic SQL and expression semantics beyond boolean constants require separate review.`,
       impact: "The inventory separates catalog posture from a proved direct client row-read path. Unsupported contexts remain review.",
@@ -219,7 +220,8 @@ export async function loadEffectiveAuthorization(query: (sql: string) => Promise
     // GitLab #1989: a deadline or size-cap hit on the bounded read is named; other failures keep the catalog-visibility text.
     const limit = e instanceof ProbeLimitError;
     return { tables: [], findings: [mechanicalFinding({
-      id: "SB-AUTHZ-00", title: "Effective database authorization was not assessed", severity: "Info", category: "Coverage",
+      // The catalog query was cut off or failed, so the authorization step did not run on this database (GitLab #3046).
+      id: "SB-AUTHZ-00", coverageClass: "core-not-run", title: "Effective database authorization was not assessed", severity: "Info", category: "Coverage",
       taxonomy: "Coverage — effective database authorization", location: "(database authorization)", precisionTier: "review",
       evidence: limit
         ? `The read-only catalog query was cut off before it completed: ${(e as ProbeLimitError).message}. Grants and RLS inventory do not establish exposure or isolation on this run.`

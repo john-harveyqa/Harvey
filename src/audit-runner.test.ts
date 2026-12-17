@@ -4361,6 +4361,8 @@ describe("M10 schema reads are held to the audited tree (GitLab #2919)", () => {
     expect(m10.reason).toContain("M10-ALIAS-00");
     expect(m10.reason).toContain(`(${name}) resolves outside the audited tree, so pii-classify did not read it and the columns it declares are not classified`);
     expect(result.findings.some((f) => f.id === "M10-ALIAS-00" && f.evidence.includes(name))).toBe(true);
+    // GitLab #3047: a schema path the audit never follows is scope left out, listed on a row that still reads as run.
+    expect(result.findings.find((f) => f.id === "M10-ALIAS-00")!.coverageClass).toBe("optional-scope");
     expect(html).toContain("M10-ALIAS-00");
     expect(html).toContain(name);
     for (const delivered of [JSON.stringify(m10), JSON.stringify(result.findings), html]) expect(delivered).not.toContain("outsidecanary");
@@ -4852,5 +4854,37 @@ describe("ran with notes: the status word and the limits of the method are separ
       expect(html).not.toContain(CAPACITY);
       expect(html).not.toContain("M7 (partial)");
     });
+  });
+});
+
+// GitLab #3047: M1-BRIEF-00 states a version when the vendored catalog is current, and says part of the semantic pass was never
+// hunted when the target's own catalog names a class the brief lacks. Measured by briefFreshnessBanner on the run's target.
+describe("M1-BRIEF-00 declares its class from the catalog diff (GitLab #3047)", () => {
+  const brief = async (targetCatalog: string | undefined) => {
+    const target = mkdtempSync(join(tmpdir(), "harvey-m1-brief-"));
+    try {
+      if (targetCatalog !== undefined) {
+        mkdirSync(join(target, "docs", "runbooks"), { recursive: true });
+        writeFileSync(join(target, "docs", "runbooks", "anti-patterns.md"), targetCatalog);
+      }
+      const context = ctx({
+        targetDir: target,
+        captureDir: "/cap",
+        readFindings: () => [],
+        exec: async (_command, argv) => (argv.includes("quick-scan") ? { ok: true, output: quickScanOutput(0) } : cleanRun(argv)),
+      });
+      const result = await runAudit(AUDIT_RUNNERS, context);
+      return result.findingsByModule.M1!.find((f) => f.id === "M1-BRIEF-00")!;
+    } finally {
+      rmSync(target, { recursive: true, force: true });
+    }
+  };
+
+  it("a target with no catalog of its own, or one the brief covers, is a version statement; one with a class the brief lacks is core", async () => {
+    expect((await brief(undefined)).coverageClass).toBe("method-limit");
+    expect((await brief("# Anti-patterns\n")).coverageClass).toBe("method-limit");
+    expect((await brief("# Anti-patterns\n\n## 901. Brand-new class the vendored brief lacks\n")).coverageClass).toBe("core-not-run");
+    // Back to the first shape in the same process: the class is not remembered.
+    expect((await brief(undefined)).coverageClass).toBe("method-limit");
   });
 });

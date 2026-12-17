@@ -278,6 +278,8 @@ function metricNotMeasuredFinding(profile: MetricProfile, pages: LighthousePageR
 
   return {
     id: "M7L-00",
+    // Emitted only for a metric whose audit errored on at least one page, so that measurement did not run there (GitLab #3046).
+    coverageClass: "core-not-run",
     status: "Open",
     category: "Performance",
     title: `${profile.label} NOT measured on ${n} page${n === 1 ? "" : "s"} — the Lighthouse audit errored`,
@@ -509,6 +511,8 @@ export function serveCommand(framework: TargetFramework, port: number): { args: 
 export function lighthouseUnavailableFinding(reason: string, note?: string): Finding {
   return {
     id: "M7L-00",
+    // The Lighthouse tier could not be built, served or driven, so the Core Web Vitals measurement did not run (GitLab #3046).
+    coverageClass: "core-not-run",
     status: "Open",
     category: "Performance",
     title: "Core Web Vitals not measured — Lighthouse pass could not run",

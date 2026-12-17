@@ -340,6 +340,8 @@ function m1FindingFor(
 function sourceCoverageFinding(receipt: M5HardcodedSourceNotAssessed): Finding {
   return mechanicalFinding({
     id: M5_HARDCODED_SOURCE_COVERAGE_ID,
+    // Emitted only when the inventory holds paths and the exact selector admitted none, so the classifier examined nothing (GitLab #3046).
+    coverageClass: "core-not-run",
     title: "M5 hardcoded-deployment source classifier examined no admitted JavaScript/TypeScript source",
     severity: "Info",
     confidence: "N/A",

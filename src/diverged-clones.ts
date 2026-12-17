@@ -1847,6 +1847,9 @@ export function tenantKeySchemaFinding(skipped: readonly { path: string; reason:
   const listed = [...skipped].sort((a, b) => a.path.localeCompare(b.path)).map((s) => `${s.path} (${s.reason})`).join("; ");
   return [{
     id: "M4-TKEY-00",
+    // Emitted only for a Prisma schema file that was not read; the row itself states that every other M4 check ran. The tenant
+    // key those schemas declare is an optional input of the diverged-clone comparison, left out and listed (GitLab #3046).
+    coverageClass: "optional-scope",
     title: `${skipped.length} Prisma schema file${skipped.length === 1 ? "" : "s"} not read for the M4 tenant-key check`,
     severity: "Info",
     confidence: "N/A",
