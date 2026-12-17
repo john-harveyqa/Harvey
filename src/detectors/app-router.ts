@@ -2951,6 +2951,8 @@ function ownerIdScopeNote(nextId: NextId, noun: string, sitesExamined: number, a
   return [
     {
       id: nextId(),
+      // Emitted only when a site was set aside whole, so a population of this target was not assessed (GitLab #3046).
+      coverageClass: "core-not-run",
       title: `M1 partially assessed — client-supplied owner id (${excluded} of ${sitesExamined} site${sitesExamined === 1 ? "" : "s"} excluded by policy)`,
       severity: "Info",
       confidence: "N/A",
@@ -3975,6 +3977,8 @@ function detectCrossUserCacheBleed(sources: Map<string, ts.SourceFile>, nextId: 
   if (opaque.length) {
     findings.push({
       id: nextId(),
+      // Emitted only when a cache call could not be decided from its file, so those sites were not assessed (GitLab #3046).
+      coverageClass: "core-not-run",
       title: `M9 not assessed — cross-user cache bleed on ${opaque.length} \`unstable_cache\` call(s) with a non-inline callback`,
       severity: "Info",
       confidence: "N/A",
@@ -5142,6 +5146,9 @@ function nonSsrSpaCoverageNote(nextId: NextId, framework: TargetFramework, scope
   const subject = isWorkspace ? `Workspace \`${scope}\`` : "Target";
   return {
     id: nextId(),
+    // Undeclared on purpose: detection resolves any Vite project that matches none of the six recognised SSR frameworks to `vite`,
+    // so a server-rendering one (Qwik City, Vike, SolidStart) lands here too and absence is not measured. The not-applicable
+    // reading waits for a positive client-only test (GitLab #3065); until then the row keeps the behaviour it has on main.
     title: isWorkspace ? `M9 N/A — non-SSR SPA workspace (${scope})` : "M9 N/A — non-SSR SPA",
     severity: "Info",
     confidence: "N/A",
@@ -5172,6 +5179,8 @@ function unsupportedFrameworkNote(nextId: NextId, framework: TargetFramework, sc
   const subject = scope === "(whole target)" ? "Target" : `Workspace \`${scope}\``;
   return {
     id: nextId(),
+    // The framework has a server/client boundary of its own that no M9 check reads, and the pass was suppressed: the step did not run here (GitLab #3046).
+    coverageClass: "core-not-run",
     title: `M9 not assessed — ${label} (framework not supported)`,
     severity: "Info",
     confidence: "N/A",
@@ -5911,6 +5920,8 @@ function nonSupabaseDataLayer(orm: TargetOrm | undefined, files: SourceInput[]):
 function dataLayerNotAssessed(nextId: NextId, layer: string, scope: string): Finding[] {
   return DATA_LAYER_CHECKS.map(({ taxonomy, check }) => ({
     id: nextId(),
+    // Emitted only for a positively identified non-Supabase data layer, whose queries the Supabase-shaped matcher does not read: the check was skipped (GitLab #3046).
+    coverageClass: "core-not-run" as const,
     title: `M9 not assessed — ${check} (data layer: ${layer})`,
     severity: "Info" as const,
     confidence: "N/A" as const,

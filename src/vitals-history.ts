@@ -20,7 +20,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { cloneClientRepository, lazyFetchRefusal, runClientGit } from "./client-git.js";
-import type { Finding } from "./findings.js";
+import type { CoverageClass, Finding } from "./findings.js";
 import { isPermissionError, statSafe } from "./fs-walk.js";
 import { runIsolatedPython } from "./python-child.js";
 import { gitProbeRefusal } from "./scan/git-probe.js";
@@ -767,11 +767,27 @@ export function vitalsAvailability(report: VitalsReport, binding?: VitalsHistory
   };
 }
 
+/**
+ * What the four signals say about the module's row (GitLab #3046). File health is M3's own measurement: when it was not
+ * examined the step did not run. The history trend, knowledge risk and AI provenance are sub-signals whose inputs a target
+ * may simply not hold (a first run has no prior snapshot, a repository may have no authorship in the window, no AI files),
+ * so one of them not examined is scope listed as not assessed in this run, never a reason to demote the module. With every
+ * signal examined the row only states what was examined.
+ */
+function vitalsAvailabilityClass(availability: VitalsAvailability): CoverageClass {
+  if (availability.currentHealth.status !== "examined") return "core-not-run";
+  const subSignals = [availability.historyTrend, availability.knowledgeRisk, availability.aiProvenance];
+  // A step that was attempted and failed (a history snapshot that could not be copied or was rejected, git refused) did not run.
+  if (subSignals.some((signal) => signal.status === "failed")) return "core-not-run";
+  return subSignals.some((signal) => signal.status !== "examined") ? "optional-scope" : "method-limit";
+}
+
 export function vitalsAvailabilityFinding(availability: VitalsAvailability): Finding {
   const line = (label: string, value: VitalsSignalAvailability) =>
     `${label}: ${value.status}; ${value.unitsExamined} unit(s) examined${value.reason ? `; ${value.reason}` : ""}.`;
   return {
     id: "M3-AVAILABILITY-00",
+    coverageClass: vitalsAvailabilityClass(availability),
     taxonomy: "M3 — Signal availability",
     title: "M3 signal availability and examined populations",
     severity: "Info",

@@ -383,7 +383,7 @@ const UNDECLARED_DRY_RUN_FAMILIES: readonly string[] = [
   "SUP-SLOPSQUAT-<n> | Coverage — npm-registry existence check not assessed",
 ];
 const UNDECLARED_CAPTURE_FAMILIES: readonly string[] = [
-  "M1-BRIEF-<n> | Coverage — M1 semantic brief provenance",
+  "M3-KNOWLEDGE-<n> | M3 — Knowledge risk coverage",
   "M2-ACTIVE-EXPLOIT-COVERAGE | M2 — Scope disclosure",
   "M2-APP-ROUTE-COVERAGE | M2 — Scope disclosure",
   "M2-AUTH-ATTACK-COVERAGE | M2 — Scope disclosure",
@@ -402,18 +402,17 @@ const UNDECLARED_CAPTURE_FAMILIES: readonly string[] = [
   "M2-TOKEN-SCOPE | M2 — Scope disclosure",
   "M2-UPLOAD-COVERAGE | M2 — Scope disclosure",
   "M2-WEBHOOK-REPLAY-COVERAGE | M2 — Scope disclosure",
-  "M3-AVAILABILITY-<n> | M3 — Signal availability",
-  "M3-KNOWLEDGE-<n> | M3 — Knowledge risk coverage",
-  "M3-SCOPE-<n> | M3 — Input scope",
   "M5-SCOPE-<n> | M5 — Slop / dead code",
-  "SB-AUTHZ-<n> | Coverage — effective database authorization",
   "SB-DRIFT-<n> | Coverage — prod-vs-migration drift scope",
   "SB-DRIFT-COLUMNS-<n> | Coverage — prod-vs-migration column drift scope",
   "SB-SCOPE-<n> | Coverage — Supabase checks local mode could not run",
   "SEM-ERR-<n> | Coverage — files semgrep errored on or skipped",
 ];
 const DECLARED_CAPTURE_FAMILIES: readonly string[] = [
+  "M1-BRIEF-<n> | Coverage — M1 semantic brief provenance",
   "M10-PROT-<n> | M10 — PII/PHI/PCI protection",
+  "M3-AVAILABILITY-<n> | M3 — Signal availability",
+  "M3-SCOPE-<n> | M3 — Input scope",
   "M2-REALTIME-SCOPE-<name> | M2 — Scope disclosure",
   "M4-<n> | M4 — Diverged clone (whole-repo)",
   "M7-SCOPE-<n> | M7 — Lighthouse categories out of scope",
@@ -421,21 +420,17 @@ const DECLARED_CAPTURE_FAMILIES: readonly string[] = [
   "M7CAP-SCOPE-<n> | M7 — Capacity evidence scope",
   "M9-<n> | M9 — Data-fetching waterfall — scope",
   "M9-<n> | M9 — Uncapped retry/fan-out — scope",
+  "SB-AUTHZ-<n> | Coverage — effective database authorization",
 ];
 
 const UNDECLARED_ROWS: Record<string, number> = {
-  "src/audit-runners.ts": 2,
   "src/data-class-escalation.ts": 1,
-  "src/detectors/app-router.ts": 5,
+  "tools/pii-classify.mjs": 1,
+  "src/detectors/app-router.ts": 1,
   "src/detectors/boundary-model.ts": 1,
-  "src/detectors/bundle-stats.ts": 2,
   "src/detectors/hook-deps.ts": 1,
-  "src/detectors/m5-hardcoded-deployment.ts": 1,
-  "src/diverged-clones.ts": 1,
+  "src/hotspot-scan.ts": 1,
   "src/dynamic-validate.ts": 2,
-  "src/hotspot-scan.ts": 2,
-  "src/lighthouse.ts": 2,
-  "src/mutation-workspace.ts": 1,
   "src/pentest/app-hang.ts": 3,
   "src/pentest/auth-attack.ts": 1,
   "src/pentest/client-surface.ts": 1,
@@ -443,7 +438,6 @@ const UNDECLARED_ROWS: Record<string, number> = {
   "src/pentest/prisma-standup.ts": 1,
   "src/pentest/reach-comparison.ts": 2,
   "src/pentest/report.ts": 4,
-  "src/quality-scan.ts": 9,
   "src/scan/cache-tenant-scope.ts": 1,
   "src/scan/dep-reachability.ts": 1,
   "src/scan/dep-review-queue.ts": 1,
@@ -475,10 +469,9 @@ const UNDECLARED_ROWS: Record<string, number> = {
   "src/scan/supply-chain.ts": 1,
   "src/scan/unstaged-scope.ts": 1,
   "src/scan/walk-depth.ts": 2,
-  "src/simplify-scan.ts": 3,
-  "tools/pii-classify.mjs": 1,
+  "src/simplify-scan.ts": 1,
 };
-const UNDECLARED_CAP = 106;
+const UNDECLARED_CAP = 81;
 
 const familyOf = (f: { id: string; taxonomy: string }): string => `${f.id.replace(/@.*$/, "").replace(/-[0-9A-F]{8}$/, "-<hash>").replace(/-\d+$/, "-<n>").replace(/-[a-z][a-z_0-9]*$/, "-<name>")} | ${f.taxonomy}`;
 

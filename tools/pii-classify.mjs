@@ -811,6 +811,8 @@ export function valueSamplingToFindings(sampling) {
   const { candidateCount, sampledCount, errorCount, results } = sampling;
   const disclosure = {
     id: "M10-VS-00",
+    // Undeclared on purpose: whether unreadable sampling candidates demote M10 (a threshold or strict) is not ruled yet
+    // (GitLab #3062). A class declared only when none are unread would hide that emission from the ratchet's source scan.
     title: `Value-sampling ran over ${sampledCount} candidate column(s) — ${results.length} classified by content`,
     severity: "Info",
     confidence: "N/A",

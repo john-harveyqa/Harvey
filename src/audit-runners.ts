@@ -741,6 +741,9 @@ const m10RefusedSentences = (refused: readonly M10Refusal[]): string[] => {
 const m10RefusedReason = (refused: readonly M10Refusal[]): string => refused.length === 0 ? "" : ` Not assessed: ${m10RefusedSentences(refused).join("; ")} (M10-ALIAS-00).`;
 const m10AliasFinding = (refused: readonly M10Refusal[]): Finding[] => refused.length === 0 ? [] : [{
   id: "M10-ALIAS-00",
+  // A schema path that leaves the audited tree, or is not a regular file, is one the audit never follows or opens by design:
+  // scope left out and listed (the same boundary as M6-ALIAS-00) (GitLab #3047).
+  coverageClass: "optional-scope",
   title: refused.every((r) => r.kind === "outside")
     ? (refused.length === 1 ? "1 schema path that leaves the audited tree not assessed" : `${refused.length} schema paths that leave the audited tree not assessed`)
     : `${refused.length} schema ${refused.length === 1 ? "path" : "paths"} that leave the audited tree or are not regular files not assessed`,
@@ -1272,10 +1275,13 @@ const m1: ModuleRunner = {
 function briefProvenanceFinding(targetDir: string): Finding[] {
   const vendored = readFileSync(new URL("../briefs/anti-patterns.md", import.meta.url), "utf8");
   const targetCatalog = join(targetDir, "docs", "runbooks", "anti-patterns.md");
-  const { lines } = briefFreshnessBanner(vendored, existsSync(targetCatalog) ? readFileSync(targetCatalog, "utf8") : undefined);
+  const { lines, behind } = briefFreshnessBanner(vendored, existsSync(targetCatalog) ? readFileSync(targetCatalog, "utf8") : undefined);
   return [
     {
       id: "M1-BRIEF-00",
+      // Measured by diffing the vendored catalog against the target's own: classes the target catalogues that the brief lacks
+      // were never hunted, so that part of the semantic pass did not run. With none behind, the row states a version (GitLab #3047).
+      coverageClass: behind.length > 0 ? "core-not-run" : "method-limit",
       title: "D-091 anti-pattern catalog version this engagement's M1 semantic brief was built from",
       severity: "Info",
       confidence: "N/A",

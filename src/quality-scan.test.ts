@@ -1,3 +1,5 @@
+import { assembleEngagementDocument } from "./audit-report.js";
+import { AUDIT_MODULES } from "./audit-coverage.js";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1542,6 +1544,24 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         expectNoValue(runs);
         // Without the ignored file the same two files print, so the hiding is that file's doing.
         expect(evidenceOf(scanWith(pair("")).runs).flat().some((evidence) => evidence.includes(`${MARKER}0`))).toBe(true);
+      });
+
+      // GitLab #3046: the row states a limit of what the previews print, in both of its situations, and leaves the clones alone.
+      it("declares M4-CRED-00 a method limit whether a file left out was read or the listing did not complete", () => {
+        const read = scanWith([[".gitignore", "secrets.json"], ["secrets.json", jsonOf("")], ...pair("")]);
+        const unlisted = scanWith(pair(""), undefined, {}, { edit: (r) => ({ ...r, credentialFilesUnlisted: true }) });
+        for (const { runs } of [read, unlisted, read]) {
+          for (const findings of runs) {
+            expect(credRow(findings)?.coverageClass).toBe("method-limit");
+            expect(clonesOf(findings).length).toBe(1);
+          }
+        }
+        expect(credRow(unlisted.runs[0]!)?.title).toContain("were not checked");
+        // Beside per-app M4 rows, tagged as the per-app runner tags it, the row lands on the app's row and the document builds.
+        const tagged = { ...credRow(unlisted.runs[0]!)!, id: "M4-CRED-00@apps/web" };
+        const rows = AUDIT_MODULES.flatMap((module) => (module === "M4" ? ["apps/web", "apps/api"] : [undefined]).map((instance) => ({ module, status: "ran" as const, detail: "d", ...(instance ? { instance } : {}) })));
+        const doc = assembleEngagementDocument(rows, { connected: false, dynamic: false, llm: false }, [tagged], { client: "C", subtitle: "s", date: "2026-12-17", commit: "x", auditor: "a", confidential: true, overallHealth: 7, tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc", methodology: "m", outOfScope: "none" });
+        expect(doc.coverage!.filter((r) => r.module === "M4").map((r) => r.status)).toEqual(["ran", "ran"]);
       });
 
       // Several units in one run: two gitignored files and one skipped for its size, each holding the values of its own clone,

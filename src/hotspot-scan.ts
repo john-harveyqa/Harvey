@@ -224,6 +224,9 @@ export function capScopeFinding(report: VitalsReport, couplingTotal: number | un
   const undisclosed = [scored === undefined, couplingTotal === undefined, knowledgePopulation === undefined].filter(Boolean).length;
   return {
     id: "M3-SCOPE-00",
+    // vitals' own list caps are a limit of the method, whether or not each true total could be derived: the signals were
+    // computed from the slices stated here (GitLab #3046).
+    coverageClass: "method-limit",
     title: `M3 inputs are capped by vitals — ${undisclosed === 0 ? "all three caps stated with their true totals" : `${undisclosed} of 3 totals could not be derived`}`,
     severity: "Info",
     confidence: undisclosed === 0 ? "Confirmed" : "N/A",
@@ -500,6 +503,9 @@ export function knowledgeRiskNotAssessed(report: VitalsReport): Finding[] {
   return [
     {
       id: "M3-KNOWLEDGE-00",
+      // A measured clean result is no notice and declares nothing. Without authorship the row names four causes (no churn gate
+      // cleared, no git history, a reduced tier, a capture without file_health); the report holds nothing that separates a
+      // target without history from a step that did not run, so the row stays undeclared (GitLab #3046).
       title: measured
         ? `No truck-factor-1 file — authorship analysed across ${analysed} file${analysed === 1 ? "" : "s"}`
         : "Knowledge risk (truck-factor) NOT assessed — no authorship history to analyse",

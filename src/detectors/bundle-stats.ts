@@ -227,6 +227,8 @@ export function parseBundleStats(buildDir: string, options?: BundleStatsOptions)
     if (pageRoutes.length > 0) {
       findings.push({
         id: "M7B-03",
+        // The per-route first-load check did not run for the counted page routes; only the shared baseline was measured (GitLab #3046).
+        coverageClass: "core-not-run",
         status: "Open",
         category: "Performance",
         title: `Per-route bundle attribution unavailable (Turbopack build) — ${pageRoutes.length} page route${pageRoutes.length === 1 ? "" : "s"} unmeasured`,
@@ -535,6 +537,8 @@ export function parseViteBundleStats(distDir: string, options?: ViteBundleOption
   return [
     {
       id: "M7B-V0",
+      // The first-load budget could not be checked at all without index.html; only the total shipped JS was measured (GitLab #3046).
+      coverageClass: "core-not-run",
       status: "Open",
       category: "Performance",
       title: `Vite first-load JS unmeasured — no dist/index.html (total shipped JS ${kb(totalBytes)})`,

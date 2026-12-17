@@ -203,6 +203,9 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
 export function mutationWorkspaceFinding(workspace: MutationWorkspace, state: string, reason: string): Finding {
   return {
     id: `M8-WORKSPACE-${createHash("sha256").update(workspace.id).digest("hex").slice(0, 12)}`,
+    // The runner calls this only for a workspace whose mutation run did not complete (not "complete", not "no-production"),
+    // so production files of it were left unassessed on this run (GitLab #3046).
+    coverageClass: "core-not-run",
     status: "Open", category: "Test quality", severity: "Info", confidence: "N/A",
     title: `Mutation coverage: ${workspace.directory} — ${state}`,
     taxonomy: "M8 — Workspace mutation coverage", location: workspace.manifest,

@@ -382,6 +382,9 @@ export function jscpdIgnoreScopeFinding(matches: JscpdGlobMatch[]): Finding | un
     // Same collision-avoidance reasoning as M4-SELF-00 above — outside jscpdToFindings' sequential
     // per-clone id space.
     id: "M4-SCOPE-00",
+    // Files excluded by evidenced ignore globs (dependency stores, build output, installation copies) are not product
+    // source: the duplication pass ran over the listed inventory and this states its boundary (GitLab #3046).
+    coverageClass: "method-limit",
     title: `${total} file(s) excluded from M4 duplication scope by ignore globs`,
     severity: "Info",
     confidence: "N/A",
@@ -457,6 +460,8 @@ export function jscpdSettingsFinding(names: readonly string[], ignoreFilesAbove:
   ];
   return {
     id: "M4-CONFIG-00",
+    // The duplication pass ran; this names settings and ignore rules it measured without (GitLab #3046).
+    coverageClass: "method-limit",
     title: `${settings && above ? `${settingsTitle} and ${aboveTitle}` : settings ? settingsTitle : aboveTitle} not applied`,
     severity: "Info",
     confidence: "N/A",
@@ -783,6 +788,8 @@ function uncheckedCredentialFilesFinding(report: JscpdReport, readings: Credenti
   const checked = leaks.length === 0 && !hidesAll && unread.length === 0;
   return {
     id: "M4-CRED-00",
+    // The clone findings and the percentage are unaffected: only what a clone preview prints is hidden (GitLab #3046).
+    coverageClass: "method-limit",
     title: checked ? "Clone previews: credential-named files left out of the comparison were read for their values"
       : "Clone previews: credential values in some files left out of the comparison were not checked",
     severity: "Info",
@@ -842,6 +849,8 @@ export function duplicationSummary(
 export function knipUnavailableFinding(reason: string): Finding {
   return {
     id: "M5-00",
+    // Emitted only for a workspace, file or whole target that knip did not examine, so a step of M5 did not run (GitLab #3046).
+    coverageClass: "core-not-run",
     title: "M5 dead-code scan (knip) did not complete for every workspace",
     severity: "Info",
     confidence: "N/A",
@@ -868,6 +877,8 @@ export function knipSettingsFinding(names: readonly string[]): Finding | undefin
   const shown = shownSettingNames(names);
   return {
     id: "M5-CONFIG-00",
+    // Settings that only decide knip's exit status; the dead-code result was measured as if they were absent (GitLab #3046).
+    coverageClass: "method-limit",
     title: `${names.length} setting(s) in the project's knip configuration not applied`,
     severity: "Info",
     confidence: "N/A",
@@ -909,6 +920,8 @@ export function knipReachFinding(configurationRan: boolean, references: string, 
     : "The dead-code engine (knip) ran with its plugins off, so it ran none of this project's configuration code.";
   return {
     id: "M5-SCOPE-00",
+    // Every M5 run that produced a result carries this row: what knip may read outside the folder is a limit of the method (GitLab #3046).
+    coverageClass: "method-limit",
     title: "M5 dead-code result is not confined to the audited folder",
     severity: "Info",
     confidence: "N/A",
@@ -935,6 +948,8 @@ export function knipReachFinding(configurationRan: boolean, references: string, 
 export function jscpdUnavailableFinding(reason: string): Finding {
   return {
     id: "M4-99",
+    // Emitted only for a workspace or target whose jscpd run did not complete, so a step of M4 did not run (GitLab #3046).
+    coverageClass: "core-not-run",
     title: "M4 duplication scan (jscpd) did not complete for every workspace",
     severity: "Info",
     confidence: "N/A",
@@ -1009,6 +1024,8 @@ export function knipEntryUncertainReason(
 export function knipEntryUncertainFinding(reason: string): Finding {
   return {
     id: "M5-99",
+    // knip completed and produced a result; this says its entry resolution may over- or under-state it (GitLab #3046).
+    coverageClass: "method-limit",
     title: "M5 dead-code result may be unreliable for one or more scopes",
     severity: "Info",
     confidence: "N/A",
@@ -1040,6 +1057,8 @@ export function knipEntryUncertainFinding(reason: string): Finding {
 export function knipReducedTierFinding(reason: string): Finding {
   return {
     id: "M5-98",
+    // knip ran with its plugins off and Harvey-inferred entries and produced findings: a reduced run of a step that ran (GitLab #3046).
+    coverageClass: "method-limit",
     title: "M5 dead-code scan ran in reduced (no-dependencies) mode for one or more scopes",
     severity: "Info",
     confidence: "N/A",
