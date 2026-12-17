@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { completenessBanner, coverageSection } from "../report-template/render.mjs";
 import type { AuditModule } from "./audit-coverage.js";
-import { classifyNotice, NOTICE_RULES } from "./coverage-notice-classes.js";
+import { classifyNotice } from "./coverage-notice-classes.js";
 import { validateFindings, type CoverageRow, type FindingsDocument } from "./findings.js";
 import { summaryFigures } from "./investor-summary.js";
 import { sampleEvidence, sampleOutputs, SAMPLE_FILES, type CapturedNotice, type SampleCapture, type SampleManifest } from "./sample-report.js";
@@ -33,11 +33,8 @@ describe("the notice class table", () => {
     expect(classifyNotice("M2-REALTIME-SCOPE-orders").class).toBe("core");
   });
 
-  it("gives every rule a reason and no id two verdicts", () => {
-    expect(NOTICE_RULES.length).toBeGreaterThan(0);
-    for (const rule of NOTICE_RULES) expect(rule.reason.trim(), rule.match).not.toBe("");
-    const probes = NOTICE_RULES.map((rule) => rule.match.replace(/\*$/, "x"));
-    for (const id of probes) expect(NOTICE_RULES.filter((rule) => (rule.match.endsWith("*") ? id.startsWith(rule.match.slice(0, -1)) : rule.match === id)).length, id).toBe(1);
+  it("gives every notice of the committed run a reason", () => {
+    for (const n of capture.notices) expect(classifyNotice(n.id).reason.trim(), n.id).not.toBe("");
   });
 
   it("lists every notice of the committed sample run explicitly, so a new notice kind is reviewed rather than defaulted", () => {

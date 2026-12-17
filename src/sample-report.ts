@@ -761,7 +761,7 @@ export function setAsideLines(kind: KindRow): string[] {
 }
 
 /** A module's coverage notices as the report lists them, each with the class src/coverage-notice-classes.ts gives its id. */
-export function moduleNotices(manifest: SampleManifest, capture: SampleCapture, module: string): CoverageNotice[] {
+function moduleNotices(manifest: SampleManifest, capture: SampleCapture, module: string): CoverageNotice[] {
   const sample = [...withheldLines(capture, module), ...capture.kinds.filter((kind) => kind.module === module).flatMap(setAsideLines)];
   return [
     ...capture.notices.filter((notice) => notice.module === module).map((notice): CoverageNotice => ({ id: notice.id, text: noticeLine(notice, manifest.selection.noticeDisplay), class: classifyNotice(notice.id).class })),

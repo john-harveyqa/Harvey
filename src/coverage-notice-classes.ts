@@ -12,7 +12,7 @@
 // An id the table does not list is treated as core: an unclassified notice must never read as the more
 // favourable status. src/sample-report.test.ts holds the committed sample to this table without that fallback.
 
-export type NoticeClass = "statement" | "optional" | "core";
+type NoticeClass = "statement" | "optional" | "core";
 
 interface NoticeRule { match: string; class: NoticeClass; reason: string }
 
@@ -20,7 +20,7 @@ const statement = (match: string, reason: string): NoticeRule => ({ match, class
 const optional = (match: string, reason: string): NoticeRule => ({ match, class: "optional", reason });
 const core = (match: string, reason: string): NoticeRule => ({ match, class: "core", reason });
 
-export const NOTICE_RULES: readonly NoticeRule[] = [
+const NOTICE_RULES: readonly NoticeRule[] = [
   // M1
   core("SEC-BUNDLE-00", "the built-bundle secret scan is a step of M1 and it did not run"),
   core("SEM-APPLICABILITY-UNRESOLVED-*", "a Semgrep rule family could not be matched to the code, so the family was not assessed"),
@@ -76,7 +76,7 @@ export const NOTICE_RULES: readonly NoticeRule[] = [
   statement("M10-PROT-00", "states what the protection review covered"),
 ];
 
-export interface NoticeVerdict { class: NoticeClass; reason: string; classified: boolean }
+interface NoticeVerdict { class: NoticeClass; reason: string; classified: boolean }
 
 const matches = (rule: NoticeRule, id: string): boolean => (rule.match.endsWith("*") ? id.startsWith(rule.match.slice(0, -1)) : rule.match === id);
 
