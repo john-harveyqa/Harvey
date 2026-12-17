@@ -29,7 +29,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { classifyThread, findingIdOf, planPosts, threadBody, type Discussion, type Resolution, type ReviewFinding } from "./review-threads.js";
-import { environmentCredentialValues, isInvisible, redactSecrets, withoutInvisible } from "./secret-redact.js";
+import { environmentCredentialValues, redactSecrets, replacedSpans, withStrippedHeld, withoutInvisible } from "./secret-redact.js";
 
 interface GhRepo { owner: string; name: string }
 
@@ -203,34 +203,6 @@ const GIT_SHA = /^[0-9a-f]{40}$/;
 // A vendor hit covers the whole token it sits in, so an excerpt never shows the token's other pieces.
 const TOKEN_CHAR = /[A-Za-z0-9._~+/=-]/;
 
-// Where each run redactSecrets replaced lies in `text`. The leftmost and rightmost readings must agree;
-// otherwise the replaced text is not known and the caller refuses.
-function replacedSpans(text: string, redacted: string): { from: number; to: number }[] | undefined {
-  if (redacted === text) return [];
-  const pieces = redacted.split("[REDACTED]");
-  const first = pieces[0]!;
-  const last = pieces.at(-1)!;
-  if (!text.startsWith(first) || !text.endsWith(last) || text.length - last.length <= first.length) return undefined;
-  const left: { from: number; to: number }[] = [];
-  let pos = first.length;
-  for (let i = 1; i < pieces.length; i++) {
-    const at = i === pieces.length - 1 ? text.length - last.length : text.indexOf(pieces[i]!, pos + 1);
-    if (at <= pos) return undefined;
-    left.push({ from: pos, to: at });
-    pos = at + pieces[i]!.length;
-  }
-  const right: { from: number; to: number }[] = [];
-  pos = text.length - last.length;
-  for (let i = pieces.length - 2; i >= 1; i--) {
-    const at = text.lastIndexOf(pieces[i]!, pos - 1 - pieces[i]!.length);
-    if (at < first.length + 1 || at + pieces[i]!.length >= pos) return undefined;
-    right.unshift({ from: at + pieces[i]!.length, to: pos });
-    pos = at;
-  }
-  right.unshift({ from: first.length, to: pos });
-  return JSON.stringify(left) === JSON.stringify(right) ? left : undefined;
-}
-
 // A file named with its line, `dir/name:400`, `name.ts.txt:400-420` or `name.cs:7:3`: the reference is a place, not a
 // credential-named key with a value, whatever words the file name holds. The file is recognised by shape, with no read of the
 // repository: the name follows a `/` that itself follows a path-name character (`src/name`, not `/name`, `//name` or
@@ -261,15 +233,9 @@ function isFileLineReference(text: string, m: RegExpMatchArray, clean: (from: nu
 // characters taken out, and a hit in either refuses; the stripped reading is only ever used to refuse, never to send.
 const ALWAYS_CLEAN = (): boolean => true;
 function strippedView(text: string): { text: string; clean: (from: number, to: number) => boolean } | undefined {
-  const plain = withoutInvisible(text, true);
-  if (plain === text) return undefined;
-  const kept: number[] = [];
-  let at = 0;
-  for (const ch of text) {
-    if (!isInvisible(ch, true)) for (let k = 0; k < ch.length; k++) kept.push(at + k);
-    at += ch.length;
-  }
-  return { text: plain, clean: (from, to) => kept[to - 1]! - kept[from]! === to - 1 - from };
+  const view = withoutInvisible(text, true);
+  if (!view) return undefined;
+  return { text: view.text, clean: (from, to) => view.kept[to - 1]! - view.kept[from]! === to - 1 - from };
 }
 
 function credentialHits(text: string, secrets: readonly string[], clean: (from: number, to: number) => boolean = ALWAYS_CLEAN): { hits: Hit[]; shown: { from: number; to: number }[] | undefined } {
@@ -343,7 +309,7 @@ function publishable(bodies: { id: string; body: string }[], secrets: readonly s
     if (hits.length) refused.push(...excerpts(text, hits, shown).map((line) => `  ${id}: ${line}`));
     const seen = strippedView(text);
     if (seen) {
-      const again = credentialHits(seen.text, secrets, seen.clean);
+      const again = credentialHits(seen.text, withStrippedHeld(secrets, true), seen.clean);
       if (again.hits.length) refused.push(...excerpts(seen.text, again.hits, again.shown).map((line) => `  ${id}: (invisible characters taken out) ${line}`));
     }
     return text;

@@ -889,6 +889,23 @@ describe("an invisible character inside a credential assignment (GitLab#3038)", 
     expect(post(`password\u200B=${VALUE}`)).not.toContain(VALUE);
   });
 
+  // 154-S1-1: the refusal message quotes text around a hit; a held value that holds a variation selector, a joiner or a mark is
+  // hidden in it, as written and with those characters taken out.
+  it.each(["ab\u2764\uFE0F cd", "cafe\u0301ine9", "\u{1F468}\u200D\u{1F469}x"])("hides the held value %j in the refusal message", (held) => {
+    const g = fakeGh({ files: ["a.ts"] });
+    const why = `the log shows ${held} then password\u200B=${VALUE}`;
+    let message = "";
+    try {
+      postFindingsGithub(g.api, REPO, 9, parseVerdict({ mr: 9, pass: "defect", findings: [{ id: "9-R1-1", class: "c", severity: "important", why }] }), false, [held]);
+    } catch (e) {
+      message = (e as Error).message;
+    }
+    expect(message).toMatch(/refusing to publish/);
+    expect(message).not.toContain(held);
+    expect(message).not.toContain(["\u200D", "\uFE0F", "\u0301"].reduce((text, mark) => text.replaceAll(mark, ""), held));
+    expect(message).not.toContain(VALUE);
+  });
+
   it("sends a body whose invisible characters hold nothing credential-shaped, as written", () => {
     const why = "the label\u200B reads caf\u00E9\u0301 and a soft\u00ADhyphen";
     const g = fakeGh({ files: ["a.ts"] });

@@ -406,6 +406,70 @@ describe("the redactor sees through invisible characters (GitLab#3038)", () => {
     const text = `code\u0001message ${"hunter" + "xx9"}`;
     expect(redactSecrets(text)).toBe(text);
   });
+  // 154-R1-1, 154-S1-1: the reading with the characters taken out only ever ADDS hidden runs, on the text as written. Seeded
+  // texts with invisible characters, marks, emoji joined with ZWJ or VS16, Thai and Devanagari values and held values that
+  // hold such characters, several units to a text in both orders: head hides every character main hides, and every visible
+  // piece of head's output is the text's own, in order (no mark is removed outside a hidden run).
+  const MARKS = ["\u200B", "\u00AD", "\u2060", "\uFEFF", "\u200D", "\uFE0F", "\u0301", "\u0E31", "\u093F", "\u034F", "\u{E0041}"];
+  const HELD = ["ab\u2764\uFE0F cd", "cafe\u0301ine9", "\u0E23\u0E2B\u0E31\u0E2A\u0E1C\u0E48\u0E32\u0E19x", "\u092A\u093E\u0938\u0935\u0930\u094D\u0921", "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}x", "Zq9\u200Bw" + "X7vB"];
+  const invisibleTexts = (count: number): { text: string; held: string[] }[] => {
+    let seed = 154_001;
+    const rand = (n: number): number => {
+      seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
+      return Math.floor((seed / 4_294_967_296) * n);
+    };
+    const pick = <T,>(items: readonly T[]): T => items[rand(items.length)]!;
+    const names = ["password", "api_key", "token", "client_secret", "passphrase", "label"];
+    const values = [V, "caf\u00E9ine9", "e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301", "\u0E23\u0E2B\u0E31\u0E2A\u0E1C\u0E48\u0E32\u0E19", "\u092A\u093E\u0938\u0935\u0930\u094D\u0921", "ab\u2764\uFE0F", "\u{1F468}\u200D\u{1F469}"];
+    const vendor = "ghp" + "_" + "Zq9wX7vB3nKd5M2pQrStUvWxYz0123456789";
+    const unit = (held: string[]): string => {
+      const kind = rand(5);
+      if (kind === 0) return `${pick(names)}${rand(2) ? pick(MARKS) : ""}${pick(["=", ": ", " = "])}${rand(2) ? pick(MARKS) : ""}${pick(values)}`;
+      if (kind === 1) { const h = pick(HELD); held.push(h); return `see ${h} here`; }
+      if (kind === 2) return `${pick(["a", "x1", "_"])}${pick(MARKS)}${vendor}`;
+      if (kind === 3) return `${pick(["\u0E23\u0E2B\u0E31\u0E2A", "\u092A\u093E\u0938", "caf\u00E9", "ok"])} ${pick(MARKS)}end`;
+      return `${pick(names)}${pick(MARKS)}=${V} and ${pick(names)}=${V}`;
+    };
+    return Array.from({ length: count }, () => {
+      const held: string[] = [];
+      const units = Array.from({ length: 1 + rand(3) }, () => unit(held));
+      const joiner = pick([" ", "\n", "; "]);
+      return { text: (rand(2) ? units : [...units].reverse()).join(joiner), held };
+    });
+  };
+  it.each([0, 1])("hides at head every character main hides, and shows only the text's own characters, over invisible characters and marks (half %i)", (half) => {
+    const all = invisibleTexts(1_000);
+    const slice = all.slice(half * 500, (half + 1) * 500);
+    expect(all.filter((t) => redactSecrets(t.text, t.held) !== mainRedact(t.text, t.held)).length).toBeGreaterThan(150);
+    const lost = slice.filter((t) => !shownInside(redactSecrets(t.text, t.held), mainRedact(t.text, t.held)));
+    expect(lost.slice(0, 3)).toEqual([]);
+    const rewritten = slice.filter((t) => !shownInside(redactSecrets(t.text, t.held), t.text));
+    expect(rewritten.slice(0, 3)).toEqual([]);
+  });
+  it("hides a held value that holds a variation selector, a joiner or a mark, as main does", () => {
+    for (const held of HELD) {
+      const text = `the log says ${held} and more`;
+      expect(redactSecrets(text, [held])).toBe(mainRedact(text, [held]));
+      expect(redactSecrets(text, [held])).not.toContain(held);
+    }
+  });
+  it("prints a vendor key after a letter and an invisible character hidden, and the letter and its mark as written", () => {
+    const text = "x\u200B" + "ghp" + "_" + "Zq9wX7vB3nKd5M2pQrStUvWxYz0123456789" + " and \u0E23\u0E2B\u0E31\u0E2A";
+    const out = redactSecrets(text);
+    expect(out).toContain("\u0E23\u0E2B\u0E31\u0E2A");
+    expect(out).not.toContain("Zq9wX7vB3nKd5M2p");
+    expect(out).toContain("x\u200B");
+  });
+  it("hides a value behind an invisible character on the last line of a tail over the window, and keeps the marks of the other lines", () => {
+    const filler = "caf\u00E9 \u0E23\u0E2B\u0E31\u0E2A ok\n".repeat(90_000);
+    const tail = `${filler}password\u200B=${V}\nfinal \u0301line`;
+    expect(tail.length).toBeGreaterThan(1_048_576);
+    const out = redactSecretsTail(tail, 2);
+    expect(out).not.toContain(V);
+    expect(out).toContain("final \u0301line");
+    const small = redactSecretsTail(`ok\npassword\u200B=${V}`, 2);
+    expect(small).not.toContain(V);
+  });
   it("hides every value when several units share one text, in both orders", () => {
     const units = [`password\u200B=${V}`, `token: ${V}`, `api\u2060_key = ${V}`, `note\u200B plain`];
     for (const order of [units, [...units].reverse()]) {
