@@ -4,13 +4,13 @@
 // directory inside that upload. A git or tarball resolution, or a link or directory out of the upload, fails here, before
 // a deploy finds it. A public git dependency fails here too: whether one installs credential-less is what
 // `tools/vercel-install-falsifier.sh` measures, and loosening this check for one should cite that run.
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { readRecursiveSafe } from "./fs-walk.js";
+import { readRecursiveSafe, statSafe } from "./fs-walk.js";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const read = (path: string): string => readFileSync(join(ROOT, path), "utf8");
@@ -112,7 +112,7 @@ function importsOutsideUpload(siteDir: string, root: string, vercelignore: strin
     const from = join(siteDir, path);
     for (const [, specifier] of readFileSync(from, "utf8").matchAll(SPECIFIER)) {
       const base = join(dirname(from), specifier!);
-      const target = [base, base.replace(/\.js$/, "")].flatMap((b) => TRY.map((ext) => b + ext)).find((c) => existsSync(c) && statSync(c).isFile()) ?? base;
+      const target = [base, base.replace(/\.js$/, "")].flatMap((b) => TRY.map((ext) => b + ext)).find((c) => statSafe(c)?.isFile()) ?? base;
       const repoRelative = relative(root, target).split("\\").join("/");
       if (repoRelative.startsWith("..") || !upload.has(repoRelative.split("/")[0]!)) problems.push(`${relative(root, from)} imports ${specifier}, which is ${repoRelative}, outside the .vercelignore upload`);
     }
