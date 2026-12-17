@@ -552,6 +552,8 @@ export interface PrunedDep {
 // outside its own process group can outlive it.
 function appRouteNotRunFinding(appDir: string, coverage: string, reason: string, refused = false): Finding {
   return mechanicalFinding({
+    // None of the replays sent a request: the step did not run (GitLab#3045).
+    coverageClass: "core-not-run",
     id: "M2-APP-ROUTE-COVERAGE",
     title: refused ? "App-route/seam probes: not run, Harvey refused to probe the application" : "App-route/seam probes: not run, the application did not serve",
     severity: "Info",
@@ -571,6 +573,8 @@ function appRouteNotRunFinding(appDir: string, coverage: string, reason: string,
 // rather than living only in the stand-up log.
 function prunedDepsFinding(appDir: string, pruned: PrunedDep[]): Finding {
   return mechanicalFinding({
+    // The stand-up ran, on the app minus the dependencies it had to drop to boot: a limit of the method (GitLab#3045).
+    coverageClass: "method-limit",
     id: "M2-DEPPRUNE-00",
     title: `Dependencies removed from the manifest before the live stand-up could install (${pruned.length})`,
     severity: "Info",

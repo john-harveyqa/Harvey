@@ -495,6 +495,19 @@ describe("runDynamicValidation (#450 orchestration + #448 emit + #508/#514)", ()
     expect(row?.evidence).toContain("the app failed to run (build error)");
   });
 
+  // GitLab#3045 — the app-route row says no replay sent a request, whether the app failed to run or Harvey refused it: a step that did not run.
+  it.each([["the app did not serve", false], ["Harvey refused to probe the app", true]])("declares the not-run app-route row a step that did not run when %s (GitLab#3045)", (_label, refused) => {
+    const r = run({ runner: runner({ runApp: () => ({ ok: false, output: "app refused", refused }) }) });
+    expect(r.findings.find((f) => f.id === "M2-APP-ROUTE-COVERAGE")?.coverageClass).toBe("core-not-run");
+  });
+
+  // GitLab#3045 — a stand-up that ran on the app minus the dependencies it had to drop is a limit of the method; it adds no row when nothing was pruned.
+  it("declares the pruned-dependency row a method limit, and emits none when nothing was pruned (GitLab#3045)", () => {
+    const pruned = run({ runner: runner({ runApp: () => ({ ok: true, output: "app booted", prunedDeps: [{ name: "left-pad", spec: "^1.0.0", reason: "does not install" }] }) }) });
+    expect(pruned.findings.find((f) => f.id === "M2-DEPPRUNE-00")?.coverageClass).toBe("method-limit");
+    expect(run({}).findings.map((f) => f.id)).not.toContain("M2-DEPPRUNE-00");
+  });
+
   it("emits no app-route not-run row when the app booted (GitLab #1461)", () => {
     const booted = run({});
     expect(booted.findings.map((f) => f.id)).not.toContain("M2-APP-ROUTE-COVERAGE");
