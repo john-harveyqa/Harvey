@@ -4886,5 +4886,12 @@ describe("M1-BRIEF-00 declares its class from the catalog diff (GitLab #3047)", 
     expect((await brief("# Anti-patterns\n\n## 901. Brand-new class the vendored brief lacks\n")).coverageClass).toBe("core-not-run");
     // Back to the first shape in the same process: the class is not remembered.
     expect((await brief(undefined)).coverageClass).toBe("method-limit");
+    // The row assembles beside whole-target, per-app and per-project coverage rows (M1 records one whole-target row): it never throws.
+    const row = await brief("# Anti-patterns\n\n## 901. Brand-new class the vendored brief lacks\n");
+    for (const instances of [[], ["apps/web", "apps/api"], ["proj-main", "proj-rag"]]) {
+      const recorded = AUDIT_MODULES.flatMap((module) => (module === "M10" && instances.length ? instances : [undefined]).map((instance) => ({ module, status: "ran" as const, detail: "d", ...(instance ? { instance } : {}) })));
+      const doc = assembleEngagementDocument(recorded, { connected: false, dynamic: false, llm: false }, [{ ...row, id: instances.length ? `${row.id}@${instances[0]}` : row.id }], m5137Meta);
+      expect(doc.coverage!.find((r) => r.module === "M1")!.status).toBe("partial");
+    }
   });
 });

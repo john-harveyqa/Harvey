@@ -1,3 +1,5 @@
+import { assembleEngagementDocument } from "./audit-report.js";
+import { AUDIT_MODULES } from "./audit-coverage.js";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1555,6 +1557,11 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
           }
         }
         expect(credRow(unlisted.runs[0]!)?.title).toContain("were not checked");
+        // Beside per-app M4 rows, tagged as the per-app runner tags it, the row lands on the app's row and the document builds.
+        const tagged = { ...credRow(unlisted.runs[0]!)!, id: "M4-CRED-00@apps/web" };
+        const rows = AUDIT_MODULES.flatMap((module) => (module === "M4" ? ["apps/web", "apps/api"] : [undefined]).map((instance) => ({ module, status: "ran" as const, detail: "d", ...(instance ? { instance } : {}) })));
+        const doc = assembleEngagementDocument(rows, { connected: false, dynamic: false, llm: false }, [tagged], { client: "C", subtitle: "s", date: "2026-12-17", commit: "x", auditor: "a", confidential: true, overallHealth: 7, tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc", methodology: "m", outOfScope: "none" });
+        expect(doc.coverage!.filter((r) => r.module === "M4").map((r) => r.status)).toEqual(["ran", "ran"]);
       });
 
       // Several units in one run: two gitignored files and one skipped for its size, each holding the values of its own clone,

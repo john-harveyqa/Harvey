@@ -811,9 +811,8 @@ export function valueSamplingToFindings(sampling) {
   const { candidateCount, sampledCount, errorCount, results } = sampling;
   const disclosure = {
     id: "M10-VS-00",
-    // Candidates the sampling could not read are reads that failed, not scope left out by design: those are core-not-run. With
-    // none unread the row only states the method's redaction guarantee (GitLab #3046).
-    coverageClass: errorCount > 0 ? "core-not-run" : "method-limit",
+    // Undeclared on purpose: whether unreadable sampling candidates demote M10 (a threshold or strict) is not ruled yet
+    // (GitLab #3062). A class declared only when none are unread would hide that emission from the ratchet's source scan.
     title: `Value-sampling ran over ${sampledCount} candidate column(s) — ${results.length} classified by content`,
     severity: "Info",
     confidence: "N/A",

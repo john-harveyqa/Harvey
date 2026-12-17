@@ -1,9 +1,10 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import ts from "typescript";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-// @ts-expect-error pii-classify is a plain .mjs tool with no declaration file
-import { valueSamplingToFindings } from "../tools/pii-classify.mjs";
+import { readRecursiveSafe } from "./fs-walk.js";
 import { AUDIT_MODULES, type ModuleCoverage } from "./audit-coverage.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { detectAppRouterFindings } from "./detectors/app-router.js";
@@ -83,7 +84,6 @@ async function declaredRows(): Promise<Declared[]> {
   add(detectStaticRunner, ...notes([{ path: "apps/site/src/p.ts", text: "export const x = 1;\n" }], "other", [{ rel: "apps/site", framework: "astro" }]));
   add(detectStaticRunner, ...notes([{ path: "src/main.tsx", text: "export const x = 1;\n" }], "vite"));
   add(detectStaticRunner, ...notes([{ path: "app/page.tsx", text: "export default function P() { return null; }\n" }], undefined, [], "prisma"));
-  add("M10", ...(valueSamplingToFindings({ candidateCount: 4, sampledCount: 4, errorCount: 0, results: [] }) as Finding[]), ...(valueSamplingToFindings({ candidateCount: 4, sampledCount: 3, errorCount: 1, results: [] }) as Finding[]).map((f) => ({ ...f, id: "M10-VS-01" })));
   add("M3", capScopeFinding(vitals, 10, ""));
   const base = { currentHealth: ok, historyTrend: ok, knowledgeRisk: ok, aiProvenance: ok };
   add("M3", vitalsAvailabilityFinding(base), { ...vitalsAvailabilityFinding({ ...base, historyTrend: { status: "failed", unitsExamined: 0 } }), id: "M3-AVAILABILITY-01" });
@@ -115,7 +115,7 @@ describe("every row this change declares assembles in each coverage-row shape (1
   it("finds declared rows in the producers it touched", async () => {
     const rows = await declaredRows();
     expect(rows.length).toBeGreaterThan(25);
-    expect(new Set(rows.map((r) => r.runner))).toEqual(new Set(["M1", "M3", "M4", "M5", "M6", "M7", "M8", "M9", "M10"]));
+    expect(new Set(rows.map((r) => r.runner))).toEqual(new Set(["M1", "M3", "M4", "M5", "M6", "M7", "M8", "M9"]));
   });
 
   it.each(SHAPES.flatMap((shape) => (["as-is", "reversed"] as const).map((order) => [shape.name, order, shape] as const)))("%s, %s: none throws and the document validates", async (_name, order, shape) => {
@@ -130,5 +130,42 @@ describe("every row this change declares assembles in each coverage-row shape (1
     const effective = rows.filter((r) => r.finding.coverageClass !== "method-limit");
     const noticed = all.coverage!.flatMap((row) => row.notices ?? []);
     expect(noticed.length).toBeGreaterThanOrEqual(effective.length);
+  });
+});
+
+// The table above is built by hand from the producers; this scan is the net under it. It counts, as src/coverage-notices.test.ts does for
+// the undeclared rows, every object literal that sets an "N/A" confidence and names `coverageClass`, per file. A file that declares a
+// row has to be classified here as assembled by this file, by a real-runner test, or by another batch's test, so a declared row always has an owner.
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+function declaredRowsIn(text: string, name: string): number {
+  const file = ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true);
+  const contains = (node: ts.Node, test: (n: ts.Node) => boolean): boolean => test(node) || ts.forEachChild(node, (child) => contains(child, test) || undefined) === true;
+  let count = 0;
+  const visit = (node: ts.Node): void => {
+    if (ts.isObjectLiteralExpression(node)) {
+      const confidence = node.properties.find((p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && p.name.getText() === "confidence");
+      const marksNa = confidence !== undefined && contains(confidence.initializer, (n) => (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) && n.text === "N/A");
+      if (marksNa && contains(node, (n) => ts.isIdentifier(n) && n.text === "coverageClass")) count += 1;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return count;
+}
+
+describe("a file that declares a row has an owner in these tests (156-R2-7)", () => {
+  const HERE = ["src/quality-scan.ts", "src/simplify-scan.ts", "src/mutation-workspace.ts", "src/detectors/bundle-stats.ts", "src/detectors/m5-hardcoded-deployment.ts", "src/hotspot-scan.ts", "src/vitals-history.ts", "src/diverged-clones.ts", "src/scan/supabase-authorization.ts", "src/detectors/app-router.ts", "src/lighthouse.ts"];
+  const REAL_RUNNER = ["src/audit-runners.ts"]; // M1-BRIEF-00 and M10-ALIAS-00: src/audit-runner.test.ts runs them through runAudit and assembleEngagementDocument
+  it("lists every scanned file that declares a row", () => {
+    const roots: [string, RegExp][] = [["src", /\.(ts|mjs)$/], ["tools", /\.(ts|mjs)$/], ["report-template", /\.mjs$/]];
+    const found = roots.flatMap(([root, extension]) => readRecursiveSafe(`${ROOT}${root}`)
+      .filter((path) => extension.test(path) && !/(\.test\.|__fixtures__|\.pinned|node_modules|\.d\.)/.test(path))
+      .flatMap((path) => (declaredRowsIn(readFileSync(`${ROOT}${root}/${path}`, "utf8"), path) > 0 ? [`${root}/${path}`] : [])));
+    // These two declare rows whose confidence is not the "N/A" literal (a default of the shared helper, "Confirmed"), which the scan does not see; the table above holds them.
+    const unseen = ["src/scan/supabase-authorization.ts", "src/vitals-history.ts"];
+    const mine = found.filter((file) => [...HERE, ...REAL_RUNNER].includes(file));
+    expect(mine.sort()).toEqual([...HERE, ...REAL_RUNNER].filter((file) => !unseen.includes(file)).sort());
+    // Declared elsewhere, by the batches that own them: none of this change's files may be missing from the two lists above.
+    expect(found.filter((file) => file.startsWith("src/detectors/hook-deps") || file === "src/data-class-escalation.ts" || file === "tools/pii-classify.mjs")).toEqual([]);
   });
 });

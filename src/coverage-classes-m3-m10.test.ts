@@ -175,7 +175,7 @@ describe("M9 and M1 rows of the App Router detector (GitLab #3046)", () => {
     expect(statusOf(documentOf(row).coverage, "M1")).toBe("partial");
   });
 
-  it("a framework no M9 check reads is core; a non-SSR SPA, which has none of the surfaces, is not applicable and keeps M9 assessed", () => {
+  it("a framework no M9 check reads is core; the non-SSR SPA row stays undeclared and keeps M9 assessed as on main", () => {
     const files = [{ path: "src/main.tsx", text: "export const x = 1;\n" }];
     const astro = rows(files, "other", [{ rel: "apps/site", framework: "astro" }]).filter((f) => f.taxonomy === "M9 — Not assessed (framework unsupported)");
     expect(astro).toEqual([]);
@@ -183,16 +183,19 @@ describe("M9 and M1 rows of the App Router detector (GitLab #3046)", () => {
     expect(unsupported.map((f) => f.coverageClass)).toEqual(["core-not-run"]);
     expect(statusOf(documentOf(unsupported).coverage, "M9")).toBe("partial");
     const spa = rows([{ path: "apps/web/src/main.tsx", text: "export const x = 1;\n" }], "other", [{ rel: "apps/web", framework: "vite" }]).filter((f) => f.taxonomy === "M9 — Not applicable (non-Next SPA)");
-    expect(spa.map((f) => f.coverageClass)).toEqual(["core-not-run"]);
+    expect(spa).toHaveLength(1);
+    expect(spa[0]!.coverageClass).toBeUndefined();
+    expect(statusOf(documentOf(spa).coverage, "M9")).toBe("ran");
   });
 
-  it.each([["Qwik City", { "@builder.io/qwik-city": "1" }], ["Vike", { vike: "1" }], ["SolidStart", { "@solidjs/start": "1" }]])("%s, which renders on the server, resolves to the Vite fallback and is not read as not applicable", (_name, dependency) => {
+  it.each([["Qwik City", { "@builder.io/qwik-city": "1" }], ["Vike", { vike: "1" }], ["SolidStart", { "@solidjs/start": "1" }]])("%s, which renders on the server, resolves to the Vite fallback and keeps no class on the SPA row", (_name, dependency) => {
     withTree({ "package.json": JSON.stringify({ dependencies: { vite: "5", ...dependency } }), "src/main.tsx": "export const x = 1;\n" }, (root) => {
       const framework = detectTargetFramework(root);
       expect(framework).toBe("vite");
       const row = detectAppRouterFindings([{ path: "src/main.tsx", text: "export const x = 1;\n" }], framework).filter((f) => f.taxonomy === "M9 — Not applicable (non-Next SPA)");
-      expect(row.map((f) => f.coverageClass)).toEqual(["core-not-run"]);
-      expect(statusOf(documentOf(row).coverage, "M9")).toBe("partial");
+      expect(row).toHaveLength(1);
+      expect(row[0]!.coverageClass).toBeUndefined();
+      expect(statusOf(documentOf(row).coverage, "M9")).toBe("ran");
     });
   });
 
@@ -206,30 +209,25 @@ describe("M9 and M1 rows of the App Router detector (GitLab #3046)", () => {
 });
 
 describe("M10 rows (GitLab #3046, #3047)", () => {
-  it("the severity join row is a method note: it assembles beside per-app M10 rows, lands on each, and demotes nothing", () => {
-    expect(classOf(dataClassJoinNotAssessed("no schema"))).toBe("method-limit");
+  it("the severity join row stays undeclared; a notice with no instance lands on every per-app M10 row (a test-local class)", () => {
+    expect(classOf(dataClassJoinNotAssessed("no schema"))).toBeUndefined();
     const perApp: ModuleCoverage[] = [...everyModuleRan().filter((row) => row.module !== "M10"), { module: "M10", status: "ran", detail: "a", instance: "apps/a" }, { module: "M10", status: "ran", detail: "b", instance: "apps/b" }];
     for (const rows of [perApp, [...perApp].reverse(), everyModuleRan()]) {
       const doc = assembleEngagementDocument(rows, env, [], meta);
-      expect(doc.findings.find((f) => f.id === "M10-ESCALATION-00")?.coverageClass).toBe("method-limit");
-      expect(doc.coverage!.filter((row) => row.module === "M10").every((row) => row.status === "ran")).toBe(true);
-      expect(validateFindings(doc).ok).toBe(true);
+      expect(doc.findings.find((f) => f.id === "M10-ESCALATION-00")).toBeDefined();
+      expect(doc.coverage!.filter((row) => row.module === "M10").every((row) => row.status === "ran" && row.notices === undefined)).toBe(true);
     }
-    // With a data map the join ran and there is no row; M10 reads as recorded.
+    const local = { ...dataClassJoinNotAssessed("no schema"), coverageClass: "method-limit" as const };
+    expect(validateFindings(assembleEngagementDocument(perApp, env, [local], meta)).ok).toBe(true);
     const mapped = assembleEngagementDocument(perApp, env, [], meta, undefined, {});
     expect(mapped.findings.some((f) => f.id === "M10-ESCALATION-00")).toBe(false);
-    expect(mapped.coverage!.filter((row) => row.module === "M10").every((row) => row.status === "ran")).toBe(true);
   });
 
-  it("value sampling: candidates it failed to read are a step that did not complete; with none unread the row states its method", () => {
+  it("value sampling: the row stays undeclared whether or not candidates failed to read, until the operator rules", () => {
     const sampled = (over: Record<string, unknown>) => valueSamplingToFindings({ candidateCount: 4, sampledCount: 4, errorCount: 0, results: [], ...over }).find((f: Finding) => f.id === "M10-VS-00") as Finding;
-    expect(classOf(sampled({}))).toBe("method-limit");
-    expect(classOf(sampled({ sampledCount: 3, errorCount: 1 }))).toBe("core-not-run");
-    // The two runs in one process keep their own class.
-    expect(classOf(sampled({}))).toBe("method-limit");
-    const doc = documentOf([sampled({ sampledCount: 3, errorCount: 1 })]);
-    expect(statusOf(doc.coverage, "M10")).toBe("partial");
-    expect(doc.coverage!.find((row) => row.module === "M10")!.notices).toEqual([expect.objectContaining({ id: "M10-VS-00", class: "core-not-run" })]);
+    expect(classOf(sampled({}))).toBeUndefined();
+    expect(classOf(sampled({ sampledCount: 3, errorCount: 1 }))).toBeUndefined();
+    expect(statusOf(documentOf([sampled({ sampledCount: 3, errorCount: 1 })]).coverage, "M10")).toBe("ran");
   });
 });
 
