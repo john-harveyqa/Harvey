@@ -499,6 +499,13 @@ describe("the two policy exclusions are counted, not silent (#1652)", () => {
     expect(rows[0]?.evidence).not.toContain("row-level security still gates the write");
   });
 
+  // GitLab #3096: unlike the waterfall row, a site set aside here is undecided (the id's authorization depends on code this
+  // pass does not read), so both exclusions keep the class that reads the module partial.
+  it("keeps core-not-run on both exclusions: the sites are undecided, not judged", () => {
+    expect(rlsFindings.find((f) => f.taxonomy === OWNER_ID_SCOPE)?.coverageClass).toBe("core-not-run");
+    expect(gateFindings.find((f) => f.taxonomy === OWNER_ID_SCOPE)?.coverageClass).toBe("core-not-run");
+  });
+
   // The failing direction, and the one that matters most: this row must NOT appear on a target where
   // nothing was set aside, or it stops being a disclosure and becomes a status line printed on every
   // report. Both fixtures below produce a real finding of the class, so the check ran and had a

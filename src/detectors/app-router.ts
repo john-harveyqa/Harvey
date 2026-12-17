@@ -2951,7 +2951,9 @@ function ownerIdScopeNote(nextId: NextId, noun: string, sitesExamined: number, a
   return [
     {
       id: nextId(),
-      // Emitted only when a site was set aside whole, so a population of this target was not assessed (GitLab #3046).
+      // Emitted only when a site was set aside whole, so a population of this target was not assessed (GitLab #3046). Unlike the M9
+      // waterfall row, a site here is undecided, not judged: whether the client-supplied id is authorized depends on code this pass does
+      // not read, so the module stays partial (GitLab #3096).
       coverageClass: "core-not-run",
       title: `M1 partially assessed — client-supplied owner id (${excluded} of ${sitesExamined} site${sitesExamined === 1 ? "" : "s"} excluded by policy)`,
       severity: "Info",
@@ -4268,9 +4270,11 @@ function waterfallScopeNote(nextId: NextId, pairsExamined: number, diverted: num
   return [
     {
       id: nextId(),
-      // Emitted only when a pair was set aside, so a population of this target was not assessed (GitLab #3037).
-      coverageClass: "core-not-run",
-      title: `M9 partially assessed — data-fetching waterfall (${excluded} of ${pairsExamined} adjacent query pair${pairsExamined === 1 ? "" : "s"} excluded by policy)`,
+      // Every pair counted here was judged and set aside by a rule that holds on every run (a guard that diverts, or an abort over a
+      // write: hoisting the second query changes behaviour), and each detector ran. What it does not report is the method's own limit,
+      // so the module stays assessed and the count stays on the row (GitLab #3096). A pair the pass could not decide is not counted here.
+      coverageClass: "method-limit",
+      title: `M9 data-fetching waterfall — ${excluded} of ${pairsExamined} adjacent query pair${pairsExamined === 1 ? "" : "s"} excluded by policy`,
       severity: "Info",
       confidence: "N/A",
       category: "Performance",
@@ -4278,7 +4282,7 @@ function waterfallScopeNote(nextId: NextId, pairsExamined: number, diverted: num
       location: "(whole target)",
       status: "Open",
       evidence: `${pairsExamined} adjacent awaited-query pair${pairsExamined === 1 ? " was" : "s were"} examined for parallelisability. ${excluded} ${excluded === 1 ? "was EXCLUDED BY POLICY and is" : "were EXCLUDED BY POLICY and are"} therefore absent from the findings above, in two classes: (1) ${diverted} pair${diverted === 1 ? " is" : "s are"} separated by a guard on the first result that can leave the function — a \`return\`, or a \`break\`/\`continue\` bound to an enclosing loop. \`Promise.all\` hoists the second query above that guard, so it would execute on requests the sequential code never reaches; on this corpus such a pair has issued a duplicate invitation, a compensating DELETE and an update on an unverified row, so the class is suppressed rather than reported. (2) ${abortedOverWrite} pair${abortedOverWrite === 1 ? " is" : "s are"} separated by an error-only guard (a \`throw\`, including \`throw redirect(…)\`) where one of the two statements WRITES — the read-only case is reported normally, but hoisting a write above its guard is a behaviour change, not a latency win. Neither class was judged individually: each is set aside as a whole.`,
-      impact: "These pairs were NOT assessed for parallelisability — the trade buys precision on a Review-tier performance class at a known cost in recall. Recorded with its population so a zero-finding waterfall result reads as 'a class was set aside', never as 'nothing to find here'.",
+      impact: "These pairs were set aside by rule, so none is reported as a parallelisable pair — the trade buys precision on a Review-tier performance class at a known cost in recall. Recorded with its population so a zero-finding waterfall result reads as 'a class was set aside', never as 'nothing to find here'.",
       fix: "None — informational. To recover the excluded pairs by hand, look for two adjacent awaited queries with a guard between them: where the guard only aborts the request and both statements are reads, `Promise.all` is usually safe.",
       value: 1,
       ease: 5,
