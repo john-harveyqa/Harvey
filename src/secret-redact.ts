@@ -1081,8 +1081,8 @@ function rangesOfStripped(view: InvisibleFree, redacted: string): [number, numbe
 // GitLab #3038: the text is read as written, and again with those characters taken out; what the second reading hides is
 // hidden on top of the first, on the text as written. The output is always the text as written with runs hidden, never the
 // stripped text, so a value main hid is hidden here, a visible mark is never removed, and a text whose second reading adds
-// nothing prints as main prints it. Where the second reading's hidden runs cannot be lined up with the text, the first
-// reading stands.
+// nothing prints as main prints it. When the second reading's hidden runs do not line up with the text, the first reading
+// is the output.
 export function redactSecrets(text: string, configuredSecrets: readonly string[] = []): string {
   const direct = redactAsWritten(text, configuredSecrets);
   const view = withoutInvisible(text);
