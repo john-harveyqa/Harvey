@@ -5,13 +5,13 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { sampleCounts, sampleModules, sampleSource } from "../site/app/sample-report/sample-data.js";
-import { LABELLED_NOTE_PREFIXES, sampleNoteText } from "../site/app/sample-report/note-label.js";
+import { LABELLED_NOTE_PREFIXES, sampleNoteText } from "./sample-note-labels.mjs";
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { findingFamilyKind, validateFindings, type Finding, type FindingsDocument } from "./findings.js";
 import { bundleScanSkippedFinding } from "./scan/secrets.js";
 import { divergedScopeFinding } from "./diverged-clones.js";
 import { appPlaces, cleanLocation } from "./sample-app-kinds.js";
-import { admitStoredReport, buildHtml } from "../report-template/render.mjs";
+import { admitStoredReport, buildHtml, coverageSection } from "../report-template/render.mjs";
 import { journeyCoverageNotAssessed } from "./journey-grade-schema.js";
 import { readEntriesSafe } from "./fs-walk.js";
 import {
@@ -772,7 +772,7 @@ describe("a kind's example is chosen among the instances the app backs (GitLab #
     expect(validateFindings(doc).ok).toBe(true);
   });
 
-  // The page words a note by its label (site/app/sample-report/note-label.ts). The notes the capture itself carries are genuine
+  // The page words a note by its label (src/sample-note-labels.mjs). The notes the capture itself carries are genuine
   // limits of the method; every other note in the page's data was added by the generator, with a label of its own, and the page
   // must show it as written. The split is taken from the capture, not from a list of labels, so a label the generator adds
   // later is held to the same rule.
@@ -1000,6 +1000,51 @@ describe("a public sample's capped-table notes carry no tracker number, a client
     }
     expect(publicHtml).not.toMatch(/(?:GitLab|GitHub) ?#\d{2,5}/);
     expect(clientHtml.match(/GitLab #547/g)).toHaveLength(2);
+  });
+});
+
+describe("the renderer words a row note by its label (GitLab #3064)", () => {
+  const rowsWith = (...notes: string[]) => [{ module: "M1", name: "Security", status: "ran", notes }] as never;
+  const render = (...notes: string[]) => coverageSection(rowsWith(...notes), { outOfScope: "none" } as never);
+  const SET_ASIDE = "Not offered as this sample's example: a kind at a place, 2 instance(s) in the run. Reason.";
+  const WITHHELD = "Withheld from this sample: a kind (a place), 3 instance(s) in the run. Reason.";
+
+  it("shows a set-aside or withheld note as written and keeps Method note on a genuine limit", () => {
+    const html = render("A scan reads source, not a running app.", SET_ASIDE, WITHHELD);
+    expect(html).toContain('<span class="cov-note"><b>Method note:</b> A scan reads source, not a running app.</span>');
+    expect(html).toContain(`<span class="cov-note">${SET_ASIDE}</span>`);
+    expect(html).toContain(`<span class="cov-note">${WITHHELD}</span>`);
+    expect(html).not.toContain("Method note:</b> Not offered");
+    expect(html).not.toContain("Method note:</b> Withheld");
+  });
+
+  it("renders the committed sample's own set-aside and withheld notes as written, and only the capture's limits as method notes", async () => {
+    const admitted = await admitStoredReport(clone(document));
+    expect(admitted.ok, admitted.errors.join("; ")).toBe(true);
+    const html = buildHtml(admitted.data!, {}, { publicSample: true });
+    const labelled = (document.coverage ?? []).flatMap((row) => row.notes ?? []).filter((note) => LABELLED_NOTE_PREFIXES.some((prefix) => note.startsWith(prefix)));
+    expect(labelled.some((note) => note.startsWith("Not offered as this sample's example: "))).toBe(true);
+    for (const note of labelled) {
+      const escaped = note.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+      expect(html, note).not.toContain(`<b>Method note:</b> ${escaped}`);
+      expect(html, note).toContain(`<span class="cov-note">${escaped}</span>`);
+    }
+    expect(html).toContain("<b>Method note:</b>");
+  });
+
+  it("refuses a committed PDF whose text still labels a set-aside or notice note a method note", () => {
+    const labelled = (document.coverage ?? []).flatMap((row) => row.notes ?? []).find((note) => LABELLED_NOTE_PREFIXES.some((prefix) => note.startsWith(prefix)))!;
+    expect(labelled).toBeDefined();
+    expect(pdfProblems(labelled, document).filter((p) => p.includes('"Method note:"'))).toEqual([]);
+    expect(pdfProblems(`Method note: ${labelled}`, document).filter((p) => p.includes('"Method note:"'))).toHaveLength(1);
+  });
+
+  it("renders an ordinary engagement note exactly as before", () => {
+    const note = "Static analysis does not establish runtime behaviour.";
+    expect(render(note)).toContain(`<span class="cov-note"><b>Method note:</b> ${note}</span>`);
+    // A note that only mentions a label is still a method note.
+    const mention = "This sample's example: not offered as written here.";
+    expect(render(mention)).toContain(`<b>Method note:</b> ${mention}`);
   });
 });
 
