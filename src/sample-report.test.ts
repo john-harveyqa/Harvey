@@ -1022,7 +1022,7 @@ describe("the renderer words a row note by its label (GitLab #3064)", () => {
     const admitted = await admitStoredReport(clone(document));
     expect(admitted.ok, admitted.errors.join("; ")).toBe(true);
     const html = buildHtml(admitted.data!, {}, { publicSample: true });
-    const labelled = document.coverage.flatMap((row) => row.notes ?? []).filter((note) => LABELLED_NOTE_PREFIXES.some((prefix) => note.startsWith(prefix)));
+    const labelled = (document.coverage ?? []).flatMap((row) => row.notes ?? []).filter((note) => LABELLED_NOTE_PREFIXES.some((prefix) => note.startsWith(prefix)));
     expect(labelled.some((note) => note.startsWith("Not offered as this sample's example: "))).toBe(true);
     for (const note of labelled) {
       const escaped = note.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
