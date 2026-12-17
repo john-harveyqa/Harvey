@@ -21,6 +21,7 @@ import { piiProtectionScope } from "./pii-protection-review.js";
 import { realtimeScopeDisclosure } from "./pentest/realtime-probe.js";
 import { bundleScanSkippedFinding } from "./scan/secrets.js";
 import { semgrepApplicabilityFindings } from "./scan/semgrep.js";
+import { toSarif } from "./sarif.js";
 
 // GitLab #3037: a coverage notice is never a "Method note". The producer of a notice declares what it does to its
 // module's row, from what it measured; one derivation (src/coverage-notices.ts) turns the declarations into row state in
@@ -54,6 +55,34 @@ describe("a notice's declared class changes the module row of the document Harve
     expect(statusOf(doc.coverage, "M7")).toBe("ran");
     expect(doc.coverage!.find((row) => row.module === "M7")!.notices).toEqual([expect.objectContaining({ id: "M7-SCOPE-00", class: "optional-scope" })]);
     expect(validateFindings(doc).ok).toBe(true);
+  });
+
+  it("keeps Assessed, and lists the item as not applicable to this app, for a layer the target does not hold (GitLab #3061)", () => {
+    // A fixture finding stands for a producer that measured the layer absent; no production producer declares the class yet.
+    const absent: Finding = { ...lighthouseScopeDisclosureFinding(), coverageClass: "not-applicable" };
+    const doc = document([absent]);
+    expect(statusOf(doc.coverage, "M7")).toBe("ran");
+    expect(doc.coverage!.find((row) => row.module === "M7")!.notices).toEqual([expect.objectContaining({ id: "M7-SCOPE-00", class: "not-applicable" })]);
+    expect(doc.coverage!.every((row) => row.status === "ran")).toBe(true);
+    expect(validateFindings(doc).ok).toBe(true);
+    // The deliverable's coverage section and the SARIF export carry it under its own label, not as a gap or a method note.
+    const html = coverageSection(doc.coverage as CoverageRow[], { outOfScope: "none" } as never);
+    expect(html).toContain("<b>Not applicable to this app:</b> M7-SCOPE-00:");
+    expect(html).not.toContain("Coverage notice:");
+    expect(html).not.toContain("Not assessed in this run:");
+    expect(JSON.stringify(toSarif(doc.findings, { coverage: doc.coverage as CoverageRow[] }))).toContain("Not applicable to this app: M7-SCOPE-00:");
+    // Order of findings and the other classes beside it do not change that.
+    for (const order of [[absent, bundleScanSkippedFinding()], [bundleScanSkippedFinding(), absent]]) {
+      const both = document(order);
+      expect([statusOf(both.coverage, "M7"), statusOf(both.coverage, "M1")]).toEqual(["ran", "partial"]);
+    }
+  });
+
+  it("refuses a not-applicable notice with no text, and accepts it on a ran row", () => {
+    const doc = document([{ ...lighthouseScopeDisclosureFinding(), coverageClass: "not-applicable" }]);
+    expect(validateFindings(doc).ok).toBe(true);
+    doc.coverage!.find((row) => row.module === "M7")!.notices![0]!.text = " ";
+    expect(validateFindings(doc).errors.join("\n")).toMatch(/class: optional-scope\|core-not-run\|not-applicable/);
   });
 
   it("leaves a notice that declares nothing as it was: no row effect and nothing attached", () => {
@@ -262,8 +291,36 @@ describe("a notice is applied to the row of its own instance (GitLab #3037, revi
   it("puts a notice with no instance on the module's one whole-target row, and fails loudly when no row is its own", () => {
     expect(applyCoverageClasses([row("M5", undefined)], [notice("M5-UNUSED-CSS-SCOPE-00", "core-not-run")])[0]).toMatchObject({ status: "partial" });
     expect(() => applyCoverageClasses([row("M5", "web"), row("M5", "admin")], [notice("M5-UNUSED-CSS-SCOPE-00@docs", "core-not-run")])).toThrow(/instance matches no coverage row \(web, admin\)/);
-    expect(() => applyCoverageClasses([row("M5", "web"), row("M5", "admin")], [notice("M5-UNUSED-CSS-SCOPE-00", "core-not-run")])).toThrow(/matches no coverage row/);
     expect(() => applyCoverageClasses([row("M1", undefined)], [notice("M5-UNUSED-CSS-SCOPE-00", "core-not-run")])).toThrow(/the module has no row/);
+  });
+});
+
+describe("a notice with no instance on a module that holds only per-app rows (GitLab #3057)", () => {
+  const row = (module: string, instance: string | undefined): CoverageRow => ({ module, name: module, status: "ran", ...(instance === undefined ? {} : { instance }) });
+  const escalation = (): Finding => ({ ...bundleScanSkippedFinding(), id: "M10-ESCALATION-00", taxonomy: "M10 \u2014 Data-aware severity escalation", title: "Escalation not applied", coverageClass: "optional-scope" });
+  const instances = ["proj-main", "proj-rag", "libs/a"];
+
+  it("is a module-wide statement: it lands on every row of the module, in any order, and on no other module", () => {
+    for (const order of [instances, [...instances].reverse(), [instances[1]!, instances[2]!, instances[0]!]]) {
+      const rows = [row("M1", undefined), ...order.map((instance) => row("M10", instance))];
+      const folded = applyCoverageClasses(rows, [escalation()]);
+      expect(folded.filter((r) => r.module === "M10").map((r) => r.notices?.map((n) => n.id))).toEqual(order.map(() => ["M10-ESCALATION-00"]));
+      expect(folded[0]).toEqual(row("M1", undefined));
+    }
+  });
+
+  it("builds the delivered document from several instances without throwing, and every M10 row carries the notice", () => {
+    const recorded = [...AUDIT_MODULES.filter((m) => m !== "M10").map((module) => ({ module, status: "ran" as const, detail: `ran ${module}` })), ...instances.map((instance) => ({ module: "M10" as const, status: "ran" as const, detail: "ran M10", instance }))];
+    const doc = assembleEngagementDocument(recorded, env, [{ ...escalation(), id: "SEC-ANY-00", taxonomy: "M1 \u2014 x" }, escalation()], meta);
+    const m10 = doc.coverage!.filter((r) => r.module === "M10");
+    expect(m10.map((r) => r.instance)).toEqual(instances);
+    for (const r of m10) expect(r.notices).toEqual([expect.objectContaining({ id: "M10-ESCALATION-00", class: "optional-scope" })]);
+    expect(validateFindings(doc).ok).toBe(true);
+  });
+
+  it("still throws for a notice that names an instance no row holds, and for a module with no row", () => {
+    expect(() => applyCoverageClasses([row("M10", "proj-main"), row("M10", "proj-rag")], [{ ...escalation(), id: "M10-ESCALATION-00@other" }])).toThrow(/instance matches no coverage row \(proj-main, proj-rag\)/);
+    expect(() => applyCoverageClasses([row("M1", undefined)], [escalation()])).toThrow(/the module has no row/);
   });
 });
 
@@ -456,6 +513,8 @@ describe("the undeclared coverage-notice producers, found by discovery", () => {
     expect(undeclaredRowsIn("const row = { confidence: measured ? 'Confirmed' : 'N/A' };\n")).toBe(1);
     expect(undeclaredRowsIn("const row = { ...(measured ? { coverageClass: 'method-limit' } : {}), confidence: measured ? 'Confirmed' : 'N/A' };\n")).toBe(0);
     expect(undeclaredRowsIn("const row = { confidence: 'Confirmed', note: 'N/A' };\n")).toBe(0);
+    // GitLab #3061: the class that says a layer is absent counts as declared, like the other three.
+    expect(undeclaredRowsIn("const row = { coverageClass: 'not-applicable', confidence: 'N/A' };\n")).toBe(0);
   });
 
   it("lists exactly the files that still hold an undeclared disclosure row, and the list does not grow", () => {

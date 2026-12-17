@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { sampleCounts, sampleModules, sampleSource } from "../site/app/sample-report/sample-data.js";
+import { LABELLED_NOTE_PREFIXES, sampleNoteText } from "../site/app/sample-report/note-label.js";
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { findingFamilyKind, validateFindings, type Finding, type FindingsDocument } from "./findings.js";
 import { bundleScanSkippedFinding } from "./scan/secrets.js";
@@ -756,6 +757,55 @@ describe("a kind's example is chosen among the instances the app backs (GitLab #
     // The committed capture carries no class, so it generates the committed bytes.
     expect(sampleOutputs(manifest, capture, evidence.key).findings).toBe(text(SAMPLE_FILES.findings));
     expect(capture.notices.some((n) => n.coverageClass !== undefined)).toBe(false);
+  });
+
+  it("lists a layer the app does not hold as not applicable to this app, leaving the module Assessed (GitLab #3061)", () => {
+    const withClass = clone(capture);
+    withClass.notices.find((n) => n.id === "M3-SCOPE-00")!.coverageClass = "not-applicable";
+    const outputs = sampleOutputs(manifest, withClass, evidence.key);
+    const doc = JSON.parse(outputs.findings) as FindingsDocument;
+    const m3 = doc.coverage!.find((r) => r.module === "M3")!;
+    expect(m3.status).toBe("ran");
+    expect(m3.notices!.map((n) => n.class)).toEqual(["not-applicable"]);
+    expect(m3.notes!.some((n) => n.startsWith("Coverage notice M3-SCOPE-00:"))).toBe(false);
+    expect(outputs.webModule).toContain("Not applicable to this app: M3-SCOPE-00:");
+    expect(validateFindings(doc).ok).toBe(true);
+  });
+
+  // The page words a note by its label (site/app/sample-report/note-label.ts). The notes the capture itself carries are genuine
+  // limits of the method; every other note in the page's data was added by the generator, with a label of its own, and the page
+  // must show it as written. The split is taken from the capture, not from a list of labels, so a label the generator adds
+  // later is held to the same rule.
+  it("shows every note the generator adds as written on the page, and only the capture's own limits as method notes (GitLab #3061)", () => {
+    const withClasses = clone(capture);
+    withClasses.notices.find((n) => n.id === "M7-SCOPE-00")!.coverageClass = "optional-scope";
+    withClasses.notices.find((n) => n.id === "M3-SCOPE-00")!.coverageClass = "not-applicable";
+    // A withheld kind and a set-aside instance make the generator write its lines for them.
+    const [withheldKind, asideKind] = withClasses.kinds.filter((k) => k.withheld === undefined && k.setAside === undefined);
+    withheldKind!.withheld = "Held back for a test.";
+    asideKind!.setAside = [{ location: aside.location, reason: aside.reason, instances: 1 }];
+    const outputs = sampleOutputs(manifest, withClasses, evidence.key);
+    // The notes the page is given: the generator's data literal, read back.
+    const head = "export const sampleModules: SampleModule[] = ";
+    const literal = outputs.webModule.slice(outputs.webModule.indexOf(head) + head.length, outputs.webModule.lastIndexOf("];") + 1);
+    const pageNotes = (JSON.parse(literal) as { module: string; notes?: string[] }[]).flatMap((module) => (module.notes ?? []).map((note) => ({ module: module.module, note })));
+    const limits = new Set(withClasses.coverage.flatMap((row) => (row.notes ?? []).map((note) => `${row.module}\u0000${withoutTrackerReferences(note)}`)));
+    const isLimit = ({ module, note }: { module: string; note: string }) => limits.has(`${module}\u0000${note}`);
+    const added = pageNotes.filter((entry) => !isLimit(entry));
+    // The generator wrote each kind of line this test set up, so the check below is not an empty one.
+    for (const label of ["Not assessed in this run: ", "Not applicable to this app: ", "Withheld from this sample: ", "Not offered as this sample's example: ", "Coverage notice "]) {
+      expect(added.some(({ note }) => note.startsWith(label)), label).toBe(true);
+    }
+    for (const { note } of added) expect(sampleNoteText(note), note).toBe(note);
+    const genuine = pageNotes.filter(isLimit);
+    expect(genuine.length).toBeGreaterThan(0);
+    for (const { note } of genuine) expect(sampleNoteText(note), note).toBe(`Method note: ${note}`);
+    // The page's own list is the labels the generator writes: none is on it that the generator does not use.
+    expect(LABELLED_NOTE_PREFIXES.filter((prefix) => !added.some(({ note }) => note.startsWith(prefix)))).toEqual([]);
+    // The published sample's own set-aside line is shown as written.
+    const published = sampleModules.flatMap((module) => module.notes ?? []).filter((note) => note.startsWith("Not offered as this sample's example: "));
+    expect(published.length).toBeGreaterThan(0);
+    for (const note of published) expect(sampleNoteText(note)).toBe(note);
   });
 
   it("shows the next instance by the same rule when the manifest sets one aside, and still counts the one set aside, in any order of the run", () => {

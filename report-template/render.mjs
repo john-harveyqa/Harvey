@@ -417,9 +417,10 @@ export function coverageSection(rows, m) {
     const limits = (r.notes ?? []).filter((t) => t && t.trim()).map((t) => `<span class="cov-note"><b>Method note:</b> ${esc(t)}</span>`).join("<br>");
     // GitLab #3037: a coverage notice is never a method note. Scope the engagement left out of the run ("optional-scope")
     // is listed under its own label and leaves the badge at Assessed; a step that did not run ("core-not-run", which the
-    // row's status already reads as Partial) is a coverage notice.
+    // row's status already reads as Partial) is a coverage notice. A layer the app does not hold ("not-applicable") also leaves the
+    // badge at Assessed and is listed as not applicable to this app.
     const notices = (r.notices ?? []).filter((n) => n && n.text && n.text.trim()).map((n) => {
-      const label = n.class === "optional-scope" ? "Not assessed in this run:" : "Coverage notice:";
+      const label = n.class === "optional-scope" ? "Not assessed in this run:" : n.class === "not-applicable" ? "Not applicable to this app:" : "Coverage notice:";
       return `<span class="cov-note"><b>${label}</b> ${esc(n.id ? `${n.id}: ${n.text}` : n.text)}</span>`;
     }).join("<br>");
     // #506: a per-app/per-DB row names its instance so a monorepo's second app/DB is a visible row,

@@ -750,7 +750,7 @@ function noticeBody(notice: CapturedNotice, display: SampleManifest["selection"]
 const noticeLine = (notice: CapturedNotice, display: SampleManifest["selection"]["noticeDisplay"]): string => `Coverage notice ${notice.id}: ${noticeBody(notice, display)}`;
 
 /** A notice whose producer declared that it changes how its module reads: the row's notices carry it, and its status follows (src/coverage-notices.ts). */
-const declaredEffect = (notice: CapturedNotice): boolean => notice.coverageClass === "optional-scope" || notice.coverageClass === "core-not-run";
+const declaredEffect = (notice: CapturedNotice): boolean => notice.coverageClass !== undefined && notice.coverageClass !== "method-limit";
 
 /** A kind the sample withholds is a finding the run delivered and the report does not list: its module's coverage says which, where and why. */
 function withheldLines(capture: SampleCapture, module: string): string[] {
@@ -877,7 +877,7 @@ function webModel(manifest: SampleManifest, capture: SampleCapture, key: SampleK
       ran: row.detail ?? "",
       // The ledger's reasons carry no closing full stop: the report adds its own punctuation.
       reason: row.reason ? `${row.reason}.` : "",
-      ...(row.notes?.length || row.notices?.length ? { notes: [...(row.notes ?? []), ...(row.notices ?? []).map((notice) => (notice.class === "optional-scope" ? `Not assessed in this run: ${notice.id ? `${notice.id}: ` : ""}${notice.text}` : `Coverage notice ${notice.id ? `${notice.id}: ` : ""}${notice.text}`))].map(withoutTrackerReferences) } : {}),
+      ...(row.notes?.length || row.notices?.length ? { notes: [...(row.notes ?? []), ...(row.notices ?? []).map((notice) => (notice.class === "optional-scope" ? `Not assessed in this run: ${notice.id ? `${notice.id}: ` : ""}${notice.text}` : notice.class === "not-applicable" ? `Not applicable to this app: ${notice.id ? `${notice.id}: ` : ""}${notice.text}` : `Coverage notice ${notice.id ? `${notice.id}: ` : ""}${notice.text}`))].map(withoutTrackerReferences) } : {}),
       findings: findings.filter((f) => f.module === row.module).map((f) => ({
         id: f.id, title: f.title, severity: f.severity, location: f.location, evidence: f.evidence, impact: f.impact, fix: f.fix,
         review: f.assessment?.reviewStatus === "reviewed" ? "Listed in the sample app's answer key" : "Scanner output, not independently reviewed",

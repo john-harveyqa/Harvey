@@ -147,15 +147,20 @@ export interface DataClassMatch {
 //   optional-scope  scope present in this target that this run left out; the module stays `ran` and the report lists the
 //                   item as "not assessed in this run".
 //   core-not-run    a step that did not run, or a population that was not assessed; the module reads `partial`.
+//   not-applicable  a feature or layer the audited app does not hold (no migrations, no invitation or share features, no
+//                   served app to measure); the module stays `ran` and the report lists the item as "not applicable to this app".
+//                   Declare it only from a fact the producer measured that the layer is absent from the target. Never from the
+//                   row's id or name, and not when Harvey has no such check, the step failed, or absent and not run look the same to
+//                   the producer: those are `core-not-run` (or undeclared). It is not a way to quiet a gap.
 // A notice that declares nothing keeps the behaviour it had before the field existed, until its producer is migrated.
-export const COVERAGE_CLASSES = ["method-limit", "optional-scope", "core-not-run"] as const;
+export const COVERAGE_CLASSES = ["method-limit", "optional-scope", "core-not-run", "not-applicable"] as const;
 export type CoverageClass = (typeof COVERAGE_CLASSES)[number];
 
-// A notice attached to a coverage row: only the two classes that have an effect on how the row reads.
+// A notice attached to a coverage row: only the classes that have an effect on how the row reads.
 export interface CoverageNotice {
   id?: string;
   text: string;
-  class: "optional-scope" | "core-not-run";
+  class: "optional-scope" | "core-not-run" | "not-applicable";
 }
 
 export interface CoverageRow {
@@ -1232,7 +1237,7 @@ function validateCoverage(coverage: unknown, errors: string[]): void {
     if (row.notices !== undefined) {
       if (!Array.isArray(row.notices)) errors.push(`${at}.notices: expected an array of coverage notices`);
       else row.notices.forEach((notice: unknown, n: number) => {
-        if (!isRecord(notice) || typeof notice.text !== "string" || notice.text.trim() === "" || !["optional-scope", "core-not-run"].includes(String(notice.class)) || (notice.id !== undefined && typeof notice.id !== "string")) errors.push(`${at}.notices[${n}]: expected { id?, text, class: optional-scope|core-not-run }`);
+        if (!isRecord(notice) || typeof notice.text !== "string" || notice.text.trim() === "" || !["optional-scope", "core-not-run", "not-applicable"].includes(String(notice.class)) || (notice.id !== undefined && typeof notice.id !== "string")) errors.push(`${at}.notices[${n}]: expected { id?, text, class: optional-scope|core-not-run|not-applicable }`);
         // A step that did not run is not shown under a badge that says every step ran (GitLab #3037).
         else if (notice.class === "core-not-run" && row.status === "ran") errors.push(`${at}.notices[${n}]: a core-not-run notice (a step that did not run) cannot sit on a row that reads "ran"; the row must read partial`);
       });
