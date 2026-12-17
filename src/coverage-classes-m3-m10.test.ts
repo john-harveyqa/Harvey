@@ -205,6 +205,10 @@ describe("M10 rows (GitLab #3046, #3047)", () => {
       expect(doc.coverage!.filter((row) => row.module === "M10").every((row) => row.status === "ran")).toBe(true);
       expect(validateFindings(doc).ok).toBe(true);
     }
+    // With a data map the join ran and there is no row; M10 reads as recorded.
+    const mapped = assembleEngagementDocument(perApp, env, [], meta, undefined, {});
+    expect(mapped.findings.some((f) => f.id === "M10-ESCALATION-00")).toBe(false);
+    expect(mapped.coverage!.filter((row) => row.module === "M10").every((row) => row.status === "ran")).toBe(true);
   });
 
   it("value sampling: candidates it could not read are scope left out; with none unread the row states its method", () => {
