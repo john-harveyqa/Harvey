@@ -840,9 +840,78 @@ describe("a file reference whose name holds a credential word (GitLab#3029)", ()
     ["a bare credential name", "token: 400"],
     ["a credential name after a reference", "auth-attack.ts:400 and password=" + "hunter" + "xx9"],
     ["a credential name on the same line after a reference", "see auth-attack.ts:400 then api_key: " + "hunter" + "xx9"],
+    ["a leading slash with no path before it", "see /auth:400 for it"],
+    ["a double slash", "see //token:400 for it"],
+    ["a closing bracket then an equals sign after the line", "auth-attack.ts:400] = " + "hunter" + "xx9"],
+    ["a comma then an equals sign after the line", "auth-attack.ts:400, = " + "hunter" + "xx9"],
+    ["a quote then a colon after the line", "auth-attack.ts:400\"\n: " + "hunter" + "xx9"],
+    ["a backtick then an equals sign after the line", "auth-attack.ts:400`= " + "hunter" + "xx9"],
   ])("still refuses %s", (_name, why) => {
     const r = post(finding(why));
     expect(r.sent).toBeUndefined();
     expect(refused(r.error) || /credential/.test(r.error ?? "")).toBe(true);
+  });
+});
+
+// GitLab#3038: an invisible character between a credential name and its operator hid the assignment. The class is every format,
+// control, combining and default-ignorable character, not the three the review named. Values are built from pieces.
+describe("an invisible character inside a credential assignment (GitLab#3038)", () => {
+  const VALUE = "hunter" + "xx9";
+  const post = (why: string): string | undefined => {
+    const g = fakeGh({ files: ["a.ts"] });
+    try {
+      postFindingsGithub(g.api, REPO, 9, parseVerdict({ mr: 9, pass: "defect", findings: [{ id: "9-R1-1", class: "c", severity: "important", why }] }), false, NO_SECRETS);
+      return undefined;
+    } catch (e) {
+      return (e as Error).message;
+    }
+  };
+  const THREE = ["\u200B", "\u00AD", "\u2060"];
+  const CLASS = [...THREE, "\u200C", "\u200D", "\uFEFF", "\u034F", "\u061C", "\u180E", "\u202E", "\u2066", "\u3164", "\uFE0F", "\u0301", "\u0000", "\u0008", "\u{E0041}", "\u{1D173}"];
+  const SHAPES: [string, (c: string) => string][] = [
+    ["between the name and an equals sign", (c) => `password${c}=${VALUE}`],
+    ["between the name and a colon", (c) => `password${c}: ${VALUE}`],
+    ["inside the name", (c) => `pass${c}word = ${VALUE}`],
+    ["after the operator", (c) => `api_key =${c} ${VALUE}`],
+    ["before the name", (c) => `${c}token: ${VALUE}`],
+    ["in a suffixed name", (c) => `client${c}_secret=${VALUE}`],
+  ];
+
+  it.each(THREE.flatMap((c) => SHAPES.map(([name, make]) => [`U+${c.codePointAt(0)!.toString(16).toUpperCase()} ${name}`, make(c)] as const)))("refuses %s", (_name, why) => {
+    expect(post(why)).toMatch(/credential-named value/);
+  });
+
+  it.each(CLASS.flatMap((c) => SHAPES.map(([name, make]) => [`U+${c.codePointAt(0)!.toString(16).toUpperCase()} ${name}`, make(c)] as const)))("refuses the rest of the class: %s", (_name, why) => {
+    expect(post(why)).toMatch(/refusing to publish/);
+  });
+
+  it("hides the value in the excerpt, so the refusal itself does not publish it", () => {
+    expect(post(`password\u200B=${VALUE}`)).not.toContain(VALUE);
+  });
+
+  it("sends a body whose invisible characters hold nothing credential-shaped, as written", () => {
+    const why = "the label\u200B reads caf\u00E9\u0301 and a soft\u00ADhyphen";
+    const g = fakeGh({ files: ["a.ts"] });
+    postFindingsGithub(g.api, REPO, 9, parseVerdict({ mr: 9, pass: "defect", findings: [{ id: "9-R1-1", class: "c", severity: "important", why }] }), false, NO_SECRETS);
+    expect(g.calls.find((c) => c.document === "addThread")!.variables.body).toContain(why);
+  });
+
+  // The file-and-line exemption must not become the way round: the citation is exempt only when it holds no invisible character,
+  // and a credential read through the invisible characters is refused whatever sits around the citation.
+  it.each([
+    ["a citation whose line holds one", "see auth-attack.ts:4\u200B00 for it"],
+    ["a citation whose colon is hidden from the key", "see auth-attack.ts\u200B:400 for it"],
+    ["a bare word that only looks like a citation", "see password\u200B:400 for it"],
+    ["an operator after the line, past an invisible character", `auth-attack.ts:400\u200B = ${VALUE}`],
+    ["an operator after the line, past a bracket and an invisible character", `auth-attack.ts:400]\u200B= ${VALUE}`],
+  ])("does not exempt %s", (_name, why) => {
+    expect(post(why)).toMatch(/refusing to publish/);
+  });
+
+  it("still sends a bare citation when an invisible character sits elsewhere in the body", () => {
+    const why = "the loader at src/pentest/secret-loader.py:12 builds it\u200B";
+    const g = fakeGh({ files: ["a.ts"] });
+    postFindingsGithub(g.api, REPO, 9, parseVerdict({ mr: 9, pass: "defect", findings: [{ id: "9-R1-1", class: "c", severity: "important", why }] }), false, NO_SECRETS);
+    expect(g.calls.some((c) => c.document === "addThread")).toBe(true);
   });
 });

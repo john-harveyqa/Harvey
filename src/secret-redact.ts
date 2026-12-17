@@ -1006,7 +1006,25 @@ function rewriteBeforeCredentialWords(text: string, userinfo: (scheme: string, r
   return out;
 }
 
+// GitLab #3038: characters that read as nothing between a credential name and its operator (format characters such as U+200B,
+// U+00AD and U+2060, combining marks, the other default-ignorable code points, and control characters other than the
+// whitespace ones). A rule that needs the name and the operator side by side cannot see through them.
+const INVISIBLE = /(?![\t\n\v\f\r])[\p{Cf}\p{Cc}\p{M}\p{Default_Ignorable_Code_Point}]/u;
+const INVISIBLE_RUN = new RegExp(INVISIBLE.source, "gu");
+export const isInvisible = (ch: string): boolean => INVISIBLE.test(ch);
+export const withoutInvisible = (text: string): string => (INVISIBLE.test(text) ? text.replace(INVISIBLE_RUN, "") : text);
+
 export function redactSecrets(text: string, configuredSecrets: readonly string[] = []): string {
+  const direct = redactAsWritten(text, configuredSecrets);
+  const plain = withoutInvisible(text);
+  if (plain === text) return direct;
+  // The text read with those characters taken out; used only where it hides something the text as written does not, so a
+  // text whose invisible characters hide nothing is printed as it was.
+  const seen = redactAsWritten(plain, configuredSecrets);
+  return seen === withoutInvisible(direct) ? direct : seen;
+}
+
+function redactAsWritten(text: string, configuredSecrets: readonly string[]): string {
   return withWideHidden(redactCarrying(text, configuredSecrets, []), text);
 }
 

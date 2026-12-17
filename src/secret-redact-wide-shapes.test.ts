@@ -389,6 +389,117 @@ describe("this tree hides and refuses a superset of what main hides and refuses 
   });
 });
 
+// GitLab#3038: the redactor reads a credential through an invisible character between its name and operator, and prints a text
+// whose invisible characters hide nothing as it was written.
+describe("the redactor sees through invisible characters (GitLab#3038)", () => {
+  const INVISIBLES = ["\u200B", "\u00AD", "\u2060", "\u200D", "\uFEFF", "\u034F", "\u061C", "\u202E", "\u0301", "\u{E0041}"];
+  it.each(INVISIBLES.flatMap((c) => [[c, `password${c}=${V}`], [c, `password${c}: ${V}`], [c, `pass${c}word = ${V}`], [c, `api_key =${c} ${V}`]] as const))("hides the value: %j in %j", (_c, text) => {
+    const out = redactSecrets(text);
+    expect(out).not.toContain(V);
+    expect(out).toContain("[REDACTED]");
+  });
+  it("prints a text unchanged when its invisible characters hide nothing", () => {
+    const text = "the label\u200B reads caf\u00E9\u0301 and a soft\u00ADhyphen, password\u200B";
+    expect(redactSecrets(text)).toBe(text);
+  });
+  it("hides every value when several units share one text, in both orders", () => {
+    const units = [`password\u200B=${V}`, `token: ${V}`, `api\u2060_key = ${V}`, `note\u200B plain`];
+    for (const order of [units, [...units].reverse()]) {
+      const out = redactSecrets(order.join("\n"));
+      expect(out).not.toContain(V);
+      expect(out).toContain("note");
+    }
+  });
+});
+
+// GitLab#3039: the generated bodies above hold no file-named key, so they cannot see the file-and-line exemption (GitLab#3029)
+// or a widening of it. Here every unit is a file-named key: a bare citation (a credential word in a file name, with or without
+// an extension, under a directory, a colon and a line) or a shape that is not one (a bare name, an equals sign, `:=` or `:` and a
+// word after the line, a credential word as the extension, a leading slash). Main refuses all of them; this tree may send exactly
+// the bare citations. A body takes up to four units on one line or several, in both orders. The oracle is built from the units,
+// not from the code: the body with its bare citations replaced by prose must be refused here whenever main refuses it, and
+// every body main refuses and this tree sends must be refused by main only for its bare citations.
+function fileNamedBodies(count: number): { body: string; neutral: string }[] {
+  let seed = 3_039;
+  const rand = (n: number): number => {
+    seed = (Math.imul(seed, 1_664_525) + 1_013_904_223) >>> 0;
+    return Math.floor((seed / 4_294_967_296) * n);
+  };
+  const pick = <T,>(items: readonly T[]): T => items[rand(items.length)]!;
+  const words = ["auth", "token", "secret", "password", "api-key", "auth-attack", "token-probe", "secret-loader", "PasswordStore", "client_secret"];
+  const dirs = ["", "src/", "src/pentest/", "ios/Auth/", "Services/", "__fixtures__/positive/lib/", "a/b/c/"];
+  const extensions = [".ts", ".py", ".cs", ".swift", ".ts.txt", ".pinned", ".md", ".mjs"];
+  const lines = ["1", "12", "400", "300-310", "7:3", "999999", "12:4"];
+  const closers = ["", "", ")", ".", "]"];
+  const value = "hunter" + "xx9";
+  // A bare citation: with an extension, or extensionless under a directory.
+  const bare = (): string => {
+    const word = pick(words);
+    const withExtension = rand(3) > 0;
+    const dir = withExtension ? pick(dirs) : pick(dirs.filter((d) => d !== ""));
+    return `${dir}${word}${withExtension ? pick(extensions) : ""}:${pick(lines)}${pick(closers)}`;
+  };
+  // Not a bare citation, and refused by main.
+  const other = (): string => {
+    const word = pick(words);
+    const ref = `${pick(dirs)}${word}${pick(extensions)}:${pick(lines)}`;
+    return pick([
+      () => `${word}:${pick(lines)}`,
+      () => `${ref} = ${value}`,
+      () => `${ref}=${value}`,
+      () => `${ref} := ${value}`,
+      () => `${ref}: ${value}`,
+      () => `${ref} : ${value}`,
+      () => `${word}.password:${pick(lines)}`,
+      () => `/${word}:${pick(lines)}`,
+      () => `//${word}:${pick(lines)}`,
+      () => `${ref}] = ${value}`,
+      () => `${ref}, = ${value}`,
+      () => `${word}.ts: ${pick(lines)}`,
+      () => `${word}${pick(extensions)}=${pick(lines)}`,
+      () => `${word}${pick(extensions)}:${value}`,
+      () => `${pick(dirs)}${word}${pick(extensions)}:1234567`,
+    ])();
+  };
+  const out: { body: string; neutral: string }[] = [];
+  const seen = new Set<string>();
+  while (out.length < count) {
+    const units = Array.from({ length: 1 + rand(4) }, () => (rand(2) === 0 ? { text: bare(), bare: true } : { text: other(), bare: false }));
+    const joiner = pick([" ", "\n", "; ", ", ", " and ", "\n\n"]);
+    for (const order of units.length > 1 ? [units, [...units].reverse()] : [units]) {
+      const body = `see ${order.map((u) => u.text).join(joiner)} end`;
+      if (seen.has(body)) continue;
+      seen.add(body);
+      out.push({ body, neutral: `see ${order.map((u) => (u.bare ? "the call site" : u.text)).join(joiner)} end` });
+    }
+  }
+  return out.slice(0, count);
+}
+
+describe("the egress check sends, of what main refuses, only bare file-and-line citations (GitLab#3039)", () => {
+  const BODIES = fileNamedBodies(2_000);
+  it("generates 2,000 distinct bodies, most of which main refuses and several of which hold only citations", () => {
+    expect(new Set(BODIES.map((b) => b.body)).size).toBe(2_000);
+    expect(BODIES.filter((b) => refuses(mainPost, b.body)).length).toBeGreaterThan(1_500);
+    expect(BODIES.filter((b) => b.body === b.neutral).length).toBeLessThan(500);
+    expect(BODIES.filter((b) => b.body !== b.neutral && !refuses(mainPost, b.neutral)).length).toBeGreaterThan(100);
+  });
+  it.each([0, 1])("sends nothing main refuses except bare citations, and refuses everything else main refuses (half %i)", (half) => {
+    const slice = BODIES.slice(half * 1_000, (half + 1) * 1_000);
+    // Sent here, refused by main, though main still refuses the body once its bare citations are put in prose: a widening.
+    const widened = slice.filter((b) => refuses(mainPost, b.body) && !refuses(postFindingsGithub, b.body) && refuses(mainPost, b.neutral));
+    expect(widened.slice(0, 5).map((b) => b.body)).toEqual([]);
+    // A body main refuses for something other than a bare citation is refused here too.
+    const sent = slice.filter((b) => refuses(mainPost, b.neutral) && !refuses(postFindingsGithub, b.body));
+    expect(sent.slice(0, 5).map((b) => b.body)).toEqual([]);
+  });
+  it("sends some body main refuses (the exemption is exercised), and only a body of bare citations", () => {
+    const exempt = BODIES.filter((b) => refuses(mainPost, b.body) && !refuses(postFindingsGithub, b.body));
+    expect(exempt.length).toBeGreaterThan(100);
+    for (const b of exempt) expect(refuses(mainPost, b.neutral), b.body).toBe(false);
+  });
+});
+
 // Work, not wall time (docs/runbooks/flaky-test-policy.md, "Growth (linearity) rows"): a stand-in for RegExp.prototype.exec
 // and the string searches charges each call the characters it scanned; the work per input character may grow at most 1.5
 // times from one size to the next (four times as long). A rule that scans the rest of the text again from each start grows
@@ -523,6 +634,21 @@ describe("the shapes are read in time linear in the text (GitLab #2756)", () => 
   // The counter does not see the steps inside one expression, so each new expression either starts only at the start of a
   // run (a lookbehind on name characters, a literal `<<`, `(` or `-`) or is sticky, and holds no unbounded repeat that is
   // then followed by something it must match after the end of a line.
+  // GitLab#3038 (and the review's P3: the egress check had no linear-time test of its own): the work the egress check and the
+  // redactor do per character stays flat on text full of invisible characters, citations and credential names.
+  it.each([
+    ["names with an invisible character before the operator", (n: number) => fill("password\u200B= x ", n)],
+    ["an invisible character before every character", (n: number) => fill("\u00ADa", n)],
+    ["invisible characters in a name", (n: number) => "pass" + fill("\u2060", n) + "word = x"],
+    ["credential assignments on one long line", (n: number) => fill("password= x ", n)],
+    ["file citations", (n: number) => fill("src/auth-attack.ts:400 ", n)],
+    ["file citations with an invisible character", (n: number) => fill("src/auth-attack.ts:4\u200B00 ", n)],
+    ["citations followed by closers", (n: number) => fill("auth.ts:12] , ", n)],
+    ["a long run of closers after a line", (n: number) => "auth.ts:12" + fill(") ", n) + "x"],
+  ])("does work in proportion to the text, in the egress check and the redactor: %s", (_name, make) => {
+    expect(growth(make, (text) => void refuses(postFindingsGithub, text))).toBeLessThan(1.5);
+    expect(growth(make, (text) => void redactSecrets(text))).toBeLessThan(1.5);
+  });
   it("anchors every new expression", () => {
     const source = readFileSync(new URL("./secret-redact.ts", import.meta.url), "utf8");
     const names = ["WIDE_HEAD", "WRAPPER", "TYPE_RUN", "HEREDOC_HEAD", "KEYED_SETTER_HEAD", "POSITIONAL_CALL_HEAD", "WIDE_LONG_FLAG_HEAD", "WIDE_SHORT_FLAG_HEAD"];
