@@ -62,7 +62,12 @@ import { mayDeclareWithinBudget, type Finding } from "./findings.js";
 // M10-ESCALATION-00: with no M10 data map, EVERY severity in the report is un-escalated, and an
 // un-escalated severity is indistinguishable from one checked against the map and left alone — so
 // the assembler states that absence as its own row (#1049).
-const SYNTHESIZERS: { id: string; by: string }[] = [{ id: "M10-ESCALATION-00", by: "dataClassJoinNotAssessed (src/data-class-escalation.ts)" }];
+// COVERAGE-NOTICE-00: a notice whose instance matched no row of its module is applied to every row, and the assembler
+// states which notices and which instances as a row of its own instead of aborting the document (GitLab #3068).
+const SYNTHESIZERS: { id: string; by: string }[] = [
+  { id: "M10-ESCALATION-00", by: "dataClassJoinNotAssessed (src/data-class-escalation.ts)" },
+  { id: "COVERAGE-NOTICE-00", by: "noticeFallbackDisclosure (src/coverage-notices.ts)" },
+];
 
 /** Why a produced finding is not in the deliverable. `unaccounted` is the failure. */
 type Disposition = "delivered" | "deduped" | "suppressed" | "capped" | "not-applicable" | "within-budget" | "unaccounted";

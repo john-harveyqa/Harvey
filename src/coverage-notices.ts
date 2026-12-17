@@ -34,22 +34,70 @@ export function foldCoverageNotices(row: CoverageRow, declared: readonly Declare
 const moduleOf = (finding: Finding): string => findingModule(finding) ?? /^M(?:10|[1-9])-/.exec(finding.id)?.[0].slice(0, -1) ?? moduleOfFinding(finding.taxonomy);
 
 /**
- * The row a declared notice belongs to. A per-app or per-database tier writes one row per instance and the audit runner
+ * The rows a declared notice belongs to. A per-app or per-database tier writes one row per instance and the audit runner
  * namespaces that instance's finding ids as `<id>@<instance>` (src/audit-runner.ts), so a notice is matched to the row whose
  * instance its id ends with (the longest, because an instance name may itself hold an `@`). A notice with no instance goes to
- * the module's one row without an instance. A notice that names an instance matching no row is an error: landing it on
- * another instance's row would demote the wrong app. A notice that names no instance (its id holds no `@`) on a module that
- * has only per-instance rows is a module-wide statement, not a statement about one app, so it goes to every row of the
- * module (GitLab #3057); a module with no row at all has none to receive it.
+ * the module's one row without an instance, and a module-wide notice on a module that has only per-instance rows goes to
+ * every one of them (GitLab #3057). A notice that names an instance matching no row (a per-app runner's tag on a module whose
+ * rows are per project) goes to every row of the module and is reported as `unmatched`, so the document says so: landing it
+ * on one guessed row would demote the wrong instance, and aborting would deliver no document at all (GitLab #3068). Applied
+ * to every row, a `core-not-run` notice can demote them all and no other class changes a status, so nothing is hidden. The
+ * assembled ledger holds a row for every module, so a module with no row is a caller bug and still throws.
  */
-function rowsOf(rows: readonly CoverageRow[], module: string, id: string): number[] {
+function rowsOf(rows: readonly CoverageRow[], module: string, id: string): { indices: number[]; unmatched: boolean } {
   const mine = rows.flatMap((row, index) => (row.module === module ? [index] : []));
   const named = mine.filter((index) => rows[index]!.instance !== undefined && id.endsWith(`@${rows[index]!.instance}`));
-  if (named.length > 0) return [named.reduce((best, index) => (rows[index]!.instance!.length > rows[best]!.instance!.length ? index : best))];
+  if (named.length > 0) return { indices: [named.reduce((best, index) => (rows[index]!.instance!.length > rows[best]!.instance!.length ? index : best))], unmatched: false };
   const whole = mine.filter((index) => rows[index]!.instance === undefined);
-  if (whole.length === 1) return [whole[0]!];
-  if (whole.length === 0 && mine.length > 0 && !id.includes("@")) return mine;
-  throw new Error(`coverage notice ${id} belongs to module ${module}, but its instance matches no coverage row (${mine.length ? mine.map((index) => rows[index]!.instance ?? "(whole target)").join(", ") : "the module has no row"})`);
+  if (whole.length === 1) return { indices: [whole[0]!], unmatched: false };
+  if (mine.length === 0) throw new Error(`coverage notice ${id} belongs to module ${module}, but its instance matches no coverage row (the module has no row)`);
+  return { indices: mine, unmatched: id.includes("@") || whole.length > 1 };
+}
+
+/** A declared notice that matched none of its module's rows and was applied to every one of them. */
+interface UnmatchedNotice { id: string; module: string; instance: string }
+
+const hasRowEffect = (finding: Finding): boolean => finding.coverageClass !== undefined && finding.coverageClass !== "method-limit";
+
+/** The notices `applyCoverageClasses` applies to every row of their module because their instance matched no row, in a stable order. */
+export function unmatchedCoverageNotices(rows: readonly CoverageRow[], findings: readonly Finding[]): UnmatchedNotice[] {
+  const found = new Map<string, UnmatchedNotice>();
+  for (const finding of findings) {
+    if (!hasRowEffect(finding) || found.has(finding.id)) continue;
+    const module = moduleOf(finding);
+    if (rowsOf(rows, module, finding.id).unmatched) found.set(finding.id, { id: finding.id, module, instance: finding.id.includes("@") ? finding.id.slice(finding.id.indexOf("@") + 1) : "(no instance in the id)" });
+  }
+  return [...found.values()].sort((a, b) => a.id.localeCompare(b.id));
+}
+
+export const NOTICE_FALLBACK_ID = "COVERAGE-NOTICE-00";
+
+/**
+ * The row the assembler adds when a notice's instance matched no row of its module (GitLab #3068). It names each notice
+ * and the instance that matched nothing, and it renders as a not-assessed row beside the other assembler disclosures.
+ * Its class is `method-limit`: the notice it describes already carries the effect on the rows (a `core-not-run` notice
+ * demotes every row it landed on), so this row adds none of its own, and it is never matched to a row itself.
+ */
+export function noticeFallbackDisclosure(unmatched: readonly UnmatchedNotice[]): Finding {
+  const list = unmatched.map((notice) => `${notice.id} (module ${notice.module}; instance \`${notice.instance}\` matched no coverage row)`).join("; ");
+  return {
+    id: NOTICE_FALLBACK_ID,
+    title: `${unmatched.length} coverage notice(s) applied to every row of their module — the instance they name matched no row`,
+    severity: "Info",
+    confidence: "N/A",
+    category: "Coverage",
+    taxonomy: "Coverage ledger — notice attribution",
+    location: "(engagement-wide)",
+    status: "Open",
+    evidence: `A producer tagged ${unmatched.length === 1 ? "a notice" : "notices"} with an instance (an app or a database) that none of the module's coverage rows carries: ${list}. Each notice was applied to every row of its module rather than to one guessed row.`,
+    impact: "A notice that reports a step that did not run reads on every row of its module, so the rows may show a gap for an instance that was not the one affected. A notice of another class does not change any row's status. Nothing was dropped: each notice is listed on the rows it landed on.",
+    fix: "Make the producer's instance tag match the instance name of its module's coverage rows (the app for a per-app tier, the database for a per-database one), so the notice lands on its own row.",
+    value: 1,
+    ease: 4,
+    safety: 5,
+    mechanical: true,
+    coverageClass: "method-limit",
+  };
 }
 
 /**
@@ -61,11 +109,11 @@ export function applyCoverageClasses(rows: readonly CoverageRow[], findings: rea
   const byRow = new Map<number, DeclaredNotice[]>();
   const seen = new Set<string>();
   for (const finding of findings) {
-    if (finding.coverageClass === undefined) continue;
+    if (!hasRowEffect(finding)) continue;
     const key = `${finding.id}\u0000${finding.title}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    for (const index of rowsOf(rows, moduleOf(finding), finding.id)) byRow.set(index, [...(byRow.get(index) ?? []), { id: finding.id, text: finding.title, class: finding.coverageClass }]);
+    for (const index of rowsOf(rows, moduleOf(finding), finding.id).indices) byRow.set(index, [...(byRow.get(index) ?? []), { id: finding.id, text: finding.title, class: finding.coverageClass! }]);
   }
   return rows.map((row, index) => foldCoverageNotices(row, byRow.get(index) ?? []));
 }

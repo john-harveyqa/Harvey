@@ -290,7 +290,8 @@ describe("a notice is applied to the row of its own instance (GitLab #3037, revi
 
   it("puts a notice with no instance on the module's one whole-target row, and fails loudly when no row is its own", () => {
     expect(applyCoverageClasses([row("M5", undefined)], [notice("M5-UNUSED-CSS-SCOPE-00", "core-not-run")])[0]).toMatchObject({ status: "partial" });
-    expect(() => applyCoverageClasses([row("M5", "web"), row("M5", "admin")], [notice("M5-UNUSED-CSS-SCOPE-00@docs", "core-not-run")])).toThrow(/instance matches no coverage row \(web, admin\)/);
+    // GitLab #3068: an instance no row holds lands on every row of the module (src/coverage-notices-shapes.test.ts), it no longer throws.
+    expect(applyCoverageClasses([row("M5", "web"), row("M5", "admin")], [notice("M5-UNUSED-CSS-SCOPE-00@docs", "core-not-run")]).map((r) => r.status)).toEqual(["partial", "partial"]);
     expect(() => applyCoverageClasses([row("M1", undefined)], [notice("M5-UNUSED-CSS-SCOPE-00", "core-not-run")])).toThrow(/the module has no row/);
   });
 });
@@ -318,8 +319,8 @@ describe("a notice with no instance on a module that holds only per-app rows (Gi
     expect(validateFindings(doc).ok).toBe(true);
   });
 
-  it("still throws for a notice that names an instance no row holds, and for a module with no row", () => {
-    expect(() => applyCoverageClasses([row("M10", "proj-main"), row("M10", "proj-rag")], [{ ...escalation(), id: "M10-ESCALATION-00@other" }])).toThrow(/instance matches no coverage row \(proj-main, proj-rag\)/);
+  it("puts a notice that names an instance no row holds on every row (GitLab #3068), and still throws for a module with no row", () => {
+    expect(applyCoverageClasses([row("M10", "proj-main"), row("M10", "proj-rag")], [{ ...escalation(), id: "M10-ESCALATION-00@other" }]).map((r) => r.notices?.length)).toEqual([1, 1]);
     expect(() => applyCoverageClasses([row("M1", undefined)], [escalation()])).toThrow(/the module has no row/);
   });
 });
