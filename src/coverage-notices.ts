@@ -8,7 +8,7 @@
 //   method-limit    no effect on the row; the notice stays a method note.
 // No class is ever guessed. A notice that declares none is left as it was before the field existed, and the undeclared
 // producers are listed by src/coverage-notices.test.ts, which fails when that list grows. When it is empty the field
-// becomes required, and an undeclared notice fails the tests and validateFindings (GitLab#3040).
+// becomes required, and an undeclared notice fails the tests and validateFindings (GitLab#3048).
 
 import { findingModule } from "../report-template/dispositions.mjs";
 import { moduleOfFinding } from "./audit-coverage.js";

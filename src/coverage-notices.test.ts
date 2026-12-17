@@ -193,7 +193,7 @@ describe("the report's wording", () => {
   });
 });
 
-// Every coverage-notice producer declares its class (GitLab#3040). A producer is found by what it writes: a row that marks
+// Every coverage-notice producer declares its class (GitLab#3048). A producer is found by what it writes: a row that marks
 // itself `confidence: "N/A"` is a disclosure, so a source file is counted by those rows against the `coverageClass:` it sets.
 // UNDECLARED lists the rows still to declare, per file, and may only shrink: the test fails when a file gains an undeclared
 // row, when the total grows, and when an entry is stale. When the list is empty the field becomes required, and an
