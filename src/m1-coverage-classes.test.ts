@@ -12,9 +12,9 @@ import { importGraphNotAssessedRows } from "./scan/import-graph-scope.js";
 import { checkInfrastructureScope } from "./scan/infra-scope.js";
 import { checkUnanalysedLanguages } from "./scan/language-coverage.js";
 import { architectureFindings } from "./scan/mechanical-architecture.js";
+import { checkRuntimeVersions } from "./scan/runtime-version.js";
 import { checkUnadmittedTargetPaths, checkUnassessedAliases, checkUnreadablePaths, checkWideDirectories } from "./scan/path-identity-coverage.js";
 import { detectM5PolyglotQualityAndCoverageFindings, detectM6PolyglotCoverageFindings } from "./scan/polyglot-quality.js";
-import { checkRuntimeVersions } from "./scan/runtime-version.js";
 import { deterministicSecretCandidateScopeFinding, gitHistorySecretsUnavailableFinding, gitleaksAllowlistDisclosure, gitleaksUnavailableFinding, secretScanScopeFinding, truffleHogUnavailableFinding } from "./scan/secrets.js";
 import { crossFileGuardListUnreadFinding, crossFilePathBuilderUncheckedFinding, semgrepErrorFinding, semgrepPinnedRuleExclusionFindings, semgrepScopeFinding, semgrepSuppressionFinding, semgrepUnavailableFinding } from "./scan/semgrep.js";
 import { checkColumnDrift } from "./scan/supabase-column-drift.js";
@@ -66,10 +66,9 @@ describe("a producer that is called once for one situation declares that situati
     ["SEM-PIN-00", only(semgrepPinnedRuleExclusionFindings([{ ruleId: "r", family: "f", packs: ["p"], admittedSemanticSha256: ["a"], observedSemanticSha256: "b" }]), "SEM-PIN-00"), "core-not-run"],
     ["SEM-00", semgrepUnavailableFinding("missing"), "core-not-run"],
     ["DEP-NEXT-EOL-01", only(checkWorkspaceNextEol([{ manifest: "apps/a/package.json", specifier: "latest" }], undefined, false), "DEP-NEXT-EOL-01"), "core-not-run"],
-    ["DEP-REACH-00", unrankedCveDisclosure(2), "core-not-run"],
+    ["DEP-REACH-00", unrankedCveDisclosure(2), "method-limit"],
     ["SUP-SLOPSQUAT-00", slopsquatCoverageFinding(["x"], "registry returned HTTP 503"), "core-not-run"],
     ["SUP-LICENSE-00", licenseCoverageFinding(["x"], "no verdict"), "core-not-run"],
-    ["RUNTIME-VERSION-00", only(checkRuntimeVersions(dir, []), "RUNTIME-VERSION-00"), "core-not-run"],
     ["M1-PATH-00", only(checkUnadmittedTargetPaths(["a\\b.ts"]), "M1-PATH-00"), "core-not-run"],
     ["M1-ALIAS-00", only(checkUnassessedAliases([{ path: "l", kind: "symlink", reason: "leaves the tree" } as never]), "M1-ALIAS-00"), "core-not-run"],
     ["M1-UNREAD-00", only(checkUnreadablePaths(["secret/"]), "M1-UNREAD-00"), "core-not-run"],
@@ -108,6 +107,8 @@ describe("a producer that is called once for one situation declares that situati
 
   it("leaves the rows whose class has no deciding fact undeclared, so they keep the behaviour main gives them (GitLab#3072)", () => {
     expect(architectureFindings("prisma").map((f) => f.coverageClass)).toEqual([undefined]);
+    const pinless = scratch({ "README.md": "none\n" });
+    expect(checkRuntimeVersions(pinless, []).map((f) => [f.id, f.coverageClass])).toEqual([["RUNTIME-VERSION-00", undefined]]);
     expect(checkUnreadSqlSurfaces(scratch({ "seeds/seed.sql": "insert into a values (1);\n" })).map((f) => f.coverageClass)).toEqual([undefined]);
     expect(gateOnAuthMethod({ id: "X", title: "t", severity: "Medium", category: "c", taxonomy: "x", location: "l", evidence: "e", impact: "i", fix: "f" } as never, "email", undefined).coverageClass).toBeUndefined();
   });
@@ -122,6 +123,16 @@ describe("a producer that is called once for one situation declares that situati
     const m3 = checkUnreadablePaths(["secret/"], "M3-UNREAD-00");
     const doc = document(m3);
     expect(doc.coverage!.map((row) => [row.module, row.status]).filter(([, status]) => status !== "ran")).toEqual([["M3", "partial"]]);
+  });
+});
+
+describe("M1-EXT-00: source the loader does not read is a population not read, files excluded as generated are a limit of the method", () => {
+  it("reads the class from what the unread files are, in either order", () => {
+    const cases: [string, Finding, CoverageClass][] = [
+      ["a source file nobody loaded", only(checkUnreadSourceExtensions(scratch({ "a.ts": "export const a = 1;\n" }), []), "M1-EXT-00"), "core-not-run"],
+      ["only a minified file", only(checkUnreadSourceExtensions(scratch({ "vendor.min.js": "var a=1;\n" }), []), "M1-EXT-00"), "method-limit"],
+    ];
+    for (const order of [cases, [...cases].reverse()]) expect(order.map(([label, row]) => [label, row.coverageClass])).toEqual(order.map(([label, , expected]) => [label, expected]));
   });
 });
 

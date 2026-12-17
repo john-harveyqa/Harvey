@@ -99,8 +99,8 @@ export function checkUnreadSourceExtensions(dir: string, loadedPaths: string[]):
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — source files not read by the static/AST passes",
-      // Emitted only when the unread share of source-like files reached the threshold: a population not read (GitLab#3044).
-      coverageClass: "core-not-run",
+      // Source the loader does not read, or links it could not follow, is a population not read; files excluded by decision as generated or minified are a limit of the method (GitLab#3044).
+      coverageClass: ranked.length > 0 || unread.danglingLinks > 0 ? "core-not-run" : "method-limit",
       location: "(repo-wide)",
       status: "Open",
       evidence: `The static/AST passes loaded ${loadedCount} of ${total} source-like files under the target (${Math.round((loadedCount / total) * 100)}%). Not read — ${parts.join("; ")}${unread.example ? `; e.g. ${unread.example}` : ""}.`,

@@ -1383,12 +1383,13 @@ function hasInstallLifecycleScript(meta: NpmPackageMeta | undefined): boolean | 
   return ["preinstall", "install", "postinstall"].some((name) => typeof meta.scripts?.[name] === "string");
 }
 
+// The receipt of every per-package outcome (processed always equals the population); a package with no verdict is named on SUP-LICENSE-00, which declares it (GitLab#3043).
 function metadataAssessmentFinding(evidence: DependencyMetadataEvidence): Finding {
   const counts = new Map<DependencyMetadataOutcomeStatus, number>();
   for (const outcome of evidence.outcomes) counts.set(outcome.status, (counts.get(outcome.status) ?? 0) + 1);
   const summary = [...counts.entries()].map(([status, count]) => `${status} ${count}`).join(", ");
   return { ...coverageFinding({ id: "SUP-METADATA-00", title: `Dependency metadata: ${evidence.processed} of ${evidence.population} packages recorded`,
-    taxonomy: "Coverage — dependency metadata assessment", coverageClass: evidence.complete ? "method-limit" : "core-not-run", evidence: `Recorded ${evidence.processed} of ${evidence.population} per-package metadata outcomes. Sources: ${summary || "empty population"}. Cache hits: ${evidence.cacheHits}; registry requests: ${evidence.registryRequests}. Exact package/version, status, install-script assessment, and provenance are rendered below.`,
+    taxonomy: "Coverage — dependency metadata assessment", coverageClass: "method-limit", evidence: `Recorded ${evidence.processed} of ${evidence.population} per-package metadata outcomes. Sources: ${summary || "empty population"}. Cache hits: ${evidence.cacheHits}; registry requests: ${evidence.registryRequests}. Exact package/version, status, install-script assessment, and provenance are rendered below.`,
     impact: "License and install-script conclusions are traceable to local manifests, lockfiles, registry responses, or an explicit cause-specific gap.",
     fix: causeSpecificMetadataFixes(evidence.outcomes, "No metadata remediation is required when all package outcomes are locally or remotely assessed.") }), dependencyMetadataEvidence: evidence };
 }

@@ -487,6 +487,8 @@ describe("routes behind a confirmed gate", () => {
     const r = analyzeMiddlewareSoleAuthz(files({ "pages/api/health.js": `export default async function handler(req, res) { res.json({}); }`, "pages/api/admin/dashboard.js": `import { admin } from "../../../lib/admin";\nexport default async function handler(req, res) { const { data } = await admin.from("t").select("*"); res.json(data); }`, "app/admin/page.tsx": UNGATED_PAGE }));
     expect(r.census).toMatchObject({ routes: 1, excluded: 2, emitted: 1 });
     expect(r.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence).toContain("1 middleware in this codebase matches a confirmed gate shape, and 1 route sits behind it");
+    // GitLab#3044: nothing was left unjudged, so the row states what the pass recognizes.
+    expect(r.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.coverageClass).toBe("method-limit");
   });
 
   it("does not claim the very route the deny redirects to: disclosed as not judged (M1-MWSOLE-00)", () => {
@@ -889,6 +891,7 @@ describe("privileged reads beyond Supabase service-role, and through one importe
     const kysely = { "lib/db.ts": READS.Kysely?.client["lib/db.ts"] ?? "", [ROUTE]: route(`import { db } from "../../../lib/db";`, "await db.destroy()") };
     expect(run(kysely).census).toMatchObject({ routes: 1, privilegedRoutes: 0, unjudgedClientCalls: 1 });
     expect(run(kysely).findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence).toContain("1 route calls a client this pass resolves only through a query that starts outside the entry points it recognizes, so it was not judged (GitLab #1972: `db.destroy` in app/admin/metrics/route.ts; confirm by hand that each re-checks its caller); the other 0 were not judged");
+    expect(run(kysely).findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.coverageClass).toBe("core-not-run");
     const knexClient = route(`import knex from "knex";`, `knex({ client: "pg" }).client.config`);
     expect(run({ [ROUTE]: knexClient }).census).toMatchObject({ routes: 1, privilegedRoutes: 0, unjudgedClientCalls: 0 });
     expect(run({ "lib/db.ts": READS.Knex?.client["lib/db.ts"] ?? "", [ROUTE]: route(`import { db } from "../../../lib/db";`, "await db.destroy()") }).census).toMatchObject({ routes: 1, privilegedRoutes: 0, unjudgedClientCalls: 1 });

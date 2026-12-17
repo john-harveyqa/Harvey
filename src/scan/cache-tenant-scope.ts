@@ -221,8 +221,8 @@ function cacheScopeDisclosure(census: CacheScopeCensus): Finding[] {
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — cache sites outside the tenant-scope heuristic's bounds",
-      // Emitted only for a non-zero count of cache sites the heuristic did not judge (GitLab#3044).
-      coverageClass: "core-not-run",
+      // The heuristic ran and judged what it recognises; the sites it declines are its stated bounds, a limit of a step that ran (GitLab#3044).
+      coverageClass: "method-limit",
       location: "(repo-wide)",
       status: "Open",
       evidence:

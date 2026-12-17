@@ -383,6 +383,9 @@ describe("checkLicenseCompliance", () => {
       complete: false,
       outcomes: [expect.objectContaining({ coordinate: "old@1.0.0", status: "registry-not-found", installScriptAssessment: "unsupported" })],
     });
+    // GitLab#3043: the receipt is a method note; the package with no verdict is named by SUP-LICENSE-00, which is core-not-run.
+    expect(findings.find((f) => f.id === "SUP-METADATA-00")?.coverageClass).toBe("method-limit");
+    expect(findings.find((f) => f.id === "SUP-LICENSE-00")?.coverageClass).toBe("core-not-run");
   });
 
   it("prefers local workspace metadata and classifies a private package with no license without a registry call", async () => {

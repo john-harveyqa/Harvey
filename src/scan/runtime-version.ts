@@ -670,8 +670,6 @@ function notAssessedFinding(noPin: boolean, unassessed: readonly UnassessedPin[]
     confidence: "N/A",
     category: "Dependency CVE",
     taxonomy: "Coverage — runtime interpreter version not assessed",
-    // Emitted only when no pin was assessed or a pin was found and not checked (GitLab#3043).
-    coverageClass: "core-not-run",
     location: "(repo-wide)",
     status: "Open",
     evidence: sentences.join(" "),
