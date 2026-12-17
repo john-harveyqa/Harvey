@@ -795,6 +795,19 @@ describe("runSupabaseScan", () => {
       expect(findings.filter((f) => f.id === "SB-DRIFT-COLUMNS-00").map((f) => f.title)).toEqual(["Prod-vs-migration column drift was NOT assessed on this run"]);
     });
 
+    // GitLab#3054: a migrations path that holds no .sql file is a measured absence; no path at all is an input not given.
+    it("declares not-applicable for a supplied migrations path with no .sql file, and core-not-run when none was supplied, on both drift rows", async () => {
+      const empty = mkdtempSync(join(tmpdir(), "harvey-no-migrations-"));
+      try {
+        const classes = (findings: Awaited<ReturnType<typeof runSupabaseScan>>) => ["SB-DRIFT-00", "SB-DRIFT-COLUMNS-00"].map((id) => findings.find((f) => f.id === id)?.coverageClass);
+        const supplied = await runSupabaseScan({ local: true, splinterImpl, migrationsDir: empty });
+        const absent = await runSupabaseScan({ local: true, splinterImpl });
+        expect(classes(supplied)).toEqual(["not-applicable", "not-applicable"]);
+        expect(classes(absent)).toEqual(["core-not-run", "core-not-run"]);
+        expect(classes(await runSupabaseScan({ local: true, splinterImpl, migrationsDir: empty }))).toEqual(["not-applicable", "not-applicable"]);
+      } finally { rmSync(empty, { recursive: true, force: true }); }
+    });
+
     it("compares the local catalog's columns against the migrations and reports the missing one", async () => {
       const dir = mkdtempSync(join(tmpdir(), "harvey-local-column-drift-"));
       try {

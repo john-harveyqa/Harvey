@@ -2784,14 +2784,33 @@ export function declareSemgrepIntake(received: SemgrepResult[], dir: string, fro
   return [...fromResults.map(stamp(true)), ...absorbers.map(stamp(false))];
 }
 
+// Operator ruling 2026-12-17 (GitLab#3054): files semgrep did not scan, or errored on or skipped, are proportionate. At or
+// below this share of the files the pass targeted the row is a method note and M1 stays assessed; above it, or when the
+// share cannot be computed, the pass is reported as partly not run.
+const SEMGREP_UNASSESSED_SHARE_PERCENT = 5;
+
+function proportionateFileGap(affected: number, targeted: number | undefined): { coverageClass: "method-limit" | "core-not-run"; sentence: string } {
+  if (targeted === undefined || targeted <= 0) {
+    return { coverageClass: "core-not-run", sentence: `The number of files the pass targeted is not known on this run, so the ${SEMGREP_UNASSESSED_SHARE_PERCENT}% threshold cannot be applied and the module reads partial.` };
+  }
+  const within = affected * 100 <= targeted * SEMGREP_UNASSESSED_SHARE_PERCENT;
+  const shown = Math.round((affected * 1000) / targeted) / 10;
+  return {
+    coverageClass: within ? "method-limit" : "core-not-run",
+    sentence: `${affected} of the ${targeted} files the pass targeted (${shown}%) ${within ? "is at or below" : "is above"} the ${SEMGREP_UNASSESSED_SHARE_PERCENT}% threshold, so ${within ? "this is a limit of the method and the module stays assessed" : "the module reads partial"}.`,
+  };
+}
+
 export function semgrepScopeFinding(dir: string, output: SemgrepOutput, explicitRead: readonly string[] = []): Finding[] {
   const scanned = new Set(output.paths?.scanned ?? []);
   const read = new Set(explicitRead);
   // A Vite .mts/.cts config is judged only by the explicit-target pass: a generic-language registry rule lists it
   // in the directory scan's paths.scanned without parsing it as TypeScript, so that list does not show it was read.
-  const unscannedFiles = analysableFiles(dir).filter((f) => (VITE_CONFIG_EXPLICIT.test(basename(f)) ? !read.has(f) : !scanned.has(f)));
+  const analysable = analysableFiles(dir);
+  const unscannedFiles = analysable.filter((f) => (VITE_CONFIG_EXPLICIT.test(basename(f)) ? !read.has(f) : !scanned.has(f)));
   const unscanned = unscannedFiles.map((f) => relative(dir, f));
   if (unscanned.length === 0) return [];
+  const gap = proportionateFileGap(unscanned.length, analysable.length);
   const shown = unscanned.slice(0, 25);
   const viteOnly = unscannedFiles.every((f) => VITE_CONFIG_EXPLICIT.test(basename(f)));
   const viteFix = "Review each unread Vite config by hand for an empty or broad envPrefix and a define of the whole environment, or re-run the scan where `semgrep scan --scan-unknown-extensions <file>` can read it.";
@@ -2804,11 +2823,11 @@ export function semgrepScopeFinding(dir: string, output: SemgrepOutput, explicit
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — source files semgrep did not scan",
-      // Emitted only when at least one analysable file is absent from paths.scanned: a population not assessed (GitLab#3042).
-      coverageClass: "core-not-run",
+      // At least one analysable file is absent from paths.scanned; the share of the targeted files decides the class (GitLab#3054).
+      coverageClass: gap.coverageClass,
       location: "(repo-wide)",
       status: "Open",
-      evidence: `These files are in the scanned tree and carry a JS/TS extension the semgrep rules can analyse, but semgrep did not list them in paths.scanned${unscannedFiles.some((f) => VITE_CONFIG_EXPLICIT.test(basename(f))) ? " (a Vite .mts or .cts config counts only when the explicit-target pass read it)" : ""}: ${shown.join(", ")}${unscanned.length > shown.length ? `, and ${unscanned.length - shown.length} more` : ""}.`,
+      evidence: `These files are in the scanned tree and carry a JS/TS extension the semgrep rules can analyse, but semgrep did not list them in paths.scanned${unscannedFiles.some((f) => VITE_CONFIG_EXPLICIT.test(basename(f))) ? " (a Vite .mts or .cts config counts only when the explicit-target pass read it)" : ""}: ${shown.join(", ")}${unscanned.length > shown.length ? `, and ${unscanned.length - shown.length} more` : ""}. ${gap.sentence}`,
       impact:
         "No semgrep rule ran against this code, so the absence of footgun findings in these files means nothing was looked for — not that nothing is there. Recorded so the gap reads as 'not assessed' rather than clean.",
       fix: viteOnly ? viteFix : unscannedFiles.some((f) => VITE_CONFIG_EXPLICIT.test(basename(f))) ? `${semgrepFix} ${viteFix}` : semgrepFix,
@@ -2871,6 +2890,10 @@ export function semgrepErrorFinding(dir: string, output: SemgrepOutput): Finding
     .map((row) => `${row.family}: ${row.errorRecords} error/${row.skippedRecords} skip record(s), ${new Set([...row.errorPaths, ...row.skippedPaths]).size} unique path(s), loaded rule candidates [${row.loadedRuleCandidates.join(", ") || "none"}] (candidate family only; exact rule attribution unavailable)`)
     .join("; ");
   const shown = all.slice(0, 25);
+  // Error records that name no path cannot be counted as files, and a pass that listed no scanned paths has no denominator.
+  const unattributed = errors.some((row) => !row.path) || (census !== undefined && census.errorRecords > 0 && census.errorPaths.length === 0);
+  const targeted = output.paths?.scanned === undefined ? undefined : new Set([...output.paths.scanned, ...skipped.map((row) => row.path!), ...uniquePaths]).size;
+  const gap = unattributed ? { coverageClass: "core-not-run" as const, sentence: "At least one error record names no file, so the share of the targeted files cannot be computed and the module reads partial." } : proportionateFileGap(uniquePaths.length, targeted);
   const guidance = "Semgrep parser and skip diagnostics alone do not prove the target source is invalid. Validate each exact affected unit with the target-native parser or compiler. If it is invalid, fix the source and rerun. If it is native-valid but Semgrep cannot parse supported syntax, upgrade Semgrep or use a validated supported engine/invocation with same-unit rule coverage; otherwise retain explicit review or partial-coverage disclosure. For size, timeout, or skip controls, use a bounded retry or control-scope review without dropping units or rules or blindly raising budgets.";
   return [
     {
@@ -2880,11 +2903,11 @@ export function semgrepErrorFinding(dir: string, output: SemgrepOutput): Finding
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — files semgrep errored on or skipped",
-      // Emitted only when semgrep reported an error or skip record, so at least one file was not fully evaluated (GitLab#3042).
-      coverageClass: "core-not-run",
+      // Semgrep reported an error or skip record; the share of the targeted files decides the class (GitLab#3054).
+      coverageClass: gap.coverageClass,
       location: "(repo-wide)",
       status: "Open",
-      evidence: `Semgrep reported ${rawErrors} raw per-family error record(s) and ${rawSkipped} raw per-family skip record(s) across ${uniquePaths.length} unique path(s)${census ? ` and ${census.families.filter((row) => row.errorRecords > 0 || row.skippedRecords > 0).length} affected family/families` : ""}. Exact cross-family duplicates remain counted in this census; the displayed identities are deduplicated for readability. These paths can still count as scanned while analysis did not complete and would otherwise read as clean: ${shown.join("; ")}${all.length > shown.length ? `, and ${all.length - shown.length} more identities` : ""}. ${guidance}${familySummary ? ` Family census: ${familySummary}.` : ""}`,
+      evidence: `Semgrep reported ${rawErrors} raw per-family error record(s) and ${rawSkipped} raw per-family skip record(s) across ${uniquePaths.length} unique path(s)${census ? ` and ${census.families.filter((row) => row.errorRecords > 0 || row.skippedRecords > 0).length} affected family/families` : ""}. Exact cross-family duplicates remain counted in this census; the displayed identities are deduplicated for readability. These paths can still count as scanned while analysis did not complete and would otherwise read as clean: ${shown.join("; ")}${all.length > shown.length ? `, and ${all.length - shown.length} more identities` : ""}. ${gap.sentence} ${guidance}${familySummary ? ` Family census: ${familySummary}.` : ""}`,
       impact: "A file semgrep could not parse or chose not to analyse can contribute incomplete findings — absence there does not prove the covered footguns are absent. Native-valid target syntax may be unsupported by the scanner, while genuinely invalid source still requires repair.",
       fix: guidance,
       value: 1,

@@ -5,7 +5,7 @@ function prismaArchitectureNote(): Finding {
   return {
     id: "M1-ARCH-PRISMA", title: "DB-level RLS checks not applicable — Prisma/Postgres architecture", severity: "Info", confidence: "N/A", category: "Multi-tenant isolation", taxonomy: "Architecture — Prisma/Postgres (no DB-level RLS)",
     // Prisma tenant isolation is assessed by the app-layer detectors; only the database-level surface does not exist (GitLab#3044).
-    coverageClass: "method-limit", location: "(repo-wide)", status: "Open",
+    coverageClass: "not-applicable", location: "(repo-wide)", status: "Open",
     evidence: "Target detected as a Prisma/Postgres app (schema.prisma / @prisma/client) with no Supabase project. Supabase's Postgres RLS lives in supabase/migrations and is enforced by the database; a Prisma app has none of that surface, so the migration-RLS, PostgREST-exposure, and edge-config detectors have nothing to analyze.",
     impact: "Not a defect. Tenant isolation in a Prisma app is entirely app-layer — enforced in query code, not by the database — so it is assessed by the app-layer M1 detectors (pg-idor, bola-owner, pg-response-exposure, service-role-literal) and the LLM semantic pass, not by the RLS detectors. This row records that the DB-level RLS tier is N/A by architecture rather than leaving its absence unstated.",
     fix: "None required. Confirm every query is tenant-scoped in application code (the app-layer M1 detectors cover this).", value: 1, ease: 5, safety: 5, mechanical: true,
