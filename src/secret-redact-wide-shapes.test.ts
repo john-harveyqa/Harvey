@@ -412,7 +412,7 @@ describe("the redactor sees through invisible characters (GitLab#3038)", () => {
   });
 });
 
-// GitLab#3039: the generated bodies above hold no file-named key, so they cannot see the file-and-line exemption (GitLab#3029)
+// GitLab#3039: the generated bodies above hold no file-named key, so they do not reach the file-and-line exemption (GitLab#3029)
 // or a widening of it. Here every unit is a file-named key: a bare citation (a credential word in a file name, with or without
 // an extension, under a directory, a colon and a line) or a shape that is not one (a bare name, an equals sign, `:=` or `:` and a
 // word after the line, a credential word as the extension, a leading slash). Main refuses all of them; this tree may send exactly
