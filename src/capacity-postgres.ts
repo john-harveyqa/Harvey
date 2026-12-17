@@ -319,7 +319,7 @@ const RERUN = "Run the allowlisted statement under EXPLAIN, in a read-only trans
 
 function statementFailure(error: unknown): CapacityNotAssessed {
   if (error instanceof CapacityPlanShapeError) {
-    return capacityNotAssessed("The server's answer was not a single plan document, so it was discarded and nothing from it is kept.", `MEASURED: ${error.message}.`, RERUN);
+    return capacityNotAssessed("The server's answer was not a single plan document, so it was discarded and nothing from it is kept.", `MEASURED: ${error.message}.`, RERUN, "not-observed");
   }
   const code = (error as { code?: unknown } | null)?.code;
   if (typeof code === "string" && /^[0-9A-Z]{5}$/.test(code)) {
@@ -328,10 +328,11 @@ function statementFailure(error: unknown): CapacityNotAssessed {
       `The server did not return a plan (SQLSTATE ${code}${meaning === undefined ? "" : `: ${meaning}`}).`,
       `MEASURED: the database answered SQLSTATE ${code}. Its message is not kept, because server messages quote statement values.`,
       RERUN,
+      "not-observed",
     );
   }
   const kind = typeof code === "string" && /^[A-Z0-9_]+$/.test(code) ? code : error instanceof Error ? error.name : "unknown error";
-  return capacityNotAssessed(`The plan statement did not complete (${kind}).`, "MEASURED: the database session failed before a plan came back; the error text is not kept.", RERUN);
+  return capacityNotAssessed(`The plan statement did not complete (${kind}).`, "MEASURED: the database session failed before a plan came back; the error text is not kept.", RERUN, "not-observed");
 }
 
 type Send = (text: string, logged?: string) => Promise<readonly Record<string, unknown>[]>;
@@ -379,6 +380,7 @@ async function collectPlan(session: CapacitySqlSession, terms: CapacityPlanTerms
           "The server did not confirm a read-only transaction, so no plan statement was sent.",
           "MEASURED: SHOW transaction_read_only, read back after BEGIN TRANSACTION READ ONLY, did not answer `on`.",
           "Connect to the database port directly (a pooler can answer for a different session) and rerun; SHOW transaction_read_only must answer `on`.",
+          "not-observed",
         );
       } else {
         explain = capturePlan(await send(`EXPLAIN (FORMAT JSON) ${query.sql}`, `EXPLAIN (FORMAT JSON) ${label}`));

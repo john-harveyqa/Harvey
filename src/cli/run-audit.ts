@@ -825,7 +825,9 @@ if (sarifOut) {
   // coverageLedger, not the raw `recorded` rows: it is the same derived ledger the findings
   // document carries (module names filled in, and a module that was never accounted for at all
   // still gets a row), so the two exports of one run cannot disagree about what ran.
-  const ledger = applyCoverageClasses(coverageLedger(recorded, env), exportFindings);
+  // The delivered document's own ledger when there is one: it is derived once, before the baseline comparison, and the
+  // comparison keeps it, so the SARIF and the findings document read the declared notices alike (GitLab #3037).
+  const ledger = exportDocument?.coverage ?? applyCoverageClasses(coverageLedger(recorded, env), exportFindings);
   const sarif = toSarif(exportFindings, { coverage: ledger }, { baseUri: targetDir, auditContext: exportDocument?.auditContext, baseline: exportDocument?.baseline, conservation: exportDocument?.conservation, readiness: exportDocument?.readiness ?? readinessDelivery, readinessDiff: exportDocument?.readinessDiff });
   const sarifWritten = writeRequestedArtifact("--sarif-out", sarifOut, `${JSON.stringify(sarif, null, 2)}\n`);
   const gaps = ledger.filter((r) => r.status !== "ran").length;

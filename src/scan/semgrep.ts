@@ -2941,6 +2941,10 @@ export function semgrepPinnedRuleExclusionFindings(exclusions: readonly SemgrepP
   }];
 }
 
+/** Whether the family loaded rules and Semgrep examined paths, or reported errors or skips, on at least one attempt. */
+const familyExaminedOutput = (family: SemgrepFamilyAssessmentReceipt): boolean =>
+  family.loadedRuleIds.length > 0 && (family.attempts ?? []).some((attempt) => attempt.scanned.length > 0 || attempt.resultCount > 0 || attempt.errors.length > 0 || attempt.skipped.length > 0 || attempt.skippedRules.length > 0);
+
 /** Surface every family that did not produce an examined execution receipt. */
 export function semgrepApplicabilityFindings(execution: SemgrepExecutionOutcomeReceipt): Finding[] {
   const assessments = execution.families.filter((family) => family.status !== "succeeded") as SemgrepFamilyAssessmentReceipt[];
@@ -2976,8 +2980,11 @@ export function semgrepApplicabilityFindings(execution: SemgrepExecutionOutcomeR
       const unresolved = family.applicability;
       return {
         id: `SEM-APPLICABILITY-UNRESOLVED-${identity}`,
-        // No successful execution receipt for the family: a step that did not run (GitLab #3037).
-        coverageClass: "core-not-run",
+        // The class follows what the run measured, not the status word (GitLab #3037). An unresolved language selection
+        // is a gap in Harvey's own language table, so on a family that loaded rules and examined paths the rows it
+        // produced stand and the notice states a method limit (the table gap is GitLab#3049). Without examined output,
+        // or when the family's rules did not load or the engine returned nothing for candidates, the step did not run.
+        coverageClass: unresolved.evidence === "selection-semantics-unresolved" && familyExaminedOutput(family) ? "method-limit" : "core-not-run",
         title: `Semgrep family ${family.id} applicability was not assessed`,
         severity: "Info",
         confidence: "N/A",

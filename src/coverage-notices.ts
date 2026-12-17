@@ -33,21 +33,36 @@ export function foldCoverageNotices(row: CoverageRow, declared: readonly Declare
 const moduleOf = (finding: Finding): string => findingModule(finding) ?? /^M(?:10|[1-9])-/.exec(finding.id)?.[0].slice(0, -1) ?? moduleOfFinding(finding.taxonomy);
 
 /**
- * The coverage ledger of a run with the run's declared notices applied, each to the first row of its module. The findings
- * are the run's own, so a producer that says a step did not run changes the module's row in every document built from them.
+ * The row a declared notice belongs to. A per-app or per-database tier writes one row per instance and the audit runner
+ * namespaces that instance's finding ids as `<id>@<instance>` (src/audit-runner.ts), so a notice is matched to the row whose
+ * instance its id ends with (the longest, because an instance name may itself hold an `@`). A notice with no instance goes to
+ * the module's one row without an instance. A notice that matches no row is an error: landing it on another instance's row
+ * would demote the wrong app.
+ */
+function rowOf(rows: readonly CoverageRow[], module: string, id: string): number {
+  const mine = rows.flatMap((row, index) => (row.module === module ? [index] : []));
+  const named = mine.filter((index) => rows[index]!.instance !== undefined && id.endsWith(`@${rows[index]!.instance}`));
+  if (named.length > 0) return named.reduce((best, index) => (rows[index]!.instance!.length > rows[best]!.instance!.length ? index : best));
+  const whole = mine.filter((index) => rows[index]!.instance === undefined);
+  if (whole.length === 1) return whole[0]!;
+  throw new Error(`coverage notice ${id} belongs to module ${module}, but its instance matches no coverage row (${mine.length ? mine.map((index) => rows[index]!.instance ?? "(whole target)").join(", ") : "the module has no row"})`);
+}
+
+/**
+ * The coverage ledger of a run with the run's declared notices applied, each to the row of its module and instance. The
+ * findings are the run's own, so a producer that says a step did not run changes the module's row in every document built
+ * from them.
  */
 export function applyCoverageClasses(rows: readonly CoverageRow[], findings: readonly Finding[]): CoverageRow[] {
-  const byModule = new Map<string, DeclaredNotice[]>();
+  const byRow = new Map<number, DeclaredNotice[]>();
   const seen = new Set<string>();
   for (const finding of findings) {
     if (finding.coverageClass === undefined) continue;
     const key = `${finding.id}\u0000${finding.title}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    const module = moduleOf(finding);
-    byModule.set(module, [...(byModule.get(module) ?? []), { id: finding.id, text: finding.title, class: finding.coverageClass }]);
+    const index = rowOf(rows, moduleOf(finding), finding.id);
+    byRow.set(index, [...(byRow.get(index) ?? []), { id: finding.id, text: finding.title, class: finding.coverageClass }]);
   }
-  const first = new Map<string, number>();
-  rows.forEach((row, index) => { if (!first.has(row.module)) first.set(row.module, index); });
-  return rows.map((row, index) => (first.get(row.module) === index ? foldCoverageNotices(row, byModule.get(row.module) ?? []) : row));
+  return rows.map((row, index) => foldCoverageNotices(row, byRow.get(index) ?? []));
 }

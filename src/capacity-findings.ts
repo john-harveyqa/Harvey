@@ -72,9 +72,9 @@ function reject(detail: string): never {
 
 const isRecord = (value: unknown): value is JsonRecord => value !== null && typeof value === "object" && !Array.isArray(value);
 
-function exactRecord(value: unknown, at: string, fields: readonly string[]): JsonRecord {
+function exactRecord(value: unknown, at: string, fields: readonly string[], optional: readonly string[] = []): JsonRecord {
   if (!isRecord(value)) return reject(`${at} is not an object`);
-  const unknown = Object.keys(value).filter((key) => !fields.includes(key));
+  const unknown = Object.keys(value).filter((key) => !fields.includes(key) && !optional.includes(key));
   if (unknown.length > 0) return reject(`${at} carries field(s) this reader does not know: ${unknown.join(", ")}`);
   const missing = fields.filter((field) => !(field in value));
   if (missing.length > 0) return reject(`${at} is missing field(s): ${missing.join(", ")}`);
@@ -112,9 +112,11 @@ function parseVerdictRow(value: unknown, index: number): CapacityVerdictRow {
 
 function parseNotAssessedRecord(value: unknown, index: number): CapacityNotAssessedRecord {
   const at = `notAssessed[${index}]`;
-  const record = exactRecord(value, at, ["subject", "status", "reason", "provenance", "falsifier"]);
+  const record = exactRecord(value, at, ["subject", "status", "reason", "provenance", "falsifier"], ["cause"]);
   if (record.status !== "not-assessed") return reject(`${at}.status is not "not-assessed"`);
+  if (record.cause !== undefined && record.cause !== "contract-left-out" && record.cause !== "not-observed") return reject(`${at}.cause is neither "contract-left-out" nor "not-observed"`);
   return {
+    ...(record.cause === undefined ? {} : { cause: record.cause }),
     subject: text(record.subject, `${at}.subject`),
     status: "not-assessed",
     reason: text(record.reason, `${at}.reason`),
@@ -446,13 +448,16 @@ export function capacityEvidenceFindings(document: CapacityEvidenceDocument, evi
       return `${rowName(row)} (${seen}; ${stated})`;
     });
     const provenance = records.map((record) => `${clean(record.subject)}: ${sentence(clean(record.provenance))} What would change this: ${sentence(clean(record.falsifier))}`);
-    // A row with no stated budget is scope the contract left out; a record of what the collector could not observe, or a row
-    // that has a budget and no verdict, is a measurement that did not happen (GitLab #3037). One core member makes the group core.
-    const stepDidNotRun = records.length > 0 || rows.some((row) => row.budget !== null);
+    // Each member is classed by what it measured (GitLab #3037): a row with no stated budget and a record the collector wrote
+    // for a contract term left null are scope the contract left out; a row that has a budget and no verdict, and a record of
+    // an observer, trace or plan that did not deliver, are measurements that did not happen. One such member makes the
+    // group core. A record written before the cause was recorded gives the group no declared class.
+    const classes = [...rows.map((row) => (row.budget === null ? "optional-scope" : "core-not-run")), ...records.map((record) => (record.cause === "contract-left-out" ? "optional-scope" : record.cause === "not-observed" ? "core-not-run" : undefined))];
+    const groupClass: Finding["coverageClass"] = classes.includes("core-not-run") ? "core-not-run" : classes.every((c) => c === "optional-scope") ? "optional-scope" : undefined;
     return {
       ...base,
       id,
-      coverageClass: stepDidNotRun ? "core-not-run" : "optional-scope",
+      ...(groupClass ? { coverageClass: groupClass } : {}),
       title: rows.length > 0 ? `${rows.length} capacity measurement(s) carry no verdict` : `Capacity collector observed nothing: ${clean(records[0]!.subject)}`,
       severity: "Info",
       confidence: "N/A",

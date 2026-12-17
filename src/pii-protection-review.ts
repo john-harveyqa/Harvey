@@ -71,7 +71,8 @@ export function piiProtectionScope(
   const prerequisites = `Prerequisite contract ${ENGAGEMENT_REQUIREMENTS_VERSION}. ` + requirements.map((r) => `${r.id}: ${r.limitation} Metadata needed: ${r.metadata.join("; ")}. Access needed: ${r.access.join("; ")}. Falsifier: ${r.falsifier} Next step: ${r.nextStep}`).join(" ");
   return {
     id: "M10-PROT-00",
-    ...(scope.assessed && scope.coverage ? { coverageClass: scope.coverage.coverageClass } : {}),
+    // Protection that was not assessed is a step that did not run; an assessed review takes the class its measured scope gives.
+    ...(scope.assessed ? (scope.coverage ? { coverageClass: scope.coverage.coverageClass } : {}) : { coverageClass: "core-not-run" as const }),
     title: scope.assessed
       ? `PII protection review — ${scope.columnsChecked} classified column(s), ${scope.unprotected} access/protection question(s)${scope.coverage?.coverageClass === "optional-scope" ? `; ${scope.coverage.leftOutSchemas} schema(s) outside the operator's allowlist not assessed in this run` : ""}`
       : "PII protection NOT verified — protection evidence unavailable on this run",

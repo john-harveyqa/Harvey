@@ -48,19 +48,19 @@ async function openSqlSession(database: CapacityDatabaseIdentity): Promise<Capac
   const connection = process.env.HARVEY_CAPACITY_DB_URL;
   const rerun = `Set HARVEY_CAPACITY_DB_URL to a connection URI for ${database.host}:${database.port}/${database.name}, the database the contract names, and rerun.`;
   if (connection === undefined || connection === "") {
-    return capacityNotAssessed("No database connection was given, so no query plan was collected.", "MEASURED: the environment variable HARVEY_CAPACITY_DB_URL is unset.", rerun);
+    return capacityNotAssessed("No database connection was given, so no query plan was collected.", "MEASURED: the environment variable HARVEY_CAPACITY_DB_URL is unset.", rerun, "not-observed");
   }
   try {
     return await openCapacitySqlSession(connection, database);
   } catch (error) {
     if (error instanceof CapacityDatabaseRefusal) {
-      return capacityNotAssessed(`The plan collector refused the database connection: ${error.message}.`, "MEASURED: HARVEY_CAPACITY_DB_URL was compared with contract.evidence.plans.database.", rerun);
+      return capacityNotAssessed(`The plan collector refused the database connection: ${error.message}.`, "MEASURED: HARVEY_CAPACITY_DB_URL was compared with contract.evidence.plans.database.", rerun, "not-observed");
     }
     // GitLab #2344: Harvey's own sentence, built from the TLS mode and an error code, never from the connection string.
     if (isSessionTlsRefusal(error)) {
-      return capacityNotAssessed(`The plan collector stopped before signing in, so no query plan was collected and no password was sent: ${(error as Error).message}.`, "MEASURED: the TLS the session required (PGSSLMODE, PGSSLROOTCERT and the connection string's sslmode) was asked of the server before the startup message.", `${rerun} Connect to a server that offers the TLS required, or correct PGSSLMODE or PGSSLROOTCERT.`);
+      return capacityNotAssessed(`The plan collector stopped before signing in, so no query plan was collected and no password was sent: ${(error as Error).message}.`, "MEASURED: the TLS the session required (PGSSLMODE, PGSSLROOTCERT and the connection string's sslmode) was asked of the server before the startup message.", `${rerun} Connect to a server that offers the TLS required, or correct PGSSLMODE or PGSSLROOTCERT.`, "not-observed");
     }
-    return capacityNotAssessed("The database could not be reached, so no query plan was collected.", `TRIED: connecting with HARVEY_CAPACITY_DB_URL failed (${errorCode(error) ?? "no error code"}).`, rerun);
+    return capacityNotAssessed("The database could not be reached, so no query plan was collected.", `TRIED: connecting with HARVEY_CAPACITY_DB_URL failed (${errorCode(error) ?? "no error code"}).`, rerun, "not-observed");
   }
 }
 

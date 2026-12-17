@@ -61,7 +61,7 @@ function maximalFinding(): Finding {
     dataClass: { table: "users", categories: ["PII"], infotypes: ["EMAIL"], reason: "users.email is classified PII" },
     dependency: "lodash", dependencyMetadataEvidence: carrying("dependencyMetadataEvidence"), dependencyRangeEvidence: carrying("dependencyRangeEvidence"), dependencyReviewQueue: carrying("dependencyReviewQueue"),
     exploitabilityVerified: false, fixedBoundaries: [{ package: "lodash", version: "4.17.21" }], affectedRange: { package: "lodash", intervals: [{ to: "4.17.21" }], versions: [] }, vulnerableFunctions: [{ advisory: "GO-2024-0001", module: "golang.org/x/net/html", symbols: ["Parse"] }], hotspotRank: 1, onHotspot: true, lowConfidenceMatch: "m", mechanical: true, okWhen: "o", notOkWhen: "n", note: "n",
-    precisionTier: "review", reachability: { status: "imported", rank: 1, files: ["src/a.ts"], justification: "imported by src/a.ts" },
+    precisionTier: "review", coverageClass: "core-not-run", reachability: { status: "imported", rank: 1, files: ["src/a.ts"], justification: "imported by src/a.ts" },
     reviewFlagOnly: true, reviewFlagColumns: ["users.email"], suggestedFix: { diff: "--- a\n+++ b\n@@\n-x\n+y\n", verified: false },
     absorbed: [{ ruleId: "harvey-x", location: "src/a.ts:1", disposition: "deduped", reason: "folded into this finding", by: "boundary-fixture" }],
     intake: { producer: "boundary-fixture", batch: "b1", received: 2, fromResult: true },

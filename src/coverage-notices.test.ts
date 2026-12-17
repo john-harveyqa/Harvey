@@ -1,9 +1,12 @@
 import { readFileSync } from "node:fs";
+import ts from "typescript";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { marksItselfScope } from "./sample-report.js";
 import { completenessBanner, coverageSection } from "../report-template/render.mjs";
 import { AUDIT_MODULES, type ModuleCoverage } from "./audit-coverage.js";
-import { assembleEngagementDocument } from "./audit-report.js";
+import { applyBaseline } from "./audit-diff.js";
+import { assembleEngagementDocument, coverageLedger } from "./audit-report.js";
 import { capacityEvidenceFindings, capacityUnavailableFinding, readCapacityEvidenceDirectory } from "./capacity-findings.js";
 import { applyCoverageClasses, foldCoverageNotices } from "./coverage-notices.js";
 import { detectAppRouterFindings } from "./detectors/app-router.js";
@@ -30,6 +33,8 @@ const meta: ReportMeta = {
 const env = { connected: false, dynamic: false, llm: false };
 const everyModuleRan = (): ModuleCoverage[] => AUDIT_MODULES.map((module) => ({ module, status: "ran" as const, detail: `ran ${module}` }));
 const statusOf = (rows: readonly CoverageRow[] | undefined, module: string) => rows!.find((row) => row.module === module)!.status;
+const ACCEPTED = fileURLToPath(new URL("./__fixtures__/capacity-evidence/accepted-v1", import.meta.url));
+const findingsOf = (evidence: Parameters<typeof capacityEvidenceFindings>[0], sha256: string) => capacityEvidenceFindings(evidence, sha256).findings;
 const document = (findings: Finding[]) => assembleEngagementDocument(everyModuleRan(), env, findings, meta);
 
 describe("a notice's declared class changes the module row of the document Harvey delivers", () => {
@@ -98,18 +103,26 @@ describe("a producer that emits one id for different situations declares the cla
     expect(waterfall.filter((f) => f.taxonomy === "M9 — Data-fetching waterfall — scope").map((f) => f.coverageClass)).toEqual(["core-not-run"]);
   });
 
-  it("M7 capacity: no stated budget is left-out scope, a collector that could not observe is core, and each group is judged by its own members", () => {
-    const { document: evidence, evidenceSha256: sha256 } = readCapacityEvidenceDirectory(fileURLToPath(new URL("./__fixtures__/capacity-evidence/accepted-v1", import.meta.url)));
-    const { findings } = capacityEvidenceFindings(evidence, sha256);
-    const byClass = findings.filter((f) => f.id.startsWith("M7CAP-NA-")).map((f) => [f.title.startsWith("Capacity collector observed nothing") ? "record" : "rows", f.coverageClass]);
-    expect(byClass).toContainEqual(["rows", "optional-scope"]);
-    expect(byClass).toContainEqual(["record", "core-not-run"]);
-    // A verdict row that has a budget and no verdict is a measurement that did not happen: core.
-    const budgeted = { ...evidence, verdicts: evidence.verdicts.map((row) => (row.verdict === "not-assessed" ? { ...row, budget: 10, budgetSource: "contract" } : row)) };
-    const regrouped = capacityEvidenceFindings(budgeted as typeof evidence, sha256).findings.filter((f) => f.id.startsWith("M7CAP-NA-") && !f.title.startsWith("Capacity collector"));
-    expect(regrouped.length).toBeGreaterThan(0);
-    expect(regrouped.map((f) => f.coverageClass)).toEqual(regrouped.map(() => "core-not-run"));
-    expect(findings.find((f) => f.id === "M7CAP-SCOPE-00")!.coverageClass).toBe("method-limit");
+  it("M7 capacity: a contract term left out is scope, a measurement that did not happen is core, and a group is core only if it holds a core member", () => {
+    const { document: evidence, evidenceSha256: sha256 } = readCapacityEvidenceDirectory(ACCEPTED);
+    const of = (doc: typeof evidence) => capacityEvidenceFindings(doc, sha256).findings.filter((f) => f.id.startsWith("M7CAP-NA-"));
+    const kind = (f: Finding) => (f.title.startsWith("Capacity collector observed nothing") ? "record" : "rows");
+    // As recorded: the pool observer returned HTTP 404 (not-observed, core), the contract names no hot query (left out), and five rows state no budget.
+    const recorded = of(evidence);
+    expect(recorded.map((f) => [f.evidence.includes("pool observer") ? "pool" : f.evidence.includes("no hot query") ? "plans" : "budget", f.coverageClass])).toEqual(expect.arrayContaining([["pool", "core-not-run"], ["plans", "optional-scope"], ["budget", "optional-scope"]]));
+    // Contract-left-out only: the collector failure and the budgeted rows that carry no verdict are removed, so M7 reads Assessed and lists the items.
+    const leftOutOnly = { ...evidence, verdicts: evidence.verdicts.filter((row) => !(row.verdict === "not-assessed" && row.budget !== null)), notAssessed: evidence.notAssessed.filter((record) => record.cause === "contract-left-out") };
+    expect(of(leftOutOnly).map((f) => f.coverageClass)).toEqual(of(leftOutOnly).map(() => "optional-scope"));
+    const assembled = (doc: typeof evidence) => document([...capacityEvidenceFindings(doc, sha256).findings]);
+    expect(statusOf(assembled(leftOutOnly).coverage, "M7")).toBe("ran");
+    expect(assembled(leftOutOnly).coverage!.find((row) => row.module === "M7")!.notices!.filter((n) => n.class === "optional-scope").length).toBeGreaterThan(0);
+    // A collector failure gives Partial.
+    expect(statusOf(assembled(evidence).coverage, "M7")).toBe("partial");
+    expect(assembled(evidence).coverage!.find((row) => row.module === "M7")!.reason).toContain("M7CAP-NA-");
+    // A record made before the cause was recorded gives its group no declared class (and so no effect), never a guessed one.
+    const legacy = { ...leftOutOnly, notAssessed: leftOutOnly.notAssessed.map((record) => ({ subject: record.subject, status: record.status, reason: record.reason, provenance: record.provenance, falsifier: record.falsifier })) };
+    expect(of(legacy).filter((f) => kind(f) === "rows").some((f) => f.evidence.includes("no hot query") && f.coverageClass === undefined)).toBe(true);
+    expect(findingsOf(evidence, sha256).find((f) => f.id === "M7CAP-SCOPE-00")!.coverageClass).toBe("method-limit");
     expect(capacityUnavailableFinding("r", "p", "f").coverageClass).toBe("core-not-run");
   });
 
@@ -123,15 +136,34 @@ describe("a producer that emits one id for different situations declares the cla
     expect(lighthouseScopeDisclosureFinding().coverageClass).toBe("optional-scope");
   });
 
-  it("Semgrep applicability: a family with no applicable files is a statement, an unresolved one did not run", () => {
+  it("Semgrep applicability: the class follows what the family measured, not the unresolved status", () => {
     const population = { candidatePaths: [], ownedRuleIds: [], policy: "p", sha256: "0".repeat(64), configSha256: "1".repeat(64), unresolvedLanguages: ["js"] };
+    const examined = [{ scanned: ["app/a.ts"], resultCount: 2, errors: [], skipped: [], skippedRules: [] }];
+    const nothing = [{ scanned: [], resultCount: 0, errors: [], skipped: [], skippedRules: [] }];
+    const unresolved = (id: string, evidence: string, loaded: string[], attempts: object[]) => ({ id, status: "not-assessed", loadedRuleIds: loaded, attempts, applicability: { status: "not-assessed", evidence, reason: "r", falsifier: "f", provenance: ["p"], population } });
     const rows = semgrepApplicabilityFindings({
       families: [
-        { id: "fam-a", status: "not-applicable", applicability: { status: "not-applicable", population } },
-        { id: "fam-b", status: "not-assessed", applicability: { status: "not-assessed", reason: "unresolved", falsifier: "f", provenance: ["p"], population } },
+        { id: "fam-na", status: "not-applicable", loadedRuleIds: [], attempts: [], applicability: { status: "not-applicable", population } },
+        unresolved("fam-ran", "selection-semantics-unresolved", ["r1"], examined),
+        unresolved("fam-idle", "selection-semantics-unresolved", ["r1"], nothing),
+        unresolved("fam-unloaded", "selection-semantics-unresolved", [], examined),
+        unresolved("fam-owned", "owned-rules-not-loaded", [], examined),
+        unresolved("fam-empty", "engine-empty-with-candidates", ["r1"], examined),
       ],
     } as never);
-    expect(rows.map((f) => [f.id.split("-").slice(0, 3).join("-"), f.coverageClass])).toEqual([["SEM-APPLICABILITY-NA", "method-limit"], ["SEM-APPLICABILITY-UNRESOLVED", "core-not-run"]]);
+    const byFamily = Object.fromEntries(rows.map((f) => [f.title.split(" ")[2], f.coverageClass]));
+    expect(byFamily).toEqual({
+      "fam-na": "method-limit",
+      // A language-table gap on a family that loaded rules and scanned paths: its rows stand, the notice states a limit.
+      "fam-ran": "method-limit",
+      "fam-idle": "core-not-run",
+      "fam-unloaded": "core-not-run",
+      "fam-owned": "core-not-run",
+      "fam-empty": "core-not-run",
+    });
+    // The client-path document: a family that ran leaves M1 Assessed, one that did not run makes it Partial.
+    expect(statusOf(document(rows.filter((f) => f.title.includes("fam-ran"))).coverage, "M1")).toBe("ran");
+    expect(statusOf(document(rows.filter((f) => f.title.includes("fam-idle"))).coverage, "M1")).toBe("partial");
   });
 
   it("M10 protection review: the class follows the measured scope verdict", () => {
@@ -193,11 +225,144 @@ describe("the report's wording", () => {
   });
 });
 
-// Every coverage-notice producer declares its class (GitLab#3048). A producer is found by what it writes: a row that marks
-// itself `confidence: "N/A"` is a disclosure, so a source file is counted by those rows against the `coverageClass:` it sets.
-// UNDECLARED lists the rows still to declare, per file, and may only shrink: the test fails when a file gains an undeclared
-// row, when the total grows, and when an entry is stale. When the list is empty the field becomes required, and an
-// undeclared notice fails these tests and validateFindings; no class is ever guessed for it.
+
+describe("a notice is applied to the row of its own instance (GitLab #3037, review 153-R2-3)", () => {
+  const row = (module: string, instance: string | undefined, status: CoverageRow["status"] = "ran"): CoverageRow => ({ module, name: module, status, ...(instance === undefined ? {} : { instance }), ...(status === "ran" ? {} : { reason: "earlier reason" }) });
+  const notice = (id: string, coverageClass: Finding["coverageClass"], taxonomy = "M5 — Unused CSS selector coverage bounded"): Finding => ({ ...bundleScanSkippedFinding(), id, taxonomy, title: `title of ${id}`, coverageClass });
+
+  it("demotes only the app whose step did not run, and names it", () => {
+    const rows = [row("M5", "web"), row("M5", "admin")];
+    for (const order of [rows, [...rows].reverse()]) {
+      const folded = applyCoverageClasses(order, [notice("M5-UNUSED-CSS-SCOPE-00@admin", "core-not-run")]);
+      const byInstance = Object.fromEntries(folded.map((r) => [r.instance, r]));
+      expect(byInstance.admin).toMatchObject({ status: "partial" });
+      expect(byInstance.admin!.reason).toContain("M5-UNUSED-CSS-SCOPE-00@admin");
+      expect(byInstance.web).toMatchObject({ status: "ran" });
+      expect(byInstance.web!.notices).toBeUndefined();
+    }
+  });
+
+  it("lands a notice on its own instance when another row of the module is already partial", () => {
+    const folded = applyCoverageClasses([row("M5", "web", "partial"), row("M5", "admin")], [notice("M5-UNUSED-CSS-SCOPE-00@admin", "core-not-run")]);
+    expect(folded[0]).toEqual(row("M5", "web", "partial"));
+    expect(folded[1]).toMatchObject({ instance: "admin", status: "partial" });
+  });
+
+  it("separates the databases of M7 and M10, and matches an instance name that holds an @", () => {
+    const rows = [row("M7", "db-a"), row("M7", "db-b"), row("M10", "@org/web"), row("M10", "web")];
+    const folded = applyCoverageClasses(rows, [notice("M7CAP-NA-01@db-b", "optional-scope", "M7 — Capacity not assessed"), notice("M10-PROT-00@@org/web", "core-not-run", "M10 — PII/PHI/PCI protection")]);
+    expect(folded.map((r) => [r.module, r.instance, r.status, r.notices?.map((n) => n.id)])).toEqual([
+      ["M7", "db-a", "ran", undefined], ["M7", "db-b", "ran", ["M7CAP-NA-01@db-b"]], ["M10", "@org/web", "partial", ["M10-PROT-00@@org/web"]], ["M10", "web", "ran", undefined],
+    ]);
+  });
+
+  it("puts a notice with no instance on the module's one whole-target row, and fails loudly when no row is its own", () => {
+    expect(applyCoverageClasses([row("M5", undefined)], [notice("M5-UNUSED-CSS-SCOPE-00", "core-not-run")])[0]).toMatchObject({ status: "partial" });
+    expect(() => applyCoverageClasses([row("M5", "web"), row("M5", "admin")], [notice("M5-UNUSED-CSS-SCOPE-00@docs", "core-not-run")])).toThrow(/instance matches no coverage row \(web, admin\)/);
+    expect(() => applyCoverageClasses([row("M5", "web"), row("M5", "admin")], [notice("M5-UNUSED-CSS-SCOPE-00", "core-not-run")])).toThrow(/matches no coverage row/);
+    expect(() => applyCoverageClasses([row("M1", undefined)], [notice("M5-UNUSED-CSS-SCOPE-00", "core-not-run")])).toThrow(/the module has no row/);
+  });
+});
+
+describe("a re-audit baseline cannot give the delivered ledger and the export different notices (GitLab #3037)", () => {
+  it("keeps the declared notices and the coverage rows of the document, whether the notice persists, is new, or only the prior held it", () => {
+    const current = document([bundleScanSkippedFinding(), lighthouseScopeDisclosureFinding()]);
+    const prior = document([lighthouseScopeDisclosureFinding(), divergedScopeFinding(27, 231)]);
+    const result = applyBaseline(current, prior, "prior");
+    // The comparison keeps the findings it was given, with the declared class, and the coverage it was given.
+    expect(result.coverage).toEqual(current.coverage);
+    expect(result.findings.map((f) => f.coverageClass).sort()).toEqual(current.findings.map((f) => f.coverageClass).sort());
+    // Re-deriving after the comparison, as the SARIF export did before it read the delivered ledger, gives the same rows.
+    expect(applyCoverageClasses(coverageLedger(everyModuleRan(), env), result.findings)).toEqual(result.coverage);
+    // A notice only the prior audit held stays in the comparison's prior rows and is not a notice on the current row.
+    expect(result.baseline!.unresolved!.map((f) => f.id)).toContain("M4-97");
+    expect(result.coverage!.find((row) => row.module === "M4")!.notices).toBeUndefined();
+  });
+});
+
+// Every coverage-notice producer declares its class (GitLab#3048). Producers are discovered from what they EMIT first
+// (GitLab#3037, review 153-R2-4): a finding that marks itself scope (the `marksItselfScope` rule the sample uses) in the
+// committed dry-run family, the capacity fixture and the sample capture's notices is keyed by its id family and its taxonomy,
+// and must carry a class or be on a list below. The text scan of the source is the second net: it counts, in each file, every
+// object literal that sets a `confidence` expression containing "N/A" (a conditional one included), and a literal is declared
+// only when `coverageClass` is a name inside that same literal, so no type annotation elsewhere can cancel an undeclared row.
+// The lists may only shrink. When they are empty the field becomes required and an undeclared notice fails these tests and
+// validateFindings; no class is ever guessed for it.
+const UNDECLARED_DRY_RUN_FAMILIES: readonly string[] = [
+  "CACHE-SCOPE-<n> | Coverage — cache sites outside the tenant-scope heuristic's bounds",
+  "DEP-NEXT-EOL-<n> | Known-vulnerable dependency — coverage not assessed",
+  "DEP-OSV-<n> | Known-vulnerable dependency — coverage not assessed",
+  "DEP-OSVQ-<n> | Known-vulnerable dependency — declared range not assessed",
+  "DEP-REVIEW-<n> | Known-vulnerable dependency — reachability review coverage",
+  "INFRA-SCOPE-<n> | Coverage — infrastructure/IaC out of scope",
+  "M1-LANG-<n> | Coverage — non-JS/TS source not analysed for tenant isolation",
+  "M1-MWSOLE-<n> | Coverage — sole-middleware authorization not judged (middleware coverage unresolved)",
+  "M1-MWSOLE-<n> | Coverage — sole-middleware authorization not judged (middleware not confirmed to block anonymous callers)",
+  "M1-MWSOLE-SCOPE-<n> | Coverage — sole-middleware authorization scope (recognized privileged reads only)",
+  "M1-SFC-<n> | Coverage — single-file-component (.svelte/.vue/.astro) source not analysed",
+  "M1-SQL-SCOPE-<n> | Coverage — SQL outside the schema surfaces M1 reads",
+  "M5-SOURCE-COVERAGE-C | M5 — Source coverage not-assessed: c",
+  "M5-SOURCE-COVERAGE-CPP | M5 — Source coverage not-assessed: cpp",
+  "M5-SOURCE-COVERAGE-CSHARP | M5 — Source coverage not-assessed: csharp",
+  "M5-SOURCE-COVERAGE-GO | M5 — Source coverage partial: go",
+  "M5-SOURCE-COVERAGE-PYTHON | M5 — Source coverage partial: python",
+  "M5-SOURCE-COVERAGE-RUST | M5 — Source coverage partial: rust",
+  "M6-SOURCE-COVERAGE-C | M6 — Source coverage not-assessed: c",
+  "M6-SOURCE-COVERAGE-CPP | M6 — Source coverage not-assessed: cpp",
+  "M6-SOURCE-COVERAGE-CSHARP | M6 — Source coverage not-assessed: csharp",
+  "M6-SOURCE-COVERAGE-GO | M6 — Source coverage not-assessed: go",
+  "M6-SOURCE-COVERAGE-PYTHON | M6 — Source coverage not-assessed: python",
+  "M6-SOURCE-COVERAGE-RUST | M6 — Source coverage not-assessed: rust",
+  "RUNTIME-VERSION-<n> | Coverage — runtime interpreter version not assessed",
+  "SEC-GL-ALLOW-<n> | Committed credential — suppressed by allowlist",
+  "SEC-SCOPE-<n> | Committed credential — scope of assessment",
+  "SEC-TH-GH-<n> | Committed credential — coverage not assessed",
+  "SUP-LICENSE-<n> | Coverage — dependency license not assessed",
+  "SUP-METADATA-<n> | Coverage — dependency metadata assessment",
+  "SUP-SCOPE-<n> | Coverage — supply-chain check scope",
+  "SUP-SLOPSQUAT-<n> | Coverage — npm-registry existence check not assessed",
+];
+const UNDECLARED_CAPTURE_FAMILIES: readonly string[] = [
+  "M1-BRIEF-<n> | Coverage — M1 semantic brief provenance",
+  "M2-ACTIVE-EXPLOIT-COVERAGE | M2 — Scope disclosure",
+  "M2-APP-ROUTE-COVERAGE | M2 — Scope disclosure",
+  "M2-AUTH-ATTACK-COVERAGE | M2 — Scope disclosure",
+  "M2-AUTH-AUTH-SESSION-FIXATION | M2 — Auth attack / session fixation",
+  "M2-BIZLOGIC-COVERAGE | M2 — Scope disclosure",
+  "M2-DATA-RESIDUE-SCOPE | M2 — Scope disclosure",
+  "M2-EXPLORE-SCOPE | M2 — Scope disclosure",
+  "M2-GRAPHQL-SCOPE | M2 — Scope disclosure",
+  "M2-GUEST-SCOPE | M2 — Scope disclosure",
+  "M2-INVITATION-SCOPE | M2 — Scope disclosure",
+  "M2-RACE-TOCTOU-COVERAGE | M2 — Scope disclosure",
+  "M2-REALTIME-CHANNEL-SCOPE | M2 — Scope disclosure",
+  "M2-SCOPE-RECONSTRUCTION | M2 — Scope disclosure",
+  "M2-SHARE-SCOPE | M2 — Scope disclosure",
+  "M2-STORAGE-SCOPE | M2 — Scope disclosure",
+  "M2-TOKEN-SCOPE | M2 — Scope disclosure",
+  "M2-UPLOAD-COVERAGE | M2 — Scope disclosure",
+  "M2-WEBHOOK-REPLAY-COVERAGE | M2 — Scope disclosure",
+  "M3-AVAILABILITY-<n> | M3 — Signal availability",
+  "M3-KNOWLEDGE-<n> | M3 — Knowledge risk coverage",
+  "M3-SCOPE-<n> | M3 — Input scope",
+  "M5-SCOPE-<n> | M5 — Slop / dead code",
+  "SB-AUTHZ-<n> | Coverage — effective database authorization",
+  "SB-DRIFT-<n> | Coverage — prod-vs-migration drift scope",
+  "SB-DRIFT-COLUMNS-<n> | Coverage — prod-vs-migration column drift scope",
+  "SB-SCOPE-<n> | Coverage — Supabase checks local mode could not run",
+  "SEM-ERR-<n> | Coverage — files semgrep errored on or skipped",
+];
+const DECLARED_CAPTURE_FAMILIES: readonly string[] = [
+  "M10-PROT-<n> | M10 — PII/PHI/PCI protection",
+  "M2-REALTIME-SCOPE-<name> | M2 — Scope disclosure",
+  "M4-<n> | M4 — Diverged clone (whole-repo)",
+  "M7-SCOPE-<n> | M7 — Lighthouse categories out of scope",
+  "M7CAP-NA-<n> | M7 — Capacity not assessed",
+  "M7CAP-SCOPE-<n> | M7 — Capacity evidence scope",
+  "M9-<n> | M9 — Data-fetching waterfall — scope",
+  "M9-<n> | M9 — Uncapped retry/fan-out — scope",
+];
+
 const UNDECLARED_ROWS: Record<string, number> = {
   "src/audit-runners.ts": 2,
   "src/data-class-escalation.ts": 1,
@@ -206,7 +371,9 @@ const UNDECLARED_ROWS: Record<string, number> = {
   "src/detectors/bundle-stats.ts": 2,
   "src/detectors/hook-deps.ts": 1,
   "src/detectors/m5-hardcoded-deployment.ts": 1,
-  "src/dynamic-validate.ts": 3,
+  "src/diverged-clones.ts": 1,
+  "src/dynamic-validate.ts": 2,
+  "src/hotspot-scan.ts": 2,
   "src/lighthouse.ts": 2,
   "src/mutation-workspace.ts": 1,
   "src/pentest/auth-attack.ts": 1,
@@ -249,22 +416,74 @@ const UNDECLARED_ROWS: Record<string, number> = {
   "src/scan/walk-depth.ts": 2,
   "src/simplify-scan.ts": 3,
 };
-const UNDECLARED_CAP = 100;
+const UNDECLARED_CAP = 102;
+
+const familyOf = (f: { id: string; taxonomy: string }): string => `${f.id.replace(/@.*$/, "").replace(/-[0-9A-F]{8}$/, "-<hash>").replace(/-\d+$/, "-<n>").replace(/-[a-z][a-z_0-9]*$/, "-<name>")} | ${f.taxonomy}`;
+
+/** The object literals of a source text that set a confidence expression containing "N/A" and do not declare a coverage class. */
+function undeclaredRowsIn(text: string, name = "probe.ts"): number {
+  const file = ts.createSourceFile(name, text, ts.ScriptTarget.Latest, true);
+  const contains = (node: ts.Node, test: (n: ts.Node) => boolean): boolean => test(node) || ts.forEachChild(node, (child) => contains(child, test) || undefined) === true;
+  let count = 0;
+  const visit = (node: ts.Node): void => {
+    if (ts.isObjectLiteralExpression(node)) {
+      const confidence = node.properties.find((property): property is ts.PropertyAssignment => ts.isPropertyAssignment(property) && property.name.getText() === "confidence");
+      const marksNotApplicable = confidence !== undefined && contains(confidence.initializer, (n) => (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) && n.text === "N/A");
+      if (marksNotApplicable && !contains(node, (n) => ts.isIdentifier(n) && n.text === "coverageClass")) count += 1;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return count;
+}
 
 describe("the undeclared coverage-notice producers, found by discovery", () => {
   const SRC = fileURLToPath(new URL(".", import.meta.url));
-  const count = (text: string, pattern: RegExp) => text.match(pattern)?.length ?? 0;
-  const discovered = (): Record<string, number> => Object.fromEntries(readRecursiveSafe(SRC)
-    .filter((path) => /\.(ts|mjs)$/.test(path) && !/(\.test\.|__fixtures__|\.pinned)/.test(path))
-    .flatMap((path) => {
-      const text = readFileSync(`${SRC}${path}`, "utf8");
-      const undeclared = count(text, /confidence: "N\/A"/g) - count(text, /\bcoverageClass: /g);
-      return undeclared > 0 ? [[`src/${path}`, undeclared] as [string, number]] : [];
-    }).sort(([a], [b]) => a.localeCompare(b)));
+  const ROOT = fileURLToPath(new URL("..", import.meta.url));
+  const read = (path: string) => JSON.parse(readFileSync(`${ROOT}${path}`, "utf8")) as Finding[] | { findings?: Finding[]; notices?: { id: string; taxonomy: string }[] };
+  const dryRun = (): Finding[] => { const doc = read("dry-run/findings.json"); return Array.isArray(doc) ? doc : doc.findings ?? []; };
+  const captured = (): { id: string; taxonomy: string }[] => (read("report-template/sample-capture.json") as { notices: { id: string; taxonomy: string }[] }).notices;
+
+  it("counts every undeclared N/A row of a source text, a conditional one included, and no type annotation cancels one", () => {
+    const annotated = "type Scope = { coverageClass: CoverageClass; note: string };\nfunction f(scope: { coverageClass: CoverageClass }) {}\nconst row = { id: 'X-00', confidence: 'N/A', title: 't' };\n";
+    expect(undeclaredRowsIn(annotated)).toBe(1);
+    // Appending an undeclared row to a file that has the type annotation is counted, the declared one beside it is not.
+    expect(undeclaredRowsIn(`${annotated}const declared = { coverageClass: 'core-not-run', confidence: 'N/A' };\nconst later = { confidence: 'N/A' };\n`)).toBe(2);
+    expect(undeclaredRowsIn("const row = { confidence: measured ? 'Confirmed' : 'N/A' };\n")).toBe(1);
+    expect(undeclaredRowsIn("const row = { ...(measured ? { coverageClass: 'method-limit' } : {}), confidence: measured ? 'Confirmed' : 'N/A' };\n")).toBe(0);
+    expect(undeclaredRowsIn("const row = { confidence: 'Confirmed', note: 'N/A' };\n")).toBe(0);
+  });
 
   it("lists exactly the files that still hold an undeclared disclosure row, and the list does not grow", () => {
-    const found = discovered();
+    const found = Object.fromEntries(readRecursiveSafe(SRC)
+      .filter((path) => /\.ts$/.test(path) && !/(\.test\.|__fixtures__|\.pinned)/.test(path))
+      .flatMap((path) => {
+        const rows = undeclaredRowsIn(readFileSync(`${SRC}${path}`, "utf8"), path);
+        return rows > 0 ? [[`src/${path}`, rows] as [string, number]] : [];
+      }).sort(([a], [b]) => a.localeCompare(b)));
     expect(found).toEqual(UNDECLARED_ROWS);
     expect(Object.values(found).reduce((sum, n) => sum + n, 0)).toBeLessThanOrEqual(UNDECLARED_CAP);
+  });
+
+  it("finds, in the dry-run family, every scope row that carries no class, and lists its family", () => {
+    const undeclared = new Set(dryRun().filter((f) => marksItselfScope(f) && f.coverageClass === undefined).map(familyOf));
+    expect([...undeclared].sort()).toEqual([...UNDECLARED_DRY_RUN_FAMILIES].sort());
+  });
+
+  it("finds a declared class on every scope row the capacity fixture produces", () => {
+    const { document: evidence, evidenceSha256 } = readCapacityEvidenceDirectory(ACCEPTED);
+    const scope = capacityEvidenceFindings(evidence, evidenceSha256).findings.filter((f) => marksItselfScope(f));
+    expect(scope.length).toBeGreaterThan(0);
+    expect(scope.filter((f) => f.coverageClass === undefined).map((f) => f.id)).toEqual([]);
+  });
+
+  it("knows the family of every notice of the sample capture, declared or on a list", () => {
+    const known = new Set([...UNDECLARED_DRY_RUN_FAMILIES, ...UNDECLARED_CAPTURE_FAMILIES, ...DECLARED_CAPTURE_FAMILIES]);
+    const dry = new Set(dryRun().filter((f) => marksItselfScope(f)).map(familyOf));
+    const unknown = captured().map(familyOf).filter((family) => !known.has(family) && !dry.has(family));
+    expect([...new Set(unknown)]).toEqual([]);
+    // Each list entry is a family some output still shows, so a producer that declares leaves its list.
+    const seen = new Set([...dry, ...captured().map(familyOf)]);
+    expect([...UNDECLARED_CAPTURE_FAMILIES, ...DECLARED_CAPTURE_FAMILIES].filter((family) => !seen.has(family))).toEqual([]);
   });
 });

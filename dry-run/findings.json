@@ -76718,7 +76718,7 @@
   },
   {
     "id": "SEM-APPLICABILITY-UNRESOLVED-REGISTRY-0-P-TYPESCRIPT-B961F77F",
-    "coverageClass": "core-not-run",
+    "coverageClass": "method-limit",
     "title": "Semgrep family registry-0-p-typescript applicability was not assessed",
     "severity": "Info",
     "confidence": "N/A",
@@ -76799,7 +76799,7 @@
   },
   {
     "id": "SEM-APPLICABILITY-UNRESOLVED-REGISTRY-3-P-OWASP-TOP-TEN-2FB93B60",
-    "coverageClass": "core-not-run",
+    "coverageClass": "method-limit",
     "title": "Semgrep family registry-3-p-owasp-top-ten applicability was not assessed",
     "severity": "Info",
     "confidence": "N/A",
@@ -76826,7 +76826,7 @@
   },
   {
     "id": "SEM-APPLICABILITY-UNRESOLVED-REGISTRY-5-P-SECURITY-AUDIT-B20148DC",
-    "coverageClass": "core-not-run",
+    "coverageClass": "method-limit",
     "title": "Semgrep family registry-5-p-security-audit applicability was not assessed",
     "severity": "Info",
     "confidence": "N/A",

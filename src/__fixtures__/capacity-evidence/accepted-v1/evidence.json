@@ -478,14 +478,16 @@
       "status": "not-assessed",
       "reason": "23 of 23 sample(s) from the connection pool observer could not be read; a phase holding one is not called within budget.",
       "provenance": "MEASURED: GET http://127.0.0.1:63576/__harvey/pool at offset 4 ms: HTTP 404.",
-      "falsifier": "GET http://127.0.0.1:63576/__harvey/pool must answer 200 with the JSON shape capacity-observers.ts documents, for every sample of a rerun."
+      "falsifier": "GET http://127.0.0.1:63576/__harvey/pool must answer 200 with the JSON shape capacity-observers.ts documents, for every sample of a rerun.",
+      "cause": "not-observed"
     },
     {
       "subject": "query plans",
       "status": "not-assessed",
       "reason": "The contract allowlists no hot query.",
       "provenance": "MEASURED: contract.evidence.plans is null, or the contract is version 1 and states no evidence terms.",
-      "falsifier": "State contract.evidence.plans (the database, a statement timeout and the allowlisted statements) in a version 2 contract and rerun."
+      "falsifier": "State contract.evidence.plans (the database, a statement timeout and the allowlisted statements) in a version 2 contract and rerun.",
+      "cause": "contract-left-out"
     }
   ],
   "artifacts": [
