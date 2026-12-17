@@ -130,6 +130,8 @@ export function unrankedCveDisclosure(count: number): Finding {
     confidence: "N/A",
     category: "Dependency CVE",
     taxonomy: "Known-vulnerable dependency — reachability not assessed",
+    // Emitted only for a counted number of CVE rows the reachability pass could not rank (GitLab#3043).
+    coverageClass: "core-not-run",
     location: "(repo-wide)",
     status: "Open",
     evidence: `${count} finding(s) in the Dependency CVE category did not name the package they concern, so the import-level reachability pass could not classify them.`,

@@ -256,6 +256,8 @@ function sourcePopulationDisclosureFindings(receipt: SourcePopulationReceipt): F
       severity: "Info",
       category: "Coverage",
       taxonomy: `${receipt.module} — Source coverage ${row.status}: ${row.language}`,
+      // Identified files no classifier examined are a population not assessed; files all examined by a bounded rule set are a limit of the method (GitLab#3044).
+      coverageClass: row.examined.count < row.identified.count ? "core-not-run" : "method-limit",
       location: "(repo-wide)",
       evidence: `${row.reason} Identified=${row.identified.count} (${row.identified.pathsDigest}); examined=${row.examined.count} (${row.examined.pathsDigest}). Provenance: ${row.provenance}. Falsifier: ${row.falsifier}`,
       impact: "The audit does not present an unexamined or bounded source population as clean coverage.",

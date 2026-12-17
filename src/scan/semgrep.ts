@@ -2395,6 +2395,8 @@ export function semgrepSuppressionFinding(suppressed: SemgrepResult[], dir: stri
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — findings suppressed by an in-repo marker",
+      // Semgrep ran and matched; an in-repo marker withheld the match, which is a limit of the method (GitLab#3042).
+      coverageClass: "method-limit",
       location: "(repo-wide)",
       status: "Open",
       evidence: `Semgrep matched at these locations, and each was withheld from the finding list by a \`nosem\`/\`nosemgrep\` marker committed in the codebase: ${at.join("; ")}.`,
@@ -2709,6 +2711,8 @@ export function crossFilePathBuilderUncheckedFinding(unchecked: UncheckedRecheck
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — source files semgrep did not scan",
+      // Emitted only for files whose cross-file re-check did not complete: a step that did not run (GitLab#3042).
+      coverageClass: "core-not-run",
       location: "(repo-wide)",
       status: "Open",
       evidence: `Not assessed: the cross-file re-check of the open-redirect rule did not complete for ${unchecked.files.length} file${unchecked.files.length === 1 ? "" : "s"}: ${shown.join(", ")}${unchecked.files.length > shown.length ? `, and ${unchecked.files.length - shown.length} more` : ""}. Reason: ${unchecked.reasons.join("; ")}. Provenance: the second Semgrep run of runCrossFilePathBuilderPass (src/scan/semgrep.ts), which re-reads each importing file with the same-origin path builders it imports treated as sanitizers. The ${unchecked.reported} open-redirect finding${unchecked.reported === 1 ? "" : "s"} the directory scan reported in these files stay${unchecked.reported === 1 ? "s" : ""} reported, not narrowed.`,
@@ -2740,6 +2744,8 @@ export function crossFileGuardListUnreadFinding(unread: readonly string[]): Find
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — source files semgrep did not scan",
+      // Emitted only for guard lists the cross-file check could not read: a step that did not run (GitLab#3042).
+      coverageClass: "core-not-run",
       location: "(repo-wide)",
       status: "Open",
       evidence: `These files export a list that another file imports and mutates, so a prop allow-list guard over it is not a fixed list. The cross-file check that re-reads them did not complete, so a spread they clear was not examined for that: ${shown.join(", ")}${unread.length > shown.length ? `, and ${unread.length - shown.length} more` : ""}.`,
@@ -2798,6 +2804,8 @@ export function semgrepScopeFinding(dir: string, output: SemgrepOutput, explicit
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — source files semgrep did not scan",
+      // Emitted only when at least one analysable file is absent from paths.scanned: a population not assessed (GitLab#3042).
+      coverageClass: "core-not-run",
       location: "(repo-wide)",
       status: "Open",
       evidence: `These files are in the scanned tree and carry a JS/TS extension the semgrep rules can analyse, but semgrep did not list them in paths.scanned${unscannedFiles.some((f) => VITE_CONFIG_EXPLICIT.test(basename(f))) ? " (a Vite .mts or .cts config counts only when the explicit-target pass read it)" : ""}: ${shown.join(", ")}${unscanned.length > shown.length ? `, and ${unscanned.length - shown.length} more` : ""}.`,
@@ -2872,6 +2880,8 @@ export function semgrepErrorFinding(dir: string, output: SemgrepOutput): Finding
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — files semgrep errored on or skipped",
+      // Emitted only when semgrep reported an error or skip record, so at least one file was not fully evaluated (GitLab#3042).
+      coverageClass: "core-not-run",
       location: "(repo-wide)",
       status: "Open",
       evidence: `Semgrep reported ${rawErrors} raw per-family error record(s) and ${rawSkipped} raw per-family skip record(s) across ${uniquePaths.length} unique path(s)${census ? ` and ${census.families.filter((row) => row.errorRecords > 0 || row.skippedRecords > 0).length} affected family/families` : ""}. Exact cross-family duplicates remain counted in this census; the displayed identities are deduplicated for readability. These paths can still count as scanned while analysis did not complete and would otherwise read as clean: ${shown.join("; ")}${all.length > shown.length ? `, and ${all.length - shown.length} more identities` : ""}. ${guidance}${familySummary ? ` Family census: ${familySummary}.` : ""}`,
@@ -2904,6 +2914,8 @@ export function semgrepTaintNotAssessedFindings(execution: SemgrepExecutionOutco
         confidence: "N/A",
         category: "Coverage",
         taxonomy: "Next.js/web footgun — coverage not assessed",
+        // Emitted only for a family whose taint receipt is not-assessed: taint rules did not complete (GitLab#3042).
+        coverageClass: "core-not-run",
         location: "(repo-wide)",
         status: "Open",
         evidence: `Semgrep reported fixpoint timeout telemetry while running family ${family.id}: ${timeoutCensus}. One or more taint rules in this family did not complete. Bound candidate taint rule IDs (not assertions that each timed out): ${family.loadedTaintRuleIds.join(", ")}; exact rule attribution is unavailable. Examined scope: ${scanned.length} scanned path(s), exact scope SHA-256 ${scopeSha256}. Emitted findings remain valid; absence of additional taint matches is not clearance.`,
@@ -2930,6 +2942,8 @@ export function semgrepPinnedRuleExclusionFindings(exclusions: readonly SemgrepP
     confidence: "N/A",
     category: "Coverage",
     taxonomy: "Next.js/web footgun — coverage not assessed",
+    // Emitted only for a pinned rule that was excluded and not run (GitLab#3042).
+    coverageClass: "core-not-run",
     location: "(repo-wide)",
     status: "Open",
     evidence: `The fetched registry carries a semantic object for these pinned rules that Harvey has not measured, so they were not run against any file on this pass: ${rows.join("; ")}. This row speaks only for the excluded rule(s); it is not a statement that the rest of the Semgrep pass completed — any other family that did not complete is disclosed in its own row.`,
@@ -3133,6 +3147,8 @@ export function semgrepUnavailableFinding(reason: string): Finding {
     confidence: "N/A",
     category: "Next.js/web footgun",
     taxonomy: "Next.js/web footgun — coverage not assessed",
+    // The Semgrep pass did not run to completion; never a method limit (GitLab#3042).
+    coverageClass: "core-not-run",
     location: "(repo-wide)",
     status: "Open",
     evidence: `Semgrep failed to run: ${clientFailureText(reason)}. No file in this tree was semgrep-scanned on this pass.`,

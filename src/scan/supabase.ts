@@ -544,6 +544,8 @@ function gotruePartialFinding(why: string): Finding[] {
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — GoTrue version probe did not complete",
+      // The two version checks did not run: the probe was asked for and not read to the end (GitLab#3042).
+      coverageClass: "core-not-run",
       location: "(gotrue probe)",
       status: "Open",
       evidence: `The scan asked the target's GoTrue (Supabase Auth) server for its version and enabled providers, and ${why}. The two version-based GoTrue checks (OIDC issuer bypass, GHSA-v36f-qvww-8w8m; X-Forwarded-Host email-link poisoning, GHSA-3529-5m8x-rpv3) therefore did not run.`,
@@ -725,6 +727,8 @@ function localScopeFinding(restProbe?: { schemas: string[] } | { unavailable: st
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — Supabase checks local mode could not run",
+      // A REST probe the scan was given and that did not answer left checks it tried unrun; checks local mode has no credential for are scope this run left out (GitLab#3042).
+      coverageClass: unavailableWhy !== undefined ? "core-not-run" : "optional-scope",
       location: "(supabase project config)",
       status: "Open",
       evidence: probed
@@ -779,6 +783,8 @@ function rlsFilteredReadFinding(role: string, tables: string[]): Finding[] {
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — Supabase local-scan reads filtered by row-level security",
+      // The role's policies hid rows the checks read, so that population was only partly assessed (GitLab#3042).
+      coverageClass: "core-not-run",
       location: tables.join(", "),
       status: "Open",
       evidence:
@@ -817,6 +823,8 @@ function unparsedSplinterFinding(unparsedRows: number): Finding[] {
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — Supabase Advisor lints that could not be parsed",
+      // Emitted only for a counted number of lint rows that were lost, a population not assessed (GitLab#3042).
+      coverageClass: "core-not-run",
       location: "(splinter.sql output)",
       status: "Open",
       evidence:
@@ -889,6 +897,8 @@ function splinterFailureFinding(reason: string, cause?: AdvisorsResponse["failur
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — Supabase Advisor lints not assessed",
+      // The Advisor lint pass did not run to completion (GitLab#3042).
+      coverageClass: "core-not-run",
       location: "(splinter.sql)",
       status: "Open",
       evidence:
@@ -946,6 +956,8 @@ function sessionTlsRefusedFinding(refusal: SessionTlsRefused): Finding {
     confidence: "N/A",
     category: "Coverage",
     taxonomy: "Coverage — local Supabase database not assessed",
+    // The session stopped before any catalog or lint read, so no check ran against the database (GitLab#3042).
+    coverageClass: "core-not-run",
     location: "(database session)",
     precisionTier: "review",
     evidence: spelling

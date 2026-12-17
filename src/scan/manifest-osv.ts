@@ -737,6 +737,8 @@ function coverageRow(input: { manifests: number; declared: number; assessedDeps:
     confidence: "N/A",
     category: "Dependency CVE",
     taxonomy: "Known-vulnerable dependency — declared range not assessed",
+    // Emitted only when at least one declared dependency was not checked against OSV (GitLab#3043).
+    coverageClass: "core-not-run",
     location: "(repo-wide)",
     status: "Open",
     evidence: `${reason} Advisory data: ${input.noQuery ? "none obtained — no OSV query was made, because every declared dependency spec was unassessable (listed below)" : input.allFailed ? `none obtained — ${input.allFailed.attempted}, and every one of the ${input.allFailed.queries} OSV queries failed` : input.provenance ?? "none — no advisory source was available on this run"}.` +

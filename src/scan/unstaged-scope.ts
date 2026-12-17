@@ -89,6 +89,8 @@ function unstagedMechanicalScan(links: readonly string[], overBudget: { logical:
     confidence: "N/A",
     category: "Coverage",
     taxonomy: "Coverage — mechanical scan not run: directory links in the target form a loop",
+    // The mechanical scan did not run (GitLab#3044).
+    coverageClass: "core-not-run",
     location: "(repo-wide)",
     status: "Open",
     evidence: `Harvey's mechanical scan reads a scratch copy of the target that keeps each directory link as a link. Each of these ${count} leads back, directly or through the others, into a folder it sits in, so a copy holding them would hold a loop that a tool walking it could follow without end: ${links.join(", ")}. `

@@ -291,6 +291,8 @@ export function pathScopeNotAssessedRows(
       confidence: "N/A" as const,
       category: "Coverage",
       taxonomy: `Coverage — ${row.detector}/${row.classId} read zero files (its path convention matched nothing)`,
+      // Emitted only for an applicable class whose production selector admitted none of the files the target supplied (GitLab#3044).
+      coverageClass: "core-not-run",
       location: "(repo-wide)",
       status: "Open" as const,
       evidence: `The ${row.detector} class \`${row.classId}\` invokes its exported production selector \`${row.selectorSymbol}\`, which admits only ${row.convention}. This target supplied ${selected.get(row)!.inputFiles} file(s) in its ${row.inventory ?? "loaded-sources"} inventory and NONE were admitted, so the class ran over an empty population. Its zero findings are a statement about scope, not about the code.${row.ruling ? ` ${row.ruling}` : ""}`,

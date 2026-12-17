@@ -712,6 +712,8 @@ export function gitleaksAllowlistDisclosure(suppressed: GitleaksSuppression[]): 
     confidence: "N/A",
     category: "Secret exposure",
     taxonomy: "Committed credential — suppressed by allowlist",
+    // gitleaks ran and reported these matches; the allowlist's choice not to grade them is a limit of the method (GitLab#3042).
+    coverageClass: "method-limit",
     location: "(repo-wide)",
     status: "Open",
     evidence: parts.join(" "),
@@ -947,6 +949,8 @@ export function truffleHogUnavailableFinding(reason: string): Finding {
     confidence: "N/A",
     category: "Secret exposure",
     taxonomy: "Committed credential — coverage not assessed",
+    // Emitted only when a TruffleHog pass failed to run (GitLab#3042).
+    coverageClass: "core-not-run",
     location: "(repo-wide)",
     status: "Open",
     evidence: `TruffleHog failed to run: ${reason}`,
@@ -979,6 +983,8 @@ export function secretScanScopeFinding(tier: SecretVerificationTier): Finding {
     confidence: "N/A",
     category: "Secret exposure",
     taxonomy: "Committed credential — scope of assessment",
+    // What --only-verified and a working-tree gitleaks pass cannot see: a limit of passes that ran (GitLab#3042).
+    coverageClass: "method-limit",
     location: "(repo-wide)",
     status: "Open",
     evidence: tier === "paid"
@@ -1001,6 +1007,8 @@ export function deterministicSecretCandidateScopeFinding(identity: string): Find
     confidence: "N/A",
     category: "Secret exposure",
     taxonomy: "Corpus CI — deterministic secret-candidate provenance",
+    // Emitted only when live provider verification was not run, so the verified-credential step did not run (GitLab#3042).
+    coverageClass: "core-not-run",
     location: "(repo-wide)",
     status: "Open",
     evidence: `This corpus-regression run pattern-scanned the pinned working tree with gitleaks under candidate identity ${identity}. It deliberately did not call TruffleHog's live providers; the daily corpus lane performs that current-state verification separately.`,
@@ -1021,6 +1029,8 @@ export function gitleaksUnavailableFinding(reason: string): Finding {
     confidence: "N/A",
     category: "Secret exposure",
     taxonomy: "Committed credential — coverage not assessed",
+    // Emitted only when gitleaks failed to run (GitLab#3042).
+    coverageClass: "core-not-run",
     location: "(repo-wide)",
     status: "Open",
     evidence: `gitleaks failed to run: ${reason}`,
@@ -1044,6 +1054,8 @@ export function gitHistorySecretsUnavailableFinding(reason: string, fix = "Deliv
     confidence: "N/A",
     category: "Secret exposure",
     taxonomy: "Committed credential — coverage not assessed",
+    // Emitted only when the git-history pass was not started or failed (GitLab#3042).
+    coverageClass: "core-not-run",
     location: "(repo-wide)",
     status: "Open",
     evidence: `TruffleHog git-history pass did not run: ${reason}`,

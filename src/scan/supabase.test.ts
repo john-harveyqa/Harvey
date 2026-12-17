@@ -823,6 +823,8 @@ describe("runSupabaseScan", () => {
       expect(row?.evidence).toContain("PostgREST-exposed schemas");
       expect(row?.evidence).toContain("GraphQL introspection");
       expect(row?.evidence).toContain("GoTrue auth configuration");
+      // GitLab#3042: no REST URL was supplied, so the checks are scope this run left out.
+      expect(row?.coverageClass).toBe("optional-scope");
     });
 
     it("does not emit SB-SCOPE-00 in hosted mode, where those three checks actually run", async () => {
@@ -868,6 +870,7 @@ describe("runSupabaseScan", () => {
       // The two now-answered classes moved to real findings above, not to a narrower version of the
       // same silence — the row's own text must say so, not just its title's count.
       expect(row?.evidence).not.toContain("Three checks the hosted-mode scan runs did not run here");
+      expect(row?.coverageClass).toBe("optional-scope");
     });
 
     it("falls back to the full 3-omission SB-SCOPE-00 when the REST probe is unreachable, even with a restUrl supplied", async () => {
@@ -881,6 +884,8 @@ describe("runSupabaseScan", () => {
       expect(row?.evidence).toContain("GraphQL introspection");
       expect(row?.evidence).toContain("GoTrue auth configuration");
       expect(row?.evidence).toContain("ECONNREFUSED");
+      // GitLab#3042: the probe was supplied and did not answer, so the checks it would have run did not run.
+      expect(row?.coverageClass).toBe("core-not-run");
       expect(findings.some((f) => f.id.startsWith("SB-API-SCHEMA-"))).toBe(false);
       expect(findings.some((f) => f.id === "SB-GRAPHQL-INTROSPECTION")).toBe(false);
     });
@@ -892,6 +897,7 @@ describe("runSupabaseScan", () => {
       expect(fetchImpl).not.toHaveBeenCalled();
       const row = findings.find((f) => f.id === "SB-SCOPE-00");
       expect(row?.title).toContain("3 Supabase project-config checks");
+      expect(row?.coverageClass).toBe("optional-scope");
     });
   });
 
@@ -1108,6 +1114,7 @@ describe("runSupabaseScan", () => {
       expect(row.category).toBe("Coverage");
       expect(row.evidence).toContain("the 1.5 s deadline passed");
       expect(row.evidence).toContain("did not run");
+      expect(row.coverageClass).toBe("core-not-run");
       expect(target.sinceFirstSign()).toBeLessThan(LIMITS.timeoutMs + 3000);
       const doc = { meta: RENDER_META, findings } as FindingsDocument;
       const html = buildHtml(doc);
@@ -1141,6 +1148,7 @@ describe("runSupabaseScan", () => {
       expect(row?.category).toBe("Coverage");
       expect(row?.title).toContain("2");
       expect(row?.evidence).toContain("field separator");
+      expect(row?.coverageClass).toBe("core-not-run");
     });
 
     // #1323. The row used to assert the never-silent invariant in full generality, which is broader
@@ -1189,6 +1197,7 @@ describe("runSupabaseScan", () => {
       const row = findings.find((f) => f.id === "SB-SPLINTER-FAIL-00");
       expect(row).toBeDefined();
       expect(row?.confidence).toBe("N/A");
+      expect(row?.coverageClass).toBe("core-not-run");
 
       const doc = { meta: RENDER_META, findings } as FindingsDocument;
       const html = buildHtml(doc);

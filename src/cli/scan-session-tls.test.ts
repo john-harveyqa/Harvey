@@ -248,6 +248,7 @@ describe("the scan's own session honours PGSSLMODE (GitLab #2261)", () => {
     expect(row.category).toBe("Coverage");
     expect(row.evidence).toContain(`sslmode ${mode === "require" ? "require" : "verify-full"}`);
     expect(row.evidence).toContain("The scan stopped before it sent a password or any query");
+    expect(row.coverageClass).toBe("core-not-run");
     expect(JSON.stringify(findings)).not.toContain(PASSWORD);
     expect(findings!.some((f) => f.id === "SB-SPLINTER-FAIL-00")).toBe(false);
 

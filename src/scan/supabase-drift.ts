@@ -122,7 +122,7 @@ export function driftScopeCompared(scope: { evidence?: string }): boolean {
   return typeof scope.evidence === "string" && !scope.evidence.startsWith(DRIFT_NOT_ASSESSED_PREFIX);
 }
 
-function driftScopeFinding(migrationCount: number, reason?: string, scopeDetail = ""): Finding {
+function driftScopeFinding(migrationCount: number, reason?: string, scopeDetail = "", unassessedSchemas = 0): Finding {
   const ran = migrationCount > 0 && !reason;
   const finding = mechanicalFinding({
     id: "SB-DRIFT-00",
@@ -133,6 +133,8 @@ function driftScopeFinding(migrationCount: number, reason?: string, scopeDetail 
     confidence: "N/A",
     category: "Coverage",
     taxonomy: "Coverage — prod-vs-migration drift scope",
+    // No comparison, or a comparison that left schemas unassessed, is a step or population not run; a full one states what the method cannot see (GitLab#3042).
+    coverageClass: ran && unassessedSchemas === 0 ? "method-limit" : "core-not-run",
     location: "(supabase project schema)",
     evidence: ran
       ? `The deployed database was compared against the end state of ${migrationCount} committed migration file${migrationCount === 1 ? "" : "s"}. COMPARED: which tables exist on each side within the explicitly compared schema set; whether row-level security is enabled on each table; and the identities (schema, table, name) of the RLS policies on each side. Column identity and nullability are compared separately and scoped on SB-DRIFT-COLUMNS-00. NOT COMPARED: column types, defaults and constraints; indexes and constraints; triggers; functions, including SECURITY DEFINER bodies; grants, roles and default privileges; installed extensions; and the BODIES of policies — Postgres stores a policy's USING/WITH CHECK clause as a normalised expression tree rather than the text the migration wrote, so a textual diff reports every policy as drifted and is not attempted here.`
@@ -203,7 +205,7 @@ export function checkMigrationDrift(
     ...[...migrationSchemas].filter((schema) => !scope.schemas.some((s) => s.schema === schema)).map((schema) => `${schema}: not queried (outside the authorized comparison scope)`),
   ];
   const scopeDetail = `EXAMINED: ${comparedSchemas.size}/${scope.schemas.length} authorized schemas (${[...comparedSchemas].join(", ") || "none"}); ${scopedLiveTables.length} live relations, ${expectedTables.size} migration relations, ${livePolicies.filter((p) => inScope(p.schema)).length} live policies. Catalog queries completed ${scope.queriesCompleted}/${scope.queriesAttempted}. UNASSESSED RELATIONS: ${allExpectedTables.length - expectedTables.size} migration-declared; live relation counts remain unknown in unqueried or inaccessible schemas. UNASSESSED REFERENCED RELATIONS: ${unassessedReferences.size}. UNASSESSED SCHEMAS: ${unassessed.join("; ") || "none in the supplied scope"}. Unqueried or inaccessible schemas are never classified as missing from production. Re-run with authorized catalog access and --drift-schemas listing these schemas to resolve the unassessed scope.`;
-  findings.push(driftScopeFinding(migrations.length, comparedSchemas.size === 0 ? "No authorized schema had a complete accessible catalog response." : undefined, scopeDetail));
+  findings.push(driftScopeFinding(migrations.length, comparedSchemas.size === 0 ? "No authorized schema had a complete accessible catalog response." : undefined, scopeDetail, unassessed.length));
   const liveTableKeys = new Set(scopedLiveTables.map((t) => key(t.schema, t.name)));
 
   for (const t of scopedLiveTables) {

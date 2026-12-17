@@ -210,6 +210,8 @@ export function importGraphNotAssessedRows(files: readonly SourceInput[]): Findi
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — cross-file import graph partially resolved",
+      // Dropped edges are absent from the graph; a degraded alias table that cost no edge this check can see is a limit of the method (GitLab#3044).
+      coverageClass: dropped > 0 ? "core-not-run" : "method-limit",
       location: "(repo-wide)",
       status: "Open",
       evidence: `${aliasSource}. ${c.edgesResolved} import edge(s) resolved. ${droppedDetail}.${c.examples.length ? ` e.g. ${c.examples.join("; ")}.` : ""}`,

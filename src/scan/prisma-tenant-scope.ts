@@ -1973,6 +1973,8 @@ function wrapperDisclosure(signals: string[], withheld: Finding[]): Finding {
     confidence: "N/A",
     category: "Multi-tenant isolation",
     taxonomy: "Coverage — Prisma tenant-scope not assessed (wrapper-gated)",
+    // The whole detector was gated off, so its call sites were not assessed (GitLab#3044).
+    coverageClass: "core-not-run",
     location: "(repo-wide)",
     status: "Open",
     evidence: `Recognised tenant-scoping wrapper signals: ${signals.join("; ")}. Because such a wrapper injects the tenant predicate at runtime, an unscoped-looking \`prisma.<model>.<verb>({ where: { id } })\` is indistinguishable at the AST from a genuinely unscoped one, so the whole detector is gated off for this target. It matched ${withheld.length} call site${withheld.length === 1 ? "" : "s"} that were withheld as a result.${locations}`,

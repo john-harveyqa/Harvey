@@ -99,6 +99,8 @@ export function checkUnreadSourceExtensions(dir: string, loadedPaths: string[]):
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — source files not read by the static/AST passes",
+      // Emitted only when the unread share of source-like files reached the threshold: a population not read (GitLab#3044).
+      coverageClass: "core-not-run",
       location: "(repo-wide)",
       status: "Open",
       evidence: `The static/AST passes loaded ${loadedCount} of ${total} source-like files under the target (${Math.round((loadedCount / total) * 100)}%). Not read — ${parts.join("; ")}${unread.example ? `; e.g. ${unread.example}` : ""}.`,

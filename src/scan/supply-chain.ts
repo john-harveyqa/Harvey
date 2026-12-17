@@ -112,10 +112,12 @@ function sampleNames(names: readonly string[]): string {
   return names.length <= NAME_SAMPLE ? names.join(", ") : `${names.slice(0, NAME_SAMPLE).join(", ")} … and ${names.length - NAME_SAMPLE} more`;
 }
 
-function coverageFinding(args: { id: string; title: string; taxonomy: string; evidence: string; impact: string; fix: string; location?: string }): Finding {
+// `coverageClass` is chosen by each caller from what it measured (GitLab#3043).
+function coverageFinding(args: { id: string; title: string; taxonomy: string; coverageClass: NonNullable<Finding["coverageClass"]>; evidence: string; impact: string; fix: string; location?: string }): Finding {
   return {
     location: "package.json",
     ...args,
+    coverageClass: args.coverageClass,
     severity: "Info",
     confidence: "N/A",
     category: "Supply chain",
@@ -132,6 +134,8 @@ export function slopsquatCoverageFinding(names: readonly string[], reason: strin
     id: "SUP-SLOPSQUAT-00",
     title: `Hallucinated-dependency (slopsquat) existence check did not run for ${names.length} dependenc${names.length === 1 ? "y" : "ies"}`,
     taxonomy: "Coverage — npm-registry existence check not assessed",
+    // Emitted only for names the registry check reached no verdict on.
+    coverageClass: "core-not-run",
     evidence: `${reason} Not assessed: ${sampleNames(names)}.`,
     impact:
       "The registry 404 is the only deterministic proof that a dependency name was never published. Without it, a hallucinated package name in this manifest would draw no finding — a disclosed coverage gap, NOT a finding that every dependency exists.",
@@ -162,6 +166,8 @@ export function licenseCoverageFinding(names: readonly string[], reason: string,
         ? "Dependency license-compliance check could not see the whole dependency tree"
         : `Dependency license-compliance check did not run for ${names.length} package${names.length === 1 ? "" : "s"}`,
     taxonomy: "Coverage — dependency license not assessed",
+    // Emitted only for packages with no verdict or a dependency inventory that is not complete.
+    coverageClass: "core-not-run",
     evidence: [scopeSentence, reason, names.length > 0 ? `Not assessed: ${sampleNames(names)}.` : undefined].filter(Boolean).join(" "),
     impact:
       "License classification reads the license the lockfile or the registry records; without it no copyleft or unlicensed dependency can be identified. The absence of license findings for these packages is a disclosed coverage gap, NOT a clean license bill.",
@@ -237,6 +243,8 @@ export function supplyChainScopeFinding(s: {
     id: "SUP-SCOPE-00",
     title: `Supply-chain scope: ${treeWide.length} resolved-tree check families; declaration ranges assessed separately`,
     taxonomy: "Coverage — supply-chain check scope",
+    // An inventory that is not complete, or range sources left unread or unsupported, mean part of the population was not assessed; otherwise the row states what the method reads.
+    coverageClass: s.license.completeness !== "complete" || s.license.rangeScopes.some((scope) => scope.unread > 0 || scope.unsupported > 0) ? "core-not-run" : "method-limit",
     // Not "package.json": this row is a statement about every manifest AND the lockfile, and a
     // package.json location makes it substring-match the corpus entries keyed to that file — it
     // tripped P-UNPINNED-DEP's `match: ["unpinned"]` on its own "SUP-UNPINNED" mention.
@@ -1380,7 +1388,7 @@ function metadataAssessmentFinding(evidence: DependencyMetadataEvidence): Findin
   for (const outcome of evidence.outcomes) counts.set(outcome.status, (counts.get(outcome.status) ?? 0) + 1);
   const summary = [...counts.entries()].map(([status, count]) => `${status} ${count}`).join(", ");
   return { ...coverageFinding({ id: "SUP-METADATA-00", title: `Dependency metadata: ${evidence.processed} of ${evidence.population} packages recorded`,
-    taxonomy: "Coverage — dependency metadata assessment", evidence: `Recorded ${evidence.processed} of ${evidence.population} per-package metadata outcomes. Sources: ${summary || "empty population"}. Cache hits: ${evidence.cacheHits}; registry requests: ${evidence.registryRequests}. Exact package/version, status, install-script assessment, and provenance are rendered below.`,
+    taxonomy: "Coverage — dependency metadata assessment", coverageClass: evidence.complete ? "method-limit" : "core-not-run", evidence: `Recorded ${evidence.processed} of ${evidence.population} per-package metadata outcomes. Sources: ${summary || "empty population"}. Cache hits: ${evidence.cacheHits}; registry requests: ${evidence.registryRequests}. Exact package/version, status, install-script assessment, and provenance are rendered below.`,
     impact: "License and install-script conclusions are traceable to local manifests, lockfiles, registry responses, or an explicit cause-specific gap.",
     fix: causeSpecificMetadataFixes(evidence.outcomes, "No metadata remediation is required when all package outcomes are locally or remotely assessed.") }), dependencyMetadataEvidence: evidence };
 }

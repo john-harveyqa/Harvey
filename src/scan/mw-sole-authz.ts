@@ -3943,6 +3943,8 @@ function coverageDisclosure(census: MwSoleAuthzCensus): Finding[] {
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — sole-middleware authorization not judged (middleware coverage unresolved)",
+      // Emitted only when privileged-read routes behind a confirmed gate were not judged (GitLab#3044).
+      coverageClass: "core-not-run",
       location: "(repo-wide)",
       status: "Open",
       evidence:
@@ -3977,6 +3979,8 @@ function unrecognizedDisclosure(list: readonly Middleware[]): Finding[] {
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — sole-middleware authorization not judged (middleware not confirmed to block anonymous callers)",
+      // Emitted only for middlewares not confirmed to block, so the routes behind them were not judged (GitLab#3044).
+      coverageClass: "core-not-run",
       location: "(repo-wide)",
       status: "Open",
       // Review, like M5-POLY-DISCLOSE-CSHARP: a coverage disclosure scored by the calibration gate
@@ -4031,6 +4035,8 @@ function scopeDisclosure(census: MwSoleAuthzCensus, matchedByName: readonly stri
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — sole-middleware authorization scope (recognized privileged reads only)",
+      // Routes calling a client the pass could not resolve were not judged; with none, the row states which reads the pass recognizes (GitLab#3044).
+      coverageClass: u > 0 ? "core-not-run" : "method-limit",
       location: "(repo-wide)",
       status: "Open",
       // Review, like M1-MWSOLE-01: the calibration gate scores the routes this row names

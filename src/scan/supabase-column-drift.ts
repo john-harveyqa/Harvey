@@ -463,7 +463,7 @@ const colId = (schema: string, table: string, column: string): string => `${idPa
 
 const FALSIFIER = "Re-run the connected scan with a role that has USAGE on every listed schema and with the listed statements rewritten as plain ALTER TABLE column actions; every table named here must move into the compared population.";
 
-function columnScopeFinding(evidence: string, ran: boolean): Finding {
+function columnScopeFinding(evidence: string, ran: boolean, unassessedUnits = 0): Finding {
   return mechanicalFinding({
     id: COLUMN_DRIFT_SCOPE_ID,
     title: ran ? "Prod-vs-migration column drift: what was compared" : "Prod-vs-migration column drift was NOT assessed on this run",
@@ -471,6 +471,8 @@ function columnScopeFinding(evidence: string, ran: boolean): Finding {
     confidence: "N/A",
     category: "Coverage",
     taxonomy: "Coverage — prod-vs-migration column drift scope",
+    // No comparison, or tables or schemas left unassessed, is a step or population not run; a full one states what the method cannot see (GitLab#3042).
+    coverageClass: ran && unassessedUnits === 0 ? "method-limit" : "core-not-run",
     location: "(supabase project schema)",
     evidence,
     impact: ran
@@ -605,5 +607,5 @@ export function checkColumnDrift(
     "REASON: an unassessed table carries a statement the lifecycle fold cannot replay, or sits in a schema whose catalog was not readable; reporting agreement for it would be a guess. PROVENANCE: live side pg_attribute joined to pg_class/pg_namespace per authorized schema (src/scan/supabase.ts); expectation src/scan/supabase-column-drift.ts expectedColumns.",
     `FALSIFIER: ${FALSIFIER}`,
   ].join(" ");
-  return [columnScopeFinding(evidence, true), ...findings];
+  return [columnScopeFinding(evidence, true, identityUnassessed.length + nullabilityUnassessed.length + unassessedSchemas.length), ...findings];
 }

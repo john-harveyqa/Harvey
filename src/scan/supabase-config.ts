@@ -131,6 +131,8 @@ export function gateOnAuthMethod(input: AuthAdvisorInput, methodLabel: string, s
     severity: "Info",
     confidence: "N/A",
     title: `${input.title} — conditional (applies only if ${methodLabel} is enabled)`,
+    // The advisor finding is still delivered; only its applicability is conditional, so nothing was left out (GitLab#3042).
+    coverageClass: "method-limit",
     impact: `Only applies when ${methodLabel} is enabled: ${situation}. If it is enabled: ${input.impact} Re-assess if it is turned on.`,
   };
 }

@@ -30,6 +30,8 @@ export function checkUnadmittedTargetPaths(paths: readonly string[]): Finding[] 
     confidence: "N/A",
     category: "Coverage",
     taxonomy: "Coverage — file path outside the target-relative identity contract not assessed",
+    // Files declined at admission, counted: a population not assessed (GitLab#3044).
+    coverageClass: "core-not-run",
     location: "(repo-wide)",
     status: "Open",
     evidence: `Harvey's mechanical scan admits a file only when its target-relative path is a canonical POSIX identity: "/" separates segments and every other byte, a backslash included, is a literal filename character. These files were present but declined at admission, shown percent-encoded with the reason: ${listed}${more}.`,
@@ -66,6 +68,8 @@ export function checkUnassessedAliases(aliases: readonly ContextAlias[], id = "M
     confidence: "N/A",
     category: "Coverage",
     taxonomy: "Coverage — symbolic link outside the scanned tree not assessed",
+    // Links and special files not followed or opened, counted: a population not assessed (GitLab#3044).
+    coverageClass: "core-not-run",
     location: "(repo-wide)",
     status: "Open",
     evidence: `Harvey scans a scratch copy of the target and never follows a symbolic link out of it${special ? " and never opens a file that is not a regular file (a FIFO, a socket, a device)" : ""}. ${special ? "These entries were present but not followed or opened" : "These links were present but not followed"}, so what they point to was not read by any producer: ${listed}${more}. A link to a package.json, a lockfile or a source file outside the tree is a dependency root or source the audit did not examine.`,
@@ -125,6 +129,8 @@ export function checkUnreadablePaths(paths: readonly string[], id = "M1-UNREAD-0
     confidence: "N/A",
     category: "Coverage",
     taxonomy: "Coverage — file or directory the audit could not read not assessed",
+    // Paths the operating system refused to read, counted: a population not assessed (GitLab#3044).
+    coverageClass: "core-not-run",
     location: "(repo-wide)",
     status: "Open",
     evidence: `${words?.evidenceLead ?? "Harvey scans a scratch copy of the target. The operating system refused it read access to these paths, so they were left out of the copy:"} ${listed}${more}.`,
@@ -154,6 +160,8 @@ export function checkWideDirectories(directories: readonly { path: string; reaso
     confidence: "N/A",
     category: "Coverage",
     taxonomy: "Coverage — directory wider than the per-directory enumeration bound not assessed",
+    // Directories left out of the copy for their width, counted: a population not assessed (GitLab#3044).
+    coverageClass: "core-not-run",
     location: "(repo-wide)",
     status: "Open",
     evidence: `Harvey scans a scratch copy of the target and reads each directory no further than a fixed bound on its entries, so one very wide directory cannot exhaust memory. These directories were wider, so they were left out of the copy: ${listed}${more}.`,

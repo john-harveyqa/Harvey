@@ -1383,6 +1383,8 @@ export function checkUnreadSqlSurfaces(target: SqlTarget): Finding[] {
       confidence: "N/A",
       category: "Multi-tenant security",
       taxonomy: "Coverage — SQL outside the schema surfaces M1 reads",
+      // A migration or schema snapshot the full static checks did not read is a schema surface not assessed; seeds, fixtures and unrelated SQL are scope this run left out (GitLab#3042).
+      coverageClass: unread.some((file) => ["supabase-migration", "prisma-migration", "schema-snapshot"].includes(classifySqlPlacement(file))) ? "core-not-run" : "optional-scope",
       location: "(repo-wide)",
       status: "Open",
       evidence:
