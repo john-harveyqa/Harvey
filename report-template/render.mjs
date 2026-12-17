@@ -18,6 +18,7 @@
 // The bottom of this file (reading argv, launching Chromium) stays a script, not a library.
 
 import fs from "node:fs";
+import { isLabelledNote } from "./note-labels.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadTs } from "./load-ts.mjs";
@@ -414,7 +415,7 @@ export function coverageSection(rows, m) {
     // GitLab #2983: the limits of the method (`notes`) are what a `ran` row says about what this kind of
     // assessment does not establish. They render last, labelled, so they are never read as a gap.
     const note = [r.detail, r.reason].filter((t) => t && t.trim()).map(esc).join("<br>");
-    const limits = (r.notes ?? []).filter((t) => t && t.trim()).map((t) => `<span class="cov-note"><b>Method note:</b> ${esc(t)}</span>`).join("<br>");
+    const limits = (r.notes ?? []).filter((t) => t && t.trim()).map((t) => (isLabelledNote(t) ? `<span class="cov-note">${esc(t)}</span>` : `<span class="cov-note"><b>Method note:</b> ${esc(t)}</span>`)).join("<br>");
     // GitLab #3037: a coverage notice is never a method note. Scope the engagement left out of the run ("optional-scope")
     // is listed under its own label and leaves the badge at Assessed; a step that did not run ("core-not-run", which the
     // row's status already reads as Partial) is a coverage notice. A layer the app does not hold ("not-applicable") also leaves the

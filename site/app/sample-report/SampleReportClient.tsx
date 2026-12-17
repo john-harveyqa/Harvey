@@ -4,7 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import SiteHeader from "../components/SiteHeader";
 import SiteFooter from "../components/SiteFooter";
-import { sampleNoteText } from "./note-label";
+import { sampleNoteText } from "../../../report-template/note-labels.mjs";
 import { sampleMeta, sampleCounts, sampleModules, sampleSource } from "./sample-data";
 import { SUPPORT_EMAIL } from "../lib/constants";
 import { ClaimFootnotes, Paid } from "../components/ClaimMarks";
