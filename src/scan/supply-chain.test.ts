@@ -413,17 +413,38 @@ describe("checkLicenseCompliance", () => {
         ["one truncated record among 400", () => classOf(mk(400), { fetchImpl: failing(1, "truncated") }), "method-limit"],
         ["21 failures among 400", () => classOf(mk(400), { fetchImpl: failing(21, "503") }), "core-not-run"],
         ["11 failures among 1000", () => classOf(mk(1000), { fetchImpl: failing(11, "throw") }), "core-not-run"],
-        ["a registry that refuses (403)", () => classOf(mk(400), { fetchImpl: failing(1, "403") }), "core-not-run"],
+        ["a single package the registry refuses (403), which is a step not run for it", () => classOf(mk(400), { fetchImpl: failing(1, "403") }), "core-not-run"],
       ];
       for (const order of [cases, [...cases].reverse()]) {
         const got = await Promise.all(order.map(async ([label, run]) => [label, (await run())?.[0]]));
         expect(got).toEqual(order.map(([label, , expected]) => [label, expected]));
       }
-      const [, one] = (await classOf(mk(400), { fetchImpl: failing(1, "503") }))!;
-      expect(one).toContain("1 of 400 lookups did not return a usable record (0.3%)");
+      const oneFetch = failing(1, "503");
+      const [, one] = (await classOf(mk(400), { fetchImpl: oneFetch }))!;
+      expect(one).toContain(`1 of the 400 third-party packages the license check covered have no usable license record (0.3%; ${(oneFetch as unknown as { mock: { calls: unknown[] } }).mock.calls.length} registry requests made)`);
       expect(one).not.toContain("denied or skipped");
       const [, skipped] = (await classOf(mk(3), { skipRegistry: true }))!;
       expect(skipped).toContain("skipped by this run's registry policy or refused by the registry");
+    });
+    it("counts packages and registry requests as they are: an npm-lockfile-shaped input of 400 packages, 3 unlicensed, one of them a 404", async () => {
+      const candidates: LicenseCandidate[] = Array.from({ length: 400 }, (_, i) => ({ name: `pkg${i}`, version: "1.0.0", direct: true, ...(i >= 3 ? { license: "MIT" } : {}) }));
+      const fetchImpl = vi.fn(async (url: string) => new Response("", { status: url.includes("pkg0") ? 404 : 200 })) as unknown as typeof fetch;
+      // pkg1 and pkg2 answer 200 with an empty body: no usable record either, so 3 packages end without a license from 3 requests.
+      const row = (await checkLicenseCompliance(scope(candidates), { fetchImpl })).find((f) => f.id === "SUP-LICENSE-00")!;
+      // 3 packages need the registry; the 404 and the two empty bodies each take a version request and a fallback: the sentence prints the
+      // requests the code made, not the packages it covered.
+      const requests = (fetchImpl as unknown as { mock: { calls: unknown[] } }).mock.calls.length;
+      expect(requests).toBeGreaterThanOrEqual(3);
+      expect(requests).toBeLessThan(400);
+      expect(row.evidence).toContain(`3 of the 400 third-party packages the license check covered have no usable license record (0.8%; ${requests} registry requests made)`);
+      expect(row.evidence).not.toContain("lookups");
+    });
+    it("words an unresolvable version as not resolved, with no request made for it", async () => {
+      const candidates: LicenseCandidate[] = [{ name: "git-dep", version: "github:owner/repo", direct: true }, ...Array.from({ length: 99 }, (_, i) => ({ name: `ok${i}`, version: "1.0.0", direct: true, license: "MIT" }))];
+      const fetchImpl = vi.fn(async () => new Response("", { status: 200 })) as unknown as typeof fetch;
+      const row = (await checkLicenseCompliance(scope(candidates), { fetchImpl })).find((f) => f.id === "SUP-LICENSE-00")!;
+      expect(fetchImpl).not.toHaveBeenCalled();
+      expect(row.evidence).toContain("1 of the 100 third-party packages the license check covered have no usable license record (1%; 1 not resolved to a published version, so no request was made for it; 0 registry requests made)");
     });
     it("a scope of only private packages has nothing to look up and no gap", async () => {
       const [klass, evidence] = (await classOf([{ name: "@local/p", direct: true, localMetadata: { manifest: "p/package.json", private: true, hasInstallScript: false } }], { fetchImpl: missing(0) }))!;
@@ -448,9 +469,10 @@ describe("checkLicenseCompliance", () => {
       }
     });
     it("states the two bounds and the packages in the row", async () => {
-      const [klass, evidence] = (await classOf(mk(100), { fetchImpl: missing(6) }))!;
+      const sixFetch = missing(6);
+      const [klass, evidence] = (await classOf(mk(100), { fetchImpl: sixFetch }))!;
       expect(klass).toBe("core-not-run");
-      expect(evidence).toContain("6 of 100 lookups did not return a usable record (6%) against the share bound of 5% and the count bound of 10: the share bound is exceeded");
+      expect(evidence).toContain(`6 of the 100 third-party packages the license check covered have no usable license record (6%; ${(sixFetch as unknown as { mock: { calls: unknown[] } }).mock.calls.length} registry requests made) against the share bound of 5% and the count bound of 10: the share bound is exceeded`);
       expect(evidence).toContain("pkg0");
     });
   });

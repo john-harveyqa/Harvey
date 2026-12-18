@@ -151,7 +151,7 @@ export function slopsquatCoverageFinding(names: readonly string[], reason: strin
 // lockfile they came from) and fires even with zero indeterminate names whenever that scope is
 // itself incomplete — a manifest-only fallback means the whole transitive tier went unexamined, and
 // an unstated limitation reads as a clean license bill.
-export function licenseCoverageFinding(names: readonly string[], reason: string, scope?: LicenseScope, outcomes?: { denied: number; misses: number; population: number }): Finding {
+export function licenseCoverageFinding(names: readonly string[], reason: string, scope?: LicenseScope, outcomes?: { denied: number; misses: number; unresolved: number; population: number; requests: number }): Finding {
   const scopeSentence = scope
     ? `License scope: ${scope.candidates.length} package${scope.candidates.length === 1 ? "" : "s"} (${scope.direct} declared in a manifest, ${scope.transitive} reached only through the resolved tree) from ${scope.source}.` +
       ` The declared half was read from ${describeManifestSources(scope.declaredFrom)}.` +
@@ -160,7 +160,7 @@ export function licenseCoverageFinding(names: readonly string[], reason: string,
   const treeIncomplete = scope !== undefined && scope.completeness !== "complete";
   const coverage = outcomes === undefined || treeIncomplete || outcomes.denied > 0
     ? { coverageClass: "core-not-run" as const, sentence: outcomes === undefined ? "" : treeIncomplete ? "The dependency tree is not complete, so the license check did not cover it." : `${outcomes.denied} lookup${outcomes.denied === 1 ? " was" : "s were"} skipped by this run's registry policy or refused by the registry, so the license check did not run for ${outcomes.denied === 1 ? "it" : "them"}.` }
-    : proportionateGap(outcomes.misses, outcomes.population, "third-party packages", (shown) => `${outcomes.misses} of ${outcomes.population} lookups did not return a usable record (${shown}%)`);
+    : proportionateGap(outcomes.misses, outcomes.population, "third-party packages", (shown) => `${outcomes.misses} of the ${outcomes.population} third-party packages the license check covered have no usable license record (${shown}%${outcomes.unresolved > 0 ? `; ${outcomes.unresolved} not resolved to a published version, so no request was made for ${outcomes.unresolved === 1 ? "it" : "them"}` : ""}; ${outcomes.requests} registry request${outcomes.requests === 1 ? "" : "s"} made)`);
   const aliasUnresolved = scope?.candidates.some((candidate) => candidate.unresolvedAlias !== undefined);
   const aliasFix = "Verify the alias installation, target name, selected version, and declared range in a supported npm lockfile, then re-run the license check.";
   return coverageFinding({
@@ -1380,7 +1380,11 @@ export async function checkLicenseCompliance(
       // thrown fetch, 429, 5xx or truncated record is recorded as network-denied too; it is a miss for that package, like a 404.
       denied: outcomes.filter((outcome) => (outcome.status === "network-denied" && outcome.provenance === SKIPPED_PROVENANCE) || outcome.status === "registry-access-denied").length,
       misses: outcomes.filter((outcome) => ["registry-not-found", "malformed-metadata", "unresolved-identity"].includes(outcome.status) || (outcome.status === "network-denied" && outcome.provenance !== SKIPPED_PROVENANCE)).length,
+      // The denominator is the packages the check covers, not the registry requests: most npm lockfile entries record a license and
+      // never reach the registry, and what the client learns is how many packages end without a usable license.
+      unresolved: count("unresolved-identity"),
       population: outcomes.length - count("private-unpublished"),
+      requests: registryRequests,
     });
     coverage.dependencyMetadataEvidence = evidence;
     coverage.fix = causeSpecificMetadataFixes(outcomes, coverage.fix);
