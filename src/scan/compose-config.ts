@@ -642,11 +642,13 @@ export function foldComposeCredentialsIntoSecretFindings(findings: readonly Find
     const owner = place && secrets.find(({ place: secret }) => secret !== undefined && secret.file === place.file && secret.from <= place.from && place.from <= secret.to);
     if (!owner) return;
     folded.add(index);
+    // Fixed text only: the absorbing finding's own id and line name the place (the conservation ledger prints both), so no
+    // text of the folded finding is copied into another finding (GitLab #1959).
     absorbed.set(owner.index, [...(absorbed.get(owner.index) ?? []), {
-      ruleId: finding.id,
-      location: finding.location,
+      ruleId: "compose-misconfiguration:inline-credential",
+      location: "the line of the finding this is declared on",
       disposition: "deduped",
-      reason: `The Compose check also found this credential written inline in \`environment\` (${finding.title.replace(/^Compose /, "")}); it is reported once, by the secret scan.`,
+      reason: "The Compose check also found this credential written inline in a service's `environment`; it is reported once, by the secret scan.",
       by: "compose-misconfiguration (src/scan/compose-config.ts)",
     }]);
   });

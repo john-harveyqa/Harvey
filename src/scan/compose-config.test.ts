@@ -227,7 +227,7 @@ describe("an inline credential the secret scan also reported is delivered once",
     for (const order of [input, [...input].reverse()]) {
       const out = foldComposeCredentialsIntoSecretFindings(order);
       expect(out.map((f) => f.id).sort()).toEqual(["COMPOSE-ENV-CREDENTIAL-BBBBBBBB", "SEC-GL-source-1", "SEC-GL-source-2"]);
-      expect(out.find((f) => f.id === "SEC-GL-source-1")!.absorbed).toEqual([expect.objectContaining({ ruleId: "COMPOSE-ENV-CREDENTIAL-AAAAAAAA", location: "deploy/compose.yaml:6", disposition: "deduped", by: "compose-misconfiguration (src/scan/compose-config.ts)" })]);
+      expect(out.find((f) => f.id === "SEC-GL-source-1")!.absorbed).toEqual([expect.objectContaining({ ruleId: "compose-misconfiguration:inline-credential", disposition: "deduped", by: "compose-misconfiguration (src/scan/compose-config.ts)" })]);
       expect(out.find((f) => f.id === "SEC-GL-source-2")!.absorbed).toBeUndefined();
     }
     expect(input[0]!.absorbed).toBeUndefined();
