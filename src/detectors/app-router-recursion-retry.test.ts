@@ -1,6 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Finding } from "../findings.js";
 import { detectAppRouterFindings } from "./app-router.js";
+
+// Counts the nodes every walk of the detector visits, for the cost tests below: the compiler's `forEachChild` is wrapped, nothing else changes.
+const walked = vi.hoisted(() => ({ n: 0 }));
+vi.mock("typescript", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("typescript")>();
+  const real = (actual as unknown as { default: typeof actual }).default;
+  const forEachChild = (node: unknown, ...rest: unknown[]): unknown => {
+    walked.n += 1;
+    return (real.forEachChild as (...a: unknown[]) => unknown)(node, ...rest);
+  };
+  return { ...actual, default: { ...real, forEachChild } };
+});
 
 // GitLab #3097 after the round-3 decision to shrink the change: it departs from main only where a shape is provably simple, and
 // everywhere else behaves exactly as main. The reviewers' cases of the three rounds are pinned here, each with the answer main gives
@@ -240,28 +252,83 @@ describe("a self-call in a function whose outbound call this pass does not recog
   });
 });
 
-describe("cost: the recursion read does work in proportion to the file (163-S2-1)", () => {
-  const time = (files: Files): number => {
-    const start = Date.now();
-    run(files);
-    return Date.now() - start;
-  };
+describe("the scope row says what is true in both branches (acceptance, GitLab#3097 criterion 1)", () => {
+  const axiosCatch = `import axios from "axios";\nasync function send(url: string): Promise<unknown> {\n  try { return (await axios.get(url)).data; } catch { return send(url); }\n}\nexport async function GET() { return Response.json(await send("https://api.example.com/x")); }\n`;
+  const plain = `export async function GET() { return new Response("ok"); }\n`;
+  const withLibrary = (text: string) => `import pRetry from "p-retry";\nconst keep = pRetry;\n${text}`;
 
-  it("2000 self-calls in one function, and the same file without them, take comparable time", () => {
-    const calls = Array.from({ length: 2000 }, (_, i) => `    if (n === ${i}) return send(url);`).join("\n");
-    const withCalls = { "app/api/sync/route.ts": `async function send(url: string, n: unknown): Promise<unknown> {\n  try { return await fetch(url); } catch (e) {\n${calls}\n    throw e;\n  }\n}\nexport async function GET() { return send("u", 1); }\n` };
-    const without = { "app/api/sync/route.ts": withCalls["app/api/sync/route.ts"].replace(/send\(url\);/g, "null;") };
-    run(without);
-    const base = Math.max(time(without), 5);
-    expect(time(withCalls)).toBeLessThan(base * 40 + 1000);
+  it("method limit, nothing counted as not read: the impact says so in whole", () => {
+    const r = row(run({ "app/api/sync/route.ts": plain }));
+    expect(r.coverageClass).toBe("method-limit");
+    expect(r.impact).toBe("No retry library import and no unscoped fan-out was counted on this target, which are the populations this pass could not judge, and no self-call was counted as not read; what it does not reach are limits of its method, counted in the evidence. Recorded so the absence of a retry/fan-out finding reads as 'a limit of the method', not 'assessed and clean'.");
   });
 
-  it("many fan-outs over one spread-built collection are not slowed by the recursion read", () => {
-    const n = 120;
-    const decls = Array.from({ length: n }, (_, i) => `const b${i} = [${i}];`).join("\n");
-    const all = `const all = [${Array.from({ length: n }, (_, i) => `...b${i}`).join(", ")}];`;
-    const maps = Array.from({ length: n }, () => `await Promise.all(all.map((x) => fetch("https://u.example.com/" + x)));`).join("\n  ");
-    const text = `${decls}\n${all}\nexport async function GET() {\n  ${maps}\n  return new Response("ok");\n}\n`;
-    expect(time({ "app/api/sync/route.ts": text })).toBeLessThan(15000);
+  it("method limit, a self-call counted as not read: the impact does not claim nothing was counted, and the limits sentence does not say it was not counted", () => {
+    const r = row(run({ "app/api/sync/route.ts": axiosCatch }));
+    expect(r.coverageClass).toBe("method-limit");
+    expect(r.impact).toBe("No retry library import and no unscoped fan-out was counted on this target, which are the populations this pass could not judge; 1 self-call on a failure path was counted as not read as a retry, a limit of its method, so a missing recursion finding for it reads as 'not read', not 'assessed and clean'.");
+    expect(r.evidence).toContain("a retry loop or a fan-out through any other HTTP client (axios, got, ky, node-fetch) or an SDK call is neither counted nor reported, and a self-call in a function that makes such a call is counted only as a self-call not read as a retry, in (3)");
+    expect(r.evidence).not.toContain("a retry or fan-out through any other HTTP client");
+  });
+
+  it("partial, a self-call counted as not read: main's sentence stays and the count is added", () => {
+    const r = row(run({ "app/api/sync/route.ts": withLibrary(axiosCatch) }));
+    expect(r.coverageClass).toBe("core-not-run");
+    expect(r.impact).toBe("These four sub-shapes are not fully assessed on this target. 1 self-call on a failure path was also counted as not read as a retry. Recorded explicitly with their counts so the absence of a retry/fan-out finding reads as 'partially assessed', not 'assessed and clean'.");
+  });
+
+  it("partial, nothing counted as not read: main's sentence, unchanged", () => {
+    const r = row(run({ "app/api/sync/route.ts": withLibrary(plain) }));
+    expect(r.coverageClass).toBe("core-not-run");
+    expect(r.impact).toBe("These four sub-shapes are not fully assessed on this target. Recorded explicitly with their counts so the absence of a retry/fan-out finding reads as 'partially assessed', not 'assessed and clean'.");
+  });
+
+  it.each([
+    ["method limit", plain],
+    ["method limit with a self-call not read", axiosCatch],
+    ["partial", withLibrary(plain)],
+    ["partial with a self-call not read", withLibrary(axiosCatch)],
+  ])("names the forms it does not examine, in the %s branch", (_name, text) => {
+    expect(row(run({ "app/api/sync/route.ts": text })).evidence).toContain("Not examined at all, so in none of the counts above: a method or object member that calls itself on a failure path (`this.send(url)`, `api.send(url)`), and a retry helper in a file other than the handler's.");
+  });
+
+  it("does not examine a method that calls itself or a helper in another file: no finding and no count", () => {
+    const method = run({ "app/api/sync/route.ts": `class Client {\n  async send(url: string): Promise<Response> {\n    try { return await fetch(url); } catch { return this.send(url); }\n  }\n}\nexport async function GET() { return new Client().send("https://u.example.com/x"); }\n` });
+    expect(reported(method)).toEqual([]);
+    expect(row(method).evidence).toContain("(3) retry by RECURSION other than the simple shape reported above — no self-call read as a retry");
+    const member = run({ "app/api/sync/route.ts": `const api = { async send(url: string): Promise<Response> { try { return await fetch(url); } catch { return api.send(url); } } };\nexport async function GET() { return api.send("https://u.example.com/x"); }\n` });
+    expect(reported(member)).toEqual([]);
+    const helper = run({ "app/api/sync/route.ts": `import { send } from "../../../lib/http";\nexport async function GET() { return send("https://u.example.com/x"); }\n`, "lib/http.ts": `export async function send(url: string): Promise<Response> {\n  try { return await fetch(url); } catch { return send(url); }\n}\n` });
+    expect(reported(helper)).toEqual([]);
+  });
+});
+
+describe("cost: the recursion read visits each node of a function once (163-S2-1, 163-S3-1)", () => {
+  // Work is the number of nodes the whole detector walks, counted through `ts.forEachChild`; the shapes are the ones the security review
+  // measured as cubic or quadratic before the single top-down pass.
+  const work = (files: Files): number => {
+    walked.n = 0;
+    run(files);
+    return walked.n;
+  };
+  const file = (text: string): Files => ({ "app/api/sync/route.ts": text });
+  const catchChain = (n: number) => file(`function send(u: string): Promise<unknown> {\n  return fetch(u)${".catch(() => send(u))".repeat(n)};\n}\nexport async function GET() { return send("https://u.example.com/x"); }\n`);
+  const wideTry = (n: number) => file(`async function send(u: string, k: unknown): Promise<unknown> {\n  try {\n${Array.from({ length: n }, (_, i) => `    log(${i});`).join("\n")}\n    return await fetch(u);\n  } catch (e) {\n${Array.from({ length: n }, (_, i) => `    if (k === ${i}) return send(u, k);`).join("\n")}\n    throw e;\n  }\n}\nexport async function GET() { return send("u", 1); }\n`);
+  const elseIf = (n: number) => file(`async function send(u: string): Promise<unknown> {\n  const res = await fetch(u);\n  ${Array.from({ length: n }, (_, i) => `if (res.status === ${400 + (i % 90)}) return send(u);`).join("\n  else ")}\n  return res;\n}\nexport async function GET() { return send("u"); }\n`);
+
+  it.each([
+    ["a chain of .catch links", catchChain],
+    ["a wide try with self-calls in its catch", wideTry],
+    ["a long else-if chain of failure tests", elseIf],
+  ])("%s: work grows about linearly with the size", (_name, make) => {
+    const w = [100, 200, 400].map((n) => work(make(n)));
+    // Linear work doubles with the size; a quadratic read quadruples it and a cubic one multiplies it by eight.
+    expect(w[1]! / w[0]!).toBeLessThan(2.3);
+    expect(w[2]! / w[1]!).toBeLessThan(2.3);
+  });
+
+  it("2000 self-calls in one function still read in about linear work", () => {
+    const w = [500, 1000, 2000].map((n) => work(wideTry(n)));
+    expect(w[2]! / w[1]!).toBeLessThan(2.3);
   });
 });
