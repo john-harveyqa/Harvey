@@ -518,7 +518,7 @@ export const pathRulesOf = (manifest: SampleManifest, capture?: Pick<SampleCaptu
 };
 
 /** Whether a directory is the neutral root or lies under it, as a plain path (the audited copy a capture is taken from). */
-export const underNeutralRootDir = (directory: string, neutralRoot: string): boolean => directory === neutralRoot.replace(/\/+$/, "") || (directory.startsWith(neutralRoot) && !directory.split("/").some((segment) => /^\.+$/.test(segment)));
+const underNeutralRootDir = (directory: string, neutralRoot: string): boolean => directory === neutralRoot.replace(/\/+$/, "") || (directory.startsWith(neutralRoot) && !directory.split("/").some((segment) => /^\.+$/.test(segment)));
 
 /** Why a capture may not be taken from `directory` (GitLab#3118): once the manifest declares a neutral root, the audited copy lies under it. */
 export function neutralCaptureProblems(manifest: SampleManifest, directory: string): string[] {
@@ -581,7 +581,7 @@ export const OUTSIDE_NEUTRAL_ROOT = "filesystem path outside the neutral root";
  * The top-level directories of a Unix, Linux or macOS filesystem, and of the CI hosts Harvey runs on: an absolute path whose first segment is one of
  * them is a filesystem path. An app route and a URL path start with a segment of the app's own (`/api`, `/rest/v1`, `/_next`), so they are not.
  */
-export const FILESYSTEM_TOP_LEVEL: ReadonlySet<string> = new Set([
+const FILESYSTEM_TOP_LEVEL: ReadonlySet<string> = new Set([
   "bin", "boot", "dev", "etc", "home", "lib", "lib32", "lib64", "libx32", "lost+found", "media", "mnt", "nix", "opt", "proc", "root", "run", "sbin", "snap",
   "srv", "sys", "tmp", "usr", "var", "Applications", "Library", "Network", "System", "Users", "Volumes", "cores", "private",
   "__w", "actions-runner", "builds", "github", "runner", "workspace",
@@ -594,7 +594,7 @@ export const FILESYSTEM_TOP_LEVEL: ReadonlySet<string> = new Set([
  * either (GitLab#3130). A path that starts at the neutral root's own
  * first segment and is still in the text is one the root does not hold (it climbs, or a segment is not plain), so it is a filesystem path too.
  */
-export function filesystemPathsIn(read: string, neutralRoot: string): string[] {
+function filesystemPathsIn(read: string, neutralRoot: string): string[] {
   const own = neutralRoot.split("/")[1];
   return [...read.matchAll(/(?<![\w./~@$%\\-])\/([\w.@+-]+)(?:\/[\w.@+-]*)*/g)].filter(([, first]) => FILESYSTEM_TOP_LEVEL.has(first!) || first === own).map(([path]) => path);
 }
