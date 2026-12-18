@@ -9,6 +9,10 @@
     {
       "path": "/tmp/out.png",
       "reason": "A path in the sample app's own planted code, quoted in a finding's evidence; it is literally present in the app's source."
+    },
+    {
+      "path": "/var/data/uploads",
+      "reason": "The upload folder of the sample app's planted path-traversal route (app/api/ar-src-path/route.ts), quoted in two findings' evidence and source snippet; it is literally present in the app's source."
     }
   ],
   "neutralRoot": "/harvey-sample/",

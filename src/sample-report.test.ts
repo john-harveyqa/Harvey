@@ -19,7 +19,7 @@ import { assembleReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleDocume
 import { conservationIntegrityErrors } from "../report-template/dispositions.mjs";
 import { readEntriesSafe } from "./fs-walk.js";
 import {
-  ADJUSTED_MARK, UNREACHED_NOTE, capturePublicProblems, CREDENTIAL_SHAPES, unreachedRule, adjustedRows, captureSample, classifyRun, coverageReasonSentence, filesUnder, isNotice, lineReferences, marksItselfScope, migrationsCreating, reachClaimProblems, pdfProblems, pdfReceipt, readPdfText, representative, ruledSeverity, sampleEvidence, sampleKeyEvidence, sampleOutputs, sampleProblems, setAsideLines, withheldLine, sampleConservation, SAMPLE_LEDGER_ROW, SAMPLE_NOTICES_ROW, machinePaths, MACHINE_ROOTS, MACHINE_ROOT_DIRECTORIES, neutralRootProblems, pathRulesOf, pathRuleProblems, unlistedCandidates, generation, writeCapture,
+  ADJUSTED_MARK, UNREACHED_NOTE, capturePublicProblems, CREDENTIAL_SHAPES, unreachedRule, adjustedRows, captureSample, classifyRun, coverageReasonSentence, filesUnder, isNotice, lineReferences, marksItselfScope, migrationsCreating, reachClaimProblems, pdfProblems, pdfReceipt, readPdfText, representative, ruledSeverity, sampleEvidence, sampleKeyEvidence, sampleOutputs, sampleProblems, setAsideLines, withheldLine, sampleConservation, SAMPLE_LEDGER_ROW, SAMPLE_NOTICES_ROW, machinePaths, MACHINE_ROOTS, MACHINE_ROOT_DIRECTORIES, neutralCaptureProblems, neutralRootProblems, OUTSIDE_NEUTRAL_ROOT, pathRulesOf, pathRuleProblems, unlistedCandidates, generation, writeCapture,
   SAMPLE_FILES, SELECTION_RULE, TITLE_LIMIT, publicTitle, withoutTrackerReferences, type SampleCapture, type SampleManifest, type SamplePdfReceipt,
 } from "./sample-report.js";
 
@@ -1467,7 +1467,9 @@ describe("the sample states what the run measured for mutation, readiness, built
     const strings: string[] = [];
     const collect = (value: unknown): void => { if (typeof value === "string") strings.push(value); else if (Array.isArray(value)) value.forEach(collect); else if (value && typeof value === "object") Object.values(value).forEach(collect); };
     collect(capture); collect(document);
-    for (const entry of publicPaths.publicPaths) expect(strings.some((text) => machinePaths(text, { publicPaths: [] }).length > 0 && text.includes(entry.path)), `${entry.path} is needed by the committed capture or document`).toBe(true);
+    // Needed under the rule a capture taken under the neutral root meets (GitLab#3118): every filesystem path outside the root refused.
+    const strict = { publicPaths: [], neutralRoot: manifest.neutralRoot!, outsideRootRefused: true };
+    for (const entry of publicPaths.publicPaths) expect(strings.some((text) => machinePaths(text, strict).length > 0 && text.includes(entry.path)), `${entry.path} is needed by the committed capture or document`).toBe(true);
     for (const text of strings) expect(machinePaths(text, rules), text.slice(0, 80)).toEqual([]);
     // An entry with a wildcard, or one the app's source does not hold, or an entry with no reason, is refused.
     const bad = (entry: { path: string; reason: string }) => pathRuleProblems({ ...manifest, publicPaths: [entry] }, evidence.appContains).join("\n");
@@ -1542,6 +1544,57 @@ describe("the sample states what the run measured for mutation, readiness, built
     // Beside the root, or under a home that holds a directory of the same name.
     expect(machinePaths(slash("harvey-sample-x", "tmp", "y"), neutral)).toContain("system temporary directory");
     expect(machinePaths(`${slash("Users", "x")}${root}y`, neutral)).toContain("macOS user home");
+  });
+
+  // Operator ruling 2026-12-18 on GitLab#3118: once the root is set, every absolute filesystem path outside it is refused; routes and URL paths pass.
+  it("refuses every filesystem path outside the neutral root in a capture taken under it, and lets routes, URL paths and the root's own paths through", () => {
+    const root = manifest.neutralRoot!;
+    const strict = pathRulesOf(manifest, { neutralRoot: root });
+    expect(strict.outsideRootRefused).toBe(true);
+    // A system path outside the root wherever it stands, encoded or escaped, a PATH list's entry after a colon, and a literal that climbs out of the root.
+    for (const text of [slash("bin", "sh"), `reads ${slash("etc", "passwd")}`, slash("usr", "local", "bin", "node"), `(${slash("var", "lib", "app")})`, `${root}bin:${slash("usr", "bin")}`,
+      slash("run", "secrets", "k"), slash("proc", "self", "environ"), `${root}../etc/x`, `${root}scratch/../../etc`, slash("etc", "passwd").replace(/\//g, "%2F"), slash("etc", "passwd").replace(/\//g, "\\/")]) {
+      expect(machinePaths(text, strict), text).toContain(OUTSIDE_NEUTRAL_ROOT);
+    }
+    // Routes, URL paths, a regular expression, closing tags, a JSON pointer, and the root's own paths.
+    for (const text of ["/api/spin", "/rest/v1/tasks", "/storage/v1/object/public/attachments/<path>", "/_next/static/chunks/a.js", "https://example.test/etc/passwd", "http://127.0.0.1:<port>/api/admin/metrics",
+      "app/etc/page.tsx", "Route path matches /debug|seed|admin|api\\/dev/", "</body></html>", "/.../g", "/scripts/build", "/app", "latency.p95Ms@GET /api/public (warmup)",
+      `${root}work/scratch/tmp/x`, `${root}toolchain/bin`, `${root}toolchain/bin:${root}toolchain/tools/bin`]) {
+      expect(machinePaths(text, strict), text).toEqual([]);
+    }
+    // A route segment or relative path holding a generic word is not a filesystem path to this rule; layer 1's reading of such a word is GitLab#3130's.
+    for (const text of ["/api/tmp/run", "/api/var/x", "src/runner/tmp/x.ts", "lib/etc/x.ts"]) expect(machinePaths(text, strict), text).not.toContain(OUTSIDE_NEUTRAL_ROOT);
+    // A path of the app's own planted source passes as the exact literal the manifest names, and only then.
+    expect(machinePaths(slash("tmp", "repo"), strict)).toEqual([]);
+    expect(machinePaths(slash("tmp", "repo", "x"), strict)).toContain(OUTSIDE_NEUTRAL_ROOT);
+    expect(machinePaths(`(${slash("var", "data", "uploads")})`, strict)).toEqual([]);
+    expect(machinePaths(slash("var", "data", "uploads", "x"), strict)).toContain(OUTSIDE_NEUTRAL_ROOT);
+    // With no root declared, or for a capture taken before it was (the committed one), layers 1 and 2 are the whole rule: a system path passes.
+    expect(pathRulesOf({ ...manifest, neutralRoot: undefined }, { neutralRoot: root })).not.toHaveProperty("outsideRootRefused");
+    expect(pathRulesOf(manifest, capture)).not.toHaveProperty("outsideRootRefused");
+    expect(machinePaths(slash("bin", "sh"), pathRulesOf(manifest, capture))).toEqual([]);
+  });
+
+  it("records the root a capture is taken under, holds that capture and its document to the rule, and takes no capture outside a declared root", () => {
+    const root = manifest.neutralRoot!;
+    const audited = `${root}work/tideboard`;
+    const under = (doc: FindingsDocument) => ({ ...doc, auditContext: { ...doc.auditContext!, target: { ...doc.auditContext!.target, id: audited } } }) as FindingsDocument;
+    expect(captureSample(bare, under(run({})), { ...source, targetDir: audited }).neutralRoot).toBe(root);
+    expect(captureSample(bare, run({}), source)).not.toHaveProperty("neutralRoot");
+    // The committed rows quote the app's planted upload folder and a scanner's example of a system file: refused in a capture taken under the root, in the capture and in the document.
+    const taken = { ...capture, neutralRoot: root } as SampleCapture;
+    const found = problems(manifest, taken);
+    expect(found.some((p) => /^capture\.rows\[\d+\]\.finding\.\w+: the capture carries a local filesystem path/.test(p))).toBe(true);
+    expect(found.some((p) => /^sample\.findings\.findings\[\d+\]\.\w+: public text carries a local filesystem path/.test(p))).toBe(true);
+    expect(problems(manifest, capture).filter((p) => p.includes("filesystem path"))).toEqual([]);
+    expect(writeCapture(manifest, taken, evidence, () => { throw new Error("written"); })?.problems.join("\n")).toContain("local filesystem path");
+    // A capture taken under another root than the manifest declares is refused.
+    expect(problems(manifest, { ...capture, neutralRoot: "/other-root/" } as SampleCapture).join("\n")).toContain("it was taken under the neutral root /other-root/");
+    // The capture command's own check: under the root, or no root declared.
+    expect(neutralCaptureProblems(manifest, audited)).toEqual([]);
+    expect(neutralCaptureProblems(manifest, root.slice(0, -1))).toEqual([]);
+    for (const dir of ["/audited/tideboard", slash("Users", "x", "tideboard"), `${root}../tideboard`, `${root.slice(0, -1)}-x/tideboard`]) expect(neutralCaptureProblems(manifest, dir).join("\n"), dir).toContain("is not under it");
+    expect(neutralCaptureProblems({ ...manifest, neutralRoot: undefined }, "/audited/tideboard")).toEqual([]);
   });
 
   it("refuses at capture any string holding a path this machine used, records none of them, and names only the field and the length", () => {

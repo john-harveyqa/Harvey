@@ -35,7 +35,7 @@ import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { FindingsDocument } from "../findings.js";
 import {
-  captureSample, filesUnder, generation, migrationsCreating, pdfProblems, pdfReceipt, readPdfText, sampleEvidence, writeCapture,
+  captureSample, filesUnder, generation, migrationsCreating, neutralCaptureProblems, pdfProblems, pdfReceipt, readPdfText, sampleEvidence, writeCapture,
   SAMPLE_FILES, type SampleCapture, type SampleManifest, type SamplePdfReceipt,
 } from "../sample-report.js";
 
@@ -56,6 +56,8 @@ if (command === "capture") {
   if (!argument || !process.argv[4]) fail([], "usage: sample-report.ts capture <engagement.json from run-audit --findings-out> <the audited copy of targets/sample-app>");
   const bytes = readFileSync(argument!);
   const audited = realpathSync(process.argv[4]!);
+  const outside = neutralCaptureProblems(manifest, audited);
+  if (outside.length) fail(outside, "REFUSED: the capture is taken under the manifest's neutral root; nothing was written.");
   const capture = captureSample(manifest, JSON.parse(bytes.toString("utf8")) as FindingsDocument, {
     engagementSha256: createHash("sha256").update(bytes).digest("hex"),
     targetDir: audited,

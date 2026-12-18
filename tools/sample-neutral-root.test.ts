@@ -12,7 +12,10 @@ import { IMAGE_FILES, LAYOUT, layout, sampleAuthorization } from "./sample-neutr
 const ROOT = new URL("..", import.meta.url);
 const text = (path: string): string => readFileSync(new URL(path, ROOT), "utf8");
 const manifest = JSON.parse(text("report-template/sample-manifest.json")) as SampleManifest;
-const rules = pathRulesOf(manifest);
+// Read in the test bodies: a production call at collection time leaves no test to fail (src/guard-collection-shape.test.ts).
+const rules = () => pathRulesOf(manifest);
+// The rule a capture taken under the root meets (operator ruling 2026-12-18): every filesystem path outside the root refused.
+const strict = () => pathRulesOf(manifest, { neutralRoot: manifest.neutralRoot });
 const paths = (value: Record<string, string>): [string, string][] => Object.entries(value).filter(([key]) => key !== "root");
 
 describe("tools/sample-neutral-root.mjs", () => {
@@ -22,11 +25,14 @@ describe("tools/sample-neutral-root.mjs", () => {
     for (const [name, path] of paths(LAYOUT)) {
       expect(path.startsWith(LAYOUT.root), name).toBe(true);
       // A file under the path, as a stage's working directory or a tool under the toolchain is: allowed under the root, a machine's path without it.
-      expect(machinePaths(`${path}/tmp/x`, rules), name).toEqual([]);
+      expect(machinePaths(`${path}/tmp/x`, rules()), name).toEqual([]);
+      expect(machinePaths(`${path}/tmp/x`, strict()), name).toEqual([]);
       expect(machinePaths(`${path}/tmp/x`, { publicPaths: [] }).length, name).toBeGreaterThan(0);
     }
     // The layout follows the root it is given: a root under a machine root lays out paths the check refuses.
-    for (const [name, path] of paths(layout("/tmp/harvey-sample/"))) expect(machinePaths(path, rules).length, name).toBeGreaterThan(0);
+    for (const [name, path] of paths(layout("/tmp/harvey-sample/"))) expect(machinePaths(path, rules()).length, name).toBeGreaterThan(0);
+    // A layout under another top-level directory than the root is outside it: the stricter rule refuses every path of it.
+    for (const [name, path] of paths(layout("/usr/harvey-sample/"))) expect(machinePaths(path, strict()).length, name).toBeGreaterThan(0);
   });
 
   it("authorizes every planned stage of the sample app, with containment, toolchain and disposable copies under the root, in the form run-audit reads", () => {
@@ -43,7 +49,7 @@ describe("tools/sample-neutral-root.mjs", () => {
       expect(path.startsWith(LAYOUT.root), path).toBe(true);
     }
     // Its text is sealed into the run's readiness block, which the sample publishes as it is: nothing in it is text the public-text check refuses.
-    expect(capturePublicProblems({ readiness: authorization } as unknown as SampleCapture, [], rules)).toEqual([]);
+    expect(capturePublicProblems({ readiness: authorization } as unknown as SampleCapture, [], rules())).toEqual([]);
     // Bound to the plan it was made for: another digest is refused.
     expect(() => parseReadinessAuthorizations(authorization, "0".repeat(64))).toThrow();
   });

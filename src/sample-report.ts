@@ -166,6 +166,12 @@ export interface CapturedNotice {
 
 export interface SampleCapture {
   schemaVersion: 2;
+  /**
+   * The neutral root the audited copy lay under when this capture was taken (GitLab#3118). Every absolute filesystem path outside it is refused in
+   * the capture and in its generated document (layer 3 of the path rules). Absent for a capture taken before the root was declared, which is held
+   * to layers 1 and 2 only.
+   */
+  neutralRoot?: string;
   producer: { command: string; capturedAt: string; engagementId: string; versions: Record<string, string> };
   target: { path: typeof TARGET; revision: string };
   engagement: { sha256: string; findings: number; produced: number; unaccounted: number };
@@ -410,8 +416,10 @@ export function captureSample(manifest: SampleManifest, engagement: FindingsDocu
   }
   if (problems.length) throw new Error(problems.join("\n"));
   const text = (value: unknown): unknown => JSON.parse(JSON.stringify(value).split(source.targetDir).join(TARGET));
+  const declared = pathRulesOf(manifest).neutralRoot;
   const made: SampleCapture = {
     schemaVersion: 2,
+    ...(declared !== undefined && underNeutralRootDir(source.targetDir, declared) ? { neutralRoot: declared } : {}),
     producer: {
       command: `tools/harvey-tsx src/cli/run-audit.ts <audited copy of ${TARGET}> --connected --dynamic --llm --artifacts-dir <artifacts> --findings-out <engagement.json>`,
       capturedAt: engagement.meta.date,
@@ -458,6 +466,8 @@ const NOT_PUBLIC: [RegExp, string][] = [
  * and the one declared neutral root (`neutralRoot`); no wildcard is read.
  * Layer 2, `localPathProblems`: at capture time, any path the capturing machine really used (its home, working and temporary directories and the
  * like), none of which is recorded in the capture.
+ * Layer 3, only once the manifest declares a neutral root (operator ruling 2026-12-18, GitLab#3118): every absolute filesystem path outside that root
+ * (`filesystemPathsIn`). With no root declared, layers 1 and 2 are the whole rule.
  */
 export const MACHINE_ROOTS: readonly { name: string; pattern: RegExp }[] = [
   { name: "macOS user home", pattern: /\/Users\// },
@@ -497,9 +507,24 @@ const PATH_CHAR = "[\\w.@~+/:%$-]";
 const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** What the path layers read from the manifest. */
-interface PathRules { publicPaths: readonly PublicPath[]; neutralRoot?: string }
-/** A neutral root that `neutralRootProblems` refuses exempts nothing: the manifest check names it, and no path is read as neutral meanwhile. */
-export const pathRulesOf = (manifest: SampleManifest): PathRules => ({ publicPaths: manifest.publicPaths ?? [], ...(manifest.neutralRoot && !neutralRootProblems(manifest.neutralRoot).length ? { neutralRoot: manifest.neutralRoot } : {}) });
+interface PathRules { publicPaths: readonly PublicPath[]; neutralRoot?: string; outsideRootRefused?: boolean }
+/**
+ * A neutral root that `neutralRootProblems` refuses exempts nothing: the manifest check names it, and no path is read as neutral meanwhile. Layer 3
+ * (every filesystem path outside the root refused) applies to a capture taken under the manifest's root, and to the document generated from it.
+ */
+export const pathRulesOf = (manifest: SampleManifest, capture?: Pick<SampleCapture, "neutralRoot">): PathRules => {
+  const root = manifest.neutralRoot && !neutralRootProblems(manifest.neutralRoot).length ? manifest.neutralRoot : undefined;
+  return { publicPaths: manifest.publicPaths ?? [], ...(root ? { neutralRoot: root, ...(capture?.neutralRoot === root ? { outsideRootRefused: true } : {}) } : {}) };
+};
+
+/** Whether a directory is the neutral root or lies under it, as a plain path (the audited copy a capture is taken from). */
+export const underNeutralRootDir = (directory: string, neutralRoot: string): boolean => directory === neutralRoot.replace(/\/+$/, "") || (directory.startsWith(neutralRoot) && !directory.split("/").some((segment) => /^\.+$/.test(segment)));
+
+/** Why a capture may not be taken from `directory` (GitLab#3118): once the manifest declares a neutral root, the audited copy lies under it. */
+export function neutralCaptureProblems(manifest: SampleManifest, directory: string): string[] {
+  const root = pathRulesOf(manifest).neutralRoot;
+  return root === undefined || underNeutralRootDir(directory, root) ? [] : [`the manifest declares the neutral root ${root} and the audited copy is not under it; take the capture there (tools/sample-neutral-root.mjs)`];
+}
 
 /** Text as the root patterns read it: slashes forward, percent-encoded and JSON-escaped slashes decoded. */
 const forwardSlashes = (text: string): string => text.replace(/%2f/gi, "/").replace(/%5c/gi, "\\").replace(/\\\//g, "/").replace(/\\/g, "/");
@@ -517,11 +542,12 @@ function withoutAllowed(text: string, rules: PathRules): string {
 /**
  * `text` with each path under the neutral root taken out (GitLab#3118, 167-S3-1): the exact root, or the root, a separator and plain segments. A
  * literal that climbs out (a `.` or `..` segment), carries an encoding (`%`), a variable, a tilde or a plus, or a segment that is not plain, is left
- * whole for the root check to read. A colon ends the match, so a PATH list or a `:line` riding on the end stays in the text and is read on its own.
+ * whole for the root check to read. A colon ends the match and may start the next one, so a PATH list or a `:line` riding on the end is read entry by entry.
  */
 function withoutNeutralPaths(text: string, neutralRoot: string): string {
   const bare = neutralRoot.replace(/\/+$/, "");
-  return text.replace(new RegExp(`(?<!${PATH_CHAR})${escapeRegExp(bare)}(${PATH_CHAR.replace(":", "")}*)`, "g"), (literal, rest: string) => (underNeutralRoot(rest) ? " " : literal));
+  const segment = PATH_CHAR.replace(":", "");
+  return text.replace(new RegExp(`(?<!${segment})${escapeRegExp(bare)}(${segment}*)`, "g"), (literal, rest: string) => (underNeutralRoot(rest) ? " " : literal));
 }
 const underNeutralRoot = (rest: string): boolean => rest === "" || rest === "/"
   || (rest.startsWith("/") && rest.slice(1).replace(/\/$/, "").split("/").every((segment) => /^@?[\w.-]+$/.test(segment) && !/^\.+$/.test(segment)));
@@ -545,8 +571,32 @@ export function neutralRootProblems(root: string): string[] {
 export function machinePaths(text: string, rules: PathRules): string[] {
   if (!/[/\\%]/.test(text)) return [];
   const read = forwardSlashes(withoutAllowed(text, rules));
-  if (!ANY_ROOT.some((pattern) => pattern.test(read))) return [];
-  return MACHINE_ROOTS.filter(({ pattern }) => pattern.test(read)).map(({ name }) => name);
+  const roots = ANY_ROOT.some((pattern) => pattern.test(read)) ? MACHINE_ROOTS.filter(({ pattern }) => pattern.test(read)).map(({ name }) => name) : [];
+  return rules.neutralRoot && rules.outsideRootRefused && filesystemPathsIn(read, rules.neutralRoot).length ? [...roots, OUTSIDE_NEUTRAL_ROOT] : roots;
+}
+
+/** The name layer 3 gives a hit. */
+export const OUTSIDE_NEUTRAL_ROOT = "filesystem path outside the neutral root";
+/**
+ * The top-level directories of a Unix, Linux or macOS filesystem, and of the CI hosts Harvey runs on: an absolute path whose first segment is one of
+ * them is a filesystem path. An app route and a URL path start with a segment of the app's own (`/api`, `/rest/v1`, `/_next`), so they are not.
+ */
+export const FILESYSTEM_TOP_LEVEL: ReadonlySet<string> = new Set([
+  "bin", "boot", "dev", "etc", "home", "lib", "lib32", "lib64", "libx32", "lost+found", "media", "mnt", "nix", "opt", "proc", "root", "run", "sbin", "snap",
+  "srv", "sys", "tmp", "usr", "var", "Applications", "Library", "Network", "System", "Users", "Volumes", "cores", "private",
+  "__w", "actions-runner", "builds", "github", "runner", "workspace",
+]);
+/**
+ * Layer 3: the absolute filesystem paths of a text, read as layer 1 reads it, after the allowed literals are taken out. A path starts a token: a slash
+ * with no word character, dot, slash, tilde, at sign, dollar, percent, hyphen or backslash before it, so a relative path (`app/tmp/x`) and a URL's
+ * path (`https://host/etc`, whose slashes follow a host or another slash) are not one, and a PATH list's entries after a colon are. Its first segment
+ * is a top-level directory (`FILESYSTEM_TOP_LEVEL`), so a route or a relative path holding a generic word (`/api/tmp`, `src/runner/x`) is not one
+ * either (GitLab#3130). A path that starts at the neutral root's own
+ * first segment and is still in the text is one the root does not hold (it climbs, or a segment is not plain), so it is a filesystem path too.
+ */
+export function filesystemPathsIn(read: string, neutralRoot: string): string[] {
+  const own = neutralRoot.split("/")[1];
+  return [...read.matchAll(/(?<![\w./~@$%\\-])\/([\w.@+-]+)(?:\/[\w.@+-]*)*/g)].filter(([, first]) => FILESYSTEM_TOP_LEVEL.has(first!) || first === own).map(([path]) => path);
 }
 
 /** Why a manifest's path rules are not sound: a wildcard, an entry that is not in the sample app's own source, a neutral root that is not a plain directory prefix. */
@@ -913,7 +963,9 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
   problems.push(...pathRuleProblems(manifest, evidence.appContains));
   // An available readiness block and an assessed bundle are published as the run sealed them (GitLab#3118): the check above refuses one that holds a
   // machine's path, so only a run made under the manifest's neutral root passes, and `pdfProblems` binds every value their sections print.
-  problems.push(...capturePublicProblems(capture, evidence.clientIdentities, pathRulesOf(manifest)));
+  const rules = pathRulesOf(manifest, capture);
+  if (capture.neutralRoot !== undefined && capture.neutralRoot !== rules.neutralRoot) problems.push(`capture: it was taken under the neutral root ${capture.neutralRoot}, and the manifest declares ${manifest.neutralRoot ?? "none"}; capture again under the declared root`);
+  problems.push(...capturePublicProblems(capture, evidence.clientIdentities, rules));
   const listed = capture.rows.length + unlistedCandidates(capture).length;
   if (capture.conservation) {
     // A ledger row names the run's own occurrences. A place of a kind the manifest withholds is listed once, under its module's coverage, and not again here.
@@ -942,7 +994,7 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
     for (const [reference] of ledgerRow ? [] : text.matchAll(ID_REFERENCE)) if (![...shownIds].some((id) => id === reference || id.startsWith(`${reference}-`))) problems.push(`${at}: the text refers to ${reference}, which the sample does not show`);
     for (const [pattern, what] of NOT_PUBLIC) if (pattern.test(text)) problems.push(`${at}: public text carries ${what}: ${excerpt(text)}`);
     if (BARE_REFERENCE.test(outsideCode(text))) problems.push(`${at}: public text carries an internal issue reference: ${excerpt(text)}`);
-    if (machinePaths(text, pathRulesOf(manifest)).length) problems.push(`${at}: public text carries a local filesystem path: ${excerpt(text)}`);
+    if (machinePaths(text, rules).length) problems.push(`${at}: public text carries a local filesystem path: ${excerpt(text)}`);
     problems.push(...credentialProblems(at, text, "public text"));
     for (const identity of evidence.clientIdentities) {
       if (identity.trim() && new RegExp(`(?<![\\w-])${identity.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`).test(text)) problems.push(`${at}: public text names the client engagement "${identity}"`);
@@ -968,7 +1020,7 @@ export function generation(manifest: SampleManifest, capture: SampleCapture, evi
  * would then refuse, is not left on disk to refuse every later run. `write` receives the file's text and is called at most once.
  */
 export function writeCapture(manifest: SampleManifest, capture: SampleCapture, evidence: SampleEvidence, write: (text: string) => void): { problems: string[]; verdict: string } | undefined {
-  const unpublishable = capturePublicProblems(capture, evidence.clientIdentities, pathRulesOf(manifest));
+  const unpublishable = capturePublicProblems(capture, evidence.clientIdentities, pathRulesOf(manifest, capture));
   if (unpublishable.length) return { problems: unpublishable, verdict: "REFUSED: the capture is public and carries text a public reader may not have; nothing was written." };
   const attempt = generation(manifest, capture, evidence);
   if ("problems" in attempt) return { problems: attempt.problems, verdict: "REFUSED: `generate` would refuse this capture, so it is not a capture the sample can be made from; nothing was written." };
