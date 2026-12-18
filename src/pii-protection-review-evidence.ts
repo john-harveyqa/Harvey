@@ -50,11 +50,16 @@ const ROW_SECURITY_OFF_SQL = "set local row_security = off";
 const IN_SCHEMAS = "n.nspname operator(pg_catalog.=) any (pg_catalog.string_to_array($1, ','))";
 const CLIENT_ROLES = "from pg_catalog.pg_roles r where r.rolname operator(pg_catalog.=) any (array['anon','authenticated']) and pg_catalog.has_schema_privilege(r.oid, n.oid, 'USAGE')";
 
-const VIEWS_SQL = `/* harvey-m10-views-v2 */
+// 164-R4-1: the functions a view's definition calls are named by oid from pg_depend (its rewrite rule), as a policy's are.
+const VIEWS_SQL = `/* harvey-m10-views-v3 */
 select n.nspname as schema, c.relname as name, c.relkind::pg_catalog.text as kind, pg_catalog.pg_get_userbyid(c.relowner) as owner,
  coalesce((select true from pg_catalog.unnest(c.reloptions) o where pg_catalog.lower(o) operator(pg_catalog.=) any (array['security_invoker=true','security_invoker=on','security_invoker=1','security_invoker=yes']) limit 1), false) as "securityInvoker",
  coalesce((select pg_catalog.jsonb_agg(r.rolname order by r.rolname) ${CLIENT_ROLES} and pg_catalog.has_table_privilege(r.oid, c.oid, 'SELECT')), '[]'::pg_catalog.jsonb) as readers,
- pg_catalog.left(coalesce(pg_catalog.pg_get_viewdef(c.oid), ''), 20001) as definition
+ pg_catalog.left(coalesce(pg_catalog.pg_get_viewdef(c.oid), ''), 20001) as definition,
+ coalesce((select pg_catalog.jsonb_agg(distinct f.oid::pg_catalog.text)
+  from pg_catalog.pg_rewrite w join pg_catalog.pg_depend d on d.classid operator(pg_catalog.=) 'pg_catalog.pg_rewrite'::pg_catalog.regclass and d.objid operator(pg_catalog.=) w.oid
+  join pg_catalog.pg_proc f on f.oid operator(pg_catalog.=) d.refobjid join pg_catalog.pg_namespace fn on fn.oid operator(pg_catalog.=) f.pronamespace
+  where w.ev_class operator(pg_catalog.=) c.oid and d.refclassid operator(pg_catalog.=) 'pg_catalog.pg_proc'::pg_catalog.regclass and fn.nspname operator(pg_catalog.<>) 'pg_catalog'), '[]'::pg_catalog.jsonb) as functions
 from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) c.relnamespace
 where c.relkind operator(pg_catalog.=) any (array['v','m']::pg_catalog."char"[]) and ${IN_SCHEMAS}
  and not exists (select 1 from pg_catalog.pg_depend e where e.classid operator(pg_catalog.=) 'pg_catalog.pg_class'::pg_catalog.regclass and e.objid operator(pg_catalog.=) c.oid and e.deptype operator(pg_catalog.=) 'e')
@@ -107,7 +112,8 @@ where p.prokind operator(pg_catalog.=) 'f' and ${IN_SCHEMAS}
 order by 2, 3, 4`;
 
 // The functions a policy's expressions call are named by oid from pg_depend, and their bodies read once each (CALLEES_SQL), so
-// a predicate written as `tenant_id = current_tenant_id()` is judged by what current_tenant_id reads (one level deep).
+// a predicate written as `tenant_id = current_tenant_id()` is judged by what that current_tenant_id reads (one level deep),
+// never by another function of the same name (164-R4-1).
 const POLICIES_SQL = `/* harvey-m10-policies-v3 */
 select n.nspname as schema, c.relname as "table", p.polname as name, p.polcmd::pg_catalog.text as command, p.polpermissive as permissive,
  coalesce((select pg_catalog.jsonb_agg(case when role_oid operator(pg_catalog.=) 0 then 'public' else pg_catalog.pg_get_userbyid(role_oid)::pg_catalog.text end)
@@ -127,6 +133,16 @@ select p.oid::pg_catalog.text as oid, n.nspname as schema, p.proname as name, pg
  pg_catalog.left(coalesce(p.prosrc, ''), 20001) as body, p.prosqlbody is not null as atomic
 from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) p.pronamespace
 where p.oid operator(pg_catalog.=) any (pg_catalog.string_to_array($1, ',')::pg_catalog.oid[])`;
+
+// 164-R4-1: a function body has no dependency record, so a schema-qualified call in it is resolved by the schema and name it
+// is written with (sent as a bind parameter, never spliced), and the argument count; each function is fetched once. The
+// pairs travel as text cast in SQL: a parameter typed jsonb would be JSON-encoded a second time by postgres.js.
+const QUALIFIED_CALLEES_SQL = `/* harvey-m10-qualified-callees-v1 */
+select p.oid::pg_catalog.text as oid, n.nspname as schema, p.proname as name, pg_catalog.pg_get_function_identity_arguments(p.oid) as arguments,
+ pg_catalog.left(coalesce(p.prosrc, ''), 20001) as body, p.prosqlbody is not null as atomic
+from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) p.pronamespace
+where n.nspname operator(pg_catalog.<>) 'pg_catalog' and exists (select 1 from pg_catalog.jsonb_array_elements($1::pg_catalog.text::pg_catalog.jsonb) as q
+ where (q.value operator(pg_catalog.->>) 0) operator(pg_catalog.=) n.nspname::pg_catalog.text and (q.value operator(pg_catalog.->>) 1) operator(pg_catalog.=) p.proname::pg_catalog.text)`;
 
 const STORAGE_PRESENCE_SQL = `/* harvey-m10-storage-presence-v1 */
 select pg_catalog.to_regnamespace('storage') is not null as "schemaPresent", pg_catalog.to_regclass('storage.buckets') is not null as "bucketsPresent"`;
@@ -292,13 +308,17 @@ function sqlTokens(masked: string): Token[] {
 }
 
 const STATEMENT_START = new Set([";", "declare", "begin", "then", "else", "loop"]);
-/** The tokens with, for each, the parenthesis around it, its argument position there, its statement and the next `then`/`;`. */
-interface Reading { tokens: Token[]; open: Int32Array; close: Int32Array; argument: Int32Array; statement: Int32Array; stop: Int32Array }
+/**
+ * The tokens with, for each, the parenthesis around it, its argument position there, its statement and the next `then`/`;`;
+ * for an opening parenthesis, how many arguments it holds (the argument count of the call it opens).
+ */
+interface Reading { tokens: Token[]; open: Int32Array; close: Int32Array; arity: Int32Array; argument: Int32Array; statement: Int32Array; stop: Int32Array }
 function readTokens(masked: string): Reading {
   const tokens = sqlTokens(masked);
   const n = tokens.length;
   const open = new Int32Array(n).fill(-1);
   const close = new Int32Array(n).fill(-1);
+  const arity = new Int32Array(n);
   const argument = new Int32Array(n);
   const statement = new Int32Array(n).fill(-1);
   const stop = new Int32Array(n + 1).fill(n);
@@ -311,12 +331,17 @@ function readTokens(masked: string): Reading {
     argument[i] = commas.length ? commas[commas.length - 1]! : 0;
     statement[i] = lastStatement;
     if (t === "(" && tokens[i]!.kind === "punct") { stack.push(i); commas.push(0); }
-    else if (t === ")" && tokens[i]!.kind === "punct" && stack.length) { close[stack.pop()!] = i; commas.pop(); }
+    else if (t === ")" && tokens[i]!.kind === "punct" && stack.length) {
+      const opened = stack.pop()!;
+      const separators = commas.pop()!;
+      close[opened] = i;
+      arity[opened] = i === opened + 1 ? 0 : separators + 1;
+    }
     else if (t === "," && commas.length) commas[commas.length - 1]! += 1;
     if (STATEMENT_START.has(t) && tokens[i]!.kind !== "literal") lastStatement = i;
   }
   for (let i = n - 1; i >= 0; i -= 1) stop[i] = tokens[i]!.text === ";" || tokens[i]!.text === "then" ? i : stop[i + 1]!;
-  return { tokens, open, close, argument, statement, stop };
+  return { tokens, open, close, arity, argument, statement, stop };
 }
 const at = (r: Reading, i: number): string => (i >= 0 && i < r.tokens.length ? r.tokens[i]!.text : "");
 const kindAt = (r: Reading, i: number): Token["kind"] | "" => (i >= 0 && i < r.tokens.length ? r.tokens[i]!.kind : "");
@@ -354,7 +379,7 @@ function identityEnd(r: Reading, i: number): number {
 const COMPARISON = new Set(["=", "in", "any"]);
 const deny = (r: Reading, op: number): boolean => at(r, r.stop[op]!) === "then" && at(r, r.stop[op]! + 1) === "raise";
 const notAround = (r: Reading, i: number): boolean => r.open[i]! > 0 && at(r, r.open[i]! - 1) === "not";
-interface Handed { name: string; schema?: string; position: number; call: { start: number; end: number } }
+interface Handed { name: string; schema?: string; arity: number; position: number; call: { start: number; end: number } }
 type Use = { compared: true } | { assigned: string } | { argument: Handed } | undefined;
 const NOT_A_CALL = new Set(["select", "in", "any", "exists", "and", "or", "not", "where", "when", "values", "array"]);
 /** How the operand at tokens [s, e) is used: compared, assigned to a variable, passed to a function, or none of these. */
@@ -383,7 +408,7 @@ function useOf(r: Reading, s: number, e: number): Use {
     const fn = paren - 1;
     if (paren > 0 && kindAt(r, fn) === "word" && !NOT_A_CALL.has(at(r, fn)) && r.close[paren]! > 0) {
       const schema = at(r, fn - 1) === "." ? at(r, fn - 2) : undefined;
-      return { argument: { name: at(r, fn), ...(schema ? { schema } : {}), position: r.argument[inner]!, call: { start: schema ? fn - 2 : fn, end: r.close[paren]! + 1 } } };
+      return { argument: { name: at(r, fn), ...(schema ? { schema } : {}), arity: r.arity[paren]!, position: r.argument[inner]!, call: { start: schema ? fn - 2 : fn, end: r.close[paren]! + 1 } } };
     }
   }
   let k = s - 1;
@@ -400,10 +425,13 @@ function useOf(r: Reading, s: number, e: number): Use {
   return undefined;
 }
 
-/** A function a text may call, with what the catalog returned for it; an unreadable one is cut or has a BEGIN ATOMIC body. */
 /** A function a text may call, by its oid, with what the catalog returned for it; an unreadable one is cut or has a SQL-standard body. */
 interface Callee { key: string; schema: string; name: string; arguments: string; body: string; readable: boolean }
-interface TextReading { identity: boolean; mentioned: boolean; calls: Set<string>; arguments: Handed[] }
+/** A call written in a text: its name, the schema it is qualified with (if any) and its argument count. */
+interface Call { name: string; schema?: string; arity: number }
+interface TextReading { identity: boolean; mentioned: boolean; calls: Call[]; arguments: Handed[] }
+/** Whether a call runs a built-in (so an operand passed to it is read as the whole call) rather than a function to follow. */
+type IsBuiltin = (name: string, schema: string | undefined, arity: number) => boolean;
 /** The parameter names of an identity-argument list (`p_user uuid, p_team uuid`), by position; an unnamed one is undefined. */
 function parameterNames(list: string): (string | undefined)[] {
   return list.split(",").map((part) => {
@@ -413,10 +441,10 @@ function parameterNames(list: string): (string | undefined)[] {
 }
 /**
  * One masked text read: whether it compares the caller's identity (or a variable or seed holding it), and what it calls. An
- * operand passed to a built-in (a function the audited catalog does not define here, unqualified or in pg_catalog: lower,
- * coalesce, ...) is read as the whole call (164-R3-1); one passed to a known function is handed to that function's parameter.
+ * operand passed to a built-in (lower, coalesce, ...: see CallerReader for how a call is resolved) is read as the whole call
+ * (164-R3-1); one passed to any other function is handed to that function's parameter.
  */
-function readMasked(masked: string, isCallee: (name: string) => boolean, seeds: ReadonlySet<string> = new Set()): TextReading {
+function readMasked(masked: string, isBuiltin: IsBuiltin, seeds: ReadonlySet<string> = new Set()): TextReading {
   const r = readTokens(masked);
   let identity = false;
   let mentioned = false;
@@ -425,8 +453,8 @@ function readMasked(masked: string, isCallee: (name: string) => boolean, seeds: 
   const settle = (s: number, e: number): Use => {
     let use = useOf(r, s, e);
     for (let lifts = 0; lifts < STEP_BOUND && use && "argument" in use; lifts += 1) {
-      const { name, schema, call } = use.argument;
-      if (isCallee(name) || (schema !== undefined && schema !== "pg_catalog")) break;
+      const { name, schema, arity, call } = use.argument;
+      if (!isBuiltin(name, schema, arity)) break;
       use = useOf(r, call.start, call.end);
     }
     return use;
@@ -440,10 +468,14 @@ function readMasked(masked: string, isCallee: (name: string) => boolean, seeds: 
     else if (use && "assigned" in use) variables.add(use.assigned);
     else if (use && "argument" in use) handed.push(use.argument);
   }
-  const calls = new Set<string>();
+  const calls = new Map<string, Call>();
   for (let i = 0; i < r.tokens.length; i += 1) {
     const token = r.tokens[i]!;
-    if (token.kind === "word" && at(r, i + 1) === "(") calls.add(token.text);
+    if (token.kind === "word" && at(r, i + 1) === "(") {
+      const schema = at(r, i - 1) === "." && kindAt(r, i - 2) === "word" ? at(r, i - 2) : undefined;
+      const call: Call = { name: token.text, ...(schema ? { schema } : {}), arity: r.arity[i + 1]! };
+      calls.set(`${schema ?? ""}.${call.name}/${call.arity}`, call);
+    }
     if (token.kind !== "word" || !variables.has(token.text) || at(r, i - 1) === "." || at(r, i - 1) === "into") continue;
     if (at(r, i + 1) === ":=" || at(r, i + 1) === "default" || (r.statement[i]! + 1 === i && kindAt(r, i + 1) === "word")) continue;
     if (seeds.size === 0) mentioned = true;
@@ -451,7 +483,7 @@ function readMasked(masked: string, isCallee: (name: string) => boolean, seeds: 
     if (use && "compared" in use) identity = true;
     else if (use && "argument" in use) handed.push(use.argument);
   }
-  return { identity, mentioned: mentioned || identity, calls, arguments: handed };
+  return { identity, mentioned: mentioned || identity, calls: [...calls.values()], arguments: handed };
 }
 const ruleKinds = (masked: string): CallerDependence[] => DEPENDENCE_RULES.filter(([, rule]) => rule.test(masked)).map(([kind]) => kind);
 
@@ -462,27 +494,69 @@ const ruleKinds = (masked: string): CallerDependence[] => DEPENDENCE_RULES.filte
 const WORK_BUDGET = 50_000_000;
 /** What one function's own body says, read once per run. */
 interface CalleeVerdict { readable: boolean; identity: boolean; mentioned: boolean; kinds: CallerDependence[] }
+/** What a call written in a text runs: a built-in, a function the run read (by oid), none the catalog holds, or not known. */
+type Target = Callee | "builtin" | "outside" | "unresolved";
+const arityOf = (callee: Callee): number => (callee.arguments.trim() === "" ? 0 : callee.arguments.split(",").length);
+/** The one function among `named` the call runs: the only one, or the only one taking that many arguments (an overload). */
+const pick = (named: readonly Callee[], arity: number): Target => {
+  if (named.length === 1) return named[0]!;
+  const fit = named.filter((callee) => arityOf(callee) === arity);
+  return fit.length === 1 ? fit[0]! : "unresolved";
+};
 /**
- * Reads the caller context of client texts against the functions they may call (one level). Each function's body is masked
- * and read once per run, by oid (overloads are distinct), and its verdict is combined into every text that calls it, so a
- * caller never re-reads a called body. `unread` is set when a text is longer than TEXT_LIMIT, calls a function whose body was
- * not read, or arrives after the run's work budget is spent.
+ * Reads the caller context of client texts against the functions they call (one level). A call is resolved to one function
+ * by its catalog id, never matched by its bare name across the run (164-R4-1): a policy or view follows only the functions
+ * pg_depend records for it, matched by name, schema and argument count among those alone; a function body, which has no
+ * such record, follows a schema-qualified call to the function of that schema, name and argument count, and an unqualified
+ * call to a name an audited function has is not resolved, as the function's search path decides which one runs. A call the catalog
+ * does not resolve to one function leaves the text not fully read. Each function's body is masked and read once per run, by
+ * oid, and its verdict is combined into every text that calls it, so a caller never re-reads a called body. `unread` is
+ * also set when a text is longer than TEXT_LIMIT, calls a function whose body was not read, or arrives after the run's work
+ * budget is spent.
  */
 class CallerReader {
-  private readonly byName = new Map<string, Callee[]>();
+  /** The functions the run read from the audited schemas, by lowercased name (an unqualified call in a body is checked here). */
+  private readonly audited = new Map<string, Callee[]>();
+  /** Functions by lowercased `schema.name` (what a body's schema-qualified call resolves to): the audited ones and those fetched for such calls. */
+  private readonly qualified = new Map<string, Callee[]>();
+  private readonly qualifiedKeys = new Set<string>();
   private readonly keys = new Map<string, Callee>();
   private readonly verdicts = new Map<string, CalleeVerdict>();
   private readonly parameter = new Map<string, boolean>();
   private work = 0;
-  constructor(callees: readonly Callee[], private readonly budget: number) { this.add(callees); }
-  /** Functions the run learns about later (a policy's called functions, read by oid), each kept once. */
-  add(callees: readonly Callee[]): void {
-    for (const callee of callees) {
-      if (this.keys.has(callee.key)) continue;
-      this.keys.set(callee.key, callee);
+  constructor(audited: readonly Callee[], private readonly budget: number) {
+    this.addQualified(audited);
+    for (const callee of audited) {
       const name = callee.name.toLowerCase();
-      this.byName.set(name, [...(this.byName.get(name) ?? []), callee]);
+      this.audited.set(name, [...(this.audited.get(name) ?? []), callee]);
     }
+  }
+  /** Functions fetched by the schema and name a body's qualified call is written with, each kept once. */
+  addQualified(callees: readonly Callee[]): void {
+    this.add(callees);
+    for (const callee of callees) {
+      if (this.qualifiedKeys.has(callee.key)) continue;
+      this.qualifiedKeys.add(callee.key);
+      const name = `${callee.schema.toLowerCase()}.${callee.name.toLowerCase()}`;
+      this.qualified.set(name, [...(this.qualified.get(name) ?? []), callee]);
+    }
+  }
+  /** The schema and name of every schema-qualified call outside pg_catalog in these function bodies (charged to the budget). */
+  qualifiedCalls(bodies: readonly string[]): [string, string][] {
+    const pairs = new Map<string, [string, string]>();
+    for (const body of bodies) {
+      if (!this.charge(body.length)) break;
+      const r = readTokens(maskSqlLiterals(body));
+      for (let i = 2; i < r.tokens.length; i += 1) {
+        if (kindAt(r, i) !== "word" || at(r, i + 1) !== "(" || at(r, i - 1) !== "." || kindAt(r, i - 2) !== "word" || at(r, i - 2) === "pg_catalog") continue;
+        pairs.set(`${at(r, i - 2)}.${at(r, i)}`, [at(r, i - 2), at(r, i)]);
+      }
+    }
+    return [...pairs.values()];
+  }
+  /** Functions the run learns about later (the functions a policy or view calls, read by oid), each kept once. */
+  add(callees: readonly Callee[]): void {
+    for (const callee of callees) if (!this.keys.has(callee.key)) this.keys.set(callee.key, callee);
   }
   has(key: string): boolean { return this.keys.has(key); }
   /** The schema-qualified name of a function the reader holds, by oid. */
@@ -490,7 +564,32 @@ class CallerReader {
   /** The budget, when it is spent (for the check's text); undefined before. */
   get spentBudget(): number | undefined { return this.work > this.budget ? this.budget : undefined; }
   private charge(units: number): boolean { this.work += units; return this.work <= this.budget; }
-  private readonly isCallee = (name: string): boolean => this.byName.has(name);
+  /**
+   * A call in a function body: a qualified one is the function of that schema, name and argument count; an unqualified one
+   * to a name an audited function has is not resolved (the body's search path decides); any other unqualified call is a built-in.
+   */
+  private readonly inBody = (name: string, schema: string | undefined, arity: number): Target => {
+    if (schema === "pg_catalog") return "builtin";
+    if (schema === undefined) return this.audited.has(name) ? "unresolved" : "builtin";
+    const named = this.qualified.get(`${schema}.${name}`) ?? [];
+    return named.length === 0 ? "outside" : pick(named, arity);
+  };
+  private readonly builtinInBody: IsBuiltin = (name, schema, arity) => this.inBody(name, schema, arity) === "builtin";
+  /** A call in a policy or view: only the functions pg_depend records for it (`oids`); any other qualified call is not resolved. */
+  private recorded(oids: readonly string[]): (name: string, schema: string | undefined, arity: number) => Target {
+    const held = new Map<string, Callee[]>();
+    // pg_depend names a function once per expression that calls it (USING and WITH CHECK), so the same oid can repeat.
+    for (const oid of new Set(oids)) {
+      const callee = this.keys.get(oid);
+      if (callee) held.set(callee.name.toLowerCase(), [...(held.get(callee.name.toLowerCase()) ?? []), callee]);
+    }
+    return (name, schema, arity) => {
+      if (schema === "pg_catalog") return "builtin";
+      const named = (held.get(name) ?? []).filter((callee) => schema === undefined || callee.schema.toLowerCase() === schema);
+      if (named.length === 0) return schema === undefined ? "builtin" : "unresolved";
+      return pick(named, arity);
+    };
+  }
   private verdict(callee: Callee): CalleeVerdict | undefined {
     let verdict = this.verdicts.get(callee.key);
     if (!verdict) {
@@ -498,7 +597,7 @@ class CallerReader {
       else {
         if (!this.charge(callee.body.length)) return undefined;
         const masked = maskSqlLiterals(callee.body);
-        const own = readMasked(masked, this.isCallee);
+        const own = readMasked(masked, this.builtinInBody);
         verdict = { readable: true, identity: own.identity, mentioned: own.mentioned, kinds: ruleKinds(masked) };
       }
       this.verdicts.set(callee.key, verdict);
@@ -512,44 +611,49 @@ class CallerReader {
     if (result === undefined) {
       if (!this.charge(callee.body.length)) return undefined;
       const name = parameterNames(callee.arguments)[position];
-      result = readMasked(maskSqlLiterals(callee.body), this.isCallee, new Set([`$${position + 1}`, ...(name ? [name] : [])])).identity;
+      result = readMasked(maskSqlLiterals(callee.body), this.builtinInBody, new Set([`$${position + 1}`, ...(name ? [name] : [])])).identity;
       this.parameter.set(key, result);
     }
     return result;
   }
-  read(texts: readonly (string | null | undefined)[]): { deps: CallerDependence[]; unread: boolean } {
+  /** Reads `texts`: a policy's or view's with the oids pg_depend records for it (`calls`), a function body's without. */
+  read(texts: readonly (string | null | undefined)[], calls?: readonly string[]): { deps: CallerDependence[]; unread: boolean } {
     const present = texts.filter((t): t is string => typeof t === "string");
     const none = { deps: [] as CallerDependence[], unread: true };
-    if (!this.charge(present.reduce((n, t) => n + t.length, 0))) return none;
-    let unread = present.some(isCut);
+    if (!this.charge(present.reduce((n, t) => n + t.length, 0) + (calls?.length ?? 0))) return none;
+    const resolve = calls ? this.recorded(calls) : this.inBody;
+    const isBuiltin: IsBuiltin = (name, schema, arity) => resolve(name, schema, arity) === "builtin";
+    let unread = present.some(isCut) || (calls?.some((oid) => !this.keys.has(oid)) ?? false);
     let identity = false;
     let mentioned = false;
     const kinds = new Set<CallerDependence>();
     for (const text of present) {
       const masked = maskSqlLiterals(text);
-      const reading = readMasked(masked, this.isCallee);
+      const reading = readMasked(masked, isBuiltin);
       for (const kind of ruleKinds(masked)) kinds.add(kind);
       identity ||= reading.identity;
       mentioned ||= reading.mentioned;
       for (const handed of reading.arguments) {
-        for (const callee of (this.byName.get(handed.name) ?? []).filter((c) => !handed.schema || c.schema.toLowerCase() === handed.schema)) {
-          if (!this.charge(1)) return none;
-          if (!callee.readable) { unread = true; continue; }
-          const compares = this.comparesParameter(callee, handed.position);
-          if (compares === undefined) return none;
-          identity ||= compares;
-        }
+        if (!this.charge(1)) return none;
+        const callee = resolve(handed.name, handed.schema, handed.arity);
+        if (callee === "unresolved") { unread = true; continue; }
+        if (typeof callee === "string") continue;
+        if (!callee.readable) { unread = true; continue; }
+        const compares = this.comparesParameter(callee, handed.position);
+        if (compares === undefined) return none;
+        identity ||= compares;
       }
-      for (const name of reading.calls) {
-        for (const callee of this.byName.get(name) ?? []) {
-          if (!this.charge(1)) return none;
-          const verdict = this.verdict(callee);
-          if (!verdict) return none;
-          if (!verdict.readable) { unread = true; continue; }
-          identity ||= verdict.identity;
-          mentioned ||= verdict.mentioned;
-          for (const kind of verdict.kinds) kinds.add(kind);
-        }
+      for (const call of reading.calls) {
+        if (!this.charge(1)) return none;
+        const callee = resolve(call.name, call.schema, call.arity);
+        if (callee === "unresolved") { unread = true; continue; }
+        if (typeof callee === "string") continue;
+        const verdict = this.verdict(callee);
+        if (!verdict) return none;
+        if (!verdict.readable) { unread = true; continue; }
+        identity ||= verdict.identity;
+        mentioned ||= verdict.mentioned;
+        for (const kind of verdict.kinds) kinds.add(kind);
       }
     }
     const deps: CallerDependence[] = identity ? ["identity"] : mentioned ? ["identity-unbound"] : [];
@@ -557,13 +661,13 @@ class CallerReader {
     return { deps, unread };
   }
 }
-/** A reader over these callees for one run, with the run's work budget (the checks share one; the shape tests read with none). */
+/** A reader over the functions read from the audited schemas for one run, with the run's work budget (the checks share one; the shape tests read with none). */
 export function callerReader(callees: readonly Callee[] = [], budget: number = WORK_BUDGET): CallerReader {
   return new CallerReader(callees, budget);
 }
 const bindsCaller = (deps: readonly CallerDependence[]): boolean => deps.includes("identity");
-const HEURISTIC_LIMIT = "The caller check is read from the text: the signed-in user's id or e-mail (or an app_metadata claim) compared with =, IN, ANY, IS NOT DISTINCT FROM or a deny-form <>, directly, through a built-in call around it, through a variable, or inside a function the text calls or passes it to (one level), counts; the database role, the role claim, a user_metadata claim and a mention that compares nothing do not; whether the comparison isolates every row is not judged.";
-const NOT_READ = (n: number, spent?: number): string => n ? ` ${n} object(s) were not fully read (a text over ${TEXT_LIMIT} characters, or a function with a SQL-standard body (BEGIN ATOMIC or RETURN), whose text the catalog read does not return, or one calling such a function${spent !== undefined ? `, or an object reached after the run's work budget of ${spent} characters for the caller rules was spent` : ""}); they are counted here, neither cleared nor reported, and the check is not complete.` : "";
+const HEURISTIC_LIMIT = "The caller check is read from the text: the signed-in user's id or e-mail (or an app_metadata claim) compared with =, IN, ANY, IS NOT DISTINCT FROM or a deny-form <>, directly, through a built-in call around it, through a variable, or inside a function the text calls or passes it to (one level: for a policy or view, the function the catalog's dependency record names; for a function body, a schema-qualified call, resolved by its schema, name and argument count), counts; the database role, the role claim, a user_metadata claim and a mention that compares nothing do not; whether the comparison isolates every row is not judged.";
+const NOT_READ = (n: number, spent?: number): string => n ? ` ${n} object(s) were not fully read (a text over ${TEXT_LIMIT} characters, or a function with a SQL-standard body (BEGIN ATOMIC or RETURN), whose text the catalog read does not return, or one calling such a function, or one making a call the catalog does not resolve to one function (in a function body, an unqualified call to a name a function in the audited schemas has, which the function's search path resolves)${spent !== undefined ? `, or an object reached after the run's work budget of ${spent} characters for the caller rules was spent` : ""}); they are counted here, neither cleared nor reported, and the check is not complete.` : "";
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const json = (value: unknown): unknown => (typeof value === "string" ? JSON.parse(value) : value);
@@ -637,26 +741,36 @@ async function readFunctions(run: EvidenceTransaction, schemas: string[]): Promi
   }));
 }
 const asCallee = (f: { oid: string; schema: string; name: string; arguments: string; body: string; atomic: boolean }): Callee => ({ key: f.oid, schema: f.schema, name: f.name, arguments: f.arguments, body: f.body, readable: !f.atomic && !isCut(f.body) });
-/** The functions these policies call that the reader does not hold yet, read once each by oid and added to it. */
-async function addCallees(run: EvidenceTransaction, reader: CallerReader, policies: readonly PolicyRow[]): Promise<void> {
-  const missing = [...new Set(policies.flatMap((p) => p.functions))].filter((oid) => !reader.has(oid));
+/** The functions these policies or views call that the reader does not hold yet, read once each by oid and added to it. */
+async function addCallees(run: EvidenceTransaction, reader: CallerReader, callers: readonly { functions: string[] }[]): Promise<void> {
+  const missing = [...new Set(callers.flatMap((p) => p.functions))].filter((oid) => !reader.has(oid));
   if (missing.length === 0) return;
   reader.add((await run((query) => query(CALLEES_SQL, [missing.join(",")]))).map((row) => asCallee({
     oid: text(row, "oid"), schema: text(row, "schema"), name: text(row, "name"), arguments: text(row, "arguments"), body: text(row, "body"), atomic: flag(row, "atomic"),
   })));
 }
 
+/** The functions the definer bodies call by schema-qualified name, fetched once each so each such call resolves to an oid. */
+async function addQualifiedCallees(run: EvidenceTransaction, reader: CallerReader, functions: readonly FunctionRow[]): Promise<void> {
+  const pairs = reader.qualifiedCalls(functions.filter((f) => f.definer && !f.atomic && !isCut(f.body)).map((f) => f.body));
+  if (pairs.length === 0) return;
+  reader.addQualified((await run((query) => query(QUALIFIED_CALLEES_SQL, [JSON.stringify(pairs)]))).map((row) => asCallee({
+    oid: text(row, "oid"), schema: text(row, "schema"), name: text(row, "name"), arguments: text(row, "arguments"), body: text(row, "body"), atomic: flag(row, "atomic"),
+  })));
+}
+
 async function viewsCheck(run: EvidenceTransaction, schemas: string[], classified: Classified, exposure: Exposure, reader: CallerReader): Promise<CheckOutcome> {
-  let views: { schema: string; name: string; kind: string; owner: string; invoker: boolean; readers: string[]; definition: string }[];
+  let views: { schema: string; name: string; kind: string; owner: string; invoker: boolean; readers: string[]; definition: string; functions: string[] }[];
   let reads: { root: string; schema: string; relation: string; attribute: string; kind: string; depth: number }[];
   try {
     views = (await run((query) => query(VIEWS_SQL, [schemas.join(",")]))).map((row) => ({
       schema: text(row, "schema"), name: text(row, "name"), kind: text(row, "kind"), owner: text(row, "owner"), invoker: flag(row, "securityInvoker"),
-      readers: stringList(row.readers), definition: text(row, "definition"),
+      readers: stringList(row.readers), definition: text(row, "definition"), functions: stringList(row.functions),
     }));
     reads = (await run((query) => query(VIEW_READS_SQL, [schemas.join(",")]))).map((row) => ({
       root: tableKey(text(row, "rootSchema"), text(row, "rootName")), schema: text(row, "schema"), relation: text(row, "relation"), attribute: text(row, "attribute"), kind: text(row, "kind"), depth: count(row, "depth"),
     }));
+    await addCallees(run, reader, views);
   } catch { return notRun("views", FAILED_READ, RERUN); }
   if (views.length === 0) return { check: { id: "views", state: "not-applicable", source: "catalog", examined: 0, flagged: 0, text: `Views: not applicable — pg_class holds no view or materialized view in the authorized schemas (${schemas.join(", ")}).` }, findings: [] };
   const findings: Finding[] = [];
@@ -674,7 +788,7 @@ async function viewsCheck(run: EvidenceTransaction, schemas: string[], classifie
     const deepest = Math.max(1, ...mine.filter((r) => exposed.some((c) => c.schema === r.schema && c.table === r.relation)).map((r) => r.depth));
     const ownerRights = view.kind === "m" || !view.invoker;
     if (!ownerRights || view.readers.length === 0 || !exposure.schemas.has(view.schema) || (exposed.length === 0 && !truncated)) continue;
-    const { deps, unread: notRead } = reader.read([view.definition]);
+    const { deps, unread: notRead } = reader.read([view.definition], view.functions);
     if (notRead) { unread += 1; continue; }
     if (bindsCaller(deps)) continue;
     const mode = view.kind === "m" ? "a materialized view (its stored rows are read with grants only; row security does not apply)" : "a view without security_invoker (it reads its tables with its owner's rights, so the caller's row policies do not apply)";
@@ -734,8 +848,8 @@ async function readPolicies(run: EvidenceTransaction, schemas: string[]): Promis
     return { schema: text(row, "schema"), table: text(row, "table"), name: text(row, "name"), command: text(row, "command"), permissive: flag(row, "permissive"), roles: stringList(row.roles), using: row.using as string | null, check: row.check as string | null, functions };
   });
 }
-/** A policy's predicates read against the functions they call (pg_depend), one level deep. */
-const policyReading = (reader: CallerReader, p: PolicyRow): { deps: CallerDependence[]; unread: boolean } => reader.read([p.using, p.check]);
+/** A policy's predicates read against the functions pg_depend records for it, one level deep. */
+const policyReading = (reader: CallerReader, p: PolicyRow): { deps: CallerDependence[]; unread: boolean } => reader.read([p.using, p.check], p.functions);
 const COMMAND_NAMES: Record<string, string> = { r: "SELECT", a: "INSERT", w: "UPDATE", d: "DELETE", "*": "ALL" };
 const readsRows = (p: PolicyRow): boolean => p.command === "r" || p.command === "*";
 const ROLE_ONLY = new Set<CallerDependence>(["role", "identity-unbound"]);
@@ -960,6 +1074,9 @@ export async function loadProtectionEvidence(transaction: EvidenceTransaction, o
   try { functions = await readFunctions(run, schemas); } catch { functions = undefined; }
   // One reader for every check in the run: each function a text calls is read once, by oid, and its verdict reused.
   const reader = callerReader((functions ?? []).map(asCallee), options.workBudget ?? WORK_BUDGET);
+  if (functions) {
+    try { await addQualifiedCallees(run, reader, functions); } catch { functions = undefined; }
+  }
   const outcomes = [
     await viewsCheck(run, schemas, classified, exposure, reader),
     functionsCheck(functions, schemas, classified, exposure, reader),

@@ -126,25 +126,65 @@ describe("M10 protection checks on a real engine (GitLab #3099)", () => {
 
   it("flags every planted positive and clears every planted negative, with an examined count per check", async () => {
     const result = await evidence({ statementPath: statementFile(STATEMENT) });
-    expect(flaggedNames(result.findings, "M10-PROT-VIEW-")).toEqual(["app.p_outer_three", "app.p_outer_two", "app.p_patient_directory", "app.p_patient_snapshot", "app.p_view_jwt_user_metadata"]);
-    expect(flaggedNames(result.findings, "M10-PROT-RPC-")).toEqual(["app.p_dump_commented()", "app.p_dump_current_user()", "app.p_dump_signed_in()", "app.p_dump_user_metadata()", "app.p_lookup_patient(p_email text)", "app.p_run_report(q text)"]);
+    expect(flaggedNames(result.findings, "M10-PROT-VIEW-")).toEqual(["app.p_outer_three", "app.p_outer_two", "app.p_patient_directory", "app.p_patient_snapshot", "app.p_view_jwt_user_metadata", "app.p_view_private_staff"]);
+    expect(flaggedNames(result.findings, "M10-PROT-RPC-")).toEqual(["app.p_dump_commented()", "app.p_dump_current_user()", "app.p_dump_signed_in()", "app.p_dump_user_metadata()", "app.p_dump_who()", "app.p_lookup_patient(p_email text)", "app.p_run_report(q text)"]);
     expect(flaggedNames(result.findings, "M10-PROT-POLICY-")).toEqual([
-      "app.patients (policy p_patients_claims_role)", "app.patients (policy p_patients_db_role)", "app.patients (policy p_patients_header)",
-      "app.patients (policy p_patients_role)", "app.patients (policy p_patients_setting)", "app.patients (policy p_patients_setting_and_role)",
+      "app.patients (policy p_patients_claims_role)", "app.patients (policy p_patients_db_role)", "app.patients (policy p_patients_gate_role)", "app.patients (policy p_patients_header)",
+      "app.patients (policy p_patients_private_staff)", "app.patients (policy p_patients_role)", "app.patients (policy p_patients_setting)", "app.patients (policy p_patients_setting_and_role)",
     ]);
     expect(flaggedNames(result.findings, "M10-PROT-STORAGE-")).toEqual(["storage.buckets `p-avatars`", "storage.objects (policy p_exports_read_anon)"]);
     expect(result.findings.filter((f) => /M10-PROT-(BACKUP|KEYS)-/.test(f.id))).toEqual([]);
     expect(result.checks.map((c) => [c.id, c.state, c.examined, c.flagged])).toEqual([
-      ["views", "examined", 12, 5], ["functions", "examined", 21, 6], ["policies", "examined", 19, 6], ["storage", "examined", 7, 2],
+      ["views", "examined", 13, 6], ["functions", "examined", 28, 7], ["policies", "examined", 25, 8], ["storage", "examined", 7, 2],
       ["backups", "examined", 1, 0], ["keyManagement", "examined", 1, 0],
     ]);
     for (const finding of result.findings) expect(finding).toMatchObject({ precisionTier: "review", category: "Data protection", taxonomy: "M10 — PII/PHI/PCI protection" });
-    const counts = { VIEW: 5, RPC: 6, POLICY: 6, STORAGE: 2 };
+    const counts = { VIEW: 6, RPC: 7, POLICY: 8, STORAGE: 2 };
     expect(result.findings.map((f) => f.id)).toEqual(Object.entries(counts).flatMap(([check, n]) => Array.from({ length: n }, (_, i) => `M10-PROT-${check}-${String(i + 1).padStart(2, "0")}`)));
     expect(result.findings.find((f) => f.location === "app.p_patient_directory")).toMatchObject({ severity: "High" });
     expect(result.findings.find((f) => f.location === "app.p_patient_directory")!.evidence).toContain("app.patients.ssn (SENSITIVE_PII/US_SSN)");
     // The heuristic's limits travel with every caller-check finding.
     for (const prefix of ["M10-PROT-VIEW-", "M10-PROT-RPC-"]) for (const f of result.findings.filter((x) => x.id.startsWith(prefix))) expect(f.evidence).toContain("whether the comparison isolates every row is not judged");
+  });
+
+  // 164-R4-1: a call is judged by the function the catalog records for it. Each object below calls a helper that has a
+  // same-named function elsewhere in the catalog; matched by bare name, the other function's caller kinds were lent to it.
+  it.each([
+    ["a tenant helper outside the audited schemas, beside an audited same-named function reading a request header", "app.patients (policy n_patients_private_tenant)", undefined],
+    ["the audited tenant helper, now overloaded by that header-reading function", "app.patients (policy n_patients_tenant)", undefined],
+    ["the same helper called in USING and WITH CHECK (pg_depend names it twice)", "app.patients (policy n_patients_tenant_write)", undefined],
+    ["a constant lookup, beside an audited same-named function checking the role (no caller context, so no row)", "app.patients (policy n_patients_default_org)", undefined],
+    ["a role-only helper, beside an audited same-named function comparing the user (a policy)", "app.patients (policy p_patients_private_staff)", "Row policy on a classified table checks only the caller's role"],
+    ["a role-only helper, beside an audited same-named function comparing the user (a view)", "app.p_view_private_staff", "Owner-rights view exposes classified columns"],
+    ["the zero-argument overload, which checks only the role, in a policy", "app.patients (policy p_patients_gate_role)", "Row policy on a classified table checks only the caller's role"],
+    ["the one-argument overload, which compares the user, in a policy", "app.patients (policy n_patients_gate_owner)", undefined],
+    ["the zero-argument overload, which checks only the role, called qualified in a definer body", "app.p_dump_who()", "SECURITY DEFINER function reaches classified data with no caller check"],
+    ["a helper outside the audited schemas, called by its qualified name from a definer body", "app.n_dump_private_tenant()", undefined],
+  ])("judges %s by the function the catalog records for the call", async (_label, location, title) => {
+    const result = await evidence();
+    const row = result.findings.find((f) => f.location === location);
+    if (title === undefined) expect(row?.title).toBeUndefined();
+    else expect(row?.title ?? "(no row: cleared)").toMatch(new RegExp(`^${title}`));
+    expect(result.checks.map((c) => c.state).slice(0, 4)).toEqual(["examined", "examined", "examined", "examined"]);
+  });
+  it("names the function a flagged policy calls, by its schema", async () => {
+    const row = (await evidence()).findings.find((f) => f.location === "app.patients (policy p_patients_private_staff)")!;
+    expect(row.evidence).toContain("the predicate calls private.staff, read one level deep");
+  });
+
+  // 164-R4-1: a function body has no dependency record, and an unqualified call runs whichever function its search path finds
+  // first, so a call to a name an audited function has is not resolved: the body is counted as not fully read.
+  it("counts a definer body whose unqualified call names an audited function as not fully read", async () => {
+    const unqualified = new PGlite();
+    try {
+      await unqualified.exec(`${FIXTURE_SQL}\ncreate function app.p_dump_unqualified() returns setof app.patients language plpgsql stable security definer set search_path = app, pg_catalog as $f$ begin return query select * from app.patients where who(); end $f$;`);
+      const result = await gatherProtectionEvidence(asDriver(unqualified), { schemas: SCHEMAS, exposedSchemas: EXPOSED, classified: await classifiedIn(unqualified) });
+      const functions = result.checks.find((c) => c.id === "functions")!;
+      expect(functions).toMatchObject({ state: "partial", examined: 29, flagged: 7 });
+      expect(functions.text).toContain("1 object(s) were not fully read");
+      expect(functions.text).toContain("an unqualified call to a name a function in the audited schemas has");
+      expect(result.findings.some((f) => f.location === "app.p_dump_unqualified()")).toBe(false);
+    } finally { await unqualified.close(); }
   });
 
   // 164-R1-1: neither a trigger function nor a definer helper outside the API schemas is callable as an RPC.
@@ -232,7 +272,7 @@ describe("M10 protection checks on a real engine (GitLab #3099)", () => {
       for (const run of [await evidence({ classified: [...classified].reverse() }), await evidence({ schemas: ["other", ...SCHEMAS] }), await evidence({ schemas: [...SCHEMAS, "other"], classified: [...classified].reverse() })]) {
         expect(run.findings.map((f) => [f.id, f.location])).toEqual(baseline.findings.map((f) => [f.id, f.location]));
       }
-      expect((await evidence({ schemas: ["other", ...SCHEMAS] })).checks.find((c) => c.id === "views")!.examined).toBe(13);
+      expect((await evidence({ schemas: ["other", ...SCHEMAS] })).checks.find((c) => c.id === "views")!.examined).toBe(14);
     } finally { await db.exec("drop schema other cascade;"); }
   });
 
@@ -324,7 +364,7 @@ describe("M10 protection checks on a real engine (GitLab #3099)", () => {
     expect(row.notes!.join(" ")).toContain("every protection check were assessed");
     expect(row.notes!.join(" ")).not.toContain("protection remains partial");
     expect(validateFindings(document).ok).toBe(true);
-    for (const text of ["M10-PROT-VIEW-01", "app.p_patient_directory", "M10-PROT-RPC-02", "p_patients_header", "p-avatars", "Made-up Operator, Platform lead", "views examined 12 (5 flagged)"]) expect(html).toContain(text);
+    for (const text of ["M10-PROT-VIEW-01", "app.p_patient_directory", "M10-PROT-RPC-02", "p_patients_header", "p-avatars", "Made-up Operator, Platform lead", "views examined 13 (6 flagged)"]) expect(html).toContain(text);
     // The CLI wrote the checks into the scope verdict the runner reads (tools/pii-classify.mjs protectionReview).
     expect((verdict as { checks?: { state: string }[] }).checks?.map((c) => c.state)).toEqual(["examined", "examined", "examined", "examined", "examined", "examined"]);
   });
@@ -398,7 +438,7 @@ describe("M10 protection checks on a real engine (GitLab #3099)", () => {
       await atomic.exec(`${FIXTURE_SQL}\ncreate function app.p_atomic_reader() returns setof app.patients language sql stable security definer begin atomic select * from app.patients; end;`);
       const result = await gatherProtectionEvidence(asDriver(atomic), { schemas: SCHEMAS, exposedSchemas: EXPOSED, classified, statementPath: statementFile(STATEMENT) });
       const functions = result.checks.find((c) => c.id === "functions")!;
-      expect(functions).toMatchObject({ state: "partial", examined: 22, flagged: 6 });
+      expect(functions).toMatchObject({ state: "partial", examined: 29, flagged: 7 });
       expect(functions.text).toContain("1 object(s) were not fully read");
       expect(functions.text).toContain("BEGIN ATOMIC or RETURN");
       expect(result.findings.some((f) => f.location.includes("p_atomic_reader"))).toBe(false);
@@ -412,7 +452,7 @@ describe("M10 protection checks on a real engine (GitLab #3099)", () => {
       await long.exec(`${FIXTURE_SQL}\ncreate policy p_long_text on app.patients for select to anon using (email <> '${"x".repeat(20_500)}');`);
       const result = await gatherProtectionEvidence(asDriver(long), { schemas: SCHEMAS, exposedSchemas: EXPOSED, classified, statementPath: statementFile(STATEMENT) });
       const policies = result.checks.find((c) => c.id === "policies")!;
-      expect(policies).toMatchObject({ state: "partial", examined: 20, flagged: 6 });
+      expect(policies).toMatchObject({ state: "partial", examined: 26, flagged: 8 });
       expect(policies.text).toContain("1 not fully read");
       expect(policies.text).toContain("over 20000 characters");
     } finally { await long.close(); }

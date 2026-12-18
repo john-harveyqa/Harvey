@@ -155,3 +155,31 @@ create policy n_patients_coalesce on app.patients for select to authenticated us
 create policy n_patients_select_uid on app.patients for select to authenticated using (owner_id = (select auth.uid()));
 create function app.n_dump_lower_email() returns setof app.patients language sql stable security definer as $$ select * from app.patients where lower(email) = lower(auth.jwt() ->> 'email') $$;
 create policy n_tenant_files on storage.objects for select using (bucket_id = 'n-private' and (storage.foldername(name))[1] = (((select auth.jwt()) -> 'app_metadata') ->> 'tenant_id'));
+
+-- PR 164 review round 4 (164-R4-1): a call is judged by the function the catalog records for it, never by another function
+-- of the same name. Beside each helper in a schema the run does not audit (private) sits an unrelated same-named function in
+-- the audited schema (app): one that reads a request header, one that checks only the role, one that does compare the user.
+create schema private;
+create function private.current_tenant() returns uuid language sql stable security definer as $$ select tenant_id from app.patients where owner_id = auth.uid() $$;
+create function app.current_tenant(p_fallback uuid) returns uuid language sql stable as $$ select coalesce((current_setting('request.headers', true)::json ->> 'x-tenant-id')::uuid, p_fallback) $$;
+create policy n_patients_private_tenant on app.patients for select to authenticated using (tenant_id = private.current_tenant());
+-- The same function in USING and WITH CHECK: pg_depend names it twice, and it is still the one function.
+create policy n_patients_tenant_write on app.patients for update to authenticated using (tenant_id = private.current_tenant()) with check (tenant_id = private.current_tenant());
+create function private.default_org() returns uuid language sql immutable as $$ select '00000000-0000-0000-0000-000000000001'::uuid $$;
+create function app.default_org(p_org uuid) returns uuid language sql stable as $$ select case when auth.role() = 'service_role' then p_org end $$;
+create policy n_patients_default_org on app.patients for select to authenticated using (tenant_id = private.default_org());
+create function private.staff() returns boolean language sql stable as $$ select current_user = 'authenticated' $$;
+create function app.staff() returns boolean language sql stable as $$ select exists (select 1 from app.team_user where user_id = auth.uid()) $$;
+create policy p_patients_private_staff on app.patients for select to authenticated using (private.staff());
+create view app.p_view_private_staff as select id, email from app.patients where private.staff();
+grant select on app.p_view_private_staff to anon;
+-- Overloads: each call is the one taking its number of arguments.
+create function private.gate() returns boolean language sql stable as $$ select auth.role() = 'authenticated' $$;
+create function private.gate(p_owner uuid) returns boolean language sql stable as $$ select p_owner = auth.uid() $$;
+create policy p_patients_gate_role on app.patients for select to authenticated using (private.gate());
+create policy n_patients_gate_owner on app.patients for select to authenticated using (private.gate(owner_id));
+create function app.who() returns boolean language sql stable as $$ select current_user = 'authenticated' $$;
+create function app.who(p_owner uuid) returns boolean language sql stable as $$ select p_owner = auth.uid() $$;
+create function app.p_dump_who() returns setof app.patients language sql stable security definer as $$ select * from app.patients where app.who() $$;
+-- A definer body calling a helper outside the audited schemas by its qualified name: read by that name, so it clears.
+create function app.n_dump_private_tenant() returns setof app.patients language sql stable security definer as $$ select * from app.patients where tenant_id = private.current_tenant() $$;
