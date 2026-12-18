@@ -3090,3 +3090,65 @@ calibration dry-run and validate-calibration replay the registry's answers from
 lockfile). The root lockfile's `crossenv@0.0.0-synthetic` (no `resolved`, no `integrity`) is review;
 its malware finding, P-KNOWN-IOC-TRANSITIVE, is `checkKnownIoc`'s and keeps its own tier.
 
+
+## Batch B32 (GitLab #3102) — Docker Compose container and orchestration misconfiguration
+
+`src/compose/<rule>/docker-compose.yml` plants one shape per rule; `src/compose/<rule>/docker-compose-safe.yml`
+beside it is the benign twin. Answer key: `src/scan/calibration/b32-compose.entries.ts`. Producer:
+`src/scan/compose-config.ts` (`compose-misconfiguration`, configuration phase).
+
+Operator ruling 2026-12-17: a client's live infrastructure is not probed, but infrastructure as code committed to the
+audited repository is in scope. Compose is the first kind (GitLab #3102); Dockerfiles, Terraform, Kubernetes and Helm
+are GitLab #3103 and are still named as found and not assessed by `INFRA-SCOPE-00`. For a target whose only
+infrastructure files are Compose files, `INFRA-SCOPE-00` now reads "checked; live infrastructure not probed"
+(`method-limit`), which is what this target gets.
+
+Every Compose finding is reported in full in its own non-grading category, `Container orchestration (Compose)`:
+a Compose file is as often a developer's local stack as a production deployment, and the file does not say which.
+
+### B32 positives — planted bugs (must be caught)
+
+| id | location | detection | tier |
+|---|---|---|---|
+| P-COMPOSE-PRIVILEGED | `src/compose/privileged/docker-compose.yml:6` | `privileged: true` | high (High) |
+| P-COMPOSE-CAP-ADD | `src/compose/capabilities/docker-compose.yml:7` | `cap_add: [SYS_ADMIN]` | high (High) |
+| P-COMPOSE-CONFINEMENT | `src/compose/confinement/docker-compose.yml:7` | `security_opt: [seccomp:unconfined]` | high (Medium) |
+| P-COMPOSE-HOST-NAMESPACE | `src/compose/host-namespace/docker-compose.yml:6` | `network_mode: host` | high (Medium) |
+| P-COMPOSE-ENGINE-SOCKET | `src/compose/engine-socket/docker-compose.yml:7` | `/var/run/docker.sock` mounted read-only into a reverse proxy; `:ro` does not narrow the API | high (High) |
+| P-COMPOSE-HOST-PATH | `src/compose/host-path/docker-compose.yml:7` | the host's `/etc` mounted writable | high (High) |
+| P-COMPOSE-DATA-PORT | `src/compose/data-port/docker-compose.yml:7` | PostgreSQL published as `"5432:5432"` (every interface) | high (Medium) |
+| P-COMPOSE-ROOT-USER | `src/compose/root-user/docker-compose.yml:5` | `user: root` | high (Low) |
+| P-COMPOSE-ROOT-IMAGE | `src/compose/root-image/docker-compose.yml:4` | the official `node` image (no USER in its build) with no `user:` | review (Low) |
+| P-COMPOSE-ENV-CREDENTIAL | `src/compose/env-credential/docker-compose.yml:8` | `POSTGRES_PASSWORD: postgres` in `environment`; the value never appears in the finding | review (Medium) |
+| P-COMPOSE-MUTABLE-IMAGE | `src/compose/mutable-image/docker-compose.yml:4` | `image: redis`, no tag, so `latest` | high (Low) |
+
+The two `src/owasp-nextjs/deploy-dev-compose` files (planted for `harvey-next-dev-production-command`) run the
+official `node` image with no `user:`, so they also carry a review-tier root finding. That is the same true
+positive as P-COMPOSE-ROOT-IMAGE; their own entries key on a disjoint `match` term, so the rows do not
+cross-attribute.
+
+### B32 negatives — benign lookalikes (must NOT be flagged)
+
+| id | location | why it clears |
+|---|---|---|
+| N-COMPOSE-PRIVILEGED-SAFE | `src/compose/privileged/docker-compose-safe.yml` | `privileged: false` with `no-new-privileges:true`; a rule keyed on the key's presence fires here |
+| N-COMPOSE-CAP-ADD-SAFE | `src/compose/capabilities/docker-compose-safe.yml` | `cap_drop: [ALL]`, `cap_add: [NET_BIND_SERVICE]` |
+| N-COMPOSE-CONFINEMENT-SAFE | `src/compose/confinement/docker-compose-safe.yml` | `security_opt: [no-new-privileges:true]` tightens |
+| N-COMPOSE-HOST-NAMESPACE-SAFE | `src/compose/host-namespace/docker-compose-safe.yml` | `network_mode: bridge` |
+| N-COMPOSE-ENGINE-SOCKET-SAFE | `src/compose/engine-socket/docker-compose-safe.yml` | the socket goes into a socket proxy only, the mitigation the positive's fix names |
+| N-COMPOSE-HOST-PATH-SAFE | `src/compose/host-path/docker-compose-safe.yml` | a project directory read-only and `/etc/localtime:ro` |
+| N-COMPOSE-DATA-PORT-SAFE | `src/compose/data-port/docker-compose-safe.yml` | `"127.0.0.1:5432:5432"` |
+| N-COMPOSE-ROOT-USER-SAFE | `src/compose/root-user/docker-compose-safe.yml` | `user: "999:999"` |
+| N-COMPOSE-ROOT-IMAGE-SAFE | `src/compose/root-image/docker-compose-safe.yml` | the node image with `user: node` |
+| N-COMPOSE-ENV-CREDENTIAL-SAFE | `src/compose/env-credential/docker-compose-safe.yml` | `${POSTGRES_PASSWORD}`, supplied at run time |
+| N-COMPOSE-MUTABLE-IMAGE-SAFE | `src/compose/mutable-image/docker-compose-safe.yml` | `redis:7.4.1` |
+
+### B32 disclosure rows
+
+`COMPOSE-SCOPE-00` (`method-limit`, repo-wide) states how many Compose files and services were checked and counts
+what the file alone does not decide: a deciding value written with variable interpolation, an `include` or `extends`
+that does not resolve inside the tree, a service whose user an unread image or Dockerfile decides, services behind
+`profiles:`, `env_file` values, and directories holding more than one Compose file. `COMPOSE-PARSE-00`
+(`core-not-run`) names a Compose file that could not be parsed (a YAML error, over the 1 MiB bound, alias expansion
+over its bound, or a v1 file); none is planted here, because it would make this target's M1 row partial. Both are
+covered by `src/scan/compose-config.test.ts`.

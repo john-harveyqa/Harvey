@@ -1,0 +1,5 @@
+# Harvey calibration fixture (GitLab #3102, see GROUND-TRUTH.md section B32). Planted: an image with no tag, so the engine pulls latest.
+services:
+  cache:
+    image: redis
+    user: "999:999"

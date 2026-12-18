@@ -595,7 +595,7 @@ export function checkComposeFiles(target: AdmittedFiles): Finding[] {
     limits.userUndecided > 0 ? `${limits.userUndecided} service${limits.userUndecided === 1 ? "" : "s"} with no \`user:\` whose image or Dockerfile decides the user, which this check does not read, so whether ${limits.userUndecided === 1 ? "it runs" : "they run"} as root is not stated` : "",
     limits.profiled > 0 ? `${limits.profiled} service${limits.profiled === 1 ? "" : "s"} behind a \`profiles:\` entry, checked as if the profile were active` : "",
     limits.envFile > 0 ? `${limits.envFile} service${limits.envFile === 1 ? "" : "s"} with an \`env_file\`, whose values this check does not read (the secret scan reads files in the tree)` : "",
-    limits.overrideDirectories.size > 0 ? `override files in ${[...limits.overrideDirectories].sort().join(", ")}, each checked as written: a value one file sets and another replaces is reported where it is written` : "",
+    limits.overrideDirectories.size > 0 ? `${limits.overrideDirectories.size} director${limits.overrideDirectories.size === 1 ? "y" : "ies"} holding more than one Compose file (${[...limits.overrideDirectories].sort().slice(0, 5).join(", ")}${limits.overrideDirectories.size > 5 ? `, and ${limits.overrideDirectories.size - 5} more` : ""}), each file checked as written: where files are combined at run time (an override file, or \`-f\`), a value one file sets and another replaces is reported where it is written` : "",
   ].filter((gap) => gap !== "");
   if (gaps.length > 0) {
     findings.push({

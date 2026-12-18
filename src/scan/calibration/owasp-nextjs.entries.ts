@@ -697,7 +697,7 @@ export const owaspNextjsEntries: CorpusEntry[] = [
     match: ["harvey-next-dev-production-command"],
     expectedTier: "review",
     expectedSeverity: "Medium",
-    note: "Sheet, 'Treat Next.js Configuration as Security Code': 'Do not expose `next dev` ... as the production service.' A compose service with `command: npx next dev`. A compose file in this target adds the repo-wide INFRA-SCOPE-00 disclosure row (`Infrastructure code found and NOT assessed`, Info/N/A, naming this file as its example) to the dry-run family; that row is accepted deliberately for this fixture (GitLab #1889), the way GitLab #1889 asked. MEASURED 2026-11-21 (quick-scan over targets/calibration/src/owasp-nextjs, semgrep 1.173.0) with origin/main's headers.yml: nothing located at the fixture. harvey-next-dev-production-command (headers.yml, a regex rule) now reports it at the line, at review tier. The twin is silent.",
+    note: "Sheet, 'Treat Next.js Configuration as Security Code': 'Do not expose `next dev` ... as the production service.' A compose service with `command: npx next dev`. Since GitLab #3102 the Compose files of this target are checked by src/scan/compose-config.ts (batch B32), and this file also carries that producer's review-tier root finding (the node image with no `user:`), keyed separately; INFRA-SCOPE-00 names Compose as checked rather than not assessed. MEASURED 2026-11-21 (quick-scan over targets/calibration/src/owasp-nextjs, semgrep 1.173.0) with origin/main's headers.yml: nothing located at the fixture. harvey-next-dev-production-command (headers.yml, a regex rule) now reports it at the line, at review tier. The twin is silent.",
   },
   {
     id: "N-OWASP-NEXTJS-NEXT-START-COMPOSE",

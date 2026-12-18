@@ -63,7 +63,8 @@ describe("checkInfrastructureScope (#886)", () => {
   });
 
   it("reads a target whose only infrastructure is Compose as checked, a method note that leaves M1 assessed (GitLab #3102)", () => {
-    for (const files of [{ "compose.yaml": "services: {}\n" }, { "a/docker-compose.yml": "services: {}\n", "b/docker-compose.override.yml": "services: {}\n" }]) {
+    const targets: Record<string, string>[] = [{ "compose.yaml": "services: {}\n" }, { "a/docker-compose.yml": "services: {}\n", "b/docker-compose.override.yml": "services: {}\n" }];
+    for (const files of targets) {
       const [finding, ...rest] = checkInfrastructureScope(makeTarget(files));
       expect(rest).toEqual([]);
       expect(finding).toMatchObject({ id: "INFRA-SCOPE-00", coverageClass: "method-limit", taxonomy: "Coverage — infrastructure as code checked; live infrastructure not probed", title: "Infrastructure code checked; live infrastructure not probed" });

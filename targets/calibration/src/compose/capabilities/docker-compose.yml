@@ -1,0 +1,7 @@
+# Harvey calibration fixture (GitLab #3102, see GROUND-TRUTH.md section B32). Planted: SYS_ADMIN added with cap_add.
+services:
+  vpn:
+    image: postgres:16.4
+    user: "999:999"
+    cap_add:
+      - SYS_ADMIN

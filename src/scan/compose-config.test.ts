@@ -192,7 +192,7 @@ describe("what the parser does not resolve is disclosed with a class and a count
     expect(row.evidence).toContain("1 `extends` that could not be followed to a service inside the audited tree (compose.yaml:12 (`web`))");
     expect(row.evidence).toContain("1 service behind a `profiles:` entry");
     expect(row.evidence).toContain("1 service with an `env_file`");
-    expect(row.evidence).toContain("override files in .");
+    expect(row.evidence).toContain("1 directory holding more than one Compose file (.)");
     // The included file was followed and checked: its own interpolated port is the evidence above.
     expect(findings.some((f) => f.location === "compose.override.yaml:3" && f.id.startsWith("COMPOSE-PRIVILEGED-"))).toBe(true);
   });
