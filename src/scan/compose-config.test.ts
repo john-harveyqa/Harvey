@@ -7,6 +7,7 @@ import { assembleEngagementDocument } from "../audit-report.js";
 import { validateFindings, type Finding, type ReportMeta } from "../findings.js";
 import { checkInfrastructureScope } from "./infra-scope.js";
 import { checkComposeFiles, composeFilePaths, COMPOSE_CATEGORY, foldComposeCredentialsIntoSecretFindings, isComposeFileName } from "./compose-config.js";
+import { runRegisteredConfigurationDetectors } from "./mechanical-configuration-registry.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
 
 // GitLab #3102: every rule has a row that fires and a row of the safe shape beside it, in the same run, so a rule
@@ -74,12 +75,12 @@ describe("each rule fires on its shape and not on the safe shape beside it", () 
   });
 
   it("security_opt that disables confinement, and not no-new-privileges", () => {
-    const findings = scan({ "compose.yaml": services(`  loose:\n${SAFE}    security_opt:\n      - seccomp:unconfined\n      - apparmor=unconfined\n  tight:\n${SAFE}    security_opt: [\"no-new-privileges:true\", \"seccomp:./profile.json\"]\n`) });
+    const findings = scan({ "compose.yaml": services(`  loose:\n${SAFE}    security_opt:\n      - seccomp:unconfined\n      - apparmor=unconfined\n  tight:\n${SAFE}    security_opt: ["no-new-privileges:true", "seccomp:./profile.json"]\n`) });
     expect(ofKind(findings, "CONFINEMENT").map((f) => [f.title, f.location])).toEqual([["Compose service `loose` in compose.yaml disables seccomp:unconfined, apparmor=unconfined", "compose.yaml:6"]]);
   });
 
   it("host network, pid and ipc namespaces, and not a bridge network or another service's namespace", () => {
-    const findings = scan({ "compose.yaml": services(`  hostnet:\n${SAFE}    network_mode: host\n  hostpid:\n${SAFE}    pid: host\n    ipc: host\n  bridged:\n${SAFE}    network_mode: bridge\n    pid: \"service:hostnet\"\n`) });
+    const findings = scan({ "compose.yaml": services(`  hostnet:\n${SAFE}    network_mode: host\n  hostpid:\n${SAFE}    pid: host\n    ipc: host\n  bridged:\n${SAFE}    network_mode: bridge\n    pid: "service:hostnet"\n`) });
     expect(ofKind(findings, "HOST-NAMESPACE").map((f) => [f.title, f.severity])).toEqual([
       ["Compose service `hostnet` in compose.yaml shares the host's network namespace", "Medium"],
       ["Compose service `hostpid` in compose.yaml shares the host's pid, ipc namespace", "High"],
@@ -87,7 +88,7 @@ describe("each rule fires on its shape and not on the safe shape beside it", () 
   });
 
   it("the engine socket, read-only included, and not into a socket proxy", () => {
-    const findings = scan({ "compose.yaml": services(`  proxy:\n    image: traefik:v3.1\n    user: \"1000\"\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock:ro\n  long:\n${SAFE}    volumes:\n      - type: bind\n        source: /run/docker.sock\n        target: /sock\n  guard:\n    image: tecnativa/docker-socket-proxy:0.2.0\n    user: \"1000\"\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock:ro\n`) });
+    const findings = scan({ "compose.yaml": services(`  proxy:\n    image: traefik:v3.1\n    user: "1000"\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock:ro\n  long:\n${SAFE}    volumes:\n      - type: bind\n        source: /run/docker.sock\n        target: /sock\n  guard:\n    image: tecnativa/docker-socket-proxy:0.2.0\n    user: "1000"\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock:ro\n`) });
     expect(ofKind(findings, "ENGINE-SOCKET").map((f) => [f.title, f.location, f.severity])).toEqual([
       ["Compose service `proxy` in compose.yaml mounts the container engine socket", "compose.yaml:6", "High"],
       ["Compose service `long` in compose.yaml mounts the container engine socket", "compose.yaml:12", "High"],
@@ -112,7 +113,7 @@ describe("each rule fires on its shape and not on the safe shape beside it", () 
   });
 
   it("root, where `user:` or an official base image decides it, and nothing where neither does", () => {
-    const findings = scan({ "compose.yaml": services(`  explicit:\n    image: postgres:16.4\n    user: root\n  numeric:\n    image: postgres:16.4\n    user: \"0:0\"\n  base:\n    image: node:24.22.1-slim\n  named:\n    image: node:24.22.1-slim\n    user: node\n  built:\n    image: node:24.22.1-slim\n    build: .\n  other:\n    image: postgres:16.4\n`) });
+    const findings = scan({ "compose.yaml": services(`  explicit:\n    image: postgres:16.4\n    user: root\n  numeric:\n    image: postgres:16.4\n    user: "0:0"\n  base:\n    image: node:24.22.1-slim\n  named:\n    image: node:24.22.1-slim\n    user: node\n  built:\n    image: node:24.22.1-slim\n    build: .\n  other:\n    image: postgres:16.4\n`) });
     expect(ofKind(findings, "ROOT-USER").map((f) => [f.title, f.precisionTier, f.location])).toEqual([
       ["Compose service `explicit` in compose.yaml runs as root", "high", "compose.yaml:4"],
       ["Compose service `numeric` in compose.yaml runs as root", "high", "compose.yaml:7"],
@@ -135,7 +136,7 @@ describe("each rule fires on its shape and not on the safe shape beside it", () 
   });
 
   it("an image with no tag or `latest`, and not a version tag, a digest or the name of a built image", () => {
-    const findings = scan({ "compose.yaml": services(`  bare:\n    image: redis\n    user: \"999\"\n  latest:\n    image: registry.example.com:5000/team/api:latest\n    user: \"999\"\n  tagged:\n${SAFE}  digest:\n    image: redis@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n    user: \"999\"\n  built:\n    image: team/api\n    build: ./api\n    user: \"999\"\n`) });
+    const findings = scan({ "compose.yaml": services(`  bare:\n    image: redis\n    user: "999"\n  latest:\n    image: registry.example.com:5000/team/api:latest\n    user: "999"\n  tagged:\n${SAFE}  digest:\n    image: redis@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n    user: "999"\n  built:\n    image: team/api\n    build: ./api\n    user: "999"\n`) });
     expect(ofKind(findings, "MUTABLE-IMAGE").map((f) => [f.title, f.location])).toEqual([
       ["Compose service `bare` in compose.yaml image `redis` is not pinned", "compose.yaml:3"],
       ["Compose service `latest` in compose.yaml image `registry.example.com:5000/team/api:latest` is not pinned", "compose.yaml:6"],
@@ -181,7 +182,7 @@ describe("what the parser does not resolve is disclosed with a class and a count
   it("states the files and services examined, and each construct it did not evaluate, as a method limit", () => {
     const findings = scan({
       "compose.yaml": `include:\n  - ../outside/compose.yaml\n  - https://example.com/compose.yaml\n  - path: ./db/db.yml\nservices:\n  web:\n${SAFE}    profiles: [debug]\n    env_file: .env\n    extends:\n      file: /etc/compose/base.yml\n      service: web\n`,
-      "db/db.yml": services(`  db:\n    image: postgres:16.4\n    user: \"999\"\n    ports: [\"\${DB_BIND}:5432:5432\"]\n`),
+      "db/db.yml": services(`  db:\n    image: postgres:16.4\n    user: "999"\n    ports: ["\${DB_BIND}:5432:5432"]\n`),
       "compose.override.yaml": services(`  web:\n    privileged: true\n`),
     });
     const row = findings.find((f) => f.id === "COMPOSE-SCOPE-00")!;
@@ -262,5 +263,18 @@ describe("the rows reach the assembled document with the class they declare", ()
     const row = m1(checkComposeFiles(context(root)));
     expect(row.status).toBe("partial");
     expect(row.reason).toContain("COMPOSE-PARSE-00");
+  });
+});
+
+describe("the producer through its live phase registry", () => {
+  it("records the Compose files it examined, owns every taxonomy it and the narrowed infrastructure row emit, and records none for a target without one", () => {
+    const withCompose = runRegisteredConfigurationDetectors({ context: context(tree({ "deploy/compose.yaml": services(`  db:\n    image: postgres:16.4\n    privileged: true\n`), "docker-compose.yml": services(`  web:\n${SAFE}`), "package.json": "{}\n" })) });
+    const receipt = withCompose.records.find((record) => record.detector === "compose-misconfiguration")!;
+    expect(receipt).toMatchObject({ status: "ran", unitsExamined: 2 });
+    expect(receipt.examinedUnitIdentities.map((unit) => unit.identity)).toEqual(["deploy/compose.yaml", "docker-compose.yml"]);
+    expect(withCompose.findings.filter((f) => f.id.startsWith("COMPOSE-PRIVILEGED-") || f.id === "INFRA-SCOPE-00").map((f) => [f.id.replace(/-[0-9A-F]{8}$/, ""), f.coverageClass])).toEqual([["INFRA-SCOPE-00", "method-limit"], ["COMPOSE-PRIVILEGED", undefined]]);
+    const without = runRegisteredConfigurationDetectors({ context: context(tree({ "package.json": "{}\n", "app/page.tsx": "export default 1;\n" })) });
+    expect(without.records.find((record) => record.detector === "compose-misconfiguration")).toMatchObject({ status: "not-applicable", unitsExamined: 0, findings: 0 });
+    expect(without.findings.filter((f) => f.id.startsWith("COMPOSE-") || f.id === "INFRA-SCOPE-00")).toEqual([]);
   });
 });

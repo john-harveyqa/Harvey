@@ -67,6 +67,15 @@ equivalent: `prisma.<model>.update/delete/findFirst` filtered by `id` alone with
 anywhere in the `where`. Measured **zero RLS-detector false positives** against boxyhq, a real
 Prisma app.
 
+**Infrastructure as code (GitLab #3102):** Docker Compose files in the repository are checked
+(`src/scan/compose-config.ts`): privileged containers, dangerous capabilities and disabled confinement,
+host namespaces, the engine socket and sensitive host paths, data-store ports published on every
+interface, root users, inline credentials and unpinned images, reported in a non-grading category
+because a Compose file may be a local stack. What the file alone does not decide (interpolated values,
+an `include` or `extends` outside the tree, an image's default user) is counted in `COMPOSE-SCOPE-00`.
+Dockerfiles, Terraform, Kubernetes and Helm are still listed as found and not assessed by
+`INFRA-SCOPE-00` (GitLab #3103). A client's live infrastructure is not probed.
+
 **What it cannot see:** M1's rules are JS/TS-only. Every other language present in the target gets
 an `M1-LANG-00` not-assessed row naming it. Files the source loader cannot read
 (`.svelte`/`.vue`/`.astro`) get a counted row too.
