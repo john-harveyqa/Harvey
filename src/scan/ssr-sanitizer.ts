@@ -511,6 +511,8 @@ function notAssessedFinding(paths: readonly string[]): Finding {
     confidence: "N/A",
     category: "Coverage",
     taxonomy: "Coverage — browser-only sanitizer check not assessed (file too deeply nested for the shared parse)",
+    // Emitted only for files whose shared parse overflowed, so the check did not read them (GitLab#3044).
+    coverageClass: "core-not-run",
     location: paths.length === 1 ? paths[0]! : "(multiple files)",
     status: "Open",
     evidence: `These files import \`dompurify\` but are nested so deeply that Harvey's shared parse of them overflowed the call stack (TypeScript's parser, or the shared parse cache's own tree walk), so the check for a browser-only sanitizer in a server-rendered module did not read them: ${listed}. Provenance: src/scan/ssr-sanitizer.ts, the shared parse of each file that mentions the package. Falsifier: flatten the nesting (generated or minified code is the usual source) or exclude the file from the scan, then rerun; a rerun that reads the file replaces this row with its findings.`,

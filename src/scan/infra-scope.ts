@@ -106,6 +106,8 @@ export function checkInfrastructureScope(target: string | AdmittedFiles): Findin
       confidence: "N/A",
       category: "Infrastructure",
       taxonomy: "Coverage — infrastructure/IaC out of scope",
+      // Infrastructure code present in the target that no module reads, listed as not assessed in this run (GitLab#3044).
+      coverageClass: "optional-scope",
       location: "(repo-wide)",
       status: "Open",
       evidence: `The target contains infrastructure definitions that no Harvey module reads: ${summary}. None of these files was analysed — not for exposed ports or privileged containers, not for public storage buckets or over-broad IAM, not for missing network policies.`,

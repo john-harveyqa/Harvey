@@ -26,7 +26,7 @@ import { basename, dirname, extname, join, relative, resolve, sep } from "node:p
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { readEntriesLstatSafe, readEntriesSafe, readNamesSafe, statSafe, WalkedFolders } from "../fs-walk.js";
 import type { AbsorbedResult, Finding, ProbeIntake, Severity, SourceSnippet, TaintTrace } from "../findings.js";
-import { mechanicalFinding } from "./common.js";
+import { mechanicalFinding, proportionateGap } from "./common.js";
 import { PLATFORM_HEADER_IMPACT_SUFFIX, platformHeaderTrusted } from "./header-trust.js";
 import { relativizeScanScope } from "./scan-scope.js";
 import { redactSecrets } from "../secret-redact.js";
@@ -2395,6 +2395,8 @@ export function semgrepSuppressionFinding(suppressed: SemgrepResult[], dir: stri
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — findings suppressed by an in-repo marker",
+      // Semgrep ran and matched; an in-repo marker withheld the match, which is a limit of the method (GitLab#3042).
+      coverageClass: "method-limit",
       location: "(repo-wide)",
       status: "Open",
       evidence: `Semgrep matched at these locations, and each was withheld from the finding list by a \`nosem\`/\`nosemgrep\` marker committed in the codebase: ${at.join("; ")}.`,
@@ -2709,6 +2711,8 @@ export function crossFilePathBuilderUncheckedFinding(unchecked: UncheckedRecheck
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — source files semgrep did not scan",
+      // The re-check only removes false positives and every open redirect it could not re-check is still reported, so nothing is dropped: a limit of a step that ran (GitLab#3042).
+      coverageClass: "method-limit",
       location: "(repo-wide)",
       status: "Open",
       evidence: `Not assessed: the cross-file re-check of the open-redirect rule did not complete for ${unchecked.files.length} file${unchecked.files.length === 1 ? "" : "s"}: ${shown.join(", ")}${unchecked.files.length > shown.length ? `, and ${unchecked.files.length - shown.length} more` : ""}. Reason: ${unchecked.reasons.join("; ")}. Provenance: the second Semgrep run of runCrossFilePathBuilderPass (src/scan/semgrep.ts), which re-reads each importing file with the same-origin path builders it imports treated as sanitizers. The ${unchecked.reported} open-redirect finding${unchecked.reported === 1 ? "" : "s"} the directory scan reported in these files stay${unchecked.reported === 1 ? "s" : ""} reported, not narrowed.`,
@@ -2740,6 +2744,8 @@ export function crossFileGuardListUnreadFinding(unread: readonly string[]): Find
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — source files semgrep did not scan",
+      // Emitted only for guard lists the cross-file check could not read: a step that did not run (GitLab#3042).
+      coverageClass: "core-not-run",
       location: "(repo-wide)",
       status: "Open",
       evidence: `These files export a list that another file imports and mutates, so a prop allow-list guard over it is not a fixed list. The cross-file check that re-reads them did not complete, so a spread they clear was not examined for that: ${shown.join(", ")}${unread.length > shown.length ? `, and ${unread.length - shown.length} more` : ""}.`,
@@ -2783,9 +2789,11 @@ export function semgrepScopeFinding(dir: string, output: SemgrepOutput, explicit
   const read = new Set(explicitRead);
   // A Vite .mts/.cts config is judged only by the explicit-target pass: a generic-language registry rule lists it
   // in the directory scan's paths.scanned without parsing it as TypeScript, so that list does not show it was read.
-  const unscannedFiles = analysableFiles(dir).filter((f) => (VITE_CONFIG_EXPLICIT.test(basename(f)) ? !read.has(f) : !scanned.has(f)));
+  const analysable = analysableFiles(dir);
+  const unscannedFiles = analysable.filter((f) => (VITE_CONFIG_EXPLICIT.test(basename(f)) ? !read.has(f) : !scanned.has(f)));
   const unscanned = unscannedFiles.map((f) => relative(dir, f));
   if (unscanned.length === 0) return [];
+  const gap = proportionateGap(unscanned.length, analysable.length, "JS/TS source files the pass targeted");
   const shown = unscanned.slice(0, 25);
   const viteOnly = unscannedFiles.every((f) => VITE_CONFIG_EXPLICIT.test(basename(f)));
   const viteFix = "Review each unread Vite config by hand for an empty or broad envPrefix and a define of the whole environment, or re-run the scan where `semgrep scan --scan-unknown-extensions <file>` can read it.";
@@ -2798,11 +2806,14 @@ export function semgrepScopeFinding(dir: string, output: SemgrepOutput, explicit
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — source files semgrep did not scan",
+      // At least one analysable file is absent from paths.scanned; the share of the targeted files decides the class (GitLab#3054).
+      coverageClass: gap.coverageClass,
       location: "(repo-wide)",
       status: "Open",
-      evidence: `These files are in the scanned tree and carry a JS/TS extension the semgrep rules can analyse, but semgrep did not list them in paths.scanned${unscannedFiles.some((f) => VITE_CONFIG_EXPLICIT.test(basename(f))) ? " (a Vite .mts or .cts config counts only when the explicit-target pass read it)" : ""}: ${shown.join(", ")}${unscanned.length > shown.length ? `, and ${unscanned.length - shown.length} more` : ""}.`,
-      impact:
-        "No semgrep rule ran against this code, so the absence of footgun findings in these files means nothing was looked for — not that nothing is there. Recorded so the gap reads as 'not assessed' rather than clean.",
+      evidence: `These files are in the scanned tree and carry a JS/TS extension the semgrep rules can analyse, but semgrep did not list them in paths.scanned${unscannedFiles.some((f) => VITE_CONFIG_EXPLICIT.test(basename(f))) ? " (a Vite .mts or .cts config counts only when the explicit-target pass read it)" : ""}: ${shown.join(", ")}${unscanned.length > shown.length ? `, and ${unscanned.length - shown.length} more` : ""}. ${gap.sentence}`,
+      impact: gap.coverageClass === "core-not-run"
+        ? "No semgrep rule ran against this code, so the absence of footgun findings in these files means nothing was looked for — not that nothing is there. Recorded so the gap reads as 'not assessed' rather than clean."
+        : "No semgrep rule ran against these few files, so the absence of footgun findings in them means nothing was looked for there. Every other targeted file was scanned, so this is recorded as a limit of the pass rather than as a pass that did not run.",
       fix: viteOnly ? viteFix : unscannedFiles.some((f) => VITE_CONFIG_EXPLICIT.test(basename(f))) ? `${semgrepFix} ${viteFix}` : semgrepFix,
       value: 1,
       ease: 4,
@@ -2863,6 +2874,15 @@ export function semgrepErrorFinding(dir: string, output: SemgrepOutput): Finding
     .map((row) => `${row.family}: ${row.errorRecords} error/${row.skippedRecords} skip record(s), ${new Set([...row.errorPaths, ...row.skippedPaths]).size} unique path(s), loaded rule candidates [${row.loadedRuleCandidates.join(", ") || "none"}] (candidate family only; exact rule attribution unavailable)`)
     .join("; ");
   const shown = all.slice(0, 25);
+  // Error records that name no path are not countable as files, and a pass that listed no scanned paths has no denominator.
+  const unattributed = errors.some((row) => !row.path) || (census !== undefined && census.errorRecords > 0 && census.errorPaths.length === 0);
+  // paths.scanned and the error and skip records of a merged run write a path differently: the first as the target's absolute
+  // path, the census with a placeholder for the target root. One form, or each affected file is counted twice in the denominator.
+  const targetRoot = resolve(dir);
+  const absolute = (path: string): string => (path.startsWith("<SEMGREP_TARGET_ROOT>/") ? join(targetRoot, path.slice("<SEMGREP_TARGET_ROOT>/".length)) : path);
+  const affectedFiles = new Set(uniquePaths.map(absolute));
+  const targeted = output.paths?.scanned === undefined ? undefined : new Set([...output.paths.scanned.map(absolute), ...skipped.map((row) => absolute(row.path!)), ...affectedFiles]).size;
+  const gap = unattributed ? { coverageClass: "core-not-run" as const, sentence: "At least one error record names no file, so the share of the files the pass scanned cannot be computed and the module reads partial." } : proportionateGap(affectedFiles.size, targeted, "files semgrep scanned (the pass's own list, any language)");
   const guidance = "Semgrep parser and skip diagnostics alone do not prove the target source is invalid. Validate each exact affected unit with the target-native parser or compiler. If it is invalid, fix the source and rerun. If it is native-valid but Semgrep cannot parse supported syntax, upgrade Semgrep or use a validated supported engine/invocation with same-unit rule coverage; otherwise retain explicit review or partial-coverage disclosure. For size, timeout, or skip controls, use a bounded retry or control-scope review without dropping units or rules or blindly raising budgets.";
   return [
     {
@@ -2872,9 +2892,11 @@ export function semgrepErrorFinding(dir: string, output: SemgrepOutput): Finding
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — files semgrep errored on or skipped",
+      // Semgrep reported an error or skip record; the share of the targeted files decides the class (GitLab#3054).
+      coverageClass: gap.coverageClass,
       location: "(repo-wide)",
       status: "Open",
-      evidence: `Semgrep reported ${rawErrors} raw per-family error record(s) and ${rawSkipped} raw per-family skip record(s) across ${uniquePaths.length} unique path(s)${census ? ` and ${census.families.filter((row) => row.errorRecords > 0 || row.skippedRecords > 0).length} affected family/families` : ""}. Exact cross-family duplicates remain counted in this census; the displayed identities are deduplicated for readability. These paths can still count as scanned while analysis did not complete and would otherwise read as clean: ${shown.join("; ")}${all.length > shown.length ? `, and ${all.length - shown.length} more identities` : ""}. ${guidance}${familySummary ? ` Family census: ${familySummary}.` : ""}`,
+      evidence: `Semgrep reported ${rawErrors} raw per-family error record(s) and ${rawSkipped} raw per-family skip record(s) across ${uniquePaths.length} unique path(s)${census ? ` and ${census.families.filter((row) => row.errorRecords > 0 || row.skippedRecords > 0).length} affected family/families` : ""}. Exact cross-family duplicates remain counted in this census; the displayed identities are deduplicated for readability. These paths can still count as scanned while analysis did not complete and would otherwise read as clean: ${shown.join("; ")}${all.length > shown.length ? `, and ${all.length - shown.length} more identities` : ""}. ${gap.sentence} ${guidance}${familySummary ? ` Family census: ${familySummary}.` : ""}`,
       impact: "A file semgrep could not parse or chose not to analyse can contribute incomplete findings — absence there does not prove the covered footguns are absent. Native-valid target syntax may be unsupported by the scanner, while genuinely invalid source still requires repair.",
       fix: guidance,
       value: 1,
@@ -2904,6 +2926,8 @@ export function semgrepTaintNotAssessedFindings(execution: SemgrepExecutionOutco
         confidence: "N/A",
         category: "Coverage",
         taxonomy: "Next.js/web footgun — coverage not assessed",
+        // Emitted only for a family whose taint receipt is not-assessed: taint rules did not complete (GitLab#3042).
+        coverageClass: "core-not-run",
         location: "(repo-wide)",
         status: "Open",
         evidence: `Semgrep reported fixpoint timeout telemetry while running family ${family.id}: ${timeoutCensus}. One or more taint rules in this family did not complete. Bound candidate taint rule IDs (not assertions that each timed out): ${family.loadedTaintRuleIds.join(", ")}; exact rule attribution is unavailable. Examined scope: ${scanned.length} scanned path(s), exact scope SHA-256 ${scopeSha256}. Emitted findings remain valid; absence of additional taint matches is not clearance.`,
@@ -2930,6 +2954,8 @@ export function semgrepPinnedRuleExclusionFindings(exclusions: readonly SemgrepP
     confidence: "N/A",
     category: "Coverage",
     taxonomy: "Next.js/web footgun — coverage not assessed",
+    // Emitted only for a pinned rule that was excluded and not run (GitLab#3042).
+    coverageClass: "core-not-run",
     location: "(repo-wide)",
     status: "Open",
     evidence: `The fetched registry carries a semantic object for these pinned rules that Harvey has not measured, so they were not run against any file on this pass: ${rows.join("; ")}. This row speaks only for the excluded rule(s); it is not a statement that the rest of the Semgrep pass completed — any other family that did not complete is disclosed in its own row.`,
@@ -3133,6 +3159,8 @@ export function semgrepUnavailableFinding(reason: string): Finding {
     confidence: "N/A",
     category: "Next.js/web footgun",
     taxonomy: "Next.js/web footgun — coverage not assessed",
+    // The Semgrep pass did not run to completion; never a method limit (GitLab#3042).
+    coverageClass: "core-not-run",
     location: "(repo-wide)",
     status: "Open",
     evidence: `Semgrep failed to run: ${clientFailureText(reason)}. No file in this tree was semgrep-scanned on this pass.`,

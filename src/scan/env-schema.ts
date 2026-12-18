@@ -178,6 +178,8 @@ function unmodeledEnvConventionFinding(framework: TargetFramework, conv: EnvConv
     confidence: "N/A",
     category: "Configuration",
     taxonomy: "Env var completeness — framework convention not modelled",
+    // Emitted only when the target reads env through a convention the diff does not model, so those reads were not assessed (GitLab#3043).
+    coverageClass: "core-not-run",
     location: "(repo-wide)",
     status: "Open",
     evidence: `Target detected as ${framework}, which reads config through ${conv.unmodeled}. The env-schema completeness pass diffs \`process.env\`/\`import.meta.env\` reads against the declared schema and does not model this access shape, so vars read through it are not covered here.`,

@@ -196,6 +196,8 @@ describe("outside the allowlist: never claimed, always disclosed by name (M1-MWS
     expect(row?.title).toBe("1 middleware not confirmed to block a caller with no session; the routes behind it were not judged");
     expect(row?.evidence).toContain("middleware.ts (not confirmed to block a caller with no session: its exported entry point is not one this pass reads)");
     expect(row?.evidence).toContain("so no route behind it was judged");
+    // GitLab#3072: a record carries only the reason string, not whether the file was read, so M1-MWSOLE-01 stays undeclared.
+    expect(row?.coverageClass).toBeUndefined();
   });
 
   it("names every unconfirmed middleware, with plural grammar, next to a confirmed one", () => {
@@ -251,6 +253,7 @@ describe("entry point and middleware file, resolved the way Next resolves them",
   it("names a middleware under a test/fixture/example app instead of dropping it (D14)", () => {
     const r = analyzeMiddlewareSoleAuthz(files({ "apps/test/middleware.ts": MIDDLEWARE, "apps/test/app/admin/page.tsx": UNGATED_PAGE }, null));
     expect(soleRows(r.findings)).toEqual([]);
+    expect(r.findings.find((f) => f.id === "M1-MWSOLE-01")?.coverageClass).toBeUndefined();
     expect(r.findings.find((f) => f.id === "M1-MWSOLE-01")?.evidence).toContain("apps/test/middleware.ts (not confirmed to block a caller with no session: it sits under a test, fixture or example directory");
   });
   it("finds the app root from a non-source page (`page.mdx`, D17), including from the target's path inventory alone (#1705)", () => {
@@ -487,6 +490,8 @@ describe("routes behind a confirmed gate", () => {
     const r = analyzeMiddlewareSoleAuthz(files({ "pages/api/health.js": `export default async function handler(req, res) { res.json({}); }`, "pages/api/admin/dashboard.js": `import { admin } from "../../../lib/admin";\nexport default async function handler(req, res) { const { data } = await admin.from("t").select("*"); res.json(data); }`, "app/admin/page.tsx": UNGATED_PAGE }));
     expect(r.census).toMatchObject({ routes: 1, excluded: 2, emitted: 1 });
     expect(r.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence).toContain("1 middleware in this codebase matches a confirmed gate shape, and 1 route sits behind it");
+    // GitLab#3044: nothing was left unjudged, so the row states what the pass recognizes.
+    expect(r.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.coverageClass).toBe("method-limit");
   });
 
   it("does not claim the very route the deny redirects to: disclosed as not judged (M1-MWSOLE-00)", () => {
@@ -496,6 +501,7 @@ describe("routes behind a confirmed gate", () => {
     const r = withMw(fn(`${T}  if (!token) return NextResponse.redirect(new URL("/admin", req.url));`));
     expect(r.census).toMatchObject({ unresolved: 1, emitted: 0 });
     expect(ids(r.findings)).toEqual(["M1-MWSOLE-00", "M1-MWSOLE-SCOPE-00"]);
+    expect(r.findings.find((f) => f.id === "M1-MWSOLE-00")?.coverageClass).toBe("method-limit");
     // Only routes actually judged are called judged (cravab once read "20 did and were judged").
     expect(r.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence).toContain("1 route does, and 0 were judged; 1 other privileged-read route was not judged (disclosed in M1-MWSOLE-00)");
   });
@@ -889,6 +895,7 @@ describe("privileged reads beyond Supabase service-role, and through one importe
     const kysely = { "lib/db.ts": READS.Kysely?.client["lib/db.ts"] ?? "", [ROUTE]: route(`import { db } from "../../../lib/db";`, "await db.destroy()") };
     expect(run(kysely).census).toMatchObject({ routes: 1, privilegedRoutes: 0, unjudgedClientCalls: 1 });
     expect(run(kysely).findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence).toContain("1 route calls a client this pass resolves only through a query that starts outside the entry points it recognizes, so it was not judged (GitLab #1972: `db.destroy` in app/admin/metrics/route.ts; confirm by hand that each re-checks its caller); the other 0 were not judged");
+    expect(run(kysely).findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.coverageClass).toBe("core-not-run");
     const knexClient = route(`import knex from "knex";`, `knex({ client: "pg" }).client.config`);
     expect(run({ [ROUTE]: knexClient }).census).toMatchObject({ routes: 1, privilegedRoutes: 0, unjudgedClientCalls: 0 });
     expect(run({ "lib/db.ts": READS.Knex?.client["lib/db.ts"] ?? "", [ROUTE]: route(`import { db } from "../../../lib/db";`, "await db.destroy()") }).census).toMatchObject({ routes: 1, privilegedRoutes: 0, unjudgedClientCalls: 1 });

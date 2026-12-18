@@ -201,6 +201,8 @@ function jobPathScopeRow(files: SourceInput[]): Finding[] {
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — background-job directories outside the job-tenant-scope path convention",
+      // Emitted only for background-job files outside the scanned job paths, a population not assessed (GitLab#3044).
+      coverageClass: "core-not-run",
       location: "(repo-wide)",
       status: "Open",
       evidence: `The job-tenant-scope check reads only conventional background-job locations (\`inngest/\`, \`jobs/\`, \`queues/\`, \`workers/\`, \`app/api/cron/\`). Matched and assessed: ${matched.size ? dirSummary(matched) : "none"}. NOT assessed — these directories import a background-job runtime but do not match that convention: ${dirSummary(unmatched)}.`,

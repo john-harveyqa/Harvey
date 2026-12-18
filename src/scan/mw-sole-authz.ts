@@ -3943,12 +3943,14 @@ function coverageDisclosure(census: MwSoleAuthzCensus): Finding[] {
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — sole-middleware authorization not judged (middleware coverage unresolved)",
+      // The middleware was read and judged; its matcher is one the pass does not evaluate, a limit of a step that ran (GitLab#3044).
+      coverageClass: "method-limit",
       location: "(repo-wide)",
       status: "Open",
       evidence:
         `The mw-sole-authz pass found ${plural(census.gatingMiddlewares, "a middleware", `${census.gatingMiddlewares} middlewares`)} matching a confirmed gate shape, but ${routes(n)} behind ${plural(census.gatingMiddlewares, "it", "them")} under a \`config.matcher\` this pass does not evaluate ` +
         "(a non-literal or unparseable pattern, a `has`/`missing` request condition, a config key given twice or spread, or a pattern not proven to admit every URL a dynamic, catch-all or intercepting route serves), or at the very URL the deny sends a caller to, so whether the middleware keeps a caller with no session out of " +
-        `${plural(n, "it", "them")} was not judged.`,
+        `${plural(n, "it", "them")} was not judged. The pass read the middleware; this is recorded as a limit of the pass on matchers it does not evaluate, not as a pass that did not run.`,
       impact:
         "For these routes, middleware-only authorization was neither confirmed nor ruled out. Zero AUTH-mw-sole-authz findings on this codebase is not a statement that every privileged-read route re-checks its caller.",
       fix: "Confirm by hand that each of these routes either re-checks the caller itself or is deliberately public; a static matcher literal lets the pass judge them.",
@@ -4031,6 +4033,8 @@ function scopeDisclosure(census: MwSoleAuthzCensus, matchedByName: readonly stri
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — sole-middleware authorization scope (recognized privileged reads only)",
+      // Routes calling a client the pass could not resolve were not judged; with none, the row states which reads the pass recognizes (GitLab#3044).
+      coverageClass: u > 0 ? "core-not-run" : "method-limit",
       location: "(repo-wide)",
       status: "Open",
       // Review, like M1-MWSOLE-01: the calibration gate scores the routes this row names
