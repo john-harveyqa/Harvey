@@ -1,0 +1,24 @@
+// GitLab #3097. The same helper with its depth carried and compared with a constant, beside an ordinary recursive
+// walk that fetches each node and is not a retry (it recurses because a node has children, not because a call
+// failed).
+const MAX_ATTEMPTS = 3;
+
+async function fetchWithRetry(url: string, attempt = 0): Promise<Response> {
+  try {
+    return await fetch(url);
+  } catch (error) {
+    if (attempt >= MAX_ATTEMPTS) throw error;
+    return fetchWithRetry(url, attempt + 1);
+  }
+}
+
+async function crawl(node: { url: string; children: { url: string; children: never[] }[] }): Promise<void> {
+  await fetch(node.url);
+  for (const child of node.children) await crawl(child);
+}
+
+export async function POST(request: Request) {
+  const { url } = await request.json();
+  await crawl({ url, children: [] });
+  return fetchWithRetry(url);
+}

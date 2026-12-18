@@ -295,7 +295,7 @@ describe("the row says what it counted, and only what it did not read (GitLab #3
       expect(row.impact).toContain("partially assessed");
       expect(row.evidence).toMatch(/Not read to a cap on this target: \d+ sites?/);
     } else {
-      expect(row.title).toMatch(/^M9 uncapped retry\/fan-out — \d+ route\/edge handlers? read, \d+ retry\/fan-out sites? decided$/);
+      expect(row.title).toMatch(/^M9 uncapped retry\/fan-out — \d+ route\/edge handlers? read, (no retry\/fan-out site present|\d+ retry\/fan-out sites? decided)$/);
       expect(wording).not.toMatch(/partially assessed|not fully assessed|NOT fully|not read to a cap/i);
       expect(row.evidence).toContain("Every site this pass counted was decided: none was left unread.");
     }

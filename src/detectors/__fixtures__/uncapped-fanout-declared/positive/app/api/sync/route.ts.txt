@@ -1,0 +1,8 @@
+// GitLab #3097. The request's own array is named once and mapped: the caller chooses how many outbound calls one
+// request makes.
+export async function POST(request: Request) {
+  const { ids } = await request.json();
+  const picked = ids;
+  const results = await Promise.all(picked.map((id: string) => fetch(`https://upstream.example.com/${id}`)));
+  return Response.json(results.length);
+}

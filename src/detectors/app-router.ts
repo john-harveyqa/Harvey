@@ -5682,7 +5682,7 @@ function sliceCapsAt(call: ts.CallExpression, consts: ReadonlySet<string>): bool
 interface BodyBound {
   /** A guard compares a counter with a literal or file constant and leaves the scope. */
   resolved: boolean;
-  /** A guard compares a counter with a value this pass cannot resolve and leaves the scope. */
+  /** A guard compares a counter with a value this pass does not resolve to a literal and leaves the scope. */
   unresolved: boolean;
 }
 
@@ -5770,7 +5770,7 @@ type RetryLoopReading = { reading: "header-capped" } | { reading: "body-capped" 
 
 function readRetryLoop(node: ts.ForStatement | ts.WhileStatement | ts.DoStatement, consts: ReadonlySet<string>): RetryLoopReading {
   if (!retryLoopIsUncapped(node, consts)) return { reading: "header-capped" };
-  // A counter declared inside the body restarts on every pass, so it cannot bound the loop.
+  // A counter declared inside the body restarts on every pass, so it bounds nothing.
   const restarted = namesDeclaredIn(node.statement);
   const counters = new Map([...countersUpdatedIn(node)].filter(([key]) => !restarted.has(key)));
   const bound = readBodyBound(node.statement, counters, consts, "loop");
@@ -6116,7 +6116,7 @@ function readRetryFanOut(sources: Map<string, ts.SourceFile>, resolveHelper: (fr
           else reading.libraries[readable ? "retryReadable" : "retryUnread"] += 1;
         }
       }
-      // A binding named in the file and not started as a call (passed on, exported, stored) is a use whose options this pass cannot follow.
+      // A binding named in the file and not started as a call (passed on, exported, stored) is a use whose options this pass does not follow.
       if (ts.isIdentifier(node) && bindings.has(node.text) && !libraryRoots.has(node)) {
         const p = node.parent;
         const isDeclaration = ts.isImportClause(p) || ts.isImportSpecifier(p) || ts.isNamespaceImport(p) || (ts.isVariableDeclaration(p) && p.name === node) || (ts.isBindingElement(p) && p.name === node);
@@ -6206,7 +6206,7 @@ function detectUncappedRetryFanOut(reading: RetryFanOutReading, nextId: NextId):
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
 // The disclosure half of #1262, counted from what the pass read (GitLab #3097). The four shapes the pass reaches are each counted on this
-// target, and a count of zero is stated as "none present". What it cannot read is the number of sites whose bound stayed unresolved
+// target, and a count of zero is stated as "none present". What it did not read is the number of sites whose bound stayed unresolved
 // (a library call with no readable cap, a library passed on as a value, a slice or recursion bound that is not a literal, a collection
 // whose declaration is outside the file): above zero the row is core-not-run, at zero it states only the limits of the method.
 // (#1440 audited an earlier list for exhaustiveness: the canonical `while (!done)` retry was neither detected nor named.)
@@ -6254,7 +6254,9 @@ function uncappedRetryScopeNote(reading: RetryFanOutReading, nextId: NextId): Fi
       title:
         unread > 0
           ? `M9 partially assessed — uncapped retry/fan-out (${plural(unread, "site", "sites")} not read to a cap in ${handlerText})`
-          : `M9 uncapped retry/fan-out — ${handlerText} read, ${plural(sites, "retry/fan-out site", "retry/fan-out sites")} decided`,
+          : sites === 0
+            ? `M9 uncapped retry/fan-out — ${handlerText} read, no retry/fan-out site present`
+            : `M9 uncapped retry/fan-out — ${handlerText} read, ${plural(sites, "retry/fan-out site", "retry/fan-out sites")} decided`,
       severity: "Info",
       confidence: "N/A",
       category: "Performance",

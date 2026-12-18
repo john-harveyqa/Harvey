@@ -1,0 +1,14 @@
+// GitLab #3097. Retry by recursion: the helper calls itself from its catch block and carries no attempt count,
+// so a down dependency recurses until the platform timeout. There is no loop node for the loop rule to read.
+async function fetchWithRetry(url: string): Promise<Response> {
+  try {
+    return await fetch(url);
+  } catch {
+    return fetchWithRetry(url);
+  }
+}
+
+export async function POST(request: Request) {
+  const { url } = await request.json();
+  return fetchWithRetry(url);
+}

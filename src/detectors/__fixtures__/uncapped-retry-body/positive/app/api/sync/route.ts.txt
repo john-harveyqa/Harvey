@@ -1,0 +1,17 @@
+// GitLab #3097. A loop whose body compares something and leaves, but NOT a counter: the only exit is the success
+// test, so a down dependency keeps the handler in the loop until the platform timeout. The body-bound read must
+// not mistake this for a cap.
+export async function POST(request: Request) {
+  const { url } = await request.json();
+
+  while (true) {
+    try {
+      const res = await fetch(url);
+      if (res.status === 200) break;
+    } catch {
+      // swallow and retry
+    }
+  }
+
+  return Response.json({ ok: true });
+}

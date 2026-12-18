@@ -747,6 +747,67 @@ export const m9CheckEntries: CorpusEntry[] = [
     note: "uncapped-retry-while/negative: `while (attempts < MAX_ATTEMPTS)` — a numeric const this pass resolves, so the header carries a bound. The precision boundary for the widened while rule, nothing fires.",
   },
 
+  // GitLab #3097 — the shapes the retry and fan-out row used to name as not assessed. Each pair is scored the #1263 way round: the
+  // NEGATIVE carries the shape a narrower read used to report (a cap in the loop body, a depth carried down a recursion, a literal cut
+  // where the collection is declared), the POSITIVE the near-identical shape that must still fire.
+  {
+    id: "M9C-RETRY-BODY-POS",
+    kind: "positive",
+    cls: "route handler retrying in `while (true)` whose only body exit is a success test",
+    module: "M9",
+    location: "m9-corpus/uncapped-retry-body/positive",
+    match: ["Uncapped retry/fan-out"],
+    expectedTier: "review",
+    note: "uncapped-retry-body/positive: `while (true)` around a caught `fetch` that breaks on `res.status === 200`. The body compares and leaves, but not a counter, so no cap is read and the loop is reported.",
+  },
+  {
+    id: "M9C-RETRY-BODY-NEG",
+    kind: "negative",
+    cls: "the same loop with a counter the catch advances, compared with a constant, then a throw",
+    module: "M9",
+    location: "m9-corpus/uncapped-retry-body/negative",
+    match: ["Uncapped retry/fan-out"],
+    note: "uncapped-retry-body/negative: `attempt += 1; if (attempt >= MAX_ATTEMPTS) throw error` in the catch. The cap sits in the body, which the loop read now reaches. Nothing fires.",
+  },
+  {
+    id: "M9C-RETRY-RECURSION-POS",
+    kind: "positive",
+    cls: "route handler helper that retries by calling itself from its catch block",
+    module: "M9",
+    location: "m9-corpus/uncapped-retry-recursion/positive",
+    match: ["Uncapped retry/fan-out"],
+    expectedTier: "review",
+    note: "uncapped-retry-recursion/positive: `catch { return fetchWithRetry(url); }` with no depth argument. Detected by the recursion read in detectUncappedRetryFanOut.",
+  },
+  {
+    id: "M9C-RETRY-RECURSION-NEG",
+    kind: "negative",
+    cls: "the same helper with its depth compared with a constant, beside a recursive walk that is not a retry",
+    module: "M9",
+    location: "m9-corpus/uncapped-retry-recursion/negative",
+    match: ["Uncapped retry/fan-out"],
+    note: "uncapped-retry-recursion/negative: `if (attempt >= MAX_ATTEMPTS) throw error; return fetchWithRetry(url, attempt + 1)`, and `crawl` recursing over children. Neither is reported: one is capped, the other does not recurse on a failure.",
+  },
+  {
+    id: "M9C-FANOUT-DECLARED-POS",
+    kind: "positive",
+    cls: "route handler fanning out over the request's own array, named once before the map",
+    module: "M9",
+    location: "m9-corpus/uncapped-fanout-declared/positive",
+    match: ["Uncapped retry/fan-out"],
+    expectedTier: "review",
+    note: "uncapped-fanout-declared/positive: `const picked = ids; Promise.all(picked.map(… fetch …))`. The collection comes from the request and nothing cuts it.",
+  },
+  {
+    id: "M9C-FANOUT-DECLARED-NEG",
+    kind: "negative",
+    cls: "the same fan-out with the collection cut to a literal window where it is declared",
+    module: "M9",
+    location: "m9-corpus/uncapped-fanout-declared/negative",
+    match: ["Uncapped retry/fan-out"],
+    note: "uncapped-fanout-declared/negative: `const picked = ids.slice(0, 8)`. The bound is stated at the declaration, one statement before the map, which a read of the mapped expression alone missed.",
+  },
+
   // #1462/#1460/#1461 — the three residual FP families #1293's and #1276's triage left open, each
   // scored the #1263 way round: the NEGATIVE carries the shape that used to false-fire, the POSITIVE
   // the near-identical shape that must still fire, so a fix that over-suppresses fails here.
