@@ -212,10 +212,14 @@ export function readAiAuthorshipHistory(target: string, options: { maxCommits?: 
   const { commits, cut, unscanned } = parsed;
   const attributed = commits.filter((commit) => commit.attributedTools.length > 0);
   const complete = !shallow && examined === total && cut === 0 && unscanned === 0;
-  if (attributed.length === 0 && !complete) {
-    if (shallow) return notRead("shallow", `the repository is a shallow clone: only ${total} commit(s) were delivered, so older history was not available to read`, examined);
-    if (examined < total) return notRead("capped", `the history holds ${total} commits and the audit reads the newest ${maxCommits}`, examined);
-    return notRead("scan-limit", `${cut + unscanned} commit message(s) passed the audit's scan bound (${cut} cut to ${messageLimit} characters, ${unscanned} not scanned past ${totalLimit} characters in all)`, examined);
+  const extent: HistoryExtent = { shallow, limitedToTarget, total, examined, cut, unscanned };
+  const shortfall = shortfallOf(extent);
+  if (attributed.length === 0 && shortfall) {
+    // A passed bound wins over a shallow delivery; the reason names both when both hold.
+    const alsoShallow = shallow ? `; the repository is also a shallow clone (${deliveredText(extent)})` : "";
+    if (shortfall.kind === "capped") return notRead("capped", `the history holds ${total} commits and the audit reads the newest ${maxCommits}${alsoShallow}`, examined);
+    if (shortfall.kind === "scan-limit") return notRead("scan-limit", `${cut + unscanned} commit message(s) passed the audit's scan bound (${cut} cut to ${messageLimit} characters, ${unscanned} not scanned past ${totalLimit} characters in all)${alsoShallow}`, examined);
+    return notRead("shallow", `the repository is a shallow clone: ${deliveredText(extent)}, so older history was not available to read`, examined);
   }
   const byTool: Record<string, number> = {};
   for (const commit of attributed) for (const tool of commit.attributedTools) byTool[tool] = (byTool[tool] ?? 0) + 1;
@@ -242,19 +246,42 @@ export function readAiAuthorshipHistory(target: string, options: { maxCommits?: 
   };
 }
 
+interface HistoryExtent {
+  shallow: boolean;
+  limitedToTarget: boolean;
+  /** The commits git counted (those touching the target folder, for a folder inside a larger repository). */
+  total: number;
+  examined: number;
+  cut: number;
+  unscanned: number;
+}
+
+/** What the commit count is, truthfully: git counts only the commits that touch the audited folder when the target is a folder. */
+const deliveredText = (extent: Pick<HistoryExtent, "limitedToTarget" | "total">): string =>
+  extent.limitedToTarget ? `only ${extent.total} of the delivered commit(s) touch the audited folder` : `only ${extent.total} commit(s) delivered`;
+
 /**
- * What a history read short of whole lacks, and why, in words for a row's title (undefined when it was read whole). A shallow
- * delivery alone is listed as not assessed in this run; a passed read bound (the commit cap, a scan bound) is a step that did
- * not run to its end.
+ * What a read short of whole lacks and why, in words for a row's title and reason (undefined when it was read whole): the one
+ * decision both the nothing-found and the found halves use. A passed read bound (the commit cap, a scan bound) is a step that
+ * did not run to its end and always wins over a shallow delivery, which alone is listed as not assessed in this run; when both
+ * hold, the text names both.
  */
+function shortfallOf(extent: HistoryExtent): { cause: string; shallowOnly: boolean; kind: "shallow" | "capped" | "scan-limit" } | undefined {
+  const capped = extent.examined < extent.total;
+  const scanned = extent.cut + extent.unscanned > 0;
+  if (!extent.shallow && !capped && !scanned) return undefined;
+  const bounds = [
+    ...(capped ? [`the read stopped at the newest ${extent.examined} of ${extent.total} commits${extent.limitedToTarget ? " touching the audited folder" : ""}`] : []),
+    ...(scanned ? ["the message scan stopped at its bound"] : []),
+  ];
+  const cause = [...(extent.shallow ? [`the repository is a shallow clone, ${deliveredText(extent)}`] : []), ...bounds].join("; ");
+  return { cause, shallowOnly: extent.shallow && bounds.length === 0, kind: capped ? "capped" : scanned ? "scan-limit" : "shallow" };
+}
+
+/** The shortfall of a history that was read; see shortfallOf. */
 export function historyShortfall(history: Extract<AiAuthorshipHistory, { outcome: "read" }>): { cause: string; shallowOnly: boolean } | undefined {
   if (history.complete) return undefined;
-  const bounds = [
-    ...(history.commitsExamined < history.commitsTotal ? [`the read stopped at the newest ${history.commitsExamined} of ${history.commitsTotal} commits`] : []),
-    ...(history.messagesCut + history.messagesUnscanned > 0 ? ["the message scan stopped at its bound"] : []),
-  ];
-  const shallowOnly = history.shallow && bounds.length === 0;
-  return { cause: [...(history.shallow ? [`the repository is a shallow clone, only ${history.commitsTotal} commit(s) delivered`] : []), ...bounds].join("; "), shallowOnly };
+  return shortfallOf({ shallow: history.shallow, limitedToTarget: history.limitedToTarget, total: history.commitsTotal, examined: history.commitsExamined, cut: history.messagesCut, unscanned: history.messagesUnscanned });
 }
 
 /** The part of the history's scope a row states. */
@@ -315,7 +342,7 @@ export function aiAuthorshipFinding(history: AiAuthorshipHistory, provenance: Ai
   const reconciliation = `Reconciled with the Vitals hook log: ${provenance.vitalsFiles} file(s) from the hook log, ${provenance.historyFiles} from git history, ${provenance.both} in both, ${provenance.files.length} distinct. A file either source names counts once, and neither source overrides the other.`;
   if (history.outcome === "not-read") {
     // A shallow clone is a delivery shape: the history that was delivered is short, and the row lists the item as not assessed
-    // in this run (operator ruling 2026-12-17). A history that fails to read, passes a bound or is absent did not run.
+    // in this run (operator ruling 2026-12-18). A history that fails to read, passes a bound or is absent did not run.
     const shallow = history.cause === "shallow";
     return {
       ...base,
@@ -356,6 +383,6 @@ export function aiAuthorshipFinding(history: AiAuthorshipHistory, provenance: Ai
     confidence: "Confirmed",
     evidence: `AI authorship from git history: ${history.complete ? "read in full" : shallowOnly ? "read in part (a shallow clone: what was found is a lower bound over the commits delivered)" : "read in part"}; ${counted} ${history.attributedCommits} commit(s) carry AI attribution (${toolList(history.byTool)}; a commit naming two tools counts under each); ${files}. ${METHOD_LIMIT}${history.automationCommits > 0 ? `\nAutomation that is no AI coding tool wrote or co-wrote ${history.automationCommits} commit(s); they are not counted.` : ""}\n${reconciliation}`,
     impact: "AI-authored code under heavy iteration is the highest-likelihood home for looks-right-isn't bugs; the AI-authored high-churn rows of this module are drawn from these files.",
-    fix: history.complete ? "Human-review the files named by the AI-authored high-churn rows; add tests before the next AI-assisted change." : history.shallow ? "Deliver the full git history and re-run M3 so the whole history is read." : "Re-run M3 on a history within the audit's read bounds so the whole history is read.",
+    fix: history.complete ? "Human-review the files named by the AI-authored high-churn rows; add tests before the next AI-assisted change." : shallowOnly ? "Deliver the full git history and re-run M3 so the whole history is read." : "Re-run M3 on a history within the audit's read bounds (and, where the clone is shallow, with its full history) so the whole history is read.",
   };
 }

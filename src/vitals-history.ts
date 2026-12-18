@@ -745,7 +745,7 @@ function aiProvenanceSignal(hookFiles: number, history: AiAuthorshipHistory | un
   }
   const hook = hookFiles > 0 ? `the Vitals hook log names ${hookFiles} file(s) in its 30-day window` : "the Vitals hook log names no file in its 30-day window";
   if (history.outcome === "not-read") {
-    // A shallow clone is listed as not assessed in this run, not as a step that failed (operator ruling 2026-12-17).
+    // A shallow clone is listed as not assessed in this run, not as a step that failed (operator ruling 2026-12-18).
     if (history.cause === "shallow" && hookFiles === 0) return { status: "not-assessed", unitsExamined: 0, reason: `git history was not assessed (${history.reason}) and ${hook}, see ${AI_AUTHORSHIP_ID}` };
     return hookFiles > 0
       ? { status: "examined", unitsExamined: hookFiles, reason: `${hook}; git history was not read (${history.reason}), see ${AI_AUTHORSHIP_ID}` }

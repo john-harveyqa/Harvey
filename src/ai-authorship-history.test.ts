@@ -131,7 +131,7 @@ describe("outcome (c): no history, a shallow or capped one with nothing in it, o
     git(shallow, ["clone", "-q", "--depth", "1", `file://${source}`, join(shallow, "c")]);
     expect(read(join(shallow, "c"))).toMatchObject({ outcome: "not-read", cause: "shallow", commitsExamined: 1 });
     const row = aiAuthorshipFinding(read(join(shallow, "c")), reconcileAiProvenance([], read(join(shallow, "c"))));
-    // A shallow clone is listed as not assessed in this run (operator ruling 2026-12-17), not as a step that did not run.
+    // A shallow clone is listed as not assessed in this run (operator ruling 2026-12-18), not as a step that did not run.
     expect(row.coverageClass).toBe("optional-scope");
     expect(row.evidence).toContain("not assessed in this run");
     expect(row.evidence).toContain("shallow clone");
@@ -195,6 +195,28 @@ describe("the history a target has", () => {
     expect(api.files!.map((file) => file.file)).toEqual(["apps/api/route.ts"]);
     expect(readOf(read(root))).toMatchObject({ limitedToTarget: false, commitsExamined: 3 });
     expect(aiAuthorshipFinding(api, reconcileAiProvenance([], api)).evidence).toContain("the commits that touch this target folder");
+  });
+
+  it("states what the commit count is on a shallow clone of a folder target: those touching the folder among the delivered", () => {
+    const source = init([
+      { files: { "apps/web/a.ts": "1\n" }, message: "web one" }, { files: { "apps/api/a.ts": "1\n" }, message: "api one" },
+      { files: { "apps/web/a.ts": "2\n" }, message: "web two" }, { files: { "apps/web/a.ts": "3\n" }, message: "web three" },
+      { files: { "apps/api/a.ts": "2\n" }, message: `api two\n\n${CLAUDE_TRAILER}` }, { files: { "apps/web/a.ts": "4\n" }, message: "web four" },
+    ]);
+    const parent = scratch();
+    git(parent, ["clone", "-q", "--depth", "6", `file://${source}`, join(parent, "c")]);
+    const found = readOf(read(join(parent, "c/apps/api")));
+    expect(found).toMatchObject({ shallow: true, limitedToTarget: true, commitsTotal: 2 });
+    const row = aiAuthorshipFinding(found, reconcileAiProvenance([], found));
+    // Six commits were delivered; two touch the audited folder, and the text says so rather than "2 commit(s) delivered".
+    expect(row.title).toContain("the repository is a shallow clone, only 2 of the delivered commit(s) touch the audited folder");
+    expect(row.title).not.toContain("only 2 commit(s) delivered");
+    const web = read(join(parent, "c/apps/web"), { maxCommits: 2 });
+    expect(web).toMatchObject({ outcome: "not-read", cause: "capped" });
+    expect((web as { reason: string }).reason).toContain("also a shallow clone (only 4 of the delivered commit(s) touch the audited folder)");
+    const noFound = read(join(parent, "c/apps/web"));
+    expect(noFound).toMatchObject({ outcome: "not-read", cause: "shallow" });
+    expect((noFound as { reason: string }).reason).toBe("the repository is a shallow clone: only 4 of the delivered commit(s) touch the audited folder, so older history was not available to read");
   });
 
   it("reads a folder with no commit of its own as no history", () => {
@@ -403,7 +425,7 @@ describe("the three outcomes through assembleEngagementDocument", () => {
     expect(partial.notices).toEqual([expect.objectContaining({ id: "M3-AIAUTHOR-00", class: "core-not-run" })]);
   });
 
-  it("a shallow clone leaves M3 ran with the item listed as not assessed in this run; an unreadable history makes it partial (operator ruling 2026-12-17)", () => {
+  it("a shallow clone leaves M3 ran with the item listed as not assessed in this run; an unreadable history makes it partial (operator ruling 2026-12-18)", () => {
     const source = init([{ message: "one" }, { message: "two" }]);
     const parent = scratch();
     git(parent, ["clone", "-q", "--depth", "1", `file://${source}`, join(parent, "c")]);
@@ -442,6 +464,13 @@ describe("the three outcomes through assembleEngagementDocument", () => {
       ["found, scan bound", read(foundBig, { messageScanLimit: 500 }), "core-not-run", "failed"],
       ["none, scan bound", read(noneBig, { messageScanLimit: 500 }), "core-not-run", "failed"],
       ["not read", read(scratch()), "core-not-run", "failed"],
+      // A passed bound wins over a shallow delivery (operator ruling 2026-12-18): core step not run, both named.
+      ["found, shallow and commit cap", read(shallowOf(init([{ message: "old" }, { message: "two" }, { message: ai }, { message: "four" }]), "3"), { maxCommits: 2 }), "core-not-run", "failed"],
+      ["none, shallow and commit cap", read(shallowOf(none, "3"), { maxCommits: 2 }), "core-not-run", "failed"],
+      ["found, shallow and message bound", read(shallowOf(foundBig, "3"), { messageScanLimit: 500 }), "core-not-run", "failed"],
+      ["none, shallow and message bound", read(shallowOf(noneBig, "3"), { messageScanLimit: 500 }), "core-not-run", "failed"],
+      ["found, shallow and total bound", read(shallowOf(found, "3"), { totalScanLimit: 5 }), "core-not-run", "failed"],
+      ["none, shallow and total bound", read(shallowOf(none, "3"), { totalScanLimit: 5 }), "core-not-run", "failed"],
     ];
     const report = JSON.parse(readFileSync(new URL("./__fixtures__/vitals-report.json", import.meta.url), "utf8")) as VitalsReport;
     for (const [name, history, klass, status] of cases) {
@@ -458,6 +487,12 @@ describe("the three outcomes through assembleEngagementDocument", () => {
         expect(line.reason, name).toMatch(/read in part \(.+\).*lower bound/);
       }
       if (history.outcome === "not-read") expect(row.evidence, name).toMatch(/not (read|assessed in this run)/);
+      if (name.includes("shallow and")) {
+        // Both the limit and the shallow delivery are named, and delivering the full history alone is not promised to resolve it.
+        expect(`${row.title} ${row.evidence}`, name).toMatch(/shallow clone/);
+        expect(`${row.title} ${row.evidence}`, name).toMatch(/stopped at|scan bound|reads the newest|passed the audit's scan bound/);
+        expect(row.fix, name).not.toMatch(/^Deliver the full git history/);
+      }
       expect(m3Row([row]).status, name).toBe(klass === "core-not-run" ? "partial" : "ran");
     }
     // The causes are named.

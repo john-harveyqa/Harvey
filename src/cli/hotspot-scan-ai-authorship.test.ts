@@ -163,7 +163,7 @@ describe("hotspot-scan reads AI authorship from the delivered git history (GitLa
     const { artifact } = runCli(join(parent, "clone"), []);
     const row = byId(artifact, "M3-AIAUTHOR-00")!;
     expect(row.coverageClass).toBe("optional-scope");
-    expect(row.evidence).toContain("shallow clone: only 1 commit(s) were delivered");
+    expect(row.evidence).toContain("shallow clone: only 1 commit(s) delivered");
     expect(artifact.availability.aiProvenance.status).toBe("not-assessed");
     // M3 stays assessed, as on main, with the item listed as not assessed in this run.
     expect(m3Of(artifact.findings).status).toBe("ran");
