@@ -17,7 +17,7 @@ import { createReadinessDisclosureV1 } from "./audit-readiness-delivery.js";
 import { assembleReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evidence.js";
 import { readEntriesSafe } from "./fs-walk.js";
 import {
-  ADJUSTED_MARK, UNREACHED_NOTE, unreachedRule, adjustedRows, captureSample, classifyRun, coverageReasonSentence, filesUnder, isNotice, lineReferences, marksItselfScope, migrationsCreating, reachClaimProblems, pdfProblems, pdfReceipt, readPdfText, representative, ruledSeverity, sampleEvidence, sampleKeyEvidence, sampleOutputs, sampleProblems, setAsideLines, withheldLine,
+  ADJUSTED_MARK, UNREACHED_NOTE, capturePublicProblems, unreachedRule, adjustedRows, captureSample, classifyRun, coverageReasonSentence, filesUnder, isNotice, lineReferences, marksItselfScope, migrationsCreating, reachClaimProblems, pdfProblems, pdfReceipt, readPdfText, representative, ruledSeverity, sampleEvidence, sampleKeyEvidence, sampleOutputs, sampleProblems, setAsideLines, withheldLine,
   SAMPLE_FILES, SELECTION_RULE, TITLE_LIMIT, publicTitle, withoutTrackerReferences, type SampleCapture, type SampleManifest, type SamplePdfReceipt,
 } from "./sample-report.js";
 
@@ -1026,9 +1026,53 @@ describe("the sample states what the run measured for mutation, readiness, built
     expect(legacy.meta.methodology).not.toContain("Raw occurrence accounting");
   });
 
-  it("refuses a block that carries a local path, as it refuses any other public text", () => {
-    const local = { ...capture, ...full, testQuality: { ...testQuality, scopeNote: "Run in /Users/someone/work." } } as unknown as SampleCapture;
-    expect(problems(manifest, local).join("\n")).toMatch(/testQuality\.scopeNote: public text carries a local filesystem path/);
+  // Values a scanner would flag are built at run time from pieces.
+  const planted = {
+    path: ["", "Users", "someone", "work"].join("/"),
+    tracker: ["GitLab", " ", "#", "8191"].join(""),
+    bare: ["(", "#", "819", ")"].join(""),
+    credential: ["sk", "live", "a1b2c3d4e5f6g7h8i9j0"].join("_"),
+    assignment: `${["pass", "word"].join("")}: "${"x9".repeat(8)}"`,
+  };
+  const ledgerRow = (reason: string) => ({ id: "M5-X", disposition: "deduped", count: 1, reason });
+  const withBlock = (block: "testQuality" | "readiness" | "builtBundle" | "conservation", value: unknown) => ({ ...capture, ...full, conservation, [block]: value }) as unknown as SampleCapture;
+
+  it("refuses a local path or a credential-shaped value in the ledger or in any carried block, in the capture and in the check", () => {
+    const places: [string, SampleCapture][] = [
+      ["conservation", withBlock("conservation", { ...conservation, rows: [ledgerRow("x")] })],
+      ["testQuality", withBlock("testQuality", { ...testQuality, scopeNote: "x" })],
+      ["readiness", withBlock("readiness", { ...readiness, reason: "x" })],
+      ["builtBundle", withBlock("builtBundle", { ...builtBundle, note: "x" })],
+    ];
+    for (const [block, base] of places) {
+      for (const [what, value] of [["path", planted.path], ["credential", planted.credential], ["assignment", planted.assignment]] as const) {
+        const c = clone(base) as unknown as Record<string, unknown>;
+        const target = c[block] as Record<string, unknown>;
+        if (block === "conservation") (target.rows as { reason: string }[])[0]!.reason = `see ${value}`;
+        else if (block === "testQuality") target.scopeNote = `see ${value}`;
+        else target.note = `see ${value}`;
+        const found = capturePublicProblems(c as unknown as SampleCapture, evidence.clientIdentities);
+        expect(found.join("\n"), `${block} ${what}`).toContain(`capture.${block}`);
+        expect(problems(manifest, c as unknown as SampleCapture).some((p) => p.startsWith(`capture.${block}`)), `${block} ${what} in the check`).toBe(true);
+      }
+    }
+    expect(capturePublicProblems(capture, evidence.clientIdentities)).toEqual([]);
+  });
+
+  it("refuses a tracker number in the ledger, readiness or built bundle, which cannot be reworded, and drops it from the mutation block as a finding's is", () => {
+    for (const block of ["readiness", "builtBundle"] as const) {
+      const c = withBlock(block, { ...(block === "readiness" ? readiness : builtBundle), note: `see ${planted.tracker}` });
+      expect(capturePublicProblems(c, []).join("\n"), block).toContain(`capture.${block}.note: the capture carries an internal issue reference`);
+    }
+    const ledger = withBlock("conservation", { ...conservation, rows: [ledgerRow(`see ${planted.bare}`)] });
+    expect(capturePublicProblems(ledger, []).join("\n")).toContain("capture.conservation.rows[0].reason");
+    // The mutation block's wording is the run's own: it stays in the capture and is dropped from the document, as a finding's is.
+    const mutation = withBlock("testQuality", { ...testQuality, scopeNote: `A scoped run ${planted.bare} and ${planted.tracker}.` });
+    expect(capturePublicProblems(mutation, [])).toEqual([]);
+    expect(problems(manifest, mutation)).toEqual([]);
+    const out = JSON.parse(sampleOutputs(manifest, mutation, evidence.key).findings) as FindingsDocument;
+    expect(out.testQuality!.scopeNote).toBe("A scoped run  and an internal tracker entry.".replace("run  and", "run and"));
+    expect(JSON.stringify(out.testQuality)).not.toMatch(/#\d/);
   });
 
   it("renders the run's measurements for a public sample, where the legacy document said none was supplied", async () => {
@@ -1048,15 +1092,32 @@ describe("the sample states what the run measured for mutation, readiness, built
     expect(buildHtml(legacy.data!)).toContain("Raw producer capture counts were not supplied");
   });
 
-  it("refuses a PDF whose text lacks a block the document carries, or says the run measured nothing", async () => {
-    const withBlocks = captureSample(bare, run(full), source);
-    const out = JSON.parse(sampleOutputs(bare, withBlocks, evidence.key).findings) as FindingsDocument;
-    const mine = pdfProblems(`${out.meta.client} No mutation measurement on this engagement Raw producer capture counts were not supplied`, out).filter((p) => /test-quality|mutation|Audit Readiness|built client|raw producer/i.test(p));
-    expect(mine).toEqual(expect.arrayContaining([
-      "the PDF does not carry the test-quality section", "the PDF does not carry the run's mutation score", "the PDF does not carry the Audit Readiness section", "the PDF does not carry the built client assets section",
+  it("binds the PDF to the blocks the document carries, in both directions, through the real renderer", async () => {
+    const withBlocks = { ...capture, ...full, conservation } as unknown as SampleCapture;
+    const docWith = JSON.parse(sampleOutputs(manifest, withBlocks, evidence.key).findings) as FindingsDocument;
+    const docWithout = document;
+    const textOf = async (doc: FindingsDocument) => {
+      const admitted = await admitStoredReport(clone(doc));
+      expect(admitted.ok, admitted.errors.join("; ")).toBe(true);
+      return buildHtml(admitted.data!, {}, { publicSample: true }).replace(/<[^>]*>/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#39;/g, "'").replace(/&quot;/g, '"');
+    };
+    const [textWith, textWithout] = [await textOf(docWith), await textOf(docWithout)];
+    const blockProblems = (text: string, doc: FindingsDocument) => pdfProblems(text, doc).filter((p) => /mutation|test-quality|Audit Readiness|built client assets|raw occurrence/.test(p));
+    // The matching pairs pass.
+    expect(blockProblems(textWith, docWith)).toEqual([]);
+    expect(blockProblems(textWithout, docWithout)).toEqual([]);
+    // An old render against a document that carries the blocks: it prints the not-assessed sections and no accounting.
+    expect(blockProblems(textWithout, docWith)).toEqual(expect.arrayContaining([
+      "the PDF does not carry the lead of the Audit Readiness section", "the PDF does not carry the lead of the built client assets section",
+      "the PDF does not carry the run's mutation score", "the PDF does not carry the run's raw occurrence accounting",
       "the PDF says there is no mutation measurement, and the document carries the run's",
-      "the PDF says the run's raw producer capture counts were not supplied; render it again",
     ]));
+    // A render of the blocks against a document that has none: it shows measured values the document does not carry.
+    expect(blockProblems(textWith, docWithout)).toEqual(expect.arrayContaining([
+      "the PDF does not carry the lead of the Audit Readiness section", "the PDF does not carry the lead of the built client assets section", "the PDF does not carry the statement that no mutation was measured",
+    ]));
+    // The two ways a render says the run's raw counts were not supplied.
+    expect(pdfProblems(`${textWith} Raw producer capture counts were not supplied`, docWith)).toContain("the PDF says the run's raw producer capture counts were not supplied; render it again");
   });
 });
 

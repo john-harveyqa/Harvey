@@ -36,6 +36,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { findingModule } from "../report-template/dispositions.mjs";
+import { builtBundleSection, readinessSection } from "../report-template/sections.mjs";
 import { auditTargetId } from "./audit-diff.js";
 import { foldCoverageNotices, type DeclaredNotice } from "./coverage-notices.js";
 import { AUDIT_MODULES, MODULES, moduleOfFinding, type AuditModule } from "./audit-coverage.js";
@@ -413,10 +414,17 @@ export function captureSample(manifest: SampleManifest, engagement: FindingsDocu
 
 // What may not reach a public reader: a reference into Harvey's tracker, a path on the machine
 // that ran the audit, or the instruction file the pipeline's own wording points at.
+const TRACKER_REFERENCE: [RegExp, string] = [/(?:GitLab|GitHub) ?#\d{2,5}\b/, "an internal issue reference"];
 const NOT_PUBLIC: [RegExp, string][] = [
-  [/(?:GitLab|GitHub) ?#\d{2,5}\b/, "an internal issue reference"],
+  TRACKER_REFERENCE,
   [/\/(?:Users|home|private|var\/folders)\//, "a local filesystem path"],
   [/\b(?:CLAUDE|AGENTS|SESSION)\.md\b/, "an internal instruction file"],
+  // The shapes a provider's key, a signed token, a private key and a quoted secret assignment take.
+  [/\b(?:sk|pk|rk)[-_](?:live|test)?[-_]?[A-Za-z0-9]{16,}/, "a credential-shaped value"],
+  [/\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{30,}/, "a credential-shaped value"],
+  [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\./, "a credential-shaped value"],
+  [/-----BEGIN [A-Z ]*PRIVATE KEY/, "a credential-shaped value"],
+  [/(?:password|secret|token|api[_-]?key)["']?\s*[:=]\s*["'][A-Za-z0-9+/_-]{12,}["']/i, "a credential-shaped value"],
 ];
 /** A finding or notice id as Harvey's producers write it, up to its first lower-case part (a row's own id may continue with a file or table name). A sentence that points at one must point at a row the sample holds. */
 const ID_REFERENCE = /\b(?:M(?:10|[1-9])|SEC|SEM|INFRA|SB|SUP|DEP|RUNTIME)-[A-Z0-9]+(?:-[A-Z0-9]+)*(?![\w-])/g;
@@ -444,6 +452,11 @@ export function withoutTrackerReferences(text: string): string {
   }).join("");
 }
 
+/** A record with the tracker references of every string in it dropped, as a finding's wording is. */
+function withoutTrackerReferencesIn<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value), (_key, item: unknown) => (typeof item === "string" ? withoutTrackerReferences(item) : item)) as T;
+}
+
 /** A title the PDF and the page can hold. A Semgrep rule's whole message is its title when the rule names no shorter one, and some run to thousands of characters; the rest is in the finding's evidence. */
 export const TITLE_LIMIT = 240;
 export function publicTitle(title: string): string {
@@ -452,6 +465,28 @@ export function publicTitle(title: string): string {
   const head = clean.slice(0, TITLE_LIMIT);
   const sentence = /^(.*?[.!?])\s/s.exec(clean.slice(0, TITLE_LIMIT + 1));
   return sentence ? sentence[1]! : `${head.slice(0, head.lastIndexOf(" "))}…`;
+}
+
+/** The capture's blocks that are carried whole from the run's document, and are not reworded, since their digests bind them. */
+const CARRIED_BLOCKS = ["conservation", "readiness", "builtBundle"] as const;
+
+/**
+ * The checks on the committed capture file, which is public as the generated document is (GitLab #3077). A producer's own wording in a captured
+ * finding, notice or coverage row may cite Harvey's tracker, because the generator drops those references; no field of the capture may carry a local
+ * path, an instruction file, a credential-shaped value or a client's name, and the blocks carried whole (the ledger, readiness, built bundle) may not
+ * carry a tracker reference either, because the generator does not reword them. The M8 mutation block's references are dropped like a finding's.
+ */
+export function capturePublicProblems(capture: SampleCapture, clientIdentities: readonly string[]): string[] {
+  const problems: string[] = [];
+  for (const { at, text } of publicStrings(capture, "capture")) {
+    const carried = CARRIED_BLOCKS.some((block) => at.startsWith(`capture.${block}`));
+    for (const [pattern, what] of NOT_PUBLIC) if ((carried || pattern !== TRACKER_REFERENCE[0]) && pattern.test(text)) problems.push(`${at}: the capture carries ${what}: ${JSON.stringify(text.slice(0, 160))}`);
+    if (carried && BARE_REFERENCE.test(outsideCode(text))) problems.push(`${at}: the capture carries an internal issue reference: ${JSON.stringify(text.slice(0, 160))}`);
+    for (const identity of clientIdentities) {
+      if (identity.trim() && new RegExp(`(?<![\\w-])${identity.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`).test(text)) problems.push(`${at}: the capture names the client engagement "${identity}"`);
+    }
+  }
+  return problems;
 }
 
 function publicStrings(value: unknown, at: string, out: { at: string; text: string }[] = []): { at: string; text: string }[] {
@@ -693,6 +728,7 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
   for (const kind of evidence.key.produced.kinds.filter((k) => !k.includes("|pii:"))) if (!present.has(kind) && !presentUnderAnyModule(kind)) problems.push(`the answer key records ${kind} as produced, and the capture holds no kind or notice of it`);
   for (const label of evidence.key.produced.labels) if (![...present].some((kind) => kind.endsWith(`|label:${label}`))) problems.push(`the answer key records the finding label "${label}" as produced, and the capture holds no kind or notice of it`);
 
+  problems.push(...capturePublicProblems(capture, evidence.clientIdentities));
   const outputs = { findings: buildSampleDocument(manifest, capture, evidence.key), web: webModel(manifest, capture, evidence.key) };
   const shownIds = new Set([...capture.rows.map((row) => row.finding.id), ...capture.notices.map((notice) => notice.id)]);
   for (const { at, text } of publicStrings(outputs, "sample")) {
@@ -869,7 +905,7 @@ function buildSampleDocument(manifest: SampleManifest, capture: SampleCapture, k
     findings,
     coverage: sampleCoverage(manifest, capture),
     ...(capture.journeyCoverage ? { journeyCoverage: capture.journeyCoverage } : {}),
-    ...(capture.testQuality ? { testQuality: capture.testQuality } : {}),
+    ...(capture.testQuality ? { testQuality: withoutTrackerReferencesIn(capture.testQuality) } : {}),
     ...(capture.readiness ? { readiness: capture.readiness } : {}),
     ...(capture.builtBundle ? { builtBundle: capture.builtBundle } : {}),
     legalTerms: { text: p.legalTerms },
@@ -987,12 +1023,26 @@ function journeyCoverageText(record: JourneyCoverageV1 | undefined): [string, st
   ];
 }
 
-/** What the sections of the run's measured blocks that the document carries must say in a render (GitLab #3077). */
+const plain = (html: string): string => html.replace(/<[^>]*>/g, " ").replace(/&#39;/g, "'").replace(/&(amp|lt|gt|quot);/g, (_m, entity: string) => ({ amp: "&", lt: "<", gt: ">", quot: '"' })[entity]!);
+/** The first paragraph of a section as the renderer prints it: the sentence group that is the block's own, and differs between a not-assessed section and a measured one. */
+const sectionLead = (html: string): string => plain(/<p\b[^>]*>([\s\S]*?)<\/p>/.exec(html)?.[1] ?? "");
+
+/**
+ * What a render of the document's measured blocks must say, and nothing a render of another document says (GitLab #3077). The headings of the
+ * readiness and built-asset sections print whether or not the document carries a block, so each is held to the lead paragraph the renderer itself
+ * writes for this document's block: the reason when it is not assessed, the measured statement when it is. A PDF rendered before the block changed
+ * carries the other paragraph, so it fails here.
+ */
 function measuredBlockText(document: FindingsDocument): [string, string][] {
   const out: [string, string][] = [];
-  if (document.testQuality) out.push(["the test-quality section", "Test quality & intent (M8)"], ["the run's mutation score", `${document.testQuality.mutationScore}% mutation`]);
-  if (document.readiness) out.push(["the Audit Readiness section", "Audit Readiness"]);
-  if (document.builtBundle) out.push(["the built client assets section", "Built client assets"]);
+  if (document.testQuality) out.push(["the run's mutation score", `${document.testQuality.mutationScore}% mutation`]);
+  else out.push(["the statement that no mutation was measured", "No mutation measurement on this engagement"]);
+  out.push(["the lead of the Audit Readiness section", sectionLead(readinessSection(document.readiness))]);
+  if (document.readiness?.state === "available") for (const stage of document.readiness.descriptor.stages) out.push([`readiness stage ${stage.id}`, stage.id]);
+  const bundle = document.builtBundle as Parameters<typeof builtBundleSection>[0];
+  out.push(["the lead of the built client assets section", sectionLead(builtBundleSection(bundle, document.readiness))]);
+  const accounting = /Raw occurrence accounting of that run:.*?synthesized disclosures \d+\./.exec(document.meta.methodology)?.[0];
+  if (accounting) out.push(["the run's raw occurrence accounting", accounting]);
   return out;
 }
 
