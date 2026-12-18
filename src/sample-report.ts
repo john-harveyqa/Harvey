@@ -32,12 +32,13 @@
 // its client's name, so that a sample carrying one is refused (sampleEvidence).
 
 import { isLabelledNote } from "./sample-note-labels.mjs";
+import { companionPhrase } from "./sample-page-counts.mjs";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { conservationIntegrityErrors, findingModule } from "../report-template/dispositions.mjs";
 import { conservationSection } from "../report-template/render.mjs";
-import { builtBundleSection, readinessSection } from "../report-template/sections.mjs";
+import { builtBundleSection, readinessSection, testQualityBlock } from "../report-template/sections.mjs";
 import { auditTargetId } from "./audit-diff.js";
 import { foldCoverageNotices, type DeclaredNotice } from "./coverage-notices.js";
 import { AUDIT_MODULES, MODULES, moduleOfFinding, type AuditModule } from "./audit-coverage.js";
@@ -92,8 +93,13 @@ export interface SampleSelection {
   setAside?: { kind: string; location: string; reason: string }[];
 }
 
+/** A path that may appear in the public sample although it starts at a root: a route or a path the sample app's own code holds, with the reason. */
+export interface PublicPath { path: string; reason: string }
+
 export interface SampleManifest {
   schemaVersion: 2;
+  /** Absolute paths the sample may carry (see `machinePaths`): each exact, or a directory and what is under it when it ends in `/*`. */
+  publicPaths?: PublicPath[];
   target: typeof TARGET;
   presentation: {
     client: string; subtitle: string; auditor: string; verdict: string; headline: string;
@@ -430,9 +436,36 @@ export function captureSample(manifest: SampleManifest, engagement: FindingsDocu
 const TRACKER_REFERENCE: [RegExp, string] = [/(?:GitLab|GitHub) ?#\d{2,5}\b/, "an internal issue reference"];
 const NOT_PUBLIC: [RegExp, string][] = [
   TRACKER_REFERENCE,
-  [/\/(?:Users|home|private|var\/folders)\//, "a local filesystem path"],
   [/\b(?:CLAUDE|AGENTS|SESSION)\.md\b/, "an internal instruction file"],
 ];
+
+/**
+ * A path on a machine, in any of the forms one takes: POSIX absolute, home-relative, Windows drive, UNC and file URL (GitLab#3100). The rule is
+ * the opposite of a list of private roots: every such path is refused unless the manifest names it in `publicPaths`, so a root nobody thought of
+ * is refused too. A POSIX path is read where a path can start: after the start of the text, a space, a quote, `(`, `=`, `,` or `:`; never after
+ * a word character, `.`, `@`, `~` or a closing bracket (a URL's path, a division, `a/b`), never after `<` or `/` (a closing tag, a protocol's
+ * double slash), and never one that is only a slash. Routes, URL paths, planted code and regular-expression literals the committed capture holds
+ * are therefore either not read as paths or are named exactly in `publicPaths`.
+ */
+const MACHINE_PATHS: readonly RegExp[] = [
+  /(?<![\w.@~$%&#?}\])>/<+-])\/(?!\/)[\w.@~+-]+(?:\/[\w.@~+()[\]*%-]*)*/g,
+  /(?<!\w)[A-Za-z]:[\\/][^\s"'`<>|]*/g,
+  /(?<![\w\\])\\{2,}[\w.$-]+\\{1,2}[\w$-]+/g,
+  /(?<!\w)~\/[\w.@-][^\s"'`<>|]*/g,
+  /\bfile:\/\/[^\s"'`<>]*/gi,
+];
+/** The paths a text names that no `publicPaths` entry covers. An entry ending in `/*` covers that directory and what is under it; any other entry covers exactly itself. */
+export function machinePaths(text: string, publicPaths: readonly PublicPath[]): string[] {
+  const found: string[] = [];
+  for (const pattern of MACHINE_PATHS) {
+    for (const match of text.matchAll(pattern)) {
+      const path = match[0].replace(/[.,;:)\]'"`]+$/, "");
+      if (!publicPaths.some((allowed) => (allowed.path.endsWith("/*") ? path.startsWith(allowed.path.slice(0, -1)) : path === allowed.path))) found.push(path);
+    }
+  }
+  return found;
+}
+
 const VALUE = "[A-Za-z0-9+/_.~-]";
 /**
  * The shapes a credential takes, by kind name. A refusal names the kind and never quotes the text, so no part of a value reaches a log
@@ -510,12 +543,13 @@ const CARRIED_BLOCKS = ["conservation", "readiness", "builtBundle"] as const;
  * path, an instruction file, a credential-shaped value or a client's name, and the blocks carried whole (the ledger, readiness, built bundle) may not
  * carry a tracker reference either, because the generator does not reword them. The M8 mutation block's references are dropped like a finding's.
  */
-export function capturePublicProblems(capture: SampleCapture, clientIdentities: readonly string[]): string[] {
+export function capturePublicProblems(capture: SampleCapture, clientIdentities: readonly string[], publicPaths: readonly PublicPath[]): string[] {
   const problems: string[] = [];
   for (const { at, text } of publicStrings(capture, "capture")) {
     const carried = CARRIED_BLOCKS.some((block) => at.startsWith(`capture.${block}`));
     for (const [pattern, what] of NOT_PUBLIC) if ((carried || pattern !== TRACKER_REFERENCE[0]) && pattern.test(text)) problems.push(`${at}: the capture carries ${what}: ${excerpt(text)}`);
     if (carried && BARE_REFERENCE.test(outsideCode(text))) problems.push(`${at}: the capture carries an internal issue reference: ${excerpt(text)}`);
+    if (machinePaths(text, publicPaths).length) problems.push(`${at}: the capture carries a local filesystem path: ${excerpt(text)}`);
     problems.push(...credentialProblems(at, text, "the capture"));
     for (const identity of clientIdentities) {
       if (identity.trim() && new RegExp(`(?<![\\w-])${identity.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`).test(text)) problems.push(`${at}: the capture names the client engagement "${identity}"`);
@@ -601,6 +635,9 @@ export function sampleEvidence(root: string, key: Pick<SampleEvidence, "key" | "
 }
 
 /** The key tables a kind the run produced may sit in: the key lists it as produced, live, repository-level or planted. */
+/** Whether the sample publishes an available readiness block and an assessed built bundle (GitLab#3118). */
+const PUBLISHES_MEASURED_READINESS = false;
+
 const KEYED_TABLES: readonly KeyTable[] = ["produced", "repository-level", "live-or-paid", "planted-not-produced"];
 
 /** Every reason the sample is not what it claims to be. Empty means it may be generated. */
@@ -763,9 +800,21 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
   for (const kind of evidence.key.produced.kinds.filter((k) => !k.includes("|pii:"))) if (!present.has(kind) && !presentUnderAnyModule(kind)) problems.push(`the answer key records ${kind} as produced, and the capture holds no kind or notice of it`);
   for (const label of evidence.key.produced.labels) if (![...present].some((kind) => kind.endsWith(`|label:${label}`))) problems.push(`the answer key records the finding label "${label}" as produced, and the capture holds no kind or notice of it`);
 
-  problems.push(...capturePublicProblems(capture, evidence.clientIdentities));
+  problems.push(...capturePublicProblems(capture, evidence.clientIdentities, manifest.publicPaths ?? []));
+  // The two measured blocks are bound by `pdfProblems` (GitLab#3100), but a real readiness block holds the paths of the machine that ran it and its
+  // digests forbid rewriting them, so how the sample presents one is not decided (GitLab#3118). Set to true to publish an available readiness block
+  // and an assessed bundle; the path check above still applies to them.
+  if (!PUBLISHES_MEASURED_READINESS) {
+    if (capture.readiness?.state === "available") problems.push("capture: the run's Audit Readiness block is available, and the sample does not publish one yet: it holds the paths of the machine that ran it, which its digests do not let the generator rewrite; how the sample presents it is decided in GitLab#3118");
+    if (capture.builtBundle?.delivery.availability === "available") problems.push("capture: the run's built-bundle evidence is assessed, and the sample does not publish one yet: it needs an available readiness block, which GitLab#3118 decides how the sample presents");
+  }
   const listed = capture.rows.length + unlistedCandidates(capture).length;
   if (capture.conservation) {
+    // A ledger row names the run's own occurrences. A place of a kind the manifest withholds is listed once, under its module's coverage, and not again here.
+    const withheldPlaces = [...new Set(capture.kinds.filter((k) => k.withheld !== undefined).flatMap((k) => [k.location ?? "", ...(k.places ?? [])]).map((place) => place.replace(/:\d+(?:-\d+)?$/, "")).filter((place) => place.length > 2))];
+    for (const { at, text } of publicStrings(capture.conservation.rows, "capture.conservation.rows")) {
+      for (const place of withheldPlaces) if (text.includes(place)) problems.push(`${at}: the ledger line names ${place}, the place of a kind the manifest withholds, which is listed once under its module's coverage`);
+    }
     if (capture.conservation.delivered !== capture.engagement.findings) problems.push(`conservation: the run's ledger says it delivered ${capture.conservation.delivered} findings and its document holds ${capture.engagement.findings}`);
     const restated = sampleConservation(capture, listed);
     if (!restated) problems.push(`conservation: the run delivered ${capture.conservation.deliveredFromProduced} findings from its probes, fewer than the ${listed} this sample lists`);
@@ -782,11 +831,12 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
   const outputs = { findings: buildSampleDocument(manifest, capture, evidence.key), web: webModel(manifest, capture, evidence.key) };
   const shownIds = new Set([...capture.rows.map((row) => row.finding.id), ...capture.notices.map((notice) => notice.id), ...unlistedCandidates(capture).map((candidate) => candidate.candidateId)]);
   for (const { at, text } of publicStrings(outputs, "sample")) {
-    // A ledger row names the run's own occurrence, which the sample may not list: that is what its line counts.
-    const ledgerRowId = /\.conservation\.rows\[\d+\]\.id$/.test(at);
-    for (const [reference] of ledgerRowId ? [] : text.matchAll(ID_REFERENCE)) if (![...shownIds].some((id) => id === reference || id.startsWith(`${reference}-`))) problems.push(`${at}: the text refers to ${reference}, which the sample does not show`);
+    // Every string of a ledger row is the run's own text about its own occurrences (an id, or "Declared on <finding id> at <place>"), which the sample may not list: that is what the row counts.
+    const ledgerRow = /\.conservation\.rows\[\d+\]\./.test(at);
+    for (const [reference] of ledgerRow ? [] : text.matchAll(ID_REFERENCE)) if (![...shownIds].some((id) => id === reference || id.startsWith(`${reference}-`))) problems.push(`${at}: the text refers to ${reference}, which the sample does not show`);
     for (const [pattern, what] of NOT_PUBLIC) if (pattern.test(text)) problems.push(`${at}: public text carries ${what}: ${excerpt(text)}`);
     if (BARE_REFERENCE.test(outsideCode(text))) problems.push(`${at}: public text carries an internal issue reference: ${excerpt(text)}`);
+    if (machinePaths(text, manifest.publicPaths ?? []).length) problems.push(`${at}: public text carries a local filesystem path: ${excerpt(text)}`);
     problems.push(...credentialProblems(at, text, "public text"));
     for (const identity of evidence.clientIdentities) {
       if (identity.trim() && new RegExp(`(?<![\\w-])${identity.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`).test(text)) problems.push(`${at}: public text names the client engagement "${identity}"`);
@@ -812,7 +862,7 @@ export function generation(manifest: SampleManifest, capture: SampleCapture, evi
  * would then refuse, is not left on disk to refuse every later run. `write` receives the file's text and is called at most once.
  */
 export function writeCapture(manifest: SampleManifest, capture: SampleCapture, evidence: SampleEvidence, write: (text: string) => void): { problems: string[]; verdict: string } | undefined {
-  const unpublishable = capturePublicProblems(capture, evidence.clientIdentities);
+  const unpublishable = capturePublicProblems(capture, evidence.clientIdentities, manifest.publicPaths ?? []);
   if (unpublishable.length) return { problems: unpublishable, verdict: "REFUSED: the capture is public and carries text a public reader may not have; nothing was written." };
   const attempt = generation(manifest, capture, evidence);
   if ("problems" in attempt) return { problems: attempt.problems, verdict: "REFUSED: `generate` would refuse this capture, so it is not a capture the sample can be made from; nothing was written." };
@@ -977,11 +1027,13 @@ const provenanceSentence = (capture: SampleCapture, shown: number): string => {
   return `Source run: ${capture.producer.command}, on ${capture.producer.capturedAt}, against ${capture.target.path} at ${capture.target.revision}. ` +
     `That run delivered ${capture.engagement.findings} findings: ${capture.notices.length} are coverage or scope notices, each listed under its module in Module coverage, and ${capture.engagement.findings - capture.notices.length} are instances of ${capture.kinds.length} kinds. ` +
     `This sample shows ${shown - companion} of them, one per kind (${capture.rule}); the other instances of each kind are counted in ${SAMPLE_FILES.capture} and not listed${withheld ? `, and ${withheld} kind(s) are withheld, each listed with its place and reason under its module in Module coverage` : ""}${aside ? `; for ${aside} shown kind(s) an instance the app does not back is not offered as the example, which the rule then picks among the other instances, and each is listed with its place and reason under its module in Module coverage` : ""}. Module statuses are the run's own.` +
-    (companion ? ` It lists ${companion} more beyond one per kind: the built-client-asset candidate(s) the run's companion holds, because the Built client assets section states that each candidate appears once among the findings.` : "");
+    (companion ? ` It also lists ${companionPhrase(companion)}, the ones the run's companion holds, because the Built client assets section states that each candidate appears once among the findings.` : "");
 };
 
 /** The id of the one line the restated ledger adds, for the findings the sample sets aside. */
 export const SAMPLE_LEDGER_ROW = "SAMPLE-ONE-PER-KIND";
+/** The id of the line for the run's coverage and scope notices, which the sample lists under each module's coverage. */
+export const SAMPLE_NOTICES_ROW = "SAMPLE-COVERAGE-NOTICES";
 
 /**
  * The run's raw occurrence ledger restated for the sample's own findings (GitLab #3100). The run's columns are kept as it measured them. The
@@ -998,12 +1050,23 @@ export function sampleConservation(capture: SampleCapture, listed: number): NonN
   if (!Number.isInteger(setAside) || setAside < 0) return undefined;
   const delivered = capture.engagement.findings;
   const instances = capture.kinds.reduce((sum, kind) => sum + kind.instances, 0);
-  const reason = `This sample lists ${listed} of the ${delivered} findings the run delivered. The other ${delivered - listed} are ${capture.notices.length} coverage or scope notice(s), listed under their module in Module coverage, and ${instances - listed} further instance(s) of kinds this sample lists one of (${capture.rule}), counted in ${SAMPLE_FILES.capture} and not listed; a kind the sample withholds is listed under its module in Module coverage with its place and reason.${run.synthesized ? ` ${run.synthesized} of the ${delivered - listed} are disclosures the run's assembler added itself, which no probe produced, so ${setAside} produced finding(s) are counted in this line.` : ""}`;
+  const where = `a kind the sample withholds is listed under its module in Module coverage with its place and reason`;
+  const assembled = run.synthesized ? ` ${run.synthesized} more are disclosures the run's assembler added itself, which no probe produced and the equation does not count.` : "";
+  // The equation's columns are fixed by the renderer's validation, and none of them says "listed elsewhere": a coverage or scope notice is shown
+  // under its module's coverage and not as a finding, so it is counted as capped, on a line of its own that says where it is listed.
+  const notices = capture.notices.length - run.synthesized;
+  const further = setAside - notices;
+  const lines = notices > 0 && further >= 0
+    ? [
+      { id: SAMPLE_NOTICES_ROW, count: notices, reason: `${notices} of the ${delivered} findings the run delivered are coverage or scope notices, which this sample lists under each module in Module coverage and not as findings. The equation's columns have no place for a finding listed elsewhere, so they are counted as capped.${assembled}` },
+      ...(further > 0 ? [{ id: SAMPLE_LEDGER_ROW, count: further, reason: `This sample lists ${listed} of the ${delivered} findings the run delivered, one per kind (${capture.rule}). ${further} are further instance(s) of kinds it lists one of, counted in ${SAMPLE_FILES.capture} and not listed; ${where}.` }] : []),
+    ]
+    : setAside > 0 ? [{ id: SAMPLE_LEDGER_ROW, count: setAside, reason: `This sample lists ${listed} of the ${delivered} findings the run delivered. The other ${delivered - listed} are ${capture.notices.length} coverage or scope notice(s), listed under their module in Module coverage, and ${instances - listed} further instance(s) of kinds this sample lists one of (${capture.rule}), counted in ${SAMPLE_FILES.capture} and not listed; ${where}.${run.synthesized ? ` ${run.synthesized} of the ${delivered - listed} are disclosures the run's assembler added itself, which no probe produced, so ${setAside} produced finding(s) are counted in this line.` : ""}` }] : [];
   return {
     ...run,
     delivered: listed, deliveredFromProduced: listed, synthesized: 0,
     capped: run.capped + setAside,
-    rows: setAside ? [...run.rows, { id: SAMPLE_LEDGER_ROW, disposition: "capped", count: setAside, reason, modules: [] }] : run.rows,
+    rows: [...run.rows, ...lines.map((line): (typeof run.rows)[number] => ({ ...line, disposition: "capped", modules: [] }))],
   };
 }
 
@@ -1053,7 +1116,8 @@ function webModel(manifest: SampleManifest, capture: SampleCapture, key: SampleK
     meta: { client: p.client, subtitle: p.subtitle, verdict: p.verdict, headline: p.headline, date: capture.producer.capturedAt, runLabel: p.runLabel },
     source: {
       target: capture.target.path, revision: capture.target.revision, command: capture.producer.command, rule: capture.rule,
-      findingsInRun: capture.engagement.findings, noticesInRun: capture.notices.length, kindsInRun: capture.kinds.length, findingsShown: findings.length,
+      findingsInRun: capture.engagement.findings, noticesInRun: capture.notices.length, kindsInRun: capture.kinds.length, findingsShown: findings.length - unlistedCandidates(capture).length,
+      ...(unlistedCandidates(capture).length ? { companionCandidates: unlistedCandidates(capture).length } : {}),
       kindsWithheld: capture.kinds.filter((kind) => kind.withheld !== undefined).length,
       modulesRanInFull: coverage.filter((row) => row.status === "ran").length,
       tierNotes: p.tierNotes,
@@ -1190,8 +1254,7 @@ function occursAtLeast(hay: string, needle: string, times: number): boolean {
  */
 function measuredBlockText(document: FindingsDocument): [string, string][] {
   const out: [string, string][] = [];
-  if (document.testQuality) out.push(["the run's mutation score", `${document.testQuality.mutationScore}% mutation`]);
-  else out.push(["the statement that no mutation was measured", "No mutation measurement on this engagement"]);
+  if (!document.testQuality) out.push(["the statement that no mutation was measured", "No mutation measurement on this engagement"]);
   out.push(["the lead of the Audit Readiness section", sectionLead(readinessSection(document.readiness))]);
   const bundle = document.builtBundle as Parameters<typeof builtBundleSection>[0];
   out.push(["the lead of the built client assets section", sectionLead(builtBundleSection(bundle, document.readiness))]);
@@ -1232,6 +1295,12 @@ export function pdfProblems(text: string, document: FindingsDocument): string[] 
     ...measuredBlockText(document),
   ];
   const problems = required.filter(([what, value]) => !value || !(what === "the sample's name" ? [whole] : haystacks).some((text) => text.includes(compact(value)))).map(([what]) => `the PDF does not carry ${what}`);
+  // The mutation score is the renderer's own text for it ("10.7% mutation"), held as a whole number: 0.7 is not found in a render that prints 10.7 (a digit, or a digit and a point, may not come before it; the text before it is a sentence that may end in a point).
+  if (document.testQuality) {
+    const printed = [...printedValues(testQualityBlock(document)).values()].find(({ text }) => text.startsWith(`${document.testQuality!.mutationScore}%`))?.text;
+    const whole = printed === undefined ? undefined : new RegExp(`(?<!\\d)(?<!\\d\\.)${compact(printed).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`);
+    if (!whole || !haystacks.some((hay) => whole.test(hay))) problems.push("the PDF does not carry the run's mutation score");
+  }
   // Every value of a measured block's section, as many times as the section prints it: one status or one count changed is a value the render lacks.
   for (const [what, html] of boundSections(document)) {
     const values = printedValues(html);

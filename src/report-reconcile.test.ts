@@ -1210,14 +1210,17 @@ describe("the public sample carries a measured readiness block and built bundle,
     expect(generated.findings.filter((f) => f.id === candidate[0]!.candidateId)).toHaveLength(1);
     expect(generated.findings).toHaveLength(measured.rows.length + 1);
     expect(validateFindings(generated).errors).toEqual([]);
-    expect(generated.meta.methodology).toContain("It lists 1 more beyond one per kind");
+    expect(generated.meta.methodology).toContain("It also lists 1 further built-client-asset candidate,");
     expect(rendered).toContain("Built client assets");
     expect(rendered).toContain("candidate Occurrences ( 1 )");
   });
 
-  it("no longer refuses a capture for holding either block, which the PDF check now binds", () => {
-    const refusals = sampleProblems(stored<SampleManifest>(SAMPLE_FILES.manifest), measured, sampleEvidence(repo)).filter((p) => p.includes("GitLab#3100") || /PDF check does not yet bind/.test(p));
-    expect(refusals).toEqual([]);
+  it("refuses a capture holding either block until GitLab#3118 decides how the sample presents them, and refuses the machine paths a real block holds on any host", () => {
+    const found = sampleProblems(stored<SampleManifest>(SAMPLE_FILES.manifest), measured, sampleEvidence(repo));
+    expect(found.filter((p) => p.includes("GitLab#3118")).length).toBe(2);
+    // The block's own paths (its source root and working directories) are refused whether they sit under a temporary directory on Linux or on macOS.
+    expect(found.some((p) => p.startsWith("capture.readiness.descriptor.source.sourceRoot: the capture carries a local filesystem path"))).toBe(true);
+    expect(found.some((p) => /^capture\.readiness\.execution\.stages\[\d+\]\.command\.actualCwd: the capture carries a local filesystem path/.test(p))).toBe(true);
     expect(measured.readiness?.state).toBe("available");
     expect((measured.builtBundle?.delivery as { availability?: string }).availability).toBe("available");
   });
