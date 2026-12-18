@@ -19,7 +19,7 @@ import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { validateFindings, type Finding, type ReportMeta } from "./findings.js";
 import { toSarif } from "./sarif.js";
 import type { ClassifiedColumn } from "./pii-protection-review.js";
-import { callerDependence, maskSqlLiterals, readOnlyTransaction, readProtectionStatement, type EvidenceTransaction } from "./pii-protection-review-evidence.js";
+import { callerReader, maskSqlLiterals, readOnlyTransaction, readProtectionStatement, type EvidenceTransaction } from "./pii-protection-review-evidence.js";
 
 const FIXTURE = new URL("./scan/__fixtures__/m10-protection/evidence.sql", import.meta.url);
 const SAMPLE_STATEMENT = new URL("../targets/sample-app/supabase/protection-statement.sample.json", import.meta.url).pathname;
@@ -69,19 +69,22 @@ const baseOnly = (columns: readonly ClassifiedColumn[]) => columns.filter((c) =>
 // The production seam (acceptance criterion 4): pii-classify's own live tail (inventoryOnSession, what the CLI runs after
 // sign-in) reads this process's arguments as the CLI does and writes --out, --scope-out and --data-map-out; the M10 runner
 // reads those files back, then the assembled document, the rendered report and the SARIF export.
-async function delivered(db: PGlite, statementPath?: string) {
+async function delivered(db: PGlite, statementPath?: string, via: "flag" | "environment" = "flag") {
   const dir = mkdtempSync(join(tmpdir(), "harvey-3099-cli-"));
   temporary.push(dir);
   const files = { out: join(dir, "M10.json"), scope: join(dir, "M10-scope.json"), map: join(dir, "M10-datamap.json") };
   const argv = process.argv;
   const statementEnv = process.env.PII_PROTECTION_STATEMENT;
   delete process.env.PII_PROTECTION_STATEMENT;
-  process.argv = [argv[0]!, "pii-classify.mjs", "--schemas", SCHEMAS.join(","), "--exposed-schemas", EXPOSED.join(","), ...(statementPath ? ["--protection-statement", statementPath] : []), "--out", files.out, "--scope-out", files.scope, "--data-map-out", files.map];
+  // run-audit passes the statement only through the environment (src/audit-runners.ts gives pii-classify its output flags).
+  if (statementPath && via === "environment") process.env.PII_PROTECTION_STATEMENT = statementPath;
+  process.argv = [argv[0]!, "pii-classify.mjs", "--schemas", SCHEMAS.join(","), "--exposed-schemas", EXPOSED.join(","), ...(statementPath && via === "flag" ? ["--protection-statement", statementPath] : []), "--out", files.out, "--scope-out", files.scope, "--data-map-out", files.map];
   try {
     expect(await inventoryOnSession(asDriver(db))).toEqual({ complete: true });
   } finally {
     process.argv = argv;
     if (statementEnv !== undefined) process.env.PII_PROTECTION_STATEMENT = statementEnv;
+    else delete process.env.PII_PROTECTION_STATEMENT;
   }
   const written = JSON.parse(readFileSync(files.out, "utf8")) as Finding[];
   const verdict = JSON.parse(readFileSync(files.scope, "utf8")) as unknown;
@@ -123,7 +126,7 @@ describe("M10 protection checks on a real engine (GitLab #3099)", () => {
 
   it("flags every planted positive and clears every planted negative, with an examined count per check", async () => {
     const result = await evidence({ statementPath: statementFile(STATEMENT) });
-    expect(flaggedNames(result.findings, "M10-PROT-VIEW-")).toEqual(["app.p_outer_three", "app.p_outer_two", "app.p_patient_directory", "app.p_patient_snapshot"]);
+    expect(flaggedNames(result.findings, "M10-PROT-VIEW-")).toEqual(["app.p_outer_three", "app.p_outer_two", "app.p_patient_directory", "app.p_patient_snapshot", "app.p_view_jwt_user_metadata"]);
     expect(flaggedNames(result.findings, "M10-PROT-RPC-")).toEqual(["app.p_dump_commented()", "app.p_dump_current_user()", "app.p_dump_signed_in()", "app.p_dump_user_metadata()", "app.p_lookup_patient(p_email text)", "app.p_run_report(q text)"]);
     expect(flaggedNames(result.findings, "M10-PROT-POLICY-")).toEqual([
       "app.patients (policy p_patients_claims_role)", "app.patients (policy p_patients_db_role)", "app.patients (policy p_patients_header)",
@@ -132,11 +135,11 @@ describe("M10 protection checks on a real engine (GitLab #3099)", () => {
     expect(flaggedNames(result.findings, "M10-PROT-STORAGE-")).toEqual(["storage.buckets `p-avatars`", "storage.objects (policy p_exports_read_anon)"]);
     expect(result.findings.filter((f) => /M10-PROT-(BACKUP|KEYS)-/.test(f.id))).toEqual([]);
     expect(result.checks.map((c) => [c.id, c.state, c.examined, c.flagged])).toEqual([
-      ["views", "examined", 10, 4], ["functions", "examined", 20, 6], ["policies", "examined", 14, 6], ["storage", "examined", 6, 2],
+      ["views", "examined", 12, 5], ["functions", "examined", 21, 6], ["policies", "examined", 19, 6], ["storage", "examined", 7, 2],
       ["backups", "examined", 1, 0], ["keyManagement", "examined", 1, 0],
     ]);
     for (const finding of result.findings) expect(finding).toMatchObject({ precisionTier: "review", category: "Data protection", taxonomy: "M10 — PII/PHI/PCI protection" });
-    const counts = { VIEW: 4, RPC: 6, POLICY: 6, STORAGE: 2 };
+    const counts = { VIEW: 5, RPC: 6, POLICY: 6, STORAGE: 2 };
     expect(result.findings.map((f) => f.id)).toEqual(Object.entries(counts).flatMap(([check, n]) => Array.from({ length: n }, (_, i) => `M10-PROT-${check}-${String(i + 1).padStart(2, "0")}`)));
     expect(result.findings.find((f) => f.location === "app.p_patient_directory")).toMatchObject({ severity: "High" });
     expect(result.findings.find((f) => f.location === "app.p_patient_directory")!.evidence).toContain("app.patients.ssn (SENSITIVE_PII/US_SSN)");
@@ -183,10 +186,19 @@ describe("M10 protection checks on a real engine (GitLab #3099)", () => {
     ["if p_owner <> auth.uid() then raise exception 'not yours'; end if;", ["identity"]],
     ["owner_id <> auth.uid()", ["identity-unbound"]],
     ["select auth.uid() into v_uid; return query select * from t;", ["identity-unbound"]],
+    // 164-R3-1, as PostgreSQL stores them (pg_get_expr on PGlite): the select wrapper, a built-in around the operand.
+    ["(owner_id = ((( SELECT auth.jwt() AS jwt) ->> 'sub'::text))::uuid)", ["identity"]],
+    ["(email = (( SELECT auth.jwt() AS jwt) ->> 'email'::text))", ["identity"]],
+    ["(tenant_id = (((( SELECT auth.jwt() AS jwt) -> 'app_metadata'::text) ->> 'tenant_id'::text))::uuid)", ["identity"]],
+    ["(owner_id = (((( SELECT current_setting('request.jwt.claims'::text, true) AS current_setting))::jsonb ->> 'sub'::text))::uuid)", ["identity"]],
+    ["(lower(email) = lower((auth.jwt() ->> 'email'::text)))", ["identity"]],
+    ["(COALESCE(auth.uid(), '00000000-0000-0000-0000-000000000000'::uuid) = owner_id)", ["identity"]],
+    ["(owner_id = ( SELECT auth.uid() AS uid))", ["identity"]],
+    ["(tenant_id = (((( SELECT auth.jwt() AS jwt) -> 'user_metadata'::text) ->> 'tenant_id'::text))::uuid)", []],
   ])("reads %s as %j", (predicate, kinds) => {
     // The planted policies and functions in the fixture carry these shapes through the real engine (the first test); this is
     // the same reading on the deparsed and the hand-written forms, comments and string literals included.
-    expect(callerDependence([predicate]).deps).toEqual(kinds);
+    expect(callerReader().read([predicate]).deps).toEqual(kinds);
   });
 
   // 164-R1-5: an owner-rights view over a security_invoker view of the classified table is followed down to the table.
@@ -220,7 +232,7 @@ describe("M10 protection checks on a real engine (GitLab #3099)", () => {
       for (const run of [await evidence({ classified: [...classified].reverse() }), await evidence({ schemas: ["other", ...SCHEMAS] }), await evidence({ schemas: [...SCHEMAS, "other"], classified: [...classified].reverse() })]) {
         expect(run.findings.map((f) => [f.id, f.location])).toEqual(baseline.findings.map((f) => [f.id, f.location]));
       }
-      expect((await evidence({ schemas: ["other", ...SCHEMAS] })).checks.find((c) => c.id === "views")!.examined).toBe(11);
+      expect((await evidence({ schemas: ["other", ...SCHEMAS] })).checks.find((c) => c.id === "views")!.examined).toBe(13);
     } finally { await db.exec("drop schema other cascade;"); }
   });
 
@@ -312,9 +324,17 @@ describe("M10 protection checks on a real engine (GitLab #3099)", () => {
     expect(row.notes!.join(" ")).toContain("every protection check were assessed");
     expect(row.notes!.join(" ")).not.toContain("protection remains partial");
     expect(validateFindings(document).ok).toBe(true);
-    for (const text of ["M10-PROT-VIEW-01", "app.p_patient_directory", "M10-PROT-RPC-02", "p_patients_header", "p-avatars", "Made-up Operator, Platform lead", "views examined 10 (4 flagged)"]) expect(html).toContain(text);
+    for (const text of ["M10-PROT-VIEW-01", "app.p_patient_directory", "M10-PROT-RPC-02", "p_patients_header", "p-avatars", "Made-up Operator, Platform lead", "views examined 12 (5 flagged)"]) expect(html).toContain(text);
     // The CLI wrote the checks into the scope verdict the runner reads (tools/pii-classify.mjs protectionReview).
     expect((verdict as { checks?: { state: string }[] }).checks?.map((c) => c.state)).toEqual(["examined", "examined", "examined", "examined", "examined", "examined"]);
+  });
+
+  // Acceptance #3099.4 (round 2): the route run-audit uses. With no flag, PII_PROTECTION_STATEMENT reaches the delivered report.
+  it("reads the statement from PII_PROTECTION_STATEMENT when no flag names it, through to the delivered report", async () => {
+    const { verdict, document, html } = await delivered(db, statementFile(STATEMENT), "environment");
+    expect((verdict as { checks?: { id: string; state: string }[] }).checks?.slice(4).map((c) => c.state)).toEqual(["examined", "examined"]);
+    expect(document.coverage!.find((r) => r.module === "M10")!.notes!.join(" ")).toContain("every protection check were assessed");
+    expect(html).toContain("Made-up Operator, Platform lead");
   });
 
   // Supervisor decision (operator unavailable): with no statement file the two checks are scope this run left out, so M10
@@ -378,9 +398,9 @@ describe("M10 protection checks on a real engine (GitLab #3099)", () => {
       await atomic.exec(`${FIXTURE_SQL}\ncreate function app.p_atomic_reader() returns setof app.patients language sql stable security definer begin atomic select * from app.patients; end;`);
       const result = await gatherProtectionEvidence(asDriver(atomic), { schemas: SCHEMAS, exposedSchemas: EXPOSED, classified, statementPath: statementFile(STATEMENT) });
       const functions = result.checks.find((c) => c.id === "functions")!;
-      expect(functions).toMatchObject({ state: "partial", examined: 21, flagged: 6 });
+      expect(functions).toMatchObject({ state: "partial", examined: 22, flagged: 6 });
       expect(functions.text).toContain("1 object(s) were not fully read");
-      expect(functions.text).toContain("BEGIN ATOMIC");
+      expect(functions.text).toContain("BEGIN ATOMIC or RETURN");
       expect(result.findings.some((f) => f.location.includes("p_atomic_reader"))).toBe(false);
     } finally { await atomic.close(); }
   });
@@ -392,7 +412,7 @@ describe("M10 protection checks on a real engine (GitLab #3099)", () => {
       await long.exec(`${FIXTURE_SQL}\ncreate policy p_long_text on app.patients for select to anon using (email <> '${"x".repeat(20_500)}');`);
       const result = await gatherProtectionEvidence(asDriver(long), { schemas: SCHEMAS, exposedSchemas: EXPOSED, classified, statementPath: statementFile(STATEMENT) });
       const policies = result.checks.find((c) => c.id === "policies")!;
-      expect(policies).toMatchObject({ state: "partial", examined: 15, flagged: 6 });
+      expect(policies).toMatchObject({ state: "partial", examined: 20, flagged: 6 });
       expect(policies.text).toContain("1 not fully read");
       expect(policies.text).toContain("over 20000 characters");
     } finally { await long.close(); }
@@ -453,11 +473,11 @@ describe("the caller rules' work is linear in a crafted client text (164-S2-1)",
   ];
   it.each(CRAFTED)("counts linear work for %s, and holds it to a CPU budget at the text limit", (_label, make) => {
     const sizes = [2_500, 5_000, 10_000, 20_000];
-    const perCharacter = sizes.map((size) => scannedBy(() => callerDependence([make(size)]).deps) / size);
+    const perCharacter = sizes.map((size) => scannedBy(() => callerReader().read([make(size)]).deps) / size);
     const growth = Math.max(...perCharacter.slice(1).map((value, index) => value / perCharacter[index]!));
     expect(growth, `${perCharacter.map((v) => v.toFixed(2)).join(", ")} characters scanned per input character at ${sizes.join(", ")}`).toBeLessThan(1.5);
     const before = process.cpuUsage();
-    callerDependence([make(20_000)]);
+    callerReader().read([make(20_000)]);
     const used = process.cpuUsage(before);
     expect((used.user + used.system) / 1000, "milliseconds of CPU at the 20,000-character limit").toBeLessThan(300);
   });
@@ -479,3 +499,69 @@ describe("the caller rules' work is linear in a crafted client text (164-S2-1)",
     } finally { await planted.close(); }
   });
 });
+
+// GitLab #3099 round 3 (164-S3-1): a catalog whose texts each name many functions made the caller rules re-read every named
+// body for every caller (400 definer functions naming each other took 126 s) and copied every called body into every policy
+// row (200 policies x 200 functions, 1.7 GB). Each function is now read once per run by oid and its verdict reused, called
+// bodies arrive once each, and a run-wide work budget counts what it cuts off. The work is counted as the rows above count it.
+describe("the caller rules' work across a catalog grows with its text, not with its fan-out (164-S3-1)", () => {
+  const scannedBy = async (run: () => Promise<unknown>): Promise<number> => {
+    const exec = RegExp.prototype.exec;
+    let scanned = 0;
+    RegExp.prototype.exec = function (this: RegExp, text: string) {
+      const from = this.global || this.sticky ? this.lastIndex : 0;
+      const match = exec.call(this, text);
+      scanned += 1 + (match ? match.index + match[0].length - from : text.length - from);
+      return match;
+    };
+    try { await run(); } finally { RegExp.prototype.exec = exec; }
+    return scanned;
+  };
+  const PAD = "-- padding that every caller would re-read if called bodies were read per caller\n".repeat(20);
+  // Code, not a comment: the masker drops a comment without a per-character test, so the count would not see it.
+  const GATE_PAD = "pg_catalog.length(x) >= 0 and ".repeat(50);
+  /** Work per catalog character for a catalog built by `sql(n)`, measured through the whole check on a real engine. */
+  const perCharacter = async (sql: (n: number) => string, n: number): Promise<number> => {
+    const db = new PGlite();
+    try {
+      await db.exec(FIXTURE_SQL);
+      const text = sql(n);
+      await db.exec(text);
+      const classifiedHere = classifiedOf(buildDataMap((await gatherProtectionFacts(asDriver(db), { schemas: SCHEMAS, schemaSource: "fixture allowlist", allowlistSource: "operator", exposedSchemas: EXPOSED })).columns));
+      const work = await scannedBy(() => gatherProtectionEvidence(asDriver(db), { schemas: SCHEMAS, exposedSchemas: EXPOSED, classified: classifiedHere }));
+      return work / text.length;
+    } finally { await db.close(); }
+  };
+  const growth = (values: number[]): number => Math.max(...values.slice(1).map((v, i) => v / values[i]!));
+  it("reads N definer functions that each name all N once each", async () => {
+    const functions = (n: number): string => Array.from({ length: n }, (_, i) => `create function app.fan${i}() returns setof app.patients language plpgsql stable security definer as $f$
+begin
+  ${PAD}perform ${Array.from({ length: n }, (_, j) => `app.fan${j}()`).join(", ")};
+  return query select * from app.patients;
+end $f$;`).join("\n");
+    const values = [];
+    for (const n of [20, 40, 80]) values.push(await perCharacter(functions, n));
+    expect(growth(values), `${values.map((v) => v.toFixed(2)).join(", ")} characters scanned per catalog character at 20, 40, 80`).toBeLessThan(1.5);
+  });
+  it("reads P policies that each call M functions with each called body read once", async () => {
+    const policies = (n: number): string => [
+      ...Array.from({ length: n }, (_, j) => `create function app.gate${j}(x text) returns boolean language sql stable as $f$ select ${GATE_PAD}x is not null $f$;`),
+      ...Array.from({ length: n }, (_, i) => `create policy fan${i} on app.patients for select to authenticated using (${Array.from({ length: n }, (_, j) => `app.gate${j}(email)`).join(" and ")});`),
+    ].join("\n");
+    const values = [];
+    for (const n of [10, 20, 40]) values.push(await perCharacter(policies, n));
+    expect(growth(values), `${values.map((v) => v.toFixed(2)).join(", ")} characters scanned per catalog character at 10, 20, 40`).toBeLessThan(1.5);
+  });
+  it("counts what a spent work budget cuts off as not fully read, and the check reads partial with the count", async () => {
+    const db = new PGlite();
+    try {
+      await db.exec(FIXTURE_SQL);
+      const classifiedHere = classifiedOf(buildDataMap((await gatherProtectionFacts(asDriver(db), { schemas: SCHEMAS, schemaSource: "fixture allowlist", allowlistSource: "operator", exposedSchemas: EXPOSED })).columns));
+      const spent = await gatherProtectionEvidence(asDriver(db), { schemas: SCHEMAS, exposedSchemas: EXPOSED, classified: classifiedHere, workBudget: 600 });
+      const partial = spent.checks.filter((c) => c.state === "partial");
+      expect(partial.length).toBeGreaterThan(0);
+      for (const check of partial) expect(check.text).toMatch(/[1-9]\d* object\(s\) were not fully read .*work budget of 600 characters for the caller rules was spent/);
+    } finally { await db.close(); }
+  });
+});
+

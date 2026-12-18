@@ -62,6 +62,7 @@ create policy n_widgets_open on app.widgets for select using (true);
 create schema storage;
 create table storage.buckets (id text primary key, name text not null, public boolean default false);
 create table storage.objects (id uuid primary key, bucket_id text references storage.buckets (id), name text, owner uuid);
+create function storage.foldername(name text) returns text[] language sql immutable as $$ select pg_catalog.string_to_array(name, '/') $$;
 alter table storage.buckets enable row level security;
 alter table storage.objects enable row level security;
 insert into storage.buckets (id, name, public) values ('p-avatars', 'p-avatars', true), ('n-private', 'n-private', false), ('p-exports', 'p-exports', false);
@@ -139,3 +140,18 @@ begin
   return query select * from app.patients where owner_id = p_owner;
 end $$;
 create function app.p_dump_user_metadata() returns setof app.patients language sql stable security definer as $$ select * from app.patients where tenant_id = ((auth.jwt() -> 'user_metadata') ->> 'tenant_id')::uuid $$;
+
+-- PR 164 review round 3 (164-R3-1): the forms PostgreSQL stores for a select-wrapped claim (`( SELECT auth.jwt() AS jwt)`,
+-- the form Supabase's initplan lint asks for), a built-in call around the operand (lower, coalesce) and `(select auth.uid())`:
+-- each cleared (n_); a user_metadata claim through the same wrapper flagged (p_).
+create view app.n_view_jwt_sub as select id, email from app.patients where owner_id = ((select auth.jwt()) ->> 'sub')::uuid;
+grant select on app.n_view_jwt_sub to anon;
+create view app.p_view_jwt_user_metadata as select id, email from app.patients where tenant_id = (((select auth.jwt()) -> 'user_metadata') ->> 'tenant_id')::uuid;
+grant select on app.p_view_jwt_user_metadata to anon;
+create policy n_patients_jwt_email on app.patients for select to authenticated using (email = ((select auth.jwt()) ->> 'email'));
+create policy n_patients_claims_wrapped on app.patients for select to authenticated using (owner_id = ((select current_setting('request.jwt.claims', true))::jsonb ->> 'sub')::uuid);
+create policy n_patients_lower_email on app.patients for select to authenticated using (lower(email) = lower(auth.jwt() ->> 'email'));
+create policy n_patients_coalesce on app.patients for select to authenticated using (coalesce(auth.uid(), '00000000-0000-0000-0000-000000000000'::uuid) = owner_id);
+create policy n_patients_select_uid on app.patients for select to authenticated using (owner_id = (select auth.uid()));
+create function app.n_dump_lower_email() returns setof app.patients language sql stable security definer as $$ select * from app.patients where lower(email) = lower(auth.jwt() ->> 'email') $$;
+create policy n_tenant_files on storage.objects for select using (bucket_id = 'n-private' and (storage.foldername(name))[1] = (((select auth.jwt()) -> 'app_metadata') ->> 'tenant_id'));
