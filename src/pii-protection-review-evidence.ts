@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readRegularFileBytes } from "./fs-walk.js";
 import type { Finding } from "./findings.js";
 import { protectionEvidenceFinding, type ClassifiedColumn } from "./pii-protection-review.js";
+import { redactSecrets } from "./secret-redact.js";
 
 // GitLab #3099: the protection checks M10-PROT-00 used to list as "require evidence". Four are read from the catalog the
 // live tier already reads (views, functions callable as RPCs, the row policies on classified tables, Supabase Storage);
@@ -394,9 +395,10 @@ export function readProtectionStatement(path: string): { statement: ProtectionSt
     if (!SECTION_STATUSES.includes(section.status as SectionStatus) || !shortText(section.statement, 2000)) return { refused: `${key}.status must be one of ${SECTION_STATUSES.join(", ")} and ${key}.statement non-empty text (at most 2000 characters)` };
     if (!Array.isArray(section.evidence) || section.evidence.length > 20 || !section.evidence.every((e) => shortText(e, 500))) return { refused: `${key}.evidence must be a list of at most 20 non-empty references` };
     if (section.status !== "not-requested" && section.evidence.length === 0) return { refused: `${key}.evidence must name at least one reference for a control the statement attests` };
-    sections[key] = { status: section.status as SectionStatus, statement: section.statement as string, evidence: section.evidence as string[] };
+    sections[key] = { status: section.status as SectionStatus, statement: redactSecrets(section.statement as string), evidence: (section.evidence as string[]).map((e) => redactSecrets(e)) };
   }
-  return { statement: { attestedBy: raw.attestedBy, attestedOn: raw.attestedOn, scope: raw.scope, ...sections }, sha256: createHash("sha256").update(bytes).digest("hex") };
+  // The statement's text reaches the client report; a credential an operator pasted into it is masked as scanned lines are.
+  return { statement: { attestedBy: redactSecrets(raw.attestedBy), attestedOn: raw.attestedOn, scope: redactSecrets(raw.scope), ...sections }, sha256: createHash("sha256").update(bytes).digest("hex") };
 }
 
 function statementChecks(path: string | undefined): CheckOutcome[] {
@@ -420,6 +422,7 @@ function statementChecks(path: string | undefined): CheckOutcome[] {
       evidence: `The operator's protection statement, ${attribution}, records ${id === "backups" ? "backups" : "key management"} as not in place: ${said}. [ATTESTED — operator statement; Harvey did not inspect the infrastructure.]`,
       question: id === "backups" ? "How is personal data recovered after loss or corruption, and is a restore tested?" : "Who holds the keys that protect personal data at rest and in backups, and how are they rotated and revoked?",
       fix: id === "backups" ? "Put scheduled, encrypted backups with a tested restore in place for every store of personal data, and record the evidence." : "Keep encryption keys in a managed key store with separated access, rotation and revocation, and record the evidence.",
+      impact: id === "backups" ? "Personal data could be lost, or restored incompletely, after corruption, deletion or an incident, with no tested way back." : "Whoever holds the keys can read personal data at rest and in backups; without managed custody, rotation and revocation, a leaked key stays usable.",
     })] : [];
     return { check: { id, state: "examined", source: "operator-statement", examined: 1, flagged: findings.length, text: `${label}: ${section.status === "in-place" ? "stated in place" : "stated NOT in place"} — ${attribution}: ${said}. [ATTESTED — operator statement; Harvey did not inspect the infrastructure or verify the references.]` }, findings };
   });

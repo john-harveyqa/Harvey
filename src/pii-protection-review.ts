@@ -135,24 +135,32 @@ export function piiProtectionFindings(columns: ClassifiedColumn[], facts: Exposu
 
 /**
  * A protection check's finding (GitLab #3099), numbered by src/pii-protection-review-evidence.ts: M10-PROT-VIEW-nn,
- * M10-PROT-RPC-nn, M10-PROT-POLICY-nn, M10-PROT-STORAGE-nn, M10-PROT-BACKUP-nn, M10-PROT-KEYS-nn.
+ * M10-PROT-RPC-nn, M10-PROT-POLICY-nn, M10-PROT-STORAGE-nn, M10-PROT-BACKUP-nn, M10-PROT-KEYS-nn. A review-tier row of the
+ * same shape reviewFinding gives, built here as M10-PROT-00 is: the backup and key-management rows quote the operator's
+ * statement file (operator input, not the client's source), whose strings the evidence module passes through the shared
+ * credential patterns first.
  */
 export function protectionEvidenceFinding(input: {
   check: "VIEW" | "RPC" | "POLICY" | "STORAGE" | "BACKUP" | "KEYS"; category: ClassifiedColumn["category"]; location: string;
-  title: string; evidence: string; question: string; fix: string;
+  title: string; evidence: string; question: string; fix: string; impact?: string;
 }): Finding {
-  return reviewFinding({
+  const severity = severityFor(input.category);
+  return {
     id: `M10-PROT-${input.check}`,
     title: input.title,
-    severity: severityFor(input.category),
+    severity,
+    confidence: "Review",
     category: "Data protection",
     taxonomy: "M10 — PII/PHI/PCI protection",
     location: input.location,
-    evidence: input.evidence,
-    question: input.question,
-    impact: "Personal data could be read by callers it is not meant for along this path. The catalog shows the path is open; whether the rows it returns are intended for those callers is the review question.",
+    status: "Open",
+    evidence: `${input.evidence} Review question: ${input.question}`,
+    impact: input.impact ?? "Personal data could be read by callers it is not meant for along this path. The catalog shows the path is open; whether the rows it returns are intended for those callers is the review question.",
     fix: input.fix,
-    okWhen: "The path is meant to return these rows to these callers, or a control the catalog does not show restricts it (state which).",
-    notOkWhen: "A synthetic caller of these roles reads personal data of another user or tenant along this path.",
-  });
+    ...(severity === "High" ? { value: 4, ease: 3, safety: 4 } : { value: 3, ease: 4, safety: 4 }),
+    mechanical: true,
+    precisionTier: "review",
+    okWhen: "What this row shows is intended for these callers, or a control the evidence does not show covers it (state which).",
+    notOkWhen: "A synthetic check shows personal data read by a caller it is not meant for, or lost with no tested way back.",
+  };
 }

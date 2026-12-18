@@ -183,6 +183,14 @@ describe("M10 protection checks on a real engine (GitLab #3099)", () => {
     expect(keys.evidence).toContain("[ATTESTED — operator statement");
   });
 
+  it("masks a credential an operator pasted into the statement before it reaches the report", async () => {
+    const pasted = "ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789";
+    const result = await evidence({ statementPath: statementFile({ ...STATEMENT, keyManagement: { status: "not-in-place", statement: `The deploy token ${pasted} is shared by the team.`, evidence: ["made-up ticket KM-1"] } }) });
+    const keys = result.findings.find((f) => f.id === "M10-PROT-KEYS-01")!;
+    expect(keys.evidence).toContain("[REDACTED]");
+    expect(JSON.stringify(result)).not.toContain(pasted);
+  });
+
   // The production seam: the classifier's findings, the protection checks and M10-PROT-00 as pii-classify writes them,
   // the M10 runner reading them back, the assembled document and the rendered report.
   async function delivered(statementPath?: string) {
