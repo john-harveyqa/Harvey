@@ -19,7 +19,7 @@ import { assembleReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleDocume
 import { conservationIntegrityErrors } from "../report-template/dispositions.mjs";
 import { readEntriesSafe } from "./fs-walk.js";
 import {
-  ADJUSTED_MARK, UNREACHED_NOTE, capturePublicProblems, CREDENTIAL_SHAPES, unreachedRule, adjustedRows, captureSample, classifyRun, coverageReasonSentence, filesUnder, isNotice, lineReferences, marksItselfScope, migrationsCreating, reachClaimProblems, pdfProblems, pdfReceipt, readPdfText, representative, ruledSeverity, sampleEvidence, sampleKeyEvidence, sampleOutputs, sampleProblems, setAsideLines, withheldLine, sampleConservation, SAMPLE_LEDGER_ROW, SAMPLE_NOTICES_ROW, machinePaths, MACHINE_ROOTS, pathRulesOf, pathRuleProblems, unlistedCandidates, generation, writeCapture,
+  ADJUSTED_MARK, UNREACHED_NOTE, capturePublicProblems, CREDENTIAL_SHAPES, unreachedRule, adjustedRows, captureSample, classifyRun, coverageReasonSentence, filesUnder, isNotice, lineReferences, marksItselfScope, migrationsCreating, reachClaimProblems, pdfProblems, pdfReceipt, readPdfText, representative, ruledSeverity, sampleEvidence, sampleKeyEvidence, sampleOutputs, sampleProblems, setAsideLines, withheldLine, sampleConservation, SAMPLE_LEDGER_ROW, SAMPLE_NOTICES_ROW, machinePaths, MACHINE_ROOTS, MACHINE_ROOT_DIRECTORIES, neutralRootProblems, pathRulesOf, pathRuleProblems, unlistedCandidates, generation, writeCapture,
   SAMPLE_FILES, SELECTION_RULE, TITLE_LIMIT, publicTitle, withoutTrackerReferences, type SampleCapture, type SampleManifest, type SamplePdfReceipt,
 } from "./sample-report.js";
 
@@ -1264,7 +1264,7 @@ describe("the sample states what the run measured for mutation, readiness, built
     expect(out.meta.methodology).toContain(`It also lists ${companionPhrase(2)}`);
     // The listed candidates are delivered findings of the sample, so the restated ledger counts them as delivered.
     expect(out.conservation).toMatchObject({ delivered: capture.rows.length + 2, deliveredFromProduced: capture.rows.length + 2, capped: 1225 - capture.rows.length - 2 });
-    expect(problems(manifest, forward).filter((p) => !p.includes("GitLab#3118"))).toEqual([]);
+    expect(problems(manifest, forward)).toEqual([]);
     // A companion with every candidate already listed adds nothing, and a capture with none leaves the document as it was.
     const none = JSON.parse(sampleOutputs(manifest, { ...capture, builtBundle: companionOf(listedId) } as unknown as SampleCapture, evidence.key).findings) as FindingsDocument;
     expect(none.findings).toHaveLength(capture.rows.length);
@@ -1476,15 +1476,72 @@ describe("the sample states what the run measured for mutation, readiness, built
     expect(bad({ path: planted, reason: " " })).toContain("has no reason");
     expect(problems({ ...manifest, publicPaths: [...publicPaths.publicPaths, { path: slash("tmp", "*"), reason: "x" }] }, capture).join("\n")).toContain("has a wildcard");
     // The neutral root is one plain prefix; paths under it are allowed and nothing beside or above it is.
-    const root = slash("opt", "harvey-sample") + "/";
+    const root = slash("harvey-sample") + "/";
     const neutral = { publicPaths: [], neutralRoot: root };
-    expect(machinePaths(`${root}run-1/x`, neutral)).toEqual([]);
-    expect(machinePaths(`see ${root}run-1/x`, neutral)).toEqual([]);
+    expect(machinePaths(`${root}run-1/tmp/x`, neutral)).toEqual([]);
+    expect(machinePaths(`see ${root}run-1/tmp/x`, neutral)).toEqual([]);
     expect(machinePaths(slash("opt", "other", "x"), neutral).length).toBeGreaterThan(0);
     expect(machinePaths(slash("Users", "x") + root + "run", neutral).length).toBeGreaterThan(0);
-    expect(machinePaths(slash("opt", "harvey-sample-x", "y"), neutral).length).toBeGreaterThan(0);
+    expect(machinePaths(slash("harvey-sample-x", "tmp", "y"), neutral).length).toBeGreaterThan(0);
     for (const odd of ["/", "opt/x/", "/opt/*/", "/opt/x"]) expect(pathRuleProblems({ ...manifest, neutralRoot: odd }, evidence.appContains).join("\n"), odd).toContain("neutralRoot");
     expect(pathRuleProblems({ ...manifest, neutralRoot: root }, evidence.appContains)).toEqual([]);
+  });
+
+  // GitLab#3118, from the security review of GitHub PR 167 (167-S3-1) and its defect review (167-R3-2).
+  it("refuses a neutral root that is a machine root, lies under one or above one, in any letter case, or climbs, and accepts a plain one", () => {
+    // Every POSIX machine root names one directory, read from its own pattern; a root added in another shape fails here.
+    expect(MACHINE_ROOT_DIRECTORIES).toHaveLength(MACHINE_ROOTS.filter(({ name }) => posixRoot(name)).length);
+    for (const directory of MACHINE_ROOT_DIRECTORIES) expect(MACHINE_ROOTS.some(({ pattern }) => pattern.test(directory)), directory).toBe(true);
+    const refused = (value: string) => neutralRootProblems(value).join("\n");
+    // The root itself, for every machine root, and in another letter case.
+    for (const directory of MACHINE_ROOT_DIRECTORIES) {
+      expect(refused(directory), directory).toMatch(/is a machine root or lies under one/);
+      expect(refused(directory.toUpperCase()), directory.toUpperCase()).toMatch(/is a machine root or lies under one/);
+    }
+    // Under one: a home, the temporary directories, and an install root such as opt.
+    for (const value of [slash("Users", "someone") + "/", slash("users", "someone", "sample") + "/", slash("opt", "harvey-sample") + "/", slash("private", "var", "x") + "/", slash("tmp", "harvey") + "/", slash("harvey", "tmp") + "/", slash("home", "x") + "/"]) {
+      expect(refused(value), value).toMatch(/is a machine root or lies under one/);
+    }
+    // Above one: it would shelter the per-user temporary directories or a CI workspace.
+    expect(refused(slash("var") + "/")).toContain("lies above the machine root(s) /var/folders/, /var/tmp/");
+    expect(refused(slash("github") + "/")).toContain("lies above the machine root(s) /github/workspace/");
+    // A climb, and shapes that are not a plain directory prefix.
+    expect(refused(slash("harvey-sample", "..") + "/")).toContain("has a . or .. segment");
+    expect(refused(slash("harvey-sample", ".", "x") + "/")).toContain("has a . or .. segment");
+    for (const odd of ["/", "harvey-sample/", slash("harvey-sample"), slash("harvey%2fsample") + "/", slash("harvey:sample") + "/", slash("harvey-sample") + "//"]) expect(refused(odd), odd).toContain("is not a plain directory prefix");
+    // A plain root outside every machine root, one or more segments deep.
+    expect(neutralRootProblems(slash("harvey-sample") + "/")).toEqual([]);
+    expect(neutralRootProblems(slash("harvey", "sample") + "/")).toEqual([]);
+    // A refused root exempts nothing while the manifest check names it.
+    const tmpRoot = slash("tmp", "harvey") + "/";
+    expect(pathRulesOf({ ...manifest, neutralRoot: tmpRoot })).not.toHaveProperty("neutralRoot");
+    expect(machinePaths(`${tmpRoot}x`, pathRulesOf({ ...manifest, neutralRoot: tmpRoot }))).toContain("system temporary directory");
+    expect(problems({ ...manifest, neutralRoot: tmpRoot }).join("\n")).toContain(`neutralRoot: ${JSON.stringify(tmpRoot)} is a machine root or lies under one`);
+  });
+
+  it("allows a path under the neutral root only as the root or the root and plain segments: no climb, encoding, variable or list rides on it", () => {
+    const root = slash("harvey-sample") + "/";
+    const neutral = { publicPaths: [], neutralRoot: root };
+    // The exact root, with or without its separator, and plain segments under it, a dotted file, a hidden directory and a package scope among them.
+    for (const text of [slash("harvey-sample"), root, `${root}scratch/tmp/x`, `in ${root}home/.npm/_cacache.`, `"${root}node_modules/@types/node"`, `${root}scratch/a.ts:12`, `(${root}x) and ${root}y`]) {
+      expect(machinePaths(text, neutral), text).toEqual([]);
+    }
+    // A literal that climbs out, by a parent or a current segment, plain or percent-encoded, is read whole, and its machine root is found.
+    for (const text of [`${root}../Users/x`, `${root}tmp/../x`, `${root}./tmp/x`, `${root}scratch/../../home/x`, `${root}%2e%2e/Users/x`, `${root}%2e%2e%2fUsers%2fx`, `${root}x/..`.replace("x/..", "tmp/..")]) {
+      expect(machinePaths(text, neutral).length, text).toBeGreaterThan(0);
+    }
+    // A colon ends the match: a PATH list riding on the end is read on its own, and a line number is not a path.
+    expect(machinePaths(`${root}bin:${slash("Users", "me", "bin")}`, neutral)).toContain("macOS user home");
+    expect(machinePaths(`${root}bin:${slash("home", "me")}`, neutral)).toContain("Linux user home");
+    expect(machinePaths(`${root}bin:${root}scratch`, neutral)).toEqual([]);
+    // A tilde, a variable, a plus or an at sign that does not open a package scope is not a plain segment.
+    expect(machinePaths(`${root}~/x`, neutral)).toContain("tilde home");
+    expect(machinePaths(`${root}$HOME/x`, neutral)).toContain("home variable");
+    expect(machinePaths(`${root}x@/Users/y`, neutral)).toContain("macOS user home");
+    expect(machinePaths(`${root}x+/tmp/y`, neutral)).toContain("system temporary directory");
+    // Beside the root, or under a home that holds a directory of the same name.
+    expect(machinePaths(slash("harvey-sample-x", "tmp", "y"), neutral)).toContain("system temporary directory");
+    expect(machinePaths(`${slash("Users", "x")}${root}y`, neutral)).toContain("macOS user home");
   });
 
   it("refuses at capture any string holding a path this machine used, records none of them, and names only the field and the length", () => {
@@ -1523,12 +1580,29 @@ describe("the sample states what the run measured for mutation, readiness, built
     expect(recaptured.conservation!.rows.map((row) => row.id)).toEqual(expect.arrayContaining(ids));
   });
 
-  it("refuses a capture holding an available readiness block or an assessed bundle until GitLab#3118 decides how the sample presents them, and keeps the not-assessed ones", () => {
+  it("publishes an available readiness block and an assessed bundle (GitLab#3118), refusing either only for what it says, and carries both as the run sealed them", () => {
+    // The refusal of the measured blocks is lifted: a capture holding them has no problem of its own.
     const available = { ...capture, readiness: { ...readiness, state: "available" } } as unknown as SampleCapture;
-    expect(problems(manifest, available).join("\n")).toMatch(/Audit Readiness block is available.*GitLab#3118/);
     const assessed = { ...capture, builtBundle: companionOf("SEC-BUILT-a1") } as unknown as SampleCapture;
-    expect(problems(manifest, assessed).join("\n")).toMatch(/built-bundle evidence is assessed.*GitLab#3118/);
-    expect(problems(manifest, { ...capture, ...full } as unknown as SampleCapture).filter((p) => p.includes("GitLab#3118"))).toEqual([]);
+    for (const [what, c] of [["readiness", available], ["bundle", assessed]] as const) expect(problems(manifest, c).filter((p) => /^capture:|GitLab#3118/.test(p)), what).toEqual([]);
+    // A machine path in either is still refused, and the same path under the manifest's neutral root is not.
+    const root = manifest.neutralRoot!;
+    expect(neutralRootProblems(root)).toEqual([]);
+    for (const block of ["readiness", "builtBundle"] as const) {
+      const at = (value: string) => withBlock(block, { ...(block === "readiness" ? readiness : builtBundle), note: value });
+      expect(capturePublicProblems(at(`cwd ${slash("tmp", "harvey-r1", "target")}`), [], publicPaths).join("\n"), block).toContain(`capture.${block}.note: the capture carries a local filesystem path`);
+      expect(capturePublicProblems(at(`cwd ${root}scratch/tmp/harvey-r1/target`), [], publicPaths), block).toEqual([]);
+    }
+    // Capture keeps both blocks byte for byte, the audited directory included, where it rewrites a finding's copy of it: a rewritten path breaks their seal.
+    const sealed = { ...readiness, note: "/audited/tideboard/package.json" };
+    const sealedBundle = { ...builtBundle, note: "/audited/tideboard/.next" };
+    const doc = run({ readiness: sealed, builtBundle: sealedBundle });
+    doc.findings = capture.rows.map((row, i) => (i === 3 ? { ...row.finding, evidence: `${row.finding.evidence} see /audited/tideboard/lib/x.ts` } : row.finding));
+    const made = captureSample(bare, doc, source);
+    expect(made.readiness).toEqual(sealed);
+    expect(made.builtBundle).toEqual(sealedBundle);
+    expect(made.rows[3]!.finding.evidence).toContain("see targets/sample-app/lib/x.ts");
+    expect(JSON.stringify(made.rows)).not.toContain("/audited/tideboard");
   });
 
   it("holds every string of a ledger row to the path, tracker and credential checks and none to the shown-row check, and keeps a withheld kind's place out of it", () => {

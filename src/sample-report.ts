@@ -428,8 +428,10 @@ export function captureSample(manifest: SampleManifest, engagement: FindingsDocu
     coverage: text(engagement.coverage.map((row) => JSON.parse(normalised(JSON.stringify(row))) as CoverageRow)) as CoverageRow[],
     journeyCoverage: text(engagement.journeyCoverage) as JourneyCoverageV1,
     ...(engagement.testQuality ? { testQuality: text(engagement.testQuality) as TestQuality } : {}),
-    ...(engagement.readiness ? { readiness: text(engagement.readiness) as ReadinessDeliveryV1 } : {}),
-    ...(engagement.builtBundle ? { builtBundle: text(engagement.builtBundle) as ReadinessBuiltBundleDocumentV1 } : {}),
+    // Carried as the run wrote them (GitLab#3118): their digests seal every byte, so a rewritten path is a block the renderer refuses. A run made under
+    // the manifest's neutral root holds paths the public-text check allows; one made elsewhere is refused by that check, loudly.
+    ...(engagement.readiness ? { readiness: engagement.readiness } : {}),
+    ...(engagement.builtBundle ? { builtBundle: engagement.builtBundle } : {}),
     conservation: text(ledger) as NonNullable<FindingsDocument["conservation"]>,
     rows: text(rows) as CapturedRow[],
   };
@@ -483,6 +485,11 @@ export const MACHINE_ROOTS: readonly { name: string; pattern: RegExp }[] = [
 ];
 /** All roots in one pattern per case rule, so most strings are cleared by two tests, not one per root. */
 const ANY_ROOT: readonly RegExp[] = ["", "i"].map((flags) => new RegExp(MACHINE_ROOTS.filter((root) => root.pattern.flags === flags).map((root) => `(?:${root.pattern.source})`).join("|"), flags));
+/** The directory each POSIX machine root names (`/Users/`, `/var/folders/`, `/github/workspace/`), read from its pattern, so a neutral root above one is refused. */
+export const MACHINE_ROOT_DIRECTORIES: readonly string[] = MACHINE_ROOTS.flatMap(({ pattern }) => {
+  const named = /^((?:\\\/[\w-]+)+)(?:\\\/|\(\?!\[\\w\.-\]\))$/.exec(pattern.source);
+  return named ? [`${named[1]!.replace(/\\\//g, "/")}/`] : [];
+});
 /** Text that is a placeholder in a scanner's own wording and names no machine. Exact, in code, and not extendable from the manifest. */
 const PLACEHOLDER_PATHS: readonly string[] = ["file:///path"];
 /** The characters a path is made of, for finding where a literal starts and ends. */
@@ -491,7 +498,8 @@ const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\
 
 /** What the path layers read from the manifest. */
 interface PathRules { publicPaths: readonly PublicPath[]; neutralRoot?: string }
-export const pathRulesOf = (manifest: SampleManifest): PathRules => ({ publicPaths: manifest.publicPaths ?? [], ...(manifest.neutralRoot ? { neutralRoot: manifest.neutralRoot } : {}) });
+/** A neutral root that `neutralRootProblems` refuses exempts nothing: the manifest check names it, and no path is read as neutral meanwhile. */
+export const pathRulesOf = (manifest: SampleManifest): PathRules => ({ publicPaths: manifest.publicPaths ?? [], ...(manifest.neutralRoot && !neutralRootProblems(manifest.neutralRoot).length ? { neutralRoot: manifest.neutralRoot } : {}) });
 
 /** Text as the root patterns read it: slashes forward, percent-encoded and JSON-escaped slashes decoded. */
 const forwardSlashes = (text: string): string => text.replace(/%2f/gi, "/").replace(/%5c/gi, "\\").replace(/\\\//g, "/").replace(/\\/g, "/");
@@ -502,8 +510,35 @@ function withoutAllowed(text: string, rules: PathRules): string {
   for (const literal of [...rules.publicPaths.map((entry) => entry.path), ...PLACEHOLDER_PATHS]) {
     out = out.replace(new RegExp(`(?<!${PATH_CHAR})${escapeRegExp(literal)}(?!${PATH_CHAR})`, "g"), " ");
   }
-  if (rules.neutralRoot) out = out.replace(new RegExp(`(?<!${PATH_CHAR})${escapeRegExp(rules.neutralRoot)}${PATH_CHAR}*`, "g"), " ");
+  if (rules.neutralRoot) out = withoutNeutralPaths(out, rules.neutralRoot);
   return out;
+}
+
+/**
+ * `text` with each path under the neutral root taken out (GitLab#3118, 167-S3-1): the exact root, or the root, a separator and plain segments. A
+ * literal that climbs out (a `.` or `..` segment), carries an encoding (`%`), a variable, a tilde or a plus, or a segment that is not plain, is left
+ * whole for the root check to read. A colon ends the match, so a PATH list or a `:line` riding on the end stays in the text and is read on its own.
+ */
+function withoutNeutralPaths(text: string, neutralRoot: string): string {
+  const bare = neutralRoot.replace(/\/+$/, "");
+  return text.replace(new RegExp(`(?<!${PATH_CHAR})${escapeRegExp(bare)}(${PATH_CHAR.replace(":", "")}*)`, "g"), (literal, rest: string) => (underNeutralRoot(rest) ? " " : literal));
+}
+const underNeutralRoot = (rest: string): boolean => rest === "" || rest === "/"
+  || (rest.startsWith("/") && rest.slice(1).replace(/\/$/, "").split("/").every((segment) => /^@?[\w.-]+$/.test(segment) && !/^\.+$/.test(segment)));
+
+/**
+ * Why a declared neutral root is not one (GitLab#3118, 167-S3-1, 167-R3-2): it is not a plain absolute directory prefix, it climbs, or it is a machine
+ * root, lies under one or above one, in any letter case (a macOS volume reads `/users/` as `/Users/`), so it would shelter a home or temporary directory.
+ */
+export function neutralRootProblems(root: string): string[] {
+  const at = `neutralRoot: ${JSON.stringify(root)}`;
+  if (!/^\/(?:[\w.-]+\/)+$/.test(root)) return [`${at} is not a plain directory prefix such as /name/`];
+  if (root.split("/").some((segment) => /^\.+$/.test(segment))) return [`${at} has a . or .. segment`];
+  const machine = MACHINE_ROOTS.filter(({ pattern }) => new RegExp(pattern.source, "i").test(root)).map(({ name }) => name);
+  if (machine.length) return [`${at} is a machine root or lies under one (${machine.join(", ")}), which would shelter a home or temporary directory`];
+  const below = MACHINE_ROOT_DIRECTORIES.filter((directory) => directory.toLowerCase().startsWith(root.toLowerCase()));
+  if (below.length) return [`${at} lies above the machine root(s) ${below.join(", ")}, which it would shelter`];
+  return [];
 }
 
 /** The names of the machine roots a text carries (layer 1). */
@@ -522,7 +557,7 @@ export function pathRuleProblems(manifest: SampleManifest, appContains: (literal
     else if (!entry.reason?.trim()) problems.push(`publicPaths: ${JSON.stringify(entry.path)} has no reason`);
     else if (!appContains(entry.path)) problems.push(`publicPaths: ${JSON.stringify(entry.path)} is not literally present in ${TARGET}, so it is not a path of the sample app's own planted code`);
   }
-  if (manifest.neutralRoot !== undefined && !/^\/[\w.-]+(?:\/[\w.-]+)*\/$/.test(manifest.neutralRoot)) problems.push(`neutralRoot: ${JSON.stringify(manifest.neutralRoot)} is not a plain directory prefix such as /name/`);
+  if (manifest.neutralRoot !== undefined) problems.push(...neutralRootProblems(manifest.neutralRoot));
   return problems;
 }
 
@@ -713,9 +748,6 @@ export function sampleEvidence(root: string, key: Pick<SampleEvidence, "key" | "
 }
 
 /** The key tables a kind the run produced may sit in: the key lists it as produced, live, repository-level or planted. */
-/** Whether the sample publishes an available readiness block and an assessed built bundle (GitLab#3118). */
-const PUBLISHES_MEASURED_READINESS = false;
-
 const KEYED_TABLES: readonly KeyTable[] = ["produced", "repository-level", "live-or-paid", "planted-not-produced"];
 
 /** Every reason the sample is not what it claims to be. Empty means it may be generated. */
@@ -879,14 +911,9 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
   for (const label of evidence.key.produced.labels) if (![...present].some((kind) => kind.endsWith(`|label:${label}`))) problems.push(`the answer key records the finding label "${label}" as produced, and the capture holds no kind or notice of it`);
 
   problems.push(...pathRuleProblems(manifest, evidence.appContains));
+  // An available readiness block and an assessed bundle are published as the run sealed them (GitLab#3118): the check above refuses one that holds a
+  // machine's path, so only a run made under the manifest's neutral root passes, and `pdfProblems` binds every value their sections print.
   problems.push(...capturePublicProblems(capture, evidence.clientIdentities, pathRulesOf(manifest)));
-  // The two measured blocks are bound by `pdfProblems` (GitLab#3100), but a real readiness block holds the paths of the machine that ran it and its
-  // digests forbid rewriting them, so how the sample presents one is not decided (GitLab#3118). Set to true to publish an available readiness block
-  // and an assessed bundle; the path check above still applies to them.
-  if (!PUBLISHES_MEASURED_READINESS) {
-    if (capture.readiness?.state === "available") problems.push("capture: the run's Audit Readiness block is available, and the sample does not publish one yet: it holds the paths of the machine that ran it, which its digests do not let the generator rewrite; how the sample presents it is decided in GitLab#3118");
-    if (capture.builtBundle?.delivery.availability === "available") problems.push("capture: the run's built-bundle evidence is assessed, and the sample does not publish one yet: it needs an available readiness block, which GitLab#3118 decides how the sample presents");
-  }
   const listed = capture.rows.length + unlistedCandidates(capture).length;
   if (capture.conservation) {
     // A ledger row names the run's own occurrences. A place of a kind the manifest withholds is listed once, under its module's coverage, and not again here.
@@ -1302,11 +1329,13 @@ const compactText = (value: string): string => value.normalize("NFKC").replace(/
 /**
  * Every text a section of the renderer prints, and how many times it prints it (GitLab #3100). The section is the renderer's own function called
  * with the arguments the renderer uses, so a status, a count, a heading or a label is read from what the renderer writes and never copied here.
- * An inline span is joined to the text around it ("Candidate Occurrences (1)" is one text, not three), and every other tag ends one.
+ * An inline span is joined to the text around it ("Candidate Occurrences (1)" is one text, not three), and so is a field's value to its label
+ * ("populations / stages / produced 4", "status passed"): a count or status alone is a number or word any page prints, so one changed value is
+ * found only beside the label it belongs to (GitLab#3118). Every other tag ends a text.
  */
 function printedValues(html: string): Map<string, { text: string; times: number }> {
   const values = new Map<string, { text: string; times: number }>();
-  for (const part of html.replace(/<\/?span\b[^>]*>/g, "").split(/<[^>]*>/)) {
+  for (const part of html.replace(/<\/?span\b[^>]*>/g, "").replace(/<\/dt>\s*<dd\b[^>]*>/g, " ").split(/<[^>]*>/)) {
     const text = decoded(part).trim();
     const key = compactText(text);
     if (key) values.set(key, { text, times: (values.get(key)?.times ?? 0) + 1 });
@@ -1323,6 +1352,28 @@ function occursAtLeast(hay: string, needle: string, times: number): boolean {
     at += needle.length;
   }
   return true;
+}
+
+/** How many times `needle` occurs in `hay`, without overlapping. */
+function occurrences(hay: string, needle: string): number {
+  let found = 0;
+  for (let at = hay.indexOf(needle); at >= 0; at = hay.indexOf(needle, at + needle.length)) found += 1;
+  return found;
+}
+
+/**
+ * How many times a render of the bound sections holds each of their texts (GitLab#3118): the times a section prints it, and the times it sits
+ * inside a longer text of any bound section. A PDF's text has no word boundaries once whitespace is removed, so "status not-assessed" is also
+ * read inside "observed Version / status not-assessed"; without this count one flipped status would be found in the longer text.
+ */
+function expectedOccurrences(sections: readonly Map<string, { text: string; times: number }>[]): Map<string, number> {
+  const all = sections.flatMap((values) => [...values]);
+  const expected = new Map<string, number>();
+  for (const [key] of all) {
+    if (expected.has(key)) continue;
+    expected.set(key, all.reduce((sum, [other, { times }]) => sum + (other.length >= key.length ? times * occurrences(other, key) : 0), 0));
+  }
+  return expected;
 }
 
 /**
@@ -1380,10 +1431,11 @@ export function pdfProblems(text: string, document: FindingsDocument): string[] 
     const whole = printed === undefined ? undefined : new RegExp(`(?<!\\d)(?<!\\d\\.)${compact(printed).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`);
     if (!whole || !haystacks.some((hay) => whole.test(hay))) problems.push("the PDF does not carry the run's mutation score");
   }
-  // Every value of a measured block's section, as many times as the section prints it: one status or one count changed is a value the render lacks.
-  for (const [what, html] of boundSections(document)) {
-    const values = printedValues(html);
-    const missing = [...values].filter(([key, { times }]) => !haystacks.some((hay) => occursAtLeast(hay, key, times)));
+  // Every value of a measured block's section, as many times as the sections print it: one status or one count changed is a value the render lacks.
+  const sections = boundSections(document).map(([what, html]) => [what, printedValues(html)] as const);
+  const expected = expectedOccurrences(sections.map(([, values]) => values));
+  for (const [what, values] of sections) {
+    const missing = [...values].filter(([key]) => !haystacks.some((hay) => occursAtLeast(hay, key, expected.get(key)!)));
     if (missing.length) problems.push(`the PDF does not carry ${missing.length} of the ${values.size} values ${what} prints from the document, for example ${JSON.stringify(missing[0]![1].text.slice(0, 80))}`);
   }
   // A note the generator labelled is shown as written, never under "Method note:" (GitLab #3064): a PDF rendered before that rule carries every such note's text and fails the check above on none of it.
