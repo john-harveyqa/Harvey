@@ -36,13 +36,16 @@ server and removes the copy afterwards.
 
 ```bash
 colima start default --memory 4 --cpu 4      # macOS; a Docker daemon is needed
-tools/harvey-tsx src/cli/dynamic-validate.ts targets/sample-app --execute
+tools/harvey-tsx src/cli/dynamic-validate.ts targets/sample-app --execute --out "$TMPDIR/tideboard-m2" \
+  --service-credential-contract targets/sample-app/harvey-service-credential-contract.json
 ```
 
 Harvey's own stand-up grants the app only stand-up values, installs with `--ignore-scripts`, applies `supabase/migrations`
 and the seed to a Harvey-owned local Supabase stack, and builds and serves a copy of the app in the client-code sandbox.
 `tools/harvey-tsx src/cli/dynamic-validate.ts` is the only supported way to start the server. Stop the Docker daemon
-afterwards (`colima stop default`).
+afterwards (`colima stop default`). `harvey-service-credential-contract.json` is a calibration input, not part of the app: the
+reviewed contract that names the integration API's key (header, table and column, routes) so the M2 tier seeds and presents one
+key per tenant; without it the service-credential session does not run.
 
 ## A git history of its own
 

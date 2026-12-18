@@ -887,6 +887,21 @@ export function recordM2NotAssessed(opts: { artifactsDir: string; targetDir: str
   });
 }
 
+// GitLab #3014 (165-S1-1): the findings a pass file carries are redacted by the stand-up's own credential values on every path, whatever
+// path a value took into a finding (a child's row, a quoted database error). Exact values only, and only those of 16 characters or more:
+// a held short word (a database password of `password`, GitLab #2411) would otherwise blank that word throughout the evidence.
+function redactFindingsByValue<T>(findings: T, credentialValues: readonly string[]): T {
+  const held = [...new Set([...credentialValues, ...environmentCredentialValues(process.env)].filter((v) => v.length >= 16))].sort((a, b) => b.length - a.length);
+  if (held.length === 0) return findings;
+  const hide = (v: unknown): unknown => {
+    if (typeof v === "string") return held.reduce((text, value) => text.split(value).join("[REDACTED]"), v);
+    if (Array.isArray(v)) return v.map(hide);
+    if (v !== null && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, inner]) => [k, hide(inner)]));
+    return v;
+  };
+  return hide(findings) as T;
+}
+
 function emitDynamicPass(
   r: ProbeResult,
   targetDir: string,
@@ -903,6 +918,7 @@ function emitDynamicPass(
   }
   let artifactPath: string | null = null;
   if (r.producedEvidence) {
+    r.findings = redactFindingsByValue(r.findings, credentialValues);
     const artifact = buildPassArtifact({
       module: "M2", target: targetDir, pass: "dynamic", generatedAt: now(),
       summary: withRefusedNote(r.artifactSummary ?? `dynamic validation (${r.coverage} coverage); ${r.findings.length} finding(s)`, refusedNote),
@@ -1060,6 +1076,7 @@ export function runMultiProjectDynamicValidation(opts: {
 
   let artifactPath: string | null = null;
   if (producedEvidence) {
+    findings.splice(0, findings.length, ...redactFindingsByValue(findings, credentialValues));
     const perDb = projects.map((p, i) => `${p.label}=${results[i]!.coverage}`).join(", ");
     const artifact = buildPassArtifact({
       module: "M2", target: targetDir, pass: "dynamic", generatedAt: now(),
