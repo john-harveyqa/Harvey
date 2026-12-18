@@ -17,7 +17,7 @@ import { createReadinessDisclosureV1 } from "./audit-readiness-delivery.js";
 import { assembleReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evidence.js";
 import { readEntriesSafe } from "./fs-walk.js";
 import {
-  ADJUSTED_MARK, UNREACHED_NOTE, capturePublicProblems, unreachedRule, adjustedRows, captureSample, classifyRun, coverageReasonSentence, filesUnder, isNotice, lineReferences, marksItselfScope, migrationsCreating, reachClaimProblems, pdfProblems, pdfReceipt, readPdfText, representative, ruledSeverity, sampleEvidence, sampleKeyEvidence, sampleOutputs, sampleProblems, setAsideLines, withheldLine,
+  ADJUSTED_MARK, UNREACHED_NOTE, capturePublicProblems, CREDENTIAL_SHAPES, unreachedRule, adjustedRows, captureSample, classifyRun, coverageReasonSentence, filesUnder, isNotice, lineReferences, marksItselfScope, migrationsCreating, reachClaimProblems, pdfProblems, pdfReceipt, readPdfText, representative, ruledSeverity, sampleEvidence, sampleKeyEvidence, sampleOutputs, sampleProblems, setAsideLines, withheldLine,
   SAMPLE_FILES, SELECTION_RULE, TITLE_LIMIT, publicTitle, withoutTrackerReferences, type SampleCapture, type SampleManifest, type SamplePdfReceipt,
 } from "./sample-report.js";
 
@@ -1057,6 +1057,72 @@ describe("the sample states what the run measured for mutation, readiness, built
       }
     }
     expect(capturePublicProblems(capture, evidence.clientIdentities)).toEqual([]);
+  });
+
+  // A capture opened for planting text at a path the test names.
+  interface Planted { conservation: { rows: { reason: string }[] }; testQuality: { scopeNote: string }; readiness: { note?: string }; builtBundle: { note?: string }; extra?: unknown; rows: { finding: { evidence: string } }[] }
+  // One value per credential kind, built at run time from pieces.
+  const credentials: Record<string, string> = {
+    "provider-key": ["sk", "live", "a1b2c3d4e5f6g7h8i9j0"].join("_"),
+    "project-key": ["sk", "proj", "Ab3dEf6hIj9lMn2pQr5tUv8x"].join("-"),
+    "aws-key-id": ["ASIA", "ABCDEFGHIJKLMNOP"].join(""),
+    "github-token": ["github", "pat", "11ABCDEFG0abcdefghij_klmnop"].join("_"),
+    "gitlab-token": ["glpat", "abcdEFGH1234ijklMNOP5678"].join("-"),
+    "npm-token": ["npm", "a1B2c3D4e5F6g7H8i9".repeat(2)].join("_"),
+    "slack-token": ["xoxb", "1234567890-abcdefghij"].join("-"),
+    "google-key": ["AIza", "Sy", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q"].join(""),
+    "signed-token": ["eyJ", "hbGciOiJIUzI1NiJ9", ".eyJzdWIiOiIxMjM0NTY3", ".abc"].join(""),
+    "private-key": ["-----BEGIN ", "RSA PRIVATE", " KEY-----"].join(""),
+    "url-credentials": ["postgres", "://", "app:", "hunter2pw", "@db.internal"].join(""),
+    "auth-header": ["Bear", "er ", "abcDEF123456ghiJKL789"].join(""),
+    "quoted-assignment": `${["pass", "word"].join("")}: "${"x9".repeat(8)}"`,
+    "named-assignment": ["STRIPE_", "SECRET_KEY=", "a1b2c3d4e5f6g7h8i9j0"].join(""),
+    "query-token": ["https://example.test/cb?", "access_", "token=", "a1b2c3d4e5f6g7h8i9j0"].join(""),
+  };
+
+  it("names the field and the kind of a credential it refuses, and quotes no part of it, anywhere in the capture or the document", () => {
+    expect(Object.keys(credentials).sort()).toEqual(CREDENTIAL_SHAPES.map(([kind]) => kind).sort());
+    const windows = (value: string) => Array.from({ length: value.length - 7 }, (_v, i) => value.slice(i, i + 8));
+    for (const [kind, value] of Object.entries(credentials)) {
+      const plant = (c: Planted, place: string) => {
+        const note = `see ${value} here ${planted.path}`;
+        if (place === "ledger") c.conservation.rows[0]!.reason = note;
+        else if (place === "testQuality") c.testQuality.scopeNote = note;
+        else if (place === "readiness") c.readiness.note = note;
+        else if (place === "builtBundle") c.builtBundle.note = note;
+        else if (place === "extra") c.extra = { deep: [note] };
+        else c.rows[0]!.finding.evidence = note;
+      };
+      for (const place of ["ledger", "testQuality", "readiness", "builtBundle", "extra", "row"]) {
+        const c = clone(withBlock("conservation", { ...conservation, rows: [ledgerRow("x")] })) as unknown as Planted;
+        plant(c, place);
+        const lines = capturePublicProblems(c as unknown as SampleCapture, evidence.clientIdentities);
+        expect(lines.some((line) => line.includes(`(${kind},`)), `${kind} in ${place} is named`).toBe(true);
+        for (const line of lines) for (const window of windows(value)) expect(line.includes(window), `${kind} in ${place}: a refusal quotes ${window.length} characters of the value: ${line.slice(0, 300)}`).toBe(false);
+      }
+    }
+    // The generated document's own check, with every kind planted in a different shown finding.
+    const all = clone(capture) as unknown as Planted;
+    const entries = Object.entries(credentials);
+    // A row whose prose the manifest rewrites shows the manifest's text, so the rows planted are ones it leaves alone.
+    const plain = (all.rows as SampleCapture["rows"]).filter((row) => !manifest.selection.display?.[row.kind] && !(row.finding.evidence ?? "").includes(ADJUSTED_MARK));
+    entries.forEach(([, value], i) => { plain[i]!.finding.evidence = `see ${value} here ${planted.path}`; });
+    const lines = problems(manifest, all as unknown as SampleCapture);
+    for (const [kind, value] of entries) {
+      expect(lines.some((line) => line.startsWith("sample.") && line.includes(`(${kind},`)), `${kind} is named in the document check`).toBe(true);
+      for (const line of lines) for (const window of windows(value)) expect(line.includes(window), `${kind}: a refusal quotes ${window.length} characters of the value: ${line.slice(0, 300)}`).toBe(false);
+    }
+    // A path beside a credential is refused without its text, and a path alone is still quoted.
+    expect(lines.some((line) => line.includes("a local filesystem path: [text withheld"))).toBe(true);
+    expect(capturePublicProblems(withBlock("conservation", { ...conservation, rows: [ledgerRow(`see ${planted.path}`)] }), []).join("\n")).toContain(JSON.stringify(`see ${planted.path}`));
+  });
+
+  it("refuses a capture holding an available readiness block or an assessed built bundle until the PDF check reads their values (GitLab#3100)", () => {
+    const readinessAvailable = { ...capture, readiness: { ...readiness, state: "available" } } as unknown as SampleCapture;
+    expect(problems(manifest, readinessAvailable).join("\n")).toMatch(/Audit Readiness block is available.*GitLab#3100/);
+    const bundleAssessed = { ...capture, builtBundle: { ...builtBundle, delivery: { ...builtBundle.delivery, availability: "available" } } } as unknown as SampleCapture;
+    expect(problems(manifest, bundleAssessed).join("\n")).toMatch(/built-bundle evidence is assessed.*GitLab#3100/);
+    expect(problems(manifest, { ...capture, ...full } as unknown as SampleCapture).filter((p) => p.includes("GitLab#3100"))).toEqual([]);
   });
 
   it("refuses a tracker number in the ledger, readiness or built bundle, which cannot be reworded, and drops it from the mutation block as a finding's is", () => {

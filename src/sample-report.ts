@@ -419,13 +419,34 @@ const NOT_PUBLIC: [RegExp, string][] = [
   TRACKER_REFERENCE,
   [/\/(?:Users|home|private|var\/folders)\//, "a local filesystem path"],
   [/\b(?:CLAUDE|AGENTS|SESSION)\.md\b/, "an internal instruction file"],
-  // The shapes a provider's key, a signed token, a private key and a quoted secret assignment take.
-  [/\b(?:sk|pk|rk)[-_](?:live|test)?[-_]?[A-Za-z0-9]{16,}/, "a credential-shaped value"],
-  [/\bAKIA[0-9A-Z]{16}\b|\bgh[pousr]_[A-Za-z0-9]{30,}/, "a credential-shaped value"],
-  [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\./, "a credential-shaped value"],
-  [/-----BEGIN [A-Z ]*PRIVATE KEY/, "a credential-shaped value"],
-  [/(?:password|secret|token|api[_-]?key)["']?\s*[:=]\s*["'][A-Za-z0-9+/_-]{12,}["']/i, "a credential-shaped value"],
 ];
+const VALUE = "[A-Za-z0-9+/_.~-]";
+/**
+ * The shapes a credential takes, by kind name. A refusal names the kind and never quotes the text, so no part of a value reaches a log
+ * (GitLab #3077). Each shape was held against the committed capture and sample document, which it must not refuse.
+ */
+export const CREDENTIAL_SHAPES: readonly (readonly [kind: string, pattern: RegExp])[] = [
+  ["provider-key", /\b(?:sk|pk|rk)[-_](?:live|test)?[-_]?[A-Za-z0-9]{16,}/],
+  ["project-key", /\bsk-(?:proj|ant|svcacct|admin)-[A-Za-z0-9_-]{20,}/],
+  ["aws-key-id", /\bA[KS]IA[0-9A-Z]{16}\b/],
+  ["github-token", /\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{22,}/],
+  ["gitlab-token", /\bglpat-[A-Za-z0-9_-]{20,}/],
+  ["npm-token", /\bnpm_[A-Za-z0-9]{36}\b/],
+  ["slack-token", /\bxox[abprs]-[A-Za-z0-9-]{10,}/],
+  ["google-key", /\bAIza[0-9A-Za-z_-]{35}/],
+  ["signed-token", /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\./],
+  ["private-key", /-----BEGIN [A-Z ]*PRIVATE KEY/],
+  ["url-credentials", /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s@/]{3,}@/i],
+  ["auth-header", /\b(?:Bearer|Basic) [A-Za-z0-9._~+/-]{16,}=*/],
+  ["quoted-assignment", /(?:password|secret|token|api[_-]?key)["']?\s*[:=]\s*["'][A-Za-z0-9+/_-]{12,}["']/i],
+  ["named-assignment", new RegExp(`\\b\\w*(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD)\\w*\\s*[=:]\\s*(?=${VALUE}*\\d)(?=${VALUE}*[A-Za-z])${VALUE}{16,}`, "i")],
+  ["query-token", /[?&](?:access_token|token|api[_-]?key|apikey|secret|password|sig|signature)=[A-Za-z0-9._~+/%-]{16,}/i],
+];
+const credentialKinds = (text: string): string[] => CREDENTIAL_SHAPES.filter(([, pattern]) => pattern.test(text)).map(([kind]) => kind);
+/** What a refusal may quote of a string: nothing at all when the string also holds a credential-shaped value. */
+const excerpt = (text: string): string => (credentialKinds(text).length ? "[text withheld: it also carries a credential-shaped value]" : JSON.stringify(text.slice(0, 160)));
+/** The refusals of one string for a credential: the field and the kind, never the value or the text around it. */
+const credentialProblems = (at: string, text: string, subject: string): string[] => credentialKinds(text).map((kind) => `${at}: ${subject} carries a credential-shaped value (${kind}, a string of ${text.length} characters)`);
 /** A finding or notice id as Harvey's producers write it, up to its first lower-case part (a row's own id may continue with a file or table name). A sentence that points at one must point at a row the sample holds. */
 const ID_REFERENCE = /\b(?:M(?:10|[1-9])|SEC|SEM|INFRA|SB|SUP|DEP|RUNTIME)-[A-Z0-9]+(?:-[A-Z0-9]+)*(?![\w-])/g;
 /** A bare `#123` is Harvey's own reference only outside a code span: inside one it is the audited code (`TODO(#123)`). */
@@ -480,8 +501,9 @@ export function capturePublicProblems(capture: SampleCapture, clientIdentities: 
   const problems: string[] = [];
   for (const { at, text } of publicStrings(capture, "capture")) {
     const carried = CARRIED_BLOCKS.some((block) => at.startsWith(`capture.${block}`));
-    for (const [pattern, what] of NOT_PUBLIC) if ((carried || pattern !== TRACKER_REFERENCE[0]) && pattern.test(text)) problems.push(`${at}: the capture carries ${what}: ${JSON.stringify(text.slice(0, 160))}`);
-    if (carried && BARE_REFERENCE.test(outsideCode(text))) problems.push(`${at}: the capture carries an internal issue reference: ${JSON.stringify(text.slice(0, 160))}`);
+    for (const [pattern, what] of NOT_PUBLIC) if ((carried || pattern !== TRACKER_REFERENCE[0]) && pattern.test(text)) problems.push(`${at}: the capture carries ${what}: ${excerpt(text)}`);
+    if (carried && BARE_REFERENCE.test(outsideCode(text))) problems.push(`${at}: the capture carries an internal issue reference: ${excerpt(text)}`);
+    problems.push(...credentialProblems(at, text, "the capture"));
     for (const identity of clientIdentities) {
       if (identity.trim() && new RegExp(`(?<![\\w-])${identity.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`).test(text)) problems.push(`${at}: the capture names the client engagement "${identity}"`);
     }
@@ -729,12 +751,15 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
   for (const label of evidence.key.produced.labels) if (![...present].some((kind) => kind.endsWith(`|label:${label}`))) problems.push(`the answer key records the finding label "${label}" as produced, and the capture holds no kind or notice of it`);
 
   problems.push(...capturePublicProblems(capture, evidence.clientIdentities));
+  if (capture.readiness?.state === "available") problems.push("capture: the run's Audit Readiness block is available, and the PDF check does not yet bind a render to its stage and receipt statuses (GitLab#3100)");
+  if ((capture.builtBundle?.delivery as { availability?: string } | undefined)?.availability === "available") problems.push("capture: the run's built-bundle evidence is assessed, and the PDF check does not yet bind a render to its populations and counts (GitLab#3100)");
   const outputs = { findings: buildSampleDocument(manifest, capture, evidence.key), web: webModel(manifest, capture, evidence.key) };
   const shownIds = new Set([...capture.rows.map((row) => row.finding.id), ...capture.notices.map((notice) => notice.id)]);
   for (const { at, text } of publicStrings(outputs, "sample")) {
     for (const [reference] of text.matchAll(ID_REFERENCE)) if (![...shownIds].some((id) => id === reference || id.startsWith(`${reference}-`))) problems.push(`${at}: the text refers to ${reference}, which the sample does not show`);
-    for (const [pattern, what] of NOT_PUBLIC) if (pattern.test(text)) problems.push(`${at}: public text carries ${what}: ${JSON.stringify(text.slice(0, 160))}`);
-    if (BARE_REFERENCE.test(outsideCode(text))) problems.push(`${at}: public text carries an internal issue reference: ${JSON.stringify(text.slice(0, 160))}`);
+    for (const [pattern, what] of NOT_PUBLIC) if (pattern.test(text)) problems.push(`${at}: public text carries ${what}: ${excerpt(text)}`);
+    if (BARE_REFERENCE.test(outsideCode(text))) problems.push(`${at}: public text carries an internal issue reference: ${excerpt(text)}`);
+    problems.push(...credentialProblems(at, text, "public text"));
     for (const identity of evidence.clientIdentities) {
       if (identity.trim() && new RegExp(`(?<![\\w-])${identity.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`).test(text)) problems.push(`${at}: public text names the client engagement "${identity}"`);
     }
@@ -1030,15 +1055,15 @@ const sectionLead = (html: string): string => plain(/<p\b[^>]*>([\s\S]*?)<\/p>/.
 /**
  * What a render of the document's measured blocks must say, and nothing a render of another document says (GitLab #3077). The headings of the
  * readiness and built-asset sections print whether or not the document carries a block, so each is held to the lead paragraph the renderer itself
- * writes for this document's block: the reason when it is not assessed, the measured statement when it is. A PDF rendered before the block changed
- * carries the other paragraph, so it fails here.
+ * writes for this document's block. That separates a not-assessed section from a measured one, and one not-assessed reason from another. It does not
+ * separate two measured blocks (the lead of an available readiness block and of an assessed bundle is the same text whatever they hold), so
+ * `sampleProblems` refuses a capture holding either until the PDF check reads their values (GitLab #3100).
  */
 function measuredBlockText(document: FindingsDocument): [string, string][] {
   const out: [string, string][] = [];
   if (document.testQuality) out.push(["the run's mutation score", `${document.testQuality.mutationScore}% mutation`]);
   else out.push(["the statement that no mutation was measured", "No mutation measurement on this engagement"]);
   out.push(["the lead of the Audit Readiness section", sectionLead(readinessSection(document.readiness))]);
-  if (document.readiness?.state === "available") for (const stage of document.readiness.descriptor.stages) out.push([`readiness stage ${stage.id}`, stage.id]);
   const bundle = document.builtBundle as Parameters<typeof builtBundleSection>[0];
   out.push(["the lead of the built client assets section", sectionLead(builtBundleSection(bundle, document.readiness))]);
   const accounting = /Raw occurrence accounting of that run:.*?synthesized disclosures \d+\./.exec(document.meta.methodology)?.[0];
