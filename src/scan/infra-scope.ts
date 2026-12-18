@@ -8,11 +8,17 @@
 // report in which those files simply do not appear, and "an unstated limitation reads as a clean
 // bill of health". So: detect what is there, count it, and state plainly that it was not assessed.
 // This module deliberately does NOT analyse the files' contents for misconfiguration.
+//
+// GitLab #3102 (operator ruling 2026-12-17): infrastructure as code committed to the audited repository is in
+// scope; only the client's LIVE infrastructure is not probed. Compose files are now checked by
+// src/scan/compose-config.ts, so this row names them as checked and narrows its not-assessed list to the kinds
+// still unread (GitLab #3103). A target with no Compose file gets the row exactly as before.
 
 import { readFileSync } from "node:fs";
 import { relative, sep } from "node:path";
 import { readEntriesSafe, statSafe, WalkedFolders } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
+import { isComposeFileName } from "./compose-config.js";
 import type { AdmittedFiles } from "./mechanical-context.js";
 
 const EXCLUDED_DIR = /^(node_modules|\.git|\.next|dist|build|coverage|out|vendor|venv|\.venv|__pycache__)$/;
@@ -22,9 +28,11 @@ const EXCLUDED_DIR = /^(node_modules|\.git|\.next|dist|build|coverage|out|vendor
 const K8S_MANIFEST = /^apiVersion:/m;
 const K8S_KIND = /^kind:/m;
 
+const COMPOSE_KIND = "Container orchestration (Compose)";
+
 function classify(name: string): string | undefined {
   if (/^Dockerfile(\..+)?$/i.test(name) || /\.dockerfile$/i.test(name)) return "Container image (Dockerfile)";
-  if (/^(docker-)?compose(\..+)?\.ya?ml$/i.test(name)) return "Container orchestration (Compose)";
+  if (isComposeFileName(name)) return COMPOSE_KIND;
   if (/\.tf$/i.test(name) || /\.tfvars$/i.test(name)) return "Terraform / OpenTofu";
   if (/^Chart\.ya?ml$/i.test(name)) return "Kubernetes (Helm chart)";
   return undefined;
@@ -92,12 +100,61 @@ function isKubernetesManifest(path: string): boolean {
   return isKubernetesText(readFileSync(path, "utf8"));
 }
 
+const LIVE_NOT_PROBED = "Live infrastructure (the hosts, clusters and cloud accounts these files describe or deploy to) is not probed by this audit.";
+
 export function checkInfrastructureScope(target: string | AdmittedFiles): Finding[] {
   const byClass = findInfrastructureFiles(target);
   if (byClass.size === 0) return [];
 
   const ranked = [...byClass.entries()].sort((a, b) => b[1].files - a[1].files);
-  const summary = ranked.map(([kind, hit]) => `${kind}: ${hit.files} file${hit.files === 1 ? "" : "s"} (e.g. ${hit.example})`).join("; ");
+  const describe = (rows: typeof ranked): string => rows.map(([kind, hit]) => `${kind}: ${hit.files} file${hit.files === 1 ? "" : "s"} (e.g. ${hit.example})`).join("; ");
+  const checked = ranked.filter(([kind]) => kind === COMPOSE_KIND);
+  const unread = ranked.filter(([kind]) => kind !== COMPOSE_KIND);
+  if (checked.length > 0) {
+    const checkedText = `Checked for container and orchestration misconfiguration: ${describe(checked)}; what it found is reported with the other M1 findings, and a Compose file that could not be parsed is named in its own not-assessed row.`;
+    if (unread.length === 0) {
+      return [{
+        id: "INFRA-SCOPE-00",
+        title: "Infrastructure code checked; live infrastructure not probed",
+        severity: "Info",
+        confidence: "N/A",
+        category: "Infrastructure",
+        taxonomy: "Coverage — infrastructure as code checked; live infrastructure not probed",
+        // Every infrastructure file found was of a kind this run checks; what no static read establishes is how the
+        // live infrastructure is configured, whatever this run did: a method note, no status effect.
+        coverageClass: "method-limit",
+        location: "(repo-wide)",
+        status: "Open",
+        evidence: `${checkedText} ${LIVE_NOT_PROBED}`,
+        impact: "The files were read as written. A setting supplied when they are deployed (an environment variable, an override kept outside the repository, a change made by hand on the host) is not seen.",
+        fix: "Keep the deployed configuration in the repository so it is audited with the code, and review any deployment-time overrides against the findings above.",
+        value: 1,
+        ease: 4,
+        safety: 5,
+        mechanical: true,
+      }];
+    }
+    return [{
+      id: "INFRA-SCOPE-00",
+      title: "Infrastructure code found: Compose files checked, other kinds NOT assessed",
+      severity: "Info",
+      confidence: "N/A",
+      category: "Infrastructure",
+      taxonomy: "Coverage — infrastructure/IaC out of scope",
+      // Infrastructure code of a kind no module reads yet, present in the target and listed as not assessed in this run.
+      coverageClass: "optional-scope",
+      location: "(repo-wide)",
+      status: "Open",
+      evidence: `${checkedText} Found and NOT assessed: ${describe(unread)}. None of these files was analysed — not for privileged containers or root users, not for public storage buckets or over-broad IAM, not for missing network policies. ${LIVE_NOT_PROBED}`,
+      impact: "Misconfiguration in the infrastructure kinds listed as not assessed is a risk class this report says nothing about — recorded here so its absence cannot be read as 'assessed and clean'.",
+      fix: "If infrastructure assurance for those kinds is in scope for your programme, run a dedicated IaC/container scanner (Trivy, Checkov, or your ASPM platform) over the paths listed as not assessed.",
+      value: 1,
+      ease: 4,
+      safety: 5,
+      mechanical: true,
+    }];
+  }
+  const summary = describe(ranked);
   return [
     {
       id: "INFRA-SCOPE-00",

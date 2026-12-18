@@ -50,6 +50,7 @@ const CWE: Record<string, string> = {
   "362": "CWE-362: Concurrent Execution using Shared Resource with Improper Synchronization ('Race Condition')",
   "367": "CWE-367: Time-of-check Time-of-use (TOCTOU) Race Condition",
   "434": "CWE-434: Unrestricted Upload of File with Dangerous Type",
+  "494": "CWE-494: Download of Code Without Integrity Check",
   "521": "CWE-521: Weak Password Requirements",
   "532": "CWE-532: Insertion of Sensitive Information into Log File",
   "538": "CWE-538: Insertion of Sensitive Information into Externally-Accessible File or Directory",
@@ -233,6 +234,22 @@ const SECURITY: Record<string, [string, string | null]> = {
   "pg_cron job calls a SECURITY DEFINER function": ["269", "A04"],
   "pg_cron job runs as a superuser role": ["250", null],
   "Over-broad WebExtension permissions": ["250", null],
+  // GitLab #3102 — Compose service misconfiguration. A container granted more privilege than it needs (privileged,
+  // dangerous capabilities, the engine socket, root) is CWE-250 like the row above; a host namespace, a sensitive
+  // host path or a data store published to every interface hands a resource to the wrong sphere (CWE-668, A01 as
+  // the rows above); a disabled confinement layer is a protection mechanism switched off (CWE-693); a literal
+  // credential is CWE-798 (A07, as "Committed credential"); an image pulled by a moving tag is code fetched with
+  // no integrity check (CWE-494, which OWASP places under A08:2021).
+  "Compose service runs a privileged container": ["250", null],
+  "Compose service adds a dangerous Linux capability": ["250", null],
+  "Compose service mounts the container engine socket": ["250", null],
+  "Compose service runs as root": ["250", null],
+  "Compose service disables container confinement": ["693", null],
+  "Compose service shares a host namespace": ["668", "A01"],
+  "Compose service mounts a sensitive host path": ["668", "A01"],
+  "Compose service publishes a data-store or admin port on all interfaces": ["668", "A01"],
+  "Compose service sets a credential inline in environment": ["798", "A07"],
+  "Compose service image uses a mutable tag": ["494", "A08"],
   // Race condition — CWE clean, not in a Top-10-2021 category.
   "Non-atomic read-modify-write race condition": ["362", null],
   // #1202: an EventEmitter 'error' emit with no listener crashes the process — a remote DoS if

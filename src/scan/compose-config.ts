@@ -1,0 +1,658 @@
+// GitLab #3102: Docker Compose files in the audited repository, checked for container and orchestration
+// misconfiguration. Operator ruling 2026-12-17: a client's LIVE infrastructure is not probed, but infrastructure
+// as code committed to the audited repository is in scope. Compose is the first kind; Dockerfiles, Terraform,
+// Kubernetes and Helm are GitLab #3103 and are still listed as found and not assessed by INFRA-SCOPE-00.
+//
+// The file is hostile input. It is read only through the scan context (admitted paths, under the audited tree
+// root, never through a link out of it), refused above a size bound before it is read, parsed with the `yaml`
+// library the repo already uses, and walked by a resolver here that bounds alias expansion (a billion-laughs
+// file stops at the bound and is disclosed, not expanded). An `include` or `extends` file is followed only when
+// it resolves to an admitted file inside the tree; nothing is fetched, executed or handed to `docker`, and
+// `env_file` targets are never read (the secret scan reads files in the tree).
+//
+// What a rule cannot decide from the file is disclosed, never guessed: a deciding value written with variable
+// interpolation, an `include` or `extends` this check could not follow, and a container whose user depends on an
+// image or Dockerfile it does not read. Those are counted in COMPOSE-SCOPE-00 (a method limit), and a Compose file
+// it could not parse is named in COMPOSE-PARSE-00 (a step that did not run, so M1 reads partial).
+//
+// Where the file runs is not in the file: a Compose file is as often a developer's local stack as a production
+// deployment. So the findings are reported in full in their own non-grading category (src/quick-scan.ts), the way
+// CI pipeline hygiene is, and each one says what changes if the file only starts a local stack.
+
+import { createHash } from "node:crypto";
+import { posix } from "node:path";
+import { isAlias, isMap, isScalar, isSeq, LineCounter, parseDocument, type Document, type Node as YamlNode } from "yaml";
+import type { AbsorbedResult, Finding } from "../findings.js";
+import { mechanicalFinding } from "./common.js";
+import type { AdmittedFiles } from "./mechanical-context.js";
+
+/** The category every Compose finding is reported under; non-grading (src/quick-scan.ts). */
+export const COMPOSE_CATEGORY = "Container orchestration (Compose)";
+
+const TAXONOMY_PRIVILEGED = "Compose service runs a privileged container";
+const TAXONOMY_CAPABILITY = "Compose service adds a dangerous Linux capability";
+const TAXONOMY_CONFINEMENT = "Compose service disables container confinement";
+const TAXONOMY_HOST_NAMESPACE = "Compose service shares a host namespace";
+const TAXONOMY_DOCKER_SOCKET = "Compose service mounts the container engine socket";
+const TAXONOMY_HOST_PATH = "Compose service mounts a sensitive host path";
+const TAXONOMY_DATA_PORT = "Compose service publishes a data-store or admin port on all interfaces";
+const TAXONOMY_ROOT = "Compose service runs as root";
+const TAXONOMY_CREDENTIAL = "Compose service sets a credential inline in environment";
+const TAXONOMY_MUTABLE_IMAGE = "Compose service image uses a mutable tag";
+const TAXONOMY_NOT_PARSED = "Coverage — Compose file not parsed";
+const TAXONOMY_NOT_EVALUATED = "Coverage — Compose construct not evaluated";
+
+/** Every taxonomy this producer emits, for its registry row. */
+export const COMPOSE_TAXONOMIES: readonly string[] = Object.freeze([
+  TAXONOMY_PRIVILEGED, TAXONOMY_CAPABILITY, TAXONOMY_CONFINEMENT, TAXONOMY_HOST_NAMESPACE, TAXONOMY_DOCKER_SOCKET, TAXONOMY_HOST_PATH,
+  TAXONOMY_DATA_PORT, TAXONOMY_ROOT, TAXONOMY_CREDENTIAL, TAXONOMY_MUTABLE_IMAGE, TAXONOMY_NOT_PARSED, TAXONOMY_NOT_EVALUATED,
+]);
+
+// The same build and vendored directories src/scan/infra-scope.ts leaves out.
+const EXCLUDED_DIR = /^(node_modules|\.git|\.next|dist|build|coverage|out|vendor|venv|\.venv|__pycache__)$/;
+// compose.yaml / compose.yml / docker-compose.yml and every override or variant of them
+// (compose.override.yaml, docker-compose.prod.yml, docker-compose-dev.yml).
+const COMPOSE_NAME = /^(docker-)?compose([.-][^/]*)?\.ya?ml$/i;
+
+/** Whether a file name is a Compose file name: the standard names, their overrides and their variants. */
+export function isComposeFileName(name: string): boolean {
+  return COMPOSE_NAME.test(name);
+}
+
+/** The admitted Compose files of a scan, by name, outside build and vendored directories; sorted. */
+export function composeFilePaths(target: AdmittedFiles): string[] {
+  return target.paths
+    .filter((path) => {
+      const segments = path.split("/");
+      return isComposeFileName(segments.at(-1)!) && !segments.slice(0, -1).some((segment) => EXCLUDED_DIR.test(segment)) && target.admittedFileSize(path) !== undefined;
+    })
+    .sort();
+}
+
+// A Compose file is a few kilobytes; a megabyte is not one written by hand.
+const MAX_COMPOSE_BYTES = 1024 * 1024;
+// Bounds on the resolver: alias dereferences, nodes built and depth. A file past any of them is not checked.
+const MAX_ALIASES = 1000;
+const MAX_NODES = 100_000;
+const MAX_DEPTH = 64;
+const MAX_EXTENDS_DEPTH = 10;
+
+interface Located { file: string; line: number }
+type Value =
+  | (Located & { kind: "map"; entries: Map<string, Value> })
+  | (Located & { kind: "seq"; items: Value[] })
+  | (Located & { kind: "scalar"; value: unknown });
+
+class ResolveBound extends Error {}
+
+function resolveDocument(doc: Document, file: string, lines: LineCounter): Value | undefined {
+  const budget = { aliases: 0, nodes: 0 };
+  const lineOf = (node: YamlNode | null | undefined): number => (node?.range ? lines.linePos(node.range[0]).line : 1);
+  const convert = (node: unknown, depth: number, active: Set<unknown>): Value => {
+    if (++budget.nodes > MAX_NODES) throw new ResolveBound(`more than ${MAX_NODES} nodes after alias expansion`);
+    if (depth > MAX_DEPTH) throw new ResolveBound(`nesting deeper than ${MAX_DEPTH}`);
+    if (isAlias(node)) {
+      if (++budget.aliases > MAX_ALIASES) throw new ResolveBound(`more than ${MAX_ALIASES} alias expansions`);
+      const target = node.resolve(doc);
+      if (target === undefined || active.has(target)) throw new ResolveBound(`alias *${node.source} does not resolve to a finite value`);
+      return convert(target, depth + 1, new Set([...active, target]));
+    }
+    if (isMap(node)) {
+      const entries = new Map<string, Value>();
+      const merged: Value[] = [];
+      for (const pair of node.items) {
+        const key = isScalar(pair.key) ? String(pair.key.value) : String(pair.key);
+        const value = pair.value === null ? { kind: "scalar" as const, value: null, file, line: lineOf(pair.key as YamlNode) } : convert(pair.value, depth + 1, active);
+        if (key === "<<") merged.push(value);
+        else entries.set(key, value);
+      }
+      // A `<<` merge key fills in only the keys the mapping does not set itself.
+      for (const source of merged.flatMap((value) => (value.kind === "seq" ? value.items : [value]))) {
+        if (source.kind !== "map") continue;
+        for (const [key, value] of source.entries) if (!entries.has(key)) entries.set(key, value);
+      }
+      return { kind: "map", entries, file, line: lineOf(node) };
+    }
+    if (isSeq(node)) return { kind: "seq", items: node.items.map((item) => convert(item, depth + 1, active)), file, line: lineOf(node) };
+    if (isScalar(node)) return { kind: "scalar", value: node.value, file, line: lineOf(node) };
+    return { kind: "scalar", value: null, file, line: 1 };
+  };
+  return doc.contents === null ? undefined : convert(doc.contents, 0, new Set());
+}
+
+type Parsed = { ok: true; root: Value | undefined } | { ok: false; reason: string };
+
+function parseComposeText(text: string, file: string): Parsed {
+  const lines = new LineCounter();
+  const doc = parseDocument(text, { lineCounter: lines, prettyErrors: false, uniqueKeys: true });
+  if (doc.errors.length > 0) return { ok: false, reason: `YAML error: ${doc.errors[0]!.message.split("\n")[0]}` };
+  try {
+    return { ok: true, root: resolveDocument(doc, file, lines) };
+  } catch (error) {
+    if (error instanceof ResolveBound) return { ok: false, reason: `refused: ${error.message}` };
+    throw error;
+  }
+}
+
+const scalarText = (value: Value | undefined): string | undefined =>
+  value?.kind === "scalar" && value.value !== null && value.value !== undefined && typeof value.value !== "object" ? String(value.value) : undefined;
+const mapOf = (value: Value | undefined): Map<string, Value> | undefined => (value?.kind === "map" ? value.entries : undefined);
+const itemsOf = (value: Value | undefined): Value[] => (value?.kind === "seq" ? value.items : value === undefined ? [] : [value]);
+// `$$` is a literal dollar sign in Compose; any other `$NAME` or `${...}` is replaced from the environment.
+const interpolated = (text: string): boolean => /\$(\{|[A-Za-z_])/.test(text.replaceAll("$$", ""));
+const truthy = (text: string): boolean => /^(true|yes|y|on|1)$/i.test(text.trim());
+
+/** What a run could not evaluate, counted for COMPOSE-SCOPE-00. */
+interface Limits {
+  interpolated: string[];
+  unresolvedInclude: string[];
+  unresolvedExtends: string[];
+  userUndecided: number;
+  profiled: number;
+  envFile: number;
+  overrideDirectories: Set<string>;
+}
+
+interface ServiceUnit {
+  file: string;
+  name: string;
+  service: Map<string, Value>;
+  line: number;
+}
+
+const hash = (...parts: string[]): string => createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 8).toUpperCase();
+const at = (value: Located): string => `${value.file}:${value.line}`;
+const LOCAL_STACK = "If this file only starts a local development stack, the exposure is limited to the machine and network it runs on; it is reported because nothing in the file says where it runs.";
+
+/** Images whose official build sets no USER, so a container started from one runs as root unless `user:` says otherwise. */
+const ROOT_DEFAULT_IMAGES = new Set(["node", "python", "ruby", "golang", "debian", "ubuntu", "alpine", "busybox"]);
+/** Images whose purpose is to stand between a container and the engine socket; mounting the socket into one is the mitigation. */
+const SOCKET_PROXY_IMAGES = new Set(["tecnativa/docker-socket-proxy", "linuxserver/socket-proxy", "lscr.io/linuxserver/socket-proxy", "ghcr.io/linuxserver/socket-proxy", "wollomatic/socket-proxy"]);
+const ENGINE_SOCKET = /(^|\/)(docker|podman|containerd)\.sock$/;
+const SENSITIVE_HOST_PATHS = ["/etc", "/root", "/proc", "/sys", "/dev", "/boot", "/var/lib/docker", "/var/run", "/run", "/usr", "/bin", "/sbin", "/lib"];
+const BENIGN_HOST_FILES = new Set(["/etc/localtime", "/etc/timezone"]);
+const HOME_SECRETS = /^(~|\$HOME|\$\{HOME\})\/\.(ssh|aws|kube|docker|gnupg)(\/|$)/;
+const DANGEROUS_CAPABILITIES = new Map<string, "High" | "Medium">([["ALL", "High"], ["SYS_ADMIN", "High"], ["SYS_MODULE", "High"], ["SYS_PTRACE", "High"], ["DAC_READ_SEARCH", "High"], ["NET_ADMIN", "Medium"]]);
+const CONFINEMENT_OFF = /^(seccomp|apparmor|systempaths)[:=]unconfined$|^label[:=]disable$/i;
+const DATA_PORTS = new Map<number, string>([
+  [5432, "PostgreSQL"], [3306, "MySQL/MariaDB"], [1433, "SQL Server"], [1521, "Oracle"], [27017, "MongoDB"], [27018, "MongoDB"], [6379, "Redis"],
+  [11211, "Memcached"], [9200, "Elasticsearch/OpenSearch"], [9300, "Elasticsearch/OpenSearch transport"], [5984, "CouchDB"], [9042, "Cassandra"],
+  [7474, "Neo4j browser"], [7687, "Neo4j Bolt"], [8086, "InfluxDB"], [5672, "RabbitMQ"], [15672, "RabbitMQ management"], [26257, "CockroachDB"],
+  [8529, "ArangoDB"], [28015, "RethinkDB"], [2379, "etcd"], [8500, "Consul"], [9092, "Kafka"], [2181, "ZooKeeper"], [2375, "Docker engine API (no TLS)"], [2376, "Docker engine API"],
+]);
+const ENGINE_PORTS = new Set([2375, 2376]);
+// The last `_`-separated part of an environment key that names a credential; a bare PWD is the working directory.
+const CREDENTIAL_KEY = /(^|_)(PASSWORD|PASSWD|PASS|PWD|SECRET|TOKEN|APIKEY|API_KEY|ACCESS_KEY|PRIVATE_KEY|SECRET_KEY|MASTER_KEY|AUTH_KEY)$/i;
+const URL_PASSWORD = /^[a-z][a-z0-9+.-]*:\/\/[^/\s:@]*:([^@\s/]+)@/i;
+
+/** The image name without registry host, tag or digest, and the tag and digest it names. */
+function imageParts(image: string): { name: string; tag?: string; digest: boolean } {
+  const [withoutDigest, digest] = image.split("@", 2);
+  const slash = withoutDigest!.lastIndexOf("/");
+  const colon = withoutDigest!.lastIndexOf(":");
+  const tag = colon > slash ? withoutDigest!.slice(colon + 1) : undefined;
+  const name = (colon > slash ? withoutDigest!.slice(0, colon) : withoutDigest!).replace(/^docker\.io\//, "").replace(/^library\//, "");
+  return { name, tag, digest: digest !== undefined };
+}
+
+/** One volume entry, short or long form: its host source (undefined for a named volume or tmpfs) and whether it is read-only. */
+function volumeOf(value: Value): { source?: string; readOnly: boolean; written: Value } | undefined {
+  const long = mapOf(value);
+  if (long) {
+    const type = scalarText(long.get("type"));
+    const source = scalarText(long.get("source"));
+    if (type !== "bind" || source === undefined) return { readOnly: true, written: value };
+    return { source, readOnly: truthy(scalarText(long.get("read_only")) ?? "false"), written: long.get("source") ?? value };
+  }
+  const text = scalarText(value);
+  if (text === undefined) return undefined;
+  const parts = text.split(":");
+  if (parts.length < 2) return { readOnly: true, written: value };
+  const source = parts[0]!;
+  // A named volume is a bare name; a bind mount is a path (absolute, relative, or from the home directory).
+  if (!/^[./~$]/.test(source)) return { readOnly: true, written: value };
+  return { source, readOnly: (parts[2] ?? "").split(",").includes("ro"), written: value };
+}
+
+/** Container ports a `ports:` entry publishes on every interface, or undefined when an interpolated part decides it. */
+function publishedOnAllInterfaces(value: Value): number[] | undefined {
+  const long = mapOf(value);
+  if (long) {
+    const target = scalarText(long.get("target"));
+    const hostIp = scalarText(long.get("host_ip"));
+    if (target === undefined || interpolated(target) || (hostIp !== undefined && interpolated(hostIp))) return undefined;
+    return hostIp === undefined || hostIp === "0.0.0.0" || hostIp === "::" ? [Number(target)] : [];
+  }
+  const text = scalarText(value);
+  if (text === undefined) return [];
+  const spec = text.replace(/\/(tcp|udp|sctp)$/i, "");
+  let host = "";
+  let rest = spec;
+  const bracketed = /^\[([^\]]+)\]:(.*)$/.exec(spec);
+  if (bracketed) {
+    host = bracketed[1]!;
+    rest = bracketed[2]!;
+  }
+  const parts = rest.split(":");
+  if (!bracketed && parts.length === 3) host = parts.shift()!;
+  const container = parts.at(-1)!;
+  if (interpolated(container) || interpolated(host)) return undefined;
+  if (host !== "" && host !== "0.0.0.0" && host !== "::") return [];
+  const range = /^(\d+)(?:-(\d+))?$/.exec(container);
+  if (!range) return [];
+  const from = Number(range[1]);
+  const to = Number(range[2] ?? range[1]);
+  if (to - from > 1000) return [];
+  return Array.from({ length: to - from + 1 }, (_, i) => from + i);
+}
+
+/** The literal credential an environment entry writes, or undefined: the key, where the value is written, and how. */
+function literalCredential(key: string, value: Value | undefined): { how: string } | undefined {
+  const text = scalarText(value);
+  if (text === undefined || text === "" || (value?.kind === "scalar" && typeof value.value === "boolean")) return undefined;
+  const url = URL_PASSWORD.exec(text);
+  if (url && !interpolated(url[1]!)) return { how: "a password in the user-info part of the URL" };
+  if (!CREDENTIAL_KEY.test(key) || /^(OLD)?PWD$/i.test(key) || /_FILE$/i.test(key) || text.startsWith("/run/secrets/")) return undefined;
+  if (!interpolated(text)) return { how: "a literal value" };
+  // `${NAME:-default}` / `${NAME-default}`: the default is written in the file and used whenever NAME is unset.
+  const fallback = /^\$\{[A-Za-z_][A-Za-z0-9_]*:?-([^}]+)\}$/.exec(text);
+  return fallback && !interpolated(fallback[1]!) ? { how: "a literal default used whenever the variable is unset" } : undefined;
+}
+
+function environmentEntries(service: Map<string, Value>): { key: string; value: Value | undefined; written: Value }[] {
+  const env = service.get("environment");
+  const map = mapOf(env);
+  if (map) return [...map].map(([key, value]) => ({ key, value, written: value }));
+  return itemsOf(env).flatMap((item) => {
+    const text = scalarText(item);
+    if (text === undefined || !text.includes("=")) return [];
+    const eq = text.indexOf("=");
+    const literal: Value = { kind: "scalar", value: text.slice(eq + 1), file: item.file, line: item.line };
+    return [{ key: text.slice(0, eq), value: literal, written: item }];
+  });
+}
+
+function checkService(unit: ServiceUnit, limits: Limits): Finding[] {
+  const { file, name, service } = unit;
+  const out: Finding[] = [];
+  const where = `service \`${name}\` in ${file}`;
+  const undecided = (key: string, value: Value): void => {
+    limits.interpolated.push(`${value.file}:${value.line} (\`${name}.${key}\`)`);
+  };
+  const image = scalarText(service.get("image"));
+  const built = service.has("build");
+
+  const privileged = service.get("privileged");
+  const privilegedText = scalarText(privileged);
+  if (privileged && privilegedText !== undefined) {
+    if (interpolated(privilegedText)) undecided("privileged", privileged);
+    else if (truthy(privilegedText)) {
+      out.push(mechanicalFinding({
+        id: `COMPOSE-PRIVILEGED-${hash(file, name)}`, title: `Compose ${where} runs privileged`, severity: "High", category: COMPOSE_CATEGORY, taxonomy: TAXONOMY_PRIVILEGED, location: at(privileged), precisionTier: "high",
+        evidence: `\`privileged: ${privilegedText}\` is set for ${where}. A privileged container gets every Linux capability, every host device and no seccomp or AppArmor confinement.`,
+        impact: `Code running in this container (the service itself, a dependency, or an attacker who reaches it) can load kernel modules, mount the host's disks and take over the host. ${LOCAL_STACK}`,
+        fix: "Remove `privileged: true`. If the service needs one specific kernel feature, grant only that capability with `cap_add` (and a device with `devices:`), and add `security_opt: [no-new-privileges:true]`.",
+      }));
+    }
+  }
+
+  const caps = itemsOf(service.get("cap_add")).flatMap((value) => {
+    const text = scalarText(value);
+    if (text === undefined) return [];
+    if (interpolated(text)) {
+      undecided("cap_add", value);
+      return [];
+    }
+    const cap = text.toUpperCase().replace(/^CAP_/, "");
+    return DANGEROUS_CAPABILITIES.has(cap) ? [{ cap, value }] : [];
+  });
+  if (caps.length > 0) {
+    const high = caps.some(({ cap }) => DANGEROUS_CAPABILITIES.get(cap) === "High");
+    out.push(mechanicalFinding({
+      id: `COMPOSE-CAP-ADD-${hash(file, name)}`, title: `Compose ${where} adds ${caps.map(({ cap }) => cap).join(", ")}`, severity: high ? "High" : "Medium", category: COMPOSE_CATEGORY, taxonomy: TAXONOMY_CAPABILITY, location: at(caps[0]!.value), precisionTier: "high",
+      evidence: `${where} adds ${caps.map(({ cap, value }) => `${cap} (line ${value.line})`).join(", ")} with \`cap_add\`. ${high ? "ALL, SYS_ADMIN, SYS_MODULE, SYS_PTRACE and DAC_READ_SEARCH each give a container a documented route out to the host." : "NET_ADMIN lets the container reconfigure the network it shares, including its interfaces, routes and firewall rules."}`,
+      impact: `A compromise of this service is no longer contained by the default capability set. ${LOCAL_STACK}`,
+      fix: "Remove the capability, or replace it with the narrowest one the service actually uses. Start from `cap_drop: [ALL]` and add back only what a failing start names.",
+    }));
+  }
+
+  const confinement = itemsOf(service.get("security_opt")).flatMap((value) => {
+    const text = scalarText(value);
+    if (text !== undefined && interpolated(text)) undecided("security_opt", value);
+    return text !== undefined && CONFINEMENT_OFF.test(text.trim()) ? [{ text: text.trim(), value }] : [];
+  });
+  if (confinement.length > 0) {
+    out.push(mechanicalFinding({
+      id: `COMPOSE-CONFINEMENT-${hash(file, name)}`, title: `Compose ${where} disables ${confinement.map(({ text }) => text).join(", ")}`, severity: "Medium", category: COMPOSE_CATEGORY, taxonomy: TAXONOMY_CONFINEMENT, location: at(confinement[0]!.value), precisionTier: "high",
+      evidence: `${where} sets \`security_opt\` ${confinement.map(({ text, value }) => `\`${text}\` (line ${value.line})`).join(", ")}, which turns off a kernel confinement layer the engine applies by default (the seccomp system-call filter, the AppArmor profile, SELinux labelling or the masked /proc and /sys paths).`,
+      impact: `An exploit inside the container meets one fewer barrier on its way to the host kernel. ${LOCAL_STACK}`,
+      fix: "Remove the option. If one system call or path is genuinely needed, write a custom seccomp or AppArmor profile that allows only it.",
+    }));
+  }
+
+  const namespaces = (["network_mode", "pid", "ipc"] as const).flatMap((key) => {
+    const value = service.get(key);
+    const text = scalarText(value);
+    if (value === undefined || text === undefined) return [];
+    if (interpolated(text)) {
+      undecided(key, value);
+      return [];
+    }
+    return text.trim() === "host" ? [{ key, value }] : [];
+  });
+  if (namespaces.length > 0) {
+    const pid = namespaces.some(({ key }) => key === "pid");
+    out.push(mechanicalFinding({
+      id: `COMPOSE-HOST-NAMESPACE-${hash(file, name)}`, title: `Compose ${where} shares the host's ${namespaces.map(({ key }) => (key === "network_mode" ? "network" : key)).join(", ")} namespace`, severity: pid ? "High" : "Medium", category: COMPOSE_CATEGORY, taxonomy: TAXONOMY_HOST_NAMESPACE, location: at(namespaces[0]!.value), precisionTier: "high",
+      evidence: `${where} sets ${namespaces.map(({ key, value }) => `\`${key}: host\` (line ${value.line})`).join(", ")}. ${pid ? "With the host PID namespace the container sees every host process and, as root, can signal or trace them." : ""}${namespaces.some(({ key }) => key === "network_mode") ? " With the host network namespace every port the service opens is opened on the host itself, outside any published-port rule." : ""}${namespaces.some(({ key }) => key === "ipc") ? " With the host IPC namespace the container shares host shared memory and semaphores." : ""}`.replace(/\s+/g, " ").trim(),
+      impact: `The container's isolation from the host is removed for that namespace. ${LOCAL_STACK}`,
+      fix: "Remove the `host` setting and publish only the ports the service needs with `ports:`; a service that must observe other containers should join their namespace (`pid: service:<name>`) rather than the host's.",
+    }));
+  }
+
+  const imageName = image === undefined ? undefined : imageParts(image).name;
+  const socketProxy = imageName !== undefined && SOCKET_PROXY_IMAGES.has(imageName);
+  const sockets: Value[] = [];
+  const hostPaths: { path: string; readOnly: boolean; value: Value }[] = [];
+  for (const entry of itemsOf(service.get("volumes"))) {
+    const volume = volumeOf(entry);
+    if (volume?.source === undefined) continue;
+    const source = volume.source;
+    if (interpolated(source) && !HOME_SECRETS.test(source)) {
+      undecided("volumes", volume.written);
+      continue;
+    }
+    const normalised = source.startsWith("/") ? posix.normalize(source).replace(/\/$/, "") || "/" : source;
+    if (ENGINE_SOCKET.test(normalised)) {
+      if (!socketProxy) sockets.push(volume.written);
+      continue;
+    }
+    if (BENIGN_HOST_FILES.has(normalised) && volume.readOnly) continue;
+    if (normalised === "/" || HOME_SECRETS.test(source) || SENSITIVE_HOST_PATHS.some((path) => normalised === path || normalised.startsWith(`${path}/`))) hostPaths.push({ path: source, readOnly: volume.readOnly, value: volume.written });
+  }
+  if (sockets.length > 0) {
+    out.push(mechanicalFinding({
+      id: `COMPOSE-ENGINE-SOCKET-${hash(file, name)}`, title: `Compose ${where} mounts the container engine socket`, severity: "High", category: COMPOSE_CATEGORY, taxonomy: TAXONOMY_DOCKER_SOCKET, location: at(sockets[0]!), precisionTier: "high",
+      evidence: `${where} bind-mounts the container engine's control socket (${sockets.map((value) => `line ${value.line}`).join(", ")}). A read-only mount (\`:ro\`) does not narrow it: the socket is an API, and a read-only file mode still lets the container send every API request.`,
+      impact: `Whoever controls this container can start a new privileged container with the host's root filesystem mounted, which is root on the host. ${LOCAL_STACK}`,
+      fix: "Remove the mount. If the service needs engine events (a reverse proxy or a monitoring agent), put a socket proxy that allows only the read-only endpoints it uses between it and the socket, and mount the socket into the proxy alone.",
+    }));
+  }
+  if (hostPaths.length > 0) {
+    const writable = hostPaths.some(({ readOnly }) => !readOnly);
+    out.push(mechanicalFinding({
+      id: `COMPOSE-HOST-PATH-${hash(file, name)}`, title: `Compose ${where} mounts sensitive host path${hostPaths.length === 1 ? "" : "s"} ${hostPaths.map(({ path }) => path).join(", ")}`, severity: writable ? "High" : "Medium", category: COMPOSE_CATEGORY, taxonomy: TAXONOMY_HOST_PATH, location: at(hostPaths[0]!.value), precisionTier: "high",
+      evidence: `${where} bind-mounts ${hostPaths.map(({ path, readOnly, value }) => `\`${path}\` ${readOnly ? "read-only" : "writable"} (line ${value.line})`).join(", ")} from the host. These hold the host's system configuration, kernel interfaces, devices or credentials.`,
+      impact: `${writable ? "A writable mount of a host system path lets the container change the host's configuration or binaries, which is a route to root on the host." : "A read-only mount still discloses host credentials, configuration and process details to anything running in the container."} ${LOCAL_STACK}`,
+      fix: "Mount only the specific file or directory the service needs, read-only (`:ro`), or copy the data into a named volume.",
+    }));
+  }
+
+  const exposed: { port: number; value: Value }[] = [];
+  for (const entry of itemsOf(service.get("ports"))) {
+    const ports = publishedOnAllInterfaces(entry);
+    if (ports === undefined) {
+      undecided("ports", entry);
+      continue;
+    }
+    for (const port of ports) if (DATA_PORTS.has(port) && !exposed.some((e) => e.port === port)) exposed.push({ port, value: entry });
+  }
+  if (exposed.length > 0) {
+    const engine = exposed.some(({ port }) => ENGINE_PORTS.has(port));
+    out.push(mechanicalFinding({
+      id: `COMPOSE-DATA-PORT-${hash(file, name)}`, title: `Compose ${where} publishes ${exposed.map(({ port }) => `${DATA_PORTS.get(port)} (${port})`).join(", ")} on all interfaces`, severity: engine ? "High" : "Medium", category: COMPOSE_CATEGORY, taxonomy: TAXONOMY_DATA_PORT, location: at(exposed[0]!.value), precisionTier: "high",
+      evidence: `${where} publishes ${exposed.map(({ port, value }) => `container port ${port} (${DATA_PORTS.get(port)}, line ${value.line})`).join(", ")} with no host address, so the engine binds it on every interface of the host (0.0.0.0). The engine writes its own firewall rules for a published port, so a host firewall such as ufw does not close it.`,
+      impact: `The ${engine ? "engine API" : "data store or admin interface"} is reachable by anything that can reach the host, and its own authentication is the only control left. ${LOCAL_STACK}`,
+      fix: "Bind it to the loopback address (`\"127.0.0.1:5432:5432\"`), or drop the `ports:` entry and let the other services reach it over the Compose network by service name.",
+    }));
+  }
+
+  const user = service.get("user");
+  const userText = scalarText(user);
+  if (user && userText !== undefined) {
+    if (interpolated(userText)) undecided("user", user);
+    else if (/^(root|0)(:.*)?$/.test(userText.trim())) {
+      out.push(mechanicalFinding({
+        id: `COMPOSE-ROOT-USER-${hash(file, name)}`, title: `Compose ${where} runs as root`, severity: "Low", category: COMPOSE_CATEGORY, taxonomy: TAXONOMY_ROOT, location: at(user), precisionTier: "high",
+        evidence: `\`user: ${userText}\` sets ${where} to run as root (UID 0).`,
+        impact: `A process that breaks out of the application inside this container is root in it, one step from the host if another isolation layer fails. ${LOCAL_STACK}`,
+        fix: "Run the service as an unprivileged user (`user: \"1000:1000\"`, or the named user the image provides) and give that user only the files it writes.",
+      }));
+    }
+  } else if (!built && imageName !== undefined && ROOT_DEFAULT_IMAGES.has(imageName)) {
+    const imageValue = service.get("image")!;
+    out.push(mechanicalFinding({
+      id: `COMPOSE-ROOT-USER-${hash(file, name)}`, title: `Compose ${where} runs as root (${imageName} image, no user set)`, severity: "Low", category: COMPOSE_CATEGORY, taxonomy: TAXONOMY_ROOT, location: at(imageValue), precisionTier: "review",
+      evidence: `${where} starts the official \`${imageName}\` image and sets no \`user:\`. That image's build sets no USER, so the container runs as root (UID 0).`,
+      impact: `A process that breaks out of the application inside this container is root in it, one step from the host if another isolation layer fails. ${LOCAL_STACK}`,
+      fix: `Set \`user:\` to an unprivileged user${imageName === "node" ? " (the node image provides `node`, UID 1000)" : " (`\"1000:1000\"` or a user created in a derived image)"}.`,
+    }));
+  } else limits.userUndecided += 1;
+
+  for (const { key, value, written } of environmentEntries(service)) {
+    const credential = literalCredential(key, value);
+    if (!credential) continue;
+    out.push(mechanicalFinding({
+      id: `COMPOSE-ENV-CREDENTIAL-${hash(file, name, key)}`, title: `Compose ${where} sets ${key} inline`, severity: "Medium", category: COMPOSE_CATEGORY, taxonomy: TAXONOMY_CREDENTIAL, location: at(written), precisionTier: "review",
+      evidence: `\`${key}\` in ${where} is set to ${credential.how} in the file (line ${written.line}; the value is not shown here). Anyone who can read the repository has it, and every copy and fork of the history keeps it.`,
+      impact: `A credential committed to the repository cannot be withdrawn by editing the file; it stays in history until it is rotated. ${LOCAL_STACK}`,
+      fix: `Rotate the credential if it was ever used outside a throwaway local stack, then pass it in at run time instead: \`${key}: \${${key}}\` with the value in an untracked .env file or the deployment's secret store, or Compose \`secrets:\` (with \`${key}_FILE\` where the image supports it).`,
+    }));
+  }
+
+  const imageValue = service.get("image");
+  if (image !== undefined && imageValue && !built) {
+    if (interpolated(image)) undecided("image", imageValue);
+    else {
+      const parts = imageParts(image);
+      if (!parts.digest && (parts.tag === undefined || parts.tag === "latest")) {
+        out.push(mechanicalFinding({
+          id: `COMPOSE-MUTABLE-IMAGE-${hash(file, name)}`, title: `Compose ${where} image \`${image}\` is not pinned`, severity: "Low", category: COMPOSE_CATEGORY, taxonomy: TAXONOMY_MUTABLE_IMAGE, location: at(imageValue), precisionTier: "high",
+          evidence: `${where} uses \`image: ${image}\`, which names ${parts.tag === undefined ? "no tag, so the engine pulls `latest`" : "the `latest` tag"}. That tag is moved by the publisher at every release, so two pulls of this file can run different software.`,
+          impact: "A deployment can change its running code without any change to the repository: an unreviewed major upgrade, or a compromised publish, arrives on the next pull.",
+          fix: `Pin a version tag (\`${parts.name}:<version>\`), or a digest (\`${parts.name}@sha256:<digest>\`) where the exact build must not change, and update it deliberately.`,
+        }));
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * GitLab #3102: Compose files under the audited tree, checked for privileged containers, dangerous capabilities and
+ * disabled confinement, host namespaces, the engine socket and sensitive host paths, data-store ports on all
+ * interfaces, root users, inline credentials and unpinned images; with one row for files it could not parse and one
+ * for what it could not evaluate.
+ */
+export function checkComposeFiles(target: AdmittedFiles): Finding[] {
+  const named = composeFilePaths(target);
+  if (named.length === 0) return [];
+  const limits: Limits = { interpolated: [], unresolvedInclude: [], unresolvedExtends: [], userUndecided: 0, profiled: 0, envFile: 0, overrideDirectories: new Set() };
+  const notParsed: { file: string; reason: string }[] = [];
+  const parsed = new Map<string, Value | undefined | null>();
+  const parseFile = (file: string): Value | undefined | null => {
+    if (parsed.has(file)) return parsed.get(file)!;
+    const size = target.admittedFileSize(file);
+    let result: Parsed;
+    if (size === undefined) result = { ok: false, reason: "not readable" };
+    else if (size > MAX_COMPOSE_BYTES) result = { ok: false, reason: `${size} bytes, over the ${MAX_COMPOSE_BYTES}-byte bound` };
+    else {
+      const text = target.readAdmittedText(file);
+      result = text === undefined ? { ok: false, reason: "not readable" } : parseComposeText(text, file);
+    }
+    if (!result.ok) {
+      notParsed.push({ file, reason: result.reason });
+      parsed.set(file, null);
+      return null;
+    }
+    parsed.set(file, result.root);
+    return result.root;
+  };
+  // An `include` or `extends` file path, resolved against the including file, only when it stays inside the tree.
+  const inTree = (from: string, path: string): string | undefined => {
+    if (interpolated(path) || path.startsWith("/") || /^[a-z][a-z0-9+.-]*:/i.test(path)) return undefined;
+    const resolved = posix.normalize(posix.join(posix.dirname(from), path));
+    return resolved.startsWith("../") || resolved === ".." || target.admittedFileSize(resolved) === undefined ? undefined : resolved;
+  };
+
+  const queue = [...named];
+  const examined = new Set<string>();
+  const units: ServiceUnit[] = [];
+  const byDirectory = new Map<string, number>();
+  while (queue.length > 0) {
+    const file = queue.shift()!;
+    if (examined.has(file)) continue;
+    examined.add(file);
+    const root = parseFile(file);
+    if (root === null) continue;
+    const top = mapOf(root);
+    if (root !== undefined && !top) {
+      notParsed.push({ file, reason: "not a YAML mapping" });
+      continue;
+    }
+    const directory = posix.dirname(file);
+    byDirectory.set(directory, (byDirectory.get(directory) ?? 0) + 1);
+    for (const entry of itemsOf(top?.get("include"))) {
+      const paths = mapOf(entry) ? itemsOf(mapOf(entry)!.get("path")) : [entry];
+      for (const pathValue of paths) {
+        const path = scalarText(pathValue);
+        const resolved = path === undefined ? undefined : inTree(file, path);
+        if (resolved === undefined) limits.unresolvedInclude.push(`${file}:${pathValue.line}`);
+        else if (!examined.has(resolved)) queue.push(resolved);
+      }
+    }
+    const services = mapOf(top?.get("services"));
+    if (!services) {
+      // A Compose v1 file puts services at the top level, with no `services:` key; this check reads v2 and v3 only.
+      if (top && [...top.values()].some((value) => mapOf(value)?.has("image") || mapOf(value)?.has("build"))) notParsed.push({ file, reason: "a Compose v1 file (services at the top level), which this check does not read" });
+      continue;
+    }
+    for (const [name, value] of services) {
+      const service = mapOf(value);
+      if (!service) continue;
+      units.push({ file, name, service: resolveExtends(file, name, service, 0), line: value.line });
+    }
+  }
+  for (const [directory, count] of byDirectory) if (count > 1) limits.overrideDirectories.add(directory);
+
+  function resolveExtends(file: string, name: string, service: Map<string, Value>, depth: number): Map<string, Value> {
+    const ext = service.get("extends");
+    if (ext === undefined) return service;
+    const spec = mapOf(ext);
+    const baseName = spec ? scalarText(spec.get("service")) : scalarText(ext);
+    const baseFile = spec?.has("file") ? (scalarText(spec.get("file")) === undefined ? undefined : inTree(file, scalarText(spec.get("file"))!)) : file;
+    const base = depth < MAX_EXTENDS_DEPTH && baseName !== undefined && baseFile !== undefined ? mapOf(mapOf(mapOf(parseFile(baseFile) ?? undefined)?.get("services"))?.get(baseName)) : undefined;
+    if (!base) {
+      limits.unresolvedExtends.push(`${file}:${ext.line} (\`${name}\`)`);
+      return service;
+    }
+    const resolvedBase = resolveExtends(baseFile!, baseName!, base, depth + 1);
+    const merged = new Map(resolvedBase);
+    for (const [key, value] of service) {
+      if (key === "extends") continue;
+      const inherited = merged.get(key);
+      // Sequences such as cap_add, volumes and ports are combined by Compose; a mapping is merged key by key.
+      if (inherited?.kind === "seq" && value.kind === "seq") merged.set(key, { ...value, items: [...inherited.items, ...value.items] });
+      else if (inherited?.kind === "map" && value.kind === "map") merged.set(key, { ...value, entries: new Map([...inherited.entries, ...value.entries]) });
+      else merged.set(key, value);
+    }
+    return merged;
+  }
+
+  const findings = units.flatMap((unit) => {
+    if (unit.service.has("profiles")) limits.profiled += 1;
+    if (unit.service.has("env_file")) limits.envFile += 1;
+    return checkService(unit, limits);
+  });
+
+  const found = new Set([...examined, ...notParsed.map((row) => row.file)]);
+  const parsedFiles = [...found].filter((file) => !notParsed.some((row) => row.file === file));
+  if (notParsed.length > 0) {
+    findings.push({
+      id: "COMPOSE-PARSE-00",
+      title: `${notParsed.length} Compose file${notParsed.length === 1 ? "" : "s"} found and NOT checked — the file could not be parsed`,
+      severity: "Info",
+      confidence: "N/A",
+      category: "Infrastructure",
+      taxonomy: TAXONOMY_NOT_PARSED,
+      // A Compose file in the target that this run did not check: a population that was not assessed.
+      coverageClass: "core-not-run",
+      location: "(repo-wide)",
+      status: "Open",
+      evidence: `${notParsed.length} of ${found.size} Compose file${found.size === 1 ? "" : "s"} found could not be checked for container and orchestration misconfiguration: ${notParsed.map(({ file, reason }) => `${file} (${reason})`).join("; ")}.`,
+      impact: "Nothing in these files was checked — not for privileged containers, mounted host paths or the engine socket, published data-store ports, inline credentials or unpinned images — so their absence from the findings is not a clean result.",
+      fix: "Validate each file with `docker compose config`; a file that is valid Compose and still listed here is a gap in this check to report to the auditor.",
+      value: 1,
+      ease: 4,
+      safety: 5,
+      mechanical: true,
+    });
+  }
+  const gaps = [
+    limits.interpolated.length > 0 ? `${limits.interpolated.length} deciding value${limits.interpolated.length === 1 ? "" : "s"} written with variable interpolation, whose value is only known when Compose runs (${limits.interpolated.slice(0, 5).join(", ")}${limits.interpolated.length > 5 ? `, and ${limits.interpolated.length - 5} more` : ""})` : "",
+    limits.unresolvedInclude.length > 0 ? `${limits.unresolvedInclude.length} \`include\` entr${limits.unresolvedInclude.length === 1 ? "y" : "ies"} that do not resolve to a readable file inside the audited tree (${limits.unresolvedInclude.slice(0, 5).join(", ")}), so the files they name were not checked` : "",
+    limits.unresolvedExtends.length > 0 ? `${limits.unresolvedExtends.length} \`extends\` that could not be followed to a service inside the audited tree (${limits.unresolvedExtends.slice(0, 5).join(", ")}), so those services were checked on their own keys only` : "",
+    limits.userUndecided > 0 ? `${limits.userUndecided} service${limits.userUndecided === 1 ? "" : "s"} with no \`user:\` whose image or Dockerfile decides the user, which this check does not read, so whether ${limits.userUndecided === 1 ? "it runs" : "they run"} as root is not stated` : "",
+    limits.profiled > 0 ? `${limits.profiled} service${limits.profiled === 1 ? "" : "s"} behind a \`profiles:\` entry, checked as if the profile were active` : "",
+    limits.envFile > 0 ? `${limits.envFile} service${limits.envFile === 1 ? "" : "s"} with an \`env_file\`, whose values this check does not read (the secret scan reads files in the tree)` : "",
+    limits.overrideDirectories.size > 0 ? `override files in ${[...limits.overrideDirectories].sort().join(", ")}, each checked as written: a value one file sets and another replaces is reported where it is written` : "",
+  ].filter((gap) => gap !== "");
+  if (gaps.length > 0) {
+    findings.push({
+      id: "COMPOSE-SCOPE-00",
+      title: "Compose check: what the file alone does not decide",
+      severity: "Info",
+      confidence: "N/A",
+      category: "Infrastructure",
+      taxonomy: TAXONOMY_NOT_EVALUATED,
+      // What a fully executed static read of a Compose file does not establish: a method note, no status effect.
+      coverageClass: "method-limit",
+      location: "(repo-wide)",
+      status: "Open",
+      evidence: `${parsedFiles.length} Compose file${parsedFiles.length === 1 ? "" : "s"} and ${units.length} service${units.length === 1 ? "" : "s"} were checked. Not evaluated: ${gaps.join("; ")}.`,
+      impact: "A rule that depends on one of these is neither reported nor cleared for that service; the rest of the file was checked.",
+      fix: "Run `docker compose config` with the deployment's own environment and review the resolved file for the shapes this report lists, or commit the deciding values where they are not secret.",
+      value: 1,
+      ease: 4,
+      safety: 5,
+      mechanical: true,
+    });
+  }
+  return findings;
+}
+
+const COMPOSE_CREDENTIAL_ID = /^COMPOSE-ENV-CREDENTIAL-/;
+
+/**
+ * GitLab #3102: an inline Compose credential the secret scan also reported at the same line is delivered once, as the
+ * secret finding (which carries the scanner's verification and context classification); the Compose finding is
+ * declared on it as deduped, so the conservation ledger counts both.
+ */
+export function foldComposeCredentialsIntoSecretFindings(findings: readonly Finding[]): Finding[] {
+  const lineOf = (location: string): { file: string; from: number; to: number } | undefined => {
+    const match = /^(?:\[source\] )?(.+):(\d+)(?:-(\d+))?$/.exec(location);
+    return match ? { file: match[1]!, from: Number(match[2]), to: Number(match[3] ?? match[2]) } : undefined;
+  };
+  const secrets = findings.flatMap((finding, index) => (finding.category === "Secret exposure" && finding.location.startsWith("[source] ") ? [{ index, place: lineOf(finding.location) }] : []));
+  const absorbed = new Map<number, AbsorbedResult[]>();
+  const folded = new Set<number>();
+  findings.forEach((finding, index) => {
+    if (!COMPOSE_CREDENTIAL_ID.test(finding.id)) return;
+    const place = lineOf(finding.location);
+    const owner = place && secrets.find(({ place: secret }) => secret !== undefined && secret.file === place.file && secret.from <= place.from && place.from <= secret.to);
+    if (!owner) return;
+    folded.add(index);
+    absorbed.set(owner.index, [...(absorbed.get(owner.index) ?? []), {
+      ruleId: finding.id,
+      location: finding.location,
+      disposition: "deduped",
+      reason: `The Compose check also found this credential written inline in \`environment\` (${finding.title.replace(/^Compose /, "")}); it is reported once, by the secret scan.`,
+      by: "compose-misconfiguration (src/scan/compose-config.ts)",
+    }]);
+  });
+  return findings.flatMap((finding, index) => {
+    if (folded.has(index)) return [];
+    const declared = absorbed.get(index);
+    return [declared ? { ...finding, absorbed: [...(finding.absorbed ?? []), ...declared] } : finding];
+  });
+}

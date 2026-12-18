@@ -22,6 +22,7 @@ import type { MechanicalSourcePopulation } from "./scan/mechanical.js";
 import type { DependencyReachability, Finding, Severity } from "./findings.js";
 import { SEVERITIES } from "./findings.js";
 import { byReachabilityThenSeverity } from "./scan/dep-reachability.js";
+import { COMPOSE_CATEGORY } from "./scan/compose-config.js";
 import { CI_PIPELINE_CATEGORY, CORS_BARE_WILDCARD_TAXONOMY, POSTMESSAGE_WILDCARD_TAXONOMY } from "./scan/semgrep.js";
 import { DOC_CONTEXT_CREDENTIAL_TAXONOMY, NON_SHIPPING_CREDENTIAL_TAXONOMY } from "./scan/secrets.js";
 import { isDependencyAdvisoryRow, rollUpDependencyAdvisories, type DependencyAdvisoryRollup } from "./quick-scan-dependency-rollup.js";
@@ -139,7 +140,9 @@ const GATED_CAPABILITIES = [
 // on repository/trigger settings the scan cannot see — and the headline grade presents itself as
 // a grade of the APP's code. Reported in full (its own free-report section, never "not
 // assessed"), outside the grade.
-const NON_GRADING_CATEGORIES = new Set(["Dependency CVE", "License compliance", CI_PIPELINE_CATEGORY]);
+// GitLab #3102: Compose findings join for the same split. A privileged container or a published database port is
+// exact about the file, but whether the file is a production deployment or a developer's local stack is not in it.
+const NON_GRADING_CATEGORIES = new Set(["Dependency CVE", "License compliance", CI_PIPELINE_CATEGORY, COMPOSE_CATEGORY]);
 
 // #934: the finding-level version of the same fact-vs-exploitability split, keyed on taxonomy
 // because the category ("Secret exposure") still carries real graded Criticals. A credential-FORMAT

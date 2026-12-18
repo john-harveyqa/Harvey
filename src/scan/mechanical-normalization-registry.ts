@@ -1,6 +1,7 @@
 import { enrichFindingsCwe } from "../cwe-map.js";
 import type { Finding } from "../findings.js";
 import { inReachabilityExcludedTree } from "./build-output.js";
+import { foldComposeCredentialsIntoSecretFindings } from "./compose-config.js";
 import { annotateCveReachability, unrankedCveDisclosure, type SourceFile } from "./dep-reachability.js";
 import { dependencyReviewQueueFinding } from "./dep-review-queue.js";
 import { producerAssurance } from "./mechanical-registry-assurance.js";
@@ -27,6 +28,7 @@ export const NORMALIZATION_ENGINES = Object.freeze([Object.freeze({
     { file: "src/scan/dep-review-queue.ts", exportName: "dependencyReviewQueueFinding" },
     { file: "src/scan/build-output.ts", exportName: "inReachabilityExcludedTree" },
     { file: "src/cwe-map.ts", exportName: "enrichFindingsCwe" },
+    { file: "src/scan/compose-config.ts", exportName: "foldComposeCredentialsIntoSecretFindings" },
   ]),
   taxonomies: Object.freeze(["input finding taxonomy preserved", "Known-vulnerable dependency — reachability not assessed", "Known-vulnerable dependency — reachability review coverage"]),
   applicableFiles: "the composed mechanical finding set and target import surface",
@@ -42,7 +44,8 @@ export const NORMALIZATION_ENGINES = Object.freeze([Object.freeze({
 function runNormalizationEngine({ findings, readLockfile, sources: contextSources, directDeps }: NormalizationInput): Finding[] {
   // The population the pass always used: compiled `out/` output is not the code a CVE row's reachability is read from.
   const sources = contextSources.filter((source) => !inReachabilityExcludedTree(source.path));
-  const ranked = annotateCveReachability(findings, sources, new Set(directDeps));
+  // GitLab #3102: an inline Compose credential the secret scan reported at the same line is delivered once.
+  const ranked = annotateCveReachability(foldComposeCredentialsIntoSecretFindings(findings), sources, new Set(directDeps));
   if (ranked.unranked > 0) ranked.findings.push(unrankedCveDisclosure(ranked.unranked));
   const queue = dependencyReviewQueueFinding(ranked.findings, sources, readLockfile);
   if (queue) ranked.findings.push(queue);
