@@ -998,7 +998,7 @@ describe("the sample states what the run measured for mutation, readiness, built
   }) as unknown as FindingsDocument;
   const kinds = lazily(() => evidence.kinds);
   const appDir = fileURLToPath(new URL("targets/sample-app", ROOT));
-  const source = { engagementSha256: "0".repeat(64), targetDir: "/audited/tideboard", readTargetFile: targetFile, migrationsCreating: migrationsCreating(appDir), filesUnder: filesUnder(appDir), kinds };
+  const source = lazily(() => ({ engagementSha256: "0".repeat(64), targetDir: "/audited/tideboard", readTargetFile: targetFile, migrationsCreating: migrationsCreating(appDir), filesUnder: filesUnder(appDir), kinds }));
   const bare = { ...manifest, selection: { ...manifest.selection, withheld: [], setAside: [] } };
   const full = { testQuality, readiness, builtBundle };
 
