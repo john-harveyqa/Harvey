@@ -95,6 +95,12 @@ A full audit is ten modules (M1–M10). Each lists what it finds, the method, th
   **knowledge risk** (truck-factor 1 / sole-author files), **AI-provenance** tracking, and health trends across
   scans. Strictly better than a hand-rolled churn×complexity script. Cross-reference its hotspots against M1/M7/M9
   findings (a hotspot that's also a security/perf finding is the top remediation priority).
+  **AI authorship** is read from two sources and reconciled into one result: the vitals hook log (Edit/Write events of
+  a 30-day window, present only where the vitals hooks ran) and the delivered **git history itself** (commit trailers,
+  markers and identities that name an AI coding tool: `src/ai-authorship-history.ts`, row `M3-AIAUTHOR-00`), which
+  exists on any repository delivered with its history. Three outcomes, each with its commit count: attributed commits
+  found; the history read in full with none found (a method limit: it does not show that no AI tool was used);
+  no history, a shallow clone or an unreadable history (core step not run, stating which).
 - **Status:** **exists — run, don't build.** Scope to a subdir on a monorepo (`report --json apps/main/src`).
 - **Report:** the vitals hotspot table (health · churn · complexity · centrality) + coupling + knowledge-risk,
   with the "fix these first" callout driven by ROI and overlap with findings.
