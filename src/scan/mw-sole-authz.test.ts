@@ -196,6 +196,9 @@ describe("outside the allowlist: never claimed, always disclosed by name (M1-MWS
     expect(row?.title).toBe("1 middleware not confirmed to block a caller with no session; the routes behind it were not judged");
     expect(row?.evidence).toContain("middleware.ts (not confirmed to block a caller with no session: its exported entry point is not one this pass reads)");
     expect(row?.evidence).toContain("so no route behind it was judged");
+    // GitLab#3044: the pass read this middleware and it matches no gate shape, a limit of a step that ran, and the text says so.
+    expect(row?.coverageClass).toBe("method-limit");
+    expect(row?.evidence).toContain("recorded as a limit of the pass, not as a pass that did not run");
   });
 
   it("names every unconfirmed middleware, with plural grammar, next to a confirmed one", () => {
@@ -251,6 +254,8 @@ describe("entry point and middleware file, resolved the way Next resolves them",
   it("names a middleware under a test/fixture/example app instead of dropping it (D14)", () => {
     const r = analyzeMiddlewareSoleAuthz(files({ "apps/test/middleware.ts": MIDDLEWARE, "apps/test/app/admin/page.tsx": UNGATED_PAGE }, null));
     expect(soleRows(r.findings)).toEqual([]);
+    // A middleware the pass did not judge because Next's loading of it is unresolved is a step not run.
+    expect(r.findings.find((f) => f.id === "M1-MWSOLE-01")?.coverageClass).toBe("core-not-run");
     expect(r.findings.find((f) => f.id === "M1-MWSOLE-01")?.evidence).toContain("apps/test/middleware.ts (not confirmed to block a caller with no session: it sits under a test, fixture or example directory");
   });
   it("finds the app root from a non-source page (`page.mdx`, D17), including from the target's path inventory alone (#1705)", () => {
@@ -498,6 +503,7 @@ describe("routes behind a confirmed gate", () => {
     const r = withMw(fn(`${T}  if (!token) return NextResponse.redirect(new URL("/admin", req.url));`));
     expect(r.census).toMatchObject({ unresolved: 1, emitted: 0 });
     expect(ids(r.findings)).toEqual(["M1-MWSOLE-00", "M1-MWSOLE-SCOPE-00"]);
+    expect(r.findings.find((f) => f.id === "M1-MWSOLE-00")?.coverageClass).toBe("method-limit");
     // Only routes actually judged are called judged (cravab once read "20 did and were judged").
     expect(r.findings.find((f) => f.id === "M1-MWSOLE-SCOPE-00")?.evidence).toContain("1 route does, and 0 were judged; 1 other privileged-read route was not judged (disclosed in M1-MWSOLE-00)");
   });

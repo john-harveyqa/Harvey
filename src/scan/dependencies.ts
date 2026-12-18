@@ -1575,8 +1575,6 @@ export function osvUnavailableFinding(reason: string | OsvAssessment): Finding {
     confidence: "N/A",
     category: "Dependency CVE",
     taxonomy: "Known-vulnerable dependency — coverage not assessed",
-    // An assessed run that left out only first-party workspace metadata is a method note; every input the inventory read (a manifest root with no dependency declarations, workspace metadata) measured as not applicable is not applicable, while an empty inventory is only a miss of file names and stays core-not-run (GitLab#3054); a failed, partial or not-assessed run examined less than the dependency population (GitLab#3043).
-    coverageClass: assessment?.status === "assessed" ? "method-limit" : assessment?.status === "not-applicable" && assessment.inventory.inputs.length > 0 ? "not-applicable" : "core-not-run",
     location: "(repo-wide)",
     status: "Open",
     evidence: assessment ? `${assessment.reason} ${assessment.provenance} Falsifier: ${assessment.falsifier}` : `osv-scanner failed to run: ${reason}`,

@@ -1,6 +1,9 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import ts from "typescript";
+import { readRecursiveSafe } from "./fs-walk.js";
 import { describe, expect, it } from "vitest";
 import { AUDIT_MODULES, type ModuleCoverage } from "./audit-coverage.js";
 import { assembleEngagementDocument } from "./audit-report.js";
@@ -141,6 +144,8 @@ describe("every M1 row this change declares assembles in each coverage-row shape
     expect(validateFindings(all).ok).toBe(true);
     const effective = rows.filter((r) => r.finding.coverageClass !== "method-limit");
     expect(all.coverage!.flatMap((row) => row.notices ?? []).length).toBeGreaterThanOrEqual(effective.length);
+    // A correctly tagged notice lands on a row of its module: the fallback disclosure row is never added.
+    expect(all.findings.some((f) => f.id === NOTICE_FALLBACK_ID), `the fallback row in ${shape.name}`).toBe(false);
   });
 
   it("does not throw for the same id emitted twice with different text", () => {
@@ -160,5 +165,61 @@ describe("every M1 row this change declares assembles in each coverage-row shape
       env, [{ ...row.finding, id: `${row.finding.id}@apps/unknown` }], meta);
     expect(validateFindings(doc).ok).toBe(true);
     expect(doc.findings.some((f) => f.id === NOTICE_FALLBACK_ID)).toBe(true);
+  });
+});
+
+// The row set above is built from calls; this one is read from the source, so every row a producer declares is assembled whether or
+// not a call above reaches it. For each object literal of src/scan that sets an "N/A" confidence and names `coverageClass`, one
+// synthetic row is made per class the literal can declare, with its own id and taxonomy (an interpolation becomes "x"), and is
+// delivered by the runner its id or taxonomy names (M1 otherwise).
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+const CLASSES = ["method-limit", "optional-scope", "core-not-run", "not-applicable"];
+function sourceRows(): Declared[] {
+  const rows: Declared[] = [];
+  for (const path of readRecursiveSafe(`${ROOT}src/scan`).filter((p) => /\.ts$/.test(p) && !/(\.test\.|__fixtures__|\.d\.)/.test(p))) {
+    const file = ts.createSourceFile(path, readFileSync(`${ROOT}src/scan/${path}`, "utf8"), ts.ScriptTarget.Latest, true);
+    const contains = (node: ts.Node, test: (n: ts.Node) => boolean): boolean => test(node) || ts.forEachChild(node, (child) => contains(child, test) || undefined) === true;
+    const text = (node: ts.Expression | undefined, fallback: string): string => {
+      if (node === undefined) return fallback;
+      if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text;
+      if (ts.isTemplateExpression(node)) return node.head.text + node.templateSpans.map((span) => `x${span.literal.text}`).join("");
+      return fallback;
+    };
+    const visit = (node: ts.Node): void => {
+      if (ts.isObjectLiteralExpression(node)) {
+        const prop = (name: string) => node.properties.find((p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && p.name.getText() === name);
+        const na = prop("confidence");
+        const cls = prop("coverageClass");
+        if (na && cls && contains(na.initializer, (n) => ts.isStringLiteral(n) && n.text === "N/A")) {
+          const classes = new Set<string>();
+          contains(cls.initializer, (n) => { if (ts.isStringLiteral(n) && CLASSES.includes(n.text)) classes.add(n.text); return false; });
+          const id = text(prop("id")?.initializer, `DERIVED-${path.replace(/\W/g, "-")}-${node.getStart()}`);
+          const taxonomy = text(prop("taxonomy")?.initializer, "Coverage — derived");
+          const runner = ((/^M(10|[1-9])-/.exec(id)?.[0].slice(0, -1) ?? /^(M(?:10|[1-9])) — /.exec(taxonomy)?.[1]) ?? "M1") as Runner;
+          for (const coverageClass of classes) {
+            rows.push({ runner, finding: { id: `${id}${classes.size > 1 ? `-${coverageClass}` : ""}`, title: text(prop("title")?.initializer, id), severity: "Info", confidence: "N/A", category: "Coverage", taxonomy, location: "(repo-wide)", status: "Open", evidence: "e", impact: "i", fix: "f", value: 1, ease: 1, safety: 5, mechanical: true, coverageClass: coverageClass as Finding["coverageClass"] } });
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(file);
+  }
+  return rows;
+}
+
+describe("every row the producers declare, read from the source, assembles in each shape", () => {
+  it("finds the declared rows of the producers", () => {
+    const rows = sourceRows();
+    expect(rows.length).toBeGreaterThan(50);
+    expect(new Set(rows.map((r) => r.finding.coverageClass))).toEqual(new Set(["method-limit", "optional-scope", "core-not-run"]));
+  });
+
+  it.each(SHAPES)("$name: none throws, the document validates, and the single-row shape adds no fallback row", (shape) => {
+    const rows = sourceRows();
+    for (const row of rows) expect(validateFindings(assemble([row], shape, "as-is")).ok, `${row.finding.id} in ${shape.name}`).toBe(true);
+    const all = assemble(rows, shape, "reversed");
+    expect(validateFindings(all).ok).toBe(true);
+    if (Object.keys(shape.instances).length === 0) expect(all.findings.some((f) => f.id === NOTICE_FALLBACK_ID)).toBe(false);
   });
 });

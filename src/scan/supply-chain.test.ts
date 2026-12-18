@@ -388,6 +388,39 @@ describe("checkLicenseCompliance", () => {
     expect(findings.find((f) => f.id === "SUP-LICENSE-00")?.coverageClass).toBe("core-not-run");
   });
 
+  // GitLab#3043, #3054: SUP-LICENSE-00 reads its class from the cause. A denied or skipped lookup and an incomplete tree are a step
+  // not run; the client's own private packages are not counted; third-party registry misses are proportionate (5% and 10 packages).
+  describe("SUP-LICENSE-00 classes from the measured cause", () => {
+    const mk = (n: number): LicenseCandidate[] => Array.from({ length: n }, (_, i) => ({ name: `pkg${i}`, version: "1.0.0", direct: true }));
+    const missing = (count: number) => vi.fn(async (url: string) => new Response(JSON.stringify({ license: "MIT" }), { status: Number(/pkg(\d+)/.exec(url)?.[1] ?? 0) < count ? 404 : 200 })) as unknown as typeof fetch;
+    const classOf = async (candidates: LicenseCandidate[], options: Parameters<typeof checkLicenseCompliance>[1], over: Partial<LicenseScope> = {}) => {
+      const row = (await checkLicenseCompliance(scope(candidates, over), options)).find((f) => f.id === "SUP-LICENSE-00");
+      return row === undefined ? undefined : [row.coverageClass, row.evidence] as const;
+    };
+    it("reads each cause in either order", async () => {
+      const cases: [string, () => Promise<readonly [string | undefined, string] | undefined>, string][] = [
+        ["private first-party packages only", () => classOf([{ name: "@local/p", direct: true, localMetadata: { manifest: "p/package.json", private: true, hasInstallScript: false } }, ...mk(3)], { fetchImpl: missing(0) }), "method-limit"],
+        ["1 miss of 100 packages", () => classOf(mk(100), { fetchImpl: missing(1) }), "method-limit"],
+        ["5 misses of 100 packages (the boundary)", () => classOf(mk(100), { fetchImpl: missing(5) }), "method-limit"],
+        ["6 misses of 100 packages (share bound)", () => classOf(mk(100), { fetchImpl: missing(6) }), "core-not-run"],
+        ["10 misses of 1000 packages (count bound, at it)", () => classOf(mk(1000), { fetchImpl: missing(10) }), "method-limit"],
+        ["11 misses of 1000 packages (count bound)", () => classOf(mk(1000), { fetchImpl: missing(11) }), "core-not-run"],
+        ["lookups skipped", () => classOf(mk(3), { skipRegistry: true }), "core-not-run"],
+        ["an incomplete dependency tree", () => classOf(mk(3), { fetchImpl: missing(0) }, { completeness: "incomplete", note: "no lockfile" }), "core-not-run"],
+      ];
+      for (const order of [cases, [...cases].reverse()]) {
+        const got = await Promise.all(order.map(async ([label, run]) => [label, (await run())?.[0]]));
+        expect(got).toEqual(order.map(([label, , expected]) => [label, expected]));
+      }
+    });
+    it("states the two bounds and the packages in the row", async () => {
+      const [klass, evidence] = (await classOf(mk(100), { fetchImpl: missing(6) }))!;
+      expect(klass).toBe("core-not-run");
+      expect(evidence).toContain("6 of the 100 third-party packages the license check covered (6%) against the share bound of 5% and the count bound of 10: the share bound is exceeded");
+      expect(evidence).toContain("pkg0");
+    });
+  });
+
   it("prefers local workspace metadata and classifies a private package with no license without a registry call", async () => {
     const fetchImpl = packument({ license: "GPL-3.0" });
     const findings = await checkLicenseCompliance(scope([

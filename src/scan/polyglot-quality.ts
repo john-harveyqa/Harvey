@@ -252,7 +252,7 @@ function sourcePopulationDisclosureFindings(receipt: SourcePopulationReceipt): F
     .filter((row) => row.identified.count > 0 && (row.status === "partial" || row.status === "not-assessed"))
     .map((row) => mechanicalFinding({
       id: `${receipt.module}-SOURCE-COVERAGE-${row.language.replace(/[^a-z0-9]+/gi, "-").toUpperCase()}`,
-      title: `${receipt.module} ${row.language} source coverage is ${row.status}`,
+      title: row.examined.count < row.identified.count ? `${receipt.module} ${row.language} source coverage is ${row.status}` : `${receipt.module} ${row.language} source examined by a bounded rule set, not full semantic coverage`,
       severity: "Info",
       category: "Coverage",
       taxonomy: `${receipt.module} — Source coverage ${row.status}: ${row.language}`,

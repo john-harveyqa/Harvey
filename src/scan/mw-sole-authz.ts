@@ -3830,6 +3830,8 @@ export function analyzeMiddlewareSoleAuthz(files: readonly SourceInput[], aliase
 
   const middlewares: (Middleware & { gate: Gate })[] = [];
   const unrecognized: Middleware[] = [];
+  // A middleware the pass did not read, or whose loading by Next is unresolved: the only ones that make the row a step not run.
+  const notRead = new Set<string>();
   // A file at a project's convention level, the project root or its `src/`, where the project
   // serves an `app/` or `pages/` at either level, is Next's middleware; a
   // `utils/supabase/middleware.ts` helper is not.
@@ -3848,8 +3850,8 @@ export function analyzeMiddlewareSoleAuthz(files: readonly SourceInput[], aliase
     const placed = placementProblem(path, dir, projectRoot, servedRoot, siblings, byPath, allPaths);
     const sf = sources.get(path);
     let mw: Middleware;
-    if (placed) mw = { path, root, why: placed, gate: undefined, matchers: undefined };
-    else if (!sf) mw = { path, root, why: "it is not a file this pass reads", gate: undefined, matchers: undefined };
+    if (placed) { mw = { path, root, why: placed, gate: undefined, matchers: undefined }; notRead.add(path); }
+    else if (!sf) { mw = { path, root, why: "it is not a file this pass reads", gate: undefined, matchers: undefined }; notRead.add(path); }
     else mw = readMiddleware(path, sf, root, projectRoot, byPath, allPaths, locked);
     if (mw.gate) {
       census.gatingMiddlewares++;
@@ -3925,7 +3927,7 @@ export function analyzeMiddlewareSoleAuthz(files: readonly SourceInput[], aliase
     }
   }
   census.unjudgedClientCalls = unjudgedCalls.length;
-  findings.push(...coverageDisclosure(census), ...unrecognizedDisclosure(unrecognized), ...scopeDisclosure(census, matchedByName, unjudgedCalls));
+  findings.push(...coverageDisclosure(census), ...unrecognizedDisclosure(unrecognized, notRead), ...scopeDisclosure(census, matchedByName, unjudgedCalls));
   return { findings, census };
 }
 
@@ -3943,14 +3945,14 @@ function coverageDisclosure(census: MwSoleAuthzCensus): Finding[] {
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — sole-middleware authorization not judged (middleware coverage unresolved)",
-      // Emitted only when privileged-read routes behind a confirmed gate were not judged (GitLab#3044).
-      coverageClass: "core-not-run",
+      // The middleware was read and judged; its matcher is one the pass does not evaluate, a limit of a step that ran (GitLab#3044).
+      coverageClass: "method-limit",
       location: "(repo-wide)",
       status: "Open",
       evidence:
         `The mw-sole-authz pass found ${plural(census.gatingMiddlewares, "a middleware", `${census.gatingMiddlewares} middlewares`)} matching a confirmed gate shape, but ${routes(n)} behind ${plural(census.gatingMiddlewares, "it", "them")} under a \`config.matcher\` this pass does not evaluate ` +
         "(a non-literal or unparseable pattern, a `has`/`missing` request condition, a config key given twice or spread, or a pattern not proven to admit every URL a dynamic, catch-all or intercepting route serves), or at the very URL the deny sends a caller to, so whether the middleware keeps a caller with no session out of " +
-        `${plural(n, "it", "them")} was not judged.`,
+        `${plural(n, "it", "them")} was not judged. The pass read the middleware; this is recorded as a limit of the pass on matchers it does not evaluate, not as a pass that did not run.`,
       impact:
         "For these routes, middleware-only authorization was neither confirmed nor ruled out. Zero AUTH-mw-sole-authz findings on this codebase is not a statement that every privileged-read route re-checks its caller.",
       fix: "Confirm by hand that each of these routes either re-checks the caller itself or is deliberately public; a static matcher literal lets the pass judge them.",
@@ -3966,7 +3968,7 @@ function coverageDisclosure(census: MwSoleAuthzCensus): Finding[] {
 // reads identity or not and whether or not it denies. The allowlist is narrow on purpose, so not
 // recognizing a gate is not evidence there is none; the client must see which layers were not
 // examined rather than a silent zero.
-function unrecognizedDisclosure(list: readonly Middleware[]): Finding[] {
+function unrecognizedDisclosure(list: readonly Middleware[], notRead: ReadonlySet<string>): Finding[] {
   if (list.length === 0) return [];
   // Every one is named, with no "and N more" cap: a name the client never sees is not a
   // disclosure (the round-8 calibration target grew to 11 unconfirmed middlewares and the cap hid one).
@@ -3979,8 +3981,8 @@ function unrecognizedDisclosure(list: readonly Middleware[]): Finding[] {
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — sole-middleware authorization not judged (middleware not confirmed to block anonymous callers)",
-      // Emitted only for middlewares not confirmed to block, so the routes behind them were not judged (GitLab#3044).
-      coverageClass: "core-not-run",
+      // A middleware the pass read and judged but that matches no auth-gate shape (a locale redirect, a header rewrite) is a limit of a step that ran; one the pass did not read, or whose loading is unresolved, is a step not run (GitLab#3044).
+      coverageClass: list.some((m) => notRead.has(m.path)) ? "core-not-run" : "method-limit",
       location: "(repo-wide)",
       status: "Open",
       // Review, like M5-POLY-DISCLOSE-CSHARP: a coverage disclosure scored by the calibration gate
@@ -3989,7 +3991,8 @@ function unrecognizedDisclosure(list: readonly Middleware[]): Finding[] {
       evidence:
         `The mw-sole-authz pass judges a route only behind a middleware matching one of its confirmed gate shapes: ${Object.values(SHAPE_TEXT).join("; or ")}. ` +
         `${plural(list.length, "This middleware does", "These middlewares do")} not: ${shown}. ` +
-        `Whether ${plural(list.length, "it protects", "they protect")} any route was neither confirmed nor ruled out, so no route behind ${plural(list.length, "it", "them")} was judged (GitLab #1702).`,
+        `Whether ${plural(list.length, "it protects", "they protect")} any route was neither confirmed nor ruled out, so no route behind ${plural(list.length, "it", "them")} was judged (GitLab #1702).` +
+        (list.some((m) => notRead.has(m.path)) ? "" : " The pass read each middleware and judges only the two gate shapes, so this is recorded as a limit of the pass, not as a pass that did not run."),
       impact:
         "A route relying on one of these middlewares alone would not be reported. Zero AUTH-mw-sole-authz findings here is neither a statement that these routes re-check the caller nor that the middleware is not an authorization layer.",
       fix: "Confirm by hand whether each middleware denies a caller with no session and, for the routes it governs, whether each route re-checks the caller itself.",

@@ -26,7 +26,7 @@ import { basename, dirname, extname, join, relative, resolve, sep } from "node:p
 import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import { readEntriesLstatSafe, readEntriesSafe, readNamesSafe, statSafe, WalkedFolders } from "../fs-walk.js";
 import type { AbsorbedResult, Finding, ProbeIntake, Severity, SourceSnippet, TaintTrace } from "../findings.js";
-import { mechanicalFinding } from "./common.js";
+import { mechanicalFinding, proportionateGap } from "./common.js";
 import { PLATFORM_HEADER_IMPACT_SUFFIX, platformHeaderTrusted } from "./header-trust.js";
 import { relativizeScanScope } from "./scan-scope.js";
 import { redactSecrets } from "../secret-redact.js";
@@ -2711,8 +2711,8 @@ export function crossFilePathBuilderUncheckedFinding(unchecked: UncheckedRecheck
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — source files semgrep did not scan",
-      // Emitted only for files whose cross-file re-check did not complete: a step that did not run (GitLab#3042).
-      coverageClass: "core-not-run",
+      // The re-check only removes false positives and every open redirect it could not re-check is still reported, so nothing is dropped: a limit of a step that ran (GitLab#3042).
+      coverageClass: "method-limit",
       location: "(repo-wide)",
       status: "Open",
       evidence: `Not assessed: the cross-file re-check of the open-redirect rule did not complete for ${unchecked.files.length} file${unchecked.files.length === 1 ? "" : "s"}: ${shown.join(", ")}${unchecked.files.length > shown.length ? `, and ${unchecked.files.length - shown.length} more` : ""}. Reason: ${unchecked.reasons.join("; ")}. Provenance: the second Semgrep run of runCrossFilePathBuilderPass (src/scan/semgrep.ts), which re-reads each importing file with the same-origin path builders it imports treated as sanitizers. The ${unchecked.reported} open-redirect finding${unchecked.reported === 1 ? "" : "s"} the directory scan reported in these files stay${unchecked.reported === 1 ? "s" : ""} reported, not narrowed.`,
@@ -2784,23 +2784,6 @@ export function declareSemgrepIntake(received: SemgrepResult[], dir: string, fro
   return [...fromResults.map(stamp(true)), ...absorbers.map(stamp(false))];
 }
 
-// Operator ruling 2026-12-17 (GitLab#3054): files semgrep did not scan, or errored on or skipped, are proportionate. At or
-// below this share of the files the pass targeted the row is a method note and M1 stays assessed; above it, or when the
-// share is not known, the pass is reported as partly not run.
-const SEMGREP_UNASSESSED_SHARE_PERCENT = 5;
-
-function proportionateFileGap(affected: number, targeted: number | undefined): { coverageClass: "method-limit" | "core-not-run"; sentence: string } {
-  if (targeted === undefined || targeted <= 0) {
-    return { coverageClass: "core-not-run", sentence: `The number of files the pass targeted is not known on this run, so the ${SEMGREP_UNASSESSED_SHARE_PERCENT}% threshold cannot be applied and the module reads partial.` };
-  }
-  const within = affected * 100 <= targeted * SEMGREP_UNASSESSED_SHARE_PERCENT;
-  const shown = Math.round((affected * 1000) / targeted) / 10;
-  return {
-    coverageClass: within ? "method-limit" : "core-not-run",
-    sentence: `${affected} of the ${targeted} files the pass targeted (${shown}%) ${within ? "is at or below" : "is above"} the ${SEMGREP_UNASSESSED_SHARE_PERCENT}% threshold, so ${within ? "this is a limit of the method and the module stays assessed" : "the module reads partial"}.`,
-  };
-}
-
 export function semgrepScopeFinding(dir: string, output: SemgrepOutput, explicitRead: readonly string[] = []): Finding[] {
   const scanned = new Set(output.paths?.scanned ?? []);
   const read = new Set(explicitRead);
@@ -2810,7 +2793,7 @@ export function semgrepScopeFinding(dir: string, output: SemgrepOutput, explicit
   const unscannedFiles = analysable.filter((f) => (VITE_CONFIG_EXPLICIT.test(basename(f)) ? !read.has(f) : !scanned.has(f)));
   const unscanned = unscannedFiles.map((f) => relative(dir, f));
   if (unscanned.length === 0) return [];
-  const gap = proportionateFileGap(unscanned.length, analysable.length);
+  const gap = proportionateGap(unscanned.length, analysable.length, "JS/TS source files the pass targeted");
   const shown = unscanned.slice(0, 25);
   const viteOnly = unscannedFiles.every((f) => VITE_CONFIG_EXPLICIT.test(basename(f)));
   const viteFix = "Review each unread Vite config by hand for an empty or broad envPrefix and a define of the whole environment, or re-run the scan where `semgrep scan --scan-unknown-extensions <file>` can read it.";
@@ -2828,8 +2811,9 @@ export function semgrepScopeFinding(dir: string, output: SemgrepOutput, explicit
       location: "(repo-wide)",
       status: "Open",
       evidence: `These files are in the scanned tree and carry a JS/TS extension the semgrep rules can analyse, but semgrep did not list them in paths.scanned${unscannedFiles.some((f) => VITE_CONFIG_EXPLICIT.test(basename(f))) ? " (a Vite .mts or .cts config counts only when the explicit-target pass read it)" : ""}: ${shown.join(", ")}${unscanned.length > shown.length ? `, and ${unscanned.length - shown.length} more` : ""}. ${gap.sentence}`,
-      impact:
-        "No semgrep rule ran against this code, so the absence of footgun findings in these files means nothing was looked for — not that nothing is there. Recorded so the gap reads as 'not assessed' rather than clean.",
+      impact: gap.coverageClass === "core-not-run"
+        ? "No semgrep rule ran against this code, so the absence of footgun findings in these files means nothing was looked for — not that nothing is there. Recorded so the gap reads as 'not assessed' rather than clean."
+        : "No semgrep rule ran against these few files, so the absence of footgun findings in them means nothing was looked for there. Every other targeted file was scanned, so this is recorded as a limit of the pass rather than as a pass that did not run.",
       fix: viteOnly ? viteFix : unscannedFiles.some((f) => VITE_CONFIG_EXPLICIT.test(basename(f))) ? `${semgrepFix} ${viteFix}` : semgrepFix,
       value: 1,
       ease: 4,
@@ -2892,8 +2876,13 @@ export function semgrepErrorFinding(dir: string, output: SemgrepOutput): Finding
   const shown = all.slice(0, 25);
   // Error records that name no path are not countable as files, and a pass that listed no scanned paths has no denominator.
   const unattributed = errors.some((row) => !row.path) || (census !== undefined && census.errorRecords > 0 && census.errorPaths.length === 0);
-  const targeted = output.paths?.scanned === undefined ? undefined : new Set([...output.paths.scanned, ...skipped.map((row) => row.path!), ...uniquePaths]).size;
-  const gap = unattributed ? { coverageClass: "core-not-run" as const, sentence: "At least one error record names no file, so the share of the targeted files cannot be computed and the module reads partial." } : proportionateFileGap(uniquePaths.length, targeted);
+  // paths.scanned and the error and skip records of a merged run write a path differently: the first as the target's absolute
+  // path, the census with a placeholder for the target root. One form, or each affected file is counted twice in the denominator.
+  const targetRoot = resolve(dir);
+  const absolute = (path: string): string => (path.startsWith("<SEMGREP_TARGET_ROOT>/") ? join(targetRoot, path.slice("<SEMGREP_TARGET_ROOT>/".length)) : path);
+  const affectedFiles = new Set(uniquePaths.map(absolute));
+  const targeted = output.paths?.scanned === undefined ? undefined : new Set([...output.paths.scanned.map(absolute), ...skipped.map((row) => absolute(row.path!)), ...affectedFiles]).size;
+  const gap = unattributed ? { coverageClass: "core-not-run" as const, sentence: "At least one error record names no file, so the share of the files the pass scanned cannot be computed and the module reads partial." } : proportionateGap(affectedFiles.size, targeted, "files semgrep scanned (the pass's own list, any language)");
   const guidance = "Semgrep parser and skip diagnostics alone do not prove the target source is invalid. Validate each exact affected unit with the target-native parser or compiler. If it is invalid, fix the source and rerun. If it is native-valid but Semgrep cannot parse supported syntax, upgrade Semgrep or use a validated supported engine/invocation with same-unit rule coverage; otherwise retain explicit review or partial-coverage disclosure. For size, timeout, or skip controls, use a bounded retry or control-scope review without dropping units or rules or blindly raising budgets.";
   return [
     {

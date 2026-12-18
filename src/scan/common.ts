@@ -8,6 +8,28 @@ import { readEntriesSafe, WalkedFolders } from "../fs-walk.js";
 import type { SourceInput } from "../detectors/common.js";
 import type { Finding, PrecisionTier, Severity } from "../findings.js";
 
+// Operator rulings 2026-12-17 (GitLab#3054) and the supervisor's decision after the first review of PR 160: units a step that ran
+// did not cover are proportionate. At or below BOTH bounds the row is a method note and the module stays assessed; above either
+// bound, or when the population is not known, the step is reported as partly not run. The count bound closes dilution by decoy
+// files: many trivial units beside a few that matter would keep the share small.
+const PROPORTIONATE_GAP_PERCENT = 5;
+const PROPORTIONATE_GAP_MAX_UNITS = 10;
+
+export function proportionateGap(affected: number, population: number | undefined, unit: string): { coverageClass: "method-limit" | "core-not-run"; sentence: string } {
+  const bounds = `the share bound of ${PROPORTIONATE_GAP_PERCENT}% and the count bound of ${PROPORTIONATE_GAP_MAX_UNITS}`;
+  if (population === undefined || population <= 0) {
+    return { coverageClass: "core-not-run", sentence: `The number of ${unit} is not known on this run, so ${bounds} cannot be applied and the module reads partial.` };
+  }
+  const overShare = affected * 100 > population * PROPORTIONATE_GAP_PERCENT;
+  const overCount = affected > PROPORTIONATE_GAP_MAX_UNITS;
+  const shown = Math.round((affected * 1000) / population) / 10;
+  const exceeded = overShare && overCount ? "both bounds are exceeded" : overShare ? "the share bound is exceeded" : "the count bound is exceeded";
+  return {
+    coverageClass: overShare || overCount ? "core-not-run" : "method-limit",
+    sentence: `${affected} of the ${population} ${unit} (${shown}%) against ${bounds}: ${overShare || overCount ? `${exceeded}, so the module reads partial` : "at or below both, so this is a limit of the method and the module stays assessed"}.`,
+  };
+}
+
 const SKIP_DIRS = new Set(["node_modules", ".git", ".next", "dist", "build", "coverage"]);
 const SOURCE_EXT = /\.(ts|tsx|js|jsx|mjs|cjs)$/;
 

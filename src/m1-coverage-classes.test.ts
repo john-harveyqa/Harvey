@@ -12,10 +12,12 @@ import { importGraphNotAssessedRows } from "./scan/import-graph-scope.js";
 import { checkInfrastructureScope } from "./scan/infra-scope.js";
 import { checkUnanalysedLanguages } from "./scan/language-coverage.js";
 import { architectureFindings } from "./scan/mechanical-architecture.js";
+import { pathScopeNotAssessedRows } from "./scan/path-scope.js";
 import { checkRuntimeVersions } from "./scan/runtime-version.js";
 import { checkUnadmittedTargetPaths, checkUnassessedAliases, checkUnreadablePaths, checkWideDirectories } from "./scan/path-identity-coverage.js";
 import { detectM5PolyglotQualityAndCoverageFindings, detectM6PolyglotCoverageFindings } from "./scan/polyglot-quality.js";
 import { deterministicSecretCandidateScopeFinding, gitHistorySecretsUnavailableFinding, gitleaksAllowlistDisclosure, gitleaksUnavailableFinding, secretScanScopeFinding, truffleHogUnavailableFinding } from "./scan/secrets.js";
+import { mergeSemgrepFamilyOutputs } from "./scan/semgrep-family-cache.js";
 import { crossFileGuardListUnreadFinding, crossFilePathBuilderUncheckedFinding, semgrepErrorFinding, semgrepPinnedRuleExclusionFindings, semgrepScopeFinding, semgrepSuppressionFinding, semgrepUnavailableFinding } from "./scan/semgrep.js";
 import { checkColumnDrift } from "./scan/supabase-column-drift.js";
 import { checkMigrationDrift } from "./scan/supabase-drift.js";
@@ -59,7 +61,7 @@ describe("a producer that is called once for one situation declares that situati
     ["SEC-GL-00", gitleaksUnavailableFinding("missing"), "core-not-run"],
     ["SEC-TH-GH-00", gitHistorySecretsUnavailableFinding("not a repository"), "core-not-run"],
     ["SEM-SUPPRESS-00", only(semgrepSuppressionFinding([{ check_id: "r", path: join(dir, "a.ts"), start: { line: 1 } }], dir), "SEM-SUPPRESS-00"), "method-limit"],
-    ["SEM-SCOPE-02", only(crossFilePathBuilderUncheckedFinding({ files: ["a.ts"], reasons: ["r"], reported: 1 }), "SEM-SCOPE-02"), "core-not-run"],
+    ["SEM-SCOPE-02", only(crossFilePathBuilderUncheckedFinding({ files: ["a.ts"], reasons: ["r"], reported: 1 }), "SEM-SCOPE-02"), "method-limit"],
     ["SEM-SCOPE-01", only(crossFileGuardListUnreadFinding(["a.ts"]), "SEM-SCOPE-01"), "core-not-run"],
     ["SEM-SCOPE-00", only(semgrepScopeFinding(dir, { paths: { scanned: [] } }), "SEM-SCOPE-00"), "core-not-run"],
     ["SEM-ERR-00", only(semgrepErrorFinding(dir, { errors: [{ path: join(dir, "a.ts"), type: "Syntax error", message: "m" }] }), "SEM-ERR-00"), "core-not-run"],
@@ -78,9 +80,6 @@ describe("a producer that is called once for one situation declares that situati
     ["M1-EXT-00", only(checkUnreadSourceExtensions(dir, []), "M1-EXT-00"), "core-not-run"],
     ["INFRA-SCOPE-00", only(checkInfrastructureScope(scratch({ Dockerfile: "FROM node\n" })), "INFRA-SCOPE-00"), "optional-scope"],
     ["M1-LANG-00", only(checkUnanalysedLanguages(scratch({ "svc/app.py": "print(1)\n" })), "M1-LANG-00"), "core-not-run"],
-    ["M1-ARCH-DRIZZLE", only(architectureFindings("drizzle"), "M1-ARCH-DRIZZLE"), "core-not-run"],
-    ["M1-ARCH-KNEX", only(architectureFindings("knex"), "M1-ARCH-KNEX"), "core-not-run"],
-    ["DEP-OSV-00 (the scanner did not run)", osvUnavailableFinding("osv-scanner is missing"), "core-not-run"],
   ];
 
   it.each(rows)("%s declares %s", (_label, finding, expected) => {
@@ -106,7 +105,11 @@ describe("a producer that is called once for one situation declares that situati
   });
 
   it("leaves the rows whose class has no deciding fact undeclared, so they keep the behaviour main gives them (GitLab#3072)", () => {
-    expect(architectureFindings("prisma").map((f) => f.coverageClass)).toEqual([undefined]);
+    for (const orm of ["prisma", "drizzle", "knex", "raw-sql", "typeorm"] as const) expect(architectureFindings(orm).map((f) => f.coverageClass), orm).toEqual([undefined]);
+    expect(pathScopeNotAssessedRows([{ path: "src/a.ts", text: "export const a = 1;\n" }]).filter((f) => f.coverageClass !== undefined)).toEqual([]);
+    expect(pathScopeNotAssessedRows([{ path: "src/a.ts", text: "export const a = 1;\n" }]).length).toBeGreaterThan(0);
+    for (const status of ["assessed", "partial", "not-assessed", "not-applicable"] as const) expect(osvUnavailableFinding({ schema: 1, inventory: { inputs: [{ path: "package.json", disposition: "not-applicable" }] }, status, invocations: [], reason: "r", provenance: "p", falsifier: "f" } as never).coverageClass, status).toBeUndefined();
+    expect(osvUnavailableFinding("osv-scanner is missing").coverageClass).toBeUndefined();
     const pinless = scratch({ "README.md": "none\n" });
     expect(checkRuntimeVersions(pinless, []).map((f) => [f.id, f.coverageClass])).toEqual([["RUNTIME-VERSION-00", undefined]]);
     expect(checkUnreadSqlSurfaces(scratch({ "seeds/seed.sql": "insert into a values (1);\n" })).map((f) => f.coverageClass)).toEqual([undefined]);
@@ -126,28 +129,21 @@ describe("a producer that is called once for one situation declares that situati
   });
 });
 
-describe("M1-EXT-00: source the loader does not read is a population not read, files excluded as generated are a limit of the method", () => {
+describe("M1-EXT-00: source the loader does not read is a population not read, files excluded as generated are an exclusion the report states", () => {
   it("reads the class from what the unread files are, in either order", () => {
     const cases: [string, Finding, CoverageClass][] = [
       ["a source file nobody loaded", only(checkUnreadSourceExtensions(scratch({ "a.ts": "export const a = 1;\n" }), []), "M1-EXT-00"), "core-not-run"],
-      ["only a minified file", only(checkUnreadSourceExtensions(scratch({ "vendor.min.js": "var a=1;\n" }), []), "M1-EXT-00"), "method-limit"],
+      ["only a minified file", only(checkUnreadSourceExtensions(scratch({ "vendor.min.js": "var a=1;\n" }), []), "M1-EXT-00"), "optional-scope"],
     ];
     for (const order of [cases, [...cases].reverse()]) expect(order.map(([label, row]) => [label, row.coverageClass])).toEqual(order.map(([label, , expected]) => [label, expected]));
   });
 });
 
-describe("DEP-OSV-00: an assessed run that left out only first-party metadata is a method note, an inventory that read inputs and found none applicable is not applicable, anything less is a population not assessed", () => {
-  const assessment = (status: OsvAssessment["status"], inputs: unknown[] = []): OsvAssessment => ({ schema: 1, inventory: { inputs }, status, invocations: [], reason: "r", provenance: "p", falsifier: "f" }) as unknown as OsvAssessment;
-  const read = [{ path: "package.json", disposition: "not-applicable", reason: "No external dependency declarations or selected lockfile in this manifest root." }];
-  it("reads the class from the assessment's own status and from whether the inventory read any input, in either order", () => {
-    const cases: [string, OsvAssessment, CoverageClass][] = [
-      ["assessed", assessment("assessed"), "method-limit"],
-      ["partial", assessment("partial"), "core-not-run"],
-      ["not-assessed", assessment("not-assessed"), "core-not-run"],
-      ["not-applicable over a manifest read", assessment("not-applicable", read), "not-applicable"],
-      ["not-applicable over an empty inventory", assessment("not-applicable"), "core-not-run"],
-    ];
-    for (const order of [cases, [...cases].reverse()]) expect(order.map(([label, a]) => [label, osvUnavailableFinding(a).coverageClass])).toEqual(order.map(([label, , expected]) => [label, expected]));
+describe("DEP-OSV-00 stays undeclared: the inventory drops a manifest it refused to read, so no branch is a measured fact (GitLab#3072)", () => {
+  it("declares no class for any status or inventory", () => {
+    const assessment = (status: OsvAssessment["status"], inputs: unknown[]): OsvAssessment => ({ schema: 1, inventory: { inputs }, status, invocations: [], reason: "r", provenance: "p", falsifier: "f" }) as unknown as OsvAssessment;
+    const read = [{ path: "package.json", disposition: "not-applicable" }];
+    for (const status of ["assessed", "partial", "not-assessed", "not-applicable"] as const) for (const inputs of [[], read]) expect(osvUnavailableFinding(assessment(status, inputs)).coverageClass, `${status} ${inputs.length}`).toBeUndefined();
   });
 });
 
@@ -180,17 +176,29 @@ describe("SB-DRIFT-00 and SB-DRIFT-COLUMNS-00: a full comparison states what the
   });
 });
 
-describe("M1-IMPORTGRAPH-00: dropped edges are absent from the graph, a degraded alias table that cost none is a method note", () => {
+describe("M1-IMPORTGRAPH-00: a missing repo-local edge is core, bare imports nothing declares are proportionate, a degraded alias table that cost none is a method note", () => {
   const dropped = [{ path: "src/a.ts", text: "import { x } from \"./missing\";\nexport const a = x;\n" }];
   const degraded = [
     { path: "package.json", text: JSON.stringify({ name: "root", workspaces: ["packages/*"] }) },
     { path: "packages/lib/package.json", text: JSON.stringify({ name: "@w/lib" }) },
     { path: "src/a.ts", text: "export const a = 1;\n" },
   ];
-  it("reads the class from the dropped count", () => {
-    expect(importGraphNotAssessedRows(dropped).map((row) => row.coverageClass)).toEqual(["core-not-run"]);
-    expect(importGraphNotAssessedRows(degraded).map((row) => row.coverageClass)).toEqual(["method-limit"]);
-    expect(importGraphNotAssessedRows(dropped).map((row) => row.coverageClass)).toEqual(["core-not-run"]);
+  // `edges` resolved imports of ./b, and `bare` imports of packages no manifest declares.
+  const bareImports = (edges: number, bare: number) => [
+    { path: "src/b.ts", text: "export const b = 1;\n" },
+    ...Array.from({ length: edges }, (_, i) => ({ path: `src/e${i}.ts`, text: "import { b } from \"./b\";\nexport const e = b;\n" })),
+    ...Array.from({ length: bare }, (_, i) => ({ path: `src/p${i}.ts`, text: `import x from "undeclared-package-${i}";\nexport const p = x;\n` })),
+  ];
+  it("reads the class from the kind and the share of the dropped imports, in either order", () => {
+    const cases: [string, Finding[], CoverageClass][] = [
+      ["a repo-local import that resolved to nothing", importGraphNotAssessedRows(dropped), "core-not-run"],
+      ["a degraded alias table, no edge lost", importGraphNotAssessedRows(degraded), "method-limit"],
+      ["1 undeclared package of 100 edges", importGraphNotAssessedRows(bareImports(99, 1)), "method-limit"],
+      ["10 undeclared packages of 1000 edges (the count bound)", importGraphNotAssessedRows(bareImports(990, 10)), "method-limit"],
+      ["11 undeclared packages of 1000 edges", importGraphNotAssessedRows(bareImports(989, 11)), "core-not-run"],
+      ["6 undeclared packages of 100 edges", importGraphNotAssessedRows(bareImports(94, 6)), "core-not-run"],
+    ];
+    for (const order of [cases, [...cases].reverse()]) expect(order.map(([label, rows]) => [label, rows.map((row) => row.coverageClass)])).toEqual(order.map(([label, , expected]) => [label, [expected]]));
   });
 });
 
@@ -226,7 +234,7 @@ describe("SUP-SCOPE-00: a complete inventory states what the method reads, an in
 
 describe("SEM-SCOPE-00 and SEM-ERR-00: files semgrep did not scan or errored on are proportionate (GitLab#3054)", () => {
   const files = (count: number): Record<string, string> => Object.fromEntries(Array.from({ length: count }, (_, i) => [`f${i}.ts`, `export const v${i} = ${i};\n`]));
-  const scopeClass = (total: number, unscanned: number): Finding => {
+  const scopeRow = (total: number, unscanned: number): Finding => {
     const dir = scratch(files(total));
     const scanned = Array.from({ length: total - unscanned }, (_, i) => join(dir, `f${i}.ts`));
     return only(semgrepScopeFinding(dir, { paths: { scanned } }), "SEM-SCOPE-00");
@@ -237,37 +245,75 @@ describe("SEM-SCOPE-00 and SEM-ERR-00: files semgrep did not scan or errored on 
     const errors = Array.from({ length: errored }, (_, i) => ({ path: join(dir, `f${i}.ts`), type: "Syntax error", message: "m" }));
     return only(semgrepErrorFinding(dir, { paths: { scanned }, errors, ...extra }), "SEM-ERR-00");
   };
+  // The production shape: every run goes through mergeSemgrepFamilyOutputs with the target root, which writes the error paths of the
+  // census with a placeholder for the root and paths.scanned as absolute paths.
+  const mergedErrorRow = (total: number, errored: number): Finding => {
+    const dir = scratch(files(total));
+    const scanned = Array.from({ length: total }, (_, i) => join(dir, `f${i}.ts`));
+    const errors = Array.from({ length: errored }, (_, i) => ({ path: join(dir, `f${i}.ts`), type: "Syntax error", message: "m" }));
+    const merged = mergeSemgrepFamilyOutputs([{ family: "a", output: { results: [], errors, paths: { scanned, skipped: [] }, time: { rules: ["a"], fixpoint_timeouts: [] } }, cache: "miss", key: "a", unitsExamined: total }], dir);
+    return only(semgrepErrorFinding(dir, merged), "SEM-ERR-00");
+  };
+  const order2 = <T,>(cases: T[]): T[][] => [cases, [...cases].reverse()];
 
-  it("SEM-SCOPE-00: at or below 5% of the analysable files is a method note, above it is not assessed, and the row states the threshold and the share", () => {
+  it("SEM-SCOPE-00: at or below 5% of the analysable files and 10 files is a method note; either bound exceeded is not assessed; the row states both bounds", () => {
     const cases: [string, Finding, CoverageClass][] = [
-      ["1 of 40 (2.5%)", scopeClass(40, 1), "method-limit"],
-      ["2 of 40 (5%, the boundary)", scopeClass(40, 2), "method-limit"],
-      ["3 of 40 (7.5%)", scopeClass(40, 3), "core-not-run"],
-      ["1 of 4 (25%)", scopeClass(4, 1), "core-not-run"],
-      ["4 of 4 (every file)", scopeClass(4, 4), "core-not-run"],
+      ["1 of 40 (2.5%)", scopeRow(40, 1), "method-limit"],
+      ["2 of 40 (5%, the share boundary)", scopeRow(40, 2), "method-limit"],
+      ["3 of 40 (7.5%)", scopeRow(40, 3), "core-not-run"],
+      ["10 of 1000 (1%, the count boundary)", scopeRow(1000, 10), "method-limit"],
+      ["11 of 1000 (1.1%, over the count bound)", scopeRow(1000, 11), "core-not-run"],
+      ["4 of 4 (every file)", scopeRow(4, 4), "core-not-run"],
     ];
-    for (const order of [cases, [...cases].reverse()]) expect(order.map(([label, row]) => [label, row.coverageClass])).toEqual(order.map(([label, , expected]) => [label, expected]));
-    expect(cases[1]![1].evidence).toContain("2 of the 40 files the pass targeted (5%) is at or below the 5% threshold");
-    expect(cases[2]![1].evidence).toContain("3 of the 40 files the pass targeted (7.5%) is above the 5% threshold");
+    for (const order of order2(cases)) expect(order.map(([label, row]) => [label, row.coverageClass])).toEqual(order.map(([label, , expected]) => [label, expected]));
+    expect(cases[1]![1].evidence).toContain("2 of the 40 JS/TS source files the pass targeted (5%) against the share bound of 5% and the count bound of 10: at or below both");
+    expect(cases[2]![1].evidence).toContain("the share bound is exceeded");
+    expect(cases[4]![1].evidence).toContain("the count bound is exceeded");
     expect(cases[1]![1].evidence).toContain("f39.ts");
+    // The row's own text agrees with its class.
+    expect(cases[1]![1].impact).toContain("limit of the pass");
+    expect(cases[2]![1].impact).toContain("means nothing was looked for");
   });
 
-  it("SEM-ERR-00: the share of unique affected files decides the class, and a share that cannot be computed is not assessed", () => {
+  it("SEM-ERR-00: the share and the count of unique affected files decide the class, and a share that is not known is not assessed", () => {
     const cases: [string, Finding, CoverageClass][] = [
-      ["1 of 20 (5%, the boundary)", errorRow(20, 1), "method-limit"],
-      ["2 of 20 (10%)", errorRow(20, 2), "core-not-run"],
+      ["5 of 100 (the share boundary)", errorRow(100, 5), "method-limit"],
+      ["6 of 100", errorRow(100, 6), "core-not-run"],
+      ["10 of 200 (both boundaries)", errorRow(200, 10), "method-limit"],
+      ["11 of 200 (both exceeded)", errorRow(200, 11), "core-not-run"],
+      ["10 of 1000 (the count boundary)", errorRow(1000, 10), "method-limit"],
+      ["11 of 1000 (the count bound alone)", errorRow(1000, 11), "core-not-run"],
       ["0 errors, 1 skip of 40 (2.5%)", (() => { const dir = scratch(files(40)); return only(semgrepErrorFinding(dir, { paths: { scanned: Array.from({ length: 39 }, (_, i) => join(dir, `f${i}.ts`)), skipped: [{ path: join(dir, "f39.ts"), reason: "size" }] } }), "SEM-ERR-00"); })(), "method-limit"],
       ["an error naming no file", errorRow(20, 0, { errors: [{ type: "Syntax error", message: "m" }] }), "core-not-run"],
       ["no scanned-path list", errorRow(20, 1, { paths: undefined }), "core-not-run"],
     ];
-    for (const order of [cases, [...cases].reverse()]) expect(order.map(([label, row]) => [label, row.coverageClass])).toEqual(order.map(([label, , expected]) => [label, expected]));
-    expect(cases[0]![1].evidence).toContain("1 of the 20 files the pass targeted (5%) is at or below the 5% threshold");
-    expect(cases[3]![1].evidence).toContain("names no file");
+    for (const order of order2(cases)) expect(order.map(([label, row]) => [label, row.coverageClass])).toEqual(order.map(([label, , expected]) => [label, expected]));
+    expect(cases[0]![1].evidence).toContain("5 of the 100 files semgrep scanned (the pass's own list, any language) (5%) against the share bound of 5% and the count bound of 10: at or below both");
+    expect(cases[5]![1].evidence).toContain("the count bound is exceeded");
+    expect(cases[7]![1].evidence).toContain("names no file");
   });
 
-  it("a method-limit row keeps M1 Assessed and an above-threshold row makes it Partial, in the assembled document", () => {
-    const within = document([scopeClass(40, 2)]);
-    const above = document([scopeClass(40, 3)]);
+  it("SEM-ERR-00 through the production merge counts each file once, in the denominator and the text", () => {
+    const over = mergedErrorRow(400, 21);
+    expect(over.coverageClass).toBe("core-not-run");
+    expect(over.evidence).toContain("21 of the 400 files semgrep scanned");
+    expect(over.evidence).not.toContain("421");
+    // 10 of 190 is 5.26%: counted twice it would read 10 of 200, exactly 5%, and flip to a method note.
+    const justOver = mergedErrorRow(190, 10);
+    expect(justOver.coverageClass).toBe("core-not-run");
+    expect(justOver.evidence).toContain("10 of the 190 files semgrep scanned");
+    const at = mergedErrorRow(180, 9);
+    expect(at.coverageClass).toBe("method-limit");
+    expect(at.evidence).toContain("9 of the 180 files semgrep scanned");
+  });
+
+  it("decoy files do not dilute the count bound: 11 failing files beside 1000 trivial ones is not assessed", () => {
+    expect(errorRow(1011, 11).coverageClass).toBe("core-not-run");
+  });
+
+  it("a method-limit row keeps M1 Assessed and an above-bound row makes it Partial, in the assembled document", () => {
+    const within = document([scopeRow(40, 2)]);
+    const above = document([scopeRow(40, 3)]);
     expect([within, above].map((doc) => doc.coverage!.find((row) => row.module === "M1")!.status)).toEqual(["ran", "partial"]);
     expect(validateFindings(within).ok && validateFindings(above).ok).toBe(true);
   });

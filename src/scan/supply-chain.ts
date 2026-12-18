@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { normalizeDependencyUrlInput, quotedDeclaration, redactDependencyRange, type DependencyMetadataEvidence, type DependencyMetadataOutcomeStatus, type DependencyRangeEvidence, type Finding } from "../findings.js";
 import { aliasForReport, aliasRangeForReport, declaredSpecForReport, dependencyRangeEdge, isPublishedRelease, licenseCandidateIdentity, manifestVersionForReport, type DependencyRangeEdge, type LicenseCandidate, type LicenseScope } from "../sbom.js";
 import { redactSecrets } from "../secret-redact.js";
-import { mechanicalFinding } from "./common.js";
+import { mechanicalFinding, proportionateGap } from "./common.js";
 import { inventoryOsvInputs, rootIdSuffix, type LockfileSyncUnit, type OsvAssessment, type OsvInputInventory } from "./dependencies.js";
 
 // High-traffic npm packages a typosquat/slopsquat target would mimic. Not exhaustive.
@@ -150,13 +150,16 @@ export function slopsquatCoverageFinding(names: readonly string[], reason: strin
 // lockfile they came from) and fires even with zero indeterminate names whenever that scope is
 // itself incomplete — a manifest-only fallback means the whole transitive tier went unexamined, and
 // an unstated limitation reads as a clean license bill.
-export function licenseCoverageFinding(names: readonly string[], reason: string, scope?: LicenseScope): Finding {
+export function licenseCoverageFinding(names: readonly string[], reason: string, scope?: LicenseScope, outcomes?: { denied: number; misses: number; population: number }): Finding {
   const scopeSentence = scope
     ? `License scope: ${scope.candidates.length} package${scope.candidates.length === 1 ? "" : "s"} (${scope.direct} declared in a manifest, ${scope.transitive} reached only through the resolved tree) from ${scope.source}.` +
       ` The declared half was read from ${describeManifestSources(scope.declaredFrom)}.` +
       (scope.completeness === "complete" ? "" : ` The dependency inventory itself is ${scope.completeness}: ${scope.note}`)
     : undefined;
   const treeIncomplete = scope !== undefined && scope.completeness !== "complete";
+  const coverage = outcomes === undefined || treeIncomplete || outcomes.denied > 0
+    ? { coverageClass: "core-not-run" as const, sentence: outcomes === undefined ? "" : treeIncomplete ? "The dependency tree is not complete, so the license check did not cover it." : `${outcomes.denied} lookup${outcomes.denied === 1 ? " was" : "s were"} denied or skipped, so the license check did not run for them.` }
+    : proportionateGap(outcomes.misses, outcomes.population, "third-party packages the license check covered");
   const aliasUnresolved = scope?.candidates.some((candidate) => candidate.unresolvedAlias !== undefined);
   const aliasFix = "Verify the alias installation, target name, selected version, and declared range in a supported npm lockfile, then re-run the license check.";
   return coverageFinding({
@@ -166,9 +169,9 @@ export function licenseCoverageFinding(names: readonly string[], reason: string,
         ? "Dependency license-compliance check could not see the whole dependency tree"
         : `Dependency license-compliance check did not run for ${names.length} package${names.length === 1 ? "" : "s"}`,
     taxonomy: "Coverage — dependency license not assessed",
-    // Emitted only for packages with no verdict or a dependency inventory that is not complete.
-    coverageClass: "core-not-run",
-    evidence: [scopeSentence, reason, names.length > 0 ? `Not assessed: ${sampleNames(names)}.` : undefined].filter(Boolean).join(" "),
+    // A denied or skipped lookup, or a dependency tree that is not complete, is a step that did not run. Third-party packages the registry had no usable record for are proportionate to the packages covered, and the client's own private workspace packages are not counted (GitLab#3043, #3054). With no cause given the row is a step not run.
+    coverageClass: coverage.coverageClass,
+    evidence: [scopeSentence, reason, names.length > 0 ? `Not assessed: ${sampleNames(names)}.` : undefined, coverage.sentence || undefined].filter(Boolean).join(" "),
     impact:
       "License classification reads the license the lockfile or the registry records; without it no copyleft or unlicensed dependency can be identified. The absence of license findings for these packages is a disclosed coverage gap, NOT a clean license bill.",
     fix: [
@@ -1370,7 +1373,12 @@ export async function checkLicenseCompliance(
   if (opts.emitAssessment) findings.unshift(metadataAssessmentFinding(evidence));
   if (indeterminate.length > 0 || scope.completeness !== "complete") {
     const reason = indeterminate.length > 0 ? `The dependency license lookup could not reach a verdict: ${[...reasons.entries()].map(([status, detail]) => `${status}: ${detail}`).join("; ")}.` : "";
-    const coverage = licenseCoverageFinding(indeterminate, reason, scope);
+    const count = (...statuses: string[]) => outcomes.filter((outcome) => statuses.includes(outcome.status)).length;
+    const coverage = licenseCoverageFinding(indeterminate, reason, scope, {
+      denied: count("network-denied", "registry-access-denied"),
+      misses: count("registry-not-found", "malformed-metadata", "unresolved-identity"),
+      population: outcomes.length - count("private-unpublished"),
+    });
     coverage.dependencyMetadataEvidence = evidence;
     coverage.fix = causeSpecificMetadataFixes(outcomes, coverage.fix);
     findings.push(coverage);
