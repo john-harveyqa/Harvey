@@ -57,7 +57,7 @@ describe("retry loops: a bound held in the body is read (GitLab #3097)", () => {
   it("reports a loop whose body compares a counter with a value it cannot resolve, and says so in the finding and the row", () => {
     const findings = only(`export async function POST(request: Request) {\n  const { limit } = await request.json();\n  let attempt = 0;\n  while (true) {\n    try { return await fetch("${URL_}"); } catch (e) { attempt += 1; if (attempt >= limit) throw e; }\n  }\n}\n`);
     expect(reported(findings)[0]?.evidence).toContain("cannot resolve to a literal");
-    expect(scopeOf(findings).evidence).toContain("1 of them compare a counter with a value this pass cannot resolve");
+    expect(scopeOf(findings).evidence).toContain("1 of them compare a counter with a value this pass does not resolve");
   });
 
   it("keeps each loop's own verdict when several share one counter name, in either order", () => {
@@ -83,7 +83,7 @@ describe("retry by recursion (GitLab #3097)", () => {
     expect(hits[0]).toMatchObject({ title: "Retry by recursion with no attempt cap, reached from a route/edge handler", severity: "Medium", category: "Performance", location: `${ROUTE}:5` });
     expect(hits[0]?.evidence).toContain("`fetchWithRetry(url)` calls its own function again from a `catch` block");
     expect(scopeOf(findings).evidence).toContain("(2) Retry by recursion (a function that calls itself): 1 self-call read: 0 not on a failure path");
-    expect(scopeOf(findings).evidence).toContain("1 reported above as uncapped");
+    expect(scopeOf(findings).evidence).toContain("1 reported above (nothing the call passes on changes");
   });
 
   it.each([
@@ -92,7 +92,6 @@ describe("retry by recursion (GitLab #3097)", () => {
     ["a 5xx status", `async function poll(url: string): Promise<unknown> {\n  const res = await fetch(url);\n  if (res.status >= 500) return poll(url);\n  return res.json();\n}\nexport async function GET() { return poll("${URL_}"); }\n`, "the branch of a failure test"],
     ["a backoff timer", `function again(url: string) {\n  return fetch(url).catch(() => new Promise((resolve) => setTimeout(() => resolve(again(url)), 500)));\n}\nexport async function GET() { return again("${URL_}"); }\n`, "a `.catch(…)` callback"],
     ["a method called through this", `class Client {\n  async send(url: string): Promise<Response> {\n    try { return await fetch(url); } catch { return this.send(url); }\n  }\n}\nexport async function GET() { return new Client().send("${URL_}"); }\n`, "a `catch` block"],
-    ["an attempt counter that is passed on but never compared", `async function send(url: string, attempt = 0): Promise<Response> {\n  try { return await fetch(url); } catch { return send(url, attempt + 1); }\n}\nexport async function GET() { return send("${URL_}"); }\n`, "a `catch` block"],
   ])("reports recursion from %s", (_name, text, where) => {
     const hits = reported(only(text));
     expect(hits).toHaveLength(1);
@@ -107,14 +106,15 @@ describe("retry by recursion (GitLab #3097)", () => {
   ])("counts recursion with %s as bounded, and reports nothing", (_name, text) => {
     const findings = only(text);
     expect(reported(findings)).toEqual([]);
-    expect(scopeOf(findings).evidence).toContain("1 bounded by a counter compared with a literal or file constant, 0 reported above as uncapped");
+    expect(scopeOf(findings).evidence).toContain("1 bounded (a counter, option or flag");
+    expect(scopeOf(findings).evidence).toContain("0 reported above");
   });
 
   it("counts a recursion bounded by a value it cannot resolve as not read, without reporting it", () => {
     const findings = only(`async function send(url: string, attempt = 0, max = 3): Promise<Response> {\n  try { return await fetch(url); } catch (e) {\n    if (attempt >= max) throw e;\n    return send(url, attempt + 1, max);\n  }\n}\nexport async function GET() { return send("${URL_}"); }\n`);
     expect(reported(findings)).toEqual([]);
     expect(scopeOf(findings).coverageClass).toBe("core-not-run");
-    expect(scopeOf(findings).evidence).toContain("1 compare a counter with a value this pass cannot resolve (not reported, counted as not read)");
+    expect(scopeOf(findings).evidence).toContain("1 not decided (a value changes between attempts but its bound was not established");
   });
 
   // The shapes a precise rule must keep silent: a recursion is a retry only where it runs because an outbound call failed.
@@ -129,8 +129,8 @@ describe("retry by recursion (GitLab #3097)", () => {
     expect(scopeOf(findings).evidence).toMatch(/Retry by recursion \(a function that calls itself\): 1 self-call read: 1 not on a failure path/);
   });
 
-  it("states none present when the handlers hold no self-call", () => {
-    expect(scopeOf(only(`export async function GET() { return new Response("ok"); }\n`)).evidence).toContain("(2) Retry by recursion (a function that calls itself): none present");
+  it("states none found among the kinds read when the handlers hold no self-call", () => {
+    expect(scopeOf(only(`export async function GET() { return new Response("ok"); }\n`)).evidence).toContain("(2) Retry by recursion (a function that calls itself): none found among the kinds read");
   });
 
   it("reaches a helper the handler imports by name, reports it once for two handlers, and leaves an unimported helper alone", () => {
@@ -192,7 +192,7 @@ describe("retry and concurrency libraries: a literal cap in the options is read 
     expect(value.evidence).toContain("and 1 use of such a library other than a call");
     expect(value.coverageClass).toBe("core-not-run");
     const unused = scoped(`import pRetry, { AbortError } from "p-retry";\nexport async function GET() { throw new AbortError("stop"); }\n`).row;
-    expect(unused.evidence).toContain("(3) Retry and concurrency libraries: none present");
+    expect(unused.evidence).toContain("(3) Retry and concurrency libraries: none found among the kinds read");
     expect(unused.coverageClass).toBe("method-limit");
   });
 
@@ -230,7 +230,7 @@ describe("fan-out over a collection the request does not size (GitLab #3097)", (
   ])("reads %s as bounded and reports nothing", (_name, text) => {
     const findings = only(text);
     expect(reported(findings)).toEqual([]);
-    expect(scopeOf(findings).evidence).toContain("1 site read: 1 over a collection bounded by a literal");
+    expect(scopeOf(findings).evidence).toContain("1 site read: 1 over a collection that is itself bounded");
     expect(scopeOf(findings).coverageClass).toBe("method-limit");
   });
 
@@ -240,7 +240,7 @@ describe("fan-out over a collection the request does not size (GitLab #3097)", (
   ])("counts %s as a bound it cannot resolve: not reported, and not read", (_name, text) => {
     const findings = only(text);
     expect(reported(findings)).toEqual([]);
-    expect(scopeOf(findings).evidence).toContain("1 bounded by a slice whose size this pass cannot resolve");
+    expect(scopeOf(findings).evidence).toContain("1 cut by a slice whose size this pass does not resolve");
     expect(scopeOf(findings).coverageClass).toBe("core-not-run");
   });
 
@@ -250,12 +250,12 @@ describe("fan-out over a collection the request does not size (GitLab #3097)", (
     expect(scopeOf(findings).evidence).toContain("1 reported above over a collection that comes from the request");
   });
 
-  it("counts a server-sized collection with no literal bound as decided, and one declared elsewhere as not read", () => {
+  it("counts a database read without a limit, and one declared elsewhere, as not read: the row stays partial (GitLab#3097 review R1-4)", () => {
     const server = only(handler(`const { data: rows } = await supabase.from("jobs").select("id");`, "rows"));
-    expect(scopeOf(server).evidence).toContain("1 over a collection the server sizes with no literal bound in this file (left unflagged to hold precision)");
-    expect(scopeOf(server).coverageClass).toBe("method-limit");
+    expect(scopeOf(server).evidence).toContain("1 over a collection with no literal bound that is not the request's");
+    expect(scopeOf(server).coverageClass).toBe("core-not-run");
     const elsewhere = only(`import { urls } from "./urls";\nexport async function GET() {\n  await Promise.all(urls.map((u) => fetch(u)));\n  return new Response("ok");\n}\n`);
-    expect(scopeOf(elsewhere).evidence).toContain("1 over a collection declared outside this file");
+    expect(scopeOf(elsewhere).evidence).toContain("1 over a collection declared outside the scope read");
     expect(scopeOf(elsewhere).coverageClass).toBe("core-not-run");
   });
 
@@ -267,9 +267,9 @@ describe("fan-out over a collection the request does not size (GitLab #3097)", (
       const findings = only(`export async function POST(request: Request) {\n  const { ids } = await request.json();\n  const { data: rows } = await supabase.from("jobs").select("id");\n  ${body.join("\n  ")}\n  return new Response("ok");\n}\n`);
       expect(reported(findings)).toHaveLength(1);
       const evidence = scopeOf(findings).evidence;
-      expect(evidence).toContain("3 sites read: 1 over a collection bounded by a literal");
+      expect(evidence).toContain("3 sites read: 1 over a collection that is itself bounded");
       expect(evidence).toContain("1 reported above over a collection that comes from the request");
-      expect(evidence).toContain("1 over a collection the server sizes");
+      expect(evidence).toContain("1 over a collection with no literal bound that is not the request's");
     }
   });
 });
@@ -295,16 +295,16 @@ describe("the row says what it counted, and only what it did not read (GitLab #3
       expect(row.impact).toContain("partially assessed");
       expect(row.evidence).toMatch(/Not read to a cap on this target: \d+ sites?/);
     } else {
-      expect(row.title).toMatch(/^M9 uncapped retry\/fan-out — \d+ route\/edge handlers? read, (no retry\/fan-out site present|\d+ retry\/fan-out sites? decided)$/);
+      expect(row.title).toMatch(/^M9 uncapped retry\/fan-out — \d+ route\/edge handlers? read, (no retry\/fan-out site of the kinds read was found|\d+ retry\/fan-out sites? decided)$/);
       expect(wording).not.toMatch(/partially assessed|not fully assessed|NOT fully|not read to a cap/i);
       expect(row.evidence).toContain("Every site this pass counted was decided: none was left unread.");
     }
   });
 
-  it("never reads a population that is zero as a gap: each count of zero is stated as none present", () => {
+  it("never reads a population that is zero as a gap: each count of zero is stated as none found among the kinds read", () => {
     const evidence = scopeOf(only(`export async function GET() { return new Response("ok"); }\n`)).evidence;
     for (const shape of ["(1) Retry loops", "(2) Retry by recursion", "(3) Retry and concurrency libraries", "(4) `Promise.all` fan-out"]) {
-      expect(evidence).toMatch(new RegExp(`${shape.replace(/[()`]/g, "\\$&")}[^:]*: none present`));
+      expect(evidence).toMatch(new RegExp(`${shape.replace(/[()`]/g, "\\$&")}[^:]*: none found among the kinds read`));
     }
   });
 

@@ -1464,8 +1464,8 @@ describe("uncapped retry / fan-out (#1262)", () => {
     // The counts are the population — a bound with a population of zero is a guess, not a limit.
     expect(rows[0]?.evidence).toContain("1 route/edge handler was read");
     expect(rows[0]?.evidence).toContain("1 retry-library call (0 state a literal cap in their options, 1 state none this pass can read)");
-    expect(rows[0]?.evidence).toContain("1 over a collection the server sizes with no literal bound in this file");
-    expect(rows[0]?.evidence).toContain("(2) Retry by recursion (a function that calls itself): none present");
+    expect(rows[0]?.evidence).toContain("1 over a collection with no literal bound that is not the request's");
+    expect(rows[0]?.evidence).toContain("(2) Retry by recursion (a function that calls itself): none found among the kinds read");
     expect(rows[0]?.coverageClass).toBe("core-not-run");
   });
 

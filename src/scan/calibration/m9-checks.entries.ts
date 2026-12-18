@@ -748,8 +748,9 @@ export const m9CheckEntries: CorpusEntry[] = [
   },
 
   // GitLab #3097 — the shapes the retry and fan-out row used to name as not assessed. Each pair is scored the #1263 way round: the
-  // NEGATIVE carries the shape a narrower read used to report (a cap in the loop body, a depth carried down a recursion, a literal cut
-  // where the collection is declared), the POSITIVE the near-identical shape that must still fire.
+  // NEGATIVE carries a shape a narrower read of the new detections would report (a cap in the loop body, a depth carried down a
+  // recursion in any of its forms, a literal cut where the collection is declared; main reported none of these three, so each negative
+  // guards the new read), the POSITIVE the near-identical shape that must still fire.
   {
     id: "M9C-RETRY-BODY-POS",
     kind: "positive",
@@ -786,7 +787,7 @@ export const m9CheckEntries: CorpusEntry[] = [
     module: "M9",
     location: "m9-corpus/uncapped-retry-recursion/negative",
     match: ["Uncapped retry/fan-out"],
-    note: "uncapped-retry-recursion/negative: `if (attempt >= MAX_ATTEMPTS) throw error; return fetchWithRetry(url, attempt + 1)`, and `crawl` recursing over children. Neither is reported: one is capped, the other does not recurse on a failure.",
+    note: "uncapped-retry-recursion/negative: `if (attempt >= MAX_ATTEMPTS) throw error`, `if (attempt < MAX_ATTEMPTS) return …`, `if (!retries) throw error`, an options object `opts.retries - 1`, a once-only `retried` flag, and `crawl` recursing over children. None is reported: the first five carry a bound, the last does not recurse on a failure.",
   },
   {
     id: "M9C-FANOUT-DECLARED-POS",
@@ -805,7 +806,7 @@ export const m9CheckEntries: CorpusEntry[] = [
     module: "M9",
     location: "m9-corpus/uncapped-fanout-declared/negative",
     match: ["Uncapped retry/fan-out"],
-    note: "uncapped-fanout-declared/negative: `const picked = ids.slice(0, 8)`. The bound is stated at the declaration, one statement before the map, which a read of the mapped expression alone missed.",
+    note: "uncapped-fanout-declared/negative: `const picked = ids.slice(0, 8)`. The bound is stated at the declaration, one statement before the map, and the read follows the name to that declaration by scope.",
   },
 
   // #1462/#1460/#1461 — the three residual FP families #1293's and #1276's triage left open, each
