@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { toFactFindings, type VitalsReport } from "./hotspot-scan.js";
+import { vitalsAvailability } from "./vitals-history.js";
 import { buildCoverageMatrix } from "./scan/calibration.js";
 import { m3Entries } from "./scan/calibration/m3.entries.js";
 import { AUDIT_MODULES, type ModuleCoverage } from "./audit-coverage.js";
@@ -130,17 +131,20 @@ describe("outcome (c): no history, a shallow or capped one with nothing in it, o
     git(shallow, ["clone", "-q", "--depth", "1", `file://${source}`, join(shallow, "c")]);
     expect(read(join(shallow, "c"))).toMatchObject({ outcome: "not-read", cause: "shallow", commitsExamined: 1 });
     const row = aiAuthorshipFinding(read(join(shallow, "c")), reconcileAiProvenance([], read(join(shallow, "c"))));
-    expect(row.coverageClass).toBe("core-not-run");
+    // A shallow clone is listed as not assessed in this run (operator ruling 2026-12-17), not as a step that did not run.
+    expect(row.coverageClass).toBe("optional-scope");
+    expect(row.evidence).toContain("not assessed in this run");
     expect(row.evidence).toContain("shallow clone");
+    expect(row.fix).toContain("Deliver the full git history");
 
     const attributed = scratch();
     git(attributed, ["clone", "-q", "--depth", "2", `file://${source}`, join(attributed, "c")]);
     const partial = readOf(read(join(attributed, "c")));
     expect(partial).toMatchObject({ shallow: true, complete: false, commitsExamined: 2, attributedCommits: 1 });
-    // Found, but over a history that was not delivered whole: a lower bound over part of it, so the step is not a clean read.
+    // Found, over a shallow history: what was found from the commits delivered, stated as a lower bound, listed as not assessed in this run.
     const partialRow = aiAuthorshipFinding(partial, reconcileAiProvenance([], partial));
-    expect(partialRow.coverageClass).toBe("core-not-run");
-    expect(partialRow.evidence).toContain("read in part");
+    expect(partialRow.coverageClass).toBe("optional-scope");
+    expect(partialRow.evidence).toContain("read in part (a shallow clone: what was found is a lower bound over the commits delivered)");
     expect(partialRow.evidence).toContain("2 of 2 commit(s) examined (a shallow clone");
   });
 
@@ -149,7 +153,10 @@ describe("outcome (c): no history, a shallow or capped one with nothing in it, o
     expect(read(old, { maxCommits: 2 })).toMatchObject({ outcome: "not-read", cause: "capped", commitsExamined: 2 });
     expect((read(old, { maxCommits: 2 }) as { reason: string }).reason).toBe("the history holds 3 commits and the audit reads the newest 2");
     const recent = init([{ message: "old" }, { message: "new one" }, { message: `new two\n\n${CLAUDE_TRAILER}` }]);
-    expect(readOf(read(recent, { maxCommits: 2 }))).toMatchObject({ complete: false, commitsExamined: 2, commitsTotal: 3, attributedCommits: 1 });
+    const cappedFound = readOf(read(recent, { maxCommits: 2 }));
+    expect(cappedFound).toMatchObject({ complete: false, commitsExamined: 2, commitsTotal: 3, attributedCommits: 1 });
+    // A read that passes a bound is a step that did not run, unlike a shallow delivery.
+    expect(aiAuthorshipFinding(cappedFound, reconcileAiProvenance([], cappedFound)).coverageClass).toBe("core-not-run");
   });
 
   it("names a missing git, not a missing repository", () => {
@@ -396,12 +403,76 @@ describe("the three outcomes through assembleEngagementDocument", () => {
     expect(partial.notices).toEqual([expect.objectContaining({ id: "M3-AIAUTHOR-00", class: "core-not-run" })]);
   });
 
+  it("a shallow clone leaves M3 ran with the item listed as not assessed in this run; an unreadable history makes it partial (operator ruling 2026-12-17)", () => {
+    const source = init([{ message: "one" }, { message: "two" }]);
+    const parent = scratch();
+    git(parent, ["clone", "-q", "--depth", "1", `file://${source}`, join(parent, "c")]);
+    const shallow = read(join(parent, "c"));
+    const listed = m3Row([rowOf(shallow)]);
+    expect(listed.status).toBe("ran");
+    expect(listed.notices).toEqual([expect.objectContaining({ id: "M3-AIAUTHOR-00", class: "optional-scope" })]);
+    const broken = init([{ message: "x" }]);
+    git(broken, ["config", "core.worktree", scratch("harvey-ai-history-elsewhere-")]);
+    expect(m3Row([rowOf(read(broken))]).status).toBe("partial");
+    expect(m3Row([rowOf(unread)]).status).toBe("partial");
+  });
+
+  // Every branch, driven from the reader: found or none, over a history read full, shallow, past the commit cap, past the scan
+  // bound, or not read at all. The M3 row and the availability line agree with each other and with the class, and a row for an
+  // incomplete history names the shortfall and its cause beside the count.
+  it("agrees in title, evidence, class and availability in every branch of both rows", () => {
+    const ai = `ai\n\n${CLAUDE_TRAILER}`;
+    const big = `${"filler\n".repeat(600)}\n${CLAUDE_TRAILER}\n${"filler\n".repeat(600)}`;
+    const shallowOf = (source: string, depth: string): string => {
+      const parent = scratch();
+      git(parent, ["clone", "-q", "--depth", depth, `file://${source}`, join(parent, "c")]);
+      return join(parent, "c");
+    };
+    const found = init([{ message: "one" }, { message: ai }, { message: "three" }]);
+    const none = init([{ message: "one" }, { message: "two" }, { message: "three" }]);
+    const foundBig = init([{ message: ai }, { message: big }, { message: "three" }]);
+    const noneBig = init([{ message: "one" }, { message: big }, { message: "three" }]);
+    const cases: Array<[string, AiAuthorshipHistory, "method-limit" | "optional-scope" | "core-not-run", "examined" | "not-assessed" | "failed"]> = [
+      ["found, full", read(found), "method-limit", "examined"],
+      ["none, full", read(none), "method-limit", "examined"],
+      ["found, shallow", read(shallowOf(found, "2")), "optional-scope", "not-assessed"],
+      ["none, shallow", read(shallowOf(none, "1")), "optional-scope", "not-assessed"],
+      ["found, commit cap", read(init([{ message: "old" }, { message: "two" }, { message: ai }]), { maxCommits: 2 }), "core-not-run", "failed"],
+      ["none, commit cap", read(none, { maxCommits: 2 }), "core-not-run", "failed"],
+      ["found, scan bound", read(foundBig, { messageScanLimit: 500 }), "core-not-run", "failed"],
+      ["none, scan bound", read(noneBig, { messageScanLimit: 500 }), "core-not-run", "failed"],
+      ["not read", read(scratch()), "core-not-run", "failed"],
+    ];
+    const report = JSON.parse(readFileSync(new URL("./__fixtures__/vitals-report.json", import.meta.url), "utf8")) as VitalsReport;
+    for (const [name, history, klass, status] of cases) {
+      const row = aiAuthorshipFinding(history, reconcileAiProvenance([], history));
+      const line = vitalsAvailability(report, undefined, false, { historyComparableFiles: 1, knowledgeCandidateFiles: 1, knowledgeFilesWithAuthorship: 1, aiFilesInWindow: 0 }, history).aiProvenance;
+      expect(row.coverageClass, name).toBe(klass);
+      expect(line.status, `${name}: availability line`).toBe(status);
+      const text = `${row.title}\n${row.evidence}`;
+      if (klass === "method-limit") expect(text, name).toMatch(/read in full/);
+      if (klass === "optional-scope") expect(text, name).toMatch(/shallow clone/);
+      if (klass === "core-not-run" && history.outcome === "read") expect(row.title, name).toMatch(/lower bound: /);
+      if (history.outcome === "read" && history.attributedCommits > 0 && klass !== "method-limit") {
+        expect(row.title, name).toMatch(/carry AI attribution \(a lower bound: .+\)$/);
+        expect(line.reason, name).toMatch(/read in part \(.+\).*lower bound/);
+      }
+      if (history.outcome === "not-read") expect(row.evidence, name).toMatch(/not (read|assessed in this run)/);
+      expect(m3Row([row]).status, name).toBe(klass === "core-not-run" ? "partial" : "ran");
+    }
+    // The causes are named.
+    const titleOf = (history: AiAuthorshipHistory) => aiAuthorshipFinding(history, reconcileAiProvenance([], history)).title;
+    expect(titleOf(cases[2]![1])).toContain("a lower bound: the repository is a shallow clone, only 2 commit(s) delivered");
+    expect(titleOf(cases[4]![1])).toContain("a lower bound: the read stopped at the newest 2 of 3 commits");
+    expect(titleOf(cases[6]![1])).toContain("a lower bound: the message scan stopped at its bound");
+  });
+
   it("the row text agrees with its class in every branch", () => {
     for (const history of [attributed, none, unread]) {
       const row = aiAuthorshipFinding(history, reconcileAiProvenance([], history));
       if (row.coverageClass === "core-not-run") expect(row.evidence).toMatch(/not read/);
-      else expect(row.evidence).toMatch(/read in full|read in part/);
-      expect(row.coverageClass).toMatch(/^(method-limit|core-not-run)$/);
+      else expect(row.evidence).toMatch(/read in full|read in part|not assessed in this run/);
+      expect(row.coverageClass).toMatch(/^(method-limit|core-not-run|optional-scope)$/);
       expect(row.title).not.toMatch(/not applicable/i);
     }
   });

@@ -27,7 +27,7 @@ import { gitProbeRefusal } from "./scan/git-probe.js";
 import { gitRefusalSummary } from "./scan/git-refusal.js";
 import type { UnassessedAlias } from "./scan/scan-scope.js";
 import { vitalsScope, type VitalsReport } from "./hotspot-scan.js";
-import { AI_AUTHORSHIP_ID, type AiAuthorshipHistory } from "./ai-authorship-history.js";
+import { AI_AUTHORSHIP_ID, historyShortfall, type AiAuthorshipHistory } from "./ai-authorship-history.js";
 
 type VitalsAvailabilityStatus = "examined" | "not-assessed" | "failed";
 
@@ -745,9 +745,17 @@ function aiProvenanceSignal(hookFiles: number, history: AiAuthorshipHistory | un
   }
   const hook = hookFiles > 0 ? `the Vitals hook log names ${hookFiles} file(s) in its 30-day window` : "the Vitals hook log names no file in its 30-day window";
   if (history.outcome === "not-read") {
+    // A shallow clone is listed as not assessed in this run, not as a step that failed (operator ruling 2026-12-17).
+    if (history.cause === "shallow" && hookFiles === 0) return { status: "not-assessed", unitsExamined: 0, reason: `git history was not assessed (${history.reason}) and ${hook}, see ${AI_AUTHORSHIP_ID}` };
     return hookFiles > 0
       ? { status: "examined", unitsExamined: hookFiles, reason: `${hook}; git history was not read (${history.reason}), see ${AI_AUTHORSHIP_ID}` }
       : { status: "failed", unitsExamined: 0, reason: `git history was not read (${history.reason}) and ${hook}, see ${AI_AUTHORSHIP_ID}` };
+  }
+  // Found in a history that was not read whole: the wording matches the row's class (not assessed for a shallow delivery, failed for a passed bound).
+  const shortfall = historyShortfall(history);
+  if (shortfall) {
+    const found = history.attributedCommits > 0 ? `${history.attributedCommits} commit(s) carry AI attribution, a lower bound` : "no commit carries AI attribution in what was read, which does not show that no AI tool was used";
+    return { status: shortfall.shallowOnly ? "not-assessed" : "failed", unitsExamined: history.commitsExamined, reason: `git history was read in part (${shortfall.cause}); ${found}; ${hook}; see ${AI_AUTHORSHIP_ID}` };
   }
   const attribution = history.attributedCommits > 0 ? `${history.attributedCommits} commit(s) carry AI attribution` : "no commit carries AI attribution, which does not show that no AI tool was used";
   return { status: "examined", unitsExamined: history.commitsExamined, reason: `unit = commit examined in git history; ${attribution}; ${hook}; see ${AI_AUTHORSHIP_ID}` };

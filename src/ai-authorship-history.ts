@@ -242,6 +242,21 @@ export function readAiAuthorshipHistory(target: string, options: { maxCommits?: 
   };
 }
 
+/**
+ * What a history read short of whole lacks, and why, in words for a row's title (undefined when it was read whole). A shallow
+ * delivery alone is listed as not assessed in this run; a passed read bound (the commit cap, a scan bound) is a step that did
+ * not run to its end.
+ */
+export function historyShortfall(history: Extract<AiAuthorshipHistory, { outcome: "read" }>): { cause: string; shallowOnly: boolean } | undefined {
+  if (history.complete) return undefined;
+  const bounds = [
+    ...(history.commitsExamined < history.commitsTotal ? [`the read stopped at the newest ${history.commitsExamined} of ${history.commitsTotal} commits`] : []),
+    ...(history.messagesCut + history.messagesUnscanned > 0 ? ["the message scan stopped at its bound"] : []),
+  ];
+  const shallowOnly = history.shallow && bounds.length === 0;
+  return { cause: [...(history.shallow ? [`the repository is a shallow clone, only ${history.commitsTotal} commit(s) delivered`] : []), ...bounds].join("; "), shallowOnly };
+}
+
 /** The part of the history's scope a row states. */
 function scopeText(history: Extract<AiAuthorshipHistory, { outcome: "read" }>): string {
   const of = history.limitedToTarget ? "the commits that touch this target folder" : "every commit reachable from the delivered HEAD";
@@ -299,12 +314,15 @@ export function aiAuthorshipFinding(history: AiAuthorshipHistory, provenance: Ai
   };
   const reconciliation = `Reconciled with the Vitals hook log: ${provenance.vitalsFiles} file(s) from the hook log, ${provenance.historyFiles} from git history, ${provenance.both} in both, ${provenance.files.length} distinct. A file either source names counts once, and neither source overrides the other.`;
   if (history.outcome === "not-read") {
+    // A shallow clone is a delivery shape: the history that was delivered is short, and the row lists the item as not assessed
+    // in this run (operator ruling 2026-12-17). A history that fails to read, passes a bound or is absent did not run.
+    const shallow = history.cause === "shallow";
     return {
       ...base,
-      coverageClass: "core-not-run",
-      title: "M3 AI authorship was not read from git history",
+      coverageClass: shallow ? "optional-scope" : "core-not-run",
+      title: shallow ? "M3 AI authorship not assessed: the repository is a shallow clone" : "M3 AI authorship was not read from git history",
       confidence: "N/A",
-      evidence: `AI authorship from git history: not read; ${history.commitsExamined} commit(s) examined. Why: ${history.reason}.\n${reconciliation}`,
+      evidence: `AI authorship from git history: ${shallow ? "not assessed in this run" : "not read"}; ${history.commitsExamined} commit(s) examined. Why: ${history.reason}.\n${reconciliation}`,
       impact: "Whether the delivered history carries AI attribution is not known from this run, so the AI-authored share of the code is unassessed; this is not a finding that no AI tool was used.",
       fix: ["no-git", "no-commits", "shallow"].includes(history.cause)
         ? "Deliver the full git history (a clone with its .git directory, not a shallow clone or an archive export) and re-run M3."
@@ -323,6 +341,8 @@ export function aiAuthorshipFinding(history: AiAuthorshipHistory, provenance: Ai
       fix: "No action — this row is a method note, not a defect.",
     };
   }
+  const shortfall = historyShortfall(history);
+  const shallowOnly = shortfall?.shallowOnly === true;
   const window = `${history.attributedWindowCommits} of ${history.windowCommits} commit(s) in the last ${AI_WINDOW_DAYS} days`;
   const files = history.files === undefined
     ? `the files of those window commits were not listed (${history.filesNote})`
@@ -330,10 +350,11 @@ export function aiAuthorshipFinding(history: AiAuthorshipHistory, provenance: Ai
   return {
     ...base,
     // An attributed result over a history that was not delivered whole is a lower bound over part of it.
-    coverageClass: history.complete ? "method-limit" : "core-not-run",
-    title: `M3 AI authorship: ${history.attributedCommits} of ${history.commitsExamined} examined commit(s) carry AI attribution`,
+    // A shallow history that was otherwise read whole is listed as not assessed in this run; one that also passed a bound did not run.
+    coverageClass: history.complete ? "method-limit" : shallowOnly ? "optional-scope" : "core-not-run",
+    title: `M3 AI authorship: ${history.attributedCommits} of ${history.commitsExamined} examined commit(s) carry AI attribution${shortfall ? ` (a lower bound: ${shortfall.cause})` : ""}`,
     confidence: "Confirmed",
-    evidence: `AI authorship from git history: ${history.complete ? "read in full" : "read in part"}; ${counted} ${history.attributedCommits} commit(s) carry AI attribution (${toolList(history.byTool)}; a commit naming two tools counts under each); ${files}. ${METHOD_LIMIT}${history.automationCommits > 0 ? `\nAutomation that is no AI coding tool wrote or co-wrote ${history.automationCommits} commit(s); they are not counted.` : ""}\n${reconciliation}`,
+    evidence: `AI authorship from git history: ${history.complete ? "read in full" : shallowOnly ? "read in part (a shallow clone: what was found is a lower bound over the commits delivered)" : "read in part"}; ${counted} ${history.attributedCommits} commit(s) carry AI attribution (${toolList(history.byTool)}; a commit naming two tools counts under each); ${files}. ${METHOD_LIMIT}${history.automationCommits > 0 ? `\nAutomation that is no AI coding tool wrote or co-wrote ${history.automationCommits} commit(s); they are not counted.` : ""}\n${reconciliation}`,
     impact: "AI-authored code under heavy iteration is the highest-likelihood home for looks-right-isn't bugs; the AI-authored high-churn rows of this module are drawn from these files.",
     fix: history.complete ? "Human-review the files named by the AI-authored high-churn rows; add tests before the next AI-assisted change." : history.shallow ? "Deliver the full git history and re-run M3 so the whole history is read." : "Re-run M3 on a history within the audit's read bounds so the whole history is read.",
   };

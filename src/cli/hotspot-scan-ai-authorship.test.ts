@@ -162,9 +162,11 @@ describe("hotspot-scan reads AI authorship from the delivered git history (GitLa
     execFileSync("git", ["clone", "-q", "--depth", "1", `file://${source}`, join(parent, "clone")], { stdio: "ignore", env: { PATH: process.env.PATH, HOME: parent, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } });
     const { artifact } = runCli(join(parent, "clone"), []);
     const row = byId(artifact, "M3-AIAUTHOR-00")!;
-    expect(row.coverageClass).toBe("core-not-run");
+    expect(row.coverageClass).toBe("optional-scope");
     expect(row.evidence).toContain("shallow clone: only 1 commit(s) were delivered");
-    expect(m3Of(artifact.findings).status).toBe("partial");
+    expect(artifact.availability.aiProvenance.status).toBe("not-assessed");
+    // M3 stays assessed, as on main, with the item listed as not assessed in this run.
+    expect(m3Of(artifact.findings).status).toBe("ran");
   });
 
   it("a pre-captured --report reads the target's history exactly as a live run does (166-R1-3), and M3 keeps the status it had", () => {

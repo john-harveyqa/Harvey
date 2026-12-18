@@ -799,6 +799,12 @@ describe("vitalsAvailability measured populations", () => {
       expect(signal(2, unread).reason).toContain("git history was not read");
     });
 
+    it("a shallow clone is not assessed, not failed, and does not make the availability row core", () => {
+      const shallow: AiAuthorshipHistory = { outcome: "not-read", cause: "shallow", reason: "the repository is a shallow clone", commitsExamined: 1 };
+      expect(signal(0, shallow)).toMatchObject({ status: "not-assessed", unitsExamined: 0 });
+      expect(vitalsAvailabilityFinding(vitalsAvailability(report, undefined, false, populations(0), shallow)).coverageClass).toBe("optional-scope");
+    });
+
     it("without a history read (a pre-captured report) the hook log alone speaks, as before", () => {
       expect(signal(0, undefined)).toEqual({ status: "not-assessed", unitsExamined: 0, reason: "no Vitals AI provenance files were present inside the 30-day window" });
       expect(signal(2, undefined)).toEqual({ status: "examined", unitsExamined: 2 });
