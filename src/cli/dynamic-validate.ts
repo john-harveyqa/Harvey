@@ -4,6 +4,8 @@
 //   pnpm dynamic-validate <target-dir | repo-url> [--pin <commit>] [--out <artifacts-dir>] [--execute]
 //                         [--upstream-findings <ActiveExploitInputV1.json>]  (#1158 — seeds active-exploit)
 //                         [--webhook-contracts <{webhookContracts:[...]}.json>]  (#1177 — seeds webhook replay)
+//                         [--service-credential-contract <{version:1, serviceCredentialContracts:[...]}.json>]  (GitLab #3014 — the
+//                          reviewed service-credential paths the stand-up seeds and probes; absent ⇒ none is seeded or probed)
 //                         [--retain-probe-outputs <dir>]  (GitLab #1582 — keep each probe's seeds/results, redacted)
 //                         [--request-timeout-ms <n>]  (GitLab #2164 — bound each request every probe sends; default 30000)
 //                         [--checkout-root <dir>]  (GitLab #2449 — the client checkout holding the target; the install copy's limit)
@@ -20,7 +22,7 @@
 // The decision logic and emission are the tested pure functions in src/dynamic-validate.ts; this
 // wrapper is the untested I/O per the repo convention.
 import "./sync-stdio.js";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { cloneAtPin } from "../scan/corpus-clone.js";
@@ -36,6 +38,7 @@ import { checkoutRootProblem } from "../client-install.js";
 import { createLiveStandUp } from "../pentest/live-standup.js";
 import { loadUpstreamFindings, upstreamProvenanceReceipt } from "../pentest/active-exploit-input.js";
 import { readWebhookContracts, type WebhookContract } from "../pentest/webhook-replay.js";
+import { readServiceCredentialContract, type ServiceCredentialContract } from "../pentest/service-credential.js";
 import { detectOrm } from "../scan/framework-detect.js";
 import { assessPrismaStandUp, readPrismaLayout, runPrismaDynamicValidation, selectPrismaMigrateCommand } from "../prisma-dynamic.js";
 import { assertKnownFlags, positionalArgs } from "./args.js";
@@ -44,7 +47,7 @@ import { createPrismaLiveStandUp } from "../pentest/prisma-standup.js";
 const args = process.argv.slice(2);
 // Refuse a typo'd, `=`-joined or repeated flag before any clone or stand-up: this CLI used to ignore
 // them, so `--webhook-contracts=<file>` ran with no contracts and exit 0 (GitLab #1644).
-const FLAGS = ["--pin", "--out", "--execute", "--upstream-findings", "--webhook-contracts", "--retain-probe-outputs", "--request-timeout-ms", "--checkout-root"];
+const FLAGS = ["--pin", "--out", "--execute", "--upstream-findings", "--webhook-contracts", "--service-credential-contract", "--retain-probe-outputs", "--request-timeout-ms", "--checkout-root"];
 assertKnownFlags(FLAGS, args, { positionals: 1 });
 const targetArg = positionalArgs(FLAGS, args)[0];
 const flag = (name: string): string | undefined => {
@@ -93,6 +96,18 @@ if (webhookContractsPath) {
     webhookContracts = readWebhookContracts(webhookContractsPath);
   } catch (error) {
     refuseFlag(`--webhook-contracts ${webhookContractsPath}`, error instanceof Error ? error.message : String(error));
+  }
+}
+
+// GitLab #3014 — the reviewed service-credential contract: the only source of the credential paths the stand-up seeds and probes. Refused
+// whole when it does not read, parse or validate; absent ⇒ no service credential is written or probed.
+const serviceCredentialContractPath = fileFlag("--service-credential-contract");
+let serviceCredentialContract: ServiceCredentialContract | undefined;
+if (serviceCredentialContractPath) {
+  try {
+    serviceCredentialContract = readServiceCredentialContract(serviceCredentialContractPath, readFileSync(serviceCredentialContractPath, "utf8"));
+  } catch (error) {
+    refuseFlag(`--service-credential-contract ${serviceCredentialContractPath}`, error instanceof Error ? error.message : String(error));
   }
 }
 
@@ -157,7 +172,7 @@ if (detectOrm(targetDir) === "prisma") {
   // (the scope ledger carries a client-legible "[not probed]" row for each on this path, GitLab #1675:
   // prismaPathRows in src/pentest/scope-ledger.ts). A supplied file is therefore not
   // consumed there: refuse it by name rather than accept it and drop it on the floor.
-  for (const [name, path] of [["--upstream-findings", upstreamFindingsPath], ["--webhook-contracts", webhookContractsPath]] as const) {
+  for (const [name, path] of [["--upstream-findings", upstreamFindingsPath], ["--webhook-contracts", webhookContractsPath], ["--service-credential-contract", serviceCredentialContractPath]] as const) {
     if (path) refuseFlag(`${name} ${path}`, "not supported on the Prisma path (the Prisma stand-up does not consume it, so it would be silently ignored); remove the flag or audit a Supabase target");
   }
   const prismaLayout = readPrismaLayout(targetDir);
@@ -245,6 +260,7 @@ if (!out) {
 
 if (upstreamFindings) console.log(`  ${upstreamFindings.receipt}`);
 if (webhookContracts) console.log(`  webhook contracts supplied: ${webhookContracts.length}`);
+if (serviceCredentialContract) console.log(`  service-credential contract supplied: ${serviceCredentialContract.paths.length} path(s), ${serviceCredentialContract.name} sha256 ${serviceCredentialContract.sha256}`);
 
 // #610 — a monorepo ships >1 Supabase project (apps/*/supabase/migrations). Stand up + probe EACH in
 // turn, each on its own isolated stack (project-id/ports), and roll the per-DB outcomes into one M2
@@ -276,6 +292,7 @@ const result = runMultiProjectDynamicValidation({
       safeScope: { allowDestructive: true, allowNonLocal: false },
       upstreamFindings,
       webhookContracts,
+      serviceCredentialContract,
       retainProbeOutputs,
       requestTimeoutMs,
     });

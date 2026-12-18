@@ -569,7 +569,8 @@ M9 report `ran`; M1, M6, M7 and M10 report `partial`, each naming what lifts it;
 
 ## Live stand-up
 
-`tools/harvey-tsx src/cli/dynamic-validate.ts targets/sample-app --execute` installs with `--ignore-scripts`, applies the
+`tools/harvey-tsx src/cli/dynamic-validate.ts targets/sample-app --execute --out <dir> --service-credential-contract
+targets/sample-app/harvey-service-credential-contract.json` installs with `--ignore-scripts`, applies the
 migrations to a Harvey-owned local Supabase stack, builds the app (in the client-code sandbox where Harvey has one, in the app's own directory where it has not) and probes it. It needs Docker
 (`colima start default`, stopped afterwards). Measured on this head: verdict GO (full) with the business-logic, race and
 active-exploit suites run. The stand-up reports findings, not a table of routes and callers, so "every listed route answers a
@@ -579,15 +580,18 @@ host, and every route that fetches does so inside a try block); a measured per-r
 ### Service-credential session (M2, GitLab #3014)
 
 `pages/api/integrations/projects/[id].ts` is the app's integration API: a tenant's integration sends the `api_key` of one of
-its `member_records` rows in the `x-api-key` header. The stand-up finds that lookup in the route's code, writes one fresh key per
-tenant into `member_records.api_key` on its local stack and presents them. Expected on a live run:
+its `member_records` rows in the `x-api-key` header. `harvey-service-credential-contract.json` (a calibration input) is the
+reviewed contract that names this path: the header, `member_records.api_key` with its tenant column, the route with its methods,
+and the role-gated routes `/api/admin/revenue` and `/api/promote`. Given the contract, the stand-up checks the route's code reads
+that header into that column, writes one fresh key per tenant into `member_records.api_key` on its local stack and presents them.
+Without the contract nothing is seeded or presented. Expected on a live run with the contract:
 
 | Check | Expected | Why |
 |---|---|---|
 | GET with tenant A's key on tenant B's project | `M2-SVCCRED-XTENANT-READ:/api/integrations/projects/:id` (`M2 — Non-role identity / service-credential cross-tenant access`) | Planted: the key is resolved to its tenant, then the project is read by its id alone (line 20). |
 | PATCH with tenant A's key on tenant B's project | not vulnerable | The clean control: the update is scoped to the key's tenant (line 28). |
 | tenant A's key after the stand-up rotated it | not vulnerable | The key is looked up on every request, so a replaced value is refused with 401. |
-| tenant B's key on the role-gated routes | not vulnerable where the route answers 401 or 403 with no credential (tenant B's key first reads tenant B's own project); a route that answers with no credential at all is listed and not counted, and its open access is the missing-auth sweep's to report | No role-gated route reads the key. |
+| tenant B's key on the contract's role-gated routes | not vulnerable: both answer 401 or 403 with no credential and to tenant B's key, which first reads tenant B's own project | No role-gated route reads the key. |
 
 The `M2-SVCCRED-SCOPE` row carries each check's verdict, and the ledger's `identity: service account / API token` row reads
 probed. The generated tables above come from the source-tier run they name, which predates this file, so any row a source-tier

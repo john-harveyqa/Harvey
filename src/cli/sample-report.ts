@@ -1,7 +1,8 @@
 // The public sample report's generator (GitLab #410, #2984). See src/sample-report.ts for the design.
 //
 //   0. node tools/sample-app-history.mjs <audited-dir> --end <YYYY-MM-DD>     a copy of targets/sample-app with its generated history
-//   1. the full-tier run of that copy: record each tier's pass (src/cli/record-pass.ts, dynamic-validate, lighthouse-scan,
+//   1. the full-tier run of that copy: record each tier's pass (src/cli/record-pass.ts, dynamic-validate with
+//      --service-credential-contract <audited-dir>/harvey-service-credential-contract.json (GitLab #3014), lighthouse-scan,
 //      mutation-scan, advisor-input), then
 //        tools/harvey-tsx src/cli/run-audit.ts <audited-dir> --connected --dynamic --llm --artifacts-dir <artifacts> --findings-out <engagement.json>
 //   2. tools/harvey-tsx src/cli/sample-report.ts capture <engagement.json> <audited-dir>
