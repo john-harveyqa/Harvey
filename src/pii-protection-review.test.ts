@@ -133,7 +133,7 @@ describe("protectionCoverageClass (GitLab #3099)", () => {
     ["schemas the allowlist left out", "optional-scope", ALL_EXAMINED, "optional-scope"],
     ["a scope that was not complete", "core-not-run", ALL_EXAMINED, "core-not-run"],
     ["a failed check beside scope left out", "optional-scope", withState("storage", "not-run"), "core-not-run"],
-  ] as const)("%s reads %s → %s", (_name, scopeClass, checks, expected) => {
+  ] as const)("%s, with a scope class of %s", (_name, scopeClass, checks, expected) => {
     expect(protectionCoverageClass(scopeClass, checks)).toBe(expected);
     const row = piiProtectionScope({ assessed: true, detail: "d.", columnsChecked: 3, unprotected: 0, coverage: { coverageClass: scopeClass, leftOutSchemas: scopeClass === "optional-scope" ? 2 : 0 }, checks });
     expect(row.coverageClass).toBe(expected);

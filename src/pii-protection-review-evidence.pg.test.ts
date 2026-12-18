@@ -152,7 +152,8 @@ describe("M10 protection checks on a real engine (GitLab #3099)", () => {
 
   it("runs every read in a transaction PostgreSQL holds read-only", async () => {
     const run = readOnlyTransaction(transactionOf(db));
-    await expect(run((query) => query("create table app.written (x int)"))).rejects.toThrow(/read-only transaction/);
+    // PostgreSQL's own refusal, not the confirmation check's: the transaction was confirmed read-only and the write reached the server.
+    await expect(run((query) => query("create table app.written (x int)"))).rejects.toThrow(/cannot execute CREATE TABLE in a read-only transaction/);
     expect((await db.query("select pg_catalog.to_regclass('app.written') is null as absent")).rows[0]).toEqual({ absent: true });
   });
 
