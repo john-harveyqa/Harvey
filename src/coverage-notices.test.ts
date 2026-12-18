@@ -402,6 +402,8 @@ const DECLARED_CAPTURE_FAMILIES: readonly string[] = [
   "M9-<n> | M9 — Data-fetching waterfall — scope",
   "M9-<n> | M9 — Uncapped retry/fan-out — scope",
   "SB-AUTHZ-<n> | Coverage — effective database authorization",
+  // GitLab #3102: declared optional-scope for a target with infrastructure other than Compose; the calibration target now holds Compose only.
+  "INFRA-SCOPE-<n> | Coverage — infrastructure/IaC out of scope",
 ];
 
 const UNDECLARED_ROWS: Record<string, number> = {
