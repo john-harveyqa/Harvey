@@ -5952,32 +5952,9 @@ function libraryCallStatesCap(call: ts.CallExpression | ts.NewExpression, concur
 
 // --- The reading --------------------------------------------------------------
 
-interface ReportedLoop {
-  kind: "loop";
-  path: string;
-  sf: ts.SourceFile;
-  node: ts.ForStatement | ts.WhileStatement | ts.DoStatement;
-  unresolvedBodyBound: boolean;
-}
-interface ReportedRecursion {
-  kind: "recursion";
-  path: string;
-  sf: ts.SourceFile;
-  call: ts.CallExpression;
-  name: string;
-  failurePath: "catch" | "promise-catch" | "failure-test";
-}
-interface ReportedFanOut {
-  kind: "fan-out";
-  path: string;
-  sf: ts.SourceFile;
-  fanOut: FanOut;
-}
-type ReportedSite = ReportedLoop | ReportedRecursion | ReportedFanOut;
-
 interface RetryFanOutReading {
   handlers: number;
-  reported: ReportedSite[];
+  findings: Finding[];
   loops: { headerCapped: number; bodyCapped: number; reported: number; reportedUnresolvedBody: number };
   recursion: { selfCalls: number; notRetry: number; capped: number; unresolvedBound: number; reported: number };
   libraries: { retryReadable: number; retryUnread: number; limiterReadable: number; limiterUnread: number; valueUses: number };
@@ -6036,51 +6013,67 @@ function initializerStatesLimit(init: ts.Expression, consts: ReadonlySet<string>
   return found;
 }
 
+interface RecursionHit {
+  call: ts.CallExpression;
+  verdict: "not-retry" | RecursionReading;
+  failurePath: "catch" | "promise-catch" | "failure-test";
+}
+
+// Every self-call of the given functions, read for whether it is a retry and whether anything bounds it. It holds AST nodes only, so the
+// path and the source file stay with the loop that reads the target.
+function recursionHitsIn(fns: NamedFunction[], consts: ReadonlySet<string>): RecursionHit[] {
+  const hits: RecursionHit[] = [];
+  for (const site of fns) {
+    for (const call of selfCallsOf(site)) {
+      const failurePath = failurePathOf(call, site.fn);
+      const retry = failurePath !== undefined && hasOutboundCall(site.fn);
+      hits.push({ call, verdict: retry ? readRecursion(site, call, consts).reading : "not-retry", failurePath: failurePath ?? "catch" });
+    }
+  }
+  return hits;
+}
+
 // One pass over the route/edge handlers (and the helpers they import by name) that counts every retry and fan-out site it reads and
 // keeps the ones it reports. The findings and the scope row are both written from this, so the row's counts are the findings' population.
-function readRetryFanOut(sources: Map<string, ts.SourceFile>, resolveHelper: (from: string, specifier: string) => string | undefined): RetryFanOutReading {
+function readRetryFanOut(sources: Map<string, ts.SourceFile>, resolveHelper: (from: string, specifier: string) => string | undefined, nextId: NextId): RetryFanOutReading {
   const reading: RetryFanOutReading = {
     handlers: 0,
-    reported: [],
+    findings: [],
     loops: { headerCapped: 0, bodyCapped: 0, reported: 0, reportedUnresolvedBody: 0 },
     recursion: { selfCalls: 0, notRetry: 0, capped: 0, unresolvedBound: 0, reported: 0 },
     libraries: { retryReadable: 0, retryUnread: 0, limiterReadable: 0, limiterUnread: 0, valueUses: 0 },
     fanOut: { capped: 0, unresolvedBound: 0, originUnread: 0, serverSized: 0, reported: 0 },
   };
-  const recursionSeen = new Set<string>();
-  const readRecursionIn = (path: string, sf: ts.SourceFile, fns: NamedFunction[], consts: ReadonlySet<string>) => {
-    for (const site of fns) {
-      for (const call of selfCallsOf(site)) {
-        const key = `${path}:${call.pos}`;
-        if (recursionSeen.has(key)) continue;
-        recursionSeen.add(key);
-        reading.recursion.selfCalls += 1;
-        const failurePath = failurePathOf(call, site.fn);
-        if (failurePath === undefined || !hasOutboundCall(site.fn)) {
-          reading.recursion.notRetry += 1;
-          continue;
-        }
-        const { reading: verdict } = readRecursion(site, call, consts);
-        if (verdict === "capped") reading.recursion.capped += 1;
-        else if (verdict === "unresolved-bound") reading.recursion.unresolvedBound += 1;
-        else {
-          reading.recursion.reported += 1;
-          reading.reported.push({ kind: "recursion", path, sf, call, name: site.name, failurePath });
-        }
-      }
-    }
-  };
-
+  // The names a handler imports from each other file of the target, so a helper is read once however many handlers reach it. The key is
+  // the resolved specifier; the file is then found by its own path in `sources`, so the specifier's text never reaches a location.
+  const helperNames = new Map<string, Set<string>>();
   for (const [path, sf] of sources) {
     if (!isRouteOrEdgeHandler(path, sf)) continue;
-    reading.handlers += 1;
+    for (const s of sf.statements) {
+      if (!ts.isImportDeclaration(s) || !ts.isStringLiteral(s.moduleSpecifier) || !s.importClause?.namedBindings || !ts.isNamedImports(s.importClause.namedBindings)) continue;
+      const target = resolveHelper(path, s.moduleSpecifier.text);
+      if (target === undefined) continue;
+      const names = helperNames.get(target) ?? new Set<string>();
+      for (const el of s.importClause.namedBindings.elements) names.add((el.propertyName ?? el.name).text);
+      helperNames.set(target, names);
+    }
+  }
+
+  for (const [path, sf] of sources) {
+    const handler = isRouteOrEdgeHandler(path, sf);
+    const imported = helperNames.get(path);
+    if (!handler && imported === undefined) continue;
+    if (handler) reading.handlers += 1;
     const consts = numericConstNames(sf);
-    const bindings = libraryBindings(sf);
+    const bindings = handler ? libraryBindings(sf) : new Map<string, string>();
     const libraryRoots = new Set<ts.Node>();
     const objects = objectConstants(sf);
+    // Recursion: every function of a handler file, and the functions of another file a handler imports by name.
+    const fns = namedFunctionsOf(sf).filter((f) => handler || imported?.has(f.name));
+    const recursion = new Map<ts.Node, RecursionHit>(recursionHitsIn(fns, consts).map((hit) => [hit.call, hit]));
 
     const visit = (node: ts.Node) => {
-      if (ts.isForStatement(node) || ts.isWhileStatement(node) || ts.isDoStatement(node)) {
+      if (handler && (ts.isForStatement(node) || ts.isWhileStatement(node) || ts.isDoStatement(node))) {
         if (hasOutboundCall(node.statement) && hasCatch(node.statement)) {
           const read = readRetryLoop(node, consts);
           if (read.reading === "header-capped") reading.loops.headerCapped += 1;
@@ -6088,11 +6081,26 @@ function readRetryFanOut(sources: Map<string, ts.SourceFile>, resolveHelper: (fr
           else {
             reading.loops.reported += 1;
             if (read.unresolvedBodyBound) reading.loops.reportedUnresolvedBody += 1;
-            reading.reported.push({ kind: "loop", path, sf, node, unresolvedBodyBound: read.unresolvedBodyBound });
+            reading.findings.push(
+              makeFinding(nextId, {
+                title: `Retry loop with no attempt cap in a route/edge handler`,
+                severity: "Medium",
+                confidence: "Likely",
+                category: "Performance",
+                taxonomy: "M9 — Uncapped retry/fan-out",
+                location: loc(path, sf, node),
+                evidence: `\`${redactedSourceText(node, sf, 70)}\` re-issues an outbound call after catching a failure, and its attempt count resolves to no literal or constant bound in this file — the loop header is \`${loopHeader(node, sf)}\`, and no counter the loop updates is compared with a literal or constant and followed by a \`break\`, \`return\` or \`throw\` in its body.${read.unresolvedBodyBound ? " The body does compare a counter with a value this pass cannot resolve to a literal, so a cap held there is not read." : ""} Scope of this check: a flag the catch sets, a clock deadline or an abort signal could still end this loop and this rule would not see it (GitLab #1440, #3097).`,
+                impact: "A dependency that is down or rate-limiting turns every request into an unbounded retry storm: the handler holds its slot until the platform timeout, amplifies load onto the failing dependency, and multiplies the bill exactly when the system is least healthy.",
+                fix: "Cap the attempts with a literal/const maximum and back off between them (or delegate to a retry helper configured with a maxAttempts).",
+                value: 4,
+                ease: 4,
+                safety: 4,
+              }),
+            );
           }
         }
       }
-      const fanOut = asFanOut(node);
+      const fanOut = handler ? asFanOut(node) : undefined;
       if (fanOut) {
         const bound = collectionBound(fanOut, sf, consts);
         const handler = enclosingHandler(node);
@@ -6101,7 +6109,22 @@ function readRetryFanOut(sources: Map<string, ts.SourceFile>, resolveHelper: (fr
         else if (bound === "unresolved-bound") reading.fanOut.unresolvedBound += 1;
         else if (fanOut.collection !== undefined && requestDerived.has(fanOut.collection)) {
           reading.fanOut.reported += 1;
-          reading.reported.push({ kind: "fan-out", path, sf, fanOut });
+          reading.findings.push(
+            makeFinding(nextId, {
+              title: `Request-sized fan-out of outbound calls in a route/edge handler`,
+              severity: "Medium",
+              confidence: "Likely",
+              category: "Performance",
+              taxonomy: "M9 — Uncapped retry/fan-out",
+              location: loc(path, sf, fanOut.node),
+              evidence: `\`${redactedSourceText(fanOut.node, sf, 80)}\` issues one outbound call per element of \`${fanOut.collection}\`, which comes from the incoming request, with no \`.slice(…)\`/\`.splice(…)\` bound on the mapped expression. Scope of this check: it reads the mapped expression only, so a length check or early return elsewhere in the handler would also bound the fan-out and this rule cannot see one.`,
+              impact: "The caller chooses how many outbound calls one request makes: a large array multiplies compute, connections and third-party spend per request, and is a ready-made amplification vector against both this service and whatever it calls.",
+              fix: "Validate the collection's length against a maximum before the map (rejecting oversized input), and/or bound concurrency with a limiter and chunk the work.",
+              value: 4,
+              ease: 4,
+              safety: 4,
+            }),
+          );
         } else if (bound === "origin-unread") reading.fanOut.originUnread += 1;
         else reading.fanOut.serverSized += 1;
       }
@@ -6122,85 +6145,38 @@ function readRetryFanOut(sources: Map<string, ts.SourceFile>, resolveHelper: (fr
         const isDeclaration = ts.isImportClause(p) || ts.isImportSpecifier(p) || ts.isNamespaceImport(p) || (ts.isVariableDeclaration(p) && p.name === node) || (ts.isBindingElement(p) && p.name === node);
         if (!isDeclaration) reading.libraries.valueUses += 1;
       }
+      const hit = recursion.get(node);
+      if (hit !== undefined) {
+        reading.recursion.selfCalls += 1;
+        if (hit.verdict === "not-retry") reading.recursion.notRetry += 1;
+        else if (hit.verdict === "capped") reading.recursion.capped += 1;
+        else if (hit.verdict === "unresolved-bound") reading.recursion.unresolvedBound += 1;
+        else {
+          reading.recursion.reported += 1;
+          const where = hit.failurePath === "catch" ? "a `catch` block" : hit.failurePath === "promise-catch" ? "a `.catch(…)` callback" : "the branch of a failure test (`!res.ok`, a 4xx/5xx status or an error)";
+          reading.findings.push(
+            makeFinding(nextId, {
+              title: `Retry by recursion with no attempt cap, reached from a route/edge handler`,
+              severity: "Medium",
+              confidence: "Likely",
+              category: "Performance",
+              taxonomy: "M9 — Uncapped retry/fan-out",
+              location: loc(path, sf, hit.call),
+              evidence: `\`${redactedSourceText(hit.call, sf, 70)}\` calls its own function again from ${where}, in a function that makes an outbound call, and no counter or depth value of that function is compared with a literal or constant before the function returns or throws. Scope of this check: it reads one function calling itself, in a handler file or in a helper that a handler imports by name from a file of this target. A cap held in a flag, a clock deadline or a module-level value could still end it and this rule would not see it (GitLab #3097).`,
+              impact: "A dependency that is down or rate-limiting makes every request call itself again until the platform timeout or the stack gives out: the same retry storm as an uncapped loop, one stack frame per attempt, and it multiplies the load on the failing dependency exactly when the system is least healthy.",
+              fix: "Pass an attempt count down the recursion and stop at a literal/const maximum (or replace the recursion with a bounded loop or a retry helper configured with a maxAttempts), with a back-off between attempts.",
+              value: 4,
+              ease: 4,
+              safety: 4,
+            }),
+          );
+        }
+      }
       ts.forEachChild(node, visit);
     };
     visit(sf);
-
-    // Recursion: the functions of this handler file, and those it imports by name from a file of this target.
-    const fns = namedFunctionsOf(sf);
-    readRecursionIn(path, sf, fns, consts);
-    for (const s of sf.statements) {
-      if (!ts.isImportDeclaration(s) || !ts.isStringLiteral(s.moduleSpecifier) || !s.importClause?.namedBindings || !ts.isNamedImports(s.importClause.namedBindings)) continue;
-      const target = resolveHelper(path, s.moduleSpecifier.text);
-      const targetSf = target === undefined ? undefined : sources.get(target);
-      if (target === undefined || targetSf === undefined || isRouteOrEdgeHandler(target, targetSf)) continue;
-      const wanted = new Set(s.importClause.namedBindings.elements.map((el) => (el.propertyName ?? el.name).text));
-      readRecursionIn(target, targetSf, namedFunctionsOf(targetSf).filter((f) => wanted.has(f.name)), numericConstNames(targetSf));
-    }
   }
   return reading;
-}
-
-function detectUncappedRetryFanOut(reading: RetryFanOutReading, nextId: NextId): Finding[] {
-  const findings: Finding[] = [];
-  for (const site of reading.reported) {
-    const { path, sf } = site;
-    if (site.kind === "loop") {
-      findings.push(
-        makeFinding(nextId, {
-          title: `Retry loop with no attempt cap in a route/edge handler`,
-          severity: "Medium",
-          confidence: "Likely",
-          category: "Performance",
-          taxonomy: "M9 — Uncapped retry/fan-out",
-          location: loc(path, sf, site.node),
-          evidence: `\`${redactedSourceText(site.node, sf, 70)}\` re-issues an outbound call after catching a failure, and its attempt count resolves to no literal or constant bound in this file — the loop header is \`${loopHeader(site.node, sf)}\`, and no counter the loop updates is compared with a literal or constant and followed by a \`break\`, \`return\` or \`throw\` in its body.${site.unresolvedBodyBound ? " The body does compare a counter with a value this pass cannot resolve to a literal, so a cap held there is not read." : ""} Scope of this check: a flag the catch sets, a clock deadline or an abort signal could still end this loop and this rule would not see it (GitLab #1440, #3097).`,
-          impact: "A dependency that is down or rate-limiting turns every request into an unbounded retry storm: the handler holds its slot until the platform timeout, amplifies load onto the failing dependency, and multiplies the bill exactly when the system is least healthy.",
-          fix: "Cap the attempts with a literal/const maximum and back off between them (or delegate to a retry helper configured with a maxAttempts).",
-          value: 4,
-          ease: 4,
-          safety: 4,
-        }),
-      );
-    } else if (site.kind === "recursion") {
-      const where = site.failurePath === "catch" ? "a `catch` block" : site.failurePath === "promise-catch" ? "a `.catch(…)` callback" : "the branch of a failure test (`!res.ok`, a 4xx/5xx status or an error)";
-      findings.push(
-        makeFinding(nextId, {
-          title: `Retry by recursion with no attempt cap, reached from a route/edge handler`,
-          severity: "Medium",
-          confidence: "Likely",
-          category: "Performance",
-          taxonomy: "M9 — Uncapped retry/fan-out",
-          location: loc(path, sf, site.call),
-          evidence: `\`${redactedSourceText(site.call, sf, 70)}\` calls \`${site.name}\` again from ${where}, in a function that makes an outbound call, and no counter or depth value of \`${site.name}\` is compared with a literal or constant before the function returns or throws. Scope of this check: it reads one function calling itself, in a handler file or in a helper that a handler imports by name from a file of this target. A cap held in a flag, a clock deadline or a module-level value could still end it and this rule would not see it (GitLab #3097).`,
-          impact: "A dependency that is down or rate-limiting makes every request call itself again until the platform timeout or the stack gives out: the same retry storm as an uncapped loop, one stack frame per attempt, and it multiplies the load on the failing dependency exactly when the system is least healthy.",
-          fix: "Pass an attempt count down the recursion and stop at a literal/const maximum (or replace the recursion with a bounded loop or a retry helper configured with a maxAttempts), with a back-off between attempts.",
-          value: 4,
-          ease: 4,
-          safety: 4,
-        }),
-      );
-    } else {
-      const { fanOut } = site;
-      findings.push(
-        makeFinding(nextId, {
-          title: `Request-sized fan-out of outbound calls in a route/edge handler`,
-          severity: "Medium",
-          confidence: "Likely",
-          category: "Performance",
-          taxonomy: "M9 — Uncapped retry/fan-out",
-          location: loc(path, sf, fanOut.node),
-          evidence: `\`${redactedSourceText(fanOut.node, sf, 80)}\` issues one outbound call per element of \`${fanOut.collection}\`, which comes from the incoming request, with no \`.slice(…)\`/\`.splice(…)\` bound on the mapped expression. Scope of this check: it reads the mapped expression only, so a length check or early return elsewhere in the handler would also bound the fan-out and this rule cannot see one.`,
-          impact: "The caller chooses how many outbound calls one request makes: a large array multiplies compute, connections and third-party spend per request, and is a ready-made amplification vector against both this service and whatever it calls.",
-          fix: "Validate the collection's length against a maximum before the map (rejecting oversized input), and/or bound concurrency with a limiter and chunk the work.",
-          value: 4,
-          ease: 4,
-          safety: 4,
-        }),
-      );
-    }
-  }
-  return findings;
 }
 
 const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
@@ -6280,8 +6256,8 @@ function uncappedRetryScopeNote(reading: RetryFanOutReading, nextId: NextId): Fi
 function retryFanOutFindings(sources: Map<string, ts.SourceFile>, files: SourceInput[], nextId: NextId): Finding[] {
   const allPaths = new Set(sources.keys());
   const aliases = collectPathAliases(files);
-  const reading = readRetryFanOut(sources, (from, specifier) => resolveImport(from, specifier, allPaths, aliases));
-  return [...detectUncappedRetryFanOut(reading, nextId), ...uncappedRetryScopeNote(reading, nextId)];
+  const reading = readRetryFanOut(sources, (from, specifier) => resolveImport(from, specifier, allPaths, aliases), nextId);
+  return [...reading.findings, ...uncappedRetryScopeNote(reading, nextId)];
 }
 
 // --- Route segment config & missing Suspense [MED] (#846) -------------------

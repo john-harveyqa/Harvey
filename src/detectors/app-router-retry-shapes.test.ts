@@ -81,7 +81,7 @@ describe("retry by recursion (GitLab #3097)", () => {
     const hits = reported(findings);
     expect(hits).toHaveLength(1);
     expect(hits[0]).toMatchObject({ title: "Retry by recursion with no attempt cap, reached from a route/edge handler", severity: "Medium", category: "Performance", location: `${ROUTE}:5` });
-    expect(hits[0]?.evidence).toContain("`fetchWithRetry(url)` calls `fetchWithRetry` again from a `catch` block");
+    expect(hits[0]?.evidence).toContain("`fetchWithRetry(url)` calls its own function again from a `catch` block");
     expect(scopeOf(findings).evidence).toContain("(2) Retry by recursion (a function that calls itself): 1 self-call read: 0 not on a failure path");
     expect(scopeOf(findings).evidence).toContain("1 reported above as uncapped");
   });
