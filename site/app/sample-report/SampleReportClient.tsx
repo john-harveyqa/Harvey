@@ -5,6 +5,7 @@ import Link from "next/link";
 import SiteHeader from "../components/SiteHeader";
 import SiteFooter from "../components/SiteFooter";
 import { sampleNoteText } from "../../../src/sample-note-labels.mjs";
+import { sampleHeadline, sampleShownSentence } from "../../../src/sample-page-counts.mjs";
 import { sampleMeta, sampleCounts, sampleModules, sampleSource } from "./sample-data";
 import { SUPPORT_EMAIL } from "../lib/constants";
 import { ClaimFootnotes, Paid } from "../components/ClaimMarks";
@@ -114,8 +115,7 @@ export default function SampleReportClient() {
               with defects planted on purpose. No client&apos;s code or findings are in it. A real Harvey run against that
               app delivered {sampleSource.findingsInRun.toLocaleString("en-US")} findings:{" "}
               {sampleSource.noticesInRun.toLocaleString("en-US")} are coverage notices, listed under each module&apos;s status, and the rest
-              are instances of {sampleSource.kindsInRun} kinds of finding. The {sampleSource.findingsShown} below are one
-              finding of each kind, with the severity, location and module status the run recorded; the other instances of a
+              are instances of {sampleSource.kindsInRun} kinds of finding. {sampleShownSentence(sampleSource)}, with the severity, location and module status the run recorded; the other instances of a
               kind are counted, not listed.{sampleSource.kindsWithheld > 0 ? ` ${sampleSource.kindsWithheld} kind(s) are held back, each listed with its place and reason under its module's coverage notes.` : ""}
               {" "}{sampleSource.tierNotes.join(" ")}
               </p>
@@ -154,7 +154,7 @@ export default function SampleReportClient() {
           <div className="wrap sec-head">
             <span className="eyebrow">Findings · module by module</span>
             <h2>
-              {sampleSource.findingsShown} findings, one of each of the run&apos;s {sampleSource.kindsInRun} kinds, each with its
+              {sampleHeadline(sampleSource)}, each with its
               fix.
               <Paid />
             </h2>
