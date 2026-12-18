@@ -20,11 +20,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { dedupeFindings } from "./audit-report.js";
 import { validateFindings } from "./findings.js";
 import type { Finding, FindingsDocument } from "./findings.js";
-import { buildHtml, reconcileBuiltBundleFindingsHtml } from "../report-template/render.mjs";
+import { admitStoredReport, buildHtml, reconcileBuiltBundleFindingsHtml } from "../report-template/render.mjs";
 import { detectAppRouterFindings } from "./detectors/app-router.js";
 import { importGraphNotAssessedRows } from "./scan/import-graph-scope.js";
 import { builtBundleSection, readinessSection, reconcileBuiltBundleHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml, esc, NOT_ASSESSED_CWE_LABEL } from "../report-template/sections.mjs";
@@ -43,6 +44,7 @@ import { MechanicalScanContext } from "./scan/mechanical-context.js";
 import { BUILT_BUNDLE_SCAN_LIMITS, type BuiltBundleScanInput, type BuiltBundleScanResult } from "./scan/built-bundle-secrets.js";
 import { reconcileBuiltBundleSarif, toSarif } from "./sarif.js";
 import { prepareFindings } from "../report-template/dispositions.mjs";
+import { pdfProblems, sampleKeyEvidence, sampleOutputs, sampleEvidence, sampleProblems, SAMPLE_FILES, type SampleCapture, type SampleManifest } from "./sample-report.js";
 
 // GitLab #1453: the shipping CWE map records the built-bundle candidate taxonomy as no-CWE, so a candidate
 // carries no CWE today. This switch maps it (off by default, so every other test sees the real map) to
@@ -1172,4 +1174,96 @@ describe("the import-graph scope row reaches the RENDERED report, counts intact 
     expect(html).toContain("@/generated/prisma/enums");
     expect(html).not.toContain("Not applicable in context.");
   });
+});
+
+// GitLab #3100: the sample's PDF check binds what the renderer prints from an available readiness block and an assessed built bundle.
+describe("the public sample carries a measured readiness block and built bundle, and its PDF check binds their values (GitLab #3100)", () => {
+  const repo = fileURLToPath(new URL("..", import.meta.url));
+  const stored = <T>(path: string): T => JSON.parse(readFileSync(join(repo, path), "utf8")) as T;
+  let measured: SampleCapture;
+  let generated: FindingsDocument;
+  let rendered: string;
+  /** What a PDF of a document says, as the checks' own tests read a render: the renderer's HTML with its tags removed. */
+  const textOf = (html: string) => html.replace(/<[^>]*>/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#39;/g, "'").replace(/&quot;/g, '"');
+  const binding = (text: string, document = generated) => pdfProblems(text, document).filter((p) => /values the (?:Audit Readiness|built client assets) section prints/.test(p));
+  const only = (text: string, needle: string, replacement: string, nth = 0) => {
+    let at = -1;
+    for (let i = 0; i <= nth; i += 1) at = text.indexOf(needle, at + 1);
+    expect(at, `${needle} occurs ${nth + 1} time(s)`).toBeGreaterThanOrEqual(0);
+    return `${text.slice(0, at)}${replacement}${text.slice(at + needle.length)}`;
+  };
+
+  beforeAll(async () => {
+    const state = await fixture();
+    // The committed capture, which holds every kind and notice, with the blocks of a run that measured them. Its source run's ledger is not
+    // among them: the committed capture predates the field.
+    measured = { ...stored<SampleCapture>(SAMPLE_FILES.capture), readiness: state.readiness, builtBundle: state.member } as unknown as SampleCapture;
+    generated = JSON.parse(sampleOutputs(stored<SampleManifest>(SAMPLE_FILES.manifest), measured, sampleKeyEvidence(repo).key).findings) as FindingsDocument;
+    const admitted = await admitStoredReport(structuredClone(generated));
+    expect(admitted.ok, admitted.errors.join("; ")).toBe(true);
+    rendered = textOf(buildHtml(admitted.data!, {}, { publicSample: true }));
+  }, 120_000);
+
+  it("lists the companion's candidate beside the one per kind, and the generated document is admitted by the validators and the renderer", () => {
+    const candidate = (generated.builtBundle as ReadinessBuiltBundleDocumentV1).delivery.populations.candidateOccurrences;
+    expect(candidate).toHaveLength(1);
+    expect(generated.findings.filter((f) => f.id === candidate[0]!.candidateId)).toHaveLength(1);
+    expect(generated.findings).toHaveLength(measured.rows.length + 1);
+    expect(validateFindings(generated).errors).toEqual([]);
+    expect(generated.meta.methodology).toContain("It lists 1 more beyond one per kind");
+    expect(rendered).toContain("Built client assets");
+    expect(rendered).toContain("candidate Occurrences ( 1 )");
+  });
+
+  it("no longer refuses a capture for holding either block, which the PDF check now binds", () => {
+    const refusals = sampleProblems(stored<SampleManifest>(SAMPLE_FILES.manifest), measured, sampleEvidence(repo)).filter((p) => p.includes("GitLab#3100") || /PDF check does not yet bind/.test(p));
+    expect(refusals).toEqual([]);
+    expect(measured.readiness?.state).toBe("available");
+    expect((measured.builtBundle?.delivery as { availability?: string }).availability).toBe("available");
+  });
+
+  it("accepts the render of the same document, and refuses one whose single status, count or heading differs", () => {
+    expect(binding(rendered)).toEqual([]);
+    // A status in a workspace-edge heading (workspace and stage, then Passed or Not assessed).
+    const headings = [...rendered.matchAll(/(workspace:[^\s/]+(?:\/[^\s/]+)* \/ \w+): (Passed|Not assessed|Failed)/g)];
+    expect(headings.length).toBeGreaterThan(6);
+    const statuses = new Set(headings.map((h) => h[2]));
+    expect(statuses.size).toBeGreaterThan(1);
+    const first = headings[0]![0];
+    const last = headings.at(-1)![0];
+    for (const heading of [first, headings[Math.floor(headings.length / 2)]![0], last]) {
+      const flipped = heading.replace(/: (Passed|Not assessed|Failed)$/, (_m, status: string) => `: ${status === "Passed" ? "Failed" : "Passed"}`);
+      const found = binding(only(rendered, heading, flipped));
+      expect(found, heading).toHaveLength(1);
+      expect(found[0]).toContain("Audit Readiness section prints");
+    }
+    // Two edges that trade statuses leave every status total as it was, and each edge's own heading is still refused.
+    const [a, b] = [headings.find((h) => h[2] === "Passed")!, headings.find((h) => h[2] === "Not assessed")!];
+    expect(a).toBeDefined();
+    const traded = only(only(rendered, a[0], `${a[1]}: Not assessed`), b[0], `${b[1]}: Passed`);
+    expect(binding(traded)).toHaveLength(1);
+    // A count: the heading of a built-bundle population, which prints how many units the run examined.
+    const count = /(candidate Occurrences|files|file Attempts|captures) \( (\d+) \)/.exec(rendered)!;
+    expect(count).not.toBeNull();
+    const countFound = binding(only(rendered, count[0], `${count[1]} ( ${Number(count[2]) + 1} )`));
+    expect(countFound).toHaveLength(1);
+    expect(countFound[0]).toContain("built client assets section prints");
+    // The old check, the lead paragraph of each section, would have let every one of these through.
+    expect(pdfProblems(only(rendered, first, first.replace(/: \w+(?: assessed)?$/, ": Failed")), generated).filter((p) => p.includes("the lead of"))).toEqual([]);
+  });
+
+  it("refuses a render of a document with other values, whichever order the checks run, and the matching pair passes", async () => {
+    // The same sample document with a readiness block of a different shape (two more workspaces), rendered by the same renderer.
+    const other = await readinessRenderFixture(["a", "b", "c", "d"], false);
+    const otherDocument = { ...generated, readiness: other } as FindingsDocument;
+    delete otherDocument.builtBundle;
+    const admitted = await admitStoredReport(structuredClone(otherDocument));
+    expect(admitted.ok, admitted.errors.join("; ")).toBe(true);
+    const otherText = textOf(buildHtml(admitted.data!, {}, { publicSample: true }));
+    // Each render against the other's document is refused, in both orders; each against its own passes.
+    expect(binding(otherText, otherDocument)).toEqual([]);
+    expect(binding(otherText, generated).length).toBeGreaterThan(0);
+    expect(binding(rendered, otherDocument).length).toBeGreaterThan(0);
+    expect(binding(rendered, generated)).toEqual([]);
+  }, 120_000);
 });

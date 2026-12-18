@@ -360,8 +360,8 @@ function resolvedSection(resolved) {
     ${rows}`;
 }
 
-function conservationSection(ledger, { publicSample = false } = {}) {
-  // A public sample lists one finding per kind of its source run, so that run's ledger cannot reconcile to the findings listed here (GitLab #3077).
+export function conservationSection(ledger, { publicSample = false } = {}) {
+  // A public sample lists one finding per kind of its source run, so that run's ledger cannot reconcile to the findings listed here (GitLab #3077). Its document carries a ledger restated for its own findings when the capture holds the run's (src/sample-report.ts, GitLab #3100), and this line only for a capture that predates it. Exported so the sample's PDF check reads the text this prints.
   if (!ledger && publicSample) return "<div>This sample lists one finding per kind of its source run, so that run's raw occurrence ledger is not reproduced here.</div>";
   if (!ledger) return "<div>Raw producer capture counts were not supplied. The population above counts the observations supplied to this report.</div>";
   return `<section class="conservation"><h2>Raw occurrence accounting</h2>
