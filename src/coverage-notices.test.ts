@@ -122,14 +122,14 @@ describe("a producer that emits one id for different situations declares the cla
     expect(classes(detectM5UnusedCssFindings({ stylesheets: plain, references }), "M5-UNUSED-CSS-SCOPE-00")).toEqual(["method-limit"]);
   });
 
-  it("M9: the retry/fan-out row is core only when a counted sub-shape is above zero; the waterfall row is core because a pair was set aside", () => {
+  it("M9: the retry/fan-out row is core only when a counted sub-shape is above zero; the waterfall row is a method limit because a pair set aside by policy was judged, not skipped (GitLab #3096)", () => {
     const quiet = detectAppRouterFindings([{ path: "app/api/a/route.ts", text: "export async function GET() { return new Response('ok'); }\n" }]);
     expect(quiet.filter((f) => f.taxonomy === "M9 — Uncapped retry/fan-out — scope").map((f) => f.coverageClass)).toEqual(["method-limit"]);
     const library = detectAppRouterFindings([{ path: "app/api/a/route.ts", text: "import pRetry from \"p-retry\";\nexport async function GET() { return new Response(String(pRetry)); }\n" }]);
     expect(library.filter((f) => f.taxonomy === "M9 — Uncapped retry/fan-out — scope").map((f) => f.coverageClass)).toEqual(["core-not-run"]);
     const page = "export default async function Page() {\n  const { data: team } = await supabase.from(\"teams\").select(\"id\").single();\n  if (!team) return null;\n  const { data: settings } = await supabase.from(\"settings\").select(\"theme\").single();\n  return null;\n}\n";
     const waterfall = detectAppRouterFindings([{ path: "app/dashboard/page.tsx", text: page }]);
-    expect(waterfall.filter((f) => f.taxonomy === "M9 — Data-fetching waterfall — scope").map((f) => f.coverageClass)).toEqual(["core-not-run"]);
+    expect(waterfall.filter((f) => f.taxonomy === "M9 — Data-fetching waterfall — scope").map((f) => f.coverageClass)).toEqual(["method-limit"]);
   });
 
   it("M7 capacity: a contract term left out is scope, a measurement that did not happen is core, and a group is core only if it holds a core member", () => {
