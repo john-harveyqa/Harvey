@@ -136,13 +136,18 @@ describe("M1-EXT-00: source the loader does not read is a population not read, f
   });
 });
 
-describe("DEP-OSV-00: an assessed run that left out only first-party metadata is a method note, no applicable dependency population is not applicable, anything less is a population not assessed", () => {
-  const assessment = (status: OsvAssessment["status"]): OsvAssessment => ({ schema: 1, inventory: { inputs: [] }, status, invocations: [], reason: "r", provenance: "p", falsifier: "f" }) as unknown as OsvAssessment;
-  it("reads the class from the assessment's own status, in either order", () => {
-    const statuses: OsvAssessment["status"][] = ["assessed", "partial", "not-assessed", "not-applicable"];
-    for (const order of [statuses, [...statuses].reverse()]) {
-      expect(order.map((status) => [status, osvUnavailableFinding(assessment(status)).coverageClass])).toEqual(order.map((status) => [status, status === "assessed" ? "method-limit" : status === "not-applicable" ? "not-applicable" : "core-not-run"]));
-    }
+describe("DEP-OSV-00: an assessed run that left out only first-party metadata is a method note, an inventory that read inputs and found none applicable is not applicable, anything less is a population not assessed", () => {
+  const assessment = (status: OsvAssessment["status"], inputs: unknown[] = []): OsvAssessment => ({ schema: 1, inventory: { inputs }, status, invocations: [], reason: "r", provenance: "p", falsifier: "f" }) as unknown as OsvAssessment;
+  const read = [{ path: "package.json", disposition: "not-applicable", reason: "No external dependency declarations or selected lockfile in this manifest root." }];
+  it("reads the class from the assessment's own status and from whether the inventory read any input, in either order", () => {
+    const cases: [string, OsvAssessment, CoverageClass][] = [
+      ["assessed", assessment("assessed"), "method-limit"],
+      ["partial", assessment("partial"), "core-not-run"],
+      ["not-assessed", assessment("not-assessed"), "core-not-run"],
+      ["not-applicable over a manifest read", assessment("not-applicable", read), "not-applicable"],
+      ["not-applicable over an empty inventory", assessment("not-applicable"), "core-not-run"],
+    ];
+    for (const order of [cases, [...cases].reverse()]) expect(order.map(([label, a]) => [label, osvUnavailableFinding(a).coverageClass])).toEqual(order.map(([label, , expected]) => [label, expected]));
   });
 });
 
