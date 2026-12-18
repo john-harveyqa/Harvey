@@ -46,7 +46,7 @@ type NotReadCause = "no-git" | "git-missing" | "refused" | "no-commits" | "shall
 /** One file's share of attributed changes in the window. */
 export interface AiFileShare {
   /** Repository-root-relative, the base Vitals, its hook log and the reduced tier use. */
-  path: string;
+  file: string;
   attributed: number;
   changes: number;
 }
@@ -152,13 +152,13 @@ function windowedFiles(target: string, window: readonly ParsedCommit[], limitedT
           full = true;
           continue;
         }
-        share = { path: line, attributed: 0, changes: 0 };
+        share = { file: line, attributed: 0, changes: 0 };
         shares.set(line, share);
       }
       share.changes += 1;
       if (attributed.has(current)) share.attributed += 1;
     }
-    const files = [...shares.values()].filter((share) => share.attributed / share.changes >= AI_SHARE_THRESHOLD).sort((a, b) => a.path.localeCompare(b.path));
+    const files = [...shares.values()].filter((share) => share.attributed / share.changes >= AI_SHARE_THRESHOLD).sort((a, b) => a.file.localeCompare(b.file));
     return { files, ...(full ? { filesNote: `the file list stops at ${MAX_FILES} files` } : {}) };
   } catch (error) {
     return { filesNote: `git could not list the files the window's commits touched: ${failureReason(error, target)}` };
@@ -272,7 +272,7 @@ interface AiProvenanceReconciliation {
  * union is the result and each source's own count is stated beside it.
  */
 export function reconcileAiProvenance(vitalsFiles: readonly string[], history: AiAuthorshipHistory): AiProvenanceReconciliation {
-  const fromHistory = history.outcome === "read" ? (history.files ?? []).map((file) => file.path) : [];
+  const fromHistory = history.outcome === "read" ? (history.files ?? []).map((entry) => entry.file) : [];
   const vitals = new Set(vitalsFiles);
   const git = new Set(fromHistory);
   return {

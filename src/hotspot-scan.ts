@@ -32,7 +32,6 @@
 // as a percentage.
 
 import { buildPassArtifact, type PassArtifact } from "./audit-pass-artifact.js";
-import type { AiFileShare } from "./ai-authorship-history.js";
 import type { Finding } from "./findings.js";
 
 interface VitalsChurnData {
@@ -386,7 +385,15 @@ export function couplingEdges(report: VitalsReport): CouplingEdge[] {
 // GitLab#3094: `historyAiFiles` are the files whose attributed share of the churn window's changes reaches the threshold in the
 // delivered git history (src/ai-authorship-history.ts), by repository-root-relative path like the report's; a file either
 // source names is one finding, and its evidence says which source named it, with the history's counts.
-export function toFactFindings(report: VitalsReport, historyAiFiles: readonly AiFileShare[] = []): Finding[] {
+// The shape src/ai-authorship-history.ts hands over (declared here, not imported, so this producer module does not pull the
+// history reader into the finding-text discovery check, src/evidence-source-text.test.ts).
+interface HistoryAiFile {
+  file: string;
+  attributed: number;
+  changes: number;
+}
+
+export function toFactFindings(report: VitalsReport, historyAiFiles: readonly HistoryAiFile[] = []): Finding[] {
   const findings: Finding[] = [];
 
   for (const file of truckFactorOneFiles(report)) {
@@ -437,12 +444,12 @@ export function toFactFindings(report: VitalsReport, historyAiFiles: readonly Ai
   // hot enough to make that list — exactly the population this conjunction is about.
   const highChurn = new Set(report.hotspots.filter((h) => h.churn_label === "HIGH").map((h) => h.file_path));
   const fromHook = new Set(aiProvenanceFiles(report));
-  const fromHistory = new Map(historyAiFiles.map((share) => [share.path, share]));
-  for (const file of [...new Set([...fromHook, ...fromHistory.keys()])].sort()) {
+  const historyShare = (file: string): HistoryAiFile | undefined => historyAiFiles.find((share) => share.file === file);
+  for (const file of [...new Set([...fromHook, ...historyAiFiles.map((share) => share.file)])].sort()) {
     if (!highChurn.has(file)) continue;
     const named = [
       ...(fromHook.has(file) ? [`vitals provenance log attributes ${file} to AI tooling (Edit/Write events, 30-day window)`] : []),
-      ...(fromHistory.has(file) ? [`git history attributes ${fromHistory.get(file)!.attributed} of the ${fromHistory.get(file)!.changes} change(s) to ${file} in its churn window to AI tooling`] : []),
+      ...(historyShare(file) ? [`git history attributes ${historyShare(file)!.attributed} of the ${historyShare(file)!.changes} change(s) to ${file} in its churn window to AI tooling`] : []),
     ];
     findings.push({
       id: `M3-AIPROV-${file}`,

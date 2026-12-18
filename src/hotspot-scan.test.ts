@@ -100,7 +100,7 @@ describe("M3 AI-provenance sub-signal (#369 — spec-72 §M3's third boolean fac
 
   // GitLab#3094: files the delivered git history attributes to AI join the hook log's, and a file either names is one finding.
   it("adds the git history's files to the conjunction, once per file, naming the source that attributed it", () => {
-    const share = (path: string, attributed = 3, changes = 4) => ({ path, attributed, changes });
+    const share = (path: string, attributed = 3, changes = 4) => ({ file: path, attributed, changes });
     const evidenceOf = (history: string[], id: string) => toFactFindings(report, history.map((path) => share(path))).filter((f) => f.id === id).map((f) => f.evidence);
     // generated/schema.gen.ts is HIGH churn and named only by history: flagged, and its evidence names git history alone.
     expect(evidenceOf(["generated/schema.gen.ts"], "M3-AIPROV-generated/schema.gen.ts")).toEqual(["git history attributes 3 of the 4 change(s) to generated/schema.gen.ts in its churn window to AI tooling and labels its churn HIGH."]);

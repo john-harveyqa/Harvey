@@ -67,8 +67,8 @@ describe("outcome (a): the history was read and commits carry AI attribution", (
     ]);
     const history = readOf(read(root));
     expect(history).toMatchObject({ commitsExamined: 6, commitsTotal: 6, complete: true, shallow: false, limitedToTarget: false, attributedCommits: 3, automationCommits: 1, byTool: { Claude: 2, Cursor: 1 } });
-    expect(history.files!.map((file) => file.path)).toEqual(["src/ai.ts", "src/cursor.ts", "src/human.ts"]);
-    expect(history.files!.find((file) => file.path === "src/human.ts")).toEqual({ path: "src/human.ts", attributed: 1, changes: 2 });
+    expect(history.files!.map((file) => file.file)).toEqual(["src/ai.ts", "src/cursor.ts", "src/human.ts"]);
+    expect(history.files!.find((file) => file.file === "src/human.ts")).toEqual({ file: "src/human.ts", attributed: 1, changes: 2 });
     expect(history.filesNote).toBeUndefined();
   });
 
@@ -185,7 +185,7 @@ describe("the history a target has", () => {
     expect(readOf(read(join(root, "apps/web")))).toMatchObject({ limitedToTarget: true, commitsExamined: 2, commitsTotal: 2, attributedCommits: 0 });
     const api = readOf(read(join(root, "apps/api")));
     expect(api).toMatchObject({ limitedToTarget: true, commitsExamined: 2, attributedCommits: 1 });
-    expect(api.files!.map((file) => file.path)).toEqual(["apps/api/route.ts"]);
+    expect(api.files!.map((file) => file.file)).toEqual(["apps/api/route.ts"]);
     expect(readOf(read(root))).toMatchObject({ limitedToTarget: false, commitsExamined: 3 });
     expect(aiAuthorshipFinding(api, reconcileAiProvenance([], api)).evidence).toContain("the commits that touch this target folder");
   });
@@ -285,7 +285,7 @@ describe("a file is AI-authored by its attributed share of the churn window (166
       edit("src/third.ts", 1, `AI\n\n${CLAUDE_TRAILER}`, 3), edit("src/third.ts", 2, "Human", 2), edit("src/third.ts", 3, "Human", 1),
       edit("src/mostly.ts", 1, `AI\n\n${CLAUDE_TRAILER}`, 6), edit("src/mostly.ts", 2, `AI\n\n${CLAUDE_TRAILER}`, 5), edit("src/mostly.ts", 3, "Human", 4),
     ])));
-    expect(history.files).toEqual([{ path: "src/half.ts", attributed: 1, changes: 2 }, { path: "src/mostly.ts", attributed: 2, changes: 3 }]);
+    expect(history.files).toEqual([{ file: "src/half.ts", attributed: 1, changes: 2 }, { file: "src/mostly.ts", attributed: 2, changes: 3 }]);
     expect(AI_SHARE_THRESHOLD).toBe(0.5);
     expect(AI_WINDOW_DAYS).toBe(90);
   });
@@ -297,7 +297,7 @@ describe("a file is AI-authored by its attributed share of the churn window (166
 
   it("reads the window from the reference time it is given, so a result does not move with the clock", () => {
     const root = init([{ files: { "src/a.ts": "a\n" }, message: `AI\n\n${CLAUDE_TRAILER}`, date: "2026-01-10T00:00:00Z" }]);
-    expect(readOf(read(root, { now: Date.parse("2026-02-01T00:00:00Z") })).files!.map((file) => file.path)).toEqual(["src/a.ts"]);
+    expect(readOf(read(root, { now: Date.parse("2026-02-01T00:00:00Z") })).files!.map((file) => file.file)).toEqual(["src/a.ts"]);
     expect(readOf(read(root, { now: Date.parse("2026-06-01T00:00:00Z") })).files).toEqual([]);
   });
 
@@ -308,7 +308,7 @@ describe("a file is AI-authored by its attributed share of the churn window (166
       { files: { "apps/web/src/only-history.ts": "h\n" }, message: `AI three\n\n${CLAUDE_TRAILER}` },
     ]);
     const web = readOf(read(join(root, "apps/web")));
-    expect(web.files!.map((file) => file.path)).toEqual(["apps/web/src/hot.ts", "apps/web/src/only-history.ts"]);
+    expect(web.files!.map((file) => file.file)).toEqual(["apps/web/src/hot.ts", "apps/web/src/only-history.ts"]);
     // The hook log and the report name the same file by the same path: one file, in both; the history-only file stays its own.
     expect(reconcileAiProvenance(["apps/web/src/hot.ts"], web)).toEqual({ files: ["apps/web/src/hot.ts", "apps/web/src/only-history.ts"], vitalsFiles: 1, historyFiles: 2, both: 1 });
   });
@@ -329,14 +329,14 @@ describe("the calibration entries through the git-history source", () => {
     for (let i = 1; i <= 3; i++) steps.push(version("core/checkout.ts", i, `AI edit ${i}\n\n${CLAUDE_TRAILER}`, 10 - i));
     steps.push(version("core/checkout.ts", 4, "Human edit", 2));
     const history = readOf(read(init(steps)));
-    expect(history.files).toEqual([{ path: "core/checkout.ts", attributed: 3, changes: 4 }]);
+    expect(history.files).toEqual([{ file: "core/checkout.ts", attributed: 3, changes: 4 }]);
     const findings = toFactFindings(withoutHookLog, history.files);
     expect(findings.map((finding) => finding.id).filter((id) => id.startsWith("M3-AIPROV-"))).toEqual(["M3-AIPROV-core/checkout.ts"]);
     const matrix = buildCoverageMatrix(findings, m3Entries);
     expect(matrix.negativesCleared).toBe(matrix.negativesTotal);
     expect(matrix.positivesCaught).toBe(matrix.positivesTotal);
     // The first rule the round replaced: any attributed commit ever makes a file AI-authored. It flags the human-churned file.
-    const everTouched = [{ path: "generated/schema.gen.ts", attributed: 1, changes: 13 }, ...history.files!];
+    const everTouched = [{ file: "generated/schema.gen.ts", attributed: 1, changes: 13 }, ...history.files!];
     expect(toFactFindings(withoutHookLog, everTouched).map((finding) => finding.id)).toContain("M3-AIPROV-generated/schema.gen.ts");
   });
 });
