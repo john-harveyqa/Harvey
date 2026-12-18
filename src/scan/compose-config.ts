@@ -10,7 +10,7 @@
 // it resolves to an admitted file inside the tree; nothing is fetched, executed or handed to `docker`, and
 // `env_file` targets are never read (the secret scan reads files in the tree).
 //
-// What a rule cannot decide from the file is disclosed, never guessed: a deciding value written with variable
+// A rule whose answer the file alone does not give is disclosed, never guessed: a deciding value written with variable
 // interpolation, an `include` or `extends` this check could not follow, and a container whose user depends on an
 // image or Dockerfile it does not read. Those are counted in COMPOSE-SCOPE-00 (a method limit), and a Compose file
 // it could not parse is named in COMPOSE-PARSE-00 (a step that did not run, so M1 reads partial).
