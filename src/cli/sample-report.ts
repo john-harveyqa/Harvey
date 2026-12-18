@@ -28,7 +28,7 @@ import { join, resolve } from "node:path";
 import type { FindingsDocument } from "../findings.js";
 import { validateFindings } from "../findings.js";
 import {
-  captureSample, filesUnder, migrationsCreating, pdfProblems, pdfReceipt, readPdfText, sampleEvidence, sampleOutputs, sampleProblems,
+  capturePublicProblems, captureSample, filesUnder, migrationsCreating, pdfProblems, pdfReceipt, readPdfText, sampleEvidence, sampleOutputs, sampleProblems,
   SAMPLE_FILES, type SampleCapture, type SampleManifest, type SamplePdfReceipt,
 } from "../sample-report.js";
 
@@ -58,6 +58,8 @@ if (command === "capture") {
     filesUnder: filesUnder(audited),
     kinds: evidence.kinds,
   });
+  const unpublishable = capturePublicProblems(capture, evidence.clientIdentities);
+  if (unpublishable.length) fail(unpublishable, "REFUSED: the capture is public and carries text a public reader may not have; nothing was written.");
   writeFileSync(at(SAMPLE_FILES.capture), `${JSON.stringify(capture, null, 2)}\n`);
   console.log(`captured ${capture.rows.length} row(s) for ${capture.kinds.length} kinds of ${capture.engagement.findings} findings (${capture.notices.length} notices) from ${argument} -> ${SAMPLE_FILES.capture}`);
   process.exit(0);
