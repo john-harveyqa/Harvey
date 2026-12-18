@@ -22,6 +22,11 @@
 // Steps 0 to 2 are needed only when the app, a tier's pass or the withheld list changes. A wording change in the
 // manifest needs 3 to 5. A change in how a module's status is read (the run's coverage ledger) needs step 1's
 // final run-audit again, with the same artifacts, then 2 to 5; no tier is run a second time.
+//
+// Steps 0 to 2 run under the manifest's neutral root (GitLab#3118): `node tools/sample-neutral-root.mjs` runs them in a container where the
+// audited copy is /harvey-sample/work/tideboard, the passes are recorded with that target, and step 1 adds the readiness flags
+// (--readiness-execute-out, --readiness-authorizations from `authorize`, --readiness-allow-target-install). A real readiness block is sealed by
+// digests and records the run's paths, so capture carries it as it is and the public-text check refuses it unless every path lies under the root.
 
 import "./sync-stdio.js";
 import { createHash } from "node:crypto";
