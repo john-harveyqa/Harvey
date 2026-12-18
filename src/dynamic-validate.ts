@@ -893,9 +893,13 @@ export function recordM2NotAssessed(opts: { artifactsDir: string; targetDir: str
 function redactFindingsByValue<T>(findings: T, credentialValues: readonly string[]): T {
   const held = [...new Set([...credentialValues, ...environmentCredentialValues(process.env)].filter((v) => v.length >= 16))].sort((a, b) => b.length - a.length);
   if (held.length === 0) return findings;
-  let text = JSON.stringify(findings);
-  for (const value of held) text = text.split(JSON.stringify(value).slice(1, -1)).join("[REDACTED]");
-  return JSON.parse(text) as T;
+  const hide = (v: unknown): unknown => {
+    if (typeof v === "string") return held.reduce((text, value) => text.split(value).join("[REDACTED]"), v);
+    if (Array.isArray(v)) return v.map(hide);
+    if (v !== null && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, inner]) => [k, hide(inner)]));
+    return v;
+  };
+  return hide(findings) as T;
 }
 
 function emitDynamicPass(
