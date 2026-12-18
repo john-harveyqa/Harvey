@@ -89,8 +89,6 @@ export function checkUnassessedSfcFiles(dir: string): Finding[] {
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — single-file-component (.svelte/.vue/.astro) source not analysed",
-      // Emitted only when single-file-component source is present and unread: a population not assessed (GitLab#3044).
-      coverageClass: "core-not-run",
       location: "(repo-wide)",
       status: "Open",
       evidence: `Source files in formats no Harvey static/AST pass reads were found in the target: ${summary}.${proportion}. The shared source loader (src/detectors/load-sources.ts) and every detector module's own file-extension filter recognise only JavaScript/TypeScript source — none parse Svelte/Vue/Astro single-file components.`,

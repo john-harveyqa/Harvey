@@ -429,13 +429,12 @@ describe("checkLicenseCompliance", () => {
     it("counts packages and registry requests as they are: an npm-lockfile-shaped input of 400 packages, 3 unlicensed, one of them a 404", async () => {
       const candidates: LicenseCandidate[] = Array.from({ length: 400 }, (_, i) => ({ name: `pkg${i}`, version: "1.0.0", direct: true, ...(i >= 3 ? { license: "MIT" } : {}) }));
       const fetchImpl = vi.fn(async (url: string) => new Response("", { status: url.includes("pkg0") ? 404 : 200 })) as unknown as typeof fetch;
-      // pkg1 and pkg2 answer 200 with an empty body: no usable record either, so 3 packages end without a license from 3 requests.
+      // pkg1 and pkg2 answer 200 with an empty body: no usable record either, so 3 packages end without a license.
       const row = (await checkLicenseCompliance(scope(candidates), { fetchImpl })).find((f) => f.id === "SUP-LICENSE-00")!;
-      // 3 packages need the registry; the 404 and the two empty bodies each take a version request and a fallback: the sentence prints the
-      // requests the code made, not the packages it covered.
+      // 3 packages need the registry and make 4 requests: the 404 takes two (the version record, then the package record) and each empty
+      // body one. The sentence prints the requests the code made, not the packages it covered.
       const requests = (fetchImpl as unknown as { mock: { calls: unknown[] } }).mock.calls.length;
-      expect(requests).toBeGreaterThanOrEqual(3);
-      expect(requests).toBeLessThan(400);
+      expect(requests).toBe(4);
       expect(row.evidence).toContain(`3 of the 400 third-party packages the license check covered have no usable license record (0.8%; ${requests} registry requests made)`);
       expect(row.evidence).not.toContain("lookups");
     });

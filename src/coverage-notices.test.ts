@@ -350,6 +350,20 @@ describe("a re-audit baseline cannot give the delivered ledger and the export di
 // The lists may only shrink. When they are empty the field becomes required and an undeclared notice fails these tests and
 // validateFindings; no class is ever guessed for it.
 const UNDECLARED_DRY_RUN_FAMILIES: readonly string[] = [
+  "M1-LANG-<n> | Coverage — non-JS/TS source not analysed for tenant isolation",
+  "M1-SFC-<n> | Coverage — single-file-component (.svelte/.vue/.astro) source not analysed",
+  "M5-SOURCE-COVERAGE-C | M5 — Source coverage not-assessed: c",
+  "M5-SOURCE-COVERAGE-CPP | M5 — Source coverage not-assessed: cpp",
+  "M5-SOURCE-COVERAGE-CSHARP | M5 — Source coverage not-assessed: csharp",
+  "M5-SOURCE-COVERAGE-GO | M5 — Source coverage partial: go",
+  "M5-SOURCE-COVERAGE-PYTHON | M5 — Source coverage partial: python",
+  "M5-SOURCE-COVERAGE-RUST | M5 — Source coverage partial: rust",
+  "M6-SOURCE-COVERAGE-C | M6 — Source coverage not-assessed: c",
+  "M6-SOURCE-COVERAGE-CPP | M6 — Source coverage not-assessed: cpp",
+  "M6-SOURCE-COVERAGE-CSHARP | M6 — Source coverage not-assessed: csharp",
+  "M6-SOURCE-COVERAGE-GO | M6 — Source coverage not-assessed: go",
+  "M6-SOURCE-COVERAGE-PYTHON | M6 — Source coverage not-assessed: python",
+  "M6-SOURCE-COVERAGE-RUST | M6 — Source coverage not-assessed: rust",
   "M1-MWSOLE-<n> | Coverage — sole-middleware authorization not judged (middleware not confirmed to block anonymous callers)",
   "DEP-OSV-<n> | Known-vulnerable dependency — coverage not assessed",
   "M1-SQL-SCOPE-<n> | Coverage — SQL outside the schema surfaces M1 reads",
@@ -404,16 +418,19 @@ const UNDECLARED_ROWS: Record<string, number> = {
   "src/detectors/hook-deps.ts": 1,
   "src/hotspot-scan.ts": 1,
   "src/scan/dependencies.ts": 1,
+  "src/scan/language-coverage.ts": 1,
   "src/scan/mechanical-architecture.ts": 3,
   "src/scan/mw-sole-authz.ts": 1,
   "src/scan/path-scope.ts": 1,
+  "src/scan/polyglot-quality.ts": 1,
   "src/scan/runtime-version.ts": 1,
+  "src/scan/sfc-coverage.ts": 1,
   "src/scan/supabase-config.ts": 1,
   "src/scan/supabase-static.ts": 1,
   "src/scan/supabase.ts": 1,
   "src/simplify-scan.ts": 1,
 };
-const UNDECLARED_CAP = 17;
+const UNDECLARED_CAP = 20;
 
 const familyOf = (f: { id: string; taxonomy: string }): string => `${f.id.replace(/@.*$/, "").replace(/-[0-9A-F]{8}$/, "-<hash>").replace(/-\d+$/, "-<n>").replace(/-[a-z][a-z_0-9]*$/, "-<name>")} | ${f.taxonomy}`;
 

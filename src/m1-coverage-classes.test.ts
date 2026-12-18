@@ -11,6 +11,7 @@ import { checkUnreadSourceExtensions } from "./scan/ext-coverage.js";
 import { importGraphNotAssessedRows } from "./scan/import-graph-scope.js";
 import { checkInfrastructureScope } from "./scan/infra-scope.js";
 import { checkUnanalysedLanguages } from "./scan/language-coverage.js";
+import { checkUnassessedSfcFiles } from "./scan/sfc-coverage.js";
 import { architectureFindings } from "./scan/mechanical-architecture.js";
 import { pathScopeNotAssessedRows } from "./scan/path-scope.js";
 import { checkRuntimeVersions } from "./scan/runtime-version.js";
@@ -79,7 +80,6 @@ describe("a producer that is called once for one situation declares that situati
     ["MECH-DEEP-NESTING-x-00", only(detectUnwalkableSourceFindings([], "MECH-DEEP-NESTING-00", [{ detector: "x", selectedFiles: 3 }]), "MECH-DEEP-NESTING-x-00"), "core-not-run"],
     ["M1-EXT-00", only(checkUnreadSourceExtensions(dir, []), "M1-EXT-00"), "core-not-run"],
     ["INFRA-SCOPE-00", only(checkInfrastructureScope(scratch({ Dockerfile: "FROM node\n" })), "INFRA-SCOPE-00"), "optional-scope"],
-    ["M1-LANG-00", only(checkUnanalysedLanguages(scratch({ "svc/app.py": "print(1)\n" })), "M1-LANG-00"), "core-not-run"],
   ];
 
   it.each(rows)("%s declares %s", (_label, finding, expected) => {
@@ -202,16 +202,25 @@ describe("M1-IMPORTGRAPH-00: a missing repo-local edge is core, bare imports not
   });
 });
 
-describe("M5 and M6 source coverage: a language no classifier examined is not assessed, one a bounded rule set examined in full is a method note", () => {
-  const files = [
+// GitLab#3076 carries the proportionate rule for source in a language or file kind a module has no rules for, so these rows declare no class
+// here and keep main's behaviour; a layer absent from the target produces no row at all.
+describe("M1-LANG-00, M1-SFC-00 and the M5 and M6 source-coverage rows stay undeclared (GitLab#3076)", () => {
+  const present = [
     { path: "svc/a.py", text: "print(1)\n" },
     { path: "native/a.c", text: "int main(void) { return 0; }\n" },
   ];
-  it("gives each row its class from the identified and examined counts", () => {
-    const m5 = detectM5PolyglotQualityAndCoverageFindings(files).filter((f) => f.id.includes("SOURCE-COVERAGE"));
-    expect(m5.map((f) => [f.id, f.coverageClass])).toEqual(expect.arrayContaining([["M5-SOURCE-COVERAGE-PYTHON", "method-limit"], ["M5-SOURCE-COVERAGE-C", "core-not-run"]]));
-    const m6 = detectM6PolyglotCoverageFindings(files);
-    expect(m6.map((f) => [f.id, f.coverageClass])).toEqual(expect.arrayContaining([["M6-SOURCE-COVERAGE-PYTHON", "core-not-run"], ["M6-SOURCE-COVERAGE-C", "core-not-run"]]));
+  it("lists exactly the rows of the languages present, with no class", () => {
+    expect(detectM5PolyglotQualityAndCoverageFindings(present).filter((f) => f.id.includes("SOURCE-COVERAGE")).map((f) => [f.id, f.coverageClass]).sort()).toEqual([["M5-SOURCE-COVERAGE-C", undefined], ["M5-SOURCE-COVERAGE-PYTHON", undefined]]);
+    expect(detectM6PolyglotCoverageFindings(present).map((f) => [f.id, f.coverageClass]).sort()).toEqual([["M6-SOURCE-COVERAGE-C", undefined], ["M6-SOURCE-COVERAGE-PYTHON", undefined]]);
+    expect(checkUnanalysedLanguages(scratch({ "svc/app.py": "print(1)\n" })).map((f) => [f.id, f.coverageClass])).toEqual([["M1-LANG-00", undefined]]);
+    expect(checkUnassessedSfcFiles(scratch({ "src/A.vue": "<template></template>\n" })).map((f) => [f.id, f.coverageClass])).toEqual([["M1-SFC-00", undefined]]);
+  });
+  it("produces no row for a layer the target does not hold", () => {
+    const onlyTypeScript = [{ path: "src/a.ts", text: "export const a = 1;\n" }];
+    expect(detectM5PolyglotQualityAndCoverageFindings(onlyTypeScript).filter((f) => f.id.includes("SOURCE-COVERAGE")).map((f) => f.id)).toEqual([]);
+    expect(detectM6PolyglotCoverageFindings(onlyTypeScript).map((f) => f.id)).toEqual([]);
+    expect(checkUnanalysedLanguages(scratch({ "src/a.ts": "export const a = 1;\n" })).map((f) => f.id)).toEqual([]);
+    expect(checkUnassessedSfcFiles(scratch({ "src/a.ts": "export const a = 1;\n" })).map((f) => f.id)).toEqual([]);
   });
 });
 

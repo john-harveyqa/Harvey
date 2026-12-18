@@ -819,7 +819,7 @@ describe("M5 scorecard: polyglot evidence merge per language (GitLab #1419)", ()
       expect(m5.evidence?.totalFindings).toBe(2);
       expect(m5.evidence?.examples).toContainEqual(expect.objectContaining({ shape: sample.taxonomy, location: sample.location }));
       expect(m5.notAssessedRows).toBe(1);
-      expect(m5.reason).toContain(`M5 ${language} source examined by a bounded rule set, not full semantic coverage`);
+      expect(m5.reason).toContain(`M5 ${language} source coverage is partial`);
     });
 
     it("carries its review finding alone on an indicator-only M5 row", () => {

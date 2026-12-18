@@ -78651,7 +78651,6 @@
     "confidence": "N/A",
     "category": "Multi-tenant isolation",
     "taxonomy": "Coverage — non-JS/TS source not analysed for tenant isolation",
-    "coverageClass": "core-not-run",
     "location": "(repo-wide)",
     "status": "Open",
     "evidence": "Source files in languages M1 cannot analyse were found in the target: Python (4 files, e.g. src/m5-polyglot/python-negative.py); Go (2 files, e.g. src/m5-polyglot/library-positive.go); Rust (2 files, e.g. src/m5-polyglot/rust-negative.rs); C# (1 file, e.g. src/m5-polyglot/unsupported.cs). Harvey's tenant-isolation rules are JavaScript/TypeScript-only (every custom semgrep rule declares `languages: [javascript, typescript]`, and the tenant-scope AST detectors parse TypeScript). The third-party packs Harvey also runs (p/owasp-top-ten, p/secrets, p/security-audit) cover some of these languages for generic issues, but none of them is tenant-isolation aware.",
@@ -78669,7 +78668,6 @@
     "confidence": "N/A",
     "category": "Coverage",
     "taxonomy": "Coverage — single-file-component (.svelte/.vue/.astro) source not analysed",
-    "coverageClass": "core-not-run",
     "location": "(repo-wide)",
     "status": "Open",
     "evidence": "Source files in formats no Harvey static/AST pass reads were found in the target: Vue (1 file, e.g. src/m5-unused-css/components/Card.vue); Astro (1 file, e.g. src/m5-unused-css/components/Nav.astro); Svelte (1 file, e.g. src/m5-unused-css/components/Pill.svelte). — M5/M6/M7/M9 and the M1 AST detectors analysed 1097 of 1100 source files (100%). The shared source loader (src/detectors/load-sources.ts) and every detector module's own file-extension filter recognise only JavaScript/TypeScript source — none parse Svelte/Vue/Astro single-file components.",
@@ -130293,7 +130291,7 @@
   },
   {
     "id": "M5-SOURCE-COVERAGE-PYTHON",
-    "title": "M5 python source examined by a bounded rule set, not full semantic coverage",
+    "title": "M5 python source coverage is partial",
     "severity": "Info",
     "confidence": "N/A",
     "category": "Coverage",
@@ -130307,12 +130305,11 @@
     "ease": 5,
     "safety": 5,
     "mechanical": true,
-    "precisionTier": "review",
-    "coverageClass": "method-limit"
+    "precisionTier": "review"
   },
   {
     "id": "M5-SOURCE-COVERAGE-GO",
-    "title": "M5 go source examined by a bounded rule set, not full semantic coverage",
+    "title": "M5 go source coverage is partial",
     "severity": "Info",
     "confidence": "N/A",
     "category": "Coverage",
@@ -130326,12 +130323,11 @@
     "ease": 5,
     "safety": 5,
     "mechanical": true,
-    "precisionTier": "review",
-    "coverageClass": "method-limit"
+    "precisionTier": "review"
   },
   {
     "id": "M5-SOURCE-COVERAGE-RUST",
-    "title": "M5 rust source examined by a bounded rule set, not full semantic coverage",
+    "title": "M5 rust source coverage is partial",
     "severity": "Info",
     "confidence": "N/A",
     "category": "Coverage",
@@ -130345,8 +130341,7 @@
     "ease": 5,
     "safety": 5,
     "mechanical": true,
-    "precisionTier": "review",
-    "coverageClass": "method-limit"
+    "precisionTier": "review"
   },
   {
     "id": "M5-SOURCE-COVERAGE-CSHARP",
@@ -130364,8 +130359,7 @@
     "ease": 5,
     "safety": 5,
     "mechanical": true,
-    "precisionTier": "review",
-    "coverageClass": "core-not-run"
+    "precisionTier": "review"
   },
   {
     "id": "M5-SOURCE-COVERAGE-C",
@@ -130383,8 +130377,7 @@
     "ease": 5,
     "safety": 5,
     "mechanical": true,
-    "precisionTier": "review",
-    "coverageClass": "core-not-run"
+    "precisionTier": "review"
   },
   {
     "id": "M5-SOURCE-COVERAGE-CPP",
@@ -130402,8 +130395,7 @@
     "ease": 5,
     "safety": 5,
     "mechanical": true,
-    "precisionTier": "review",
-    "coverageClass": "core-not-run"
+    "precisionTier": "review"
   },
   {
     "id": "M6-SOURCE-COVERAGE-PYTHON",
@@ -130421,8 +130413,7 @@
     "ease": 5,
     "safety": 5,
     "mechanical": true,
-    "precisionTier": "review",
-    "coverageClass": "core-not-run"
+    "precisionTier": "review"
   },
   {
     "id": "M6-SOURCE-COVERAGE-GO",
@@ -130440,8 +130431,7 @@
     "ease": 5,
     "safety": 5,
     "mechanical": true,
-    "precisionTier": "review",
-    "coverageClass": "core-not-run"
+    "precisionTier": "review"
   },
   {
     "id": "M6-SOURCE-COVERAGE-RUST",
@@ -130459,8 +130449,7 @@
     "ease": 5,
     "safety": 5,
     "mechanical": true,
-    "precisionTier": "review",
-    "coverageClass": "core-not-run"
+    "precisionTier": "review"
   },
   {
     "id": "M6-SOURCE-COVERAGE-CSHARP",
@@ -130478,8 +130467,7 @@
     "ease": 5,
     "safety": 5,
     "mechanical": true,
-    "precisionTier": "review",
-    "coverageClass": "core-not-run"
+    "precisionTier": "review"
   },
   {
     "id": "M6-SOURCE-COVERAGE-C",
@@ -130497,8 +130485,7 @@
     "ease": 5,
     "safety": 5,
     "mechanical": true,
-    "precisionTier": "review",
-    "coverageClass": "core-not-run"
+    "precisionTier": "review"
   },
   {
     "id": "M6-SOURCE-COVERAGE-CPP",
@@ -130516,8 +130503,7 @@
     "ease": 5,
     "safety": 5,
     "mechanical": true,
-    "precisionTier": "review",
-    "coverageClass": "core-not-run"
+    "precisionTier": "review"
   },
   {
     "id": "M8VAC-01",

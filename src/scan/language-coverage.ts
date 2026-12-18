@@ -74,8 +74,6 @@ export function checkUnanalysedLanguages(dir: string): Finding[] {
       confidence: "N/A",
       category: "Multi-tenant isolation",
       taxonomy: "Coverage — non-JS/TS source not analysed for tenant isolation",
-      // Emitted only when source in a language M1 does not analyse is present: a population not assessed (GitLab#3044).
-      coverageClass: "core-not-run",
       location: "(repo-wide)",
       status: "Open",
       evidence: `Source files in languages M1 cannot analyse were found in the target: ${summary}. Harvey's tenant-isolation rules are JavaScript/TypeScript-only (every custom semgrep rule declares \`languages: [javascript, typescript]\`, and the tenant-scope AST detectors parse TypeScript). The third-party packs Harvey also runs (p/owasp-top-ten, p/secrets, p/security-audit) cover some of these languages for generic issues, but none of them is tenant-isolation aware.`,
