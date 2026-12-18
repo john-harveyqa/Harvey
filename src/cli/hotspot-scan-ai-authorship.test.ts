@@ -109,8 +109,8 @@ describe("hotspot-scan reads AI authorship from the delivered git history (GitLa
     expect(row.evidence).toContain("Reconciled with the Vitals hook log: 1 file(s) from the hook log, 2 from git history, 1 in both, 2 distinct");
     expect(stdout).toContain("M3 hotspot table");
     // The M3-AIPROV rows: a is named by both sources and b by history alone; c is high churn but attributed by neither.
-    expect(byId(artifact, "M3-AIPROV-src/a.ts")!.evidence).toBe("vitals provenance log attributes src/a.ts to AI tooling (Edit/Write events, 30-day window); git history attributes src/a.ts to AI tooling (a commit touching it carries AI attribution), and labels its churn HIGH.");
-    expect(byId(artifact, "M3-AIPROV-src/b.ts")!.evidence).toBe("git history attributes src/b.ts to AI tooling (a commit touching it carries AI attribution) and labels its churn HIGH.");
+    expect(byId(artifact, "M3-AIPROV-src/a.ts")!.evidence).toBe("vitals provenance log attributes src/a.ts to AI tooling (Edit/Write events, 30-day window); git history attributes 1 of the 2 change(s) to src/a.ts in its churn window to AI tooling, and labels its churn HIGH.");
+    expect(byId(artifact, "M3-AIPROV-src/b.ts")!.evidence).toBe("git history attributes 1 of the 2 change(s) to src/b.ts in its churn window to AI tooling and labels its churn HIGH.");
     expect(byId(artifact, "M3-AIPROV-src/c.ts")).toBeUndefined();
     // The availability row reads AI provenance as examined, in commits, and the module stays ran.
     expect(artifact.availability.aiProvenance).toMatchObject({ status: "examined", unitsExamined: 4 });
@@ -167,7 +167,7 @@ describe("hotspot-scan reads AI authorship from the delivered git history (GitLa
     expect(m3Of(artifact.findings).status).toBe("partial");
   });
 
-  it("a pre-captured --report is not re-derived against the target's history, and says so", () => {
+  it("a pre-captured --report reads the target's history exactly as a live run does (166-R1-3), and M3 keeps the status it had", () => {
     const target = repository([{ file: "src/b.ts", message: "Add b\n\nCo-Authored-By: Claude Opus 5 <noreply@anthropic.com>" }]);
     const report = scratch("harvey-ai-cli-report-");
     const reportPath = join(report, "report.json");
@@ -176,8 +176,48 @@ describe("hotspot-scan reads AI authorship from the delivered git history (GitLa
     execFileSync("node_modules/.bin/tsx", [CLI, target, "--report", reportPath, "--out", out], { cwd: REPO_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, HOME: report } });
     const artifact = JSON.parse(readFileSync(out, "utf8")) as Artifact;
     const row = byId(artifact, "M3-AIAUTHOR-00")!;
-    expect(row.coverageClass).toBe("core-not-run");
-    expect(row.evidence).toContain("the report was supplied pre-captured (--report), so the target's history was not read in this run");
-    expect(artifact.findings.some((finding) => finding.id.startsWith("M3-AIPROV-"))).toBe(false);
+    expect(row.coverageClass).toBe("method-limit");
+    expect(row.evidence).toContain("read in full; 2 commit(s) examined");
+    expect(row.evidence).toContain("1 commit(s) carry AI attribution (Claude 1");
+    expect(row.fix).not.toContain("Deliver the full git history");
+    expect(byId(artifact, "M3-AIPROV-src/b.ts")).toBeDefined();
+    expect(m3Of(artifact.findings).status).toBe("ran");
+  });
+
+  it("a --report over a target with no history is outcome (c), as a live run is", () => {
+    const target = scratch("harvey-ai-cli-nohistory-");
+    const report = scratch("harvey-ai-cli-report-");
+    writeFileSync(join(report, "report.json"), vitalsReport([]));
+    const out = join(report, "M3.json");
+    execFileSync("node_modules/.bin/tsx", [CLI, target, "--report", join(report, "report.json"), "--out", out], { cwd: REPO_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, HOME: report } });
+    const artifact = JSON.parse(readFileSync(out, "utf8")) as Artifact;
+    expect(byId(artifact, "M3-AIAUTHOR-00")).toMatchObject({ coverageClass: "core-not-run" });
+    expect(m3Of(artifact.findings).status).toBe("partial");
+  });
+
+  it("joins the history and the report on a folder inside a larger repository by repository path (166-R1-1)", () => {
+    const root = scratch("harvey-ai-cli-mono-");
+    git(root, ["init", "-q"]);
+    mkdirSync(join(root, "apps/web/src"), { recursive: true });
+    for (const file of ["a", "b", "c"]) writeFileSync(join(root, "apps/web/src", `${file}.ts`), `export const ${file} = 0;\n`);
+    git(root, ["add", "-A"]);
+    git(root, ["commit", "-q", "-m", "Initial commit"]);
+    writeFileSync(join(root, "apps/web/src/b.ts"), "export const b = 1;\n");
+    writeFileSync(join(root, "apps/web/src/c.ts"), "export const c = 1;\n");
+    git(root, ["add", "-A"]);
+    git(root, ["commit", "-q", "-m", "AI\n\nCo-Authored-By: Claude Opus 5 <noreply@anthropic.com>"]);
+    const report = JSON.parse(vitalsReport(["apps/web/src/a.ts", "apps/web/src/b.ts"])) as { hotspots: Array<{ file_path: string }>; file_health: Record<string, number> };
+    report.hotspots = report.hotspots.map((row) => ({ ...row, file_path: `apps/web/${row.file_path}` }));
+    const dir = scratch("harvey-ai-cli-report-");
+    writeFileSync(join(dir, "report.json"), JSON.stringify(report));
+    const out = join(dir, "M3.json");
+    execFileSync("node_modules/.bin/tsx", [CLI, join(root, "apps/web"), "--report", join(dir, "report.json"), "--out", out], { cwd: REPO_ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, HOME: dir } });
+    const artifact = JSON.parse(readFileSync(out, "utf8")) as Artifact;
+    // a is named by the hook log alone, b by both and c by history alone: a history-only file produces the row on a subfolder target.
+    expect(byId(artifact, "M3-AIPROV-apps/web/src/c.ts")!.evidence).toContain("git history attributes 1 of the 2 change(s) to apps/web/src/c.ts");
+    expect(byId(artifact, "M3-AIPROV-apps/web/src/b.ts")!.evidence).toContain("vitals provenance log attributes apps/web/src/b.ts");
+    expect(byId(artifact, "M3-AIPROV-apps/web/src/b.ts")!.evidence).toContain("git history attributes 1 of the 2 change(s) to apps/web/src/b.ts");
+    expect(byId(artifact, "M3-AIPROV-apps/web/src/a.ts")).toBeDefined();
+    expect(byId(artifact, "M3-AIAUTHOR-00")!.evidence).toContain("2 file(s) from the hook log, 2 from git history, 1 in both, 3 distinct");
   });
 });

@@ -781,7 +781,7 @@ describe("vitalsAvailability measured populations", () => {
   // GitLab#3094: the AI-provenance signal from the delivered git history, reconciled with the hook log.
   describe("AI provenance from the git history", () => {
     const populations = (aiFilesInWindow: number) => ({ historyComparableFiles: 1, knowledgeCandidateFiles: 7, knowledgeFilesWithAuthorship: 7, aiFilesInWindow });
-    const read = (attributedCommits: number): AiAuthorshipHistory => ({ outcome: "read", commitsExamined: 9, commitsTotal: 9, complete: true, shallow: false, limitedToTarget: false, attributedCommits, byTool: {}, automationCommits: 0 });
+    const read = (attributedCommits: number): AiAuthorshipHistory => ({ outcome: "read", commitsExamined: 9, commitsTotal: 9, complete: true, shallow: false, limitedToTarget: false, messagesCut: 0, messagesUnscanned: 0, messageScanLimit: 1000, totalScanLimit: 10_000, attributedCommits, byTool: {}, windowCommits: 9, attributedWindowCommits: 0, automationCommits: 0 });
     const unread: AiAuthorshipHistory = { outcome: "not-read", cause: "no-git", reason: "the target is not inside a git repository", commitsExamined: 0 };
     const signal = (hook: number, history: AiAuthorshipHistory | undefined) => vitalsAvailability(report, undefined, false, populations(hook), history).aiProvenance;
 

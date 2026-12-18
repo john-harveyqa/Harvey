@@ -370,9 +370,10 @@ if (reduced) {
 const unranked = isUnranked(report);
 const ranked = rankHotspots(report);
 const top = unranked ? [] : topKFiles(report, topK);
-// GitLab#3094: AI authorship is read from the target's own git history, whatever tier ran and with or without the Vitals hook
-// log. A pre-captured --report is not re-derived against the target's current state, so its history is not read.
-const aiHistory = reportPath ? undefined : readAiAuthorshipHistory(targetDir);
+// GitLab#3094: AI authorship is read from the target's own git history, whatever tier ran, with or without the Vitals hook log
+// and with a pre-captured --report too: the target and its .git are this CLI's required argument, and the count does not
+// depend on the report.
+const aiHistory = readAiAuthorshipHistory(targetDir);
 const aiProvenance = reconcileAiProvenance(aiProvenanceFiles(report), aiHistory);
 const findings = toFactFindings(report, aiHistory?.outcome === "read" ? aiHistory.files : undefined);
 const measuredPopulations = prepared?.measurePopulations(report);

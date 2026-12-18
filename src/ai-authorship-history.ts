@@ -25,9 +25,31 @@ const MAX_COMMITS = 200_000;
 const READ_LIMIT = 256 * 1024 * 1024;
 const MAX_FILES = 50_000;
 const TIME_LIMIT_MS = 180_000;
-const FIELDS = 6;
+const FIELDS = 7;
+/** The most characters of one commit message the parser scans (its first and last halves); a longer message is cut and counted. */
+const MESSAGE_SCAN_LIMIT = 1024 * 1024;
+/** The most message characters scanned in one run; commits past it are matched on identities only and counted. */
+const TOTAL_SCAN_LIMIT = 64 * 1024 * 1024;
 
-type NotReadCause = "no-git" | "git-missing" | "refused" | "no-commits" | "shallow" | "capped" | "unreadable";
+/**
+ * The window a file's AI share is measured over: the 90 days the churn label of M3's high-churn signal is measured over
+ * (the reduced tier's `git log --since=90 days ago` and Vitals' churn window). A file is AI-authored for the high-churn
+ * conjunction when at least AI_SHARE_THRESHOLD of the commits that changed it in that window are attributed: a majority, so
+ * one attributed commit among many human changes, or one long ago, does not make a file AI-authored (GitLab#3094 round 1,
+ * 166-R1-2; the calibration negative M3-N-AIPROV-HUMAN).
+ */
+export const AI_WINDOW_DAYS = 90;
+export const AI_SHARE_THRESHOLD = 0.5;
+
+type NotReadCause = "no-git" | "git-missing" | "refused" | "no-commits" | "shallow" | "capped" | "scan-limit" | "unreadable";
+
+/** One file's share of attributed changes in the window. */
+export interface AiFileShare {
+  /** Repository-root-relative, the base Vitals, its hook log and the reduced tier use. */
+  path: string;
+  attributed: number;
+  changes: number;
+}
 
 export type AiAuthorshipHistory =
   | {
@@ -35,16 +57,24 @@ export type AiAuthorshipHistory =
       commitsExamined: number;
       /** The commits the history holds (or, for a folder inside a larger repository, the ones touching it). */
       commitsTotal: number;
-      /** Every commit of the history was read: it is neither shallow nor longer than MAX_COMMITS. */
+      /** Every commit was read and scanned in full: not shallow, not longer than MAX_COMMITS, no message cut or left unscanned. */
       complete: boolean;
       shallow: boolean;
       limitedToTarget: boolean;
+      /** Commit messages cut to MESSAGE_SCAN_LIMIT, and commits whose message was not scanned at all past TOTAL_SCAN_LIMIT. */
+      messagesCut: number;
+      messagesUnscanned: number;
+      messageScanLimit: number;
+      totalScanLimit: number;
       attributedCommits: number;
       byTool: Record<string, number>;
+      /** Commits in the AI window, and the attributed ones among them. */
+      windowCommits: number;
+      attributedWindowCommits: number;
       /** Commits whose author, committer or co-author is an automation bot that is no AI coding tool: not counted above. */
       automationCommits: number;
-      /** Target-relative paths the attributed commits touched, when git could list them. */
-      files?: string[];
+      /** Files whose attributed share of the window's changes reaches the threshold, when git could list them. */
+      files?: AiFileShare[];
       filesNote?: string;
     }
   | { outcome: "not-read"; cause: NotReadCause; reason: string; commitsExamined: number };
@@ -61,49 +91,85 @@ function failureReason(error: unknown, target: string): string {
 
 interface ParsedCommit {
   sha: string;
+  /** Committer time, seconds since the epoch. */
+  time: number;
   attributedTools: string[];
   automation: boolean;
 }
 
-/** Parses `%H NUL %an NUL %ae NUL %cn NUL %ce NUL %B NUL` per commit. A commit message holds no NUL, so the field count is fixed. */
-function parseCommits(output: string, expected: number): ParsedCommit[] | undefined {
+/** Parses `%H %ct %an %ae %cn %ce %B`, each NUL-ended, per commit. A commit message holds no NUL, so the field count is fixed. */
+function parseCommits(output: string, expected: number, messageLimit: number, totalLimit: number): { commits: ParsedCommit[]; cut: number; unscanned: number } | undefined {
   const tokens = output.split("\0");
   if (tokens.length !== expected * FIELDS + 1 || tokens[tokens.length - 1]!.trim() !== "") return undefined;
   const commits: ParsedCommit[] = [];
+  let scanned = 0;
+  let cut = 0;
+  let unscanned = 0;
   for (let at = 0; at < expected * FIELDS; at += FIELDS) {
     const sha = tokens[at]!.trim();
-    if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(sha)) return undefined;
-    const attribution = attributeCommit({
-      author: { name: tokens[at + 1]!, email: tokens[at + 2]! },
-      committer: { name: tokens[at + 3]!, email: tokens[at + 4]! },
-      message: tokens[at + 5]!,
-    });
-    commits.push({ sha, attributedTools: [...new Set(attribution.matches.map((match) => match.tool))], automation: attribution.automation });
+    const time = Number(tokens[at + 1]);
+    if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(sha) || !Number.isSafeInteger(time)) return undefined;
+    let message = tokens[at + 6]!;
+    if (scanned >= totalLimit) {
+      message = "";
+      unscanned += 1;
+    } else if (message.length > messageLimit) {
+      const half = Math.floor(messageLimit / 2);
+      message = `${message.slice(0, half)}\n${message.slice(-half)}`;
+      cut += 1;
+    }
+    scanned += message.length;
+    const attribution = attributeCommit({ author: { name: tokens[at + 2]!, email: tokens[at + 3]! }, committer: { name: tokens[at + 4]!, email: tokens[at + 5]! }, message });
+    commits.push({ sha, time, attributedTools: [...new Set(attribution.matches.map((match) => match.tool))], automation: attribution.automation });
   }
-  return commits;
+  return { commits, cut, unscanned };
 }
 
-/** The target-relative paths the given commits touched, or why git could not list them. */
-function attributedFiles(target: string, shas: readonly string[], limitedToTarget: boolean): { files?: string[]; filesNote?: string } {
+/**
+ * Each file's attributed share of the changes the window's commits made to it, and those that reach the threshold. Paths are
+ * the repository's own (no `--relative`): the base Vitals and the reduced tier report in, so the join with them is by path.
+ */
+function windowedFiles(target: string, window: readonly ParsedCommit[], limitedToTarget: boolean): { files?: AiFileShare[]; filesNote?: string } {
+  const attributed = new Set(window.filter((commit) => commit.attributedTools.length > 0).map((commit) => commit.sha));
   try {
-    const listing = runClientGit(target, ["log", "--no-walk", "--stdin", "--name-only", "--format=tformat:%x00%H", ...(limitedToTarget ? ["--relative", "--", "."] : [])], {
-      input: `${shas.join("\n")}\n`,
+    const listing = runClientGit(target, ["log", "--no-walk", "--stdin", "--name-only", "--format=tformat:%x00%H", ...(limitedToTarget ? ["--", "."] : [])], {
+      input: `${window.map((commit) => commit.sha).join("\n")}\n`,
       maxBuffer: READ_LIMIT,
       timeout: TIME_LIMIT_MS,
     });
-    const files = new Set<string>();
+    const shares = new Map<string, AiFileShare>();
+    let current = "";
+    let full = false;
     for (const line of listing.split("\n")) {
-      if (line === "" || line.startsWith("\0")) continue;
-      if (files.size >= MAX_FILES) return { files: [...files].sort(), filesNote: `the list stops at ${MAX_FILES} files` };
-      files.add(line);
+      if (line === "") continue;
+      if (line.startsWith("\0")) {
+        current = line.slice(1);
+        continue;
+      }
+      let share = shares.get(line);
+      if (share === undefined) {
+        if (shares.size >= MAX_FILES) {
+          full = true;
+          continue;
+        }
+        share = { path: line, attributed: 0, changes: 0 };
+        shares.set(line, share);
+      }
+      share.changes += 1;
+      if (attributed.has(current)) share.attributed += 1;
     }
-    return { files: [...files].sort() };
+    const files = [...shares.values()].filter((share) => share.attributed / share.changes >= AI_SHARE_THRESHOLD).sort((a, b) => a.path.localeCompare(b.path));
+    return { files, ...(full ? { filesNote: `the file list stops at ${MAX_FILES} files` } : {}) };
   } catch (error) {
-    return { filesNote: `git could not list the files those commits touched: ${failureReason(error, target)}` };
+    return { filesNote: `git could not list the files the window's commits touched: ${failureReason(error, target)}` };
   }
 }
 
-export function readAiAuthorshipHistory(target: string, maxCommits = MAX_COMMITS): AiAuthorshipHistory {
+export function readAiAuthorshipHistory(target: string, options: { maxCommits?: number; now?: number; messageScanLimit?: number; totalScanLimit?: number } = {}): AiAuthorshipHistory {
+  const maxCommits = options.maxCommits ?? MAX_COMMITS;
+  const messageLimit = options.messageScanLimit ?? MESSAGE_SCAN_LIMIT;
+  const totalLimit = options.totalScanLimit ?? TOTAL_SCAN_LIMIT;
+  const windowStart = Math.floor((options.now ?? Date.now()) / 1000) - AI_WINDOW_DAYS * 86_400;
   let prefix: string;
   try {
     prefix = runClientGit(target, ["rev-parse", "--show-prefix"]).trim();
@@ -134,23 +200,28 @@ export function readAiAuthorshipHistory(target: string, maxCommits = MAX_COMMITS
   if (total === 0) return notRead("no-commits", limitedToTarget ? "no commit in the history touches the target folder" : "the repository has no commits");
 
   const examined = Math.min(total, maxCommits);
-  let commits: ParsedCommit[] | undefined;
+  let parsed: ReturnType<typeof parseCommits>;
   try {
-    const output = runClientGit(target, ["log", `-n${examined}`, "--format=tformat:%H%x00%an%x00%ae%x00%cn%x00%ce%x00%B%x00", "HEAD", ...scope], { maxBuffer: READ_LIMIT, timeout: TIME_LIMIT_MS });
-    commits = parseCommits(output, examined);
+    const output = runClientGit(target, ["log", `-n${examined}`, "--format=tformat:%H%x00%ct%x00%an%x00%ae%x00%cn%x00%ce%x00%B%x00", "HEAD", ...scope], { maxBuffer: READ_LIMIT, timeout: TIME_LIMIT_MS });
+    parsed = parseCommits(output, examined, messageLimit, totalLimit);
   } catch (error) {
     return notRead("unreadable", `git could not read the commits: ${failureReason(error, target)}`);
   }
-  if (!commits) return notRead("unreadable", `git's log did not hold the ${examined} commit(s) its own count named, so the history changed during the read or its output was malformed`);
+  if (!parsed) return notRead("unreadable", `git's log did not hold the ${examined} commit(s) its own count named, so the history changed during the read or its output was malformed`);
 
+  const { commits, cut, unscanned } = parsed;
   const attributed = commits.filter((commit) => commit.attributedTools.length > 0);
-  const complete = !shallow && examined === total;
+  const complete = !shallow && examined === total && cut === 0 && unscanned === 0;
   if (attributed.length === 0 && !complete) {
-    return notRead(shallow ? "shallow" : "capped", shallow ? `the repository is a shallow clone: only ${total} commit(s) were delivered, so older history was not available to read` : `the history holds ${total} commits and the audit reads the newest ${maxCommits}`, examined);
+    if (shallow) return notRead("shallow", `the repository is a shallow clone: only ${total} commit(s) were delivered, so older history was not available to read`, examined);
+    if (examined < total) return notRead("capped", `the history holds ${total} commits and the audit reads the newest ${maxCommits}`, examined);
+    return notRead("scan-limit", `${cut + unscanned} commit message(s) passed the audit's scan bound (${cut} cut to ${messageLimit} characters, ${unscanned} not scanned past ${totalLimit} characters in all)`, examined);
   }
   const byTool: Record<string, number> = {};
   for (const commit of attributed) for (const tool of commit.attributedTools) byTool[tool] = (byTool[tool] ?? 0) + 1;
-  const listed = attributed.length > 0 ? attributedFiles(target, attributed.map((commit) => commit.sha), limitedToTarget) : {};
+  const window = commits.filter((commit) => commit.time >= windowStart);
+  const attributedWindow = window.filter((commit) => commit.attributedTools.length > 0);
+  const listed = attributedWindow.length > 0 ? windowedFiles(target, window, limitedToTarget) : { files: [] };
   return {
     outcome: "read",
     commitsExamined: examined,
@@ -158,8 +229,14 @@ export function readAiAuthorshipHistory(target: string, maxCommits = MAX_COMMITS
     complete,
     shallow,
     limitedToTarget,
+    messagesCut: cut,
+    messagesUnscanned: unscanned,
+    messageScanLimit: messageLimit,
+    totalScanLimit: totalLimit,
     attributedCommits: attributed.length,
     byTool,
+    windowCommits: window.length,
+    attributedWindowCommits: attributedWindow.length,
     automationCommits: commits.filter((commit) => commit.automation && commit.attributedTools.length === 0).length,
     ...listed,
   };
@@ -168,7 +245,10 @@ export function readAiAuthorshipHistory(target: string, maxCommits = MAX_COMMITS
 /** The part of the history's scope a row states. */
 function scopeText(history: Extract<AiAuthorshipHistory, { outcome: "read" }>): string {
   const of = history.limitedToTarget ? "the commits that touch this target folder" : "every commit reachable from the delivered HEAD";
-  return history.complete ? `${history.commitsExamined} commit(s) examined: ${of}` : `${history.commitsExamined} of ${history.commitsTotal} commit(s) examined (${history.shallow ? "a shallow clone: older history was not delivered" : `the newest ${history.commitsExamined}`}): ${of}`;
+  const cuts = history.messagesCut + history.messagesUnscanned > 0 ? `; ${history.messagesCut} message(s) cut to ${history.messageScanLimit} characters and ${history.messagesUnscanned} not scanned past the ${history.totalScanLimit}-character total bound` : "";
+  if (history.complete) return `${history.commitsExamined} commit(s) examined: ${of}`;
+  const why = history.shallow ? "a shallow clone: older history was not delivered" : history.commitsExamined < history.commitsTotal ? `the newest ${history.commitsExamined}` : "a scan bound";
+  return `${history.commitsExamined} of ${history.commitsTotal} commit(s) examined (${why}${cuts}): ${of}`;
 }
 
 const toolList = (byTool: Record<string, number>): string => Object.entries(byTool).sort(([a], [b]) => a.localeCompare(b)).map(([tool, count]) => `${tool} ${count}`).join(", ");
@@ -191,8 +271,8 @@ interface AiProvenanceReconciliation {
  * difference of coverage, not a disagreement, and absence in a source is no evidence against presence in the other. So the
  * union is the result and each source's own count is stated beside it.
  */
-export function reconcileAiProvenance(vitalsFiles: readonly string[], history: AiAuthorshipHistory | undefined): AiProvenanceReconciliation {
-  const fromHistory = history?.outcome === "read" ? history.files ?? [] : [];
+export function reconcileAiProvenance(vitalsFiles: readonly string[], history: AiAuthorshipHistory): AiProvenanceReconciliation {
+  const fromHistory = history.outcome === "read" ? (history.files ?? []).map((file) => file.path) : [];
   const vitals = new Set(vitalsFiles);
   const git = new Set(fromHistory);
   return {
@@ -204,7 +284,7 @@ export function reconcileAiProvenance(vitalsFiles: readonly string[], history: A
 }
 
 /** The M3 row that states which of the three outcomes this run measured, with its class and the text that agrees with it. */
-export function aiAuthorshipFinding(history: AiAuthorshipHistory | undefined, provenance: AiProvenanceReconciliation): Finding {
+export function aiAuthorshipFinding(history: AiAuthorshipHistory, provenance: AiProvenanceReconciliation): Finding {
   const base = {
     id: AI_AUTHORSHIP_ID,
     taxonomy: "M3 — AI authorship from git history",
@@ -218,16 +298,17 @@ export function aiAuthorshipFinding(history: AiAuthorshipHistory | undefined, pr
     mechanical: true,
   };
   const reconciliation = `Reconciled with the Vitals hook log: ${provenance.vitalsFiles} file(s) from the hook log, ${provenance.historyFiles} from git history, ${provenance.both} in both, ${provenance.files.length} distinct. A file either source names counts once, and neither source overrides the other.`;
-  if (history === undefined || history.outcome === "not-read") {
-    const reason = history === undefined ? "the report was supplied pre-captured (--report), so the target's history was not read in this run" : history.reason;
+  if (history.outcome === "not-read") {
     return {
       ...base,
       coverageClass: "core-not-run",
       title: "M3 AI authorship was not read from git history",
       confidence: "N/A",
-      evidence: `AI authorship from git history: not read${history === undefined ? "" : `; ${history.commitsExamined} commit(s) examined`}. Why: ${reason}.\n${reconciliation}`,
+      evidence: `AI authorship from git history: not read; ${history.commitsExamined} commit(s) examined. Why: ${history.reason}.\n${reconciliation}`,
       impact: "Whether the delivered history carries AI attribution is not known from this run, so the AI-authored share of the code is unassessed; this is not a finding that no AI tool was used.",
-      fix: "Deliver the full git history (a clone with its .git directory, not a shallow clone or an archive export) and re-run M3.",
+      fix: ["no-git", "no-commits", "shallow"].includes(history.cause)
+        ? "Deliver the full git history (a clone with its .git directory, not a shallow clone or an archive export) and re-run M3."
+        : "Re-run M3 where git can read the target's history within the audit's bounds (the reason above says which one stopped it).",
     };
   }
   const counted = `${scopeText(history)}.`;
@@ -242,7 +323,10 @@ export function aiAuthorshipFinding(history: AiAuthorshipHistory | undefined, pr
       fix: "No action — this row is a method note, not a defect.",
     };
   }
-  const files = history.files === undefined ? `the files those commits touched were not listed (${history.filesNote})` : `${history.files.length} distinct file(s) touched by them${history.filesNote ? ` (${history.filesNote})` : ""}`;
+  const window = `${history.attributedWindowCommits} of ${history.windowCommits} commit(s) in the last ${AI_WINDOW_DAYS} days`;
+  const files = history.files === undefined
+    ? `the files of those window commits were not listed (${history.filesNote})`
+    : `${history.files.length} file(s) have at least ${Math.round(AI_SHARE_THRESHOLD * 100)}% of their changes in the last ${AI_WINDOW_DAYS} days attributed (${window} are attributed)${history.filesNote ? `; ${history.filesNote}` : ""}`;
   return {
     ...base,
     // An attributed result over a history that was not delivered whole is a lower bound over part of it.
@@ -251,6 +335,6 @@ export function aiAuthorshipFinding(history: AiAuthorshipHistory | undefined, pr
     confidence: "Confirmed",
     evidence: `AI authorship from git history: ${history.complete ? "read in full" : "read in part"}; ${counted} ${history.attributedCommits} commit(s) carry AI attribution (${toolList(history.byTool)}; a commit naming two tools counts under each); ${files}. ${METHOD_LIMIT}${history.automationCommits > 0 ? `\nAutomation that is no AI coding tool wrote or co-wrote ${history.automationCommits} commit(s); they are not counted.` : ""}\n${reconciliation}`,
     impact: "AI-authored code under heavy iteration is the highest-likelihood home for looks-right-isn't bugs; the AI-authored high-churn rows of this module are drawn from these files.",
-    fix: history.complete ? "Human-review the files named by the AI-authored high-churn rows; add tests before the next AI-assisted change." : "Deliver the full git history and re-run M3 so the whole history is read.",
+    fix: history.complete ? "Human-review the files named by the AI-authored high-churn rows; add tests before the next AI-assisted change." : history.shallow ? "Deliver the full git history and re-run M3 so the whole history is read." : "Re-run M3 on a history within the audit's read bounds so the whole history is read.",
   };
 }

@@ -3,9 +3,13 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { toFactFindings, type VitalsReport } from "./hotspot-scan.js";
+import { buildCoverageMatrix } from "./scan/calibration.js";
+import { m3Entries } from "./scan/calibration/m3.entries.js";
 import { AUDIT_MODULES, type ModuleCoverage } from "./audit-coverage.js";
 import { assembleEngagementDocument } from "./audit-report.js";
-import { aiAuthorshipFinding, reconcileAiProvenance, readAiAuthorshipHistory, type AiAuthorshipHistory } from "./ai-authorship-history.js";
+import { AI_SHARE_THRESHOLD, AI_WINDOW_DAYS, aiAuthorshipFinding, reconcileAiProvenance, readAiAuthorshipHistory, type AiAuthorshipHistory } from "./ai-authorship-history.js";
 import { validateFindings, type Finding, type ReportMeta } from "./findings.js";
 
 // GitLab#3094: the history reader over real repositories built here from synthetic identities, and the three outcomes through
@@ -24,14 +28,15 @@ const scratch = (prefix = "harvey-ai-history-"): string => {
 const HUMAN = { name: "Sam Example", email: "sam@example.test" };
 const CLAUDE_TRAILER = "Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>";
 const home = scratch("harvey-ai-history-home-");
-const gitEnv = (identity = HUMAN): NodeJS.ProcessEnv => ({
+const gitEnv = (identity = HUMAN, date?: string): NodeJS.ProcessEnv => ({
+  ...(date ? { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } : {}),
   PATH: process.env.PATH, HOME: home, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_AUTHOR_NAME: identity.name, GIT_AUTHOR_EMAIL: identity.email, GIT_COMMITTER_NAME: identity.name, GIT_COMMITTER_EMAIL: identity.email,
 });
-const git = (cwd: string, args: string[], identity = HUMAN, input?: string): string =>
-  execFileSync("git", ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-c", "init.defaultBranch=main", ...args], { cwd, env: gitEnv(identity), encoding: "utf8", ...(input === undefined ? {} : { input }), stdio: ["pipe", "pipe", "pipe"] });
+const git = (cwd: string, args: string[], identity = HUMAN, input?: string, date?: string): string =>
+  execFileSync("git", ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-c", "init.defaultBranch=main", ...args], { cwd, env: gitEnv(identity, date), encoding: "utf8", ...(input === undefined ? {} : { input }), stdio: ["pipe", "pipe", "pipe"] });
 
-interface Step { files?: Record<string, string>; message: string; identity?: { name: string; email: string }; allowEmpty?: boolean }
+interface Step { files?: Record<string, string>; message: string; identity?: { name: string; email: string }; allowEmpty?: boolean; date?: string }
 const init = (steps: Step[], root = scratch()): string => {
   git(root, ["init", "-q"]);
   for (const [index, step] of steps.entries()) {
@@ -40,11 +45,11 @@ const init = (steps: Step[], root = scratch()): string => {
       writeFileSync(join(root, path), text);
     }
     git(root, ["add", "-A"]);
-    git(root, ["commit", "-q", ...(step.allowEmpty ? ["--allow-empty"] : []), "-m", step.message], step.identity ?? HUMAN);
+    git(root, ["commit", "-q", ...(step.allowEmpty ? ["--allow-empty"] : []), "-m", step.message], step.identity ?? HUMAN, undefined, step.date);
   }
   return root;
 };
-const read = (root: string, max?: number): AiAuthorshipHistory => readAiAuthorshipHistory(root, max);
+const read = (root: string, options?: Parameters<typeof readAiAuthorshipHistory>[1]): AiAuthorshipHistory => readAiAuthorshipHistory(root, options);
 const readOf = (history: AiAuthorshipHistory) => {
   if (history.outcome !== "read") throw new Error(`expected a read history, got ${JSON.stringify(history)}`);
   return history;
@@ -62,7 +67,8 @@ describe("outcome (a): the history was read and commits carry AI attribution", (
     ]);
     const history = readOf(read(root));
     expect(history).toMatchObject({ commitsExamined: 6, commitsTotal: 6, complete: true, shallow: false, limitedToTarget: false, attributedCommits: 3, automationCommits: 1, byTool: { Claude: 2, Cursor: 1 } });
-    expect(history.files).toEqual(["src/ai.ts", "src/cursor.ts", "src/human.ts"]);
+    expect(history.files!.map((file) => file.path)).toEqual(["src/ai.ts", "src/cursor.ts", "src/human.ts"]);
+    expect(history.files!.find((file) => file.path === "src/human.ts")).toEqual({ path: "src/human.ts", attributed: 1, changes: 2 });
     expect(history.filesNote).toBeUndefined();
   });
 
@@ -73,7 +79,7 @@ describe("outcome (a): the history was read and commits carry AI attribution", (
     expect(row.title).toBe("M3 AI authorship: 1 of 2 examined commit(s) carry AI attribution");
     expect(row.evidence).toContain("read in full; 2 commit(s) examined");
     expect(row.evidence).toContain("1 commit(s) carry AI attribution (Claude 1");
-    expect(row.evidence).toContain("1 distinct file(s)");
+    expect(row.evidence).toContain("1 file(s) have at least 50% of their changes in the last 90 days attributed (1 of 2 commit(s) in the last 90 days are attributed)");
     expect(row.evidence).toContain("a count is a lower bound and none found does not show that no AI tool was used");
     // The row holds counts and tool names, never an identity or an address.
     expect(row.evidence).not.toMatch(/example\.test|anthropic\.com|Sam/);
@@ -140,10 +146,10 @@ describe("outcome (c): no history, a shallow or capped one with nothing in it, o
 
   it("a history longer than the read limit is not read when nothing is found in the newest commits, and read in part when something is", () => {
     const old = init([{ message: `old\n\n${CLAUDE_TRAILER}` }, { message: "new one" }, { message: "new two" }]);
-    expect(read(old, 2)).toMatchObject({ outcome: "not-read", cause: "capped", commitsExamined: 2 });
-    expect((read(old, 2) as { reason: string }).reason).toBe("the history holds 3 commits and the audit reads the newest 2");
+    expect(read(old, { maxCommits: 2 })).toMatchObject({ outcome: "not-read", cause: "capped", commitsExamined: 2 });
+    expect((read(old, { maxCommits: 2 }) as { reason: string }).reason).toBe("the history holds 3 commits and the audit reads the newest 2");
     const recent = init([{ message: "old" }, { message: "new one" }, { message: `new two\n\n${CLAUDE_TRAILER}` }]);
-    expect(readOf(read(recent, 2))).toMatchObject({ complete: false, commitsExamined: 2, commitsTotal: 3, attributedCommits: 1 });
+    expect(readOf(read(recent, { maxCommits: 2 }))).toMatchObject({ complete: false, commitsExamined: 2, commitsTotal: 3, attributedCommits: 1 });
   });
 
   it("names a missing git, not a missing repository", () => {
@@ -179,7 +185,7 @@ describe("the history a target has", () => {
     expect(readOf(read(join(root, "apps/web")))).toMatchObject({ limitedToTarget: true, commitsExamined: 2, commitsTotal: 2, attributedCommits: 0 });
     const api = readOf(read(join(root, "apps/api")));
     expect(api).toMatchObject({ limitedToTarget: true, commitsExamined: 2, attributedCommits: 1 });
-    expect(api.files).toEqual(["route.ts"]);
+    expect(api.files!.map((file) => file.path)).toEqual(["apps/api/route.ts"]);
     expect(readOf(read(root))).toMatchObject({ limitedToTarget: false, commitsExamined: 3 });
     expect(aiAuthorshipFinding(api, reconcileAiProvenance([], api)).evidence).toContain("the commits that touch this target folder");
   });
@@ -208,7 +214,8 @@ describe("commit text is data", () => {
     // Control bytes and the field separators a naive parser would split on.
     commit(Buffer.from("odd \u001f\u001e\u0007 subject\n\nbody\n\n$(touch /tmp/never)\n`id`\n"));
     const history = readOf(read(root));
-    expect(history).toMatchObject({ commitsExamined: 4, complete: true, attributedCommits: 2 });
+    // The 3 MB message is cut to its first and last half-megabytes, and says so; the trailer at its end is still read.
+    expect(history).toMatchObject({ commitsExamined: 4, complete: false, messagesCut: 1, attributedCommits: 2 });
   });
 
   it("runs nothing a commit names and reads a folder whose path holds spaces and quotes", () => {
@@ -244,16 +251,119 @@ describe("reconciliation with the Vitals hook log", () => {
     // A history that was not read adds nothing and subtracts nothing.
     const unread = read(scratch());
     expect(reconcileAiProvenance(["src/c.ts"], unread)).toEqual({ files: ["src/c.ts"], vitalsFiles: 1, historyFiles: 0, both: 0 });
-    expect(reconcileAiProvenance(["src/c.ts"], undefined).files).toEqual(["src/c.ts"]);
   });
 
   it("states both sources in every outcome's row", () => {
     const history = readOf(read(init([{ files: { "src/a.ts": "a\n" }, message: `ai\n\n${CLAUDE_TRAILER}` }])));
-    for (const result of [history, read(scratch()), undefined]) {
+    for (const result of [history, read(scratch())]) {
       const row = aiAuthorshipFinding(result, reconcileAiProvenance(["src/a.ts", "src/z.ts"], result));
       expect(row.evidence).toContain("Reconciled with the Vitals hook log: 2 file(s) from the hook log");
       expect(row.evidence).toContain("neither source overrides the other");
     }
+  });
+});
+
+describe("a file is AI-authored by its attributed share of the churn window (166-R1-2)", () => {
+  const OLD = "2023-03-01T00:00:00Z";
+  const recent = (daysAgo: number): string => new Date(Date.now() - daysAgo * 86_400_000).toISOString();
+  const edit = (path: string, n: number, message: string, daysAgo: number): Step => ({ files: { [path]: `export const x = ${n};\n` }, message, date: recent(daysAgo) });
+
+  it("does not flag a file one attributed commit created long ago and twelve human commits changed since (the calibration negative's shape)", () => {
+    const steps: Step[] = [{ files: { "src/hot.ts": "export const x = 0;\n" }, message: `Generate\n\n${CLAUDE_TRAILER}`, date: OLD }];
+    for (let i = 1; i <= 12; i++) steps.push(edit("src/hot.ts", i, `Human change ${i}`, 12 - i));
+    const history = readOf(read(init(steps)));
+    expect(history).toMatchObject({ attributedCommits: 1, windowCommits: 12, attributedWindowCommits: 0, files: [] });
+    // The all-history count still states the attributed commit, and the row says no file reaches the threshold.
+    const row = aiAuthorshipFinding(history, reconcileAiProvenance([], history));
+    expect(row.title).toBe("M3 AI authorship: 1 of 13 examined commit(s) carry AI attribution");
+    expect(row.evidence).toContain("0 file(s) have at least 50% of their changes in the last 90 days attributed (0 of 12 commit(s) in the last 90 days are attributed)");
+  });
+
+  it("flags a file at the threshold and not below it, with the counts", () => {
+    const history = readOf(read(init([
+      edit("src/half.ts", 1, `AI\n\n${CLAUDE_TRAILER}`, 5), edit("src/half.ts", 2, "Human", 4),
+      edit("src/third.ts", 1, `AI\n\n${CLAUDE_TRAILER}`, 3), edit("src/third.ts", 2, "Human", 2), edit("src/third.ts", 3, "Human", 1),
+      edit("src/mostly.ts", 1, `AI\n\n${CLAUDE_TRAILER}`, 6), edit("src/mostly.ts", 2, `AI\n\n${CLAUDE_TRAILER}`, 5), edit("src/mostly.ts", 3, "Human", 4),
+    ])));
+    expect(history.files).toEqual([{ path: "src/half.ts", attributed: 1, changes: 2 }, { path: "src/mostly.ts", attributed: 2, changes: 3 }]);
+    expect(AI_SHARE_THRESHOLD).toBe(0.5);
+    expect(AI_WINDOW_DAYS).toBe(90);
+  });
+
+  it("counts only the window: attributed commits older than it do not make a file AI-authored, human or not", () => {
+    const history = readOf(read(init([{ files: { "src/old.ts": "x\n" }, message: `AI\n\n${CLAUDE_TRAILER}`, date: OLD }, edit("src/old.ts", 1, "Human", 1)])));
+    expect(history).toMatchObject({ attributedCommits: 1, attributedWindowCommits: 0, windowCommits: 1, files: [] });
+  });
+
+  it("reads the window from the reference time it is given, so a result does not move with the clock", () => {
+    const root = init([{ files: { "src/a.ts": "a\n" }, message: `AI\n\n${CLAUDE_TRAILER}`, date: "2026-01-10T00:00:00Z" }]);
+    expect(readOf(read(root, { now: Date.parse("2026-02-01T00:00:00Z") })).files!.map((file) => file.path)).toEqual(["src/a.ts"]);
+    expect(readOf(read(root, { now: Date.parse("2026-06-01T00:00:00Z") })).files).toEqual([]);
+  });
+
+  it("joins with the hook log by repository-root path on a folder inside a larger repository (166-R1-1)", () => {
+    const root = init([
+      { files: { "apps/web/src/hot.ts": "a\n", "apps/api/x.ts": "x\n" }, message: `AI\n\n${CLAUDE_TRAILER}` },
+      { files: { "apps/web/src/hot.ts": "b\n" }, message: `AI again\n\n${CLAUDE_TRAILER}` },
+      { files: { "apps/web/src/only-history.ts": "h\n" }, message: `AI three\n\n${CLAUDE_TRAILER}` },
+    ]);
+    const web = readOf(read(join(root, "apps/web")));
+    expect(web.files!.map((file) => file.path)).toEqual(["apps/web/src/hot.ts", "apps/web/src/only-history.ts"]);
+    // The hook log and the report name the same file by the same path: one file, in both; the history-only file stays its own.
+    expect(reconcileAiProvenance(["apps/web/src/hot.ts"], web)).toEqual({ files: ["apps/web/src/hot.ts", "apps/web/src/only-history.ts"], vitalsFiles: 1, historyFiles: 2, both: 1 });
+  });
+});
+
+// The M3 calibration entries, exercised through the history source: the captured report has no hook log for these files, and the
+// reader runs over fixture repositories built here (166-R1-2). M3-N-AIPROV-HUMAN: generated/schema.gen.ts is HIGH churn and one
+// attributed commit long ago must not make it AI-authored; M3-P-AIPROV: core/checkout.ts is mostly attributed in the window.
+describe("the calibration entries through the git-history source", () => {
+  const vitals = JSON.parse(readFileSync(new URL("./__fixtures__/vitals-report.json", import.meta.url), "utf8")) as VitalsReport;
+  const withoutHookLog = { ...vitals, provenance: { has_data: false } } as VitalsReport;
+  const days = (n: number): string => new Date(Date.now() - n * 86_400_000).toISOString();
+  const version = (path: string, n: number, message: string, daysAgo: number): Step => ({ files: { [path]: `export const v = ${n};\n` }, message, date: days(daysAgo) });
+
+  it("clears M3-N-AIPROV-HUMAN and catches M3-P-AIPROV with the history alone, and fails both when the window and share are dropped", () => {
+    const steps: Step[] = [{ files: { "generated/schema.gen.ts": "v0\n", "core/checkout.ts": "v0\n" }, message: `Generate\n\n${CLAUDE_TRAILER}`, date: "2023-03-01T00:00:00Z" }];
+    for (let i = 1; i <= 12; i++) steps.push(version("generated/schema.gen.ts", i, `Human regenerate ${i}`, 20 - i));
+    for (let i = 1; i <= 3; i++) steps.push(version("core/checkout.ts", i, `AI edit ${i}\n\n${CLAUDE_TRAILER}`, 10 - i));
+    steps.push(version("core/checkout.ts", 4, "Human edit", 2));
+    const history = readOf(read(init(steps)));
+    expect(history.files).toEqual([{ path: "core/checkout.ts", attributed: 3, changes: 4 }]);
+    const findings = toFactFindings(withoutHookLog, history.files);
+    expect(findings.map((finding) => finding.id).filter((id) => id.startsWith("M3-AIPROV-"))).toEqual(["M3-AIPROV-core/checkout.ts"]);
+    const matrix = buildCoverageMatrix(findings, m3Entries);
+    expect(matrix.negativesCleared).toBe(matrix.negativesTotal);
+    expect(matrix.positivesCaught).toBe(matrix.positivesTotal);
+    // The first rule the round replaced: any attributed commit ever makes a file AI-authored. It flags the human-churned file.
+    const everTouched = [{ path: "generated/schema.gen.ts", attributed: 1, changes: 13 }, ...history.files!];
+    expect(toFactFindings(withoutHookLog, everTouched).map((finding) => finding.id)).toContain("M3-AIPROV-generated/schema.gen.ts");
+  });
+});
+
+describe("the parser's own bounds are disclosed (166-S1-1)", () => {
+  const mid = (size: number): string => `${"filler\n".repeat(size / 7)}\n${CLAUDE_TRAILER}\n${"filler\n".repeat(size / 7)}`;
+
+  it("cuts a message past the per-message bound, counts it, and does not call the history read in full", () => {
+    const root = init([{ message: "human" }, { message: mid(4000) }]);
+    const history = read(root, { messageScanLimit: 1000 });
+    // The trailer sits in the middle of the cut message: not seen, and nothing else is attributed, so nothing is claimed.
+    expect(history).toMatchObject({ outcome: "not-read", cause: "scan-limit", commitsExamined: 2 });
+    expect((history as { reason: string }).reason).toBe("1 commit message(s) passed the audit's scan bound (1 cut to 1000 characters, 0 not scanned past 8,000 characters in all)".replace("8,000", String(64 * 1024 * 1024)));
+    expect(aiAuthorshipFinding(history, reconcileAiProvenance([], history)).coverageClass).toBe("core-not-run");
+  });
+
+  it("reads in part, and says so, when something is found but a message was cut or left unscanned", () => {
+    const root = init([{ message: `ai\n\n${CLAUDE_TRAILER}` }, { message: mid(4000) }, { message: "human" }]);
+    const cut = readOf(read(root, { messageScanLimit: 1000 }));
+    expect(cut).toMatchObject({ complete: false, messagesCut: 1, attributedCommits: 1 });
+    const row = aiAuthorshipFinding(cut, reconcileAiProvenance([], cut));
+    expect(row).toMatchObject({ coverageClass: "core-not-run" });
+    expect(row.evidence).toContain("read in part");
+    expect(row.evidence).toContain("1 message(s) cut to 1000 characters");
+    const total = readOf(read(root, { totalScanLimit: 20 }));
+    expect(total.messagesUnscanned).toBeGreaterThan(0);
+    expect(total.complete).toBe(false);
   });
 });
 
@@ -287,8 +397,8 @@ describe("the three outcomes through assembleEngagementDocument", () => {
   });
 
   it("the row text agrees with its class in every branch", () => {
-    for (const history of [attributed, none, unread, undefined]) {
-      const row = aiAuthorshipFinding(history as AiAuthorshipHistory | undefined, reconcileAiProvenance([], history));
+    for (const history of [attributed, none, unread]) {
+      const row = aiAuthorshipFinding(history, reconcileAiProvenance([], history));
       if (row.coverageClass === "core-not-run") expect(row.evidence).toMatch(/not read/);
       else expect(row.evidence).toMatch(/read in full|read in part/);
       expect(row.coverageClass).toMatch(/^(method-limit|core-not-run)$/);

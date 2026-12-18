@@ -51,19 +51,24 @@ interface FooterPattern {
 const THIS_HISTORY = "this repository's own history (committer, `Co-Authored-By` and `Claude-Session` lines of its commits)";
 const MIRRORS = "the third-party corpus mirrors (full-history clones of public repositories)";
 
+// Every row pins the tool's own address as observed (the exact local part, or the numeric id GitHub puts before a bot's login,
+// at the vendor's or GitHub's own domain), never a display name alone and never a vendor domain with any local part: a person
+// who is called Claude and writes from the vendor's company domain is a person.
+const GITHUB_BOT_DOMAIN = "users.noreply.github.com";
+const botLocal = (login: string): RegExp => new RegExp(`^\\d+\\+${login.replace(/[[\]]/g, "\\$&")}$`);
+
 export const IDENTITY_PATTERNS: readonly IdentityPattern[] = [
-  { id: "claude-identity", tool: "Claude", name: /^Claude(?: [^<>\n]{1,60})?$/, emailDomain: "anthropic.com", observed: [`${THIS_HISTORY}: \`Claude <model> <noreply@anthropic.com>\``, `${MIRRORS}: author, committer and co-author, in 11 of the 15 full-history mirrors`] },
-  { id: "cursor-agent-identity", tool: "Cursor", name: /^Cursor(?: Agent)?$/i, emailDomain: "cursor.com", observed: [`${MIRRORS}: \`Cursor Agent <cursoragent@cursor.com>\` as author, committer and co-author`] },
-  { id: "cursor-bot-identity", tool: "Cursor", name: /^cursor\[bot\]$/, emailDomain: "users.noreply.github.com", observed: [`${MIRRORS}: author and co-author`] },
-  { id: "copilot-agent-identity", tool: "GitHub Copilot", name: /^copilot-swe-agent\[bot\]$/, emailDomain: "users.noreply.github.com", observed: [`${MIRRORS}: author and committer`] },
-  { id: "copilot-coauthor-identity", tool: "GitHub Copilot", name: /^Copilot(?: Autofix powered by AI)?$/, emailDomain: "users.noreply.github.com", emailLocal: /^\d+\+Copilot$/, observed: [`${MIRRORS}: \`Copilot <NNN+Copilot@users.noreply.github.com>\` and \`Copilot Autofix powered by AI <NNN+Copilot@…>\` co-author`] },
-  { id: "copilot-autofix-identity", tool: "GitHub Copilot", name: /^Copilot Autofix powered by AI$/, emailDomain: "users.noreply.github.com", emailLocal: /^\d+\+github-advanced-security\[bot\]$/, observed: [`${MIRRORS}: \`Copilot Autofix powered by AI <NNN+github-advanced-security[bot]@users.noreply.github.com>\` co-author`] },
-  { id: "copilot-address-identity", tool: "GitHub Copilot", name: /^Copilot$/, emailDomain: "github.com", emailLocal: /^copilot$/, observed: [`${MIRRORS}: \`Copilot <copilot@github.com>\` co-author`] },
-  { id: "jules-identity", tool: "Jules", name: /^google-labs-jules\[bot\]$/, emailDomain: "users.noreply.github.com", observed: [`${MIRRORS}: author and committer`] },
-  { id: "coderabbit-identity", tool: "CodeRabbit", name: /^coderabbitai\[bot\]$/, emailDomain: "users.noreply.github.com", observed: [`${MIRRORS}: co-author of commits that apply its suggestions`] },
-  { id: "cubic-identity", tool: "cubic", name: /^cubic-dev-ai\[bot\]$/, emailDomain: "users.noreply.github.com", observed: [`${MIRRORS}: co-author of commits that apply its suggestions`] },
-  { id: "sentry-seer-identity", tool: "Sentry Seer", name: /^seer-by-sentry\[bot\]$/, emailDomain: "users.noreply.github.com", observed: [`${MIRRORS}: author`] },
-  { id: "codex-identity", tool: "Codex", name: /^Codex$/, emailLocal: /^codex$/, observed: [`${THIS_HISTORY}: \`Codex <codex@…>\` as author`] },
+  { id: "claude-identity", tool: "Claude", name: /^Claude(?: [^<>\n]{1,60})?$/, emailDomain: "anthropic.com", emailLocal: /^noreply$/, observed: [`${THIS_HISTORY}: \`Claude <model> <noreply@anthropic.com>\``, `${MIRRORS}: author, committer and co-author, in 11 of the 15 full-history mirrors`] },
+  { id: "cursor-agent-identity", tool: "Cursor", name: /^Cursor(?: Agent)?$/i, emailDomain: "cursor.com", emailLocal: /^cursoragent$/, observed: [`${MIRRORS}: \`Cursor Agent <cursoragent@cursor.com>\` and \`Cursor <cursoragent@cursor.com>\` as author, committer and co-author`] },
+  { id: "cursor-bot-identity", tool: "Cursor", name: /^cursor\[bot\]$/, emailDomain: GITHUB_BOT_DOMAIN, emailLocal: botLocal("cursor[bot]"), observed: [`${MIRRORS}: author and co-author`] },
+  { id: "copilot-agent-identity", tool: "GitHub Copilot", name: /^copilot-swe-agent\[bot\]$/, emailDomain: GITHUB_BOT_DOMAIN, emailLocal: botLocal("Copilot"), observed: [`${MIRRORS}: \`copilot-swe-agent[bot] <NNN+Copilot@users.noreply.github.com>\` as author and committer`] },
+  { id: "copilot-coauthor-identity", tool: "GitHub Copilot", name: /^Copilot(?: Autofix powered by AI)?$/, emailDomain: GITHUB_BOT_DOMAIN, emailLocal: botLocal("Copilot"), observed: [`${MIRRORS}: \`Copilot <NNN+Copilot@users.noreply.github.com>\` and \`Copilot Autofix powered by AI <NNN+Copilot@…>\` co-author`] },
+  { id: "copilot-autofix-identity", tool: "GitHub Copilot", name: /^Copilot Autofix powered by AI$/, emailDomain: GITHUB_BOT_DOMAIN, emailLocal: botLocal("github-advanced-security[bot]"), observed: [`${MIRRORS}: \`Copilot Autofix powered by AI <NNN+github-advanced-security[bot]@users.noreply.github.com>\` co-author`] },
+  { id: "copilot-address-identity", tool: "GitHub Copilot", name: /^(?:GitHub )?Copilot$/, emailDomain: "github.com", emailLocal: /^copilot$/, observed: [`${MIRRORS}: \`Copilot <copilot@github.com>\` and \`GitHub Copilot <copilot@github.com>\` co-author`] },
+  { id: "jules-identity", tool: "Jules", name: /^google-labs-jules\[bot\]$/, emailDomain: GITHUB_BOT_DOMAIN, emailLocal: botLocal("google-labs-jules[bot]"), observed: [`${MIRRORS}: author and committer`] },
+  { id: "coderabbit-identity", tool: "CodeRabbit", name: /^coderabbitai\[bot\]$/, emailDomain: GITHUB_BOT_DOMAIN, emailLocal: botLocal("coderabbitai[bot]"), observed: [`${MIRRORS}: co-author of commits that apply its suggestions`] },
+  { id: "cubic-identity", tool: "cubic", name: /^cubic-dev-ai\[bot\]$/, emailDomain: GITHUB_BOT_DOMAIN, emailLocal: botLocal("cubic-dev-ai[bot]"), observed: [`${MIRRORS}: co-author of commits that apply its suggestions`] },
+  { id: "sentry-seer-identity", tool: "Sentry Seer", name: /^seer-by-sentry\[bot\]$/, emailDomain: GITHUB_BOT_DOMAIN, emailLocal: botLocal("seer-by-sentry[bot]"), observed: [`${MIRRORS}: author`] },
 ];
 
 export const MARKER_PATTERNS: readonly MarkerPattern[] = [
@@ -91,10 +96,22 @@ function identityRows(identity: CommitIdentity): IdentityPattern[] {
   return IDENTITY_PATTERNS.filter((row) => row.name.test(identity.name) && (row.emailDomain === undefined || row.emailDomain === domain) && (row.emailLocal === undefined || row.emailLocal.test(local)));
 }
 
-/** `Name <address>` as a trailer value carries it, or undefined for anything else. */
+/**
+ * `Name <address>` as a trailer value carries it, or undefined for anything else. String operations only, no backtracking
+ * expression: the address is cut at the LAST `<` and the name is trimmed after, so a name followed by a long run of
+ * whitespace costs one pass over the value (GitLab#3094 round 1, 166-S1-1: a lazy name group and `\s*` over the same
+ * whitespace cost about 200 steps per byte).
+ */
 function parseTrailerIdentity(value: string): CommitIdentity | undefined {
-  const match = /^([^<>]{1,200}?)\s*<([^<>\s]{1,200})>$/.exec(value.trim());
-  return match ? { name: match[1]!, email: match[2]! } : undefined;
+  const text = value.trim();
+  if (!text.endsWith(">")) return undefined;
+  const open = text.lastIndexOf("<");
+  if (open <= 0) return undefined;
+  const name = text.slice(0, open).trim();
+  const email = text.slice(open + 1, -1);
+  if (name.length === 0 || name.length > 200 || email.length === 0 || email.length > 200) return undefined;
+  if (/[<>]/.test(name) || /[<>\s]/.test(email)) return undefined;
+  return { name, email };
 }
 
 const TRAILER_LINE = /^([A-Za-z][A-Za-z0-9-]{0,63}):[ \t]*(\S.{0,2000})$/;
@@ -130,7 +147,7 @@ export function attributeCommit(commit: { author: CommitIdentity; committer: Com
   identity(commit.author, "author");
   identity(commit.committer, "committer");
 
-  const lines = commit.message.split("\n").map((line) => line.replace(/\r$/, ""));
+  const lines = commit.message.split("\n").map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
   for (const line of lines) {
     if (line.length > LINE_LIMIT) continue;
     for (const row of FOOTER_PATTERNS) if (row.line.test(line.trim())) matches.push({ pattern: row.id, tool: row.tool, source: "footer line" });

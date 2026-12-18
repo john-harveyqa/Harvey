@@ -88,10 +88,10 @@ async function declaredRows(): Promise<Declared[]> {
   add("M3", capScopeFinding(vitals, 10, ""));
   const base = { currentHealth: ok, historyTrend: ok, knowledgeRisk: ok, aiProvenance: ok };
   add("M3", vitalsAvailabilityFinding(base), { ...vitalsAvailabilityFinding({ ...base, historyTrend: { status: "failed", unitsExamined: 0 } }), id: "M3-AVAILABILITY-01" });
-  // GitLab#3094: the three outcomes of the AI-authorship row, and the pre-captured report's, each through its own id.
-  const read: AiAuthorshipHistory = { outcome: "read", commitsExamined: 4, commitsTotal: 4, complete: true, shallow: false, limitedToTarget: false, attributedCommits: 0, byTool: {}, automationCommits: 0 };
-  const authorship = (history: AiAuthorshipHistory | undefined) => aiAuthorshipFinding(history, reconcileAiProvenance([], history));
-  add("M3", authorship(read), authorship({ ...read, attributedCommits: 2, byTool: { Claude: 2 }, files: ["a.ts"] }), authorship({ outcome: "not-read", cause: "shallow", reason: "the repository is a shallow clone", commitsExamined: 1 }), authorship(undefined));
+  // GitLab#3094: the three outcomes of the AI-authorship row, each through its own id.
+  const read: AiAuthorshipHistory = { outcome: "read", commitsExamined: 4, commitsTotal: 4, complete: true, shallow: false, limitedToTarget: false, messagesCut: 0, messagesUnscanned: 0, messageScanLimit: 1000, totalScanLimit: 10_000, attributedCommits: 0, byTool: {}, windowCommits: 2, attributedWindowCommits: 0, automationCommits: 0 };
+  const authorship = (history: AiAuthorshipHistory) => aiAuthorshipFinding(history, reconcileAiProvenance([], history));
+  add("M3", authorship(read), authorship({ ...read, attributedCommits: 2, byTool: { Claude: 2 }, attributedWindowCommits: 2, files: [{ path: "a.ts", attributed: 2, changes: 2 }] }), authorship({ outcome: "not-read", cause: "shallow", reason: "the repository is a shallow clone", commitsExamined: 1 }));
   const snapshot = JSON.parse(readFileSync(catalog, "utf8")).authorization;
   add("M1", ...(await loadEffectiveAuthorization(async () => [{ authorization: snapshot }], ["public"])).findings.filter((f) => f.id === "SB-AUTHZ-00"));
   add("M1", ...(await loadEffectiveAuthorization(async () => { throw new Error("no"); }, ["public"])).findings.map((f) => ({ ...f, id: "SB-AUTHZ-01" })));
