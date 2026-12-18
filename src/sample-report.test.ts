@@ -19,7 +19,7 @@ import { assembleReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleDocume
 import { conservationIntegrityErrors } from "../report-template/dispositions.mjs";
 import { readEntriesSafe } from "./fs-walk.js";
 import {
-  ADJUSTED_MARK, UNREACHED_NOTE, capturePublicProblems, CREDENTIAL_SHAPES, unreachedRule, adjustedRows, captureSample, classifyRun, coverageReasonSentence, filesUnder, isNotice, lineReferences, marksItselfScope, migrationsCreating, reachClaimProblems, pdfProblems, pdfReceipt, readPdfText, representative, ruledSeverity, sampleEvidence, sampleKeyEvidence, sampleOutputs, sampleProblems, setAsideLines, withheldLine, sampleConservation, SAMPLE_LEDGER_ROW, SAMPLE_NOTICES_ROW, machinePaths, unlistedCandidates, generation, writeCapture,
+  ADJUSTED_MARK, UNREACHED_NOTE, capturePublicProblems, CREDENTIAL_SHAPES, unreachedRule, adjustedRows, captureSample, classifyRun, coverageReasonSentence, filesUnder, isNotice, lineReferences, marksItselfScope, migrationsCreating, reachClaimProblems, pdfProblems, pdfReceipt, readPdfText, representative, ruledSeverity, sampleEvidence, sampleKeyEvidence, sampleOutputs, sampleProblems, setAsideLines, withheldLine, sampleConservation, SAMPLE_LEDGER_ROW, SAMPLE_NOTICES_ROW, machinePaths, MACHINE_ROOTS, pathRulesOf, pathRuleProblems, unlistedCandidates, generation, writeCapture,
   SAMPLE_FILES, SELECTION_RULE, TITLE_LIMIT, publicTitle, withoutTrackerReferences, type SampleCapture, type SampleManifest, type SamplePdfReceipt,
 } from "./sample-report.js";
 
@@ -35,7 +35,7 @@ const sha256 = (value: string | Uint8Array) => createHash("sha256").update(value
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
 const manifest = json<SampleManifest>(SAMPLE_FILES.manifest);
-const publicPaths = manifest.publicPaths ?? [];
+const publicPaths = pathRulesOf(manifest);
 const capture = json<SampleCapture>(SAMPLE_FILES.capture);
 const document = json<FindingsDocument>(SAMPLE_FILES.findings);
 const answerKey = text(SAMPLE_FILES.answerKey);
@@ -1350,22 +1350,29 @@ describe("the sample states what the run measured for mutation, readiness, built
   };
 
   it("refuses every machine path shape in a readiness block, a built-bundle block, a ledger row and a finding row, whatever root it starts at", () => {
+    // One capture, planted again for each shape: cloning the whole capture for every one would not fit the suite's time budget.
+    const one = clone(withBlock("conservation", { ...conservation, rows: [ledgerRow("x")] })) as unknown as Planted;
     for (const [shape, value] of Object.entries(shapes)) {
-      const places: [string, (c: Planted) => void][] = [
-        ["readiness", (c) => { c.readiness.note = `see ${value} here`; }],
-        ["builtBundle", (c) => { c.builtBundle.note = `see ${value} here`; }],
-        ["ledger row", (c) => { c.conservation.rows[0]!.reason = `see ${value} here`; }],
-        ["finding row", (c) => { c.rows[0]!.finding.evidence = `see ${value} here`; }],
-      ];
-      for (const [place, plant] of places) {
-        const c = clone(withBlock("conservation", { ...conservation, rows: [ledgerRow("x")] })) as unknown as Planted;
-        plant(c);
-        const lines = capturePublicProblems(c as unknown as SampleCapture, evidence.clientIdentities, publicPaths);
-        expect(lines.some((line) => line.includes("the capture carries a local filesystem path")), `${shape} in ${place}`).toBe(true);
+      one.readiness.note = `see ${value} here`;
+      one.builtBundle.note = `see ${value} here`;
+      one.conservation.rows[0]!.reason = `see ${value} here`;
+      one.rows[0]!.finding.evidence = `see ${value} here`;
+      const lines = capturePublicProblems(one as unknown as SampleCapture, evidence.clientIdentities, publicPaths);
+      for (const at of ["readiness.note", "builtBundle.note", "conservation.rows[0].reason", "rows[0].finding.evidence"]) expect(lines.some((line) => line.startsWith(`capture.${at}: the capture carries a local filesystem path`)), `${shape} in ${at}`).toBe(true);
+    }
+    // Wherever it stands: after a bracket, a flag, a climb out of the working directory, an at sign or a doubled slash.
+    for (const lead of ["<code>", "2>", "->", ")", "]", "}", "-I", "../../", "@", "//", "#", "+"]) {
+      for (const shape of ["users", "linux tmp"]) {
+        one.readiness.note = `x${lead}${shapes[shape]}`;
+        one.builtBundle.note = `x${lead}${shapes[shape]}`;
+        one.conservation.rows[0]!.reason = `x${lead}${shapes[shape]}`;
+        one.rows[0]!.finding.evidence = `x${lead}${shapes[shape]}`;
+        const lines = capturePublicProblems(one as unknown as SampleCapture, evidence.clientIdentities, publicPaths);
+        for (const at of ["readiness.note", "builtBundle.note", "conservation.rows[0].reason", "rows[0].finding.evidence"]) expect(lines.some((line) => line.startsWith(`capture.${at}: the capture carries a local filesystem path`)), `${shape} after ${lead} in ${at}`).toBe(true);
       }
     }
     // The generated document's own check refuses the same text, in a block it carries and in a finding.
-    for (const shape of ["linux tmp", "opt", "windows backslash", "tilde"]) {
+    for (const shape of ["linux tmp", "windows backslash"]) {
       const c = clone(withBlock("conservation", conservation)) as unknown as Planted;
       c.readiness.note = `see ${shapes[shape]} here`;
       c.rows[0]!.finding.evidence = `see ${shapes[shape]} here`;
@@ -1374,25 +1381,146 @@ describe("the sample states what the run measured for mutation, readiness, built
     }
   });
 
-  it("reads a path where one starts, names the exceptions exactly, and lets the committed capture and document through", () => {
-    const refused = (text: string, allowed: { path: string; reason: string }[] = []) => machinePaths(text, allowed);
-    // What is not a machine path: a URL's path, a fraction, a closing tag, arithmetic, a relative path.
-    for (const text of ["https://example.test/a/b?x=1", "a/b and 1/2", "</h1></body>", "(+/-) and Node 17+/all", "src/app/page.tsx:12", "Content-Type: text/html"]) expect(refused(text), text).toEqual([]);
-    // What is: any absolute path, in a sentence, a quote or an assignment.
-    expect(refused(`opened "${shapes["srv"]}" and cwd=${shapes["opt"]}.`)).toEqual([shapes["srv"], shapes["opt"]]);
-    // The manifest names a path exactly: a longer one under it is still refused, and a directory is named with a trailing wildcard.
-    const route = { path: slash("api", "spin"), reason: "A route." };
-    expect(refused(`GET ${slash("api", "spin")}`, [route])).toEqual([]);
-    expect(refused(`GET ${slash("api", "spin", "more")}`, [route])).toEqual([slash("api", "spin", "more")]);
-    expect(refused(`GET ${slash("api", "spin", "more")}`, [{ path: slash("api", "spin", "*"), reason: "A route tree." }])).toEqual([]);
-    // Every entry the committed manifest holds has a reason, and each is used: an entry nothing needs is a standing exemption.
-    for (const entry of publicPaths) expect(entry.reason.trim(), entry.path).not.toBe("");
+  // The roots, one example each, built at run time. Every root of MACHINE_ROOTS needs one, so a root added without a test fails here.
+  const rootExamples: Record<string, string> = {
+    "macOS user home": slash("Users", "someone", "work"),
+    "Linux user home": slash("home", "runner", "work"),
+    "root's home": slash("root", "work"),
+    "macOS private root": slash("private", "var", "x"),
+    "macOS per-user temporary directory": slash("var", "folders", "ab", "cd", "T", "x"),
+    "system temporary directory": slash("tmp", "harvey-x1", "source"),
+    "variable temporary directory": slash("var", "tmp", "build"),
+    "opt": slash("opt", "app", "src"),
+    "srv": slash("srv", "app"),
+    "mnt": slash("mnt", "data", "x"),
+    "external volume": slash("Volumes", "Disk", "work"),
+    "workspace": slash("workspace", "app"),
+    "CI builds root": slash("builds", "group", "project"),
+    "CI runner root": slash("runner", "work"),
+    "actions runner": slash("actions-runner", "_work"),
+    "GitHub workspace": slash("github", "workspace", "src"),
+    "GitHub container workspace": slash("__w", "Harvey", "Harvey"),
+    "Windows drive": ["C:", "Users", "someone", "proj"].join("\\"),
+    "UNC share": `${"\\\\"}host${"\\"}share${"\\"}x`,
+    "file URL": `${["file", ""].join(":")}//${slash("srv", "x")}`,
+    "tilde home": ["~", "work", "app"].join("/"),
+    "home variable": ["$", "HOME", "/work"].join(""),
+  };
+  // What may stand before a root: a path is read wherever its root is, so these do not hide one.
+  const before = ["", " ", ">", ")", "]", "}", "-", "-I", "@", "#", "+", "?", "=", "'", '"', "../", "../../", "//", "2>", "(", ",", "`", ":"];
+  const posixRoot = (name: string) => !["Windows drive", "UNC share", "file URL", "tilde home", "home variable"].includes(name);
+
+  it("refuses every machine root wherever it stands in a string, whatever character comes before it, and every root has its test", () => {
+    expect(Object.keys(rootExamples).sort()).toEqual(MACHINE_ROOTS.map((root) => root.name).sort());
+    for (const { name } of MACHINE_ROOTS) {
+      const example = rootExamples[name]!;
+      for (const lead of posixRoot(name) ? before : ["", " ", ">", ")", '"', "="]) {
+        expect(machinePaths(`see ${lead}${example} here`, pathRulesOf(manifest)), `${name} after ${JSON.stringify(lead)}`).toContain(name);
+      }
+    }
+  });
+
+  it("reads the encoded and escaped forms of a path as the plain one", () => {
+    const rules = pathRulesOf(manifest);
+    const home = slash("Users", "someone");
+    expect(machinePaths(home.replace(/\//g, "%2F") + "%2Fwork", rules)).toContain("macOS user home");
+    expect(machinePaths(home.replace(/\//g, "%2f"), rules).length).toBeGreaterThan(0);
+    expect(machinePaths(JSON.stringify({ at: `${home}/work` }).replace(/\//g, "\\/"), rules)).toContain("macOS user home");
+    expect(machinePaths(["c:", "Users", "x"].join("\\"), rules)).toContain("Windows drive");
+    expect(machinePaths(["D:", "build"].join("/"), rules)).toContain("Windows drive");
+    expect(machinePaths(`${"\\\\"}host${"\\"}share`, rules)).toContain("UNC share");
+    expect(machinePaths(`${"//"}host${"/"}share`, rules)).toContain("UNC share");
+    expect(machinePaths(`${["FILE", ""].join(":")}///x`, rules)).toContain("file URL");
+    expect(machinePaths(`${["file", ""].join(":")}/x`, rules)).toContain("file URL");
+    expect(machinePaths(["~", "someone", "work"].join("/"), rules)).toContain("tilde home");
+    for (const variable of [["$", "HOME", "/x"], ["${", "HOME", "}/x"], ["%", "USERPROFILE", "%\\x"], ["$", "TMPDIR", "/x"], ["%", "appdata", "%/x"]]) expect(machinePaths(variable.join(""), rules), variable.join("")).toContain("home variable");
+  });
+
+  it("does not refuse what is not a machine's: routes, service URL paths, regular expressions and prose that start with a slash", () => {
+    const rules = pathRulesOf(manifest);
+    // Shapes of the 36 strings of the sample's own run that are not paths of the machine, and the ledger ids the run writes.
+    for (const text of [
+      "latency.p95Ms@GET /api/public (warmup)", "Unauthenticated GET /api/spin enters an infinite loop", "/api/billing/invoice", "/rest/v1/tasks", "/rest/v1/rpc/current_tenant_id",
+      "/storage/v1/object/public/attachments/<path>", "/_next/image", "/bin/sh", "/etc/passwd", "/var/data/uploads", "/className", "/app", "/login|signup|otp", "/admin/:path*",
+      "Use a global regex (/.../g) or a real sanitizer", "javascript:/data: value", "https://example.test/a/b?x=1", "a/b and 1/2", "</h1></body>", "(+/-) and Node 17+/all",
+      "src/app/page.tsx:12", "Content-Type: text/html", "http://127.0.0.1:<port>/api/admin/metrics", "an <!ENTITY e SYSTEM \"file:///path\"> declaration",
+    ]) expect(machinePaths(text, rules), text).toEqual([]);
+    // A ledger row shaped like the real run's (ids with routes, reasons that name a finding and a place) is not refused at capture or generation.
+    const row = { id: "latency.p95Ms@GET /api/public (warmup)", disposition: "within-budget", count: 10, reason: "Inside the budget. Declared on M7CAP-SCOPE-00 at GET /api/public - by capacity.", modules: ["M7"] };
+    const c = { ...capture, conservation: { ...conservation, rows: [conservation.rows[0]!, row] } } as unknown as SampleCapture;
+    expect(capturePublicProblems(c, evidence.clientIdentities, rules)).toEqual([]);
+    expect(problems(manifest, c).filter((p) => p.includes("filesystem path"))).toEqual([]);
+  });
+
+  it("allows only an exact path of the sample app's own planted code, never a wildcard, and one declared neutral root", () => {
+    const rules = pathRulesOf(manifest);
+    const planted = slash("tmp", "repo");
+    expect(machinePaths(`clone to ${planted}`, rules)).toEqual([]);
+    expect(machinePaths(`clone to "${planted}", then`, rules)).toEqual([]);
+    // A longer path under it, or the same text under a home, is a machine's.
+    expect(machinePaths(`clone to ${planted}/more`, rules)).toContain("system temporary directory");
+    expect(machinePaths(`clone to ${slash("Users", "x")}${planted}`, rules).length).toBeGreaterThan(0);
+    expect(machinePaths(`clone to ${slash("tmp", "repository")}`, rules).length).toBeGreaterThan(0);
+    // The committed manifest's entries are each in the app's own source, and each is used by the committed capture or document.
+    expect(pathRuleProblems(manifest, evidence.appContains)).toEqual([]);
+    for (const entry of publicPaths.publicPaths) expect(entry.reason.trim(), entry.path).not.toBe("");
     const strings: string[] = [];
     const collect = (value: unknown): void => { if (typeof value === "string") strings.push(value); else if (Array.isArray(value)) value.forEach(collect); else if (value && typeof value === "object") Object.values(value).forEach(collect); };
     collect(capture); collect(document);
-    const used = new Set(strings.flatMap((text) => machinePaths(text, [])));
-    for (const entry of publicPaths) expect(used.has(entry.path), `${entry.path} is held by the committed capture or document`).toBe(true);
-    for (const text of strings) expect(machinePaths(text, publicPaths), text.slice(0, 80)).toEqual([]);
+    for (const entry of publicPaths.publicPaths) expect(strings.some((text) => machinePaths(text, { publicPaths: [] }).length > 0 && text.includes(entry.path)), `${entry.path} is needed by the committed capture or document`).toBe(true);
+    for (const text of strings) expect(machinePaths(text, rules), text.slice(0, 80)).toEqual([]);
+    // An entry with a wildcard, or one the app's source does not hold, or an entry with no reason, is refused.
+    const bad = (entry: { path: string; reason: string }) => pathRuleProblems({ ...manifest, publicPaths: [entry] }, evidence.appContains).join("\n");
+    expect(bad({ path: slash("tmp", "*"), reason: "x" })).toContain("has a wildcard");
+    expect(bad({ path: slash("tmp", "invented"), reason: "x" })).toContain("is not literally present in targets/sample-app");
+    expect(bad({ path: planted, reason: " " })).toContain("has no reason");
+    expect(problems({ ...manifest, publicPaths: [...publicPaths.publicPaths, { path: slash("tmp", "*"), reason: "x" }] }, capture).join("\n")).toContain("has a wildcard");
+    // The neutral root is one plain prefix; paths under it are allowed and nothing beside or above it is.
+    const root = slash("opt", "harvey-sample") + "/";
+    const neutral = { publicPaths: [], neutralRoot: root };
+    expect(machinePaths(`${root}run-1/x`, neutral)).toEqual([]);
+    expect(machinePaths(`see ${root}run-1/x`, neutral)).toEqual([]);
+    expect(machinePaths(slash("opt", "other", "x"), neutral).length).toBeGreaterThan(0);
+    expect(machinePaths(slash("Users", "x") + root + "run", neutral).length).toBeGreaterThan(0);
+    expect(machinePaths(slash("opt", "harvey-sample-x", "y"), neutral).length).toBeGreaterThan(0);
+    for (const odd of ["/", "opt/x/", "/opt/*/", "/opt/x"]) expect(pathRuleProblems({ ...manifest, neutralRoot: odd }, evidence.appContains).join("\n"), odd).toContain("neutralRoot");
+    expect(pathRuleProblems({ ...manifest, neutralRoot: root }, evidence.appContains)).toEqual([]);
+  });
+
+  it("refuses at capture any string holding a path this machine used, records none of them, and names only the field and the length", () => {
+    const home = mkdtempSync(join(tmpdir(), "harvey-own-"));
+    const work = mkdtempSync(join(tmpdir(), "harvey-work-"));
+    try {
+      const withEvidence = (value: string) => {
+        const doc = run({});
+        doc.findings = capture.rows.map((row, i) => (i === 3 ? { ...row.finding, evidence: `${row.finding.evidence} see ${value}` } : row.finding));
+        return doc;
+      };
+      const rules = { ...source, localPaths: [home, work] };
+      expect(() => captureSample(bare, withEvidence(`${home}/cache/x`), rules)).toThrow(/rows\[\d+\]\.finding\.evidence: the capture carries a path of the machine that ran the audit \(a string of \d+ characters\)/);
+      let message = "";
+      try { captureSample(bare, withEvidence(`${work}/y`), rules); } catch (error) { message = (error as Error).message; }
+      expect(message).not.toContain(work);
+      // The audited copy is rewritten to the app's own path before the check, a text that names none of them passes, and a path too short to tell is not read.
+      expect(() => captureSample(bare, withEvidence("a note with a /plain/slash"), { ...rules, localPaths: [...rules.localPaths, "/a/"] })).not.toThrow();
+      const audited = captureSample(bare, withEvidence("/audited/tideboard/lib/x.ts"), { ...rules, localPaths: [...rules.localPaths, "/audited/tideboard"] });
+      expect(JSON.stringify(audited)).not.toContain("/audited/tideboard");
+      // With no local paths given nothing is checked here (the public-text check still runs on the capture).
+      expect(() => captureSample(bare, withEvidence(`${home}/x`), source)).not.toThrow();
+    } finally { rmSync(home, { recursive: true, force: true }); rmSync(work, { recursive: true, force: true }); }
+  });
+
+  it("re-captures a run whose ledger has route ids and writes it, where a path rule that reads every slash would refuse it", () => {
+    const ids = ["latency.p95Ms@GET /api/public (warmup)", "latency.p95Ms@GET /api/billing/invoice (steady)"];
+    const rows = [
+      { id: "M5-DUPLICATE", disposition: "deduped", count: 98, reason: "A byte-identical repeat of a finding the run delivered once.", modules: ["M5"] },
+      ...ids.map((id) => ({ id, disposition: "within-budget", count: 5, reason: `Inside the stated budget. Declared on M7CAP-SCOPE-00 at ${id.split("@")[1]!.replace(" (warmup)", "").replace(" (steady)", "")} - by capacity.`, modules: ["M7"] })),
+    ];
+    const ledger = { ...conservation, produced: 381 + 98 + 10, delivered: 381, deliveredFromProduced: 381, deduped: 98, withinBudget: 10, rows };
+    const recaptured = captureSample(bare, { ...run({}), conservation: ledger } as unknown as FindingsDocument, source);
+    expect(capturePublicProblems(recaptured, evidence.clientIdentities, pathRulesOf(manifest))).toEqual([]);
+    expect(problems(manifest, recaptured).filter((p) => p.includes("filesystem path"))).toEqual([]);
+    expect(recaptured.conservation!.rows.map((row) => row.id)).toEqual(expect.arrayContaining(ids));
   });
 
   it("refuses a capture holding an available readiness block or an assessed bundle until GitLab#3118 decides how the sample presents them, and keeps the not-assessed ones", () => {

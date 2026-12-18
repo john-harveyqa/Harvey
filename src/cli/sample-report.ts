@@ -24,8 +24,9 @@
 
 import "./sync-stdio.js";
 import { createHash } from "node:crypto";
+import { homedir, tmpdir } from "node:os";
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { FindingsDocument } from "../findings.js";
 import {
   captureSample, filesUnder, generation, migrationsCreating, pdfProblems, pdfReceipt, readPdfText, sampleEvidence, writeCapture,
@@ -57,6 +58,8 @@ if (command === "capture") {
     migrationsCreating: migrationsCreating(audited),
     filesUnder: filesUnder(audited),
     kinds: evidence.kinds,
+    // The paths this machine used for the run: a capture string that holds one is refused, whatever the audited copy's rewrite left.
+    localPaths: [process.cwd(), ROOT, audited, homedir(), tmpdir(), realpathSync(tmpdir()), dirname(process.execPath), ...["TMPDIR", "HOME", "XDG_CACHE_HOME", "PNPM_HOME", "NVM_DIR", "npm_config_cache"].flatMap((name) => process.env[name] ?? [])],
   });
   const refused = writeCapture(manifest, capture, evidence, (text) => writeFileSync(at(SAMPLE_FILES.capture), text));
   if (refused) fail(refused.problems, refused.verdict);

@@ -3,108 +3,12 @@
   "target": "targets/sample-app",
   "publicPaths": [
     {
-      "path": "/rest/v1/rpc/current_tenant_id",
-      "reason": "A route or URL path of the sample app or of the services it calls, quoted in a finding's wording."
-    },
-    {
-      "path": "/rest/v1/projects",
-      "reason": "A route or URL path of the sample app or of the services it calls, quoted in a finding's wording."
-    },
-    {
-      "path": "/rest/v1/billing_exports",
-      "reason": "A route or URL path of the sample app or of the services it calls, quoted in a finding's wording."
-    },
-    {
-      "path": "/storage/v1/object/public/attachments/",
-      "reason": "A route or URL path of the sample app or of the services it calls, quoted in a finding's wording."
-    },
-    {
-      "path": "/storage/v1/object/list/exports",
-      "reason": "A route or URL path of the sample app or of the services it calls, quoted in a finding's wording."
-    },
-    {
-      "path": "/api",
-      "reason": "A route or URL path of the sample app or of the services it calls, quoted in a finding's wording."
-    },
-    {
-      "path": "/api/spin",
-      "reason": "A route or URL path of the sample app or of the services it calls, quoted in a finding's wording."
-    },
-    {
-      "path": "/api/admin/metrics",
-      "reason": "A route or URL path of the sample app or of the services it calls, quoted in a finding's wording."
-    },
-    {
-      "path": "/admin",
-      "reason": "A route or URL path of the sample app or of the services it calls, quoted in a finding's wording."
-    },
-    {
-      "path": "/admin/",
-      "reason": "A route or URL path of the sample app or of the services it calls, quoted in a finding's wording."
-    },
-    {
-      "path": "/login",
-      "reason": "A route or URL path of the sample app or of the services it calls, quoted in a finding's wording."
-    },
-    {
-      "path": "/debug",
-      "reason": "A route or URL path of the sample app or of the services it calls, quoted in a finding's wording."
-    },
-    {
-      "path": "/orders/",
-      "reason": "A route or URL path of the sample app or of the services it calls, quoted in a finding's wording."
-    },
-    {
-      "path": "/var/data/uploads",
-      "reason": "A path in the sample app's own planted code, quoted in a finding's evidence."
-    },
-    {
-      "path": "/etc/passwd",
-      "reason": "A path in the sample app's own planted code, quoted in a finding's evidence."
-    },
-    {
       "path": "/tmp/repo",
-      "reason": "A path in the sample app's own planted code, quoted in a finding's evidence."
+      "reason": "A path in the sample app's own planted code, quoted in a finding's evidence; it is literally present in the app's source."
     },
     {
       "path": "/tmp/out.png",
-      "reason": "A path in the sample app's own planted code, quoted in a finding's evidence."
-    },
-    {
-      "path": "/app",
-      "reason": "A path in the sample app's own planted code, quoted in a finding's evidence."
-    },
-    {
-      "path": "/dev/",
-      "reason": "A path in the sample app's own planted code, quoted in a finding's evidence."
-    },
-    {
-      "path": "/hero.png",
-      "reason": "A static asset of the sample app, quoted in a finding's wording."
-    },
-    {
-      "path": "/backup.sql",
-      "reason": "A static asset of the sample app, quoted in a finding's wording."
-    },
-    {
-      "path": "/.../g",
-      "reason": "Text that is not a path: a regular-expression literal, markup or prose the pattern reads as one."
-    },
-    {
-      "path": "/document.title",
-      "reason": "Text that is not a path: a regular-expression literal, markup or prose the pattern reads as one."
-    },
-    {
-      "path": "/data",
-      "reason": "Text that is not a path: a regular-expression literal, markup or prose the pattern reads as one."
-    },
-    {
-      "path": "/event",
-      "reason": "Text that is not a path: a regular-expression literal, markup or prose the pattern reads as one."
-    },
-    {
-      "path": "file:///path",
-      "reason": "A placeholder file URL in the sample app's own planted code, quoted in a finding's evidence."
+      "reason": "A path in the sample app's own planted code, quoted in a finding's evidence; it is literally present in the app's source."
     }
   ],
   "presentation": {

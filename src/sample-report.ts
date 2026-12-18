@@ -93,13 +93,15 @@ export interface SampleSelection {
   setAside?: { kind: string; location: string; reason: string }[];
 }
 
-/** A path that may appear in the public sample although it starts at a root: a route or a path the sample app's own code holds, with the reason. */
+/** A path of the sample app's own planted code that may appear in the public sample although it starts at a machine root, with the reason. */
 export interface PublicPath { path: string; reason: string }
 
 export interface SampleManifest {
   schemaVersion: 2;
-  /** Absolute paths the sample may carry (see `machinePaths`): each exact, or a directory and what is under it when it ends in `/*`. */
+  /** Paths of the sample app's own planted code that hit a machine root (see `MACHINE_ROOTS`): each exact and literally present in the app's source. */
   publicPaths?: PublicPath[];
+  /** The one directory prefix, such as `/harvey-sample/`, that a run made for the sample may use (GitLab#3118): paths under it are not read as a machine's. */
+  neutralRoot?: string;
   target: typeof TARGET;
   presentation: {
     client: string; subtitle: string; auditor: string; verdict: string; headline: string;
@@ -350,6 +352,8 @@ interface CaptureSource {
   /** Target-relative files under a directory of the app, for a row whose location is a directory. */
   filesUnder: (directory: string) => string[];
   kinds: KindContext;
+  /** Paths this machine used (home, working, temporary and toolchain directories): a capture string that holds one is refused, and none is recorded (layer 2 of the path rules). */
+  localPaths?: readonly string[];
 }
 
 /** Turn one real run-audit document into the committed capture. Throws when a kind it withholds is not in the run or a cited file does not resolve. */
@@ -406,7 +410,7 @@ export function captureSample(manifest: SampleManifest, engagement: FindingsDocu
   }
   if (problems.length) throw new Error(problems.join("\n"));
   const text = (value: unknown): unknown => JSON.parse(JSON.stringify(value).split(source.targetDir).join(TARGET));
-  return {
+  const made: SampleCapture = {
     schemaVersion: 2,
     producer: {
       command: `tools/harvey-tsx src/cli/run-audit.ts <audited copy of ${TARGET}> --connected --dynamic --llm --artifacts-dir <artifacts> --findings-out <engagement.json>`,
@@ -429,6 +433,9 @@ export function captureSample(manifest: SampleManifest, engagement: FindingsDocu
     conservation: text(ledger) as NonNullable<FindingsDocument["conservation"]>,
     rows: text(rows) as CapturedRow[],
   };
+  const local = localPathProblems(made, source.localPaths ?? [], pathRulesOf(manifest));
+  if (local.length) throw new Error(local.join("\n"));
+  return made;
 }
 
 // What may not reach a public reader: a reference into Harvey's tracker, a path on the machine
@@ -440,30 +447,93 @@ const NOT_PUBLIC: [RegExp, string][] = [
 ];
 
 /**
- * A path on a machine, in any of the forms one takes: POSIX absolute, home-relative, Windows drive, UNC and file URL (GitLab#3100). The rule is
- * the opposite of a list of private roots: every such path is refused unless the manifest names it in `publicPaths`, so a root nobody thought of
- * is refused too. A POSIX path is read where a path can start: after the start of the text, a space, a quote, `(`, `=`, `,` or `:`; never after
- * a word character, `.`, `@`, `~` or a closing bracket (a URL's path, a division, `a/b`), never after `<` or `/` (a closing tag, a protocol's
- * double slash), and never one that is only a slash. Routes, URL paths, planted code and regular-expression literals the committed capture holds
- * are therefore either not read as paths or are named exactly in `publicPaths`.
+ * Evidence that a string names the machine that ran the audit (GitLab#3100), in two layers. A string that hits neither is not refused: an app route,
+ * a URL path, a regular expression and prose all start with a slash and say nothing about a machine.
+ *
+ * Layer 1, `MACHINE_ROOTS`: a root a machine's own paths start at, found anywhere in the text whatever precedes it (`>`, `@`, `-I`, `../`, a doubled
+ * slash). The text is read as forward slashes with percent-encoded and JSON-escaped slashes decoded, so a Windows, UNC or encoded form is found by the
+ * same patterns. Nothing in the manifest exempts a hit except an exact path literally present in the sample app's own planted source (`publicPaths`)
+ * and the one declared neutral root (`neutralRoot`); no wildcard is read.
+ * Layer 2, `localPathProblems`: at capture time, any path the capturing machine really used (its home, working and temporary directories and the
+ * like), none of which is recorded in the capture.
  */
-const MACHINE_PATHS: readonly RegExp[] = [
-  /(?<![\w.@~$%&#?}\])>/<+-])\/(?!\/)[\w.@~+-]+(?:\/[\w.@~+()[\]*%-]*)*/g,
-  /(?<!\w)[A-Za-z]:[\\/][^\s"'`<>|]*/g,
-  /(?<![\w\\])\\{2,}[\w.$-]+\\{1,2}[\w$-]+/g,
-  /(?<!\w)~\/[\w.@-][^\s"'`<>|]*/g,
-  /\bfile:\/\/[^\s"'`<>]*/gi,
+export const MACHINE_ROOTS: readonly { name: string; pattern: RegExp }[] = [
+  { name: "macOS user home", pattern: /\/Users\// },
+  { name: "Linux user home", pattern: /\/home\// },
+  { name: "root's home", pattern: /\/root\// },
+  { name: "macOS private root", pattern: /\/private\// },
+  { name: "macOS per-user temporary directory", pattern: /\/var\/folders\// },
+  { name: "system temporary directory", pattern: /\/tmp\// },
+  { name: "variable temporary directory", pattern: /\/var\/tmp\// },
+  { name: "opt", pattern: /\/opt\// },
+  { name: "srv", pattern: /\/srv\// },
+  { name: "mnt", pattern: /\/mnt\// },
+  { name: "external volume", pattern: /\/Volumes\// },
+  { name: "workspace", pattern: /\/workspace\// },
+  { name: "CI builds root", pattern: /\/builds\// },
+  { name: "CI runner root", pattern: /\/runner\// },
+  { name: "actions runner", pattern: /\/actions-runner\// },
+  { name: "GitHub workspace", pattern: /\/github\/workspace(?![\w.-])/ },
+  { name: "GitHub container workspace", pattern: /\/__w\// },
+  { name: "Windows drive", pattern: /(?<![A-Za-z0-9])[A-Za-z]:\// },
+  { name: "UNC share", pattern: /(?<![:/\w])\/\/[\w$-]+\/[\w$-]+/ },
+  { name: "file URL", pattern: /\bfile:\/{1,3}/i },
+  { name: "tilde home", pattern: /(?<![\w.])~(?:[A-Za-z_][\w.-]*)?\// },
+  { name: "home variable", pattern: /(?:\$\{?|%)(?:HOME|USERPROFILE|HOMEPATH|HOMEDRIVE|APPDATA|LOCALAPPDATA|TEMP|TMP|TMPDIR)\}?%?\//i },
 ];
-/** The paths a text names that no `publicPaths` entry covers. An entry ending in `/*` covers that directory and what is under it; any other entry covers exactly itself. */
-export function machinePaths(text: string, publicPaths: readonly PublicPath[]): string[] {
-  const found: string[] = [];
-  for (const pattern of MACHINE_PATHS) {
-    for (const match of text.matchAll(pattern)) {
-      const path = match[0].replace(/[.,;:)\]'"`]+$/, "");
-      if (!publicPaths.some((allowed) => (allowed.path.endsWith("/*") ? path.startsWith(allowed.path.slice(0, -1)) : path === allowed.path))) found.push(path);
-    }
+/** Text that is a placeholder in a scanner's own wording and names no machine. Exact, in code, and not extendable from the manifest. */
+const PLACEHOLDER_PATHS: readonly string[] = ["file:///path"];
+/** The characters a path is made of, for finding where a literal starts and ends. */
+const PATH_CHAR = "[\\w.@~+/:%$-]";
+const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** What the path layers read from the manifest. */
+interface PathRules { publicPaths: readonly PublicPath[]; neutralRoot?: string }
+export const pathRulesOf = (manifest: SampleManifest): PathRules => ({ publicPaths: manifest.publicPaths ?? [], ...(manifest.neutralRoot ? { neutralRoot: manifest.neutralRoot } : {}) });
+
+/** Text as the root patterns read it: slashes forward, percent-encoded and JSON-escaped slashes decoded. */
+const forwardSlashes = (text: string): string => text.replace(/%2f/gi, "/").replace(/%5c/gi, "\\").replace(/\\\//g, "/").replace(/\\/g, "/");
+
+/** `text` with the delimited literals the rules allow taken out: an exact planted path, a placeholder, and anything under the neutral root. */
+function withoutAllowed(text: string, rules: PathRules): string {
+  let out = text;
+  for (const literal of [...rules.publicPaths.map((entry) => entry.path), ...PLACEHOLDER_PATHS]) {
+    out = out.replace(new RegExp(`(?<!${PATH_CHAR})${escapeRegExp(literal)}(?!${PATH_CHAR})`, "g"), " ");
   }
-  return found;
+  if (rules.neutralRoot) out = out.replace(new RegExp(`(?<!${PATH_CHAR})${escapeRegExp(rules.neutralRoot)}${PATH_CHAR}*`, "g"), " ");
+  return out;
+}
+
+/** The names of the machine roots a text carries (layer 1). */
+export function machinePaths(text: string, rules: PathRules): string[] {
+  const read = forwardSlashes(withoutAllowed(text, rules));
+  return MACHINE_ROOTS.filter(({ pattern }) => pattern.test(read)).map(({ name }) => name);
+}
+
+/** Why a manifest's path rules are not sound: a wildcard, an entry that is not in the sample app's own source, a neutral root that is not a plain directory prefix. */
+export function pathRuleProblems(manifest: SampleManifest, appContains: (literal: string) => boolean): string[] {
+  const problems: string[] = [];
+  for (const entry of manifest.publicPaths ?? []) {
+    if (/[*?]/.test(entry.path)) problems.push(`publicPaths: ${JSON.stringify(entry.path)} has a wildcard; an entry is an exact path`);
+    else if (!entry.reason?.trim()) problems.push(`publicPaths: ${JSON.stringify(entry.path)} has no reason`);
+    else if (!appContains(entry.path)) problems.push(`publicPaths: ${JSON.stringify(entry.path)} is not literally present in ${TARGET}, so it is not a path of the sample app's own planted code`);
+  }
+  if (manifest.neutralRoot !== undefined && !/^\/[\w.-]+(?:\/[\w.-]+)*\/$/.test(manifest.neutralRoot)) problems.push(`neutralRoot: ${JSON.stringify(manifest.neutralRoot)} is not a plain directory prefix such as /name/`);
+  return problems;
+}
+
+/**
+ * Layer 2: strings of the capture that contain a path this machine really used. Nothing of those paths is recorded; a hit names the field and the
+ * length of its string only. The paths are the capturing machine's own (home, working, temporary and toolchain directories), after the audited
+ * directory has been rewritten; a path shorter than four characters is not a distinguishing one.
+ */
+function localPathProblems(capture: SampleCapture, localPaths: readonly string[], rules: PathRules): string[] {
+  const own = [...new Set(localPaths.map((path) => path.replace(/\/+$/, "")).filter((path) => path.length >= 4))];
+  if (!own.length) return [];
+  return publicStrings(capture, "capture").flatMap(({ at, text }) => {
+    const read = withoutAllowed(text, rules);
+    return own.some((path) => read.includes(path)) ? [`${at}: the capture carries a path of the machine that ran the audit (a string of ${text.length} characters)`] : [];
+  });
 }
 
 const VALUE = "[A-Za-z0-9+/_.~-]";
@@ -543,13 +613,13 @@ const CARRIED_BLOCKS = ["conservation", "readiness", "builtBundle"] as const;
  * path, an instruction file, a credential-shaped value or a client's name, and the blocks carried whole (the ledger, readiness, built bundle) may not
  * carry a tracker reference either, because the generator does not reword them. The M8 mutation block's references are dropped like a finding's.
  */
-export function capturePublicProblems(capture: SampleCapture, clientIdentities: readonly string[], publicPaths: readonly PublicPath[]): string[] {
+export function capturePublicProblems(capture: SampleCapture, clientIdentities: readonly string[], rules: PathRules): string[] {
   const problems: string[] = [];
   for (const { at, text } of publicStrings(capture, "capture")) {
     const carried = CARRIED_BLOCKS.some((block) => at.startsWith(`capture.${block}`));
     for (const [pattern, what] of NOT_PUBLIC) if ((carried || pattern !== TRACKER_REFERENCE[0]) && pattern.test(text)) problems.push(`${at}: the capture carries ${what}: ${excerpt(text)}`);
     if (carried && BARE_REFERENCE.test(outsideCode(text))) problems.push(`${at}: the capture carries an internal issue reference: ${excerpt(text)}`);
-    if (machinePaths(text, publicPaths).length) problems.push(`${at}: the capture carries a local filesystem path: ${excerpt(text)}`);
+    if (machinePaths(text, rules).length) problems.push(`${at}: the capture carries a local filesystem path: ${excerpt(text)}`);
     problems.push(...credentialProblems(at, text, "the capture"));
     for (const identity of clientIdentities) {
       if (identity.trim() && new RegExp(`(?<![\\w-])${identity.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`).test(text)) problems.push(`${at}: the capture names the client engagement "${identity}"`);
@@ -575,6 +645,8 @@ interface SampleEvidence {
   /** The answer key's own classification of every registry kind, with the places it records each produced kind at. */
   key: { table: ReadonlyMap<string, KeyTable>; places: ReadonlyMap<string, readonly string[]>; labelReasons: (taxonomy: string) => string; produced: { kinds: readonly string[]; labels: readonly string[] } };
   kinds: KindContext;
+  /** Whether the sample app's own source holds this text literally. */
+  appContains: (literal: string) => boolean;
 }
 
 /** The migrations of the app held in `appDir` that create a table. */
@@ -626,9 +698,11 @@ export function sampleEvidence(root: string, key: Pick<SampleEvidence, "key" | "
     if (typeof client !== "string" || !client.trim()) throw new Error(`report-template/${name} names no client in meta.client, so the sample's client-name check would skip it`);
     return client;
   });
+  let appSource: string | undefined;
   return {
     answerKey: readFileSync(join(root, SAMPLE_FILES.answerKey), "utf8"),
     readTargetFile: (path) => (existsSync(join(target, path)) ? readFileSync(join(target, path)) : undefined),
+    appContains: (literal) => (appSource ??= filesUnder(target)(".").map((path) => readRegularFileText(join(target, path))).join("\n")).includes(literal),
     clientIdentities,
     ...key,
   };
@@ -800,7 +874,8 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
   for (const kind of evidence.key.produced.kinds.filter((k) => !k.includes("|pii:"))) if (!present.has(kind) && !presentUnderAnyModule(kind)) problems.push(`the answer key records ${kind} as produced, and the capture holds no kind or notice of it`);
   for (const label of evidence.key.produced.labels) if (![...present].some((kind) => kind.endsWith(`|label:${label}`))) problems.push(`the answer key records the finding label "${label}" as produced, and the capture holds no kind or notice of it`);
 
-  problems.push(...capturePublicProblems(capture, evidence.clientIdentities, manifest.publicPaths ?? []));
+  problems.push(...pathRuleProblems(manifest, evidence.appContains));
+  problems.push(...capturePublicProblems(capture, evidence.clientIdentities, pathRulesOf(manifest)));
   // The two measured blocks are bound by `pdfProblems` (GitLab#3100), but a real readiness block holds the paths of the machine that ran it and its
   // digests forbid rewriting them, so how the sample presents one is not decided (GitLab#3118). Set to true to publish an available readiness block
   // and an assessed bundle; the path check above still applies to them.
@@ -836,7 +911,7 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
     for (const [reference] of ledgerRow ? [] : text.matchAll(ID_REFERENCE)) if (![...shownIds].some((id) => id === reference || id.startsWith(`${reference}-`))) problems.push(`${at}: the text refers to ${reference}, which the sample does not show`);
     for (const [pattern, what] of NOT_PUBLIC) if (pattern.test(text)) problems.push(`${at}: public text carries ${what}: ${excerpt(text)}`);
     if (BARE_REFERENCE.test(outsideCode(text))) problems.push(`${at}: public text carries an internal issue reference: ${excerpt(text)}`);
-    if (machinePaths(text, manifest.publicPaths ?? []).length) problems.push(`${at}: public text carries a local filesystem path: ${excerpt(text)}`);
+    if (machinePaths(text, pathRulesOf(manifest)).length) problems.push(`${at}: public text carries a local filesystem path: ${excerpt(text)}`);
     problems.push(...credentialProblems(at, text, "public text"));
     for (const identity of evidence.clientIdentities) {
       if (identity.trim() && new RegExp(`(?<![\\w-])${identity.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`).test(text)) problems.push(`${at}: public text names the client engagement "${identity}"`);
@@ -862,7 +937,7 @@ export function generation(manifest: SampleManifest, capture: SampleCapture, evi
  * would then refuse, is not left on disk to refuse every later run. `write` receives the file's text and is called at most once.
  */
 export function writeCapture(manifest: SampleManifest, capture: SampleCapture, evidence: SampleEvidence, write: (text: string) => void): { problems: string[]; verdict: string } | undefined {
-  const unpublishable = capturePublicProblems(capture, evidence.clientIdentities, manifest.publicPaths ?? []);
+  const unpublishable = capturePublicProblems(capture, evidence.clientIdentities, pathRulesOf(manifest));
   if (unpublishable.length) return { problems: unpublishable, verdict: "REFUSED: the capture is public and carries text a public reader may not have; nothing was written." };
   const attempt = generation(manifest, capture, evidence);
   if ("problems" in attempt) return { problems: attempt.problems, verdict: "REFUSED: `generate` would refuse this capture, so it is not a capture the sample can be made from; nothing was written." };
