@@ -28,7 +28,7 @@ export const PROTECTION_CHECK_LABELS: Readonly<Record<ProtectionCheckId, string>
   views: "Views", functions: "Functions callable as RPCs", policies: "Caller-dependent row policies", storage: "Storage buckets",
   backups: "Backups", keyManagement: "Key management",
 };
-export const PROTECTION_CHECK_IDS = Object.keys(PROTECTION_CHECK_LABELS) as ProtectionCheckId[];
+export const PROTECTION_CHECK_IDS: readonly ProtectionCheckId[] = ["views", "functions", "policies", "storage", "backups", "keyManagement"];
 
 type EvidenceQuery = (text: string, parameters?: string[]) => Promise<Record<string, unknown>[]>;
 /** Runs `body` inside one database transaction and returns what it returns: postgres.js `sql.begin`, PGlite `transaction`. */
@@ -42,16 +42,14 @@ const CONFIRM_READ_ONLY_SQL = `/* harvey-m10-evidence-read-only-v1 */ select pg_
 // The storage row read runs with row security off, so no policy the target attached to storage.buckets runs inside it; a
 // role that row security applies to is refused by PostgreSQL (SQLSTATE 42501) and the check reads not-run.
 const ROW_SECURITY_OFF_SQL = "set local row_security = off";
-const NOT_EXTENSION_MEMBER = (classid: string, oid: string): string =>
-  `not exists (select 1 from pg_catalog.pg_depend e where e.classid operator(pg_catalog.=) '${classid}'::pg_catalog.regclass and e.objid operator(pg_catalog.=) ${oid} and e.deptype operator(pg_catalog.=) 'e')`;
+// Import-time values here are plain literals (the environment census holds a module's import-time code to inert data).
 const IN_SCHEMAS = "n.nspname operator(pg_catalog.=) any (pg_catalog.string_to_array($1, ','))";
-const CLIENT_READERS = (privilege: string): string => `coalesce((select pg_catalog.jsonb_agg(r.rolname order by r.rolname) from pg_catalog.pg_roles r
-  where r.rolname operator(pg_catalog.=) any (array['anon','authenticated']) and pg_catalog.has_schema_privilege(r.oid, n.oid, 'USAGE') and ${privilege}), '[]'::pg_catalog.jsonb)`;
+const CLIENT_ROLES = "from pg_catalog.pg_roles r where r.rolname operator(pg_catalog.=) any (array['anon','authenticated']) and pg_catalog.has_schema_privilege(r.oid, n.oid, 'USAGE')";
 
 const VIEWS_SQL = `/* harvey-m10-views-v1 */
 select n.nspname as schema, c.relname as name, c.relkind::pg_catalog.text as kind, pg_catalog.pg_get_userbyid(c.relowner) as owner,
  coalesce((select true from pg_catalog.unnest(c.reloptions) o where pg_catalog.lower(o) operator(pg_catalog.=) any (array['security_invoker=true','security_invoker=on','security_invoker=1','security_invoker=yes']) limit 1), false) as "securityInvoker",
- ${CLIENT_READERS("pg_catalog.has_table_privilege(r.oid, c.oid, 'SELECT')")} as readers,
+ coalesce((select pg_catalog.jsonb_agg(r.rolname order by r.rolname) ${CLIENT_ROLES} and pg_catalog.has_table_privilege(r.oid, c.oid, 'SELECT')), '[]'::pg_catalog.jsonb) as readers,
  coalesce((select pg_catalog.jsonb_agg(distinct pg_catalog.jsonb_build_array(rn.nspname, rc.relname, ra.attname))
   from pg_catalog.pg_rewrite w join pg_catalog.pg_depend d on d.classid operator(pg_catalog.=) 'pg_catalog.pg_rewrite'::pg_catalog.regclass and d.objid operator(pg_catalog.=) w.oid
    and d.refclassid operator(pg_catalog.=) 'pg_catalog.pg_class'::pg_catalog.regclass and d.refobjsubid operator(pg_catalog.>) 0 and d.refobjid operator(pg_catalog.<>) c.oid
@@ -60,13 +58,14 @@ select n.nspname as schema, c.relname as name, c.relkind::pg_catalog.text as kin
   where w.ev_class operator(pg_catalog.=) c.oid), '[]'::pg_catalog.jsonb) as reads,
  pg_catalog.left(coalesce(pg_catalog.pg_get_viewdef(c.oid), ''), 20000) as definition
 from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) c.relnamespace
-where c.relkind operator(pg_catalog.=) any (array['v','m']::pg_catalog."char"[]) and ${IN_SCHEMAS} and ${NOT_EXTENSION_MEMBER("pg_catalog.pg_class", "c.oid")}
+where c.relkind operator(pg_catalog.=) any (array['v','m']::pg_catalog."char"[]) and ${IN_SCHEMAS}
+ and not exists (select 1 from pg_catalog.pg_depend e where e.classid operator(pg_catalog.=) 'pg_catalog.pg_class'::pg_catalog.regclass and e.objid operator(pg_catalog.=) c.oid and e.deptype operator(pg_catalog.=) 'e')
 order by 1, 2`;
 
 const FUNCTIONS_SQL = `/* harvey-m10-functions-v1 */
 select n.nspname as schema, p.proname as name, pg_catalog.pg_get_function_identity_arguments(p.oid) as arguments, p.prosecdef as definer,
  pg_catalog.pg_get_userbyid(p.proowner) as owner, l.lanname as language, pg_catalog.left(coalesce(p.prosrc, ''), 20000) as body,
- ${CLIENT_READERS("pg_catalog.has_function_privilege(r.oid, p.oid, 'EXECUTE')")} as callers,
+ coalesce((select pg_catalog.jsonb_agg(r.rolname order by r.rolname) ${CLIENT_ROLES} and pg_catalog.has_function_privilege(r.oid, p.oid, 'EXECUTE')), '[]'::pg_catalog.jsonb) as callers,
  coalesce((select pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(rn.nspname, rc.relname)) from pg_catalog.pg_type t
   join pg_catalog.pg_class rc on rc.oid operator(pg_catalog.=) t.typrelid join pg_catalog.pg_namespace rn on rn.oid operator(pg_catalog.=) rc.relnamespace
   where t.oid operator(pg_catalog.=) p.prorettype), '[]'::pg_catalog.jsonb) as returns,
@@ -75,7 +74,8 @@ select n.nspname as schema, p.proname as name, pg_catalog.pg_get_function_identi
   where d.classid operator(pg_catalog.=) 'pg_catalog.pg_proc'::pg_catalog.regclass and d.objid operator(pg_catalog.=) p.oid
    and d.refclassid operator(pg_catalog.=) 'pg_catalog.pg_class'::pg_catalog.regclass), '[]'::pg_catalog.jsonb) as "dependsOn"
 from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid operator(pg_catalog.=) p.pronamespace join pg_catalog.pg_language l on l.oid operator(pg_catalog.=) p.prolang
-where p.prokind operator(pg_catalog.=) 'f' and ${IN_SCHEMAS} and ${NOT_EXTENSION_MEMBER("pg_catalog.pg_proc", "p.oid")}
+where p.prokind operator(pg_catalog.=) 'f' and ${IN_SCHEMAS}
+ and not exists (select 1 from pg_catalog.pg_depend e where e.classid operator(pg_catalog.=) 'pg_catalog.pg_proc'::pg_catalog.regclass and e.objid operator(pg_catalog.=) p.oid and e.deptype operator(pg_catalog.=) 'e')
 order by 1, 2, 3`;
 
 // The functions a policy's expressions call are read from pg_depend with their bodies, one level deep, so a predicate
@@ -425,7 +425,7 @@ function statementChecks(path: string | undefined): CheckOutcome[] {
   });
 }
 
-export interface ProtectionEvidenceOptions {
+interface ProtectionEvidenceOptions {
   schemas: string[];
   classified: readonly ClassifiedColumn[];
   statementPath?: string;

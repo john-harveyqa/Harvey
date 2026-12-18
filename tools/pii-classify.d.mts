@@ -46,7 +46,7 @@ export function gatherProtectionFacts(
 /** GitLab #3099: the protection checks; `sql` is a postgres.js client (`begin` opens the transaction each check reads in). */
 export function gatherProtectionEvidence(
   sql: { begin: <T>(body: (tx: { unsafe: (query: string, parameters?: string[]) => Promise<Record<string, unknown>[]> }) => Promise<T>) => Promise<T> },
-  options: import("../src/pii-protection-review-evidence.js").ProtectionEvidenceOptions,
+  options: Parameters<typeof import("../src/pii-protection-review-evidence.js").loadProtectionEvidence>[1],
 ): ReturnType<typeof import("../src/pii-protection-review-evidence.js").loadProtectionEvidence>;
 // GitLab #2271: the live run's statements, read by the search_path guard (src/scan/supabase.test.ts).
 export const CONNECT_CHECK_SQL: string;
