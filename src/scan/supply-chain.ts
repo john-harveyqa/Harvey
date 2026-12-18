@@ -100,6 +100,7 @@ const NPM_REGISTRY = "https://registry.npmjs.org";
 // DEP-OSV-00 / SEM-00 / M5-00 contract applied to the tier that was missing it, and the same rows
 // ship when a lookup is deliberately skipped — a skipped tier is still an unassessed tier.
 const NAME_SAMPLE = 20;
+const SKIPPED_PROVENANCE = "registry lookup skipped";
 
 // #1213: slopsquat existence checks retain a hard live-request cap. License metadata instead uses
 // bounded concurrent batches plus a persistent per-coordinate cache, so populations larger than
@@ -158,8 +159,8 @@ export function licenseCoverageFinding(names: readonly string[], reason: string,
     : undefined;
   const treeIncomplete = scope !== undefined && scope.completeness !== "complete";
   const coverage = outcomes === undefined || treeIncomplete || outcomes.denied > 0
-    ? { coverageClass: "core-not-run" as const, sentence: outcomes === undefined ? "" : treeIncomplete ? "The dependency tree is not complete, so the license check did not cover it." : `${outcomes.denied} lookup${outcomes.denied === 1 ? " was" : "s were"} denied or skipped, so the license check did not run for them.` }
-    : proportionateGap(outcomes.misses, outcomes.population, "third-party packages the license check covered");
+    ? { coverageClass: "core-not-run" as const, sentence: outcomes === undefined ? "" : treeIncomplete ? "The dependency tree is not complete, so the license check did not cover it." : `${outcomes.denied} lookup${outcomes.denied === 1 ? " was" : "s were"} skipped by this run's registry policy or refused by the registry, so the license check did not run for ${outcomes.denied === 1 ? "it" : "them"}.` }
+    : proportionateGap(outcomes.misses, outcomes.population, "third-party packages", (shown) => `${outcomes.misses} of ${outcomes.population} lookups did not return a usable record (${shown}%)`);
   const aliasUnresolved = scope?.candidates.some((candidate) => candidate.unresolvedAlias !== undefined);
   const aliasFix = "Verify the alias installation, target name, selected version, and declared range in a supported npm lockfile, then re-run the license check.";
   return coverageFinding({
@@ -1299,7 +1300,7 @@ export async function checkLicenseCompliance(
     }
     if (candidate.license !== undefined) return { candidate, licenseId: candidate.license, source: "the lockfile", installScript: candidate.hasInstallScript,
       outcome: { coordinate, status: "lockfile", provenance: scope.source, license: candidate.license, ...(candidate.hasInstallScript !== undefined ? { hasInstallScript: candidate.hasInstallScript } : {}), installScriptAssessment: candidate.hasInstallScript === undefined ? "unsupported" : candidate.hasInstallScript ? "present" : "absent" } };
-    if (opts.skipRegistry) return { candidate, source: "the scan's registry policy", outcome: { coordinate, status: "network-denied", provenance: "registry lookup skipped", installScriptAssessment: "unsupported", detail: REGISTRY_SKIPPED_REASON } };
+    if (opts.skipRegistry) return { candidate, source: "the scan's registry policy", outcome: { coordinate, status: "network-denied", provenance: SKIPPED_PROVENANCE, installScriptAssessment: "unsupported", detail: REGISTRY_SKIPPED_REASON } };
     if (version !== undefined && !isPublishedRelease(version)) return { candidate, source: "the selected dependency inventory", outcome: { coordinate, status: "unresolved-identity", provenance: scope.source, installScriptAssessment: "unsupported", detail: NOT_A_RELEASE_REASON } };
     const meta = await fetchLicenseMeta(fetchImpl, cacheDir, name, version);
     registryRequests += meta.requests;
@@ -1375,8 +1376,10 @@ export async function checkLicenseCompliance(
     const reason = indeterminate.length > 0 ? `The dependency license lookup could not reach a verdict: ${[...reasons.entries()].map(([status, detail]) => `${status}: ${detail}`).join("; ")}.` : "";
     const count = (...statuses: string[]) => outcomes.filter((outcome) => statuses.includes(outcome.status)).length;
     const coverage = licenseCoverageFinding(indeterminate, reason, scope, {
-      denied: count("network-denied", "registry-access-denied"),
-      misses: count("registry-not-found", "malformed-metadata", "unresolved-identity"),
+      // A lookup the run did not make (skipped by the registry policy) or the registry refused (401, 403) is a step not run. One package's
+      // thrown fetch, 429, 5xx or truncated record is recorded as network-denied too; it is a miss for that package, like a 404.
+      denied: outcomes.filter((outcome) => (outcome.status === "network-denied" && outcome.provenance === SKIPPED_PROVENANCE) || outcome.status === "registry-access-denied").length,
+      misses: outcomes.filter((outcome) => ["registry-not-found", "malformed-metadata", "unresolved-identity"].includes(outcome.status) || (outcome.status === "network-denied" && outcome.provenance !== SKIPPED_PROVENANCE)).length,
       population: outcomes.length - count("private-unpublished"),
     });
     coverage.dependencyMetadataEvidence = evidence;

@@ -15,7 +15,8 @@ import type { Finding, PrecisionTier, Severity } from "../findings.js";
 const PROPORTIONATE_GAP_PERCENT = 5;
 const PROPORTIONATE_GAP_MAX_UNITS = 10;
 
-export function proportionateGap(affected: number, population: number | undefined, unit: string): { coverageClass: "method-limit" | "core-not-run"; sentence: string } {
+export function proportionateGap(affected: number, population: number | undefined, unit: string, lead?: (shown: number) => string): { coverageClass: "method-limit" | "core-not-run"; sentence: string } {
+  if (population === 0 && affected === 0) return { coverageClass: "method-limit", sentence: `There are no ${unit}, so there is nothing to look up and no gap.` };
   const bounds = `the share bound of ${PROPORTIONATE_GAP_PERCENT}% and the count bound of ${PROPORTIONATE_GAP_MAX_UNITS}`;
   if (population === undefined || population <= 0) {
     return { coverageClass: "core-not-run", sentence: `The number of ${unit} is not known on this run, so ${bounds} cannot be applied and the module reads partial.` };
@@ -26,7 +27,7 @@ export function proportionateGap(affected: number, population: number | undefine
   const exceeded = overShare && overCount ? "both bounds are exceeded" : overShare ? "the share bound is exceeded" : "the count bound is exceeded";
   return {
     coverageClass: overShare || overCount ? "core-not-run" : "method-limit",
-    sentence: `${affected} of the ${population} ${unit} (${shown}%) against ${bounds}: ${overShare || overCount ? `${exceeded}, so the module reads partial` : "at or below both, so this is a limit of the method and the module stays assessed"}.`,
+    sentence: `${lead ? lead(shown) : `${affected} of the ${population} ${unit} (${shown}%)`} against ${bounds}: ${overShare || overCount ? `${exceeded}, so the module reads partial` : "at or below both, so this is a limit of the method and the module stays assessed"}.`,
   };
 }
 

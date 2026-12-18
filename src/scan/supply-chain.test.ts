@@ -397,6 +397,40 @@ describe("checkLicenseCompliance", () => {
       const row = (await checkLicenseCompliance(scope(candidates, over), options)).find((f) => f.id === "SUP-LICENSE-00");
       return row === undefined ? undefined : [row.coverageClass, row.evidence] as const;
     };
+    // One package's failed request: the status, a thrown fetch, or a truncated body (recorded as a network fault for that package).
+    const failing = (count: number, kind: "503" | "429" | "throw" | "truncated" | "403") => vi.fn(async (url: string) => {
+      const failed = Number(/pkg(\d+)/.exec(url)?.[1] ?? 0) < count;
+      if (!failed) return new Response(JSON.stringify({ license: "MIT" }), { status: 200 });
+      if (kind === "throw") throw new Error("socket hang up");
+      if (kind === "truncated") return new Response("{\"license\": \"M", { status: 200 });
+      return new Response("", { status: Number(kind) });
+    }) as unknown as typeof fetch;
+    it("reads a per-package failed lookup as a miss, like a 404, and says what happened", async () => {
+      const cases: [string, () => Promise<readonly [string | undefined, string] | undefined>, string][] = [
+        ["one 503 among 400", () => classOf(mk(400), { fetchImpl: failing(1, "503") }), "method-limit"],
+        ["one 429 among 400", () => classOf(mk(400), { fetchImpl: failing(1, "429") }), "method-limit"],
+        ["one thrown fetch among 400", () => classOf(mk(400), { fetchImpl: failing(1, "throw") }), "method-limit"],
+        ["one truncated record among 400", () => classOf(mk(400), { fetchImpl: failing(1, "truncated") }), "method-limit"],
+        ["21 failures among 400", () => classOf(mk(400), { fetchImpl: failing(21, "503") }), "core-not-run"],
+        ["11 failures among 1000", () => classOf(mk(1000), { fetchImpl: failing(11, "throw") }), "core-not-run"],
+        ["a registry that refuses (403)", () => classOf(mk(400), { fetchImpl: failing(1, "403") }), "core-not-run"],
+      ];
+      for (const order of [cases, [...cases].reverse()]) {
+        const got = await Promise.all(order.map(async ([label, run]) => [label, (await run())?.[0]]));
+        expect(got).toEqual(order.map(([label, , expected]) => [label, expected]));
+      }
+      const [, one] = (await classOf(mk(400), { fetchImpl: failing(1, "503") }))!;
+      expect(one).toContain("1 of 400 lookups did not return a usable record (0.3%)");
+      expect(one).not.toContain("denied or skipped");
+      const [, skipped] = (await classOf(mk(3), { skipRegistry: true }))!;
+      expect(skipped).toContain("skipped by this run's registry policy or refused by the registry");
+    });
+    it("a scope of only private packages has nothing to look up and no gap", async () => {
+      const [klass, evidence] = (await classOf([{ name: "@local/p", direct: true, localMetadata: { manifest: "p/package.json", private: true, hasInstallScript: false } }], { fetchImpl: missing(0) }))!;
+      expect(klass).toBe("method-limit");
+      expect(evidence).toContain("nothing to look up and no gap");
+      expect(evidence).not.toContain("not known");
+    });
     it("reads each cause in either order", async () => {
       const cases: [string, () => Promise<readonly [string | undefined, string] | undefined>, string][] = [
         ["private first-party packages only", () => classOf([{ name: "@local/p", direct: true, localMetadata: { manifest: "p/package.json", private: true, hasInstallScript: false } }, ...mk(3)], { fetchImpl: missing(0) }), "method-limit"],
@@ -416,7 +450,7 @@ describe("checkLicenseCompliance", () => {
     it("states the two bounds and the packages in the row", async () => {
       const [klass, evidence] = (await classOf(mk(100), { fetchImpl: missing(6) }))!;
       expect(klass).toBe("core-not-run");
-      expect(evidence).toContain("6 of the 100 third-party packages the license check covered (6%) against the share bound of 5% and the count bound of 10: the share bound is exceeded");
+      expect(evidence).toContain("6 of 100 lookups did not return a usable record (6%) against the share bound of 5% and the count bound of 10: the share bound is exceeded");
       expect(evidence).toContain("pkg0");
     });
   });

@@ -193,6 +193,8 @@ function sourceRows(): Declared[] {
         if (na && cls && contains(na.initializer, (n) => ts.isStringLiteral(n) && n.text === "N/A")) {
           const classes = new Set<string>();
           contains(cls.initializer, (n) => { if (ts.isStringLiteral(n) && CLASSES.includes(n.text)) classes.add(n.text); return false; });
+          // A class that comes from a helper or a variable (the proportionate rule, a caller's argument) is one of the two a helper returns.
+          if (classes.size === 0) { classes.add("method-limit"); classes.add("core-not-run"); }
           const id = text(prop("id")?.initializer, `DERIVED-${path.replace(/\W/g, "-")}-${node.getStart()}`);
           const taxonomy = text(prop("taxonomy")?.initializer, "Coverage — derived");
           const runner = ((/^M(10|[1-9])-/.exec(id)?.[0].slice(0, -1) ?? /^(M(?:10|[1-9])) — /.exec(taxonomy)?.[1]) ?? "M1") as Runner;
@@ -213,6 +215,10 @@ describe("every row the producers declare, read from the source, assembles in ea
     const rows = sourceRows();
     expect(rows.length).toBeGreaterThan(50);
     expect(new Set(rows.map((r) => r.finding.coverageClass))).toEqual(new Set(["method-limit", "optional-scope", "core-not-run"]));
+    // Rows whose class comes from a helper or a variable are in the derived set too, each with both classes the helper can return.
+    const ids = rows.map((r) => r.finding.id);
+    for (const id of ["SEM-SCOPE-00", "SEM-ERR-00", "M1-IMPORTGRAPH-00"]) expect(ids.filter((x) => x.startsWith(`${id}-`)).sort(), id).toEqual([`${id}-core-not-run`, `${id}-method-limit`]);
+    expect(ids.some((x) => x.startsWith("DERIVED-supply-chain-ts-"))).toBe(true);
   });
 
   it.each(SHAPES)("$name: none throws, the document validates, and the single-row shape adds no fallback row", (shape) => {

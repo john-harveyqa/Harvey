@@ -196,9 +196,8 @@ describe("outside the allowlist: never claimed, always disclosed by name (M1-MWS
     expect(row?.title).toBe("1 middleware not confirmed to block a caller with no session; the routes behind it were not judged");
     expect(row?.evidence).toContain("middleware.ts (not confirmed to block a caller with no session: its exported entry point is not one this pass reads)");
     expect(row?.evidence).toContain("so no route behind it was judged");
-    // GitLab#3044: the pass read this middleware and it matches no gate shape, a limit of a step that ran, and the text says so.
-    expect(row?.coverageClass).toBe("method-limit");
-    expect(row?.evidence).toContain("recorded as a limit of the pass, not as a pass that did not run");
+    // GitLab#3072: a record carries only the reason string, not whether the file was read, so M1-MWSOLE-01 stays undeclared.
+    expect(row?.coverageClass).toBeUndefined();
   });
 
   it("names every unconfirmed middleware, with plural grammar, next to a confirmed one", () => {
@@ -254,8 +253,7 @@ describe("entry point and middleware file, resolved the way Next resolves them",
   it("names a middleware under a test/fixture/example app instead of dropping it (D14)", () => {
     const r = analyzeMiddlewareSoleAuthz(files({ "apps/test/middleware.ts": MIDDLEWARE, "apps/test/app/admin/page.tsx": UNGATED_PAGE }, null));
     expect(soleRows(r.findings)).toEqual([]);
-    // A middleware the pass did not judge because Next's loading of it is unresolved is a step not run.
-    expect(r.findings.find((f) => f.id === "M1-MWSOLE-01")?.coverageClass).toBe("core-not-run");
+    expect(r.findings.find((f) => f.id === "M1-MWSOLE-01")?.coverageClass).toBeUndefined();
     expect(r.findings.find((f) => f.id === "M1-MWSOLE-01")?.evidence).toContain("apps/test/middleware.ts (not confirmed to block a caller with no session: it sits under a test, fixture or example directory");
   });
   it("finds the app root from a non-source page (`page.mdx`, D17), including from the target's path inventory alone (#1705)", () => {
