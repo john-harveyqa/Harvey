@@ -23,6 +23,7 @@ import {
 import { loadEffectiveAuthorization } from "./scan/supabase-authorization.js";
 import { notRegularFileFinding, outsideTargetLinkFinding } from "./simplify-scan.js";
 import { vitalsAvailabilityFinding } from "./vitals-history.js";
+import { aiAuthorshipFinding, reconcileAiProvenance, type AiAuthorshipHistory } from "./ai-authorship-history.js";
 
 // GitLab #3046, #3047 (PR 156 round 1, 156-R1-1): a declared notice is applied to the row of its own module and instance, and the
 // runner adds the producing runner's instance to its id (`<id>@<instance>`, src/audit-runner.ts). The producing runner is not always
@@ -87,6 +88,10 @@ async function declaredRows(): Promise<Declared[]> {
   add("M3", capScopeFinding(vitals, 10, ""));
   const base = { currentHealth: ok, historyTrend: ok, knowledgeRisk: ok, aiProvenance: ok };
   add("M3", vitalsAvailabilityFinding(base), { ...vitalsAvailabilityFinding({ ...base, historyTrend: { status: "failed", unitsExamined: 0 } }), id: "M3-AVAILABILITY-01" });
+  // GitLab#3094: the three outcomes of the AI-authorship row, and the pre-captured report's, each through its own id.
+  const read: AiAuthorshipHistory = { outcome: "read", commitsExamined: 4, commitsTotal: 4, complete: true, shallow: false, limitedToTarget: false, attributedCommits: 0, byTool: {}, automationCommits: 0 };
+  const authorship = (history: AiAuthorshipHistory | undefined) => aiAuthorshipFinding(history, reconcileAiProvenance([], history));
+  add("M3", authorship(read), authorship({ ...read, attributedCommits: 2, byTool: { Claude: 2 }, files: ["a.ts"] }), authorship({ outcome: "not-read", cause: "shallow", reason: "the repository is a shallow clone", commitsExamined: 1 }), authorship(undefined));
   const snapshot = JSON.parse(readFileSync(catalog, "utf8")).authorization;
   add("M1", ...(await loadEffectiveAuthorization(async () => [{ authorization: snapshot }], ["public"])).findings.filter((f) => f.id === "SB-AUTHZ-00"));
   add("M1", ...(await loadEffectiveAuthorization(async () => { throw new Error("no"); }, ["public"])).findings.map((f) => ({ ...f, id: "SB-AUTHZ-01" })));
@@ -154,7 +159,7 @@ function declaredRowsIn(text: string, name: string): number {
 }
 
 describe("a file that declares a row has an owner in these tests (156-R2-7)", () => {
-  const HERE = ["src/quality-scan.ts", "src/simplify-scan.ts", "src/mutation-workspace.ts", "src/detectors/bundle-stats.ts", "src/detectors/m5-hardcoded-deployment.ts", "src/hotspot-scan.ts", "src/vitals-history.ts", "src/diverged-clones.ts", "src/scan/supabase-authorization.ts", "src/detectors/app-router.ts", "src/lighthouse.ts"];
+  const HERE = ["src/quality-scan.ts", "src/simplify-scan.ts", "src/mutation-workspace.ts", "src/detectors/bundle-stats.ts", "src/detectors/m5-hardcoded-deployment.ts", "src/hotspot-scan.ts", "src/vitals-history.ts", "src/ai-authorship-history.ts", "src/diverged-clones.ts", "src/scan/supabase-authorization.ts", "src/detectors/app-router.ts", "src/lighthouse.ts"];
   const REAL_RUNNER = ["src/audit-runners.ts"]; // M1-BRIEF-00 and M10-ALIAS-00: src/audit-runner.test.ts runs them through runAudit and assembleEngagementDocument
   it("lists every scanned file that declares a row", () => {
     const roots: [string, RegExp][] = [["src", /\.(ts|mjs)$/], ["tools", /\.(ts|mjs)$/], ["report-template", /\.mjs$/]];

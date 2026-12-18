@@ -382,7 +382,9 @@ export function couplingEdges(report: VitalsReport): CouplingEdge[] {
 // shared calibration harness (buildCoverageMatrix) exactly like any other module's true/false
 // facts. severity/category/taxonomy mirror F-13's real shape (report-template/findings.atc.json)
 // — "Watch" severity, "Maintainability" category — the descriptive-map tier, not an asserted bug.
-export function toFactFindings(report: VitalsReport): Finding[] {
+// GitLab#3094: `historyAiFiles` are the files the delivered git history attributes to AI (src/ai-authorship-history.ts);
+// a file either source names is one finding, and its evidence says which source named it.
+export function toFactFindings(report: VitalsReport, historyAiFiles: readonly string[] = []): Finding[] {
   const findings: Finding[] = [];
 
   for (const file of truckFactorOneFiles(report)) {
@@ -432,8 +434,14 @@ export function toFactFindings(report: VitalsReport): Finding[] {
   // Note vitals truncates `hotspots` to its top-N, so the churn label is only visible for files
   // hot enough to make that list — exactly the population this conjunction is about.
   const highChurn = new Set(report.hotspots.filter((h) => h.churn_label === "HIGH").map((h) => h.file_path));
-  for (const file of aiProvenanceFiles(report)) {
+  const fromHook = new Set(aiProvenanceFiles(report));
+  const fromHistory = new Set(historyAiFiles);
+  for (const file of [...new Set([...fromHook, ...fromHistory])].sort()) {
     if (!highChurn.has(file)) continue;
+    const named = [
+      ...(fromHook.has(file) ? [`vitals provenance log attributes ${file} to AI tooling (Edit/Write events, 30-day window)`] : []),
+      ...(fromHistory.has(file) ? [`git history attributes ${file} to AI tooling (a commit touching it carries AI attribution)`] : []),
+    ];
     findings.push({
       id: `M3-AIPROV-${file}`,
       title: `AI-authored high-churn file: ${file}`,
@@ -443,7 +451,7 @@ export function toFactFindings(report: VitalsReport): Finding[] {
       taxonomy: "AI provenance (AI-authored, high-churn)",
       location: file,
       status: "Open",
-      evidence: `vitals provenance log attributes ${file} to AI tooling (Edit/Write events, 30-day window) and labels its churn HIGH.`,
+      evidence: `${named.join("; ")}${named.length > 1 ? "," : ""} and labels its churn HIGH.`,
       impact: "AI-generated code under heavy iteration is the highest-likelihood home for looks-right-isn't bugs — a different remediation priority than human-authored churn.",
       fix: "Human-review this file's recent history; add tests before the next AI-assisted change.",
       value: 2,

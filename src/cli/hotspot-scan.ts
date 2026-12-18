@@ -47,7 +47,8 @@ import type { Finding } from "../findings.js";
 import { writePassArtifact } from "../audit-pass-artifact.js";
 import { checkUnassessedAliases, checkUnreadablePaths } from "../scan/path-identity-coverage.js";
 import type { UnassessedAlias } from "../scan/scan-scope.js";
-import { buildFallbackReport, buildM3PassArtifact, capScopeFinding, complexityProxy, crossReferenceHotspots, fallbackQualifyingCount, type FallbackFile, isUnranked, m3DisclosureLine, M3_DISCLOSURE_ROW_IDS, M3_EXPORT_NOT_PRODUCED_EXIT, rankHotspots, toFactFindings, topKFiles, vitalsScope, type VitalsReport } from "../hotspot-scan.js";
+import { aiProvenanceFiles, buildFallbackReport, buildM3PassArtifact, capScopeFinding, complexityProxy, crossReferenceHotspots, fallbackQualifyingCount, type FallbackFile, isUnranked, m3DisclosureLine, M3_DISCLOSURE_ROW_IDS, M3_EXPORT_NOT_PRODUCED_EXIT, rankHotspots, toFactFindings, topKFiles, vitalsScope, type VitalsReport } from "../hotspot-scan.js";
+import { aiAuthorshipFinding, readAiAuthorshipHistory, reconcileAiProvenance } from "../ai-authorship-history.js";
 import { buildRawVitalsExport, prepareVitalsRun, vitalsAvailability, vitalsAvailabilityFinding, type PreparedVitalsRun, type VitalsHistoryBinding } from "../vitals-history.js";
 
 // #808: the vitals version src/hotspot-scan.ts's VitalsReport shape is verified against (#94/#369).
@@ -360,7 +361,7 @@ if (rawOutPath) {
 }
 if (reduced) {
   console.log("⚠ M3 REDUCED TIER (vitals plugin unavailable) — Harvey-computed churn×complexity ranking from git history only.");
-  console.log("  NOT assessed in this tier: file health, co-change coupling, knowledge-risk (truck-factor), AI-provenance. Install the vitals plugin for the full M3 signal.");
+  console.log("  NOT assessed in this tier: file health, co-change coupling, knowledge-risk (truck-factor), AI-provenance from the Vitals hook log (AI authorship is read from git history, M3-AIAUTHOR-00). Install the vitals plugin for the full M3 signal.");
 }
 // #1075 point 1: vitals' own "complexity-only" mode (no git in the target) sets churn=0 for every
 // file, so every hotspot's risk_score is 0.0 — the "ranking" below is filesystem-walk order, not a
@@ -369,10 +370,16 @@ if (reduced) {
 const unranked = isUnranked(report);
 const ranked = rankHotspots(report);
 const top = unranked ? [] : topKFiles(report, topK);
-const findings = toFactFindings(report);
+// GitLab#3094: AI authorship is read from the target's own git history, whatever tier ran and with or without the Vitals hook
+// log. A pre-captured --report is not re-derived against the target's current state, so its history is not read.
+const aiHistory = reportPath ? undefined : readAiAuthorshipHistory(targetDir);
+const aiProvenance = reconcileAiProvenance(aiProvenanceFiles(report), aiHistory);
+const findings = toFactFindings(report, aiHistory?.outcome === "read" ? aiHistory.files : undefined);
 const measuredPopulations = prepared?.measurePopulations(report);
-const availability = vitalsAvailability(report, binding, reduced, measuredPopulations);
+const availability = vitalsAvailability(report, binding, reduced, measuredPopulations, aiHistory);
 findings.push(vitalsAvailabilityFinding(availability));
+const aiAuthorship = aiAuthorshipFinding(aiHistory, aiProvenance);
+findings.push(aiAuthorship);
 // GitLab #2218: what M3 was not permitted to read is named in its own row, which travels in --out and the pass artifact.
 findings.push(...checkUnreadablePaths(unreadable ?? [], "M3-UNREAD-00"));
 // GitLab #2259: a working-tree link out of the target is left out of the scratch copy and named in its own row.
@@ -433,6 +440,7 @@ if (!report.provenance) {
 } else if (!report.provenance.has_data) {
   console.log("  AI-provenance: no data — no .vitals provenance DB in the target (vitals capture hooks not installed, or no AI edits logged)");
 }
+console.log(`  AI authorship (git history, ${aiAuthorship.id}): ${aiAuthorship.title}`);
 if (scopeFinding) console.log(`  ${scopeFinding.evidence.split("\n").join("\n  ")}`);
 
 let crossReferenced: ReturnType<typeof crossReferenceHotspots> | undefined;

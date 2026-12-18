@@ -97,6 +97,22 @@ describe("M3 AI-provenance sub-signal (#369 — spec-72 §M3's third boolean fac
     // generated/schema.gen.ts: churn HIGH but human-authored -> churn alone is not AI attribution.
     expect(ids).not.toContain("M3-AIPROV-generated/schema.gen.ts");
   });
+
+  // GitLab#3094: files the delivered git history attributes to AI join the hook log's, and a file either names is one finding.
+  it("adds the git history's files to the conjunction, once per file, naming the source that attributed it", () => {
+    const evidenceOf = (history: string[], id: string) => toFactFindings(report, history).filter((f) => f.id === id).map((f) => f.evidence);
+    // generated/schema.gen.ts is HIGH churn and named only by history: flagged, and its evidence names git history alone.
+    expect(evidenceOf(["generated/schema.gen.ts"], "M3-AIPROV-generated/schema.gen.ts")).toEqual(["git history attributes generated/schema.gen.ts to AI tooling (a commit touching it carries AI attribution) and labels its churn HIGH."]);
+    // core/checkout.ts is named by both: one finding, both sources in its evidence.
+    const both = evidenceOf(["core/checkout.ts"], "M3-AIPROV-core/checkout.ts");
+    expect(both).toHaveLength(1);
+    expect(both[0]).toContain("vitals provenance log attributes core/checkout.ts");
+    expect(both[0]).toContain("git history attributes core/checkout.ts");
+    // A history file with LOW churn is still not the finding, and with no history the findings are what they were.
+    expect(toFactFindings(report, ["lib/stable.ts"]).map((f) => f.id)).not.toContain("M3-AIPROV-lib/stable.ts");
+    expect(toFactFindings(report, []).map((f) => f.id)).toEqual(toFactFindings(report).map((f) => f.id));
+    expect(evidenceOf([], "M3-AIPROV-core/checkout.ts")).toEqual(["vitals provenance log attributes core/checkout.ts to AI tooling (Edit/Write events, 30-day window) and labels its churn HIGH."]);
+  });
 });
 
 const planted = (id: string, location: string, note?: string): Finding => ({
