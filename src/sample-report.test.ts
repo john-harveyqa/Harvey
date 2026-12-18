@@ -13,6 +13,8 @@ import { divergedScopeFinding } from "./diverged-clones.js";
 import { appPlaces, cleanLocation } from "./sample-app-kinds.js";
 import { admitStoredReport, buildHtml, coverageSection } from "../report-template/render.mjs";
 import { journeyCoverageNotAssessed } from "./journey-grade-schema.js";
+import { createReadinessDisclosureV1 } from "./audit-readiness-delivery.js";
+import { assembleReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evidence.js";
 import { readEntriesSafe } from "./fs-walk.js";
 import {
   ADJUSTED_MARK, UNREACHED_NOTE, unreachedRule, adjustedRows, captureSample, classifyRun, coverageReasonSentence, filesUnder, isNotice, lineReferences, marksItselfScope, migrationsCreating, reachClaimProblems, pdfProblems, pdfReceipt, readPdfText, representative, ruledSeverity, sampleEvidence, sampleKeyEvidence, sampleOutputs, sampleProblems, setAsideLines, withheldLine,
@@ -981,6 +983,80 @@ describe("the adjusted-wording and line checks read every mark and every line nu
     expect(pdfProblems(`${clean} GitLab #547`, document).filter((p) => p.includes("tracker"))).toHaveLength(1);
     expect(pdfProblems(`${clean} GitHub #12 (archived)`, document).filter((p) => p.includes("tracker"))).toHaveLength(1);
     expect(pdfProblems(clean, document).filter((p) => p.includes("tracker"))).toEqual([]);
+  });
+});
+
+describe("the sample states what the run measured for mutation, readiness, built assets and raw occurrences (GitLab #3077)", () => {
+  const testQuality = { mutationScore: 10.7, coveredScope: ["src/lib"], wholeRepo: false, scopeNote: "A scoped run.", rows: [], lineCoverage: { status: "ran" }, survivors: [], survivorTotal: 0 };
+  const readiness = createReadinessDisclosureV1("not-requested");
+  const builtBundle = assembleReadinessBuiltBundleDocumentV1({ schemaVersion: 1, kind: "harvey-readiness-built-bundle-retained-source", availability: "not-assessed", reasonCode: "source-only" });
+  const conservation = { ok: true, produced: 1333, delivered: 1225, deliveredFromProduced: 1225, deduped: 98, suppressed: 0, capped: 0, notApplicable: 0, withinBudget: 10, unaccounted: 0, synthesized: 0, rows: [] };
+  const run = (blocks: object) => ({
+    meta: document.meta, findings: capture.rows.map((row) => row.finding), coverage: capture.coverage, journeyCoverage: capture.journeyCoverage, ...blocks,
+    auditContext: { target: { id: "/audited/tideboard", revision: capture.target.revision }, engagementId: capture.producer.engagementId, producerVersions: capture.producer.versions },
+    conservation,
+  }) as unknown as FindingsDocument;
+  const kinds = lazily(() => evidence.kinds);
+  const appDir = fileURLToPath(new URL("targets/sample-app", ROOT));
+  const source = { engagementSha256: "0".repeat(64), targetDir: "/audited/tideboard", readTargetFile: targetFile, migrationsCreating: migrationsCreating(appDir), filesUnder: filesUnder(appDir), kinds };
+  const bare = { ...manifest, selection: { ...manifest.selection, withheld: [], setAside: [] } };
+  const full = { testQuality, readiness, builtBundle };
+
+  it("carries each block of the run's document into the capture, and the ledger whatever the run holds", () => {
+    const withBlocks = captureSample(bare, run(full), source);
+    expect(withBlocks).toMatchObject({ testQuality, readiness, builtBundle, conservation });
+    const without = captureSample(bare, run({}), source);
+    expect(without.conservation).toEqual(conservation);
+    for (const key of ["testQuality", "readiness", "builtBundle"] as const) expect(Object.hasOwn(without, key), key).toBe(false);
+  });
+
+  it("puts the blocks in the generated document verbatim and the ledger's totals in the methodology, and the checks accept it", () => {
+    // The committed capture, which holds every kind and notice, with the run's blocks added.
+    const withBlocks = { ...capture, ...full, conservation } as unknown as SampleCapture;
+    expect(problems(manifest, withBlocks)).toEqual([]);
+    const out = JSON.parse(sampleOutputs(manifest, withBlocks, evidence.key).findings) as FindingsDocument;
+    expect(out.testQuality).toEqual(testQuality);
+    expect(out.readiness).toEqual(readiness);
+    expect(out.builtBundle).toEqual(builtBundle);
+    expect(out.conservation).toBeUndefined();
+    expect(out.meta.methodology).toContain("produced 1333 = delivered 1225 + deduplicated 98 + suppressed 0 + capped 0 + not applicable 0 + within budget 10");
+    expect(validateFindings(out).errors).toEqual([]);
+    const legacy = JSON.parse(sampleOutputs(manifest, { ...capture, conservation: undefined }, evidence.key).findings) as FindingsDocument;
+    expect(legacy).not.toHaveProperty("testQuality");
+    expect(legacy.meta.methodology).not.toContain("Raw occurrence accounting");
+  });
+
+  it("refuses a block that carries a local path, as it refuses any other public text", () => {
+    const local = { ...capture, ...full, testQuality: { ...testQuality, scopeNote: "Run in /Users/someone/work." } } as unknown as SampleCapture;
+    expect(problems(manifest, local).join("\n")).toMatch(/testQuality\.scopeNote: public text carries a local filesystem path/);
+  });
+
+  it("renders the run's measurements for a public sample, where the legacy document said none was supplied", async () => {
+    const withBlocks = captureSample(bare, run(full), source);
+    const out = JSON.parse(sampleOutputs(bare, withBlocks, evidence.key).findings) as FindingsDocument;
+    const admitted = await admitStoredReport(out);
+    expect(admitted.ok, admitted.errors.join("; ")).toBe(true);
+    const html = buildHtml(admitted.data!, {}, { publicSample: true });
+    expect(html).not.toContain("No mutation measurement on this engagement");
+    expect(html).not.toContain("Raw producer capture counts were not supplied");
+    expect(html).toContain("10.7");
+    expect(html).toContain("Audit Readiness discovery and execution were not requested");
+    expect(html).toContain("one finding per kind of its source run");
+    // The same document without the blocks says what it always said, and a client report keeps its own line.
+    const legacy = await admitStoredReport(JSON.parse(sampleOutputs(manifest, { ...capture, conservation: undefined }, evidence.key).findings));
+    expect(buildHtml(legacy.data!, {}, { publicSample: true })).toContain("No mutation measurement on this engagement");
+    expect(buildHtml(legacy.data!)).toContain("Raw producer capture counts were not supplied");
+  });
+
+  it("refuses a PDF whose text lacks a block the document carries, or says the run measured nothing", async () => {
+    const withBlocks = captureSample(bare, run(full), source);
+    const out = JSON.parse(sampleOutputs(bare, withBlocks, evidence.key).findings) as FindingsDocument;
+    const mine = pdfProblems(`${out.meta.client} No mutation measurement on this engagement Raw producer capture counts were not supplied`, out).filter((p) => /test-quality|mutation|Audit Readiness|built client|raw producer/i.test(p));
+    expect(mine).toEqual(expect.arrayContaining([
+      "the PDF does not carry the test-quality section", "the PDF does not carry the run's mutation score", "the PDF does not carry the Audit Readiness section", "the PDF does not carry the built client assets section",
+      "the PDF says there is no mutation measurement, and the document carries the run's",
+      "the PDF says the run's raw producer capture counts were not supplied; render it again",
+    ]));
   });
 });
 

@@ -41,9 +41,11 @@ import { foldCoverageNotices, type DeclaredNotice } from "./coverage-notices.js"
 import { AUDIT_MODULES, MODULES, moduleOfFinding, type AuditModule } from "./audit-coverage.js";
 import { effectivenessProducerBindings, patternMatches } from "./effectiveness-registry.js";
 import type { ProducerFindingFamily } from "./effectiveness-schema.js";
-import { findingFamilyKind, type CoverageClass, type CoverageRow, type CoverageStatus, type Finding, type FindingAssessment, type FindingsDocument, type Severity } from "./findings.js";
+import { findingFamilyKind, type CoverageClass, type CoverageRow, type CoverageStatus, type Finding, type FindingAssessment, type FindingsDocument, type Severity, type TestQuality } from "./findings.js";
 import { isDirectorySafe, readEntriesSafe, readNamesSafe, readRegularFileText } from "./fs-walk.js";
 import type { JourneyCoverageV1 } from "./journey-grade-schema.js";
+import type { ReadinessDeliveryV1 } from "./audit-readiness-delivery.js";
+import type { ReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evidence.js";
 import {
   appPlaces, classifyKinds, cleanLocation, kindOfFinding, locationInApp, registryKinds, semgrepTaxonomyById, unmatchedRows,
   type KeyConfig, type KeyTable, type ProducedKinds,
@@ -166,6 +168,17 @@ export interface SampleCapture {
   coverage: CoverageRow[];
   /** The run's M8 Journey Coverage record as run-audit assembled it (GitLab #1160). The manifest has no field for it. */
   journeyCoverage: JourneyCoverageV1;
+  /**
+   * The run's own M8 mutation measurement, Audit Readiness carrier, built-bundle companion and raw occurrence ledger, as the run's
+   * document held them (GitLab #3077). Each is absent when the run's document held none, and in a capture made before the field existed;
+   * the sample then says what the run recorded, which for such a capture is nothing. The ledger is never placed in the sample document:
+   * it accounts for every finding of the run, the sample lists one per kind, and the renderer refuses a ledger that does not reconcile to the
+   * findings of its own document. Its totals are stated in the methodology instead.
+   */
+  testQuality?: TestQuality;
+  readiness?: ReadinessDeliveryV1;
+  builtBundle?: ReadinessBuiltBundleDocumentV1;
+  conservation?: NonNullable<FindingsDocument["conservation"]>;
   rows: CapturedRow[];
 }
 
@@ -390,6 +403,10 @@ export function captureSample(manifest: SampleManifest, engagement: FindingsDocu
     // The ledger names the audited directory by its absolute path on the machine that ran it.
     coverage: text(engagement.coverage.map((row) => JSON.parse(normalised(JSON.stringify(row))) as CoverageRow)) as CoverageRow[],
     journeyCoverage: text(engagement.journeyCoverage) as JourneyCoverageV1,
+    ...(engagement.testQuality ? { testQuality: text(engagement.testQuality) as TestQuality } : {}),
+    ...(engagement.readiness ? { readiness: text(engagement.readiness) as ReadinessDeliveryV1 } : {}),
+    ...(engagement.builtBundle ? { builtBundle: text(engagement.builtBundle) as ReadinessBuiltBundleDocumentV1 } : {}),
+    conservation: text(ledger) as NonNullable<FindingsDocument["conservation"]>,
     rows: text(rows) as CapturedRow[],
   };
 }
@@ -830,6 +847,13 @@ const provenanceSentence = (capture: SampleCapture, shown: number): string => {
     `This sample shows ${shown} of them, one per kind (${capture.rule}); the other instances of each kind are counted in ${SAMPLE_FILES.capture} and not listed${withheld ? `, and ${withheld} kind(s) are withheld, each listed with its place and reason under its module in Module coverage` : ""}${aside ? `; for ${aside} shown kind(s) an instance the app does not back is not offered as the example, which the rule then picks among the other instances, and each is listed with its place and reason under its module in Module coverage` : ""}. Module statuses are the run's own.`;
 };
 
+/** The run's raw occurrence accounting, in the methodology: the ledger itself is kept out of a document that lists one finding per kind. Empty for a capture that holds none. */
+function runAccountingSentence(capture: SampleCapture): string {
+  const l = capture.conservation;
+  if (!l) return "";
+  return ` Raw occurrence accounting of that run: produced ${l.produced} = delivered ${l.deliveredFromProduced} + deduplicated ${l.deduped} + suppressed ${l.suppressed} + capped ${l.capped} + not applicable ${l.notApplicable} + within budget ${l.withinBudget ?? 0}; synthesized disclosures ${l.synthesized}.`;
+}
+
 /** report-template/sample-findings.json: the document the committed PDF is rendered from. */
 function buildSampleDocument(manifest: SampleManifest, capture: SampleCapture, key: SampleKey): FindingsDocument {
   const p = manifest.presentation;
@@ -840,11 +864,14 @@ function buildSampleDocument(manifest: SampleManifest, capture: SampleCapture, k
       commit: `${capture.target.path} at ${capture.target.revision.slice(0, 20)}`,
       auditor: p.auditor, confidential: false, overallHealth: p.overallHealth,
       tenantIsolation: p.tenantIsolation, authModel: p.authModel, headline: p.headline,
-      scope: p.scope, methodology: `${p.methodology} ${p.tierNotes.join(" ")} ${provenanceSentence(capture, findings.length)} ${adjustedSentence(manifest, capture)} ${coverageReasonSentence(manifest)} ${unreachedRule(capture)}`, outOfScope: p.outOfScope,
+      scope: p.scope, methodology: `${p.methodology} ${p.tierNotes.join(" ")} ${provenanceSentence(capture, findings.length)} ${adjustedSentence(manifest, capture)} ${coverageReasonSentence(manifest)} ${unreachedRule(capture)}${runAccountingSentence(capture)}`, outOfScope: p.outOfScope,
     },
     findings,
     coverage: sampleCoverage(manifest, capture),
     ...(capture.journeyCoverage ? { journeyCoverage: capture.journeyCoverage } : {}),
+    ...(capture.testQuality ? { testQuality: capture.testQuality } : {}),
+    ...(capture.readiness ? { readiness: capture.readiness } : {}),
+    ...(capture.builtBundle ? { builtBundle: capture.builtBundle } : {}),
     legalTerms: { text: p.legalTerms },
   };
 }
@@ -960,6 +987,15 @@ function journeyCoverageText(record: JourneyCoverageV1 | undefined): [string, st
   ];
 }
 
+/** What the sections of the run's measured blocks that the document carries must say in a render (GitLab #3077). */
+function measuredBlockText(document: FindingsDocument): [string, string][] {
+  const out: [string, string][] = [];
+  if (document.testQuality) out.push(["the test-quality section", "Test quality & intent (M8)"], ["the run's mutation score", `${document.testQuality.mutationScore}% mutation`]);
+  if (document.readiness) out.push(["the Audit Readiness section", "Audit Readiness"]);
+  if (document.builtBundle) out.push(["the built client assets section", "Built client assets"]);
+  return out;
+}
+
 /** Why a PDF is not the render of this document. Text is compared with whitespace removed: a PDF wraps lines. */
 export function pdfProblems(text: string, document: FindingsDocument): string[] {
   const compact = (value: string) => value.normalize("NFKC").replace(/\s+/g, "");
@@ -980,6 +1016,7 @@ export function pdfProblems(text: string, document: FindingsDocument): string[] 
     ...document.findings.filter((f) => f.evidence.includes(UNREACHED_NOTE) && !f.evidence.endsWith(ADJUSTED_MARK)).map((f): [string, string] => [`the sample note of finding ${f.id}`, evidenceEnd(f.evidence)]),
     ...(document.coverage ?? []).flatMap((row): [string, string][] => [...(row.reason ? [[`the ${row.module} coverage reason`, row.reason] as [string, string]] : []), ...(row.notes ?? []).map((note): [string, string] => [`a ${row.module} coverage note`, note]), ...(row.notices ?? []).map((notice): [string, string] => [`a ${row.module} coverage notice`, notice.text])]),
     ...journeyCoverageText(document.journeyCoverage),
+    ...measuredBlockText(document),
   ];
   const problems = required.filter(([what, value]) => !value || !(what === "the sample's name" ? [whole] : haystacks).some((text) => text.includes(compact(value)))).map(([what]) => `the PDF does not carry ${what}`);
   // A note the generator labelled is shown as written, never under "Method note:" (GitLab #3064): a PDF rendered before that rule carries every such note's text and fails the check above on none of it.
@@ -993,6 +1030,9 @@ export function pdfProblems(text: string, document: FindingsDocument): string[] 
   // A public sample's capped-table notes carry no issue number (GitLab #3003): it is rendered with the renderer's public-sample mode.
   if (/(?:GitLab|GitHub) ?#\d{2,5}\b/.test(text)) problems.push("the PDF cites an internal tracker number; render it with `--public-sample`");
   for (const module of AUDIT_MODULES) if (!new RegExp(`${module}(?!\\d)`).test(haystack)) problems.push(`the PDF does not name ${module}`);
+  // The sample's ledger is never in its document (see SampleCapture), and the renderer words that for a public sample; the client-report line saying the counts were not supplied is not true of it.
+  if (haystacks.some((value) => value.includes(compact("Raw producer capture counts were not supplied")))) problems.push("the PDF says the run's raw producer capture counts were not supplied; render it again");
+  if (document.testQuality && haystacks.some((value) => value.includes(compact("No mutation measurement on this engagement")))) problems.push("the PDF says there is no mutation measurement, and the document carries the run's");
   if (/\bconfidential\b/i.test(text)) problems.push("the PDF is marked confidential, and a public sample is not");
   return problems;
 }
