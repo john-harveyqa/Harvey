@@ -220,6 +220,11 @@ const M2_PRODUCERS: readonly ProductionProducerBinding[] = Object.freeze([
     findingFamilies: [family("M2", "M2-TOKEN-*", "M2 — Non-role identity / service-account credential exposure"), family("M2", "M2-TOKEN-SCOPE", "M2 — Scope disclosure", "coverage-disclosure")],
   }),
   artifactBinding({
+    id: "m2:service-credential-session", modules: ["M2"], tiers: ["dynamic"], populationClass: "true-finding-producer",
+    implementations: [impl("src/pentest/service-credential.ts", "runServiceCredentialProbe", "probe"), impl("src/pentest/service-credential.ts", "serviceCredentialNotAssessedFinding")],
+    findingFamilies: [family("M2", "M2-SVCCRED-XTENANT-*", "M2 — Non-role identity / service-credential cross-tenant access"), family("M2", "M2-SVCCRED-ROLE:*", "M2 — Non-role identity / service-credential role bypass"), family("M2", "M2-SVCCRED-ROTATED", "M2 — Non-role identity / service-credential revocation"), family("M2", "M2-SVCCRED-SCOPE", "M2 — Scope disclosure", "coverage-disclosure")],
+  }),
+  artifactBinding({
     id: "m2:data-residue", modules: ["M2"], tiers: ["dynamic"], populationClass: "true-finding-producer",
     implementations: [impl("src/pentest/data-residue.ts", "runDataResidueProbe", "probe")],
     findingFamilies: [family("M2", "M2-RESIDUE-SOFTDELETE-*", "M2 — Data residue / soft delete"), family("M2", "M2-RESIDUE-RESTORE-*", "M2 — Data residue / restore"), family("M2", "M2-RESIDUE-TEARDOWN-*", "M2 — Data residue / tenant teardown"), family("M2", "M2-DATA-RESIDUE-SCOPE", "M2 — Scope disclosure", "coverage-disclosure")],

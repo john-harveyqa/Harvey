@@ -329,6 +329,11 @@ const SECURITY: Record<string, [string, string | null]> = {
   // Service-account/API-token credential material readable by the wrong identity.
   // MEASURED 2026-10-21 against cwe.mitre.org/data/definitions/522.html: Memberships list A04:2021.
   "M2 — Non-role identity / service-account credential exposure": ["522", "A04"],
+  // GitLab #3014 — the service credential presented as a session: another tenant's rows (the user-controlled-key class, as BOLA), a
+  // role-gated route reached (as BFLA-ADMIN), and a rotated value still accepted (as the session-lifecycle row).
+  "M2 — Non-role identity / service-credential cross-tenant access": ["639", "A01"],
+  "M2 — Non-role identity / service-credential role bypass": ["285", "A01"],
+  "M2 — Non-role identity / service-credential revocation": ["613", "A07"],
   // Auth attacks (auth-attack.ts, session-lifecycle.ts).
   "M2 — Auth attack / JWT signature bypass": ["347", "A02"],
   "M2 — Auth attack / account enumeration": ["203", null],
