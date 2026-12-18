@@ -167,7 +167,7 @@ describe("recursion: a bound in any of its forms is read, and only an establishe
   it.each(NOT_A_RETRY)("%s: no finding, read as an ordinary recursion", (_name, files) => {
     const fs = run(files);
     expect(reported(fs)).toEqual([]);
-    expect(row(fs).evidence).toContain("1 not on a failure path");
+    expect(row(fs).evidence).toContain("1 not on any failure path");
   });
 
   it.each([...UNBOUNDED_RECURSION, ...UNBOUNDED_RECURSION_ON_STATUS])("%s: reported, and the text says what was established", (_name, files) => {
@@ -187,7 +187,7 @@ describe("recursion: a bound in any of its forms is read, and only an establishe
     for (const order of [[bounded, open, undecided], [undecided, open, bounded], [open, undecided, bounded]]) {
       const fs = run({ "app/api/sync/route.ts": order.join("") + tail });
       expect(reported(fs)).toHaveLength(1);
-      expect(row(fs).evidence).toContain("3 self-calls read: 0 not on a failure path");
+      expect(row(fs).evidence).toContain("3 self-calls read: 0 not on any failure path");
       expect(row(fs).evidence).toContain("1 bounded");
       expect(row(fs).evidence).toContain("1 not decided");
       expect(row(fs).coverageClass).toBe("core-not-run");
@@ -310,7 +310,7 @@ describe("the row claims no absence it cannot see (163-R1-5)", () => {
   it("reads a recursion on a failure status joined by `&&` as a retry candidate", () => {
     const fs = run(case_("M1"));
     expect(reported(fs)).toHaveLength(1);
-    expect(row(fs).evidence).toContain("0 not on a failure path");
+    expect(row(fs).evidence).toContain("0 not on any failure path");
   });
 });
 

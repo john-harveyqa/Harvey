@@ -82,7 +82,7 @@ describe("retry by recursion (GitLab #3097)", () => {
     expect(hits).toHaveLength(1);
     expect(hits[0]).toMatchObject({ title: "Retry by recursion with no attempt cap, reached from a route/edge handler", severity: "Medium", category: "Performance", location: `${ROUTE}:5` });
     expect(hits[0]?.evidence).toContain("`fetchWithRetry(url)` calls its own function again from a `catch` block");
-    expect(scopeOf(findings).evidence).toContain("(2) Retry by recursion (a function that calls itself): 1 self-call read: 0 not on a failure path");
+    expect(scopeOf(findings).evidence).toContain("(2) Retry by recursion (a function that calls itself): 1 self-call read: 0 not on any failure path");
     expect(scopeOf(findings).evidence).toContain("1 reported above (nothing the call passes on changes");
   });
 
@@ -122,11 +122,18 @@ describe("retry by recursion (GitLab #3097)", () => {
     ["a recursive walk that fetches each node", `async function crawl(node: { url: string; children: unknown[] }): Promise<void> {\n  await fetch(node.url);\n  for (const child of node.children as any[]) await crawl(child);\n}\nexport async function GET() { await crawl({ url: "${URL_}", children: [] }); return new Response("ok"); }\n`],
     ["pagination that recurses after a successful response", `async function all(url: string, acc: unknown[] = []): Promise<unknown[]> {\n  const res = await fetch(url);\n  if (!res.ok) throw new Error("bad");\n  const body = await res.json();\n  if (body.next) {\n    return all(body.next, [...acc, ...body.items]);\n  }\n  return acc;\n}\nexport async function GET() { return Response.json(await all("${URL_}")); }\n`],
     ["a recursion that sits beside the catch, not in it", `async function walk(url: string, depth: number): Promise<void> {\n  try { await fetch(url); } catch {}\n  if (depth > 0) await walk(url, depth - 1);\n}\nexport async function GET() { await walk("${URL_}", 2); return new Response("ok"); }\n`],
-    ["a catch that recurses in a function making no outbound call", `function parse(text: string): unknown {\n  try { return JSON.parse(text); } catch { return parse(text.trim()); }\n}\nexport async function GET() { return Response.json(parse("{}")); }\n`],
   ])("does not report %s", (_name, text) => {
     const findings = only(text);
     expect(reported(findings)).toEqual([]);
-    expect(scopeOf(findings).evidence).toMatch(/Retry by recursion \(a function that calls itself\): 1 self-call read: 1 not on a failure path/);
+    expect(scopeOf(findings).evidence).toMatch(/Retry by recursion \(a function that calls itself\): 1 self-call read: 1 not on any failure path/);
+  });
+
+  it("counts a catch that recurses in a function making no recognised outbound call as not read as a retry, not as an ordinary recursion", () => {
+    const fs = only(`function parse(text: string): unknown {\n  try { return JSON.parse(text); } catch { return parse(text.trim()); }\n}\nexport async function GET() { return Response.json(parse("{}")); }\n`);
+    expect(reported(fs)).toEqual([]);
+    expect(scopeOf(fs).evidence).toContain("1 self-call read: 0 not on any failure path");
+    expect(scopeOf(fs).evidence).toContain("1 not decided");
+    expect(scopeOf(fs).coverageClass).toBe("core-not-run");
   });
 
   it("states none found among the kinds read when the handlers hold no self-call", () => {
