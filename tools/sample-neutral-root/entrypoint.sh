@@ -15,7 +15,7 @@ fi
 cd "$work"
 if [ -d "$work/harvey" ]; then cd "$work/harvey"; fi
 exec runuser -u node -- env -i \
-  HOME="$work/user-home" TMPDIR="$work/scratch/tmp" XDG_CACHE_HOME="$work/user-home/.cache" \
+  HOME="$work/user-home" TMPDIR="$work/scratch/temporary" XDG_CACHE_HOME="$work/user-home/.cache" \
   COREPACK_HOME="$work/user-home/.cache/corepack" COREPACK_ENABLE_DOWNLOAD_PROMPT=0 npm_config_cache="$work/user-home/.npm" \
   PATH="$root/toolchain/bin:$root/toolchain/tools/bin:/usr/bin:/bin" LANG=C.UTF-8 CI=1 \
   HARVEY_SAMPLE_IMAGE="${HARVEY_SAMPLE_IMAGE:-}" \

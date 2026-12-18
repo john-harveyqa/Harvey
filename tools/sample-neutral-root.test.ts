@@ -24,9 +24,10 @@ describe("tools/sample-neutral-root.mjs", () => {
     expect(neutralRootProblems(LAYOUT.root)).toEqual([]);
     for (const [name, path] of paths(LAYOUT)) {
       expect(path.startsWith(LAYOUT.root), name).toBe(true);
-      // A file under the path, as a stage's working directory or a tool under the toolchain is: allowed under the root, a machine's path without it.
-      expect(machinePaths(`${path}/tmp/x`, rules()), name).toEqual([]);
-      expect(machinePaths(`${path}/tmp/x`, strict()), name).toEqual([]);
+      // A file under the path, as a stage's working directory or a tool under the toolchain is: allowed under the root, and no path of the layout
+      // holds a machine root's name, which layer 1 reads under the root too.
+      expect(machinePaths(`${path}/x`, rules()), name).toEqual([]);
+      expect(machinePaths(`${path}/x`, strict()), name).toEqual([]);
       expect(machinePaths(`${path}/tmp/x`, { publicPaths: [] }).length, name).toBeGreaterThan(0);
     }
     // The layout follows the root it is given: a root under a machine root lays out paths the check refuses.

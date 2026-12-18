@@ -54,7 +54,7 @@ export function layout(root) {
     inputs: at("work", "in"),
     out: at("work", "out"),
     home: at("work", "user-home"),
-    tmp: at("work", "scratch", "tmp"),
+    tmp: at("work", "scratch", "temporary"),
     disposable: at("work", "scratch", "readiness"),
   };
 }

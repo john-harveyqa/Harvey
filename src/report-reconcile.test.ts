@@ -44,7 +44,7 @@ import { MechanicalScanContext } from "./scan/mechanical-context.js";
 import { BUILT_BUNDLE_SCAN_LIMITS, type BuiltBundleScanInput, type BuiltBundleScanResult } from "./scan/built-bundle-secrets.js";
 import { reconcileBuiltBundleSarif, toSarif } from "./sarif.js";
 import { prepareFindings } from "../report-template/dispositions.mjs";
-import { capturePublicProblems, pdfProblems, sampleKeyEvidence, sampleOutputs, sampleEvidence, sampleProblems, SAMPLE_FILES, type SampleCapture, type SampleManifest } from "./sample-report.js";
+import { capturePublicProblems, NEUTRAL_ROOT, pathRulesOf, pdfProblems, sampleKeyEvidence, sampleOutputs, sampleEvidence, sampleProblems, SAMPLE_FILES, type SampleCapture, type SampleManifest } from "./sample-report.js";
 
 // GitLab #1453: the shipping CWE map records the built-bundle candidate taxonomy as no-CWE, so a candidate
 // carries no CWE today. This switch maps it (off by default, so every other test sees the real map) to
@@ -1183,7 +1183,6 @@ describe("the public sample carries a measured readiness block and built bundle,
   const repo = fileURLToPath(new URL("..", import.meta.url));
   const stored = <T>(path: string): T => JSON.parse(readFileSync(join(repo, path), "utf8")) as T;
   let measured: SampleCapture;
-  let measuredRoot: string;
   let generated: FindingsDocument;
   let rendered: string;
   /** What a PDF of a document says, as the checks' own tests read a render: the renderer's HTML with its tags removed. */
@@ -1198,7 +1197,6 @@ describe("the public sample carries a measured readiness block and built bundle,
 
   beforeAll(async () => {
     const state = await fixture();
-    measuredRoot = state.root;
     // The committed capture, which holds every kind and notice, with the blocks of a run that measured them. Its source run's ledger is not
     // among them: the committed capture predates the field.
     measured = { ...stored<SampleCapture>(SAMPLE_FILES.capture), readiness: state.readiness, builtBundle: state.member } as unknown as SampleCapture;
@@ -1219,34 +1217,35 @@ describe("the public sample carries a measured readiness block and built bundle,
     expect(rendered).toContain("candidate Occurrences ( 1 )");
   });
 
-  it("publishes both blocks once GitLab#3118 lifted the refusal, and refuses only the machine paths a real block holds, on any host", () => {
+  it("refuses both blocks of a capture that records no neutral root, as main did, and names the machine paths a real block holds, on any host", () => {
     const found = sampleProblems(stored<SampleManifest>(SAMPLE_FILES.manifest), measured, sampleEvidence(repo));
-    // Every refusal left is a path of the machine that made the block: the measured blocks themselves are not refused.
-    expect(found.length).toBeGreaterThan(0);
-    expect(found.filter((p) => !/(?:the capture|public text) carries a local filesystem path/.test(p))).toEqual([]);
-    // The block's own paths (its source root and working directories) are refused whether they sit under a temporary directory on Linux or on macOS.
+    // A capture that records no root may not carry a measured block (168-R1-1, 168-S1-1): both are refused whatever their paths.
+    expect(found).toEqual(expect.arrayContaining([expect.stringContaining("capture: the run's Audit Readiness block is available, and the capture does not record the neutral root"), expect.stringContaining("capture: the run's built-bundle evidence is assessed, and the capture does not record the neutral root")]));
+    // The block's own paths (its source root and working directories) are refused too, whether they sit under a temporary directory on Linux or on macOS.
     expect(found.some((p) => p.startsWith("capture.readiness.descriptor.source.sourceRoot: the capture carries a local filesystem path"))).toBe(true);
     expect(found.some((p) => /^capture\.readiness\.execution\.stages\[\d+\]\.command\.actualCwd: the capture carries a local filesystem path/.test(p))).toBe(true);
     expect(measured.readiness?.state).toBe("available");
     expect((measured.builtBundle?.delivery as { availability?: string }).availability).toBe("available");
   });
 
-  it("passes a sealed block whose source root, working directories and toolchain all lie under the declared root, and refuses each of them without it", async () => {
-    // A run made with its toolchain under the same root as its source and disposable copy: every path it seals is under that root.
+  it("passes blocks whose every path lies under the fixed root in a capture that records it, and refuses each path of the same blocks made elsewhere", async () => {
+    // A run made with its toolchain under the same directory as its source and disposable copy, then read as if that directory were the fixed root.
     const neutral = await fixture({ toolchainUnderRoot: true });
-    const capture = { ...measured, readiness: neutral.readiness, builtBundle: neutral.member } as unknown as SampleCapture;
-    const rules = { publicPaths: stored<SampleManifest>(SAMPLE_FILES.manifest).publicPaths ?? [], neutralRoot: `${neutral.root}/` };
+    const manifest = stored<SampleManifest>(SAMPLE_FILES.manifest);
+    const rules = pathRulesOf(manifest, { neutralRoot: NEUTRAL_ROOT });
+    const moved = (value: unknown): unknown => JSON.parse(JSON.stringify(value).split(neutral.root).join(`${NEUTRAL_ROOT}work`));
     const strings = JSON.stringify(neutral.readiness);
     expect(strings).toContain(`"sourceRoot":${JSON.stringify(join(neutral.root, "source"))}`);
     expect(strings).toContain(JSON.stringify(join(neutral.root, "toolchain")).slice(1, -1));
-    expect(capturePublicProblems(capture, [], rules)).toEqual([]);
-    // A block made with the test runner's own toolchain: its root shelters its source and working directories, and the toolchain is read on its own.
-    const own = capturePublicProblems(measured, [], { publicPaths: rules.publicPaths, neutralRoot: `${measuredRoot}/` });
-    expect(own.filter((p) => /\.(?:sourceRoot|actualCwd|plannedCwd):/.test(p))).toEqual([]);
-    // Without the root, every path the block seals is refused.
-    const none = capturePublicProblems(capture, [], { publicPaths: rules.publicPaths });
+    // Public text only: moving the paths breaks the seal, which generation checks separately (src/sample-report.test.ts holds a real sealed block).
+    const under = { ...measured, neutralRoot: NEUTRAL_ROOT, readiness: moved(neutral.readiness), builtBundle: moved(neutral.member) } as unknown as SampleCapture;
+    // The blocks pass; the committed rows hold one scanner wording that names a system file, which the stricter rule refuses on its own (GitLab#3134).
+    const sealedAt = (p: string) => /^capture\.(?:readiness|builtBundle)\b/.test(p);
+    expect(capturePublicProblems(under, [], rules).filter(sealedAt)).toEqual([]);
+    // The same blocks where they were made: every path the block seals is refused.
+    const made = capturePublicProblems({ ...under, readiness: neutral.readiness, builtBundle: neutral.member } as unknown as SampleCapture, [], rules).filter(sealedAt);
     for (const field of [/readiness\.descriptor\.source\.sourceRoot:/, /readiness\.execution\.stages\[\d+\]\.command\.actualCwd:/, /readiness\.execution\.stages\[\d+\]\.toolchain\.searchPath\[0\]:/, /readiness\.artifacts\.executionJson:/]) {
-      expect(none.some((p) => field.test(p)), String(field)).toBe(true);
+      expect(made.some((p) => field.test(p)), String(field)).toBe(true);
     }
   });
 
@@ -1288,6 +1287,17 @@ describe("the public sample carries a measured readiness block and built bundle,
       const found = binding(only(rendered, whole, `${label} ${Number(value) + 1}`));
       expect(found, whole).toHaveLength(1);
       expect(found[0]).toContain("Audit Readiness section prints");
+    }
+    // A stale render whose count is the document's with more digits after it (6 printed as 60 or 67) is refused, and the same count passes (168-R1-2).
+    for (const [whole, label, , , value] of counts.filter((c) => c[3] === "produced").slice(0, 2)) {
+      for (const longer of [`${value}0`, `${value}7`]) expect(binding(only(rendered, whole, `${label} ${longer}`)), `${whole} -> ${longer}`).toHaveLength(1);
+      expect(binding(only(rendered, whole, `${label} ${value}`)), whole).toEqual([]);
+    }
+    // A count of two digits or more, read the same way (a stream's byte count): 31 printed as 310 or 317 is refused.
+    const wide = [...rendered.matchAll(/(\bbytes)\s+(\d{2,})\b/g)];
+    expect(wide.length).toBeGreaterThan(0);
+    for (const [whole, label, value] of wide.slice(0, 1)) {
+      for (const longer of [`${value}0`, `${value}7`]) expect(binding(only(rendered, whole, `${label} ${longer}`)).length, `${whole} -> ${longer}`).toBeGreaterThan(0);
     }
     // Each count of the bundle's accounting ledger, by its row's label.
     const ledger = [...rendered.matchAll(/(\[(\d+)\] \/ (produced|delivered|unaccounted))\s+(\d+)/g)];

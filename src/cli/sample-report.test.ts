@@ -1,3 +1,6 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 // GitLab #1916: src/sample-report.test.ts holds the library, but the CLI that enforces it (`check`, the
@@ -14,17 +17,21 @@ afterEach(() => {
   vi.doUnmock("node:fs");
 });
 
-/** Runs the CLI once with `args`; `edit` rewrites the text of any file the CLI reads, to plant drift. */
-async function run(args: string[], edit?: (path: string, text: string) => string): Promise<{ code: number; out: string; err: string }> {
+/**
+ * Runs the CLI once with `args`; `edit` rewrites the text of any file the CLI reads, to plant drift, and `writes`, when given, receives the path of
+ * every file the CLI would write, which is then not written.
+ */
+async function run(args: string[], edit?: (path: string, text: string) => string, writes?: string[]): Promise<{ code: number; out: string; err: string }> {
   vi.resetModules();
-  if (edit) {
+  if (edit || writes) {
     vi.doMock("node:fs", async (importOriginal) => {
       const fs = await importOriginal<typeof import("node:fs")>();
       const readFileSync = ((path: string, options?: unknown) => {
         const read = fs.readFileSync(path, options as never) as string | Buffer;
-        return typeof read === "string" ? edit(String(path), read) : read;
+        return typeof read === "string" && edit ? edit(String(path), read) : read;
       }) as typeof fs.readFileSync;
-      return { ...fs, readFileSync, default: { ...fs, readFileSync } };
+      const writeFileSync = (writes ? (path: unknown) => { writes.push(String(path)); } : fs.writeFileSync) as typeof fs.writeFileSync;
+      return { ...fs, readFileSync, writeFileSync, default: { ...fs, readFileSync, writeFileSync } };
     });
   }
   const out: string[] = [];
@@ -57,6 +64,41 @@ describe("sample-report CLI", () => {
     expect(result.err).toContain("report-template/sample-findings.json is not what the manifest and capture generate");
     expect(result.err).toContain("DRIFT: regenerate with");
   });
+
+  // GitLab#3118 round 1 (168-R1-1, 168-S1-1): a measured readiness block or built bundle is published only from a capture that records the declared root.
+  const measured = (over: Record<string, unknown>) => (path: string, text: string) => (path.endsWith("report-template/sample-capture.json") ? JSON.stringify({ ...JSON.parse(text), ...over }) : text);
+
+  it("capture refuses an audited copy outside the declared neutral root, and writes nothing", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "sample-capture-cli-"));
+    try {
+      const engagement = join(dir, "engagement.json");
+      writeFileSync(engagement, "{}\n");
+      mkdirSync(join(dir, "audited"));
+      const writes: string[] = [];
+      const result = await run(["capture", engagement, join(dir, "audited")], undefined, writes);
+      expect(result.code).toBe(1);
+      expect(result.err).toContain("the manifest declares the neutral root /harvey-sample/ and the audited copy is not under it");
+      expect(result.err).toContain("REFUSED: the capture is taken under the manifest's neutral root; nothing was written.");
+      expect(writes).toEqual([]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  for (const command of [["generate"], ["pdf", "stale.pdf"], ["check"]]) {
+    it(`${command[0]} refuses a capture holding an available readiness block or an assessed bundle that records no neutral root, or another one, and writes nothing`, async () => {
+      for (const [over, refusal] of [
+        [{ readiness: { state: "available" } }, "capture: the run's Audit Readiness block is available, and the capture does not record the neutral root /harvey-sample/"],
+        [{ builtBundle: { delivery: { availability: "available", populations: { candidateOccurrences: [] } } } }, "capture: the run's built-bundle evidence is assessed, and the capture does not record the neutral root /harvey-sample/"],
+        [{ readiness: { state: "available" }, neutralRoot: "/other-root/" }, "capture: it was taken under the neutral root /other-root/"],
+      ] as const) {
+        const writes: string[] = [];
+        const result = await run(command, measured(over), writes);
+        expect(result.code, refusal).toBe(1);
+        expect(result.err, refusal).toContain(refusal);
+        expect(result.err, refusal).toContain("REFUSED: the sample is not bound to the synthetic target as it stands; nothing was written.");
+        expect(writes, refusal).toEqual([]);
+      }
+    });
+  }
 
   it("refuses an unknown command with its usage instead of doing nothing", async () => {
     const result = await run(["regenerate"]);
