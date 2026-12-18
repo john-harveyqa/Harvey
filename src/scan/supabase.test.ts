@@ -1530,7 +1530,21 @@ describe("the scan's own SQL names nothing through search_path (GitLab #2229)", 
     // Sent once, for the column asked for; what it names is judged below with the rest.
     expect(sampled).toHaveLength(1);
     expect(sampled[0]).toMatch(/^SELECT "email"::.* FROM "public"\."users" WHERE "email" IS NOT NULL LIMIT \$1$/);
-    const piiClassify = [pii.CONNECT_CHECK_SQL, ...catalog, ...sampled];
+    // GitLab #3099: the protection checks, sent through the client's begin() as pii-classify sends them, each read in its own
+    // read-only transaction; the answers make every check read its population, so every statement is sent.
+    const evidence: string[] = [];
+    const answer = (text: string): Record<string, unknown>[] => {
+      if (text.includes("harvey-m10-evidence-read-only")) return [{ readOnly: "on" }];
+      if (text.includes("harvey-m10-storage-presence")) return [{ schemaPresent: true, bucketsPresent: true }];
+      if (text.includes("harvey-m10-storage-shape")) return [{ kind: "r", rules: false, children: false, isPartition: false, plainColumns: 2, expressionIndexes: 0, expressionStatistics: 0, checkConstraints: 0, constraintExclusion: "partition" }];
+      if (text.includes("harvey-m10-storage-buckets")) return [{ id: "made-up-bucket", public: false }];
+      return [];
+    };
+    const unsafe = async (text: string) => { evidence.push(text); return answer(text); };
+    const checked = await pii.gatherProtectionEvidence({ begin: async (body) => body({ unsafe }) }, { schemas: ["public"], classified: [{ schema: "public", table: "users", column: "email", category: "PII", infotype: "EMAIL", encrypted: false }] });
+    expect(checked.checks.find((c) => c.id === "storage")!.state).toBe("examined");
+    for (const marker of ["harvey-m10-views", "harvey-m10-functions", "harvey-m10-policies", "harvey-m10-storage-shape", "harvey-m10-storage-buckets", "row_security"]) expect(evidence.some((q) => q.includes(marker)), marker).toBe(true);
+    const piiClassify = [pii.CONNECT_CHECK_SQL, ...catalog, ...sampled, ...evidence];
 
     expect([...extensions, ...detectDeeper, ...capacity, ...piiClassify].map((q) => ({ q, names: searchPathNames(q) })).filter(({ names }) => names.length > 0)).toEqual([]);
   });

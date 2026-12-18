@@ -21,6 +21,7 @@ import { renderClientText, reportFrame } from "./client-path-text.js";
 import { CAPACITY_PASS, capacityTierNote, capacityTierState } from "./capacity-findings.js";
 import { isRecordedAdvisorFinding } from "./perf-scan.js";
 import { protectionScopeComplete, readProtectionScopeVerdict } from "./pii-protection-review-catalog.js";
+import { PROTECTION_CHECK_LABELS } from "./pii-protection-review-evidence.js";
 import { type DataClassMap, isDataClassMap } from "./data-class-escalation.js";
 import type {
   ProducerFindingFamily,
@@ -329,6 +330,8 @@ const M10_PRODUCERS: readonly ProductionProducerBinding[] = Object.freeze([
   binding({ id: "m10:data-map", modules: ["M10"], tiers: ["free", "connected", "paid"], populationClass: "true-finding-producer", implementations: [impl("tools/pii-classify.mjs", "dataMapToFindings")], findingFamilies: [family("M10", "M10-<n>", "M10 — Data classification (PII/PHI/PCI)")] }),
   binding({ id: "m10:value-sampling", modules: ["M10"], tiers: ["connected"], populationClass: "true-finding-producer", implementations: [impl("tools/pii-classify.mjs", "valueSamplingToFindings")], findingFamilies: [family("M10", "M10-VS-<n>", "M10 — Data classification (PII/PHI/PCI)"), family("M10", "M10-VS-00", "M10 — Data classification (PII/PHI/PCI)", "coverage-disclosure")] }),
   binding({ id: "m10:pii-protection", modules: ["M10"], tiers: ["connected"], populationClass: "true-finding-producer", implementations: [impl("src/pii-protection-review.ts", "piiProtectionFindings")], findingFamilies: [family("M10", "M10-PII-*", "M10 — PII/PHI/PCI protection")] }),
+  // GitLab #3099: the protection checks M10-PROT-00 states (views, RPC functions, caller-dependent policies, storage, and the operator's backup and key-management statement).
+  binding({ id: "m10:protection-evidence", modules: ["M10"], tiers: ["connected"], populationClass: "true-finding-producer", implementations: [impl("src/pii-protection-review-evidence.ts", "loadProtectionEvidence"), impl("src/pii-protection-review.ts", "protectionEvidenceFinding")], findingFamilies: [family("M10", "M10-PROT-VIEW-<n>|M10-PROT-RPC-<n>|M10-PROT-POLICY-<n>|M10-PROT-STORAGE-<n>|M10-PROT-BACKUP-<n>|M10-PROT-KEYS-<n>", "M10 — PII/PHI/PCI protection")] }),
   binding({ id: "disclosure:m10-protection-scope", modules: ["M10"], tiers: ["free", "connected"], populationClass: "disclosure-only", implementations: [impl("src/pii-protection-review.ts", "piiProtectionScope")], findingFamilies: [family("M10", "M10-PROT-00", "M10 — PII/PHI/PCI protection", "not-assessed")] }),
   binding({ id: "adapter:m10-classification", modules: ["M10"], tiers: ["free", "connected", "paid"], populationClass: "adapter", implementations: [impl("tools/pii-classify.mjs", "classifyColumn", "adapter"), impl("tools/pii-classify.mjs", "buildDataMap", "adapter"), impl("tools/pii-classify.mjs", "classifyWithFallback", "adapter"), impl("tools/pii-classify.mjs", "classifySampledValues", "adapter")] }),
 ]);
@@ -2457,9 +2460,20 @@ const m10Schema = async (ctx: RunContext, appPath: string, instanceName?: string
   };
 };
 
-// GitLab #2983: the method limit the live tier always carries, stated beside the row.
+// GitLab #2983: the method limit the live tier always carries, stated beside the row. GitLab #3099: a run whose scope
+// verdict records the protection checks states each one's result instead; a run that records none keeps this sentence.
 const M10_LIVE_METHOD_LIMITS =
   "Live classification and supported direct column authorization were assessed; protection remains partial (caller-dependent policies, views/RPCs, encryption behavior, storage/backups and key management require evidence). See M10-PROT-00.";
+const CHECK_RESULT: Record<string, string> = { examined: "examined", "not-applicable": "not applicable (measured absence)", "not-requested": "not requested (operator statement)", "not-run": "not run" };
+const m10LiveMethodNote = (verdict: ReturnType<typeof readProtectionScopeVerdict>): string => {
+  const checks = verdict?.checks;
+  if (!checks) return M10_LIVE_METHOD_LIMITS;
+  const results = checks.map((c) => `${PROTECTION_CHECK_LABELS[c.id].toLowerCase()} ${CHECK_RESULT[c.state]}${c.state === "examined" ? ` (${c.examined} examined, ${c.flagged} flagged)` : ""}`).join("; ");
+  const pending = checks.filter((c) => c.state === "not-run").map((c) => PROTECTION_CHECK_LABELS[c.id].toLowerCase());
+  return pending.length
+    ? `Live classification and supported direct column authorization were assessed; protection remains partial (${pending.join(", ")} require evidence; encryption behavior on application paths needs a source-reference manifest). Protection checks: ${results}. See M10-PROT-00.`
+    : `Live classification, supported direct column authorization and every protection check were assessed: ${results}. Column encryption configuration is read from pgsodium labels; encryption behavior on application paths is reviewed only from a source-reference manifest (--encryption-boundaries). See M10-PROT-00.`;
+};
 
 // Second veto only: shapes of the scope text that name a population or query the live tier did not examine.
 const M10_SCOPE_GAP = /not assessed on this run|query failed or returned an unsupported shape|: unavailable, relations=|API schema configuration unassessed/;
@@ -2493,14 +2507,15 @@ const m10Live = async (ctx: RunContext, instanceName?: string, dbUrl?: string): 
   // the limit of the method, a note. What stays a reason, and keeps the row partial: a catalog assessment that
   // failed, findings that were not collected, and a catalog scope that is missing or records an unavailable
   // query (a population the live tier could not examine).
-  const scopeComplete = m10LiveScopeComplete(scopeEvidence, scopePath && ctx.readArtifact ? ctx.readArtifact(scopePath) : undefined);
+  const rawVerdict = scopePath && ctx.readArtifact ? ctx.readArtifact(scopePath) : undefined;
+  const scopeComplete = m10LiveScopeComplete(scopeEvidence, rawVerdict);
   const gaps = [
     ...(ok ? [] : [`Catalog assessment ${failurePhrase(receipt)}; partial results retained.`]),
     ...(outPath ? [] : [M10_NOT_COLLECTED]),
     ...(scopeComplete ? [] : [scopeEvidence ?? "Detailed catalog scope was unavailable."]),
   ];
   // The scope evidence is not a method note: it lists what was left out or not assessed, and M10-PROT-00 carries it with its declared class (GitLab #3037).
-  const notes = [M10_LIVE_METHOD_LIMITS];
+  const notes = [m10LiveMethodNote(readProtectionScopeVerdict(rawVerdict))];
   return {
     kind: "examined",
     detail: "pnpm pii-classify (live catalog)",

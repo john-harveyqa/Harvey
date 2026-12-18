@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { validateFindings } from "./findings.js";
-import { piiProtectionFindings, piiProtectionScope, reviewPiiColumn, type ClassifiedColumn, type ExposureFacts } from "./pii-protection-review.js";
+import { AUDIT_MODULES, type ModuleCoverage } from "./audit-coverage.js";
+import { assembleEngagementDocument } from "./audit-report.js";
+import { validateFindings, type CoverageClass, type Finding, type ReportMeta } from "./findings.js";
+import { piiProtectionFindings, piiProtectionScope, protectionCoverageClass, reviewPiiColumn, type ClassifiedColumn, type ExposureFacts } from "./pii-protection-review.js";
+import type { ProtectionCheck } from "./pii-protection-review-evidence.js";
 
 // POSITIVE — PII in an auto-exposed public table with no encryption.
 const exposedEmail: ClassifiedColumn = {
@@ -98,7 +101,7 @@ describe("piiProtectionScope", () => {
   });
 
   it("records the verdict AND its limits when the connected tier did gather the facts", () => {
-    const row = piiProtectionScope({ assessed: true, detail: "Read 4 public table(s).", columnsChecked: 7, unprotected: 2 });
+    const row = piiProtectionScope({ assessed: true, detail: "Read 4 public table(s).", columnsChecked: 7, unprotected: 2, coverage: { coverageClass: "method-limit", leftOutSchemas: 0 } });
     expect(row.title).toContain("7 classified column(s), 2 access/protection question(s)");
     // The limits are the point: a verdict naming only what it found reads as a clean bill of health.
     expect(row.impact).toContain("database.encryption-boundaries");
@@ -112,5 +115,82 @@ describe("piiProtectionScope", () => {
       findings,
     };
     expect(validateFindings(doc)).toEqual({ ok: true, errors: [] });
+  });
+});
+
+// GitLab #3099: the class M10-PROT-00 declares, from the scope the run measured and each protection check's result.
+const check = (id: ProtectionCheck["id"], state: ProtectionCheck["state"]): ProtectionCheck => ({ id, state, source: id === "backups" || id === "keyManagement" ? "operator-statement" : "catalog", examined: state === "examined" ? 2 : 0, flagged: 0, text: `${id}: ${state}.` });
+const ALL_EXAMINED = (["views", "functions", "policies", "storage", "backups", "keyManagement"] as const).map((id) => check(id, "examined"));
+const withState = (id: ProtectionCheck["id"], state: ProtectionCheck["state"]) => ALL_EXAMINED.map((c) => (c.id === id ? check(id, state) : c));
+
+describe("protectionCoverageClass (GitLab #3099)", () => {
+  it.each([
+    ["every check examined, complete scope", "method-limit", ALL_EXAMINED, "method-limit"],
+    ["a measured absence (no storage)", "method-limit", withState("storage", "not-applicable"), "method-limit"],
+    ["a check that did not run", "method-limit", withState("views", "not-run"), "core-not-run"],
+    ["no statement for key management", "method-limit", withState("keyManagement", "not-run"), "core-not-run"],
+    ["backups the statement scopes out", "method-limit", withState("backups", "not-requested"), "optional-scope"],
+    ["schemas the allowlist left out", "optional-scope", ALL_EXAMINED, "optional-scope"],
+    ["a scope that was not complete", "core-not-run", ALL_EXAMINED, "core-not-run"],
+    ["a failed check beside scope left out", "optional-scope", withState("storage", "not-run"), "core-not-run"],
+  ] as const)("%s reads %s → %s", (_name, scopeClass, checks, expected) => {
+    expect(protectionCoverageClass(scopeClass, checks)).toBe(expected);
+    const row = piiProtectionScope({ assessed: true, detail: "d.", columnsChecked: 3, unprotected: 0, coverage: { coverageClass: scopeClass, leftOutSchemas: scopeClass === "optional-scope" ? 2 : 0 }, checks });
+    expect(row.coverageClass).toBe(expected);
+    for (const c of checks) expect(row.evidence).toContain(c.text);
+  });
+
+  it("declares a class on every row it emits, assessed or not, with or without checks", () => {
+    expect(piiProtectionScope({ assessed: false, reason: "r" }).coverageClass).toBe("core-not-run");
+    expect(piiProtectionScope({ assessed: true, detail: "d.", columnsChecked: 1, unprotected: 0, coverage: { coverageClass: "method-limit", leftOutSchemas: 0 } }).coverageClass).toBe("method-limit");
+  });
+
+  it("names the checks that did not run in the title, which is the text the coverage row shows", () => {
+    const row = piiProtectionScope({ assessed: true, detail: "d.", columnsChecked: 3, unprotected: 0, coverage: { coverageClass: "method-limit", leftOutSchemas: 0 }, checks: withState("backups", "not-run") });
+    expect(row.title).toContain("not run: backups");
+    expect(row.title).toContain("views examined 2 (0 flagged)");
+  });
+});
+
+// GitLab #3099 (the 156-R1-1 shapes): M10-PROT-00 in each class lands on its own M10 row in a single-row ledger, per-app rows
+// (a monorepo's schema tier) and per-project rows (two Supabase projects on the live tier), in either order, including the same
+// id twice with different text; none throws and the document validates.
+describe("M10-PROT-00 in every coverage-row shape (GitLab #3099)", () => {
+  const meta: ReportMeta = { client: "C", subtitle: "s", date: "2026-12-17", commit: "x", auditor: "a", confidential: true, overallHealth: 7, tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc", methodology: "m", outOfScope: "none" };
+  const env = { connected: true, dynamic: false, llm: false };
+  const scopeRow = (coverageClass: CoverageClass, checks: ProtectionCheck[]): Finding => piiProtectionScope({ assessed: true, detail: "d.", columnsChecked: 3, unprotected: 0, coverage: { coverageClass: coverageClass === "core-not-run" ? "method-limit" : coverageClass, leftOutSchemas: 1 }, checks });
+  const VARIANTS: [string, Finding][] = [
+    ["method-limit", scopeRow("method-limit", ALL_EXAMINED)],
+    ["optional-scope", scopeRow("optional-scope", ALL_EXAMINED)],
+    ["core-not-run", scopeRow("core-not-run", withState("keyManagement", "not-run"))],
+    ["not verified", piiProtectionScope({ assessed: false, reason: "no live DB" })],
+  ];
+  const SHAPES: [string, readonly string[]][] = [["a single row", []], ["per-app rows", ["apps/web", "apps/api"]], ["per-project rows", ["proj-main", "proj-rag"]]];
+  const assemble = (instances: readonly string[], findings: Finding[]) => {
+    const recorded: ModuleCoverage[] = AUDIT_MODULES.flatMap((module) => (module === "M10" && instances.length ? instances.map((instance) => ({ module, status: "ran" as const, detail: "ran", instance })) : [{ module, status: "ran" as const, detail: `ran ${module}` }]));
+    return assembleEngagementDocument(recorded, env, findings, meta);
+  };
+
+  it.each(SHAPES.flatMap(([shape, instances]) => VARIANTS.map(([variant, row]) => [shape, variant, instances, row] as const)))("%s, %s", (_shape, _variant, instances, row) => {
+    const effect = row.coverageClass !== "method-limit";
+    if (instances.length === 0) {
+      // The same id twice with different text: both are kept, each on the one M10 row.
+      const doc = assemble([], [row, { ...row, title: `${row.title} (second statement)` }]);
+      expect(validateFindings(doc).ok).toBe(true);
+      expect(doc.coverage!.find((r) => r.module === "M10")!.notices?.length ?? 0).toBe(effect ? 2 : 0);
+      return;
+    }
+    for (const order of [instances, [...instances].reverse()]) {
+      // Each instance's notice, with its own text, tagged as the runner tags it (`<id>@<instance>`).
+      const tagged = order.map((instance) => ({ ...row, id: `${row.id}@${instance}`, title: `${row.title} — ${instance}` }));
+      const doc = assemble(instances, tagged);
+      expect(validateFindings(doc).ok).toBe(true);
+      for (const instance of instances) {
+        const own = doc.coverage!.find((r) => r.module === "M10" && r.instance === instance)!;
+        expect(own.notices?.map((n) => n.id) ?? []).toEqual(effect ? [`M10-PROT-00@${instance}`] : []);
+        if (row.coverageClass === "core-not-run") expect(own.status).toBe("partial");
+        else expect(own.status).toBe("ran");
+      }
+    }
   });
 });

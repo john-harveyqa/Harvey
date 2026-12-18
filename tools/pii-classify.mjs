@@ -8,6 +8,10 @@
 //
 //   pnpm pii-classify --selftest
 //   SUPABASE_DB_URL=... pnpm pii-classify                    # inventory a live DB (read-only)
+//   SUPABASE_DB_URL=... pnpm pii-classify --protection-statement <file>   # backups and key management from an
+//                                                            # attributable operator statement (GitLab #3099; also
+//                                                            # PII_PROTECTION_STATEMENT; schema: readProtectionStatement
+//                                                            # in src/pii-protection-review-evidence.ts)
 //   pnpm pii-classify --schema supabase/migrations           # static schema, no DB needed (#250)
 //   pnpm pii-classify --schema before/schema.sql init.sql    # multiple targets (#770), concatenated
 //   pnpm pii-classify --schema prisma/schema.prisma          # Prisma DSL, not SQL (#758)
@@ -56,6 +60,7 @@ import { encodedTargetPath } from "../src/scan/target-path-identity.js";
 import { parseClassifiableColumns } from "../src/migration-sql-parse.js";
 import { piiProtectionFindings, piiProtectionScope } from "../src/pii-protection-review.js";
 import { loadProtectionCatalog, protectionScopeClass, reviewSourceEncryptionBoundaries } from "../src/pii-protection-review-catalog.js";
+import { loadProtectionEvidence } from "../src/pii-protection-review-evidence.js";
 import { parsePrismaSchema } from "../src/prisma-schema-parse.js";
 import { environmentCredentialValues, redactSecrets } from "../src/secret-redact.js";
 
@@ -1092,7 +1097,15 @@ export async function gatherProtectionFacts(sql, options = { schemas: ["public"]
   return loadProtectionCatalog((query, parameters) => sql.unsafe(query, parameters), options);
 }
 
-function protectionReview(dataMap, protection, tier) {
+/**
+ * GitLab #3099: the protection checks (views, RPC functions, caller-dependent policies, storage, backups, key management),
+ * each catalog read in its own read-only transaction on this session (src/pii-protection-review-evidence.ts).
+ */
+export async function gatherProtectionEvidence(sql, options) {
+  return loadProtectionEvidence((body) => sql.begin((tx) => body((query, parameters) => tx.unsafe(query, parameters))), options);
+}
+
+async function protectionReview(dataMap, protection, tier, loadEvidence) {
   if (!protection) {
     const reason = tier === "schema"
       ? "this run classified static schema declarations; effective grants, row policies, deployed configuration and source encryption boundaries were not assessed"
@@ -1108,20 +1121,22 @@ function protectionReview(dataMap, protection, tier) {
     })),
   );
   const findings = piiProtectionFindings(columns, protection.facts);
+  const evidence = loadEvidence ? await loadEvidence(columns) : { checks: [], findings: [] };
   console.log(`\nM10 scope: ${protection.detail}`);
-  writeScopeOut(protection.verdict);
-  console.log("M10 limitations: protection remains a scoped review; encryption behavior, caller-dependent policies, views/RPCs, storage/backups and key management require separate evidence.");
-  console.log(`PII protection review: ${columns.length} classified column(s), ${findings.length} access/protection question(s).`);
-  return [piiProtectionScope({ assessed: true, detail: protection.detail, columnsChecked: columns.length, unprotected: findings.length, coverage: protectionScopeClass(protection.verdict) }), ...findings];
+  writeScopeOut({ ...protection.verdict, ...(evidence.checks.length ? { checks: evidence.checks.map(({ id, state, examined, flagged }) => ({ id, state, examined, flagged })) } : {}) });
+  const notRun = evidence.checks.filter((c) => c.state === "not-run").map((c) => c.id);
+  console.log(`M10 protection checks: ${evidence.checks.map((c) => `${c.id}=${c.state}`).join(", ") || "not gathered"}${notRun.length ? ` (not run: ${notRun.join(", ")})` : ""}. Encryption behavior on application paths is reviewed only from a source-reference manifest (--encryption-boundaries).`);
+  console.log(`PII protection review: ${columns.length} classified column(s), ${findings.length} access/protection question(s), ${evidence.findings.length} protection-check finding(s).`);
+  return [piiProtectionScope({ assessed: true, detail: protection.detail, columnsChecked: columns.length, unprotected: findings.length, coverage: protectionScopeClass(protection.verdict), checks: evidence.checks }), ...findings, ...evidence.findings];
 }
 
 // #855: the shared classify → report → emit tail for both CLI tiers. The semantic pass slots in
 // here (behind resolveSemanticClassifier's double gate) so live and schema runs get it identically.
-async function classifyReportAndEmit(cols, { tier, unknownType = [], protection = null, valueSampling = null }) {
+async function classifyReportAndEmit(cols, { tier, unknownType = [], protection = null, valueSampling = null, loadEvidence = null }) {
   const semantic = resolveSemanticClassifier({ allColumns: cols.map((col) => ({ ...col, table_name: tableIdentity(col) })) });
   const dataMap = await classifyWithFallback(cols, semantic ?? undefined);
   report(cols, dataMap, { tier, unknownType, semanticModel: semantic?.model ?? null, valueSampling });
-  writeFindingsOut(dataMap, tier, [...protectionReview(dataMap, protection, tier), ...valueSamplingToFindings(valueSampling)]);
+  writeFindingsOut(dataMap, tier, [...await protectionReview(dataMap, protection, tier, loadEvidence), ...valueSamplingToFindings(valueSampling)]);
   writeDataMapOut(dataMap);
 }
 
@@ -1150,7 +1165,9 @@ async function inventory() {
     });
     const cols = protection.columns;
     const valueSampling = await runValueSampling(cols, makeLiveSampler(sql, cols), resolveValueSampling());
-    await classifyReportAndEmit(cols, { tier: "live", protection, valueSampling });
+    const statementPath = flagPath("--protection-statement") ?? process.env.PII_PROTECTION_STATEMENT;
+    const loadEvidence = (classified) => gatherProtectionEvidence(sql, { schemas: (selected ?? "public").split(","), classified, ...(statementPath ? { statementPath } : {}) });
+    await classifyReportAndEmit(cols, { tier: "live", protection, valueSampling, loadEvidence });
     if (!cols.length || protection.schemas.some((s) => s.status === "unavailable")) process.exitCode = 1;
   } finally { await endSession(sql); }
 }

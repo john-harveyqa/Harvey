@@ -1,5 +1,6 @@
 import { ENGAGEMENT_REQUIREMENTS_VERSION, engagementRequirement } from "./engagement-requirements.js";
 import type { CoverageClass, Finding, Severity } from "./findings.js";
+import type { ProtectionCheck } from "./pii-protection-review-evidence.js";
 import { reviewFinding } from "./review-tier.js";
 
 export interface ClassifiedColumn {
@@ -64,17 +65,35 @@ export function reviewPiiColumn(col: ClassifiedColumn, facts: ExposureFacts): Pi
   };
 }
 
+/**
+ * GitLab #3099: the row's class, from what the run measured. A protection check that did not run (a failed or refused read,
+ * no statement for backups or key management) is a step that did not run; scope the operator left out (schemas outside the
+ * allowlist, evidence the statement records as not requested) is optional scope; otherwise only the method's limits remain.
+ */
+export function protectionCoverageClass(scopeClass: CoverageClass, checks: readonly ProtectionCheck[]): CoverageClass {
+  if (scopeClass === "core-not-run" || checks.some((c) => c.state === "not-run")) return "core-not-run";
+  if (scopeClass === "optional-scope" || checks.some((c) => c.state === "not-requested")) return "optional-scope";
+  return "method-limit";
+}
+
+const CHECK_WORD: Record<ProtectionCheck["state"], string> = { examined: "examined", "not-applicable": "n/a", "not-requested": "not requested", "not-run": "NOT RUN" };
+const checkLine = (checks: readonly ProtectionCheck[]): string => checks.map((c) => `${c.id} ${CHECK_WORD[c.state]}${c.state === "examined" ? ` ${c.examined} (${c.flagged} flagged)` : ""}`).join(", ");
+
 export function piiProtectionScope(
-  scope: { assessed: false; reason: string } | { assessed: true; detail: string; columnsChecked: number; unprotected: number; coverage?: { coverageClass: CoverageClass; leftOutSchemas: number } },
+  scope: { assessed: false; reason: string } | { assessed: true; detail: string; columnsChecked: number; unprotected: number; coverage: { coverageClass: CoverageClass; leftOutSchemas: number }; checks?: readonly ProtectionCheck[] },
 ): Finding {
   const requirements = ["database.schema-scope", "database.catalog", "database.api-configuration", "database.authorization", "database.encryption-boundaries"].map(engagementRequirement);
   const prerequisites = `Prerequisite contract ${ENGAGEMENT_REQUIREMENTS_VERSION}. ` + requirements.map((r) => `${r.id}: ${r.limitation} Metadata needed: ${r.metadata.join("; ")}. Access needed: ${r.access.join("; ")}. Falsifier: ${r.falsifier} Next step: ${r.nextStep}`).join(" ");
+  const checks = scope.assessed ? scope.checks ?? [] : [];
+  const checkClass = scope.assessed ? protectionCoverageClass(scope.coverage.coverageClass, checks) : "core-not-run";
+  const notRun = checks.filter((c) => c.state === "not-run").map((c) => c.id);
+  const checkText = checks.length ? ` Protection checks (GitLab #3099): ${checks.map((c) => c.text).join(" ")}` : "";
   return {
     id: "M10-PROT-00",
-    // Protection that was not assessed is a step that did not run; an assessed review takes the class its measured scope gives.
-    ...(scope.assessed ? (scope.coverage ? { coverageClass: scope.coverage.coverageClass } : {}) : { coverageClass: "core-not-run" as const }),
+    // Protection that was not assessed is a step that did not run; an assessed review takes the class its measured scope and checks give.
+    coverageClass: checkClass,
     title: scope.assessed
-      ? `PII protection review — ${scope.columnsChecked} classified column(s), ${scope.unprotected} access/protection question(s)${scope.coverage?.coverageClass === "optional-scope" ? `; ${scope.coverage.leftOutSchemas} schema(s) outside the operator's allowlist not assessed in this run` : ""}`
+      ? `PII protection review — ${scope.columnsChecked} classified column(s), ${scope.unprotected} access/protection question(s)${scope.coverage.coverageClass === "optional-scope" ? `; ${scope.coverage.leftOutSchemas} schema(s) outside the operator's allowlist not assessed in this run` : ""}${checks.length ? `; checks: ${checkLine(checks)}` : ""}${notRun.length ? `; not run: ${notRun.join(", ")}` : ""}`
       : "PII protection NOT verified — protection evidence unavailable on this run",
     severity: "Info",
     confidence: "N/A",
@@ -83,9 +102,9 @@ export function piiProtectionScope(
     location: "(engagement-wide)",
     status: "Open",
     evidence: scope.assessed
-      ? `${scope.detail} Sensitivity, effective direct column access, and encryption adequacy are separate assessments. No production row values were sampled by the catalog assessment. Review-flagged free-text/JSON containers are not asserted sensitive columns. [MEASURED — read-only catalog/configuration evidence.] ${prerequisites}`
+      ? `${scope.detail}${checkText} Sensitivity, effective direct column access, and encryption adequacy are separate assessments. No production row values were sampled by the catalog assessment. Review-flagged free-text/JSON containers are not asserted sensitive columns. [MEASURED — read-only catalog/configuration evidence.] ${prerequisites}`
       : `Name/type classification is an inventory, not a protection verdict. Reason: ${scope.reason}. [MEASURED — protection metadata was not assessed on this run.] ${prerequisites}`,
-    impact: `No finding is a claim that encryption is absent. A denied direct client SELECT path does not certify views, RPCs, application/server roles, backups, storage encryption, or key management. Prerequisite contract ${ENGAGEMENT_REQUIREMENTS_VERSION}. ${requirements.map((r) => `${r.id}: ${r.limitation} Falsifier: ${r.falsifier}`).join(" ")}`,
+    impact: `No finding is a claim that encryption is absent. A denied direct client SELECT path does not certify application/server roles or storage encryption; views, RPCs, row-policy caller context, storage buckets, backups and key management are each reported by their own check above, which states what it examined or why it did not run. Prerequisite contract ${ENGAGEMENT_REQUIREMENTS_VERSION}. ${requirements.map((r) => `${r.id}: ${r.limitation} Falsifier: ${r.falsifier}`).join(" ")}`,
     fix: requirements.map((r) => `${r.id}: ${r.nextStep}`).join(" "),
     value: 1,
     ease: 4,
@@ -112,4 +131,28 @@ export function piiProtectionFindings(columns: ClassifiedColumn[], facts: Exposu
       okWhen: "The read path is intended and appropriately restricted, or verified encryption/masking covers every relevant path.",
       notOkWhen: "A synthetic control demonstrates unintended reading of a raw sensitive value by a client role.",
     }));
+}
+
+/**
+ * A protection check's finding (GitLab #3099), numbered by src/pii-protection-review-evidence.ts: M10-PROT-VIEW-nn,
+ * M10-PROT-RPC-nn, M10-PROT-POLICY-nn, M10-PROT-STORAGE-nn, M10-PROT-BACKUP-nn, M10-PROT-KEYS-nn.
+ */
+export function protectionEvidenceFinding(input: {
+  check: "VIEW" | "RPC" | "POLICY" | "STORAGE" | "BACKUP" | "KEYS"; category: ClassifiedColumn["category"]; location: string;
+  title: string; evidence: string; question: string; fix: string;
+}): Finding {
+  return reviewFinding({
+    id: `M10-PROT-${input.check}`,
+    title: input.title,
+    severity: severityFor(input.category),
+    category: "Data protection",
+    taxonomy: "M10 — PII/PHI/PCI protection",
+    location: input.location,
+    evidence: input.evidence,
+    question: input.question,
+    impact: "Personal data could be read by callers it is not meant for along this path. The catalog shows the path is open; whether the rows it returns are intended for those callers is the review question.",
+    fix: input.fix,
+    okWhen: "The path is meant to return these rows to these callers, or a control the catalog does not show restricts it (state which).",
+    notOkWhen: "A synthetic caller of these roles reads personal data of another user or tenant along this path.",
+  });
 }

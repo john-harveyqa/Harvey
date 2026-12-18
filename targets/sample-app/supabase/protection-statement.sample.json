@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "kind": "harvey-m10-protection-statement",
+  "attestedBy": "Sample operator (a placeholder for the public sample; not a real person)",
+  "attestedOn": "2026-12-17",
+  "scope": "SAMPLE FIXTURE: the Tideboard sample app's synthetic Supabase project, not a real deployment",
+  "backups": {
+    "status": "in-place",
+    "statement": "SAMPLE FIXTURE: the managed database takes a daily backup with point-in-time recovery, encrypted at rest by the provider, and a restore into a scratch project is tested each quarter.",
+    "evidence": [
+      "SAMPLE: backup policy document BK-1 (synthetic)",
+      "SAMPLE: restore test record RT-2026-11 (synthetic)"
+    ]
+  },
+  "keyManagement": {
+    "status": "not-in-place",
+    "statement": "SAMPLE FIXTURE: the service-role key is kept in the app's build environment with no managed key store, no rotation schedule and no separation between the people who deploy and the people who hold the key.",
+    "evidence": [
+      "SAMPLE: deployment notes DN-4 (synthetic)"
+    ]
+  }
+}

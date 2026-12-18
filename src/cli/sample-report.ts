@@ -5,6 +5,9 @@
 //      --service-credential-contract <audited-dir>/harvey-service-credential-contract.json (GitLab #3014), lighthouse-scan,
 //      mutation-scan, advisor-input), then
 //        tools/harvey-tsx src/cli/run-audit.ts <audited-dir> --connected --dynamic --llm --artifacts-dir <artifacts> --findings-out <engagement.json>
+//      with M10's live-tier inputs in its environment: SUPABASE_DB_URL (the stand-up's database), PII_PRODUCT_SCHEMAS=public,internal_ops,
+//      PII_EXPOSED_SCHEMAS=public,graphql_public,internal_ops, and PII_PROTECTION_STATEMENT=<audited-dir>/supabase/protection-statement.sample.json,
+//      the sample fixture that gives M10's backup and key-management checks their source (GitLab #3099); without it they read not run
 //   2. tools/harvey-tsx src/cli/sample-report.ts capture <engagement.json> <audited-dir>
 //        classifies every finding of that run as a notice or an instance of a kind, picks one finding per kind by the
 //        selection rule, and binds each to the app's files -> report-template/sample-capture.json

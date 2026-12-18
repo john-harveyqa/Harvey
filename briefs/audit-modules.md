@@ -270,6 +270,15 @@ A full audit is ten modules (M1–M10). Each lists what it finds, the method, th
   (`M10-PII-nn`). Every run carries `M10-PROT-00` saying whether protection was verified and what the check
   cannot see (application-layer encryption, RLS *policy* quality, non-`public` schemas, review-flagged columns);
   on the schema tier it states plainly that protection was NOT assessed.
+- **Protection checks (connected tier), landed GitLab #3099:** `M10-PROT-00` states six checks, each with what it
+  examined, a measured absence, or why it did not run. Four are read from the live catalog in read-only transactions:
+  owner-rights views and SECURITY DEFINER functions that reach classified columns for `anon`/`authenticated` with no
+  caller check (`M10-PROT-VIEW-nn`, `M10-PROT-RPC-nn`), row policies on classified tables that trust a header, a session
+  setting or only the role claim (`M10-PROT-POLICY-nn`), and public Storage buckets or storage read policies open to
+  callers who are not signed in (`M10-PROT-STORAGE-nn`). Backups and key management come from an attributable operator
+  statement (`--protection-statement <file>` or `PII_PROTECTION_STATEMENT`; a control stated as not in place is
+  `M10-PROT-BACKUP-nn`/`M10-PROT-KEYS-nn`). Without a statement those two read not run and M10 reads partial; a section the
+  statement marks `not-requested` reads as scope left out.
 - **Prisma support (#758, landed 2026-07-23):** a target whose schema lives in `schema.prisma`
   (not `supabase/migrations/*.sql`) now classifies too —
   `pnpm pii-classify --schema <schema.prisma path>` (repo root or `prisma/schema.prisma`, both
