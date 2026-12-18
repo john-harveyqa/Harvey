@@ -36,14 +36,17 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { findingModule } from "../report-template/dispositions.mjs";
+import { builtBundleSection, readinessSection } from "../report-template/sections.mjs";
 import { auditTargetId } from "./audit-diff.js";
 import { foldCoverageNotices, type DeclaredNotice } from "./coverage-notices.js";
 import { AUDIT_MODULES, MODULES, moduleOfFinding, type AuditModule } from "./audit-coverage.js";
 import { effectivenessProducerBindings, patternMatches } from "./effectiveness-registry.js";
 import type { ProducerFindingFamily } from "./effectiveness-schema.js";
-import { findingFamilyKind, type CoverageClass, type CoverageRow, type CoverageStatus, type Finding, type FindingAssessment, type FindingsDocument, type Severity } from "./findings.js";
+import { findingFamilyKind, type CoverageClass, type CoverageRow, type CoverageStatus, type Finding, type FindingAssessment, type FindingsDocument, type Severity, type TestQuality } from "./findings.js";
 import { isDirectorySafe, readEntriesSafe, readNamesSafe, readRegularFileText } from "./fs-walk.js";
 import type { JourneyCoverageV1 } from "./journey-grade-schema.js";
+import type { ReadinessDeliveryV1 } from "./audit-readiness-delivery.js";
+import type { ReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evidence.js";
 import {
   appPlaces, classifyKinds, cleanLocation, kindOfFinding, locationInApp, registryKinds, semgrepTaxonomyById, unmatchedRows,
   type KeyConfig, type KeyTable, type ProducedKinds,
@@ -166,6 +169,17 @@ export interface SampleCapture {
   coverage: CoverageRow[];
   /** The run's M8 Journey Coverage record as run-audit assembled it (GitLab #1160). The manifest has no field for it. */
   journeyCoverage: JourneyCoverageV1;
+  /**
+   * The run's own M8 mutation measurement, Audit Readiness carrier, built-bundle companion and raw occurrence ledger, as the run's
+   * document held them (GitLab #3077). Each is absent when the run's document held none, and in a capture made before the field existed;
+   * the sample then says what the run recorded, which for such a capture is nothing. The ledger is never placed in the sample document:
+   * it accounts for every finding of the run, the sample lists one per kind, and the renderer refuses a ledger that does not reconcile to the
+   * findings of its own document. Its totals are stated in the methodology instead.
+   */
+  testQuality?: TestQuality;
+  readiness?: ReadinessDeliveryV1;
+  builtBundle?: ReadinessBuiltBundleDocumentV1;
+  conservation?: NonNullable<FindingsDocument["conservation"]>;
   rows: CapturedRow[];
 }
 
@@ -390,17 +404,49 @@ export function captureSample(manifest: SampleManifest, engagement: FindingsDocu
     // The ledger names the audited directory by its absolute path on the machine that ran it.
     coverage: text(engagement.coverage.map((row) => JSON.parse(normalised(JSON.stringify(row))) as CoverageRow)) as CoverageRow[],
     journeyCoverage: text(engagement.journeyCoverage) as JourneyCoverageV1,
+    ...(engagement.testQuality ? { testQuality: text(engagement.testQuality) as TestQuality } : {}),
+    ...(engagement.readiness ? { readiness: text(engagement.readiness) as ReadinessDeliveryV1 } : {}),
+    ...(engagement.builtBundle ? { builtBundle: text(engagement.builtBundle) as ReadinessBuiltBundleDocumentV1 } : {}),
+    conservation: text(ledger) as NonNullable<FindingsDocument["conservation"]>,
     rows: text(rows) as CapturedRow[],
   };
 }
 
 // What may not reach a public reader: a reference into Harvey's tracker, a path on the machine
 // that ran the audit, or the instruction file the pipeline's own wording points at.
+const TRACKER_REFERENCE: [RegExp, string] = [/(?:GitLab|GitHub) ?#\d{2,5}\b/, "an internal issue reference"];
 const NOT_PUBLIC: [RegExp, string][] = [
-  [/(?:GitLab|GitHub) ?#\d{2,5}\b/, "an internal issue reference"],
+  TRACKER_REFERENCE,
   [/\/(?:Users|home|private|var\/folders)\//, "a local filesystem path"],
   [/\b(?:CLAUDE|AGENTS|SESSION)\.md\b/, "an internal instruction file"],
 ];
+const VALUE = "[A-Za-z0-9+/_.~-]";
+/**
+ * The shapes a credential takes, by kind name. A refusal names the kind and never quotes the text, so no part of a value reaches a log
+ * (GitLab #3077). Each shape was held against the committed capture and sample document, which it must not refuse.
+ */
+export const CREDENTIAL_SHAPES: readonly (readonly [kind: string, pattern: RegExp])[] = [
+  ["provider-key", /\b(?:sk|pk|rk)[-_](?:live|test)?[-_]?[A-Za-z0-9]{16,}/],
+  ["project-key", /\bsk-(?:proj|ant|svcacct|admin)-[A-Za-z0-9_-]{20,}/],
+  ["aws-key-id", /\bA[KS]IA[0-9A-Z]{16}\b/],
+  ["github-token", /\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{22,}/],
+  ["gitlab-token", /\bglpat-[A-Za-z0-9_-]{20,}/],
+  ["npm-token", /\bnpm_[A-Za-z0-9]{36}\b/],
+  ["slack-token", /\bxox[abprs]-[A-Za-z0-9-]{10,}/],
+  ["google-key", /\bAIza[0-9A-Za-z_-]{35}/],
+  ["signed-token", /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\./],
+  ["private-key", /-----BEGIN [A-Z ]*PRIVATE KEY/],
+  ["url-credentials", /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s@/]{3,}@/i],
+  ["auth-header", /\b(?:Bearer|Basic) [A-Za-z0-9._~+/-]{16,}=*/],
+  ["quoted-assignment", /(?:password|secret|token|api[_-]?key)["']?\s*[:=]\s*["'][A-Za-z0-9+/_-]{12,}["']/i],
+  ["named-assignment", new RegExp(`\\b\\w*(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD)\\w*\\s*[=:]\\s*(?=${VALUE}*\\d)(?=${VALUE}*[A-Za-z])${VALUE}{16,}`, "i")],
+  ["query-token", /[?&](?:access_token|token|api[_-]?key|apikey|secret|password|sig|signature)=[A-Za-z0-9._~+/%-]{16,}/i],
+];
+const credentialKinds = (text: string): string[] => CREDENTIAL_SHAPES.filter(([, pattern]) => pattern.test(text)).map(([kind]) => kind);
+/** What a refusal may quote of a string: nothing at all when the string also holds a credential-shaped value. */
+const excerpt = (text: string): string => (credentialKinds(text).length ? "[text withheld: it also carries a credential-shaped value]" : JSON.stringify(text.slice(0, 160)));
+/** The refusals of one string for a credential: the field and the kind, never the value or the text around it. */
+const credentialProblems = (at: string, text: string, subject: string): string[] => credentialKinds(text).map((kind) => `${at}: ${subject} carries a credential-shaped value (${kind}, a string of ${text.length} characters)`);
 /** A finding or notice id as Harvey's producers write it, up to its first lower-case part (a row's own id may continue with a file or table name). A sentence that points at one must point at a row the sample holds. */
 const ID_REFERENCE = /\b(?:M(?:10|[1-9])|SEC|SEM|INFRA|SB|SUP|DEP|RUNTIME)-[A-Z0-9]+(?:-[A-Z0-9]+)*(?![\w-])/g;
 /** A bare `#123` is Harvey's own reference only outside a code span: inside one it is the audited code (`TODO(#123)`). */
@@ -427,6 +473,11 @@ export function withoutTrackerReferences(text: string): string {
   }).join("");
 }
 
+/** A record with the tracker references of every string in it dropped, as a finding's wording is. */
+function withoutTrackerReferencesIn<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value), (_key, item: unknown) => (typeof item === "string" ? withoutTrackerReferences(item) : item)) as T;
+}
+
 /** A title the PDF and the page can hold. A Semgrep rule's whole message is its title when the rule names no shorter one, and some run to thousands of characters; the rest is in the finding's evidence. */
 export const TITLE_LIMIT = 240;
 export function publicTitle(title: string): string {
@@ -435,6 +486,29 @@ export function publicTitle(title: string): string {
   const head = clean.slice(0, TITLE_LIMIT);
   const sentence = /^(.*?[.!?])\s/s.exec(clean.slice(0, TITLE_LIMIT + 1));
   return sentence ? sentence[1]! : `${head.slice(0, head.lastIndexOf(" "))}…`;
+}
+
+/** The capture's blocks that are carried whole from the run's document, and are not reworded, since their digests bind them. */
+const CARRIED_BLOCKS = ["conservation", "readiness", "builtBundle"] as const;
+
+/**
+ * The checks on the committed capture file, which is public as the generated document is (GitLab #3077). A producer's own wording in a captured
+ * finding, notice or coverage row may cite Harvey's tracker, because the generator drops those references; no field of the capture may carry a local
+ * path, an instruction file, a credential-shaped value or a client's name, and the blocks carried whole (the ledger, readiness, built bundle) may not
+ * carry a tracker reference either, because the generator does not reword them. The M8 mutation block's references are dropped like a finding's.
+ */
+export function capturePublicProblems(capture: SampleCapture, clientIdentities: readonly string[]): string[] {
+  const problems: string[] = [];
+  for (const { at, text } of publicStrings(capture, "capture")) {
+    const carried = CARRIED_BLOCKS.some((block) => at.startsWith(`capture.${block}`));
+    for (const [pattern, what] of NOT_PUBLIC) if ((carried || pattern !== TRACKER_REFERENCE[0]) && pattern.test(text)) problems.push(`${at}: the capture carries ${what}: ${excerpt(text)}`);
+    if (carried && BARE_REFERENCE.test(outsideCode(text))) problems.push(`${at}: the capture carries an internal issue reference: ${excerpt(text)}`);
+    problems.push(...credentialProblems(at, text, "the capture"));
+    for (const identity of clientIdentities) {
+      if (identity.trim() && new RegExp(`(?<![\\w-])${identity.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`).test(text)) problems.push(`${at}: the capture names the client engagement "${identity}"`);
+    }
+  }
+  return problems;
 }
 
 function publicStrings(value: unknown, at: string, out: { at: string; text: string }[] = []): { at: string; text: string }[] {
@@ -676,12 +750,16 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
   for (const kind of evidence.key.produced.kinds.filter((k) => !k.includes("|pii:"))) if (!present.has(kind) && !presentUnderAnyModule(kind)) problems.push(`the answer key records ${kind} as produced, and the capture holds no kind or notice of it`);
   for (const label of evidence.key.produced.labels) if (![...present].some((kind) => kind.endsWith(`|label:${label}`))) problems.push(`the answer key records the finding label "${label}" as produced, and the capture holds no kind or notice of it`);
 
+  problems.push(...capturePublicProblems(capture, evidence.clientIdentities));
+  if (capture.readiness?.state === "available") problems.push("capture: the run's Audit Readiness block is available, and the PDF check does not yet bind a render to its stage and receipt statuses (GitLab#3100)");
+  if ((capture.builtBundle?.delivery as { availability?: string } | undefined)?.availability === "available") problems.push("capture: the run's built-bundle evidence is assessed, and the PDF check does not yet bind a render to its populations and counts (GitLab#3100)");
   const outputs = { findings: buildSampleDocument(manifest, capture, evidence.key), web: webModel(manifest, capture, evidence.key) };
   const shownIds = new Set([...capture.rows.map((row) => row.finding.id), ...capture.notices.map((notice) => notice.id)]);
   for (const { at, text } of publicStrings(outputs, "sample")) {
     for (const [reference] of text.matchAll(ID_REFERENCE)) if (![...shownIds].some((id) => id === reference || id.startsWith(`${reference}-`))) problems.push(`${at}: the text refers to ${reference}, which the sample does not show`);
-    for (const [pattern, what] of NOT_PUBLIC) if (pattern.test(text)) problems.push(`${at}: public text carries ${what}: ${JSON.stringify(text.slice(0, 160))}`);
-    if (BARE_REFERENCE.test(outsideCode(text))) problems.push(`${at}: public text carries an internal issue reference: ${JSON.stringify(text.slice(0, 160))}`);
+    for (const [pattern, what] of NOT_PUBLIC) if (pattern.test(text)) problems.push(`${at}: public text carries ${what}: ${excerpt(text)}`);
+    if (BARE_REFERENCE.test(outsideCode(text))) problems.push(`${at}: public text carries an internal issue reference: ${excerpt(text)}`);
+    problems.push(...credentialProblems(at, text, "public text"));
     for (const identity of evidence.clientIdentities) {
       if (identity.trim() && new RegExp(`(?<![\\w-])${identity.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`).test(text)) problems.push(`${at}: public text names the client engagement "${identity}"`);
     }
@@ -830,6 +908,13 @@ const provenanceSentence = (capture: SampleCapture, shown: number): string => {
     `This sample shows ${shown} of them, one per kind (${capture.rule}); the other instances of each kind are counted in ${SAMPLE_FILES.capture} and not listed${withheld ? `, and ${withheld} kind(s) are withheld, each listed with its place and reason under its module in Module coverage` : ""}${aside ? `; for ${aside} shown kind(s) an instance the app does not back is not offered as the example, which the rule then picks among the other instances, and each is listed with its place and reason under its module in Module coverage` : ""}. Module statuses are the run's own.`;
 };
 
+/** The run's raw occurrence accounting, in the methodology: the ledger itself is kept out of a document that lists one finding per kind. Empty for a capture that holds none. */
+function runAccountingSentence(capture: SampleCapture): string {
+  const l = capture.conservation;
+  if (!l) return "";
+  return ` Raw occurrence accounting of that run: produced ${l.produced} = delivered ${l.deliveredFromProduced} + deduplicated ${l.deduped} + suppressed ${l.suppressed} + capped ${l.capped} + not applicable ${l.notApplicable} + within budget ${l.withinBudget ?? 0}; synthesized disclosures ${l.synthesized}.`;
+}
+
 /** report-template/sample-findings.json: the document the committed PDF is rendered from. */
 function buildSampleDocument(manifest: SampleManifest, capture: SampleCapture, key: SampleKey): FindingsDocument {
   const p = manifest.presentation;
@@ -840,11 +925,14 @@ function buildSampleDocument(manifest: SampleManifest, capture: SampleCapture, k
       commit: `${capture.target.path} at ${capture.target.revision.slice(0, 20)}`,
       auditor: p.auditor, confidential: false, overallHealth: p.overallHealth,
       tenantIsolation: p.tenantIsolation, authModel: p.authModel, headline: p.headline,
-      scope: p.scope, methodology: `${p.methodology} ${p.tierNotes.join(" ")} ${provenanceSentence(capture, findings.length)} ${adjustedSentence(manifest, capture)} ${coverageReasonSentence(manifest)} ${unreachedRule(capture)}`, outOfScope: p.outOfScope,
+      scope: p.scope, methodology: `${p.methodology} ${p.tierNotes.join(" ")} ${provenanceSentence(capture, findings.length)} ${adjustedSentence(manifest, capture)} ${coverageReasonSentence(manifest)} ${unreachedRule(capture)}${runAccountingSentence(capture)}`, outOfScope: p.outOfScope,
     },
     findings,
     coverage: sampleCoverage(manifest, capture),
     ...(capture.journeyCoverage ? { journeyCoverage: capture.journeyCoverage } : {}),
+    ...(capture.testQuality ? { testQuality: withoutTrackerReferencesIn(capture.testQuality) } : {}),
+    ...(capture.readiness ? { readiness: capture.readiness } : {}),
+    ...(capture.builtBundle ? { builtBundle: capture.builtBundle } : {}),
     legalTerms: { text: p.legalTerms },
   };
 }
@@ -960,6 +1048,29 @@ function journeyCoverageText(record: JourneyCoverageV1 | undefined): [string, st
   ];
 }
 
+const plain = (html: string): string => html.replace(/<[^>]*>/g, " ").replace(/&#39;/g, "'").replace(/&(amp|lt|gt|quot);/g, (_m, entity: string) => ({ amp: "&", lt: "<", gt: ">", quot: '"' })[entity]!);
+/** The first paragraph of a section as the renderer prints it: the sentence group that is the block's own, and differs between a not-assessed section and a measured one. */
+const sectionLead = (html: string): string => plain(/<p\b[^>]*>([\s\S]*?)<\/p>/.exec(html)?.[1] ?? "");
+
+/**
+ * What a render of the document's measured blocks must say, and nothing a render of another document says (GitLab #3077). The headings of the
+ * readiness and built-asset sections print whether or not the document carries a block, so each is held to the lead paragraph the renderer itself
+ * writes for this document's block. That separates a not-assessed section from a measured one, and one not-assessed reason from another. It does not
+ * separate two measured blocks (the lead of an available readiness block and of an assessed bundle is the same text whatever they hold), so
+ * `sampleProblems` refuses a capture holding either until the PDF check reads their values (GitLab #3100).
+ */
+function measuredBlockText(document: FindingsDocument): [string, string][] {
+  const out: [string, string][] = [];
+  if (document.testQuality) out.push(["the run's mutation score", `${document.testQuality.mutationScore}% mutation`]);
+  else out.push(["the statement that no mutation was measured", "No mutation measurement on this engagement"]);
+  out.push(["the lead of the Audit Readiness section", sectionLead(readinessSection(document.readiness))]);
+  const bundle = document.builtBundle as Parameters<typeof builtBundleSection>[0];
+  out.push(["the lead of the built client assets section", sectionLead(builtBundleSection(bundle, document.readiness))]);
+  const accounting = /Raw occurrence accounting of that run:.*?synthesized disclosures \d+\./.exec(document.meta.methodology)?.[0];
+  if (accounting) out.push(["the run's raw occurrence accounting", accounting]);
+  return out;
+}
+
 /** Why a PDF is not the render of this document. Text is compared with whitespace removed: a PDF wraps lines. */
 export function pdfProblems(text: string, document: FindingsDocument): string[] {
   const compact = (value: string) => value.normalize("NFKC").replace(/\s+/g, "");
@@ -980,6 +1091,7 @@ export function pdfProblems(text: string, document: FindingsDocument): string[] 
     ...document.findings.filter((f) => f.evidence.includes(UNREACHED_NOTE) && !f.evidence.endsWith(ADJUSTED_MARK)).map((f): [string, string] => [`the sample note of finding ${f.id}`, evidenceEnd(f.evidence)]),
     ...(document.coverage ?? []).flatMap((row): [string, string][] => [...(row.reason ? [[`the ${row.module} coverage reason`, row.reason] as [string, string]] : []), ...(row.notes ?? []).map((note): [string, string] => [`a ${row.module} coverage note`, note]), ...(row.notices ?? []).map((notice): [string, string] => [`a ${row.module} coverage notice`, notice.text])]),
     ...journeyCoverageText(document.journeyCoverage),
+    ...measuredBlockText(document),
   ];
   const problems = required.filter(([what, value]) => !value || !(what === "the sample's name" ? [whole] : haystacks).some((text) => text.includes(compact(value)))).map(([what]) => `the PDF does not carry ${what}`);
   // A note the generator labelled is shown as written, never under "Method note:" (GitLab #3064): a PDF rendered before that rule carries every such note's text and fails the check above on none of it.
@@ -993,6 +1105,9 @@ export function pdfProblems(text: string, document: FindingsDocument): string[] 
   // A public sample's capped-table notes carry no issue number (GitLab #3003): it is rendered with the renderer's public-sample mode.
   if (/(?:GitLab|GitHub) ?#\d{2,5}\b/.test(text)) problems.push("the PDF cites an internal tracker number; render it with `--public-sample`");
   for (const module of AUDIT_MODULES) if (!new RegExp(`${module}(?!\\d)`).test(haystack)) problems.push(`the PDF does not name ${module}`);
+  // The sample's ledger is never in its document (see SampleCapture), and the renderer words that for a public sample; the client-report line saying the counts were not supplied is not true of it.
+  if (haystacks.some((value) => value.includes(compact("Raw producer capture counts were not supplied")))) problems.push("the PDF says the run's raw producer capture counts were not supplied; render it again");
+  if (document.testQuality && haystacks.some((value) => value.includes(compact("No mutation measurement on this engagement")))) problems.push("the PDF says there is no mutation measurement, and the document carries the run's");
   if (/\bconfidential\b/i.test(text)) problems.push("the PDF is marked confidential, and a public sample is not");
   return problems;
 }

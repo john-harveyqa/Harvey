@@ -360,7 +360,9 @@ function resolvedSection(resolved) {
     ${rows}`;
 }
 
-function conservationSection(ledger) {
+function conservationSection(ledger, { publicSample = false } = {}) {
+  // A public sample lists one finding per kind of its source run, so that run's ledger cannot reconcile to the findings listed here (GitLab #3077).
+  if (!ledger && publicSample) return "<div>This sample lists one finding per kind of its source run, so that run's raw occurrence ledger is not reproduced here.</div>";
   if (!ledger) return "<div>Raw producer capture counts were not supplied. The population above counts the observations supplied to this report.</div>";
   return `<section class="conservation"><h2>Raw occurrence accounting</h2>
     <div>Produced ${ledger.produced} = delivered ${ledger.deliveredFromProduced} + deduplicated ${ledger.deduped} + suppressed ${ledger.suppressed} + capped ${ledger.capped} + not applicable ${ledger.notApplicable} + within budget ${ledgerWithinBudget(ledger)}. Synthesized disclosures: ${ledger.synthesized}.</div>
@@ -852,7 +854,7 @@ export function buildHtml(data, validationContext = {}, { publicSample = false }
     ${readinessComparisonHtml}
     ${readinessHtml}
     ${bundleHtml}
-    ${conservationSection(data.conservation)}
+    ${conservationSection(data.conservation, { publicSample })}
     ${data.auditEvidence?.testQualityByScope?.length > 1
       ? data.auditEvidence.testQualityByScope.map((row) => `<h3>${esc(row.scope.workspace)} — ${esc(row.scope.tier)} / ${esc(row.scope.surface)}</h3>${testQualityBlock({ testQuality: row.testQuality })}`).join("")
       : testQualityBlock(data)}
