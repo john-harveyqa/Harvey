@@ -481,6 +481,8 @@ export const MACHINE_ROOTS: readonly { name: string; pattern: RegExp }[] = [
   { name: "tilde home", pattern: /(?<![\w.])~(?:[A-Za-z_][\w.-]*)?\// },
   { name: "home variable", pattern: /(?:\$\{?|%)(?:HOME|USERPROFILE|HOMEPATH|HOMEDRIVE|APPDATA|LOCALAPPDATA|TEMP|TMP|TMPDIR)\}?%?\//i },
 ];
+/** All roots in one pattern per case rule, so most strings are cleared by two tests, not one per root. */
+const ANY_ROOT: readonly RegExp[] = ["", "i"].map((flags) => new RegExp(MACHINE_ROOTS.filter((root) => root.pattern.flags === flags).map((root) => `(?:${root.pattern.source})`).join("|"), flags));
 /** Text that is a placeholder in a scanner's own wording and names no machine. Exact, in code, and not extendable from the manifest. */
 const PLACEHOLDER_PATHS: readonly string[] = ["file:///path"];
 /** The characters a path is made of, for finding where a literal starts and ends. */
@@ -506,7 +508,9 @@ function withoutAllowed(text: string, rules: PathRules): string {
 
 /** The names of the machine roots a text carries (layer 1). */
 export function machinePaths(text: string, rules: PathRules): string[] {
+  if (!/[/\\%]/.test(text)) return [];
   const read = forwardSlashes(withoutAllowed(text, rules));
+  if (!ANY_ROOT.some((pattern) => pattern.test(read))) return [];
   return MACHINE_ROOTS.filter(({ pattern }) => pattern.test(read)).map(({ name }) => name);
 }
 

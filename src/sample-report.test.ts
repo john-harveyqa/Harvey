@@ -35,7 +35,7 @@ const sha256 = (value: string | Uint8Array) => createHash("sha256").update(value
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
 const manifest = json<SampleManifest>(SAMPLE_FILES.manifest);
-const publicPaths = pathRulesOf(manifest);
+const publicPaths = lazily(() => pathRulesOf(manifest));
 const capture = json<SampleCapture>(SAMPLE_FILES.capture);
 const document = json<FindingsDocument>(SAMPLE_FILES.findings);
 const answerKey = text(SAMPLE_FILES.answerKey);
