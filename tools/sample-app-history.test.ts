@@ -169,7 +169,7 @@ describe("the fixture history's AI-attributed commits", () => {
     const { out } = materializeSampleHistory({ out: join(temp("a"), "o"), end: END });
     expect(read(out, noonOf(END))).toMatchObject({ outcome: "read", complete: true, ...EXPECTED, files: [{ file: "README.md", attributed: 6, changes: 9 }] });
     expect(git(out, "rev-list", "--count", "HEAD").trim()).toBe("22");
-  }, 120_000);
+  });
 
   it("covers every place attribution is read from, and counts neither the CI bot nor the person named after a tool", () => {
     const { out } = materializeSampleHistory({ source: sourceRepo(), out: join(temp("a"), "o"), end: END });
@@ -211,5 +211,5 @@ describe("the fixture history's AI-attributed commits", () => {
     const { out } = materializeSampleHistory({ source, out: join(temp("b"), "o"), end: END });
     expect(read(out, noonOf(END) + 81 * DAY)).toMatchObject({ attributedCommits: 6, attributedWindowCommits: 0, files: [] });
     expect(read(out, noonOf(END) + 81 * DAY)).not.toMatchObject(EXPECTED);
-  }, 120_000);
+  });
 });
