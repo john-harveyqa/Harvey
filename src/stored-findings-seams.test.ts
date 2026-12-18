@@ -48,11 +48,11 @@ const VALIDATES_AS_WRITTEN: Record<string, { calls: number; reason: string }> = 
   "src/audit-replay-delivery.ts": { calls: 2, reason: "the document this replay assembled and the JSON it wrote, after reprintStoredFindings printed the retained findings and the baseline again" },
   "src/cli/residual-scope.ts": { calls: 1, reason: "the document this command writes, after admitStoredFindings admitted the one supplied" },
   "src/cli/run-audit.ts": { calls: 1, reason: "the document this run assembled" },
-  "src/cli/sample-report.ts": { calls: 1, reason: "the sample document this command generated" },
   "src/cli/validate-conservation.ts": { calls: 1, reason: "the document this gate assembled" },
   "src/corpus-scanner-cache.ts": { calls: 1, reason: "a cached scanner artifact: a refused entry is scanned again in the current form" },
   "src/dry-run-artifacts.ts": { calls: 1, reason: "the strict path of validateDryRunFamily, used by the dry-run writer and the drift gate" },
   "src/findings.ts": { calls: 2, reason: "admitStoredFindings itself" },
+  "src/sample-report.ts": { calls: 1, reason: "the sample document its generation step built, which `capture` and `generate` both check before writing" },
   "src/scan/mechanical-phase-cache.ts": { calls: 1, reason: "a cached phase value: a refused entry is scanned again" },
   "tools/mutation-workspace-acceptance.mjs": { calls: 1, reason: "findings this tool produced in the same run" },
 };
