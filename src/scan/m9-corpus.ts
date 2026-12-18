@@ -89,10 +89,8 @@ export const M9_CHECK_FIXTURES: readonly M9FixtureCheck[] = [
   { check: "action-gate-strength-logger", dir: "action-gate-strength-logger", neg: "negative" },
   { check: "action-gate-strength-discarded", dir: "action-gate-strength-discarded", neg: "negative" },
   { check: "uncapped-retry-while", dir: "uncapped-retry-while", neg: "negative" },
-  // GitLab #3097, inverted scoring: each negative is a shape a narrower read of the new detections would report.
-  { check: "uncapped-retry-body", dir: "uncapped-retry-body", neg: "negative" },
+  // GitLab #3097: retry by recursion in its simple shape, inverted scoring (the negative carries the bounded forms).
   { check: "uncapped-retry-recursion", dir: "uncapped-retry-recursion", neg: "negative" },
-  { check: "uncapped-fanout-declared", dir: "uncapped-fanout-declared", neg: "negative" },
   // #1462/#1460/#1461 — the three residual FP families #1293/#1276 left open. #1484 criterion 3,
   // second pass: the bundled action-dynamic-gate positive carried four relevant findings and passed
   // on any one of them — split into one dir per shape, each regressing at its own code point.

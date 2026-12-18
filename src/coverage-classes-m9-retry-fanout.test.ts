@@ -16,7 +16,8 @@ const env = { connected: false, dynamic: false, llm: false };
 const SCOPE = "M9 — Uncapped retry/fan-out — scope";
 const ROUTE = "app/api/sync/route.ts";
 
-const decided = `import pRetry from "p-retry";\nexport async function GET() {\n  await pRetry(() => fetch("https://u.example.com/x"), { retries: 3 });\n  return new Response("ok");\n}\n`;
+// Main's rule, unchanged: the class is `core-not-run` when a handler file imports a retry library or a fan-out could not be tied to the request.
+const decided = `export async function GET() {\n  return new Response("ok");\n}\n`;
 const unread = `import pRetry from "p-retry";\nexport async function GET() {\n  await pRetry(() => fetch("https://u.example.com/x"));\n  return new Response("ok");\n}\n`;
 
 const scopeRows = (text: string): Finding[] => detectAppRouterFindings([{ path: ROUTE, text }]).filter((f) => f.taxonomy === SCOPE);
@@ -37,7 +38,7 @@ const assemble = (findings: Finding[], instances: string[], tag?: string) => {
 };
 const m9Rows = (doc: ReturnType<typeof assemble>): CoverageRow[] => doc.coverage!.filter((row) => row.module === "M9");
 
-describe("the delivered M9 row when every counted retry/fan-out site was decided", () => {
+describe("the delivered M9 row when nothing was counted as a population it could not judge", () => {
   describe.each(SHAPES)("$name", ({ instances }) => {
     const tag = instances[0];
     it("stays assessed with no gap listed, and the row reads as a method limit", () => {
@@ -49,7 +50,7 @@ describe("the delivered M9 row when every counted retry/fan-out site was decided
       expect(m9Rows(doc).map((row) => row.status)).toEqual(m9Rows(doc).map(() => "ran"));
       expect(m9Rows(doc).every((row) => row.notices === undefined && row.reason === undefined)).toBe(true);
       const delivered = doc.findings.find((f) => f.taxonomy === SCOPE)!;
-      expect(delivered.title).toMatch(/^M9 uncapped retry\/fan-out — 1 route\/edge handler read, 1 retry\/fan-out site decided$/);
+      expect(delivered.title).toMatch(/^M9 uncapped retry\/fan-out — 1 route\/edge handler checked, limits of the method counted$/);
       expect(`${delivered.title} ${delivered.impact}`).not.toMatch(/partially assessed|not fully assessed/i);
     });
 
@@ -60,7 +61,7 @@ describe("the delivered M9 row when every counted retry/fan-out site was decided
       expect(validateFindings(doc).ok).toBe(true);
       const partial = m9Rows(doc).filter((row) => row.status === "partial");
       expect(partial).toHaveLength(1);
-      expect(partial[0]!.notices).toEqual([expect.objectContaining({ class: "core-not-run", text: expect.stringMatching(/^M9 partially assessed — uncapped retry\/fan-out \(1 site not read to a cap in 1 route\/edge handler\)$/) })]);
+      expect(partial[0]!.notices).toEqual([expect.objectContaining({ class: "core-not-run", text: expect.stringMatching(/^M9 partially assessed — uncapped retry\/fan-out \(1 route\/edge handler\)$/) })]);
     });
 
     it("keeps a decided row beside one that did not run, in either order: the method limit never hides the gap", () => {

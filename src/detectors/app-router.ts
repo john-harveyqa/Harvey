@@ -5497,12 +5497,10 @@ function hasCatch(node: ts.Node): boolean {
 // Numeric constants declared anywhere in the file, so `for (let i = 0; i < MAX_RETRIES; i++)` with
 // `const MAX_RETRIES = 3` reads as capped.
 function numericConstNames(sf: ts.SourceFile): Set<string> {
-  const names = new NumericConsts();
+  const names = new Set<string>();
   const visit = (node: ts.Node) => {
     if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer && ts.isNumericLiteral(node.initializer)) {
       names.add(node.name.text);
-      // Two constants of one name in a file keep the larger value, so the ceiling is held against the worse one.
-      names.amounts.set(node.name.text, Math.max(names.amounts.get(node.name.text) ?? -Infinity, Number(node.initializer.text.replace(/_/g, ""))));
     }
     ts.forEachChild(node, visit);
   };
@@ -5569,14 +5567,11 @@ function collectRequestDerivedNames(fn: ts.Node, sf: ts.SourceFile): Set<string>
 
 interface FanOut {
   node: ts.CallExpression;
-  /** The collection's root name, when the mapped expression has one. */
-  collection: string | undefined;
-  receiver: ts.Expression;
+  collection: string;
 }
 
 // `Promise.all(xs.map(cb))` / `Promise.allSettled(...)` where cb makes an outbound call. Returns the
-// collection's root name so the caller can ask whether the CLIENT controls its length, and the mapped
-// expression so it can read a bound off it (GitLab #3097: a `.slice(…)` used to end the read here).
+// collection's root name so the caller can ask whether the CLIENT controls its length.
 function asFanOut(node: ts.Node): FanOut | undefined {
   if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return undefined;
   if (!/^(all|allSettled)$/.test(node.expression.name.text)) return undefined;
@@ -5586,7 +5581,10 @@ function asFanOut(node: ts.Node): FanOut | undefined {
   const cb = arg.arguments[0];
   if (!cb || !hasOutboundCall(cb)) return undefined;
   const receiver = arg.expression.expression;
-  return { node, collection: rootIdentifier(receiver), receiver };
+  // A `.slice(…)`/`.splice(…)` anywhere in the receiver chain IS the cap — the shape is bounded.
+  if (/\.(slice|splice)\s*\(/.test(receiver.getText())) return undefined;
+  const collection = rootIdentifier(receiver);
+  return collection === undefined ? undefined : { node, collection };
 }
 
 function enclosingHandler(node: ts.Node): ts.Node | undefined {
@@ -5599,9 +5597,14 @@ function loopHeader(node: ts.ForStatement | ts.WhileStatement | ts.DoStatement, 
   return header === undefined ? "(none)" : redactedSourceText(header, sf, 200);
 }
 
-// --- What a bound is, read from the file (GitLab #3097) ---------------------
-
-const isFunctionLike = (n: ts.Node): boolean => ts.isFunctionDeclaration(n) || ts.isFunctionExpression(n) || ts.isArrowFunction(n) || ts.isMethodDeclaration(n);
+// --- Retry by recursion, the provably simple shape only (GitLab #3097) --------------------------------
+//
+// A function that calls itself on an established failure path of a recognised outbound call is reported only when nothing in it could
+// bound the recursion: every parameter is a plain name the call passes on unchanged, no parameter is read through a member, spread or `??`,
+// the function updates or assigns nothing, and it reads no clock or abort signal. Every other self-call on a failure path, and every
+// self-call in a function whose outbound call is not one this pass recognises (only `fetch(…)` and database reads are), is counted as NOT
+// READ as a retry and neither reported nor cleared. A self-call on no failure path is an ordinary recursion. Refinements (a counter
+// compared with a literal, an options object, a flag) are GitLab #3128.
 
 function unparen(e: ts.Expression): ts.Expression {
   let cur = e;
@@ -5609,336 +5612,52 @@ function unparen(e: ts.Expression): ts.Expression {
   return cur;
 }
 
-// The highest literal a retry cap may have and still read as a cap. A bound above it (`1e12`, `Number.MAX_SAFE_INTEGER`, a constant of
-// `Infinity`) is a cap in name only, so the loop or recursion it guards is not read as bounded.
-const SANE_RETRY_CEILING = 1000;
-
-// The numeric constants of a file, with their values, so a bound can be held to the ceiling above.
-class NumericConsts extends Set<string> {
-  readonly amounts = new Map<string, number>();
-}
-
-/** A numeric literal (also negative), or a numeric constant declared in this file, or `Math.min(…)` with such an argument. With a ceiling, the value must also be finite and within it. */
-function isLiteralBound(e: ts.Expression, consts: ReadonlySet<string>, ceiling?: number): boolean {
-  const x = unparen(e);
-  const within = (v: number): boolean => Number.isFinite(v) && (ceiling === undefined || Math.abs(v) <= ceiling);
-  if (ts.isNumericLiteral(x)) return within(Number(x.text.replace(/_/g, "")));
-  if (ts.isPrefixUnaryExpression(x) && x.operator === ts.SyntaxKind.MinusToken && ts.isNumericLiteral(x.operand)) return within(-Number(x.operand.text.replace(/_/g, "")));
-  if (ts.isIdentifier(x)) {
-    if (!consts.has(x.text)) return false;
-    if (ceiling === undefined) return true;
-    const value = consts instanceof NumericConsts ? consts.amounts.get(x.text) : undefined;
-    return value !== undefined && within(value);
-  }
-  return ts.isCallExpression(x) && x.expression.getText() === "Math.min" && x.arguments.some((a) => isLiteralBound(a, consts, ceiling));
-}
-
-type CounterDirection = "up" | "down" | "both";
-
-// The key a counter is tracked under: a plain name, or `this.n` / `state.n`.
-function counterKey(e: ts.Expression): string | undefined {
-  const x = unparen(e);
-  if ((ts.isPrefixUnaryExpression(x) || ts.isPostfixUnaryExpression(x)) && (x.operator === ts.SyntaxKind.PlusPlusToken || x.operator === ts.SyntaxKind.MinusMinusToken)) return counterKey(x.operand);
-  if (ts.isIdentifier(x)) return x.text;
-  if (ts.isPropertyAccessExpression(x) && (ts.isIdentifier(x.expression) || x.expression.kind === ts.SyntaxKind.ThisKeyword)) return x.getText();
-  return undefined;
-}
-
-function noteCounter(counters: Map<string, CounterDirection>, key: string | undefined, direction: "up" | "down"): void {
-  if (key === undefined) return;
-  const seen = counters.get(key);
-  counters.set(key, seen === undefined || seen === direction ? direction : "both");
-}
-
-/** The names a scope counts with: incremented or decremented in it (`n++`, `--n`, `n += 1`, `n = n + 1`). */
-function countersUpdatedIn(scope: ts.Node): Map<string, CounterDirection> {
-  const counters = new Map<string, CounterDirection>();
-  const visit = (n: ts.Node) => {
-    if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken)) {
-      noteCounter(counters, counterKey(n.operand), n.operator === ts.SyntaxKind.PlusPlusToken ? "up" : "down");
-    } else if (ts.isBinaryExpression(n)) {
-      const op = n.operatorToken.kind;
-      if (op === ts.SyntaxKind.PlusEqualsToken) noteCounter(counters, counterKey(n.left), "up");
-      else if (op === ts.SyntaxKind.MinusEqualsToken) noteCounter(counters, counterKey(n.left), "down");
-      else if (op === ts.SyntaxKind.EqualsToken) {
-        const key = counterKey(n.left);
-        const right = unparen(n.right);
-        if (key !== undefined && ts.isBinaryExpression(right) && (right.operatorToken.kind === ts.SyntaxKind.PlusToken || right.operatorToken.kind === ts.SyntaxKind.MinusToken) && (counterKey(right.left) === key || counterKey(right.right) === key)) {
-          noteCounter(counters, key, right.operatorToken.kind === ts.SyntaxKind.PlusToken ? "up" : "down");
-        }
-      }
-    }
-    ts.forEachChild(n, visit);
-  };
-  visit(scope);
-  return counters;
-}
-
-function namesDeclaredIn(scope: ts.Node): Set<string> {
-  const names = new Set<string>();
-  const add = (name: ts.BindingName) => {
-    if (ts.isIdentifier(name)) names.add(name.text);
-    else for (const el of name.elements) if (!ts.isOmittedExpression(el)) add(el.name);
-  };
-  const visit = (n: ts.Node) => {
-    if (ts.isVariableDeclaration(n)) add(n.name);
-    ts.forEachChild(n, visit);
-  };
-  visit(scope);
-  return names;
-}
-
-// `.slice(a, N)`, `.splice(a, N)` or `.slice(-N)` with N a literal or file constant: a window of at most N elements.
-function sliceCapsAt(call: ts.CallExpression, consts: ReadonlySet<string>): boolean {
-  const args = call.arguments;
-  if (args.length >= 2) return isLiteralBound(args[1]!, consts);
-  const first = args[0] ? unparen(args[0]) : undefined;
-  return first !== undefined && ts.isPrefixUnaryExpression(first) && first.operator === ts.SyntaxKind.MinusToken && ts.isNumericLiteral(first.operand);
-}
-
-interface BodyBound {
-  /** A guard compares a counter with a literal or file constant and leaves the scope. */
-  resolved: boolean;
-  /** A guard compares a counter with a value this pass does not resolve to a literal and leaves the scope. */
-  unresolved: boolean;
-}
-
-// With the counter written on the left, which comparisons end the scope once the counter has moved far enough.
-function endsAtBound(op: ts.SyntaxKind, direction: CounterDirection, counterOnLeft: boolean): boolean {
-  const flip: Partial<Record<ts.SyntaxKind, ts.SyntaxKind>> = {
-    [ts.SyntaxKind.LessThanToken]: ts.SyntaxKind.GreaterThanToken,
-    [ts.SyntaxKind.LessThanEqualsToken]: ts.SyntaxKind.GreaterThanEqualsToken,
-    [ts.SyntaxKind.GreaterThanToken]: ts.SyntaxKind.LessThanToken,
-    [ts.SyntaxKind.GreaterThanEqualsToken]: ts.SyntaxKind.LessThanEqualsToken,
-  };
-  const seen = counterOnLeft ? op : (flip[op] ?? op);
-  const up = seen === ts.SyntaxKind.GreaterThanToken || seen === ts.SyntaxKind.GreaterThanEqualsToken;
-  const down = seen === ts.SyntaxKind.LessThanToken || seen === ts.SyntaxKind.LessThanEqualsToken;
-  const equal = seen === ts.SyntaxKind.EqualsEqualsToken || seen === ts.SyntaxKind.EqualsEqualsEqualsToken;
-  if (equal) return true;
-  if (direction === "up") return up;
-  if (direction === "down") return down;
-  return up || down;
-}
-
-// One `if` test read as a bound: a comparison of a counter with a bound, alone or as one side of an `||`.
-// An `&&` is not read, since the other conjunct may keep the scope running past the bound.
-function guardOfCounter(cond: ts.Expression, counters: ReadonlyMap<string, CounterDirection>, consts: ReadonlySet<string>): "resolved" | "unresolved" | undefined {
-  const x = unparen(cond);
-  if (!ts.isBinaryExpression(x)) return undefined;
-  const op = x.operatorToken.kind;
-  if (op === ts.SyntaxKind.BarBarToken) {
-    const sides = [guardOfCounter(x.left, counters, consts), guardOfCounter(x.right, counters, consts)];
-    return sides.includes("resolved") ? "resolved" : sides.includes("unresolved") ? "unresolved" : undefined;
-  }
-  const leftKey = counterKey(x.left);
-  const rightKey = counterKey(x.right);
-  const onLeft = leftKey !== undefined && counters.has(leftKey);
-  const onRight = !onLeft && rightKey !== undefined && counters.has(rightKey);
-  if (!onLeft && !onRight) return undefined;
-  const direction = counters.get(onLeft ? leftKey! : rightKey!)!;
-  if (!endsAtBound(op, direction, onLeft)) return undefined;
-  return isLiteralBound(onLeft ? x.right : x.left, consts, SANE_RETRY_CEILING) ? "resolved" : "unresolved";
-}
-
-// Whether a statement leaves the scope being read on every pass that reaches it: it is, or its own block directly holds, a `return`, a
-// `throw` or (in a loop) a `break` that no nested loop or switch swallows. An exit buried in a nested `if` is not read, since the
-// guard could then run on without leaving.
-function leavesScope(stmt: ts.Node, kind: "loop" | "function", depthAtGuard: number): boolean {
-  const exits = (n: ts.Node): boolean => ts.isReturnStatement(n) || ts.isThrowStatement(n) || (kind === "loop" && ts.isBreakStatement(n) && n.label === undefined && depthAtGuard === 0);
-  return exits(stmt) || (ts.isBlock(stmt) && stmt.statements.some(exits));
-}
-
-// Body-side bound (GitLab #3097): an `if` in the scope (outside a callback) whose test compares a counter the scope updates with a bound,
-// and whose branch leaves the scope. `scope` is the loop's body, or the function's body for recursion. In a loop (`loop` given) the guard
-// must also run on every pass that goes round again, the failing pass included: a direct statement of the body or of a `catch` or
-// `finally` block, so a guard after the call inside the loop's own `try` (skipped when the call throws, its `throw` caught by that
-// loop's `catch`) or nested under one failure kind is not a cap.
-function readBodyBound(scope: ts.Node, counters: ReadonlyMap<string, CounterDirection>, consts: ReadonlySet<string>, kind: "loop" | "function", loop?: ts.Node): BodyBound {
-  const bound: BodyBound = { resolved: false, unresolved: false };
-  if (counters.size === 0) return bound;
-  const visit = (n: ts.Node, depth: number) => {
-    if (isFunctionLike(n) && n !== scope) return;
-    if (ts.isIfStatement(n) && (loop === undefined || runsEveryPass(n, loop))) {
-      const guard = guardOfCounter(n.expression, counters, consts);
-      if (guard !== undefined && leavesScope(n.thenStatement, kind, depth)) {
-        if (guard === "resolved") bound.resolved = true;
-        else bound.unresolved = true;
-      }
-    }
-    const inner = ts.isIterationStatement(n, false) || ts.isSwitchStatement(n) ? depth + 1 : depth;
-    ts.forEachChild(n, (c) => visit(c, inner));
-  };
-  visit(scope, 0);
-  return bound;
-}
-
-type RetryLoopReading = { reading: "header-capped" } | { reading: "body-capped" } | { reading: "uncapped"; unresolvedBodyBound: boolean };
-
-// Whether a statement of the loop runs on every pass that goes round again: a direct statement of the loop's body, of a `catch` block
-// or of a `finally` block whose `try` is itself such a statement. A statement in a `try` block, an `if` branch or a callback may not run.
-function runsEveryPass(stmt: ts.Node, loop: ts.Node): boolean {
-  const parent = stmt.parent;
-  if (parent === undefined) return false;
-  if (!ts.isBlock(parent)) return parent === loop;
-  if (parent === (loop as ts.WhileStatement).statement) return true;
-  const holder = parent.parent;
-  if (ts.isCatchClause(holder) && holder.block === parent) return ts.isTryStatement(holder.parent) && runsEveryPass(holder.parent, loop);
-  if (ts.isTryStatement(holder) && holder.finallyBlock === parent) return runsEveryPass(holder, loop);
-  return false;
-}
-
-// Whether the node, an update of a counter, is evaluated on every pass: a statement of the kinds above, the test of such an `if` (as in
-// `if (++n >= 3)`, through comparisons only: an `&&`/`||` may skip its right side), or the incrementor of a `for`.
-function updateRunsEveryPass(update: ts.Node, loop: ts.Node): boolean {
-  let cur: ts.Node = update;
-  for (;;) {
-    const parent: ts.Node | undefined = cur.parent;
-    if (parent === undefined) return false;
-    if (ts.isForStatement(parent) && parent.incrementor === cur) return parent === loop;
-    if (ts.isExpressionStatement(parent)) return runsEveryPass(parent, loop);
-    if (ts.isIfStatement(parent) && parent.expression === cur) return runsEveryPass(parent, loop);
-    const comparison = ts.isBinaryExpression(parent) && [ts.SyntaxKind.LessThanToken, ts.SyntaxKind.LessThanEqualsToken, ts.SyntaxKind.GreaterThanToken, ts.SyntaxKind.GreaterThanEqualsToken, ts.SyntaxKind.EqualsEqualsToken, ts.SyntaxKind.EqualsEqualsEqualsToken].includes(parent.operatorToken.kind);
-    if (!ts.isParenthesizedExpression(parent) && !comparison) return false;
-    cur = parent;
-  }
-}
-
-// The counters a retry loop may be read as bounded by (GitLab #3097). A name counts only when the loop moves it by one fixed positive
-// step on every pass that goes round again (so the failure path moves it too), in one direction, is never assigned any other way in the
-// loop (a reset, a total of a response), and is not declared in the body. A `continue` anywhere in the loop can skip the update, so a
-// loop with one has no such counter.
-function advancingCounters(loop: ts.ForStatement | ts.WhileStatement | ts.DoStatement): Map<string, CounterDirection> {
-  const facts = new Map<string, { up: boolean; down: boolean; everyPass: boolean; other: boolean }>();
-  const fact = (key: string) => {
-    const seen = facts.get(key) ?? { up: false, down: false, everyPass: false, other: false };
-    facts.set(key, seen);
-    return seen;
-  };
-  let skipsUpdate = false;
-  const assigned = new Set<string>();
-  const positiveStep = (e: ts.Expression): boolean => {
-    const x = unparen(e);
-    return ts.isNumericLiteral(x) && Number(x.text) > 0;
-  };
-  const visit = (n: ts.Node, depth: number) => {
-    if (ts.isContinueStatement(n) && (depth === 0 || n.label !== undefined)) skipsUpdate = true;
-    if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken)) {
-      const key = counterKey(n.operand);
-      if (key !== undefined) {
-        const f = fact(key);
-        if (n.operator === ts.SyntaxKind.PlusPlusToken) f.up = true;
-        else f.down = true;
-        if (updateRunsEveryPass(n, loop)) f.everyPass = true;
-      }
-    } else if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
-      const key = counterKey(n.left);
-      if (key !== undefined) {
-        assigned.add(key);
-        const f = fact(key);
-        const op = n.operatorToken.kind;
-        const right = unparen(n.right);
-        const selfStep = op === ts.SyntaxKind.EqualsToken && ts.isBinaryExpression(right) && (right.operatorToken.kind === ts.SyntaxKind.PlusToken || right.operatorToken.kind === ts.SyntaxKind.MinusToken) && counterKey(right.left) === key && positiveStep(right.right);
-        if ((op === ts.SyntaxKind.PlusEqualsToken || op === ts.SyntaxKind.MinusEqualsToken) && positiveStep(n.right)) {
-          if (op === ts.SyntaxKind.PlusEqualsToken) f.up = true;
-          else f.down = true;
-          if (updateRunsEveryPass(n, loop)) f.everyPass = true;
-        } else if (selfStep) {
-          if ((right as ts.BinaryExpression).operatorToken.kind === ts.SyntaxKind.PlusToken) f.up = true;
-          else f.down = true;
-          if (updateRunsEveryPass(n, loop)) f.everyPass = true;
-        } else {
-          f.other = true;
-        }
-      }
-    }
-    const inner = ts.isIterationStatement(n, false) && n !== loop ? depth + 1 : depth;
-    ts.forEachChild(n, (c) => visit(c, inner));
-  };
-  visit(loop, 0);
-  const restarted = namesDeclaredIn(loop.statement);
-  const counters = new Map<string, CounterDirection>();
-  if (skipsUpdate) return counters;
-  for (const [key, f] of facts) {
-    // `state.n++` counts nothing when the loop gives `state` a fresh object (`state = { n: 0 }`) or declares it in the body.
-    const root = key.split(".")[0]!;
-    if (!f.everyPass || f.other || (f.up && f.down) || restarted.has(key) || restarted.has(root) || (root !== key && assigned.has(root))) continue;
-    counters.set(key, f.up ? "up" : "down");
-  }
-  return counters;
-}
-
-function readRetryLoop(node: ts.ForStatement | ts.WhileStatement | ts.DoStatement, consts: ReadonlySet<string>): RetryLoopReading {
-  if (!retryLoopIsUncapped(node, consts)) return { reading: "header-capped" };
-  const bound = readBodyBound(node.statement, advancingCounters(node), consts, "loop", node);
-  return bound.resolved ? { reading: "body-capped" } : { reading: "uncapped", unresolvedBodyBound: bound.unresolved };
-}
-
-// --- Retry by recursion (GitLab #3097) ---------------------------------------
+const bindingNameList = (name: ts.BindingName): string[] =>
+  ts.isIdentifier(name) ? [name.text] : name.elements.flatMap((el) => (ts.isOmittedExpression(el) ? [] : bindingNameList(el.name)));
 
 interface NamedFunction {
   name: string;
   fn: ts.FunctionLikeDeclaration;
-  isMethod: boolean;
 }
 
+// Function declarations and `const f = () => …` / `function` expressions. A method is not read: its `this` could hold the count.
 function namedFunctionsOf(sf: ts.SourceFile): NamedFunction[] {
   const out: NamedFunction[] = [];
   const visit = (n: ts.Node) => {
-    if (ts.isFunctionDeclaration(n) && n.name && n.body) out.push({ name: n.name.text, fn: n, isMethod: false });
-    else if (ts.isMethodDeclaration(n) && ts.isIdentifier(n.name) && n.body) out.push({ name: n.name.text, fn: n, isMethod: true });
-    else if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer && (ts.isArrowFunction(n.initializer) || ts.isFunctionExpression(n.initializer))) {
-      out.push({ name: n.name.text, fn: n.initializer, isMethod: false });
-    }
+    if (ts.isFunctionDeclaration(n) && n.name && n.body) out.push({ name: n.name.text, fn: n });
+    else if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer && (ts.isArrowFunction(n.initializer) || ts.isFunctionExpression(n.initializer))) out.push({ name: n.name.text, fn: n.initializer });
     ts.forEachChild(n, visit);
   };
   visit(sf);
   return out;
 }
 
-function selfCallsOf({ name, fn, isMethod }: NamedFunction): ts.CallExpression[] {
+function selfCallsOf({ name, fn }: NamedFunction): ts.CallExpression[] {
   const calls: ts.CallExpression[] = [];
   const visit = (n: ts.Node) => {
-    if (ts.isCallExpression(n)) {
-      const callee = n.expression;
-      if ((ts.isIdentifier(callee) && callee.text === name) || (isMethod && ts.isPropertyAccessExpression(callee) && callee.expression.kind === ts.SyntaxKind.ThisKeyword && callee.name.text === name)) calls.push(n);
-    }
+    if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === name) calls.push(n);
     ts.forEachChild(n, visit);
   };
   if (fn.body) visit(fn.body);
   return calls;
 }
 
-// What one comparison or test says about an outbound call: "fail" when it is true after the call failed (`!res.ok`, `res.ok === false`,
-// `res.status >= 400`, an `error` bound from a database read), "succ" when it is true after the call worked (`res.ok`, a 2xx status),
-// "unk" when it reads a status, an ok flag or an error this pass does not classify (`res.status === 301`, an `error` from a parsed body),
-// "none" otherwise.
+// What one test says about an outbound call: "fail" when it is true after the call failed (`!res.ok`, `res.ok === false`,
+// `res.status >= 400`, an `error` bound from a database read), "succ" when true after it worked, "unk" for a status, ok flag or error this
+// pass does not classify (`res.status === 301`, an `error` from a parsed body), "none" otherwise.
 type TestLeaf = "fail" | "succ" | "unk" | "none";
 
-function declaredInitializer(name: string, within: ts.Node): ts.Expression | undefined {
-  let found: ts.Expression | undefined;
-  const visit = (n: ts.Node) => {
-    if (found === undefined && ts.isVariableDeclaration(n) && n.initializer && bindingNameList(n.name).includes(name)) found = unparen(ts.isAwaitExpression(unparen(n.initializer)) ? (unparen(n.initializer) as ts.AwaitExpression).expression : n.initializer);
-    ts.forEachChild(n, visit);
-  };
-  visit(within);
-  return found;
-}
-
-function testLeaf(x: ts.Expression, fn: ts.Node): TestLeaf {
+function testLeaf(x: ts.Expression, errorFromDb: (name: string) => boolean): TestLeaf {
   const isNamed = (e: ts.Expression, name: string): boolean => ts.isPropertyAccessExpression(unparen(e)) && (unparen(e) as ts.PropertyAccessExpression).name.text === name;
   if (ts.isPrefixUnaryExpression(x) && x.operator === ts.SyntaxKind.ExclamationToken) {
     const inner = unparen(x.operand);
     if (isNamed(inner, "ok")) return "fail";
-    const leaf = testLeaf(inner, fn);
+    const leaf = testLeaf(inner, errorFromDb);
     return leaf === "fail" ? "succ" : leaf === "succ" ? "fail" : leaf;
   }
   if (isNamed(x, "ok")) return "succ";
-  const errorName = (ts.isIdentifier(x) && /^(error|err)$/.test(x.text) ? x.text : undefined) ?? (isNamed(x, "error") && ts.isIdentifier(unparen((x as ts.PropertyAccessExpression).expression)) ? (unparen((x as ts.PropertyAccessExpression).expression) as ts.Identifier).text : undefined);
-  if (errorName !== undefined) {
-    const init = declaredInitializer(errorName, fn);
-    return init !== undefined && ts.isCallExpression(init) && isDbQueryChain(init) ? "fail" : "unk";
-  }
+  const errorName = ts.isIdentifier(x) && /^(error|err)$/.test(x.text) ? x.text : undefined;
+  if (errorName !== undefined) return errorFromDb(errorName) ? "fail" : "unk";
   if (ts.isBinaryExpression(x)) {
     const op = x.operatorToken.kind;
     const eq = op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.EqualsEqualsToken;
@@ -5955,28 +5674,24 @@ function testLeaf(x: ts.Expression, fn: ts.Node): TestLeaf {
   return "none";
 }
 
-// A test as a whole: any failing leaf of an `&&` or `||` makes it one that runs on failure; a leaf read as unknown keeps it from being
-// called an ordinary test. `negated` reads the test as it stands in an `else` branch.
-function testOfFailure(cond: ts.Expression, fn: ts.Node, negated: boolean): "failure" | "unknown" | "none" {
+function testOfFailure(cond: ts.Expression, errorFromDb: (name: string) => boolean, negated: boolean): "failure" | "unknown" | "none" {
   const leaves: TestLeaf[] = [];
   const collect = (e: ts.Expression) => {
     const x = unparen(e);
     if (ts.isBinaryExpression(x) && (x.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken || x.operatorToken.kind === ts.SyntaxKind.BarBarToken)) {
       collect(x.left);
       collect(x.right);
-    } else leaves.push(testLeaf(x, fn));
+    } else leaves.push(testLeaf(x, errorFromDb));
   };
   collect(cond);
   const as = leaves.map((l) => (negated ? (l === "fail" ? "succ" : l === "succ" ? "fail" : l) : l));
   return as.includes("fail") ? "failure" : as.includes("unk") ? "unknown" : "none";
 }
 
-// What failure path, if any, a self-call sits on, within the function it recurses in: a `catch` block whose `try` body makes an
-// outbound call, a `.catch(…)` callback on a chain that makes one, or the branch (`if`, `else`, a ternary arm, the right of an `&&`) of
-// a failure test in a function that makes one. "unknown" is a self-call under a status or error test this pass does not classify, or in a
-// `catch` or `.catch` whose call is not of a recognised kind (an HTTP client other than `fetch`): not read as a retry, so counted as not read.
-function failurePathOf(call: ts.CallExpression, fn: ts.Node): "catch" | "promise-catch" | "failure-test" | "unknown" | undefined {
-  const fnCalls = hasOutboundCall(fn);
+// Where a self-call sits: on an established failure path of a recognised outbound call ("catch", "promise-catch", "failure-test"), on a
+// failure path this pass does not read as a retry ("unknown": a `catch`, `.catch` or failure test in a function whose outbound call is not
+// of a recognised kind, or a status or error test it does not classify), or on none (undefined).
+function failurePathOf(call: ts.CallExpression, fn: ts.Node, fnCalls: boolean, errorFromDb: (name: string) => boolean): "catch" | "promise-catch" | "failure-test" | "unknown" | undefined {
   let unknown = false;
   for (let cur: ts.Node | undefined = call; cur !== undefined && cur !== fn; cur = cur.parent) {
     const parent: ts.Node | undefined = cur.parent;
@@ -5996,546 +5711,152 @@ function failurePathOf(call: ts.CallExpression, fn: ts.Node): "catch" | "promise
       : ts.isConditionalExpression(parent) && cur === parent.whenFalse ? { cond: parent.condition, negated: true }
       : ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken && cur === parent.right ? { cond: parent.left, negated: false }
       : undefined;
-    if (guard !== undefined && fnCalls) {
-      const verdict = testOfFailure(guard.cond, fn, guard.negated);
-      if (verdict === "failure") return "failure-test";
-      if (verdict === "unknown") unknown = true;
+    if (guard !== undefined) {
+      const verdict = testOfFailure(guard.cond, errorFromDb, guard.negated);
+      if (verdict === "failure") {
+        if (fnCalls) return "failure-test";
+        unknown = true;
+      } else if (verdict === "unknown") unknown = true;
     }
   }
   return unknown ? "unknown" : undefined;
 }
 
-type RecursionReading = "capped" | "unread" | "uncapped";
-
-// A change the recursive call makes between one attempt and the next, keyed by the value it changes.
-interface RecursionChange {
-  key: string;
-  kind: "up" | "down" | "flag" | "unknown";
-  /** For a flag: the boolean the call passes. */
-  value?: boolean;
+// Whether the call passes every parameter on unchanged and every parameter is a plain, non-numeric name.
+function passesThrough(fn: ts.FunctionLikeDeclaration, call: ts.CallExpression): boolean {
+  if (fn.parameters.length !== call.arguments.length) return false;
+  return fn.parameters.every((p, i) => {
+    const arg = unparen(call.arguments[i]!);
+    const numeric = p.type !== undefined && /\b(number|bigint|any|unknown)\b/.test(p.type.getText());
+    return ts.isIdentifier(p.name) && p.initializer === undefined && p.dotDotDotToken === undefined && p.questionToken === undefined && !numeric && ts.isIdentifier(arg) && arg.text === p.name.text;
+  });
 }
 
-function keyMatches(a: string, b: string): boolean {
-  return a === b || a.endsWith(`.${b}`) || b.endsWith(`.${a}`);
-}
-
-// `n + 1`, `n - 1`, `opts.retries - 1`, `++n`: the value moved one way, and which.
-function stepChange(e: ts.Expression): RecursionChange | undefined {
-  const x = unparen(e);
-  if ((ts.isPrefixUnaryExpression(x) || ts.isPostfixUnaryExpression(x)) && (x.operator === ts.SyntaxKind.PlusPlusToken || x.operator === ts.SyntaxKind.MinusMinusToken)) {
-    const key = counterKey(x.operand);
-    return key === undefined ? undefined : { key, kind: x.operator === ts.SyntaxKind.PlusPlusToken ? "up" : "down" };
-  }
-  if (ts.isBinaryExpression(x) && (x.operatorToken.kind === ts.SyntaxKind.PlusToken || x.operatorToken.kind === ts.SyntaxKind.MinusToken)) {
-    const key = counterKey(x.left);
-    if (key !== undefined) return { key, kind: x.operatorToken.kind === ts.SyntaxKind.PlusToken ? "up" : "down" };
-  }
-  return undefined;
-}
-
-// Everything the recursive call hands on that differs from what the function received, plus every counter the function itself updates.
-// An argument this pass does not recognise is a change of unknown kind, so a call that passes anything but its own parameters on as they
-// came is never read as passing nothing new.
-// The names a function gives a fresh value on every call, so they carry no count from one attempt to the next: a variable it
-// declares in its body, and a parameter or other name it assigns outright (`attempt = 0`, a non-step assignment).
-function restartedNames(fn: ts.FunctionLikeDeclaration): { has(key: string): boolean } {
-  const names = fn.body ? namesDeclaredIn(fn.body) : new Set<string>();
+// Whether the body holds anything that could bound a recursion: an update or assignment, a spread or `??`, a member read from a
+// parameter, a clock or an abort signal. Read once per function.
+function bodyHoldsNothingThatBounds(fn: ts.FunctionLikeDeclaration): boolean {
+  const names = new Set(fn.parameters.flatMap((p) => bindingNameList(p.name)));
+  let simple = true;
   const visit = (n: ts.Node) => {
-    if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
-      const key = counterKey(n.left);
-      const right = unparen(n.right);
-      const selfStep = key !== undefined && ts.isBinaryExpression(right) && (right.operatorToken.kind === ts.SyntaxKind.PlusToken || right.operatorToken.kind === ts.SyntaxKind.MinusToken) && counterKey(right.left) === key;
-      if (key !== undefined && !selfStep) names.add(key);
-    }
-    ts.forEachChild(n, visit);
+    if (!simple) return;
+    if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken)) simple = false;
+    else if (ts.isBinaryExpression(n) && ((n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) || n.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)) simple = false;
+    else if (ts.isSpreadElement(n) || ts.isSpreadAssignment(n)) simple = false;
+    else if ((ts.isPropertyAccessExpression(n) || ts.isElementAccessExpression(n)) && ts.isIdentifier(unparen(n.expression)) && names.has((unparen(n.expression) as ts.Identifier).text)) simple = false;
+    else if ((ts.isPropertyAccessExpression(n) && /^(now|aborted|signal)$/.test(n.name.text)) || (ts.isIdentifier(n) && /^(signal|deadline|abortSignal)$/.test(n.text)) || (ts.isNewExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === "Date")) simple = false;
+    if (simple) ts.forEachChild(n, visit);
   };
   if (fn.body) visit(fn.body);
-  // A field of a restarted name (`opts.retries` when `opts` is given a fresh object) restarts with it.
-  return { has: (key: string) => names.has(key) || names.has(key.split(".")[0]!) };
-}
-
-function changesAt(fn: ts.FunctionLikeDeclaration, call: ts.CallExpression): RecursionChange[] {
-  const changes: RecursionChange[] = [];
-  const restarts = restartedNames(fn);
-  call.arguments.forEach((arg, j) => {
-    const param = fn.parameters[j];
-    const a = unparen(arg);
-    if (param === undefined || ts.isSpreadElement(arg)) {
-      changes.push({ key: `#${j}`, kind: "unknown" });
-      return;
-    }
-    if (ts.isIdentifier(param.name) && ts.isIdentifier(a) && a.text === param.name.text) return;
-    const step = stepChange(a);
-    if (step !== undefined) {
-      if (!restarts.has(step.key)) changes.push(step);
-    } else if (a.kind === ts.SyntaxKind.TrueKeyword || a.kind === ts.SyntaxKind.FalseKeyword) {
-      changes.push({ key: ts.isIdentifier(param.name) ? param.name.text : `#${j}`, kind: "flag", value: a.kind === ts.SyntaxKind.TrueKeyword });
-    } else if (ts.isObjectLiteralExpression(a)) {
-      for (const p of a.properties) {
-        if (ts.isSpreadAssignment(p) || ts.isShorthandPropertyAssignment(p)) continue;
-        if (!ts.isPropertyAssignment(p) || !(ts.isIdentifier(p.name) || ts.isStringLiteral(p.name))) {
-          changes.push({ key: `#${j}`, kind: "unknown" });
-          continue;
-        }
-        const name = p.name.text;
-        const v = unparen(p.initializer);
-        const pstep = stepChange(v);
-        const vkey = counterKey(v);
-        if (pstep !== undefined) {
-          if (!restarts.has(pstep.key)) changes.push(pstep);
-        }
-        else if (v.kind === ts.SyntaxKind.TrueKeyword || v.kind === ts.SyntaxKind.FalseKeyword) changes.push({ key: name, kind: "flag", value: v.kind === ts.SyntaxKind.TrueKeyword });
-        else if (vkey === undefined || !keyMatches(vkey, name)) changes.push({ key: name, kind: "unknown" });
-      }
-    } else {
-      changes.push({ key: ts.isIdentifier(param.name) ? param.name.text : `#${j}`, kind: "unknown" });
-    }
-  });
-  for (const [key, direction] of countersUpdatedIn(fn)) if (!restarts.has(key)) changes.push({ key, kind: direction === "both" ? "unknown" : direction });
-  return changes;
-}
-
-// Every (test, polarity) that decides whether the recursive call runs: the `if`, ternary or `&&` it sits inside, and an earlier `if` in
-// an enclosing block whose branch leaves the function (so the call is reached only when its test is false).
-function guardsOf(call: ts.CallExpression, fn: ts.Node): Array<{ cond: ts.Expression; truth: boolean }> {
-  const out: Array<{ cond: ts.Expression; truth: boolean }> = [];
-  for (let cur: ts.Node = call; cur !== fn && cur.parent !== undefined; cur = cur.parent) {
-    const parent: ts.Node = cur.parent;
-    if (ts.isIfStatement(parent)) {
-      if (cur === parent.thenStatement) out.push({ cond: parent.expression, truth: true });
-      else if (cur === parent.elseStatement) out.push({ cond: parent.expression, truth: false });
-    } else if (ts.isConditionalExpression(parent)) {
-      if (cur === parent.whenTrue) out.push({ cond: parent.condition, truth: true });
-      else if (cur === parent.whenFalse) out.push({ cond: parent.condition, truth: false });
-    } else if (ts.isBinaryExpression(parent) && cur === parent.right) {
-      if (parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) out.push({ cond: parent.left, truth: true });
-      else if (parent.operatorToken.kind === ts.SyntaxKind.BarBarToken) out.push({ cond: parent.left, truth: false });
-    } else if (ts.isBlock(parent)) {
-      for (const stmt of parent.statements) {
-        if (stmt.end <= call.pos && ts.isIfStatement(stmt) && stmt.elseStatement === undefined && leavesScope(stmt.thenStatement, "function", 0)) out.push({ cond: stmt.expression, truth: false });
-      }
-    }
-  }
-  return out;
-}
-
-// Whether `cond` having the truth value `truth` establishes that the recursion has not run past its bound: a comparison of the changed
-// value with a literal (or file constant under the ceiling) that holds only while it is short of the bound, a truthiness test of a
-// counting-down value, or a boolean flag the call sets to the value the test excludes. An `&&` establishes it when true by either side, an
-// `||` when false by either side.
-function establishesBound(cond: ts.Expression, truth: boolean, change: RecursionChange, consts: ReadonlySet<string>): boolean {
-  const x = unparen(cond);
-  if (ts.isPrefixUnaryExpression(x) && x.operator === ts.SyntaxKind.ExclamationToken) return establishesBound(x.operand, !truth, change, consts);
-  if (ts.isBinaryExpression(x)) {
-    const op = x.operatorToken.kind;
-    if (op === ts.SyntaxKind.AmpersandAmpersandToken) return truth && (establishesBound(x.left, true, change, consts) || establishesBound(x.right, true, change, consts));
-    if (op === ts.SyntaxKind.BarBarToken) return !truth && (establishesBound(x.left, false, change, consts) || establishesBound(x.right, false, change, consts));
-    const leftKey = counterKey(x.left);
-    const rightKey = counterKey(x.right);
-    const onLeft = leftKey !== undefined && keyMatches(leftKey, change.key);
-    const onRight = !onLeft && rightKey !== undefined && keyMatches(rightKey, change.key);
-    if ((!onLeft && !onRight) || (change.kind !== "up" && change.kind !== "down")) return false;
-    if (!isLiteralBound(onLeft ? x.right : x.left, consts, SANE_RETRY_CEILING)) return false;
-    if (truth) {
-      const flip: Partial<Record<ts.SyntaxKind, ts.SyntaxKind>> = {
-        [ts.SyntaxKind.LessThanToken]: ts.SyntaxKind.GreaterThanToken,
-        [ts.SyntaxKind.LessThanEqualsToken]: ts.SyntaxKind.GreaterThanEqualsToken,
-        [ts.SyntaxKind.GreaterThanToken]: ts.SyntaxKind.LessThanToken,
-        [ts.SyntaxKind.GreaterThanEqualsToken]: ts.SyntaxKind.LessThanEqualsToken,
-      };
-      const seen = onLeft ? op : (flip[op] ?? op);
-      if (change.kind === "up") return seen === ts.SyntaxKind.LessThanToken || seen === ts.SyntaxKind.LessThanEqualsToken;
-      return seen === ts.SyntaxKind.GreaterThanToken || seen === ts.SyntaxKind.GreaterThanEqualsToken || seen === ts.SyntaxKind.ExclamationEqualsEqualsToken || seen === ts.SyntaxKind.ExclamationEqualsToken;
-    }
-    return endsAtBound(op, change.kind, onLeft);
-  }
-  const key = counterKey(x);
-  if (key === undefined || !keyMatches(key, change.key)) return false;
-  if (change.kind === "down") return truth;
-  if (change.kind === "flag") return change.value === !truth;
-  return false;
-}
-
-// A clock, an abort signal or a deadline can end a recursion this pass reads no bound from.
-function readsClockOrSignal(fn: ts.Node): boolean {
-  let found = false;
-  const visit = (n: ts.Node) => {
-    if (found) return;
-    if ((ts.isPropertyAccessExpression(n) && /^(now|aborted|signal)$/.test(n.name.text)) || (ts.isIdentifier(n) && /^(signal|deadline|abortSignal)$/.test(n.text)) || (ts.isNewExpression(n) && n.expression.getText() === "Date")) found = true;
-    else ts.forEachChild(n, visit);
-  };
-  visit(fn);
-  return found;
-}
-
-// A recursive retry is reported only when nothing the call passes on changes and the function updates no counter (so no test can end
-// it), and it reads no clock or signal. It is capped when a test establishes a bound on a value that does change, and otherwise not
-// read: a value that changes but whose bound is unresolved, held elsewhere or in a shape this pass does not read.
-function readRecursion(site: NamedFunction, call: ts.CallExpression, consts: ReadonlySet<string>): RecursionReading {
-  const changes = changesAt(site.fn, call);
-  if (changes.length === 0) return readsClockOrSignal(site.fn) ? "unread" : "uncapped";
-  const guards = guardsOf(call, site.fn);
-  const proved = changes.some((change) => guards.some((g) => establishesBound(g.cond, g.truth, change, consts)));
-  return proved ? "capped" : "unread";
-}
-
-// --- Retry and concurrency libraries (GitLab #3097) --------------------------
-
-const CONCURRENCY_LIBRARY = /^(p-limit|bottleneck)$/;
-// Named exports that start a retry or a limiter; any other named import of these packages (an error class, a delay helper) starts nothing.
-const LIBRARY_ENTRY_NAMES = /^(retry|backOff|Policy|wrap|operation|limitFunction|pRetry|axiosRetry|pLimit|Bottleneck)$/;
-const ATTEMPT_CAP_KEYS = /^(retries|maxRetries|maxAttempts|numOfAttempts|attempts|times)$/;
-const CONCURRENCY_CAP_KEYS = /^(concurrency|maxConcurrent)$/;
-
-function libraryBindings(sf: ts.SourceFile): Map<string, string> {
-  const bindings = new Map<string, string>();
-  for (const s of sf.statements) {
-    if (ts.isImportDeclaration(s) && ts.isStringLiteral(s.moduleSpecifier) && RETRY_LIBRARY.test(s.moduleSpecifier.text) && s.importClause) {
-      const module = s.moduleSpecifier.text;
-      if (s.importClause.name) bindings.set(s.importClause.name.text, module);
-      const named = s.importClause.namedBindings;
-      if (named && ts.isNamespaceImport(named)) bindings.set(named.name.text, module);
-      else if (named) for (const el of named.elements) if (LIBRARY_ENTRY_NAMES.test((el.propertyName ?? el.name).text)) bindings.set(el.name.text, module);
-    }
-  }
-  const visit = (n: ts.Node) => {
-    if (ts.isVariableDeclaration(n) && n.initializer) {
-      const init = ts.isAwaitExpression(n.initializer) ? n.initializer.expression : n.initializer;
-      if (ts.isCallExpression(init) && ts.isIdentifier(init.expression) && init.expression.text === "require" && init.arguments[0] && ts.isStringLiteral(init.arguments[0]) && RETRY_LIBRARY.test(init.arguments[0].text)) {
-        if (ts.isIdentifier(n.name)) bindings.set(n.name.text, init.arguments[0].text);
-        else for (const el of n.name.elements) if (ts.isBindingElement(el) && ts.isIdentifier(el.name) && LIBRARY_ENTRY_NAMES.test(el.name.text)) bindings.set(el.name.text, init.arguments[0].text);
-      }
-    }
-    ts.forEachChild(n, visit);
-  };
-  visit(sf);
-  return bindings;
-}
-
-// The expression a call chain starts from: `Policy.handleAll().retry().attempts(3)` starts at `Policy`.
-function chainRoot(e: ts.Expression): ts.Expression {
-  let cur = e;
-  for (;;) {
-    if (ts.isCallExpression(cur) || ts.isNewExpression(cur)) cur = cur.expression;
-    else if (ts.isPropertyAccessExpression(cur) || ts.isElementAccessExpression(cur) || ts.isNonNullExpression(cur) || ts.isParenthesizedExpression(cur) || ts.isAwaitExpression(cur)) cur = cur.expression;
-    else return cur;
-  }
-}
-
-// Options held in a constant of this file: `const RETRY = { retries: 3 }; pRetry(fn, RETRY)`.
-function objectConstants(sf: ts.SourceFile): Map<string, ts.ObjectLiteralExpression> {
-  const objects = new Map<string, ts.ObjectLiteralExpression>();
-  const visit = (n: ts.Node) => {
-    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer && ts.isObjectLiteralExpression(unparen(n.initializer))) objects.set(n.name.text, unparen(n.initializer) as ts.ObjectLiteralExpression);
-    ts.forEachChild(n, visit);
-  };
-  visit(sf);
-  return objects;
-}
-
-function objectCapsAt(obj: ts.ObjectLiteralExpression, keys: RegExp, consts: ReadonlySet<string>): boolean {
-  return obj.properties.some((p) => {
-    if (!ts.isPropertyAssignment(p) || !(ts.isIdentifier(p.name) || ts.isStringLiteral(p.name))) return false;
-    return keys.test(p.name.text) && isLiteralBound(p.initializer, consts);
-  });
-}
-
-// Whether a library call states a cap this pass can read: a literal (or file constant) under a known option key in an options
-// object, a literal `.attempts(3)`-style call in a fluent chain, or, for a limiter, a literal first argument.
-function libraryCallStatesCap(call: ts.CallExpression | ts.NewExpression, concurrency: boolean, consts: ReadonlySet<string>, objects: ReadonlyMap<string, ts.ObjectLiteralExpression>): boolean {
-  const keys = concurrency ? CONCURRENCY_CAP_KEYS : ATTEMPT_CAP_KEYS;
-  let cur: ts.Expression = call;
-  while (ts.isCallExpression(cur) || ts.isNewExpression(cur) || ts.isPropertyAccessExpression(cur) || ts.isAwaitExpression(cur)) {
-    if (ts.isCallExpression(cur) || ts.isNewExpression(cur)) {
-      for (const arg of cur.arguments ?? []) {
-        const options = ts.isIdentifier(arg) ? objects.get(arg.text) : ts.isObjectLiteralExpression(arg) ? arg : undefined;
-        if (options && objectCapsAt(options, keys, consts)) return true;
-      }
-      const name = ts.isCallExpression(cur) && ts.isPropertyAccessExpression(cur.expression) ? cur.expression.name.text : "";
-      if (keys.test(name) && cur.arguments?.[0] && isLiteralBound(cur.arguments[0], consts)) return true;
-      if (concurrency && cur.arguments?.[0] && isLiteralBound(cur.arguments[0], consts)) return true;
-    }
-    cur = cur.expression;
-  }
-  return false;
-}
-
-// --- The reading --------------------------------------------------------------
-
-interface RetryFanOutReading {
-  handlers: number;
-  findings: Finding[];
-  loops: { headerCapped: number; bodyCapped: number; reported: number; reportedUnresolvedBody: number };
-  recursion: { selfCalls: number; notRetry: number; capped: number; unresolvedBound: number; reported: number };
-  libraries: { retryReadable: number; retryUnread: number; limiterReadable: number; limiterUnread: number; valueUses: number };
-  fanOut: { capped: number; unresolvedBound: number; originUnread: number; unbounded: number; reported: number };
-}
-
-const bindingNameList = (name: ts.BindingName): string[] =>
-  ts.isIdentifier(name) ? [name.text] : name.elements.flatMap((el) => (ts.isOmittedExpression(el) ? [] : bindingNameList(el.name)));
-
-type CollectionBound = "capped" | "unresolved-bound" | "unbounded" | "origin-unread";
-
-// The declaration a name refers to from a place in the file, found by scope and not by name alone: the nearest enclosing block, function
-// parameter list or file that declares it. `init` is the declaring statement's initializer; a parameter, or a declaration with no
-// initializer, has none.
-function declarationInScope(name: string, from: ts.Node): { init: ts.Expression | undefined; scope: ts.Node } | undefined {
-  for (let cur: ts.Node | undefined = from.parent; cur !== undefined; cur = cur.parent) {
-    if (isFunctionLike(cur)) {
-      for (const p of (cur as ts.FunctionLikeDeclaration).parameters) if (bindingNameList(p.name).includes(name)) return { init: undefined, scope: cur };
-    }
-    if (ts.isBlock(cur) || ts.isSourceFile(cur) || ts.isModuleBlock(cur) || ts.isCaseClause(cur) || ts.isDefaultClause(cur)) {
-      for (const stmt of cur.statements) {
-        if (!ts.isVariableStatement(stmt)) continue;
-        for (const decl of stmt.declarationList.declarations) if (bindingNameList(decl.name).includes(name)) return { init: decl.initializer, scope: cur };
-      }
-    }
-  }
-  return undefined;
-}
-
-// Whether anything in the declaring scope can grow or replace the collection a name holds after its declaration: an assignment to the
-// name or into it (`rows = data`, `rows[i] = x`, `rows.length = n`), a method that adds or rewrites elements (`push`, `unshift`, `splice`,
-// `fill`, `copyWithin`), or the name handed to a call as an argument (the callee could mutate it; a `console` call or `JSON.stringify` is
-// read-only). When in doubt it is mutated, and the site is counted as not read.
-function collectionIsMutated(name: string, scope: ts.Node): boolean {
-  let mutated = false;
-  const isName = (e: ts.Expression): boolean => ts.isIdentifier(unparen(e)) && (unparen(e) as ts.Identifier).text === name;
-  const visit = (n: ts.Node) => {
-    if (mutated) return;
-    if (ts.isBinaryExpression(n) && n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) {
-      let target: ts.Expression = unparen(n.left);
-      while (ts.isElementAccessExpression(target) || ts.isPropertyAccessExpression(target)) target = unparen(target.expression);
-      if (ts.isIdentifier(target) && target.text === name) mutated = true;
-    } else if (ts.isCallExpression(n)) {
-      const callee = n.expression;
-      if (ts.isPropertyAccessExpression(callee) && isName(callee.expression) && /^(push|unshift|splice|fill|copyWithin)$/.test(callee.name.text)) mutated = true;
-      const readOnly = ts.isPropertyAccessExpression(callee) && (callee.expression.getText() === "console" || callee.getText() === "JSON.stringify");
-      if (!readOnly && n.arguments.some((a) => isName(ts.isSpreadElement(a) ? a.expression : a))) mutated = true;
-    }
-    if (!mutated) ts.forEachChild(n, visit);
-  };
-  visit(scope);
-  return mutated;
-}
-
-// `.limit(20)`, `.take(20)`, `.range(0, 19)` on the read's own method chain, or a literal `take`/`limit` key in the options of a `find…`
-// call on that chain (Prisma, Sequelize, Mongoose): a read that asks for at most N rows. A limit passed to some other call is not one.
-function chainStatesLimit(e: ts.Expression, consts: ReadonlySet<string>): boolean {
-  let cur: ts.Expression = e;
-  for (;;) {
-    cur = unparen(cur);
-    if (ts.isAwaitExpression(cur)) cur = cur.expression;
-    else if (ts.isCallExpression(cur) && ts.isPropertyAccessExpression(cur.expression)) {
-      const name = cur.expression.name.text;
-      if (/^(limit|take|top)$/.test(name) && cur.arguments[0] && isLiteralBound(cur.arguments[0], consts)) return true;
-      if (name === "range" && cur.arguments.length === 2 && cur.arguments.every((a) => isLiteralBound(a, consts))) return true;
-      if (/^find/.test(name)) {
-        for (const arg of cur.arguments) {
-          if (ts.isObjectLiteralExpression(arg) && arg.properties.some((p) => ts.isPropertyAssignment(p) && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) && /^(take|limit|pageSize|per_page|maxResults)$/.test(p.name.text) && isLiteralBound(p.initializer, consts))) return true;
-        }
-      }
-      cur = cur.expression.expression;
-    } else if (ts.isPropertyAccessExpression(cur)) cur = cur.expression;
-    else return false;
-  }
-}
-
-// The size bound of the collection a fan-out maps over, read from the collection itself (GitLab #3097): the expression it is, or the
-// declaration in scope it names. A collection is bounded only when it is itself a value of known size: an array literal without a
-// spread, a `.slice(a, N)` / `.splice` / `Math.min(…, N)` applied to it with N a literal or file constant, or a read whose own chain
-// states a limit. A copy, a spread, a `Set`, a `filter` or a `map` of another collection has that collection's bound, so a copy of a
-// request's array is as unbounded as the request's array.
-function boundOfCollection(e: ts.Expression, consts: ReadonlySet<string>, depth: number): CollectionBound {
-  const x = unparen(ts.isAwaitExpression(unparen(e)) ? (unparen(e) as ts.AwaitExpression).expression : e);
-  if (depth > 4) return "origin-unread";
-  if (ts.isArrayLiteralExpression(x)) {
-    const spreads = x.elements.filter(ts.isSpreadElement);
-    if (spreads.length === 0) return "capped";
-    const inner = spreads.map((el) => boundOfCollection(el.expression, consts, depth + 1));
-    return inner.every((b) => b === "capped") ? "capped" : inner.includes("origin-unread") ? "origin-unread" : inner.includes("unresolved-bound") ? "unresolved-bound" : "unbounded";
-  }
-  if (ts.isNewExpression(x) && ts.isIdentifier(x.expression) && /^(Set|Array)$/.test(x.expression.text) && x.arguments?.[0]) return boundOfCollection(x.arguments[0], consts, depth + 1);
-  if (ts.isCallExpression(x)) {
-    const callee = x.expression;
-    if (ts.isPropertyAccessExpression(callee)) {
-      const method = callee.name.text;
-      if (/^(slice|splice)$/.test(method)) return sliceCapsAt(x, consts) ? "capped" : "unresolved-bound";
-      if (/^(filter|sort|reverse|toSorted|toReversed|map)$/.test(method)) return boundOfCollection(callee.expression, consts, depth + 1);
-      if (ts.isIdentifier(callee.expression) && /^(Array|Object)$/.test(callee.expression.text) && /^(from|keys|values|entries)$/.test(method) && x.arguments[0]) return boundOfCollection(x.arguments[0], consts, depth + 1);
-      if (chainStatesLimit(x, consts)) return "capped";
-      return "unbounded";
-    }
-    return "origin-unread";
-  }
-  if (ts.isIdentifier(x) || ts.isPropertyAccessExpression(x)) {
-    let root: ts.Expression = x;
-    while (ts.isPropertyAccessExpression(root)) root = unparen(root.expression);
-    if (!ts.isIdentifier(root)) return "origin-unread";
-    const declared = declarationInScope(root.text, x);
-    if (declared === undefined || declared.init === undefined) return "origin-unread";
-    const declaredBound = boundOfCollection(declared.init, consts, depth + 1);
-    // A declaration bounds the collection only if nothing grows or replaces it between the declaration and the fan-out.
-    const bound: CollectionBound = declaredBound === "capped" && collectionIsMutated(root.text, declared.scope) ? "unbounded" : declaredBound;
-    // A property of a declared value takes the bound of what the value was built from only when that is a read with a limit.
-    return ts.isPropertyAccessExpression(x) && bound === "capped" && !chainStatesLimit(declared.init, consts) ? "unbounded" : bound;
-  }
-  return "origin-unread";
+  return simple;
 }
 
 interface RecursionHit {
-  call: ts.CallExpression;
-  verdict: "not-retry" | RecursionReading;
+  verdict: "not-retry" | "unread" | "reported";
   failurePath: "catch" | "promise-catch" | "failure-test";
 }
 
-// Every self-call of the given functions, read for whether it is a retry and whether anything bounds it. It holds AST nodes only, so the
-// path and the source file stay with the loop that reads the target.
-function recursionHitsIn(fns: NamedFunction[], consts: ReadonlySet<string>): RecursionHit[] {
-  const hits: RecursionHit[] = [];
-  for (const site of fns) {
-    for (const call of selfCallsOf(site)) {
-      const where = failurePathOf(call, site.fn);
-      const retry = where !== undefined && hasOutboundCall(site.fn);
-      const verdict: RecursionHit["verdict"] = where === "unknown" ? "unread" : !retry ? "not-retry" : readRecursion(site, call, consts);
-      hits.push({ call, verdict, failurePath: where === undefined || where === "unknown" ? "catch" : where });
+// Every self-call of the functions of a file, by call node. Each function is read once: whether it makes a recognised outbound call and
+// where an `error` comes from are computed per function, not per self-call.
+function recursionHitsOf(sf: ts.SourceFile): Map<ts.Node, RecursionHit> {
+  const hits = new Map<ts.Node, RecursionHit>();
+  for (const site of namedFunctionsOf(sf)) {
+    const calls = selfCallsOf(site);
+    if (calls.length === 0) continue;
+    const fnCalls = hasOutboundCall(site.fn);
+    let bodySimple: boolean | undefined;
+    const dbErrors = new Map<string, boolean>();
+    const errorFromDb = (name: string): boolean => {
+      const known = dbErrors.get(name);
+      if (known !== undefined) return known;
+      let found = false;
+      const visit = (n: ts.Node) => {
+        if (found) return;
+        if (ts.isVariableDeclaration(n) && n.initializer && bindingNameList(n.name).includes(name)) {
+          const init = unparen(n.initializer);
+          const inner = ts.isAwaitExpression(init) ? unparen(init.expression) : init;
+          if (ts.isCallExpression(inner) && isDbQueryChain(inner)) found = true;
+        }
+        ts.forEachChild(n, visit);
+      };
+      if (site.fn.body) visit(site.fn.body);
+      dbErrors.set(name, found);
+      return found;
+    };
+    for (const call of calls) {
+      const where = failurePathOf(call, site.fn, fnCalls, errorFromDb);
+      if (where === undefined) hits.set(call, { verdict: "not-retry", failurePath: "catch" });
+      else if (where === "unknown") hits.set(call, { verdict: "unread", failurePath: "catch" });
+      else {
+        if (passesThrough(site.fn, call)) bodySimple ??= bodyHoldsNothingThatBounds(site.fn);
+        hits.set(call, { verdict: passesThrough(site.fn, call) && bodySimple === true ? "reported" : "unread", failurePath: where });
+      }
     }
   }
   return hits;
 }
 
-// One pass over the route/edge handlers (and the helpers they import by name) that counts every retry and fan-out site it reads and
-// keeps the ones it reports. The findings and the scope row are both written from this, so the row's counts are the findings' population.
-function readRetryFanOut(sources: Map<string, ts.SourceFile>, resolveHelper: (from: string, specifier: string) => string | undefined, nextId: NextId): RetryFanOutReading {
-  const reading: RetryFanOutReading = {
-    handlers: 0,
-    findings: [],
-    loops: { headerCapped: 0, bodyCapped: 0, reported: 0, reportedUnresolvedBody: 0 },
-    recursion: { selfCalls: 0, notRetry: 0, capped: 0, unresolvedBound: 0, reported: 0 },
-    libraries: { retryReadable: 0, retryUnread: 0, limiterReadable: 0, limiterUnread: 0, valueUses: 0 },
-    fanOut: { capped: 0, unresolvedBound: 0, originUnread: 0, unbounded: 0, reported: 0 },
-  };
-  // The names a handler imports from each other file of the target, so a helper is read once however many handlers reach it. The key is
-  // the resolved specifier; the file is then found by its own path in `sources`, so the specifier's text never reaches a location.
-  const helperNames = new Map<string, Set<string>>();
+function detectUncappedRetryFanOut(sources: Map<string, ts.SourceFile>, nextId: NextId): Finding[] {
+  const findings: Finding[] = [];
   for (const [path, sf] of sources) {
     if (!isRouteOrEdgeHandler(path, sf)) continue;
-    for (const s of sf.statements) {
-      if (!ts.isImportDeclaration(s) || !ts.isStringLiteral(s.moduleSpecifier) || !s.importClause?.namedBindings || !ts.isNamedImports(s.importClause.namedBindings)) continue;
-      const target = resolveHelper(path, s.moduleSpecifier.text);
-      if (target === undefined) continue;
-      const names = helperNames.get(target) ?? new Set<string>();
-      for (const el of s.importClause.namedBindings.elements) names.add((el.propertyName ?? el.name).text);
-      helperNames.set(target, names);
-    }
-  }
-
-  for (const [path, sf] of sources) {
-    const handler = isRouteOrEdgeHandler(path, sf);
-    const imported = helperNames.get(path);
-    if (!handler && imported === undefined) continue;
-    if (handler) reading.handlers += 1;
     const consts = numericConstNames(sf);
-    const bindings = handler ? libraryBindings(sf) : new Map<string, string>();
-    const libraryRoots = new Set<ts.Node>();
-    const objects = objectConstants(sf);
-    // Recursion: every function of a handler file, and the functions of another file a handler imports by name.
-    const fns = namedFunctionsOf(sf).filter((f) => handler || imported?.has(f.name));
-    const recursion = new Map<ts.Node, RecursionHit>(recursionHitsIn(fns, consts).map((hit) => [hit.call, hit]));
+    const recursion = recursionHitsOf(sf);
 
     const visit = (node: ts.Node) => {
-      if (handler && (ts.isForStatement(node) || ts.isWhileStatement(node) || ts.isDoStatement(node))) {
-        if (hasOutboundCall(node.statement) && hasCatch(node.statement)) {
-          const read = readRetryLoop(node, consts);
-          if (read.reading === "header-capped") reading.loops.headerCapped += 1;
-          else if (read.reading === "body-capped") reading.loops.bodyCapped += 1;
-          else {
-            reading.loops.reported += 1;
-            if (read.unresolvedBodyBound) reading.loops.reportedUnresolvedBody += 1;
-            reading.findings.push(
-              makeFinding(nextId, {
-                title: `Retry loop with no attempt cap in a route/edge handler`,
-                severity: "Medium",
-                confidence: "Likely",
-                category: "Performance",
-                taxonomy: "M9 — Uncapped retry/fan-out",
-                location: loc(path, sf, node),
-                evidence: `\`${redactedSourceText(node, sf, 70)}\` re-issues an outbound call after catching a failure, and its attempt count resolves to no literal or constant bound in this file — the loop header is \`${loopHeader(node, sf)}\`, and no counter the loop updates is compared with a literal or constant and followed by a \`break\`, \`return\` or \`throw\` in its body.${read.unresolvedBodyBound ? " The body does compare a counter with a value this pass cannot resolve to a literal, so a cap held there is not read." : ""} Scope of this check: a flag the catch sets, a clock deadline or an abort signal could still end this loop and this rule would not see it (GitLab #1440, #3097).`,
-                impact: "A dependency that is down or rate-limiting turns every request into an unbounded retry storm: the handler holds its slot until the platform timeout, amplifies load onto the failing dependency, and multiplies the bill exactly when the system is least healthy.",
-                fix: "Cap the attempts with a literal/const maximum and back off between them (or delegate to a retry helper configured with a maxAttempts).",
-                value: 4,
-                ease: 4,
-                safety: 4,
-              }),
-            );
-          }
-        }
+      const hit = recursion.get(node);
+      if (hit !== undefined && hit.verdict === "reported") {
+        const where = hit.failurePath === "catch" ? "a `catch` block" : hit.failurePath === "promise-catch" ? "a `.catch(…)` callback" : "the branch of a failure test (`!res.ok`, a 4xx/5xx status or an error)";
+        findings.push(
+          makeFinding(nextId, {
+            title: `Retry by recursion with no attempt cap in a route/edge handler`,
+            severity: "Medium",
+            confidence: "Likely",
+            category: "Performance",
+            taxonomy: "M9 — Uncapped retry/fan-out",
+            location: loc(path, sf, node),
+            evidence: `\`${redactedSourceText(node, sf, 70)}\` calls its own function again from ${where}, in a function that makes an outbound call. What was established: every parameter is passed on unchanged, none is read through a member, spread or \`??\`, the function updates and assigns nothing and reads no clock or abort signal, so nothing in it can end the recursion. Scope of this check: only this simple shape is reported; a recursion with a counter, an options object or a flag is not read (GitLab #3128).`,
+            impact: "A dependency that is down or rate-limiting makes every request call itself again until the platform timeout or the stack gives out: the same retry storm as an uncapped loop, one stack frame per attempt, and it multiplies the load on the failing dependency exactly when the system is least healthy.",
+            fix: "Pass an attempt count down the recursion and stop at a literal/const maximum (or replace the recursion with a bounded loop or a retry helper configured with a maxAttempts), with a back-off between attempts.",
+            value: 4,
+            ease: 4,
+            safety: 4,
+          }),
+        );
       }
-      const fanOut = handler ? asFanOut(node) : undefined;
+      if ((ts.isForStatement(node) || ts.isWhileStatement(node) || ts.isDoStatement(node)) && hasOutboundCall(node.statement) && hasCatch(node.statement) && retryLoopIsUncapped(node, consts)) {
+        findings.push(
+          makeFinding(nextId, {
+            title: `Retry loop with no attempt cap in a route/edge handler`,
+            severity: "Medium",
+            confidence: "Likely",
+            category: "Performance",
+            taxonomy: "M9 — Uncapped retry/fan-out",
+            location: loc(path, sf, node),
+            evidence: `\`${redactedSourceText(node, sf, 70)}\` re-issues an outbound call after catching a failure, and its attempt count resolves to no literal or constant bound in this file — the loop header is \`${loopHeader(node, sf)}\`. Scope of this check: it reads the loop HEADER only, so a counter or flag the body updates on each attempt could still bound this loop and this rule would not see it (#1440).`,
+            impact: "A dependency that is down or rate-limiting turns every request into an unbounded retry storm: the handler holds its slot until the platform timeout, amplifies load onto the failing dependency, and multiplies the bill exactly when the system is least healthy.",
+            fix: "Cap the attempts with a literal/const maximum and back off between them (or delegate to a retry helper configured with a maxAttempts).",
+            value: 4,
+            ease: 4,
+            safety: 4,
+          }),
+        );
+      }
+      const fanOut = asFanOut(node);
       if (fanOut) {
-        const bound = boundOfCollection(fanOut.receiver, consts, 0);
         const handler = enclosingHandler(node);
         const requestDerived = handler ? collectRequestDerivedNames(handler, sf) : new Set<string>();
-        if (bound === "capped") reading.fanOut.capped += 1;
-        else if (bound === "unresolved-bound") reading.fanOut.unresolvedBound += 1;
-        else if (fanOut.collection !== undefined && requestDerived.has(fanOut.collection)) {
-          reading.fanOut.reported += 1;
-          reading.findings.push(
+        if (requestDerived.has(fanOut.collection)) {
+          findings.push(
             makeFinding(nextId, {
               title: `Request-sized fan-out of outbound calls in a route/edge handler`,
               severity: "Medium",
               confidence: "Likely",
               category: "Performance",
               taxonomy: "M9 — Uncapped retry/fan-out",
-              location: loc(path, sf, fanOut.node),
-              evidence: `\`${redactedSourceText(fanOut.node, sf, 80)}\` issues one outbound call per element of \`${fanOut.collection}\`, which comes from the incoming request, with no \`.slice(…)\`/\`.splice(…)\` bound on the mapped expression. Scope of this check: it reads the mapped expression only, so a length check or early return elsewhere in the handler would also bound the fan-out and this rule cannot see one.`,
+              location: loc(path, sf, node),
+              evidence: `\`${redactedSourceText(node, sf, 80)}\` issues one outbound call per element of \`${fanOut.collection}\`, which comes from the incoming request, with no \`.slice(…)\`/\`.splice(…)\` bound on the mapped expression. Scope of this check: it reads the mapped expression only, so a length check or early return elsewhere in the handler would also bound the fan-out and this rule cannot see one.`,
               impact: "The caller chooses how many outbound calls one request makes: a large array multiplies compute, connections and third-party spend per request, and is a ready-made amplification vector against both this service and whatever it calls.",
               fix: "Validate the collection's length against a maximum before the map (rejecting oversized input), and/or bound concurrency with a limiter and chunk the work.",
-              value: 4,
-              ease: 4,
-              safety: 4,
-            }),
-          );
-        } else if (bound === "origin-unread") reading.fanOut.originUnread += 1;
-        else reading.fanOut.unbounded += 1;
-      }
-      // The outermost call of a chain rooted at a retry-library binding.
-      if ((ts.isCallExpression(node) || ts.isNewExpression(node)) && bindings.size > 0 && !(ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node) && !((ts.isCallExpression(node.parent) || ts.isNewExpression(node.parent)) && node.parent.expression === node)) {
-        const root = chainRoot(node);
-        if (ts.isIdentifier(root) && bindings.has(root.text)) {
-          libraryRoots.add(root);
-          const concurrency = CONCURRENCY_LIBRARY.test(bindings.get(root.text)!);
-          const readable = libraryCallStatesCap(node, concurrency, consts, objects);
-          if (concurrency) reading.libraries[readable ? "limiterReadable" : "limiterUnread"] += 1;
-          else reading.libraries[readable ? "retryReadable" : "retryUnread"] += 1;
-        }
-      }
-      // A binding named in the file and not started as a call (passed on, exported, stored) is a use whose options this pass does not follow.
-      if (ts.isIdentifier(node) && bindings.has(node.text) && !libraryRoots.has(node)) {
-        const p = node.parent;
-        const isDeclaration = ts.isImportClause(p) || ts.isImportSpecifier(p) || ts.isNamespaceImport(p) || (ts.isVariableDeclaration(p) && p.name === node) || (ts.isBindingElement(p) && p.name === node);
-        if (!isDeclaration) reading.libraries.valueUses += 1;
-      }
-      const hit = recursion.get(node);
-      if (hit !== undefined) {
-        reading.recursion.selfCalls += 1;
-        if (hit.verdict === "not-retry") reading.recursion.notRetry += 1;
-        else if (hit.verdict === "capped") reading.recursion.capped += 1;
-        else if (hit.verdict === "unread") reading.recursion.unresolvedBound += 1;
-        else {
-          reading.recursion.reported += 1;
-          const where = hit.failurePath === "catch" ? "a `catch` block" : hit.failurePath === "promise-catch" ? "a `.catch(…)` callback" : "the branch of a failure test (`!res.ok`, a 4xx/5xx status or an error)";
-          reading.findings.push(
-            makeFinding(nextId, {
-              title: `Retry by recursion with no attempt cap, reached from a route/edge handler`,
-              severity: "Medium",
-              confidence: "Likely",
-              category: "Performance",
-              taxonomy: "M9 — Uncapped retry/fan-out",
-              location: loc(path, sf, hit.call),
-              evidence: `\`${redactedSourceText(hit.call, sf, 70)}\` calls its own function again from ${where}, in a function that makes an outbound call. What was established: nothing the call passes on changes between attempts (no counter, depth, option or flag), the function updates no counter of its own, and it reads no clock or abort signal, so no test it makes can end the recursion. Scope of this check: it reads one function calling itself, in a handler file or in a helper that a handler imports by name from a file of this target; a bound held in a caller or in state outside the function is not read (GitLab #3097).`,
-              impact: "A dependency that is down or rate-limiting makes every request call itself again until the platform timeout or the stack gives out: the same retry storm as an uncapped loop, one stack frame per attempt, and it multiplies the load on the failing dependency exactly when the system is least healthy.",
-              fix: "Pass an attempt count down the recursion and stop at a literal/const maximum (or replace the recursion with a bounded loop or a retry helper configured with a maxAttempts), with a back-off between attempts.",
               value: 4,
               ease: 4,
               safety: 4,
@@ -6547,88 +5868,92 @@ function readRetryFanOut(sources: Map<string, ts.SourceFile>, resolveHelper: (fr
     };
     visit(sf);
   }
-  return reading;
+  return findings;
 }
 
-const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
-
-// The disclosure half of #1262, counted from what the pass read (GitLab #3097). The four shapes the pass reaches are each counted on this
-// target, and a count of zero is stated as "none present". What it did not read is the number of sites whose bound stayed unresolved
-// (a library call with no readable cap, a library passed on as a value, a slice or recursion bound that is not a literal, a collection
-// whose declaration is outside the file): above zero the row is core-not-run, at zero it states only the limits of the method.
-// (#1440 audited an earlier list for exhaustiveness: the canonical `while (!done)` retry was neither detected nor named.)
-function uncappedRetryScopeNote(reading: RetryFanOutReading, nextId: NextId): Finding[] {
-  const { handlers, loops, recursion, libraries, fanOut } = reading;
+// The disclosure half of #1262. The two shapes above are what a precise AST rule reaches; the
+// sub-shapes it does not are named here WITH THEIR COUNT ON THIS TARGET, so the row carries a
+// measured population rather than a hypothetical bound, and its absence from the report can never
+// read as "assessed and clean". Emitted whenever the target has route/edge handlers at all.
+//
+// #1440 audited this list for exhaustiveness and found it was not: the canonical
+// `while (!done) { try { await fetch(url) } catch {} }` was neither detected NOR named here, so the
+// row read as complete while omitting a class — the failure the disclosure family exists to
+// prevent, occurring inside a disclosure row. That class is now DETECTED (retryLoopIsUncapped), and
+// the bound it leaves behind — a loop bounded in the BODY rather than the header — is named as (4)
+// with its count, in the direction it errs.
+function uncappedRetryScopeNote(sources: Map<string, ts.SourceFile>, nextId: NextId): Finding[] {
+  let handlers = 0;
+  let retryLibFiles = 0;
+  let unscopedFanOuts = 0;
+  let headerOnlyBounds = 0;
+  let recursionReported = 0;
+  let recursionUnread = 0;
+  let recursionOrdinary = 0;
+  for (const [path, sf] of sources) {
+    if (!isRouteOrEdgeHandler(path, sf)) continue;
+    handlers += 1;
+    const consts = numericConstNames(sf);
+    const recursion = recursionHitsOf(sf);
+    const importsRetryLib = sf.statements.some((s) => ts.isImportDeclaration(s) && ts.isStringLiteral(s.moduleSpecifier) && RETRY_LIBRARY.test(s.moduleSpecifier.text));
+    if (importsRetryLib) retryLibFiles += 1;
+    const visit = (node: ts.Node) => {
+      const hit = recursion.get(node);
+      if (hit !== undefined) {
+        if (hit.verdict === "reported") recursionReported += 1;
+        else if (hit.verdict === "unread") recursionUnread += 1;
+        else recursionOrdinary += 1;
+      }
+      const fanOut = asFanOut(node);
+      if (fanOut) {
+        const handler = enclosingHandler(node);
+        const requestDerived = handler ? collectRequestDerivedNames(handler, sf) : new Set<string>();
+        if (!requestDerived.has(fanOut.collection)) unscopedFanOuts += 1;
+      }
+      // The retry loops REPORTED above whose header is not a literal-true — the ones whose real cap,
+      // if any, would live in the body this pass does not read.
+      if (
+        (ts.isForStatement(node) || ts.isWhileStatement(node) || ts.isDoStatement(node)) &&
+        hasOutboundCall(node.statement) &&
+        hasCatch(node.statement) &&
+        retryLoopIsUncapped(node, consts) &&
+        !isAlwaysTrueLoop(node)
+      ) {
+        headerOnlyBounds += 1;
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+  }
   if (handlers === 0) return [];
-  const loopSites = loops.headerCapped + loops.bodyCapped + loops.reported;
-  const recursionRetry = recursion.capped + recursion.unresolvedBound + recursion.reported;
-  const libraryCalls = libraries.retryReadable + libraries.retryUnread + libraries.limiterReadable + libraries.limiterUnread;
-  const fanOutSites = fanOut.capped + fanOut.unresolvedBound + fanOut.originUnread + fanOut.unbounded + fanOut.reported;
-  const unread = libraries.retryUnread + libraries.limiterUnread + libraries.valueUses + recursion.unresolvedBound + fanOut.unresolvedBound + fanOut.originUnread + fanOut.unbounded;
-  const sites = loopSites + recursionRetry + libraryCalls + libraries.valueUses + fanOutSites;
-  const handlerText = plural(handlers, "route/edge handler", "route/edge handlers");
-
-  const loopText =
-    loopSites === 0
-      ? "none found among the kinds read"
-      : `${plural(loopSites, "loop", "loops")} read: ${loops.headerCapped} bounded in the header, ${loops.bodyCapped} bounded in the body (a counter moved by a fixed step on every pass, compared with a literal or file constant below the ceiling, then \`break\`, \`return\` or \`throw\`), ${loops.reported} reported above as uncapped${loops.reportedUnresolvedBody > 0 ? ` (${loops.reportedUnresolvedBody} of them compare a counter with a value this pass does not resolve, and are reported on the header alone)` : ""}`;
-  const recursionText =
-    recursion.selfCalls === 0
-      ? "none found among the kinds read"
-      : `${plural(recursion.selfCalls, "self-call", "self-calls")} read: ${recursion.notRetry} not on any failure path (an ordinary recursion, not a retry), ${recursion.capped} bounded (a counter, option or flag the call passes on, tested against a literal or file constant or the flag's value), ${recursion.reported} reported above (nothing the call passes on changes between attempts and no counter is updated), ${recursion.unresolvedBound} not decided (a value changes between attempts but its bound was not established; or the failure test was not classified; or the self-call is on a failure path of a function whose outbound call is not of a recognised kind, so it was not read as a retry: not reported, counted as not read)`;
-  const libraryText =
-    libraryCalls + libraries.valueUses === 0
-      ? "none found among the kinds read"
-      : `${plural(libraries.retryReadable + libraries.retryUnread, "retry-library call", "retry-library calls")} (${libraries.retryReadable} state a literal cap in their options, ${libraries.retryUnread} state none this pass can read), ${plural(libraries.limiterReadable + libraries.limiterUnread, "concurrency-limiter call", "concurrency-limiter calls")} (${libraries.limiterReadable} state a literal concurrency, ${libraries.limiterUnread} state none this pass can read; a limiter bounds simultaneous calls, not attempts), and ${plural(libraries.valueUses, "use", "uses")} of such a library other than a call, whose options are not followed`;
-  const fanOutText =
-    fanOutSites === 0
-      ? "none found among the kinds read"
-      : `${plural(fanOutSites, "site", "sites")} read: ${fanOut.capped} over a collection that is itself bounded (an array literal without a spread, a \`.slice(0, N)\` of it, or a read whose own chain states a limit), ${fanOut.reported} reported above over a collection that comes from the request, ${fanOut.unbounded} over a collection with no literal bound that is not the request's (a database read without a limit, or a copy of one: left unflagged to hold precision, so not read), ${fanOut.unresolvedBound} cut by a slice whose size this pass does not resolve, ${fanOut.originUnread} over a collection declared outside the scope read`;
-
-  const unreadText =
-    unread > 0
-      ? `Not read to a cap on this target: ${plural(unread, "site", "sites")} (${libraries.retryUnread + libraries.limiterUnread} library call${libraries.retryUnread + libraries.limiterUnread === 1 ? "" : "s"} with no readable cap, ${libraries.valueUses} use${libraries.valueUses === 1 ? "" : "s"} of a library as a value, ${recursion.unresolvedBound} recursion${recursion.unresolvedBound === 1 ? "" : "s"} and ${fanOut.unresolvedBound} slice bound${fanOut.unresolvedBound === 1 ? "" : "s"} that did not resolve, ${fanOut.unbounded} unlimited non-request collection${fanOut.unbounded === 1 ? "" : "s"}, ${fanOut.originUnread} collection${fanOut.originUnread === 1 ? "" : "s"} declared elsewhere). `
-      : "Every site this pass counted was decided: none was left unread. ";
-  const limits =
-    "What this pass does not read, by method and with no count available: an outbound call is recognised only as `fetch(…)` or a database read (a `.from(…).select(…)` chain or a Prisma-style row read), so a loop or a fan-out through any other HTTP client (axios, got, ky, node-fetch) or an SDK call is neither counted nor reported, and a self-call on a failure path in a function that makes such a call is counted as not read as a retry (the gap GitLab #1440 recorded in this row); fan-out written any other way than `Promise.all` over `.map` (a library mapper such as `p-map`, a `for await` loop), retry by two functions calling each other, a helper reached from a handler any other way than a named import, and an attempt count held in a flag, a clock deadline or an abort signal. A count above is a count of what was read, and a count of none means none was found among the kinds read, not that none exists.";
-
+  // The class is read from the two populations this pass could not judge, as before; the self-calls it does not read as a retry are a
+  // named limit of its method, counted in the text, and never move the class (main did not read them either).
+  const partial = retryLibFiles + unscopedFanOuts > 0;
+  const handlerText = `${handlers} route/edge handler${handlers === 1 ? "" : "s"}`;
+  const unreadText = recursionUnread === 0 ? "none" : `${recursionUnread} self-call${recursionUnread === 1 ? "" : "s"}`;
+  const subShapes = `(1) retries delegated to a retry/backoff/concurrency library, whose cap lives in a config object this pass does not read — ${retryLibFiles} handler file${retryLibFiles === 1 ? " imports" : "s import"} one; (2) fan-out over a collection this pass could not tie to the request (typically a DB read of unbounded size) — ${unscopedFanOuts} such site${unscopedFanOuts === 1 ? "" : "s"}, left unflagged to hold precision; (3) retry by RECURSION other than the simple shape reported above — ${recursionUnread === 0 ? "no self-call" : `${unreadText} on a failure path`} read as a retry that this pass could not decide or did not read (a counter, an options object or a flag in the function, or a function whose outbound call is a client other than \`fetch(…)\` and a database read, which are the only calls it recognises), counted as NOT read and neither reported nor cleared; ${recursionOrdinary} other self-call${recursionOrdinary === 1 ? "" : "s"} on no failure path (ordinary recursion); (4) a loop whose real cap lives in the BODY (a counter incremented then \`break\`-ed on, a flag the catch sets) rather than in the header — this pass reads the header only, so it errs LOUD and reports such a loop as uncapped: ${headerOnlyBounds} of the retry loops reported above ${headerOnlyBounds === 1 ? "has" : "have"} a non-literal header and may carry a body-side bound.`;
   return [
     {
       id: nextId(),
-      // Declared from the counts: above zero something was counted and not read to a cap (the module is partial); at zero every counted
-      // site was decided and the row states the method's own limits (GitLab #3037, #3097, #3104).
-      coverageClass: unread > 0 ? "core-not-run" : "method-limit",
-      title:
-        unread > 0
-          ? `M9 partially assessed — uncapped retry/fan-out (${plural(unread, "site", "sites")} not read to a cap in ${handlerText})`
-          : sites === 0
-            ? `M9 uncapped retry/fan-out — ${handlerText} read, no retry/fan-out site of the kinds read was found`
-            : `M9 uncapped retry/fan-out — ${handlerText} read, ${plural(sites, "retry/fan-out site", "retry/fan-out sites")} decided`,
+      coverageClass: partial ? "core-not-run" : "method-limit",
+      title: partial ? `M9 partially assessed — uncapped retry/fan-out (${handlerText})` : `M9 uncapped retry/fan-out — ${handlerText} checked, limits of the method counted`,
       severity: "Info",
       confidence: "N/A",
       category: "Performance",
       taxonomy: "M9 — Uncapped retry/fan-out — scope",
       location: "(whole target)",
       status: "Open",
-      evidence: `${handlerText} ${handlers === 1 ? "was" : "were"} read for four uncapped shapes, each counted on this target. (1) Retry loops (a loop that re-issues an outbound call after catching a failure): ${loopText}. (2) Retry by recursion (a function that calls itself): ${recursionText}. (3) Retry and concurrency libraries: ${libraryText}. (4) \`Promise.all\` fan-out over \`.map\` with an outbound call: ${fanOutText}. ${unreadText}${limits}`,
-      impact:
-        unread > 0
-          ? `${plural(unread, "retry/fan-out site", "retry/fan-out sites")} on this target ${unread === 1 ? "was" : "were"} counted and not read to a cap, so a missing finding for ${unread === 1 ? "it" : "them"} is a statement about what this pass could read, not that ${unread === 1 ? "it is" : "they are"} capped. Recorded so the absence of a retry/fan-out finding reads as 'partially assessed', not 'assessed and clean'.`
-          : `Every retry and fan-out site this pass counted on this target was decided: capped or reported above. What it does not read is the limit of its method, listed in the evidence, so a zero finding count for those shapes is a statement about the method.`,
-      fix: "None — informational. Review the shapes the evidence lists as not read by method, and, where a count above is not zero, the sites it names: each retry library call should state a maximum-attempts option, and each fan-out over a server-sized collection should run over a collection the service bounds.",
+      evidence: `${handlerText} ${handlers === 1 ? "was" : "were"} checked for three uncapped shapes: a retry loop whose attempt count resolves to no literal/const bound in its header (\`while (true)\`, \`while (!done)\`, \`for (let i = 0; i < attempts; i++)\` alike), a \`Promise.all(xs.map(…))\` fan-out over a request-sized collection, and retry by recursion in its simple shape (${recursionReported} reported: a function that calls itself on a failure path of a recognised outbound call and holds nothing that could bound the recursion). ${partial ? "FOUR sub-shapes were NOT fully assessed" : "FOUR sub-shapes are limits of this pass's method"}, counted here on this target: ${subShapes} An outbound call is recognised only as \`fetch(…)\` or a database read: a retry or fan-out through any other HTTP client (axios, got, ky, node-fetch) or an SDK call is neither counted nor reported (the gap GitLab #1440 recorded in this row).`,
+      impact: partial
+        ? "These four sub-shapes are not fully assessed on this target. Recorded explicitly with their counts so the absence of a retry/fan-out finding reads as 'partially assessed', not 'assessed and clean'."
+        : "Nothing this pass counted was a population it could not judge; what it does not reach are limits of its method, counted in the evidence. Recorded so the absence of a retry/fan-out finding reads as 'a limit of the method', not 'assessed and clean'.",
+      fix: "None — informational. Review the counted sites by hand: confirm each library retry declares a maximum-attempts option, each unscoped fan-out runs over a collection whose size the service controls, each self-call counted as not read has a bound, and each header-unbounded loop reported above really does terminate on the failure path.",
       value: 1,
       ease: 5,
       safety: 5,
       precisionTier: "high",
     },
   ];
-}
-
-function retryFanOutFindings(sources: Map<string, ts.SourceFile>, files: SourceInput[], nextId: NextId): Finding[] {
-  const allPaths = new Set(sources.keys());
-  const aliases = collectPathAliases(files);
-  const reading = readRetryFanOut(sources, (from, specifier) => resolveImport(from, specifier, allPaths, aliases), nextId);
-  return [...reading.findings, ...uncappedRetryScopeNote(reading, nextId)];
 }
 
 // --- Route segment config & missing Suspense [MED] (#846) -------------------
@@ -7120,7 +6445,7 @@ function runBoundaryPass(adapter: BoundaryAdapter, files: SourceInput[], nextId:
     ...(S.has("accidental-dynamic") ? detectAccidentalDynamicRendering(sources, nextId) : []),
     ...(S.has("ssr-browser-api") ? detectSsrBrowserApiMisuse(sources, nextId, collectPathAliases(files)) : []),
     ...(S.has("unbounded-route") ? detectUnboundedRouteOrEdge(sources, nextId) : []),
-    ...(S.has("uncapped-retry") ? retryFanOutFindings(sources, files, nextId) : []),
+    ...(S.has("uncapped-retry") ? [...detectUncappedRetryFanOut(sources, nextId), ...uncappedRetryScopeNote(sources, nextId)] : []),
     ...(S.has("route-segment-config") ? detectRouteSegmentConfig(sources, nextId) : []),
     ...(S.has("missing-suspense") ? detectMissingSuspenseBoundary(sources, nextId) : []),
   ];

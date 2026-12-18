@@ -1,8 +1,0 @@
-// GitLab #3097. The same fan-out where the collection is cut to a literal window at its declaration, one statement
-// before the map. The collection read here is the declared value itself: a copy or a set of the request's array would not be a bound.
-export async function POST(request: Request) {
-  const { ids } = await request.json();
-  const picked = ids.slice(0, 8);
-  const results = await Promise.all(picked.map((id: string) => fetch(`https://upstream.example.com/${id}`)));
-  return Response.json(results.length);
-}
