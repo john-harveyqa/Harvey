@@ -257,9 +257,7 @@ export function unexaminedLanguageGap(receipt: SourcePopulationReceipt): ReturnT
   return proportionateGap(unexamined, population, `product source files ${receipt.module} identified`, (shown) => `Across every language ${receipt.module} has no classifier for, ${unexamined} of the ${population} product source files it identified (${shown}%) were not examined`);
 }
 
-const NAMED_EXAMPLES = 5;
-
-function sourcePopulationDisclosureFindings(receipt: SourcePopulationReceipt, files: readonly SourceInput[]): Finding[] {
+function sourcePopulationDisclosureFindings(receipt: SourcePopulationReceipt): Finding[] {
   const gap = unexaminedLanguageGap(receipt);
   return receipt.populations
     .filter((row) => row.identified.count > 0 && (row.status === "partial" || row.status === "not-assessed"))
@@ -286,13 +284,11 @@ function sourcePopulationDisclosureFindings(receipt: SourcePopulationReceipt, fi
           confidence: "N/A",
         });
       }
-      const named = files.filter((file) => sourceLanguage(file.path) === row.language).map((file) => encodedTargetPath(file.path)).sort();
       const method = gap.coverageClass === "method-limit";
-      const naming = method ? ` The ${row.language} files: ${named.join(", ")}.` : ` The ${row.language} files include ${named.slice(0, NAMED_EXAMPLES).join(", ")}${named.length > NAMED_EXAMPLES ? `, and ${named.length - NAMED_EXAMPLES} more` : ""}.`;
       return mechanicalFinding({
         ...common,
-        evidence: `${row.reason} ${gap.sentence}${naming} ${digests}`,
-        impact: `The audit does not present an unexamined or bounded source population as clean coverage.${method ? ` The unexamined share is within the bounds, so ${receipt.module} stays assessed and this row names the files for a hand review.` : ` The unexamined share is above a bound, so ${receipt.module} reads partial.`}`,
+        evidence: `${row.reason} ${gap.sentence} ${digests}`,
+        impact: `The audit does not present an unexamined or bounded source population as clean coverage.${method ? ` The unexamined share is within the bounds, so ${receipt.module} stays assessed and this row gives the count and the digest of the files for a hand review.` : ` The unexamined share is above a bound, so ${receipt.module} reads partial.`}`,
         confidence: "N/A",
         coverageClass: gap.coverageClass,
       });
@@ -301,9 +297,9 @@ function sourcePopulationDisclosureFindings(receipt: SourcePopulationReceipt, fi
 
 export function detectM5PolyglotQualityAndCoverageFindings(files: readonly SourceInput[]): Finding[] {
   const receipt = sourcePopulationReceipt("M5", files);
-  return [...classifyM5PolyglotQualityFindings(files), ...sourcePopulationDisclosureFindings(receipt, files)];
+  return [...classifyM5PolyglotQualityFindings(files), ...sourcePopulationDisclosureFindings(receipt)];
 }
 
 export function detectM6PolyglotCoverageFindings(files: readonly SourceInput[]): Finding[] {
-  return sourcePopulationDisclosureFindings(sourcePopulationReceipt("M6", files), files);
+  return sourcePopulationDisclosureFindings(sourcePopulationReceipt("M6", files));
 }

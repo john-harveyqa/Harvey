@@ -1076,10 +1076,10 @@ export function gitHistorySecretsUnavailableFinding(reason: string, fix = "Deliv
 // as "no bundle secrets" is the #345 clean-bill-of-health trap.
 const BUNDLE_CANDIDATES = [join(".next", "static"), "dist"];
 
-// GitLab#3119 (operator ruling 2026-12-18): "no build output was supplied or found" is not the same fact as "a build was
-// supplied or found and could not be scanned". The first reads not assessed in this run (the tier was not requested, M1 stays
-// assessed); the second is a step that did not run (M1 reads partial). A path that is there but is no folder, cannot be
-// listed or holds no file is the second: something was supplied, and nothing could be scanned.
+// GitLab#3119 (operator ruling 2026-12-18): "no build output was supplied or found" is a different fact from "a build was
+// supplied or found and the scan failed". The first reads not assessed in this run (the tier was not requested, M1 stays
+// assessed); the second is a step that did not run (M1 reads partial). A path that is there but is no folder, fails to
+// list or holds no file is the second: something was supplied, and nothing was scanned.
 function unscannableBuild(path: string): string | undefined {
   if (!existsSync(path)) return undefined;
   if (!isDirectorySafe(path)) return `${path} exists but is not a directory`;
