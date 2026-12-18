@@ -4593,6 +4593,11 @@ describe("ran with notes: the status word and the limits of the method are separ
     expect(note).toContain("views examined (3 examined, 1 flagged)");
     expect(note).toContain("storage buckets not applicable (measured absence)");
   });
+  it("M10 live names a protection check that could not read some objects' text as not complete", async () => {
+    const row = await m10Row(liveM10(COMPLETE_SCOPE, { ...OPERATOR_COMPLETE, checks: CHECKS.map((c) => (c.id === "policies" ? { ...c, state: "partial" } : c)) }));
+    expect(row?.notes?.join(" ")).toContain("protection remains partial (caller-dependent row policies require evidence");
+    expect(row?.notes?.join(" ")).toContain("caller-dependent row policies partly read (some objects not fully read) (3 examined, 1 flagged)");
+  });
   it("M10 live names the protection checks that did not run, and keeps the rest", async () => {
     const row = await m10Row(liveM10(COMPLETE_SCOPE, { ...OPERATOR_COMPLETE, checks: CHECKS.map((c) => (c.id === "backups" || c.id === "keyManagement" ? { ...c, state: "not-run", examined: 0, flagged: 0 } : c)) }));
     expect(row?.notes?.join(" ")).toContain("protection remains partial (backups, key management require evidence; encryption behavior");

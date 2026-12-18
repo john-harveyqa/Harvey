@@ -72,13 +72,13 @@ export function reviewPiiColumn(col: ClassifiedColumn, facts: ExposureFacts): Pi
  * only the method's limits remain.
  */
 export function protectionCoverageClass(scopeClass: CoverageClass, checks: readonly ProtectionCheck[]): CoverageClass {
-  if (scopeClass === "core-not-run" || checks.some((c) => c.state === "not-run")) return "core-not-run";
+  if (scopeClass === "core-not-run" || checks.some((c) => c.state === "not-run" || c.state === "partial")) return "core-not-run";
   if (scopeClass === "optional-scope" || checks.some((c) => c.state === "not-requested" || c.state === "not-supplied")) return "optional-scope";
   return "method-limit";
 }
 
-const CHECK_WORD: Record<ProtectionCheck["state"], string> = { examined: "examined", "not-applicable": "n/a", "not-requested": "not requested", "not-supplied": "not assessed in this run (no statement)", "not-run": "NOT RUN" };
-const checkLine = (checks: readonly ProtectionCheck[]): string => checks.map((c) => `${c.id} ${CHECK_WORD[c.state]}${c.state === "examined" ? ` ${c.examined} (${c.flagged} flagged)` : ""}`).join(", ");
+const CHECK_WORD: Record<ProtectionCheck["state"], string> = { examined: "examined", partial: "PARTLY READ", "not-applicable": "n/a", "not-requested": "not requested", "not-supplied": "not assessed in this run (no statement)", "not-run": "NOT RUN" };
+const checkLine = (checks: readonly ProtectionCheck[]): string => checks.map((c) => `${c.id} ${CHECK_WORD[c.state]}${c.state === "examined" || c.state === "partial" ? ` ${c.examined} (${c.flagged} flagged)` : ""}`).join(", ");
 
 export function piiProtectionScope(
   scope: { assessed: false; reason: string } | { assessed: true; detail: string; columnsChecked: number; unprotected: number; coverage: { coverageClass: CoverageClass; leftOutSchemas: number }; checks?: readonly ProtectionCheck[] },
@@ -87,7 +87,7 @@ export function piiProtectionScope(
   const prerequisites = `Prerequisite contract ${ENGAGEMENT_REQUIREMENTS_VERSION}. ` + requirements.map((r) => `${r.id}: ${r.limitation} Metadata needed: ${r.metadata.join("; ")}. Access needed: ${r.access.join("; ")}. Falsifier: ${r.falsifier} Next step: ${r.nextStep}`).join(" ");
   const checks = scope.assessed ? scope.checks ?? [] : [];
   const checkClass = scope.assessed ? protectionCoverageClass(scope.coverage.coverageClass, checks) : "core-not-run";
-  const notRun = checks.filter((c) => c.state === "not-run").map((c) => c.id);
+  const notRun = checks.filter((c) => c.state === "not-run" || c.state === "partial").map((c) => c.id);
   const checkText = checks.length ? ` Protection checks (GitLab #3099): ${checks.map((c) => c.text).join(" ")}` : "";
   return {
     id: "M10-PROT-00",

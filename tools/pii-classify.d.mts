@@ -48,6 +48,11 @@ export function gatherProtectionEvidence(
   sql: { begin: <T>(body: (tx: { unsafe: (query: string, parameters?: string[]) => Promise<Record<string, unknown>[]> }) => Promise<T>) => Promise<T> },
   options: Parameters<typeof import("../src/pii-protection-review-evidence.js").loadProtectionEvidence>[1],
 ): ReturnType<typeof import("../src/pii-protection-review-evidence.js").loadProtectionEvidence>;
+/** GitLab #3099: the live run's tail on a signed-in postgres.js-shaped session, reading this process's arguments and environment. */
+export function inventoryOnSession(sql: {
+  unsafe: (query: string, parameters?: string[]) => Promise<Record<string, unknown>[]>;
+  begin: <T>(body: (tx: { unsafe: (query: string, parameters?: string[]) => Promise<Record<string, unknown>[]> }) => Promise<T>) => Promise<T>;
+}): Promise<{ complete: boolean }>;
 // GitLab #2271: the live run's statements, read by the search_path guard (src/scan/supabase.test.ts).
 export const CONNECT_CHECK_SQL: string;
 /** `sql` is a postgres.js client: called with a name it is the identifier helper, as a tag it sends the statement. */

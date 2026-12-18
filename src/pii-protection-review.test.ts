@@ -129,6 +129,7 @@ describe("protectionCoverageClass (GitLab #3099)", () => {
     ["every check examined, complete scope", "method-limit", ALL_EXAMINED, "method-limit"],
     ["a measured absence (no storage)", "method-limit", withState("storage", "not-applicable"), "method-limit"],
     ["a check that did not run", "method-limit", withState("views", "not-run"), "core-not-run"],
+    ["a check that could not read some objects' text (164-S2-1)", "method-limit", withState("functions", "partial"), "core-not-run"],
     ["no statement for key management", "method-limit", withState("keyManagement", "not-run"), "core-not-run"],
     ["backups the statement scopes out", "method-limit", withState("backups", "not-requested"), "optional-scope"],
     ["no statement supplied (supervisor decision; GitLab#3099 follow-up asks the operator)", "method-limit", withState("backups", "not-supplied").map((c) => (c.id === "keyManagement" ? check("keyManagement", "not-supplied") : c)), "optional-scope"],

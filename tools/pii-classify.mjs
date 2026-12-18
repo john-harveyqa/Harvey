@@ -1153,26 +1153,36 @@ async function inventory() {
     // Signs in before the catalog reads, which record a failed read as a limitation: a TLS refusal or a server that
     // hangs up is the run's failure, with its reason, not an unavailable schema.
     try { await sql.unsafe(CONNECT_CHECK_SQL); } catch (e) { throw tlsRefusal(sql, e, tls) ?? e; }
-    const selected = flagPath("--schemas") ?? process.env.PII_PRODUCT_SCHEMAS;
-    const exposed = flagPath("--exposed-schemas") ?? process.env.PII_EXPOSED_SCHEMAS;
-    const protection = await gatherProtectionFacts(sql, {
-      schemas: (selected ?? "public").split(","),
-      schemaSource: selected ? "operator-configured authorized allowlist" : "explicit default public; other schemas unassessed",
-      allowlistSource: selected ? "operator" : "default",
-      ...(exposed !== undefined && exposed !== null ? { exposedSchemas: exposed.split(",") } : {}),
-      sourceRoot: flagPath("--source-root") ?? undefined,
-      boundaryManifest: flagPath("--encryption-boundaries") ?? undefined,
-    });
-    const cols = protection.columns;
-    const valueSampling = await runValueSampling(cols, makeLiveSampler(sql, cols), resolveValueSampling());
-    const statementPath = flagPath("--protection-statement") ?? process.env.PII_PROTECTION_STATEMENT;
-    // 164-R1-1: a view or function is callable over the API only in a schema the API serves; the catalog read already knows
-    // that list (the operator's, or pgrst.db_schemas) when the run has it.
-    const exposure = protection.facts.apiConfigurationKnown ? { exposedSchemas: protection.facts.exposedSchemas } : {};
-    const loadEvidence = (classified) => gatherProtectionEvidence(sql, { schemas: (selected ?? "public").split(","), classified, ...exposure, ...(statementPath ? { statementPath } : {}) });
-    await classifyReportAndEmit(cols, { tier: "live", protection, valueSampling, loadEvidence });
-    if (!cols.length || protection.schemas.some((s) => s.status === "unavailable")) process.exitCode = 1;
+    if (!(await inventoryOnSession(sql)).complete) process.exitCode = 1;
   } finally { await endSession(sql); }
+}
+
+/**
+ * The live run's whole tail on a signed-in session: the catalog read, value sampling, classification, the protection checks
+ * and the --out, --scope-out and --data-map-out files, read from this process's arguments and environment as the CLI reads
+ * them. `complete` is false when no column was classified or a selected schema was unavailable (the CLI then exits 1).
+ * GitLab #3099: exported so the hosted PGlite test drives the CLI's own last step, not a copy of it.
+ */
+export async function inventoryOnSession(sql) {
+  const selected = flagPath("--schemas") ?? process.env.PII_PRODUCT_SCHEMAS;
+  const exposed = flagPath("--exposed-schemas") ?? process.env.PII_EXPOSED_SCHEMAS;
+  const protection = await gatherProtectionFacts(sql, {
+    schemas: (selected ?? "public").split(","),
+    schemaSource: selected ? "operator-configured authorized allowlist" : "explicit default public; other schemas unassessed",
+    allowlistSource: selected ? "operator" : "default",
+    ...(exposed !== undefined && exposed !== null ? { exposedSchemas: exposed.split(",") } : {}),
+    sourceRoot: flagPath("--source-root") ?? undefined,
+    boundaryManifest: flagPath("--encryption-boundaries") ?? undefined,
+  });
+  const cols = protection.columns;
+  const valueSampling = await runValueSampling(cols, makeLiveSampler(sql, cols), resolveValueSampling());
+  const statementPath = flagPath("--protection-statement") ?? process.env.PII_PROTECTION_STATEMENT;
+  // 164-R1-1: a view or function is callable over the API only in a schema the API serves; the catalog read already knows
+  // that list (the operator's, or pgrst.db_schemas) when the run has it.
+  const exposure = protection.facts.apiConfigurationKnown ? { exposedSchemas: protection.facts.exposedSchemas } : {};
+  const loadEvidence = (classified) => gatherProtectionEvidence(sql, { schemas: (selected ?? "public").split(","), classified, ...exposure, ...(statementPath ? { statementPath } : {}) });
+  await classifyReportAndEmit(cols, { tier: "live", protection, valueSampling, loadEvidence });
+  return { complete: cols.length > 0 && !protection.schemas.some((s) => s.status === "unavailable") };
 }
 
 /**

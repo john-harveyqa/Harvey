@@ -7,6 +7,7 @@ create role authenticated nologin;
 create schema auth;
 create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
 create function auth.role() returns text language sql stable as $$ select current_setting('request.jwt.claim.role', true) $$;
+create function auth.jwt() returns jsonb language sql stable as $$ select coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb $$;
 create schema app;
 grant usage on schema app, auth to anon, authenticated;
 
@@ -103,3 +104,38 @@ create view app.p_outer_two as select id, email from app.n_inner_invoker;
 grant select on app.p_outer_two to anon;
 create view app.p_outer_three as select id, email from app.n_mid_invoker;
 grant select on app.p_outer_three to anon;
+
+-- PR 164 review round 2 (164-R2-1): ordinary caller checks written other ways, each cleared (n_), and a user_metadata claim,
+-- which the user can edit, flagged (p_).
+create table app.team_user (user_id uuid, team_id uuid);
+create policy n_patients_team on app.patients for select to authenticated using (auth.uid() in (select tu.user_id from app.team_user tu where tu.team_id = tenant_id));
+create policy n_patients_team_initplan on app.patients for select to authenticated using ((select auth.uid()) in (select user_id from app.team_user));
+create policy n_patients_not_distinct on app.patients for select to authenticated using (owner_id is not distinct from auth.uid());
+create policy n_patients_app_metadata on app.patients for select to authenticated using (tenant_id = ((auth.jwt() -> 'app_metadata') ->> 'tenant_id')::uuid);
+create function app.n_dump_into() returns setof app.patients language plpgsql stable security definer as $$
+declare v_uid uuid;
+begin
+  select auth.uid() into v_uid;
+  return query select * from app.patients where owner_id = v_uid;
+end $$;
+create function app.n_dump_default() returns setof app.patients language plpgsql stable security definer as $$
+declare v_uid uuid default auth.uid();
+begin
+  return query select * from app.patients where owner_id = v_uid;
+end $$;
+create function app.n_dump_assign() returns setof app.patients language plpgsql stable security definer as $$
+declare v_uid uuid;
+begin
+  v_uid := auth.uid();
+  return query select * from app.patients where owner_id = v_uid;
+end $$;
+create function app.n_dump_app_metadata() returns setof app.patients language sql stable security definer as $$ select * from app.patients where tenant_id = ((auth.jwt() -> 'app_metadata') ->> 'tenant_id')::uuid $$;
+create function app.n_dump_member() returns setof app.patients language sql stable security definer as $$ select * from app.patients where auth.uid() in (select user_id from app.team_user) $$;
+create function app.n_is_owner(p_owner uuid, p_user uuid) returns boolean language sql stable as $$ select p_owner = p_user $$;
+create function app.n_dump_via_helper() returns setof app.patients language sql stable security definer as $$ select * from app.patients where app.n_is_owner(owner_id, auth.uid()) $$;
+create function app.n_guarded_read(p_owner uuid) returns setof app.patients language plpgsql stable security definer as $$
+begin
+  if p_owner <> auth.uid() then raise exception 'not yours'; end if;
+  return query select * from app.patients where owner_id = p_owner;
+end $$;
+create function app.p_dump_user_metadata() returns setof app.patients language sql stable security definer as $$ select * from app.patients where tenant_id = ((auth.jwt() -> 'user_metadata') ->> 'tenant_id')::uuid $$;

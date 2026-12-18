@@ -11,16 +11,15 @@ import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { buildHtml } from "../report-template/render.mjs";
-import { buildDataMap, gatherProtectionEvidence, gatherProtectionFacts } from "../tools/pii-classify.mjs";
+import { buildDataMap, gatherProtectionEvidence, gatherProtectionFacts, inventoryOnSession } from "../tools/pii-classify.mjs";
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { runAudit, type ModuleRunner, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { validateFindings, type Finding, type ReportMeta } from "./findings.js";
 import { toSarif } from "./sarif.js";
-import { piiProtectionFindings, piiProtectionScope, type ClassifiedColumn } from "./pii-protection-review.js";
-import { protectionScopeClass } from "./pii-protection-review-catalog.js";
-import { callerDependence, loadProtectionEvidence, maskSqlLiterals, readOnlyTransaction, readProtectionStatement, type EvidenceTransaction, type ProtectionCheck } from "./pii-protection-review-evidence.js";
+import type { ClassifiedColumn } from "./pii-protection-review.js";
+import { callerDependence, maskSqlLiterals, readOnlyTransaction, readProtectionStatement, type EvidenceTransaction } from "./pii-protection-review-evidence.js";
 
 const FIXTURE = new URL("./scan/__fixtures__/m10-protection/evidence.sql", import.meta.url);
 const SAMPLE_STATEMENT = new URL("../targets/sample-app/supabase/protection-statement.sample.json", import.meta.url).pathname;
@@ -67,26 +66,37 @@ const flaggedNames = (findings: readonly Finding[], prefix: string) => findings.
 const classifiedIn = async (db: PGlite): Promise<ClassifiedColumn[]> => classifiedOf(buildDataMap((await gatherProtectionFacts(asDriver(db), { schemas: SCHEMAS, schemaSource: "fixture allowlist", allowlistSource: "operator", exposedSchemas: EXPOSED })).columns));
 const baseOnly = (columns: readonly ClassifiedColumn[]) => columns.filter((c) => c.table === "patients");
 
-// The production seam: the classifier's findings, the protection checks and M10-PROT-00 as pii-classify writes them, the M10
-// runner reading them back, the assembled document, the rendered report and the SARIF export.
-async function delivered(db: PGlite, classified: ClassifiedColumn[], statementPath?: string) {
-  const facts = await gatherProtectionFacts(asDriver(db), { schemas: SCHEMAS, schemaSource: "fixture allowlist", allowlistSource: "operator", exposedSchemas: EXPOSED });
-  const result = await loadProtectionEvidence(transactionOf(db), { schemas: SCHEMAS, exposedSchemas: EXPOSED, classified, ...(statementPath ? { statementPath } : {}) });
-  const access = piiProtectionFindings(classified, facts.facts);
-  const scope = piiProtectionScope({ assessed: true, detail: facts.detail, columnsChecked: classified.length, unprotected: access.length, coverage: protectionScopeClass(facts.verdict), checks: result.checks });
-  const written = [scope, ...access, ...result.findings];
-  const verdict = { ...facts.verdict, checks: result.checks.map(({ id, state, examined, flagged }: ProtectionCheck) => ({ id, state, examined, flagged })) };
+// The production seam (acceptance criterion 4): pii-classify's own live tail (inventoryOnSession, what the CLI runs after
+// sign-in) reads this process's arguments as the CLI does and writes --out, --scope-out and --data-map-out; the M10 runner
+// reads those files back, then the assembled document, the rendered report and the SARIF export.
+async function delivered(db: PGlite, statementPath?: string) {
+  const dir = mkdtempSync(join(tmpdir(), "harvey-3099-cli-"));
+  temporary.push(dir);
+  const files = { out: join(dir, "M10.json"), scope: join(dir, "M10-scope.json"), map: join(dir, "M10-datamap.json") };
+  const argv = process.argv;
+  const statementEnv = process.env.PII_PROTECTION_STATEMENT;
+  delete process.env.PII_PROTECTION_STATEMENT;
+  process.argv = [argv[0]!, "pii-classify.mjs", "--schemas", SCHEMAS.join(","), "--exposed-schemas", EXPOSED.join(","), ...(statementPath ? ["--protection-statement", statementPath] : []), "--out", files.out, "--scope-out", files.scope, "--data-map-out", files.map];
+  try {
+    expect(await inventoryOnSession(asDriver(db))).toEqual({ complete: true });
+  } finally {
+    process.argv = argv;
+    if (statementEnv !== undefined) process.env.PII_PROTECTION_STATEMENT = statementEnv;
+  }
+  const written = JSON.parse(readFileSync(files.out, "utf8")) as Finding[];
+  const verdict = JSON.parse(readFileSync(files.scope, "utf8")) as unknown;
   const m10 = AUDIT_RUNNERS.find((r) => r.module === "M10")!;
   const runners: ModuleRunner[] = AUDIT_MODULES.map((module) => module === "M10" ? m10 : { module, producers: [], typed: true as const, run: () => ({ kind: "not-assessed" as const, reason: "outside this focused fixture", provenance: "MEASURED" as const, falsifier: "run this module" }) });
   const context: RunContext = {
     targetDir: "/fixture", env: { connected: true, dynamic: false, llm: false }, captureDir: "/capture", exists: () => false,
-    exec: async () => ({ ok: true, output: `Scanned ${facts.columns.length} columns. PII-bearing columns: ${classified.length} across 1 tables.` }),
+    exec: async () => ({ ok: true, output: "Scanned 40 columns. PII-bearing columns: 2 across 1 tables." }),
     readFindings: (path) => (path.endsWith("M10.json") ? written : []),
-    readArtifact: (path) => (path.endsWith("M10-scope.json") ? JSON.parse(JSON.stringify(verdict)) : undefined),
+    readArtifact: (path) => (path.endsWith("M10-scope.json") ? verdict : undefined),
   };
   const run = await runAudit(runners, context);
   const document = assembleEngagementDocument(run.recorded, context.env, run.findings, META);
-  return { scope, result, document, html: buildHtml(document), sarif: JSON.stringify(toSarif(document.findings, { coverageAbsent: "Focused synthetic M10 validation." })) };
+  const scope = written.find((f) => f.id === "M10-PROT-00")!;
+  return { scope, written, verdict, document, html: buildHtml(document), sarif: JSON.stringify(toSarif(document.findings, { coverageAbsent: "Focused synthetic M10 validation." })) };
 }
 
 describe("M10 protection checks on a real engine (GitLab #3099)", () => {
@@ -114,7 +124,7 @@ describe("M10 protection checks on a real engine (GitLab #3099)", () => {
   it("flags every planted positive and clears every planted negative, with an examined count per check", async () => {
     const result = await evidence({ statementPath: statementFile(STATEMENT) });
     expect(flaggedNames(result.findings, "M10-PROT-VIEW-")).toEqual(["app.p_outer_three", "app.p_outer_two", "app.p_patient_directory", "app.p_patient_snapshot"]);
-    expect(flaggedNames(result.findings, "M10-PROT-RPC-")).toEqual(["app.p_dump_commented()", "app.p_dump_current_user()", "app.p_dump_signed_in()", "app.p_lookup_patient(p_email text)", "app.p_run_report(q text)"]);
+    expect(flaggedNames(result.findings, "M10-PROT-RPC-")).toEqual(["app.p_dump_commented()", "app.p_dump_current_user()", "app.p_dump_signed_in()", "app.p_dump_user_metadata()", "app.p_lookup_patient(p_email text)", "app.p_run_report(q text)"]);
     expect(flaggedNames(result.findings, "M10-PROT-POLICY-")).toEqual([
       "app.patients (policy p_patients_claims_role)", "app.patients (policy p_patients_db_role)", "app.patients (policy p_patients_header)",
       "app.patients (policy p_patients_role)", "app.patients (policy p_patients_setting)", "app.patients (policy p_patients_setting_and_role)",
@@ -122,11 +132,11 @@ describe("M10 protection checks on a real engine (GitLab #3099)", () => {
     expect(flaggedNames(result.findings, "M10-PROT-STORAGE-")).toEqual(["storage.buckets `p-avatars`", "storage.objects (policy p_exports_read_anon)"]);
     expect(result.findings.filter((f) => /M10-PROT-(BACKUP|KEYS)-/.test(f.id))).toEqual([]);
     expect(result.checks.map((c) => [c.id, c.state, c.examined, c.flagged])).toEqual([
-      ["views", "examined", 10, 4], ["functions", "examined", 11, 5], ["policies", "examined", 10, 6], ["storage", "examined", 6, 2],
+      ["views", "examined", 10, 4], ["functions", "examined", 20, 6], ["policies", "examined", 14, 6], ["storage", "examined", 6, 2],
       ["backups", "examined", 1, 0], ["keyManagement", "examined", 1, 0],
     ]);
     for (const finding of result.findings) expect(finding).toMatchObject({ precisionTier: "review", category: "Data protection", taxonomy: "M10 — PII/PHI/PCI protection" });
-    const counts = { VIEW: 4, RPC: 5, POLICY: 6, STORAGE: 2 };
+    const counts = { VIEW: 4, RPC: 6, POLICY: 6, STORAGE: 2 };
     expect(result.findings.map((f) => f.id)).toEqual(Object.entries(counts).flatMap(([check, n]) => Array.from({ length: n }, (_, i) => `M10-PROT-${check}-${String(i + 1).padStart(2, "0")}`)));
     expect(result.findings.find((f) => f.location === "app.p_patient_directory")).toMatchObject({ severity: "High" });
     expect(result.findings.find((f) => f.location === "app.p_patient_directory")!.evidence).toContain("app.patients.ssn (SENSITIVE_PII/US_SSN)");
@@ -160,10 +170,23 @@ describe("M10 protection checks on a real engine (GitLab #3099)", () => {
     ["current_user = 'authenticated'", ["role"]],
     ["((current_setting('request.jwt.claims'::text, true))::json ->> 'role'::text) = 'authenticated'::text", ["role"]],
     ["tenant_id::text = current_setting('app.tenant', true) and current_user <> 'anon'", ["role", "session-setting"]],
+    // 164-R2-1: caller checks written other ways (each a caller check), and what still is not one.
+    ["auth.uid() in (select user_id from team_user)", ["identity"]],
+    ["(( SELECT auth.uid() AS uid) IN ( SELECT team_user.user_id FROM app.team_user))", ["identity"]],
+    ["(NOT (owner_id IS DISTINCT FROM auth.uid()))", ["identity"]],
+    ["owner_id is not distinct from auth.uid()", ["identity"]],
+    ["(tenant_id = (((auth.jwt() -> 'app_metadata'::text) ->> 'tenant_id'::text))::uuid)", ["identity"]],
+    ["(tenant_id = (((auth.jwt() -> 'user_metadata'::text) ->> 'tenant_id'::text))::uuid)", []],
+    ["declare v_uid uuid;\nbegin\n  select auth.uid() into v_uid;\n  return query select * from t where owner_id = v_uid;\nend", ["identity"]],
+    ["declare v_uid uuid default auth.uid();\nbegin\n  return query select * from t where owner_id = v_uid;\nend", ["identity"]],
+    ["v_uid := auth.uid();\nreturn query select * from t where owner_id = v_uid;", ["identity"]],
+    ["if p_owner <> auth.uid() then raise exception 'not yours'; end if;", ["identity"]],
+    ["owner_id <> auth.uid()", ["identity-unbound"]],
+    ["select auth.uid() into v_uid; return query select * from t;", ["identity-unbound"]],
   ])("reads %s as %j", (predicate, kinds) => {
     // The planted policies and functions in the fixture carry these shapes through the real engine (the first test); this is
     // the same reading on the deparsed and the hand-written forms, comments and string literals included.
-    expect(callerDependence([predicate])).toEqual(kinds);
+    expect(callerDependence([predicate]).deps).toEqual(kinds);
   });
 
   // 164-R1-5: an owner-rights view over a security_invoker view of the classified table is followed down to the table.
@@ -251,7 +274,7 @@ describe("M10 protection checks on a real engine (GitLab #3099)", () => {
     ["a statement whose attested control names no evidence", { ...STATEMENT, backups: { ...SECTION, evidence: [] } }, ["not-run", "not-run"], "at least one reference"],
     ["a statement that scopes backups out", { ...STATEMENT, backups: { status: "not-requested", statement: "Backups are the hosting provider's; not part of this engagement.", evidence: [] } }, ["not-requested", "examined"], "not requested for this engagement"],
     ["a statement dated on a day that does not exist", { ...STATEMENT, attestedOn: "2026-02-31" }, ["not-run", "not-run"], "a real date"],
-    ["a statement dated in the future", { ...STATEMENT, attestedOn: "2099-01-01" }, ["not-run", "not-run"], "not after the day of the run"],
+    ["a statement dated in the future", { ...STATEMENT, attestedOn: "2099-01-01" }, ["not-run", "not-run"], "no later than one calendar day after the UTC date of the run"],
     ["a statement larger than 64 KiB", { ...STATEMENT, scope: "x".repeat(70 * 1024) }, ["not-run", "not-run"], "larger than 65536 bytes"],
   ])("reads the operator statement: %s", async (_name, content, states, text) => {
     const result = await evidence({ ...(content === undefined ? {} : { statementPath: statementFile(content) }) });
@@ -281,7 +304,7 @@ describe("M10 protection checks on a real engine (GitLab #3099)", () => {
   });
 
   it("delivers every check's result to the M10 row, the document and the report when every check has one", async () => {
-    const { scope, document, html } = await delivered(db, classified, statementFile(STATEMENT));
+    const { scope, verdict, document, html } = await delivered(db, statementFile(STATEMENT));
     // The operator's allowlist leaves the storage schema's tables out on purpose: scope left out, not a step that failed.
     expect(scope.coverageClass).toBe("optional-scope");
     const row = document.coverage!.find((r) => r.module === "M10")!;
@@ -290,12 +313,14 @@ describe("M10 protection checks on a real engine (GitLab #3099)", () => {
     expect(row.notes!.join(" ")).not.toContain("protection remains partial");
     expect(validateFindings(document).ok).toBe(true);
     for (const text of ["M10-PROT-VIEW-01", "app.p_patient_directory", "M10-PROT-RPC-02", "p_patients_header", "p-avatars", "Made-up Operator, Platform lead", "views examined 10 (4 flagged)"]) expect(html).toContain(text);
+    // The CLI wrote the checks into the scope verdict the runner reads (tools/pii-classify.mjs protectionReview).
+    expect((verdict as { checks?: { state: string }[] }).checks?.map((c) => c.state)).toEqual(["examined", "examined", "examined", "examined", "examined", "examined"]);
   });
 
   // Supervisor decision (operator unavailable): with no statement file the two checks are scope this run left out, so M10
   // keeps the status the rest of the run gives it, and the two items are listed as not assessed in this run.
   it("keeps M10 at the status the rest of the run gives it when no statement was supplied, listing the two items", async () => {
-    const { scope, document, html } = await delivered(db, classified);
+    const { scope, document, html } = await delivered(db);
     expect(scope.coverageClass).toBe("optional-scope");
     const row = document.coverage!.find((r) => r.module === "M10")!;
     expect(row.status).toBe("ran");
@@ -306,7 +331,7 @@ describe("M10 protection checks on a real engine (GitLab #3099)", () => {
   });
 
   it("reads M10 partial when a statement was supplied and refused", async () => {
-    const { scope, document } = await delivered(db, classified, statementFile("not json"));
+    const { scope, document } = await delivered(db, statementFile("not json"));
     expect(scope.coverageClass).toBe("core-not-run");
     expect(scope.title).toContain("not run: backups, keyManagement");
     const row = document.coverage!.find((r) => r.module === "M10")!;
@@ -330,13 +355,13 @@ describe("M10 protection checks on a real engine (GitLab #3099)", () => {
         create function app.p_leaky_function() returns setof app.patients language sql stable security definer as $f$ select * from app.patients where email <> '${planted.body}' $f$;
         create view app.p_leaky_view as select id, email from app.patients where email <> '${planted.view}';
         grant select on app.p_leaky_view to anon;`);
-      const { result, document, html, sarif } = await delivered(leaky, await classifiedIn(leaky), statementFile(STATEMENT));
+      const { written, document, html, sarif } = await delivered(leaky, statementFile(STATEMENT));
       // The planted rows are flagged, so their quotes were built.
-      expect(flaggedNames(result.findings, "M10-PROT-POLICY-")).toContain("app.patients (policy p_leaky_header)");
-      expect(flaggedNames(result.findings, "M10-PROT-STORAGE-")).toContain("storage.objects (policy p_leaky_storage)");
-      expect(flaggedNames(result.findings, "M10-PROT-RPC-")).toContain("app.p_leaky_function()");
-      expect(flaggedNames(result.findings, "M10-PROT-VIEW-")).toContain("app.p_leaky_view");
-      expect(result.findings.find((f) => f.location === "app.patients (policy p_leaky_header)")!.evidence).toContain("current_setting('request.headers'");
+      expect(flaggedNames(written, "M10-PROT-POLICY-")).toContain("app.patients (policy p_leaky_header)");
+      expect(flaggedNames(written, "M10-PROT-STORAGE-")).toContain("storage.objects (policy p_leaky_storage)");
+      expect(flaggedNames(written, "M10-PROT-RPC-")).toContain("app.p_leaky_function()");
+      expect(flaggedNames(written, "M10-PROT-VIEW-")).toContain("app.p_leaky_view");
+      expect(written.find((f) => f.location === "app.patients (policy p_leaky_header)")!.evidence).toContain("current_setting('request.headers'");
       const outputs = { document: JSON.stringify(document), html, sarif };
       for (const [name, value] of Object.entries(planted)) {
         for (let at = 0; at + 8 <= value.length; at += 1) {
@@ -346,8 +371,111 @@ describe("M10 protection checks on a real engine (GitLab #3099)", () => {
     } finally { await leaky.close(); }
   });
 
+  // 164-R2-1: a SQL-standard body has no source text in the catalog read: counted as not read, never cleared, never reported.
+  it("counts a BEGIN ATOMIC definer function as not read, and the functions check as not complete", async () => {
+    const atomic = new PGlite();
+    try {
+      await atomic.exec(`${FIXTURE_SQL}\ncreate function app.p_atomic_reader() returns setof app.patients language sql stable security definer begin atomic select * from app.patients; end;`);
+      const result = await gatherProtectionEvidence(asDriver(atomic), { schemas: SCHEMAS, exposedSchemas: EXPOSED, classified, statementPath: statementFile(STATEMENT) });
+      const functions = result.checks.find((c) => c.id === "functions")!;
+      expect(functions).toMatchObject({ state: "partial", examined: 21, flagged: 6 });
+      expect(functions.text).toContain("1 object(s) were not fully read");
+      expect(functions.text).toContain("BEGIN ATOMIC");
+      expect(result.findings.some((f) => f.location.includes("p_atomic_reader"))).toBe(false);
+    } finally { await atomic.close(); }
+  });
+
+  // 164-S2-1: a text longer than the limit is not read by any rule: the policy is counted as not fully read.
+  it("counts a policy whose text is longer than the limit as not fully read, not as clean", async () => {
+    const long = new PGlite();
+    try {
+      await long.exec(`${FIXTURE_SQL}\ncreate policy p_long_text on app.patients for select to anon using (email <> '${"x".repeat(20_500)}');`);
+      const result = await gatherProtectionEvidence(asDriver(long), { schemas: SCHEMAS, exposedSchemas: EXPOSED, classified, statementPath: statementFile(STATEMENT) });
+      const policies = result.checks.find((c) => c.id === "policies")!;
+      expect(policies).toMatchObject({ state: "partial", examined: 15, flagged: 6 });
+      expect(policies.text).toContain("1 not fully read");
+      expect(policies.text).toContain("over 20000 characters");
+    } finally { await long.close(); }
+  });
+
+  // 164-R2-2: a statement dated today anywhere carries at most the UTC date plus one day. Fixed clocks: 22:00 UTC is already the
+  // next day at UTC+14, and 11:30 UTC is still the day before at UTC-12.
+  it.each([
+    ["UTC+14, signed today", "2026-12-17T22:00:00Z", "2026-12-18", "examined"],
+    ["UTC+14, dated the day after its today", "2026-12-17T22:00:00Z", "2026-12-19", "not-run"],
+    ["UTC-12, signed today", "2026-12-18T11:30:00Z", "2026-12-17", "examined"],
+    ["UTC-12, two days ahead of the UTC date", "2026-12-18T11:30:00Z", "2026-12-20", "not-run"],
+  ])("reads a statement %s (clock %s, dated %s) as %s", async (_name, clock, date, state) => {
+    const result = await gatherProtectionEvidence(asDriver(db), { schemas: SCHEMAS, exposedSchemas: EXPOSED, classified, statementPath: statementFile({ ...STATEMENT, attestedOn: date }), today: new Date(clock) });
+    const statement = result.checks.filter((c) => c.source === "operator-statement");
+    expect(statement.map((c) => c.state)).toEqual([state, state]);
+    if (state === "not-run") expect(statement[0]!.text).toContain("no later than one calendar day after the UTC date of the run");
+  });
+
   it("masks each literal form, keeps identifiers and the fixed setting names, and drops comments", () => {
     const masked = maskSqlLiterals(`a = 'k1' and b = E'k\\'2' and c = $$k3$$ and d = $t$k4$t$ and e = B'0101' and f = X'1F' and g = U&'k5' and h = 12.5e3 and i = .5 and j = 0x1F and "Col 7" = $1 -- k6\n/* k7 /* k8 */ */ and current_setting('request.headers', true) ->> 'sub' and 'request.jwt.claim.sub' and 'secret'`);
     expect(masked).toBe(`a = […] and b = […] and c = […] and d = […] and e = […] and f = […] and g = […] and h = […] and i = […] and j = […] and "Col 7" = $1  \n  and current_setting('request.headers', true) ->> 'sub' and 'request.jwt.claim.sub' and […]`);
+  });
+});
+
+// GitLab #3099 round 2 (164-S2-1): a caller-check pattern backtracked in cubic time on a claim-setting call followed by a run
+// of closing parentheses (2,000 of them took 10 s). The rules now read a token list in one pass. The work is counted as
+// src/ai-authorship-patterns.test.ts (PR 166) counts it: a stand-in for RegExp.prototype.exec charges each call the characters
+// it scanned (the masker and tokenizer test one character at a time, so their work is counted too); the count does not see
+// steps inside one expression's backtracking, so a CPU budget with a wide margin backstops it at the text limit.
+describe("the caller rules' work is linear in a crafted client text (164-S2-1)", () => {
+  const scannedBy = (run: () => void): number => {
+    const exec = RegExp.prototype.exec;
+    let scanned = 0;
+    RegExp.prototype.exec = function (this: RegExp, text: string) {
+      const from = this.global || this.sticky ? this.lastIndex : 0;
+      const match = exec.call(this, text);
+      scanned += 1 + (match ? match.index + match[0].length - from : text.length - from);
+      return match;
+    };
+    try { run(); } finally { RegExp.prototype.exec = exec; }
+    return scanned;
+  };
+  const fill = (head: string, unit: string, size: number): string => head + unit.repeat(Math.ceil(size / unit.length)).slice(0, size - head.length);
+  const CRAFTED: Array<[string, (size: number) => string]> = [
+    ["a claims-setting call then closing parentheses and no comparison", (n) => fill("current_setting('request.jwt.claims', true)", ")", n)],
+    ["a token claim read then closing parentheses", (n) => fill("auth.jwt()", ")", n)],
+    ["a user id then casts", (n) => fill("auth.uid()", "::text", n)],
+    ["opening parentheses then a user id", (n) => "(".repeat(n - 10) + "auth.uid()"],
+    ["a user id over and over", (n) => fill("", "auth.uid(),", n)],
+    ["a variable assigned then used over and over", (n) => fill("v := auth.uid();", " v", n)],
+    ["setting calls never closed", (n) => fill("", "current_setting(", n)],
+    ["a claim path of masked keys", (n) => fill("auth.jwt()", " -> 'k'", n)],
+    ["a literal never closed", (n) => fill("'", "a", n)],
+    ["a dollar quote never closed", (n) => fill("$$", "a", n)],
+    ["role words", (n) => fill("", "current_user ", n)],
+    ["a word then a run of whitespace", (n) => fill("auth", " ", n)],
+  ];
+  it.each(CRAFTED)("counts linear work for %s, and holds it to a CPU budget at the text limit", (_label, make) => {
+    const sizes = [2_500, 5_000, 10_000, 20_000];
+    const perCharacter = sizes.map((size) => scannedBy(() => callerDependence([make(size)]).deps) / size);
+    const growth = Math.max(...perCharacter.slice(1).map((value, index) => value / perCharacter[index]!));
+    expect(growth, `${perCharacter.map((v) => v.toFixed(2)).join(", ")} characters scanned per input character at ${sizes.join(", ")}`).toBeLessThan(1.5);
+    const before = process.cpuUsage();
+    callerDependence([make(20_000)]);
+    const used = process.cpuUsage(before);
+    expect((used.user + used.system) / 1000, "milliseconds of CPU at the 20,000-character limit").toBeLessThan(300);
+  });
+  it("counts a rescan from each start as growing (the instrument's own failing direction)", () => {
+    const rescanning = (text: string): void => { for (let at = text.indexOf("a"); at >= 0; at = text.indexOf("a", at + 1)) /z/.test(text.slice(at)); };
+    const perCharacter = [2_000, 8_000].map((size) => scannedBy(() => rescanning("a ".repeat(size / 2))) / size);
+    expect(perCharacter[1]! / perCharacter[0]!).toBeGreaterThan(3);
+  });
+  it("reads the reviewer's planted definer body through the whole check within a CPU budget", async () => {
+    const planted = new PGlite();
+    try {
+      await planted.exec(`${FIXTURE_SQL}\ncreate function app.p_parens() returns bigint language sql stable security definer as $f$ select pg_catalog.count(*) from (select p.id as "current_setting('request.jwt.claims', true)${")".repeat(3_000)}" from app.patients p where ${"(".repeat(3_000)}true${")".repeat(3_000)}) s $f$;`);
+      const classifiedHere = classifiedOf(buildDataMap((await gatherProtectionFacts(asDriver(planted), { schemas: SCHEMAS, schemaSource: "fixture allowlist", allowlistSource: "operator", exposedSchemas: EXPOSED })).columns));
+      const before = process.cpuUsage();
+      const result = await gatherProtectionEvidence(asDriver(planted), { schemas: SCHEMAS, exposedSchemas: EXPOSED, classified: classifiedHere });
+      const used = process.cpuUsage(before);
+      expect(result.findings.some((f) => f.location === "app.p_parens()")).toBe(true);
+      expect((used.user + used.system) / 1000, "milliseconds of CPU for the whole check").toBeLessThan(5_000);
+    } finally { await planted.close(); }
   });
 });

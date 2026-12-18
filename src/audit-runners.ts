@@ -2464,13 +2464,13 @@ const m10Schema = async (ctx: RunContext, appPath: string, instanceName?: string
 // verdict records the protection checks states each one's result instead; a run that records none keeps this sentence.
 const M10_LIVE_METHOD_LIMITS =
   "Live classification and supported direct column authorization were assessed; protection remains partial (caller-dependent policies, views/RPCs, encryption behavior, storage/backups and key management require evidence). See M10-PROT-00.";
-const CHECK_RESULT: Record<string, string> = { examined: "examined", "not-applicable": "not applicable (measured absence)", "not-requested": "not requested (operator statement)", "not-supplied": "not assessed in this run (no protection statement supplied)", "not-run": "not run" };
+const CHECK_RESULT: Record<string, string> = { examined: "examined", partial: "partly read (some objects not fully read)", "not-applicable": "not applicable (measured absence)", "not-requested": "not requested (operator statement)", "not-supplied": "not assessed in this run (no protection statement supplied)", "not-run": "not run" };
 const m10LiveMethodNote = (verdict: ReturnType<typeof readProtectionScopeVerdict>): string => {
   const checks = verdict?.checks;
   if (!checks) return M10_LIVE_METHOD_LIMITS;
   const label = (c: { id: keyof typeof PROTECTION_CHECK_LABELS }): string => PROTECTION_CHECK_LABELS[c.id].toLowerCase();
-  const results = checks.map((c) => `${label(c)} ${CHECK_RESULT[c.state]}${c.state === "examined" ? ` (${c.examined} examined, ${c.flagged} flagged)` : ""}`).join("; ");
-  const pending = checks.filter((c) => c.state === "not-run").map(label);
+  const results = checks.map((c) => `${label(c)} ${CHECK_RESULT[c.state]}${c.state === "examined" || c.state === "partial" ? ` (${c.examined} examined, ${c.flagged} flagged)` : ""}`).join("; ");
+  const pending = checks.filter((c) => c.state === "not-run" || c.state === "partial").map(label);
   const leftOut = checks.filter((c) => c.state === "not-supplied" || c.state === "not-requested").map(label);
   const limits = "Column encryption configuration is read from pgsodium labels; encryption behavior on application paths is reviewed only from a source-reference manifest (--encryption-boundaries). See M10-PROT-00.";
   if (pending.length) return `Live classification and supported direct column authorization were assessed; protection remains partial (${pending.join(", ")} require evidence; encryption behavior on application paths needs a source-reference manifest). Protection checks: ${results}. See M10-PROT-00.`;
