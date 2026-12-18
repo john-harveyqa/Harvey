@@ -202,25 +202,124 @@ describe("M1-IMPORTGRAPH-00: a missing repo-local edge is core, bare imports not
   });
 });
 
-// GitLab#3076 carries the proportionate rule for source in a language or file kind a module has no rules for, so these rows declare no class
-// here and keep main's behaviour; a layer absent from the target produces no row at all.
-describe("M1-LANG-00, M1-SFC-00 and the M5 and M6 source-coverage rows stay undeclared (GitLab#3076)", () => {
-  const present = [
-    { path: "svc/a.py", text: "print(1)\n" },
-    { path: "native/a.c", text: "int main(void) { return 0; }\n" },
+// GitLab#3076 (operator ruling 2026-12-18): source in a language or file kind a module has no rules for is proportionate, exactly
+// like Semgrep: at most 5% of the module's source files AND at most 10 files is a method limit that names the files, above either
+// bound it is a core step not run, and a layer the target does not hold produces no row.
+describe("M1-LANG-00, M1-SFC-00 and the M5 and M6 source-coverage rows are proportionate (GitLab#3076)", () => {
+  const order2 = <T,>(cases: T[]): T[][] => [cases, [...cases].reverse()];
+  const typescript = (count: number): Record<string, string> => Object.fromEntries(Array.from({ length: count }, (_, i) => [`src/f${i}.ts`, `export const v${i} = ${i};\n`]));
+  const others = (count: number, ext: string, dir = "svc"): Record<string, string> => Object.fromEntries(Array.from({ length: count }, (_, i) => [`${dir}/x${i}.${ext}`, "x\n"]));
+  const lang = (ts: number, py: number): Finding => only(checkUnanalysedLanguages(scratch({ ...typescript(ts), ...others(py, "py") })), "M1-LANG-00");
+  const sfc = (ts: number, vue: number): Finding => only(checkUnassessedSfcFiles(scratch({ ...typescript(ts), ...others(vue, "vue", "ui") })), "M1-SFC-00");
+  const sources = (ts: number, extra: Record<string, number>) => [
+    ...Array.from({ length: ts }, (_, i) => ({ path: `src/f${i}.ts`, text: `export const v${i} = ${i};\n` })),
+    ...Object.entries(extra).flatMap(([ext, count]) => Array.from({ length: count }, (_, i) => ({ path: `lib/${ext}/x${i}.${ext}`, text: "x\n" }))),
   ];
-  it("lists exactly the rows of the languages present, with no class", () => {
-    expect(detectM5PolyglotQualityAndCoverageFindings(present).filter((f) => f.id.includes("SOURCE-COVERAGE")).map((f) => [f.id, f.coverageClass]).sort()).toEqual([["M5-SOURCE-COVERAGE-C", undefined], ["M5-SOURCE-COVERAGE-PYTHON", undefined]]);
-    expect(detectM6PolyglotCoverageFindings(present).map((f) => [f.id, f.coverageClass]).sort()).toEqual([["M6-SOURCE-COVERAGE-C", undefined], ["M6-SOURCE-COVERAGE-PYTHON", undefined]]);
-    expect(checkUnanalysedLanguages(scratch({ "svc/app.py": "print(1)\n" })).map((f) => [f.id, f.coverageClass])).toEqual([["M1-LANG-00", undefined]]);
-    expect(checkUnassessedSfcFiles(scratch({ "src/A.vue": "<template></template>\n" })).map((f) => [f.id, f.coverageClass])).toEqual([["M1-SFC-00", undefined]]);
+  const coverageRows = (rows: Finding[]) => rows.filter((f) => f.id.includes("SOURCE-COVERAGE"));
+  // `count` files of one language beside `ts` TypeScript files: the cases of each bound, with the class the text must agree with.
+  const bounds = (row: (ts: number, n: number) => Finding): [string, Finding, CoverageClass][] => [
+    ["1 of 41 (2.4%)", row(40, 1), "method-limit"],
+    ["2 of 40 (5%, the share boundary)", row(38, 2), "method-limit"],
+    ["3 of 40 (7.5%)", row(37, 3), "core-not-run"],
+    ["10 of 1010 (1%, the count boundary)", row(1000, 10), "method-limit"],
+    ["11 of 1011 (1.1%, over the count bound alone)", row(1000, 11), "core-not-run"],
+    ["10 of 200 (5% and 10, both boundaries)", row(190, 10), "method-limit"],
+    ["4 of 4 (every file)", row(0, 4), "core-not-run"],
+    ["12 of 12 (every file, over both bounds)", row(0, 12), "core-not-run"],
+  ];
+
+  it.each([["M1-LANG-00", lang, "a Python file"], ["M1-SFC-00", sfc, "a Vue file"]] as const)("%s reads the class from the share and the count of the files it counts, in either order, and its text agrees", (_id, row, what) => {
+    const cases = bounds(row);
+    for (const order of order2(cases)) expect(order.map(([label, finding]) => [label, finding.coverageClass])).toEqual(order.map(([label, , expected]) => [label, expected]));
+    const [one, share, over, count, countOver, both, all, allOver] = cases.map(([, finding]) => finding);
+    expect(one!.evidence).toContain("at or below both, so this is a limit of the method and the module stays assessed");
+    expect(share!.evidence).toContain("(5%) against the share bound of 5% and the count bound of 10: at or below both");
+    expect(over!.evidence).toContain("the share bound is exceeded, so the module reads partial");
+    expect(countOver!.evidence).toContain("the count bound is exceeded, so the module reads partial");
+    expect(all!.evidence).toContain("the share bound is exceeded");
+    expect(allOver!.evidence).toContain("both bounds are exceeded");
+    // The row's own impact says which case it is, and the files are named only where the note is a method limit.
+    for (const finding of [one, share, count, both]) { expect(finding!.impact, what).toContain("stays assessed"); expect(finding!.evidence).toContain("The files:"); }
+    for (const finding of [over, countOver, all, allOver]) { expect(finding!.impact, what).toContain("M1 reads partial"); expect(finding!.evidence).not.toContain("The files:"); }
+    expect(count!.evidence).toMatch(/The files: .*x9\./);
   });
-  it("produces no row for a layer the target does not hold", () => {
-    const onlyTypeScript = [{ path: "src/a.ts", text: "export const a = 1;\n" }];
-    expect(detectM5PolyglotQualityAndCoverageFindings(onlyTypeScript).filter((f) => f.id.includes("SOURCE-COVERAGE")).map((f) => f.id)).toEqual([]);
+
+  it("M1-LANG-00 and M1-SFC-00 keep M1 Assessed within the bounds and make it Partial above them, in the assembled document", () => {
+    for (const row of [lang, sfc]) {
+      const within = document([row(38, 2)]);
+      const above = document([row(37, 3)]);
+      expect([within, above].map((doc) => doc.coverage!.find((r) => r.module === "M1")!.status)).toEqual(["ran", "partial"]);
+      expect(within.coverage!.every((r) => r.notices === undefined)).toBe(true);
+      expect(validateFindings(within).ok && validateFindings(above).ok).toBe(true);
+    }
+  });
+
+  it("M1-LANG-00 counts every language together and every language's files named, so a few of each is judged on the sum", () => {
+    const mixed = (py: number, go: number) => only(checkUnanalysedLanguages(scratch({ ...typescript(100), ...others(py, "py"), ...others(go, "go", "api") })), "M1-LANG-00");
+    expect([mixed(3, 2).coverageClass, mixed(3, 3).coverageClass]).toEqual(["method-limit", "core-not-run"]);
+    expect(mixed(3, 2).evidence).toContain("5 of the 105 source files M1 recognises");
+  });
+
+  it("the M6 rows read one class for every language the module has no classifier for, from the sum of their files", () => {
+    // M6 examines JavaScript/TypeScript only; each language below has its own row.
+    const cases: [string, Record<string, number>, number, CoverageClass][] = [
+      ["5 languages of 2 files = 10 of 1010", { py: 2, go: 2, rs: 2, cs: 2, c: 2 }, 1000, "method-limit"],
+      ["6 languages of 2 files = 12 of 1012: no one language is over a bound, the sum is", { py: 2, go: 2, rs: 2, cs: 2, c: 2, cpp: 2 }, 1000, "core-not-run"],
+      ["one language, 2 of 40", { py: 2 }, 38, "method-limit"],
+      ["one language, 3 of 40", { py: 3 }, 37, "core-not-run"],
+    ];
+    for (const order of order2(cases)) for (const [label, extra, ts, expected] of order) {
+      const rows = detectM6PolyglotCoverageFindings(sources(ts, extra));
+      expect(rows.map((f) => [label, f.id, f.coverageClass])).toEqual(rows.map((f) => [label, f.id, expected]));
+      expect(rows.length).toBe(Object.keys(extra).length);
+    }
+    const method = detectM6PolyglotCoverageFindings(sources(38, { py: 2 }))[0]!;
+    expect(method.evidence).toContain("Across every language M6 has no classifier for, 2 of the 40 product source files it identified (5%) were not examined against the share bound of 5% and the count bound of 10: at or below both");
+    expect(method.evidence).toContain("The python files: lib/py/x0.py, lib/py/x1.py.");
+    expect(method.impact).toContain("stays assessed");
+    const core = detectM6PolyglotCoverageFindings(sources(37, { py: 3 }))[0]!;
+    expect(core.evidence).toContain("the share bound is exceeded");
+    expect(core.evidence).toContain("The python files include lib/py/x0.py");
+    expect(core.impact).toContain("M6 reads partial");
+  });
+
+  it("the M5 rows of languages with no classifier (csharp, c, cpp) read the proportionate class, and its bounded Python rule set declares none (GitLab#3135)", () => {
+    const rows = (ts: number, extra: Record<string, number>) => coverageRows(detectM5PolyglotQualityAndCoverageFindings(sources(ts, extra)));
+    expect(rows(38, { cs: 2 }).map((f) => [f.id, f.coverageClass])).toEqual([["M5-SOURCE-COVERAGE-CSHARP", "method-limit"]]);
+    expect(rows(37, { cs: 3 }).map((f) => [f.id, f.coverageClass])).toEqual([["M5-SOURCE-COVERAGE-CSHARP", "core-not-run"]]);
+    expect(rows(1000, { cs: 10 })[0]!.coverageClass).toBe("method-limit");
+    expect(rows(1000, { cs: 11 })[0]!.coverageClass).toBe("core-not-run");
+    // c and cpp together: 6 of 106 is above the share bound although each language holds 3.
+    expect(rows(100, { c: 3, cpp: 3 }).map((f) => [f.id, f.coverageClass]).sort()).toEqual([["M5-SOURCE-COVERAGE-C", "core-not-run"], ["M5-SOURCE-COVERAGE-CPP", "core-not-run"]]);
+    // Python is examined by a bounded rule set, so none of its files is unexamined and the row is no part of the gap.
+    expect(rows(1000, { py: 40, cs: 1 }).map((f) => [f.id, f.coverageClass]).sort()).toEqual([["M5-SOURCE-COVERAGE-CSHARP", "method-limit"], ["M5-SOURCE-COVERAGE-PYTHON", undefined]]);
+  });
+
+  it("the M5 and M6 rows keep the module Assessed within the bounds and Partial above them, in the assembled document", () => {
+    for (const rows of [(ts: number, n: number) => detectM6PolyglotCoverageFindings(sources(ts, { py: n })), (ts: number, n: number) => coverageRows(detectM5PolyglotQualityAndCoverageFindings(sources(ts, { cs: n })))]) {
+      const module = rows(38, 2)[0]!.id.slice(0, 2);
+      const within = document(rows(38, 2));
+      const above = document(rows(37, 3));
+      expect([within, above].map((doc) => doc.coverage!.find((r) => r.module === module)!.status)).toEqual(["ran", "partial"]);
+    }
+  });
+
+  it("lists exactly the rows of the layers a target holds, and no row for a layer it does not", () => {
+    const present = sources(0, { py: 1, c: 1 });
+    expect(coverageRows(detectM5PolyglotQualityAndCoverageFindings(present)).map((f) => [f.id, f.coverageClass]).sort()).toEqual([["M5-SOURCE-COVERAGE-C", "core-not-run"], ["M5-SOURCE-COVERAGE-PYTHON", undefined]]);
+    expect(detectM6PolyglotCoverageFindings(present).map((f) => [f.id, f.coverageClass]).sort()).toEqual([["M6-SOURCE-COVERAGE-C", "core-not-run"], ["M6-SOURCE-COVERAGE-PYTHON", "core-not-run"]]);
+    expect(checkUnanalysedLanguages(scratch({ "svc/app.py": "print(1)\n" })).map((f) => [f.id, f.coverageClass])).toEqual([["M1-LANG-00", "core-not-run"]]);
+    expect(checkUnassessedSfcFiles(scratch({ "src/A.vue": "<template></template>\n" })).map((f) => [f.id, f.coverageClass])).toEqual([["M1-SFC-00", "core-not-run"]]);
+    // Absent layers: the exact row list is empty for every producer, and one layer's rows do not appear for another's files.
+    const onlyTypeScript = sources(5, {});
+    expect(coverageRows(detectM5PolyglotQualityAndCoverageFindings(onlyTypeScript)).map((f) => f.id)).toEqual([]);
     expect(detectM6PolyglotCoverageFindings(onlyTypeScript).map((f) => f.id)).toEqual([]);
-    expect(checkUnanalysedLanguages(scratch({ "src/a.ts": "export const a = 1;\n" })).map((f) => f.id)).toEqual([]);
-    expect(checkUnassessedSfcFiles(scratch({ "src/a.ts": "export const a = 1;\n" })).map((f) => f.id)).toEqual([]);
+    expect(checkUnanalysedLanguages(scratch(typescript(5))).map((f) => f.id)).toEqual([]);
+    expect(checkUnassessedSfcFiles(scratch(typescript(5))).map((f) => f.id)).toEqual([]);
+    expect(checkUnanalysedLanguages(scratch({ ...typescript(5), "ui/A.vue": "<template></template>\n" })).map((f) => f.id)).toEqual([]);
+    expect(checkUnassessedSfcFiles(scratch({ ...typescript(5), "svc/app.py": "print(1)\n" })).map((f) => f.id)).toEqual([]);
+    expect(detectM6PolyglotCoverageFindings(sources(5, { cs: 1 })).map((f) => f.id)).toEqual(["M6-SOURCE-COVERAGE-CSHARP"]);
+    expect(coverageRows(detectM5PolyglotQualityAndCoverageFindings(sources(5, { go: 1 }))).map((f) => f.id)).toEqual(["M5-SOURCE-COVERAGE-GO"]);
   });
 });
 

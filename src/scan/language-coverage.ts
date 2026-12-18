@@ -14,7 +14,9 @@
 
 import { extname, relative, sep } from "node:path";
 import { readEntriesSafe, WalkedFolders } from "../fs-walk.js";
+import { SOURCE_FILE as ANALYSED_FILE } from "../detectors/load-sources.js";
 import type { Finding } from "../findings.js";
+import { proportionateGap } from "./common.js";
 
 // Server-side languages a second service in a multi-tenant repo is plausibly written in. Extension
 // → display name; anything else (including .js/.ts, which M1 does analyse) is ignored.
@@ -32,15 +34,19 @@ export const UNANALYSED_LANGUAGES: Record<string, string> = {
   ".scala": "Scala",
 };
 
+const NAMED_PATH_LIMIT = 10;
 const EXCLUDED_DIR = /^(node_modules|\.git|\.next|dist|build|coverage|out|vendor|venv|\.venv|__pycache__|target)$/;
 
 interface LanguageHits {
   files: number;
   example: string;
+  // The first paths seen, kept to the count bound (10) so a method note can name every file it counts.
+  paths: string[];
 }
 
-function countUnanalysedLanguages(dir: string): Map<string, LanguageHits> {
+function countUnanalysedLanguages(dir: string): { byLanguage: Map<string, LanguageHits>; analysedCount: number } {
   const byLanguage = new Map<string, LanguageHits>();
+  let analysedCount = 0;
   const walked = new WalkedFolders(dir);
   const walk = (current: string): void => {
     for (const item of readEntriesSafe(current).entries) {
@@ -50,22 +56,34 @@ function countUnanalysedLanguages(dir: string): Map<string, LanguageHits> {
         continue;
       }
       const language = UNANALYSED_LANGUAGES[extname(entry)];
-      if (!language) continue;
+      if (!language) {
+        if (ANALYSED_FILE.test(entry)) analysedCount += 1;
+        continue;
+      }
       const hit = byLanguage.get(language);
-      if (hit) hit.files += 1;
-      else byLanguage.set(language, { files: 1, example: relative(dir, full).split(sep).join("/") });
+      const relPath = relative(dir, full).split(sep).join("/");
+      if (hit) {
+        hit.files += 1;
+        if (hit.paths.length < NAMED_PATH_LIMIT) hit.paths.push(relPath);
+      } else byLanguage.set(language, { files: 1, example: relPath, paths: [relPath] });
     }
   };
   walk(dir);
-  return byLanguage;
+  return { byLanguage, analysedCount };
 }
 
 export function checkUnanalysedLanguages(dir: string): Finding[] {
-  const byLanguage = countUnanalysedLanguages(dir);
+  const { byLanguage, analysedCount } = countUnanalysedLanguages(dir);
   if (byLanguage.size === 0) return [];
 
   const ranked = [...byLanguage.entries()].sort((a, b) => b[1].files - a[1].files);
   const summary = ranked.map(([lang, hit]) => `${lang} (${hit.files} file${hit.files === 1 ? "" : "s"}, e.g. ${hit.example})`).join("; ");
+  // GitLab#3076 (operator ruling 2026-12-18): proportionate, as for Semgrep. The population is the source files this walk
+  // recognises: the JavaScript/TypeScript files M1 reads (the loader's own pattern) plus the files in the languages above.
+  const unanalysed = ranked.reduce((sum, [, hit]) => sum + hit.files, 0);
+  const gap = proportionateGap(unanalysed, analysedCount + unanalysed, "source files M1 recognises (the JavaScript/TypeScript files it reads and the files in the languages above)", (shown) => `${unanalysed} of the ${analysedCount + unanalysed} source files M1 recognises (the JavaScript/TypeScript files it reads and the files in the languages above) are in a language it has no tenant-isolation rules for (${shown}%)`);
+  const method = gap.coverageClass === "method-limit";
+  const named = method ? ` The files: ${ranked.map(([lang, hit]) => `${lang} (${hit.paths.join(", ")})`).join("; ")}.` : "";
   return [
     {
       id: "M1-LANG-00",
@@ -76,9 +94,10 @@ export function checkUnanalysedLanguages(dir: string): Finding[] {
       taxonomy: "Coverage — non-JS/TS source not analysed for tenant isolation",
       location: "(repo-wide)",
       status: "Open",
-      evidence: `Source files in languages M1 cannot analyse were found in the target: ${summary}. Harvey's tenant-isolation rules are JavaScript/TypeScript-only (every custom semgrep rule declares \`languages: [javascript, typescript]\`, and the tenant-scope AST detectors parse TypeScript). The third-party packs Harvey also runs (p/owasp-top-ten, p/secrets, p/security-audit) cover some of these languages for generic issues, but none of them is tenant-isolation aware.`,
+      coverageClass: gap.coverageClass,
+      evidence: `Source files in languages M1 cannot analyse were found in the target: ${summary}. ${gap.sentence}${named} Harvey's tenant-isolation rules are JavaScript/TypeScript-only (every custom semgrep rule declares \`languages: [javascript, typescript]\`, and the tenant-scope AST detectors parse TypeScript). The third-party packs Harvey also runs (p/owasp-top-ten, p/secrets, p/security-audit) cover some of these languages for generic issues, but none of them is tenant-isolation aware.`,
       impact:
-        "A service in one of these languages that queries the same tables bypasses RLS with exactly the same effect as a broken policy — and it was NOT assessed for tenant scoping. Recorded so the absence of M1 findings for this code reads as 'not assessed', not 'assessed and clean'.",
+        "A service in one of these languages that queries the same tables bypasses RLS with exactly the same effect as a broken policy — and it was NOT assessed for tenant scoping. Recorded so the absence of M1 findings for this code reads as 'not assessed', not 'assessed and clean'." + (method ? " The share is within the bounds, so M1 stays assessed and this row names where to look." : " The share is above a bound, so M1 reads partial."),
       fix: "Review data access in these files by hand: every query must filter on the tenant/owner column, and any service-role/superuser database credential used from them must not be reachable by user input.",
       value: 1,
       ease: 4,

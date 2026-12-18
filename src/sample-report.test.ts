@@ -8,7 +8,7 @@ import { sampleCounts, sampleModules, sampleSource } from "../site/app/sample-re
 import { LABELLED_NOTE_PREFIXES, sampleNoteText } from "./sample-note-labels.mjs";
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { findingFamilyKind, validateFindings, type Finding, type FindingsDocument } from "./findings.js";
-import { bundleScanSkippedFinding } from "./scan/secrets.js";
+import { resolveBundleScan } from "./scan/secrets.js";
 import { divergedScopeFinding } from "./diverged-clones.js";
 import { appPlaces, cleanLocation } from "./sample-app-kinds.js";
 import { admitStoredReport, buildHtml, coverageSection } from "../report-template/render.mjs";
@@ -22,6 +22,9 @@ import {
   ADJUSTED_MARK, UNREACHED_NOTE, capturePublicProblems, CREDENTIAL_SHAPES, unreachedRule, adjustedRows, captureSample, classifyRun, coverageReasonSentence, filesUnder, isNotice, lineReferences, marksItselfScope, migrationsCreating, reachClaimProblems, pdfProblems, pdfReceipt, readPdfText, representative, ruledSeverity, sampleEvidence, sampleKeyEvidence, sampleOutputs, sampleProblems, setAsideLines, withheldLine, sampleConservation, SAMPLE_LEDGER_ROW, SAMPLE_NOTICES_ROW, machinePaths, MACHINE_ROOTS, pathRulesOf, pathRuleProblems, unlistedCandidates, generation, writeCapture,
   SAMPLE_FILES, SELECTION_RULE, TITLE_LIMIT, publicTitle, withoutTrackerReferences, type SampleCapture, type SampleManifest, type SamplePdfReceipt,
 } from "./sample-report.js";
+
+// A supplied build output that is not there: the built-bundle secret scan's core-not-run row, from the producer (GitLab#3119).
+const bundleNotRun = (): Finding => resolveBundleScan(tmpdir(), join(tmpdir(), "harvey-no-such-build-output")).disclosure!;
 
 // The public sample report (GitLab #410, #2984). The committed page model, report document and PDF must be
 // what the manifest and the captured run generate, and the captured rows must still describe the
@@ -735,8 +738,8 @@ describe("a kind's example is chosen among the instances the app backs (GitLab #
 
   // GitLab #3037: the capture records the class each producer declared for a notice, so the full-tier re-capture needs no second change.
   it("records the class a notice's producer declared, and nothing for a notice that declared none", () => {
-    const declared = bundleScanSkippedFinding();
-    const undeclared: Finding = { ...bundleScanSkippedFinding(), id: "SEC-UNDECLARED-00" };
+    const declared = bundleNotRun();
+    const undeclared: Finding = { ...bundleNotRun(), id: "SEC-UNDECLARED-00" };
     delete undeclared.coverageClass;
     const captured = captureSample(manifestWith([]), run([...base, declared, undeclared]), source);
     expect(captured.notices.find((n) => n.id === "SEC-BUNDLE-00")!.coverageClass).toBe("core-not-run");

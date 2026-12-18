@@ -1,3 +1,5 @@
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
@@ -10,7 +12,10 @@ import { applyCoverageClasses, NOTICE_FALLBACK_ID, unmatchedCoverageNotices } fr
 import { validateFindings, type CoverageClass, type CoverageRow, type Finding, type ReportMeta } from "./findings.js";
 import { readRecursiveSafe } from "./fs-walk.js";
 import { renderFidelityBreaches } from "./render-fidelity.js";
-import { bundleScanSkippedFinding } from "./scan/secrets.js";
+import { resolveBundleScan } from "./scan/secrets.js";
+
+// A supplied build output that is not there: the built-bundle secret scan's core-not-run row, from the producer (GitLab#3119).
+const bundleNotRun = (): Finding => resolveBundleScan(tmpdir(), join(tmpdir(), "harvey-no-such-build-output")).disclosure!;
 
 // GitLab #3068: a declared notice whose instance matches no row of its module is applied to every row of the module and the
 // document says so; it never stops the engagement document.
@@ -25,7 +30,7 @@ const recordedWith = (module: string, instances: readonly (string | undefined)[]
   ...AUDIT_MODULES.filter((m) => m !== module).map((m) => ({ module: m, status: "ran" as const, detail: `ran ${m}` })),
   ...instances.map((instance) => ({ module: module as ModuleCoverage["module"], status: "ran" as const, detail: `ran ${module}`, ...(instance === undefined ? {} : { instance }) })),
 ];
-const notice = (id: string, coverageClass: CoverageClass = "core-not-run", module = "M7"): Finding => ({ ...bundleScanSkippedFinding(), id, taxonomy: `${module} — hook-dependency lint parse failure`, title: `${id} did not run on every file`, coverageClass });
+const notice = (id: string, coverageClass: CoverageClass = "core-not-run", module = "M7"): Finding => ({ ...bundleNotRun(), id, taxonomy: `${module} — hook-dependency lint parse failure`, title: `${id} did not run on every file`, coverageClass });
 const PROJECTS = ["proj-main", "proj-rag"];
 
 describe("a per-app notice on a module whose rows are per project (GitLab #3068)", () => {
@@ -198,7 +203,7 @@ describe("every producer that declares a coverage class assembles in the three r
     for (const producer of producers) {
       for (const [label, instances, tag] of shapes) {
         for (const cls of ["core-not-run", "optional-scope", "not-applicable"] as const) {
-          const finding: Finding = { ...bundleScanSkippedFinding(), id: `${producer.id}@${tag}`, taxonomy: producer.taxonomy || `${producer.module} — discovered`, coverageClass: cls };
+          const finding: Finding = { ...bundleNotRun(), id: `${producer.id}@${tag}`, taxonomy: producer.taxonomy || `${producer.module} — discovered`, coverageClass: cls };
           // Twice, with different text: the assembler renames a repeated id, and the instance is still the producer's.
           const doc = assembleEngagementDocument(recordedWith(producer.module, instances), env, [finding, { ...finding, title: `${finding.title} (second pass)` }], meta);
           const tagMatched = instances.length === 1 || instances.includes(tag);

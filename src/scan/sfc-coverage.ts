@@ -23,6 +23,7 @@ import { extname, relative, sep } from "node:path";
 import { readEntriesSafe, WalkedFolders } from "../fs-walk.js";
 import { SOURCE_FILE as ANALYSED_FILE } from "../detectors/load-sources.js";
 import type { Finding } from "../findings.js";
+import { proportionateGap } from "./common.js";
 
 // Extension → display name. Anything else (including the JS/TS-family extensions load-sources.ts
 // DOES load) is ignored here.
@@ -36,11 +37,14 @@ export const SFC_LANGUAGES: Record<string, string> = {
 // both omitted `.js`, so a barely-read plain-JavaScript repo reported a high analysed-proportion
 // (the `.js` files were neither analysed nor in the denominator). Import the loader's own regex so
 // the ratio can never again be measured against a stale copy of what it reads.
+const NAMED_PATH_LIMIT = 10;
 const EXCLUDED_DIR = /^(node_modules|\.git|\.next|dist|build|coverage|out|vendor)$/;
 
 interface SfcHits {
   files: number;
   example: string;
+  // The first paths seen, kept to the count bound (10) so a method note can name every file it counts.
+  paths: string[];
 }
 
 function scan(dir: string): { sfc: Map<string, SfcHits>; analysedCount: number } {
@@ -58,8 +62,10 @@ function scan(dir: string): { sfc: Map<string, SfcHits>; analysedCount: number }
       if (language) {
         const hit = sfc.get(language);
         const relPath = relative(dir, full).split(sep).join("/");
-        if (hit) hit.files += 1;
-        else sfc.set(language, { files: 1, example: relPath });
+        if (hit) {
+          hit.files += 1;
+          if (hit.paths.length < NAMED_PATH_LIMIT) hit.paths.push(relPath);
+        } else sfc.set(language, { files: 1, example: relPath, paths: [relPath] });
       } else if (ANALYSED_FILE.test(entry)) {
         analysedCount += 1;
       }
@@ -81,6 +87,11 @@ export function checkUnassessedSfcFiles(dir: string): Finding[] {
   // same file-type universe load-sources.ts's own SOURCE_FILE recognizes, not a guess.
   const proportion = ` — M5/M6/M7/M9 and the M1 AST detectors analysed ${analysedCount} of ${totalSourceLike} source files (${Math.round((analysedCount / totalSourceLike) * 100)}%)`;
 
+  // GitLab#3076 (operator ruling 2026-12-18): proportionate, as for Semgrep. The population is the one stated above: the
+  // source files of the loader's own pattern plus the single-file components.
+  const gap = proportionateGap(sfcTotal, totalSourceLike, "source files the loader reads or this row counts (JavaScript/TypeScript and single-file components)", (shown) => `${sfcTotal} of the ${totalSourceLike} source files the loader reads or this row counts (JavaScript/TypeScript and single-file components) are single-file components no pass reads (${shown}%)`);
+  const method = gap.coverageClass === "method-limit";
+  const named = method ? ` The files: ${ranked.map(([lang, hit]) => `${lang} (${hit.paths.join(", ")})`).join("; ")}.` : "";
   return [
     {
       id: "M1-SFC-00",
@@ -91,9 +102,10 @@ export function checkUnassessedSfcFiles(dir: string): Finding[] {
       taxonomy: "Coverage — single-file-component (.svelte/.vue/.astro) source not analysed",
       location: "(repo-wide)",
       status: "Open",
-      evidence: `Source files in formats no Harvey static/AST pass reads were found in the target: ${summary}.${proportion}. The shared source loader (src/detectors/load-sources.ts) and every detector module's own file-extension filter recognise only JavaScript/TypeScript source — none parse Svelte/Vue/Astro single-file components.`,
+      coverageClass: gap.coverageClass,
+      evidence: `Source files in formats no Harvey static/AST pass reads were found in the target: ${summary}.${proportion}. ${gap.sentence}${named} The shared source loader (src/detectors/load-sources.ts) and every detector module's own file-extension filter recognise only JavaScript/TypeScript source — none parse Svelte/Vue/Astro single-file components.`,
       impact:
-        "On a SvelteKit/Nuxt/Astro app whose logic lives mostly in these files, M5 (dead code), M6 (hand-rolled indicators), M7 (code-tier performance), M9 (App Router boundaries), and the TypeScript-side M1 tenant-scope/BOLA detectors report status having read almost none of the actual codebase. Recorded here so that absence reads as 'not assessed', not 'assessed and clean' — the same failure Harvey's coverage disclosures exist to prevent for other gaps (GitLab #494).",
+        "On a SvelteKit/Nuxt/Astro app whose logic lives mostly in these files, M5 (dead code), M6 (hand-rolled indicators), M7 (code-tier performance), M9 (App Router boundaries), and the TypeScript-side M1 tenant-scope/BOLA detectors report status having read almost none of the actual codebase. Recorded here so that absence reads as 'not assessed', not 'assessed and clean' — the same failure Harvey's coverage disclosures exist to prevent for other gaps (GitLab #494)." + (method ? " The share is within the bounds, so M1 stays assessed and this row names where to look." : " The share is above a bound, so M1 reads partial."),
       fix: "Review these files by hand for the same classes Harvey's static passes check in .ts/.tsx (dead code, duplication, perf anti-patterns, auth/tenant scoping) until SFC parsing support lands (tracked separately, GitLab #533).",
       value: 1,
       ease: 4,

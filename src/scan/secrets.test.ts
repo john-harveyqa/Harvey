@@ -52,6 +52,7 @@ import {
   placeholderMarker,
   reportedUriCredentialLines,
   untestedHitLines,
+  bundleScanSkippedFinding,
   resolveBundleScan,
   scanSecrets,
   secretScanScopeFinding,
@@ -1145,7 +1146,11 @@ describe("resolveBundleScan (#588)", () => {
 
   function mkTarget(...bundleRels: string[]): string {
     root = mkdtempSync(join(tmpdir(), "harvey-bundle-"));
-    for (const rel of bundleRels) mkdirSync(join(root, rel), { recursive: true });
+    // Each build folder holds one asset: a folder with nothing in it is not a build that can be scanned (GitLab#3119).
+    for (const rel of bundleRels) {
+      mkdirSync(join(root, rel), { recursive: true });
+      writeFileSync(join(root, rel, "asset.js"), "console.log(1);\n");
+    }
     return root;
   }
 
@@ -1168,12 +1173,40 @@ describe("resolveBundleScan (#588)", () => {
     expect(r.disclosure?.id).toBe("SEC-BUNDLE-00");
     expect(r.disclosure?.severity).toBe("Info");
     expect(r.disclosure?.impact).toContain("not a finding of zero secrets");
+    // GitLab#3119: no build output supplied or found is a tier that was not requested, and the row says how to supply one.
+    expect(r.disclosure?.coverageClass).toBe("optional-scope");
+    expect(r.disclosure?.fix).toContain("--bundle <dir>");
   });
 
   it("honours an explicit bundle path, and discloses when the explicit path is missing", () => {
     const dir = mkTarget("build/out");
     expect(resolveBundleScan(dir, join(dir, "build", "out")).bundleDir).toBe(join(dir, "build", "out"));
-    expect(resolveBundleScan(dir, join(dir, "nope")).disclosure?.id).toBe("SEC-BUNDLE-00");
+    const missing = resolveBundleScan(dir, join(dir, "nope")).disclosure;
+    expect([missing?.id, missing?.coverageClass]).toEqual(["SEC-BUNDLE-00", "core-not-run"]);
+  });
+
+  it("reads a build that was supplied or found and cannot be scanned as a step that did not run (GitLab#3119)", () => {
+    const dir = mkTarget("src");
+    mkdirSync(join(dir, "dist"));
+    writeFileSync(join(dir, "plain-file"), "x\n");
+    const classes = [
+      ["found dist/ holds no file", resolveBundleScan(dir).disclosure],
+      ["supplied path is a file", resolveBundleScan(dir, join(dir, "plain-file")).disclosure],
+      ["supplied folder holds no file", resolveBundleScan(dir, join(dir, "dist")).disclosure],
+      ["supplied path missing", resolveBundleScan(dir, join(dir, "nope")).disclosure],
+    ] as const;
+    expect(classes.map(([label, row]) => [label, row?.coverageClass])).toEqual(classes.map(([label]) => [label, "core-not-run"]));
+    expect(classes[0][1]?.evidence).toContain("holds no file");
+    expect(classes[1][1]?.evidence).toContain("is not a directory");
+    // The same folder with an asset in it is scanned, and the same run with no build at all is the other class.
+    writeFileSync(join(dir, "dist", "a.js"), "x\n");
+    expect(resolveBundleScan(dir)).toEqual({ bundleDir: join(dir, "dist") });
+    expect(resolveBundleScan(mkTarget("src")).disclosure?.coverageClass).toBe("optional-scope");
+  });
+
+  it("gives the dry-run's pinned-off row the class of a run that was given no build", () => {
+    expect(bundleScanSkippedFinding().coverageClass).toBe("optional-scope");
+    expect(bundleScanSkippedFinding().evidence).toContain("no build output was supplied");
   });
 });
 

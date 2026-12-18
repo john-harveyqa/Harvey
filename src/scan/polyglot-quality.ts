@@ -7,7 +7,7 @@ import {
 } from "../detectors/load-sources.js";
 import type { Finding } from "../findings.js";
 import { maskLiterals, matchingBrace } from "./brace-scan.js";
-import { mechanicalFinding } from "./common.js";
+import { mechanicalFinding, proportionateGap } from "./common.js";
 import { encodedTargetPath } from "./target-path-identity.js";
 
 export type SourcePopulationModule = "M5" | "M6";
@@ -247,29 +247,63 @@ export function classifyM5PolyglotQualityFindings(files: readonly SourceInput[])
   });
 }
 
-function sourcePopulationDisclosureFindings(receipt: SourcePopulationReceipt): Finding[] {
+// GitLab#3076 (operator ruling 2026-12-18): source in a language the module has no classifier for is proportionate, like the
+// Semgrep gaps. The population is the module's own receipt: every product source file the module identified, in every language.
+// The gap is the files of every language with no classifier together, so a target that splits a few files over several
+// languages is judged on the sum, and each such row reads the same class.
+export function unexaminedLanguageGap(receipt: SourcePopulationReceipt): ReturnType<typeof proportionateGap> {
+  const population = receipt.populations.reduce((sum, row) => sum + row.identified.count, 0);
+  const unexamined = receipt.populations.filter((row) => row.status === "not-assessed").reduce((sum, row) => sum + row.identified.count, 0);
+  return proportionateGap(unexamined, population, `product source files ${receipt.module} identified`, (shown) => `Across every language ${receipt.module} has no classifier for, ${unexamined} of the ${population} product source files it identified (${shown}%) were not examined`);
+}
+
+const NAMED_EXAMPLES = 5;
+
+function sourcePopulationDisclosureFindings(receipt: SourcePopulationReceipt, files: readonly SourceInput[]): Finding[] {
+  const gap = unexaminedLanguageGap(receipt);
   return receipt.populations
     .filter((row) => row.identified.count > 0 && (row.status === "partial" || row.status === "not-assessed"))
-    .map((row) => mechanicalFinding({
-      id: `${receipt.module}-SOURCE-COVERAGE-${row.language.replace(/[^a-z0-9]+/gi, "-").toUpperCase()}`,
-      title: `${receipt.module} ${row.language} source coverage is ${row.status}`,
-      severity: "Info",
-      category: "Coverage",
-      taxonomy: `${receipt.module} — Source coverage ${row.status}: ${row.language}`,
-      location: "(repo-wide)",
-      evidence: `${row.reason} Identified=${row.identified.count} (${row.identified.pathsDigest}); examined=${row.examined.count} (${row.examined.pathsDigest}). Provenance: ${row.provenance}. Falsifier: ${row.falsifier}`,
-      impact: "The audit does not present an unexamined or bounded source population as clean coverage.",
-      fix: row.falsifier,
-      precisionTier: "review",
-      confidence: "N/A",
-    }));
+    .map((row) => {
+      const common = {
+        id: `${receipt.module}-SOURCE-COVERAGE-${row.language.replace(/[^a-z0-9]+/gi, "-").toUpperCase()}`,
+        title: `${receipt.module} ${row.language} source coverage is ${row.status}`,
+        severity: "Info" as const,
+        category: "Coverage",
+        taxonomy: `${receipt.module} — Source coverage ${row.status}: ${row.language}`,
+        location: "(repo-wide)",
+        fix: row.falsifier,
+        precisionTier: "review" as const,
+      };
+      const digests = `Identified=${row.identified.count} (${row.identified.pathsDigest}); examined=${row.examined.count} (${row.examined.pathsDigest}). Provenance: ${row.provenance}. Falsifier: ${row.falsifier}`;
+      // A language the module examines with a bounded rule set (an M5 `partial` row) is not an unsupported language: every
+      // identified file was examined, so no bound applies. Whether that limit is a method note or a gap is an open decision
+      // (GitLab#3135), and until it is made the row declares no class and keeps its behaviour.
+      if (row.status === "partial") {
+        return mechanicalFinding({
+          ...common,
+          evidence: `${row.reason} ${digests}`,
+          impact: "The audit does not present an unexamined or bounded source population as clean coverage.",
+          confidence: "N/A",
+        });
+      }
+      const named = files.filter((file) => sourceLanguage(file.path) === row.language).map((file) => encodedTargetPath(file.path)).sort();
+      const method = gap.coverageClass === "method-limit";
+      const naming = method ? ` The ${row.language} files: ${named.join(", ")}.` : ` The ${row.language} files include ${named.slice(0, NAMED_EXAMPLES).join(", ")}${named.length > NAMED_EXAMPLES ? `, and ${named.length - NAMED_EXAMPLES} more` : ""}.`;
+      return mechanicalFinding({
+        ...common,
+        evidence: `${row.reason} ${gap.sentence}${naming} ${digests}`,
+        impact: `The audit does not present an unexamined or bounded source population as clean coverage.${method ? ` The unexamined share is within the bounds, so ${receipt.module} stays assessed and this row names the files for a hand review.` : ` The unexamined share is above a bound, so ${receipt.module} reads partial.`}`,
+        confidence: "N/A",
+        coverageClass: gap.coverageClass,
+      });
+    });
 }
 
 export function detectM5PolyglotQualityAndCoverageFindings(files: readonly SourceInput[]): Finding[] {
   const receipt = sourcePopulationReceipt("M5", files);
-  return [...classifyM5PolyglotQualityFindings(files), ...sourcePopulationDisclosureFindings(receipt)];
+  return [...classifyM5PolyglotQualityFindings(files), ...sourcePopulationDisclosureFindings(receipt, files)];
 }
 
 export function detectM6PolyglotCoverageFindings(files: readonly SourceInput[]): Finding[] {
-  return sourcePopulationDisclosureFindings(sourcePopulationReceipt("M6", files));
+  return sourcePopulationDisclosureFindings(sourcePopulationReceipt("M6", files), files);
 }
