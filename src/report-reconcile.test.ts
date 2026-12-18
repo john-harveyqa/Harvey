@@ -1202,7 +1202,7 @@ describe("the public sample carries a measured readiness block and built bundle,
     const admitted = await admitStoredReport(structuredClone(generated));
     expect(admitted.ok, admitted.errors.join("; ")).toBe(true);
     rendered = textOf(buildHtml(admitted.data!, {}, { publicSample: true }));
-  }, 120_000);
+  });
 
   it("lists the companion's candidate beside the one per kind, and the generated document is admitted by the validators and the renderer", () => {
     const candidate = (generated.builtBundle as ReadinessBuiltBundleDocumentV1).delivery.populations.candidateOccurrences;
@@ -1265,5 +1265,5 @@ describe("the public sample carries a measured readiness block and built bundle,
     expect(binding(otherText, generated).length).toBeGreaterThan(0);
     expect(binding(rendered, otherDocument).length).toBeGreaterThan(0);
     expect(binding(rendered, generated)).toEqual([]);
-  }, 120_000);
+  });
 });
