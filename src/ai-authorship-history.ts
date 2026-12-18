@@ -217,7 +217,7 @@ export function readAiAuthorshipHistory(target: string, options: { maxCommits?: 
   if (attributed.length === 0 && shortfall) {
     // A passed bound wins over a shallow delivery; the reason names both when both hold.
     const alsoShallow = shallow ? `; the repository is also a shallow clone (${deliveredText(extent)})` : "";
-    if (shortfall.kind === "capped") return notRead("capped", `the history holds ${total} commits and the audit reads the newest ${maxCommits}${alsoShallow}`, examined);
+    if (shortfall.kind === "capped") return notRead("capped", `${shallow ? "the delivered history" : "the history"} holds ${total} commits${limitedToTarget ? " touching the audited folder" : ""} and the audit reads the newest ${maxCommits}${alsoShallow}`, examined);
     if (shortfall.kind === "scan-limit") return notRead("scan-limit", `${cut + unscanned} commit message(s) passed the audit's scan bound (${cut} cut to ${messageLimit} characters, ${unscanned} not scanned past ${totalLimit} characters in all)${alsoShallow}`, examined);
     return notRead("shallow", `the repository is a shallow clone: ${deliveredText(extent)}, so older history was not available to read`, examined);
   }
@@ -289,7 +289,8 @@ function scopeText(history: Extract<AiAuthorshipHistory, { outcome: "read" }>): 
   const of = history.limitedToTarget ? "the commits that touch this target folder" : "every commit reachable from the delivered HEAD";
   const cuts = history.messagesCut + history.messagesUnscanned > 0 ? `; ${history.messagesCut} message(s) cut to ${history.messageScanLimit} characters and ${history.messagesUnscanned} not scanned past the ${history.totalScanLimit}-character total bound` : "";
   if (history.complete) return `${history.commitsExamined} commit(s) examined: ${of}`;
-  const why = history.shallow ? "a shallow clone: older history was not delivered" : history.commitsExamined < history.commitsTotal ? `the newest ${history.commitsExamined}` : "a scan bound";
+  const whys = [...(history.shallow ? ["a shallow clone: older history was not delivered"] : []), ...(history.commitsExamined < history.commitsTotal ? [`the newest ${history.commitsExamined}`] : [])];
+  const why = whys.length > 0 ? whys.join("; ") : "a scan bound";
   return `${history.commitsExamined} of ${history.commitsTotal} commit(s) examined (${why}${cuts}): ${of}`;
 }
 

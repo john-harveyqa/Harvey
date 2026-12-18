@@ -211,9 +211,15 @@ describe("the history a target has", () => {
     // Six commits were delivered; two touch the audited folder, and the text says so rather than "2 commit(s) delivered".
     expect(row.title).toContain("the repository is a shallow clone, only 2 of the delivered commit(s) touch the audited folder");
     expect(row.title).not.toContain("only 2 commit(s) delivered");
+    const webFound = readOf(read(join(parent, "c/apps/api"), { maxCommits: 1 }));
+    expect(aiAuthorshipFinding(webFound, reconcileAiProvenance([], webFound)).evidence).toContain("1 of 2 commit(s) examined (a shallow clone: older history was not delivered; the newest 1)");
     const web = read(join(parent, "c/apps/web"), { maxCommits: 2 });
     expect(web).toMatchObject({ outcome: "not-read", cause: "capped" });
-    expect((web as { reason: string }).reason).toContain("also a shallow clone (only 4 of the delivered commit(s) touch the audited folder)");
+    // The whole sentence: the number is called what it is, and the shallow clause does not contradict it.
+    expect((web as { reason: string }).reason).toBe("the delivered history holds 4 commits touching the audited folder and the audit reads the newest 2; the repository is also a shallow clone (only 4 of the delivered commit(s) touch the audited folder)");
+    // A non-shallow folder target, and a non-folder target (unchanged above), on the commit cap.
+    const mono = init([{ files: { "apps/web/a.ts": "1\n" }, message: "web one" }, { files: { "apps/api/a.ts": "1\n" }, message: "api one" }, { files: { "apps/web/a.ts": "2\n" }, message: "web two" }]);
+    expect((read(join(mono, "apps/web"), { maxCommits: 1 }) as { reason: string }).reason).toBe("the history holds 2 commits touching the audited folder and the audit reads the newest 1");
     const noFound = read(join(parent, "c/apps/web"));
     expect(noFound).toMatchObject({ outcome: "not-read", cause: "shallow" });
     expect((noFound as { reason: string }).reason).toBe("the repository is a shallow clone: only 4 of the delivered commit(s) touch the audited folder, so older history was not available to read");
@@ -469,7 +475,7 @@ describe("the three outcomes through assembleEngagementDocument", () => {
       ["none, shallow and commit cap", read(shallowOf(none, "3"), { maxCommits: 2 }), "core-not-run", "failed"],
       ["found, shallow and message bound", read(shallowOf(foundBig, "3"), { messageScanLimit: 500 }), "core-not-run", "failed"],
       ["none, shallow and message bound", read(shallowOf(noneBig, "3"), { messageScanLimit: 500 }), "core-not-run", "failed"],
-      ["found, shallow and total bound", read(shallowOf(found, "3"), { totalScanLimit: 5 }), "core-not-run", "failed"],
+      ["found, shallow and total bound", read(shallowOf(init([{ message: "one" }, { message: "two" }, { message: ai }]), "3"), { totalScanLimit: 5 }), "core-not-run", "failed"],
       ["none, shallow and total bound", read(shallowOf(none, "3"), { totalScanLimit: 5 }), "core-not-run", "failed"],
     ];
     const report = JSON.parse(readFileSync(new URL("./__fixtures__/vitals-report.json", import.meta.url), "utf8")) as VitalsReport;
