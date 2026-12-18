@@ -448,6 +448,20 @@ describe("runDynamicValidation (#450 orchestration + #448 emit + #508/#514)", ()
     expect(suiteFailed.findings.map((f) => f.id)).toContain("M2-CLIENT-SUITE");
   });
 
+  // GitLab #3014 (165-S1-1): a stand-up credential that reached a finding by any path (here a probe's row quoting a database error) is
+  // hidden in the pass file and in the result, whole and in part; a held short word is left alone. Made-up values built at run time.
+  it("hides the stand-up's credentials by value in the pass file's findings", () => {
+    const key = `${"7a".repeat(12)}${"c3".repeat(12)}`;
+    const credentialEnvironment = () => ({ HARVEY_SERVICE_CREDENTIAL_HELD_1: key, DB_PASSWORD: "password" });
+    const leaked = { ...FINDING, id: "M2-GUEST-COVERAGE", evidence: `the guest insert failed: Key (integration_key)=(${key}) already exists; password reset is fine` } as Finding;
+    const r = run({ runner: runner({ credentialEnvironment, pentest: () => ({ ok: true, findings: [leaked], output: "" }) }) });
+    const written = readFileSync(r.artifactPath as string, "utf8");
+    for (const text of [written, JSON.stringify(r.findings)]) {
+      for (let i = 0; i + 8 <= key.length; i++) expect(text).not.toContain(key.slice(i, i + 8));
+      expect(text).toContain("Key (integration_key)=([REDACTED]) already exists; password reset is fine");
+    }
+  });
+
   // GitLab #2411: a stand-up value that is a credential's anchor (a database password of `password`) no longer takes
   // the anchor away from the pattern rules, so the made-up secret after it stays hidden.
   it("hides the secret after a held anchor word in a migration failure (GitLab #2411)", () => {

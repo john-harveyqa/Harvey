@@ -7,7 +7,8 @@ async function keyTenant(req: NextApiRequest): Promise<string | null> {
   const apiKey = req.headers["x-api-key"];
   if (typeof apiKey !== "string" || !apiKey) return null;
   const { data } = await admin.from("member_records").select("tenant_id").eq("api_key", apiKey).maybeSingle();
-  return (data?.tenant_id as string | undefined) ?? null;
+  if (!data) return null;
+  return data.tenant_id as string;
 }
 
 export default async function handler(req: NextApiRequest, res: NextApiResponse) {

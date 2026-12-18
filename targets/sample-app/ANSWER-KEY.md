@@ -584,10 +584,10 @@ tenant into `member_records.api_key` on its local stack and presents them. Expec
 
 | Check | Expected | Why |
 |---|---|---|
-| GET with tenant A's key on tenant B's project | `M2-SVCCRED-XTENANT-READ:/api/integrations/projects/:id` (`M2 — Non-role identity / service-credential cross-tenant access`) | Planted: the key is resolved to its tenant, then the project is read by its id alone (line 19). |
-| PATCH with tenant A's key on tenant B's project | not vulnerable | The clean control: the update is scoped to the key's tenant (line 27). |
-| tenant A's key after the stand-up rotated it | not vulnerable | The key is looked up on every request, so a replaced value is refused. |
-| tenant B's key on the role-gated routes | not vulnerable, or not applicable where the route answers with no credential at all | No role-gated route reads the key. |
+| GET with tenant A's key on tenant B's project | `M2-SVCCRED-XTENANT-READ:/api/integrations/projects/:id` (`M2 — Non-role identity / service-credential cross-tenant access`) | Planted: the key is resolved to its tenant, then the project is read by its id alone (line 20). |
+| PATCH with tenant A's key on tenant B's project | not vulnerable | The clean control: the update is scoped to the key's tenant (line 28). |
+| tenant A's key after the stand-up rotated it | not vulnerable | The key is looked up on every request, so a replaced value is refused with 401. |
+| tenant B's key on the role-gated routes | not vulnerable where the route answers 401 or 403 with no credential (tenant B's key first reads tenant B's own project); a route that answers with no credential at all is listed and not counted, and its open access is the missing-auth sweep's to report | No role-gated route reads the key. |
 
 The `M2-SVCCRED-SCOPE` row carries each check's verdict, and the ledger's `identity: service account / API token` row reads
 probed. The generated tables above come from the source-tier run they name, which predates this file, so any row a source-tier
