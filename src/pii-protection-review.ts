@@ -67,16 +67,17 @@ export function reviewPiiColumn(col: ClassifiedColumn, facts: ExposureFacts): Pi
 
 /**
  * GitLab #3099: the row's class, from what the run measured. A protection check that did not run (a failed or refused read,
- * no statement for backups or key management) is a step that did not run; scope the operator left out (schemas outside the
- * allowlist, evidence the statement records as not requested) is optional scope; otherwise only the method's limits remain.
+ * a refused statement or one that leaves a check out) is a step that did not run; scope this run left out (schemas outside the
+ * allowlist, evidence the statement records as not requested, or no statement supplied at all) is optional scope; otherwise
+ * only the method's limits remain.
  */
 export function protectionCoverageClass(scopeClass: CoverageClass, checks: readonly ProtectionCheck[]): CoverageClass {
   if (scopeClass === "core-not-run" || checks.some((c) => c.state === "not-run")) return "core-not-run";
-  if (scopeClass === "optional-scope" || checks.some((c) => c.state === "not-requested")) return "optional-scope";
+  if (scopeClass === "optional-scope" || checks.some((c) => c.state === "not-requested" || c.state === "not-supplied")) return "optional-scope";
   return "method-limit";
 }
 
-const CHECK_WORD: Record<ProtectionCheck["state"], string> = { examined: "examined", "not-applicable": "n/a", "not-requested": "not requested", "not-run": "NOT RUN" };
+const CHECK_WORD: Record<ProtectionCheck["state"], string> = { examined: "examined", "not-applicable": "n/a", "not-requested": "not requested", "not-supplied": "not assessed in this run (no statement)", "not-run": "NOT RUN" };
 const checkLine = (checks: readonly ProtectionCheck[]): string => checks.map((c) => `${c.id} ${CHECK_WORD[c.state]}${c.state === "examined" ? ` ${c.examined} (${c.flagged} flagged)` : ""}`).join(", ");
 
 export function piiProtectionScope(
@@ -104,7 +105,10 @@ export function piiProtectionScope(
     evidence: scope.assessed
       ? `${scope.detail}${checkText} Sensitivity, effective direct column access, and encryption adequacy are separate assessments. No production row values were sampled by the catalog assessment. Review-flagged free-text/JSON containers are not asserted sensitive columns. [MEASURED — read-only catalog/configuration evidence.] ${prerequisites}`
       : `Name/type classification is an inventory, not a protection verdict. Reason: ${scope.reason}. [MEASURED — protection metadata was not assessed on this run.] ${prerequisites}`,
-    impact: `No finding is a claim that encryption is absent. A denied direct client SELECT path does not certify application/server roles or storage encryption; views, RPCs, row-policy caller context, storage buckets, backups and key management are each reported by their own check above, which states what it examined or why it did not run. Prerequisite contract ${ENGAGEMENT_REQUIREMENTS_VERSION}. ${requirements.map((r) => `${r.id}: ${r.limitation} Falsifier: ${r.falsifier}`).join(" ")}`,
+    // 164-R1-3: a row with no protection checks (the schema tier, a live run that gathered none) keeps main's sentence as it was.
+    impact: `${checks.length
+      ? "No finding is a claim that encryption is absent. A denied direct client SELECT path does not certify application/server roles or storage encryption; views, RPCs, row-policy caller context, storage buckets, backups and key management are each reported by their own check above, which states what it examined or why it did not run."
+      : "No finding is a claim that encryption is absent. A denied direct client SELECT path does not certify views, RPCs, application/server roles, backups, storage encryption, or key management."} Prerequisite contract ${ENGAGEMENT_REQUIREMENTS_VERSION}. ${requirements.map((r) => `${r.id}: ${r.limitation} Falsifier: ${r.falsifier}`).join(" ")}`,
     fix: requirements.map((r) => `${r.id}: ${r.nextStep}`).join(" "),
     value: 1,
     ease: 4,

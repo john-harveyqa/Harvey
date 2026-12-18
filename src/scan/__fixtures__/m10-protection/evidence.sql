@@ -67,3 +67,39 @@ insert into storage.buckets (id, name, public) values ('p-avatars', 'p-avatars',
 create policy p_exports_read_anon on storage.objects for select to anon using (bucket_id = 'p-exports');
 create policy n_private_read_own on storage.objects for select to anon using (bucket_id = 'n-private' and owner = auth.uid());
 create policy n_private_upload on storage.objects for insert to authenticated with check (bucket_id = 'n-private');
+
+-- PR 164 review round 1 (164-R1-1, 164-R1-4, 164-R1-5). A schema the product allowlist names but the API does not serve.
+create schema internal;
+grant usage on schema internal to anon, authenticated;
+-- Not callable as an RPC: a trigger function (PostgreSQL refuses a direct call) and a definer helper outside the API schemas.
+create function app.n_handle_new_user() returns trigger language plpgsql security definer as $$
+begin
+  insert into app.patients (id, tenant_id, email) values (new.id, new.id, new.email);
+  return new;
+end $$;
+create function internal.n_lookup_internal(p_email text) returns setof app.patients language sql stable security definer as $$ select * from app.patients where email = p_email $$;
+-- Checks that do not identify the caller: the owner's current_user inside a definer body, a mention in a comment, a
+-- signed-in test that compares nothing.
+create function app.p_dump_current_user() returns setof app.patients language sql stable security definer as $$ select * from app.patients where current_user is not null $$;
+create function app.p_dump_commented() returns setof app.patients language plpgsql stable security definer as $$
+begin
+  -- the caller is checked with auth.uid() elsewhere
+  return query select * from app.patients;
+end $$;
+create function app.p_dump_signed_in() returns setof app.patients language plpgsql stable security definer as $$
+begin
+  if auth.uid() is null then raise exception 'sign in first'; end if;
+  return query select * from app.patients;
+end $$;
+-- Policies that read only a role, or a setting beside a role, and one that compares the subject claim.
+create policy p_patients_claims_role on app.patients for select to authenticated using ((current_setting('request.jwt.claims', true)::json ->> 'role') = 'authenticated');
+create policy p_patients_db_role on app.patients for select to authenticated using (current_user = 'authenticated');
+create policy p_patients_setting_and_role on app.patients for delete to authenticated using (tenant_id::text = current_setting('app.tenant', true) and current_user <> 'anon');
+create policy n_patients_sub_claim on app.patients for select to authenticated using (owner_id = (current_setting('request.jwt.claims', true)::json ->> 'sub')::uuid);
+-- Nested views: an owner-rights view over a security_invoker view of the classified table, two and three levels deep.
+create view app.n_inner_invoker with (security_invoker = true) as select id, email from app.patients;
+create view app.n_mid_invoker with (security_invoker = true) as select id, email from app.n_inner_invoker;
+create view app.p_outer_two as select id, email from app.n_inner_invoker;
+grant select on app.p_outer_two to anon;
+create view app.p_outer_three as select id, email from app.n_mid_invoker;
+grant select on app.p_outer_three to anon;

@@ -150,10 +150,11 @@ describe.runIf(process.env.HARVEY_M10_POSTGRES_TESTS === "1")("M10 actual Postgr
     const out = join(root, "evidence.json");
     const scopeOut = join(root, "evidence-scope.json");
     const env = { ...process.env, SUPABASE_DB_URL: "postgres:///m10_evidence", PGHOST: join(root, "socket"), PGPORT: "55439", PGUSER: "harvey_fixture", PGDATABASE: "m10_evidence" };
-    const result = await execute(process.execPath, ["--import", "tsx", "tools/pii-classify.mjs", "--schemas", "app", "--exposed-schemas", "app", "--protection-statement", statement, "--out", out, "--scope-out", scopeOut], { env, maxBuffer: 8 * 1024 * 1024 });
+    const result = await execute(process.execPath, ["--import", "tsx", "tools/pii-classify.mjs", "--schemas", "app,internal", "--exposed-schemas", "app", "--protection-statement", statement, "--out", out, "--scope-out", scopeOut], { env, maxBuffer: 8 * 1024 * 1024 });
     expect(result.stdout).toContain("M10 protection checks: views=examined, functions=examined, policies=examined, storage=examined, backups=examined, keyManagement=examined.");
     const rows = JSON.parse(readFileSync(out, "utf8")) as Finding[];
-    expect(rows.filter((f) => f.id.startsWith("M10-PROT-") && f.id !== "M10-PROT-00").map((f) => f.id)).toEqual(["M10-PROT-VIEW-01", "M10-PROT-VIEW-02", "M10-PROT-RPC-01", "M10-PROT-RPC-02", "M10-PROT-POLICY-01", "M10-PROT-POLICY-02", "M10-PROT-POLICY-03", "M10-PROT-STORAGE-01", "M10-PROT-STORAGE-02", "M10-PROT-KEYS-01"]);
+    const counts = { VIEW: 4, RPC: 5, POLICY: 6, STORAGE: 2, KEYS: 1 };
+    expect(rows.filter((f) => f.id.startsWith("M10-PROT-") && f.id !== "M10-PROT-00").map((f) => f.id)).toEqual(Object.entries(counts).flatMap(([check, n]) => Array.from({ length: n }, (_, i) => `M10-PROT-${check}-${String(i + 1).padStart(2, "0")}`)));
     const verdict = JSON.parse(readFileSync(scopeOut, "utf8")) as { checks: { id: string; state: string }[] };
     expect(verdict.checks.map((c) => c.state)).toEqual(["examined", "examined", "examined", "examined", "examined", "examined"]);
     const context = { targetDir: root, env: { connected: true, dynamic: false, llm: false }, captureDir: root, exists: () => false, exec: async () => ({ ok: true, output: result.stdout }), readFindings: (path: string) => (path.endsWith("M10.json") ? rows : []), readArtifact: (path: string) => (path.endsWith("M10-scope.json") ? verdict : undefined) };

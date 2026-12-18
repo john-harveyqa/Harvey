@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { AUDIT_MODULES, type ModuleCoverage } from "./audit-coverage.js";
+import { ENGAGEMENT_REQUIREMENTS_VERSION, engagementRequirement } from "./engagement-requirements.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { validateFindings, type CoverageClass, type Finding, type ReportMeta } from "./findings.js";
 import { piiProtectionFindings, piiProtectionScope, protectionCoverageClass, reviewPiiColumn, type ClassifiedColumn, type ExposureFacts } from "./pii-protection-review.js";
@@ -130,6 +131,8 @@ describe("protectionCoverageClass (GitLab #3099)", () => {
     ["a check that did not run", "method-limit", withState("views", "not-run"), "core-not-run"],
     ["no statement for key management", "method-limit", withState("keyManagement", "not-run"), "core-not-run"],
     ["backups the statement scopes out", "method-limit", withState("backups", "not-requested"), "optional-scope"],
+    ["no statement supplied (supervisor decision; GitLab#3099 follow-up asks the operator)", "method-limit", withState("backups", "not-supplied").map((c) => (c.id === "keyManagement" ? check("keyManagement", "not-supplied") : c)), "optional-scope"],
+    ["a refused statement beside no-statement wording", "method-limit", withState("keyManagement", "not-run").map((c) => (c.id === "backups" ? check("backups", "not-supplied") : c)), "core-not-run"],
     ["schemas the allowlist left out", "optional-scope", ALL_EXAMINED, "optional-scope"],
     ["a scope that was not complete", "core-not-run", ALL_EXAMINED, "core-not-run"],
     ["a failed check beside scope left out", "optional-scope", withState("storage", "not-run"), "core-not-run"],
@@ -192,5 +195,29 @@ describe("M10-PROT-00 in every coverage-row shape (GitLab #3099)", () => {
         else expect(own.status).toBe("ran");
       }
     }
+  });
+});
+
+// 164-R1-3: a row that gathered no protection checks (the schema tier and every run without the connected tier, or a live
+// run that gathered none) renders exactly as main (1e7b4ec12) did. The expected rows are main's code, copied verbatim.
+describe("M10-PROT-00 without protection checks is main's row, unchanged (164-R1-3)", () => {
+  const requirements = ["database.schema-scope", "database.catalog", "database.api-configuration", "database.authorization", "database.encryption-boundaries"].map(engagementRequirement);
+  const prerequisites = `Prerequisite contract ${ENGAGEMENT_REQUIREMENTS_VERSION}. ` + requirements.map((r) => `${r.id}: ${r.limitation} Metadata needed: ${r.metadata.join("; ")}. Access needed: ${r.access.join("; ")}. Falsifier: ${r.falsifier} Next step: ${r.nextStep}`).join(" ");
+  const mainImpact = `No finding is a claim that encryption is absent. A denied direct client SELECT path does not certify views, RPCs, application/server roles, backups, storage encryption, or key management. Prerequisite contract ${ENGAGEMENT_REQUIREMENTS_VERSION}. ${requirements.map((r) => `${r.id}: ${r.limitation} Falsifier: ${r.falsifier}`).join(" ")}`;
+  const main = (over: Partial<Finding>): Finding => ({
+    id: "M10-PROT-00", ...over, severity: "Info", confidence: "N/A", category: "Data protection", taxonomy: "M10 — PII/PHI/PCI protection", location: "(engagement-wide)", status: "Open",
+    impact: mainImpact, fix: requirements.map((r) => `${r.id}: ${r.nextStep}`).join(" "), value: 1, ease: 4, safety: 5, mechanical: true,
+  } as Finding);
+  it("renders the schema-tier row byte for byte as main, class included", () => {
+    const reason = "this run classified static schema declarations; effective grants, row policies, deployed configuration and source encryption boundaries were not assessed";
+    const row = piiProtectionScope({ assessed: false, reason });
+    const expected = main({ coverageClass: "core-not-run", title: "PII protection NOT verified — protection evidence unavailable on this run", evidence: `Name/type classification is an inventory, not a protection verdict. Reason: ${reason}. [MEASURED — protection metadata was not assessed on this run.] ${prerequisites}` });
+    expect(JSON.stringify(row)).toBe(JSON.stringify({ id: expected.id, coverageClass: expected.coverageClass, title: expected.title, severity: expected.severity, confidence: expected.confidence, category: expected.category, taxonomy: expected.taxonomy, location: expected.location, status: expected.status, evidence: expected.evidence, impact: expected.impact, fix: expected.fix, value: 1, ease: 4, safety: 5, mechanical: true }));
+  });
+  it("renders a live row that gathered no checks with main's text", () => {
+    const row = piiProtectionScope({ assessed: true, detail: "Read 4 public table(s).", columnsChecked: 7, unprotected: 2, coverage: { coverageClass: "method-limit", leftOutSchemas: 0 } });
+    expect(row.impact).toBe(mainImpact);
+    expect(row.title).toBe("PII protection review — 7 classified column(s), 2 access/protection question(s)");
+    expect(row.evidence.startsWith("Read 4 public table(s). Sensitivity, effective direct column access, and encryption adequacy are separate assessments.")).toBe(true);
   });
 });

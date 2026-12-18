@@ -39,7 +39,7 @@ const VERDICT_KEYS = ["allowlistSource", "apiConfigurationKnown", "failedQueries
 const VERDICT_KEYS_WITH_CHECKS = ["allowlistSource", "apiConfigurationKnown", "checks", "failedQueries", "schemaVersion", "schemas"];
 const SCHEMA_KEYS = ["columns", "relations", "schema", "status"];
 const CHECK_KEYS = ["examined", "flagged", "id", "state"];
-const CHECK_STATES: readonly string[] = ["examined", "not-applicable", "not-requested", "not-run"];
+const CHECK_STATES: readonly string[] = ["examined", "not-applicable", "not-requested", "not-supplied", "not-run"];
 
 /**
  * The verdict from the structured scope file pii-classify writes (`--scope-out`, written with JSON.stringify, so a

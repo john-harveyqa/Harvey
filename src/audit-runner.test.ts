@@ -4597,6 +4597,13 @@ describe("ran with notes: the status word and the limits of the method are separ
     const row = await m10Row(liveM10(COMPLETE_SCOPE, { ...OPERATOR_COMPLETE, checks: CHECKS.map((c) => (c.id === "backups" || c.id === "keyManagement" ? { ...c, state: "not-run", examined: 0, flagged: 0 } : c)) }));
     expect(row?.notes?.join(" ")).toContain("protection remains partial (backups, key management require evidence; encryption behavior");
   });
+  // Supervisor decision (GitLab #3099, round 1): no statement file is scope this run left out; the row stays ran, the note names the two items.
+  it("M10 live with no protection statement stays ran and names backups and key management as not assessed in this run", async () => {
+    const row = await m10Row(liveM10(COMPLETE_SCOPE, { ...OPERATOR_COMPLETE, checks: CHECKS.map((c) => (c.id === "backups" || c.id === "keyManagement" ? { ...c, state: "not-supplied", examined: 0, flagged: 0 } : c)) }));
+    expect(row?.status).toBe("ran");
+    expect(row?.notes?.join(" ")).toContain("not assessed in this run: backups, key management");
+    expect(row?.notes?.join(" ")).not.toContain("protection remains partial");
+  });
   it.each([
     ["a check out of order", [...CHECKS].reverse()],
     ["a check missing", CHECKS.slice(1)],

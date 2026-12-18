@@ -1166,7 +1166,10 @@ async function inventory() {
     const cols = protection.columns;
     const valueSampling = await runValueSampling(cols, makeLiveSampler(sql, cols), resolveValueSampling());
     const statementPath = flagPath("--protection-statement") ?? process.env.PII_PROTECTION_STATEMENT;
-    const loadEvidence = (classified) => gatherProtectionEvidence(sql, { schemas: (selected ?? "public").split(","), classified, ...(statementPath ? { statementPath } : {}) });
+    // 164-R1-1: a view or function is callable over the API only in a schema the API serves; the catalog read already knows
+    // that list (the operator's, or pgrst.db_schemas) when the run has it.
+    const exposure = protection.facts.apiConfigurationKnown ? { exposedSchemas: protection.facts.exposedSchemas } : {};
+    const loadEvidence = (classified) => gatherProtectionEvidence(sql, { schemas: (selected ?? "public").split(","), classified, ...exposure, ...(statementPath ? { statementPath } : {}) });
     await classifyReportAndEmit(cols, { tier: "live", protection, valueSampling, loadEvidence });
     if (!cols.length || protection.schemas.some((s) => s.status === "unavailable")) process.exitCode = 1;
   } finally { await endSession(sql); }
