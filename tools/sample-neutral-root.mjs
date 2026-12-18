@@ -8,7 +8,7 @@
 // The container is the image GitLab's heavy jobs use (node:24.19.0-bookworm with ci/gitlab/bootstrap-runtime.sh and the pinned mechanical
 // binaries of ci/gitlab/install-mechanical-binaries.sh), with Node, npm and corepack copied under the root. Its work directory is a directory
 // of the Docker daemon's own host at the same path (/harvey-sample/work), so the readiness stages' disposable copies, which the daemon binds
-// into their own containers by path, are visible there; on macOS that host is the colima VM, never the Mac. The run is made as the image's
+// into their own containers by path, are visible there; on macOS that host is the colima VM, not the Mac. The run is made as the image's
 // unprivileged user, with an environment built from nothing (tools/sample-neutral-root/entrypoint.sh).
 //
 //   node tools/sample-neutral-root.mjs image                       build the image from this commit's files
