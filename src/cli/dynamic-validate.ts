@@ -229,6 +229,11 @@ if (detectOrm(targetDir) === "prisma") {
 // the stand-up holds its own reads to (createLiveStandUp's installBound).
 const tree = checkoutRoot ?? targetDir;
 const layout = readRepoLayout(targetDir, tree);
+// GitLab #3014 (165-R3-2): one contract describes one app. On a target with several Supabase projects each project's stand-up would be
+// handed it, and a project it does not describe would read as a step that did not run; per-project contracts are GitLab #3106's.
+if (serviceCredentialContractPath && splitLayoutByProject(targetDir, layout).length > 1) {
+  refuseFlag(`--service-credential-contract ${serviceCredentialContractPath}`, `${targetDir} holds ${layout.migrationDirs.length} Supabase projects, and a service-credential contract describes one app; it is not supported on a multi-project target yet, so remove the flag or audit one project's folder`);
+}
 const verdict = assessStandUpAbility(layout);
 console.log(`Dynamic-validation assessment — ${targetDir}`);
 console.log(`  verdict:  ${verdict.canStandUp ? "GO" : "NO-GO"} (${verdict.coverage})`);

@@ -67,6 +67,27 @@ describe("dynamic-validate Prisma path refuses flags it cannot honour", () => {
   });
 });
 
+// GitLab #3014 (165-R3-2): one service-credential contract describes one app, so a target with several Supabase projects refuses the flag
+// by name before any stand-up work, and the same target without the flag is assessed as before.
+describe("dynamic-validate refuses a service-credential contract on a multi-project target", () => {
+  it("refuses the flag naming it, exit 2, and assesses the target without it", () => {
+    const mono = join(root, "mono");
+    for (const app of ["a", "b"]) {
+      mkdirSync(join(mono, "apps", app, "supabase", "migrations"), { recursive: true });
+      writeFileSync(join(mono, "apps", app, "supabase", "migrations", "0001_init.sql"), "create table public.items (id uuid primary key, tenant_id uuid not null);\n");
+    }
+    const contract = join(root, "service-credential.json");
+    writeFileSync(contract, JSON.stringify({ version: 1, serviceCredentialContracts: [{ id: "keys", header: "x-api-key", scheme: "plain", store: { table: "items", column: "key", tenantColumn: "tenant_id" }, routes: [{ route: "/api/items", methods: ["GET"] }] }] }));
+    const refused = run([mono, "--service-credential-contract", contract]);
+    expect(refused.status).toBe(2);
+    expect(refused.stderr).toMatch(/refusing --service-credential-contract .*holds 2 Supabase projects/);
+    expect(refused.stdout).not.toMatch(/verdict/);
+    const plain = run([mono]);
+    expect(plain.stderr).not.toMatch(/refusing/);
+    expect(plain.stdout).toMatch(/verdict/);
+  });
+});
+
 describe("dynamic-validate admits seed files before any clone or stand-up", () => {
   it("refuses a malformed contracts file naming file and index/field, exit 2, no stack", () => {
     const r = run([supabaseTarget, "--webhook-contracts", badContracts]);
