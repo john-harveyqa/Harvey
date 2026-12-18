@@ -216,7 +216,7 @@
     "M3|tax:Codebase health trend (degrading)",
     "M3|tax:Knowledge risk (truck-factor-1)"
    ],
-   "reason": "History-derived rows: the generated history (tools/sample-app-history.mjs) has three authors by design and a flat trend; shaping it to one author or a degrading trend would remove the hotspot and coupling rows it exists for."
+   "reason": "History-derived rows: the generated history (tools/sample-app-history.mjs) has three authors by design and a flat trend; shaping it to one author or a degrading trend would remove the hotspot and coupling rows it exists for. Its AI-attributed commits (6 of 22, GitLab#3110) change only the README, a file the hotspot analysis does not score, so no source file is AI-authored and high-churn; the AI-authorship row M3-AIAUTHOR-00 is the expected result instead."
   },
   {
    "match": [

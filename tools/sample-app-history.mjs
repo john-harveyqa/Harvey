@@ -8,7 +8,17 @@
 //
 // The same tracked tree and the same end date give the same commit ids: authors and messages are fixed, files are added
 // in a fixed order, and the dates count back from the end date (today, UTC, unless --end is given). The hotspot analysis
-// reads only the last 90 days of churn, so a history fixed in the past would rank nothing.
+// and M3's AI-authorship window read only the last 90 days, so a history fixed in the past would rank nothing and its
+// AI-attributed commits would age out: the dates are anchored to the capture date by --end, never fixed.
+//
+// GitLab#3110: the history also carries the fixture of M3's AI-authorship read (src/ai-authorship-history.ts). Nine commits
+// grow the README in steps, interleaved with the thirteen below and dated two days after one of them, so the thirteen keep
+// their dates and every file-level churn figure of the hotspot analysis is the one it had without them. They hold: human-only
+// commits, six AI-attributed commits (one for each place attribution is read from: a co-author trailer with a marker trailer
+// and a generated-with footer, a marker trailer, a footer line, another co-author trailer, an AI author and an AI
+// committer), a generic CI bot that is no AI tool, and a human whose first name is a tool's name. The last two must
+// not count, and a test pins the reader's counts on the whole history. Every identity is fictional (example.test
+// addresses, or the tools' own published bot identities, which are not people).
 //
 // Usage: node tools/sample-app-history.mjs <empty-or-missing-output-directory> [--end YYYY-MM-DD]
 //
@@ -32,6 +42,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const DEFAULT_SOURCE = resolve(dirname(fileURLToPath(import.meta.url)), "..", "targets", "sample-app");
 const COMMITS = 13;
+const FIXTURE_COMMITS = 9;
+const FIXTURE_FILE = "README.md";
 const STEP_DAYS = 6;
 const GROWTH_STEPS = 6;
 
@@ -39,6 +51,35 @@ const PEOPLE = [
   { name: "Alice Rivera", email: "alice.rivera@example.test" },
   { name: "Bob Okafor", email: "bob.okafor@example.test" },
   { name: "Carol Nguyen", email: "carol.nguyen@example.test" },
+];
+
+const DANA = { name: "Dana Whitfield", email: "dana.whitfield@example.test" };
+// A person whose name is a tool's name, at no tool's address: a human, and not counted.
+const CLAUDE_HUMAN = { name: "Claude Devereaux", email: "claude.devereaux@example.test" };
+// Identities of tools and bots as they appear in real histories: published bot accounts, not people.
+const COPILOT_BOT = { name: "copilot-swe-agent[bot]", email: "198345671+Copilot@users.noreply.github.com" };
+const CURSOR_AGENT = { name: "Cursor Agent", email: "cursoragent@cursor.com" };
+const CI_BOT = { name: "github-actions[bot]", email: "41898282+github-actions[bot]@users.noreply.github.com" };
+
+const CLAUDE_FOOTER = [
+  "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>",
+  "Claude-Session: https://claude.ai/code/session_sample-fixture-0001",
+  "",
+  "🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+].join("\n");
+
+// What each fixture commit does to the README (the share of its lines present afterwards), in history order, and the
+// base commit (1-based, of the thirteen) it follows. `committer` defaults to the author.
+const FIXTURE = [
+  { after: 4, author: DANA, share: 0.15, message: "Start the README" },
+  { after: 5, author: PEOPLE[0], share: 0.3, message: `Describe the app and its roles in the README\n\n${CLAUDE_FOOTER}` },
+  { after: 6, author: PEOPLE[1], share: 0.45, message: "Add the setup steps to the README\n\nMade-with: Cursor" },
+  { after: 7, author: PEOPLE[2], share: 0.55, message: "Explain the test commands in the README\n\nAI assistance: Cursor Agent assisted with this change." },
+  { after: 8, author: PEOPLE[1], share: 0.65, message: "Note the Supabase workflow in the README\n\nCo-authored-by: Copilot <copilot@github.com>" },
+  { after: 9, author: COPILOT_BOT, committer: PEOPLE[0], share: 0.75, message: "Tidy the README headings" },
+  { after: 10, author: DANA, committer: CURSOR_AGENT, share: 0.85, message: "Reword the README's history section" },
+  { after: 11, author: CI_BOT, share: 0.92, message: "Refresh the README's table of contents" },
+  { after: 12, author: CLAUDE_HUMAN, share: 1, message: "Fix typos in the README" },
 ];
 
 // Files that keep changing and are edited by everyone: the churn and shared-ownership hotspots.
@@ -120,17 +161,31 @@ export function materializeSampleHistory({ source = DEFAULT_SOURCE, out, end }) 
   try {
     const [endYear, endMonth, endDay] = end.split("-").map(Number);
     let tick = 0;
-    const commit = (person, message) => {
-      const when = new Date(Date.UTC(endYear, endMonth - 1, endDay - (COMMITS - 1 - tick) * STEP_DAYS, 10, 0, 0)).toISOString();
-      tick += 1;
+    let fixtureCount = 0;
+    const baseDate = (index) => Date.UTC(endYear, endMonth - 1, endDay - (COMMITS - 1 - index) * STEP_DAYS, 10, 0, 0);
+    const record = (author, message, whenMs, committer = author) => {
+      const when = new Date(whenMs).toISOString();
       inOut(["add", "-A"]);
       inOut(["commit", "-q", "--allow-empty", "-m", message], {
-        GIT_AUTHOR_NAME: person.name,
-        GIT_AUTHOR_EMAIL: person.email,
+        GIT_AUTHOR_NAME: author.name,
+        GIT_AUTHOR_EMAIL: author.email,
         GIT_AUTHOR_DATE: when,
-        GIT_COMMITTER_NAME: person.name,
-        GIT_COMMITTER_EMAIL: person.email,
+        GIT_COMMITTER_NAME: committer.name,
+        GIT_COMMITTER_EMAIL: committer.email,
         GIT_COMMITTER_DATE: when,
+      });
+    };
+    const readmeLines = files.includes(FIXTURE_FILE) ? readFileSync(join(from, FIXTURE_FILE), "utf8").split("\n") : undefined;
+    if (readmeLines === undefined) throw new Error(`the fixture history needs ${FIXTURE_FILE} among the tracked files`);
+    const commit = (person, message) => {
+      record(person, message, baseDate(tick));
+      tick += 1;
+      // The fixture commits follow their base commit by two days and an hour each, so no base date moves.
+      FIXTURE.filter((step) => step.after === tick).forEach((step, offset) => {
+        const upto = step.share === 1 ? readmeLines.length : Math.max(1, Math.floor(readmeLines.length * step.share));
+        write(FIXTURE_FILE, readmeLines.slice(0, upto).join("\n") + (step.share === 1 ? "" : "\n"));
+        record(step.author, step.message, baseDate(tick - 1) + 2 * 86_400_000 + offset * 3_600_000, step.committer);
+        fixtureCount += 1;
       });
     };
     const write = (file, text) => {
@@ -187,6 +242,7 @@ export function materializeSampleHistory({ source = DEFAULT_SOURCE, out, end }) 
     });
 
     if (tick !== COMMITS) throw new Error(`built ${tick} commits, expected ${COMMITS}: update COMMITS so the dates end on --end`);
+    if (fixtureCount !== FIXTURE_COMMITS || FIXTURE.length !== FIXTURE_COMMITS) throw new Error(`built ${fixtureCount} fixture commits, expected ${FIXTURE_COMMITS}`);
     return { out: target, head: inOut(["rev-parse", "HEAD"]).trim() };
   } finally {
     cleanup();

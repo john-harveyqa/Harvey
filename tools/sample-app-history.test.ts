@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it } from "vitest";
 // @ts-expect-error -- plain .mjs maintenance tool, no type declarations
 import { readRecursiveSafe, statSafe } from "../src/fs-walk.js";
 import { materializeSampleHistory } from "./sample-app-history.mjs";
+import { attributeCommit } from "../src/ai-authorship-patterns.js";
+import { readAiAuthorshipHistory } from "../src/ai-authorship-history.js";
 
 // GitLab #2986: the sample app's history generator reads the tracked tree only, refuses what is not a plain tracked
 // file, and starts git with an environment built from nothing. Each row below fails with the matching rule removed.
@@ -32,6 +34,7 @@ function sourceRepo(extra: Record<string, string> = {}): string {
   git(dir, "init", "-q", "-b", "main");
   const files: Record<string, string> = {
     "package.json": '{"name":"x"}\n',
+    "README.md": `${Array.from({ length: 20 }, (_, i) => `readme line ${i + 1}`).join("\n")}\n`,
     ".gitignore": ".env\n.env*.local\ntsconfig.tsbuildinfo\n",
     "app/layout.tsx": "export default 1;\n",
     "lib/reports/monthly.ts": "a\nb\nc\nd\ne\nf\ng\n",
@@ -69,14 +72,14 @@ describe("tools/sample-app-history.mjs", () => {
     expect(dirty.head).toBe(clean.head);
   });
 
-  it("gives the same commit ids for the same tracked tree and end date, 13 commits ending on that date, and other ids for another date", () => {
+  it("gives the same commit ids for the same tracked tree and end date, 22 commits ending on that date, and other ids for another date", () => {
     const source = sourceRepo();
     const one = materializeSampleHistory({ source, out: join(temp("a"), "o"), end: END });
     const two = materializeSampleHistory({ source, out: join(temp("b"), "o"), end: END });
     const later = materializeSampleHistory({ source, out: join(temp("c"), "o"), end: "2026-12-20" });
     expect(two.head).toBe(one.head);
     expect(later.head).not.toBe(one.head);
-    expect(git(one.out, "rev-list", "--count", "HEAD").trim()).toBe("13");
+    expect(git(one.out, "rev-list", "--count", "HEAD").trim()).toBe("22");
     expect(git(one.out, "log", "-1", "--format=%ad", "--date=short").trim()).toBe(END);
     expect(listTree(one.out)).toEqual(listTree(source).filter((f) => !f.startsWith(".git/")));
   });
@@ -119,7 +122,7 @@ describe("tools/sample-app-history.mjs", () => {
     expect(git(decoy, "rev-parse", "HEAD")).toBe(before);
     expect(git(decoy, "rev-list", "--count", "--all").trim()).toBe("1");
     expect(existsSync(marker)).toBe(false);
-    expect(git(result.out, "rev-list", "--count", "HEAD").trim()).toBe("13");
+    expect(git(result.out, "rev-list", "--count", "HEAD").trim()).toBe("22");
     expect(git(result.out, "log", "--format=%an", "-1").trim()).not.toBe("Inherited Author");
     expect(result.head).toBe(materializeSampleHistory({ source, out: join(temp("b"), "o"), end: END }).head);
   });
@@ -147,4 +150,66 @@ describe("tools/sample-app-history.mjs", () => {
       expect(() => execFileSync("git", ["-C", REPO_ROOT, "check-ignore", "--no-index", "-q", `${base}/${path}`], { env: GIT_ENV }), `${path} is ignored`).not.toThrow();
     }
   });
+});
+
+// GitLab#3110: the fixture history M3's AI-authorship read is shown on. Each row fails with the matching behaviour removed.
+const DAY = 86_400_000;
+const noonOf = (end: string): number => Date.parse(`${end}T12:00:00Z`);
+const EXPECTED = { commitsExamined: 22, attributedCommits: 6, byTool: { Claude: 1, Cursor: 3, "GitHub Copilot": 2 }, windowCommits: 22, attributedWindowCommits: 6, automationCommits: 1 };
+const read = (dir: string, now: number) => readAiAuthorshipHistory(dir, { now });
+
+describe("the fixture history's AI-attributed commits", () => {
+  it("reads in full with the exact counts the answer key states, and names README.md as the one file at or above the share", () => {
+    const { out } = materializeSampleHistory({ source: sourceRepo(), out: join(temp("a"), "o"), end: END });
+    const history = read(out, noonOf(END));
+    expect(history).toMatchObject({ outcome: "read", complete: true, shallow: false, limitedToTarget: false, ...EXPECTED, files: [{ file: "README.md", attributed: 6, changes: 9 }] });
+  });
+
+  it("holds the counts on the app's own tracked tree, not only on a stand-in (the numbers ANSWER-KEY.md states)", () => {
+    const { out } = materializeSampleHistory({ out: join(temp("a"), "o"), end: END });
+    expect(read(out, noonOf(END))).toMatchObject({ outcome: "read", complete: true, ...EXPECTED, files: [{ file: "README.md", attributed: 6, changes: 9 }] });
+    expect(git(out, "rev-list", "--count", "HEAD").trim()).toBe("22");
+  }, 120_000);
+
+  it("covers every place attribution is read from, and counts neither the CI bot nor the person named after a tool", () => {
+    const { out } = materializeSampleHistory({ source: sourceRepo(), out: join(temp("a"), "o"), end: END });
+    const raw = git(out, "log", "--format=%an%x1f%ae%x1f%cn%x1f%ce%x1f%s%x1f%B%x1e").split("\x1e").map((row) => row.replace(/^\n/, "")).filter((row) => row !== "");
+    const sources = new Set<string>();
+    const unattributed: string[] = [];
+    for (const row of raw) {
+      const [an, ae, cn, ce, subject, message] = row.split("\x1f") as [string, string, string, string, string, string];
+      const result = attributeCommit({ author: { name: an, email: ae }, committer: { name: cn, email: ce }, message });
+      for (const match of result.matches) sources.add(match.source);
+      if (result.matches.length === 0) unattributed.push(subject);
+      if (an === "github-actions[bot]") expect(result).toMatchObject({ matches: [], automation: true });
+      if (an === "Claude Devereaux") expect(result.matches).toEqual([]);
+    }
+    expect([...sources].sort()).toEqual(["author", "co-author trailer", "committer", "footer line", "marker trailer"]);
+    expect(unattributed).toHaveLength(16);
+    expect(unattributed).toContain("Refresh the README's table of contents");
+    expect(unattributed).toContain("Fix typos in the README");
+  });
+
+  it("keeps the dates of the thirteen base commits: the first is 72 days before the end and the AI commits lie between 46 and 16 days before it", () => {
+    const { out } = materializeSampleHistory({ source: sourceRepo(), out: join(temp("a"), "o"), end: END });
+    const days = (ref: string): number => Math.round((Date.parse(`${END}T10:00:00Z`) - Date.parse(git(out, "log", "-1", "--format=%aI", ref).trim())) / DAY);
+    expect(days("HEAD")).toBe(0);
+    expect(days(git(out, "rev-list", "--max-parents=0", "HEAD").trim())).toBe(72);
+    const ai = git(out, "log", "--format=%s%x1f%aI", "--grep=README").trim().split("\n").map((line) => line.split("\x1f") as [string, string]);
+    const aiDays = ai.filter(([subject]) => /Describe the app|Add the setup|Explain the test|Note the Supabase|Tidy the README|Reword the README/.test(subject)).map(([, date]) => Math.round((Date.parse(`${END}T10:00:00Z`) - Date.parse(date)) / DAY));
+    expect(Math.max(...aiDays)).toBe(46);
+    expect(Math.min(...aiDays)).toBe(16);
+  });
+
+  it("is anchored to the capture date: built for any end date and read on it, the result is the same; read long after, the window empties but the total does not", () => {
+    const source = sourceRepo();
+    for (const end of [END, "2028-02-29"]) {
+      const { out } = materializeSampleHistory({ source, out: join(temp("a"), "o"), end });
+      expect(read(out, noonOf(end))).toMatchObject(EXPECTED);
+      expect(read(out, noonOf(end) + 40 * DAY)).toMatchObject({ attributedWindowCommits: 6 });
+    }
+    const { out } = materializeSampleHistory({ source, out: join(temp("b"), "o"), end: END });
+    expect(read(out, noonOf(END) + 81 * DAY)).toMatchObject({ attributedCommits: 6, attributedWindowCommits: 0, files: [] });
+    expect(read(out, noonOf(END) + 81 * DAY)).not.toMatchObject(EXPECTED);
+  }, 120_000);
 });

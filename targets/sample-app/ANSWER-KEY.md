@@ -430,7 +430,7 @@ A finding matched these kinds exactly, but its location is the repository or the
 | M1 | tax:Install lifecycle script | The app's own package.json declares no preinstall, install or postinstall hook, on purpose: a hook would run at install, and the supported install passes --ignore-scripts. The dependency variant (`Install lifecycle script (dependency)`) is the one reported, for a package in the lockfile. |
 | M1 | tax:Lockfile out of sync with manifest; tax:Missing lockfile; tax:Non-registry dependency source | Each would break the reproducible install every other measurement of this app depends on (`npm ci`), and a non-registry lockfile entry is rated High-risk by review-scope. |
 | M1 | tax:Over-broad WebExtension permissions | Browser-extension manifests: the app ships none. |
-| M3 | tax:AI provenance (AI-authored, high-churn); tax:Codebase health trend (degrading); tax:Knowledge risk (truck-factor-1) | History-derived rows: the generated history (tools/sample-app-history.mjs) has three authors by design and a flat trend; shaping it to one author or a degrading trend would remove the hotspot and coupling rows it exists for. |
+| M3 | tax:AI provenance (AI-authored, high-churn); tax:Codebase health trend (degrading); tax:Knowledge risk (truck-factor-1) | History-derived rows: the generated history (tools/sample-app-history.mjs) has three authors by design and a flat trend; shaping it to one author or a degrading trend would remove the hotspot and coupling rows it exists for. Its AI-attributed commits (6 of 22, GitLab#3110) change only the README, a file the hotspot analysis does not score, so no source file is AI-authored and high-churn; the AI-authorship row M3-AIAUTHOR-00 is the expected result instead. |
 | M5 | tax:M5 — Go library panic; tax:M5 — Python empty/pass exception handler; tax:M5 — Rust production stub or unsafe unwrap | Go, Python and Rust shapes: the app is TypeScript and JavaScript only (an operator constraint on this sample). |
 | M5 | tax:M5 — Hardcoded deployment source coverage not-assessed; tax:M5 — Source coverage * | Source-coverage disclosure rows, written when a file shape or language is outside what the pass reads; the app is TypeScript and JavaScript throughout, so none of these shapes is planted. [MEASURED: none of these rows appears in the run recorded in answer-key.produced.json] |
 | M5 | tax:M5 — Unused CSS selector not-assessed | Disclosure or template rows: written when a run could not assess something, or when a framework is outside the pass, not defect classes. The app is fully assessable, so none is the expected result. |
@@ -599,10 +599,37 @@ run gives at this file is not in them until the run is measured again.
 
 ## Git history
 
-`tools/sample-app-history.mjs <dir> [--end YYYY-MM-DD]` writes the tracked files of the app into a fresh repository with 13
-commits by three fixed authors, six days apart, the last on the end date (today unless given). The hotspot analysis reads
+`tools/sample-app-history.mjs <dir> [--end YYYY-MM-DD]` writes the tracked files of the app into a fresh repository with 22
+commits by fixed authors (13 by three, six days apart, the last on the end date, today unless given, and 9 fixture commits for the
+AI-authorship read below). The hotspot analysis reads
 only the last 90 days of churn, so a history fixed in the past ranks nothing; the same end date always gives the same commit
 ids. It gives M3 hotspots and co-change coupling, and files with one author. It also writes a synthetic `.env.production`
 into the generated history only (the literal lives in the generator, not in this folder or in a generated working tree) and
 removes it a few commits later, so `git log -S` finds it. **The audit does not report it:** the history pass runs TruffleHog
 with `--only-verified`, and a synthetic credential cannot verify against a provider, which is the property that keeps it safe.
+
+### AI authorship from the history (GitLab#3110)
+
+M3 reads AI authorship from the history itself (`src/ai-authorship-history.ts`, row `M3-AIAUTHOR-00`). Nine of the 22 commits are a
+fixture for it: they grow `README.md` in steps, each dated two days after one of the 13 commits, so no date of those 13 moves and
+the hotspot figures are the ones the history had without them. All identities are fictional (`example.test` addresses) or a tool's
+own published bot account. On a run of the generated directory the expected result is:
+
+| Commits | What they carry | Counted |
+|---|---|---|
+| 6 | AI attribution: a Claude co-author trailer with its session trailer and generated-with footer (one commit, one tool); `Made-with: Cursor`; the Cursor assistance footer; a `Copilot <copilot@github.com>` co-author; a Copilot bot as author; a Cursor agent as committer | yes: Claude 1, Cursor 3, GitHub Copilot 2 |
+| 1 | `github-actions[bot]` as author (a CI bot that is no AI tool) | no: reported as automation |
+| 1 | a person named Claude Devereaux at an `example.test` address | no: a name alone is no attribution |
+| 14 | people only: the 13 commits of the three fixed authors and Dana Whitfield's first README commit | no |
+
+Read in full (not a shallow clone), the row reads "M3 AI authorship: 6 of 22 examined commit(s) carry AI attribution", class
+`method-limit`, with 22 commits in the 90-day window of which 6 are attributed, one file (`README.md`, 6 of its 9 changes) at or
+above the 50% share, and 1 commit of automation not counted. M3's availability row reads "AI provenance: examined; 22 unit(s)
+examined". No source file is AI-authored and high-churn (the fixture touches only the README, which the hotspot analysis does not
+score), so no `AI-authored high-churn file` row appears, and the hotspot table, coupling pairs and knowledge-risk figures are those
+of the 13-commit history. `tools/sample-app-history.test.ts` pins these counts.
+
+**The window follows the capture date.** The reader's 90-day window ends at the run's own date, so the history's dates are counted
+back from `--end` (today unless given): build it on the day of the audit. The oldest AI-attributed commit is 46 days before the end
+and the newest 16, so a run up to 40 days after `--end` still sees all 6 in the window, and a run more than 80 days after sees none
+(the row's window sentence then reads 0 of the commits; the whole-history count of 6 does not move). The test pins both ends.
