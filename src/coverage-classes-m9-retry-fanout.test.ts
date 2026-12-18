@@ -1,0 +1,100 @@
+import { describe, expect, it } from "vitest";
+import { AUDIT_MODULES, type ModuleCoverage } from "./audit-coverage.js";
+import { assembleEngagementDocument } from "./audit-report.js";
+import { detectAppRouterFindings } from "./detectors/app-router.js";
+import { validateFindings, type CoverageRow, type Finding, type ReportMeta } from "./findings.js";
+
+// GitLab #3097 and #3104: the retry and fan-out row declares its class from what it counted, and its title and impact say the same thing.
+// Every row is produced by the real detector and assembled through the document builder the engagement uses, in a single-row, per-app and
+// per-project shape, so a row that demotes the module while its class says method limit, or the reverse, shows in the delivered row.
+
+const meta: ReportMeta = {
+  client: "C", subtitle: "s", date: "2026-12-17", commit: "x", auditor: "a", confidential: true, overallHealth: 7,
+  tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc", methodology: "m", outOfScope: "none",
+};
+const env = { connected: false, dynamic: false, llm: false };
+const SCOPE = "M9 — Uncapped retry/fan-out — scope";
+const ROUTE = "app/api/sync/route.ts";
+
+const decided = `import pRetry from "p-retry";\nexport async function GET() {\n  await pRetry(() => fetch("https://u.example.com/x"), { retries: 3 });\n  return new Response("ok");\n}\n`;
+const unread = `import pRetry from "p-retry";\nexport async function GET() {\n  await pRetry(() => fetch("https://u.example.com/x"));\n  return new Response("ok");\n}\n`;
+
+const scopeRows = (text: string): Finding[] => detectAppRouterFindings([{ path: ROUTE, text }]).filter((f) => f.taxonomy === SCOPE);
+/** A row of another M9 producer that did not run (a framework whose boundary no M9 check reads), so a notice that demotes is on the page. */
+const notRun = (): Finding => detectAppRouterFindings([{ path: "apps/site/src/p.ts", text: "export const x = 1;\n" }], "other", [{ rel: "apps/site", framework: "astro" }]).find((f) => f.coverageClass === "core-not-run")!;
+
+const APPS = ["apps/web", "apps/api"];
+const PROJECTS = ["proj-main", "proj-rag"];
+const SHAPES = [
+  { name: "a single row per module", instances: [] as string[] },
+  { name: "per-app rows", instances: APPS },
+  { name: "per-project rows", instances: PROJECTS },
+];
+const assemble = (findings: Finding[], instances: string[], tag?: string) => {
+  const rows: ModuleCoverage[] = AUDIT_MODULES.flatMap((module) =>
+    module === "M9" && instances.length ? instances.map((instance) => ({ module, status: "ran" as const, detail: `ran ${module}`, instance })) : [{ module, status: "ran" as const, detail: `ran ${module}` }]);
+  return assembleEngagementDocument(rows, env, tag ? findings.map((f) => ({ ...f, id: `${f.id}@${tag}` })) : findings, meta);
+};
+const m9Rows = (doc: ReturnType<typeof assemble>): CoverageRow[] => doc.coverage!.filter((row) => row.module === "M9");
+
+describe("the delivered M9 row when every counted retry/fan-out site was decided", () => {
+  describe.each(SHAPES)("$name", ({ instances }) => {
+    const tag = instances[0];
+    it("stays assessed with no gap listed, and the row reads as a method limit", () => {
+      const rows = scopeRows(decided);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.coverageClass).toBe("method-limit");
+      const doc = assemble(rows, instances, tag);
+      expect(validateFindings(doc).ok).toBe(true);
+      expect(m9Rows(doc).map((row) => row.status)).toEqual(m9Rows(doc).map(() => "ran"));
+      expect(m9Rows(doc).every((row) => row.notices === undefined && row.reason === undefined)).toBe(true);
+      const delivered = doc.findings.find((f) => f.taxonomy === SCOPE)!;
+      expect(delivered.title).toMatch(/^M9 uncapped retry\/fan-out — 1 route\/edge handler read, 1 retry\/fan-out site decided$/);
+      expect(`${delivered.title} ${delivered.impact}`).not.toMatch(/partially assessed|not fully assessed/i);
+    });
+
+    it("reads partial, on its own row only, when the same run has a site it did not read to a cap", () => {
+      const rows = scopeRows(unread);
+      expect(rows[0]!.coverageClass).toBe("core-not-run");
+      const doc = assemble(rows, instances, tag);
+      expect(validateFindings(doc).ok).toBe(true);
+      const partial = m9Rows(doc).filter((row) => row.status === "partial");
+      expect(partial).toHaveLength(1);
+      expect(partial[0]!.notices).toEqual([expect.objectContaining({ class: "core-not-run", text: expect.stringMatching(/^M9 partially assessed — uncapped retry\/fan-out \(1 site not read to a cap in 1 route\/edge handler\)$/) })]);
+    });
+
+    it("keeps a decided row beside one that did not run, in either order: the method limit never hides the gap", () => {
+      const row = scopeRows(decided)[0]!;
+      const failed = notRun();
+      for (const findings of [[row, failed], [failed, row]]) {
+        const doc = assemble(findings, instances, tag);
+        expect(validateFindings(doc).ok).toBe(true);
+        const partial = m9Rows(doc).filter((r) => r.status === "partial");
+        expect(partial).toHaveLength(1);
+        expect(partial[0]!.notices!.some((n) => n.text.includes("retry/fan-out"))).toBe(false);
+      }
+    });
+
+    it("keeps a second row of the same id and different text apart: a decided row never hides the one that was not read", () => {
+      const decidedRow = scopeRows(decided)[0]!;
+      const sameId = { ...scopeRows(unread)[0]!, id: decidedRow.id };
+      for (const findings of [[decidedRow, sameId], [sameId, decidedRow]]) {
+        const doc = assemble(findings, instances, tag);
+        expect(validateFindings(doc).ok).toBe(true);
+        expect(m9Rows(doc).some((row) => row.status === "partial")).toBe(true);
+      }
+    });
+  });
+});
+
+describe("the title and impact agree with the class in every branch", () => {
+  it("a row that is core-not-run says partially assessed in both, and a method limit in neither", () => {
+    const core = scopeRows(unread)[0]!;
+    const limit = scopeRows(decided)[0]!;
+    expect(core.coverageClass).toBe("core-not-run");
+    expect(core.title).toContain("partially assessed");
+    expect(core.impact).toContain("partially assessed");
+    expect(limit.coverageClass).toBe("method-limit");
+    expect(`${limit.title} ${limit.impact}`).not.toMatch(/partially assessed|not fully assessed/i);
+  });
+});

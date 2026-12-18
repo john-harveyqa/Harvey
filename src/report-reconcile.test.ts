@@ -1104,7 +1104,8 @@ describe("the M9 uncapped-retry scope row reaches the RENDERED report, sub-shape
     expect(reconcileRender(document, html)).toEqual([]);
     expect(html).toContain("route/edge handler");
     // #1440's requirement that the sub-shape list be EXHAUSTIVE is what the client actually reads.
-    expect(html).toContain("FOUR sub-shapes were NOT fully assessed");
+    expect(html).toContain("read for four uncapped shapes");
+    expect(html).toContain("1 reported above as uncapped");
     expect(html).not.toContain("Not applicable in context.");
   });
 });

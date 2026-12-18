@@ -1391,27 +1391,28 @@ describe("uncapped retry / fan-out (#1262)", () => {
     expect(taxonomies(uncapped)).toContain(RETRY);
   });
 
-  it("states the bound it actually read — the header, not the body", () => {
+  it("states what the loop's bound was read from: the header and the body", () => {
     const findings = detectAppRouterFindings([
       { path: ROUTE, text: `export async function GET() {\n  let done = false;\n  while (!done) {\n    try {\n      await fetch("https://u.example.com/x");\n      done = true;\n    } catch {}\n  }\n}\n` },
     ]);
-    expect(findings.find((f) => f.taxonomy === RETRY)?.evidence).toContain("reads the loop HEADER only");
+    expect(findings.find((f) => f.taxonomy === RETRY)?.evidence).toContain("no counter the loop updates is compared with a literal or constant");
   });
 
-  it("names the header-only bound in the scope row, with its count", () => {
+  it("counts the reported loop in the scope row, from the loop read", () => {
     const findings = detectAppRouterFindings([
       { path: ROUTE, text: `export async function GET() {\n  let done = false;\n  while (!done) {\n    try {\n      await fetch("https://u.example.com/x");\n      done = true;\n    } catch {}\n  }\n}\n` },
     ]);
     const row = findings.find((f) => f.taxonomy === RETRY_SCOPE);
-    expect(row?.evidence).toContain("FOUR sub-shapes");
-    expect(row?.evidence).toContain("1 of the retry loops reported above has a non-literal header");
+    expect(row?.evidence).toContain("four uncapped shapes");
+    expect(row?.evidence).toContain("1 loop read: 0 bounded in the header, 0 bounded in the body");
+    expect(row?.evidence).toContain("1 reported above as uncapped");
   });
 
-  it("does not count a `while (true)` retry as a header-only bound — its header IS the whole story", () => {
+  it("reports a `while (true)` retry with no body bound, counted once", () => {
     const findings = detectAppRouterFindings([
       { path: ROUTE, text: `export async function GET() {\n  while (true) {\n    try {\n      return await fetch("https://u.example.com/x");\n    } catch {}\n  }\n}\n` },
     ]);
-    expect(findings.find((f) => f.taxonomy === RETRY_SCOPE)?.evidence).toContain("0 of the retry loops reported above have a non-literal header");
+    expect(findings.find((f) => f.taxonomy === RETRY_SCOPE)?.evidence).toContain("1 loop read: 0 bounded in the header, 0 bounded in the body");
   });
 
   it("does not flag a retry capped by a numeric literal or a numeric const", () => {
@@ -1453,7 +1454,7 @@ describe("uncapped retry / fan-out (#1262)", () => {
 
   // The disclosure half: what the two shapes do not reach must be stated, with counts, whenever the
   // target has route/edge handlers at all — silence there reads as a clean bill of health.
-  it("emits a counted scope row naming the three unassessed sub-shapes", () => {
+  it("emits a counted scope row with the four sub-shapes, a library call with no readable cap counted as unread", () => {
     const findings = detectAppRouterFindings([
       { path: ROUTE, text: `import pRetry from "p-retry";\nexport async function GET() {\n  const { data: rows } = await supabase.from("jobs").select("id");\n  await Promise.all(rows.map((r) => fetch("https://u.example.com/" + r.id)));\n  return pRetry(() => fetch("https://u.example.com/x"));\n}\n` },
     ]);
@@ -1461,10 +1462,11 @@ describe("uncapped retry / fan-out (#1262)", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ severity: "Info", confidence: "N/A", precisionTier: "high", location: "(whole target)" });
     // The counts are the population — a bound with a population of zero is a guess, not a limit.
-    expect(rows[0]?.evidence).toContain("1 route/edge handler was checked");
-    expect(rows[0]?.evidence).toContain("1 handler file imports one");
-    expect(rows[0]?.evidence).toContain("1 such site");
-    expect(rows[0]?.evidence).toContain("RECURSION");
+    expect(rows[0]?.evidence).toContain("1 route/edge handler was read");
+    expect(rows[0]?.evidence).toContain("1 retry-library call (0 state a literal cap in their options, 1 state none this pass can read)");
+    expect(rows[0]?.evidence).toContain("1 over a collection the server sizes with no literal bound in this file");
+    expect(rows[0]?.evidence).toContain("(2) Retry by recursion (a function that calls itself): none present");
+    expect(rows[0]?.coverageClass).toBe("core-not-run");
   });
 
   it("emits no scope row on a target with no route/edge handlers", () => {
