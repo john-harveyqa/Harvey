@@ -2,7 +2,7 @@ import inspector from "node:inspector";
 import { describe, expect, it } from "vitest";
 import { redactedLines } from "./scan/source-excerpt.js";
 import { redactSecrets } from "./secret-redact.js";
-import { GROWTH_SHAPES } from "./secret-redact-growth-shapes-test-support.js";
+import { GROWTH_SHAPES } from "./cli/secret-redact-growth-shapes-test-support.js";
 
 // GitLab #2394, GitLab #2756 (31-R1-3, 31-S1-2): the redactor reads a character loop, a pass that copies an array and a
 // source excerpt in time linear in the text. The counter rows of src/secret-redact-wide-shapes.test.ts charge the searches

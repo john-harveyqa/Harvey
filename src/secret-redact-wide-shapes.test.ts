@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { postFindingsGithub, type GhApi } from "./review-threads-github.js";
 import { parseVerdict } from "./review-threads.js";
 import { redactedLines } from "./scan/source-excerpt.js";
-import { GROWTH_SHAPES } from "./secret-redact-growth-shapes-test-support.js";
+import { GROWTH_SHAPES } from "./cli/secret-redact-growth-shapes-test-support.js";
 import { createBoundedLineRedactor, hideQuotedValues, redactSecrets, redactSecretsKeepingNames, redactSecretsTail } from "./secret-redact.js";
 
 // GitLab #2756: credential shapes main's redactor and GitHub egress check left readable (a suffixed name, a wrapped or

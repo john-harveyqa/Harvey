@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { cpuMsPerPass } from "./cli/thread-cpu-test-support.js";
 import { redactedLines } from "./scan/source-excerpt.js";
 import { redactSecrets } from "./secret-redact.js";
-import { GROWTH_SHAPES } from "./secret-redact-growth-shapes-test-support.js";
+import { GROWTH_SHAPES } from "./cli/secret-redact-growth-shapes-test-support.js";
 
 // GitLab #2394 (177-R1-1, 177-S1-1): one coarse absolute ceiling on the CPU time of a 100 kB text of each growth shape, in the
 // redactor and in the source excerpt. It guards what no counted row can: the time inside ONE call of a built-in, which a count

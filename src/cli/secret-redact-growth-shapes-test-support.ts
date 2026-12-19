@@ -1,7 +1,9 @@
 // GitLab #2394, #2756 (31-R1-3, 31-S1-2): the six shapes whose redaction work is a character loop, a copied array or a
 // regular expression that the search counter of src/secret-redact-wide-shapes.test.ts does not follow step by step. One list
 // for the counter rows there, the counted-work rows of src/secret-redact-work-growth.test.ts and the CPU-time ceilings of
-// src/secret-redact-cpu-ceiling.test.ts, so a shape added to one is held by all three.
+// src/secret-redact-cpu-ceiling.test.ts, so a shape added to one is held by all three. It lives in src/cli beside
+// thread-cpu-test-support.ts because the test-only-exports gate counts an export read only by tests as shipped with no caller
+// everywhere but there.
 const fillTo = (unit: string, n: number): string => unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
 
 export const GROWTH_SHAPES: [string, (n: number) => string][] = [
