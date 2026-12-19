@@ -1989,7 +1989,7 @@
       "location": "(bundle)",
       "status": "Open",
       "coverageClass": "optional-scope",
-      "evidence": "Built-bundle secret pass did not run: the bundle pass is pinned off on this path so the committed artifact stays deterministic — local build state must not change it, and no build output was supplied. No build output was supplied to this run and none was found in the audited folder, so the built-bundle tier was not requested: it is not assessed in this run, and M1's other secret passes ran as reported.",
+      "evidence": "Built-bundle secret pass did not run: the bundle pass is pinned off in this run so the committed artifact stays deterministic: local build state must not change it, so no build output was looked for and none was supplied. The built-bundle tier was not requested: it is not assessed in this run, and M1's other secret passes ran as reported.",
       "impact": "Client-inlined secrets (VITE_*/NEXT_PUBLIC_*/REACT_APP_* baked into the shipped JS) are not covered by this run — a disclosed coverage gap, not a finding of zero secrets in the bundle.",
       "fix": "To scan the built bundle, build the app in the audited folder before the run (`next build` -> .next/static, or `vite build` -> dist/), or pass the built assets with `--bundle <dir>` to `quick-scan` or `scan`.",
       "value": 1,
@@ -151531,7 +151531,7 @@
   ],
   "artifactLinkage": {
     "schemaVersion": 1,
-    "rawSha256": "45d587c4a7a81f1512080da053392e7c9b0713aa155402ff405d145075364435",
+    "rawSha256": "bba94ab9dd2743962c754c4055dcd9d35d67eebeff4b1a5fa31e41551a22eb1e",
     "targetTree": "77885045eb80ba9886adaf0ef2b537b1600b0c83",
     "dynamicSha256": "c3d0ebf9a25a35dd8be1071bfb1c591f6034fc603da3bec48d19c4f83fd26b32",
     "semgrepRegistryIdentity": "3f8e0777b76ae28a0d1673cbd54cac3f828e94041cecb5e7c438012eca70a647"

@@ -28,14 +28,14 @@
 // the sweep's actual scope (verified-only, working-tree pattern pass) on every run.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, posix, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import ts from "typescript";
 import { parse as parseYaml } from "yaml";
 import { lazyFetchRefusal } from "../client-git.js";
 import { isTestSourcePath } from "../detectors/load-sources.js";
-import { isDirectorySafe, readEntriesSafe, statSafe } from "../fs-walk.js";
+import { readEntriesSafe, statSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
 import { gitRepoRootStatus } from "./git-probe.js";
@@ -1074,35 +1074,81 @@ export function gitHistorySecretsUnavailableFinding(reason: string, fix = "Deliv
 // resolves against the real target dir (not the tracked-only scan copy). If neither exists, DISCLOSE
 // that the bundle pass did not run rather than skipping silently — a "no bundle scanned" that reads
 // as "no bundle secrets" is the #345 clean-bill-of-health trap.
-const BUNDLE_CANDIDATES = [join(".next", "static"), "dist"];
+const BUNDLE_CANDIDATES = [join(".next", "static"), "dist", "build", "out", join(".output", "public"), join(".svelte-kit", "output")];
 
 // GitLab#3119 (operator ruling 2026-12-18): "no build output was supplied or found" is a different fact from "a build was
 // supplied or found and the scan failed". The first reads not assessed in this run (the tier was not requested, M1 stays
-// assessed); the second is a step that did not run (M1 reads partial). A path that is there but is no folder, fails to
-// list or holds no file is the second: something was supplied, and nothing was scanned.
-function unscannableBuild(path: string): string | undefined {
-  if (!existsSync(path)) return undefined;
-  if (!isDirectorySafe(path)) return `${path} exists but is not a directory`;
+// assessed); the second is a step that did not run (M1 reads partial). Only a measured absence (ENOENT) is the first: a
+// path that is there but is a link, is no folder, fails to stat or list, or holds no file is the second.
+type BuildProbe = { kind: "absent" } | { kind: "dir" } | { kind: "problem"; why: string };
+
+const errorCode = (error: unknown): string => (error as NodeJS.ErrnoException)?.code ?? "unknown error";
+
+// A path as the row prints it: relative to the audited folder when inside it, else only its base name, so a client document
+// never carries a machine path or an OS message that repeats one.
+function shownPath(dir: string, path: string): string {
+  const rel = relative(resolve(dir), resolve(path));
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel) ? rel.split(sep).join("/") : `${basename(path)} (outside the audited folder)`;
+}
+
+function probeBuild(dir: string, path: string): BuildProbe {
+  const shown = shownPath(dir, path);
+  let stat;
   try {
-    return readEntriesSafe(path).entries.length === 0 ? `${path} holds no file` : undefined;
+    stat = lstatSync(path);
   } catch (error) {
-    return `${path} cannot be listed (${error instanceof Error ? error.message : String(error)})`;
+    return (error as NodeJS.ErrnoException)?.code === "ENOENT" ? { kind: "absent" } : { kind: "problem", why: `${shown} cannot be examined (${errorCode(error)})` };
+  }
+  if (stat.isSymbolicLink()) return { kind: "problem", why: `${shown} is a symbolic link, which the scanners do not follow, so it was not scanned` };
+  if (!stat.isDirectory()) return { kind: "problem", why: `${shown} exists but is not a directory` };
+  try {
+    return readEntriesSafe(path).entries.length === 0 ? { kind: "problem", why: `${shown} holds no file` } : { kind: "dir" };
+  } catch (error) {
+    return { kind: "problem", why: `${shown} cannot be listed (${errorCode(error)})` };
   }
 }
 
-export function resolveBundleScan(dir: string, explicit?: string): { bundleDir?: string; disclosure?: Finding } {
+// The build outputs the supported stacks produce, relative to the audited folder, and the folders whose members each hold one.
+const BUNDLE_MEMBER_ROOTS = ["apps", "packages"];
+const BUNDLE_MEMBER_BUILDS = [join(".next", "static"), "dist"];
+const BUNDLE_MEMBER_LIMIT = 100;
+const bundleLocationsChecked = (): string => `${BUNDLE_CANDIDATES.map((rel) => rel.split(sep).join("/")).join(", ")}, and the ${BUNDLE_MEMBER_BUILDS.map((rel) => rel.split(sep).join("/")).join(" and ")} of each folder directly under ${BUNDLE_MEMBER_ROOTS.map((root) => `${root}/`).join(" and ")}`;
+
+export function resolveBundleScan(dir: string, explicit?: string): { bundleDir?: string; bundleDirs?: string[]; disclosure?: Finding } {
+  const unreadable = (why: string) => ({ disclosure: bundleScanUnavailableFinding(why, "supplied-unreadable") });
   if (explicit) {
-    if (!existsSync(explicit)) return { disclosure: bundleScanUnavailableFinding(`the --bundle path ${explicit} does not exist`, "supplied-unreadable") };
-    const problem = unscannableBuild(explicit);
-    return problem ? { disclosure: bundleScanUnavailableFinding(`the --bundle path was supplied but ${problem}`, "supplied-unreadable") } : { bundleDir: explicit };
+    const probe = probeBuild(dir, explicit);
+    if (probe.kind === "dir") return { bundleDir: explicit, bundleDirs: [explicit] };
+    return unreadable(probe.kind === "absent" ? `the --bundle path ${shownPath(dir, explicit)} does not exist` : `the --bundle path was supplied but ${probe.why}`);
   }
-  for (const rel of BUNDLE_CANDIDATES) {
-    const candidate = join(dir, rel);
-    if (!existsSync(candidate)) continue;
-    const problem = unscannableBuild(candidate);
-    return problem ? { disclosure: bundleScanUnavailableFinding(`a build output was found but ${problem}`, "supplied-unreadable") } : { bundleDir: candidate };
+  const candidates = BUNDLE_CANDIDATES.map((rel) => join(dir, rel));
+  const memberProblems: string[] = [];
+  for (const root of BUNDLE_MEMBER_ROOTS) {
+    const rootPath = join(dir, root);
+    const rootProbe = probeBuild(dir, rootPath);
+    if (rootProbe.kind === "absent") continue;
+    // A members folder that is a link is not followed (it could leave the audited folder); one that fails to list is reported, since it may hold builds.
+    if (rootProbe.kind === "problem") {
+      if (!/holds no file/.test(rootProbe.why)) memberProblems.push(rootProbe.why);
+      continue;
+    }
+    for (const entry of readEntriesSafe(rootPath).entries.slice(0, BUNDLE_MEMBER_LIMIT)) {
+      if (entry.isDirectory && entry.isLink !== true) for (const rel of BUNDLE_MEMBER_BUILDS) candidates.push(join(entry.path, rel));
+    }
   }
-  return { disclosure: bundleScanUnavailableFinding("no built bundle found (.next/static or dist/)", "none-supplied") };
+  const found: string[] = [];
+  const problems = [...memberProblems];
+  for (const candidate of candidates) {
+    const probe = probeBuild(dir, candidate);
+    if (probe.kind === "dir") found.push(candidate);
+    else if (probe.kind === "problem") problems.push(probe.why);
+  }
+  if (problems.length > 0) {
+    // What was readable is still scanned; the row says what was found and not scanned.
+    return { ...(found.length > 0 ? { bundleDir: found[0], bundleDirs: found } : {}), ...unreadable(`a build output was found but ${problems.join("; ")}`) };
+  }
+  if (found.length > 0) return { bundleDir: found[0], bundleDirs: found };
+  return { disclosure: bundleScanUnavailableFinding(`none was supplied, and none was found at ${bundleLocationsChecked()}`, "none-supplied") };
 }
 
 // Same disclosure contract as SEC-TH-GH-00/DEP-OSV-00: a visible not-assessed row, never a silent
@@ -1113,7 +1159,7 @@ export function resolveBundleScan(dir: string, explicit?: string): { bundleDir?:
 // class is the same as a run that was given none.
 export function bundleScanSkippedFinding(): Finding {
   return bundleScanUnavailableFinding(
-    "the bundle pass is pinned off on this path so the committed artifact stays deterministic — local build state must not change it, and no build output was supplied",
+    "the bundle pass is pinned off in this run so the committed artifact stays deterministic: local build state must not change it, so no build output was looked for and none was supplied",
     "none-supplied",
   );
 }
@@ -1133,7 +1179,7 @@ function bundleScanUnavailableFinding(reason: string, situation: "none-supplied"
     // (optional scope); a build that was supplied or found and could not be scanned is a step of M1's secret scan that did not run.
     coverageClass: none ? "optional-scope" : "core-not-run",
     evidence: none
-      ? `Built-bundle secret pass did not run: ${reason}. No build output was supplied to this run and none was found in the audited folder, so the built-bundle tier was not requested: it is not assessed in this run, and M1's other secret passes ran as reported.`
+      ? `Built-bundle secret pass did not run: ${reason}. The built-bundle tier was not requested: it is not assessed in this run, and M1's other secret passes ran as reported.`
       : `Built-bundle secret pass did not run: ${reason}. A build output was supplied or found, so this is a step that did not run, not a tier that was left out.`,
     impact: none
       ? "Client-inlined secrets (VITE_*/NEXT_PUBLIC_*/REACT_APP_* baked into the shipped JS) are not covered by this run — a disclosed coverage gap, not a finding of zero secrets in the bundle."
@@ -1196,7 +1242,7 @@ function runGitleaks(dir: string): { results: GitleaksResult[]; failure?: string
 export function scanSecrets(
   sourceDir: string,
   historyDir: string,
-  bundleDir?: string,
+  bundleDir?: string | readonly string[],
   options: { providerVerification?: "live" | "deterministic-candidates"; candidateIdentity?: string; scopeGitRefusal?: string; routeTrees?: RouteTreeFramework; verificationTier?: SecretVerificationTier } = {},
 ): Finding[] {
   const findings: Finding[] = [];
@@ -1267,17 +1313,17 @@ export function scanSecrets(
   }
   findings.push(...parseUntestedTruffleHogFindings(holdBackUntested(untestedSource), "source", glScan.failure ? undefined : reportedUriCredentialLines(glScan.results), options.routeTrees));
 
-  if (bundleDir) {
+  for (const bundleRoot of bundleDir === undefined ? [] : typeof bundleDir === "string" ? [bundleDir] : bundleDir) {
     let untestedBundle: TruffleHogResult[] = [];
     if (liveProviderVerification && !truffleHogFailure) {
-      const bundleTh = runTruffleHogPasses(bundleDir, "filesystem", tier);
+      const bundleTh = runTruffleHogPasses(bundleRoot, "filesystem", tier);
       if (bundleTh.failure) truffleHogFailure = bundleTh.failure;
       findings.push(...parseTruffleHogFindings(bundleTh.verified, "bundle"));
       untestedBundle = bundleTh.untested;
     }
     let bundleUriLines: Set<string> | undefined;
     if (!gitleaksFailure) {
-      const bundleGl = runGitleaks(bundleDir);
+      const bundleGl = runGitleaks(bundleRoot);
       if (bundleGl.failure) gitleaksFailure = bundleGl.failure;
       else {
         collectSuppressions(bundleGl.results);

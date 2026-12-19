@@ -1200,13 +1200,14 @@ describe("resolveBundleScan (#588)", () => {
     expect(classes[1][1]?.evidence).toContain("is not a directory");
     // The same folder with an asset in it is scanned, and the same run with no build at all is the other class.
     writeFileSync(join(dir, "dist", "a.js"), "x\n");
-    expect(resolveBundleScan(dir)).toEqual({ bundleDir: join(dir, "dist") });
+    expect(resolveBundleScan(dir)).toEqual({ bundleDir: join(dir, "dist"), bundleDirs: [join(dir, "dist")] });
     expect(resolveBundleScan(mkTarget("src")).disclosure?.coverageClass).toBe("optional-scope");
   });
 
   it("gives the dry-run's pinned-off row the class of a run that was given no build", () => {
     expect(bundleScanSkippedFinding().coverageClass).toBe("optional-scope");
-    expect(bundleScanSkippedFinding().evidence).toContain("no build output was supplied");
+    expect(bundleScanSkippedFinding().evidence).toContain("no build output was looked for");
+    expect(bundleScanSkippedFinding().evidence).not.toContain("none was found");
   });
 });
 

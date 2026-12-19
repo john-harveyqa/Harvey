@@ -1101,10 +1101,23 @@ describe("monorepo — M9 collects the complement of M6/M7/M8, ending the double
     expect(ids.filter((id) => id.startsWith("M7C-01"))).toEqual(["M7C-01"]);
   });
 
-  it("still delivers the unowned class only M9 collects, per app — the partition drops nothing", async () => {
-    const ids = (await runAudit(AUDIT_RUNNERS, monorepo)).findings.map((f) => f.id);
-    expect(ids).toContain("M1-SFC-00@web");
-    expect(ids).toContain("M1-SFC-00@api");
+  it("still delivers the other unowned classes M9 collects, per app, and leaves M1-SFC-00 to the M1 step", async () => {
+    const withOther = [...detectStatic, { id: "M1-OTHER-00", taxonomy: "M1 — Another unowned class", location: "x.ts" }] as unknown as Finding[];
+    const ids = (await runAudit(AUDIT_RUNNERS, { ...monorepo, readFindings: (p: string) => (/M6\.json|M7\.json|M8-static\.json|M9\.json/.test(p) ? withOther : []) })).findings.map((f) => f.id);
+    expect(ids).toContain("M1-OTHER-00@web");
+    expect(ids).toContain("M1-OTHER-00@api");
+    expect(ids.filter((id) => id.startsWith("M1-SFC-00"))).toEqual([]);
+  });
+
+  // GitLab#3076 (169-R1-2): M1-SFC-00 is judged against the whole tree's source files. M9 runs once per app, so a per-app copy
+  // would be judged against its own app alone (8 component files in each of two apps read as two method limits where the
+  // tree's 16 are over the bound). One tree gets one row, from the M1 step, as quick-scan and the dry-run deliver it.
+  it("delivers one whole-target M1-SFC-00 on a two-app monorepo, never a per-app copy", async () => {
+    const whole = { id: "M1-SFC-00", taxonomy: "Coverage — single-file-component (.svelte/.vue/.astro) source not analysed", location: "(repo-wide)", coverageClass: "core-not-run" } as unknown as Finding;
+    const perApp = { ...whole, coverageClass: "method-limit" } as unknown as Finding;
+    const run = await runAudit(AUDIT_RUNNERS, { ...monorepo, readFindings: (p: string) => (p.endsWith("M1.json") ? [whole] : /M6\.json|M7\.json|M8-static\.json|M9\.json/.test(p) ? [perApp] : []) });
+    const rows = run.findings.filter((f) => f.id.startsWith("M1-SFC-00"));
+    expect(rows.map((f) => [f.id, f.coverageClass])).toEqual([["M1-SFC-00", "core-not-run"]]);
   });
 });
 
@@ -3498,7 +3511,8 @@ describe("M1 collects the mechanical tier's findings into the deliverable (#1040
   it("does not re-collect the classes the shared detect-static pass already contributes", async () => {
     const { findings } = await runAudit(AUDIT_RUNNERS, capturing());
     expect(findings.filter((f) => f.taxonomy.startsWith("M6 — Indicator: ")).map((f) => f.id)).not.toContain("3");
-    expect(findings.filter((f) => f.id === "M1-SFC-00")).toHaveLength(0);
+    // GitLab#3076 (169-R1-2): M1's own whole-target M1-SFC-00 is delivered, once; M9 does not collect it.
+    expect(findings.filter((f) => f.id === "M1-SFC-00")).toHaveLength(1);
   });
 
   it("no longer claims the mechanical tier's findings are uncollected", async () => {
@@ -3530,7 +3544,7 @@ describe("zero-source M1 capture survives the not-assessed boundary (#2242)", ()
   it.each(["zero", "missing", "benign"])("retains findings, one M1 row and client disclosures with %s population evidence", async (mode) => {
     const expected = mode === "benign" ? [] : [backup, disclosure];
     const sibling = ["M5", "M6", "M8"].map((module) => ({ ...backup, id: `${module}-OWNED`, taxonomy: `${module} — owned elsewhere` }));
-    const captured = [...expected, ...sibling, { ...backup, id: "M1-SFC-00" }];
+    const captured = [...expected, ...sibling];
     const context = ctx({
       captureDir: "/cap", readFindings: (path) => path.endsWith("M1.json") ? captured : [],
       exec: async (_command, argv) => {

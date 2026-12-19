@@ -45,7 +45,7 @@ export const SECRETS_ENGINES = Object.freeze([Object.freeze({
 function runSecretsEngine(input: SecretsInput): Finding[] {
   const findings: Finding[] = [];
   const bundle = input.skipBundleScan ? { disclosure: bundleScanSkippedFinding() } : resolveBundleScan(input.originalDir, input.bundleDir);
-  findings.push(...scanSecrets(input.context.legacyAdapterRoot(), input.originalDir, bundle.bundleDir, {
+  findings.push(...scanSecrets(input.context.legacyAdapterRoot(), input.originalDir, bundle.bundleDirs, {
     ...(input.secretCandidateIdentity ? { providerVerification: "deterministic-candidates" as const, candidateIdentity: input.secretCandidateIdentity } : {}),
     ...(input.scopeGitRefusal !== undefined ? { scopeGitRefusal: input.scopeGitRefusal } : {}),
     ...(input.secretVerificationTier !== undefined ? { verificationTier: input.secretVerificationTier } : {}),
