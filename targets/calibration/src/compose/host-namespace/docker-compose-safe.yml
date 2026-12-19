@@ -1,0 +1,6 @@
+# Harvey calibration fixture (GitLab #3102, see GROUND-TRUTH.md section B32). Benign twin: the default bridge network.
+services:
+  edge:
+    image: postgres:16.4
+    user: "999:999"
+    network_mode: bridge

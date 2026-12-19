@@ -1,0 +1,5 @@
+# Harvey calibration fixture (GitLab #3102, see GROUND-TRUTH.md section B32). Benign twin: the same image pinned to a version tag.
+services:
+  cache:
+    image: redis:7.4.1
+    user: "999:999"

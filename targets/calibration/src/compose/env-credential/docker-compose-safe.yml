@@ -1,0 +1,9 @@
+# Harvey calibration fixture (GitLab #3102, see GROUND-TRUTH.md section B32). Benign twin: the password comes from the environment at run time.
+services:
+  db:
+    image: postgres:16.4
+    user: "999:999"
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"

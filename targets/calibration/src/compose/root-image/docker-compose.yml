@@ -1,0 +1,4 @@
+# Harvey calibration fixture (GitLab #3102, see GROUND-TRUTH.md section B32). Planted: the official node image, whose build sets no USER, with no user: set.
+services:
+  app:
+    image: node:24.22.1-slim

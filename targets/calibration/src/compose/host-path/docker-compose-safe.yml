@@ -1,0 +1,8 @@
+# Harvey calibration fixture (GitLab #3102, see GROUND-TRUTH.md section B32). Benign twin: a project directory read-only and the host clock.
+services:
+  agent:
+    image: postgres:16.4
+    user: "999:999"
+    volumes:
+      - ./config:/app/config:ro
+      - /etc/localtime:/etc/localtime:ro

@@ -1,0 +1,9 @@
+# Harvey calibration fixture (GitLab #3102, see GROUND-TRUTH.md section B32). Benign twin: PostgreSQL published on the loopback address only.
+services:
+  db:
+    image: postgres:16.4
+    user: "999:999"
+    ports:
+      - "127.0.0.1:5432:5432"
+      - "${REDIS_BIND:-127.0.0.1}:6379:6379"
+      - "[::1]:27017:27017"

@@ -244,7 +244,7 @@ describe("lockfiles: the OSV input inventory", () => {
 describe("infrastructure code: INFRA-SCOPE-00", () => {
   const infra = category("infrastructure");
 
-  it("names exactly the infrastructure kinds the scope row counts, all as not assessed", () => {
+  it("names Compose as checked and exactly the other infrastructure kinds as not assessed (GitLab #3102)", () => {
     const root = tempTree({
       "Dockerfile": "FROM node:24\n",
       "compose.yaml": "services: {}\n",
@@ -253,8 +253,10 @@ describe("infrastructure code: INFRA-SCOPE-00", () => {
       "k8s/deploy.yaml": "apiVersion: apps/v1\nkind: Deployment\n",
     });
     const [row] = checkInfrastructureScope(root);
-    const kinds = [...row!.evidence.matchAll(/(?:reads: |; )([^:;]+): \d+ files?/g)].map((match) => match[1]!);
-    expect(sorted(kinds)).toEqual(keysOf(infra));
-    expect(keysOf(infra, "named-not-assessed")).toEqual(keysOf(infra));
+    const [checked, unread] = row!.evidence.split("Found and NOT assessed: ");
+    const kinds = (text: string | undefined) => sorted([...(text ?? "").matchAll(/(?:^|: |; )([^:;]+): \d+ files?/g)].map((match) => match[1]!));
+    expect(kinds(unread)).toEqual(keysOf(infra, "named-not-assessed"));
+    expect(kinds(checked)).toEqual(keysOf(infra, "full"));
+    expect(keysOf(infra, "full")).toEqual(["Container orchestration (Compose)"]);
   });
 });

@@ -1,0 +1,5 @@
+# Harvey calibration fixture (GitLab #3102, see GROUND-TRUTH.md section B32). Benign twin: the same image run as its unprivileged node user.
+services:
+  app:
+    image: node:24.22.1-slim
+    user: node

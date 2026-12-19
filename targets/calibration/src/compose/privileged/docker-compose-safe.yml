@@ -1,0 +1,8 @@
+# Harvey calibration fixture (GitLab #3102, see GROUND-TRUTH.md section B32). Benign twin: privileged explicitly off, no-new-privileges on.
+services:
+  worker:
+    image: postgres:16.4
+    user: "999:999"
+    privileged: false
+    security_opt:
+      - "no-new-privileges:true"

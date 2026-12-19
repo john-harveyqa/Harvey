@@ -146,6 +146,7 @@ const DYNAMIC_TAXONOMY_SITES: Record<string, { samples: string[] } | { passThrou
   "src/detectors/m5-type-escape.ts#names[row.kind].taxonomy": { passThrough: "the `names` record's own `taxonomy:` literals, harvested above" },
   "src/detectors/test-intent.ts#meta.taxonomy": { passThrough: "each caller's `meta` object literal, whose `taxonomy:` is harvested above" },
   "src/scan/common.ts#input.taxonomy": { passThrough: "mechanicalFinding() forwards its caller's taxonomy, harvested at each call site" },
+  "src/scan/compose-config.ts#input.taxonomy": { passThrough: "composeFinding() forwards its caller's taxonomy, one of the TAXONOMY_* consts of src/scan/compose-config.ts, harvested at each call site (GitLab #3102)" },
   // GitLab #1411 — the M2 live-probe producers reached by widening the guard to every producer.
   // The injection probe builds its taxonomy from a conditional; its two concrete values are
   // registered as samples (each classified by an exact SECURITY entry).

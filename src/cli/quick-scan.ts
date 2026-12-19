@@ -58,6 +58,7 @@ import { runMechanicalScanOrDiscloseLoop } from "../scan/unstaged-scope.js";
 import { checkUnassessedAliases, checkUnreadablePaths, isConfigurationInput } from "../scan/path-identity-coverage.js";
 import { relativizeScanScope } from "../scan/scan-scope.js";
 import { CI_PIPELINE_CATEGORY } from "../scan/semgrep.js";
+import { COMPOSE_CATEGORY } from "../scan/compose-config.js";
 import { buildSbom } from "../sbom.js";
 import { buildHealthScorecard, type HealthDimension, type HealthScorecard, type PiiTableBand, type ScorecardInput } from "../health-scorecard.js";
 import { duplicationSummary, jscpdToFindings } from "../quality-scan.js";
@@ -560,7 +561,10 @@ export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1Assess
   // files WERE assessed). Severity labels are kept: the section's framing carries the "not
   // graded", and a shell-injection finding softened to [Info] would undersell a real CI risk.
   const ciFindings = r.informational.filter((f) => f.category === CI_PIPELINE_CATEGORY);
-  const informational = r.informational.filter((f) => f.category !== CI_PIPELINE_CATEGORY);
+  // GitLab #3102: Compose findings are read the same way — exact about the file, but whether the file is a production
+  // deployment or a local stack is not in it — so they get the same treatment: their own section, severity kept.
+  const composeFindings = r.informational.filter((f) => f.category === COMPOSE_CATEGORY);
+  const informational = r.informational.filter((f) => f.category !== CI_PIPELINE_CATEGORY && f.category !== COMPOSE_CATEGORY);
 
   lines.push(...renderDependencyRollups(r.dependencyRollups));
 
@@ -572,6 +576,20 @@ export function render(r: QuickScanReport, scorecard?: HealthScorecard, m1Assess
     lines.push("  trigger the workflow) that a source scan cannot see. Not counted in the grade.");
     lines.push("");
     for (const f of ciFindings) {
+      lines.push(`    [${f.severity}] ${f.title}`);
+      lines.push(`      ${f.location}`);
+      lines.push(...wrap(`Why it matters: ${f.risk}`, "      "));
+      lines.push("");
+    }
+  }
+
+  if (composeFindings.length > 0) {
+    lines.push("  ── Container orchestration (Compose) — reported, not graded ─────────────");
+    lines.push("  Findings in your Docker Compose files. Real, and worth fixing — but a Compose file");
+    lines.push("  does not say whether it is a production deployment or a developer's local stack,");
+    lines.push("  and how much each one exposes depends on where the file runs. Not counted in the grade.");
+    lines.push("");
+    for (const f of composeFindings) {
       lines.push(`    [${f.severity}] ${f.title}`);
       lines.push(`      ${f.location}`);
       lines.push(...wrap(`Why it matters: ${f.risk}`, "      "));

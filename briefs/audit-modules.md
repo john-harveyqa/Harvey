@@ -43,6 +43,13 @@ A full audit is ten modules (M1–M10). Each lists what it finds, the method, th
 - **Method:** static review (the brief) + outcome-based confirmation for the Critical class.
 - **Powered by:** `scan-extras.txt` + `fp-rules.txt` via `/vuln-scan --extra` / `/triage --fp-rules`.
 - **Report:** §3 Findings, ranked by blast radius. This is the headline.
+- **Infrastructure as code in the repository (GitLab #3102, operator ruling 2026-12-17):** in scope; only
+  the client's live infrastructure is not probed. Docker Compose files are checked mechanically
+  (`src/scan/compose-config.ts`) for privileged containers, dangerous capabilities, disabled confinement,
+  host namespaces, the engine socket, sensitive host paths, data-store ports on every interface, root
+  users, inline credentials and unpinned images, in the non-grading category `Container orchestration
+  (Compose)`. Dockerfiles, Terraform/OpenTofu, Kubernetes and Helm are GitLab #3103 and stay in
+  `INFRA-SCOPE-00` as found and not assessed until then.
 - **Prisma/Postgres apps (#757/#760, landed 2026-07-23):** `detectOrm` routes a detected Prisma
   target to the app-layer tier — the Supabase-specific migration/RLS/PostgREST/edge-config
   detectors (`supabase-static.ts`, `supabase-config.ts`, `supabase-splinter.ts`,

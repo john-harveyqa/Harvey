@@ -1,0 +1,8 @@
+# Harvey calibration fixture (GitLab #3102, see GROUND-TRUTH.md section B32). Planted: a database password written inline in environment.
+services:
+  db:
+    image: postgres:16.4
+    user: "999:999"
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: postgres

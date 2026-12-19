@@ -142,6 +142,11 @@
    "kind": "M3|tax:AI provenance (AI-authored, high-churn)",
    "where": "lib/mongo.ts:1",
    "reason": "The generated history gives lib/mongo.ts 13 changes in the 90-day window (more than 8 is high churn), 8 of them AI-attributed, by design (GitLab#3110), so a run of it reports this row for that file. The committed run record predates the fixture, so the key lists the kind here until the sample is captured again (GitLab#3033)."
+  },
+  {
+   "kind": "M1|tax:Compose service runs as root",
+   "where": "deploy/docker-compose.yml:6",
+   "reason": "The web service starts the official node image, whose build sets no USER, and the file sets no `user:`, so it runs as root. The Compose check (GitLab #3102) reports it at review tier; the recorded run predates that check, and the public sample is re-captured under GitLab #3033. [MEASURED 2026-12-18: the producer over targets/sample-app reports this one finding at this line.]"
   }
  ],
  "notPlanted": [
@@ -276,6 +281,20 @@
     "M1|tax:Install lifecycle script"
    ],
    "reason": "The app's own package.json declares no preinstall, install or postinstall hook, on purpose: a hook would run at install, and the supported install passes --ignore-scripts. The dependency variant (`Install lifecycle script (dependency)`) is the one reported, for a package in the lockfile."
+  },
+  {
+   "match": [
+    "M1|tax:Compose service runs a privileged container",
+    "M1|tax:Compose service adds a dangerous Linux capability",
+    "M1|tax:Compose service disables container confinement",
+    "M1|tax:Compose service shares a host namespace",
+    "M1|tax:Compose service mounts the container engine socket",
+    "M1|tax:Compose service mounts a sensitive host path",
+    "M1|tax:Compose service publishes a data-store or admin port on all interfaces",
+    "M1|tax:Compose service sets a credential inline in environment",
+    "M1|tax:Compose service image uses a mutable tag"
+   ],
+   "reason": "The app's one Compose file (deploy/docker-compose.yml) runs a pinned node image with no privilege, capability, namespace, mount or environment setting and publishes only the app port 3000, so none of these shapes is in it. Each is planted in targets/calibration (batch B32)."
   }
  ],
  "unregistered": [

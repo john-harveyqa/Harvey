@@ -1,0 +1,5 @@
+# Harvey calibration fixture (GitLab #3102, see GROUND-TRUTH.md section B32). Planted: the service set to run as root.
+services:
+  jobs:
+    image: postgres:16.4
+    user: root

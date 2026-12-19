@@ -1,0 +1,6 @@
+# Harvey calibration fixture (GitLab #3102, see GROUND-TRUTH.md section B32). Planted: the host network namespace.
+services:
+  edge:
+    image: postgres:16.4
+    user: "999:999"
+    network_mode: host
