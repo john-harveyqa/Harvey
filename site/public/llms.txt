@@ -123,10 +123,10 @@ Known-vulnerability checks read the exact versions your lockfile pins. A lockfil
 
 ### Infrastructure code
 
-Infrastructure code is outside the audit by design. Harvey finds it, counts the files and says plainly that they were not assessed, so their absence from the findings never reads as a clean result.
+Harvey checks the Docker Compose files in the repository for container misconfiguration. Other infrastructure code it finds, counts and names as not assessed, so its absence from the findings never reads as a clean result. Live infrastructure is not probed.
 
 - Dockerfiles: Named in the report, not assessed. Files are counted; their contents are not analysed.
-- Docker Compose files: Named in the report, not assessed. Files are counted; their contents are not analysed.
+- Docker Compose files: Supported. Checked for privileged containers, added capabilities, host namespaces, the engine socket and host mounts, exposed database ports, root users, inline credentials and unpinned images.
 - Terraform and OpenTofu: Named in the report, not assessed. Files are counted; their contents are not analysed.
 - Kubernetes manifests and Helm charts: Named in the report, not assessed. Files are counted; their contents are not analysed.
 
