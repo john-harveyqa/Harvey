@@ -764,7 +764,7 @@ const notRun = (id: ProtectionCheckId, what: string, next: string): CheckOutcome
   findings: [],
 });
 const FAILED_READ = "the read-only catalog read failed or returned an unsupported shape";
-const RERUN = "rerun with a role that can read pg_catalog (and storage.buckets for storage) on a direct database connection; the check then reports what it examined.";
+const RERUN = "rerun with a role that can read pg_catalog on a direct database connection (for storage, a role exempt from row security on storage.buckets, such as one with BYPASSRLS); the check then reports what it examined.";
 
 /** The schemas the API serves: the run's list when it has one, else PostgREST's default (public), said so in the check's text. */
 interface Exposure { schemas: ReadonlySet<string>; known: boolean }

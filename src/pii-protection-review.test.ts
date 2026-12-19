@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { AUDIT_MODULES, type ModuleCoverage } from "./audit-coverage.js";
-import { ENGAGEMENT_REQUIREMENTS, ENGAGEMENT_REQUIREMENTS_VERSION } from "./engagement-requirements.js";
+import { ENGAGEMENT_REQUIREMENTS_VERSION, engagementRequirement } from "./engagement-requirements.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { validateFindings, type CoverageClass, type Finding, type ReportMeta } from "./findings.js";
 import { piiProtectionFindings, piiProtectionScope, protectionCoverageClass, reviewPiiColumn, type ClassifiedColumn, type ExposureFacts } from "./pii-protection-review.js";
@@ -202,7 +202,8 @@ describe("M10-PROT-00 in every coverage-row shape (GitLab #3099)", () => {
 // 164-R1-3: a row that gathered no protection checks (the schema tier and every run without the connected tier, or a live
 // run that gathered none) renders exactly as main (1e7b4ec12) did. The expected rows are main's code, copied verbatim.
 describe("M10-PROT-00 without protection checks is main's row, unchanged (164-R1-3)", () => {
-  const requirements = ENGAGEMENT_REQUIREMENTS.filter((r) => r.modules.includes("M10"));
+  // The literal ids, in order: an expectation that does not come from the production filter (GitLab #3154).
+  const requirements = ["database.schema-scope", "database.catalog", "database.api-configuration", "database.authorization", "database.protection-catalog", "database.encryption-boundaries", "database.protection-statement"].map(engagementRequirement);
   const prerequisites = `Prerequisite contract ${ENGAGEMENT_REQUIREMENTS_VERSION}. ` + requirements.map((r) => `${r.id}: ${r.limitation} Metadata needed: ${r.metadata.join("; ")}. Access needed: ${r.access.join("; ")}. Falsifier: ${r.falsifier} Next step: ${r.nextStep}`).join(" ");
   const mainImpact = `No finding is a claim that encryption is absent. A denied direct client SELECT path does not certify views, RPCs, application/server roles, backups, storage encryption, or key management. Prerequisite contract ${ENGAGEMENT_REQUIREMENTS_VERSION}. ${requirements.map((r) => `${r.id}: ${r.limitation} Falsifier: ${r.falsifier}`).join(" ")}`;
   const main = (over: Partial<Finding>): Finding => ({
@@ -220,5 +221,49 @@ describe("M10-PROT-00 without protection checks is main's row, unchanged (164-R1
     expect(row.impact).toBe(mainImpact);
     expect(row.title).toBe("PII protection review — 7 classified column(s), 2 access/protection question(s)");
     expect(row.evidence.startsWith("Read 4 public table(s). Sensitivity, effective direct column access, and encryption adequacy are separate assessments.")).toBe(true);
+  });
+});
+
+// GitLab #3154, 178-R1-1/R1-2: the requirement records are appended to M10-PROT-00 in every state, so a read claim in them must hold
+// in every state, including a run with no database connection where nothing is read.
+describe("M10-PROT-00 prerequisite sentences hold in every state of the row (GitLab #3154)", () => {
+  const check = (id: ProtectionCheck["id"], state: ProtectionCheck["state"], source: ProtectionCheck["source"]): ProtectionCheck => ({ id, state, source, examined: state === "examined" || state === "partial" ? 3 : 0, flagged: 0, text: `${id} ${state}.` });
+  const catalog = (state: ProtectionCheck["state"]) => (["views", "functions", "policies", "storage"] as const).map((id) => check(id, state, "catalog"));
+  const statement = (state: ProtectionCheck["state"]) => (["backups", "keyManagement"] as const).map((id) => check(id, state, "operator-statement"));
+  const live = (checks?: ProtectionCheck[]) => ({ assessed: true as const, detail: "Read 4 table(s).", columnsChecked: 2, unprotected: 0, coverage: { coverageClass: "method-limit" as const, leftOutSchemas: 0 }, ...(checks ? { checks } : {}) });
+  const states: [string, Parameters<typeof piiProtectionScope>[0]][] = [
+    ["connected, every check examined, statement supplied", live([...catalog("examined"), ...statement("examined")])],
+    ["connected, catalog checks partly read, statement refused", live([...catalog("partial"), ...statement("not-run")])],
+    ["connected, statement not supplied", live([...catalog("examined"), ...statement("not-supplied")])],
+    ["connected, statement scopes the controls out", live([...catalog("not-applicable"), ...statement("not-requested")])],
+    ["connected, catalog read refused", live([...catalog("not-run"), ...statement("examined")])],
+    ["connected, no checks gathered", live()],
+    ["not connected (a statement file, if given, is not read)", { assessed: false, reason: "this run classified static schema declarations" }],
+  ];
+  const text = (row: Finding) => [row.evidence, row.impact, row.fix].join(" ");
+  const records = (row: Finding) => text(row).slice(text(row).indexOf("Prerequisite contract"));
+
+  it.each(states)("every read claim names the connected run, and the access needs are stated: %s", (_name, scope) => {
+    const body = records(piiProtectionScope(scope));
+    expect(body).toContain("On a connected run (a direct read-only database connection), direct column grants and row policies are read");
+    expect(body).toContain("On a run with no database connection none of this is read.");
+    expect(body).toContain("the statement is read only on a run with a direct database connection");
+    expect(body).toContain("a file given to a run with no connection is not read");
+    expect(body).toContain("a role that row security does not apply to on storage.buckets (for example a role with BYPASSRLS)");
+    expect(body).toContain("the storage check reads not run");
+    expect(body).toContain("Run connected, and have the infrastructure owner write the statement");
+  });
+  it("the not-connected row has no sentence saying something is read without naming the connected run", () => {
+    const row = piiProtectionScope(states[states.length - 1]![1]);
+    const sentences = records(row).split(/(?<=\.)\s+/);
+    const reads = sentences.filter((sentence) => /\b(?:are|is) read\b|\breads\b/.test(sentence));
+    expect(reads.length).toBeGreaterThan(0);
+    for (const sentence of reads) expect(sentence, sentence).toMatch(/connected run|no database connection|no connection|direct database connection/);
+  });
+  it("a connected row states each check's own result beside the same sentences", () => {
+    const row = piiProtectionScope(states[1]![1]);
+    expect(row.evidence).toContain("storage partial.");
+    expect(row.evidence).toContain("backups not-run.");
+    expect(row.title).toContain("not run: views, functions, policies, storage, backups, keyManagement");
   });
 });
