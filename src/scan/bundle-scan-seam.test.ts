@@ -205,16 +205,26 @@ describe("the built-bundle secret scan through the mechanical seam (GitLab#3119)
     expect(bundleRows(findings)).toEqual([]);
   });
 
-  it("still scans the readable build when the other location cannot be scanned, and says what was not", async () => {
+  // 169-R4-1: the build at dist WAS scanned; the row names the location passed over and never says the pass did not run.
+  const passedOver: [string, (dir: string, outside: string) => void, string][] = [
+    ["a linked .next", (dir: string, outside: string) => { mkdirSync(join(dir, ".next")); symlinkSync(outside, join(dir, ".next", "static")); }, ".next/static is or lies behind a symbolic link"],
+    ...(notRoot ? [["an unreadable .next", (dir: string) => { mkdirSync(join(dir, ".next", "static"), { recursive: true }); chmodSync(join(dir, ".next"), 0); locked_.push(join(dir, ".next")); }, ".next/static cannot be examined (EACCES)"] as [string, (dir: string, outside: string) => void, string]] : []),
+  ];
+  it.each(passedOver)("scans dist and names the location it passed over beside %s", async (_label, make, expected) => {
     const outside = mkdtempSync(join(tmpdir(), "harvey-bundle-outside-"));
     containers.push(outside);
     const dir = target({ "dist/a.js": "a\n" });
-    mkdirSync(join(dir, ".next"));
-    symlinkSync(outside, join(dir, ".next", "static"));
+    make(dir, outside);
     const row = await rowOf(dir);
     expect(bundleArgument()).toBe(join(dir, "dist"));
     expect(row.coverageClass).toBe("core-not-run");
-    expect(row.evidence).toContain(".next/static is or lies behind a symbolic link");
+    expect(row.title).toBe("Built-bundle secret scan covered dist only: another default build location could not be scanned");
+    expect(row.evidence).toContain("The build at dist was scanned.");
+    expect(row.evidence).toContain(expected);
+    expect(row.impact).toBe("Client-inlined secrets (VITE_*/NEXT_PUBLIC_*/REACT_APP_* baked into the shipped JS) in the location that was passed over are not covered — a disclosed coverage gap, not a finding of zero secrets there, and M1 reads partial on this account.");
+    expect(everyField(row)).not.toContain("did not run");
+    expect(everyField(row)).not.toContain(tmpdir());
+    expect(m1Of(row).status).toBe("partial");
   });
 
   it("never echoes a supplied path, inside the audited folder or outside it", async () => {

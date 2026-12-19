@@ -1125,12 +1125,13 @@ export function resolveBundleScan(dir: string, explicit?: string): { bundleDir?:
     return { disclosure: unreadable(probe.kind === "absent" ? "the --bundle path you supplied does not exist" : `the --bundle path was supplied but ${probe.why}`) };
   }
   // As on main, the first location that yields a build is the one scanned. A problem at an EARLIER location is reported beside
-  // it (it was passed over); one at a LATER location is not reached, so a build that is scanned never draws a false "did not run".
+  // it, in its own wording (the build WAS scanned, the passed-over location was not); one at a LATER location is not reached,
+  // so a build that is scanned never draws a "did not run" row.
   const problems: string[] = [];
   for (const rel of BUNDLE_CANDIDATES) {
     const candidate = join(dir, rel);
     const probe = probeBuild(candidate, rel.split(sep).join("/"), dir);
-    if (probe.kind === "dir") return { bundleDir: candidate, ...(problems.length > 0 ? { disclosure: unreadable(`a path exists at a default build location and was not scanned: ${problems.join("; ")}`) } : {}) };
+    if (probe.kind === "dir") return { bundleDir: candidate, ...(problems.length > 0 ? { disclosure: bundleScanUnavailableFinding(`the default location ${problems.join("; ")}`, "partly-scanned", rel.split(sep).join("/")) } : {}) };
     if (probe.kind === "problem") problems.push(probe.why);
   }
   if (problems.length > 0) return { disclosure: unreadable(`a path exists at a default build location and was not scanned: ${problems.join("; ")}`) };
@@ -1150,8 +1151,28 @@ export function bundleScanSkippedFinding(): Finding {
   );
 }
 
-function bundleScanUnavailableFinding(reason: string, situation: "none-supplied" | "supplied-unreadable"): Finding {
+function bundleScanUnavailableFinding(reason: string, situation: "none-supplied" | "supplied-unreadable" | "partly-scanned", scanned?: string): Finding {
   const none = situation === "none-supplied";
+  if (situation === "partly-scanned") {
+    // A build at a later default location WAS scanned; an earlier default location could not be, so its secrets are not covered.
+    return {
+      id: "SEC-BUNDLE-00",
+      title: `Built-bundle secret scan covered ${scanned} only: another default build location could not be scanned`,
+      severity: "Info",
+      confidence: "N/A",
+      category: "Secret exposure",
+      taxonomy: "Client-inlined secret — coverage not assessed",
+      location: "(bundle)",
+      status: "Open",
+      coverageClass: "core-not-run",
+      evidence: `The build at ${scanned} was scanned. ${reason.charAt(0).toUpperCase()}${reason.slice(1)}, so that location was passed over and not scanned.`,
+      impact: "Client-inlined secrets (VITE_*/NEXT_PUBLIC_*/REACT_APP_* baked into the shipped JS) in the location that was passed over are not covered — a disclosed coverage gap, not a finding of zero secrets there, and M1 reads partial on this account.",
+      fix: "Make the other default build location a readable folder that holds the built assets (not a link, and readable), or remove it if it is stale, and re-run the scan; or pass the build you want scanned with `--bundle <dir>` to `quick-scan` or `scan`.",
+      value: 1,
+      ease: 3,
+      safety: 5,
+    };
+  }
   return {
     id: "SEC-BUNDLE-00",
     title: none ? "Built-bundle secret scan not assessed in this run: no build output was supplied" : "Built-bundle secret scan did not run: the build output supplied could not be read",
