@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readRegularFileBytes, statSafe } from "./fs-walk.js";
 import type { Finding } from "./findings.js";
+import { STORAGE_ROLE_GRANTS } from "./engagement-requirements.js";
 import { protectionEvidenceFinding, type ClassifiedColumn } from "./pii-protection-review.js";
 import { redactSecrets } from "./secret-redact.js";
 
@@ -764,7 +765,7 @@ const notRun = (id: ProtectionCheckId, what: string, next: string): CheckOutcome
   findings: [],
 });
 const FAILED_READ = "the read-only catalog read failed or returned an unsupported shape";
-const RERUN = "rerun with a role that can read pg_catalog (and storage.buckets for storage) on a direct database connection; the check then reports what it examined.";
+const RERUN = `rerun with a role that can read pg_catalog on a direct database connection (for storage, a role with ${STORAGE_ROLE_GRANTS}); the check then reports what it examined.`;
 
 /** The schemas the API serves: the run's list when it has one, else PostgREST's default (public), said so in the check's text. */
 interface Exposure { schemas: ReadonlySet<string>; known: boolean }
@@ -955,7 +956,7 @@ async function storageCheck(run: EvidenceTransaction, reader: CallerReader): Pro
   } catch {
     return refusal
       ? notRun("storage", `storage.buckets was not read because ${refusal}, so reading it could run code from the audited database`, "restore storage.buckets to the plain table Supabase Storage creates and rerun.")
-      : notRun("storage", "the read-only read of storage.buckets (id, public; row security off) failed or was refused", "rerun as a role that bypasses row security (BYPASSRLS) on a direct database connection; the check then reports every bucket.");
+      : notRun("storage", "the read-only read of storage.buckets (id, public; row security off) failed or was refused", `rerun on a direct database connection as a role with ${STORAGE_ROLE_GRANTS}; the check then reports every bucket.`);
   }
   if (buckets.length === 0) return { check: { id: "storage", state: "not-applicable", source: "catalog", examined: 0, flagged: 0, text: "Storage buckets: not applicable — storage.buckets holds no bucket (read with row security off, so no bucket was hidden), so no object can be stored." }, findings: [] };
   let policies: PolicyRow[];

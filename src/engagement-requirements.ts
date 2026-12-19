@@ -10,7 +10,12 @@ interface EngagementRequirement {
   limitation: string;
   falsifier: string;
   nextStep: string;
+  /** The M10 protection checks (ids in src/pii-protection-review-evidence.ts) whose source and needs this record states. */
+  checks?: readonly string[];
 }
+
+/** The grants the storage check needs, worded once for the record and for the evidence module's own messages (GitLab #3154). */
+export const STORAGE_ROLE_GRANTS = "BYPASSRLS, USAGE on schema storage and SELECT on storage.buckets (id, public), with no SELECT on application tables, and neither a superuser nor the table owner";
 
 export const ENGAGEMENT_REQUIREMENTS: readonly EngagementRequirement[] = [
   { id: "registry.public-metadata", modules: ["M1"], capability: "Public package metadata",
@@ -52,15 +57,29 @@ export const ENGAGEMENT_REQUIREMENTS: readonly EngagementRequirement[] = [
   { id: "database.authorization", modules: ["M10"], capability: "Effective column authorization",
     metadata: ["schema USAGE", "table and column SELECT privileges", "role inheritance and attributes", "applicable RLS policies and FORCE/owner context"],
     access: ["read-only pg_roles, pg_auth_members, pg_policy and ACL metadata"],
-    limitation: "Conditional predicates, views, definer calls and unenumerated roles require separate caller-specific review.",
+    limitation: "On a connected run (a direct read-only database connection), direct column grants and row policies are read from catalog metadata, and views, callable functions and the caller checks inside row policies are read by the protection checks (database.protection-catalog). On a run with no database connection none of this is read. Roles the run does not enumerate, application and server connections, and whether a predicate isolates every row still need caller-specific review.",
     falsifier: "The exact column/principal path has complete effective grants and supported policy semantics, or a bounded authorized caller test resolves it.",
     nextStep: "Review the identified predicate or call boundary using synthetic allowed/denied callers; keep production values out of intake." },
+  { id: "database.protection-catalog", modules: ["M10"], capability: "Protection checks read from the live catalog: views, callable functions, row policies, storage buckets",
+    metadata: ["views and materialized views in the authorized schemas: security mode, owner, client-role SELECT and the classified columns they read", "functions callable as RPCs: SECURITY DEFINER flag, owner, client-role EXECUTE and the classified columns they reach", "row policies on classified tables: whether each compares the signed-in user's id or e-mail (or an app_metadata claim)", "storage buckets with their public flag, and the storage object policies"],
+    access: ["a connected run: a direct, read-only database connection (the run reads these checks itself; the client supplies no file for them)", "a role that can read pg_catalog", `for the storage check, the same role with ${STORAGE_ROLE_GRANTS}: the check reads storage.buckets with row security off and PostgreSQL refuses a role row security applies to, and BYPASSRLS lifts row security on every table the role can read, so keep its SELECT to the catalog and storage.buckets; the protection checks run in a transaction the database confirms read-only, whatever the role's rights; without these grants the storage check reads not run (the read of storage.buckets failed or was refused) and the other three checks are unaffected`, "value sampling (--value-sampling) uses the same connection, so do not give this role to a run that also samples values: under BYPASSRLS the sampling would read rows past row policies; use a separate role for sampling"],
+    limitation: "On a connected run each of the four checks reports its own result: examined with a count; not applicable where the catalog shows the layer is absent; partly read where some objects' text could not be fully read (those are counted); or not run where the read failed or was refused. A run with no database connection does not make these checks and the report does not certify views, functions, row-policy caller context or storage. Each result is a review question, not a conclusion: whether a comparison isolates every row is not judged.",
+    falsifier: "On a connected run each check reads examined with a count of its objects, or not applicable from a measured absence (no view, no function, no policy on a classified table, no storage schema or bucket).",
+    nextStep: `Run connected, on a direct connection, with one read-only role that can read the catalog and, for the storage check, has ${STORAGE_ROLE_GRANTS}, and rerun; do not combine that role with --value-sampling; review each flagged object with synthetic allowed and denied callers.`,
+    checks: ["views", "functions", "policies", "storage"] },
   { id: "database.encryption-boundaries", modules: ["M10"], capability: "Encryption and masking boundaries",
-    metadata: ["schema-qualified encryption/masking configuration", "source file and digest for the reviewed write/read boundary", "key-management and infrastructure attestations without key material"],
+    metadata: ["schema-qualified encryption/masking configuration", "source file and digest for the reviewed write/read boundary", "which principals hold key access to the reviewed boundary (no access for Harvey), without key material"],
     access: ["read-only encryption catalog/configuration", "authorized source checkout and attributable boundary-review records"],
     limitation: "Encryption metadata alone does not prove all writes are encrypted or that every exposed read path hides plaintext. Missing metadata proves neither absence nor adequacy.",
     falsifier: "A complete reviewed write/read boundary and its synthetic plaintext/ciphertext controls establish the stated protection for the exact column.",
-    nextStep: "Review the named source/configuration boundary, key access and decrypting views/RPCs with synthetic data; request a storage/key-management attestation separately." },
+    nextStep: "Review the named source/configuration boundary, key access and decrypting views/RPCs with synthetic data; on a connected run, backups and key management are read from the operator statement (database.protection-statement)." },
+  { id: "database.protection-statement", modules: ["M10"], capability: "Backups and key management, from an operator statement",
+    metadata: ["statement file (kind harvey-m10-protection-statement, schema version 1): who attests it, the date, and the deployment it covers", "a backups section and a keyManagement section, each with a status (in place, not in place or not requested), a statement and evidence references; never key material"],
+    access: ["a connected run: the statement is read only on a run with a direct database connection, and a file given to a run with no connection is not read", "an operator-supplied statement file of at most 64 KiB, passed with --protection-statement or PII_PROTECTION_STATEMENT"],
+    limitation: "Backups and key management are not in the database, so a connected run reads them only from the operator's statement and does not inspect the infrastructure or verify what it says. On a run with no database connection the statement is not opened and these checks are not made. On a connected run a stated control reads examined, and a control stated as not in place also produces a finding; a section marked not requested reads not requested; with no statement file the checks read not assessed in this run; a refused file, or a section it leaves out, reads not run.",
+    falsifier: "On a connected run, a valid statement file with a section and evidence references for the control makes its check read examined, as stated.",
+    nextStep: "Run connected, and have the infrastructure owner write the statement, attributed by name and date with evidence references (no key material), and pass it with --protection-statement or PII_PROTECTION_STATEMENT.",
+    checks: ["backups", "keyManagement"] },
 ];
 
 export function engagementRequirement(id: string): EngagementRequirement {

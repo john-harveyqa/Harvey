@@ -13,9 +13,9 @@ interface AuditPrerequisite {
 
 const requirementGroups: Record<string, readonly string[]> = {
   "dependency-metadata": ["registry.public-metadata", "registry.private-authorization"],
-  "database-catalog": ["database.schema-scope", "database.catalog", "database.authorization"],
+  "database-catalog": ["database.schema-scope", "database.catalog", "database.authorization", "database.protection-catalog"],
   "platform-configuration": ["database.api-configuration", "database.client-binary"],
-  "application-protection": ["database.encryption-boundaries"],
+  "application-protection": ["database.encryption-boundaries", "database.protection-statement"],
 };
 
 /** Keep stable public anchors while delivering the scanner's exact prerequisite records. */
