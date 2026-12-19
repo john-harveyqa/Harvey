@@ -226,7 +226,8 @@ packet take those files alone. Python, Go, Rust, C#, C and C++ source each gets 
 `M6-SOURCE-COVERAGE-<LANGUAGE>` row under the same bounds as M5's, applied to the sum of those files
 against every product source file M6 identified: at most 5% and at most 10 files is a method note,
 above either bound M6 reads partial. Whether to add a classifier for any of them is open
-(GitLab #3076). Source in a language outside those seven gets no M5 or M6 source-coverage row.
+(GitLab #3076). Source in a language outside those seven gets no M5 or M6 source-coverage row
+(GitLab #3174).
 
 ---
 
