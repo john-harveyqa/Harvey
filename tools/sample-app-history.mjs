@@ -11,18 +11,21 @@
 // and M3's AI-authorship window read only the last 90 days, so a history fixed in the past would rank nothing and its
 // AI-attributed commits would age out: the dates are anchored to the capture date by --end, never fixed.
 //
-// GitLab#3110: the history also carries the fixture of M3's AI-authorship read (src/ai-authorship-history.ts). Eleven commits
+// GitLab#3110: the history also carries the fixture of M3's AI-authorship read (src/ai-authorship-history.ts). Thirteen commits
 // grow one small source file, lib/mongo.ts (a support module of a route fixture, the one non-hotspot file of the app that
-// Vitals scores: its nesting is deep enough), interleaved with the thirteen below and dated two days after one of them. The
-// thirteen keep their dates, and no other file is touched, so the churn of the three hotspot files and every co-change pair
-// are what they were. The eleven hold seven AI-attributed commits (one for each place attribution is read from: a co-author
-// trailer with a marker trailer and a generated-with footer, a marker trailer, a footer line, another co-author trailer, an AI
-// author, an AI committer, and a plain co-author trailer), a generic CI bot that is no AI tool, a human whose first name is a
-// tool's name, and two humans. That is eleven changes to the file in the 90-day window, where Vitals labels more than eight
-// HIGH, and seven of the eleven are attributed, so the AI-authored high-churn row for the file is the expected result, not an
-// accident of a threshold: dropping one commit of either kind leaves it. README.md is left alone, with the one change the
-// history gives it. The last two kinds must not count, and a test pins the reader's counts on the whole history. Every
-// identity is fictional (example.test addresses, or the tools' own published bot identities, which are not people).
+// Vitals scores: its nesting is deep enough), interleaved with the thirteen below, each dated a day after one of them. No other
+// file is touched, so the churn of the three hotspot files and every co-change pair are what they were. The thirteen hold eight
+// AI-attributed commits (one for each place attribution is read from, and some twice), a generic CI bot that is no AI tool, a
+// human whose first name is a tool's name, and three humans. That is thirteen changes to the file in the 90-day window, where
+// Vitals labels more than eight HIGH and scores a file's churn in the same band from eleven to fifteen, and eight of the thirteen
+// are attributed, so the AI-authored high-churn row for the file is the expected result, not an accident of a threshold. The
+// last two kinds must not count, and a test pins the reader's counts on the whole history. README.md is left alone, with the one
+// change the history gives it. Every identity is fictional (example.test addresses, or the tools' own published bot identities,
+// which are not people).
+//
+// The schedule is compressed on purpose: the thirteen base commits are three days apart, so the oldest commit is 36 days
+// before the end date and every figure Vitals and the reader measure over their 90-day windows holds until a run 54 days after
+// it (a test builds a history ending 45 days back and reads the same figures through the reader).
 //
 // Usage: node tools/sample-app-history.mjs <empty-or-missing-output-directory> [--end YYYY-MM-DD]
 //
@@ -46,9 +49,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const DEFAULT_SOURCE = resolve(dirname(fileURLToPath(import.meta.url)), "..", "targets", "sample-app");
 const COMMITS = 13;
-const FIXTURE_COMMITS = 11;
+const FIXTURE_COMMITS = 13;
 const FIXTURE_FILE = "lib/mongo.ts";
-const STEP_DAYS = 6;
+const STEP_DAYS = 3;
 const GROWTH_STEPS = 6;
 
 const PEOPLE = [
@@ -72,20 +75,23 @@ const CLAUDE_FOOTER = [
   "🤖 Generated with [Claude Code](https://claude.com/claude-code)",
 ].join("\n");
 
-// What each fixture commit does to the file (the share of its lines present afterwards), in history order, and the base commit
-// (1-based, of the thirteen) it follows. `committer` defaults to the author.
+// What each fixture commit does to the file, in history order (the file grows by an equal share of its lines each time and is
+// whole after the last), and the base commit (1-based, of the thirteen) it follows. `committer` defaults to the author.
+const CLAUDE_MARKER = "Claude-Session: https://claude.ai/code/session_sample-fixture-0002";
 const FIXTURE = [
-  { after: 3, author: DANA, share: 0.12, message: "Start the document-store helper" },
-  { after: 4, author: PEOPLE[0], share: 0.25, message: `Add the collection handle to the helper\n\n${CLAUDE_FOOTER}` },
-  { after: 5, author: PEOPLE[1], share: 0.35, message: "Evaluate operator objects in the helper\n\nMade-with: Cursor" },
-  { after: 6, author: PEOPLE[2], share: 0.45, message: "Add the seeded users to the helper\n\nAI assistance: Cursor Agent assisted with this change." },
-  { after: 7, author: PEOPLE[1], share: 0.55, message: "Cache the rows per collection\n\nCo-authored-by: Copilot <copilot@github.com>" },
-  { after: 8, author: COPILOT_BOT, committer: PEOPLE[0], share: 0.65, message: "Tidy the helper's types" },
-  { after: 9, author: DANA, committer: CURSOR_AGENT, share: 0.75, message: "Reword the helper's header comment" },
-  { after: 10, author: CI_BOT, share: 0.82, message: "Format the helper" },
-  { after: 10, author: PEOPLE[2], share: 0.9, message: "Handle a missing collection in the helper\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>" },
-  { after: 11, author: CLAUDE_HUMAN, share: 0.95, message: "Fix a typo in the helper" },
-  { after: 12, author: DANA, share: 1, message: "Finish the helper" },
+  { after: 3, author: DANA, message: "Start the document-store helper" },
+  { after: 4, author: PEOPLE[0], message: `Add the collection handle to the helper\n\n${CLAUDE_FOOTER}` },
+  { after: 5, author: PEOPLE[1], message: "Evaluate operator objects in the helper\n\nMade-with: Cursor" },
+  { after: 6, author: PEOPLE[2], message: "Add the seeded users to the helper\n\nAI assistance: Cursor Agent assisted with this change." },
+  { after: 6, author: PEOPLE[0], message: "Name the helper's document type" },
+  { after: 7, author: PEOPLE[1], message: "Cache the rows per collection\n\nCo-authored-by: Copilot <copilot@github.com>" },
+  { after: 8, author: COPILOT_BOT, committer: PEOPLE[0], message: "Tidy the helper's types" },
+  { after: 9, author: DANA, committer: CURSOR_AGENT, message: "Reword the helper's header comment" },
+  { after: 10, author: CI_BOT, message: "Format the helper" },
+  { after: 10, author: PEOPLE[2], message: "Handle a missing collection in the helper\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>" },
+  { after: 11, author: CLAUDE_HUMAN, message: "Fix a typo in the helper" },
+  { after: 11, author: PEOPLE[2], message: `Narrow the helper's return types\n\n${CLAUDE_MARKER}` },
+  { after: 12, author: DANA, message: "Finish the helper" },
 ];
 
 // Files that keep changing and are edited by everyone: the churn and shared-ownership hotspots.
@@ -186,11 +192,14 @@ export function materializeSampleHistory({ source = DEFAULT_SOURCE, out, end }) 
     const commit = (person, message) => {
       record(person, message, baseDate(tick));
       tick += 1;
-      // The fixture commits follow their base commit by two days and an hour each, so no base date moves.
-      FIXTURE.filter((step) => step.after === tick).forEach((step, offset) => {
-        const upto = step.share === 1 ? fixtureLines.length : Math.max(1, Math.floor(fixtureLines.length * step.share));
-        write(FIXTURE_FILE, fixtureLines.slice(0, upto).join("\n") + (step.share === 1 ? "" : "\n"));
-        record(step.author, step.message, baseDate(tick - 1) + 2 * 86_400_000 + offset * 3_600_000, step.committer);
+      // A fixture commit follows its base commit by a day (and an hour more for each earlier one after the same base).
+      FIXTURE.forEach((step, at) => {
+        if (step.after !== tick) return;
+        const last = at === FIXTURE.length - 1;
+        const upto = last ? fixtureLines.length : Math.max(1, Math.floor((fixtureLines.length * (at + 1)) / FIXTURE.length));
+        write(FIXTURE_FILE, fixtureLines.slice(0, upto).join("\n") + (last ? "" : "\n"));
+        const offset = FIXTURE.slice(0, at).filter((earlier) => earlier.after === tick).length;
+        record(step.author, step.message, baseDate(tick - 1) + 86_400_000 + offset * 3_600_000, step.committer);
         fixtureCount += 1;
       });
     };
