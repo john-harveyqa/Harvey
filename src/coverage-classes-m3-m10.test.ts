@@ -231,13 +231,15 @@ describe("M10 rows (GitLab #3046, #3047)", () => {
   });
 });
 
-describe("M5 hardcoded-deployment source coverage (GitLab #3046)", () => {
-  it("a row exists only when the inventory holds paths and the selector admitted none, and then the classifier did not run", () => {
+describe("M5 hardcoded-deployment source coverage (GitLab #3046, GitLab#3151)", () => {
+  it("a row exists whenever the product source holds files of another language, and it is a method note that leaves M5 assessed", () => {
     const python = [{ path: "svc/app.py", text: "x = 1\n" }];
-    const rows = detectM5HardcodedDeploymentFindings([], { productSourceInventory: python });
-    expect(rows.map((f) => f.coverageClass)).toEqual(["core-not-run"]);
-    expect(statusOf(documentOf(rows).coverage, "M5")).toBe("partial");
     const typescript = [{ path: "src/a.ts", text: "export const x = 1;\n" }];
+    for (const [files, inventory] of [[[], python], [typescript, [...typescript, ...python]], [typescript, [...python, ...typescript]]] as const) {
+      const rows = detectM5HardcodedDeploymentFindings(files, { productSourceInventory: inventory });
+      expect(rows.map((f) => f.coverageClass)).toEqual(["method-limit"]);
+      expect(statusOf(documentOf(rows).coverage, "M5")).toBe("ran");
+    }
     expect(detectM5HardcodedDeploymentFindings(typescript, { productSourceInventory: typescript })).toEqual([]);
   });
 });

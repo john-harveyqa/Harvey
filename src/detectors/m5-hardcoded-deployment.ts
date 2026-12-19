@@ -3,7 +3,9 @@ import { digestObservedPaths } from "../corpus-scanner-scope.js";
 import type { Finding } from "../findings.js";
 import { mechanicalFinding } from "../scan/common.js";
 import { redactedSourceText } from "../scan/evidence-label.js";
+import { encodedTargetPath } from "../scan/target-path-identity.js";
 import { leadingDirective, loc, parse, type SourceInput } from "./common.js";
+import { SOURCE_LANGUAGES, sourceLanguage, type SourceLanguage } from "./load-sources.js";
 
 export const M1_HARDCODED_TENANT_TAXONOMY = "M1 — Hardcoded tenant identifier at client/request boundary";
 export const M5_HARDCODED_ENDPOINT_TAXONOMY = "M5 — Hardcoded deployment endpoint";
@@ -109,7 +111,7 @@ export const M5_HARDCODED_DEPLOYMENT_METADATA = Object.freeze({
   examinedUnit: "One applicable source path parsed as a TypeScript AST; only literal values in configuration, client-construction, request, or routing consumers are classified",
   prerequisites: Object.freeze(["shared source inventory", "shared TypeScript AST cache"]),
   ownershipExclusions: "Credentials, tokens, signing material, and tenant-sensitive client/request exposure are M1-owned and never emitted as M5",
-  fallback: "Dynamic/computed values and unsupported or ambiguous consumers make no defect claim; a non-empty broad product-source inventory with zero files admitted by the exact JavaScript/TypeScript selector emits a typed NotAssessed disclosure",
+  fallback: "Dynamic/computed values and unsupported or ambiguous consumers make no defect claim; a product-source inventory holding files of other languages emits a method-note row counting the JavaScript/TypeScript files read and the files of other languages not read, and a typed producer receipt when the exact selector admitted none",
   providerLifecycle: "source-only; provider credentials, live state, and lifecycle APIs are never consulted",
 });
 
@@ -337,20 +339,64 @@ function m1FindingFor(
   });
 }
 
-function sourceCoverageFinding(receipt: M5HardcodedSourceNotAssessed): Finding {
+const LANGUAGE_NAME: Readonly<Record<SourceLanguage, string>> = {
+  "javascript/typescript": "JavaScript/TypeScript",
+  python: "Python",
+  go: "Go",
+  rust: "Rust",
+  csharp: "C#",
+  c: "C",
+  cpp: "C++",
+};
+
+/**
+ * The product-source files of languages this check never reads. Every language the inventory identifies is a programming
+ * language whose files can hold a deployment URL or provider identifier, so none is left out of the count; stylesheets,
+ * markup and configuration are not in this inventory and are not counted. JavaScript/TypeScript files the selector drops as
+ * generated or non-product are the same language, so they are not "other languages" and never trigger the row.
+ */
+function unreadOtherLanguageSources(productSourceInventory: readonly SourceInput[]): SourceInput[] {
+  return productSourceInventory.filter((file) => {
+    const language = sourceLanguage(file.path);
+    return language !== undefined && language !== "javascript/typescript";
+  });
+}
+
+function languageBreakdown(unread: readonly SourceInput[]): string {
+  return SOURCE_LANGUAGES
+    .map((language) => ({ language, count: unread.filter((file) => sourceLanguage(file.path) === language).length }))
+    .filter((row) => row.count > 0)
+    .map((row) => `${LANGUAGE_NAME[row.language]} ${row.count}`)
+    .join(", ");
+}
+
+// GitLab#3151 (operator ruling 2026-12-19): the check reads JavaScript and TypeScript only, which is a limit of its method.
+// The row says what it read and how many files of other languages it left unread; it does not change M5's status.
+function sourceCoverageFinding(
+  productSourceInventory: readonly SourceInput[],
+  selected: readonly SourceInput[],
+  unread: readonly SourceInput[],
+  leftOut: readonly { readonly path: string }[],
+): Finding {
+  const left = leftOut.length === 0
+    ? ""
+    : ` ${leftOut.length} director${leftOut.length === 1 ? "y" : "ies"} wider than the per-directory enumeration bound (${leftOut.map((directory) => encodedTargetPath(directory.path)).sort().join(", ")}) ${leftOut.length === 1 ? "was" : "were"} left out of the copy unread, so these counts leave out every file beneath ${leftOut.length === 1 ? "it" : "them"}.`;
   return mechanicalFinding({
     id: M5_HARDCODED_SOURCE_COVERAGE_ID,
-    // Emitted only when the inventory holds paths and the exact selector admitted none, so the classifier examined nothing (GitLab #3046).
-    coverageClass: "core-not-run",
-    title: "M5 hardcoded-deployment source classifier examined no admitted JavaScript/TypeScript source",
+    coverageClass: "method-limit",
+    title: "M5 hardcoded-deployment check reads JavaScript and TypeScript source only",
     severity: "Info",
     confidence: "N/A",
     category: "Coverage",
     taxonomy: M5_HARDCODED_SOURCE_COVERAGE_TAXONOMY,
     location: "product source inventory",
-    evidence: `Broad product-source inventory: ${receipt.inventory.broadUnits} path(s); exact JavaScript/TypeScript selector: ${receipt.inventory.selectedUnits} admitted; path-set digest: ${receipt.inventory.pathSetDigest}; scope: ${receipt.inventory.scope}. Reason: ${receipt.reason} Provenance: ${receipt.provenance}. Falsifier: ${receipt.falsifier}.`,
-    impact: "The absence of hardcoded-deployment findings is not evidence that product source was assessed by this classifier.",
-    fix: receipt.falsifier,
+    evidence: `The hardcoded-deployment check reads JavaScript and TypeScript product source only (files ending .js, .jsx, .ts, .tsx, .mjs, .cjs, .mts or .cts, outside generated, test and non-product folders). `
+      + `It read ${selected.length} such file(s) in this run and did not read the ${unread.length} product source file(s) of other languages (${languageBreakdown(unread)}).${left} `
+      + `Path-set digest of the files not read: ${digestObservedPaths(unread.map((file) => file.path))}. `
+      + `Provenance: product-source inventory from src/detectors/load-sources.ts#loadSourceInventory (${productSourceInventory.length} path(s)); selector src/detectors/m5-hardcoded-deployment.ts#isM5HardcodedDeploymentSource. `
+      + "Falsifier: the row's counts change when the check reads another language or the product source holds no file of another language.",
+    impact: "The check says nothing about hardcoded deployment URLs or provider identifiers written in the files it did not read, so the absence of such findings there is not a clean result. This is a limit of the method and does not change the status of M5.",
+    fix: "Review deployment URLs and provider identifiers by hand in the files of other languages; the row's counts change once the check reads their language.",
     precisionTier: "review",
   });
 }
@@ -358,13 +404,16 @@ function sourceCoverageFinding(receipt: M5HardcodedSourceNotAssessed): Finding {
 interface HardcodedDeploymentOptions {
   enabled?: boolean;
   productSourceInventory?: readonly SourceInput[];
+  /** Directories left out of the copy unread (detect-static's wide directories): the counts of the row are short by every file beneath them. */
+  leftOutDirectories?: readonly { readonly path: string }[];
 }
 
+/** The typed producer receipt for a run whose selector admitted nothing while the product source holds files of other languages. */
 export function m5HardcodedSourceNotAssessed(
   productSourceInventory: readonly SourceInput[],
   selectedSources: readonly SourceInput[],
 ): M5HardcodedSourceNotAssessed | undefined {
-  if (productSourceInventory.length === 0 || selectedSources.length > 0) return undefined;
+  if (selectedSources.length > 0 || unreadOtherLanguageSources(productSourceInventory).length === 0) return undefined;
   return {
     reason: `No source admitted by the exact M5 hardcoded-deployment JavaScript/TypeScript selector was examined, although the broad product-source inventory contains ${productSourceInventory.length} path(s).`,
     provenance: "Broad inventory: src/detectors/load-sources.ts#loadSourceInventory after the product-source filter; exact selector: src/detectors/m5-hardcoded-deployment.ts#isM5HardcodedDeploymentSource.",
@@ -409,11 +458,10 @@ export function detectM5HardcodedDeploymentFindings(
 ): Finding[] {
   if (options.enabled === false) return [];
   const selected = files.filter(isM5HardcodedDeploymentSource);
-  const notAssessed = options.productSourceInventory
-    ? m5HardcodedSourceNotAssessed(options.productSourceInventory, selected)
-    : undefined;
-  if (notAssessed) return [sourceCoverageFinding(notAssessed)];
-  const findings: Finding[] = [];
+  const unread = options.productSourceInventory ? unreadOtherLanguageSources(options.productSourceInventory) : [];
+  const findings: Finding[] = options.productSourceInventory && unread.length > 0
+    ? [sourceCoverageFinding(options.productSourceInventory, selected, unread, options.leftOutDirectories ?? [])]
+    : [];
   for (const file of selected) {
     const sf = parse(file.path, file.text);
     const visit = (node: ts.Node): void => {

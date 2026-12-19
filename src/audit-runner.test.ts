@@ -561,16 +561,29 @@ describe("the real ten probes (AUDIT_RUNNERS)", () => {
     expect((await runAudit(AUDIT_RUNNERS, ctx())).recorded.find((r) => r.module === "M5")?.status).toBe("ran");
   });
 
-  it("M5 delivers the exact zero-selector NotAssessed reason and finding instead of reading a nonempty broad inventory as clean", async () => {
+  // GitLab#3151 (operator ruling 2026-12-19): the hardcoded-deployment check reads JavaScript and TypeScript only; its row is a
+  // method note naming how many files of other languages it left unread, and does not make M5 partial. Each case runs the
+  // shipping static-detect over a real tree and the shipping M5 runner over what it wrote.
+  const HARDCODED_CASES = [
+    { name: "a Flask app of one file", files: { "src/service.py": "def run():\n    return 1\n" }, row: "It read 0 such file(s) in this run and did not read the 1 product source file(s) of other languages (Python 1)." },
+    { name: "a Go tree", files: { "cmd/main.go": "package main\n", "pkg/a.go": "package pkg\n" }, row: "It read 0 such file(s) in this run and did not read the 2 product source file(s) of other languages (Go 2)." },
+    { name: "a Rust tree", files: { "src/lib.rs": "pub fn f() {}\n", "src/b.rs": "pub fn g() {}\n", "src/c.rs": "pub fn h() {}\n" }, row: "It read 0 such file(s) in this run and did not read the 3 product source file(s) of other languages (Rust 3)." },
+    { name: "a Flask app with one TypeScript file", files: { "src/service.py": "def run():\n    return 1\n", "web/index.ts": "export const v = 1;\n" }, row: "It read 1 such file(s) in this run and did not read the 1 product source file(s) of other languages (Python 1)." },
+    { name: "a TypeScript app", files: { "src/index.ts": "export const v = 1;\n", "src/b.ts": "export const w = 2;\n" }, row: undefined },
+  ] as const;
+  it.each(HARDCODED_CASES)("M5 delivers the hardcoded-deployment method note for $name and stays assessed (GitLab#3151)", async ({ files, row }) => {
     const fixtureRoot = mkdtempSync(join(tmpdir(), "harvey-m5-static-shipping-"));
     try {
       const targetDir = join(fixtureRoot, "target");
       const captureDir = join(fixtureRoot, "capture");
       const staticOutPath = join(captureDir, "M5-static.json");
-      mkdirSync(join(targetDir, "src"), { recursive: true });
       mkdirSync(captureDir);
-      writeFileSync(join(targetDir, "package.json"), `${JSON.stringify({ name: "python-service", private: true }, null, 2)}\n`);
-      writeFileSync(join(targetDir, "src", "service.py"), "def run():\n    return 1\n");
+      mkdirSync(targetDir);
+      writeFileSync(join(targetDir, "package.json"), `${JSON.stringify({ name: "app", private: true }, null, 2)}\n`);
+      for (const [path, text] of Object.entries(files)) {
+        mkdirSync(join(targetDir, path, ".."), { recursive: true });
+        writeFileSync(join(targetDir, path), text);
+      }
 
       const repoRoot = join(import.meta.dirname, "..");
       const staticRun = await new Promise<{ ok: true; output: string; stderr: string }>((resolve, reject) => {
@@ -593,7 +606,6 @@ describe("the real ten probes (AUDIT_RUNNERS)", () => {
       });
 
       const staticFindings = JSON.parse(readFileSync(staticOutPath, "utf8")) as Finding[];
-      expect(staticFindings.map((finding) => finding.id)).toContain(M5_HARDCODED_SOURCE_COVERAGE_ID);
       const run = ctx({
         targetDir,
         captureDir,
@@ -605,17 +617,22 @@ describe("the real ten probes (AUDIT_RUNNERS)", () => {
           : cleanRun(argv),
       });
       const result = await runAudit(AUDIT_RUNNERS, run);
-      const m5 = result.recorded.find((row) => row.module === "M5");
-      expect(m5?.status).toBe("partial");
-      expect(m5?.reason).toContain("Hardcoded-deployment source coverage");
-      expect(m5?.reason).toContain("Broad product-source inventory: 1 path(s)");
-      expect(m5?.reason).toContain("exact JavaScript/TypeScript selector: 0 admitted");
-      expect(m5?.reason).toContain("Provenance:");
-      expect(m5?.reason).toContain("Falsifier:");
+      const m5 = result.recorded.find((candidate) => candidate.module === "M5");
+      expect(m5?.status).toBe("ran");
+      expect(m5?.reason ?? "").not.toMatch(/Hardcoded-deployment source coverage|Source-language coverage/);
+
+      const produced = staticFindings.filter((finding) => finding.id === M5_HARDCODED_SOURCE_COVERAGE_ID);
+      if (row === undefined) {
+        expect(produced).toEqual([]);
+        return;
+      }
+      expect(produced.map((finding) => finding.coverageClass)).toEqual(["method-limit"]);
+      expect(produced[0]?.evidence).toContain(row);
       expect(result.findingsByModule.M5?.map((finding) => finding.id)).toContain(M5_HARDCODED_SOURCE_COVERAGE_ID);
 
       const doc = assembleEngagementDocument(result.recorded, run.env, result.findings, m5137Meta);
       expect(doc.findings.map((finding) => finding.id)).toContain(M5_HARDCODED_SOURCE_COVERAGE_ID);
+      expect(doc.coverage?.find((coverage) => coverage.module === "M5")?.status).toBe("ran");
       expect(conservationLedger(result.findings, doc.findings, result.findingsByModule)).toMatchObject({
         unaccounted: 0,
         ok: true,

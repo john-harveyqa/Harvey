@@ -236,8 +236,9 @@ describe("#1851 immutable one-scan context", () => {
       },
     });
     const disclosure = execution.findings.find((finding) => finding.id === M5_HARDCODED_SOURCE_COVERAGE_ID);
-    expect(disclosure?.evidence).toContain(record?.notAssessed?.inventory.pathSetDigest);
-    expect(disclosure?.evidence).toContain("Broad product-source inventory: 1 path(s)");
+    expect(disclosure?.coverageClass).toBe("method-limit");
+    expect(disclosure?.evidence).toContain(digestObservedPaths(["src/worker.py"]));
+    expect(disclosure?.evidence).toContain("It read 0 such file(s) in this run and did not read the 1 product source file(s) of other languages (Python 1).");
     context.dispose();
   });
 

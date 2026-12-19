@@ -33,7 +33,6 @@ import type {
 import type { Finding } from "./findings.js";
 import { M2_SINGLE_INSTANCE_NOTE } from "./m2-brief-gaps.js";
 import { m2ScopeVerdict, readM2ScopeReceipt } from "./m2-scope-receipt.js";
-import { M5_HARDCODED_SOURCE_COVERAGE_ID } from "./detectors/m5-hardcoded-deployment.js";
 import { journeyCoverageNotAssessed, validateJourneyCoverageV1, type JourneyCoverageV1, type JourneyGradeV1 } from "./journey-grade-schema.js";
 import { journeyTierVerdict, linkTestIntentFindings } from "./journey-grade.js";
 import { M3_EXPORT_NOT_PRODUCED_EXIT, parseM3DisclosureLines } from "./hotspot-scan.js";
@@ -1634,11 +1633,10 @@ const m5Run = async (ctx: RunContext): Promise<ProbeResult> => {
   const staticFindings = staticReceipt ? readCaptured(ctx, staticOutPath).filter((finding) => finding.taxonomy.startsWith("M5 — ")) : [];
   const identified = staticReceipt?.populations.reduce((sum, row) => sum + row.identified.count, 0) ?? 0;
   const sourceExamined = staticReceipt?.populations.reduce((sum, row) => sum + row.examined.count, 0) ?? 0;
-  const hardcodedSourceGap = staticFindings.find((finding) => finding.id === M5_HARDCODED_SOURCE_COVERAGE_ID);
-  const sourceGap = [
-    staticReceipt ? populationGap(staticReceipt) : noReceiptReason(ctx, "M5 source tier", staticRun),
-    hardcodedSourceGap ? `Hardcoded-deployment source coverage: ${hardcodedSourceGap.evidence}` : undefined,
-  ].filter((value): value is string => !!value).join(" ") || undefined;
+  // GitLab#3151 (operator ruling 2026-12-19): M5-HARDCODED-SOURCE-COVERAGE-00 is a method note (the check reads JavaScript and
+  // TypeScript only) and rides in staticFindings without a gap of its own. A directory left out of the copy still shortens its
+  // counts, and makes M5 partial through populationGap's rows for the languages it names.
+  const sourceGap = (staticReceipt ? populationGap(staticReceipt) : noReceiptReason(ctx, "M5 source tier", staticRun)) || undefined;
   const withSourceTier = (base: ProbeResult): ProbeResult => {
     if (!staticReceipt || identified === 0 || sourceExamined === 0) {
       if (base.kind === "not-assessed") {

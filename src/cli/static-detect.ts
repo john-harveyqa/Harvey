@@ -159,7 +159,7 @@ try {
     ...detectM1ExceptionFlowFindings(sources),
     ...detectM5ExceptionFlowFindings(sources),
     ...detectM5TypeEscapeFindings(sources),
-    ...detectM5HardcodedDeploymentFindings(sources, { productSourceInventory }),
+    ...detectM5HardcodedDeploymentFindings(sources, { productSourceInventory, leftOutDirectories: wideDirectories }),
     ...detectM5UnusedCssFindings({
       stylesheets: styleSheets,
       references: m5UnusedCssReferences({ envSourceFiles: allSources, identifiedSourceFiles: identifiedSources, markupFiles, styleSheetFiles: styleSheets }),

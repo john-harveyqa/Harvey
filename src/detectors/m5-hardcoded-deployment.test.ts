@@ -196,10 +196,12 @@ describe("M5 hardcoded deployment classifier (#1929)", () => {
     expect(detectM1HardcodedTenantFindings(tenant, { enabled: false })).toEqual([]);
   });
 
-  it("emits one stable typed NotAssessed row only for a non-empty broad inventory with zero admitted files", () => {
+  it("emits one stable method-note row, with the receipt only when the selector admitted nothing", () => {
     const broad: SourceInput[] = [
       { path: "src/service.py", text: "def run():\n    pass\n" },
       { path: "src/worker.go", text: "package worker\n" },
+      { path: "src/lib.rs", text: "fn main() {}\n" },
+      { path: "src/more.py", text: "x = 1\n" },
     ];
     const receipt = m5HardcodedSourceNotAssessed(broad, []);
     expect(receipt).toEqual({
@@ -207,7 +209,7 @@ describe("M5 hardcoded deployment classifier (#1929)", () => {
       provenance: expect.stringMatching(/loadSourceInventory.*isM5HardcodedDeploymentSource/),
       falsifier: "Add or identify an admitted JavaScript/TypeScript source, or extend the selector, then rerun.",
       inventory: {
-        broadUnits: 2,
+        broadUnits: 4,
         selectedUnits: 0,
         pathSetDigest: digestObservedPaths(broad.map((file) => file.path)),
         scope: expect.stringContaining("tracked non-test product-source paths"),
@@ -218,24 +220,47 @@ describe("M5 hardcoded deployment classifier (#1929)", () => {
     expect(findings[0]).toMatchObject({
       id: M5_HARDCODED_SOURCE_COVERAGE_ID,
       taxonomy: M5_HARDCODED_SOURCE_COVERAGE_TAXONOMY,
+      coverageClass: "method-limit",
       severity: "Info",
       confidence: "N/A",
       category: "Coverage",
+      title: "M5 hardcoded-deployment check reads JavaScript and TypeScript source only",
     });
-    expect(findings[0]?.evidence).toContain("Broad product-source inventory: 2 path(s)");
-    expect(findings[0]?.evidence).toContain("exact JavaScript/TypeScript selector: 0 admitted");
-    expect(findings[0]?.evidence).toContain(receipt?.inventory.pathSetDigest);
-    expect(findings[0]?.evidence).toContain("Provenance:");
-    expect(findings[0]?.evidence).toContain("Falsifier:");
+    expect(findings[0]?.evidence).toBe(
+      "The hardcoded-deployment check reads JavaScript and TypeScript product source only (files ending .js, .jsx, .ts, .tsx, .mjs, .cjs, .mts or .cts, outside generated, test and non-product folders). "
+      + "It read 0 such file(s) in this run and did not read the 4 product source file(s) of other languages (Python 2, Go 1, Rust 1). "
+      + `Path-set digest of the files not read: ${digestObservedPaths(broad.map((file) => file.path))}. `
+      + "Provenance: product-source inventory from src/detectors/load-sources.ts#loadSourceInventory (4 path(s)); selector src/detectors/m5-hardcoded-deployment.ts#isM5HardcodedDeploymentSource. "
+      + "Falsifier: the row's counts change when the check reads another language or the product source holds no file of another language.",
+    );
+    expect(findings[0]?.impact).toBe("The check says nothing about hardcoded deployment URLs or provider identifiers written in the files it did not read, so the absence of such findings there is not a clean result. This is a limit of the method and does not change the status of M5.");
+    expect(`${findings[0]?.title} ${findings[0]?.evidence} ${findings[0]?.impact}`).not.toMatch(/not.assessed|did not run|not reached/i);
     expect(detectM5HardcodedDeploymentFindings([], { productSourceInventory: [...broad].reverse() })).toEqual(findings);
   });
 
-  it("keeps true-empty targets silent and stops disclosing once the exact selector admits a source", () => {
+  it("counts the files of other languages beside admitted JavaScript/TypeScript, in either order, and says what a left-out directory does to the counts", () => {
+    const ts: SourceInput = { path: "src/index.ts", text: "export const value = 1;\n" };
+    const inventory: SourceInput[] = [ts, { path: "app/main.py", text: "x = 1\n" }, { path: "native/a.c", text: "int x;\n" }, { path: "native/a.h", text: "int x;\n" }, { path: "svc/Program.cs", text: "class P {}\n" }];
+    const [row, ...rest] = detectM5HardcodedDeploymentFindings([ts], { productSourceInventory: inventory });
+    expect(rest).toEqual([]);
+    expect(row?.coverageClass).toBe("method-limit");
+    expect(row?.evidence).toContain("It read 1 such file(s) in this run and did not read the 4 product source file(s) of other languages (Python 1, C# 1, C 2).");
+    expect(m5HardcodedSourceNotAssessed(inventory, [ts])).toBeUndefined();
+    expect(detectM5HardcodedDeploymentFindings([ts], { productSourceInventory: [...inventory].reverse() })).toEqual([row]);
+    const [left] = detectM5HardcodedDeploymentFindings([ts], { productSourceInventory: inventory, leftOutDirectories: [{ path: "gen/wide/" }] });
+    expect(left?.evidence).toContain("(Python 1, C# 1, C 2). 1 directory wider than the per-directory enumeration bound (gen/wide/) was left out of the copy unread, so these counts leave out every file beneath it. Path-set digest");
+  });
+
+  it("keeps targets with nothing of another language silent, whatever JavaScript/TypeScript the selector drops", () => {
     expect(m5HardcodedSourceNotAssessed([], [])).toBeUndefined();
     expect(detectM5HardcodedDeploymentFindings([], { productSourceInventory: [] })).toEqual([]);
     const admitted: SourceInput = { path: "src/index.ts", text: "export const value = 1;\n" };
     expect(m5HardcodedSourceNotAssessed([admitted], [admitted])).toBeUndefined();
     expect(detectM5HardcodedDeploymentFindings([admitted], { productSourceInventory: [admitted] })).toEqual([]);
+    // Generated or non-product JavaScript/TypeScript is the same language: no other language is left unread, so no row and no receipt.
+    const dropped: SourceInput[] = [{ path: "docs/snippet.js", text: "x\n" }, { path: "dist/app.min.js", text: "x\n" }];
+    expect(m5HardcodedSourceNotAssessed(dropped, [])).toBeUndefined();
+    expect(detectM5HardcodedDeploymentFindings([], { productSourceInventory: dropped })).toEqual([]);
   });
 
   it("exports bounded source-only applicability and fallback metadata for registry integration", () => {
