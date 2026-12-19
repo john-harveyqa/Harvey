@@ -860,7 +860,7 @@ function classifyTruffleHogRun(r: {
   const lines = (r.stdout ?? "").split("\n").filter((line) => line.trim().length > 0);
   try {
     return { results: lines.map((line) => JSON.parse(line) as TruffleHogResult) };
-  } catch (err) {
+  } catch {
     return { results: [], failure: "trufflehog exited 0 but its JSON stream did not parse" };
   }
 }
@@ -1081,10 +1081,10 @@ const BUNDLE_CANDIDATES = [join(".next", "static"), "dist"];
 // GitLab#3145: a build folder the operator supplies from outside the audited tree has no place in the audited source, and its
 // absolute path names the operator's machine (usually the account). Its findings are located by the path below that folder,
 // behind this fixed label, in every document. A folder inside the audited tree keeps its ordinary repository-relative path.
-export const SUPPLIED_BUILD_LABEL = "(supplied build)";
+const SUPPLIED_BUILD_LABEL = "(supplied build)";
 
 /** How a scanner's absolute file path is written into a finding location. */
-export type BundleFilePlace = (file: string) => string;
+type BundleFilePlace = (file: string) => string;
 
 function suppliedBuildPlace(root: string): BundleFilePlace {
   return (file) => {
@@ -1358,20 +1358,20 @@ export function scanSecrets(
   findings.push(...parseUntestedTruffleHogFindings(holdBackUntested(untestedSource), "source", glScan.failure ? undefined : reportedUriCredentialLines(glScan.results), options.routeTrees));
 
   if (bundleDir) {
-    // A supplied folder outside the audited tree is named by its label, in findings and in every disclosure the passes draw.
+    // A supplied folder outside the audited tree is named by its label in every finding and suppression row; the failure rows
+    // below carry exit facts only, never the folder (runGitleaks, classifyTruffleHogRun).
     const place = options.bundleLabel === undefined ? undefined : suppliedBuildPlace(bundleDir);
-    const named = (failure: string | undefined): string | undefined => (options.bundleLabel === undefined || failure === undefined ? failure : failure.split(bundleDir).join(options.bundleLabel));
     let untestedBundle: TruffleHogResult[] = [];
     if (liveProviderVerification && !truffleHogFailure) {
       const bundleTh = runTruffleHogPasses(bundleDir, "filesystem", tier);
-      if (bundleTh.failure) truffleHogFailure = named(bundleTh.failure);
+      if (bundleTh.failure) truffleHogFailure = bundleTh.failure;
       findings.push(...parseTruffleHogFindings(bundleTh.verified, "bundle", undefined, place));
       untestedBundle = bundleTh.untested;
     }
     let bundleUriLines: Set<string> | undefined;
     if (!gitleaksFailure) {
       const bundleGl = runGitleaks(bundleDir);
-      if (bundleGl.failure) gitleaksFailure = named(bundleGl.failure);
+      if (bundleGl.failure) gitleaksFailure = bundleGl.failure;
       else {
         collectSuppressions(bundleGl.results, place);
         findings.push(...parseGitleaksFindings(bundleGl.results, "bundle", undefined, undefined, untestedHitLines(untestedBundle), place));
