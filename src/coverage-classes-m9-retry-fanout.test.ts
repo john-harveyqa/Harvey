@@ -99,3 +99,35 @@ describe("the title and impact agree with the class in every branch", () => {
     expect(`${limit.title} ${limit.impact}`).not.toMatch(/partially assessed|not fully assessed/i);
   });
 });
+
+describe("the whole title, evidence lead and impact sentences of the row, in both branches (GitLab #3104)", () => {
+  const PARTIAL_IMPACT = "These four sub-shapes are not fully assessed on this target. Recorded explicitly with their counts so the absence of a retry/fan-out finding reads as 'partially assessed', not 'assessed and clean'.";
+  const LIMIT_IMPACT = "No retry library import and no unscoped fan-out was counted on this target, which are the populations this pass could not judge; what it does not reach are limits of its method, counted in the evidence. Recorded so the absence of a retry/fan-out finding reads as 'a limit of the method', not 'assessed and clean'.";
+  const unscoped = `export async function GET() {\n  const { data: rows } = await supabase.from("jobs").select("id");\n  await Promise.all(rows.map((r) => fetch("https://u.example.com/" + r.id)));\n  return new Response("ok");\n}\n`;
+
+  it("a method limit says so in its title, evidence lead and impact, and never says partially or not fully assessed", () => {
+    const [r] = scopeRows(decided);
+    expect(r!.coverageClass).toBe("method-limit");
+    expect(r!.title).toBe("M9 uncapped retry/fan-out — 1 route/edge handler checked, limits of the method counted");
+    expect(r!.impact).toBe(LIMIT_IMPACT);
+    expect(r!.evidence).toContain("FOUR sub-shapes are limits of this pass's method, counted here on this target:");
+    expect(`${r!.title} ${r!.impact} ${r!.evidence}`).not.toMatch(/partially assessed|not fully assessed|NOT fully assessed/);
+  });
+
+  it.each([
+    ["a handler file that imports a retry library", unread],
+    ["a fan-out this pass could not tie to the request", unscoped],
+  ])("a row that is partial because of %s keeps main's title and impact in whole", (_name, text) => {
+    const [r] = scopeRows(text);
+    expect(r!.coverageClass).toBe("core-not-run");
+    expect(r!.title).toBe("M9 partially assessed — uncapped retry/fan-out (1 route/edge handler)");
+    expect(r!.impact).toBe(PARTIAL_IMPACT);
+    expect(r!.evidence).toContain("FOUR sub-shapes were NOT fully assessed, counted here on this target:");
+  });
+
+  it("pluralises the handler count in both titles", () => {
+    const two = (text: string) => detectAppRouterFindings([{ path: ROUTE, text }, { path: "app/api/other/route.ts", text }]).find((f) => f.taxonomy === SCOPE)!;
+    expect(two(decided).title).toBe("M9 uncapped retry/fan-out — 2 route/edge handlers checked, limits of the method counted");
+    expect(two(unread).title).toBe("M9 partially assessed — uncapped retry/fan-out (2 route/edge handlers)");
+  });
+});

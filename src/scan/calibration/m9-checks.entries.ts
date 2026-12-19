@@ -747,29 +747,6 @@ export const m9CheckEntries: CorpusEntry[] = [
     note: "uncapped-retry-while/negative: `while (attempts < MAX_ATTEMPTS)` — a numeric const this pass resolves, so the header carries a bound. The precision boundary for the widened while rule, nothing fires.",
   },
 
-  // GitLab #3097 — retry by recursion, in its provably simple shape only. The POSITIVE is a helper that calls itself from its catch with
-  // nothing that could bound it; the NEGATIVE carries the bounded forms (a counter, a countdown, an options object, a flag), which this pass
-  // does not read as a retry finding (GitLab #3128 reads them), beside a recursive walk that is not a retry. Main reported none of them.
-  {
-    id: "M9C-RETRY-RECURSION-POS",
-    kind: "positive",
-    cls: "route handler helper that retries by calling itself from its catch block",
-    module: "M9",
-    location: "m9-corpus/uncapped-retry-recursion/positive",
-    match: ["Uncapped retry/fan-out"],
-    expectedTier: "review",
-    note: "uncapped-retry-recursion/positive: `catch { return fetchWithRetry(url); }` with no depth argument. Detected by the simple-recursion read in detectUncappedRetryFanOut: the only parameter is passed on unchanged and nothing in the function could bound the recursion.",
-  },
-  {
-    id: "M9C-RETRY-RECURSION-NEG",
-    kind: "negative",
-    cls: "the same helper with its depth compared with a constant, beside a recursive walk that is not a retry",
-    module: "M9",
-    location: "m9-corpus/uncapped-retry-recursion/negative",
-    match: ["Uncapped retry/fan-out"],
-    note: "uncapped-retry-recursion/negative: `if (attempt >= MAX_ATTEMPTS) throw error; return fetchWithRetry(url, attempt + 1)`, and `crawl` recursing over children. Neither is reported: one is capped, the other does not recurse on a failure.",
-  },
-
   // #1462/#1460/#1461 — the three residual FP families #1293's and #1276's triage left open, each
   // scored the #1263 way round: the NEGATIVE carries the shape that used to false-fire, the POSITIVE
   // the near-identical shape that must still fire, so a fix that over-suppresses fails here.
