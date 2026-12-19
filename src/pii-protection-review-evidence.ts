@@ -285,13 +285,14 @@ interface Token { text: string; kind: "word" | "literal" | "op" | "punct"; exact
 const UNRESOLVED = "\u0000";
 const unresolved = (name: string | undefined): boolean => name !== undefined && name.startsWith(UNRESOLVED);
 const NAME_BYTES = 63;
-const utf8 = new TextEncoder();
+/** The UTF-8 length of one character (code point). */
+const utf8Bytes = (ch: string): number => { const cp = ch.codePointAt(0)!; return cp < 0x80 ? 1 : cp < 0x800 ? 2 : cp < 0x10000 ? 3 : 4; };
 /** An identifier cut to 63 bytes at a character boundary, as PostgreSQL truncates one. */
 function pgName(name: string): string {
   let out = "";
   let bytes = 0;
   for (const ch of name) {
-    bytes += utf8.encode(ch).length;
+    bytes += utf8Bytes(ch);
     if (bytes > NAME_BYTES) break;
     out += ch;
   }
