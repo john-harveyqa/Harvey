@@ -49,6 +49,7 @@ import ts from "typescript";
 import { builtinModules } from "node:module";
 import type { Finding } from "../findings.js";
 import type { SourceInput } from "../detectors/common.js";
+import { proportionateGap } from "./common.js";
 import { collectPathAliases, resolveImport, type PathAlias } from "../detectors/app-router.js";
 
 // Imports the graph deliberately does not model: an asset is not a module edge, and counting one as
@@ -202,6 +203,10 @@ export function importGraphNotAssessedRows(files: readonly SourceInput[]): Findi
       ? "Every import specifier this run examined did resolve, so the degradation above cost no edge that this check can see"
       : `${dropped} import specifier(s) resolved to nothing and are therefore ABSENT from the graph: ${c.unresolvedRelative} relative (\`./x\`, \`../x\`) and ${c.unresolvedAliased} bare specifier(s) that no manifest in this checkout declares as a dependency. Excluded from that count by design: ${c.externalSpecifiers} declared dependency/Node-builtin/virtual-module specifier(s), and asset imports (.css/.svg/.json), which are not module edges`;
 
+  const proportion = proportionateGap(dropped, c.edgesResolved + dropped, "import edges the graph examined");
+  const gap = c.unresolvedRelative > 0
+    ? { coverageClass: "core-not-run" as const, sentence: `${c.unresolvedRelative} repo-local import${c.unresolvedRelative === 1 ? "" : "s"} resolved to nothing, so the graph is missing edges between the repository's own files and the module reads partial.` }
+    : dropped === 0 ? { coverageClass: "method-limit" as const, sentence: "No edge was lost, so this is a limit of the alias resolution rather than a graph that is missing edges." } : proportion;
   return [
     {
       id: "M1-IMPORTGRAPH-00",
@@ -210,9 +215,11 @@ export function importGraphNotAssessedRows(files: readonly SourceInput[]): Findi
       confidence: "N/A",
       category: "Coverage",
       taxonomy: "Coverage — cross-file import graph partially resolved",
+      // A repo-local import that resolved to nothing is an edge missing from the graph; bare specifiers no manifest declares are proportionate to the edges examined, and a degraded alias table that cost no edge this check can see is a limit of the method (GitLab#3044, GitLab#3054).
+      coverageClass: gap.coverageClass,
       location: "(repo-wide)",
       status: "Open",
-      evidence: `${aliasSource}. ${c.edgesResolved} import edge(s) resolved. ${droppedDetail}.${c.examples.length ? ` e.g. ${c.examples.join("; ")}.` : ""}`,
+      evidence: `${aliasSource}. ${c.edgesResolved} import edge(s) resolved. ${droppedDetail}.${c.examples.length ? ` e.g. ${c.examples.join("; ")}.` : ""} ${gap.sentence}`,
       impact:
         "Six checks read this graph and all of them answer by silence when an edge is missing: M7's bundle and blocking-sync-I/O reachability, M9's server→client data leak and server-only-guard resolution, the request-reachability closure that decides whether a route can reach a sink, M5's cross-file async-caller check, M1's cross-file service-role-key literal, and M1's BOLA-through-an-imported-repository check. For the edges listed here every one of those passes saw an UNCONNECTED module. Recorded so their absence reads as 'not assessed', not 'assessed and clean'.",
       fix: "Read the examples above. If they point at generated code (a Prisma client, compiled protobufs) or at a dependency that is installed but undeclared, that is expected and this row is the record of it. If they point at real committed source, the mapping is declared somewhere Harvey does not read — a bundler config (`vite.config`, `webpack.resolve.alias`), a tsconfig `extends` chain, or a package `exports` condition — so declare it as a tsconfig `paths` wildcard and re-run to connect those edges.",

@@ -6,7 +6,8 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { VitalsReport } from "./hotspot-scan.js";
-import { buildRawVitalsExport, prepareVitalsRun, vitalsAvailability, type VitalsHistoryBinding } from "./vitals-history.js";
+import { buildRawVitalsExport, prepareVitalsRun, vitalsAvailability, vitalsAvailabilityFinding, type VitalsHistoryBinding } from "./vitals-history.js";
+import type { AiAuthorshipHistory } from "./ai-authorship-history.js";
 import { buildResidualScopeInventory } from "./residual-scope.js";
 
 const roots: string[] = [];
@@ -775,5 +776,46 @@ describe("vitalsAvailability measured populations", () => {
     expect(availability.historyTrend).toMatchObject({ status: "not-assessed", unitsExamined: 0 });
     expect(availability.knowledgeRisk).toEqual({ status: "examined", unitsExamined: 7 });
     expect(availability.aiProvenance).toEqual({ status: "examined", unitsExamined: 2 });
+  });
+
+  // GitLab#3094: the AI-provenance signal from the delivered git history, reconciled with the hook log.
+  describe("AI provenance from the git history", () => {
+    const populations = (aiFilesInWindow: number) => ({ historyComparableFiles: 1, knowledgeCandidateFiles: 7, knowledgeFilesWithAuthorship: 7, aiFilesInWindow });
+    const read = (attributedCommits: number): AiAuthorshipHistory => ({ outcome: "read", commitsExamined: 9, commitsTotal: 9, complete: true, shallow: false, limitedToTarget: false, messagesCut: 0, messagesUnscanned: 0, messageScanLimit: 1000, totalScanLimit: 10_000, attributedCommits, byTool: {}, windowCommits: 9, attributedWindowCommits: 0, automationCommits: 0 });
+    const unread: AiAuthorshipHistory = { outcome: "not-read", cause: "no-git", reason: "the target is not inside a git repository", commitsExamined: 0 };
+    const signal = (hook: number, history: AiAuthorshipHistory | undefined) => vitalsAvailability(report, undefined, false, populations(hook), history).aiProvenance;
+
+    it("a history read in full is examined in commits, with or without attribution and with or without a hook log", () => {
+      expect(signal(0, read(0))).toMatchObject({ status: "examined", unitsExamined: 9 });
+      expect(signal(0, read(0)).reason).toContain("no commit carries AI attribution, which does not show that no AI tool was used");
+      expect(signal(0, read(3)).reason).toContain("3 commit(s) carry AI attribution");
+      expect(signal(2, read(0)).reason).toContain("the Vitals hook log names 2 file(s)");
+    });
+
+    it("a history that was not read fails the signal unless the hook log supplied files, and says which", () => {
+      expect(signal(0, unread)).toMatchObject({ status: "failed", unitsExamined: 0 });
+      expect(signal(0, unread).reason).toContain("git history was not read (the target is not inside a git repository)");
+      expect(signal(2, unread)).toMatchObject({ status: "examined", unitsExamined: 2 });
+      expect(signal(2, unread).reason).toContain("git history was not read");
+    });
+
+    it("a shallow clone is not assessed, not failed, and does not make the availability row core", () => {
+      const shallow: AiAuthorshipHistory = { outcome: "not-read", cause: "shallow", reason: "the repository is a shallow clone", commitsExamined: 1 };
+      expect(signal(0, shallow)).toMatchObject({ status: "not-assessed", unitsExamined: 0 });
+      expect(vitalsAvailabilityFinding(vitalsAvailability(report, undefined, false, populations(0), shallow)).coverageClass).toBe("optional-scope");
+    });
+
+    it("without a history read (a pre-captured report) the hook log alone speaks, as before", () => {
+      expect(signal(0, undefined)).toEqual({ status: "not-assessed", unitsExamined: 0, reason: "no Vitals AI provenance files were present inside the 30-day window" });
+      expect(signal(2, undefined)).toEqual({ status: "examined", unitsExamined: 2 });
+    });
+
+    it("moves the availability row's class: an unread history is core, a read one adds no scope to the row", () => {
+      const row = (history: AiAuthorshipHistory | undefined) => vitalsAvailabilityFinding(vitalsAvailability(report, undefined, false, populations(0), history)).coverageClass;
+      expect(row(unread)).toBe("core-not-run");
+      // The trend and knowledge-risk signals here are examined, so a read history with none found no longer leaves "not assessed" scope on the row.
+      expect(row(read(0))).toBe("method-limit");
+      expect(row(undefined)).toBe("optional-scope");
+    });
   });
 });

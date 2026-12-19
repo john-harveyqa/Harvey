@@ -795,6 +795,15 @@ describe("runSupabaseScan", () => {
       expect(findings.filter((f) => f.id === "SB-DRIFT-COLUMNS-00").map((f) => f.title)).toEqual(["Prod-vs-migration column drift was NOT assessed on this run"]);
     });
 
+    // GitLab#3054: a path with no .sql file is not read as an absent layer; the producer does not tell it from a path that is not where the migrations live.
+    it("declares core-not-run for both drift rows when the migrations path supplied holds no .sql file", async () => {
+      const empty = mkdtempSync(join(tmpdir(), "harvey-no-migrations-"));
+      try {
+        const findings = await runSupabaseScan({ local: true, splinterImpl, migrationsDir: empty });
+        expect(["SB-DRIFT-00", "SB-DRIFT-COLUMNS-00"].map((id) => findings.find((f) => f.id === id)?.coverageClass)).toEqual(["core-not-run", "core-not-run"]);
+      } finally { rmSync(empty, { recursive: true, force: true }); }
+    });
+
     it("compares the local catalog's columns against the migrations and reports the missing one", async () => {
       const dir = mkdtempSync(join(tmpdir(), "harvey-local-column-drift-"));
       try {
@@ -1108,6 +1117,7 @@ describe("runSupabaseScan", () => {
       expect(row.category).toBe("Coverage");
       expect(row.evidence).toContain("the 1.5 s deadline passed");
       expect(row.evidence).toContain("did not run");
+      expect(row.coverageClass).toBe("core-not-run");
       expect(target.sinceFirstSign()).toBeLessThan(LIMITS.timeoutMs + 3000);
       const doc = { meta: RENDER_META, findings } as FindingsDocument;
       const html = buildHtml(doc);
@@ -1141,6 +1151,7 @@ describe("runSupabaseScan", () => {
       expect(row?.category).toBe("Coverage");
       expect(row?.title).toContain("2");
       expect(row?.evidence).toContain("field separator");
+      expect(row?.coverageClass).toBe("core-not-run");
     });
 
     // #1323. The row used to assert the never-silent invariant in full generality, which is broader
@@ -1189,6 +1200,7 @@ describe("runSupabaseScan", () => {
       const row = findings.find((f) => f.id === "SB-SPLINTER-FAIL-00");
       expect(row).toBeDefined();
       expect(row?.confidence).toBe("N/A");
+      expect(row?.coverageClass).toBe("core-not-run");
 
       const doc = { meta: RENDER_META, findings } as FindingsDocument;
       const html = buildHtml(doc);

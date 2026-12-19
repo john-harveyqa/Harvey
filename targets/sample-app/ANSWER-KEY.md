@@ -396,7 +396,7 @@ A finding matched these kinds exactly, but its location is the repository or the
 | M1 | tax:Column-level privilege inventory; tax:RLS-disabled table inventory; tax:Realtime publication broadcasts an unprotected table; tax:pg_cron job calls a SECURITY DEFINER function; tax:pg_cron job embeds a secret-shaped literal; tax:pg_cron job runs as a superuser role | Read from the live database's catalogs (grants, default privileges, publications, cron jobs), not from migration text. [MEASURED: the calibration corpus rows for the connected Supabase checks are marked expectedTier connected, src/scan/calibration/*.entries.ts] |
 | M1 | tax:Copyleft license conflict; tax:Coverage — npm-registry existence check not assessed; tax:EOL framework version; tax:EOL runtime interpreter; tax:Known-malicious dependency; tax:Known-vulnerable runtime interpreter; tax:Slopsquatted/hallucinated dependency | Dependency intelligence: judged against the package registry, an advisory feed or a release-date table, none of which a source-tier run reads. [ASSUMED: the detectors live in src/scan/supply-chain.ts and src/scan/dependencies.ts and were not run against a feed in this pass] |
 | M1 | tax:Coverage — GoTrue version probe did not complete; tax:Self-hosted GoTrue OIDC issuer bypass; tax:Self-hosted GoTrue email-link poisoning | Probes a self-hosted GoTrue server's version and settings over the network; this app uses hosted-style Supabase Auth. [ASSUMED: no self-hosted GoTrue in this app] |
-| M2 | tax:Client-only surface / embedded secret; tax:Client-only surface / read failure; tax:M2 — Active exploitation / SSRF (out-of-band confirmed); tax:M2 — Active exploitation / reflected XSS (unsanitized reflection confirmed); tax:M2 — Active exploitation / stored XSS (unsanitized render confirmed); tax:M2 — App-route / availability (route sends no response); tax:M2 — App-route / cross-tenant (BOLA); tax:M2 — Auth attack / password-reset host-header poisoning; tax:M2 — Auth attack / password-reset token exposure; tax:M2 — Business logic / authorization-boundary bypass; tax:M2 — Business logic / quantity & limit abuse; tax:M2 — Business logic / value manipulation; tax:M2 — Business logic / workflow state-machine bypass; tax:M2 — Data residue / restore; tax:M2 — Data residue / tenant teardown; tax:M2 — External-target app-route / ${r.findingId}; tax:M2 — File-upload / missing size limit; tax:M2 — File-upload / path traversal in filename; tax:M2 — File-upload / stored XSS served inline; tax:M2 — Non-role identity / invitation BOLA; tax:M2 — Non-role identity / service-account credential exposure; tax:M2 — Non-role identity / share-link BOLA; tax:M2 — Realtime channel authorization / cross-tenant; tax:M2 — Route discovery / read failure; tax:M2 — Token-vs-session authorization reach; tax:Tenant isolation / RLS (write) | M2 is the live tier: its probes drive a running copy of the app against a seeded two-tenant Supabase stack. A source-tier run reports requires-live-run for it. [MEASURED: `tools/harvey-tsx src/cli/dynamic-validate.ts targets/sample-app --execute` reached verdict GO (full) and wrote the M2 findings of the sample run, see Live stand-up] |
+| M2 | tax:Client-only surface / embedded secret; tax:Client-only surface / read failure; tax:M2 — Active exploitation / SSRF (out-of-band confirmed); tax:M2 — Active exploitation / reflected XSS (unsanitized reflection confirmed); tax:M2 — Active exploitation / stored XSS (unsanitized render confirmed); tax:M2 — App-route / availability (route sends no response); tax:M2 — App-route / cross-tenant (BOLA); tax:M2 — Auth attack / password-reset host-header poisoning; tax:M2 — Auth attack / password-reset token exposure; tax:M2 — Business logic / authorization-boundary bypass; tax:M2 — Business logic / quantity & limit abuse; tax:M2 — Business logic / value manipulation; tax:M2 — Business logic / workflow state-machine bypass; tax:M2 — Data residue / restore; tax:M2 — Data residue / tenant teardown; tax:M2 — External-target app-route / ${r.findingId}; tax:M2 — File-upload / missing size limit; tax:M2 — File-upload / path traversal in filename; tax:M2 — File-upload / stored XSS served inline; tax:M2 — Non-role identity / invitation BOLA; tax:M2 — Non-role identity / service-account credential exposure; tax:M2 — Non-role identity / service-credential cross-tenant access; tax:M2 — Non-role identity / service-credential revocation; tax:M2 — Non-role identity / service-credential role bypass; tax:M2 — Non-role identity / share-link BOLA; tax:M2 — Realtime channel authorization / cross-tenant; tax:M2 — Route discovery / read failure; tax:M2 — Token-vs-session authorization reach; tax:Tenant isolation / RLS (write) | M2 is the live tier: its probes drive a running copy of the app against a seeded two-tenant Supabase stack. A source-tier run reports requires-live-run for it. [MEASURED: `tools/harvey-tsx src/cli/dynamic-validate.ts targets/sample-app --execute` reached verdict GO (full) and wrote the M2 findings of the sample run, see Live stand-up] |
 | M6 | tax:M6 — Indicator: JSON deep-equal; tax:M6 — Indicator: JWT decode by hand; tax:M6 — Indicator: MIME-type lookup table; tax:M6 — Indicator: Vite env coercion; tax:M6 — Indicator: array-unique via filter; tax:M6 — Indicator: base64url conversion; tax:M6 — Indicator: class-string merge; tax:M6 — Indicator: clipboard via execCommand; tax:M6 — Indicator: composite timestamp-random id; tax:M6 — Indicator: cookie parsing; tax:M6 — Indicator: cookie serialization; tax:M6 — Indicator: currency formatting; tax:M6 — Indicator: email-shape regex; tax:M6 — Indicator: env JSON parsing; tax:M6 — Indicator: fetch timeout via Promise.race; tax:M6 — Indicator: hand-rolled ErrorBoundary; tax:M6 — Indicator: manual date formatting; tax:M6 — Indicator: manual pagination offset; tax:M6 — Indicator: markdown-to-HTML by regex; tax:M6 — Indicator: month/day-name array; tax:M6 — Indicator: nested-path get via split/reduce; tax:M6 — Indicator: non-crypto string hash; tax:M6 — Indicator: placeholder-template id; tax:M6 — Indicator: query-string building; tax:M6 — Indicator: query-string parsing; tax:M6 — Indicator: random-comparator shuffle; tax:M6 — Indicator: random-string id; tax:M6 — Indicator: raw-millisecond date math; tax:M6 — Indicator: retry/backoff loop; tax:M6 — Indicator: storage object URL concat; tax:M6 — Indicator: thousands-separator regex; tax:M6 — Indicator: zero-pad via slice | M6's free indicator rows are written only by a source-tier run. When the paid reviewer layer runs (--llm), its verdict row replaces them: a full-tier run of this app produced one M6 verdict row and none of the indicators. [MEASURED: a full-tier run of this app, 2026-12-15, produced `M6/label:M6 — Verdict: hand-rolled reinvention` and no `M6 — Indicator` row; the source-tier run of the same app produced them] |
 | M7 | tax:M7 — Bundle route attribution unavailable; tax:M7 — Dependency attribution over budget; tax:M7 — Duplicate modules across chunks; tax:M7 — First-load JS over budget; tax:M7 — First-load JS over budget (bundle-analyzer stats); tax:M7 — Shared bundle baseline over budget | Needs the bundle statistics of a production build; a source-tier run reads no build output. [ASSUMED: not run with a build's stats in this pass] |
 
@@ -410,6 +410,7 @@ A finding matched these kinds exactly, but its location is the repository or the
 | M1 | tax:Auth config: wildcard redirect allowlist | `supabase/config.toml:27` | additional_redirect_urls holds a bare wildcard in config.toml; the check reads the hosted project's auth settings (connected tier). |
 | M1 | tax:Middleware is the sole authorization layer for a privileged route | `app/admin/members/page.tsx:5` | The member directory reads with the service role behind middleware.ts alone. The detector claims a route only when the middleware matches a narrow allowlist of gate shapes read literally from the code (src/scan/mw-sole-authz.ts), and this middleware asks the auth service over fetch, which is not one of them. A detector gap, tracked in GitLab #2992. |
 | M1 | tax:Middleware matcher excludes /api routes | `middleware.ts:25` | The matcher gates /admin only and leaves /api open. src/scan/leftover-auth.ts reports it only for a gate it can read; same gap as the row above, GitLab #2992. |
+| M3 | tax:AI provenance (AI-authored, high-churn) | `lib/mongo.ts:1` | The generated history gives lib/mongo.ts 13 changes in the 90-day window (more than 8 is high churn), 8 of them AI-attributed, by design (GitLab#3110), so a run of it reports this row for that file. The committed run record predates the fixture, so the key lists the kind here until the sample is captured again (GitLab#3033). |
 | M6 | tax:M6 — Indicator: array flatten via reduce | `lib/util/data.ts:62` | Planted at lib/util/data.ts:62 and not reported by the run recorded here. The cause is not diagnosed; it is tracked in GitLab #2991. |
 | M7 | tax:M7 — Context value recreated every render | `components/board/TaskTable.tsx:17` | The instance is planted. Harvey reports this kind only when the project's config turns the React Compiler on, and the app runs Next 14.2, which has no compiler support and ignores the flag, so the app does not set it and the check stays silent. Harvey's check reads the flag without checking the framework version (GitLab #2993). |
 | M7 | tax:M7 — Index used as list key | `components/board/TaskTable.tsx:21` | The instance is planted. Harvey reports this kind only when the project's config turns the React Compiler on, and the app runs Next 14.2, which has no compiler support and ignores the flag, so the app does not set it and the check stays silent. Harvey's check reads the flag without checking the framework version (GitLab #2993). |
@@ -430,7 +431,7 @@ A finding matched these kinds exactly, but its location is the repository or the
 | M1 | tax:Install lifecycle script | The app's own package.json declares no preinstall, install or postinstall hook, on purpose: a hook would run at install, and the supported install passes --ignore-scripts. The dependency variant (`Install lifecycle script (dependency)`) is the one reported, for a package in the lockfile. |
 | M1 | tax:Lockfile out of sync with manifest; tax:Missing lockfile; tax:Non-registry dependency source | Each would break the reproducible install every other measurement of this app depends on (`npm ci`), and a non-registry lockfile entry is rated High-risk by review-scope. |
 | M1 | tax:Over-broad WebExtension permissions | Browser-extension manifests: the app ships none. |
-| M3 | tax:AI provenance (AI-authored, high-churn); tax:Codebase health trend (degrading); tax:Knowledge risk (truck-factor-1) | History-derived rows: the generated history (tools/sample-app-history.mjs) has three authors by design and a flat trend; shaping it to one author or a degrading trend would remove the hotspot and coupling rows it exists for. |
+| M3 | tax:Codebase health trend (degrading); tax:Knowledge risk (truck-factor-1) | History-derived rows: the generated history (tools/sample-app-history.mjs) has three authors by design and a flat trend; shaping it to one author or a degrading trend would remove the hotspot and coupling rows it exists for. |
 | M5 | tax:M5 — Go library panic; tax:M5 — Python empty/pass exception handler; tax:M5 — Rust production stub or unsafe unwrap | Go, Python and Rust shapes: the app is TypeScript and JavaScript only (an operator constraint on this sample). |
 | M5 | tax:M5 — Hardcoded deployment source coverage not-assessed; tax:M5 — Source coverage * | Source-coverage disclosure rows, written when a file shape or language is outside what the pass reads; the app is TypeScript and JavaScript throughout, so none of these shapes is planted. [MEASURED: none of these rows appears in the run recorded in answer-key.produced.json] |
 | M5 | tax:M5 — Unused CSS selector not-assessed | Disclosure or template rows: written when a run could not assess something, or when a framework is outside the pass, not defect classes. The app is fully assessable, so none is the expected result. |
@@ -569,19 +570,87 @@ M9 report `ran`; M1, M6, M7 and M10 report `partial`, each naming what lifts it;
 
 ## Live stand-up
 
-`tools/harvey-tsx src/cli/dynamic-validate.ts targets/sample-app --execute` installs with `--ignore-scripts`, applies the
+`tools/harvey-tsx src/cli/dynamic-validate.ts targets/sample-app --execute --out <dir> --service-credential-contract
+targets/sample-app/harvey-service-credential-contract.json` installs with `--ignore-scripts`, applies the
 migrations to a Harvey-owned local Supabase stack, builds the app (in the client-code sandbox where Harvey has one, in the app's own directory where it has not) and probes it. It needs Docker
 (`colima start default`, stopped afterwards). Measured on this head: verdict GO (full) with the business-logic, race and
 active-exploit suites run. The stand-up reports findings, not a table of routes and callers, so "every listed route answers a
 seeded caller with a non-5xx status" is checked in the light suite only for what it can read (no route calls a literal
 host, and every route that fetches does so inside a try block); a measured per-route table needs the stand-up to report one.
 
+### Service-credential session (M2, GitLab #3014)
+
+`pages/api/integrations/projects/[id].ts` is the app's integration API: a tenant's integration sends the `api_key` of one of
+its `member_records` rows in the `x-api-key` header. `harvey-service-credential-contract.json` (a calibration input) is the
+reviewed contract that names this path: the header, `member_records.api_key` with its tenant column, the route with its methods,
+and the role-gated routes `/api/admin/revenue` and `/api/promote`. Given the contract, the stand-up checks the route's code reads
+that header into that column, writes one fresh key per tenant into `member_records.api_key` on its local stack and presents them.
+Without the contract nothing is seeded or presented. Expected on a live run with the contract:
+
+| Check | Expected | Why |
+|---|---|---|
+| GET with tenant A's key on tenant B's project | `M2-SVCCRED-XTENANT-READ:/api/integrations/projects/:id` (`M2 — Non-role identity / service-credential cross-tenant access`) | Planted: the key is resolved to its tenant, then the project is read by its id alone (line 20). |
+| PATCH with tenant A's key on tenant B's project | not vulnerable | The clean control: the update is scoped to the key's tenant (line 28). |
+| tenant A's key after the stand-up rotated it | not vulnerable | The key is looked up on every request, so a replaced value is refused with 401. |
+| tenant B's key on the contract's role-gated routes | not vulnerable: both answer 401 or 403 with no credential and to tenant B's key, which first reads tenant B's own project | No role-gated route reads the key. |
+
+The `M2-SVCCRED-SCOPE` row carries each check's verdict, and the ledger's `identity: service account / API token` row reads
+probed. The generated tables above come from the source-tier run they name, which predates this file, so any row a source-tier
+run gives at this file is not in them until the run is measured again.
+
 ## Git history
 
-`tools/sample-app-history.mjs <dir> [--end YYYY-MM-DD]` writes the tracked files of the app into a fresh repository with 13
-commits by three fixed authors, six days apart, the last on the end date (today unless given). The hotspot analysis reads
+`tools/sample-app-history.mjs <dir> [--end YYYY-MM-DD]` writes the tracked files of the app into a fresh repository with 26
+commits by fixed authors (13 by three, three days apart, the last on the end date, today unless given, and 13 fixture commits for the
+AI-authorship read below). The hotspot analysis reads
 only the last 90 days of churn, so a history fixed in the past ranks nothing; the same end date always gives the same commit
 ids. It gives M3 hotspots and co-change coupling, and files with one author. It also writes a synthetic `.env.production`
 into the generated history only (the literal lives in the generator, not in this folder or in a generated working tree) and
 removes it a few commits later, so `git log -S` finds it. **The audit does not report it:** the history pass runs TruffleHog
 with `--only-verified`, and a synthetic credential cannot verify against a provider, which is the property that keeps it safe.
+
+### AI authorship from the history (GitLab#3110)
+
+M3 reads AI authorship from the history itself (`src/ai-authorship-history.ts`, row `M3-AIAUTHOR-00`). Thirteen of the 26 commits are a
+fixture for it: they grow one small source file, `lib/mongo.ts` (the in-memory document-store helper of the NoSQL route fixture), in
+steps, each dated a day after one of the 13 commits. They touch no other file, so the three hotspot files keep their changes and no
+co-change pair is added. Every identity is a fictional person or bot at the reserved `example.test` domain, or an address the reader's own pattern tests pin as a tool's (Claude's no-reply address, the Cursor agent, the Copilot agent and co-author addresses); none is a real person's account. On a run of the
+generated directory the expected result is:
+
+| Commits | What they carry | Counted |
+|---|---|---|
+| 8 | AI attribution: a Claude co-author trailer with its session trailer and generated-with footer (one commit, one tool); `Made-with: Cursor`; the Cursor assistance footer; a `Copilot <copilot@github.com>` co-author; a Copilot bot as author; a Cursor agent as committer; a plain Claude co-author trailer; a Claude session trailer alone | yes: Claude 3, Cursor 3, GitHub Copilot 2 |
+| 1 | `example-ci[bot]` as author (a CI bot that is no AI tool) | no: reported as automation |
+| 1 | a person named Claude Devereaux at an `example.test` address | no: a name alone is no attribution |
+| 16 | people only: the 13 commits of the three fixed authors and three commits by Dana Whitfield and the fixed authors that carry nothing | no |
+
+Read in full (not a shallow clone), the row `M3-AIAUTHOR-00` reads "M3 AI authorship: 8 of 26 examined commit(s) carry AI attribution",
+class `method-limit`, with 26 commits in the 90-day window of which 8 are attributed, one file (`lib/mongo.ts`, 8 of its 13 changes) at
+or above the 50% share, and 1 commit of automation not counted.
+
+**Why the AI-authored high-churn row appears, by design.** Vitals scores a file only when it has two or more changes in 90 days and its
+indentation nests deeper than two levels (`lib/mongo.ts` nests four, complexity 49), and labels its churn HIGH above 8 changes. The
+fixture gives the file 13 changes, 8 of them attributed (62%, against the 50% share), so `M3-AIPROV-lib/mongo.ts` ("AI-authored
+high-churn file", Watch) is produced by the history. `README.md` is not touched by the fixture and keeps its one change: a file with
+a single change never reaches the table, so an ordinary edit to the README cannot change M3's results.
+
+**The margins, measured.** The row survives dropping any three fixture commits and is lost at four AI commits (it needs more than 8
+changes and a 50% share). File health, which Vitals rolls into the overall figure, holds for 11 to 15 changes (7.2) and moves at 10 or
+16. The overall health of 5.8 is 5.792 before Vitals rounds it, 0.042 above one rounding edge (5.75) and 0.058 below the other (5.85).
+The complexity of 49 sits 1.8 below the point where the file's health band changes (a total of 50.5 before rounding): one more deeply
+nested line would move it, so an edit to `lib/mongo.ts` itself is an edit to the sample's M3 result. The file ranks fourth, 15.1 risk
+points (36.4 against 51.5) below third place. Truck factor is 3: it would be 1 only if one author wrote more than half of the file's
+commits (7 of 13; the most any author has is 3). The nearer edge: giving one plain fixture commit to a different author drops the factor
+from 3 to 2 and moves the file to health 6.7, risk 42.9 and the overall health to 5.7 (the pin test catches it).
+
+What a run of the generated history gives M3 beyond the AI rows (measured with the Vitals plugin): the hotspot table has four rows
+(`lib/reports/monthly.ts`, `lib/reports/weekly.ts` and `lib/util/web.ts` as before, and `lib/mongo.ts` fourth, risk 36.4, health 7.2, HIGH, 13
+changes, complexity 49), overall health 5.8, the same five co-change pairs, no truck-factor-1 file, and knowledge risk read across 4 files where
+it was 3. `tools/sample-app-history.test.ts` pins these figures (where Vitals is installed) and the counts above.
+
+**The window follows the capture date.** The reader's and Vitals' 90-day windows end at the run's own date, so the history's dates are
+counted back from `--end` (today unless given): build it on the day of the audit, and run the audit within 54 days of it. The base
+commits are three days apart, so the oldest commit is 36 days before the end, the newest fixture commit 2 and the newest AI-attributed commit 5; every figure above holds
+until a run 54 days after `--end` (the count of commits in the window then drops from 26), and the Vitals figures alone until 60 days
+(the helper's first commit then leaves the window: 12 changes, risk 33.6). A test builds a history ending 45 days back, 9 days inside
+the stated limit, and reads the same counts. After 85 days no AI commit is in the window (the whole-history count of 8 does not move).

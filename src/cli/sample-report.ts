@@ -1,12 +1,14 @@
 // The public sample report's generator (GitLab #410, #2984). See src/sample-report.ts for the design.
 //
 //   0. node tools/sample-app-history.mjs <audited-dir> --end <YYYY-MM-DD>     a copy of targets/sample-app with its generated history
-//   1. the full-tier run of that copy: record each tier's pass (src/cli/record-pass.ts, dynamic-validate, lighthouse-scan,
+//   1. the full-tier run of that copy: record each tier's pass (src/cli/record-pass.ts, dynamic-validate with
+//      --service-credential-contract <audited-dir>/harvey-service-credential-contract.json (GitLab #3014), lighthouse-scan,
 //      mutation-scan, advisor-input), then
 //        tools/harvey-tsx src/cli/run-audit.ts <audited-dir> --connected --dynamic --llm --artifacts-dir <artifacts> --findings-out <engagement.json>
 //   2. tools/harvey-tsx src/cli/sample-report.ts capture <engagement.json> <audited-dir>
 //        classifies every finding of that run as a notice or an instance of a kind, picks one finding per kind by the
 //        selection rule, and binds each to the app's files -> report-template/sample-capture.json
+//        (it runs every check `generate` runs first and writes nothing for a capture `generate` would refuse)
 //   3. tools/harvey-tsx src/cli/sample-report.ts generate
 //        -> report-template/sample-findings.json and site/app/sample-report/sample-data.ts
 //   4. node report-template/render.mjs report-template/sample-findings.json <out-dir> --public-sample
@@ -23,19 +25,19 @@
 
 import "./sync-stdio.js";
 import { createHash } from "node:crypto";
+import { homedir, tmpdir } from "node:os";
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { FindingsDocument } from "../findings.js";
-import { validateFindings } from "../findings.js";
 import {
-  captureSample, filesUnder, migrationsCreating, pdfProblems, pdfReceipt, readPdfText, sampleEvidence, sampleOutputs, sampleProblems,
+  captureSample, filesUnder, generation, migrationsCreating, pdfProblems, pdfReceipt, readPdfText, sampleEvidence, writeCapture,
   SAMPLE_FILES, type SampleCapture, type SampleManifest, type SamplePdfReceipt,
 } from "../sample-report.js";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const at = (path: string) => join(ROOT, path);
 const json = <T>(path: string): T => JSON.parse(readFileSync(at(path), "utf8")) as T;
-const fail = (problems: string[], verdict: string): never => {
+const fail: (problems: string[], verdict: string) => never = (problems, verdict) => {
   for (const problem of problems) console.error(`✗ ${problem}`);
   console.error(verdict);
   process.exit(1);
@@ -57,18 +59,19 @@ if (command === "capture") {
     migrationsCreating: migrationsCreating(audited),
     filesUnder: filesUnder(audited),
     kinds: evidence.kinds,
+    // The paths this machine used for the run: a capture string that holds one is refused, whatever the audited copy's rewrite left.
+    localPaths: [process.cwd(), ROOT, audited, homedir(), tmpdir(), realpathSync(tmpdir()), dirname(process.execPath), ...["TMPDIR", "HOME", "XDG_CACHE_HOME", "PNPM_HOME", "NVM_DIR", "npm_config_cache"].flatMap((name) => process.env[name] ?? [])],
   });
-  writeFileSync(at(SAMPLE_FILES.capture), `${JSON.stringify(capture, null, 2)}\n`);
+  const refused = writeCapture(manifest, capture, evidence, (text) => writeFileSync(at(SAMPLE_FILES.capture), text));
+  if (refused) fail(refused.problems, refused.verdict);
   console.log(`captured ${capture.rows.length} row(s) for ${capture.kinds.length} kinds of ${capture.engagement.findings} findings (${capture.notices.length} notices) from ${argument} -> ${SAMPLE_FILES.capture}`);
   process.exit(0);
 }
 
 const capture = json<SampleCapture>(SAMPLE_FILES.capture);
-const problems = sampleProblems(manifest, capture, evidence);
-if (problems.length) fail(problems, "REFUSED: the sample is not bound to the synthetic target as it stands; nothing was written.");
-const outputs = sampleOutputs(manifest, capture, evidence.key);
-const admission = validateFindings(JSON.parse(outputs.findings));
-if (!admission.ok) fail(admission.errors, "REFUSED: the generated document is not an admissible findings document; nothing was written.");
+const attempt = generation(manifest, capture, evidence);
+if ("problems" in attempt) fail(attempt.problems, attempt.verdict);
+const outputs = attempt.outputs;
 
 if (command === "generate") {
   writeFileSync(at(SAMPLE_FILES.findings), outputs.findings);

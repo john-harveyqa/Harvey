@@ -1,6 +1,16 @@
 {
   "schemaVersion": 2,
   "target": "targets/sample-app",
+  "publicPaths": [
+    {
+      "path": "/tmp/repo",
+      "reason": "A path in the sample app's own planted code, quoted in a finding's evidence; it is literally present in the app's source."
+    },
+    {
+      "path": "/tmp/out.png",
+      "reason": "A path in the sample app's own planted code, quoted in a finding's evidence; it is literally present in the app's source."
+    }
+  ],
   "presentation": {
     "client": "Tideboard sample app (sample)",
     "subtitle": "Synthetic multi-tenant Next.js / Supabase work tracker written by Harvey, with defects planted on purpose",

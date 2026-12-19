@@ -220,6 +220,11 @@ const M2_PRODUCERS: readonly ProductionProducerBinding[] = Object.freeze([
     findingFamilies: [family("M2", "M2-TOKEN-*", "M2 — Non-role identity / service-account credential exposure"), family("M2", "M2-TOKEN-SCOPE", "M2 — Scope disclosure", "coverage-disclosure")],
   }),
   artifactBinding({
+    id: "m2:service-credential-session", modules: ["M2"], tiers: ["dynamic"], populationClass: "true-finding-producer",
+    implementations: [impl("src/pentest/service-credential.ts", "runServiceCredentialProbe", "probe"), impl("src/pentest/service-credential.ts", "serviceCredentialNotAssessedFinding")],
+    findingFamilies: [family("M2", "M2-SVCCRED-XTENANT-*", "M2 — Non-role identity / service-credential cross-tenant access"), family("M2", "M2-SVCCRED-ROLE:*", "M2 — Non-role identity / service-credential role bypass"), family("M2", "M2-SVCCRED-ROTATED", "M2 — Non-role identity / service-credential revocation"), family("M2", "M2-SVCCRED-SCOPE", "M2 — Scope disclosure", "coverage-disclosure")],
+  }),
+  artifactBinding({
     id: "m2:data-residue", modules: ["M2"], tiers: ["dynamic"], populationClass: "true-finding-producer",
     implementations: [impl("src/pentest/data-residue.ts", "runDataResidueProbe", "probe")],
     findingFamilies: [family("M2", "M2-RESIDUE-SOFTDELETE-*", "M2 — Data residue / soft delete"), family("M2", "M2-RESIDUE-RESTORE-*", "M2 — Data residue / restore"), family("M2", "M2-RESIDUE-TEARDOWN-*", "M2 — Data residue / tenant teardown"), family("M2", "M2-DATA-RESIDUE-SCOPE", "M2 — Scope disclosure", "coverage-disclosure")],
@@ -295,6 +300,7 @@ const M3_PRODUCERS: readonly ProductionProducerBinding[] = Object.freeze([
   binding({ id: "analytics:m3-facts", modules: ["M3"], tiers: ["free"], populationClass: "true-finding-producer", implementations: [impl("src/hotspot-scan.ts", "toFactFindings")], findingFamilies: [family("M3", "M3-TRUCKFACTOR-*", "Knowledge risk (truck-factor-1)"), family("M3", "M3-COUPLING-*", "Coupling (co-change)"), family("M3", "M3-AIPROV-*", "AI provenance (AI-authored, high-churn)"), family("M3", "M3-TREND-*", "Codebase health trend (degrading)"), family("M3", "M3-KNOWLEDGE-00", "M3 — Knowledge risk coverage", "coverage-disclosure")] }),
   binding({ id: "disclosure:m3-input-scope", modules: ["M3"], tiers: ["free"], populationClass: "disclosure-only", implementations: [impl("src/hotspot-scan.ts", "capScopeFinding")], findingFamilies: [family("M3", "M3-SCOPE-00", "M3 — Input scope", "coverage-disclosure")] }),
   binding({ id: "disclosure:m3-signal-availability", modules: ["M3"], tiers: ["free"], populationClass: "disclosure-only", implementations: [impl("src/vitals-history.ts", "vitalsAvailabilityFinding")], findingFamilies: [family("M3", "M3-AVAILABILITY-00", "M3 — Signal availability", "coverage-disclosure")] }),
+  binding({ id: "disclosure:m3-ai-authorship", modules: ["M3"], tiers: ["free"], populationClass: "disclosure-only", implementations: [impl("src/ai-authorship-history.ts", "aiAuthorshipFinding")], findingFamilies: [family("M3", "M3-AIAUTHOR-00", "M3 — AI authorship from git history", "coverage-disclosure")] }),
   binding({ id: "synthesizer:m3-hotspot-cross-reference", modules: ["M3"], tiers: ["free"], populationClass: "synthesizer", implementations: [impl("src/hotspot-scan.ts", "crossReferenceHotspots", "synthesizer"), impl("src/hotspot-scan.ts", "enrichFindingsWithHotspots", "synthesizer")] }),
 ]);
 

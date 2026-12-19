@@ -27,7 +27,7 @@ function matches(value: unknown, condition: unknown): boolean {
     switch (operator) {
       case "$regex": return typeof value === "string" && new RegExp(String(operand)).test(value);
       case "$ne": return value !== operand;
-            default: return false;
+      default: return false;
     }
   });
 }

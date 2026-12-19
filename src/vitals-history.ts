@@ -27,6 +27,7 @@ import { gitProbeRefusal } from "./scan/git-probe.js";
 import { gitRefusalSummary } from "./scan/git-refusal.js";
 import type { UnassessedAlias } from "./scan/scan-scope.js";
 import { vitalsScope, type VitalsReport } from "./hotspot-scan.js";
+import { AI_AUTHORSHIP_ID, historyShortfall, type AiAuthorshipHistory } from "./ai-authorship-history.js";
 
 type VitalsAvailabilityStatus = "examined" | "not-assessed" | "failed";
 
@@ -731,7 +732,36 @@ export function buildRawVitalsExport(raw: string, binding: VitalsHistoryBinding,
   };
 }
 
-export function vitalsAvailability(report: VitalsReport, binding?: VitalsHistoryBinding, reduced = false, measured?: VitalsMeasuredPopulations): VitalsAvailability {
+/**
+ * The AI-provenance signal from its two sources (GitLab#3094). Without a history read (a pre-captured report) only the hook
+ * log speaks, as before. With one, the signal is examined when the history was read, or when the hook log named files; it
+ * failed only when neither source gave anything, because the history could not be read.
+ */
+function aiProvenanceSignal(hookFiles: number, history: AiAuthorshipHistory | undefined): VitalsSignalAvailability {
+  if (history === undefined) {
+    return hookFiles > 0
+      ? { status: "examined", unitsExamined: hookFiles }
+      : { status: "not-assessed", unitsExamined: 0, reason: "no Vitals AI provenance files were present inside the 30-day window" };
+  }
+  const hook = hookFiles > 0 ? `the Vitals hook log names ${hookFiles} file(s) in its 30-day window` : "the Vitals hook log names no file in its 30-day window";
+  if (history.outcome === "not-read") {
+    // A shallow clone is listed as not assessed in this run, not as a step that failed (operator ruling 2026-12-18).
+    if (history.cause === "shallow" && hookFiles === 0) return { status: "not-assessed", unitsExamined: 0, reason: `git history was not assessed (${history.reason}) and ${hook}, see ${AI_AUTHORSHIP_ID}` };
+    return hookFiles > 0
+      ? { status: "examined", unitsExamined: hookFiles, reason: `${hook}; git history was not read (${history.reason}), see ${AI_AUTHORSHIP_ID}` }
+      : { status: "failed", unitsExamined: 0, reason: `git history was not read (${history.reason}) and ${hook}, see ${AI_AUTHORSHIP_ID}` };
+  }
+  // Found in a history that was not read whole: the wording matches the row's class (not assessed for a shallow delivery, failed for a passed bound).
+  const shortfall = historyShortfall(history);
+  if (shortfall) {
+    const found = history.attributedCommits > 0 ? `${history.attributedCommits} commit(s) carry AI attribution, a lower bound` : "no commit carries AI attribution in what was read, which does not show that no AI tool was used";
+    return { status: shortfall.shallowOnly ? "not-assessed" : "failed", unitsExamined: history.commitsExamined, reason: `git history was read in part (${shortfall.cause}); ${found}; ${hook}; see ${AI_AUTHORSHIP_ID}` };
+  }
+  const attribution = history.attributedCommits > 0 ? `${history.attributedCommits} commit(s) carry AI attribution` : "no commit carries AI attribution, which does not show that no AI tool was used";
+  return { status: "examined", unitsExamined: history.commitsExamined, reason: `unit = commit examined in git history; ${attribution}; ${hook}; see ${AI_AUTHORSHIP_ID}` };
+}
+
+export function vitalsAvailability(report: VitalsReport, binding?: VitalsHistoryBinding, reduced = false, measured?: VitalsMeasuredPopulations, aiHistory?: AiAuthorshipHistory): VitalsAvailability {
   const scope = vitalsScope(report);
   const currentUnits = scope.scored ?? report.files_analyzed ?? 0;
   const historyFailure = binding?.history.status === "failed" ? binding.history.reason : undefined;
@@ -757,9 +787,7 @@ export function vitalsAvailability(report: VitalsReport, binding?: VitalsHistory
       : { status: "not-assessed", unitsExamined: 0, reason: measured?.knowledgeCandidateFiles
         ? `none of ${measured.knowledgeCandidateFiles} knowledge-risk candidate file(s) had authorship inside Vitals' 730-day window`
         : "full Git history knowledge-risk population was unavailable" },
-    aiProvenance: (measured?.aiFilesInWindow ?? report.provenance?.ai_files?.length ?? 0) > 0
-      ? { status: "examined", unitsExamined: measured?.aiFilesInWindow ?? report.provenance!.ai_files!.length }
-      : { status: "not-assessed", unitsExamined: 0, reason: "no Vitals AI provenance files were present inside the 30-day window" },
+    aiProvenance: aiProvenanceSignal(measured?.aiFilesInWindow ?? report.provenance?.ai_files?.length ?? 0, aiHistory),
     ...(binding?.filteredPathsNotCompared
       ? { sourceComparison: `${binding.filteredPathsNotCompared} changed tracked path(s) carry a git filter attribute (such as Git LFS) and were not compared with ${binding.sourceRevision ?? "HEAD"}: the comparison runs the filter's own program, which Harvey does not run on client content. Whether the measured files are that revision's was judged on the other paths.` }
       : {}),

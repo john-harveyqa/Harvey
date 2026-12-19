@@ -383,6 +383,97 @@ describe("checkLicenseCompliance", () => {
       complete: false,
       outcomes: [expect.objectContaining({ coordinate: "old@1.0.0", status: "registry-not-found", installScriptAssessment: "unsupported" })],
     });
+    // GitLab#3043: the receipt is a method note; the package with no verdict is named by SUP-LICENSE-00, which is core-not-run.
+    expect(findings.find((f) => f.id === "SUP-METADATA-00")?.coverageClass).toBe("method-limit");
+    expect(findings.find((f) => f.id === "SUP-LICENSE-00")?.coverageClass).toBe("core-not-run");
+  });
+
+  // GitLab#3043, #3054: SUP-LICENSE-00 reads its class from the cause. A denied or skipped lookup and an incomplete tree are a step
+  // not run; the client's own private packages are not counted; third-party registry misses are proportionate (5% and 10 packages).
+  describe("SUP-LICENSE-00 classes from the measured cause", () => {
+    const mk = (n: number): LicenseCandidate[] => Array.from({ length: n }, (_, i) => ({ name: `pkg${i}`, version: "1.0.0", direct: true }));
+    const missing = (count: number) => vi.fn(async (url: string) => new Response(JSON.stringify({ license: "MIT" }), { status: Number(/pkg(\d+)/.exec(url)?.[1] ?? 0) < count ? 404 : 200 })) as unknown as typeof fetch;
+    const classOf = async (candidates: LicenseCandidate[], options: Parameters<typeof checkLicenseCompliance>[1], over: Partial<LicenseScope> = {}) => {
+      const row = (await checkLicenseCompliance(scope(candidates, over), options)).find((f) => f.id === "SUP-LICENSE-00");
+      return row === undefined ? undefined : [row.coverageClass, row.evidence] as const;
+    };
+    // One package's failed request: the status, a thrown fetch, or a truncated body (recorded as a network fault for that package).
+    const failing = (count: number, kind: "503" | "429" | "throw" | "truncated" | "403") => vi.fn(async (url: string) => {
+      const failed = Number(/pkg(\d+)/.exec(url)?.[1] ?? 0) < count;
+      if (!failed) return new Response(JSON.stringify({ license: "MIT" }), { status: 200 });
+      if (kind === "throw") throw new Error("socket hang up");
+      if (kind === "truncated") return new Response("{\"license\": \"M", { status: 200 });
+      return new Response("", { status: Number(kind) });
+    }) as unknown as typeof fetch;
+    it("reads a per-package failed lookup as a miss, like a 404, and says what happened", async () => {
+      const cases: [string, () => Promise<readonly [string | undefined, string] | undefined>, string][] = [
+        ["one 503 among 400", () => classOf(mk(400), { fetchImpl: failing(1, "503") }), "method-limit"],
+        ["one 429 among 400", () => classOf(mk(400), { fetchImpl: failing(1, "429") }), "method-limit"],
+        ["one thrown fetch among 400", () => classOf(mk(400), { fetchImpl: failing(1, "throw") }), "method-limit"],
+        ["one truncated record among 400", () => classOf(mk(400), { fetchImpl: failing(1, "truncated") }), "method-limit"],
+        ["21 failures among 400", () => classOf(mk(400), { fetchImpl: failing(21, "503") }), "core-not-run"],
+        ["11 failures among 1000", () => classOf(mk(1000), { fetchImpl: failing(11, "throw") }), "core-not-run"],
+        ["a single package the registry refuses (403), which is a step not run for it", () => classOf(mk(400), { fetchImpl: failing(1, "403") }), "core-not-run"],
+      ];
+      for (const order of [cases, [...cases].reverse()]) {
+        const got = await Promise.all(order.map(async ([label, run]) => [label, (await run())?.[0]]));
+        expect(got).toEqual(order.map(([label, , expected]) => [label, expected]));
+      }
+      const oneFetch = failing(1, "503");
+      const [, one] = (await classOf(mk(400), { fetchImpl: oneFetch }))!;
+      expect(one).toContain(`1 of the 400 third-party packages the license check covered have no usable license record (0.3%; ${(oneFetch as unknown as { mock: { calls: unknown[] } }).mock.calls.length} registry requests made)`);
+      expect(one).not.toContain("denied or skipped");
+      const [, skipped] = (await classOf(mk(3), { skipRegistry: true }))!;
+      expect(skipped).toContain("skipped by this run's registry policy or refused by the registry");
+    });
+    it("counts packages and registry requests as they are: an npm-lockfile-shaped input of 400 packages, 3 unlicensed, one of them a 404", async () => {
+      const candidates: LicenseCandidate[] = Array.from({ length: 400 }, (_, i) => ({ name: `pkg${i}`, version: "1.0.0", direct: true, ...(i >= 3 ? { license: "MIT" } : {}) }));
+      const fetchImpl = vi.fn(async (url: string) => new Response("", { status: url.includes("pkg0") ? 404 : 200 })) as unknown as typeof fetch;
+      // pkg1 and pkg2 answer 200 with an empty body: no usable record either, so 3 packages end without a license.
+      const row = (await checkLicenseCompliance(scope(candidates), { fetchImpl })).find((f) => f.id === "SUP-LICENSE-00")!;
+      // 3 packages need the registry and make 4 requests: the 404 takes two (the version record, then the package record) and each empty
+      // body one. The sentence prints the requests the code made, not the packages it covered.
+      const requests = (fetchImpl as unknown as { mock: { calls: unknown[] } }).mock.calls.length;
+      expect(requests).toBe(4);
+      expect(row.evidence).toContain(`3 of the 400 third-party packages the license check covered have no usable license record (0.8%; ${requests} registry requests made)`);
+      expect(row.evidence).not.toContain("lookups");
+    });
+    it("words an unresolvable version as not resolved, with no request made for it", async () => {
+      const candidates: LicenseCandidate[] = [{ name: "git-dep", version: "github:owner/repo", direct: true }, ...Array.from({ length: 99 }, (_, i) => ({ name: `ok${i}`, version: "1.0.0", direct: true, license: "MIT" }))];
+      const fetchImpl = vi.fn(async () => new Response("", { status: 200 })) as unknown as typeof fetch;
+      const row = (await checkLicenseCompliance(scope(candidates), { fetchImpl })).find((f) => f.id === "SUP-LICENSE-00")!;
+      expect(fetchImpl).not.toHaveBeenCalled();
+      expect(row.evidence).toContain("1 of the 100 third-party packages the license check covered have no usable license record (1%; 1 not resolved to a published version, so no request was made for it; 0 registry requests made)");
+    });
+    it("a scope of only private packages has nothing to look up and no gap", async () => {
+      const [klass, evidence] = (await classOf([{ name: "@local/p", direct: true, localMetadata: { manifest: "p/package.json", private: true, hasInstallScript: false } }], { fetchImpl: missing(0) }))!;
+      expect(klass).toBe("method-limit");
+      expect(evidence).toContain("nothing to look up and no gap");
+      expect(evidence).not.toContain("not known");
+    });
+    it("reads each cause in either order", async () => {
+      const cases: [string, () => Promise<readonly [string | undefined, string] | undefined>, string][] = [
+        ["private first-party packages only", () => classOf([{ name: "@local/p", direct: true, localMetadata: { manifest: "p/package.json", private: true, hasInstallScript: false } }, ...mk(3)], { fetchImpl: missing(0) }), "method-limit"],
+        ["1 miss of 100 packages", () => classOf(mk(100), { fetchImpl: missing(1) }), "method-limit"],
+        ["5 misses of 100 packages (the boundary)", () => classOf(mk(100), { fetchImpl: missing(5) }), "method-limit"],
+        ["6 misses of 100 packages (share bound)", () => classOf(mk(100), { fetchImpl: missing(6) }), "core-not-run"],
+        ["10 misses of 1000 packages (count bound, at it)", () => classOf(mk(1000), { fetchImpl: missing(10) }), "method-limit"],
+        ["11 misses of 1000 packages (count bound)", () => classOf(mk(1000), { fetchImpl: missing(11) }), "core-not-run"],
+        ["lookups skipped", () => classOf(mk(3), { skipRegistry: true }), "core-not-run"],
+        ["an incomplete dependency tree", () => classOf(mk(3), { fetchImpl: missing(0) }, { completeness: "incomplete", note: "no lockfile" }), "core-not-run"],
+      ];
+      for (const order of [cases, [...cases].reverse()]) {
+        const got = await Promise.all(order.map(async ([label, run]) => [label, (await run())?.[0]]));
+        expect(got).toEqual(order.map(([label, , expected]) => [label, expected]));
+      }
+    });
+    it("states the two bounds and the packages in the row", async () => {
+      const sixFetch = missing(6);
+      const [klass, evidence] = (await classOf(mk(100), { fetchImpl: sixFetch }))!;
+      expect(klass).toBe("core-not-run");
+      expect(evidence).toContain(`6 of the 100 third-party packages the license check covered have no usable license record (6%; ${(sixFetch as unknown as { mock: { calls: unknown[] } }).mock.calls.length} registry requests made) against the share bound of 5% and the count bound of 10: the share bound is exceeded`);
+      expect(evidence).toContain("pkg0");
+    });
   });
 
   it("prefers local workspace metadata and classifies a private package with no license without a registry call", async () => {

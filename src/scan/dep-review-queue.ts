@@ -1059,6 +1059,8 @@ export function dependencyReviewQueueFinding(findings: readonly Finding[], sourc
     confidence: "N/A",
     category: "Dependency CVE",
     taxonomy: "Known-vulnerable dependency — reachability review coverage",
+    // Every advisory instance stays its own CVE row; the queue states how far reachability could be proven, which is what the method establishes (GitLab#3043).
+    coverageClass: "method-limit",
     location: "(repo-wide)",
     status: "Open",
     evidence: `${instances} advisory/package instance(s) in ${groups.length} advisory group(s), every instance kept. ${tally}. Vulnerable-function data recorded for ${coverage.advisoryGroupsWithFunctionData} of ${coverage.advisoryGroups} advisory group(s) (Harvey's curated trigger specs: ${coverage.bySource["harvey-curated-trigger-specs"]}; functions named by the advisory's own text: ${coverage.bySource["harvey-curated-advisory-functions"]}; OSV record function data: ${coverage.bySource["osv-ecosystem-specific"]}); only the trigger-spec groups can be proven reachable, a named function narrows an import to its call sites, and every other group stays unresolved or out of scope by construction. ${queued.map(line).join(" | ")}${outText}`,

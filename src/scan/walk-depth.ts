@@ -35,6 +35,8 @@ export function detectUnwalkableSourceFindings(unwalkable: readonly UnwalkableSo
     confidence: "N/A",
     category: "Coverage",
     taxonomy: UNWALKABLE_SOURCE_TAXONOMY,
+    // Source files no in-process detector read, counted: a population not assessed (GitLab#3044).
+    coverageClass: "core-not-run",
     location: one ? unwalkable[0]!.path : "(multiple files)",
     status: "Open",
     evidence: `No in-process structural detector (the M1, M5, M6, M7, M8 and M9 checks that walk a file's syntax tree) read ${one ? "this file" : "these files"}, and none counts ${one ? "it" : "them"} as examined: ${listed}. Every other file in the run was read by every detector. Semgrep and the other external tools are not affected by this limit. Provenance: src/scan/walk-depth.ts, measured on each JavaScript/TypeScript file of the scan inventory and of the source loader before any detector runs (the limit is ${MAX_WALK_DEPTH} tree levels, half the smallest depth measured to overflow a detector). Falsifier: rerun after the nesting is flattened or the file is excluded from the scan; a file the walks can read replaces this row with that file's findings.`,
@@ -58,6 +60,8 @@ function detectorOverflowFinding(detectorId: string, selectedFiles: number): Fin
     confidence: "N/A",
     category: "Coverage",
     taxonomy: UNWALKABLE_SOURCE_TAXONOMY,
+    // A detector that stopped and delivered nothing: a step that did not run (GitLab#3044).
+    coverageClass: "core-not-run",
     location: "(repo-wide)",
     status: "Open",
     evidence: `The in-process ${detectorId} check overflowed the call stack while walking one of the ${selectedFiles} file(s) it selected, so it delivered no findings on this run and none of those files counts as examined by it. Every other check ran. The depth screen (limit ${MAX_WALK_DEPTH} tree levels) leaves out the files it measures as too deep, and this backstop records a walk that overflowed anyway instead of aborting the scan. Provenance: src/scan/mechanical-detector-registry.ts, the per-detector boundary of runRegisteredMechanicalDetectors. Falsifier: rerun after flattening or excluding the deeply nested file; a run in which ${detectorId} finishes replaces this row with its findings.`,

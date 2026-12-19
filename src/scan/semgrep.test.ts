@@ -3470,6 +3470,7 @@ describe("semgrepTaintNotAssessedFindings schema-10 delivery", () => {
     expect(new Set(findings.map((finding) => finding.id)).size).toBe(2);
     expect(findings[0]).toMatchObject({ taxonomy: "Next.js/web footgun — coverage not assessed", location: "(repo-wide)", mechanical: true });
     expect(findings[0]?.evidence).toContain("not assertions that each timed out");
+    expect(findings.map((finding) => finding.coverageClass)).toEqual(["core-not-run", "core-not-run"]);
     expect(findings[0]?.evidence).toMatch(/exact scope SHA-256 [a-f0-9]{64}/);
   });
 

@@ -795,6 +795,8 @@ function sourceDisclosure(args: { id: string; check: string; scope: string; gaps
     confidence: "N/A",
     category: "Dependency CVE",
     taxonomy: "Known-vulnerable dependency — coverage not assessed",
+    // Emitted only for installed copies the lockfile gives no comparable version, a population not assessed (GitLab#3043).
+    coverageClass: "core-not-run",
     location: "(repo-wide)",
     status: "Open",
     evidence: `${reason} MEASURED by reading ${lockfiles.join(", ")} when this scan ran. Falsifier: ${args.falsifier}`,
@@ -895,6 +897,8 @@ export function checkWorkspaceNextEol(members: readonly WorkspaceNextDeclaration
     confidence: "N/A",
     category: "Dependency CVE",
     taxonomy: "Known-vulnerable dependency — coverage not assessed",
+    // Emitted only for manifests declaring next with no determinable version, a population not assessed (GitLab#3043).
+    coverageClass: "core-not-run",
     location: "(repo-wide)",
     status: "Open",
     evidence: `Not assessed: the Next.js end-of-life check compares each installed next major with the ${EOL_BELOW_MAJOR}.x line still receiving security patches, and ${unassessed.join("; ")}. MEASURED by reading each named package.json when this scan ran. Falsifier: declare a caret, tilde or exact next version in each named manifest, or commit a lockfile that records one copy per manifest, and re-run this scan; this row disappears when every named manifest's next version can be determined.`,

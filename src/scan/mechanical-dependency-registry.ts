@@ -261,6 +261,8 @@ function duplicateUnitDisclosure(detector: string, repeatedCount: number): Findi
     id: `SUP-SCOPE-01#${detector}`,
     title: `Dependency check ${detector} was not assessed: its examined population named ${repeatedCount} unit${repeatedCount === 1 ? "" : "s"} twice`,
     taxonomy: "Coverage — supply-chain check scope",
+    // Emitted only for a producer whose population repeated a unit, so none of its rows were produced (GitLab#3043).
+    coverageClass: "core-not-run",
     location: "(repo-wide)",
     evidence: `The ${detector} producer selected a population in which ${repeatedCount} unit${repeatedCount === 1 ? " appears" : "s appear"} more than once. Its rows were not produced, because a population that counts a unit twice cannot show what was examined. Every other dependency producer delivered its rows. MEASURED at the dependency registry boundary; falsifier: re-run the scan and read this producer's receipt, which names each examined unit once when the row is gone.`,
     impact: "No finding from this check is delivered for this target, so the absence of its findings is a disclosed gap, NOT a verdict that the dependencies it examines are clean.",

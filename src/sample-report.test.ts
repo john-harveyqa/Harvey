@@ -13,9 +13,13 @@ import { divergedScopeFinding } from "./diverged-clones.js";
 import { appPlaces, cleanLocation } from "./sample-app-kinds.js";
 import { admitStoredReport, buildHtml, coverageSection } from "../report-template/render.mjs";
 import { journeyCoverageNotAssessed } from "./journey-grade-schema.js";
+import { createReadinessDisclosureV1 } from "./audit-readiness-delivery.js";
+import { companionPhrase, sampleHeadline, sampleShownSentence } from "./sample-page-counts.mjs";
+import { assembleReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evidence.js";
+import { conservationIntegrityErrors } from "../report-template/dispositions.mjs";
 import { readEntriesSafe } from "./fs-walk.js";
 import {
-  ADJUSTED_MARK, UNREACHED_NOTE, unreachedRule, adjustedRows, captureSample, classifyRun, coverageReasonSentence, filesUnder, isNotice, lineReferences, marksItselfScope, migrationsCreating, reachClaimProblems, pdfProblems, pdfReceipt, readPdfText, representative, ruledSeverity, sampleEvidence, sampleKeyEvidence, sampleOutputs, sampleProblems, setAsideLines, withheldLine,
+  ADJUSTED_MARK, UNREACHED_NOTE, capturePublicProblems, CREDENTIAL_SHAPES, unreachedRule, adjustedRows, captureSample, classifyRun, coverageReasonSentence, filesUnder, isNotice, lineReferences, marksItselfScope, migrationsCreating, reachClaimProblems, pdfProblems, pdfReceipt, readPdfText, representative, ruledSeverity, sampleEvidence, sampleKeyEvidence, sampleOutputs, sampleProblems, setAsideLines, withheldLine, sampleConservation, SAMPLE_LEDGER_ROW, SAMPLE_NOTICES_ROW, machinePaths, MACHINE_ROOTS, pathRulesOf, pathRuleProblems, unlistedCandidates, generation, writeCapture,
   SAMPLE_FILES, SELECTION_RULE, TITLE_LIMIT, publicTitle, withoutTrackerReferences, type SampleCapture, type SampleManifest, type SamplePdfReceipt,
 } from "./sample-report.js";
 
@@ -31,6 +35,7 @@ const sha256 = (value: string | Uint8Array) => createHash("sha256").update(value
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
 const manifest = json<SampleManifest>(SAMPLE_FILES.manifest);
+const publicPaths = lazily(() => pathRulesOf(manifest));
 const capture = json<SampleCapture>(SAMPLE_FILES.capture);
 const document = json<FindingsDocument>(SAMPLE_FILES.findings);
 const answerKey = text(SAMPLE_FILES.answerKey);
@@ -981,6 +986,608 @@ describe("the adjusted-wording and line checks read every mark and every line nu
     expect(pdfProblems(`${clean} GitLab #547`, document).filter((p) => p.includes("tracker"))).toHaveLength(1);
     expect(pdfProblems(`${clean} GitHub #12 (archived)`, document).filter((p) => p.includes("tracker"))).toHaveLength(1);
     expect(pdfProblems(clean, document).filter((p) => p.includes("tracker"))).toEqual([]);
+  });
+});
+
+describe("the sample states what the run measured for mutation, readiness, built assets and raw occurrences (GitLab #3077)", () => {
+  const testQuality = { mutationScore: 10.7, coveredScope: ["src/lib"], wholeRepo: false, scopeNote: "A scoped run.", rows: [], lineCoverage: { status: "ran" }, survivors: [], survivorTotal: 0 };
+  const readiness = createReadinessDisclosureV1("not-requested");
+  const builtBundle = assembleReadinessBuiltBundleDocumentV1({ schemaVersion: 1, kind: "harvey-readiness-built-bundle-retained-source", availability: "not-assessed", reasonCode: "source-only" });
+  const conservation = {
+    ok: true, produced: 1333, delivered: 1225, deliveredFromProduced: 1225, deduped: 98, suppressed: 0, capped: 0, notApplicable: 0, withinBudget: 10, unaccounted: 0, synthesized: 0,
+    undeclaredGains: [], misdeclaredDispositions: [], malformedIntakes: [],
+    rows: [{ id: "M5-DUPLICATE", disposition: "deduped", count: 98, reason: "A byte-identical repeat of a finding the run delivered once.", modules: ["M5"] }, { id: "M8-BUDGET", disposition: "within-budget", count: 10, reason: "A measurement the run found inside the budget the engagement states.", modules: ["M8"] }],
+  };
+  const run = (blocks: object) => ({
+    meta: document.meta, findings: capture.rows.map((row) => row.finding), coverage: capture.coverage, journeyCoverage: capture.journeyCoverage, ...blocks,
+    auditContext: { target: { id: "/audited/tideboard", revision: capture.target.revision }, engagementId: capture.producer.engagementId, producerVersions: capture.producer.versions },
+    conservation,
+  }) as unknown as FindingsDocument;
+  const kinds = lazily(() => evidence.kinds);
+  const appDir = fileURLToPath(new URL("targets/sample-app", ROOT));
+  const source = lazily(() => ({ engagementSha256: "0".repeat(64), targetDir: "/audited/tideboard", readTargetFile: targetFile, migrationsCreating: migrationsCreating(appDir), filesUnder: filesUnder(appDir), kinds }));
+  const bare = { ...manifest, selection: { ...manifest.selection, withheld: [], setAside: [] } };
+  const full = { testQuality, readiness, builtBundle };
+
+  it("carries each block of the run's document into the capture, and the ledger whatever the run holds", () => {
+    const withBlocks = captureSample(bare, run(full), source);
+    expect(withBlocks).toMatchObject({ testQuality, readiness, builtBundle, conservation });
+    const without = captureSample(bare, run({}), source);
+    expect(without.conservation).toEqual(conservation);
+    for (const key of ["testQuality", "readiness", "builtBundle"] as const) expect(Object.hasOwn(without, key), key).toBe(false);
+  });
+
+  it("puts the blocks in the generated document verbatim, the run's totals in the methodology and a ledger restated for the sample's findings beside them, and the checks accept it", () => {
+    // The committed capture, which holds every kind and notice, with the run's blocks added.
+    const withBlocks = { ...capture, ...full, conservation } as unknown as SampleCapture;
+    expect(problems(manifest, withBlocks)).toEqual([]);
+    const out = JSON.parse(sampleOutputs(manifest, withBlocks, evidence.key).findings) as FindingsDocument;
+    expect(out.testQuality).toEqual(testQuality);
+    expect(out.readiness).toEqual(readiness);
+    expect(out.builtBundle).toEqual(builtBundle);
+    // The restated ledger: the run's columns, with the findings the sample sets aside moved from delivered to capped and said so in one line.
+    const aside = conservation.deliveredFromProduced - capture.rows.length;
+    expect(aside).toBeGreaterThan(0);
+    expect(out.conservation).toMatchObject({ ...conservation, rows: expect.any(Array), delivered: capture.rows.length, deliveredFromProduced: capture.rows.length, capped: aside, synthesized: 0 });
+    const noticeLines = capture.notices.length;
+    expect(out.conservation!.rows).toEqual([...conservation.rows, expect.objectContaining({ id: SAMPLE_NOTICES_ROW, disposition: "capped", count: noticeLines }), expect.objectContaining({ id: SAMPLE_LEDGER_ROW, disposition: "capped", count: aside - noticeLines })]);
+    expect(out.conservation!.produced).toBe(out.conservation!.deliveredFromProduced + out.conservation!.deduped + out.conservation!.suppressed + out.conservation!.capped + out.conservation!.notApplicable + (out.conservation!.withinBudget ?? 0));
+    expect(out.meta.methodology).toContain("produced 1333 = delivered 1225 + deduplicated 98 + suppressed 0 + capped 0 + not applicable 0 + within budget 10");
+    expect(validateFindings(out).errors).toEqual([]);
+    const legacy = JSON.parse(sampleOutputs(manifest, { ...capture, conservation: undefined }, evidence.key).findings) as FindingsDocument;
+    expect(legacy).not.toHaveProperty("testQuality");
+    expect(legacy).not.toHaveProperty("conservation");
+    expect(legacy.meta.methodology).not.toContain("Raw occurrence accounting");
+  });
+
+  // Values a scanner would flag are built at run time from pieces.
+  const planted = {
+    path: ["", "Users", "someone", "work"].join("/"),
+    tracker: ["GitLab", " ", "#", "8191"].join(""),
+    bare: ["(", "#", "819", ")"].join(""),
+    credential: ["sk", "live", "a1b2c3d4e5f6g7h8i9j0"].join("_"),
+    assignment: `${["pass", "word"].join("")}: "${"x9".repeat(8)}"`,
+  };
+  const ledgerRow = (reason: string) => ({ id: "M5-X", disposition: "deduped", count: 1, reason });
+  const withBlock = (block: "testQuality" | "readiness" | "builtBundle" | "conservation", value: unknown) => ({ ...capture, ...full, conservation, [block]: value }) as unknown as SampleCapture;
+
+  it("refuses a local path or a credential-shaped value in the ledger or in any carried block, in the capture and in the check", () => {
+    const places: [string, SampleCapture][] = [
+      ["conservation", withBlock("conservation", { ...conservation, rows: [ledgerRow("x")] })],
+      ["testQuality", withBlock("testQuality", { ...testQuality, scopeNote: "x" })],
+      ["readiness", withBlock("readiness", { ...readiness, reason: "x" })],
+      ["builtBundle", withBlock("builtBundle", { ...builtBundle, note: "x" })],
+    ];
+    for (const [block, base] of places) {
+      for (const [what, value] of [["path", planted.path], ["credential", planted.credential], ["assignment", planted.assignment]] as const) {
+        const c = clone(base) as unknown as Record<string, unknown>;
+        const target = c[block] as Record<string, unknown>;
+        if (block === "conservation") (target.rows as { reason: string }[])[0]!.reason = `see ${value}`;
+        else if (block === "testQuality") target.scopeNote = `see ${value}`;
+        else target.note = `see ${value}`;
+        const found = capturePublicProblems(c as unknown as SampleCapture, evidence.clientIdentities, publicPaths);
+        expect(found.join("\n"), `${block} ${what}`).toContain(`capture.${block}`);
+        expect(problems(manifest, c as unknown as SampleCapture).some((p) => p.startsWith(`capture.${block}`)), `${block} ${what} in the check`).toBe(true);
+      }
+    }
+    expect(capturePublicProblems(capture, evidence.clientIdentities, publicPaths)).toEqual([]);
+  });
+
+  // A capture opened for planting text at a path the test names.
+  interface Planted { conservation: { rows: { reason: string }[] }; testQuality: { scopeNote: string }; readiness: { note?: string }; builtBundle: { note?: string }; extra?: unknown; rows: { finding: { evidence: string } }[] }
+  // One value per credential kind, built at run time from pieces.
+  const credentials: Record<string, string> = {
+    "provider-key": ["sk", "live", "a1b2c3d4e5f6g7h8i9j0"].join("_"),
+    "project-key": ["sk", "proj", "Ab3dEf6hIj9lMn2pQr5tUv8x"].join("-"),
+    "aws-key-id": ["ASIA", "ABCDEFGHIJKLMNOP"].join(""),
+    "github-token": ["github", "pat", "11ABCDEFG0abcdefghij_klmnop"].join("_"),
+    "gitlab-token": ["glpat", "abcdEFGH1234ijklMNOP5678"].join("-"),
+    "npm-token": ["npm", "a1B2c3D4e5F6g7H8i9".repeat(2)].join("_"),
+    "slack-token": ["xoxb", "1234567890-abcdefghij"].join("-"),
+    "google-key": ["AIza", "Sy", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q"].join(""),
+    "signed-token": ["eyJ", "hbGciOiJIUzI1NiJ9", ".eyJzdWIiOiIxMjM0NTY3", ".abc"].join(""),
+    "private-key": ["-----BEGIN ", "RSA PRIVATE", " KEY-----"].join(""),
+    "url-credentials": ["postgres", "://", "app:", "hunter2pw", "@db.internal"].join(""),
+    "auth-header": ["Bear", "er ", "abcDEF123456ghiJKL789"].join(""),
+    "quoted-assignment": `${["pass", "word"].join("")}: "${"x9".repeat(8)}"`,
+    "named-assignment": ["STRIPE_", "SECRET_KEY=", "a1b2c3d4e5f6g7h8i9j0"].join(""),
+    "query-token": ["https://example.test/cb?", "access_", "token=", "a1b2c3d4e5f6g7h8i9j0"].join(""),
+  };
+
+  it("names the field and the kind of a credential it refuses, and quotes no part of it, anywhere in the capture or the document", () => {
+    expect(Object.keys(credentials).sort()).toEqual(CREDENTIAL_SHAPES.map(([kind]) => kind).sort());
+    const windows = (value: string) => Array.from({ length: value.length - 7 }, (_v, i) => value.slice(i, i + 8));
+    for (const [kind, value] of Object.entries(credentials)) {
+      const plant = (c: Planted, place: string) => {
+        const note = `see ${value} here ${planted.path}`;
+        if (place === "ledger") c.conservation.rows[0]!.reason = note;
+        else if (place === "testQuality") c.testQuality.scopeNote = note;
+        else if (place === "readiness") c.readiness.note = note;
+        else if (place === "builtBundle") c.builtBundle.note = note;
+        else if (place === "extra") c.extra = { deep: [note] };
+        else c.rows[0]!.finding.evidence = note;
+      };
+      for (const place of ["ledger", "testQuality", "readiness", "builtBundle", "extra", "row"]) {
+        const c = clone(withBlock("conservation", { ...conservation, rows: [ledgerRow("x")] })) as unknown as Planted;
+        plant(c, place);
+        const lines = capturePublicProblems(c as unknown as SampleCapture, evidence.clientIdentities, publicPaths);
+        expect(lines.some((line) => line.includes(`(${kind},`)), `${kind} in ${place} is named`).toBe(true);
+        for (const line of lines) for (const window of windows(value)) expect(line.includes(window), `${kind} in ${place}: a refusal quotes ${window.length} characters of the value: ${line.slice(0, 300)}`).toBe(false);
+      }
+    }
+    // The generated document's own check, with every kind planted in a different shown finding.
+    const all = clone(capture) as unknown as Planted;
+    const entries = Object.entries(credentials);
+    // A row whose prose the manifest rewrites shows the manifest's text, so the rows planted are ones it leaves alone.
+    const plain = (all.rows as SampleCapture["rows"]).filter((row) => !manifest.selection.display?.[row.kind] && !(row.finding.evidence ?? "").includes(ADJUSTED_MARK));
+    entries.forEach(([, value], i) => { plain[i]!.finding.evidence = `see ${value} here ${planted.path}`; });
+    const lines = problems(manifest, all as unknown as SampleCapture);
+    for (const [kind, value] of entries) {
+      expect(lines.some((line) => line.startsWith("sample.") && line.includes(`(${kind},`)), `${kind} is named in the document check`).toBe(true);
+      for (const line of lines) for (const window of windows(value)) expect(line.includes(window), `${kind}: a refusal quotes ${window.length} characters of the value: ${line.slice(0, 300)}`).toBe(false);
+    }
+    // A path beside a credential is refused without its text, and a path alone is still quoted.
+    expect(lines.some((line) => line.includes("a local filesystem path: [text withheld"))).toBe(true);
+    expect(capturePublicProblems(withBlock("conservation", { ...conservation, rows: [ledgerRow(`see ${planted.path}`)] }), [], publicPaths).join("\n")).toContain(JSON.stringify(`see ${planted.path}`));
+  });
+
+  it("refuses a tracker number in the ledger, readiness or built bundle, which cannot be reworded, and drops it from the mutation block as a finding's is", () => {
+    for (const block of ["readiness", "builtBundle"] as const) {
+      const c = withBlock(block, { ...(block === "readiness" ? readiness : builtBundle), note: `see ${planted.tracker}` });
+      expect(capturePublicProblems(c, [], publicPaths).join("\n"), block).toContain(`capture.${block}.note: the capture carries an internal issue reference`);
+    }
+    const ledger = withBlock("conservation", { ...conservation, rows: [ledgerRow(`see ${planted.bare}`)] });
+    expect(capturePublicProblems(ledger, [], publicPaths).join("\n")).toContain("capture.conservation.rows[0].reason");
+    // The mutation block's wording is the run's own: it stays in the capture and is dropped from the document, as a finding's is.
+    const mutation = withBlock("testQuality", { ...testQuality, scopeNote: `A scoped run ${planted.bare} and ${planted.tracker}.` });
+    expect(capturePublicProblems(mutation, [], publicPaths)).toEqual([]);
+    expect(problems(manifest, mutation)).toEqual([]);
+    const out = JSON.parse(sampleOutputs(manifest, mutation, evidence.key).findings) as FindingsDocument;
+    expect(out.testQuality!.scopeNote).toBe("A scoped run  and an internal tracker entry.".replace("run  and", "run and"));
+    expect(JSON.stringify(out.testQuality)).not.toMatch(/#\d/);
+  });
+
+  it("renders the run's measurements for a public sample, where the legacy document said none was supplied", async () => {
+    const withBlocks = captureSample(bare, run(full), source);
+    const out = JSON.parse(sampleOutputs(bare, withBlocks, evidence.key).findings) as FindingsDocument;
+    const admitted = await admitStoredReport(out);
+    expect(admitted.ok, admitted.errors.join("; ")).toBe(true);
+    const html = buildHtml(admitted.data!, {}, { publicSample: true });
+    expect(html).not.toContain("No mutation measurement on this engagement");
+    expect(html).not.toContain("Raw producer capture counts were not supplied");
+    expect(html).toContain("10.7");
+    expect(html).toContain("Audit Readiness discovery and execution were not requested");
+    // The sample's own ledger is printed, so the line saying the run's ledger is not reproduced is not.
+    expect(html).not.toContain("is not reproduced here");
+    expect(html).toContain(`Produced 1333 = delivered ${withBlocks.rows.length} + deduplicated 98 + suppressed 0 + capped ${1225 - withBlocks.rows.length} + not applicable 0 + within budget 10. Synthesized disclosures: 0.`);
+    expect(html).toContain(SAMPLE_LEDGER_ROW);
+    // The same document without the blocks says what it always said, and a client report keeps its own line.
+    const legacy = await admitStoredReport(JSON.parse(sampleOutputs(manifest, { ...capture, conservation: undefined }, evidence.key).findings));
+    expect(buildHtml(legacy.data!, {}, { publicSample: true })).toContain("No mutation measurement on this engagement");
+    expect(buildHtml(legacy.data!)).toContain("Raw producer capture counts were not supplied");
+  });
+
+  it("binds the PDF to the blocks the document carries, in both directions, through the real renderer", async () => {
+    const withBlocks = { ...capture, ...full, conservation } as unknown as SampleCapture;
+    const docWith = JSON.parse(sampleOutputs(manifest, withBlocks, evidence.key).findings) as FindingsDocument;
+    const docWithout = document;
+    const textOf = async (doc: FindingsDocument) => {
+      const admitted = await admitStoredReport(clone(doc));
+      expect(admitted.ok, admitted.errors.join("; ")).toBe(true);
+      return buildHtml(admitted.data!, {}, { publicSample: true }).replace(/<[^>]*>/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#39;/g, "'").replace(/&quot;/g, '"');
+    };
+    const [textWith, textWithout] = [await textOf(docWith), await textOf(docWithout)];
+    const blockProblems = (text: string, doc: FindingsDocument) => pdfProblems(text, doc).filter((p) => /mutation|test-quality|Audit Readiness|built client assets|raw occurrence/.test(p));
+    // The matching pairs pass.
+    expect(blockProblems(textWith, docWith)).toEqual([]);
+    expect(blockProblems(textWithout, docWithout)).toEqual([]);
+    // An old render against a document that carries the blocks: it prints the not-assessed sections and no accounting.
+    expect(blockProblems(textWithout, docWith)).toEqual(expect.arrayContaining([
+      "the PDF does not carry the lead of the Audit Readiness section", "the PDF does not carry the lead of the built client assets section",
+      "the PDF does not carry the run's mutation score", "the PDF does not carry the run's raw occurrence accounting",
+      "the PDF says there is no mutation measurement, and the document carries the run's",
+    ]));
+    // A render of the blocks against a document that has none: it shows measured values the document does not carry.
+    expect(blockProblems(textWith, docWithout)).toEqual(expect.arrayContaining([
+      "the PDF does not carry the lead of the Audit Readiness section", "the PDF does not carry the lead of the built client assets section", "the PDF does not carry the statement that no mutation was measured",
+    ]));
+    // The restated ledger's own text is bound: one count of its equation changed in the render is refused, and the render that carries it passes.
+    expect(textWith).toContain(`capped ${1225 - capture.rows.length} +`);
+    const counted = pdfProblems(textWith.replace(`capped ${1225 - capture.rows.length} +`, `capped ${1226 - capture.rows.length} +`), docWith).filter((p) => p.includes("raw occurrence accounting prints"));
+    expect(counted).toHaveLength(1);
+    expect(pdfProblems(textWith, docWith).filter((p) => p.includes("raw occurrence accounting prints"))).toEqual([]);
+    // The two ways a render says the run's raw counts were not supplied.
+    expect(pdfProblems(`${textWith} Raw producer capture counts were not supplied`, docWith)).toContain("the PDF says the run's raw producer capture counts were not supplied; render it again");
+  });
+
+  // GitLab #3100: the ledger restated for the sample, the companion's candidates, and the order of capture and generation.
+  const candidateOf = (id: string, over: Partial<Finding> = {}): Finding => ({
+    id, title: "Client asset contains a secret candidate (fixture-rule)", severity: "High", confidence: "Review", category: "Secret exposure",
+    taxonomy: "Client-inlined secret — pattern candidate", location: "[built-client-assets] dist/app.js:1", status: "Open",
+    evidence: "A pinned rule matched the captured client asset; the match is withheld.", impact: "The client output may expose a credential.", fix: "Review the candidate privately.",
+    value: 4, ease: 3, safety: 4, mechanical: true, precisionTier: "review", ...over,
+  });
+  // The companion's structure as the sample reads it: its candidate occurrences. The generated-document checks that need a real one are in src/report-reconcile.test.ts.
+  const companionOf = (...ids: string[]) => ({ delivery: { availability: "available", populations: { candidateOccurrences: ids.map((candidateId) => ({ candidateId, finding: candidateOf(candidateId) })) } }, source: {} }) as unknown as ReadinessBuiltBundleDocumentV1;
+  const producerId = (finding: Finding) => finding.origin === undefined ? finding.id : finding.origin.producerId;
+
+  it("closes the restated ledger's equation on the sample's own delivered count, and refuses a run whose ledger it cannot restate", () => {
+    const withLedger = { ...capture, conservation } as unknown as SampleCapture;
+    const listed = capture.rows.length;
+    const restated = sampleConservation(withLedger, listed)!;
+    const terms = [restated.deliveredFromProduced, restated.deduped, restated.suppressed, restated.capped, restated.notApplicable, restated.withinBudget];
+    expect(terms.reduce((sum, n) => sum + n, 0)).toBe(restated.produced);
+    expect(restated).toMatchObject({ delivered: listed, deliveredFromProduced: listed, produced: 1333, deduped: 98, withinBudget: 10, capped: 1225 - listed });
+    expect(conservationIntegrityErrors(restated, Array.from({ length: listed }))).toEqual([]);
+    // The line the sample adds names its numbers: what is listed, what the run delivered, and where the rest is counted.
+    const line = restated.rows.find((row) => row.id === SAMPLE_LEDGER_ROW)!;
+    expect(line.reason).toContain(`lists ${listed} of the ${capture.engagement.findings} findings the run delivered`);
+    // The run's coverage and scope notices have a line of their own, which says where they are listed and why the column is capped.
+    const notices = restated.rows.find((row) => row.id === SAMPLE_NOTICES_ROW)!;
+    expect(notices.count).toBe(capture.notices.length);
+    expect(notices.reason).toContain("which this sample lists under each module in Module coverage and not as findings");
+    expect(notices.count! + line.count!).toBe(restated.capped);
+    // A run that delivered no more than the sample lists adds no line, and one that delivered fewer is not restated.
+    expect(sampleConservation({ ...withLedger, conservation: { ...conservation, deliveredFromProduced: listed, delivered: listed, produced: listed + 108, deduped: 98 } } as unknown as SampleCapture, listed)!.rows.some((row) => row.id === SAMPLE_LEDGER_ROW || row.id === SAMPLE_NOTICES_ROW)).toBe(false);
+    const fewer = { ...capture, conservation: { ...conservation, deliveredFromProduced: listed - 1 } } as unknown as SampleCapture;
+    expect(sampleConservation(fewer, listed)).toBeUndefined();
+    expect(problems(manifest, fewer).join("\n")).toMatch(/fewer than the \d+ this sample lists/);
+    // The run's own ledger must say what its document holds, and must itself reconcile.
+    expect(problems(manifest, { ...withLedger, conservation: { ...conservation, delivered: 5 } } as unknown as SampleCapture).join("\n")).toContain("the run's ledger says it delivered 5 findings");
+    expect(problems(manifest, { ...withLedger, conservation: { ...conservation, deduped: 97 } } as unknown as SampleCapture).join("\n")).toContain("the sample's restated ledger is refused");
+    expect(problems(manifest, withLedger)).toEqual([]);
+  });
+
+  it("states the disclosures the run's assembler added itself, which no probe produced, and still closes the equation", () => {
+    const synthesized = { ...conservation, delivered: 1225, deliveredFromProduced: 1222, synthesized: 3, produced: 1330 };
+    const out = sampleConservation({ ...capture, conservation: synthesized } as unknown as SampleCapture, capture.rows.length)!;
+    // The assembler's three disclosures are notices no probe produced: they are not counted, and the notices line holds the produced ones.
+    const notices = out.rows.find((row) => row.id === SAMPLE_NOTICES_ROW)!;
+    const line = out.rows.find((row) => row.id === SAMPLE_LEDGER_ROW)!;
+    expect(notices.count).toBe(capture.notices.length - 3);
+    expect(notices.reason).toContain("3 more are disclosures the run's assembler added itself");
+    expect(notices.count! + line.count!).toBe(1222 - capture.rows.length);
+    expect(conservationIntegrityErrors(out, Array.from({ length: capture.rows.length }))).toEqual([]);
+    expect(out.synthesized).toBe(0);
+  });
+
+  it("lists every companion candidate the one-per-kind selection left out, once each, in code-unit order, and counts them in the ledger", () => {
+    const listedId = capture.rows[0]!.finding.id;
+    const forward = { ...capture, builtBundle: companionOf("SEC-BUILT-b2", "SEC-BUILT-a1", listedId), conservation } as unknown as SampleCapture;
+    const backward = { ...capture, builtBundle: companionOf(listedId, "SEC-BUILT-a1", "SEC-BUILT-b2"), conservation } as unknown as SampleCapture;
+    expect(unlistedCandidates(forward).map((c) => c.candidateId)).toEqual(["SEC-BUILT-a1", "SEC-BUILT-b2"]);
+    const out = JSON.parse(sampleOutputs(manifest, forward, evidence.key).findings) as FindingsDocument;
+    expect((JSON.parse(sampleOutputs(manifest, backward, evidence.key).findings) as FindingsDocument).findings).toEqual(out.findings);
+    expect(out.findings.map((f) => f.id)).toEqual([...capture.rows.map((row) => row.finding.id), "SEC-BUILT-a1", "SEC-BUILT-b2"]);
+    expect(out.findings.filter((f) => f.id === listedId)).toHaveLength(1);
+    expect(out.meta.methodology).toContain(`This sample shows ${capture.rows.length} of them, one per kind`);
+    expect(out.meta.methodology).toContain(`It also lists ${companionPhrase(2)}`);
+    // The listed candidates are delivered findings of the sample, so the restated ledger counts them as delivered.
+    expect(out.conservation).toMatchObject({ delivered: capture.rows.length + 2, deliveredFromProduced: capture.rows.length + 2, capped: 1225 - capture.rows.length - 2 });
+    expect(problems(manifest, forward).filter((p) => !p.includes("GitLab#3118"))).toEqual([]);
+    // A companion with every candidate already listed adds nothing, and a capture with none leaves the document as it was.
+    const none = JSON.parse(sampleOutputs(manifest, { ...capture, builtBundle: companionOf(listedId) } as unknown as SampleCapture, evidence.key).findings) as FindingsDocument;
+    expect(none.findings).toHaveLength(capture.rows.length);
+    expect(none.meta.methodology).not.toContain("beyond one per kind");
+  });
+
+  it("refuses a companion candidate that is an instance of a kind the manifest withholds or sets aside, since the companion requires it listed", () => {
+    const row = capture.rows[0]!;
+    const same = { ...row.finding, id: "SEC-BUILT-same-kind" };
+    const base = { ...capture, builtBundle: { ...companionOf("SEC-BUILT-same-kind"), delivery: { availability: "available", populations: { candidateOccurrences: [{ candidateId: "SEC-BUILT-same-kind", finding: same }] } } } } as unknown as SampleCapture;
+    expect(problems(manifest, base).filter((p) => p.includes("SEC-BUILT-same-kind"))).toEqual([]);
+    const withheld = clone(base);
+    withheld.kinds.find((k) => k.kind === row.kind)!.withheld = "A reason.";
+    expect(problems(manifest, withheld).join("\n")).toContain(`built-bundle candidate SEC-BUILT-same-kind is an instance of ${row.kind}, which the manifest withholds`);
+    const aside = clone(base);
+    aside.kinds.find((k) => k.kind === row.kind)!.setAside = [{ location: cleanLocation(row.finding.location), reason: "A reason.", instances: 1 }];
+    expect(problems(manifest, aside).join("\n")).toContain(`built-bundle candidate SEC-BUILT-same-kind sits at a place the manifest sets aside for ${row.kind}`);
+  });
+
+  it("holds each companion candidate against the whole run at capture: one finding of the run, not none and not two", () => {
+    const [kept, other] = [capture.rows[0]!.finding, capture.rows[1]!.finding];
+    const withCandidates = (builtBundle: ReadinessBuiltBundleDocumentV1, findings: Finding[]) => ({ ...run({ builtBundle }), findings }) as FindingsDocument;
+    const ok = captureSample(bare, withCandidates(companionOf(producerId(kept), producerId(other)), [kept, other]), source);
+    expect(ok.builtBundle).toBeDefined();
+    expect(() => captureSample(bare, withCandidates(companionOf("SEC-BUILT-nowhere"), [kept, other]), source)).toThrow("built-bundle candidate SEC-BUILT-nowhere matches 0 finding(s) of the run, where the companion requires exactly one");
+    expect(() => captureSample(bare, withCandidates(companionOf(producerId(kept)), [kept, kept, other]), source)).toThrow(`built-bundle candidate ${producerId(kept)} matches 2 finding(s) of the run`);
+    // Several candidates in one run: only the one that matches nothing is named.
+    const thrown = (() => { try { captureSample(bare, withCandidates(companionOf(producerId(kept), "SEC-BUILT-nowhere", producerId(other)), [other, kept]), source); } catch (error) { return (error as Error).message; } return ""; })();
+    expect(thrown).toContain("SEC-BUILT-nowhere");
+    expect(thrown).not.toContain(producerId(kept));
+    expect(thrown).not.toContain(producerId(other));
+  });
+
+  it("writes a capture only when generation would accept it, and writes nothing for one it would refuse", () => {
+    const written: string[] = [];
+    const write = (text: string) => { written.push(text); };
+    // The committed capture is one generation accepts.
+    expect(writeCapture(manifest, capture, evidence, write)).toBeUndefined();
+    expect(written).toEqual([`${JSON.stringify(capture, null, 2)}\n`]);
+    written.length = 0;
+    // Public text, but a source run that left a finding unaccounted for: generate refuses it, so capture must not leave it on disk.
+    const unaccounted = { ...capture, engagement: { ...capture.engagement, unaccounted: 1 } };
+    expect(capturePublicProblems(unaccounted, evidence.clientIdentities, publicPaths)).toEqual([]);
+    const refused = writeCapture(manifest, unaccounted, evidence, write);
+    expect(refused?.problems.join("\n")).toContain("left 1 finding(s) unaccounted for");
+    expect(refused?.verdict).toContain("nothing was written");
+    expect(written).toEqual([]);
+    // A capture that is not public text is refused first, with its own verdict.
+    const unsafe = clone(capture);
+    unsafe.rows[0]!.finding.evidence = `see ${planted.path}`;
+    expect(writeCapture(manifest, unsafe, evidence, write)?.verdict).toContain("carries text a public reader may not have");
+    expect(written).toEqual([]);
+    // The document generation would write must also be admissible: a document the validators refuse (a health score out of range) stops the capture.
+    const inadmissible = { ...manifest, presentation: { ...manifest.presentation, overallHealth: 99 } };
+    const stopped = generation(inadmissible, capture, evidence);
+    expect("problems" in stopped && stopped.verdict).toContain("not an admissible findings document");
+    expect(writeCapture(inadmissible, capture, evidence, write)).toBeDefined();
+    expect(written).toEqual([]);
+  });
+
+  // GitLab#3100, round 1: every machine path is refused unless the manifest names it, and the measured blocks wait for GitLab#3118.
+  // Built at run time from pieces, so no path of this machine is written here.
+  const slash = (...parts: string[]) => ["", ...parts].join("/");
+  const shapes: Record<string, string> = {
+    "linux tmp": slash("tmp", "harvey-x1", "source"),
+    "per-user tmp": slash("tmp", "user-501", "work"),
+    "var tmp": slash("var", "tmp", "build"),
+    "root home": slash("root", "work"),
+    "ci build root": slash("builds", "group", "project"),
+    "runner workspace": slash("__w", "Harvey", "Harvey"),
+    "opt": slash("opt", "app", "src"),
+    "external volume": slash("Volumes", "Disk", "work"),
+    "workspace": slash("workspace", "app"),
+    "srv": slash("srv", "app"),
+    "mnt": slash("mnt", "data", "x"),
+    "users": slash("Users", "someone", "work"),
+    "home": slash("home", "runner", "work"),
+    "windows backslash": ["C:", "Users", "someone", "proj"].join("\\"),
+    "windows slash": ["D:", "build", "x"].join("/"),
+    "unc": `${"\\\\"}host${"\\"}share`,
+    "tilde": ["~", "work", "app"].join("/"),
+    "file url": `${["file", ""].join(":")}//${slash("tmp", "x")}`,
+  };
+
+  it("refuses every machine path shape in a readiness block, a built-bundle block, a ledger row and a finding row, whatever root it starts at", () => {
+    // One capture, planted again for each shape: cloning the whole capture for every one would not fit the suite's time budget.
+    const one = clone(withBlock("conservation", { ...conservation, rows: [ledgerRow("x")] })) as unknown as Planted;
+    for (const [shape, value] of Object.entries(shapes)) {
+      one.readiness.note = `see ${value} here`;
+      one.builtBundle.note = `see ${value} here`;
+      one.conservation.rows[0]!.reason = `see ${value} here`;
+      one.rows[0]!.finding.evidence = `see ${value} here`;
+      const lines = capturePublicProblems(one as unknown as SampleCapture, evidence.clientIdentities, publicPaths);
+      for (const at of ["readiness.note", "builtBundle.note", "conservation.rows[0].reason", "rows[0].finding.evidence"]) expect(lines.some((line) => line.startsWith(`capture.${at}: the capture carries a local filesystem path`)), `${shape} in ${at}`).toBe(true);
+    }
+    // Wherever it stands: after a bracket, a flag, a climb out of the working directory, an at sign or a doubled slash.
+    for (const lead of ["<code>", "2>", "->", ")", "]", "}", "-I", "../../", "@", "//", "#", "+"]) {
+      for (const shape of ["users", "linux tmp"]) {
+        one.readiness.note = `x${lead}${shapes[shape]}`;
+        one.builtBundle.note = `x${lead}${shapes[shape]}`;
+        one.conservation.rows[0]!.reason = `x${lead}${shapes[shape]}`;
+        one.rows[0]!.finding.evidence = `x${lead}${shapes[shape]}`;
+        const lines = capturePublicProblems(one as unknown as SampleCapture, evidence.clientIdentities, publicPaths);
+        for (const at of ["readiness.note", "builtBundle.note", "conservation.rows[0].reason", "rows[0].finding.evidence"]) expect(lines.some((line) => line.startsWith(`capture.${at}: the capture carries a local filesystem path`)), `${shape} after ${lead} in ${at}`).toBe(true);
+      }
+    }
+    // The generated document's own check refuses the same text, in a block it carries and in a finding.
+    for (const shape of ["linux tmp", "windows backslash"]) {
+      const c = clone(withBlock("conservation", conservation)) as unknown as Planted;
+      c.readiness.note = `see ${shapes[shape]} here`;
+      c.rows[0]!.finding.evidence = `see ${shapes[shape]} here`;
+      const found = problems(manifest, c as unknown as SampleCapture).filter((line) => line.startsWith("sample.") && line.includes("public text carries a local filesystem path"));
+      expect(found.length, shape).toBeGreaterThanOrEqual(2);
+    }
+  });
+
+  // The roots, one example each, built at run time. Every root of MACHINE_ROOTS needs one, so a root added without a test fails here.
+  const rootExamples: Record<string, string> = {
+    "macOS user home": slash("Users", "someone", "work"),
+    "Linux user home": slash("home", "runner", "work"),
+    "root's home": slash("root", "work"),
+    "macOS private root": slash("private", "var", "x"),
+    "macOS per-user temporary directory": slash("var", "folders", "ab", "cd", "T", "x"),
+    "system temporary directory": slash("tmp", "harvey-x1", "source"),
+    "variable temporary directory": slash("var", "tmp", "build"),
+    "opt": slash("opt", "app", "src"),
+    "srv": slash("srv", "app"),
+    "mnt": slash("mnt", "data", "x"),
+    "external volume": slash("Volumes", "Disk", "work"),
+    "workspace": slash("workspace", "app"),
+    "CI builds root": slash("builds", "group", "project"),
+    "CI runner root": slash("runner", "work"),
+    "actions runner": slash("actions-runner", "_work"),
+    "GitHub workspace": slash("github", "workspace", "src"),
+    "GitHub container workspace": slash("__w", "Harvey", "Harvey"),
+    "Windows drive": ["C:", "Users", "someone", "proj"].join("\\"),
+    "UNC share": `${"\\\\"}host${"\\"}share${"\\"}x`,
+    "file URL": `${["file", ""].join(":")}//${slash("srv", "x")}`,
+    "tilde home": ["~", "work", "app"].join("/"),
+    "home variable": ["$", "HOME", "/work"].join(""),
+  };
+  // What may stand before a root: a path is read wherever its root is, so these do not hide one.
+  const before = ["", " ", ">", ")", "]", "}", "-", "-I", "@", "#", "+", "?", "=", "'", '"', "../", "../../", "//", "2>", "(", ",", "`", ":"];
+  const posixRoot = (name: string) => !["Windows drive", "UNC share", "file URL", "tilde home", "home variable"].includes(name);
+
+  it("refuses every machine root wherever it stands in a string, whatever character comes before it, and every root has its test", () => {
+    expect(Object.keys(rootExamples).sort()).toEqual(MACHINE_ROOTS.map((root) => root.name).sort());
+    for (const { name } of MACHINE_ROOTS) {
+      const example = rootExamples[name]!;
+      for (const lead of posixRoot(name) ? before : ["", " ", ">", ")", '"', "="]) {
+        expect(machinePaths(`see ${lead}${example} here`, pathRulesOf(manifest)), `${name} after ${JSON.stringify(lead)}`).toContain(name);
+      }
+    }
+  });
+
+  it("reads the encoded and escaped forms of a path as the plain one", () => {
+    const rules = pathRulesOf(manifest);
+    const home = slash("Users", "someone");
+    expect(machinePaths(home.replace(/\//g, "%2F") + "%2Fwork", rules)).toContain("macOS user home");
+    expect(machinePaths(home.replace(/\//g, "%2f"), rules).length).toBeGreaterThan(0);
+    expect(machinePaths(JSON.stringify({ at: `${home}/work` }).replace(/\//g, "\\/"), rules)).toContain("macOS user home");
+    expect(machinePaths(["c:", "Users", "x"].join("\\"), rules)).toContain("Windows drive");
+    expect(machinePaths(["D:", "build"].join("/"), rules)).toContain("Windows drive");
+    expect(machinePaths(`${"\\\\"}host${"\\"}share`, rules)).toContain("UNC share");
+    expect(machinePaths(`${"//"}host${"/"}share`, rules)).toContain("UNC share");
+    expect(machinePaths(`${["FILE", ""].join(":")}///x`, rules)).toContain("file URL");
+    expect(machinePaths(`${["file", ""].join(":")}/x`, rules)).toContain("file URL");
+    expect(machinePaths(["~", "someone", "work"].join("/"), rules)).toContain("tilde home");
+    for (const variable of [["$", "HOME", "/x"], ["${", "HOME", "}/x"], ["%", "USERPROFILE", "%\\x"], ["$", "TMPDIR", "/x"], ["%", "appdata", "%/x"]]) expect(machinePaths(variable.join(""), rules), variable.join("")).toContain("home variable");
+  });
+
+  it("does not refuse what is not a machine's: routes, service URL paths, regular expressions and prose that start with a slash", () => {
+    const rules = pathRulesOf(manifest);
+    // Shapes of the 36 strings of the sample's own run that are not paths of the machine, and the ledger ids the run writes.
+    for (const text of [
+      "latency.p95Ms@GET /api/public (warmup)", "Unauthenticated GET /api/spin enters an infinite loop", "/api/billing/invoice", "/rest/v1/tasks", "/rest/v1/rpc/current_tenant_id",
+      "/storage/v1/object/public/attachments/<path>", "/_next/image", "/bin/sh", "/etc/passwd", "/var/data/uploads", "/className", "/app", "/login|signup|otp", "/admin/:path*",
+      "Use a global regex (/.../g) or a real sanitizer", "javascript:/data: value", "https://example.test/a/b?x=1", "a/b and 1/2", "</h1></body>", "(+/-) and Node 17+/all",
+      "src/app/page.tsx:12", "Content-Type: text/html", "http://127.0.0.1:<port>/api/admin/metrics", "an <!ENTITY e SYSTEM \"file:///path\"> declaration",
+    ]) expect(machinePaths(text, rules), text).toEqual([]);
+    // A ledger row shaped like the real run's (ids with routes, reasons that name a finding and a place) is not refused at capture or generation.
+    const row = { id: "latency.p95Ms@GET /api/public (warmup)", disposition: "within-budget", count: 10, reason: "Inside the budget. Declared on M7CAP-SCOPE-00 at GET /api/public - by capacity.", modules: ["M7"] };
+    const c = { ...capture, conservation: { ...conservation, rows: [conservation.rows[0]!, row] } } as unknown as SampleCapture;
+    expect(capturePublicProblems(c, evidence.clientIdentities, rules)).toEqual([]);
+    expect(problems(manifest, c).filter((p) => p.includes("filesystem path"))).toEqual([]);
+  });
+
+  it("allows only an exact path of the sample app's own planted code, never a wildcard, and one declared neutral root", () => {
+    const rules = pathRulesOf(manifest);
+    const planted = slash("tmp", "repo");
+    expect(machinePaths(`clone to ${planted}`, rules)).toEqual([]);
+    expect(machinePaths(`clone to "${planted}", then`, rules)).toEqual([]);
+    // A longer path under it, or the same text under a home, is a machine's.
+    expect(machinePaths(`clone to ${planted}/more`, rules)).toContain("system temporary directory");
+    expect(machinePaths(`clone to ${slash("Users", "x")}${planted}`, rules).length).toBeGreaterThan(0);
+    expect(machinePaths(`clone to ${slash("tmp", "repository")}`, rules).length).toBeGreaterThan(0);
+    // The committed manifest's entries are each in the app's own source, and each is used by the committed capture or document.
+    expect(pathRuleProblems(manifest, evidence.appContains)).toEqual([]);
+    for (const entry of publicPaths.publicPaths) expect(entry.reason.trim(), entry.path).not.toBe("");
+    const strings: string[] = [];
+    const collect = (value: unknown): void => { if (typeof value === "string") strings.push(value); else if (Array.isArray(value)) value.forEach(collect); else if (value && typeof value === "object") Object.values(value).forEach(collect); };
+    collect(capture); collect(document);
+    for (const entry of publicPaths.publicPaths) expect(strings.some((text) => machinePaths(text, { publicPaths: [] }).length > 0 && text.includes(entry.path)), `${entry.path} is needed by the committed capture or document`).toBe(true);
+    for (const text of strings) expect(machinePaths(text, rules), text.slice(0, 80)).toEqual([]);
+    // An entry with a wildcard, or one the app's source does not hold, or an entry with no reason, is refused.
+    const bad = (entry: { path: string; reason: string }) => pathRuleProblems({ ...manifest, publicPaths: [entry] }, evidence.appContains).join("\n");
+    expect(bad({ path: slash("tmp", "*"), reason: "x" })).toContain("has a wildcard");
+    expect(bad({ path: slash("tmp", "invented"), reason: "x" })).toContain("is not literally present in targets/sample-app");
+    expect(bad({ path: planted, reason: " " })).toContain("has no reason");
+    expect(problems({ ...manifest, publicPaths: [...publicPaths.publicPaths, { path: slash("tmp", "*"), reason: "x" }] }, capture).join("\n")).toContain("has a wildcard");
+    // The neutral root is one plain prefix; paths under it are allowed and nothing beside or above it is.
+    const root = slash("opt", "harvey-sample") + "/";
+    const neutral = { publicPaths: [], neutralRoot: root };
+    expect(machinePaths(`${root}run-1/x`, neutral)).toEqual([]);
+    expect(machinePaths(`see ${root}run-1/x`, neutral)).toEqual([]);
+    expect(machinePaths(slash("opt", "other", "x"), neutral).length).toBeGreaterThan(0);
+    expect(machinePaths(slash("Users", "x") + root + "run", neutral).length).toBeGreaterThan(0);
+    expect(machinePaths(slash("opt", "harvey-sample-x", "y"), neutral).length).toBeGreaterThan(0);
+    for (const odd of ["/", "opt/x/", "/opt/*/", "/opt/x"]) expect(pathRuleProblems({ ...manifest, neutralRoot: odd }, evidence.appContains).join("\n"), odd).toContain("neutralRoot");
+    expect(pathRuleProblems({ ...manifest, neutralRoot: root }, evidence.appContains)).toEqual([]);
+  });
+
+  it("refuses at capture any string holding a path this machine used, records none of them, and names only the field and the length", () => {
+    const home = mkdtempSync(join(tmpdir(), "harvey-own-"));
+    const work = mkdtempSync(join(tmpdir(), "harvey-work-"));
+    try {
+      const withEvidence = (value: string) => {
+        const doc = run({});
+        doc.findings = capture.rows.map((row, i) => (i === 3 ? { ...row.finding, evidence: `${row.finding.evidence} see ${value}` } : row.finding));
+        return doc;
+      };
+      const rules = { ...source, localPaths: [home, work] };
+      expect(() => captureSample(bare, withEvidence(`${home}/cache/x`), rules)).toThrow(/rows\[\d+\]\.finding\.evidence: the capture carries a path of the machine that ran the audit \(a string of \d+ characters\)/);
+      let message = "";
+      try { captureSample(bare, withEvidence(`${work}/y`), rules); } catch (error) { message = (error as Error).message; }
+      expect(message).not.toContain(work);
+      // The audited copy is rewritten to the app's own path before the check, a text that names none of them passes, and a path too short to tell is not read.
+      expect(() => captureSample(bare, withEvidence("a note with a /plain/slash"), { ...rules, localPaths: [...rules.localPaths, "/a/"] })).not.toThrow();
+      const audited = captureSample(bare, withEvidence("/audited/tideboard/lib/x.ts"), { ...rules, localPaths: [...rules.localPaths, "/audited/tideboard"] });
+      expect(JSON.stringify(audited)).not.toContain("/audited/tideboard");
+      // With no local paths given nothing is checked here (the public-text check still runs on the capture).
+      expect(() => captureSample(bare, withEvidence(`${home}/x`), source)).not.toThrow();
+    } finally { rmSync(home, { recursive: true, force: true }); rmSync(work, { recursive: true, force: true }); }
+  });
+
+  it("re-captures a run whose ledger has route ids and writes it, where a path rule that reads every slash would refuse it", () => {
+    const ids = ["latency.p95Ms@GET /api/public (warmup)", "latency.p95Ms@GET /api/billing/invoice (steady)"];
+    const rows = [
+      { id: "M5-DUPLICATE", disposition: "deduped", count: 98, reason: "A byte-identical repeat of a finding the run delivered once.", modules: ["M5"] },
+      ...ids.map((id) => ({ id, disposition: "within-budget", count: 5, reason: `Inside the stated budget. Declared on M7CAP-SCOPE-00 at ${id.split("@")[1]!.replace(" (warmup)", "").replace(" (steady)", "")} - by capacity.`, modules: ["M7"] })),
+    ];
+    const ledger = { ...conservation, produced: 381 + 98 + 10, delivered: 381, deliveredFromProduced: 381, deduped: 98, withinBudget: 10, rows };
+    const recaptured = captureSample(bare, { ...run({}), conservation: ledger } as unknown as FindingsDocument, source);
+    expect(capturePublicProblems(recaptured, evidence.clientIdentities, pathRulesOf(manifest))).toEqual([]);
+    expect(problems(manifest, recaptured).filter((p) => p.includes("filesystem path"))).toEqual([]);
+    expect(recaptured.conservation!.rows.map((row) => row.id)).toEqual(expect.arrayContaining(ids));
+  });
+
+  it("refuses a capture holding an available readiness block or an assessed bundle until GitLab#3118 decides how the sample presents them, and keeps the not-assessed ones", () => {
+    const available = { ...capture, readiness: { ...readiness, state: "available" } } as unknown as SampleCapture;
+    expect(problems(manifest, available).join("\n")).toMatch(/Audit Readiness block is available.*GitLab#3118/);
+    const assessed = { ...capture, builtBundle: companionOf("SEC-BUILT-a1") } as unknown as SampleCapture;
+    expect(problems(manifest, assessed).join("\n")).toMatch(/built-bundle evidence is assessed.*GitLab#3118/);
+    expect(problems(manifest, { ...capture, ...full } as unknown as SampleCapture).filter((p) => p.includes("GitLab#3118"))).toEqual([]);
+  });
+
+  it("holds every string of a ledger row to the path, tracker and credential checks and none to the shown-row check, and keeps a withheld kind's place out of it", () => {
+    // The run writes an absorbed row's reason as "<reason> Declared on <finding id> at <place> - by <producer>" (src/conservation-ledger.ts).
+    const absorbed = { ...conservation, rows: [{ ...conservation.rows[0]!, reason: "A repeat. Declared on M7-LIGHTHOUSE-NOTSHOWN at src/app/page.tsx - by lighthouse." }, conservation.rows[1]!] };
+    const row = { ...capture, conservation: absorbed } as unknown as SampleCapture;
+    expect(problems(manifest, row)).toEqual([]);
+    // A row naming an id that is none of the run's is still text a reader sees, so a path or a tracker number in it is refused.
+    const bad = clone(row) as unknown as Planted;
+    bad.conservation.rows[0]!.reason = `Declared on M7-X at ${shapes["opt"]} - by ${planted.tracker}`;
+    const found = problems(manifest, bad as unknown as SampleCapture).join("\n");
+    expect(found).toContain("capture.conservation.rows[0].reason: the capture carries a local filesystem path");
+    expect(found).toContain("capture.conservation.rows[0].reason: the capture carries an internal issue reference");
+    // A kind the manifest withholds has its place listed once, under its module's coverage: a ledger line naming it is refused.
+    const withheld = clone(row);
+    const kind = withheld.kinds[0]!;
+    kind.withheld = "A reason."; kind.location = "src/app/hidden-place.ts:4"; kind.places = ["src/app/hidden-place.ts:4"];
+    withheld.conservation!.rows[0]!.reason = "A repeat. Declared on SEM-9 at src/app/hidden-place.ts:4 - by semgrep.";
+    expect(problems(manifest, withheld).join("\n")).toContain("the ledger line names src/app/hidden-place.ts, the place of a kind the manifest withholds");
+    withheld.conservation!.rows[0]!.reason = "A repeat. Declared on SEM-9 at src/app/other-place.ts:4 - by semgrep.";
+    expect(problems(manifest, withheld).join("\n")).not.toContain("the ledger line names");
+  });
+
+  it("carries the one-per-kind count and the companion candidates separately to the page and to the method sentence, from the same words", () => {
+    const withCompanion = { ...capture, builtBundle: companionOf("SEC-BUILT-a1", "SEC-BUILT-b2") } as unknown as SampleCapture;
+    const out = sampleOutputs(manifest, withCompanion, evidence.key);
+    const model = JSON.parse(out.findings) as FindingsDocument;
+    expect(out.webModule).toContain(`"findingsShown": ${capture.rows.length},`);
+    expect(out.webModule).toContain('"companionCandidates": 2');
+    const source = { findingsShown: capture.rows.length, kindsInRun: capture.kinds.length, companionCandidates: 2 };
+    expect(sampleHeadline(source)).toBe(`${capture.rows.length} findings, one of each of the run's ${capture.kinds.length} kinds, and 2 further built-client-asset candidates`);
+    expect(sampleShownSentence(source)).toBe(`The ${capture.rows.length} below are one finding of each kind, and 2 further built-client-asset candidates`);
+    expect(model.meta.methodology).toContain(`It also lists ${companionPhrase(2)}`);
+    expect(companionPhrase(1)).toBe("1 further built-client-asset candidate");
+    // The committed capture has none: the page data carries no new field, and the page's words are the ones it always had.
+    expect(text(SAMPLE_FILES.webModule)).not.toContain("companionCandidates");
+    expect(sampleHeadline(sampleSource)).toBe(`${sampleSource.findingsShown} findings, one of each of the run's ${sampleSource.kindsInRun} kinds`);
+    expect(sampleShownSentence(sampleSource)).toBe(`The ${sampleSource.findingsShown} below are one finding of each kind`);
+  });
+
+  it("holds the mutation score as a whole number: a render printing 10.7 is not one of a document scoring 0.7", async () => {
+    const withBlocks = { ...capture, ...full, conservation } as unknown as SampleCapture;
+    const doc = JSON.parse(sampleOutputs(manifest, withBlocks, evidence.key).findings) as FindingsDocument;
+    const textOf = async (d: FindingsDocument) => {
+      const admitted = await admitStoredReport(clone(d));
+      expect(admitted.ok, admitted.errors.join("; ")).toBe(true);
+      return buildHtml(admitted.data!, {}, { publicSample: true }).replace(/<[^>]*>/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#39;/g, "'").replace(/&quot;/g, '"');
+    };
+    const score = (d: FindingsDocument, value: number) => ({ ...d, testQuality: { ...d.testQuality!, mutationScore: value } }) as FindingsDocument;
+    const mutation = (t: string, d: FindingsDocument) => pdfProblems(t, d).filter((p) => p.includes("mutation score"));
+    const [low, high] = [score(doc, 0.7), score(doc, 10.7)];
+    const [lowText, highText] = [await textOf(low), await textOf(high)];
+    expect(mutation(lowText, low)).toEqual([]);
+    expect(mutation(highText, high)).toEqual([]);
+    // The stale render: 10.7 printed, 0.7 measured, and the reverse. A longer number ending in the score, or one it begins, is not the score.
+    expect(mutation(highText, low)).toEqual(["the PDF does not carry the run's mutation score"]);
+    expect(mutation(lowText, high)).toEqual(["the PDF does not carry the run's mutation score"]);
+    expect(mutation(highText, score(doc, 0.7)).length).toBe(1);
+    expect(mutation(await textOf(score(doc, 110.7)), high)).toEqual(["the PDF does not carry the run's mutation score"]);
   });
 });
 

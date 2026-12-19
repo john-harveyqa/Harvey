@@ -137,6 +137,11 @@
    "kind": "M7|tax:M7 — Inline literal prop",
    "where": "components/board/TaskTable.tsx:21",
    "reason": "The instance is planted. Harvey reports this kind only when the project's config turns the React Compiler on, and the app runs Next 14.2, which has no compiler support and ignores the flag, so the app does not set it and the check stays silent. Harvey's check reads the flag without checking the framework version (GitLab #2993)."
+  },
+  {
+   "kind": "M3|tax:AI provenance (AI-authored, high-churn)",
+   "where": "lib/mongo.ts:1",
+   "reason": "The generated history gives lib/mongo.ts 13 changes in the 90-day window (more than 8 is high churn), 8 of them AI-attributed, by design (GitLab#3110), so a run of it reports this row for that file. The committed run record predates the fixture, so the key lists the kind here until the sample is captured again (GitLab#3033)."
   }
  ],
  "notPlanted": [
@@ -212,7 +217,6 @@
   },
   {
    "match": [
-    "M3|tax:AI provenance (AI-authored, high-churn)",
     "M3|tax:Codebase health trend (degrading)",
     "M3|tax:Knowledge risk (truck-factor-1)"
    ],

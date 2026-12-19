@@ -448,6 +448,20 @@ describe("runDynamicValidation (#450 orchestration + #448 emit + #508/#514)", ()
     expect(suiteFailed.findings.map((f) => f.id)).toContain("M2-CLIENT-SUITE");
   });
 
+  // GitLab #3014 (165-S1-1): a stand-up credential that reached a finding by any path (here a probe's row quoting a database error) is
+  // hidden in the pass file and in the result, whole and in part; a held short word is left alone. Made-up values built at run time.
+  it("hides the stand-up's credentials by value in the pass file's findings", () => {
+    const key = `${"7a".repeat(12)}${"c3".repeat(12)}`;
+    const credentialEnvironment = () => ({ HARVEY_SERVICE_CREDENTIAL_HELD_1: key, DB_PASSWORD: "password" });
+    const leaked = { ...FINDING, id: "M2-GUEST-COVERAGE", evidence: `the guest insert failed: Key (integration_key)=(${key}) already exists; password reset is fine` } as Finding;
+    const r = run({ runner: runner({ credentialEnvironment, pentest: () => ({ ok: true, findings: [leaked], output: "" }) }) });
+    const written = readFileSync(r.artifactPath as string, "utf8");
+    for (const text of [written, JSON.stringify(r.findings)]) {
+      for (let i = 0; i + 8 <= key.length; i++) expect(text).not.toContain(key.slice(i, i + 8));
+      expect(text).toContain("Key (integration_key)=([REDACTED]) already exists; password reset is fine");
+    }
+  });
+
   // GitLab #2411: a stand-up value that is a credential's anchor (a database password of `password`) no longer takes
   // the anchor away from the pattern rules, so the made-up secret after it stays hidden.
   it("hides the secret after a held anchor word in a migration failure (GitLab #2411)", () => {
@@ -493,6 +507,19 @@ describe("runDynamicValidation (#450 orchestration + #448 emit + #508/#514)", ()
     const row = r.findings.find((f) => f.id === "M2-APP-ROUTE-COVERAGE");
     expect(row?.evidence).toMatch(/^NOT ASSESSED: the app-route and inter-service seam replays/);
     expect(row?.evidence).toContain("the app failed to run (build error)");
+  });
+
+  // GitLab#3045 — the app-route row says no replay sent a request, whether the app failed to run or Harvey refused it: a step that did not run.
+  it.each([["the app did not serve", false], ["Harvey refused to probe the app", true]])("declares the not-run app-route row a step that did not run when %s (GitLab#3045)", (_label, refused) => {
+    const r = run({ runner: runner({ runApp: () => ({ ok: false, output: "app refused", refused }) }) });
+    expect(r.findings.find((f) => f.id === "M2-APP-ROUTE-COVERAGE")?.coverageClass).toBe("core-not-run");
+  });
+
+  // GitLab#3045 — a stand-up that ran on the app minus the dependencies it had to drop is a limit of the method; it adds no row when nothing was pruned.
+  it("declares the pruned-dependency row a method limit, and emits none when nothing was pruned (GitLab#3045)", () => {
+    const pruned = run({ runner: runner({ runApp: () => ({ ok: true, output: "app booted", prunedDeps: [{ name: "left-pad", spec: "^1.0.0", reason: "does not install" }] }) }) });
+    expect(pruned.findings.find((f) => f.id === "M2-DEPPRUNE-00")?.coverageClass).toBe("method-limit");
+    expect(run({}).findings.map((f) => f.id)).not.toContain("M2-DEPPRUNE-00");
   });
 
   it("emits no app-route not-run row when the app booted (GitLab #1461)", () => {

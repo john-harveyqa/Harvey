@@ -36,22 +36,26 @@ server and removes the copy afterwards.
 
 ```bash
 colima start default --memory 4 --cpu 4      # macOS; a Docker daemon is needed
-tools/harvey-tsx src/cli/dynamic-validate.ts targets/sample-app --execute
+tools/harvey-tsx src/cli/dynamic-validate.ts targets/sample-app --execute --out "$TMPDIR/tideboard-m2" \
+  --service-credential-contract targets/sample-app/harvey-service-credential-contract.json
 ```
 
 Harvey's own stand-up grants the app only stand-up values, installs with `--ignore-scripts`, applies `supabase/migrations`
 and the seed to a Harvey-owned local Supabase stack, and builds and serves a copy of the app in the client-code sandbox.
 `tools/harvey-tsx src/cli/dynamic-validate.ts` is the only supported way to start the server. Stop the Docker daemon
-afterwards (`colima stop default`).
+afterwards (`colima stop default`). `harvey-service-credential-contract.json` is a calibration input, not part of the app: the
+reviewed contract that names the integration API's key (header, table and column, routes) so the M2 tier seeds and presents one
+key per tenant; without it the service-credential session does not run.
 
 ## A git history of its own
 
 The app is a sub-folder of Harvey's repository, so a scan of it has no history for the git-history secret scan or the
 churn and knowledge-risk analysis. `tools/sample-app-history.mjs <dir> [--end YYYY-MM-DD]` writes the tracked files into
 a fresh directory with a deterministic history: the same tracked tree and end date give the same commit ids, and the hotspot
-analysis reads only the last 90 days, so build it close to the audit date. It reads only what git tracks (an untracked
+analysis and M3's AI-authorship window read only the last 90 days, so build it on the audit date and run the audit within 54 days. It reads only what git tracks (an untracked
 local file never reaches the output), refuses a modified tracked file or a symbolic link, and starts git with an
-environment built from nothing. A scan of the generated directory reads it like a client repository and removes the
+environment built from nothing. Thirteen of its 26 commits are a fixture for M3's AI-authorship read: they grow `lib/mongo.ts` and nothing else (eight carry AI attribution, one is a CI bot and one a person named
+after a tool, neither counted), and `ANSWER-KEY.md` states the expected counts and results. A scan of the generated directory reads it like a client repository and removes the
 sub-folder path-base problem of GitLab #2982.
 
 ```bash
