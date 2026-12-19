@@ -2,16 +2,22 @@ import { describe, expect, it, vi } from "vitest";
 import type { Finding } from "../findings.js";
 import { detectAppRouterFindings } from "./app-router.js";
 
-// Counts the nodes every walk of the detector visits, for the cost tests below: the compiler's `forEachChild` is wrapped, nothing else changes.
+// Counts the work every walk of the detector does, for the cost tests below: the compiler's `forEachChild` and every `ts.is…` predicate are
+// wrapped (a test on a node costs as much as a visit), nothing else changes.
 const walked = vi.hoisted(() => ({ n: 0 }));
 vi.mock("typescript", async (importOriginal) => {
   const actual = await importOriginal<typeof import("typescript")>();
-  const real = (actual as unknown as { default: typeof actual }).default;
-  const forEachChild = (node: unknown, ...rest: unknown[]): unknown => {
-    walked.n += 1;
-    return (real.forEachChild as (...a: unknown[]) => unknown)(node, ...rest);
-  };
-  return { ...actual, default: { ...real, forEachChild } };
+  const real = (actual as unknown as { default: Record<string, unknown> }).default;
+  const counted: Record<string, unknown> = { ...real };
+  for (const [name, value] of Object.entries(real)) {
+    if (typeof value === "function" && (name === "forEachChild" || /^is[A-Z]/.test(name))) {
+      counted[name] = (...args: unknown[]): unknown => {
+        walked.n += 1;
+        return (value as (...a: unknown[]) => unknown)(...args);
+      };
+    }
+  }
+  return { ...actual, default: counted };
 });
 
 // GitLab #3097 after the round-3 decision to shrink the change: it departs from main only where a shape is provably simple, and
@@ -213,7 +219,7 @@ describe("retry by recursion: only the provably simple shape is reported (163-R3
   it("reads an ordinary recursion (no failure path) as neither reported nor not read", () => {
     const fs = run({ "app/api/sync/route.ts": `async function crawl(url: string, kids: string[]): Promise<void> {\n  await fetch(url);\n  for (const k of kids) await crawl(k, []);\n}\nexport async function GET() { await crawl("u", []); return new Response("ok"); }\n` });
     expect(reported(fs)).toEqual([]);
-    expect(row(fs).evidence).toContain("1 other self-call on no failure path (ordinary recursion)");
+    expect(row(fs).evidence).toContain("1 other self-call on no failure path this pass recognises (an ordinary recursion, or a failure path of a kind it does not recognise)");
   });
 });
 
@@ -303,9 +309,7 @@ describe("the scope row says what is true in both branches (acceptance, GitLab#3
   });
 });
 
-describe("cost: the recursion read visits each node of a function once (163-S2-1, 163-S3-1)", () => {
-  // Work is the number of nodes the whole detector walks, counted through `ts.forEachChild`; the shapes are the ones the security review
-  // measured as cubic or quadratic before the single top-down pass.
+describe("cost: the recursion read does work in proportion to the file (163-S2-1, 163-S3-1, 163-S4-1)", () => {
   const work = (files: Files): number => {
     walked.n = 0;
     run(files);
@@ -314,21 +318,88 @@ describe("cost: the recursion read visits each node of a function once (163-S2-1
   const file = (text: string): Files => ({ "app/api/sync/route.ts": text });
   const catchChain = (n: number) => file(`function send(u: string): Promise<unknown> {\n  return fetch(u)${".catch(() => send(u))".repeat(n)};\n}\nexport async function GET() { return send("https://u.example.com/x"); }\n`);
   const wideTry = (n: number) => file(`async function send(u: string, k: unknown): Promise<unknown> {\n  try {\n${Array.from({ length: n }, (_, i) => `    log(${i});`).join("\n")}\n    return await fetch(u);\n  } catch (e) {\n${Array.from({ length: n }, (_, i) => `    if (k === ${i}) return send(u, k);`).join("\n")}\n    throw e;\n  }\n}\nexport async function GET() { return send("u", 1); }\n`);
-  const elseIf = (n: number) => file(`async function send(u: string): Promise<unknown> {\n  const res = await fetch(u);\n  ${Array.from({ length: n }, (_, i) => `if (res.status === ${400 + (i % 90)}) return send(u);`).join("\n  else ")}\n  return res;\n}\nexport async function GET() { return send("u"); }\n`);
+  const elseIf = (n: number) => file(`async function send(u: string): Promise<unknown> {\n  const { data, error } = await supabase.from("jobs").select("*");\n  ${Array.from({ length: n }, (_, i) => (i % 2 === 0 ? "if (error) return send(u);" : `if (error && ${i} > 0) return send(u);`)).join("\n  else ")}\n  return data;\n}\nexport async function GET() { return send("u"); }\n`);
+  const nested = (levels: number, links: number) => {
+    let body = "";
+    for (let i = levels - 1; i >= 0; i--) body = `async function f${i}(u: string): Promise<unknown> {\n  const x = fetch(u)${`.catch(() => f${i}(u))`.repeat(links)};\n${body}  return x;\n}\n`;
+    return file(`${body}export async function GET() { return f0("u"); }\n`);
+  };
 
   it.each([
-    ["a chain of .catch links", catchChain],
-    ["a wide try with self-calls in its catch", wideTry],
-    ["a long else-if chain of failure tests", elseIf],
-  ])("%s: work grows about linearly with the size", (_name, make) => {
-    const w = [100, 200, 400].map((n) => work(make(n)));
+    ["a chain of .catch links", catchChain, [100, 200, 400]],
+    ["a wide try with self-calls in its catch", wideTry, [100, 200, 400]],
+    ["a long else-if chain of failure tests", elseIf, [200, 400, 800]],
+    ["nested functions each calling itself around long call chains", (n: number) => nested(n, 20), [25, 50, 100]],
+    ["nested functions each calling itself, no chains", (n: number) => nested(n, 0), [50, 100, 200]],
+    ["2000 self-calls in one function", wideTry, [500, 1000, 2000]],
+  ] as Array<[string, (n: number) => Files, number[]]>)("%s: work grows about linearly with the size", (_name, make, sizes) => {
+    const w = sizes.map((n) => work(make(n)));
     // Linear work doubles with the size; a quadratic read quadruples it and a cubic one multiplies it by eight.
     expect(w[1]! / w[0]!).toBeLessThan(2.3);
     expect(w[2]! / w[1]!).toBeLessThan(2.3);
   });
+});
 
-  it("2000 self-calls in one function still read in about linear work", () => {
-    const w = [500, 1000, 2000].map((n) => work(wideTry(n)));
-    expect(w[2]! / w[1]!).toBeLessThan(2.3);
+describe("the recursion read has a work budget; when it is spent the rest of the file is not read (163-S4-1)", () => {
+  const send = "async function send(u: string): Promise<unknown> {\n  const res = await fetch(u);\n";
+  // A left-nested `&&` of 400 tests makes the read of the one test cost far more than the file is long.
+  const heavy = (n: number) => `${send}  if (${["res.status >= 400", ...Array.from({ length: n }, (_, i) => `res.status !== ${i}`)].join(" && ")}) return send(u);\n  return res;\n}\nexport async function GET() { return send("u"); }\n`;
+
+  it("a normal-sized file is decided, and the same shape at a size that spends the budget is counted as not read, with the count in the row", () => {
+    const small = run({ "app/api/sync/route.ts": heavy(5) });
+    expect(reported(small)).toHaveLength(1);
+    expect(row(small).evidence).not.toContain("work budget");
+    const big = run({ "app/api/sync/route.ts": heavy(400) });
+    expect(reported(big)).toEqual([]);
+    expect(row(big).evidence).toContain("1 self-call on a failure path read as a retry that this pass could not decide or did not read");
+    expect(row(big).evidence).toContain("(1 of them because the read of a file spent its work budget and stopped, so every self-call it had not yet decided in that file is not read)");
+  });
+
+  it("keeps main's class when the budget is spent, and the title and impact agree with it", () => {
+    const r = row(run({ "app/api/sync/route.ts": heavy(400) }));
+    expect(r.coverageClass).toBe("method-limit");
+    expect(r.title).toBe("M9 uncapped retry/fan-out — 1 route/edge handler checked, limits of the method counted");
+    expect(r.impact).toContain("1 self-call on a failure path was counted as not read as a retry");
+    const withLibrary = row(run({ "app/api/sync/route.ts": `import pRetry from "p-retry";\nconst keep = pRetry;\n${heavy(400)}` }));
+    expect(withLibrary.coverageClass).toBe("core-not-run");
+    expect(withLibrary.title).toMatch(/^M9 partially assessed/);
+  });
+
+  it("clears and reports nothing it did not decide: another function of the file read before the budget ran out keeps its verdict", () => {
+    const first = `async function ok(u: string): Promise<unknown> {\n  try { return await fetch(u); } catch { return ok(u); }\n}\n`;
+    const fs = run({ "app/api/sync/route.ts": `${first}${heavy(400)}` });
+    expect(reported(fs).map((f) => f.location)).toEqual(["app/api/sync/route.ts:2"]);
+    expect(row(fs).evidence).toContain("(1 of them because the read of a file spent its work budget");
+  });
+});
+
+describe("the row cites the tracker that holds the other-client gap, and says which failure paths it recognises (acceptance r4, defect review notes)", () => {
+  const plain = `export async function GET() { return new Response("ok"); }\n`;
+
+  it("names GitLab #3116, not the old number", () => {
+    const evidence = row(run({ "app/api/sync/route.ts": plain })).evidence;
+    expect(evidence).toContain("(the gap GitLab #3116 tracks)");
+    expect(evidence).not.toContain("GitLab #1440 recorded");
+  });
+
+  it("lists the failure paths it recognises and the shapes it counts with the self-calls on no recognised path", () => {
+    const evidence = row(run({ "app/api/sync/route.ts": plain })).evidence;
+    expect(evidence).toContain("A failure path is recognised only as a `catch` block around a recognised call, a `.catch(…)` callback written inline on one, or the branch of a test on `res.ok`, a status or an `error` read from a database call; a self-call on any other failure path (the rejection argument of a two-argument `then`, a self-call joined to a response test by `||`, a `.catch` given a named handler) is counted with the other self-calls on no failure path this pass recognises.");
+  });
+
+  it.each([
+    ["the rejection argument of a two-argument then", `function send(u: string): Promise<unknown> {\n  return fetch(u).then((r) => r, () => send(u));\n}\nexport async function GET() { return send("u"); }\n`],
+    ["a self-call or-ed with a response test", `async function send(u: string): Promise<unknown> {\n  const res = await fetch(u);\n  return res.ok || send(u);\n}\nexport async function GET() { return send("u"); }\n`],
+    ["a catch given a named handler", `function again(): void {}\nfunction send(u: string): Promise<unknown> {\n  return fetch(u).catch(send);\n}\nasync function wrap(u: string): Promise<unknown> {\n  const handler = () => wrap(u);\n  return fetch(u).catch(handler);\n}\nexport async function GET() { return [send("u"), wrap("u")]; }\n`],
+  ])("counts %s with the self-calls on no recognised path, as before", (_name, text) => {
+    const fs = run({ "app/api/sync/route.ts": text });
+    expect(reported(fs)).toEqual([]);
+    expect(row(fs).evidence).toMatch(/[01] other self-calls? on no failure path this pass recognises/);
+  });
+
+  it("visits a catch clause's binding: a self-call there is counted as before", () => {
+    const fs = run({ "app/api/sync/route.ts": `async function send(u: string): Promise<unknown> {\n  try { return await fetch(u); } catch ({ message = send(u) }) { return message; }\n}\nexport async function GET() { return send("u"); }\n` });
+    expect(reported(fs)).toEqual([]);
+    expect(row(fs).evidence).toContain("1 other self-call on no failure path this pass recognises");
   });
 });

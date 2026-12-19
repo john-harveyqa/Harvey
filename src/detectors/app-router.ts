@@ -5615,33 +5615,6 @@ function unparen(e: ts.Expression): ts.Expression {
 const bindingNameList = (name: ts.BindingName): string[] =>
   ts.isIdentifier(name) ? [name.text] : name.elements.flatMap((el) => (ts.isOmittedExpression(el) ? [] : bindingNameList(el.name)));
 
-interface NamedFunction {
-  name: string;
-  fn: ts.FunctionLikeDeclaration;
-}
-
-// Function declarations and `const f = () => …` / `function` expressions. A method is not read: its `this` could hold the count.
-function namedFunctionsOf(sf: ts.SourceFile): NamedFunction[] {
-  const out: NamedFunction[] = [];
-  const visit = (n: ts.Node) => {
-    if (ts.isFunctionDeclaration(n) && n.name && n.body) out.push({ name: n.name.text, fn: n });
-    else if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name) && n.initializer && (ts.isArrowFunction(n.initializer) || ts.isFunctionExpression(n.initializer))) out.push({ name: n.name.text, fn: n.initializer });
-    ts.forEachChild(n, visit);
-  };
-  visit(sf);
-  return out;
-}
-
-function selfCallsOf({ name, fn }: NamedFunction): ts.CallExpression[] {
-  const calls: ts.CallExpression[] = [];
-  const visit = (n: ts.Node) => {
-    if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && n.expression.text === name) calls.push(n);
-    ts.forEachChild(n, visit);
-  };
-  if (fn.body) visit(fn.body);
-  return calls;
-}
-
 // What one test says about an outbound call: "fail" when it is true after the call failed (`!res.ok`, `res.ok === false`,
 // `res.status >= 400`, an `error` bound from a database read), "succ" when true after it worked, "unk" for a status, ok flag or error this
 // pass does not classify (`res.status === 301`, an `error` from a parsed body), "none" otherwise.
@@ -5674,14 +5647,17 @@ function testLeaf(x: ts.Expression, errorFromDb: (name: string) => boolean): Tes
   return "none";
 }
 
-function testOfFailure(cond: ts.Expression, errorFromDb: (name: string) => boolean, negated: boolean): "failure" | "unknown" | "none" {
+function testOfFailure(cond: ts.Expression, errorFromDb: (name: string) => boolean, negated: boolean, charge: (units: number) => void): "failure" | "unknown" | "none" {
   const leaves: TestLeaf[] = [];
   const collect = (e: ts.Expression) => {
     const x = unparen(e);
     if (ts.isBinaryExpression(x) && (x.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken || x.operatorToken.kind === ts.SyntaxKind.BarBarToken)) {
       collect(x.left);
       collect(x.right);
-    } else leaves.push(testLeaf(x, errorFromDb));
+    } else {
+      charge(1);
+      leaves.push(testLeaf(x, errorFromDb));
+    }
   };
   collect(cond);
   const as = leaves.map((l) => (negated ? (l === "fail" ? "succ" : l === "succ" ? "fail" : l) : l));
@@ -5699,12 +5675,14 @@ function passesThrough(fn: ts.FunctionLikeDeclaration, call: ts.CallExpression):
 }
 
 // Whether the body holds anything that could bound a recursion: an update or assignment, a spread or `??`, a member read from a
-// parameter, a clock or an abort signal. Read once per function.
-function bodyHoldsNothingThatBounds(fn: ts.FunctionLikeDeclaration): boolean {
+// parameter, a clock or an abort signal. Read once per function, over the function's own region: a named function nested in it is read
+// as its own function and not again here.
+function bodyHoldsNothingThatBounds(fn: ts.FunctionLikeDeclaration, ownFunctions: ReadonlySet<ts.Node>, charge: (units: number) => void): boolean {
   const names = new Set(fn.parameters.flatMap((p) => bindingNameList(p.name)));
   let simple = true;
   const visit = (n: ts.Node) => {
-    if (!simple) return;
+    if (!simple || ownFunctions.has(n)) return;
+    charge(1);
     if ((ts.isPrefixUnaryExpression(n) || ts.isPostfixUnaryExpression(n)) && (n.operator === ts.SyntaxKind.PlusPlusToken || n.operator === ts.SyntaxKind.MinusMinusToken)) simple = false;
     else if (ts.isBinaryExpression(n) && ((n.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && n.operatorToken.kind <= ts.SyntaxKind.LastAssignment) || n.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken)) simple = false;
     else if (ts.isSpreadElement(n) || ts.isSpreadAssignment(n)) simple = false;
@@ -5721,6 +5699,12 @@ interface RecursionHit {
   failurePath: "catch" | "promise-catch" | "failure-test";
 }
 
+// The file's self-calls and what was decided about each, plus how many were left unread because the read spent its work budget.
+interface RecursionRead {
+  hits: Map<ts.Node, RecursionHit>;
+  budgetUnread: number;
+}
+
 // Where a self-call sits, carried down the tree: the nearest established failure path of a recognised outbound call ("catch",
 // "promise-catch", "failure-test"), and whether any enclosing construct is a failure path this pass does not read as a retry (a `catch`,
 // `.catch` or failure test in a function whose outbound call is not of a recognised kind, or a status or error test it does not classify).
@@ -5729,98 +5713,198 @@ interface PathState {
   unknown: boolean;
 }
 
-// The file's self-calls, by call node, from ONE top-down pass per function that visits each node once and carries the path state down,
-// so the cost is linear in the function (GitLab security review 163-S3-1). Whether a subtree makes a recognised outbound call is a
-// bottom-up fact computed once per function; the answer for a file is computed once and shared by the findings and the scope row.
-const recursionHitsMemo = new WeakMap<ts.SourceFile, Map<ts.Node, RecursionHit>>();
+// The recursion read spends at most this many units of work on a file, counted as nodes and test leaves visited, a small multiple of the
+// file's node count plus a floor. When the budget is spent the read stops: every self-call it has not decided is counted as NOT READ,
+// neither reported nor cleared (GitLab security review 163-S4-1).
+const RECURSION_BUDGET_PER_NODE = 12;
+const RECURSION_BUDGET_FLOOR = 2000;
 
-function recursionHitsOf(sf: ts.SourceFile): Map<ts.Node, RecursionHit> {
-  const known = recursionHitsMemo.get(sf);
+// Thrown by the work counter of the recursion read when its budget is spent, to leave every nested walk at once.
+class RecursionBudgetSpent extends Error {}
+
+interface FrameScope {
+  frame: { name: string; fn: ts.FunctionLikeDeclaration; calls: ts.CallExpression[] };
+  next: FrameScope | undefined;
+}
+
+const recursionMemo = new WeakMap<ts.SourceFile, RecursionRead>();
+
+// One pass per FILE finds the named functions (function declarations and arrow or function expressions bound to a name) and their
+// self-calls, each node once; a second pass reads each function that has a self-call over its own region only (a named function nested
+// in it is its own region), carrying the failure-path state down so each node is visited once in all. A self-call of an enclosing named
+// function made from inside a nested named function is not decided and is counted as not read. The answer for a file is computed once and
+// shared by the findings and the scope row.
+function recursionHitsOf(sf: ts.SourceFile): RecursionRead {
+  const known = recursionMemo.get(sf);
   if (known !== undefined) return known;
   const hits = new Map<ts.Node, RecursionHit>();
-  for (const site of namedFunctionsOf(sf)) {
-    const body = site.fn.body;
-    if (body === undefined || selfCallsOf(site).length === 0) continue;
-    const outbound = new Map<ts.Node, boolean>();
-    const hasOut = (n: ts.Node): boolean => {
-      const cached = outbound.get(n);
-      if (cached !== undefined) return cached;
-      let r = ts.isCallExpression(n) && ((ts.isIdentifier(n.expression) && n.expression.text === "fetch") || isDbQueryChain(n));
-      ts.forEachChild(n, (c) => {
-        if (hasOut(c)) r = true;
-      });
-      outbound.set(n, r);
-      return r;
-    };
-    const fnCalls = hasOut(body);
-    let bodySimple: boolean | undefined;
-    const dbErrors = new Map<string, boolean>();
-    const errorFromDb = (name: string): boolean => {
-      const cached = dbErrors.get(name);
-      if (cached !== undefined) return cached;
-      let found = false;
-      const visit = (n: ts.Node) => {
-        if (found) return;
-        if (ts.isVariableDeclaration(n) && n.initializer && bindingNameList(n.name).includes(name)) {
-          const init = unparen(n.initializer);
-          const inner = ts.isAwaitExpression(init) ? unparen(init.expression) : init;
-          if (ts.isCallExpression(inner) && isDbQueryChain(inner)) found = true;
-        }
-        ts.forEachChild(n, visit);
-      };
-      visit(body);
-      dbErrors.set(name, found);
-      return found;
-    };
-    const guarded = (st: PathState, cond: ts.Expression, negated: boolean): PathState => {
-      const verdict = testOfFailure(cond, errorFromDb, negated);
-      if (verdict === "failure") return fnCalls ? { established: "failure-test", unknown: st.unknown } : { established: st.established, unknown: true };
-      return verdict === "unknown" ? { established: st.established, unknown: true } : st;
-    };
-    const walk = (n: ts.Node, st: PathState): void => {
-      if (ts.isCallExpression(n)) {
-        if (ts.isIdentifier(n.expression) && n.expression.text === site.name) {
-          const call = n;
-          if (st.established === undefined && !st.unknown) hits.set(call, { verdict: "not-retry", failurePath: "catch" });
-          else if (st.established === undefined) hits.set(call, { verdict: "unread", failurePath: "catch" });
-          else {
-            const through = passesThrough(site.fn, call);
-            if (through) bodySimple ??= bodyHoldsNothingThatBounds(site.fn);
-            hits.set(call, { verdict: through && bodySimple === true ? "reported" : "unread", failurePath: st.established });
+  const result: RecursionRead = { hits, budgetUnread: 0 };
+  recursionMemo.set(sf, result);
+
+  const frames: FrameScope["frame"][] = [];
+  const ownFunctions = new Set<ts.Node>();
+  const active = new Map<string, number>();
+  let nodes = 0;
+  const scan = (n: ts.Node, scope: FrameScope | undefined): void => {
+    nodes += 1;
+    let name: string | undefined;
+    if (ts.isFunctionDeclaration(n) && n.name && n.body) name = n.name.text;
+    else if ((ts.isArrowFunction(n) || ts.isFunctionExpression(n)) && ts.isVariableDeclaration(n.parent) && ts.isIdentifier(n.parent.name) && n.parent.initializer === n) name = n.parent.name.text;
+    let inner = scope;
+    if (name !== undefined) {
+      const frame = { name, fn: n as ts.FunctionLikeDeclaration, calls: [] as ts.CallExpression[] };
+      frames.push(frame);
+      ownFunctions.add(n);
+      inner = { frame, next: scope };
+      active.set(name, (active.get(name) ?? 0) + 1);
+    }
+    if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && scope !== undefined) {
+      if (scope.frame.name === n.expression.text) scope.frame.calls.push(n);
+      else if ((active.get(n.expression.text) ?? 0) > 0) hits.set(n, { verdict: "unread", failurePath: "catch" });
+    }
+    ts.forEachChild(n, (c) => scan(c, inner));
+    if (name !== undefined) active.set(name, active.get(name)! - 1);
+  };
+  scan(sf, undefined);
+
+  const withCalls = frames.filter((f) => f.calls.length > 0);
+  if (withCalls.length === 0) return result;
+
+  const budget = RECURSION_BUDGET_PER_NODE * nodes + RECURSION_BUDGET_FLOOR;
+  let work = 0;
+  const charge = (units: number): void => {
+    work += units;
+    if (work > budget) throw new RecursionBudgetSpent();
+  };
+
+  // Whether a subtree makes a recognised outbound call, from one bottom-up computation per node for the whole file. A database chain is
+  // read from the method names along the receivers, kept per call node, so a long chain costs one step per link.
+  const outbound = new Map<ts.Node, boolean>();
+  const chain = new Map<ts.Node, { from: boolean; select: boolean }>();
+  const chainOf = (n: ts.CallExpression): { from: boolean; select: boolean } => {
+    const cached = chain.get(n);
+    if (cached !== undefined) return cached;
+    const callee = n.expression;
+    let info = { from: false, select: false };
+    if (ts.isPropertyAccessExpression(callee)) {
+      const recv = callee.expression;
+      const before = ts.isCallExpression(recv) && ts.isPropertyAccessExpression(recv.expression) ? chainOf(recv) : { from: false, select: false };
+      info = { from: before.from || callee.name.text === "from", select: before.select || callee.name.text === "select" };
+    }
+    chain.set(n, info);
+    return info;
+  };
+  const hasOut = (n: ts.Node): boolean => {
+    const cached = outbound.get(n);
+    if (cached !== undefined) return cached;
+    charge(1);
+    let r = false;
+    if (ts.isCallExpression(n)) {
+      const info = ts.isPropertyAccessExpression(n.expression) ? chainOf(n) : { from: false, select: false };
+      r = (ts.isIdentifier(n.expression) && n.expression.text === "fetch") || (info.from && info.select) || isRowReadCall(n);
+    }
+    ts.forEachChild(n, (c) => {
+      if (hasOut(c)) r = true;
+    });
+    outbound.set(n, r);
+    return r;
+  };
+
+  const readFrames = (): void => {
+    for (const frame of withCalls) {
+      const body = frame.fn.body;
+      if (body === undefined) continue;
+      const callSet = new Set<ts.Node>(frame.calls);
+      const fnCalls = hasOut(body);
+      let bodySimple: boolean | undefined;
+      const dbErrors = new Map<string, boolean>();
+      const errorFromDb = (name: string): boolean => {
+        const cached = dbErrors.get(name);
+        if (cached !== undefined) return cached;
+        let found = false;
+        const visit = (n: ts.Node) => {
+          if (found || ownFunctions.has(n)) return;
+          charge(1);
+          if (ts.isVariableDeclaration(n) && n.initializer && bindingNameList(n.name).includes(name)) {
+            const init = unparen(n.initializer);
+            const inner = ts.isAwaitExpression(init) ? unparen(init.expression) : init;
+            if (ts.isCallExpression(inner) && isDbQueryChain(inner)) found = true;
           }
-        }
-        if (ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "catch") {
-          walk(n.expression.expression, st);
-          const inner: PathState = hasOut(n.expression.expression) ? { established: "promise-catch", unknown: st.unknown } : { established: st.established, unknown: true };
-          for (const a of n.arguments) walk(a, inner);
+          ts.forEachChild(n, visit);
+        };
+        visit(body);
+        dbErrors.set(name, found);
+        return found;
+      };
+      const guarded = (st: PathState, cond: ts.Expression, negated: boolean): PathState => {
+        const verdict = testOfFailure(cond, errorFromDb, negated, charge);
+        if (verdict === "failure") return fnCalls ? { established: "failure-test", unknown: st.unknown } : { established: st.established, unknown: true };
+        return verdict === "unknown" ? { established: st.established, unknown: true } : st;
+      };
+      const walk = (n: ts.Node, st: PathState): void => {
+        if (ownFunctions.has(n)) return;
+        charge(1);
+        if (ts.isCallExpression(n)) {
+          if (callSet.has(n)) {
+            if (st.established === undefined && !st.unknown) hits.set(n, { verdict: "not-retry", failurePath: "catch" });
+            else if (st.established === undefined) hits.set(n, { verdict: "unread", failurePath: "catch" });
+            else {
+              const through = passesThrough(frame.fn, n);
+              if (through) bodySimple ??= bodyHoldsNothingThatBounds(frame.fn, ownFunctions, charge);
+              hits.set(n, { verdict: through && bodySimple === true ? "reported" : "unread", failurePath: st.established });
+            }
+          }
+          if (ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === "catch") {
+            walk(n.expression.expression, st);
+            const inner: PathState = hasOut(n.expression.expression) ? { established: "promise-catch", unknown: st.unknown } : { established: st.established, unknown: true };
+            for (const a of n.arguments) walk(a, inner);
+            return;
+          }
+        } else if (ts.isTryStatement(n)) {
+          walk(n.tryBlock, st);
+          if (n.catchClause) {
+            if (n.catchClause.variableDeclaration) walk(n.catchClause.variableDeclaration, st);
+            walk(n.catchClause.block, hasOut(n.tryBlock) ? { established: "catch", unknown: st.unknown } : { established: st.established, unknown: true });
+          }
+          if (n.finallyBlock) walk(n.finallyBlock, st);
+          return;
+        } else if (ts.isIfStatement(n)) {
+          walk(n.expression, st);
+          walk(n.thenStatement, guarded(st, n.expression, false));
+          if (n.elseStatement) walk(n.elseStatement, guarded(st, n.expression, true));
+          return;
+        } else if (ts.isConditionalExpression(n)) {
+          walk(n.condition, st);
+          walk(n.whenTrue, guarded(st, n.condition, false));
+          walk(n.whenFalse, guarded(st, n.condition, true));
+          return;
+        } else if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+          walk(n.left, st);
+          walk(n.right, guarded(st, n.left, false));
           return;
         }
-      } else if (ts.isTryStatement(n)) {
-        walk(n.tryBlock, st);
-        if (n.catchClause) walk(n.catchClause.block, hasOut(n.tryBlock) ? { established: "catch", unknown: st.unknown } : { established: st.established, unknown: true });
-        if (n.finallyBlock) walk(n.finallyBlock, st);
-        return;
-      } else if (ts.isIfStatement(n)) {
-        walk(n.expression, st);
-        walk(n.thenStatement, guarded(st, n.expression, false));
-        if (n.elseStatement) walk(n.elseStatement, guarded(st, n.expression, true));
-        return;
-      } else if (ts.isConditionalExpression(n)) {
-        walk(n.condition, st);
-        walk(n.whenTrue, guarded(st, n.condition, false));
-        walk(n.whenFalse, guarded(st, n.condition, true));
-        return;
-      } else if (ts.isBinaryExpression(n) && n.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
-        walk(n.left, st);
-        walk(n.right, guarded(st, n.left, false));
-        return;
-      }
-      ts.forEachChild(n, (c) => walk(c, st));
-    };
-    walk(body, { established: undefined, unknown: false });
+        ts.forEachChild(n, (c) => walk(c, st));
+      };
+      walk(body, { established: undefined, unknown: false });
+    }
+  };
+
+  try {
+    readFrames();
+  } catch (e) {
+    if (!(e instanceof RecursionBudgetSpent)) throw e;
   }
-  recursionHitsMemo.set(sf, hits);
-  return hits;
+
+  // Whatever the read did not decide, because the budget was spent, is not read.
+  for (const frame of withCalls) {
+    for (const call of frame.calls) {
+      if (!hits.has(call)) {
+        hits.set(call, { verdict: "unread", failurePath: "catch" });
+        result.budgetUnread += 1;
+      }
+    }
+  }
+  return result;
 }
 
 function detectUncappedRetryFanOut(sources: Map<string, ts.SourceFile>, nextId: NextId): Finding[] {
@@ -5828,7 +5912,7 @@ function detectUncappedRetryFanOut(sources: Map<string, ts.SourceFile>, nextId: 
   for (const [path, sf] of sources) {
     if (!isRouteOrEdgeHandler(path, sf)) continue;
     const consts = numericConstNames(sf);
-    const recursion = recursionHitsOf(sf);
+    const recursion = recursionHitsOf(sf).hits;
 
     const visit = (node: ts.Node) => {
       const hit = recursion.get(node);
@@ -5918,11 +6002,14 @@ function uncappedRetryScopeNote(sources: Map<string, ts.SourceFile>, nextId: Nex
   let recursionReported = 0;
   let recursionUnread = 0;
   let recursionOrdinary = 0;
+  let recursionBudget = 0;
   for (const [path, sf] of sources) {
     if (!isRouteOrEdgeHandler(path, sf)) continue;
     handlers += 1;
     const consts = numericConstNames(sf);
-    const recursion = recursionHitsOf(sf);
+    const recursionRead = recursionHitsOf(sf);
+    const recursion = recursionRead.hits;
+    recursionBudget += recursionRead.budgetUnread;
     const importsRetryLib = sf.statements.some((s) => ts.isImportDeclaration(s) && ts.isStringLiteral(s.moduleSpecifier) && RETRY_LIBRARY.test(s.moduleSpecifier.text));
     if (importsRetryLib) retryLibFiles += 1;
     const visit = (node: ts.Node) => {
@@ -5959,7 +6046,7 @@ function uncappedRetryScopeNote(sources: Map<string, ts.SourceFile>, nextId: Nex
   const partial = retryLibFiles + unscopedFanOuts > 0;
   const handlerText = `${handlers} route/edge handler${handlers === 1 ? "" : "s"}`;
   const unreadText = recursionUnread === 0 ? "none" : `${recursionUnread} self-call${recursionUnread === 1 ? "" : "s"}`;
-  const subShapes = `(1) retries delegated to a retry/backoff/concurrency library, whose cap lives in a config object this pass does not read — ${retryLibFiles} handler file${retryLibFiles === 1 ? " imports" : "s import"} one; (2) fan-out over a collection this pass could not tie to the request (typically a DB read of unbounded size) — ${unscopedFanOuts} such site${unscopedFanOuts === 1 ? "" : "s"}, left unflagged to hold precision; (3) retry by RECURSION other than the simple shape reported above — ${recursionUnread === 0 ? "no self-call" : `${unreadText} on a failure path`} read as a retry that this pass could not decide or did not read (a counter, an options object or a flag in the function, or a function whose outbound call is a client other than \`fetch(…)\` and a database read, which are the only calls it recognises), counted as NOT read and neither reported nor cleared; ${recursionOrdinary} other self-call${recursionOrdinary === 1 ? "" : "s"} on no failure path (ordinary recursion); (4) a loop whose real cap lives in the BODY (a counter incremented then \`break\`-ed on, a flag the catch sets) rather than in the header — this pass reads the header only, so it errs LOUD and reports such a loop as uncapped: ${headerOnlyBounds} of the retry loops reported above ${headerOnlyBounds === 1 ? "has" : "have"} a non-literal header and may carry a body-side bound.`;
+  const subShapes = `(1) retries delegated to a retry/backoff/concurrency library, whose cap lives in a config object this pass does not read — ${retryLibFiles} handler file${retryLibFiles === 1 ? " imports" : "s import"} one; (2) fan-out over a collection this pass could not tie to the request (typically a DB read of unbounded size) — ${unscopedFanOuts} such site${unscopedFanOuts === 1 ? "" : "s"}, left unflagged to hold precision; (3) retry by RECURSION other than the simple shape reported above — ${recursionUnread === 0 ? "no self-call" : `${unreadText} on a failure path`} read as a retry that this pass could not decide or did not read (a counter, an options object or a flag in the function, or a function whose outbound call is a client other than \`fetch(…)\` and a database read, which are the only calls it recognises), counted as NOT read and neither reported nor cleared${recursionBudget === 0 ? "" : ` (${recursionBudget} of them because the read of a file spent its work budget and stopped, so every self-call it had not yet decided in that file is not read)`}; ${recursionOrdinary} other self-call${recursionOrdinary === 1 ? "" : "s"} on no failure path this pass recognises (an ordinary recursion, or a failure path of a kind it does not recognise); (4) a loop whose real cap lives in the BODY (a counter incremented then \`break\`-ed on, a flag the catch sets) rather than in the header — this pass reads the header only, so it errs LOUD and reports such a loop as uncapped: ${headerOnlyBounds} of the retry loops reported above ${headerOnlyBounds === 1 ? "has" : "have"} a non-literal header and may carry a body-side bound.`;
   return [
     {
       id: nextId(),
@@ -5971,7 +6058,7 @@ function uncappedRetryScopeNote(sources: Map<string, ts.SourceFile>, nextId: Nex
       taxonomy: "M9 — Uncapped retry/fan-out — scope",
       location: "(whole target)",
       status: "Open",
-      evidence: `${handlerText} ${handlers === 1 ? "was" : "were"} checked for three uncapped shapes: a retry loop whose attempt count resolves to no literal/const bound in its header (\`while (true)\`, \`while (!done)\`, \`for (let i = 0; i < attempts; i++)\` alike), a \`Promise.all(xs.map(…))\` fan-out over a request-sized collection, and retry by recursion in its simple shape (${recursionReported} reported: a function that calls itself on a failure path of a recognised outbound call and holds nothing that could bound the recursion). ${partial ? "FOUR sub-shapes were NOT fully assessed" : "FOUR sub-shapes are limits of this pass's method"}, counted here on this target: ${subShapes} An outbound call is recognised only as \`fetch(…)\` or a database read: a retry loop or a fan-out through any other HTTP client (axios, got, ky, node-fetch) or an SDK call is neither counted nor reported, and a self-call in a function that makes such a call is counted only as a self-call not read as a retry, in (3) (the gap GitLab #1440 recorded in this row). Not examined at all, so in none of the counts above: a method or object member that calls itself on a failure path (\`this.send(url)\`, \`api.send(url)\`), and a retry helper in a file other than the handler's.`,
+      evidence: `${handlerText} ${handlers === 1 ? "was" : "were"} checked for three uncapped shapes: a retry loop whose attempt count resolves to no literal/const bound in its header (\`while (true)\`, \`while (!done)\`, \`for (let i = 0; i < attempts; i++)\` alike), a \`Promise.all(xs.map(…))\` fan-out over a request-sized collection, and retry by recursion in its simple shape (${recursionReported} reported: a function that calls itself on a failure path of a recognised outbound call and holds nothing that could bound the recursion). ${partial ? "FOUR sub-shapes were NOT fully assessed" : "FOUR sub-shapes are limits of this pass's method"}, counted here on this target: ${subShapes} An outbound call is recognised only as \`fetch(…)\` or a database read: a retry loop or a fan-out through any other HTTP client (axios, got, ky, node-fetch) or an SDK call is neither counted nor reported, and a self-call in a function that makes such a call is counted only as a self-call not read as a retry, in (3) (the gap GitLab #3116 tracks). A failure path is recognised only as a \`catch\` block around a recognised call, a \`.catch(…)\` callback written inline on one, or the branch of a test on \`res.ok\`, a status or an \`error\` read from a database call; a self-call on any other failure path (the rejection argument of a two-argument \`then\`, a self-call joined to a response test by \`||\`, a \`.catch\` given a named handler) is counted with the other self-calls on no failure path this pass recognises. Not examined at all, so in none of the counts above: a method or object member that calls itself on a failure path (\`this.send(url)\`, \`api.send(url)\`), and a retry helper in a file other than the handler's.`,
       impact: partial
         ? `These four sub-shapes are not fully assessed on this target.${recursionUnread === 0 ? "" : ` ${unreadText} on a failure path ${recursionUnread === 1 ? "was" : "were"} also counted as not read as a retry.`} Recorded explicitly with their counts so the absence of a retry/fan-out finding reads as 'partially assessed', not 'assessed and clean'.`
         : recursionUnread === 0
