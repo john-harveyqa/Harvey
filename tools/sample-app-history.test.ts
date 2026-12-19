@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
@@ -8,7 +8,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { readRecursiveSafe, statSafe } from "../src/fs-walk.js";
 import { materializeSampleHistory } from "./sample-app-history.mjs";
 import { attributeCommit } from "../src/ai-authorship-patterns.js";
-import { readAiAuthorshipHistory } from "../src/ai-authorship-history.js";
+import { AI_SHARE_THRESHOLD, readAiAuthorshipHistory } from "../src/ai-authorship-history.js";
+import { toFactFindings, type VitalsReport } from "../src/hotspot-scan.js";
 
 // GitLab #2986: the sample app's history generator reads the tracked tree only, refuses what is not a plain tracked
 // file, and starts git with an environment built from nothing. Each row below fails with the matching rule removed.
@@ -34,7 +35,8 @@ function sourceRepo(extra: Record<string, string> = {}): string {
   git(dir, "init", "-q", "-b", "main");
   const files: Record<string, string> = {
     "package.json": '{"name":"x"}\n',
-    "README.md": `${Array.from({ length: 20 }, (_, i) => `readme line ${i + 1}`).join("\n")}\n`,
+    "README.md": "# Stand-in\n",
+    "lib/mongo.ts": `${Array.from({ length: 24 }, (_, i) => `const line${i + 1} = ${i + 1};`).join("\n")}\n`,
     ".gitignore": ".env\n.env*.local\ntsconfig.tsbuildinfo\n",
     "app/layout.tsx": "export default 1;\n",
     "lib/reports/monthly.ts": "a\nb\nc\nd\ne\nf\ng\n",
@@ -72,14 +74,14 @@ describe("tools/sample-app-history.mjs", () => {
     expect(dirty.head).toBe(clean.head);
   });
 
-  it("gives the same commit ids for the same tracked tree and end date, 22 commits ending on that date, and other ids for another date", () => {
+  it("gives the same commit ids for the same tracked tree and end date, 24 commits ending on that date, and other ids for another date", () => {
     const source = sourceRepo();
     const one = materializeSampleHistory({ source, out: join(temp("a"), "o"), end: END });
     const two = materializeSampleHistory({ source, out: join(temp("b"), "o"), end: END });
     const later = materializeSampleHistory({ source, out: join(temp("c"), "o"), end: "2026-12-20" });
     expect(two.head).toBe(one.head);
     expect(later.head).not.toBe(one.head);
-    expect(git(one.out, "rev-list", "--count", "HEAD").trim()).toBe("22");
+    expect(git(one.out, "rev-list", "--count", "HEAD").trim()).toBe("24");
     expect(git(one.out, "log", "-1", "--format=%ad", "--date=short").trim()).toBe(END);
     expect(listTree(one.out)).toEqual(listTree(source).filter((f) => !f.startsWith(".git/")));
   });
@@ -122,7 +124,7 @@ describe("tools/sample-app-history.mjs", () => {
     expect(git(decoy, "rev-parse", "HEAD")).toBe(before);
     expect(git(decoy, "rev-list", "--count", "--all").trim()).toBe("1");
     expect(existsSync(marker)).toBe(false);
-    expect(git(result.out, "rev-list", "--count", "HEAD").trim()).toBe("22");
+    expect(git(result.out, "rev-list", "--count", "HEAD").trim()).toBe("24");
     expect(git(result.out, "log", "--format=%an", "-1").trim()).not.toBe("Inherited Author");
     expect(result.head).toBe(materializeSampleHistory({ source, out: join(temp("b"), "o"), end: END }).head);
   });
@@ -155,20 +157,32 @@ describe("tools/sample-app-history.mjs", () => {
 // GitLab#3110: the fixture history M3's AI-authorship read is shown on. Each row fails with the matching behaviour removed.
 const DAY = 86_400_000;
 const noonOf = (end: string): number => Date.parse(`${end}T12:00:00Z`);
-const EXPECTED = { commitsExamined: 22, attributedCommits: 6, byTool: { Claude: 1, Cursor: 3, "GitHub Copilot": 2 }, windowCommits: 22, attributedWindowCommits: 6, automationCommits: 1 };
+const FILE = "lib/mongo.ts";
+// Vitals labels a file's churn HIGH above this many changes in 90 days (health_score.classify_churn).
+const HIGH_CHURN_ABOVE = 8;
+const EXPECTED = { commitsExamined: 24, attributedCommits: 7, byTool: { Claude: 2, Cursor: 3, "GitHub Copilot": 2 }, windowCommits: 24, attributedWindowCommits: 7, automationCommits: 1 };
+const EXPECTED_FILES = [{ file: FILE, attributed: 7, changes: 11 }];
 const read = (dir: string, now: number) => readAiAuthorshipHistory(dir, { now });
 
 describe("the fixture history's AI-attributed commits", () => {
-  it("reads in full with the exact counts the answer key states, and names README.md as the one file at or above the share", () => {
+  it("reads in full with the exact counts the answer key states, and names the helper as the one file at or above the share", () => {
     const { out } = materializeSampleHistory({ source: sourceRepo(), out: join(temp("a"), "o"), end: END });
-    const history = read(out, noonOf(END));
-    expect(history).toMatchObject({ outcome: "read", complete: true, shallow: false, limitedToTarget: false, ...EXPECTED, files: [{ file: "README.md", attributed: 6, changes: 9 }] });
+    expect(read(out, noonOf(END))).toMatchObject({ outcome: "read", complete: true, shallow: false, limitedToTarget: false, ...EXPECTED, files: EXPECTED_FILES });
   });
 
   it("holds the counts on the app's own tracked tree, not only on a stand-in (the numbers ANSWER-KEY.md states)", () => {
     const { out } = materializeSampleHistory({ out: join(temp("a"), "o"), end: END });
-    expect(read(out, noonOf(END))).toMatchObject({ outcome: "read", complete: true, ...EXPECTED, files: [{ file: "README.md", attributed: 6, changes: 9 }] });
-    expect(git(out, "rev-list", "--count", "HEAD").trim()).toBe("22");
+    expect(read(out, noonOf(END))).toMatchObject({ outcome: "read", complete: true, ...EXPECTED, files: EXPECTED_FILES });
+    expect(git(out, "rev-list", "--count", "HEAD").trim()).toBe("24");
+  });
+
+  it("touches only the helper: eleven commits change it and nothing else, and README.md keeps its one change", () => {
+    const { out } = materializeSampleHistory({ source: sourceRepo(), out: join(temp("a"), "o"), end: END });
+    const touching = git(out, "log", "--format=%H", "--", FILE).trim().split("\n");
+    expect(touching).toHaveLength(11);
+    // The first of the eleven adds the file; the helper is the only path each of them changes.
+    for (const sha of touching) expect(git(out, "show", "--format=", "--name-only", sha).trim().split("\n")).toEqual([FILE]);
+    expect(git(out, "log", "--format=%H", "--", "README.md").trim().split("\n")).toHaveLength(1);
   });
 
   it("covers every place attribution is read from, and counts neither the CI bot nor the person named after a tool", () => {
@@ -185,19 +199,20 @@ describe("the fixture history's AI-attributed commits", () => {
       if (an === "Claude Devereaux") expect(result.matches).toEqual([]);
     }
     expect([...sources].sort()).toEqual(["author", "co-author trailer", "committer", "footer line", "marker trailer"]);
-    expect(unattributed).toHaveLength(16);
-    expect(unattributed).toContain("Refresh the README's table of contents");
-    expect(unattributed).toContain("Fix typos in the README");
+    expect(unattributed).toHaveLength(17);
+    expect(unattributed).toContain("Format the helper");
+    expect(unattributed).toContain("Fix a typo in the helper");
   });
 
-  it("keeps the dates of the thirteen base commits: the first is 72 days before the end and the AI commits lie between 46 and 16 days before it", () => {
+  it("keeps the dates of the thirteen base commits: the first is 72 days before the end and the AI commits lie between 52 and 16 days before it", () => {
     const { out } = materializeSampleHistory({ source: sourceRepo(), out: join(temp("a"), "o"), end: END });
-    const days = (ref: string): number => Math.round((Date.parse(`${END}T10:00:00Z`) - Date.parse(git(out, "log", "-1", "--format=%aI", ref).trim())) / DAY);
-    expect(days("HEAD")).toBe(0);
-    expect(days(git(out, "rev-list", "--max-parents=0", "HEAD").trim())).toBe(72);
-    const ai = git(out, "log", "--format=%s%x1f%aI", "--grep=README").trim().split("\n").map((line) => line.split("\x1f") as [string, string]);
-    const aiDays = ai.filter(([subject]) => /Describe the app|Add the setup|Explain the test|Note the Supabase|Tidy the README|Reword the README/.test(subject)).map(([, date]) => Math.round((Date.parse(`${END}T10:00:00Z`) - Date.parse(date)) / DAY));
-    expect(Math.max(...aiDays)).toBe(46);
+    const daysBefore = (iso: string): number => Math.round((Date.parse(`${END}T10:00:00Z`) - Date.parse(iso)) / DAY);
+    expect(daysBefore(git(out, "log", "-1", "--format=%aI", "HEAD").trim())).toBe(0);
+    expect(daysBefore(git(out, "log", "-1", "--format=%aI", git(out, "rev-list", "--max-parents=0", "HEAD").trim()).trim())).toBe(72);
+    const ai = git(out, "log", "--format=%s%x1f%aI", "--", FILE).trim().split("\n").map((line) => line.split("\x1f") as [string, string]);
+    const aiDays = ai.filter(([subject]) => /^(Add the collection handle|Evaluate operator|Add the seeded|Cache the rows|Tidy the helper|Reword the helper|Handle a missing)/.test(subject)).map(([, date]) => daysBefore(date));
+    expect(aiDays).toHaveLength(7);
+    expect(Math.max(...aiDays)).toBe(52);
     expect(Math.min(...aiDays)).toBe(16);
   });
 
@@ -206,10 +221,64 @@ describe("the fixture history's AI-attributed commits", () => {
     for (const end of [END, "2028-02-29"]) {
       const { out } = materializeSampleHistory({ source, out: join(temp("a"), "o"), end });
       expect(read(out, noonOf(end))).toMatchObject(EXPECTED);
-      expect(read(out, noonOf(end) + 40 * DAY)).toMatchObject({ attributedWindowCommits: 6 });
+      expect(read(out, noonOf(end) + 35 * DAY)).toMatchObject({ attributedWindowCommits: 7 });
     }
     const { out } = materializeSampleHistory({ source, out: join(temp("b"), "o"), end: END });
-    expect(read(out, noonOf(END) + 81 * DAY)).toMatchObject({ attributedCommits: 6, attributedWindowCommits: 0, files: [] });
+    expect(read(out, noonOf(END) + 81 * DAY)).toMatchObject({ attributedCommits: 7, attributedWindowCommits: 0, files: [] });
     expect(read(out, noonOf(END) + 81 * DAY)).not.toMatchObject(EXPECTED);
+  });
+});
+
+// GitLab#3110 round 1 (170-R1-1): the AI-authored high-churn row is the expected result by design, not a threshold accident.
+describe("the AI-authored high-churn row the fixture is built to give", () => {
+  const hotspot = (changes: number) => ({ file_path: FILE, health: 6.7, role: "core", centrality: 0, churn_data: { changes, lines_added: 1, lines_removed: 1, author_count: 3, last_change: END }, churn_label: changes > HIGH_CHURN_ABOVE ? "HIGH" : "MED", complexity_score: 52, coupling_strength: 0, changes, risk_score: 36.3 });
+  const report = (changes: number): VitalsReport => ({ hotspots: [hotspot(changes)], coupling: [], knowledge_risk: [], mode: "full", overall_health: 5.7 } as unknown as VitalsReport);
+  const aiRows = (findings: ReturnType<typeof toFactFindings>) => findings.filter((f) => f.id.startsWith("M3-AIPROV-")).map((f) => f.id);
+
+  it("gives the row for the helper from the real reader's file share, and none when the churn label is not HIGH", () => {
+    const { out } = materializeSampleHistory({ source: sourceRepo(), out: join(temp("a"), "o"), end: END });
+    const history = read(out, noonOf(END));
+    expect(history.outcome).toBe("read");
+    const files = history.outcome === "read" ? (history.files ?? []) : [];
+    expect(aiRows(toFactFindings(report(11), files))).toEqual([`M3-AIPROV-${FILE}`]);
+    expect(aiRows(toFactFindings(report(HIGH_CHURN_ABOVE), files))).toEqual([]);
+  });
+
+  it("is not at a threshold: one change fewer, of either kind, still clears both the churn line and the share", () => {
+    const { out } = materializeSampleHistory({ source: sourceRepo(), out: join(temp("a"), "o"), end: END });
+    const history = read(out, noonOf(END));
+    const share = history.outcome === "read" ? history.files?.[0] : undefined;
+    expect(share).toMatchObject({ file: FILE, attributed: 7, changes: 11 });
+    const { attributed, changes } = share!;
+    expect(changes - 1).toBeGreaterThan(HIGH_CHURN_ABOVE);
+    expect((attributed - 1) / (changes - 1)).toBeGreaterThanOrEqual(AI_SHARE_THRESHOLD);
+    expect(attributed / (changes - 1)).toBeGreaterThanOrEqual(AI_SHARE_THRESHOLD);
+    expect(aiRows(toFactFindings(report(changes - 1), [{ file: FILE, attributed: attributed - 1, changes: changes - 1 }]))).toEqual([`M3-AIPROV-${FILE}`]);
+  });
+
+  // The whole chain with the real Vitals plugin: skipped where it is not installed (the hosted runner), run locally.
+  const vitalsInstalled = existsSync(join(homedir(), ".claude", "plugins", "marketplaces", "vitals", "scripts", "vitals_cli.py"));
+  it.skipIf(!vitalsInstalled)("pins the sample's M3 result on the app's own history: the hotspot table, overall health, coupling, knowledge risk and the AI row", () => {
+    const { out } = materializeSampleHistory({ out: join(temp("a"), "o"), end: END });
+    const artifact = join(temp("m3"), "m3.json");
+    execFileSync(join(REPO_ROOT, "tools", "harvey-tsx"), [join(REPO_ROOT, "src", "cli", "hotspot-scan.ts"), out, "--out", artifact, "--history-cache", temp("cache")], { cwd: REPO_ROOT, stdio: "ignore", env: { PATH: process.env.PATH ?? "", HOME: homedir() } });
+    const m3 = JSON.parse(readFileSync(artifact, "utf8")) as { overallHealth: number; hotspots: Array<{ file_path: string; risk_score: number; health: number; churn_label: string; changes: number; complexity_score: number }>; findings: Array<{ id: string; title: string; evidence: string }> };
+    expect(m3.hotspots.map((h) => [h.file_path, h.risk_score, h.health, h.churn_label, h.changes, h.complexity_score])).toEqual([
+      ["lib/reports/monthly.ts", 63.4, 5.2, "MED", 6, 58],
+      ["lib/reports/weekly.ts", 63.4, 5.2, "MED", 6, 58],
+      ["lib/util/web.ts", 51.5, 6.1, "MED", 6, 32],
+      [FILE, 36.3, 6.7, "HIGH", 11, 52],
+    ]);
+    expect(m3.overallHealth).toBe(5.7);
+    const ids = m3.findings.map((f) => f.id).sort();
+    expect(ids.filter((id) => id.startsWith("M3-COUPLING-"))).toEqual([
+      "M3-COUPLING-app/actions.ts-lib/billing/webhook-events.ts", "M3-COUPLING-app/actions.ts-lib/reports/monthly.ts", "M3-COUPLING-app/actions.ts-lib/reports/weekly.ts", "M3-COUPLING-app/actions.ts-lib/util/data.ts", "M3-COUPLING-app/actions.ts-lib/util/web.ts",
+    ]);
+    expect(ids.filter((id) => id.startsWith("M3-TRUCKFACTOR-"))).toEqual([]);
+    expect(m3.findings.find((f) => f.id === "M3-KNOWLEDGE-00")?.title).toBe("No truck-factor-1 file — authorship analysed across 4 files");
+    expect(ids.filter((id) => id.startsWith("M3-AIPROV-"))).toEqual([`M3-AIPROV-${FILE}`]);
+    expect(m3.findings.find((f) => f.id === `M3-AIPROV-${FILE}`)?.evidence).toContain("git history attributes 7 of the 11 change(s)");
+    expect(m3.findings.find((f) => f.id === "M3-AIAUTHOR-00")?.title).toBe("M3 AI authorship: 7 of 24 examined commit(s) carry AI attribution");
+    expect(m3.findings).toHaveLength(10);
   });
 });

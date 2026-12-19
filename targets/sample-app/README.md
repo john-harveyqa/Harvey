@@ -54,8 +54,8 @@ churn and knowledge-risk analysis. `tools/sample-app-history.mjs <dir> [--end YY
 a fresh directory with a deterministic history: the same tracked tree and end date give the same commit ids, and the hotspot
 analysis and M3's AI-authorship window read only the last 90 days, so build it close to the audit date. It reads only what git tracks (an untracked
 local file never reaches the output), refuses a modified tracked file or a symbolic link, and starts git with an
-environment built from nothing. Nine of its 22 commits are a fixture for M3's AI-authorship read (six carry AI attribution, one is a CI bot and one a person named
-after a tool, neither counted), and `ANSWER-KEY.md` states the expected counts. A scan of the generated directory reads it like a client repository and removes the
+environment built from nothing. Eleven of its 24 commits are a fixture for M3's AI-authorship read: they grow `lib/mongo.ts` and nothing else (seven carry AI attribution, one is a CI bot and one a person named
+after a tool, neither counted), and `ANSWER-KEY.md` states the expected counts and results. A scan of the generated directory reads it like a client repository and removes the
 sub-folder path-base problem of GitLab #2982.
 
 ```bash

@@ -137,6 +137,11 @@
    "kind": "M7|tax:M7 — Inline literal prop",
    "where": "components/board/TaskTable.tsx:21",
    "reason": "The instance is planted. Harvey reports this kind only when the project's config turns the React Compiler on, and the app runs Next 14.2, which has no compiler support and ignores the flag, so the app does not set it and the check stays silent. Harvey's check reads the flag without checking the framework version (GitLab #2993)."
+  },
+  {
+   "kind": "M3|tax:AI provenance (AI-authored, high-churn)",
+   "where": "lib/mongo.ts:1",
+   "reason": "The generated history gives lib/mongo.ts 11 changes in the 90-day window (more than 8 is high churn), 7 of them AI-attributed, by design (GitLab#3110), so a run of it reports this row for that file. The committed run record predates the fixture, so the key lists the kind here until the sample is captured again (GitLab#3033)."
   }
  ],
  "notPlanted": [
@@ -212,11 +217,10 @@
   },
   {
    "match": [
-    "M3|tax:AI provenance (AI-authored, high-churn)",
     "M3|tax:Codebase health trend (degrading)",
     "M3|tax:Knowledge risk (truck-factor-1)"
    ],
-   "reason": "History-derived rows: the generated history (tools/sample-app-history.mjs) has three authors by design and a flat trend; shaping it to one author or a degrading trend would remove the hotspot and coupling rows it exists for. Its AI-attributed commits (6 of 22, GitLab#3110) change only the README, a file the hotspot analysis does not score, so no source file is AI-authored and high-churn; the AI-authorship row M3-AIAUTHOR-00 is the expected result instead."
+   "reason": "History-derived rows: the generated history (tools/sample-app-history.mjs) has three authors by design and a flat trend; shaping it to one author or a degrading trend would remove the hotspot and coupling rows it exists for."
   },
   {
    "match": [
