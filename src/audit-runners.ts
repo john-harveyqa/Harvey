@@ -39,7 +39,7 @@ import { journeyTierVerdict, linkTestIntentFindings } from "./journey-grade.js";
 import { M3_EXPORT_NOT_PRODUCED_EXIT, parseM3DisclosureLines } from "./hotspot-scan.js";
 import { mutationExecutionFailureReason, mutationRunnerValidityReason, testQualityFromArtifact } from "./mutation-scan.js";
 import { detectOrm, ORM_LABELS, type TargetOrm } from "./scan/framework-detect.js";
-import { parseSourcePopulationReceipt, type SourcePopulationReceipt, unexaminedLanguageGap } from "./scan/polyglot-quality.js";
+import { isBoundedRuleSetRow, parseSourcePopulationReceipt, type SourcePopulationReceipt, unexaminedLanguageGap } from "./scan/polyglot-quality.js";
 import { checkUnreadablePaths } from "./scan/path-identity-coverage.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
 import { notRegularFileFinding, outsideTargetLinkFinding, parseUnreadableSidecar, unresolvedLinkFinding } from "./simplify-scan.js";
@@ -1052,7 +1052,9 @@ const identifiedSourceFilesScanned = (output: string): number | undefined => {
 // class its source-coverage rows declare. At or below both, those rows are method notes and the module stays assessed.
 const populationGap = (receipt: SourcePopulationReceipt): string | undefined => {
   const aboveBounds = unexaminedLanguageGap(receipt).coverageClass === "core-not-run";
-  const gaps = receipt.populations.filter((row) => row.identified.count > 0 && row.status !== "examined" && (row.status !== "not-assessed" || aboveBounds));
+  // GitLab#3135 (operator ruling 2026-12-19): a language examined by a bounded rule set is a method note, so it is no gap unless
+  // a directory left out of the copy shortens its count.
+  const gaps = receipt.populations.filter((row) => row.identified.count > 0 && row.status !== "examined" && !isBoundedRuleSetRow(row) && (row.status !== "not-assessed" || aboveBounds));
   return gaps.length
     ? `Source-language coverage: ${gaps.map((row) => `${row.language} ${row.status} (${row.examined.count}/${row.identified.count} examined; ${row.reason})`).join("; ")}`
     : undefined;

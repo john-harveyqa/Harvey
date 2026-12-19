@@ -19,6 +19,8 @@ export interface SourcePopulationRow {
   examined: { count: number; pathsDigest: string };
   status: SourcePopulationStatus;
   reason?: string;
+  /** Directories left out of the copy unread (withLeftOutDirectories): the count is short of the population by every file beneath them. */
+  unreadDirectories?: number;
   provenance: string;
   falsifier: string;
 }
@@ -71,8 +73,31 @@ export function withLeftOutDirectories(receipt: SourcePopulationReceipt, leftOut
       ...row,
       status: row.status === "examined" ? "partial" : row.status,
       reason: row.reason ? `${row.reason} ${note}` : note,
+      unreadDirectories: leftOut.length,
     })),
   };
+}
+
+// GitLab#3135: what each bounded M5 rule set reads, written from the classifiers below (pythonFindings, goFindings,
+// rustFindings), and what no M5 check reads in that language, since the JavaScript/TypeScript detectors never see these files.
+const M5_BOUNDED_RULE_SETS: Partial<Record<SourceLanguage, { covers: string; leaves: string }>> = {
+  python: {
+    covers: "exception handlers whose only statement is `pass` or `...` (M5-PY-EMPTY-EXCEPT)",
+    leaves: "dead or unused code, unused imports, duplication, complexity or any other construct",
+  },
+  go: {
+    covers: "`panic(...)` calls in packages other than `main` (M5-GO-LIBRARY-PANIC)",
+    leaves: "dead or unused code, unused imports, duplication, complexity or any other construct",
+  },
+  rust: {
+    covers: "`todo!` and `unimplemented!` stubs, and `unsafe` blocks that call `.unwrap()` (M5-RUST-STUB)",
+    leaves: "dead or unused code, unused imports, duplication, complexity or any other construct",
+  },
+};
+
+/** True for the M5 row of a language examined by a bounded rule set that no unread directory shortens: a method note, not a gap. */
+export function isBoundedRuleSetRow(row: SourcePopulationRow): boolean {
+  return row.status === "partial" && !row.unreadDirectories && M5_BOUNDED_RULE_SETS[row.language] !== undefined;
 }
 
 export function sourcePopulationReceipt(module: SourcePopulationModule, files: readonly SourceInput[]): SourcePopulationReceipt {
@@ -113,7 +138,7 @@ export function sourcePopulationReceipt(module: SourcePopulationModule, files: r
           identified,
           examined,
           status: "partial" as const,
-          reason: `All ${identified.count} ${language} file(s) were examined by a bounded high-signal rule set; this is not full semantic coverage.`,
+          reason: `All ${identified.count} ${language} file(s) were examined by a bounded high-signal rule set; this is not full semantic coverage. That rule set covers ${M5_BOUNDED_RULE_SETS[language]?.covers ?? "a bounded set of constructs"}; no M5 check reads ${language} files for ${M5_BOUNDED_RULE_SETS[language]?.leaves ?? "anything else"}.`,
           provenance: "src/scan/polyglot-quality.ts#detectM5PolyglotQualityFindings",
           falsifier: `Expand the calibrated ${language} rule set and update this receipt only when the consumer examines the added constructs.`,
         };
@@ -273,15 +298,16 @@ function sourcePopulationDisclosureFindings(receipt: SourcePopulationReceipt): F
         precisionTier: "review" as const,
       };
       const digests = `Identified=${row.identified.count} (${row.identified.pathsDigest}); examined=${row.examined.count} (${row.examined.pathsDigest}). Provenance: ${row.provenance}. Falsifier: ${row.falsifier}`;
-      // A language the module examines with a bounded rule set (an M5 `partial` row) is not an unsupported language: every
-      // identified file was examined, so no bound applies. Whether that limit is a method note or a gap is an open decision
-      // (GitLab#3135), and until it is made the row declares no class and keeps its behaviour.
+      // GitLab#3135 (operator ruling 2026-12-19): a language the module examines with a bounded rule set is a method note. Every
+      // identified file was examined, by a smaller rule set the reason names, so the module stays assessed on this account.
       if (row.status === "partial") {
         return mechanicalFinding({
           ...common,
+          title: `${receipt.module} ${row.language} source examined by a limited rule set`,
           evidence: `${row.reason} ${digests}`,
-          impact: "The audit does not present an unexamined or bounded source population as clean coverage.",
+          impact: `The audit does not present a bounded rule set as full semantic coverage. This is a limit of the method, not a step that did not run, so ${receipt.module} stays assessed on this account.`,
           confidence: "N/A",
+          coverageClass: "method-limit",
         });
       }
       const method = gap.coverageClass === "method-limit";
