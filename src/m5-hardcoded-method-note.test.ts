@@ -122,7 +122,7 @@ describe("the M5 runner agrees with the row (GitLab#3151)", () => {
       expect(row.reason).toContain("(gen/wide/) was left out of the copy unread");
       const note = findings.find((f) => f.id === M5_HARDCODED_SOURCE_COVERAGE_ID);
       expect(note?.coverageClass).toBe("method-limit");
-      expect(note?.evidence).toContain("1 directory wider than the per-directory enumeration bound (gen/wide/) was left out of the copy unread, so these counts leave out every file beneath it.");
+      expect(note?.evidence).toContain("1 directory wider than the per-directory enumeration bound was left out of the copy unread (M1-WIDE-STATIC-00 names it), so these counts leave out every file beneath it.");
     }
   });
 });

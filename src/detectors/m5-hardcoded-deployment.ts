@@ -3,7 +3,6 @@ import { digestObservedPaths } from "../corpus-scanner-scope.js";
 import type { Finding } from "../findings.js";
 import { mechanicalFinding } from "../scan/common.js";
 import { redactedSourceText } from "../scan/evidence-label.js";
-import { encodedTargetPath } from "../scan/target-path-identity.js";
 import { leadingDirective, loc, parse, type SourceInput } from "./common.js";
 import { SOURCE_LANGUAGES, sourceLanguage, type SourceLanguage } from "./load-sources.js";
 
@@ -384,9 +383,8 @@ function methodNote(
   productSourceInventory: readonly SourceInput[],
   selected: readonly SourceInput[],
   unread: readonly SourceInput[],
-  leftOutDirectories: readonly { readonly path: string }[],
+  count: number,
 ): M5HardcodedMethodNote {
-  const count = leftOutDirectories.length;
   return {
     readCount: selected.length,
     unreadCount: unread.length,
@@ -395,7 +393,7 @@ function methodNote(
     inventoryCount: productSourceInventory.length,
     leftOut: count === 0
       ? ""
-      : ` ${count} director${count === 1 ? "y" : "ies"} wider than the per-directory enumeration bound (${leftOutDirectories.map((directory) => encodedTargetPath(directory.path)).sort().join(", ")}) ${count === 1 ? "was" : "were"} left out of the copy unread, so these counts leave out every file beneath ${count === 1 ? "it" : "them"}.`,
+      : ` ${count} director${count === 1 ? "y" : "ies"} wider than the per-directory enumeration bound ${count === 1 ? "was" : "were"} left out of the copy unread (M1-WIDE-STATIC-00 names ${count === 1 ? "it" : "them"}), so these counts leave out every file beneath ${count === 1 ? "it" : "them"}.`,
   };
 }
 
@@ -425,8 +423,8 @@ function sourceCoverageFinding(note: M5HardcodedMethodNote): Finding {
 interface HardcodedDeploymentOptions {
   enabled?: boolean;
   productSourceInventory?: readonly SourceInput[];
-  /** Directories left out of the copy unread (detect-static's wide directories): the counts of the row are short by every file beneath them. */
-  leftOutDirectories?: readonly { readonly path: string }[];
+  /** Directories left out of the copy unread (detect-static's wide directories): the counts of the row are short by every file beneath them. Only their number is read. */
+  leftOutDirectories?: readonly object[];
 }
 
 /** The typed producer receipt for a run whose selector admitted nothing while the product source holds files of other languages. */
@@ -481,7 +479,7 @@ export function detectM5HardcodedDeploymentFindings(
   const selected = files.filter(isM5HardcodedDeploymentSource);
   const unread = options.productSourceInventory ? unreadOtherLanguageSources(options.productSourceInventory) : [];
   const findings: Finding[] = options.productSourceInventory && unread.length > 0
-    ? [sourceCoverageFinding(methodNote(options.productSourceInventory, selected, unread, options.leftOutDirectories ?? []))]
+    ? [sourceCoverageFinding(methodNote(options.productSourceInventory, selected, unread, options.leftOutDirectories?.length ?? 0))]
     : [];
   for (const file of selected) {
     const sf = parse(file.path, file.text);

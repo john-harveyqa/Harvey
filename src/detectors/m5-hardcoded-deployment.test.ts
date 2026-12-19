@@ -248,7 +248,7 @@ describe("M5 hardcoded deployment classifier (#1929)", () => {
     expect(m5HardcodedSourceNotAssessed(inventory, [ts])).toBeUndefined();
     expect(detectM5HardcodedDeploymentFindings([ts], { productSourceInventory: [...inventory].reverse() })).toEqual([row]);
     const [left] = detectM5HardcodedDeploymentFindings([ts], { productSourceInventory: inventory, leftOutDirectories: [{ path: "gen/wide/" }] });
-    expect(left?.evidence).toContain("(Python 1, C# 1, C 2). 1 directory wider than the per-directory enumeration bound (gen/wide/) was left out of the copy unread, so these counts leave out every file beneath it. Path-set digest");
+    expect(left?.evidence).toContain("(Python 1, C# 1, C 2). 1 directory wider than the per-directory enumeration bound was left out of the copy unread (M1-WIDE-STATIC-00 names it), so these counts leave out every file beneath it. Path-set digest");
   });
 
   it("keeps targets with nothing of another language silent, whatever JavaScript/TypeScript the selector drops", () => {
