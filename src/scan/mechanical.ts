@@ -11,6 +11,7 @@ import { CONFIG_FILE, SOURCE_FILE } from "../detectors/load-sources.js";
 import type { Finding } from "../findings.js";
 import { statSafe } from "../fs-walk.js";
 import type { SecretVerificationTier } from "./secrets.js";
+import { auditedFolderSpellings, WITHHELD_LOCATION } from "./common.js";
 import { assertOsvExecution, type OsvAssessment, type OsvExecutionReceipt, type OsvScanResult } from "./dependencies.js";
 import { resolveScanScope } from "./scan-scope.js";
 import type { TenancyOverride } from "./supabase-static.js";
@@ -132,6 +133,8 @@ interface MechanicalScanResult {
    * the original target afterwards and must leave the same paths out (GitLab #2218).
    */
   unreadablePaths: readonly string[];
+  /** Secret findings whose scanner path fell outside every spelling of the audited folder and so read `(location outside the audited folder)` (GitLab#3145). */
+  withheldLocations: number;
   /** Entries this scan named in M1-ALIAS-00 and files it named in M1-PATH-00, for the free scorecard's per-row notes (GitLab #2254). */
   unassessedAliases: readonly ContextAlias[];
   unadmittedPaths: readonly string[];
@@ -211,9 +214,10 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
     const phases: MechanicalPhaseRecord[] = [];
     const allUnits = context.metrics().filesPresent;
     const sourceUnits = context.sourceFiles.length;
+    const spellings = auditedFolderSpellings(dir, scanDir);
     const stablePaths = (rows: Finding[]): Finding[] => rows.map((row) => Object.fromEntries(
       Object.entries(row).map(([key, value]) => [key, typeof value === "string"
-        ? value.replaceAll(`${scanDir}/`, "").replaceAll(scanDir, "(repo-wide)").replaceAll(`${dir}/`, "").replaceAll(dir, "(repo-wide)")
+        ? spellings.reduce((text, spelling) => text.replaceAll(`${spelling}/`, "").replaceAll(spelling, "(repo-wide)"), value)
         : value]),
     ) as unknown as Finding);
     const runPhase = async (phase: Parameters<typeof executeMechanicalPhase>[0], inputUnits: number, execute: () => MechanicalPhaseValue | Promise<MechanicalPhaseValue>): Promise<MechanicalPhaseValue> => {
@@ -417,15 +421,17 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
     const semgrepDiagnostics = semgrepPhase.evidence?.semgrepDiagnostics;
     if (!semgrepDiagnostics) throw new Error("Semgrep phase did not retain complete diagnostic evidence");
     const semgrepOutcome = semgrepPhase.evidence?.semgrepExecution;
+    const delivered = attachSourceExcerpts(normalized.findings, (path) => context.readAdmittedText(path), scanDir);
     return {
       // GitLab #1866: every finding located at a line carries a redacted excerpt read from the scan copy, and
       // one credential mask built from every producer's credential findings covers every excerpt and trace.
-      findings: attachSourceExcerpts(normalized.findings, (path) => context.readAdmittedText(path), scanDir),
+      findings: delivered,
       phases,
       detectors: detectorRecords,
       context: context.metrics(),
       sourcePopulation,
       unreadablePaths: context.unreadablePaths,
+      withheldLocations: delivered.filter((row) => row.location.includes(WITHHELD_LOCATION)).length,
       unassessedAliases: context.unassessedAliases,
       unadmittedPaths: context.unadmittedPaths,
       semgrepDiagnostics,

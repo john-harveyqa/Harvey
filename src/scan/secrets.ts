@@ -30,14 +30,14 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, posix, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import ts from "typescript";
 import { parse as parseYaml } from "yaml";
 import { lazyFetchRefusal } from "../client-git.js";
 import { isTestSourcePath } from "../detectors/load-sources.js";
 import { readEntriesSafe, statSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
-import { mechanicalFinding } from "./common.js";
+import { auditedFolderPlace, auditedFolderSpellings, mechanicalFinding } from "./common.js";
 import { gitRepoRootStatus } from "./git-probe.js";
 import { gitRefusalSummary } from "./git-refusal.js";
 import { relativizeScanScope } from "./scan-scope.js";
@@ -291,11 +291,11 @@ export interface GitleaksResult {
   Secret?: string;
 }
 
-function location(r: TruffleHogResult): string {
+function location(r: TruffleHogResult, place: BundleFilePlace = (file) => file): string {
   const fs = r.SourceMetadata?.Data?.Filesystem;
   const git = r.SourceMetadata?.Data?.Git;
   if (git?.file) return `${git.file}:${git.line ?? "?"} (commit ${git.commit?.slice(0, 12) ?? "?"})`;
-  if (fs?.file) return `${fs.file}:${fs.line ?? "?"}`;
+  if (fs?.file) return `${place(fs.file)}:${fs.line ?? "?"}`;
   return "unknown location";
 }
 
@@ -315,7 +315,7 @@ function truffleHogProvenance(r: TruffleHogResult): string {
 // scope labels the pass this batch of results came from (source / git-history / built bundle)
 // so the Finding location makes clear where the secret actually lives.
 // `routeTrees` is the scan's framework evidence (src/scan/route-tree-evidence.ts, GitLab #1993).
-export function parseTruffleHogFindings(results: TruffleHogResult[], scope: string, routeTrees?: RouteTreeFramework): Finding[] {
+export function parseTruffleHogFindings(results: TruffleHogResult[], scope: string, routeTrees?: RouteTreeFramework, place?: BundleFilePlace): Finding[] {
   return results
     .filter((r) => r.Verified)
     .map((r, i) => {
@@ -330,7 +330,7 @@ export function parseTruffleHogFindings(results: TruffleHogResult[], scope: stri
         severity: "Critical",
         category: "Secret exposure",
         taxonomy: "Committed credential",
-        location: `[${scope}] ${location(r)}`,
+        location: `[${scope}] ${location(r, place)}`,
         // #1099: real trufflehog v3 emits `"Redacted": ""` for most detectors (only populated
         // where a detector implements redaction) — `?? "(redacted)"` never falls back on an empty
         // string, so a Critical finding's evidence rendered with a dangling "...provider: .".
@@ -379,7 +379,7 @@ function untestedSortKey(r: TruffleHogResult): string {
 }
 
 /** `mergedLines` are the lines a gitleaks connection-URI row already reports (reportedUriCredentialLines). */
-export function parseUntestedTruffleHogFindings(results: TruffleHogResult[], scope: string, mergedLines: ReadonlySet<string> = new Set(), routeTrees?: RouteTreeFramework): Finding[] {
+export function parseUntestedTruffleHogFindings(results: TruffleHogResult[], scope: string, mergedLines: ReadonlySet<string> = new Set(), routeTrees?: RouteTreeFramework, place?: BundleFilePlace): Finding[] {
   const reviewed = connectToHostDetectors();
   return results
     .filter((r) => {
@@ -410,7 +410,7 @@ export function parseUntestedTruffleHogFindings(results: TruffleHogResult[], sco
         severity: low ? "Low" : "High",
         category: "Secret exposure",
         taxonomy: docContext ? DOC_CONTEXT_CREDENTIAL_TAXONOMY : low ? NON_SHIPPING_CREDENTIAL_TAXONOMY : "Committed credential",
-        location: `[${scope}] ${location(r)}`,
+        location: `[${scope}] ${location(r, place)}`,
         evidence: `TruffleHog's ${detector} detector found a credential here (value withheld). Found, not tested: ${UNTESTED_REASON}, so whether it still works is unknown; it is neither confirmed live nor confirmed dead.${truffleHogProvenance(r)}${context}`,
         impact: "A committed credential for a service your code connects to. Anyone with repository access can read it. This scan did not check whether it still works, so treat it as live until you have rotated it.",
         fix: "Rotate the credential, remove it from source (and from git history if it was committed), and load it from the environment at runtime. A paid audit tests credentials of this kind by connecting to the host your code names.",
@@ -632,6 +632,8 @@ function isPublicAnonJwt(raw: string): boolean {
 
 interface GitleaksSuppression {
   file: string;
+  /** How the row names the file when the scanner's own path must not reach the document (a supplied build folder). */
+  shown?: string;
   line?: number;
   rule: string;
   reason: "public-key" | "sample-path" | "loopback-host" | "short-secret";
@@ -690,7 +692,7 @@ export function gitleaksAllowlistDisclosure(suppressed: GitleaksSuppression[]): 
   // dry-run artifact can never match another machine's run, and a client-facing report discloses
   // the auditor's temp-dir layout (on macOS, the operator's user folder hash).
   const where = (rows: GitleaksSuppression[]): string =>
-    [...new Set(rows.map((s) => `${relativizeScanScope(s.file)}${s.line ? `:${s.line}` : ""} (${s.rule})`))].sort().join(", ");
+    [...new Set(rows.map((s) => `${s.shown ?? relativizeScanScope(s.file)}${s.line ? `:${s.line}` : ""} (${s.rule})`))].sort().join(", ");
   const parts = [
     sample.length > 0
       ? `${sample.length} credential-shaped match(es) in sample/template files were NOT graded — confirm they are placeholders, not real values committed to a template: ${where(sample)}.`
@@ -747,7 +749,7 @@ export function reportedUriCredentialLines(results: GitleaksResult[]): Set<strin
 
 // `untested` (GitLab #2909): the lines a free-scan connect-to-host detector also matched, from untestedHitLines;
 // a connection-URI row on one of them says the credential was found and not tested.
-export function parseGitleaksFindings(results: GitleaksResult[], scope: string, root?: string, routeTrees?: RouteTreeFramework, untested?: ReadonlySet<string>): Finding[] {
+export function parseGitleaksFindings(results: GitleaksResult[], scope: string, root?: string, routeTrees?: RouteTreeFramework, untested?: ReadonlySet<string>, place: BundleFilePlace = (file) => file): Finding[] {
   const testIdpFiles = new Set(results.filter((r) => r.RuleID === "harvey-test-idp-marker").map((r) => r.File));
   const lines = new Map<string, string[] | undefined>();
   const installTimePatch = root !== undefined ? installTimePatchResolver(root) : (): boolean => false;
@@ -785,7 +787,7 @@ export function parseGitleaksFindings(results: GitleaksResult[], scope: string, 
         taxonomy: docContext ? DOC_CONTEXT_CREDENTIAL_TAXONOMY : contextual ? NON_SHIPPING_CREDENTIAL_TAXONOMY : high ? "Committed credential" : "Possible committed credential",
         // GitLab #1866 fix round 3 (306-R2-2): a multi-line match (a private-key block) prints its whole span,
         // so the excerpt credential mask in source-excerpt.ts withholds every line gitleaks flagged.
-        location: `[${scope}] ${r.File}${r.StartLine ? `:${r.StartLine}${r.EndLine && r.EndLine > r.StartLine ? `-${r.EndLine}` : ""}` : ""}${r.Commit ? ` (commit ${r.Commit.slice(0, 12)})` : ""}`,
+        location: `[${scope}] ${place(r.File)}${r.StartLine ? `:${r.StartLine}${r.EndLine && r.EndLine > r.StartLine ? `-${r.EndLine}` : ""}` : ""}${r.Commit ? ` (commit ${r.Commit.slice(0, 12)})` : ""}`,
         evidence: generatedPrivateKeyFixture
           ? `${evidence} Down-ranked from Critical with source-bound provenance: ${generatedPrivateKeyFixture}. This is still reported for review; test paths alone never suppress a credential.`
           : testIdpPrivateKey
@@ -793,7 +795,7 @@ export function parseGitleaksFindings(results: GitleaksResult[], scope: string, 
           : docContext
             ? `${evidence} Reclassified from Critical (GitLab #546): the file sits in documentation/example-deployment content (docs, contrib, an example/sample file, or a *.dev.yml compose), where a credential-format match is overwhelmingly a shipped placeholder/default, not an application secret.`
             : nonShipping
-            ? `${evidence} Reclassified from ${was} (GitLab #1715): ${relPath} is test, fixture, seed or dev-tooling code that does not ship in the deployed application, where a credential-format match is overwhelmingly a fixture value. It is reported in full so you can confirm that.${frameworkNote !== undefined ? ` ${frameworkNote}` : ""}${r.RuleID !== "private-key" ? "" : unresolvedKeyTemplate ? " The matched source contains template interpolation, but its exact generated-key provenance was not proved; confirm whether any committed credential contributes to the value." : " This is a committed private key: confirm it is a throwaway test key and rotate it if it was ever used."}`
+            ? `${evidence} Reclassified from ${was} (GitLab #1715): ${relPath === ".." || relPath.startsWith(".." + sep) || isAbsolute(relPath) ? "a file outside the audited folder" : relPath} is test, fixture, seed or dev-tooling code that does not ship in the deployed application, where a credential-format match is overwhelmingly a fixture value. It is reported in full so you can confirm that.${frameworkNote !== undefined ? ` ${frameworkNote}` : ""}${r.RuleID !== "private-key" ? "" : unresolvedKeyTemplate ? " The matched source contains template interpolation, but its exact generated-key provenance was not proved; confirm whether any committed credential contributes to the value." : " This is a committed private key: confirm it is a throwaway test key and rotate it if it was ever used."}`
             : marker !== undefined
             ? `${evidence} Reclassified from ${was} (GitLab #1715): the matched line marks the value as a placeholder to replace ("${marker}"), so it is a shipped default, not an application secret.`
             : unresolvedKeyTemplate
@@ -858,8 +860,8 @@ function classifyTruffleHogRun(r: {
   const lines = (r.stdout ?? "").split("\n").filter((line) => line.trim().length > 0);
   try {
     return { results: lines.map((line) => JSON.parse(line) as TruffleHogResult) };
-  } catch (err) {
-    return { results: [], failure: `trufflehog exited 0 but its JSON stream did not parse: ${(err as Error).message}` };
+  } catch {
+    return { results: [], failure: "trufflehog exited 0 but its JSON stream did not parse" };
   }
 }
 
@@ -1076,6 +1078,23 @@ export function gitHistorySecretsUnavailableFinding(reason: string, fix = "Deliv
 // as "no bundle secrets" is the #345 clean-bill-of-health trap.
 const BUNDLE_CANDIDATES = [join(".next", "static"), "dist"];
 
+// GitLab#3145: a build folder the operator supplies from outside the audited tree has no place in the audited source, and its
+// absolute path names the operator's machine (usually the account). Its findings are located by the path below that folder,
+// behind this fixed label, in every document. A folder inside the audited tree keeps its ordinary repository-relative path.
+const SUPPLIED_BUILD_LABEL = "(supplied build)";
+
+/** How a scanner's absolute file path is written into a finding location. */
+type BundleFilePlace = (file: string) => string;
+
+function suppliedBuildPlace(root: string): BundleFilePlace {
+  return (file) => {
+    const below = relative(root, file);
+    const outside = below === ".." || below.startsWith(`..${sep}`) || isAbsolute(below);
+    // A path the scanner reports from somewhere else is named by its file name alone: its folders are the operator's.
+    return `${SUPPLIED_BUILD_LABEL}/${outside ? basename(file) : below.split(sep).join("/")}`;
+  };
+}
+
 // GitLab#3119 (operator ruling 2026-12-18): "no build output was supplied or found" is a different fact from "a build was
 // supplied or found and the scan failed". The first reads not assessed in this run (the tier was not requested, M1 stays
 // assessed); the second is a step that did not run (M1 reads partial). Only a measured absence (ENOENT) is the first: a
@@ -1116,21 +1135,57 @@ function probeBuild(path: string, label = "the supplied path", below?: string): 
 
 // The build the audited folder holds, as main looks for it: the first location that exists. A supplied path is the
 // operator's own choice, so it may lie anywhere; it is held to the same final-folder link rule and is never weaker than main.
-export function resolveBundleScan(dir: string, explicit?: string): { bundleDir?: string; disclosure?: Finding } {
+//
+// A supplied path is read twice and the two readings must name one folder (GitLab#3145, 173-R1-1, 173-S1-2). The operating
+// system's reading is the real path of the string as typed, which follows a link before it applies a `..` after it; main
+// handed that string to the scanners, so it is the folder the operator named. The by-spelling reading is `resolve`, which
+// takes out trailing separators and every `.` and `..` as text; the link and not-a-folder rules judge that folder's own final
+// component. If the by-spelling folder is absent, is not the folder the system names, or its final component is a link, the
+// path is refused as a link that is not followed, and nothing is scanned: a `..` after a link is never read as text, so a
+// folder the operator did not name is never scanned. A link above the folder with no `..` after it is read by both
+// readings as one folder and is scanned, as on main. The scanners receive the real path of that folder.
+// `bundleLabel` is set only for a folder outside the audited tree; a folder inside it is handed over as a path below the
+// audited folder, which the phase makes repository-relative like a found build.
+export function resolveBundleScan(dir: string, explicit?: string): { bundleDir?: string; bundleLabel?: string; disclosure?: Finding } {
   const unreadable = (why: string) => bundleScanUnavailableFinding(why, "supplied-unreadable");
+  const root = resolve(dir);
   if (explicit) {
-    // A trailing separator would make the system follow a final link; the path is judged as the link itself.
-    const probe = probeBuild(explicit.length > 1 ? explicit.replace(/[\\/]+$/, "") : explicit);
-    if (probe.kind === "dir") return { bundleDir: explicit };
-    return { disclosure: unreadable(probe.kind === "absent" ? "the --bundle path you supplied does not exist" : `the --bundle path was supplied but ${probe.why}`) };
+    const behindLink = unreadable("the --bundle path was supplied but the supplied path is or lies behind a symbolic link, which is not followed, so it was not scanned");
+    const named = resolve(explicit);
+    const probe = probeBuild(named);
+    let real: string | undefined;
+    let realError: unknown;
+    try {
+      real = realpathSync.native(explicit);
+    } catch (error) {
+      realError = error;
+    }
+    const refuse = (): { disclosure: Finding } => ({ disclosure: probe.kind === "absent" ? unreadable("the --bundle path you supplied does not exist") : probe.kind === "problem" ? unreadable(`the --bundle path was supplied but ${probe.why}`) : behindLink });
+    if (real === undefined) {
+      // The system names no folder here (the path is missing or unreadable), so a by-spelling folder that exists differs from it.
+      if ((realError as NodeJS.ErrnoException)?.code !== "ENOENT") return { disclosure: unreadable(`the --bundle path was supplied but the supplied path cannot be examined (${errorCode(realError)})`) };
+      return refuse();
+    }
+    if (probe.kind !== "dir") return probe.kind === "absent" ? { disclosure: behindLink } : refuse();
+    let spelled: string;
+    let below: string;
+    try {
+      spelled = realpathSync.native(named);
+      below = relative(realpathSync.native(root), real);
+    } catch (error) {
+      return { disclosure: unreadable(`the --bundle path was supplied but the supplied path cannot be examined (${errorCode(error)})`) };
+    }
+    if (spelled !== real) return { disclosure: behindLink };
+    const inside = below !== ".." && !below.startsWith(`..${sep}`) && !isAbsolute(below);
+    return inside ? { bundleDir: join(root, below) } : { bundleDir: real, bundleLabel: SUPPLIED_BUILD_LABEL };
   }
   // As on main, the first location that yields a build is the one scanned. A problem at an EARLIER location is reported beside
   // it, in its own wording (the build WAS scanned, the passed-over location was not); one at a LATER location is not reached,
   // so a build that is scanned never draws a "did not run" row.
   const problems: string[] = [];
   for (const rel of BUNDLE_CANDIDATES) {
-    const candidate = join(dir, rel);
-    const probe = probeBuild(candidate, rel.split(sep).join("/"), dir);
+    const candidate = join(root, rel);
+    const probe = probeBuild(candidate, rel.split(sep).join("/"), root);
     if (probe.kind === "dir") return { bundleDir: candidate, ...(problems.length > 0 ? { disclosure: bundleScanUnavailableFinding(`the default location ${problems.join("; ")}`, "partly-scanned", rel.split(sep).join("/")) } : {}) };
     if (probe.kind === "problem") problems.push(probe.why);
   }
@@ -1232,8 +1287,11 @@ function runGitleaks(dir: string): { results: GitleaksResult[]; failure?: string
     const data = JSON.parse(readFileSync(reportPath, "utf8")) as GitleaksResult[] | null;
     return { results: data ?? [] };
   } catch (err) {
-    const e = err as { code?: string; message?: string };
-    return { results: [], failure: e.code === "ENOENT" ? "gitleaks not found on PATH" : (e.message ?? "gitleaks failed with no output") };
+    // execFileSync's message is the command line, which names the folder scanned (a supplied build folder among them) and
+    // Harvey's own scratch and configuration paths, so the row is built from the exit facts and never from the message.
+    const e = err as { code?: string; status?: number | null; signal?: string | null };
+    const why = e.signal ? `killed by signal ${e.signal}` : typeof e.status === "number" ? `exited with code ${e.status}` : (e.code ?? "no readable report");
+    return { results: [], failure: e.code === "ENOENT" ? "gitleaks not found on PATH" : `gitleaks run did not complete (${why})` };
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -1250,7 +1308,7 @@ export function scanSecrets(
   sourceDir: string,
   historyDir: string,
   bundleDir?: string,
-  options: { providerVerification?: "live" | "deterministic-candidates"; candidateIdentity?: string; scopeGitRefusal?: string; routeTrees?: RouteTreeFramework; verificationTier?: SecretVerificationTier } = {},
+  options: { providerVerification?: "live" | "deterministic-candidates"; candidateIdentity?: string; scopeGitRefusal?: string; routeTrees?: RouteTreeFramework; verificationTier?: SecretVerificationTier; bundleLabel?: string; placeInAuditedFolder?: boolean } = {},
 ): Finding[] {
   const findings: Finding[] = [];
   const liveProviderVerification = (options.providerVerification ?? "live") === "live";
@@ -1264,16 +1322,17 @@ export function scanSecrets(
   // #1078: allowlist drops are pooled across passes so the report carries ONE counted row rather
   // than one per pass — and, critically, so the count exists at all.
   const suppressed: GitleaksSuppression[] = [];
-  const collectSuppressions = (results: GitleaksResult[]): void => {
+  const collectSuppressions = (results: GitleaksResult[], place?: BundleFilePlace): void => {
     for (const r of results) {
       const s = gitleaksSuppression(r);
-      if (s) suppressed.push(s);
+      if (s) suppressed.push(place ? { ...s, shown: place(s.file) } : s);
     }
   };
   // A found-not-tested hit of a shape main does not grade is counted with the gitleaks drops; one gitleaks already
   // counted on the same line for the same reason is the same string, so it is not counted twice.
-  const holdBackUntested = (results: TruffleHogResult[]): TruffleHogResult[] => results.filter((r) => {
-    const s = untestedSuppression(r);
+  const holdBackUntested = (results: TruffleHogResult[], place?: BundleFilePlace): TruffleHogResult[] => results.filter((r) => {
+    const found = untestedSuppression(r);
+    const s = found && place ? { ...found, shown: place(found.file) } : found;
     if (s === undefined) return true;
     if (!suppressed.some((other) => other.reason === s.reason && hitKey(other.file, other.line) === hitKey(s.file, s.line))) suppressed.push(s);
     return false;
@@ -1281,10 +1340,11 @@ export function scanSecrets(
 
   // Found-not-tested source hits wait for the source gitleaks pass, which reports a connection-URI line once.
   let untestedSource: TruffleHogResult[] = [];
+  const sourcePlace = options.placeInAuditedFolder ? auditedFolderPlace(auditedFolderSpellings(historyDir, sourceDir)) : undefined;
   if (liveProviderVerification) {
     const fsScan = runTruffleHogPasses(sourceDir, "filesystem", tier);
     if (fsScan.failure) truffleHogFailure = fsScan.failure;
-    findings.push(...parseTruffleHogFindings(fsScan.verified, "source", options.routeTrees));
+    findings.push(...parseTruffleHogFindings(fsScan.verified, "source", options.routeTrees, sourcePlace));
     untestedSource = fsScan.untested;
   }
 
@@ -1315,17 +1375,20 @@ export function scanSecrets(
   const glScan = runGitleaks(sourceDir);
   if (glScan.failure) gitleaksFailure = glScan.failure;
   else {
-    collectSuppressions(glScan.results);
-    findings.push(...parseGitleaksFindings(glScan.results, "source", sourceDir, options.routeTrees, untestedHitLines(untestedSource)));
+    collectSuppressions(glScan.results, sourcePlace);
+    findings.push(...parseGitleaksFindings(glScan.results, "source", sourceDir, options.routeTrees, untestedHitLines(untestedSource), sourcePlace));
   }
-  findings.push(...parseUntestedTruffleHogFindings(holdBackUntested(untestedSource), "source", glScan.failure ? undefined : reportedUriCredentialLines(glScan.results), options.routeTrees));
+  findings.push(...parseUntestedTruffleHogFindings(holdBackUntested(untestedSource, sourcePlace), "source", glScan.failure ? undefined : reportedUriCredentialLines(glScan.results), options.routeTrees, sourcePlace));
 
   if (bundleDir) {
+    // A supplied folder outside the audited tree is named by its label, and a build inside it by its relative path, in every finding and suppression row; the failure rows
+    // below carry exit facts only, never the folder (runGitleaks, classifyTruffleHogRun).
+    const place = options.bundleLabel === undefined ? sourcePlace : suppliedBuildPlace(bundleDir);
     let untestedBundle: TruffleHogResult[] = [];
     if (liveProviderVerification && !truffleHogFailure) {
       const bundleTh = runTruffleHogPasses(bundleDir, "filesystem", tier);
       if (bundleTh.failure) truffleHogFailure = bundleTh.failure;
-      findings.push(...parseTruffleHogFindings(bundleTh.verified, "bundle"));
+      findings.push(...parseTruffleHogFindings(bundleTh.verified, "bundle", undefined, place));
       untestedBundle = bundleTh.untested;
     }
     let bundleUriLines: Set<string> | undefined;
@@ -1333,12 +1396,12 @@ export function scanSecrets(
       const bundleGl = runGitleaks(bundleDir);
       if (bundleGl.failure) gitleaksFailure = bundleGl.failure;
       else {
-        collectSuppressions(bundleGl.results);
-        findings.push(...parseGitleaksFindings(bundleGl.results, "bundle", undefined, undefined, untestedHitLines(untestedBundle)));
+        collectSuppressions(bundleGl.results, place);
+        findings.push(...parseGitleaksFindings(bundleGl.results, "bundle", undefined, undefined, untestedHitLines(untestedBundle), place));
         bundleUriLines = reportedUriCredentialLines(bundleGl.results);
       }
     }
-    findings.push(...parseUntestedTruffleHogFindings(holdBackUntested(untestedBundle), "bundle", bundleUriLines));
+    findings.push(...parseUntestedTruffleHogFindings(holdBackUntested(untestedBundle, place), "bundle", bundleUriLines, undefined, place));
   }
 
   const allowlistRow = gitleaksAllowlistDisclosure(suppressed);

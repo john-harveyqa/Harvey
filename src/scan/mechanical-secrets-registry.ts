@@ -49,6 +49,8 @@ function runSecretsEngine(input: SecretsInput): Finding[] {
     ...(input.secretCandidateIdentity ? { providerVerification: "deterministic-candidates" as const, candidateIdentity: input.secretCandidateIdentity } : {}),
     ...(input.scopeGitRefusal !== undefined ? { scopeGitRefusal: input.scopeGitRefusal } : {}),
     ...(input.secretVerificationTier !== undefined ? { verificationTier: input.secretVerificationTier } : {}),
+    ...(bundle.bundleLabel !== undefined ? { bundleLabel: bundle.bundleLabel } : {}),
+    placeInAuditedFolder: true,
     // GitLab #1993: framework configuration for route trees, read through the context's admitted files once per scan.
     routeTrees: routeTreeFramework(input.context),
   }));
