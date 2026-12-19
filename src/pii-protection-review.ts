@@ -1,4 +1,4 @@
-import { ENGAGEMENT_REQUIREMENTS_VERSION, engagementRequirement } from "./engagement-requirements.js";
+import { ENGAGEMENT_REQUIREMENTS, ENGAGEMENT_REQUIREMENTS_VERSION } from "./engagement-requirements.js";
 import type { CoverageClass, Finding, Severity } from "./findings.js";
 import type { ProtectionCheck } from "./pii-protection-review-evidence.js";
 import { reviewFinding } from "./review-tier.js";
@@ -83,7 +83,7 @@ const checkLine = (checks: readonly ProtectionCheck[]): string => checks.map((c)
 export function piiProtectionScope(
   scope: { assessed: false; reason: string } | { assessed: true; detail: string; columnsChecked: number; unprotected: number; coverage: { coverageClass: CoverageClass; leftOutSchemas: number }; checks?: readonly ProtectionCheck[] },
 ): Finding {
-  const requirements = ["database.schema-scope", "database.catalog", "database.api-configuration", "database.authorization", "database.encryption-boundaries"].map(engagementRequirement);
+  const requirements = ENGAGEMENT_REQUIREMENTS.filter((r) => r.modules.includes("M10"));
   const prerequisites = `Prerequisite contract ${ENGAGEMENT_REQUIREMENTS_VERSION}. ` + requirements.map((r) => `${r.id}: ${r.limitation} Metadata needed: ${r.metadata.join("; ")}. Access needed: ${r.access.join("; ")}. Falsifier: ${r.falsifier} Next step: ${r.nextStep}`).join(" ");
   const checks = scope.assessed ? scope.checks ?? [] : [];
   const checkClass = scope.assessed ? protectionCoverageClass(scope.coverage.coverageClass, checks) : "core-not-run";

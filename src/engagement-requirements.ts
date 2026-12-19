@@ -10,6 +10,8 @@ interface EngagementRequirement {
   limitation: string;
   falsifier: string;
   nextStep: string;
+  /** The M10 protection checks (ids in src/pii-protection-review-evidence.ts) whose source and needs this record states. */
+  checks?: readonly string[];
 }
 
 export const ENGAGEMENT_REQUIREMENTS: readonly EngagementRequirement[] = [
@@ -52,15 +54,29 @@ export const ENGAGEMENT_REQUIREMENTS: readonly EngagementRequirement[] = [
   { id: "database.authorization", modules: ["M10"], capability: "Effective column authorization",
     metadata: ["schema USAGE", "table and column SELECT privileges", "role inheritance and attributes", "applicable RLS policies and FORCE/owner context"],
     access: ["read-only pg_roles, pg_auth_members, pg_policy and ACL metadata"],
-    limitation: "Conditional predicates, views, definer calls and unenumerated roles require separate caller-specific review.",
+    limitation: "Direct column grants and row policies are read from catalog metadata. Views, callable functions and the caller checks inside row policies are read by the protection checks (database.protection-catalog). Roles the run does not enumerate, application and server connections, and whether a predicate isolates every row still need caller-specific review.",
     falsifier: "The exact column/principal path has complete effective grants and supported policy semantics, or a bounded authorized caller test resolves it.",
     nextStep: "Review the identified predicate or call boundary using synthetic allowed/denied callers; keep production values out of intake." },
+  { id: "database.protection-catalog", modules: ["M10"], capability: "Protection checks read from the live catalog: views, callable functions, row policies, storage buckets",
+    metadata: ["views and materialized views in the authorized schemas: security mode, owner, client-role SELECT and the classified columns they read", "functions callable as RPCs: SECURITY DEFINER flag, owner, client-role EXECUTE and the classified columns they reach", "row policies on classified tables: whether each compares the signed-in user's id or e-mail (or an app_metadata claim)", "storage buckets with their public flag, and the storage object policies"],
+    access: ["a direct, read-only database connection on a connected run; the run reads these itself and the client supplies no file for them", "a role that can read pg_catalog and, for storage, storage.buckets"],
+    limitation: "Each of the four checks reports its own result: examined with a count; not applicable where the catalog shows the layer is absent; partly read where some objects' text could not be fully read (those are counted); or not run where the read failed or was refused. A run with no database connection does not make these checks and the report does not certify views, functions, row-policy caller context or storage. A check is a review question, not a verdict: whether a comparison isolates every row is not judged.",
+    falsifier: "Each check reads examined with a count of its objects, or not applicable from a measured absence (no view, no function, no policy on a classified table, no storage schema or bucket).",
+    nextStep: "Provide a read-only role that can read the catalog (and storage.buckets) on a direct connection and rerun; review each flagged object with synthetic allowed and denied callers.",
+    checks: ["views", "functions", "policies", "storage"] },
   { id: "database.encryption-boundaries", modules: ["M10"], capability: "Encryption and masking boundaries",
-    metadata: ["schema-qualified encryption/masking configuration", "source file and digest for the reviewed write/read boundary", "key-management and infrastructure attestations without key material"],
+    metadata: ["schema-qualified encryption/masking configuration", "source file and digest for the reviewed write/read boundary", "key access for the reviewed boundary, without key material"],
     access: ["read-only encryption catalog/configuration", "authorized source checkout and attributable boundary-review records"],
     limitation: "Encryption metadata alone does not prove all writes are encrypted or that every exposed read path hides plaintext. Missing metadata proves neither absence nor adequacy.",
     falsifier: "A complete reviewed write/read boundary and its synthetic plaintext/ciphertext controls establish the stated protection for the exact column.",
-    nextStep: "Review the named source/configuration boundary, key access and decrypting views/RPCs with synthetic data; request a storage/key-management attestation separately." },
+    nextStep: "Review the named source/configuration boundary, key access and decrypting views/RPCs with synthetic data; backups and key management are read from the operator statement (database.protection-statement)." },
+  { id: "database.protection-statement", modules: ["M10"], capability: "Backups and key management, from an operator statement",
+    metadata: ["statement file (kind harvey-m10-protection-statement, schema version 1): who attests it, the date, and the deployment it covers", "a backups section and a keyManagement section, each with a status (in place, not in place or not requested), a statement and evidence references; never key material"],
+    access: ["an operator-supplied statement file of at most 64 KiB, passed with --protection-statement or PII_PROTECTION_STATEMENT"],
+    limitation: "Backups and key management are not in the database, so the run reads them only from the operator's statement and does not inspect the infrastructure or verify what it says. A stated control reads examined, and a control stated as not in place also produces a finding; a section marked not requested reads not requested; with no statement file the checks read not assessed in this run; a refused file, or a section it leaves out, reads not run.",
+    falsifier: "A valid statement file with a section and evidence references for the control makes its check read examined, as stated.",
+    nextStep: "Have the infrastructure owner write the statement, attributed by name and date with evidence references (no key material), and pass it with --protection-statement or PII_PROTECTION_STATEMENT.",
+    checks: ["backups", "keyManagement"] },
 ];
 
 export function engagementRequirement(id: string): EngagementRequirement {

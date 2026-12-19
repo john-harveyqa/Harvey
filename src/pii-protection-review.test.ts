@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { AUDIT_MODULES, type ModuleCoverage } from "./audit-coverage.js";
-import { ENGAGEMENT_REQUIREMENTS_VERSION, engagementRequirement } from "./engagement-requirements.js";
+import { ENGAGEMENT_REQUIREMENTS, ENGAGEMENT_REQUIREMENTS_VERSION } from "./engagement-requirements.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { validateFindings, type CoverageClass, type Finding, type ReportMeta } from "./findings.js";
 import { piiProtectionFindings, piiProtectionScope, protectionCoverageClass, reviewPiiColumn, type ClassifiedColumn, type ExposureFacts } from "./pii-protection-review.js";
@@ -202,7 +202,7 @@ describe("M10-PROT-00 in every coverage-row shape (GitLab #3099)", () => {
 // 164-R1-3: a row that gathered no protection checks (the schema tier and every run without the connected tier, or a live
 // run that gathered none) renders exactly as main (1e7b4ec12) did. The expected rows are main's code, copied verbatim.
 describe("M10-PROT-00 without protection checks is main's row, unchanged (164-R1-3)", () => {
-  const requirements = ["database.schema-scope", "database.catalog", "database.api-configuration", "database.authorization", "database.encryption-boundaries"].map(engagementRequirement);
+  const requirements = ENGAGEMENT_REQUIREMENTS.filter((r) => r.modules.includes("M10"));
   const prerequisites = `Prerequisite contract ${ENGAGEMENT_REQUIREMENTS_VERSION}. ` + requirements.map((r) => `${r.id}: ${r.limitation} Metadata needed: ${r.metadata.join("; ")}. Access needed: ${r.access.join("; ")}. Falsifier: ${r.falsifier} Next step: ${r.nextStep}`).join(" ");
   const mainImpact = `No finding is a claim that encryption is absent. A denied direct client SELECT path does not certify views, RPCs, application/server roles, backups, storage encryption, or key management. Prerequisite contract ${ENGAGEMENT_REQUIREMENTS_VERSION}. ${requirements.map((r) => `${r.id}: ${r.limitation} Falsifier: ${r.falsifier}`).join(" ")}`;
   const main = (over: Partial<Finding>): Finding => ({
