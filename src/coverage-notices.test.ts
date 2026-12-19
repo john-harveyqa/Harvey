@@ -253,10 +253,11 @@ describe("the report's wording", () => {
     { module: "M1", name: "Security", status: "partial", reason: "A step did not run", notices: [{ id: "SEC-BUNDLE-00", text: "Bundle scan did not run.", class: "core-not-run" }] },
   ];
 
-  it("labels scope left out as not assessed in this run, a step that did not run as a coverage notice, and keeps Method note for a method note", () => {
+  // GitLab #3157: a core step that did not run is labelled as one, not with the neutral label a notice that declares no class has.
+  it("labels scope left out as not assessed in this run, a step that did not run as a core step not run, and keeps Method note for a method note", () => {
     const html = coverageSection(rows, { outOfScope: "none" } as never);
     expect(html).toContain("<b>Not assessed in this run:</b> M7-SCOPE-00: Performance category only.");
-    expect(html).toContain("<b>Coverage notice:</b> SEC-BUNDLE-00: Bundle scan did not run.");
+    expect(html).toContain("<b>Core step not run:</b> SEC-BUNDLE-00: Bundle scan did not run.");
     expect(html).toContain("<b>Method note:</b> A genuine limit of the method.");
     expect(html).not.toMatch(/Method note:<\/b> (M7|SEC)/);
   });

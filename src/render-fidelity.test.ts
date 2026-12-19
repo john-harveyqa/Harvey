@@ -1252,7 +1252,7 @@ describe("#1417 a not-assessed row's CWE is kept but cannot read as an assessmen
 
   it("report: the CWE renders under the not-assessed label in the row's own region, never as CWE/OWASP", () => {
     expect(renderFidelityBreaches(doc, html)).toEqual([]);
-    const naSection = html.slice(html.indexOf("Checked &amp; ruled out"));
+    const naSection = html.slice(html.indexOf("<h2 data-coverage-group="));
     const row = /<div class="na" id="[^"]*" data-finding-id="SB-AUTH-HIBP"[\s\S]*?<div class="na-cwe"[^>]*>([^<]*)<\/div><\/div>/.exec(naSection);
     expect(row?.[1]).toBe(`${esc(NOT_ASSESSED_CWE_LABEL)}: CWE-521: Weak Password Requirements · ${esc("A07:2021 - Identification and Authentication Failures")}`);
     // The asserted twin keeps the assessed form.
@@ -1360,7 +1360,7 @@ describe("GitLab #2175 a not-assessed row's impact reaches the rendered document
   const gated = checkAuthConfig({ password_hibp_enabled: false, external_email_enabled: false }, { email: false, phone: false }).filter((f) => f.id === "SB-AUTH-HIBP");
   const doc = assembleEngagementDocument(RECORDED, ENV, [...unread, ...gated], META);
   const html = buildHtml(doc);
-  const naSection = html.slice(html.indexOf("Checked &amp; ruled out"));
+  const naSection = html.slice(html.indexOf("<h2 data-coverage-group="));
   const ownRow = (id: string): string => naSection.slice(naSection.indexOf(`data-finding-id="${id}"`)).split('<div class="na" ')[0]!;
 
   it("renders M1-UNREAD-00's limit sentence in that row of the not-assessed section", () => {

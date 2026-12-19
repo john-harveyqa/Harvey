@@ -424,8 +424,17 @@ describe('§"Checked & ruled out" — a not-assessed row keeps its reason (#1262
     expect(notApplicableSection([])).toBe("");
   });
 
-  it("says an item here was not reached, never that it was cleared", () => {
-    const html = notApplicableSection([row()]);
-    expect(html).toContain("it was not reached");
+  // GitLab #3157: "not reached" is said of a core step that did not run, never of a row that declares no class, which may be a
+  // limit of a step that ran; neither introduction says an item was cleared.
+  it("says an item was not reached only under a core step that did not run, and never that one was cleared", () => {
+    const core = notApplicableSection([row({ coverageClass: "core-not-run" })]);
+    expect(core).toContain("<h2 data-coverage-group=\"core-not-run\">Core steps that did not run</h2>");
+    expect(core).toContain("it was not reached");
+    const undeclared = notApplicableSection([row()]);
+    expect(undeclared).toContain("<h2 data-coverage-group=\"coverage-notice\">Other coverage notices</h2>");
+    // The heading and introduction, before the first row: the row itself says, in its own words, that sub-shapes were not assessed.
+    const intro = (html: string) => html.slice(0, html.indexOf("<div class=\"na\""));
+    expect(intro(undeclared)).not.toMatch(/not reached|not assessed|not applicable|ruled out/i);
+    for (const html of [core, undeclared]) expect(intro(html)).not.toMatch(/\bwas cleared|is cleared/);
   });
 });

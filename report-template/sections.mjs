@@ -743,7 +743,7 @@ export function footerLabel(meta) {
 }
 
 // ---------------------------------------------------------------------------
-// §"Checked & ruled out (not applicable)" — the N/A rows — #1262
+// The N/A rows — #1262; listed by declared class since GitLab #3157 (src/coverage-presentation.mjs)
 // ---------------------------------------------------------------------------
 //
 // This section renders every `confidence: "N/A"` finding: the whole disclosure-row family

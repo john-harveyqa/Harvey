@@ -725,7 +725,8 @@ describe("built-bundle JSON to actual client outputs (#2140)", () => {
 
   it("a built-bundle candidate can be not-applicable, but the shipping CWE map refuses it a CWE (GitLab #1453)", () => {
     const rendered = buildHtml(withCandidate({ assessment: notApplicable }), { expectedBuiltBundle: state.member });
-    expect(candidateCard(rendered)).toContain("Not applicable / not assessed");
+    // GitLab #3157: the population is labelled for every row it holds, method notes on steps that ran among them.
+    expect(candidateCard(rendered)).toContain("Coverage and scope statements");
     expect(() => buildHtml(withCandidate({ assessment: notApplicable, cwe: ["CWE-798: Use of Hard-coded Credentials"] }), { expectedBuiltBundle: state.member })).toThrow(/candidate cwe enrichment/);
   });
 

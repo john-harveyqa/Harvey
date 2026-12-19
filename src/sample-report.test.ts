@@ -760,9 +760,10 @@ describe("a kind's example is chosen among the instances the app backs (GitLab #
     expect(row("M1").notes!.some((n) => n.startsWith("Coverage notice SEC-BUNDLE-00:"))).toBe(false);
     expect(row("M7").status).toBe("ran");
     expect(row("M7").notices!.map((n) => n.class)).toEqual(["optional-scope"]);
-    // A method limit stays a note, as before the field existed.
+    // A method limit changes no status and stays a note beside its module, worded as a method note (GitLab #3157).
     expect(row("M3").notices).toBeUndefined();
-    expect(row("M3").notes!.some((n) => n.startsWith("Coverage notice M3-SCOPE-00:"))).toBe(true);
+    expect(row("M3").notes!.some((n) => n.startsWith("Method note: M3-SCOPE-00:"))).toBe(true);
+    expect(row("M3").notes!.some((n) => n.startsWith("Coverage notice M3-SCOPE-00:"))).toBe(false);
     expect(validateFindings(doc).ok).toBe(true);
     const page = sampleOutputs(manifest, withClasses, evidence.key).webModule;
     expect(page).toContain("Not assessed in this run: M7-SCOPE-00:");
@@ -792,6 +793,8 @@ describe("a kind's example is chosen among the instances the app backs (GitLab #
     const withClasses = clone(capture);
     withClasses.notices.find((n) => n.id === "M7-SCOPE-00")!.coverageClass = "optional-scope";
     withClasses.notices.find((n) => n.id === "M3-SCOPE-00")!.coverageClass = "not-applicable";
+    withClasses.notices.find((n) => n.id === "SEC-BUNDLE-00")!.coverageClass = "core-not-run";
+    withClasses.notices.find((n) => n.id === "M4-97")!.coverageClass = "method-limit";
     // A withheld kind and a set-aside instance make the generator write its lines for them.
     const [withheldKind, asideKind] = withClasses.kinds.filter((k) => k.withheld === undefined && k.setAside === undefined);
     withheldKind!.withheld = "Held back for a test.";
@@ -805,7 +808,7 @@ describe("a kind's example is chosen among the instances the app backs (GitLab #
     const isLimit = ({ module, note }: { module: string; note: string }) => limits.has(`${module}\u0000${note}`);
     const added = pageNotes.filter((entry) => !isLimit(entry));
     // The generator wrote each kind of line this test set up, so the check below is not an empty one.
-    for (const label of ["Not assessed in this run: ", "Not applicable to this app: ", "Withheld from this sample: ", "Not offered as this sample's example: ", "Coverage notice "]) {
+    for (const label of ["Not assessed in this run: ", "Not applicable to this app: ", "Core step not run: ", "Method note: ", "Withheld from this sample: ", "Not offered as this sample's example: ", "Coverage notice "]) {
       expect(added.some(({ note }) => note.startsWith(label)), label).toBe(true);
     }
     for (const { note } of added) expect(sampleNoteText(note), note).toBe(note);
