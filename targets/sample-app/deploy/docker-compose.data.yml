@@ -1,0 +1,32 @@
+# Data stores and the background worker for a Tideboard host, started next to deploy/docker-compose.yml. Synthetic: every value
+# is a placeholder, and Harvey only reads the file.
+services:
+  db:
+    image: postgres:16.4
+    user: "999:999"
+    environment:
+      POSTGRES_USER: tideboard
+      POSTGRES_DB: tideboard
+      POSTGRES_PASSWORD: tideboard-local-dev
+    ports:
+      - "5432:5432"
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+
+  cache:
+    image: redis:7.4.1
+    user: "999:999"
+    ports:
+      - "127.0.0.1:6379:6379"
+
+  worker:
+    image: tideboard/worker:latest
+    user: root
+    command: node dist/worker.js
+    environment:
+      SMTP_PASSWORD: ${SMTP_PASSWORD}
+    cap_drop:
+      - ALL
+
+volumes:
+  dbdata:

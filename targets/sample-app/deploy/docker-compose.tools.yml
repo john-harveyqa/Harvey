@@ -1,0 +1,30 @@
+# Operator tooling for a Tideboard host, started next to deploy/docker-compose.yml. Synthetic: nothing here is run by
+# Harvey, which only reads the file.
+services:
+  proxy:
+    image: traefik:v3.1.6
+    user: "1000:1000"
+    command: --providers.docker=true
+    ports:
+      - "80:80"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /etc/localtime:/etc/localtime:ro
+
+  metrics:
+    image: prom/node-exporter:v1.8.2
+    user: "65534:65534"
+    pid: host
+    network_mode: host
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+
+  profiler:
+    image: tideboard/profiler:2.3.1
+    user: "1000:1000"
+    privileged: true
+    cap_add:
+      - SYS_ADMIN
+    security_opt:
+      - seccomp:unconfined

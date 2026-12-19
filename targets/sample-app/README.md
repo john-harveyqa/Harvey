@@ -74,6 +74,15 @@ and removed a few commits later. The generator writes it at run time; it is in t
 nowhere in this folder or in the generated working tree. The audit does not report it (the history pass runs TruffleHog
 with `--only-verified`, and a synthetic value cannot verify), and `ANSWER-KEY.md` says so.
 
+## Compose files that are read and never started
+
+`deploy/docker-compose.yml`, `deploy/docker-compose.data.yml` and `deploy/docker-compose.tools.yml` are planted examples for Harvey's Docker Compose check
+(GitLab #3139): between them one of each kind it reports (a privileged container, the engine socket, an exposed database port,
+an inline password and so on), beside services written correctly. **Never run `docker compose` on them**; they are settings
+a host would not want, and no command in this README, no CI job and no capture step starts them. Harvey reads them as text.
+The two stand-up paths above never read them: the proof script runs `npm` only, and the stand-up builds its own stack. The
+planted problems, with file, line and severity, are in `ANSWER-KEY.md` ("Compose plants").
+
 ## Outside Harvey's own measurements
 
 `targets/**` is excluded from Harvey's lint, vitest and coverage census, and nothing in `src/scan/calibration*` reads this
