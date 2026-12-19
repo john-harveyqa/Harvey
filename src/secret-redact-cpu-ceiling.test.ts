@@ -14,18 +14,18 @@ import { GROWTH_SHAPES } from "./cli/secret-redact-growth-shapes-test-support.js
 // It is a ceiling, not a ratio and not an exponent, so a loaded runner moves it little: the reading is CPU time of this
 // thread (src/cli/thread-cpu-test-support.ts; a busy neighbour does not add to it), taken once, and the unmutated code reads
 // at least 50 times below its shape's ceiling on the hosted runner. MEASURED 2026-12-19 at 100 kB, milliseconds per pass,
-// redactor / excerpt: on the hosted runner (run 50529938044, load peak 2.08 times its cores) 8.5 / 5.4 and 7.7 / 5.3 (the
-// backslash shapes), 25 / 8 (-p), 48 / 143 (the credential heredoc), 38 / 53 (the unterminated one), 56 / 45 (long flags); on a
-// developer machine at default priority, with and without a one-core busy loop (the ranges agree), a quarter of that.
-// The ceilings are 1,000 ms for the backslash shapes (117 times the hosted reading), 2,000 for -p (79), 8,000 for the
-// credential heredoc (56), 3,000 for the unterminated heredoc (57) and for long flags (53).
+// redactor / excerpt, the larger of two hosted runs (50529938044 and 50533773850, load peak 2.1 to 2.2 times the runner's
+// cores): 13 / 7 and 7 / 6 (the backslash shapes), 50 / 14 (-p), 59 / 152 (the credential heredoc), 38 / 62 (the unterminated
+// one), 73 / 52 (long flags); on a developer machine at default priority, with and without a one-core busy loop (the ranges
+// agree), a quarter of that. The ceilings are 1,000 ms for the backslash shapes (77 times the hosted reading), 3,000 for -p
+// (60), 8,000 for the credential heredoc (53), 4,000 for the unterminated heredoc (65) and for long flags (55).
 //
 // What it does not guard, said plainly: a regression that adds under about a ceiling of CPU to a 100 kB text. A loop that
 // copies and upper-cases the rest of the text every 8 characters adds about 55 ms at 100 kB (0.9 s at 400 kB, where the shapes
 // read 30 to 900 ms), which no ceiling 50 times above the readings can separate, so that class is charged in the counted rows
 // instead (string copies by length, src/secret-redact-work-growth.test.ts).
 const SIZE = 100_000;
-const CEILINGS_MS = [1_000, 1_000, 2_000, 8_000, 3_000, 3_000];
+const CEILINGS_MS = [1_000, 1_000, 3_000, 8_000, 4_000, 4_000];
 
 describe("a 100 kB text of each growth shape is read within a coarse CPU-time ceiling (GitLab #2394)", () => {
   it("has a ceiling for each shape", () => {
