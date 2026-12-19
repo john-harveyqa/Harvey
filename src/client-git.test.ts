@@ -2052,6 +2052,8 @@ const REVIEWED_CODE: Review = {
   "tools/memory-apply-patch-guard.mjs#isBranchLocalRenumber": { count: 1, reason: HARVEY_REPO },
   "tools/memory-apply-patch-guard.mjs#memoryAt": { count: 2, reason: HARVEY_REPO },
   "tools/sample-app-history.mjs#run": { count: 1, reason: `${HARVEY_REPO} (read only: status and ls-files of the sample app's folder) and ${HARVEY_CREATED} (init, add, commit and rm of the generated history), every child with an environment built from nothing, no hooks, no template and no global or system configuration (tools/sample-app-history.test.ts)` },
+  "tools/sample-neutral-root.mjs#main": { count: 1, reason: `${HARVEY_REPO} (read only: rev-parse HEAD before copying its tracked files into the neutral-root container, GitLab#3118)` },
+  "tools/sample-neutral-root.mjs#tar": { count: 1, reason: `${HARVEY_REPO} (read only: git archive of HEAD's tracked files for the neutral-root image and container, GitLab#3118)` },
 };
 /** Rule 2: shell, CI YAML and Python files, with the number of lines that start git. */
 const REVIEWED_TEXT: Review = {

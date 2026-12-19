@@ -166,6 +166,12 @@ export interface CapturedNotice {
 
 export interface SampleCapture {
   schemaVersion: 2;
+  /**
+   * The neutral root the audited copy lay under when this capture was taken (GitLab#3118). Every absolute filesystem path outside it is refused in
+   * the capture and in its generated document (layer 3 of the path rules). Absent for a capture taken before the root was declared, which is held
+   * to layers 1 and 2 only.
+   */
+  neutralRoot?: string;
   producer: { command: string; capturedAt: string; engagementId: string; versions: Record<string, string> };
   target: { path: typeof TARGET; revision: string };
   engagement: { sha256: string; findings: number; produced: number; unaccounted: number };
@@ -410,8 +416,10 @@ export function captureSample(manifest: SampleManifest, engagement: FindingsDocu
   }
   if (problems.length) throw new Error(problems.join("\n"));
   const text = (value: unknown): unknown => JSON.parse(JSON.stringify(value).split(source.targetDir).join(TARGET));
+  const declared = pathRulesOf(manifest).neutralRoot;
   const made: SampleCapture = {
     schemaVersion: 2,
+    ...(declared !== undefined && underNeutralRootDir(source.targetDir, declared) ? { neutralRoot: declared } : {}),
     producer: {
       command: `tools/harvey-tsx src/cli/run-audit.ts <audited copy of ${TARGET}> --connected --dynamic --llm --artifacts-dir <artifacts> --findings-out <engagement.json>`,
       capturedAt: engagement.meta.date,
@@ -428,8 +436,10 @@ export function captureSample(manifest: SampleManifest, engagement: FindingsDocu
     coverage: text(engagement.coverage.map((row) => JSON.parse(normalised(JSON.stringify(row))) as CoverageRow)) as CoverageRow[],
     journeyCoverage: text(engagement.journeyCoverage) as JourneyCoverageV1,
     ...(engagement.testQuality ? { testQuality: text(engagement.testQuality) as TestQuality } : {}),
-    ...(engagement.readiness ? { readiness: text(engagement.readiness) as ReadinessDeliveryV1 } : {}),
-    ...(engagement.builtBundle ? { builtBundle: text(engagement.builtBundle) as ReadinessBuiltBundleDocumentV1 } : {}),
+    // Carried as the run wrote them (GitLab#3118): their digests seal every byte, so a rewritten path is a block the renderer refuses. A run made under
+    // the manifest's neutral root holds paths the public-text check allows; one made elsewhere is refused by that check, loudly.
+    ...(engagement.readiness ? { readiness: engagement.readiness } : {}),
+    ...(engagement.builtBundle ? { builtBundle: engagement.builtBundle } : {}),
     conservation: text(ledger) as NonNullable<FindingsDocument["conservation"]>,
     rows: text(rows) as CapturedRow[],
   };
@@ -456,6 +466,8 @@ const NOT_PUBLIC: [RegExp, string][] = [
  * and the one declared neutral root (`neutralRoot`); no wildcard is read.
  * Layer 2, `localPathProblems`: at capture time, any path the capturing machine really used (its home, working and temporary directories and the
  * like), none of which is recorded in the capture.
+ * Layer 3, only once the manifest declares a neutral root (operator ruling 2026-12-18, GitLab#3118): every absolute filesystem path outside that root
+ * (`filesystemPathsIn`). With no root declared, layers 1 and 2 are the whole rule.
  */
 export const MACHINE_ROOTS: readonly { name: string; pattern: RegExp }[] = [
   { name: "macOS user home", pattern: /\/Users\// },
@@ -483,35 +495,222 @@ export const MACHINE_ROOTS: readonly { name: string; pattern: RegExp }[] = [
 ];
 /** All roots in one pattern per case rule, so most strings are cleared by two tests, not one per root. */
 const ANY_ROOT: readonly RegExp[] = ["", "i"].map((flags) => new RegExp(MACHINE_ROOTS.filter((root) => root.pattern.flags === flags).map((root) => `(?:${root.pattern.source})`).join("|"), flags));
+/** The directory each POSIX machine root names (`/Users/`, `/var/folders/`, `/github/workspace/`), read from its pattern, so a neutral root above one is refused. */
+export const MACHINE_ROOT_DIRECTORIES: readonly string[] = MACHINE_ROOTS.flatMap(({ pattern }) => {
+  const named = /^((?:\\\/[\w-]+)+)(?:\\\/|\(\?!\[\\w\.-\]\))$/.exec(pattern.source);
+  return named ? [`${named[1]!.replace(/\\\//g, "/")}/`] : [];
+});
 /** Text that is a placeholder in a scanner's own wording and names no machine. Exact, in code, and not extendable from the manifest. */
 const PLACEHOLDER_PATHS: readonly string[] = ["file:///path"];
 /** The characters a path is made of, for finding where a literal starts and ends. */
 const PATH_CHAR = "[\\w.@~+/:%$-]";
 const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** What the path layers read from the manifest. */
-interface PathRules { publicPaths: readonly PublicPath[]; neutralRoot?: string }
-export const pathRulesOf = (manifest: SampleManifest): PathRules => ({ publicPaths: manifest.publicPaths ?? [], ...(manifest.neutralRoot ? { neutralRoot: manifest.neutralRoot } : {}) });
+/** What the path layers read from the manifest and the capture. */
+interface PathRules { publicPaths: readonly PublicPath[]; neutralRoot?: string; outsideRootRefused?: boolean }
 
-/** Text as the root patterns read it: slashes forward, percent-encoded and JSON-escaped slashes decoded. */
-const forwardSlashes = (text: string): string => text.replace(/%2f/gi, "/").replace(/%5c/gi, "\\").replace(/\\\//g, "/").replace(/\\/g, "/");
+/**
+ * The one neutral root the operator ruled (GitLab#3118, 2026-12-18: a fixed neutral path). A manifest declares this root or none; any other value is
+ * refused, so no manifest edit can make a system tree, a drive root or a network-home root the neutral root (168-S1-3, 168-R1-4).
+ */
+export const NEUTRAL_ROOT = "/harvey-sample/";
 
-/** `text` with the delimited literals the rules allow taken out: an exact planted path, a placeholder, and anything under the neutral root. */
-function withoutAllowed(text: string, rules: PathRules): string {
+/**
+ * The rules a capture is held to. The neutral root is the fixed one when the manifest declares it, and `neutralRootProblems` must clear it (defence in
+ * depth). Layer 3 (every filesystem path outside the root refused) applies to a capture that records that root, and to the document generated from it.
+ */
+export const pathRulesOf = (manifest: SampleManifest, capture?: Pick<SampleCapture, "neutralRoot">): PathRules => {
+  const root = manifest.neutralRoot === NEUTRAL_ROOT && !neutralRootProblems(NEUTRAL_ROOT).length ? NEUTRAL_ROOT : undefined;
+  return { publicPaths: manifest.publicPaths ?? [], ...(root ? { neutralRoot: root, ...(capture?.neutralRoot === root ? { outsideRootRefused: true } : {}) } : {}) };
+};
+
+/** Whether a directory is the neutral root or lies under it, as a plain path (the audited copy a capture is taken from). */
+const underNeutralRootDir = (directory: string, neutralRoot: string): boolean => directory === neutralRoot.replace(/\/+$/, "") || (directory.startsWith(neutralRoot) && !directory.split("/").some((segment) => /^\.+$/.test(segment)));
+
+/** Why a capture may not be taken from `directory` (GitLab#3118): once the manifest declares a neutral root, the audited copy lies under it. */
+export function neutralCaptureProblems(manifest: SampleManifest, directory: string): string[] {
+  const root = pathRulesOf(manifest).neutralRoot;
+  return root === undefined || underNeutralRootDir(directory, root) ? [] : [`the manifest declares the neutral root ${root} and the audited copy is not under it; take the capture there (tools/sample-neutral-root.mjs)`];
+}
+
+/** Text with its percent-encoded slashes, backslashes and percent signs decoded until nothing changes, so a double encoding (`%252F`) is read too (168-S2-1). */
+function decodedSlashes(text: string): string {
+  let out = text;
+  for (let pass = 0; pass < 8; pass += 1) {
+    const next = out.replace(/%(25|2f|5c)/gi, (_match, code: string) => ({ "25": "%", "2f": "/", "5c": "\\" })[code.toLowerCase()]!);
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+/** Text as the root patterns read it: slashes forward, percent-encoded slashes decoded to a fixed point, JSON-escaped slashes decoded. */
+const forwardSlashes = (text: string): string => decodedSlashes(text).replace(/\\\//g, "/").replace(/\\/g, "/");
+
+/**
+ * `text` with the delimited literals no layer reads taken out: an exact planted path of the sample app's source and a scanner's placeholder. The neutral
+ * root is not among them: layer 1 reads a path under the root as it reads any other (168-S1-3), and only layers 2 and 3 take the root's paths out.
+ */
+function withoutPublic(text: string, rules: PathRules): string {
   let out = text;
   for (const literal of [...rules.publicPaths.map((entry) => entry.path), ...PLACEHOLDER_PATHS]) {
     out = out.replace(new RegExp(`(?<!${PATH_CHAR})${escapeRegExp(literal)}(?!${PATH_CHAR})`, "g"), " ");
   }
-  if (rules.neutralRoot) out = out.replace(new RegExp(`(?<!${PATH_CHAR})${escapeRegExp(rules.neutralRoot)}${PATH_CHAR}*`, "g"), " ");
   return out;
 }
 
-/** The names of the machine roots a text carries (layer 1). */
+/**
+ * `text` with each path under the neutral root taken out (GitLab#3118, 167-S3-1): the exact root, or the root, a separator and plain segments. A
+ * literal that climbs out (a `.` or `..` segment), carries an encoding (`%`), a variable, a tilde or a plus, or a segment that is not plain, is left
+ * whole for the root check to read. A colon ends the match and may start the next one, so a PATH list or a `:line` riding on the end is read entry by entry.
+ */
+function withoutNeutralPaths(text: string, neutralRoot: string): string {
+  const bare = neutralRoot.replace(/\/+$/, "");
+  const segment = PATH_CHAR.replace(":", "");
+  return text.replace(new RegExp(`(?<!${segment})${escapeRegExp(bare)}(${segment}*)`, "g"), (literal, rest: string) => (underNeutralRoot(rest) ? " " : literal));
+}
+const underNeutralRoot = (rest: string): boolean => rest === "" || rest === "/"
+  || (rest.startsWith("/") && rest.slice(1).replace(/\/$/, "").split("/").every((segment) => /^@?[\w.-]+$/.test(segment) && !/^\.+$/.test(segment)));
+
+/**
+ * Why a declared neutral root is not one (GitLab#3118, 167-S3-1, 167-R3-2): it is not a plain absolute directory prefix, it climbs, or it is a machine
+ * root, lies under one or above one, in any letter case (a macOS volume reads `/users/` as `/Users/`), so it would shelter a home or temporary directory.
+ */
+export function neutralRootProblems(root: string): string[] {
+  const at = `neutralRoot: ${JSON.stringify(root)}`;
+  if (!/^\/(?:[\w.-]+\/)+$/.test(root)) return [`${at} is not a plain directory prefix such as /name/`];
+  if (root.split("/").some((segment) => /^\.+$/.test(segment))) return [`${at} has a . or .. segment`];
+  const machine = MACHINE_ROOTS.filter(({ pattern }) => new RegExp(pattern.source, "i").test(root)).map(({ name }) => name);
+  if (machine.length) return [`${at} is a machine root or lies under one (${machine.join(", ")}), which would shelter a home or temporary directory`];
+  const below = MACHINE_ROOT_DIRECTORIES.filter((directory) => directory.toLowerCase().startsWith(root.toLowerCase()));
+  if (below.length) return [`${at} lies above the machine root(s) ${below.join(", ")}, which it would shelter`];
+  const first = root.split("/")[1]!.toLowerCase();
+  if (FILESYSTEM_TOP_LEVEL.has(first)) return [`${at} opens with ${first}, a system directory or a parent of mounted homes, which it would shelter`];
+  return [];
+}
+
+/** The names of the machine roots a text carries (layer 1, on every capture), and layer 3's for free text when the capture records the root. */
 export function machinePaths(text: string, rules: PathRules): string[] {
   if (!/[/\\%]/.test(text)) return [];
-  const read = forwardSlashes(withoutAllowed(text, rules));
-  if (!ANY_ROOT.some((pattern) => pattern.test(read))) return [];
-  return MACHINE_ROOTS.filter(({ pattern }) => pattern.test(read)).map(({ name }) => name);
+  const read = forwardSlashes(withoutPublic(text, rules));
+  const roots = ANY_ROOT.some((pattern) => pattern.test(read)) ? MACHINE_ROOTS.filter(({ pattern }) => pattern.test(read)).map(({ name }) => name) : [];
+  return rules.neutralRoot && rules.outsideRootRefused && filesystemPathsIn(withoutNeutralPaths(read, rules.neutralRoot), rules.neutralRoot).length ? [...roots, OUTSIDE_NEUTRAL_ROOT] : roots;
+}
+
+/** The name layer 3 gives a hit. */
+export const OUTSIDE_NEUTRAL_ROOT = "filesystem path outside the neutral root";
+/**
+ * The top-level directories of a Unix, Linux or macOS filesystem, and of the CI hosts Harvey runs on, in lower case: in free text, an absolute path
+ * whose first segment is one of them in any letter case is a filesystem path. An app route and a URL path start with a segment of the app's own
+ * (`/api`, `/rest/v1`, `/_next`), so they are not. A route named like one of these directories is read as the directory (GitLab#3130).
+ */
+const FILESYSTEM_TOP_LEVEL: ReadonlySet<string> = new Set([
+  "bin", "boot", "dev", "etc", "home", "lib", "lib32", "lib64", "libx32", "lost+found", "media", "mnt", "nix", "opt", "proc", "root", "run", "sbin", "snap",
+  "srv", "sys", "tmp", "usr", "var", "applications", "library", "network", "system", "users", "volumes", "cores", "private",
+  "__w", "actions-runner", "builds", "github", "runner", "workspace",
+  // Parents of other machines' or users' trees: a Cygwin drive root, automount and network-home roots, AFS cells, a GNU store.
+  "cygdrive", "net", "servers", "afs", "gnu",
+]);
+/**
+ * Layer 3 in free text (a finding, a notice, the ledger): the absolute filesystem paths of a text read with its slashes forward and the root's own
+ * plain paths taken out. A path starts a token: a slash with no word character, dot, slash, tilde, at sign, dollar, percent, hyphen or backslash
+ * before it, so a relative path (`app/tmp/x`) and a URL's path (`https://host/etc`, whose slashes follow a host or another slash) are not one, and a
+ * PATH list's entries after a colon are. It is a filesystem path when its first segment, in any letter case, is a top-level directory
+ * (`FILESYSTEM_TOP_LEVEL`), a `.` or `..` segment (`/./etc`, `/../usr`), or the root's own name or a name that begins with it (`/harvey-samplex`):
+ * a path at the root's own name that is still in the text is one the root does not hold, because it climbs or a segment is not plain.
+ */
+function filesystemPathsIn(read: string, neutralRoot: string): string[] {
+  const own = neutralRoot.split("/")[1]!.toLowerCase();
+  return [...read.matchAll(/(?<![\w./~@$%\\-])\/([\w.@+-]+)(?:\/[\w.@+-]*)*/g)].filter(([, first]) => {
+    const name = first!.toLowerCase();
+    return /^\.\.?$/.test(name) || FILESYSTEM_TOP_LEVEL.has(name) || name.startsWith(own);
+  }).map(([path]) => path);
+}
+
+/**
+ * The fields of the sealed readiness and built-bundle blocks that hold a path (GitLab#3118, 168-S1-2): the source root, a stage's working directory,
+ * the disposable root and each toolchain search-path entry. In a capture that records the root, each such value is the root or lies under it.
+ */
+const SEALED_PATH_FIELDS: ReadonlySet<string> = new Set(["sourceRoot", "actualCwd", "root", "searchPath"]);
+/**
+ * Where the sealed blocks hold a JSON pointer into a manifest (`/scripts/build`) and not a path: a provenance row's, a command source's and a lifecycle
+ * script's `pointer`, at those positions of the block's own schema (or of its artifacts' JSON, which is the same schema) and nowhere else (168-S3-1).
+ */
+const SEALED_POINTER_AT = /(?:\.provenance\[\d+\]|\.command\.source|\.lifecycle\[\d+\])\.pointer$/;
+/** Where a string sits in a sealed block, in the capture or in the document generated from it. */
+const SEALED_AT = /^(?:capture|sample\.findings)\.(?:readiness|builtBundle)(?:[.[]|$)/;
+/** The field a string was read from (`…stages[2].toolchain.searchPath[0]` is `searchPath`). */
+const fieldOf = (at: string): string => at.replace(/(?:\[\d+\])+$/, "").split(".").pop()!;
+
+/**
+ * Where a sealed block holds text the target or its tools wrote, not Harvey: each stage's bounded stdout and stderr and a script's raw text. The public
+ * sample does not publish such text yet (GitLab#3134): in it only a plain path under the root passes (168-S2-1, 168-R2-1).
+ */
+const SEALED_OUTPUT_AT = /\.(?:stdout|stderr)\.(?:head|tail)$|\.rawScript$/;
+/** A plain relative path: segments that open with a word character, or a workspace glob's `*` and `**`, with no option prefix, encoding, climb or backslash. */
+const PLAIN_RELATIVE = /^(?:\w[\w.-]*|\*\*?)(?:\/(?:\w[\w.-]*|\*\*?))*\/?$/;
+/** Why a sealed string is refused: it holds a path outside the root, or stage output the sample does not publish yet. */
+type PathRefusal = "path" | "output";
+
+/** Whether one token of a sealed string lies outside the root: a drive form, or a slash or backslash not in a plain path under the root (or a plain relative one). */
+function tokenOutsideRoot(token: string, root: string, relativeAllowed: boolean): boolean {
+  const read = token.replace(/[.,:;!?]+$/, "");
+  if (/^[A-Za-z]:/.test(read)) return true;
+  if (!/[/\\]/.test(read)) return false;
+  if (read === root.slice(0, -1) || (read.startsWith(root) && underNeutralRoot(read.slice(root.length - 1)))) return false;
+  // A workspace, stage or receipt identifier names its workspace by its directory relative to the source root (`stage:workspace:apps/one:build`).
+  const named = relativeAllowed ? READINESS_IDENTIFIER.exec(read)?.[1] : undefined;
+  return !(relativeAllowed && PLAIN_RELATIVE.test(named ?? read));
+}
+/** A readiness identifier and the workspace directory it carries: `workspace:<dir>`, `stage:workspace:<dir>:<kind>`, `receipt:stage:…:<n>`. */
+const READINESS_IDENTIFIER = /^(?:receipt:)?(?:stage:)?workspace:(.+?)(?::[a-z]+)?(?::\d+)?$/;
+
+/**
+ * Layer 3 in a sealed block, by its structure and with no name list. A path field's value lies under the root; a pointer field holds no path; a field
+ * whose text is JSON (an artifact's exact bytes) is read field by field. Every other string is read token by token after percent-encoding is decoded
+ * to a fixed point: a token that holds a slash or a backslash, whatever comes before it, is a plain path under the root or, outside stage output, a
+ * plain relative path; a drive form is refused with or without a separator. A sibling of the root, another letter case of it, any top-level
+ * directory, an option-glued path (`-I/usr/include`), a URL and a relative climb are refused.
+ */
+function sealedRefusal(text: string, at: string, rules: PathRules): PathRefusal | undefined {
+  const root = rules.neutralRoot!;
+  const tokensOutside = (relativeAllowed: boolean) => decodedSlashes(withoutPublic(text, rules)).split(/[\s"'`,;()<>{}|[\]]+/).some((token) => tokenOutsideRoot(token, root, relativeAllowed));
+  // Stage output is decided by where the string sits in the block, before anything in it is parsed (168-S3-1): it is never read as JSON, so a key
+  // inside it is no field of the block, and every token in it, however nested, is held to the stage-output rule.
+  if (SEALED_OUTPUT_AT.test(at)) return tokensOutside(false) ? "output" : undefined;
+  if (/^\s*[{[]/.test(text)) {
+    let parsed: unknown;
+    try { parsed = JSON.parse(text); } catch { parsed = undefined; }
+    if (parsed !== undefined) {
+      for (const inner of publicStrings(parsed, at)) {
+        const refusal = sealedRefusal(inner.text, inner.at, rules);
+        if (refusal) return refusal;
+      }
+      return undefined;
+    }
+  }
+  if (SEALED_POINTER_AT.test(at)) return undefined;
+  if (SEALED_PATH_FIELDS.has(fieldOf(at))) {
+    const read = forwardSlashes(withoutPublic(text, rules));
+    return read === root.slice(0, -1) || (read.startsWith(root) && underNeutralRoot(read.slice(root.length - 1))) ? undefined : "path";
+  }
+  return tokensOutside(true) ? "path" : undefined;
+}
+
+/**
+ * The refusal of one public string for a path. Stage output is named by its field and length only, since the sample does not publish it yet and its
+ * text is the target's own (GitLab#3134); a path is quoted as the other public-text refusals quote theirs.
+ */
+function pathProblems(at: string, text: string, rules: PathRules, subject: string): string[] {
+  const refusal = pathRefusal(at, text, rules);
+  if (refusal === "output") return [`${at}: the block's stage output holds text the public sample does not publish yet (a string of ${text.length} characters; GitLab#3134)`];
+  return refusal === "path" ? [`${at}: ${subject} a local filesystem path: ${excerpt(text)}`] : [];
+}
+
+/** Why a public string is refused for a path a reader may not have: layers 1 and 3, the latter by structure inside a sealed block. */
+function pathRefusal(at: string, text: string, rules: PathRules): PathRefusal | undefined {
+  const sealed = rules.outsideRootRefused === true && rules.neutralRoot !== undefined && SEALED_AT.test(at) ? sealedRefusal(text, at, rules) : undefined;
+  if (sealed === "output") return sealed;
+  return machinePaths(text, rules).length ? "path" : sealed;
 }
 
 /** Why a manifest's path rules are not sound: a wildcard, an entry that is not in the sample app's own source, a neutral root that is not a plain directory prefix. */
@@ -522,7 +721,9 @@ export function pathRuleProblems(manifest: SampleManifest, appContains: (literal
     else if (!entry.reason?.trim()) problems.push(`publicPaths: ${JSON.stringify(entry.path)} has no reason`);
     else if (!appContains(entry.path)) problems.push(`publicPaths: ${JSON.stringify(entry.path)} is not literally present in ${TARGET}, so it is not a path of the sample app's own planted code`);
   }
-  if (manifest.neutralRoot !== undefined && !/^\/[\w.-]+(?:\/[\w.-]+)*\/$/.test(manifest.neutralRoot)) problems.push(`neutralRoot: ${JSON.stringify(manifest.neutralRoot)} is not a plain directory prefix such as /name/`);
+  if (manifest.neutralRoot !== undefined && manifest.neutralRoot !== NEUTRAL_ROOT) {
+    problems.push(`neutralRoot: ${JSON.stringify(manifest.neutralRoot)} is not the fixed neutral root ${NEUTRAL_ROOT} the operator ruled; no other value is accepted`, ...neutralRootProblems(manifest.neutralRoot));
+  }
   return problems;
 }
 
@@ -535,7 +736,8 @@ function localPathProblems(capture: SampleCapture, localPaths: readonly string[]
   const own = [...new Set(localPaths.map((path) => path.replace(/\/+$/, "")).filter((path) => path.length >= 4))];
   if (!own.length) return [];
   return publicStrings(capture, "capture").flatMap(({ at, text }) => {
-    const read = withoutAllowed(text, rules);
+    // The fixed root's own paths are the neutral layout the capture was taken in (tools/sample-neutral-root.mjs), not this machine's.
+    const read = rules.neutralRoot ? withoutNeutralPaths(withoutPublic(text, rules), rules.neutralRoot) : withoutPublic(text, rules);
     return own.some((path) => read.includes(path)) ? [`${at}: the capture carries a path of the machine that ran the audit (a string of ${text.length} characters)`] : [];
   });
 }
@@ -623,7 +825,7 @@ export function capturePublicProblems(capture: SampleCapture, clientIdentities: 
     const carried = CARRIED_BLOCKS.some((block) => at.startsWith(`capture.${block}`));
     for (const [pattern, what] of NOT_PUBLIC) if ((carried || pattern !== TRACKER_REFERENCE[0]) && pattern.test(text)) problems.push(`${at}: the capture carries ${what}: ${excerpt(text)}`);
     if (carried && BARE_REFERENCE.test(outsideCode(text))) problems.push(`${at}: the capture carries an internal issue reference: ${excerpt(text)}`);
-    if (machinePaths(text, rules).length) problems.push(`${at}: the capture carries a local filesystem path: ${excerpt(text)}`);
+    problems.push(...pathProblems(at, text, rules, "the capture carries"));
     problems.push(...credentialProblems(at, text, "the capture"));
     for (const identity of clientIdentities) {
       if (identity.trim() && new RegExp(`(?<![\\w-])${identity.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`).test(text)) problems.push(`${at}: the capture names the client engagement "${identity}"`);
@@ -713,9 +915,6 @@ export function sampleEvidence(root: string, key: Pick<SampleEvidence, "key" | "
 }
 
 /** The key tables a kind the run produced may sit in: the key lists it as produced, live, repository-level or planted. */
-/** Whether the sample publishes an available readiness block and an assessed built bundle (GitLab#3118). */
-const PUBLISHES_MEASURED_READINESS = false;
-
 const KEYED_TABLES: readonly KeyTable[] = ["produced", "repository-level", "live-or-paid", "planted-not-produced"];
 
 /** Every reason the sample is not what it claims to be. Empty means it may be generated. */
@@ -879,14 +1078,16 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
   for (const label of evidence.key.produced.labels) if (![...present].some((kind) => kind.endsWith(`|label:${label}`))) problems.push(`the answer key records the finding label "${label}" as produced, and the capture holds no kind or notice of it`);
 
   problems.push(...pathRuleProblems(manifest, evidence.appContains));
-  problems.push(...capturePublicProblems(capture, evidence.clientIdentities, pathRulesOf(manifest)));
-  // The two measured blocks are bound by `pdfProblems` (GitLab#3100), but a real readiness block holds the paths of the machine that ran it and its
-  // digests forbid rewriting them, so how the sample presents one is not decided (GitLab#3118). Set to true to publish an available readiness block
-  // and an assessed bundle; the path check above still applies to them.
-  if (!PUBLISHES_MEASURED_READINESS) {
-    if (capture.readiness?.state === "available") problems.push("capture: the run's Audit Readiness block is available, and the sample does not publish one yet: it holds the paths of the machine that ran it, which its digests do not let the generator rewrite; how the sample presents it is decided in GitLab#3118");
-    if (capture.builtBundle?.delivery.availability === "available") problems.push("capture: the run's built-bundle evidence is assessed, and the sample does not publish one yet: it needs an available readiness block, which GitLab#3118 decides how the sample presents");
+  // An available readiness block and an assessed bundle are published as the run sealed them only from a capture that records the declared neutral
+  // root (GitLab#3118, 168-R1-1, 168-S1-1): their digests forbid rewriting a path, so the capture's place is what keeps a machine's path out, and every
+  // path they hold is then read by structure (`sealedRefusal`). Any other capture holding one is refused, as before the root existed.
+  const rules = pathRulesOf(manifest, capture);
+  if (capture.neutralRoot !== undefined && capture.neutralRoot !== rules.neutralRoot) problems.push(`capture: it was taken under the neutral root ${capture.neutralRoot}, and the manifest declares ${manifest.neutralRoot ?? "none"}; capture again under the declared root`);
+  if (!rules.outsideRootRefused) {
+    if (capture.readiness?.state === "available") problems.push(`capture: the run's Audit Readiness block is available, and the capture does not record the neutral root ${NEUTRAL_ROOT} it was taken under: a sealed block holds the paths of the machine that ran it, which its digests do not let the generator rewrite, so it is published only from a capture taken under that root (tools/sample-neutral-root.mjs)`);
+    if (capture.builtBundle?.delivery.availability === "available") problems.push(`capture: the run's built-bundle evidence is assessed, and the capture does not record the neutral root ${NEUTRAL_ROOT} it was taken under: it is published only from a capture taken under that root (tools/sample-neutral-root.mjs)`);
   }
+  problems.push(...capturePublicProblems(capture, evidence.clientIdentities, rules));
   const listed = capture.rows.length + unlistedCandidates(capture).length;
   if (capture.conservation) {
     // A ledger row names the run's own occurrences. A place of a kind the manifest withholds is listed once, under its module's coverage, and not again here.
@@ -915,7 +1116,7 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
     for (const [reference] of ledgerRow ? [] : text.matchAll(ID_REFERENCE)) if (![...shownIds].some((id) => id === reference || id.startsWith(`${reference}-`))) problems.push(`${at}: the text refers to ${reference}, which the sample does not show`);
     for (const [pattern, what] of NOT_PUBLIC) if (pattern.test(text)) problems.push(`${at}: public text carries ${what}: ${excerpt(text)}`);
     if (BARE_REFERENCE.test(outsideCode(text))) problems.push(`${at}: public text carries an internal issue reference: ${excerpt(text)}`);
-    if (machinePaths(text, pathRulesOf(manifest)).length) problems.push(`${at}: public text carries a local filesystem path: ${excerpt(text)}`);
+    problems.push(...pathProblems(at, text, rules, "public text carries"));
     problems.push(...credentialProblems(at, text, "public text"));
     for (const identity of evidence.clientIdentities) {
       if (identity.trim() && new RegExp(`(?<![\\w-])${identity.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`).test(text)) problems.push(`${at}: public text names the client engagement "${identity}"`);
@@ -941,7 +1142,7 @@ export function generation(manifest: SampleManifest, capture: SampleCapture, evi
  * would then refuse, is not left on disk to refuse every later run. `write` receives the file's text and is called at most once.
  */
 export function writeCapture(manifest: SampleManifest, capture: SampleCapture, evidence: SampleEvidence, write: (text: string) => void): { problems: string[]; verdict: string } | undefined {
-  const unpublishable = capturePublicProblems(capture, evidence.clientIdentities, pathRulesOf(manifest));
+  const unpublishable = capturePublicProblems(capture, evidence.clientIdentities, pathRulesOf(manifest, capture));
   if (unpublishable.length) return { problems: unpublishable, verdict: "REFUSED: the capture is public and carries text a public reader may not have; nothing was written." };
   const attempt = generation(manifest, capture, evidence);
   if ("problems" in attempt) return { problems: attempt.problems, verdict: "REFUSED: `generate` would refuse this capture, so it is not a capture the sample can be made from; nothing was written." };
@@ -1302,27 +1503,49 @@ const compactText = (value: string): string => value.normalize("NFKC").replace(/
 /**
  * Every text a section of the renderer prints, and how many times it prints it (GitLab #3100). The section is the renderer's own function called
  * with the arguments the renderer uses, so a status, a count, a heading or a label is read from what the renderer writes and never copied here.
- * An inline span is joined to the text around it ("Candidate Occurrences (1)" is one text, not three), and every other tag ends one.
+ * An inline span is joined to the text around it ("Candidate Occurrences (1)" is one text, not three), and so is a field's value to its label
+ * ("populations / stages / produced 4", "status passed"): a count or status alone is a number or word any page prints, so one changed value is
+ * found only beside the label it belongs to (GitLab#3118). Every other tag ends a text.
  */
-function printedValues(html: string): Map<string, { text: string; times: number }> {
-  const values = new Map<string, { text: string; times: number }>();
-  for (const part of html.replace(/<\/?span\b[^>]*>/g, "").split(/<[^>]*>/)) {
-    const text = decoded(part).trim();
+function printedValues(html: string): Map<string, PrintedValue> {
+  const values = new Map<string, PrintedValue>();
+  const texts = html.replace(/<\/?span\b[^>]*>/g, "").replace(/<\/dt>\s*<dd\b[^>]*>/g, " ").split(/<[^>]*>/).map((part) => decoded(part).trim()).filter((text) => compactText(text));
+  texts.forEach((text, i) => {
     const key = compactText(text);
-    if (key) values.set(key, { text, times: (values.get(key)?.times ?? 0) + 1 });
-  }
+    // A value that ends in a digit is bounded when the renderer prints no digit after it: the next text does not open with one (168-R1-2).
+    const followed = /\d$/.test(key) && /^\d/.test(compactText(texts[i + 1] ?? ""));
+    const seen = values.get(key);
+    values.set(key, { text, times: (seen?.times ?? 0) + 1, bounded: /\d$/.test(key) && !followed && (seen?.bounded ?? true) });
+  });
   return values;
 }
+/** A text a section prints: how many times, and whether a digit never follows it in the render, so that the value 6 is not found inside 60. */
+interface PrintedValue { text: string; times: number; bounded: boolean }
 
-/** Whether `needle` occurs in `hay` at least `times` times, without overlapping. */
-function occursAtLeast(hay: string, needle: string, times: number): boolean {
-  let at = 0;
-  for (let found = 0; found < times; found += 1) {
-    at = hay.indexOf(needle, at);
-    if (at < 0) return false;
-    at += needle.length;
+/** How many times `needle` occurs in `hay` (up to `limit`), without overlapping; a `bounded` needle counts only where no digit follows it. */
+function occurrences(hay: string, needle: string, bounded: boolean, limit = Infinity): number {
+  let found = 0;
+  for (let at = hay.indexOf(needle); at >= 0 && found < limit;) {
+    if (bounded && /\d/.test(hay[at + needle.length] ?? "")) { at = hay.indexOf(needle, at + 1); continue; }
+    found += 1;
+    at = hay.indexOf(needle, at + needle.length);
   }
-  return true;
+  return found;
+}
+
+/**
+ * How many times a render of the bound sections holds each of their texts (GitLab#3118): the times a section prints it, and the times it sits
+ * inside a longer text of any bound section. A PDF's text has no word boundaries once whitespace is removed, so "status not-assessed" is also
+ * read inside "observed Version / status not-assessed"; without this count one flipped status would be found in the longer text.
+ */
+function expectedOccurrences(sections: readonly Map<string, PrintedValue>[]): Map<string, number> {
+  const all = sections.flatMap((values) => [...values]);
+  const expected = new Map<string, number>();
+  for (const [key, { bounded }] of all) {
+    if (expected.has(key)) continue;
+    expected.set(key, all.reduce((sum, [other, { times }]) => sum + (other.length >= key.length ? times * occurrences(other, key, bounded) : 0), 0));
+  }
+  return expected;
 }
 
 /**
@@ -1349,6 +1572,17 @@ function boundSections(document: FindingsDocument): [what: string, html: string]
     ["the built client assets section", builtBundleSection(document.builtBundle as Parameters<typeof builtBundleSection>[0], document.readiness)],
     ["the raw occurrence accounting", conservationSection(document.conservation, { publicSample: true })],
   ];
+}
+
+/** The texts each bound section prints for a document and how many times a render holds each, read again only when the bound blocks change. */
+let boundValues: { key: string; sections: (readonly [string, Map<string, PrintedValue>])[]; expected: Map<string, number> } | undefined;
+function boundValuesOf(document: FindingsDocument) {
+  const key = JSON.stringify([document.readiness ?? null, document.builtBundle ?? null, document.conservation ?? null]);
+  if (boundValues?.key !== key) {
+    const sections = boundSections(document).map(([what, html]) => [what, printedValues(html)] as const);
+    boundValues = { key, sections, expected: expectedOccurrences(sections.map(([, printed]) => printed)) };
+  }
+  return boundValues;
 }
 
 /** Why a PDF is not the render of this document. Text is compared with whitespace removed: a PDF wraps lines. */
@@ -1380,10 +1614,10 @@ export function pdfProblems(text: string, document: FindingsDocument): string[] 
     const whole = printed === undefined ? undefined : new RegExp(`(?<!\\d)(?<!\\d\\.)${compact(printed).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`);
     if (!whole || !haystacks.some((hay) => whole.test(hay))) problems.push("the PDF does not carry the run's mutation score");
   }
-  // Every value of a measured block's section, as many times as the section prints it: one status or one count changed is a value the render lacks.
-  for (const [what, html] of boundSections(document)) {
-    const values = printedValues(html);
-    const missing = [...values].filter(([key, { times }]) => !haystacks.some((hay) => occursAtLeast(hay, key, times)));
+  // Every value of a measured block's section, as many times as the sections print it: one status or one count changed is a value the render lacks.
+  const { sections, expected } = boundValuesOf(document);
+  for (const [what, values] of sections) {
+    const missing = [...values].filter(([key, { bounded }]) => !haystacks.some((hay) => occurrences(hay, key, bounded, expected.get(key)!) >= expected.get(key)!));
     if (missing.length) problems.push(`the PDF does not carry ${missing.length} of the ${values.size} values ${what} prints from the document, for example ${JSON.stringify(missing[0]![1].text.slice(0, 80))}`);
   }
   // A note the generator labelled is shown as written, never under "Method note:" (GitLab #3064): a PDF rendered before that rule carries every such note's text and fails the check above on none of it.

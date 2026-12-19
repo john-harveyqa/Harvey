@@ -63,6 +63,12 @@ node tools/sample-app-history.mjs "$TMPDIR/tideboard-history"
 tools/harvey-tsx src/cli/run-audit.ts "$TMPDIR/tideboard-history" --findings-out findings.json
 ```
 
+For the public sample itself, the audit runs under the neutral root that `report-template/sample-manifest.json` declares
+(`/harvey-sample/`), so the paths a sealed Audit Readiness block records are none of a machine's.
+`tools/sample-neutral-root.mjs` builds a container for it (the image GitLab's heavy jobs use, with its toolchain under that
+root), copies this commit's tracked files in, and runs each step there as an unprivileged user with an environment built from
+nothing; its header lists the commands. It needs a Docker daemon whose own host holds `/harvey-sample/` (on macOS, colima's VM).
+
 The history carries one synthetic credential on purpose, for the git-history secret scan: a deployment file committed early
 and removed a few commits later. The generator writes it at run time; it is in the generated repository's history and
 nowhere in this folder or in the generated working tree. The audit does not report it (the history pass runs TruffleHog
