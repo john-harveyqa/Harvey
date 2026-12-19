@@ -72,4 +72,10 @@ describe("tools/sample-neutral-root.mjs", () => {
     }
     expect(resolved(/PATH="([^"]+)"/.exec(entrypoint)![1]!).split(":").slice(0, 2)).toEqual([LAYOUT.toolchain, LAYOUT.tools]);
   });
+
+  it("keeps a stage's half-closed attach stream open through the socket proxy for longer than the stage's timeout (GitLab#3133)", () => {
+    // Without -t, socat ends a connection 0.5 s after one side's end, and readiness containment then reads the stage as aborted.
+    const [, seconds] = /^\s*socat -t (\d+) /m.exec(text("tools/sample-neutral-root/entrypoint.sh")) ?? [];
+    expect(Number(seconds) * 1000).toBeGreaterThan(sampleAuthorization({ stages: [] }, "0".repeat(64), `sha256:${"a".repeat(64)}`).timeoutMs);
+  });
 });
