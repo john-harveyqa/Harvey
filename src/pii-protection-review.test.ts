@@ -249,14 +249,19 @@ describe("M10-PROT-00 prerequisite sentences hold in every state of the row (Git
     expect(body).toContain("On a run with no database connection none of this is read.");
     expect(body).toContain("the statement is read only on a run with a direct database connection");
     expect(body).toContain("a file given to a run with no connection is not read");
-    expect(body).toContain("a role that row security does not apply to on storage.buckets (for example a role with BYPASSRLS)");
-    expect(body).toContain("the storage check reads not run");
+    expect(body).toContain("for the storage check, the same role with the BYPASSRLS attribute, because the check reads storage.buckets (id, public) with row security off");
+    expect(body).toContain("BYPASSRLS lifts row security on every table the role can read, so give the role SELECT only on the catalog and storage.buckets and none on application tables, and use neither a superuser nor the table owner");
+    expect(body).toContain("the run holds its transaction read-only whatever the role's rights");
+    expect(body).toContain("without BYPASSRLS the storage check reads not run");
+    expect(body).toContain("so do not give this role to a run that also samples values: under BYPASSRLS the sampling would read rows past row policies; use a separate role for sampling");
+    expect(body).toContain("Run connected, on a direct connection, with one read-only role that can read the catalog and, for the storage check, carries BYPASSRLS with SELECT only on storage.buckets and none on application tables");
+    expect(body).not.toContain("for example a role with BYPASSRLS");
     expect(body).toContain("Run connected, and have the infrastructure owner write the statement");
   });
   it("the not-connected row has no sentence saying something is read without naming the connected run", () => {
     const row = piiProtectionScope(states[states.length - 1]![1]);
     const sentences = records(row).split(/(?<=\.)\s+/);
-    const reads = sentences.filter((sentence) => /\b(?:are|is) read\b|\breads\b/.test(sentence));
+    const reads = sentences.filter((sentence) => /\b(?:are|is) read\b|\breads\b|\bread by\b|\bopened\b|\binspect\b/.test(sentence));
     expect(reads.length).toBeGreaterThan(0);
     for (const sentence of reads) expect(sentence, sentence).toMatch(/connected run|no database connection|no connection|direct database connection/);
   });
