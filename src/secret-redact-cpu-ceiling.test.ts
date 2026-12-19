@@ -8,10 +8,10 @@ import { GROWTH_SHAPES } from "./secret-redact-growth-shapes-test-support.js";
 // redactor and in the source excerpt. It guards what no counted row can: the time inside ONE call of a built-in, which a count
 // of blocks (src/secret-redact-work-growth.test.ts) sees as one step and the search counter of
 // src/secret-redact-wide-shapes.test.ts charges only by the characters an exec call spans, never by its backtracking steps.
-// A regular expression that backtracks over a run (`/\\+=/` added to redactAsWritten) reads 29,000 to 42,000 ms here against
-// 2 ms; the deleted clock rows would have failed it too.
+// A regular expression that backtracks over a run (`/\\+=/` added to redactAsWritten) reads 3,400 ms here at default priority (29,000 to 42,000 under background priority) against
+// 2 ms; the deleted clock rows would have failed it too, and so does this ceiling.
 //
-// It is a ceiling, not a ratio and not an exponent, so a loaded runner cannot make it fail: the reading is CPU time of this
+// It is a ceiling, not a ratio and not an exponent, so a loaded runner moves it little: the reading is CPU time of this
 // thread (src/cli/thread-cpu-test-support.ts; a busy neighbour does not add to it), taken once, and the unmutated code reads
 // at least 50 times below the ceiling. MEASURED 2026-12-19 at 100 kB, milliseconds per pass, default priority, with and
 // without a one-core busy loop beside it (the two ranges agree): redactor 2.0 to 2.6 (backslash shapes), 5.8 to 8.4 (-p), 10
