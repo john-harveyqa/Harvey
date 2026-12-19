@@ -528,7 +528,8 @@ function reviewFlagSection(items) {
   // row's text to. Before this, the loop scored against the whole document, so two rows sharing a
   // location and column set covered for each other (the #1062 masking shape #1627 closed
   // everywhere else this table's own siblings render).
-  const rows = items.map((x) => `<tr${x.reviewFlagOnly && x.confidence !== "N/A" ? ` id="${findingAnchor(x.id)}" data-finding-id="${findingIdAttribute(x.id)}" tabindex="-1"` : ""}><td class="b"><span class="fid">${esc(x.id)}</span> ${esc(x.location)}</td>
+  // GitLab #3157: a coverage row has its anchor under its class's heading, so it is not anchored here too.
+  const rows = items.map((x) => `<tr${x.reviewFlagOnly && !isCoverageRow(x) ? ` id="${findingAnchor(x.id)}" data-finding-id="${findingIdAttribute(x.id)}" tabindex="-1"` : ""}><td class="b"><span class="fid">${esc(x.id)}</span> ${esc(x.location)}</td>
     <td>${x.reviewFlagColumns.map(esc).join(", ")}</td>
     <td>${x.reviewFlagOnly ? "No" : findingLink(x, "Yes — see finding details")}</td></tr>`).join("");
   return `<h2>Review for nested PII</h2>
