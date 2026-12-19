@@ -141,7 +141,7 @@
   {
    "kind": "M3|tax:AI provenance (AI-authored, high-churn)",
    "where": "lib/mongo.ts:1",
-   "reason": "The generated history gives lib/mongo.ts 11 changes in the 90-day window (more than 8 is high churn), 7 of them AI-attributed, by design (GitLab#3110), so a run of it reports this row for that file. The committed run record predates the fixture, so the key lists the kind here until the sample is captured again (GitLab#3033)."
+   "reason": "The generated history gives lib/mongo.ts 13 changes in the 90-day window (more than 8 is high churn), 8 of them AI-attributed, by design (GitLab#3110), so a run of it reports this row for that file. The committed run record predates the fixture, so the key lists the kind here until the sample is captured again (GitLab#3033)."
   }
  ],
  "notPlanted": [

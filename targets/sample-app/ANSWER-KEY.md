@@ -410,7 +410,7 @@ A finding matched these kinds exactly, but its location is the repository or the
 | M1 | tax:Auth config: wildcard redirect allowlist | `supabase/config.toml:27` | additional_redirect_urls holds a bare wildcard in config.toml; the check reads the hosted project's auth settings (connected tier). |
 | M1 | tax:Middleware is the sole authorization layer for a privileged route | `app/admin/members/page.tsx:5` | The member directory reads with the service role behind middleware.ts alone. The detector claims a route only when the middleware matches a narrow allowlist of gate shapes read literally from the code (src/scan/mw-sole-authz.ts), and this middleware asks the auth service over fetch, which is not one of them. A detector gap, tracked in GitLab #2992. |
 | M1 | tax:Middleware matcher excludes /api routes | `middleware.ts:25` | The matcher gates /admin only and leaves /api open. src/scan/leftover-auth.ts reports it only for a gate it can read; same gap as the row above, GitLab #2992. |
-| M3 | tax:AI provenance (AI-authored, high-churn) | `lib/mongo.ts:1` | The generated history gives lib/mongo.ts 11 changes in the 90-day window (more than 8 is high churn), 7 of them AI-attributed, by design (GitLab#3110), so a run of it reports this row for that file. The committed run record predates the fixture, so the key lists the kind here until the sample is captured again (GitLab#3033). |
+| M3 | tax:AI provenance (AI-authored, high-churn) | `lib/mongo.ts:1` | The generated history gives lib/mongo.ts 13 changes in the 90-day window (more than 8 is high churn), 8 of them AI-attributed, by design (GitLab#3110), so a run of it reports this row for that file. The committed run record predates the fixture, so the key lists the kind here until the sample is captured again (GitLab#3033). |
 | M6 | tax:M6 — Indicator: array flatten via reduce | `lib/util/data.ts:62` | Planted at lib/util/data.ts:62 and not reported by the run recorded here. The cause is not diagnosed; it is tracked in GitLab #2991. |
 | M7 | tax:M7 — Context value recreated every render | `components/board/TaskTable.tsx:17` | The instance is planted. Harvey reports this kind only when the project's config turns the React Compiler on, and the app runs Next 14.2, which has no compiler support and ignores the flag, so the app does not set it and the check stays silent. Harvey's check reads the flag without checking the framework version (GitLab #2993). |
 | M7 | tax:M7 — Index used as list key | `components/board/TaskTable.tsx:21` | The instance is planted. Harvey reports this kind only when the project's config turns the React Compiler on, and the app runs Next 14.2, which has no compiler support and ignores the flag, so the app does not set it and the check stays silent. Harvey's check reads the flag without checking the framework version (GitLab #2993). |
@@ -600,8 +600,8 @@ run gives at this file is not in them until the run is measured again.
 
 ## Git history
 
-`tools/sample-app-history.mjs <dir> [--end YYYY-MM-DD]` writes the tracked files of the app into a fresh repository with 24
-commits by fixed authors (13 by three, six days apart, the last on the end date, today unless given, and 11 fixture commits for the
+`tools/sample-app-history.mjs <dir> [--end YYYY-MM-DD]` writes the tracked files of the app into a fresh repository with 26
+commits by fixed authors (13 by three, three days apart, the last on the end date, today unless given, and 13 fixture commits for the
 AI-authorship read below). The hotspot analysis reads
 only the last 90 days of churn, so a history fixed in the past ranks nothing; the same end date always gives the same commit
 ids. It gives M3 hotspots and co-change coupling, and files with one author. It also writes a synthetic `.env.production`
@@ -611,36 +611,45 @@ with `--only-verified`, and a synthetic credential cannot verify against a provi
 
 ### AI authorship from the history (GitLab#3110)
 
-M3 reads AI authorship from the history itself (`src/ai-authorship-history.ts`, row `M3-AIAUTHOR-00`). Eleven of the 24 commits are a
+M3 reads AI authorship from the history itself (`src/ai-authorship-history.ts`, row `M3-AIAUTHOR-00`). Thirteen of the 26 commits are a
 fixture for it: they grow one small source file, `lib/mongo.ts` (the in-memory document-store helper of the NoSQL route fixture), in
-steps, each dated two days after one of the 13 commits. They touch no other file, so no date of the 13 moves, the three hotspot
-files keep their changes, and no co-change pair is added. All identities are fictional (`example.test` addresses) or a tool's own
-published bot account. On a run of the generated directory the expected result is:
+steps, each dated a day after one of the 13 commits. They touch no other file, so the three hotspot files keep their changes and no
+co-change pair is added. All identities are fictional (`example.test` addresses) or a tool's own published bot account. On a run of the
+generated directory the expected result is:
 
 | Commits | What they carry | Counted |
 |---|---|---|
-| 7 | AI attribution: a Claude co-author trailer with its session trailer and generated-with footer (one commit, one tool); `Made-with: Cursor`; the Cursor assistance footer; a `Copilot <copilot@github.com>` co-author; a Copilot bot as author; a Cursor agent as committer; a plain Claude co-author trailer | yes: Claude 2, Cursor 3, GitHub Copilot 2 |
+| 8 | AI attribution: a Claude co-author trailer with its session trailer and generated-with footer (one commit, one tool); `Made-with: Cursor`; the Cursor assistance footer; a `Copilot <copilot@github.com>` co-author; a Copilot bot as author; a Cursor agent as committer; a plain Claude co-author trailer; a Claude session trailer alone | yes: Claude 3, Cursor 3, GitHub Copilot 2 |
 | 1 | `github-actions[bot]` as author (a CI bot that is no AI tool) | no: reported as automation |
 | 1 | a person named Claude Devereaux at an `example.test` address | no: a name alone is no attribution |
-| 15 | people only: the 13 commits of the three fixed authors and two commits by Dana Whitfield | no |
+| 16 | people only: the 13 commits of the three fixed authors and three commits by Dana Whitfield and the fixed authors that carry nothing | no |
 
-Read in full (not a shallow clone), the row `M3-AIAUTHOR-00` reads "M3 AI authorship: 7 of 24 examined commit(s) carry AI attribution",
-class `method-limit`, with 24 commits in the 90-day window of which 7 are attributed, one file (`lib/mongo.ts`, 7 of its 11 changes) at
+Read in full (not a shallow clone), the row `M3-AIAUTHOR-00` reads "M3 AI authorship: 8 of 26 examined commit(s) carry AI attribution",
+class `method-limit`, with 26 commits in the 90-day window of which 8 are attributed, one file (`lib/mongo.ts`, 8 of its 13 changes) at
 or above the 50% share, and 1 commit of automation not counted.
 
-**Why the AI-authored high-churn row appears, by design.** Vitals scores a file only when its indentation nests deeper than two levels
-(`lib/mongo.ts` nests six, complexity 52), and labels its churn HIGH above 8 changes in 90 days. The fixture gives the file 11
-changes, clearly above that line, 7 of them attributed (64%, against the 50% share), so `M3-AIPROV-lib/mongo.ts` ("AI-authored
-high-churn file", Watch) is produced by the 13-plus-11 history. Dropping any one fixture commit still leaves it. `README.md` is not
-touched by the fixture and keeps its one change: a file whose changes stay at two or fewer, or whose nesting is two or less, never
-reaches the table, so an ordinary edit to the README cannot change M3's results.
+**Why the AI-authored high-churn row appears, by design.** Vitals scores a file only when it has two or more changes in 90 days and its
+indentation nests deeper than two levels (`lib/mongo.ts` nests four, complexity 49), and labels its churn HIGH above 8 changes. The
+fixture gives the file 13 changes, 8 of them attributed (62%, against the 50% share), so `M3-AIPROV-lib/mongo.ts` ("AI-authored
+high-churn file", Watch) is produced by the history. `README.md` is not touched by the fixture and keeps its one change: a file with
+a single change never reaches the table, so an ordinary edit to the README cannot change M3's results.
+
+**The margins, measured.** The row survives dropping any three fixture commits and is lost at four AI commits (it needs more than 8
+changes and a 50% share). File health, which Vitals rolls into the overall figure, holds for 11 to 15 changes (7.2) and moves at 10 or
+16. The overall health of 5.8 is 5.792 before Vitals rounds it, 0.042 above one rounding edge (5.75) and 0.058 below the other (5.85).
+The complexity of 49 sits 1.8 below the point where the file's health band changes (a total of 50.5 before rounding): one more deeply
+nested line would move it, so an edit to `lib/mongo.ts` itself is an edit to the sample's M3 result. The file ranks fourth, 15.1 risk
+points (36.4 against 51.5) below third place. Truck factor is 3: it would be 1 only if one author wrote more than half of the file's
+commits (7 of 13; the most any author has is 3).
 
 What a run of the generated history gives M3 beyond the AI rows (measured with the Vitals plugin): the hotspot table has four rows
-(`lib/reports/monthly.ts`, `lib/reports/weekly.ts` and `lib/util/web.ts` as before, and `lib/mongo.ts` fourth, risk 36.3, health 6.7, HIGH, 11
-changes), overall health 5.7, the same five co-change pairs, no truck-factor-1 file, and knowledge risk read across 4 files where it was 3.
-`tools/sample-app-history.test.ts` pins these figures (where Vitals is installed) and the counts above.
+(`lib/reports/monthly.ts`, `lib/reports/weekly.ts` and `lib/util/web.ts` as before, and `lib/mongo.ts` fourth, risk 36.4, health 7.2, HIGH, 13
+changes, complexity 49), overall health 5.8, the same five co-change pairs, no truck-factor-1 file, and knowledge risk read across 4 files where
+it was 3. `tools/sample-app-history.test.ts` pins these figures (where Vitals is installed) and the counts above.
 
-**The window follows the capture date.** The reader's 90-day window ends at the run's own date, so the history's dates are counted
-back from `--end` (today unless given): build it on the day of the audit. The oldest AI-attributed commit is 52 days before the end
-and the newest 16, so a run up to 35 days after `--end` still sees all 7 in the window, and a run more than 80 days after sees none
-(the row's window sentence then reads 0 of the commits; the whole-history count of 7 does not move). The test pins both ends.
+**The window follows the capture date.** The reader's and Vitals' 90-day windows end at the run's own date, so the history's dates are
+counted back from `--end` (today unless given): build it on the day of the audit, and run the audit within 54 days of it. The base
+commits are three days apart, so the oldest commit is 36 days before the end and the newest fixture commit 5; every figure above holds
+until a run 54 days after `--end` (the count of commits in the window then drops from 26), and the Vitals figures alone until 60 days
+(the helper's first commit then leaves the window: 12 changes, risk 33.6). A test builds a history ending 45 days back, 9 days inside
+the stated limit, and reads the same counts. After 85 days no AI commit is in the window (the whole-history count of 8 does not move).
