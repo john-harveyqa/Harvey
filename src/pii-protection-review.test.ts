@@ -249,12 +249,13 @@ describe("M10-PROT-00 prerequisite sentences hold in every state of the row (Git
     expect(body).toContain("On a run with no database connection none of this is read.");
     expect(body).toContain("the statement is read only on a run with a direct database connection");
     expect(body).toContain("a file given to a run with no connection is not read");
-    expect(body).toContain("for the storage check, the same role with the BYPASSRLS attribute, because the check reads storage.buckets (id, public) with row security off");
-    expect(body).toContain("BYPASSRLS lifts row security on every table the role can read, so give the role SELECT only on the catalog and storage.buckets and none on application tables, and use neither a superuser nor the table owner");
-    expect(body).toContain("the run holds its transaction read-only whatever the role's rights");
-    expect(body).toContain("without BYPASSRLS the storage check reads not run");
+    expect(body).toContain("for the storage check, the same role with BYPASSRLS, USAGE on schema storage and SELECT on storage.buckets (id, public), with no SELECT on application tables, and neither a superuser nor the table owner: the check reads storage.buckets with row security off");
+    expect(body).toContain("BYPASSRLS lifts row security on every table the role can read, so keep its SELECT to the catalog and storage.buckets");
+    expect(body).toContain("the protection checks run in a transaction the database confirms read-only, whatever the role's rights");
+    expect(body).not.toContain("the run holds its transaction read-only");
+    expect(body).toContain("without these grants the storage check reads not run");
     expect(body).toContain("so do not give this role to a run that also samples values: under BYPASSRLS the sampling would read rows past row policies; use a separate role for sampling");
-    expect(body).toContain("Run connected, on a direct connection, with one read-only role that can read the catalog and, for the storage check, carries BYPASSRLS with SELECT only on storage.buckets and none on application tables");
+    expect(body).toContain("Run connected, on a direct connection, with one read-only role that can read the catalog and, for the storage check, has BYPASSRLS, USAGE on schema storage and SELECT on storage.buckets (id, public), with no SELECT on application tables");
     expect(body).not.toContain("for example a role with BYPASSRLS");
     expect(body).toContain("Run connected, and have the infrastructure owner write the statement");
   });

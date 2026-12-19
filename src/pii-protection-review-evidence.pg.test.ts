@@ -355,6 +355,21 @@ describe("M10 protection checks on a real engine (GitLab #3099)", () => {
     } finally { await db.exec("drop owned by m10_reader; drop role m10_reader;"); }
   });
 
+  // GitLab #3154: the grants the prerequisite record names are enough for the storage check, and each one is needed.
+  it.each([
+    ["every grant the record names", "bypassrls", "grant usage on schema storage to m10_role;", "examined"],
+    ["no USAGE on schema storage", "bypassrls", "", "not-run"],
+    ["no BYPASSRLS", "", "grant usage on schema storage to m10_role;", "not-run"],
+  ])("reads storage as a role with %s", async (_name, attribute, usage, state) => {
+    await db.exec(`create role m10_role nologin ${attribute}; ${usage} grant select on storage.buckets to m10_role;`);
+    try {
+      const result = await gatherProtectionEvidence(asDriver(db, ["set local role m10_role"]), { schemas: SCHEMAS, exposedSchemas: EXPOSED, classified });
+      const storage = result.checks.find((c) => c.id === "storage")!;
+      expect(storage.state).toBe(state);
+      if (state === "not-run") expect(storage.text).toContain("USAGE on schema storage");
+    } finally { await db.exec("drop owned by m10_role; drop role m10_role;"); }
+  });
+
   it("runs every read in a transaction PostgreSQL holds read-only", async () => {
     const run = readOnlyTransaction(transactionOf(db));
     // PostgreSQL's own refusal, not the confirmation check's: the transaction was confirmed read-only and the write reached the server.
