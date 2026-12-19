@@ -3122,10 +3122,10 @@ a Compose file is as often a developer's local stack as a production deployment,
 | P-COMPOSE-ENV-CREDENTIAL | `src/compose/env-credential/docker-compose.yml:8` | `POSTGRES_PASSWORD: postgres` in `environment`; the value never appears in the finding | review (Medium) |
 | P-COMPOSE-MUTABLE-IMAGE | `src/compose/mutable-image/docker-compose.yml:4` | `image: redis`, no tag, so `latest` | high (Low) |
 
-The two `src/owasp-nextjs/deploy-dev-compose` files (planted for `harvey-next-dev-production-command`) run the
-official `node` image with no `user:`, so they also carry a review-tier root finding. That is the same true
-positive as P-COMPOSE-ROOT-IMAGE; their own entries key on a disjoint `match` term, so the rows do not
-cross-attribute.
+`src/owasp-nextjs/deploy-dev-compose/docker-compose.yml` (planted for `harvey-next-dev-production-command`) runs the
+official `node` image with no `user:`, so it also carries a review-tier root finding, the same true positive as
+P-COMPOSE-ROOT-IMAGE; its entry keys on a disjoint `match` term. Its `next start` twin,
+`docker-compose-start.yml`, now runs as the image's `node` user, so it stays a benign twin for both rules.
 
 ### B32 negatives — benign lookalikes (must NOT be flagged)
 

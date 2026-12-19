@@ -23,7 +23,6 @@ import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { isAlias, isMap, isScalar, isSeq, LineCounter, parseDocument, type Document, type Node as YamlNode } from "yaml";
 import type { AbsorbedResult, Finding } from "../findings.js";
-import { mechanicalFinding } from "./common.js";
 import type { AdmittedFiles } from "./mechanical-context.js";
 
 /** The category every Compose finding is reported under; non-grading (src/quick-scan.ts). */
@@ -94,7 +93,7 @@ function resolveDocument(doc: Document, file: string, lines: LineCounter): Value
     if (isAlias(node)) {
       if (++budget.aliases > MAX_ALIASES) throw new ResolveBound(`more than ${MAX_ALIASES} alias expansions`);
       const target = node.resolve(doc);
-      if (target === undefined || active.has(target)) throw new ResolveBound(`alias *${node.source} does not resolve to a finite value`);
+      if (target === undefined || active.has(target)) throw new ResolveBound("an alias that does not resolve to a finite value");
       return convert(target, depth + 1, new Set([...active, target]));
     }
     if (isMap(node)) {
@@ -125,7 +124,7 @@ type Parsed = { ok: true; root: Value | undefined } | { ok: false; reason: strin
 function parseComposeText(text: string, file: string): Parsed {
   const lines = new LineCounter();
   const doc = parseDocument(text, { lineCounter: lines, prettyErrors: false, uniqueKeys: true });
-  if (doc.errors.length > 0) return { ok: false, reason: `YAML error: ${doc.errors[0]!.message.split("\n")[0]}` };
+  if (doc.errors.length > 0) return { ok: false, reason: `a YAML syntax error at line ${lines.linePos(doc.errors[0]!.pos[0]).line}` };
   try {
     return { ok: true, root: resolveDocument(doc, file, lines) };
   } catch (error) {
@@ -155,7 +154,6 @@ interface Limits {
 
 interface ServiceUnit {
   file: string;
-  name: string;
   service: Map<string, Value>;
   line: number;
 }
@@ -174,6 +172,10 @@ const BENIGN_HOST_FILES = new Set(["/etc/localtime", "/etc/timezone"]);
 const HOME_SECRETS = /^(~|\$HOME|\$\{HOME\})\/\.(ssh|aws|kube|docker|gnupg)(\/|$)/;
 const DANGEROUS_CAPABILITIES = new Map<string, "High" | "Medium">([["ALL", "High"], ["SYS_ADMIN", "High"], ["SYS_MODULE", "High"], ["SYS_PTRACE", "High"], ["DAC_READ_SEARCH", "High"], ["NET_ADMIN", "Medium"]]);
 const CONFINEMENT_OFF = /^(seccomp|apparmor|systempaths)[:=]unconfined$|^label[:=]disable$/i;
+const CONFINEMENT_LABELS: readonly (readonly [string, string])[] = [["seccomp", "seccomp:unconfined"], ["apparmor", "apparmor:unconfined"], ["systempaths", "systempaths:unconfined"], ["label", "label:disable"]];
+const HOST_ROOT = "/ (the host root)";
+const HOME_CREDENTIALS = "a home-directory credential folder (~/.ssh, ~/.aws, ~/.kube, ~/.docker or ~/.gnupg)";
+const CREDENTIAL_WORDS = ["PASSWORD", "PASSWD", "PASS", "PWD", "SECRET", "TOKEN", "APIKEY", "API_KEY", "ACCESS_KEY", "PRIVATE_KEY", "SECRET_KEY", "MASTER_KEY", "AUTH_KEY"];
 const DATA_PORTS = new Map<number, string>([
   [5432, "PostgreSQL"], [3306, "MySQL/MariaDB"], [1433, "SQL Server"], [1521, "Oracle"], [27017, "MongoDB"], [27018, "MongoDB"], [6379, "Redis"],
   [11211, "Memcached"], [9200, "Elasticsearch/OpenSearch"], [9300, "Elasticsearch/OpenSearch transport"], [5984, "CouchDB"], [9042, "Cassandra"],
@@ -247,16 +249,19 @@ function publishedOnAllInterfaces(value: Value): number[] | undefined {
 }
 
 /** The literal credential an environment entry writes, or undefined: the key, where the value is written, and how. */
-function literalCredential(key: string, value: Value | undefined): { how: string } | undefined {
+function literalCredential(key: string, value: Value | undefined): { how: string; what: string } | undefined {
   const text = scalarText(value);
   if (text === undefined || text === "" || (value?.kind === "scalar" && typeof value.value === "boolean")) return undefined;
   const url = URL_PASSWORD.exec(text);
-  if (url && !interpolated(url[1]!)) return { how: "a password in the user-info part of the URL" };
+  if (url && !interpolated(url[1]!)) return { how: "a URL with a password in its user-info part", what: "A variable" };
   if (!CREDENTIAL_KEY.test(key) || /^(OLD)?PWD$/i.test(key) || /_FILE$/i.test(key) || text.startsWith("/run/secrets/")) return undefined;
-  if (!interpolated(text)) return { how: "a literal value" };
+  const upper = key.toUpperCase();
+  const word = CREDENTIAL_WORDS.filter((candidate) => upper === candidate || upper.endsWith(`_${candidate}`)).sort((a, b) => b.length - a.length)[0] ?? "a credential word";
+  const what = `A variable whose name ends in ${word}`;
+  if (!interpolated(text)) return { how: "a literal value", what };
   // `${NAME:-default}` / `${NAME-default}`: the default is written in the file and used whenever NAME is unset.
   const fallback = /^\$\{[A-Za-z_][A-Za-z0-9_]*:?-([^}]+)\}$/.exec(text);
-  return fallback && !interpolated(fallback[1]!) ? { how: "a literal default used whenever the variable is unset" } : undefined;
+  return fallback && !interpolated(fallback[1]!) ? { how: "a literal default used whenever the variable is unset", what } : undefined;
 }
 
 function environmentEntries(service: Map<string, Value>): { key: string; value: Value | undefined; written: Value }[] {
@@ -272,12 +277,46 @@ function environmentEntries(service: Map<string, Value>): { key: string; value: 
   });
 }
 
+// Compose findings are built here rather than through the shared mechanicalFinding helper (src/scan/common.ts): the
+// source-text check (src/evidence-source-text.test.ts, GitLab #1959) follows that helper's parameters to every caller,
+// so routing parsed Compose values through it widened the reading of every other producer that calls it. The fields,
+// their order and the per-severity value/ease/safety are mechanicalFinding's.
+type ComposeSeverity = "High" | "Medium" | "Low";
+const PRIORITY: Record<ComposeSeverity, { value: number; ease: number; safety: number }> = {
+  High: { value: 4, ease: 3, safety: 4 },
+  Medium: { value: 3, ease: 4, safety: 4 },
+  Low: { value: 2, ease: 4, safety: 5 },
+};
+
+function composeFinding(input: { id: string; title: string; severity: ComposeSeverity; taxonomy: string; location: string; precisionTier: "high" | "review"; evidence: string; impact: string; fix: string }): Finding {
+  return {
+    id: input.id,
+    title: input.title,
+    severity: input.severity,
+    confidence: input.precisionTier === "high" ? "Confirmed" : "Review",
+    category: COMPOSE_CATEGORY,
+    taxonomy: input.taxonomy,
+    location: input.location,
+    status: "Open",
+    evidence: input.evidence,
+    impact: input.impact,
+    fix: input.fix,
+    ...PRIORITY[input.severity],
+    mechanical: true,
+    precisionTier: input.precisionTier,
+  };
+}
+
+// Finding text prints only what does not come from the file's own text (GitLab #1959): the path from the scan's
+// listing, line and port numbers, and Harvey's own vocabulary picked out of the constant tables above. A service
+// name, a variable name, an image reference or a host path the file writes is not printed; the line points at it.
 function checkService(unit: ServiceUnit, limits: Limits): Finding[] {
-  const { file, name, service } = unit;
+  const { file, service } = unit;
   const out: Finding[] = [];
-  const where = `service \`${name}\` in ${file}`;
+  const where = `the service at ${file}:${unit.line}`;
+  const id = (kind: string, line = unit.line): string => `COMPOSE-${kind}-${hash(file, String(unit.line), String(line))}`;
   const undecided = (key: string, value: Value): void => {
-    limits.interpolated.push(`${value.file}:${value.line} (\`${name}.${key}\`)`);
+    limits.interpolated.push(`${value.file}:${value.line} (\`${key}\`)`);
   };
   const image = scalarText(service.get("image"));
   const built = service.has("build");
@@ -287,44 +326,60 @@ function checkService(unit: ServiceUnit, limits: Limits): Finding[] {
   if (privileged && privilegedText !== undefined) {
     if (interpolated(privilegedText)) undecided("privileged", privileged);
     else if (truthy(privilegedText)) {
-      out.push(mechanicalFinding({
-        id: `COMPOSE-PRIVILEGED-${hash(file, name)}`, title: `Compose ${where} runs privileged`, severity: "High", category: COMPOSE_CATEGORY, taxonomy: TAXONOMY_PRIVILEGED, location: at(privileged), precisionTier: "high",
-        evidence: `\`privileged: ${privilegedText}\` is set for ${where}. A privileged container gets every Linux capability, every host device and no seccomp or AppArmor confinement.`,
+      out.push(composeFinding({
+        id: id("PRIVILEGED"), title: `Compose service runs privileged (${at(privileged)})`, severity: "High", taxonomy: TAXONOMY_PRIVILEGED, location: at(privileged), precisionTier: "high",
+        evidence: `\`privileged\` is switched on for ${where}. A privileged container gets every Linux capability, every host device and no seccomp or AppArmor confinement.`,
         impact: `Code running in this container (the service itself, a dependency, or an attacker who reaches it) can load kernel modules, mount the host's disks and take over the host. ${LOCAL_STACK}`,
         fix: "Remove `privileged: true`. If the service needs one specific kernel feature, grant only that capability with `cap_add` (and a device with `devices:`), and add `security_opt: [no-new-privileges:true]`.",
       }));
     }
   }
 
-  const caps = itemsOf(service.get("cap_add")).flatMap((value) => {
+  const requested = new Set<string>();
+  const capLines: number[] = [];
+  for (const value of itemsOf(service.get("cap_add"))) {
     const text = scalarText(value);
-    if (text === undefined) return [];
+    if (text === undefined) continue;
     if (interpolated(text)) {
       undecided("cap_add", value);
-      return [];
+      continue;
     }
     const cap = text.toUpperCase().replace(/^CAP_/, "");
-    return DANGEROUS_CAPABILITIES.has(cap) ? [{ cap, value }] : [];
-  });
+    if (DANGEROUS_CAPABILITIES.has(cap)) {
+      requested.add(cap);
+      capLines.push(value.line);
+    }
+  }
+  const caps = [...DANGEROUS_CAPABILITIES.keys()].filter((cap) => requested.has(cap));
   if (caps.length > 0) {
-    const high = caps.some(({ cap }) => DANGEROUS_CAPABILITIES.get(cap) === "High");
-    out.push(mechanicalFinding({
-      id: `COMPOSE-CAP-ADD-${hash(file, name)}`, title: `Compose ${where} adds ${caps.map(({ cap }) => cap).join(", ")}`, severity: high ? "High" : "Medium", category: COMPOSE_CATEGORY, taxonomy: TAXONOMY_CAPABILITY, location: at(caps[0]!.value), precisionTier: "high",
-      evidence: `${where} adds ${caps.map(({ cap, value }) => `${cap} (line ${value.line})`).join(", ")} with \`cap_add\`. ${high ? "ALL, SYS_ADMIN, SYS_MODULE, SYS_PTRACE and DAC_READ_SEARCH each give a container a documented route out to the host." : "NET_ADMIN lets the container reconfigure the network it shares, including its interfaces, routes and firewall rules."}`,
+    const high = caps.some((cap) => DANGEROUS_CAPABILITIES.get(cap) === "High");
+    const location = `${file}:${Math.min(...capLines)}`;
+    out.push(composeFinding({
+      id: id("CAP-ADD"), title: `Compose service adds ${caps.join(", ")} (${location})`, severity: high ? "High" : "Medium", taxonomy: TAXONOMY_CAPABILITY, location, precisionTier: "high",
+      evidence: `${where} adds ${caps.join(", ")} with \`cap_add\` (line${capLines.length === 1 ? "" : "s"} ${capLines.join(", ")}). ${high ? "ALL, SYS_ADMIN, SYS_MODULE, SYS_PTRACE and DAC_READ_SEARCH each give a container a documented route out to the host." : "NET_ADMIN lets the container reconfigure the network it shares, including its interfaces, routes and firewall rules."}`,
       impact: `A compromise of this service is no longer contained by the default capability set. ${LOCAL_STACK}`,
       fix: "Remove the capability, or replace it with the narrowest one the service actually uses. Start from `cap_drop: [ALL]` and add back only what a failing start names.",
     }));
   }
 
-  const confinement = itemsOf(service.get("security_opt")).flatMap((value) => {
+  const disabled = new Set<string>();
+  const confinementLines: number[] = [];
+  for (const value of itemsOf(service.get("security_opt"))) {
     const text = scalarText(value);
-    if (text !== undefined && interpolated(text)) undecided("security_opt", value);
-    return text !== undefined && CONFINEMENT_OFF.test(text.trim()) ? [{ text: text.trim(), value }] : [];
-  });
+    if (text === undefined) continue;
+    if (interpolated(text)) undecided("security_opt", value);
+    const kind = CONFINEMENT_OFF.exec(text.trim());
+    if (kind) {
+      disabled.add((kind[1] ?? "label").toLowerCase());
+      confinementLines.push(value.line);
+    }
+  }
+  const confinement = CONFINEMENT_LABELS.filter(([kind]) => disabled.has(kind)).map(([, label]) => label);
   if (confinement.length > 0) {
-    out.push(mechanicalFinding({
-      id: `COMPOSE-CONFINEMENT-${hash(file, name)}`, title: `Compose ${where} disables ${confinement.map(({ text }) => text).join(", ")}`, severity: "Medium", category: COMPOSE_CATEGORY, taxonomy: TAXONOMY_CONFINEMENT, location: at(confinement[0]!.value), precisionTier: "high",
-      evidence: `${where} sets \`security_opt\` ${confinement.map(({ text, value }) => `\`${text}\` (line ${value.line})`).join(", ")}, which turns off a kernel confinement layer the engine applies by default (the seccomp system-call filter, the AppArmor profile, SELinux labelling or the masked /proc and /sys paths).`,
+    const location = `${file}:${Math.min(...confinementLines)}`;
+    out.push(composeFinding({
+      id: id("CONFINEMENT"), title: `Compose service disables ${confinement.join(", ")} (${location})`, severity: "Medium", taxonomy: TAXONOMY_CONFINEMENT, location, precisionTier: "high",
+      evidence: `${where} sets \`security_opt\` ${confinement.map((label) => `\`${label}\``).join(", ")} (line${confinementLines.length === 1 ? "" : "s"} ${confinementLines.join(", ")}), which turns off a kernel confinement layer the engine applies by default (the seccomp system-call filter, the AppArmor profile, SELinux labelling or the masked /proc and /sys paths).`,
       impact: `An exploit inside the container meets one fewer barrier on its way to the host kernel. ${LOCAL_STACK}`,
       fix: "Remove the option. If one system call or path is genuinely needed, write a custom seccomp or AppArmor profile that allows only it.",
     }));
@@ -338,13 +393,14 @@ function checkService(unit: ServiceUnit, limits: Limits): Finding[] {
       undecided(key, value);
       return [];
     }
-    return text.trim() === "host" ? [{ key, value }] : [];
+    return text.trim() === "host" ? [{ key, line: value.line }] : [];
   });
   if (namespaces.length > 0) {
     const pid = namespaces.some(({ key }) => key === "pid");
-    out.push(mechanicalFinding({
-      id: `COMPOSE-HOST-NAMESPACE-${hash(file, name)}`, title: `Compose ${where} shares the host's ${namespaces.map(({ key }) => (key === "network_mode" ? "network" : key)).join(", ")} namespace`, severity: pid ? "High" : "Medium", category: COMPOSE_CATEGORY, taxonomy: TAXONOMY_HOST_NAMESPACE, location: at(namespaces[0]!.value), precisionTier: "high",
-      evidence: `${where} sets ${namespaces.map(({ key, value }) => `\`${key}: host\` (line ${value.line})`).join(", ")}. ${pid ? "With the host PID namespace the container sees every host process and, as root, can signal or trace them." : ""}${namespaces.some(({ key }) => key === "network_mode") ? " With the host network namespace every port the service opens is opened on the host itself, outside any published-port rule." : ""}${namespaces.some(({ key }) => key === "ipc") ? " With the host IPC namespace the container shares host shared memory and semaphores." : ""}`.replace(/\s+/g, " ").trim(),
+    const location = `${file}:${namespaces[0]!.line}`;
+    out.push(composeFinding({
+      id: id("HOST-NAMESPACE"), title: `Compose service shares the host's ${namespaces.map(({ key }) => (key === "network_mode" ? "network" : key)).join(", ")} namespace (${location})`, severity: pid ? "High" : "Medium", taxonomy: TAXONOMY_HOST_NAMESPACE, location, precisionTier: "high",
+      evidence: `${where} sets ${namespaces.map(({ key, line }) => `\`${key}: host\` (line ${line})`).join(", ")}. ${pid ? "With the host PID namespace the container sees every host process and, as root, can signal or trace them." : ""}${namespaces.some(({ key }) => key === "network_mode") ? " With the host network namespace every port the service opens is opened on the host itself, outside any published-port rule." : ""}${namespaces.some(({ key }) => key === "ipc") ? " With the host IPC namespace the container shares host shared memory and semaphores." : ""}`.replace(/\s+/g, " ").trim(),
       impact: `The container's isolation from the host is removed for that namespace. ${LOCAL_STACK}`,
       fix: "Remove the `host` setting and publish only the ports the service needs with `ports:`; a service that must observe other containers should join their namespace (`pid: service:<name>`) rather than the host's.",
     }));
@@ -352,8 +408,10 @@ function checkService(unit: ServiceUnit, limits: Limits): Finding[] {
 
   const imageName = image === undefined ? undefined : imageParts(image).name;
   const socketProxy = imageName !== undefined && SOCKET_PROXY_IMAGES.has(imageName);
-  const sockets: Value[] = [];
-  const hostPaths: { path: string; readOnly: boolean; value: Value }[] = [];
+  const socketLines: number[] = [];
+  const mounted = new Set<string>();
+  const hostLines: number[] = [];
+  let writable = false;
   for (const entry of itemsOf(service.get("volumes"))) {
     const volume = volumeOf(entry);
     if (volume?.source === undefined) continue;
@@ -364,44 +422,51 @@ function checkService(unit: ServiceUnit, limits: Limits): Finding[] {
     }
     const normalised = source.startsWith("/") ? posix.normalize(source).replace(/\/$/, "") || "/" : source;
     if (ENGINE_SOCKET.test(normalised)) {
-      if (!socketProxy) sockets.push(volume.written);
+      if (!socketProxy) socketLines.push(volume.written.line);
       continue;
     }
     if (BENIGN_HOST_FILES.has(normalised) && volume.readOnly) continue;
-    if (normalised === "/" || HOME_SECRETS.test(source) || SENSITIVE_HOST_PATHS.some((path) => normalised === path || normalised.startsWith(`${path}/`))) hostPaths.push({ path: source, readOnly: volume.readOnly, value: volume.written });
+    const prefix = normalised === "/" ? HOST_ROOT : HOME_SECRETS.test(source) ? HOME_CREDENTIALS : SENSITIVE_HOST_PATHS.find((path) => normalised === path || normalised.startsWith(`${path}/`));
+    if (prefix === undefined) continue;
+    mounted.add(prefix);
+    hostLines.push(volume.written.line);
+    writable ||= !volume.readOnly;
   }
-  if (sockets.length > 0) {
-    out.push(mechanicalFinding({
-      id: `COMPOSE-ENGINE-SOCKET-${hash(file, name)}`, title: `Compose ${where} mounts the container engine socket`, severity: "High", category: COMPOSE_CATEGORY, taxonomy: TAXONOMY_DOCKER_SOCKET, location: at(sockets[0]!), precisionTier: "high",
-      evidence: `${where} bind-mounts the container engine's control socket (${sockets.map((value) => `line ${value.line}`).join(", ")}). A read-only mount (\`:ro\`) does not narrow it: the socket is an API, and a read-only file mode still lets the container send every API request.`,
+  if (socketLines.length > 0) {
+    const location = `${file}:${socketLines[0]}`;
+    out.push(composeFinding({
+      id: id("ENGINE-SOCKET"), title: `Compose service mounts the container engine socket (${location})`, severity: "High", taxonomy: TAXONOMY_DOCKER_SOCKET, location, precisionTier: "high",
+      evidence: `${where} bind-mounts the container engine's control socket (line${socketLines.length === 1 ? "" : "s"} ${socketLines.join(", ")}). A read-only mount (\`:ro\`) does not narrow it: the socket is an API, and a read-only file mode still lets the container send every API request.`,
       impact: `Whoever controls this container can start a new privileged container with the host's root filesystem mounted, which is root on the host. ${LOCAL_STACK}`,
       fix: "Remove the mount. If the service needs engine events (a reverse proxy or a monitoring agent), put a socket proxy that allows only the read-only endpoints it uses between it and the socket, and mount the socket into the proxy alone.",
     }));
   }
-  if (hostPaths.length > 0) {
-    const writable = hostPaths.some(({ readOnly }) => !readOnly);
-    out.push(mechanicalFinding({
-      id: `COMPOSE-HOST-PATH-${hash(file, name)}`, title: `Compose ${where} mounts sensitive host path${hostPaths.length === 1 ? "" : "s"} ${hostPaths.map(({ path }) => path).join(", ")}`, severity: writable ? "High" : "Medium", category: COMPOSE_CATEGORY, taxonomy: TAXONOMY_HOST_PATH, location: at(hostPaths[0]!.value), precisionTier: "high",
-      evidence: `${where} bind-mounts ${hostPaths.map(({ path, readOnly, value }) => `\`${path}\` ${readOnly ? "read-only" : "writable"} (line ${value.line})`).join(", ")} from the host. These hold the host's system configuration, kernel interfaces, devices or credentials.`,
+  if (mounted.size > 0) {
+    const paths = [HOST_ROOT, ...SENSITIVE_HOST_PATHS, HOME_CREDENTIALS].filter((path) => mounted.has(path));
+    const location = `${file}:${hostLines[0]}`;
+    out.push(composeFinding({
+      id: id("HOST-PATH"), title: `Compose service mounts sensitive host path${paths.length === 1 ? "" : "s"} ${paths.join(", ")} (${location})`, severity: writable ? "High" : "Medium", taxonomy: TAXONOMY_HOST_PATH, location, precisionTier: "high",
+      evidence: `${where} bind-mounts ${paths.join(", ")} from the host, ${writable ? "at least one of them writable" : "read-only"} (line${hostLines.length === 1 ? "" : "s"} ${hostLines.join(", ")}). These hold the host's system configuration, kernel interfaces, devices or credentials.`,
       impact: `${writable ? "A writable mount of a host system path lets the container change the host's configuration or binaries, which is a route to root on the host." : "A read-only mount still discloses host credentials, configuration and process details to anything running in the container."} ${LOCAL_STACK}`,
       fix: "Mount only the specific file or directory the service needs, read-only (`:ro`), or copy the data into a named volume.",
     }));
   }
 
-  const exposed: { port: number; value: Value }[] = [];
+  const exposed: { port: number; line: number }[] = [];
   for (const entry of itemsOf(service.get("ports"))) {
     const ports = publishedOnAllInterfaces(entry);
     if (ports === undefined) {
       undecided("ports", entry);
       continue;
     }
-    for (const port of ports) if (DATA_PORTS.has(port) && !exposed.some((e) => e.port === port)) exposed.push({ port, value: entry });
+    for (const port of ports) if (DATA_PORTS.has(port) && !exposed.some((e) => e.port === port)) exposed.push({ port, line: entry.line });
   }
   if (exposed.length > 0) {
     const engine = exposed.some(({ port }) => ENGINE_PORTS.has(port));
-    out.push(mechanicalFinding({
-      id: `COMPOSE-DATA-PORT-${hash(file, name)}`, title: `Compose ${where} publishes ${exposed.map(({ port }) => `${DATA_PORTS.get(port)} (${port})`).join(", ")} on all interfaces`, severity: engine ? "High" : "Medium", category: COMPOSE_CATEGORY, taxonomy: TAXONOMY_DATA_PORT, location: at(exposed[0]!.value), precisionTier: "high",
-      evidence: `${where} publishes ${exposed.map(({ port, value }) => `container port ${port} (${DATA_PORTS.get(port)}, line ${value.line})`).join(", ")} with no host address, so the engine binds it on every interface of the host (0.0.0.0). The engine writes its own firewall rules for a published port, so a host firewall such as ufw does not close it.`,
+    const location = `${file}:${exposed[0]!.line}`;
+    out.push(composeFinding({
+      id: id("DATA-PORT"), title: `Compose service publishes ${exposed.map(({ port }) => `${DATA_PORTS.get(port)} (${port})`).join(", ")} on all interfaces (${location})`, severity: engine ? "High" : "Medium", taxonomy: TAXONOMY_DATA_PORT, location, precisionTier: "high",
+      evidence: `${where} publishes ${exposed.map(({ port, line }) => `container port ${port} (${DATA_PORTS.get(port)}, line ${line})`).join(", ")} with no host address, so the engine binds it on every interface of the host (0.0.0.0). The engine writes its own firewall rules for a published port, so a host firewall such as ufw does not close it.`,
       impact: `The ${engine ? "engine API" : "data store or admin interface"} is reachable by anything that can reach the host, and its own authentication is the only control left. ${LOCAL_STACK}`,
       fix: "Bind it to the loopback address (`\"127.0.0.1:5432:5432\"`), or drop the `ports:` entry and let the other services reach it over the Compose network by service name.",
     }));
@@ -409,34 +474,35 @@ function checkService(unit: ServiceUnit, limits: Limits): Finding[] {
 
   const user = service.get("user");
   const userText = scalarText(user);
+  const rootImage = !built && imageName !== undefined ? [...ROOT_DEFAULT_IMAGES].find((name) => name === imageName) : undefined;
   if (user && userText !== undefined) {
     if (interpolated(userText)) undecided("user", user);
     else if (/^(root|0)(:.*)?$/.test(userText.trim())) {
-      out.push(mechanicalFinding({
-        id: `COMPOSE-ROOT-USER-${hash(file, name)}`, title: `Compose ${where} runs as root`, severity: "Low", category: COMPOSE_CATEGORY, taxonomy: TAXONOMY_ROOT, location: at(user), precisionTier: "high",
-        evidence: `\`user: ${userText}\` sets ${where} to run as root (UID 0).`,
+      out.push(composeFinding({
+        id: id("ROOT-USER"), title: `Compose service runs as root (${at(user)})`, severity: "Low", taxonomy: TAXONOMY_ROOT, location: at(user), precisionTier: "high",
+        evidence: `\`user:\` sets ${where} to run as root (UID 0).`,
         impact: `A process that breaks out of the application inside this container is root in it, one step from the host if another isolation layer fails. ${LOCAL_STACK}`,
         fix: "Run the service as an unprivileged user (`user: \"1000:1000\"`, or the named user the image provides) and give that user only the files it writes.",
       }));
     }
-  } else if (!built && imageName !== undefined && ROOT_DEFAULT_IMAGES.has(imageName)) {
+  } else if (rootImage !== undefined) {
     const imageValue = service.get("image")!;
-    out.push(mechanicalFinding({
-      id: `COMPOSE-ROOT-USER-${hash(file, name)}`, title: `Compose ${where} runs as root (${imageName} image, no user set)`, severity: "Low", category: COMPOSE_CATEGORY, taxonomy: TAXONOMY_ROOT, location: at(imageValue), precisionTier: "review",
-      evidence: `${where} starts the official \`${imageName}\` image and sets no \`user:\`. That image's build sets no USER, so the container runs as root (UID 0).`,
+    out.push(composeFinding({
+      id: id("ROOT-USER"), title: `Compose service runs as root (${rootImage} image, no user set; ${at(imageValue)})`, severity: "Low", taxonomy: TAXONOMY_ROOT, location: at(imageValue), precisionTier: "review",
+      evidence: `${where} starts the official \`${rootImage}\` image and sets no \`user:\`. That image's build sets no USER, so the container runs as root (UID 0).`,
       impact: `A process that breaks out of the application inside this container is root in it, one step from the host if another isolation layer fails. ${LOCAL_STACK}`,
-      fix: `Set \`user:\` to an unprivileged user${imageName === "node" ? " (the node image provides `node`, UID 1000)" : " (`\"1000:1000\"` or a user created in a derived image)"}.`,
+      fix: `Set \`user:\` to an unprivileged user${rootImage === "node" ? " (the node image provides `node`, UID 1000)" : " (`\"1000:1000\"` or a user created in a derived image)"}.`,
     }));
   } else limits.userUndecided += 1;
 
   for (const { key, value, written } of environmentEntries(service)) {
     const credential = literalCredential(key, value);
     if (!credential) continue;
-    out.push(mechanicalFinding({
-      id: `COMPOSE-ENV-CREDENTIAL-${hash(file, name, key)}`, title: `Compose ${where} sets ${key} inline`, severity: "Medium", category: COMPOSE_CATEGORY, taxonomy: TAXONOMY_CREDENTIAL, location: at(written), precisionTier: "review",
-      evidence: `\`${key}\` in ${where} is set to ${credential.how} in the file (line ${written.line}; the value is not shown here). Anyone who can read the repository has it, and every copy and fork of the history keeps it.`,
+    out.push(composeFinding({
+      id: id("ENV-CREDENTIAL", written.line), title: `Compose service sets a credential inline in environment (${at(written)})`, severity: "Medium", taxonomy: TAXONOMY_CREDENTIAL, location: at(written), precisionTier: "review",
+      evidence: `${credential.what} in the \`environment\` of ${where} is set to ${credential.how} in the file (line ${written.line}; neither the variable's name nor its value is shown here). Anyone who can read the repository has it, and every copy and fork of the history keeps it.`,
       impact: `A credential committed to the repository cannot be withdrawn by editing the file; it stays in history until it is rotated. ${LOCAL_STACK}`,
-      fix: `Rotate the credential if it was ever used outside a throwaway local stack, then pass it in at run time instead: \`${key}: \${${key}}\` with the value in an untracked .env file or the deployment's secret store, or Compose \`secrets:\` (with \`${key}_FILE\` where the image supports it).`,
+      fix: "Rotate the credential if it was ever used outside a throwaway local stack, then pass it in at run time instead: reference the variable (`NAME: ${NAME}`) with the value in an untracked .env file or the deployment's secret store, or use Compose `secrets:` (with the image's `NAME_FILE` variable where it supports one).",
     }));
   }
 
@@ -446,11 +512,11 @@ function checkService(unit: ServiceUnit, limits: Limits): Finding[] {
     else {
       const parts = imageParts(image);
       if (!parts.digest && (parts.tag === undefined || parts.tag === "latest")) {
-        out.push(mechanicalFinding({
-          id: `COMPOSE-MUTABLE-IMAGE-${hash(file, name)}`, title: `Compose ${where} image \`${image}\` is not pinned`, severity: "Low", category: COMPOSE_CATEGORY, taxonomy: TAXONOMY_MUTABLE_IMAGE, location: at(imageValue), precisionTier: "high",
-          evidence: `${where} uses \`image: ${image}\`, which names ${parts.tag === undefined ? "no tag, so the engine pulls `latest`" : "the `latest` tag"}. That tag is moved by the publisher at every release, so two pulls of this file can run different software.`,
+        out.push(composeFinding({
+          id: id("MUTABLE-IMAGE"), title: `Compose service image is not pinned (${at(imageValue)})`, severity: "Low", taxonomy: TAXONOMY_MUTABLE_IMAGE, location: at(imageValue), precisionTier: "high",
+          evidence: `The \`image:\` of ${where} names ${parts.tag === undefined ? "no tag, so the engine pulls `latest`" : "the `latest` tag"}. That tag is moved by the publisher at every release, so two pulls of this file can run different software.`,
           impact: "A deployment can change its running code without any change to the repository: an unreviewed major upgrade, or a compromised publish, arrives on the next pull.",
-          fix: `Pin a version tag (\`${parts.name}:<version>\`), or a digest (\`${parts.name}@sha256:<digest>\`) where the exact build must not change, and update it deliberately.`,
+          fix: "Pin a version tag (`image: <name>:<version>`), or a digest (`image: <name>@sha256:<digest>`) where the exact build must not change, and update it deliberately.",
         }));
       }
     }
@@ -492,7 +558,8 @@ export function checkComposeFiles(target: AdmittedFiles): Finding[] {
   const inTree = (from: string, path: string): string | undefined => {
     if (interpolated(path) || path.startsWith("/") || /^[a-z][a-z0-9+.-]*:/i.test(path)) return undefined;
     const resolved = posix.normalize(posix.join(posix.dirname(from), path));
-    return resolved.startsWith("../") || resolved === ".." || target.admittedFileSize(resolved) === undefined ? undefined : resolved;
+    // The scan's own listing entry is what is kept, so the path a finding prints is the listing's, not the file's text.
+    return resolved.startsWith("../") || resolved === ".." || target.admittedFileSize(resolved) === undefined ? undefined : target.paths.find((listed) => listed === resolved);
   };
 
   const queue = [...named];
@@ -527,15 +594,15 @@ export function checkComposeFiles(target: AdmittedFiles): Finding[] {
       if (top && [...top.values()].some((value) => mapOf(value)?.has("image") || mapOf(value)?.has("build"))) notParsed.push({ file, reason: "a Compose v1 file (services at the top level), which this check does not read" });
       continue;
     }
-    for (const [name, value] of services) {
+    for (const value of services.values()) {
       const service = mapOf(value);
       if (!service) continue;
-      units.push({ file, name, service: resolveExtends(file, name, service, 0), line: value.line });
+      units.push({ file, service: resolveExtends(file, service, 0), line: value.line });
     }
   }
   for (const [directory, count] of byDirectory) if (count > 1) limits.overrideDirectories.add(directory);
 
-  function resolveExtends(file: string, name: string, service: Map<string, Value>, depth: number): Map<string, Value> {
+  function resolveExtends(file: string, service: Map<string, Value>, depth: number): Map<string, Value> {
     const ext = service.get("extends");
     if (ext === undefined) return service;
     const spec = mapOf(ext);
@@ -543,10 +610,10 @@ export function checkComposeFiles(target: AdmittedFiles): Finding[] {
     const baseFile = spec?.has("file") ? (scalarText(spec.get("file")) === undefined ? undefined : inTree(file, scalarText(spec.get("file"))!)) : file;
     const base = depth < MAX_EXTENDS_DEPTH && baseName !== undefined && baseFile !== undefined ? mapOf(mapOf(mapOf(parseFile(baseFile) ?? undefined)?.get("services"))?.get(baseName)) : undefined;
     if (!base) {
-      limits.unresolvedExtends.push(`${file}:${ext.line} (\`${name}\`)`);
+      limits.unresolvedExtends.push(`${file}:${ext.line}`);
       return service;
     }
-    const resolvedBase = resolveExtends(baseFile!, baseName!, base, depth + 1);
+    const resolvedBase = resolveExtends(baseFile!, base, depth + 1);
     const merged = new Map(resolvedBase);
     for (const [key, value] of service) {
       if (key === "extends") continue;

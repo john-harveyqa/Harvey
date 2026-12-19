@@ -62,62 +62,62 @@ describe("each rule fires on its shape and not on the safe shape beside it", () 
   it("privileged: true, and not false, absent or interpolated", () => {
     const findings = scan({ "compose.yaml": services(`  bad:\n${SAFE}    privileged: true\n  off:\n${SAFE}    privileged: false\n  none:\n${SAFE}  env:\n${SAFE}    privileged: \${PRIV}\n`) });
     const hits = ofKind(findings, "PRIVILEGED");
-    expect(hits.map((f) => [f.title, f.location, f.severity, f.precisionTier, f.category])).toEqual([["Compose service `bad` in compose.yaml runs privileged", "compose.yaml:5", "High", "high", COMPOSE_CATEGORY]]);
-    expect(findings.find((f) => f.id === "COMPOSE-SCOPE-00")?.evidence).toContain("compose.yaml:16 (`env.privileged`)");
+    expect(hits.map((f) => [f.title, f.location, f.severity, f.precisionTier, f.category])).toEqual([["Compose service runs privileged (compose.yaml:5)", "compose.yaml:5", "High", "high", COMPOSE_CATEGORY]]);
+    expect(findings.find((f) => f.id === "COMPOSE-SCOPE-00")?.evidence).toContain("compose.yaml:16 (`privileged`)");
   });
 
   it("cap_add of ALL / SYS_ADMIN / NET_ADMIN, one finding per service, and not a harmless capability", () => {
     const findings = scan({ "compose.yaml": services(`  admin:\n${SAFE}    cap_add: [SYS_ADMIN, CAP_NET_ADMIN, CHOWN]\n  net:\n${SAFE}    cap_add:\n      - NET_ADMIN\n  fine:\n${SAFE}    cap_add: [NET_BIND_SERVICE, CHOWN]\n    cap_drop: [ALL]\n`) });
     expect(ofKind(findings, "CAP-ADD").map((f) => [f.title, f.severity, f.location])).toEqual([
-      ["Compose service `admin` in compose.yaml adds SYS_ADMIN, NET_ADMIN", "High", "compose.yaml:5"],
-      ["Compose service `net` in compose.yaml adds NET_ADMIN", "Medium", "compose.yaml:10"],
+      ["Compose service adds SYS_ADMIN, NET_ADMIN (compose.yaml:5)", "High", "compose.yaml:5"],
+      ["Compose service adds NET_ADMIN (compose.yaml:10)", "Medium", "compose.yaml:10"],
     ]);
   });
 
   it("security_opt that disables confinement, and not no-new-privileges", () => {
     const findings = scan({ "compose.yaml": services(`  loose:\n${SAFE}    security_opt:\n      - seccomp:unconfined\n      - apparmor=unconfined\n  tight:\n${SAFE}    security_opt: ["no-new-privileges:true", "seccomp:./profile.json"]\n`) });
-    expect(ofKind(findings, "CONFINEMENT").map((f) => [f.title, f.location])).toEqual([["Compose service `loose` in compose.yaml disables seccomp:unconfined, apparmor=unconfined", "compose.yaml:6"]]);
+    expect(ofKind(findings, "CONFINEMENT").map((f) => [f.title, f.location])).toEqual([["Compose service disables seccomp:unconfined, apparmor:unconfined (compose.yaml:6)", "compose.yaml:6"]]);
   });
 
   it("host network, pid and ipc namespaces, and not a bridge network or another service's namespace", () => {
     const findings = scan({ "compose.yaml": services(`  hostnet:\n${SAFE}    network_mode: host\n  hostpid:\n${SAFE}    pid: host\n    ipc: host\n  bridged:\n${SAFE}    network_mode: bridge\n    pid: "service:hostnet"\n`) });
     expect(ofKind(findings, "HOST-NAMESPACE").map((f) => [f.title, f.severity])).toEqual([
-      ["Compose service `hostnet` in compose.yaml shares the host's network namespace", "Medium"],
-      ["Compose service `hostpid` in compose.yaml shares the host's pid, ipc namespace", "High"],
+      ["Compose service shares the host's network namespace (compose.yaml:5)", "Medium"],
+      ["Compose service shares the host's pid, ipc namespace (compose.yaml:9)", "High"],
     ]);
   });
 
   it("the engine socket, read-only included, and not into a socket proxy", () => {
     const findings = scan({ "compose.yaml": services(`  proxy:\n    image: traefik:v3.1\n    user: "1000"\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock:ro\n  long:\n${SAFE}    volumes:\n      - type: bind\n        source: /run/docker.sock\n        target: /sock\n  guard:\n    image: tecnativa/docker-socket-proxy:0.2.0\n    user: "1000"\n    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock:ro\n`) });
     expect(ofKind(findings, "ENGINE-SOCKET").map((f) => [f.title, f.location, f.severity])).toEqual([
-      ["Compose service `proxy` in compose.yaml mounts the container engine socket", "compose.yaml:6", "High"],
-      ["Compose service `long` in compose.yaml mounts the container engine socket", "compose.yaml:12", "High"],
+      ["Compose service mounts the container engine socket (compose.yaml:6)", "compose.yaml:6", "High"],
+      ["Compose service mounts the container engine socket (compose.yaml:12)", "compose.yaml:12", "High"],
     ]);
   });
 
   it("sensitive host paths, writable above read-only, and not a project directory, a named volume or the host clock", () => {
     const findings = scan({ "compose.yaml": services(`  root:\n${SAFE}    volumes:\n      - /:/host\n      - ~/.ssh:/root/.ssh:ro\n  monitor:\n${SAFE}    volumes:\n      - /proc:/host/proc:ro\n  app:\n${SAFE}    volumes:\n      - ./src:/app/src\n      - data:/var/lib/postgresql/data\n      - /etc/localtime:/etc/localtime:ro\n`) });
     expect(ofKind(findings, "HOST-PATH").map((f) => [f.title, f.severity, f.location])).toEqual([
-      ["Compose service `root` in compose.yaml mounts sensitive host paths /, ~/.ssh", "High", "compose.yaml:6"],
-      ["Compose service `monitor` in compose.yaml mounts sensitive host path /proc", "Medium", "compose.yaml:12"],
+      ["Compose service mounts sensitive host paths / (the host root), a home-directory credential folder (~/.ssh, ~/.aws, ~/.kube, ~/.docker or ~/.gnupg) (compose.yaml:6)", "High", "compose.yaml:6"],
+      ["Compose service mounts sensitive host path /proc (compose.yaml:12)", "Medium", "compose.yaml:12"],
     ]);
   });
 
   it("a data store published on every interface, in short and long form, and not on loopback or an app port", () => {
     const findings = scan({ "compose.yaml": services(`  db:\n${SAFE}    ports:\n      - "5432:5432"\n      - "6379"\n  admin:\n${SAFE}    ports:\n      - target: 15672\n        published: 8080\n  local:\n${SAFE}    ports:\n      - "127.0.0.1:5432:5432"\n      - "[::1]:6379:6379"\n      - target: 3306\n        host_ip: 127.0.0.1\n  web:\n${SAFE}    ports:\n      - "3000:3000"\n  engine:\n${SAFE}    ports:\n      - "0.0.0.0:2375:2375/tcp"\n`) });
     expect(ofKind(findings, "DATA-PORT").map((f) => [f.title, f.severity, f.location])).toEqual([
-      ["Compose service `db` in compose.yaml publishes PostgreSQL (5432), Redis (6379) on all interfaces", "Medium", "compose.yaml:6"],
-      ["Compose service `admin` in compose.yaml publishes RabbitMQ management (15672) on all interfaces", "Medium", "compose.yaml:12"],
-      ["Compose service `engine` in compose.yaml publishes Docker engine API (no TLS) (2375) on all interfaces", "High", "compose.yaml:31"],
+      ["Compose service publishes PostgreSQL (5432), Redis (6379) on all interfaces (compose.yaml:6)", "Medium", "compose.yaml:6"],
+      ["Compose service publishes RabbitMQ management (15672) on all interfaces (compose.yaml:12)", "Medium", "compose.yaml:12"],
+      ["Compose service publishes Docker engine API (no TLS) (2375) on all interfaces (compose.yaml:31)", "High", "compose.yaml:31"],
     ]);
   });
 
   it("root, where `user:` or an official base image decides it, and nothing where neither does", () => {
     const findings = scan({ "compose.yaml": services(`  explicit:\n    image: postgres:16.4\n    user: root\n  numeric:\n    image: postgres:16.4\n    user: "0:0"\n  base:\n    image: node:24.22.1-slim\n  named:\n    image: node:24.22.1-slim\n    user: node\n  built:\n    image: node:24.22.1-slim\n    build: .\n  other:\n    image: postgres:16.4\n`) });
     expect(ofKind(findings, "ROOT-USER").map((f) => [f.title, f.precisionTier, f.location])).toEqual([
-      ["Compose service `explicit` in compose.yaml runs as root", "high", "compose.yaml:4"],
-      ["Compose service `numeric` in compose.yaml runs as root", "high", "compose.yaml:7"],
-      ["Compose service `base` in compose.yaml runs as root (node image, no user set)", "review", "compose.yaml:9"],
+      ["Compose service runs as root (compose.yaml:4)", "high", "compose.yaml:4"],
+      ["Compose service runs as root (compose.yaml:7)", "high", "compose.yaml:7"],
+      ["Compose service runs as root (node image, no user set; compose.yaml:9)", "review", "compose.yaml:9"],
     ]);
     // `built` (a Dockerfile decides) and `other` (an image this check does not know) are counted, not guessed.
     expect(findings.find((f) => f.id === "COMPOSE-SCOPE-00")?.evidence).toContain("2 services with no `user:` whose image or Dockerfile decides the user");
@@ -127,19 +127,22 @@ describe("each rule fires on its shape and not on the safe shape beside it", () 
     const findings = scan({ "compose.yaml": services(`  db:\n${SAFE}    environment:\n      POSTGRES_PASSWORD: s3cret-Value-42\n      POSTGRES_USER: app\n      JWT_SECRET: \${JWT_SECRET}\n      API_TOKEN: \${API_TOKEN:-fallback-token-9}\n      ADMIN_PASSWORD_FILE: /run/secrets/admin\n      PWD: /app\n      TOKEN_TTL: 3600\n  api:\n${SAFE}    environment:\n      - DATABASE_URL=postgres://app:url-pass-77@db:5432/app\n      - REDIS_PASSWORD\n      - SESSION_SECRET=\n`) });
     const hits = ofKind(findings, "ENV-CREDENTIAL");
     expect(hits.map((f) => [f.title, f.location, f.precisionTier])).toEqual([
-      ["Compose service `db` in compose.yaml sets POSTGRES_PASSWORD inline", "compose.yaml:6", "review"],
-      ["Compose service `db` in compose.yaml sets API_TOKEN inline", "compose.yaml:9", "review"],
-      ["Compose service `api` in compose.yaml sets DATABASE_URL inline", "compose.yaml:17", "review"],
+      ["Compose service sets a credential inline in environment (compose.yaml:6)", "compose.yaml:6", "review"],
+      ["Compose service sets a credential inline in environment (compose.yaml:9)", "compose.yaml:9", "review"],
+      ["Compose service sets a credential inline in environment (compose.yaml:17)", "compose.yaml:17", "review"],
     ]);
     expect(hits[1]!.evidence).toContain("a literal default used whenever the variable is unset");
-    for (const secret of ["s3cret-Value-42", "fallback-token-9", "url-pass-77"]) expect(JSON.stringify(findings)).not.toContain(secret);
+    expect(hits[0]!.evidence).toContain("A variable whose name ends in PASSWORD");
+    expect(hits[2]!.evidence).toContain("a URL with a password in its user-info part");
+    // Neither a value nor a variable name the file writes is printed (GitLab #1959): the line points at it.
+    for (const written of ["s3cret-Value-42", "fallback-token-9", "url-pass-77", "POSTGRES_PASSWORD", "API_TOKEN", "DATABASE_URL"]) expect(JSON.stringify(findings)).not.toContain(written);
   });
 
   it("an image with no tag or `latest`, and not a version tag, a digest or the name of a built image", () => {
     const findings = scan({ "compose.yaml": services(`  bare:\n    image: redis\n    user: "999"\n  latest:\n    image: registry.example.com:5000/team/api:latest\n    user: "999"\n  tagged:\n${SAFE}  digest:\n    image: redis@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n    user: "999"\n  built:\n    image: team/api\n    build: ./api\n    user: "999"\n`) });
     expect(ofKind(findings, "MUTABLE-IMAGE").map((f) => [f.title, f.location])).toEqual([
-      ["Compose service `bare` in compose.yaml image `redis` is not pinned", "compose.yaml:3"],
-      ["Compose service `latest` in compose.yaml image `registry.example.com:5000/team/api:latest` is not pinned", "compose.yaml:6"],
+      ["Compose service image is not pinned (compose.yaml:3)", "compose.yaml:3"],
+      ["Compose service image is not pinned (compose.yaml:6)", "compose.yaml:6"],
     ]);
   });
 });
@@ -156,7 +159,7 @@ describe("several files and services in one run", () => {
     const shape = (findings: Finding[]) => findings.map((f) => [f.id, f.location]).sort();
     expect(shape(forward)).toEqual(shape(reversed));
     expect(forward.filter((f) => f.id.startsWith("COMPOSE-PRIVILEGED-")).map((f) => f.location).sort()).toEqual(["a/compose.yaml:5", "b/docker-compose.yml:5"]);
-    expect(forward.filter((f) => f.title.includes("`two`"))).toEqual([]);
+    expect(forward.filter((f) => /^a\/compose\.yaml:[678]$/.test(f.location))).toEqual([]);
     expect(new Set(forward.map((f) => f.id)).size).toBe(forward.length);
   });
 });
@@ -174,7 +177,7 @@ describe("what the parser does not resolve is disclosed with a class and a count
     expect(row).toMatchObject({ coverageClass: "core-not-run", confidence: "N/A", taxonomy: "Coverage — Compose file not parsed" });
     expect(row.title).toBe("3 Compose files found and NOT checked — the file could not be parsed");
     expect(row.evidence).toContain("3 of 4 Compose files");
-    expect(row.evidence).toContain("broken/compose.yaml (YAML error");
+    expect(row.evidence).toContain("broken/compose.yaml (a YAML syntax error at line 4)");
     expect(row.evidence).toContain("big/compose.yaml (1048592 bytes, over the 1048576-byte bound)");
     expect(row.evidence).toContain("bomb/compose.yaml (refused: more than 1000 alias expansions)");
   });
@@ -188,9 +191,9 @@ describe("what the parser does not resolve is disclosed with a class and a count
     const row = findings.find((f) => f.id === "COMPOSE-SCOPE-00")!;
     expect(row).toMatchObject({ coverageClass: "method-limit", confidence: "N/A", taxonomy: "Coverage — Compose construct not evaluated" });
     expect(row.evidence).toContain("3 Compose files and 3 services were checked");
-    expect(row.evidence).toContain("db/db.yml:5 (`db.ports`)");
+    expect(row.evidence).toContain("db/db.yml:5 (`ports`)");
     expect(row.evidence).toContain("2 `include` entries that do not resolve to a readable file inside the audited tree (compose.yaml:2, compose.yaml:3)");
-    expect(row.evidence).toContain("1 `extends` that could not be followed to a service inside the audited tree (compose.yaml:12 (`web`))");
+    expect(row.evidence).toContain("1 `extends` that could not be followed to a service inside the audited tree (compose.yaml:12)");
     expect(row.evidence).toContain("1 service behind a `profiles:` entry");
     expect(row.evidence).toContain("1 service with an `env_file`");
     expect(row.evidence).toContain("1 directory holding more than one Compose file (.)");
@@ -204,7 +207,7 @@ describe("what the parser does not resolve is disclosed with a class and a count
       "common/base.yml": services(`  parent:\n${SAFE}    privileged: true\n`),
     });
     expect(ofKind(findings, "CAP-ADD").map((f) => f.location)).toEqual(["compose.yaml:4"]);
-    expect(ofKind(findings, "PRIVILEGED").map((f) => [f.title, f.location])).toEqual([["Compose service `child` in compose.yaml runs privileged", "common/base.yml:5"]]);
+    expect(ofKind(findings, "PRIVILEGED").map((f) => [f.title, f.location])).toEqual([["Compose service runs privileged (common/base.yml:5)", "common/base.yml:5"]]);
     expect(findings.find((f) => f.id === "COMPOSE-SCOPE-00")).toBeUndefined();
   });
 

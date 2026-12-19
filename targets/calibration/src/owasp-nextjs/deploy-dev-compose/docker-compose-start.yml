@@ -8,3 +8,4 @@ services:
     command: npx next start -H 0.0.0.0 -p 3000
     ports:
       - "3000:3000"
+    user: node
