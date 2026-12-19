@@ -146,7 +146,62 @@
   {
    "kind": "M1|tax:Compose service runs as root",
    "where": "deploy/docker-compose.yml:6",
-   "reason": "The web service starts the official node image, whose build sets no USER, and the file sets no `user:`, so it runs as root. The Compose check (GitLab #3102) reports it at review tier; the recorded run predates that check, and the public sample is re-captured under GitLab #3033. [MEASURED 2026-12-18: the producer over targets/sample-app reports this one finding at this line.]"
+   "reason": "The web service starts the official node image, whose build sets no USER, and the file sets no `user:`, so it runs as root (Low, review tier). The worker service sets `user: root` at deploy/docker-compose.data.yml:24, the same kind in its `user:` form (Low, high tier). The Compose check (GitLab #3102) reports both; the recorded run predates the file, so the key lists the kind here until the public sample is captured again (GitLab #3033). [MEASURED 2026-12-19: the producer over a source-tier run of this tree reports both, at these two lines.]"
+  },
+  {
+   "kind": "M1|tax:Compose service runs a privileged container",
+   "where": "deploy/docker-compose.tools.yml:26",
+   "reason": "The profiler service sets `privileged: true`. High, high tier. The recorded run predates the file, so the key lists the kind here until the public sample is captured again (GitLab #3033). [MEASURED 2026-12-19: the producer over a source-tier run of this tree reports it at this line.]"
+  },
+  {
+   "kind": "M1|tax:Compose service adds a dangerous Linux capability",
+   "where": "deploy/docker-compose.tools.yml:28",
+   "reason": "The profiler service adds SYS_ADMIN with `cap_add`. High, high tier. The recorded run predates the file, so the key lists the kind here until the public sample is captured again (GitLab #3033). [MEASURED 2026-12-19: the producer over a source-tier run of this tree reports it at this line.]"
+  },
+  {
+   "kind": "M1|tax:Compose service disables container confinement",
+   "where": "deploy/docker-compose.tools.yml:30",
+   "reason": "The profiler service sets `security_opt: seccomp:unconfined`. Medium, high tier. The recorded run predates the file, so the key lists the kind here until the public sample is captured again (GitLab #3033). [MEASURED 2026-12-19: the producer over a source-tier run of this tree reports it at this line.]"
+  },
+  {
+   "kind": "M1|tax:Compose service shares a host namespace",
+   "where": "deploy/docker-compose.tools.yml:18",
+   "reason": "The metrics service shares the host network and PID namespaces (the PID one makes it High). High, high tier. The recorded run predates the file, so the key lists the kind here until the public sample is captured again (GitLab #3033). [MEASURED 2026-12-19: the producer over a source-tier run of this tree reports it at this line.]"
+  },
+  {
+   "kind": "M1|tax:Compose service mounts the container engine socket",
+   "where": "deploy/docker-compose.tools.yml:11",
+   "reason": "The proxy service mounts the engine socket read-only, which does not narrow it. High, high tier. The proxy's other mount, /etc/localtime read-only, is the clean twin and is not reported. The recorded run predates the file, so the key lists the kind here until the public sample is captured again (GitLab #3033). [MEASURED 2026-12-19: the producer over a source-tier run of this tree reports it at this line.]"
+  },
+  {
+   "kind": "M1|tax:Compose service mounts a sensitive host path",
+   "where": "deploy/docker-compose.tools.yml:20",
+   "reason": "The metrics service mounts /proc and /sys read-only. Medium, high tier. The recorded run predates the file, so the key lists the kind here until the public sample is captured again (GitLab #3033). [MEASURED 2026-12-19: the producer over a source-tier run of this tree reports it at this line.]"
+  },
+  {
+   "kind": "M1|tax:Compose service publishes a data-store or admin port on all interfaces",
+   "where": "deploy/docker-compose.data.yml:12",
+   "reason": "The db service publishes PostgreSQL 5432 with no host address. Medium, high tier. The cache service publishes Redis 6379 on 127.0.0.1 only, the clean twin, and is not reported. The recorded run predates the file, so the key lists the kind here until the public sample is captured again (GitLab #3033). [MEASURED 2026-12-19: the producer over a source-tier run of this tree reports it at this line.]"
+  },
+  {
+   "kind": "M1|tax:Compose service sets a credential inline in environment",
+   "where": "deploy/docker-compose.data.yml:10",
+   "reason": "The db service writes POSTGRES_PASSWORD as an obviously synthetic literal. Medium, review tier. The value is built so that no secret scanner of the source-tier run reports it: the run adds no secret row for this line, so the plant is reported once, in the Compose category, and not twice. The worker's `SMTP_PASSWORD: ${SMTP_PASSWORD}` is the clean twin. If a scanner starts to report the literal as well, the finding is delivered twice, once graded as a secret and once here (de-duplication is GitLab #3149). The recorded run predates the file, so the key lists the kind here until the public sample is captured again (GitLab #3033). [MEASURED 2026-12-19: the producer over a source-tier run of this tree reports it at this line.]"
+  },
+  {
+   "kind": "M1|tax:Compose service image uses a mutable tag",
+   "where": "deploy/docker-compose.data.yml:23",
+   "reason": "The worker service's image carries the `latest` tag. Low, high tier. The pinned images (postgres:16.4, redis:7.4.1 and the tooling images) are the clean twins. The recorded run predates the file, so the key lists the kind here until the public sample is captured again (GitLab #3033). [MEASURED 2026-12-19: the producer over a source-tier run of this tree reports it at this line.]"
+  },
+  {
+   "kind": "M1|tax:Coverage — Compose construct not evaluated",
+   "where": "repository level (no file)",
+   "reason": "COMPOSE-SCOPE-00: 3 Compose files and 7 services were checked. Not evaluated: 1 directory holding more than one Compose file (deploy); each file is checked as written, and a value one file sets and another replaces is reported where it is written. The run writes it as an Info method note, not a defect, at the repository level. The recorded run predates the Compose check, so the key lists it here until the public sample is captured again (GitLab #3033). [MEASURED 2026-12-19: a source-tier run of this tree writes it.]"
+  },
+  {
+   "kind": "M1|tax:Coverage — infrastructure as code checked; live infrastructure not probed",
+   "where": "repository level (no file)",
+   "reason": "INFRA-SCOPE-00: 3 Compose files were checked for container and orchestration misconfiguration (what they hold is reported with the other M1 findings). Live infrastructure (the hosts, clusters and cloud accounts these files describe or deploy to) is not probed by this audit. The run writes it as an Info method note, not a defect, at the repository level. The recorded run predates the Compose check, so the key lists it here until the public sample is captured again (GitLab #3033). [MEASURED 2026-12-19: a source-tier run of this tree writes it.]"
   }
  ],
  "notPlanted": [
@@ -281,20 +336,6 @@
     "M1|tax:Install lifecycle script"
    ],
    "reason": "The app's own package.json declares no preinstall, install or postinstall hook, on purpose: a hook would run at install, and the supported install passes --ignore-scripts. The dependency variant (`Install lifecycle script (dependency)`) is the one reported, for a package in the lockfile."
-  },
-  {
-   "match": [
-    "M1|tax:Compose service runs a privileged container",
-    "M1|tax:Compose service adds a dangerous Linux capability",
-    "M1|tax:Compose service disables container confinement",
-    "M1|tax:Compose service shares a host namespace",
-    "M1|tax:Compose service mounts the container engine socket",
-    "M1|tax:Compose service mounts a sensitive host path",
-    "M1|tax:Compose service publishes a data-store or admin port on all interfaces",
-    "M1|tax:Compose service sets a credential inline in environment",
-    "M1|tax:Compose service image uses a mutable tag"
-   ],
-   "reason": "The app's one Compose file (deploy/docker-compose.yml) runs a pinned node image with no privilege, capability, namespace, mount or environment setting and publishes only the app port 3000, so none of these shapes is in it. Each is planted in targets/calibration (batch B32)."
   }
  ],
  "unregistered": [

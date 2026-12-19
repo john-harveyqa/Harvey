@@ -1,0 +1,32 @@
+# Example data stores and worker for a Tideboard host. An example file: Harvey reads it as text and nothing starts it. The
+# tideboard image sits under a reserved registry name (.example) that never resolves. Every value is a placeholder.
+services:
+  db:
+    image: postgres:16.4
+    user: "999:999"
+    environment:
+      POSTGRES_USER: tideboard
+      POSTGRES_DB: tideboard
+      POSTGRES_PASSWORD: tideboard-local-dev
+    ports:
+      - "5432:5432"
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+
+  cache:
+    image: redis:7.4.1
+    user: "999:999"
+    ports:
+      - "127.0.0.1:6379:6379"
+
+  worker:
+    image: registry.tideboard.example/worker:latest
+    user: root
+    command: node dist/worker.js
+    environment:
+      SMTP_PASSWORD: ${SMTP_PASSWORD}
+    cap_drop:
+      - ALL
+
+volumes:
+  dbdata:
