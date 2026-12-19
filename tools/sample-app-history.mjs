@@ -8,7 +8,25 @@
 //
 // The same tracked tree and the same end date give the same commit ids: authors and messages are fixed, files are added
 // in a fixed order, and the dates count back from the end date (today, UTC, unless --end is given). The hotspot analysis
-// reads only the last 90 days of churn, so a history fixed in the past would rank nothing.
+// and M3's AI-authorship window read only the last 90 days, so a history fixed in the past would rank nothing and its
+// AI-attributed commits would age out: the dates are anchored to the capture date by --end, never fixed.
+//
+// GitLab#3110: the history also carries the fixture of M3's AI-authorship read (src/ai-authorship-history.ts). Thirteen commits
+// grow one small source file, lib/mongo.ts (a support module of a route fixture, the one non-hotspot file of the app that
+// Vitals scores: its nesting is deep enough), interleaved with the thirteen below, each dated a day after one of them. No other
+// file is touched, so the churn of the three hotspot files and every co-change pair are what they were. The thirteen hold eight
+// AI-attributed commits (one for each place attribution is read from, and some twice), a generic CI bot that is no AI tool, a
+// human whose first name is a tool's name, and three humans. That is thirteen changes to the file in the 90-day window, where
+// Vitals labels more than eight HIGH and scores a file's churn in the same band from eleven to fifteen, and eight of the thirteen
+// are attributed, so the AI-authored high-churn row for the file is the expected result, not an accident of a threshold. The
+// last two kinds must not count, and a test pins the reader's counts on the whole history. README.md is left alone, with the one
+// change the history gives it. Every identity is a fictional person or bot at the reserved example.test domain, or one the
+// reader's own pattern tests pin as a tool's (Claude's no-reply address, the Cursor agent, the Copilot agent and co-author
+// addresses): never a real person's account.
+//
+// The schedule is compressed on purpose: the thirteen base commits are three days apart, so the oldest commit is 36 days
+// before the end date and every figure Vitals and the reader measure over their 90-day windows holds until a run 54 days after
+// it (a test builds a history ending 45 days back and reads the same figures through the reader).
 //
 // Usage: node tools/sample-app-history.mjs <empty-or-missing-output-directory> [--end YYYY-MM-DD]
 //
@@ -32,13 +50,50 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const DEFAULT_SOURCE = resolve(dirname(fileURLToPath(import.meta.url)), "..", "targets", "sample-app");
 const COMMITS = 13;
-const STEP_DAYS = 6;
+const FIXTURE_COMMITS = 13;
+const FIXTURE_FILE = "lib/mongo.ts";
+const STEP_DAYS = 3;
 const GROWTH_STEPS = 6;
 
 const PEOPLE = [
   { name: "Alice Rivera", email: "alice.rivera@example.test" },
   { name: "Bob Okafor", email: "bob.okafor@example.test" },
   { name: "Carol Nguyen", email: "carol.nguyen@example.test" },
+];
+
+const DANA = { name: "Dana Whitfield", email: "dana.whitfield@example.test" };
+// A person whose name is a tool's name, at no tool's address: a human, and not counted.
+const CLAUDE_HUMAN = { name: "Claude Devereaux", email: "claude.devereaux@example.test" };
+// The two tool identities are the ones src/ai-authorship-patterns.test.ts pins as that tool's own (a test holds each to the
+// literal there); the CI bot and every person are fictional, at the reserved example.test domain.
+const COPILOT_BOT = { name: "copilot-swe-agent[bot]", email: "198982749+Copilot@users.noreply.github.com" };
+const CURSOR_AGENT = { name: "Cursor Agent", email: "cursoragent@cursor.com" };
+const CI_BOT = { name: "example-ci[bot]", email: "ci-bot@example.test" };
+
+const CLAUDE_FOOTER = [
+  "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>",
+  "Claude-Session: https://claude.ai/code/session_sample-fixture-0001",
+  "",
+  "🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+].join("\n");
+
+// What each fixture commit does to the file, in history order (the file grows by an equal share of its lines each time and is
+// whole after the last), and the base commit (1-based, of the thirteen) it follows. `committer` defaults to the author.
+const CLAUDE_MARKER = "Claude-Session: https://claude.ai/code/session_sample-fixture-0002";
+const FIXTURE = [
+  { after: 3, author: DANA, message: "Start the document-store helper" },
+  { after: 4, author: PEOPLE[0], message: `Add the collection handle to the helper\n\n${CLAUDE_FOOTER}` },
+  { after: 5, author: PEOPLE[1], message: "Evaluate operator objects in the helper\n\nMade-with: Cursor" },
+  { after: 6, author: PEOPLE[2], message: "Add the seeded users to the helper\n\nAI assistance: Cursor Agent assisted with this change." },
+  { after: 6, author: PEOPLE[0], message: "Name the helper's document type" },
+  { after: 7, author: PEOPLE[1], message: "Cache the rows per collection\n\nCo-authored-by: Copilot <copilot@github.com>" },
+  { after: 8, author: COPILOT_BOT, committer: PEOPLE[0], message: "Tidy the helper's types" },
+  { after: 9, author: DANA, committer: CURSOR_AGENT, message: "Reword the helper's header comment" },
+  { after: 10, author: CI_BOT, message: "Format the helper" },
+  { after: 10, author: PEOPLE[2], message: "Handle a missing collection in the helper\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>" },
+  { after: 11, author: CLAUDE_HUMAN, message: "Fix a typo in the helper" },
+  { after: 11, author: PEOPLE[2], message: `Narrow the helper's return types\n\n${CLAUDE_MARKER}` },
+  { after: 12, author: DANA, message: "Finish the helper" },
 ];
 
 // Files that keep changing and are edited by everyone: the churn and shared-ownership hotspots.
@@ -120,17 +175,34 @@ export function materializeSampleHistory({ source = DEFAULT_SOURCE, out, end }) 
   try {
     const [endYear, endMonth, endDay] = end.split("-").map(Number);
     let tick = 0;
-    const commit = (person, message) => {
-      const when = new Date(Date.UTC(endYear, endMonth - 1, endDay - (COMMITS - 1 - tick) * STEP_DAYS, 10, 0, 0)).toISOString();
-      tick += 1;
+    let fixtureCount = 0;
+    const baseDate = (index) => Date.UTC(endYear, endMonth - 1, endDay - (COMMITS - 1 - index) * STEP_DAYS, 10, 0, 0);
+    const record = (author, message, whenMs, committer = author) => {
+      const when = new Date(whenMs).toISOString();
       inOut(["add", "-A"]);
       inOut(["commit", "-q", "--allow-empty", "-m", message], {
-        GIT_AUTHOR_NAME: person.name,
-        GIT_AUTHOR_EMAIL: person.email,
+        GIT_AUTHOR_NAME: author.name,
+        GIT_AUTHOR_EMAIL: author.email,
         GIT_AUTHOR_DATE: when,
-        GIT_COMMITTER_NAME: person.name,
-        GIT_COMMITTER_EMAIL: person.email,
+        GIT_COMMITTER_NAME: committer.name,
+        GIT_COMMITTER_EMAIL: committer.email,
         GIT_COMMITTER_DATE: when,
+      });
+    };
+    const fixtureLines = files.includes(FIXTURE_FILE) ? readFileSync(join(from, FIXTURE_FILE), "utf8").split("\n") : undefined;
+    if (fixtureLines === undefined) throw new Error(`the fixture history needs ${FIXTURE_FILE} among the tracked files`);
+    const commit = (person, message) => {
+      record(person, message, baseDate(tick));
+      tick += 1;
+      // A fixture commit follows its base commit by a day (and an hour more for each earlier one after the same base).
+      FIXTURE.forEach((step, at) => {
+        if (step.after !== tick) return;
+        const last = at === FIXTURE.length - 1;
+        const upto = last ? fixtureLines.length : Math.max(1, Math.floor((fixtureLines.length * (at + 1)) / FIXTURE.length));
+        write(FIXTURE_FILE, fixtureLines.slice(0, upto).join("\n") + (last ? "" : "\n"));
+        const offset = FIXTURE.slice(0, at).filter((earlier) => earlier.after === tick).length;
+        record(step.author, step.message, baseDate(tick - 1) + 86_400_000 + offset * 3_600_000, step.committer);
+        fixtureCount += 1;
       });
     };
     const write = (file, text) => {
@@ -187,6 +259,7 @@ export function materializeSampleHistory({ source = DEFAULT_SOURCE, out, end }) 
     });
 
     if (tick !== COMMITS) throw new Error(`built ${tick} commits, expected ${COMMITS}: update COMMITS so the dates end on --end`);
+    if (fixtureCount !== FIXTURE_COMMITS || FIXTURE.length !== FIXTURE_COMMITS) throw new Error(`built ${fixtureCount} fixture commits, expected ${FIXTURE_COMMITS}`);
     return { out: target, head: inOut(["rev-parse", "HEAD"]).trim() };
   } finally {
     cleanup();

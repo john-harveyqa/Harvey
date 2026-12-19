@@ -52,9 +52,10 @@ key per tenant; without it the service-credential session does not run.
 The app is a sub-folder of Harvey's repository, so a scan of it has no history for the git-history secret scan or the
 churn and knowledge-risk analysis. `tools/sample-app-history.mjs <dir> [--end YYYY-MM-DD]` writes the tracked files into
 a fresh directory with a deterministic history: the same tracked tree and end date give the same commit ids, and the hotspot
-analysis reads only the last 90 days, so build it close to the audit date. It reads only what git tracks (an untracked
+analysis and M3's AI-authorship window read only the last 90 days, so build it on the audit date and run the audit within 54 days. It reads only what git tracks (an untracked
 local file never reaches the output), refuses a modified tracked file or a symbolic link, and starts git with an
-environment built from nothing. A scan of the generated directory reads it like a client repository and removes the
+environment built from nothing. Thirteen of its 26 commits are a fixture for M3's AI-authorship read: they grow `lib/mongo.ts` and nothing else (eight carry AI attribution, one is a CI bot and one a person named
+after a tool, neither counted), and `ANSWER-KEY.md` states the expected counts and results. A scan of the generated directory reads it like a client repository and removes the
 sub-folder path-base problem of GitLab #2982.
 
 ```bash
