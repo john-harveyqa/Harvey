@@ -72,7 +72,7 @@ export function withLeftOutDirectories(receipt: SourcePopulationReceipt, leftOut
     populations: receipt.populations.map((row) => ({
       ...row,
       status: row.status === "examined" ? "partial" : row.status,
-      reason: row.reason ? `${row.reason} ${note}` : note,
+      reason: row.reason ? `${receipt.module === "M5" && row.status === "partial" && M5_BOUNDED_RULE_SETS[row.language] ? boundedReason(row.language, row.identified.count, leftOut.length) : row.reason} ${note}` : note,
       unreadDirectories: leftOut.length,
     })),
   };
@@ -82,18 +82,29 @@ export function withLeftOutDirectories(receipt: SourcePopulationReceipt, leftOut
 // rustFindings), and what no M5 check reads in that language, since the JavaScript/TypeScript detectors never see these files.
 const M5_BOUNDED_RULE_SETS: Partial<Record<SourceLanguage, { covers: string; leaves: string }>> = {
   python: {
-    covers: "exception handlers whose only statement is `pass` or `...` (M5-PY-EMPTY-EXCEPT)",
-    leaves: "dead or unused code, unused imports, duplication, complexity or any other construct",
+    covers: "`except` handlers whose first statement is `pass` or `...` (M5-PY-EMPTY-EXCEPT)",
+    leaves: "dead or unused code, hardcoded deployment values and every other construct",
   },
   go: {
     covers: "`panic(...)` calls in packages other than `main` (M5-GO-LIBRARY-PANIC)",
-    leaves: "dead or unused code, unused imports, duplication, complexity or any other construct",
+    leaves: "dead or unused code, hardcoded deployment values and every other construct",
   },
   rust: {
     covers: "`todo!` and `unimplemented!` stubs, and `unsafe` blocks that call `.unwrap()` (M5-RUST-STUB)",
-    leaves: "dead or unused code, unused imports, duplication, complexity or any other construct",
+    leaves: "dead or unused code, hardcoded deployment values and every other construct",
   },
 };
+
+// What the three producers read in these files (GitLab#3135): the limited rule set, and the unused-CSS check, which looks up
+// class names in their string literals and reports nothing about the code. The hardcoded-deployment and dead-code checks
+// read JavaScript/TypeScript only.
+function boundedReason(language: SourceLanguage, count: number, leftOut: number): string {
+  const set = M5_BOUNDED_RULE_SETS[language]!;
+  const examined = leftOut === 0
+    ? `All ${count} ${language} file(s) were examined by a bounded high-signal rule set; this is not full semantic coverage.`
+    : `${count} ${language} file(s) were examined by a bounded high-signal rule set; this is not full semantic coverage, and ${leftOut} director${leftOut === 1 ? "y" : "ies"} left out of the copy unread (named below) ${leftOut === 1 ? "holds" : "hold"} further ${language} files that were not examined.`;
+  return `${examined} That rule set covers ${set.covers}. Beyond it, M5 opens ${language} files only for the unused-CSS check's class-name lookups, which report nothing about their code; ${set.leaves} are not read in them.`;
+}
 
 /** True for the M5 row of a language examined by a bounded rule set that no unread directory shortens: a method note, not a gap. */
 export function isBoundedRuleSetRow(row: SourcePopulationRow): boolean {
@@ -138,7 +149,7 @@ export function sourcePopulationReceipt(module: SourcePopulationModule, files: r
           identified,
           examined,
           status: "partial" as const,
-          reason: `All ${identified.count} ${language} file(s) were examined by a bounded high-signal rule set; this is not full semantic coverage. That rule set covers ${M5_BOUNDED_RULE_SETS[language]?.covers ?? "a bounded set of constructs"}; no M5 check reads ${language} files for ${M5_BOUNDED_RULE_SETS[language]?.leaves ?? "anything else"}.`,
+          reason: boundedReason(language, identified.count, 0),
           provenance: "src/scan/polyglot-quality.ts#detectM5PolyglotQualityFindings",
           falsifier: `Expand the calibrated ${language} rule set and update this receipt only when the consumer examines the added constructs.`,
         };
@@ -285,7 +296,7 @@ export function unexaminedLanguageGap(receipt: SourcePopulationReceipt): ReturnT
 function sourcePopulationDisclosureFindings(receipt: SourcePopulationReceipt): Finding[] {
   const gap = unexaminedLanguageGap(receipt);
   return receipt.populations
-    .filter((row) => row.identified.count > 0 && (row.status === "partial" || row.status === "not-assessed"))
+    .filter((row) => row.identified.count > 0 && ((row.status === "partial" && M5_BOUNDED_RULE_SETS[row.language] !== undefined) || row.status === "not-assessed"))
     .map((row) => {
       const common = {
         id: `${receipt.module}-SOURCE-COVERAGE-${row.language.replace(/[^a-z0-9]+/gi, "-").toUpperCase()}`,
@@ -305,7 +316,9 @@ function sourcePopulationDisclosureFindings(receipt: SourcePopulationReceipt): F
           ...common,
           title: `${receipt.module} ${row.language} source examined by a limited rule set`,
           evidence: `${row.reason} ${digests}`,
-          impact: `The audit does not present a bounded rule set as full semantic coverage. This is a limit of the method, not a step that did not run, so ${receipt.module} stays assessed on this account.`,
+          impact: row.unreadDirectories
+            ? `The audit does not present a bounded rule set as full semantic coverage. The rule set is a limit of the method, not a step that did not run; the directories left out of the copy are reported by M1-WIDE-STATIC-00 and keep ${receipt.module} partial.`
+            : `The audit does not present a bounded rule set as full semantic coverage. This is a limit of the method, not a step that did not run, so ${receipt.module} stays assessed on this account.`,
           confidence: "N/A",
           coverageClass: "method-limit",
         });
@@ -321,8 +334,8 @@ function sourcePopulationDisclosureFindings(receipt: SourcePopulationReceipt): F
     });
 }
 
-export function detectM5PolyglotQualityAndCoverageFindings(files: readonly SourceInput[]): Finding[] {
-  const receipt = sourcePopulationReceipt("M5", files);
+export function detectM5PolyglotQualityAndCoverageFindings(files: readonly SourceInput[], leftOut: readonly { readonly path: string }[] = []): Finding[] {
+  const receipt = withLeftOutDirectories(sourcePopulationReceipt("M5", files), leftOut);
   return [...classifyM5PolyglotQualityFindings(files), ...sourcePopulationDisclosureFindings(receipt)];
 }
 

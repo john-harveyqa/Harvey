@@ -30,18 +30,18 @@ const rows = (sources: { path: string; text: string }[]) => detectM5PolyglotQual
 const LANGUAGES = [
   {
     language: "python", ext: "py", id: "M5-SOURCE-COVERAGE-PYTHON",
-    covers: "exception handlers whose only statement is `pass` or `...` (M5-PY-EMPTY-EXCEPT)",
-    leaves: "dead or unused code, unused imports, duplication, complexity or any other construct",
+    covers: "`except` handlers whose first statement is `pass` or `...` (M5-PY-EMPTY-EXCEPT)",
+    leaves: "dead or unused code, hardcoded deployment values and every other construct",
   },
   {
     language: "go", ext: "go", id: "M5-SOURCE-COVERAGE-GO",
     covers: "`panic(...)` calls in packages other than `main` (M5-GO-LIBRARY-PANIC)",
-    leaves: "dead or unused code, unused imports, duplication, complexity or any other construct",
+    leaves: "dead or unused code, hardcoded deployment values and every other construct",
   },
   {
     language: "rust", ext: "rs", id: "M5-SOURCE-COVERAGE-RUST",
     covers: "`todo!` and `unimplemented!` stubs, and `unsafe` blocks that call `.unwrap()` (M5-RUST-STUB)",
-    leaves: "dead or unused code, unused imports, duplication, complexity or any other construct",
+    leaves: "dead or unused code, hardcoded deployment values and every other construct",
   },
 ] as const;
 
@@ -53,10 +53,20 @@ describe.each(LANGUAGES)("M5 $language source coverage row is a method note (Git
     expect(row!.title).toBe(`M5 ${language} source examined by a limited rule set`);
     expect(row!.evidence).toMatch(new RegExp(
       `^All 2 ${language} file\\(s\\) were examined by a bounded high-signal rule set; this is not full semantic coverage\\. `
-      + `That rule set covers ${covers.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}; no M5 check reads ${language} files for ${leaves}\\. `
+      + `That rule set covers ${covers.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\. Beyond it, M5 opens ${language} files only for the unused-CSS check's class-name lookups, which report nothing about their code; ${leaves} are not read in them\\. `
       + "Identified=2 \\([0-9a-f]{64}\\); examined=2 \\([0-9a-f]{64}\\)\\. "));
     expect(row!.impact).toBe("The audit does not present a bounded rule set as full semantic coverage. This is a limit of the method, not a step that did not run, so M5 stays assessed on this account.");
     expect(validateFindings(document([row!])).ok).toBe(true);
+  });
+
+  it("does not say all files were examined when a directory left out of the copy shortened the count, and M5 stays partial", () => {
+    const [row, ...rest] = detectM5PolyglotQualityAndCoverageFindings([...typescript(3), ...files(ext, 2)], [{ path: "gen/wide/" }]).filter((f) => f.id.includes("SOURCE-COVERAGE"));
+    expect(rest).toEqual([]);
+    expect(row!.evidence).toContain(`2 ${language} file(s) were examined by a bounded high-signal rule set; this is not full semantic coverage, and 1 directory left out of the copy unread (named below) holds further ${language} files that were not examined. `);
+    expect(row!.evidence).not.toContain("All 2");
+    expect(row!.evidence).toContain("(gen/wide/) was left out of the copy unread");
+    expect(row!.impact).toBe("The audit does not present a bounded rule set as full semantic coverage. The rule set is a limit of the method, not a step that did not run; the directories left out of the copy are reported by M1-WIDE-STATIC-00 and keep M5 partial.");
+    expect(row!.coverageClass).toBe("method-limit");
   });
 
   it("leaves M5 assessed whatever the size of the language's population, and says nothing of a notice on the row", () => {
