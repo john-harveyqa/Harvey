@@ -276,8 +276,29 @@ const DEPENDENCE_RULES: readonly [CallerDependence, RegExp][] = [
   ["session-setting", /current_setting\s*\(\s*(?:\[…\]|'(?!request\.)[^']*')/i],
 ];
 
-/** `exact` is a quoted identifier as written (PostgreSQL compares it without folding case); `text` is always lowercased. */
+/**
+ * `text` is always lowercased (what the rules compare); `exact` is the name PostgreSQL resolves: an unquoted word folded
+ * A to Z only, a quoted one as written, both cut to 63 bytes (NAMEDATALEN), and a `U&"..."` name marked UNRESOLVED.
+ */
 interface Token { text: string; kind: "word" | "literal" | "op" | "punct"; exact?: string }
+/** A name the reader does not resolve (a `U&"..."` identifier): never a built-in, never a function it can follow. */
+const UNRESOLVED = "\u0000";
+const unresolved = (name: string | undefined): boolean => name !== undefined && name.startsWith(UNRESOLVED);
+const NAME_BYTES = 63;
+const utf8 = new TextEncoder();
+/** An identifier cut to 63 bytes at a character boundary, as PostgreSQL truncates one. */
+function pgName(name: string): string {
+  let out = "";
+  let bytes = 0;
+  for (const ch of name) {
+    bytes += utf8.encode(ch).length;
+    if (bytes > NAME_BYTES) break;
+    out += ch;
+  }
+  return out;
+}
+/** An unquoted identifier as PostgreSQL folds it: only A to Z are lowered (a non-ASCII capital is kept), then cut. */
+const foldUnquoted = (word: string): string => pgName(word.replace(/[A-Z]/g, (c) => c.toLowerCase()));
 const OP_CHAR = /[+\-*/<>=~!@#%^&|`?:]/;
 /** The tokens of a masked text, in one pass: words lowercased, quoted identifiers as words, kept literals by their value. */
 function sqlTokens(masked: string): Token[] {
@@ -290,14 +311,23 @@ function sqlTokens(masked: string): Token[] {
     if (c === "'" || c === '"') {
       const end = quotedEnd(masked, i, c, false);
       const value = masked.slice(i + 1, Math.max(i + 1, end - 1)).replaceAll(c + c, c);
-      out.push(c === "'" ? { text: value.toLowerCase(), kind: "literal" } : { text: value.toLowerCase(), kind: "word", exact: value });
+      out.push(c === "'" ? { text: value.toLowerCase(), kind: "literal" } : { text: value.toLowerCase(), kind: "word", exact: pgName(value) });
       i = end;
       continue;
     }
     let j = i + 1;
+    if ((c === "u" || c === "U") && masked[i + 1] === "&" && masked[i + 2] === '"') {
+      // A Unicode-escaped identifier (U&"\0061udit"): its escapes are not decoded, so the name is not resolved.
+      const end = quotedEnd(masked, i + 2, '"', false);
+      const value = masked.slice(i + 3, Math.max(i + 3, end - 1));
+      out.push({ text: value.toLowerCase(), kind: "word", exact: UNRESOLVED + value });
+      i = end;
+      continue;
+    }
     if ((c === "$" && /\d/.test(masked[i + 1] ?? "")) || (IDENTIFIER_CHAR.test(c) && !/\d/.test(c))) {
       while (j < masked.length && IDENTIFIER_CHAR.test(masked[j]!)) j += 1;
-      out.push({ text: masked.slice(i, j).toLowerCase(), kind: "word" });
+      const word = masked.slice(i, j);
+      out.push({ text: word.toLowerCase(), kind: "word", exact: foldUnquoted(word) });
     } else if (OP_CHAR.test(c)) {
       while (j < masked.length && OP_CHAR.test(masked[j]!)) j += 1;
       out.push({ text: masked.slice(i, j), kind: "op" });
@@ -519,19 +549,23 @@ const readByRules = (call: Call): boolean => call.schema === "auth" && READ_BY_R
 const WORK_BUDGET = 50_000_000;
 const bindsCaller = (deps: readonly CallerDependence[]): boolean => deps.includes("identity");
 /** Why an object was not fully read: a cut text, a SQL-standard body, a call to a function of its own, or a spent budget. */
-type NotRead = "cut" | "atomic" | "calls" | "budget";
+type NotRead = "cut" | "atomic" | "calls" | "controlled" | "budget";
 /** A function the name lookup returned; `system` is pg_catalog or information_schema, `extension` an installed extension's. */
 interface NamedFunction { oid: string; schema: string; name: string; system: boolean; extension: boolean; body: string; atomic: boolean }
 /** A function a policy or view calls, as pg_depend records it. */
 interface RecordedCall extends Call { schema: string; oid: string }
-/** What a followed function's own text gives its caller: a caller check, or the caller's value as its whole body. */
-interface Followed { checks: boolean; returns: boolean }
 /**
- * Reads each object's own text (GitLab #3099). A function the text calls is followed only when the call is unambiguous
- * (operator ruling 2026-12-18): exactly one function in the whole database has its name, none in the system schemas, no
- * extension owns it, a qualified call names its schema, for a policy or view pg_depend records that same function, and its
- * own text is readable. It is read on its own text, one level deep, once per run. The run's work budget is shared by every
- * check, and the names are looked up once each per run.
+ * What a followed function's own text gives its caller: a caller check, or the caller's value as its whole body; and
+ * whether it also reads a value the caller controls (a request header, another session setting, a user_metadata claim).
+ */
+interface Followed { checks: boolean; returns: boolean; controlled: boolean }
+const USER_METADATA = /'user_metadata'/i;
+/**
+ * Reads each object's own text (GitLab #3099). Only a policy or view follows a function it calls, and only the function
+ * pg_depend records for it (by oid), when exactly one function in the whole database has that name: none in the system
+ * schemas, no extension owns it, and its own text is readable. It is read on its own text, one level deep, once per run.
+ * A function body follows nothing (review finding 164-R6-1: a body's text is not a dependency record). The run's work
+ * budget is shared by every check, and the names are looked up once each per run.
  */
 class CallerReader {
   private work = 0;
@@ -540,7 +574,7 @@ class CallerReader {
   constructor(private readonly budget: number) {}
   /** Looks up, in one bound-parameter read, every function with one of these names that the run has not looked up yet. */
   async loadNames(run: EvidenceTransaction, names: Iterable<string>): Promise<void> {
-    const missing = [...new Set(names)].filter((name) => !this.byName.has(name));
+    const missing = [...new Set(names)].filter((name) => !this.byName.has(name) && !unresolved(name));
     if (missing.length === 0) return;
     const rows = await run((query) => query(FUNCTION_NAMES_SQL, [JSON.stringify(missing)]));
     for (const name of missing) this.byName.set(name, []);
@@ -549,17 +583,20 @@ class CallerReader {
       this.byName.get(fn.name)?.push(fn);
     }
   }
-  /** Whether a call names a function of the database's own: one outside the system schemas that no extension owns. */
+  /**
+   * Whether a call in a function body names a function of the database's own (one outside the system schemas that no
+   * extension owns), or a name the reader does not resolve, which is taken for one.
+   */
   isOwn(name: string, schema: string | undefined): boolean {
+    if (unresolved(name) || unresolved(schema)) return true;
     return schema !== "pg_catalog" && (this.byName.get(name) ?? []).some((f) => !f.system && !f.extension && (schema === undefined || f.schema === schema));
   }
-  /** The one function an unambiguous call runs (see the class), or undefined. */
-  target(call: Call, recorded?: readonly RecordedCall[]): NamedFunction | undefined {
+  /** The function a policy's or view's recorded call runs, when it is the only function of its name (see the class), or undefined. */
+  target(call: RecordedCall): NamedFunction | undefined {
     const all = this.byName.get(call.name) ?? [];
     if (all.length !== 1) return undefined;
     const fn = all[0]!;
-    if (fn.system || fn.extension || (call.schema !== undefined && call.schema !== fn.schema)) return undefined;
-    if (recorded && !recorded.some((f) => f.oid === fn.oid)) return undefined;
+    if (fn.oid !== call.oid || fn.system || fn.extension) return undefined;
     return fn.atomic || isCut(fn.body) ? undefined : fn;
   }
   /** A followed function's own text, read once per run on that text alone (it follows nothing); undefined once the budget is spent. */
@@ -568,7 +605,8 @@ class CallerReader {
     if (!followed) {
       const own = this.read([fn.body], NO_CALL_BUILTIN);
       if (own.unread) return undefined;
-      followed = { checks: bindsCaller(own.deps), returns: returnsCallerValue(fn.body) };
+      const controlled = own.deps.includes("client-header") || own.deps.includes("session-setting") || USER_METADATA.test(maskSqlLiterals(fn.body));
+      followed = { checks: bindsCaller(own.deps), returns: returnsCallerValue(fn.body), controlled };
       this.followed.set(fn.oid, followed);
     }
     return followed;
@@ -614,11 +652,11 @@ export function callerReader(budget: number = WORK_BUDGET): CallerReader {
 type Judged = { deps: CallerDependence[]; notRead?: undefined } | { notRead: NotRead };
 /**
  * An object with a caller check of its own is judged by it, whatever it calls. One with none that calls a function of the
- * database's own (`own`: for a policy or view the functions pg_depend records, `recorded`; for a function body its calls
- * that name one) is cleared when an unambiguous call (CallerReader.target) runs a function whose own text has a caller
- * check, or whose whole body returns the caller's value and the object compares that call. Following only adds a caller
- * check: it never adds or removes any other kind. Otherwise the object is not fully read: its caller check, if any, is
- * inside a function it calls.
+ * database's own (`own`) is not fully read, unless it is a policy or view (`recorded`, from pg_depend) whose recorded call
+ * runs the only function of its name (CallerReader.target), and that function's own text is clean: it has a caller check,
+ * or its whole body returns the caller's value and the object compares that call, and it reads no value the caller
+ * controls (164-S6-1). Following only adds a caller check: it never adds or removes any other kind. A function body
+ * follows nothing.
  */
 function judge(reader: CallerReader, texts: readonly (string | null | undefined)[], isBuiltin: IsBuiltin, own: (calls: Call[]) => Call[], recorded?: readonly RecordedCall[]): Judged {
   const read = reader.read(texts, isBuiltin);
@@ -626,15 +664,19 @@ function judge(reader: CallerReader, texts: readonly (string | null | undefined)
   if (bindsCaller(read.deps)) return { deps: read.deps };
   const calls = own(read.calls).filter((call) => !readByRules(call));
   if (calls.length === 0) return { deps: read.deps };
-  const returning: Call[] = [];
-  for (const call of calls) {
-    const fn = reader.target(call, recorded);
+  if (!recorded) return { notRead: "calls" };
+  const followed: [RecordedCall, Followed][] = [];
+  for (const call of recorded.filter((c) => !readByRules(c))) {
+    const fn = reader.target(call);
     if (!fn) continue;
-    const followed = reader.follow(fn);
-    if (!followed) return { notRead: "budget" };
-    if (followed.checks) return { deps: ["identity", ...read.deps.filter((d) => d !== "identity-unbound")] };
-    if (followed.returns) returning.push(call);
+    const verdict = reader.follow(fn);
+    if (!verdict) return { notRead: "budget" };
+    followed.push([call, verdict]);
   }
+  // A helper that also reads a header, another session setting or a user_metadata claim clears nothing (164-S6-1).
+  if (followed.some(([, v]) => v.controlled)) return { notRead: "controlled" };
+  if (followed.some(([, v]) => v.checks)) return { deps: ["identity", ...read.deps.filter((d) => d !== "identity-unbound")] };
+  const returning = followed.filter(([, v]) => v.returns).map(([c]) => c);
   if (returning.length > 0) {
     const again = reader.read(texts, isBuiltin, (name, schema) => returning.some((c) => c.name === name && (schema === undefined || c.schema === schema)));
     if (again.unread) return { notRead: again.unread };
@@ -645,11 +687,12 @@ function judge(reader: CallerReader, texts: readonly (string | null | undefined)
 /** For a policy or view: a call is a built-in unless it names one of the functions pg_depend records for the object. */
 const recordedBuiltin = (recorded: readonly RecordedCall[]): IsBuiltin => (name, schema) =>
   !recorded.some((f) => f.name === name && (schema === undefined || f.schema === schema));
-const HEURISTIC_LIMIT = "The caller check is read from each object's own text: the signed-in user's id or e-mail (or an app_metadata claim) compared with =, IN, ANY, IS NOT DISTINCT FROM or a deny-form <>, directly, through a built-in call around it or through a variable, counts; the database role, the role claim, a user_metadata claim and a mention that compares nothing do not. A function the text calls is read only when the call is unambiguous (the only function of that name in the database, none in the system schemas, and for a policy or view the one the catalog records), one level deep and on its own text: it adds a caller check when its own text has one, or when its whole body returns the user's id, e-mail or an app_metadata claim and the text compares the call; it adds nothing else. Any other call to a function of the database's own leaves an object with no caller check of its own counted as not fully read, and what a called function does with a value the caller controls is not read; whether the comparison isolates every row is not judged.";
+const HEURISTIC_LIMIT = "The caller check is read from each object's own text: the signed-in user's id or e-mail (or an app_metadata claim) compared with =, IN, ANY, IS NOT DISTINCT FROM or a deny-form <>, directly, through a built-in call around it or through a variable, counts; the database role, the role claim, a user_metadata claim and a mention that compares nothing do not. A function body follows no function it calls. A policy or view follows only the function the catalog's dependency record names, when it is the only function of that name in the database (none in the system schemas), one level deep and on its own text: it adds a caller check when its own text has one, or when its whole body returns the user's id, e-mail or an app_metadata claim and the policy or view compares the call, and only when it reads no request header, other session setting or user_metadata claim; it adds nothing else. Any other call to a function of the database's own leaves an object with no caller check of its own counted as not fully read, and what a called function does with a value the caller controls is not read; whether the comparison isolates every row is not judged.";
 const NOT_READ_REASON = (reason: NotRead, spent: number | undefined): string => ({
   cut: `a text over ${TEXT_LIMIT} characters`,
   atomic: "a function with a SQL-standard body (BEGIN ATOMIC or RETURN), whose text the catalog read does not return",
-  calls: "no caller check of its own and a call to a function of the database's own that is ambiguous or adds none: its caller check, if any, is inside a function it calls, which this check does not read",
+  calls: "no caller check of its own and a call to a function of the database's own that this check does not follow or that adds none: its caller check, if any, is inside a function it calls, which this check does not read",
+  controlled: "no caller check of its own and a call to a function that reads a value the caller controls (a request header, another session setting or a user_metadata claim), so any caller check it has does not clear it",
   budget: `the run's work budget of ${spent ?? WORK_BUDGET} characters for the caller rules spent before it was read`,
 })[reason];
 /** Counts objects not fully read, by reason, for a check's text. */
@@ -659,7 +702,7 @@ class NotReadTally {
   get total(): number { return [...this.counts.values()].reduce((a, b) => a + b, 0); }
   text(spent: number | undefined): string {
     if (this.total === 0) return "";
-    const parts = (["cut", "atomic", "calls", "budget"] as const).filter((r) => this.counts.has(r)).map((r) => `${this.counts.get(r)} with ${NOT_READ_REASON(r, spent)}`);
+    const parts = (["cut", "atomic", "calls", "controlled", "budget"] as const).filter((r) => this.counts.has(r)).map((r) => `${this.counts.get(r)} with ${NOT_READ_REASON(r, spent)}`);
     return ` ${this.total} object(s) were not fully read (${parts.join("; ")}); they are counted here, neither cleared nor reported, and the check is not complete.`;
   }
 }
