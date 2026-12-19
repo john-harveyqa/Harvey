@@ -77,28 +77,35 @@ describe("the built-bundle secret scan through the mechanical seam (GitLab#3119)
   it("scans the build the run already made in the audited folder, and draws no row", async () => {
     const dir = target({ "dist/assets/app.js": "console.log('built');\n" });
     const findings = await runMechanicalScan({ dir, skipNetworkChecks: true });
-    expect(bundleArgument()).toEqual([join(dir, "dist")]);
+    expect(bundleArgument()).toBe(join(dir, "dist"));
     expect(bundleRows(findings)).toEqual([]);
   });
 
-  it("scans every build output a supported stack produces, a monorepo member's included, and draws no row", async () => {
-    const layouts: [string, string][] = [
-      [".next/static/chunks/main.js", ".next/static"], ["build/static/js/main.js", "build"], ["out/_next/a.js", "out"],
-      [".output/public/_nuxt/a.js", ".output/public"], [".svelte-kit/output/client/a.js", ".svelte-kit/output"],
-      ["apps/web/.next/static/chunks/a.js", "apps/web/.next/static"], ["packages/ui/dist/index.js", "packages/ui/dist"],
-    ];
-    for (const [file, built] of layouts) {
-      vi.mocked(scanSecrets).mockClear();
-      const dir = target({ [file]: "x\n" });
-      const findings = await runMechanicalScan({ dir, skipNetworkChecks: true });
-      expect(bundleArgument(), built).toEqual([join(dir, built)]);
-      expect(bundleRows(findings), built).toEqual([]);
-    }
-    // Two builds are both scanned, in a stable order.
+  it("scans the first of .next/static and dist that exists, as main does, and draws no row", async () => {
     vi.mocked(scanSecrets).mockClear();
     const both = target({ "dist/a.js": "a\n", ".next/static/chunks/main.js": "b\n" });
-    await runMechanicalScan({ dir: both, skipNetworkChecks: true });
-    expect(bundleArgument()).toEqual([join(both, ".next", "static"), join(both, "dist")]);
+    const findings = await runMechanicalScan({ dir: both, skipNetworkChecks: true });
+    expect(bundleArgument()).toBe(join(both, ".next", "static"));
+    expect(bundleRows(findings)).toEqual([]);
+  });
+
+  // GitLab#3136 carries the wider search; this pins what is looked at today, so a layout elsewhere reads as not looked for.
+  it.each(["build/static/js/main.js", "out/_next/a.js", ".output/public/_nuxt/a.js", ".svelte-kit/output/client/a.js", "apps/web/.next/static/chunks/a.js", "packages/ui/dist/index.js"])("does not look for a build at %s, and the row says so", async (file) => {
+    const row = await rowOf(target({ [file]: "x\n" }));
+    expect(bundleArgument()).toBeUndefined();
+    expect(row.coverageClass).toBe("optional-scope");
+    expect(row.evidence).toContain("a build in another location is not looked for: supply it with the bundle option");
+  });
+
+  it("scans an empty or README-only dist as main does: no row, no change of class", async () => {
+    for (const files of [{ "dist/README.md": "docs\n" }, {}] as Record<string, string>[]) {
+      vi.mocked(scanSecrets).mockClear();
+      const dir = target(files);
+      if (Object.keys(files).length === 0) mkdirSync(join(dir, "dist"));
+      const findings = await runMechanicalScan({ dir, skipNetworkChecks: true });
+      expect(bundleArgument()).toBe(join(dir, "dist"));
+      expect(bundleRows(findings)).toEqual([]);
+    }
   });
 
   it("reads not assessed in this run, and keeps M1 Assessed, when no build output was supplied or found, and says where it looked", async () => {
@@ -106,7 +113,7 @@ describe("the built-bundle secret scan through the mechanical seam (GitLab#3119)
     const row = await rowOf(dir);
     expect(bundleArgument()).toBeUndefined();
     expect(row.coverageClass).toBe("optional-scope");
-    expect(row.evidence).toContain("none was supplied, and none was found at .next/static, dist, build, out, .output/public, .svelte-kit/output, and the .next/static and dist of each folder directly under apps/ and packages/");
+    expect(row.evidence).toContain("none was supplied, and none was found at the two default locations checked (.next/static, dist); a build in another location is not looked for: supply it with the bundle option");
     expect(row.fix).toContain("--bundle <dir>");
     expect(row.fix).toContain("next build");
     const m1 = m1Of(row);
@@ -132,27 +139,25 @@ describe("the built-bundle secret scan through the mechanical seam (GitLab#3119)
     expect(m1Of(row).status).toBe("partial");
   });
 
-  it("is a step that did not run when a build is a file, holds nothing, or is a link, found or supplied, and names no machine path", async () => {
+  it("is a step that did not run when a build is a file, or is or lies behind a link, found or supplied, and names no machine path", async () => {
     const outside = mkdtempSync(join(tmpdir(), "harvey-bundle-outside-"));
     containers.push(outside);
     mkdirSync(join(outside, "real"));
     writeFileSync(join(outside, "real", "a.js"), "x\n");
     const cases: [string, (dir: string) => { found?: string; supplied?: string }, string][] = [
       ["a supplied file", (dir) => ({ supplied: join(dir, "build-output.txt") }), "is not a directory"],
-      ["a supplied empty folder", (dir) => ({ supplied: join(dir, "empty-out") }), "holds no file"],
-      ["a found empty dist", () => ({ found: "dist" }), "dist holds no file"],
-      ["a found dist link to a real build", (dir) => { symlinkSync(join(outside, "real"), join(dir, "dist")); return {}; }, "dist is a symbolic link, which the scanners do not follow"],
-      ["a found dist link to nothing", (dir) => { symlinkSync(join(dir, "nowhere"), join(dir, "dist")); return {}; }, "dist is a symbolic link"],
-      ["a found dist link that loops", (dir) => { symlinkSync(join(dir, "dist"), join(dir, "dist")); return {}; }, "dist is a symbolic link"],
-      ["a supplied link", (dir) => { symlinkSync(join(outside, "real"), join(dir, "linked")); return { supplied: join(dir, "linked") }; }, "the supplied path is a symbolic link"],
-      ["a supplied path outside the audited folder that holds nothing", () => { mkdirSync(join(outside, "none")); return { supplied: join(outside, "none") }; }, "the supplied path holds no file"],
+      ["a found dist link to a real build", (dir) => { symlinkSync(join(outside, "real"), join(dir, "dist")); return {}; }, "dist is or lies behind a symbolic link, which is not followed"],
+      ["a found dist link to nothing", (dir) => { symlinkSync(join(dir, "nowhere"), join(dir, "dist")); return {}; }, "dist is or lies behind a symbolic link"],
+      ["a found dist link that loops", (dir) => { symlinkSync(join(dir, "dist"), join(dir, "dist")); return {}; }, "dist is or lies behind a symbolic link"],
+      ["a supplied link", (dir) => { symlinkSync(join(outside, "real"), join(dir, "linked")); return { supplied: join(dir, "linked") }; }, "the supplied path is or lies behind a symbolic link"],
+      [".next itself a link to outside", (dir) => { mkdirSync(join(outside, "nx", "static"), { recursive: true }); writeFileSync(join(outside, "nx", "static", "a.js"), "x\n"); symlinkSync(join(outside, "nx"), join(dir, ".next")); return {}; }, ".next/static is or lies behind a symbolic link"],
+      [".next a real folder whose static is a link", (dir) => { mkdirSync(join(dir, ".next")); symlinkSync(join(outside, "real"), join(dir, ".next", "static")); return {}; }, ".next/static is or lies behind a symbolic link"],
+      ["a dist link back inside the tree", (dir) => { mkdirSync(join(dir, "real-dist")); writeFileSync(join(dir, "real-dist", "a.js"), "x\n"); symlinkSync(join(dir, "real-dist"), join(dir, "dist")); return {}; }, "dist is or lies behind a symbolic link"],
     ];
     for (const [label, make, expected] of cases) {
       const mark = marker();
       const dir = target({ "build-output.txt": "not a folder\n" }, mark);
-      mkdirSync(join(dir, "empty-out"));
       const spec = make(dir);
-      if (spec.found === "dist") mkdirSync(join(dir, "dist"));
       const row = await rowOf(dir, spec.supplied ? { bundleDir: spec.supplied } : {});
       expect(row.coverageClass, label).toBe("core-not-run");
       expect(row.evidence, label).toContain(expected);
@@ -166,7 +171,7 @@ describe("the built-bundle secret scan through the mechanical seam (GitLab#3119)
   });
 
   it.skipIf(!notRoot)("is a step that did not run when a found build, or a parent of one, cannot be searched, and prints the code not the message", async () => {
-    for (const [locked, built, expectedPath] of [[".next", ".next/static/chunks/a.js", ".next/static"], ["apps", "apps/web/dist/a.js", "apps"], ["dist", "dist/a.js", "dist"]] as const) {
+    for (const [locked, built, expectedPath] of [[".next", ".next/static/chunks/a.js", ".next/static"], ["dist", "dist/a.js", "dist"]] as const) {
       const mark = marker();
       const dir = target({ [built]: "a\n" }, mark);
       chmodSync(join(dir, locked), 0);
@@ -180,13 +185,16 @@ describe("the built-bundle secret scan through the mechanical seam (GitLab#3119)
     }
   });
 
-  it("still scans the readable builds when another one cannot be scanned, and says what was not", async () => {
+  it("still scans the readable build when the other location cannot be scanned, and says what was not", async () => {
+    const outside = mkdtempSync(join(tmpdir(), "harvey-bundle-outside-"));
+    containers.push(outside);
     const dir = target({ "dist/a.js": "a\n" });
-    mkdirSync(join(dir, "build"));
+    mkdirSync(join(dir, ".next"));
+    symlinkSync(outside, join(dir, ".next", "static"));
     const row = await rowOf(dir);
-    expect(bundleArgument()).toEqual([join(dir, "dist")]);
+    expect(bundleArgument()).toBe(join(dir, "dist"));
     expect(row.coverageClass).toBe("core-not-run");
-    expect(row.evidence).toContain("build holds no file");
+    expect(row.evidence).toContain(".next/static is or lies behind a symbolic link");
   });
 
   it("never echoes a supplied path, inside the audited folder or outside it", async () => {

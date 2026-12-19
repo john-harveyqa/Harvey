@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDirectorySafe } from "../fs-walk.js";
@@ -1187,20 +1187,21 @@ describe("resolveBundleScan (#588)", () => {
 
   it("reads a build that was supplied or found and cannot be scanned as a step that did not run (GitLab#3119)", () => {
     const dir = mkTarget("src");
-    mkdirSync(join(dir, "dist"));
+    const outside = mkTarget("real");
     writeFileSync(join(dir, "plain-file"), "x\n");
+    symlinkSync(outside, join(dir, "dist"));
     const classes = [
-      ["found dist/ holds no file", resolveBundleScan(dir).disclosure],
+      ["found dist is a link", resolveBundleScan(dir).disclosure],
       ["supplied path is a file", resolveBundleScan(dir, join(dir, "plain-file")).disclosure],
-      ["supplied folder holds no file", resolveBundleScan(dir, join(dir, "dist")).disclosure],
       ["supplied path missing", resolveBundleScan(dir, join(dir, "nope")).disclosure],
     ] as const;
     expect(classes.map(([label, row]) => [label, row?.coverageClass])).toEqual(classes.map(([label]) => [label, "core-not-run"]));
-    expect(classes[0][1]?.evidence).toContain("holds no file");
+    expect(classes[0][1]?.evidence).toContain("dist is or lies behind a symbolic link");
     expect(classes[1][1]?.evidence).toContain("is not a directory");
-    // The same folder with an asset in it is scanned, and the same run with no build at all is the other class.
-    writeFileSync(join(dir, "dist", "a.js"), "x\n");
-    expect(resolveBundleScan(dir)).toEqual({ bundleDir: join(dir, "dist"), bundleDirs: [join(dir, "dist")] });
+    // The same layout with a real folder is scanned (an empty one too, as on main), and the same run with no build at all is the other class.
+    const real = mkTarget("src");
+    mkdirSync(join(real, "dist"));
+    expect(resolveBundleScan(real)).toEqual({ bundleDir: join(real, "dist") });
     expect(resolveBundleScan(mkTarget("src")).disclosure?.coverageClass).toBe("optional-scope");
   });
 
