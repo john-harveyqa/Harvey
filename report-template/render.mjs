@@ -19,7 +19,7 @@
 
 import fs from "node:fs";
 import { isLabelledNote } from "../src/sample-note-labels.mjs";
-import { coveragePresentation, isCoverageRow } from "../src/coverage-presentation.mjs";
+import { assertsFinding, coveragePresentation, isCoverageRow } from "../src/coverage-presentation.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadTs } from "./load-ts.mjs";
@@ -651,8 +651,9 @@ export function buildHtml(data, validationContext = {}, { publicSample = false }
   }
   const population = populationSummary(all);
   // GitLab #3157: a row that declares a coverage class is listed under its class's heading whatever population it is counted
-  // in (src/coverage-presentation.mjs), so it is never a card under another population's heading or among the findings.
-  const f = all.filter((x) => ["confirmed", "actionable"].includes(x.assessment.disposition) && !x.reviewFlagOnly && !isCoverageRow(x));
+  // in (src/coverage-presentation.mjs), so it is never a card under another population's heading; a row that asserts a
+  // finding stays among the findings with its class's label on its card (review 179-R2-1).
+  const f = all.filter((x) => assertsFinding(x) && !x.reviewFlagOnly);
   const na = all.filter(isCoverageRow);
   const listedAsCoverage = na.filter((x) => x.assessment.disposition !== "not-applicable").length;
   const reviewFlagged = all.filter((x) => (x.reviewFlagColumns?.length ?? 0) > 0); // #459

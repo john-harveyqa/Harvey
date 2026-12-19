@@ -5,12 +5,13 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { admitStoredReport, buildHtml, completenessBanner } from "../report-template/render.mjs";
+import { findingIdAttribute } from "../report-template/navigation.mjs";
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { COVERAGE_PRESENTATIONS, coveragePresentation } from "./coverage-presentation.mjs";
 import { COVERAGE_CLASSES, type CoverageClass, type CoverageRow, type Finding, type FindingsDocument, type ReportMeta } from "./findings.js";
 import { readRecursiveSafe } from "./fs-walk.js";
-import { buildInvestorSummaryHtml } from "./investor-summary.js";
+import { buildInvestorSummaryHtml, summaryFigures } from "./investor-summary.js";
 import { renderFidelityBreaches, sarifNotAssessedCweBreaches } from "./render-fidelity.js";
 import { sampleNoteText } from "./sample-note-labels.mjs";
 import { SAMPLE_FILES, sampleKeyEvidence, sampleOutputs, type SampleCapture, type SampleManifest } from "./sample-report.js";
@@ -380,6 +381,42 @@ describe("no section introduction states a module status the coverage table can 
         for (const badge of badges) expect(intro, `${f.id} vs ${badge}`).not.toContain(badge);
         expect(intro, f.id).not.toMatch(/\bPartial\b|Module coverage|ran on the rest|\breads\b/);
       }
+    }
+  });
+});
+
+// Review 179-R2-1: a row that asserts a finding stays among the findings whatever class it declares. M3-AIAUTHOR-00 and
+// M3-AVAILABILITY-00 are rated Confirmed and declare a class; were the class to move them, the full report would count one
+// finding fewer than the investor summary and drop the row from the action plan. Each class is tried on a row counted as a
+// current health finding (derived) and on one a review confirmed (explicit), beside a row that declares nothing.
+describe("a row that asserts a finding stays a finding, whatever class it declares (GitLab #3157)", () => {
+  const reviewed = { assessment: { disposition: "confirmed", evidenceKind: "source-review", reviewStatus: "reviewed", sourceScope: "current", reason: "Reviewed.", review: { reviewer: "r", evidence: ["e"] } } as Finding["assessment"] };
+  const asserting = (id: string, module: string, coverageClass: CoverageClass | undefined, extra: Partial<Finding> = {}): Finding =>
+    row(id, module, coverageClass, { confidence: "Confirmed", severity: "High", category: "Maintainability", ...extra });
+  const cases: [string, Finding[]][] = [
+    ...[...COVERAGE_CLASSES].map((coverageClass): [string, Finding[]] => [`${coverageClass}, current health finding`, [asserting("M5-PLAIN-00", "M5", undefined), asserting("M3-CLASSED-00", "M3", coverageClass)]]),
+    ...[...COVERAGE_CLASSES].map((coverageClass): [string, Finding[]] => [`${coverageClass}, confirmed by review`, [asserting("M5-PLAIN-00", "M5", undefined), asserting("M3-CLASSED-00", "M3", coverageClass, reviewed)]]),
+  ];
+
+  it.each(cases)("%s: the report's findings, its actionable total and action plan, and the investor summary's findings to act on agree", (_name, rows) => {
+    for (const order of [rows, [...rows].reverse()]) {
+      const doc = documentOf(order);
+      const html = buildHtml(doc);
+      const mine = doc.findings.filter((f) => f.id === "M5-PLAIN-00" || f.id === "M3-CLASSED-00");
+      expect(mine.map((f) => f.assessment!.disposition).every((d) => d === "confirmed" || d === "actionable")).toBe(true);
+      // As on main: both rows are findings to act on, in the chart, the action plan and the investor summary alike.
+      expect(html).toContain('data-chart-total="2"');
+      const plan = [...(/<table class="action">[\s\S]*?<\/table>/.exec(html)?.[0] ?? "").matchAll(/data-finding-link="([^"]+)"/g)].map((m) => m[1]);
+      expect(plan.sort()).toEqual(["M3-CLASSED-00", "M5-PLAIN-00"].map(findingIdAttribute).sort());
+      const figures = new Map(summaryFigures(doc).figures.map((f) => [f.key, f]));
+      expect(figures.get("actionable")!.ids.sort()).toEqual(["M3-CLASSED-00", "M5-PLAIN-00"]);
+      expect(buildInvestorSummaryHtml(doc)).toContain('<div class="n"><span data-figure="actionable">2</span></div>findings to act on');
+      // The row stays a finding card, never under a coverage heading, and shows its class's label there.
+      const card = /<article class="finding" id="[^"]*" data-finding-id="M3-CLASSED-00"[\s\S]*?<\/article>/.exec(html)?.[0] ?? "";
+      expect(card, "M3-CLASSED-00 card").not.toBe("");
+      expect(card).toContain(`>${coveragePresentation(doc.findings.find((f) => f.id === "M3-CLASSED-00")!.coverageClass).label}</span>`);
+      expect(html).not.toMatch(/<div class="na" id="[^"]*" data-finding-id="M3-CLASSED-00"/);
+      expect(renderFidelityBreaches(doc, html)).toEqual([]);
     }
   });
 });

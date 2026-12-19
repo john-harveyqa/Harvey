@@ -47,7 +47,7 @@
 // each flagged column, because it deliberately does not restate evidence.
 
 import { esc } from "../report-template/sections.mjs";
-import { coveragePresentation, isCoverageRow } from "./coverage-presentation.mjs";
+import { assertsFinding, coveragePresentation, isCoverageRow } from "./coverage-presentation.mjs";
 import { findingIdAttribute } from "../report-template/navigation.mjs";
 import type { Finding, FindingsDocument } from "./findings.js";
 import { assessmentFor, ledgerWithinBudget, populationSummary, prepareFindings } from "../report-template/dispositions.mjs";
@@ -127,7 +127,7 @@ export function renderFidelityBreaches(doc: FindingsDocument, html: string): Fid
   doc = { ...doc, findings: prepareFindings(doc.findings) };
   const breaches: FidelityBreach[] = [];
   const population = populationSummary(doc.findings);
-  const actionable = doc.findings.filter((f) => ["confirmed", "actionable"].includes(assessmentFor(f).disposition) && !f.reviewFlagOnly && !coverageRow(f));
+  const actionable = doc.findings.filter((f) => assertsFinding({ ...f, assessment: assessmentFor(f) }) && !f.reviewFlagOnly);
   const actionHtml = /<table class="action">[\s\S]*?<\/table>/.exec(html)?.[0] ?? "";
   const actions = [...actionHtml.matchAll(/data-finding-link="([^"]+)"/g)].map((m) => m[1]);
   if (!html.includes(`data-population-total="${population.total}"`) || !html.includes(`data-chart-total="${actionable.length}"`) || Object.entries(population.counts).some(([key, count]) => !html.includes(`data-disposition="${key}" data-count="${count}"`)) || actions.some((id) => !actionable.some((f) => findingIdAttribute(f.id) === id))) {

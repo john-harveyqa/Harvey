@@ -36,7 +36,7 @@ import { BUILT_BUNDLE_SCAN_LIMITS } from "./scan/built-bundle-secrets.js";
 import { semanticFindingIdentity, validateReadinessDiffV1, type FindingIdentityOptions } from "./audit-diff.js";
 import type { AuditContext, BaselineSummary, CoverageRow, Finding, FindingsDocument, FindingsValidationContext, Severity } from "./findings.js";
 import { populationSummary, prepareFindings } from "../report-template/dispositions.mjs";
-import { COVERAGE_PRESENTATIONS, coveragePresentation, isCoverageRow } from "./coverage-presentation.mjs";
+import { assertsFinding, COVERAGE_PRESENTATIONS, coveragePresentation, isCoverageRow } from "./coverage-presentation.mjs";
 import { relativizeScanScope } from "./scan/scan-scope.js";
 import { affectedRangeSentence } from "./affected-range.js";
 
@@ -332,7 +332,7 @@ function findingResults(findings: Finding[], opts: Pick<SarifOptions, "baseUri" 
     const notAssessed = notAssessedCwe(f);
     const presentation = coveragePresentation(f.coverageClass);
     const ruleId = notAssessed ? `${ruleIdOf(f)}${presentation.sarif.ruleSuffix}` : ruleIdOf(f);
-    const asserted = ["confirmed", "actionable"].includes(f.assessment.disposition);
+    const asserted = assertsFinding(f);
     // SARIF 2.1.0 §3.27.9–10 requires level=none for review/informational results.
     const level: SarifLevel = asserted ? LEVEL[f.severity] : "none";
     const semantic = semanticFindingIdentity(f, { root: opts.baseUri, caseSensitive: opts.caseSensitive });

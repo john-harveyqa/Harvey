@@ -26,7 +26,7 @@ import { AUDIT_MODULES, MODULES, type AuditModule } from "./audit-coverage.js";
 import type { CoverageRow, FindingDisposition, FindingsDocument } from "./findings.js";
 import { baselineIntegrityErrors, DISPOSITION_LABELS, DISPOSITIONS, findingModule, prepareFindings } from "../report-template/dispositions.mjs";
 import { DRAFT_NOTICE, DRAFT_TERMS, draftTermsBadge, esc } from "../report-template/sections.mjs";
-import { COVERAGE_PRESENTATIONS, coveragePresentation } from "./coverage-presentation.mjs";
+import { assertsFinding, COVERAGE_PRESENTATIONS, coveragePresentation } from "./coverage-presentation.mjs";
 
 /** The tier flags an engagement was run with, as run-audit and file-findings take them. */
 interface EngagementTiers { connected: boolean; dynamic: boolean }
@@ -139,7 +139,7 @@ type Prepared = ReturnType<typeof prepareFindings>[number];
 const severityRank = (severity: string): number => { const at = SEVERITY_ORDER.indexOf(severity); return at < 0 ? SEVERITY_ORDER.length : at; };
 const bySeverity = (a: string, b: string): number => severityRank(a) - severityRank(b) || a.localeCompare(b);
 const populationOf = (finding: Prepared): Population =>
-  finding.reviewFlagOnly && ACTIONABLE.has(finding.assessment.disposition) ? REVIEW_FLAG : finding.assessment.disposition;
+  finding.reviewFlagOnly && assertsFinding(finding) ? REVIEW_FLAG : finding.assessment.disposition;
 const isModule = (value: string | undefined): value is AuditModule => (AUDIT_MODULES as readonly string[]).includes(value ?? "");
 
 /** The summary's content as data. Throws, as the full report's renderer does, on a document whose counts do not reconcile. */
@@ -159,7 +159,8 @@ function investorSummaryModel(data: FindingsDocument): InvestorSummaryModel {
   const unlisted = (key: string, listed: string[], counts: SummaryFigure["counts"] = "findings"): void => {
     if (listed.length > IDS_SHOWN) figure(`${key}:more`, `${figures.get(key)!.label}, beyond the ${IDS_SHOWN} named`, listed.slice(IDS_SHOWN), counts);
   };
-  const actionable = all.filter((finding) => ACTIONABLE.has(populationOf(finding)));
+  // The full report's findings and actionable total read the same rule (src/coverage-presentation.mjs, review 179-R2-1).
+  const actionable = all.filter((finding) => assertsFinding(finding) && !finding.reviewFlagOnly);
 
   figure("total", "Rows the full report accounts for", ids(all));
   figure("actionable", "Findings to act on (confirmed defects and current health findings)", ids(actionable));

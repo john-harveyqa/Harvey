@@ -3,6 +3,7 @@ import { lstatSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, win32 } from "node:path";
 import { assessmentFor, contentIdentity } from "../report-template/dispositions.mjs";
+import { assertsFinding } from "./coverage-presentation.mjs";
 import { isWithheldBaselineId, type AuditContext, type BaselineSummary, type Finding, type FindingsDocument, type IdentityMigration } from "./findings.js";
 import { createReadinessDisclosureV1, validateReadinessDeliveryV1, type ReadinessDeliveryV1, type ReadinessEvidenceDeliveryV1 } from "./audit-readiness-delivery.js";
 import type { StageReceiptV1 } from "./audit-readiness-receipts.js";
@@ -506,7 +507,8 @@ export function diffAgainstBaseline(baseline: Finding[], current: Finding[], giv
     && migrationRows.filter((x) => x.priorContentKey === m.priorContentKey || x.currentContentKey === m.currentContentKey).length === 1);
   const migrationsByCurrent = new Map(validMigrations.map((m) => [m.currentContentKey, m]));
   const reservedForMigration = new Set(validMigrations.map((m) => priorContent.get(m.priorContentKey)![0]!));
-  const eligible = (f: Finding): boolean => ["confirmed", "actionable"].includes(assessmentFor(f).disposition);
+  // A row the report lists among the findings (src/coverage-presentation.mjs): a class it declares does not change that.
+  const eligible = (f: Finding): boolean => assertsFinding({ ...f, assessment: assessmentFor(f) });
   const canClaim = compatibility.kind === "source-change";
   let matchCount = 0;
   const findings = current.map((f, at): Finding => {

@@ -77,14 +77,26 @@ export function coveragePresentation(coverageClass) {
   return PRESENTATIONS[coverageClass];
 }
 
+/** The populations whose rows assert a finding: confirmed defects and current health findings. */
+const ASSERTING = ["confirmed", "actionable"];
+
+/**
+ * Whether a row asserts a finding: the one rule the report's findings and actionable total, the investor summary's findings
+ * to act on, SARIF's level, the render-fidelity check and the re-audit diff all read. Takes a row whose `assessment` is set.
+ */
+export function assertsFinding(finding) {
+  return ASSERTING.includes(finding.assessment?.disposition);
+}
+
 /**
  * Whether a row is shown under the coverage headings: it declares a class, or its population is the coverage and scope rows.
  * A declared class decides where a row is listed whatever population its producer put it in (GitLab #3157: the Semgrep
- * applicability rows are `inventory`), so a method note is never a card under another population's heading. Takes a row
- * whose `assessment` is set, as the report and SARIF prepare it.
+ * applicability rows are `inventory`), so a method note is never a card under another population's heading. A row that
+ * asserts a finding is never moved by its class (review 179-R2-1: `M3-AIAUTHOR-00` is rated Confirmed and declares one): it
+ * stays among the findings, counted as before, and carries its class's label there. Takes a row whose `assessment` is set.
  */
 export function isCoverageRow(finding) {
-  return finding.coverageClass !== undefined || finding.assessment?.disposition === "not-applicable";
+  return !assertsFinding(finding) && (finding.coverageClass !== undefined || finding.assessment?.disposition === "not-applicable");
 }
 
 /** The line a coverage row's notice is shown as beside its module: "<label>: <id>: <text>", or "Coverage notice <id>: <text>" for one with no class. */
