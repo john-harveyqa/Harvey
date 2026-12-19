@@ -533,8 +533,18 @@ export function neutralCaptureProblems(manifest: SampleManifest, directory: stri
   return root === undefined || underNeutralRootDir(directory, root) ? [] : [`the manifest declares the neutral root ${root} and the audited copy is not under it; take the capture there (tools/sample-neutral-root.mjs)`];
 }
 
-/** Text as the root patterns read it: slashes forward, percent-encoded and JSON-escaped slashes decoded. */
-const forwardSlashes = (text: string): string => text.replace(/%2f/gi, "/").replace(/%5c/gi, "\\").replace(/\\\//g, "/").replace(/\\/g, "/");
+/** Text with its percent-encoded slashes, backslashes and percent signs decoded until nothing changes, so a double encoding (`%252F`) is read too (168-S2-1). */
+function decodedSlashes(text: string): string {
+  let out = text;
+  for (let pass = 0; pass < 8; pass += 1) {
+    const next = out.replace(/%(25|2f|5c)/gi, (_match, code: string) => ({ "25": "%", "2f": "/", "5c": "\\" })[code.toLowerCase()]!);
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+/** Text as the root patterns read it: slashes forward, percent-encoded slashes decoded to a fixed point, JSON-escaped slashes decoded. */
+const forwardSlashes = (text: string): string => decodedSlashes(text).replace(/\\\//g, "/").replace(/\\/g, "/");
 
 /**
  * `text` with the delimited literals no layer reads taken out: an exact planted path of the sample app's source and a scanner's placeholder. The neutral
@@ -574,11 +584,9 @@ export function neutralRootProblems(root: string): string[] {
   const below = MACHINE_ROOT_DIRECTORIES.filter((directory) => directory.toLowerCase().startsWith(root.toLowerCase()));
   if (below.length) return [`${at} lies above the machine root(s) ${below.join(", ")}, which it would shelter`];
   const first = root.split("/")[1]!.toLowerCase();
-  if (FILESYSTEM_TOP_LEVEL.has(first) || ALIAS_PARENTS.has(first)) return [`${at} opens with ${first}, a system directory or a parent of mounted homes, which it would shelter`];
+  if (FILESYSTEM_TOP_LEVEL.has(first)) return [`${at} opens with ${first}, a system directory or a parent of mounted homes, which it would shelter`];
   return [];
 }
-/** First segments that hold other machines' or users' trees: a Cygwin drive root, automount and network-home roots, AFS cells. */
-const ALIAS_PARENTS: ReadonlySet<string> = new Set(["cygdrive", "net", "servers", "afs"]);
 
 /** The names of the machine roots a text carries (layer 1, on every capture), and layer 3's for free text when the capture records the root. */
 export function machinePaths(text: string, rules: PathRules): string[] {
@@ -599,6 +607,8 @@ const FILESYSTEM_TOP_LEVEL: ReadonlySet<string> = new Set([
   "bin", "boot", "dev", "etc", "home", "lib", "lib32", "lib64", "libx32", "lost+found", "media", "mnt", "nix", "opt", "proc", "root", "run", "sbin", "snap",
   "srv", "sys", "tmp", "usr", "var", "applications", "library", "network", "system", "users", "volumes", "cores", "private",
   "__w", "actions-runner", "builds", "github", "runner", "workspace",
+  // Parents of other machines' or users' trees: a Cygwin drive root, automount and network-home roots, AFS cells, a GNU store.
+  "cygdrive", "net", "servers", "afs", "gnu",
 ]);
 /**
  * Layer 3 in free text (a finding, a notice, the ledger): the absolute filesystem paths of a text read with its slashes forward and the root's own
@@ -629,27 +639,74 @@ const SEALED_AT = /^(?:capture|sample\.findings)\.(?:readiness|builtBundle)(?:[.
 const fieldOf = (at: string): string => at.replace(/(?:\[\d+\])+$/, "").split(".").pop()!;
 
 /**
- * Layer 3 in a sealed block, by its structure and with no name list: a path field's value lies under the root, a pointer field holds no path, a field
- * whose text is JSON (an artifact's exact bytes) is read field by field, and in every other string any slash that starts a token is a path, so it lies
- * under the root. A sibling of the root, another letter case of it, and any top-level directory are refused.
+ * Where a sealed block holds text the target or its tools wrote, not Harvey: each stage's bounded stdout and stderr and a script's raw text. The public
+ * sample does not publish such text yet (GitLab#3134): in it only a plain path under the root passes (168-S2-1, 168-R2-1).
  */
-function sealedOutsideRoot(text: string, field: string, rules: PathRules): boolean {
+const SEALED_OUTPUT_AT = /\.(?:stdout|stderr)\.(?:head|tail)$|\.rawScript$/;
+/** A plain relative path: segments that open with a word character, or a workspace glob's `*` and `**`, with no option prefix, encoding, climb or backslash. */
+const PLAIN_RELATIVE = /^(?:\w[\w.-]*|\*\*?)(?:\/(?:\w[\w.-]*|\*\*?))*\/?$/;
+/** Why a sealed string is refused: it holds a path outside the root, or stage output the sample does not publish yet. */
+type PathRefusal = "path" | "output";
+
+/** Whether one token of a sealed string lies outside the root: a drive form, or a slash or backslash not in a plain path under the root (or a plain relative one). */
+function tokenOutsideRoot(token: string, root: string, relativeAllowed: boolean): boolean {
+  const read = token.replace(/[.,:;!?]+$/, "");
+  if (/^[A-Za-z]:/.test(read)) return true;
+  if (!/[/\\]/.test(read)) return false;
+  if (read === root.slice(0, -1) || (read.startsWith(root) && underNeutralRoot(read.slice(root.length - 1)))) return false;
+  // A workspace, stage or receipt identifier names its workspace by its directory relative to the source root (`stage:workspace:apps/one:build`).
+  const named = relativeAllowed ? READINESS_IDENTIFIER.exec(read)?.[1] : undefined;
+  return !(relativeAllowed && PLAIN_RELATIVE.test(named ?? read));
+}
+/** A readiness identifier and the workspace directory it carries: `workspace:<dir>`, `stage:workspace:<dir>:<kind>`, `receipt:stage:…:<n>`. */
+const READINESS_IDENTIFIER = /^(?:receipt:)?(?:stage:)?workspace:(.+?)(?::[a-z]+)?(?::\d+)?$/;
+
+/**
+ * Layer 3 in a sealed block, by its structure and with no name list. A path field's value lies under the root; a pointer field holds no path; a field
+ * whose text is JSON (an artifact's exact bytes) is read field by field. Every other string is read token by token after percent-encoding is decoded
+ * to a fixed point: a token that holds a slash or a backslash, whatever comes before it, is a plain path under the root or, outside stage output, a
+ * plain relative path; a drive form is refused with or without a separator. A sibling of the root, another letter case of it, any top-level
+ * directory, an option-glued path (`-I/usr/include`), a URL and a relative climb are refused.
+ */
+function sealedRefusal(text: string, at: string, rules: PathRules): PathRefusal | undefined {
   const root = rules.neutralRoot!;
   if (/^\s*[{[]/.test(text)) {
     let parsed: unknown;
     try { parsed = JSON.parse(text); } catch { parsed = undefined; }
-    if (parsed !== undefined) return publicStrings(parsed, field).some(({ at, text: inner }) => sealedOutsideRoot(inner, fieldOf(at), rules));
+    if (parsed !== undefined) {
+      for (const inner of publicStrings(parsed, at)) {
+        const refusal = sealedRefusal(inner.text, inner.at, rules);
+        if (refusal) return refusal;
+      }
+      return undefined;
+    }
   }
-  if (SEALED_POINTER_FIELDS.has(field)) return false;
-  const read = forwardSlashes(withoutPublic(text, rules));
-  if (SEALED_PATH_FIELDS.has(field)) return !(read === root.slice(0, -1) || (read.startsWith(root) && underNeutralRoot(read.slice(root.length - 1))));
-  return /(?:^|[^\w.~@$%+-])\/(?!\s)/.test(withoutNeutralPaths(read, root));
+  const field = fieldOf(at);
+  if (SEALED_POINTER_FIELDS.has(field)) return undefined;
+  if (SEALED_PATH_FIELDS.has(field)) {
+    const read = forwardSlashes(withoutPublic(text, rules));
+    return read === root.slice(0, -1) || (read.startsWith(root) && underNeutralRoot(read.slice(root.length - 1))) ? undefined : "path";
+  }
+  const output = SEALED_OUTPUT_AT.test(at);
+  const outside = decodedSlashes(withoutPublic(text, rules)).split(/[\s"'`,;()<>{}|[\]]+/).some((token) => tokenOutsideRoot(token, root, !output));
+  return outside ? (output ? "output" : "path") : undefined;
 }
 
-/** Whether a public string carries a path a reader may not have: layers 1 and 3, the latter by structure inside a sealed block. */
-function carriesPath(at: string, text: string, rules: PathRules): boolean {
-  if (machinePaths(text, rules).length) return true;
-  return rules.outsideRootRefused === true && rules.neutralRoot !== undefined && SEALED_AT.test(at) && sealedOutsideRoot(text, fieldOf(at), rules);
+/**
+ * The refusal of one public string for a path. Stage output is named by its field and length only, since the sample does not publish it yet and its
+ * text is the target's own (GitLab#3134); a path is quoted as the other public-text refusals quote theirs.
+ */
+function pathProblems(at: string, text: string, rules: PathRules, subject: string): string[] {
+  const refusal = pathRefusal(at, text, rules);
+  if (refusal === "output") return [`${at}: the block's stage output holds text the public sample does not publish yet (a string of ${text.length} characters; GitLab#3134)`];
+  return refusal === "path" ? [`${at}: ${subject} a local filesystem path: ${excerpt(text)}`] : [];
+}
+
+/** Why a public string is refused for a path a reader may not have: layers 1 and 3, the latter by structure inside a sealed block. */
+function pathRefusal(at: string, text: string, rules: PathRules): PathRefusal | undefined {
+  const sealed = rules.outsideRootRefused === true && rules.neutralRoot !== undefined && SEALED_AT.test(at) ? sealedRefusal(text, at, rules) : undefined;
+  if (sealed === "output") return sealed;
+  return machinePaths(text, rules).length ? "path" : sealed;
 }
 
 /** Why a manifest's path rules are not sound: a wildcard, an entry that is not in the sample app's own source, a neutral root that is not a plain directory prefix. */
@@ -764,7 +821,7 @@ export function capturePublicProblems(capture: SampleCapture, clientIdentities: 
     const carried = CARRIED_BLOCKS.some((block) => at.startsWith(`capture.${block}`));
     for (const [pattern, what] of NOT_PUBLIC) if ((carried || pattern !== TRACKER_REFERENCE[0]) && pattern.test(text)) problems.push(`${at}: the capture carries ${what}: ${excerpt(text)}`);
     if (carried && BARE_REFERENCE.test(outsideCode(text))) problems.push(`${at}: the capture carries an internal issue reference: ${excerpt(text)}`);
-    if (carriesPath(at, text, rules)) problems.push(`${at}: the capture carries a local filesystem path: ${excerpt(text)}`);
+    problems.push(...pathProblems(at, text, rules, "the capture carries"));
     problems.push(...credentialProblems(at, text, "the capture"));
     for (const identity of clientIdentities) {
       if (identity.trim() && new RegExp(`(?<![\\w-])${identity.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`).test(text)) problems.push(`${at}: the capture names the client engagement "${identity}"`);
@@ -1019,7 +1076,7 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
   problems.push(...pathRuleProblems(manifest, evidence.appContains));
   // An available readiness block and an assessed bundle are published as the run sealed them only from a capture that records the declared neutral
   // root (GitLab#3118, 168-R1-1, 168-S1-1): their digests forbid rewriting a path, so the capture's place is what keeps a machine's path out, and every
-  // path they hold is then read by structure (`sealedOutsideRoot`). Any other capture holding one is refused, as before the root existed.
+  // path they hold is then read by structure (`sealedRefusal`). Any other capture holding one is refused, as before the root existed.
   const rules = pathRulesOf(manifest, capture);
   if (capture.neutralRoot !== undefined && capture.neutralRoot !== rules.neutralRoot) problems.push(`capture: it was taken under the neutral root ${capture.neutralRoot}, and the manifest declares ${manifest.neutralRoot ?? "none"}; capture again under the declared root`);
   if (!rules.outsideRootRefused) {
@@ -1055,7 +1112,7 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
     for (const [reference] of ledgerRow ? [] : text.matchAll(ID_REFERENCE)) if (![...shownIds].some((id) => id === reference || id.startsWith(`${reference}-`))) problems.push(`${at}: the text refers to ${reference}, which the sample does not show`);
     for (const [pattern, what] of NOT_PUBLIC) if (pattern.test(text)) problems.push(`${at}: public text carries ${what}: ${excerpt(text)}`);
     if (BARE_REFERENCE.test(outsideCode(text))) problems.push(`${at}: public text carries an internal issue reference: ${excerpt(text)}`);
-    if (carriesPath(at, text, rules)) problems.push(`${at}: public text carries a local filesystem path: ${excerpt(text)}`);
+    problems.push(...pathProblems(at, text, rules, "public text carries"));
     problems.push(...credentialProblems(at, text, "public text"));
     for (const identity of evidence.clientIdentities) {
       if (identity.trim() && new RegExp(`(?<![\\w-])${identity.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`).test(text)) problems.push(`${at}: public text names the client engagement "${identity}"`);

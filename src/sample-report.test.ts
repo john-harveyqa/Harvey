@@ -13,7 +13,11 @@ import { divergedScopeFinding } from "./diverged-clones.js";
 import { appPlaces, cleanLocation } from "./sample-app-kinds.js";
 import { admitStoredReport, buildHtml, coverageSection } from "../report-template/render.mjs";
 import { journeyCoverageNotAssessed } from "./journey-grade-schema.js";
-import { createReadinessDisclosureV1 } from "./audit-readiness-delivery.js";
+import { assembleReadinessDelivery, createReadinessDisclosureV1 } from "./audit-readiness-delivery.js";
+import { discoverReadinessPlan } from "./audit-readiness.js";
+import { bindReadinessPlanV1 } from "./audit-readiness-authority.js";
+import { createReadinessArtifactsV1 } from "./audit-readiness-artifacts.js";
+import { closeReadinessExecutionV1, createReadinessNotAssessedReceipt, createReadinessProcessReceipt, createReadinessReceiptContext, prepareReadinessSpawn } from "./audit-readiness-receipts.js";
 import { companionPhrase, sampleHeadline, sampleShownSentence } from "./sample-page-counts.mjs";
 import { assembleReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evidence.js";
 import { conservationIntegrityErrors } from "../report-template/dispositions.mjs";
@@ -1577,7 +1581,7 @@ describe("the sample states what the run measured for mutation, readiness, built
     expect(strict.outsideRootRefused).toBe(true);
     // A system path outside the root wherever it stands, encoded or escaped, a PATH list's entry after a colon, and a literal that climbs out of the root.
     for (const text of [slash("bin", "sh"), `reads ${slash("etc", "passwd")}`, slash("usr", "local", "bin", "node"), `(${slash("var", "lib", "app")})`, `${root}bin:${slash("usr", "bin")}`,
-      slash("run", "secrets", "k"), slash("proc", "self", "environ"), `${root}../etc/x`, `${root}scratch/../../etc`, slash("etc", "passwd").replace(/\//g, "%2F"), slash("etc", "passwd").replace(/\//g, "\\/")]) {
+      slash("run", "secrets", "k"), slash("proc", "self", "environ"), slash("net", "host", "data"), slash("afs", "cell", "user"), slash("cygdrive", "c", "work"), slash("Servers", "host", "x"), slash("gnu", "store", "x"), `${root}../etc/x`, `${root}scratch/../../etc`, slash("etc", "passwd").replace(/\//g, "%2F"), slash("etc", "passwd").replace(/\//g, "\\/")]) {
       expect(machinePaths(text, strict), text).toContain(OUTSIDE_NEUTRAL_ROOT);
     }
     // Routes, URL paths, a regular expression, closing tags, a JSON pointer, and the root's own paths.
@@ -1669,8 +1673,45 @@ describe("the sample states what the run measured for mutation, readiness, built
     }
     return { ...c, neutralRoot: NEUTRAL_ROOT, readiness: readinessBlock } as unknown as SampleCapture;
   };
-  /** A sealed readiness block a run made under the root: the trial run of the neutral-root container (tools/sample-neutral-root.mjs). */
-  const sealedUnderRoot = () => json<Record<string, unknown>>("src/__fixtures__/sample-neutral-readiness.json");
+  /**
+   * A sealed readiness block of a run under the root, built here by Harvey's own producers and sealed by them (GitLab#3118 round 2, item 3): the sample
+   * app's plan, a source sentinel and every identifier synthetic (zeroed digests, a fixed date, an image, container and lease of repeated digits), and
+   * an install stage that ran and wrote `stdout`. No value of a real run is in it.
+   */
+  const sealedUnderRoot = (stdout = ""): Record<string, unknown> => {
+    const at = "2000-01-01T00:00:00.000Z";
+    const stream = (text: string) => ({ bytes: Buffer.byteLength(text), sha256: sha256(text), head: text, tail: "", headBytes: Buffer.byteLength(text), tailBytes: 0, omittedBytes: 0, truncated: false, redactionTruncated: false, complete: true });
+    const plan = discoverReadinessPlan(fileURLToPath(new URL("targets/sample-app", ROOT)));
+    const source = { schemaVersion: 1 as const, sourceRoot: `${NEUTRAL_ROOT}work/tideboard`, contentSha256: "c".repeat(64), entries: 1, bytes: 1, git: { status: "absent" as const } };
+    const binding = bindReadinessPlanV1(plan, source);
+    const evidence = createReadinessReceiptContext(plan, { approvedEnvNames: [], environment: {} });
+    const install = plan.stages.find((stage) => stage.kind === "install" && stage.assessment === "planned")!;
+    if (install.assessment !== "planned") throw new Error("the sample app plans an install");
+    const request = { bin: install.command.bin, args: Object.freeze([...install.command.args]), cwd: `${NEUTRAL_ROOT}work/scratch/readiness/harvey-readiness-synthetic/target`, shell: false as const };
+    Object.defineProperty(request, "env", { value: Object.freeze({ PATH: `${NEUTRAL_ROOT}toolchain/bin` }), enumerable: false });
+    const authority = { stageId: install.id, decision: "allowed", effect: "target-install", source: "synthetic block", reasonCode: "authorized", reason: "Synthetic.", falsifier: "Synthetic.", requiredEnvNames: [], approvedEnvNames: [], lifecycle: [] };
+    const admitted = { status: "admitted", stageId: install.id, request: Object.freeze(request), authority } as unknown as Parameters<typeof prepareReadinessSpawn>[1];
+    prepareReadinessSpawn(evidence, admitted);
+    const containment = {
+      kind: "docker-pid-namespace", imageId: `sha256:${"0".repeat(64)}`, containerId: "1".repeat(64), leaseName: `harvey-readiness-${"2".repeat(32)}`, runtimeVersion: "0.0.0", apiVersion: "1.44",
+      namespace: "terminated", targetWork: "begun", terminalObservation: { at, running: false, pid: 0 }, metadata: "verified", cleanup: "removed", isolationVerified: true,
+      isolation: { privatePidNamespace: true, network: "none", noNewPrivileges: true, capDrop: "ALL", observerCapabilities: ["SETUID", "SETGID"], targetUid: 1000, targetGid: 1000, mountScope: "disposable-root-only", rootfs: "private-writable-overlay" },
+      targetIdentity: { uid: 1000, gid: 1000, capEff: "0000000000000000", noNewPrivileges: true }, observerNodeVersion: "v0.0.0",
+    };
+    const process = { state: "exited", succeeded: true, pid: 2, queuedAt: at, startedAt: at, spawnedAt: at, firstByteAt: at, endedAt: at, queueDurationMs: 0, durationMs: 0, fromFirstByteMs: 0,
+      exit: { at, code: 0, signal: null }, close: { at, code: 0, signal: null }, errors: [], termination: { reason: null, attempts: [], tree: "absent", stdioForcedClosed: false },
+      stdout: stream(stdout), stderr: stream(""), containment } as unknown as Parameters<typeof createReadinessProcessReceipt>[2];
+    const limits = { timeoutMs: 1000, killGraceMs: 100, closeGraceMs: 100, headBytes: 4096, tailBytes: 4096 };
+    const receipts = plan.stages.map((stage) => stage.id === install.id ? createReadinessProcessReceipt(evidence, admitted, process, limits)
+      : createReadinessNotAssessedReceipt(evidence, stage.id, { reasonCode: "synthetic-not-run", reason: "Not run in this synthetic block.", provenance: ["synthetic block"], falsifier: "Run the stage." }));
+    const cleanup = { status: "passed" as const, root: `${NEUTRAL_ROOT}work/scratch/readiness/harvey-readiness-synthetic`, startedAt: at, endedAt: at, durationMs: 0, removal: { status: "removed" as const }, source: { status: "passed" as const, before: source, after: source } };
+    const execution = closeReadinessExecutionV1(evidence, { binding, receipts, cleanup });
+    const artifacts = createReadinessArtifactsV1(evidence, { binding, execution });
+    return assembleReadinessDelivery({
+      artifacts: { descriptorJson: artifacts.descriptorJson, executionJson: artifacts.executionJson },
+      bindings: { descriptorSha256: artifacts.descriptorSha256, executionSha256: artifacts.executionSha256, originalPlanSha256: binding.planSha256, sourceContentSha256: source.contentSha256 },
+    }) as unknown as Record<string, unknown>;
+  };
 
   it("refuses an available readiness block or an assessed bundle unless the capture records the declared root, and accepts one that does", () => {
     const available = { ...capture, readiness: { ...readiness, state: "available" } } as unknown as SampleCapture;
@@ -1707,19 +1748,54 @@ describe("the sample states what the run measured for mutation, readiness, built
       slash("drone", "src"), slash("azp", "_work", "1"), slash("users", "acct", "x"), slash("USERS", "acct", "x"), slash("Home", "acct"), slash("harvey-samplex", "scratch", "acct"),
       slash("HARVEY-SAMPLE", "work"), `${NEUTRAL_ROOT}work/../../etc`, `${NEUTRAL_ROOT}x${["", "..", "etc"].join("\\")}`, slash(".", "etc")];
     /** The fields of the sealed block the shapes are planted in. */
-    interface Block { descriptor: { source: { sourceRoot: string } }; execution: { stages: { toolchain?: { searchPath: string[] }; provenance: { pointer?: string }[]; diagnostic?: { reason: string } }[]; cleanup: { root: string } }; artifacts: { executionJson: string } }
-    const planted = (edit: (block: Block) => void) => { const block = clone(sealed) as unknown as Block; edit(block); return capturePublicProblems(underRoot(block), [], strict).join("\n"); };
+    interface Block { status: string; descriptor: { source: { sourceRoot: string } }; execution: { stages: { command?: { args: string[] }; toolchain?: { searchPath: string[] }; provenance: { pointer?: string }[]; diagnostic?: { reason: string } }[]; cleanup: { root: string } }; artifacts: { executionJson: string; descriptorJson: string } }
+    // Each case reads the block alone: the rest of the capture is the committed one, checked once above.
+    const blockProblems = (block: unknown) => capturePublicProblems({ readiness: block } as unknown as SampleCapture, [], strict);
+    const planted = (edit: (block: Block) => void) => { const block = clone(sealed) as unknown as Block; edit(block); return blockProblems(block).join("\n"); };
     for (const shape of shapes) {
       expect(planted((b) => { b.descriptor.source.sourceRoot = shape; }), `sourceRoot ${shape}`).toContain("capture.readiness.descriptor.source.sourceRoot: the capture carries a local filesystem path");
       expect(planted((b) => { b.execution.stages.find((s) => s.toolchain)!.toolchain!.searchPath.push(shape); }), `searchPath ${shape}`).toMatch(/capture\.readiness\.execution\.stages\[\d+\]\.toolchain\.searchPath\[\d+\]: the capture carries a local filesystem path/);
       expect(planted((b) => { b.execution.stages[0]!.diagnostic = { ...b.execution.stages[0]!.diagnostic, reason: `see ${shape} here` }; }), `free text ${shape}`).toContain("capture.readiness.execution.stages[0].diagnostic.reason: the capture carries a local filesystem path");
       expect(planted((b) => { const inner = JSON.parse(b.artifacts.executionJson); inner.source.sourceRoot = shape; b.artifacts.executionJson = JSON.stringify(inner); }), `json ${shape}`).toContain("capture.readiness.artifacts.executionJson: the capture carries a local filesystem path");
     }
+    // Round 2 (168-S2-1): a path glued to an option, an at sign or a plus, a double encoding, a drive-relative form and a relative climb, in every free field
+    // (the block's status, a stage's argument, a stage's reason, a reason inside the sealed descriptor text) and in a stage's output.
+    const glued = [`-I${slash("scratch", "acct", "include")}`, `-L${slash("usr", "local", "lib")}`, `-I${slash("users", "acct", "x")}`, `-L${slash("net", "host", "lib")}`, `npm@${slash("scratch", "acct")}`,
+      `x+${slash("scratch", "acct")}`, ["", "Users", "acct", "x"].join("%252F"), ["x", "home", "acct"].join("%252F"), ["D:scratch", "acct"].join("\\"), ["..", "..", "scratch", "acct"].join("/")];
+    for (const shape of glued) {
+      expect(planted((b) => { b.status = shape; }), `status ${shape}`).toContain("capture.readiness.status: the capture carries a local filesystem path");
+      expect(planted((b) => { b.execution.stages.find((s) => s.command)!.command!.args.push(shape); }), `argument ${shape}`).toMatch(/capture\.readiness\.execution\.stages\[\d+\]\.command\.args\[\d+\]: the capture carries a local filesystem path/);
+      expect(planted((b) => { b.execution.stages[0]!.diagnostic = { ...b.execution.stages[0]!.diagnostic, reason: `see ${shape} here` }; }), `reason ${shape}`).toContain("capture.readiness.execution.stages[0].diagnostic.reason: the capture carries a local filesystem path");
+      expect(planted((b) => { const inner = JSON.parse(b.artifacts.descriptorJson) as { stages: { reason?: string }[] }; inner.stages.find((s) => s.reason)!.reason = `see ${shape}`; b.artifacts.descriptorJson = JSON.stringify(inner); }), `descriptor ${shape}`).toContain("capture.readiness.artifacts.descriptorJson: the capture carries a local filesystem path");
+      expect(blockProblems(sealedUnderRoot(`cc ${shape} -o out\n`)).join("\n"), `stdout ${shape}`).toMatch(/capture\.readiness\.execution\.stages\[\d+\]\.execution\.process\.stdout\.head: the block's stage output holds text the public sample does not publish yet \(a string of \d+ characters; GitLab#3134\)/);
+    }
+    // Stage output that passes: none, plain words, and a plain path under the root; a relative path, which passes in other free fields, does not.
+    for (const output of ["", "added 412 packages in 3s\n", `compiled ${NEUTRAL_ROOT}work/tideboard/app/page.tsx\n`]) expect(blockProblems(sealedUnderRoot(output)), output).toEqual([]);
+    expect(blockProblems(sealedUnderRoot("compiled app/page.tsx\n")).join("\n")).toContain("stage output holds text the public sample does not publish yet");
+    expect(planted((b) => { b.execution.stages[0]!.diagnostic = { ...b.execution.stages[0]!.diagnostic, reason: "see app/page.tsx here" }; })).toBe("");
     // A pointer field is not read as a path; the same text in a path field is.
     expect(planted((b) => { b.execution.stages.find((s) => s.provenance.length)!.provenance[0]!.pointer = slash("scripts", "anything"); })).toBe("");
     expect(planted((b) => { b.execution.cleanup.root = slash("scripts", "anything"); })).toContain("capture.readiness.execution.cleanup.root: the capture carries a local filesystem path");
     // The root itself and a plain path under it pass in a path field; the same block carries none of this when the capture records no root, since it is refused whole.
     expect(planted((b) => { b.execution.cleanup.root = `${NEUTRAL_ROOT}work/scratch/readiness/x`; })).toBe("");
+  });
+
+  // A deliberate limit (168-R2-1): which stage output the sample may publish is decided on GitLab#3134 with a block whose stages ran (GitLab#3133).
+  it("KNOWN LIMIT until GitLab#3134: refuses a block whose stages wrote realistic output, a registry URL, a route table and a stack frame under the root among it, and writes nothing", () => {
+    const realistic = [
+      `npm warn deprecated ldapjs@3.0.7: This package has been decomissioned. See ${["https:", "", "github.com", "ldapjs", "node-ldapjs"].join("/")}`,
+      "Route (app)                Size     First Load JS",
+      `┌ ○ ${slash("_not-found")}              0 B             0 kB`,
+      `    at GET (${NEUTRAL_ROOT}work/tideboard/app/api/orders/[id]/route.ts:3:5)`,
+      "AssertionError: expected 1 to be 2 // Object.is equality",
+    ].join("\n");
+    const written: string[] = [];
+    const refused = writeCapture(manifest, underRoot(sealedUnderRoot(`${realistic}\n`)), evidence, (text) => { written.push(text); });
+    expect(refused?.verdict).toContain("nothing was written");
+    expect(refused?.problems.join("\n")).toMatch(/stdout\.head: the block's stage output holds text the public sample does not publish yet \(a string of \d+ characters; GitLab#3134\)/);
+    expect(written).toEqual([]);
+    // The same block with no output passes: the refusal is of the output alone.
+    expect(capturePublicProblems(underRoot(sealedUnderRoot()), [], pathRulesOf(manifest, { neutralRoot: NEUTRAL_ROOT }))).toEqual([]);
   });
 
   it("carries both blocks as the run sealed them", () => {
