@@ -30,7 +30,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import ts from "typescript";
 import { parse as parseYaml } from "yaml";
 import { lazyFetchRefusal } from "../client-git.js";
@@ -1084,15 +1084,11 @@ type BuildProbe = { kind: "absent" } | { kind: "dir" } | { kind: "problem"; why:
 
 const errorCode = (error: unknown): string => (error as NodeJS.ErrnoException)?.code ?? "unknown error";
 
-// A path as the row prints it: relative to the audited folder when inside it, else only its base name, so a client document
-// never carries a machine path or an OS message that repeats one.
-function shownPath(dir: string, path: string): string {
-  const rel = relative(resolve(dir), resolve(path));
-  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel) ? rel.split(sep).join("/") : `${basename(path)} (outside the audited folder)`;
-}
-
-function probeBuild(dir: string, path: string): BuildProbe {
-  const shown = shownPath(dir, path);
+// A path is never echoed from the caller's arguments: the row names a found build by the location it was looked for at (a
+// constant or a member folder's listed name) and a supplied one as "the supplied path", so a client document carries no
+// machine path and no OS message that repeats one.
+function probeBuild(path: string, label = "the supplied path"): BuildProbe {
+  const shown = label;
   let stat;
   try {
     stat = lstatSync(path);
@@ -1117,15 +1113,15 @@ const bundleLocationsChecked = (): string => `${BUNDLE_CANDIDATES.map((rel) => r
 export function resolveBundleScan(dir: string, explicit?: string): { bundleDir?: string; bundleDirs?: string[]; disclosure?: Finding } {
   const unreadable = (why: string) => ({ disclosure: bundleScanUnavailableFinding(why, "supplied-unreadable") });
   if (explicit) {
-    const probe = probeBuild(dir, explicit);
+    const probe = probeBuild(explicit);
     if (probe.kind === "dir") return { bundleDir: explicit, bundleDirs: [explicit] };
-    return unreadable(probe.kind === "absent" ? `the --bundle path ${shownPath(dir, explicit)} does not exist` : `the --bundle path was supplied but ${probe.why}`);
+    return unreadable(probe.kind === "absent" ? `the --bundle path you supplied does not exist` : `the --bundle path was supplied but ${probe.why}`);
   }
-  const candidates = BUNDLE_CANDIDATES.map((rel) => join(dir, rel));
+  const candidates = BUNDLE_CANDIDATES.map((rel) => ({ path: join(dir, rel), label: rel.split(sep).join("/") }));
   const memberProblems: string[] = [];
   for (const root of BUNDLE_MEMBER_ROOTS) {
     const rootPath = join(dir, root);
-    const rootProbe = probeBuild(dir, rootPath);
+    const rootProbe = probeBuild(rootPath, root);
     if (rootProbe.kind === "absent") continue;
     // A members folder that is a link is not followed (it could leave the audited folder); one that fails to list is reported, since it may hold builds.
     if (rootProbe.kind === "problem") {
@@ -1133,14 +1129,14 @@ export function resolveBundleScan(dir: string, explicit?: string): { bundleDir?:
       continue;
     }
     for (const entry of readEntriesSafe(rootPath).entries.slice(0, BUNDLE_MEMBER_LIMIT)) {
-      if (entry.isDirectory && entry.isLink !== true) for (const rel of BUNDLE_MEMBER_BUILDS) candidates.push(join(entry.path, rel));
+      if (entry.isDirectory && entry.isLink !== true) for (const rel of BUNDLE_MEMBER_BUILDS) candidates.push({ path: join(entry.path, rel), label: `${root}/${entry.name}/${rel.split(sep).join("/")}` });
     }
   }
   const found: string[] = [];
   const problems = [...memberProblems];
   for (const candidate of candidates) {
-    const probe = probeBuild(dir, candidate);
-    if (probe.kind === "dir") found.push(candidate);
+    const probe = probeBuild(candidate.path, candidate.label);
+    if (probe.kind === "dir") found.push(candidate.path);
     else if (probe.kind === "problem") problems.push(probe.why);
   }
   if (problems.length > 0) {

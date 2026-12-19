@@ -127,7 +127,7 @@ describe("the built-bundle secret scan through the mechanical seam (GitLab#3119)
     const dir = target();
     const row = await rowOf(dir, { bundleDir: join(dir, "build", "out") });
     expect(row.coverageClass).toBe("core-not-run");
-    expect(row.evidence).toContain("the --bundle path build/out does not exist");
+    expect(row.evidence).toContain("the --bundle path you supplied does not exist");
     expect(row.evidence).toContain("A build output was supplied or found, so this is a step that did not run");
     expect(m1Of(row).status).toBe("partial");
   });
@@ -144,8 +144,8 @@ describe("the built-bundle secret scan through the mechanical seam (GitLab#3119)
       ["a found dist link to a real build", (dir) => { symlinkSync(join(outside, "real"), join(dir, "dist")); return {}; }, "dist is a symbolic link, which the scanners do not follow"],
       ["a found dist link to nothing", (dir) => { symlinkSync(join(dir, "nowhere"), join(dir, "dist")); return {}; }, "dist is a symbolic link"],
       ["a found dist link that loops", (dir) => { symlinkSync(join(dir, "dist"), join(dir, "dist")); return {}; }, "dist is a symbolic link"],
-      ["a supplied link", (dir) => { symlinkSync(join(outside, "real"), join(dir, "linked")); return { supplied: join(dir, "linked") }; }, "linked is a symbolic link"],
-      ["a supplied path outside the audited folder that holds nothing", () => { mkdirSync(join(outside, "none")); return { supplied: join(outside, "none") }; }, "none (outside the audited folder) holds no file"],
+      ["a supplied link", (dir) => { symlinkSync(join(outside, "real"), join(dir, "linked")); return { supplied: join(dir, "linked") }; }, "the supplied path is a symbolic link"],
+      ["a supplied path outside the audited folder that holds nothing", () => { mkdirSync(join(outside, "none")); return { supplied: join(outside, "none") }; }, "the supplied path holds no file"],
     ];
     for (const [label, make, expected] of cases) {
       const mark = marker();
@@ -189,13 +189,14 @@ describe("the built-bundle secret scan through the mechanical seam (GitLab#3119)
     expect(row.evidence).toContain("build holds no file");
   });
 
-  it("a supplied absolute path is printed relative, or by base name when it is outside the audited folder", async () => {
+  it("never echoes a supplied path, inside the audited folder or outside it", async () => {
     const mark = marker();
     const dir = target({}, mark);
-    const inside = await rowOf(dir, { bundleDir: join(dir, "nope") });
-    expect(inside.evidence).toContain("the --bundle path nope does not exist");
-    const outside = await rowOf(dir, { bundleDir: join(tmpdir(), `${mark}-elsewhere`) });
-    expect(outside.evidence).toContain(`${mark}-elsewhere (outside the audited folder) does not exist`);
-    expect(everyField(outside)).not.toContain(tmpdir());
+    for (const supplied of [join(dir, "nope"), join(tmpdir(), `${mark}-elsewhere`)]) {
+      const row = await rowOf(dir, { bundleDir: supplied });
+      expect(row.evidence).toContain("the --bundle path you supplied does not exist");
+      expect(everyField(row)).not.toContain(mark);
+      expect(everyField(row)).not.toContain(tmpdir());
+    }
   });
 });
