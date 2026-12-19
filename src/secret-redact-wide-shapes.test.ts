@@ -740,6 +740,13 @@ describe("the shapes are read in time linear in the text (GitLab #2756)", () => 
     for (let attempt = 0; attempt < ATTEMPTS; attempt++) runs.forEach((run, i) => void (least[i] = Math.min(least[i]!, cpuMsPerPass(run))));
     return least;
   };
+  const GROWTH_LIMIT = 1.5;
+  const GROWTH_READINGS = 3;
+  const leastExponent = (reading: () => number): number => {
+    let least = Infinity;
+    for (let taken = 0; taken < GROWTH_READINGS && !(least < GROWTH_LIMIT); taken++) least = Math.min(least, reading());
+    return least;
+  };
   const loops: [string, (n: number) => string][] = [
     ["a login call and a backslash run", (n) => "login(a, " + "\\".repeat(n)],
     ["a closed login call and a backslash run", (n) => "connect(host, " + "\\".repeat(n) + ")"],
@@ -760,13 +767,46 @@ describe("the shapes are read in time linear in the text (GitLab #2756)", () => 
       expect(head, `${head.toFixed(2)} ms against main's ${main.toFixed(2)} ms of CPU`).toBeLessThan(6 * main + 10);
     }
     for (const run of [(text: string) => void redactSecrets(text), ...(oneLine ? [(text: string) => void redactedLines(text)] : [])]) {
-      const times = sizes.map((n) => {
-        const text = make(n);
-        return leastOf([() => run(text)])[0]!;
+      const readings: string[] = [];
+      const exponent = leastExponent(() => {
+        const times = sizes.map((n) => {
+          const text = make(n);
+          return leastOf([() => run(text)])[0]!;
+        });
+        readings.push(`${times.map((t) => t.toFixed(2)).join(" ms, ")} ms at 25, 50 and 100 kB`);
+        return Math.log(times[2]! / times[0]!) / Math.log(4);
       });
-      const growth = Math.log(times[2]! / times[0]!) / Math.log(4);
-      expect(growth, `${times.map((t) => t.toFixed(2)).join(" ms, ")} ms at 25, 50 and 100 kB`).toBeLessThan(1.5);
+      expect(exponent, readings.join("; ")).toBeLessThan(GROWTH_LIMIT);
     }
+  });
+  // GitLab #2394: a hosted run read 1.5077 here on a head that touches no redaction code, while the counter rows passed and
+  // this machine reads 0.92 to 1.08 on the same rows. A quadratic loop reads 2 on every reading, a linear one 1 on most, so a
+  // reading at or over the limit is taken again, up to GROWTH_READINGS times, and the least of them is held to the limit.
+  it("takes a growth reading over the limit again, and fails only when every reading is over it", () => {
+    const sequence = (...exponents: number[]) => {
+      let next = 0;
+      return () => exponents[next++]!;
+    };
+    expect(leastExponent(sequence(1.51, 1.2))).toBe(1.2);
+    expect(leastExponent(sequence(1.2))).toBe(1.2);
+    expect(leastExponent(sequence(1.6, 1.7, 1.55))).toBeGreaterThanOrEqual(GROWTH_LIMIT);
+  });
+  // The clock rows' own failing direction: a character loop that reads the text up to each of its positions in strides of
+  // 64 is quadratic in the text and does not touch the instrumented searches, which is what these rows exist for.
+  it("reads a character loop that is quadratic in the text as growing, by the clock", () => {
+    const quadratic = (text: string): void => {
+      let sink = 0;
+      for (let i = 0; i < text.length; i++) for (let j = 0; j < i; j += 64) sink += text.charCodeAt(j);
+      if (sink < 0) throw new Error("unreachable");
+    };
+    const exponent = leastExponent(() => {
+      const times = [25_000, 50_000, 100_000].map((n) => {
+        const text = "a".repeat(n);
+        return leastOf([() => quadratic(text)])[0]!;
+      });
+      return Math.log(times[2]! / times[0]!) / Math.log(4);
+    });
+    expect(exponent).toBeGreaterThan(1.8);
   });
   it.each(loops)("does work in proportion to the text, by the counter: %s", (_name, make) => {
     expect(growth(make, (text) => void redactSecrets(text))).toBeLessThan(1.5);
