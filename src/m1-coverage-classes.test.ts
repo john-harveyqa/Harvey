@@ -274,7 +274,7 @@ describe("M1-LANG-00, M1-SFC-00 and the M5 and M6 source-coverage rows are propo
       expect(rows.length).toBe(Object.keys(extra).length);
     }
     const method = detectM6PolyglotCoverageFindings(sources(38, { py: 2 }))[0]!;
-    expect(method.evidence).toContain("Across every language M6 has no classifier for, 2 of the 40 product source files it identified (5%) were not examined against the share bound of 5% and the count bound of 10: at or below both");
+    expect(method.evidence).toContain("2 of the 40 product source files M6 identified (5%) are in a language it has no classifier for against the share bound of 5% and the count bound of 10: at or below both");
     expect(method.evidence).toMatch(/Identified=2 \([0-9a-f]{64}\); examined=0/);
     expect(method.impact).toContain("stays assessed");
     const core = detectM6PolyglotCoverageFindings(sources(37, { py: 3 }))[0]!;

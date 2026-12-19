@@ -227,7 +227,7 @@ export function capScopeFinding(report: VitalsReport, couplingTotal: number | un
     // vitals' own list caps are a limit of the method, whether or not each true total could be derived: the signals were
     // computed from the slices stated here (GitLab #3046).
     coverageClass: "method-limit",
-    title: `M3 inputs are capped by vitals — ${undisclosed === 0 ? "all three caps stated with their true totals" : `${undisclosed} of 3 totals could not be derived`}`,
+    title: `M3 inputs are capped by vitals — ${undisclosed === 0 ? "all three caps stated with their true totals" : `${undisclosed} of 3 true totals are not derivable from its output`}`,
     severity: "Info",
     confidence: undisclosed === 0 ? "Confirmed" : "N/A",
     category: "Maintainability",

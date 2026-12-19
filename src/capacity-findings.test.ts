@@ -298,7 +298,7 @@ describe("every verdict row and not-assessed record has exactly one place in the
     const { findings } = converted();
     const scope = findings.find((finding) => finding.id === "M7CAP-SCOPE-00")!;
     expect(scope.evidence).toContain("Over budget: 1 (M7CAP-01). Within budget: 11 — GET /fast (measure): p95 response time, observed 19 ms against the contract's 2000 ms (contract.evidence.budgets[0].latencyMs.p95)");
-    expect(scope.evidence).toContain("Not assessed: 8 measurement(s) and 2 collector record(s) (M7CAP-NA-01, M7CAP-NA-02, M7CAP-NA-03, M7CAP-NA-04).");
+    expect(scope.evidence).toContain("Without a verdict, each reported in its own row: 8 measurement(s) and 2 collector record(s) (M7CAP-NA-01, M7CAP-NA-02, M7CAP-NA-03, M7CAP-NA-04).");
     expect(scope.absorbed).toHaveLength(11);
     // Operator ruling 2026-11-21: a within-budget measurement is named as such in the report's
     // accounting, never borrowed into "suppressed", which reads to a client as something withheld.

@@ -125,7 +125,7 @@ export function annotateCveReachability(findings: Finding[], sources: readonly S
 export function unrankedCveDisclosure(count: number): Finding {
   return {
     id: "DEP-REACH-00",
-    title: `${count} dependency-CVE finding(s) could not be ranked by reachability`,
+    title: `${count} dependency-CVE finding(s) name no package, so reachability does not rank them`,
     severity: "Info",
     confidence: "N/A",
     category: "Dependency CVE",
@@ -134,7 +134,7 @@ export function unrankedCveDisclosure(count: number): Finding {
     coverageClass: "method-limit",
     location: "(repo-wide)",
     status: "Open",
-    evidence: `${count} finding(s) in the Dependency CVE category did not name the package they concern, so the import-level reachability pass could not classify them.`,
+    evidence: `${count} finding(s) in the Dependency CVE category did not name the package they concern, so the import-level reachability pass, which ran over the other Dependency CVE findings, has no package to rank them by.`,
     impact: "Those rows carry no reachability ordering. Their position in a sorted CVE list means nothing — do not read it as low priority.",
     fix: "Set `dependency` on the emitting check in src/scan/dependencies.ts so the row can be ranked.",
     value: 1,

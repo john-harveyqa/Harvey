@@ -3950,7 +3950,7 @@ function coverageDisclosure(census: MwSoleAuthzCensus): Finding[] {
       evidence:
         `The mw-sole-authz pass found ${plural(census.gatingMiddlewares, "a middleware", `${census.gatingMiddlewares} middlewares`)} matching a confirmed gate shape, but ${routes(n)} behind ${plural(census.gatingMiddlewares, "it", "them")} under a \`config.matcher\` this pass does not evaluate ` +
         "(a non-literal or unparseable pattern, a `has`/`missing` request condition, a config key given twice or spread, or a pattern not proven to admit every URL a dynamic, catch-all or intercepting route serves), or at the very URL the deny sends a caller to, so whether the middleware keeps a caller with no session out of " +
-        `${plural(n, "it", "them")} was not judged. The pass read the middleware; this is recorded as a limit of the pass on matchers it does not evaluate, not as a pass that did not run.`,
+        `${plural(n, "it", "them")} was not judged. The pass ran and read the middleware; what it does not establish is the reach of a matcher of these shapes, which is a limit of its method.`,
       impact:
         "For these routes, middleware-only authorization was neither confirmed nor ruled out. Zero AUTH-mw-sole-authz findings on this codebase is not a statement that every privileged-read route re-checks its caller.",
       fix: "Confirm by hand that each of these routes either re-checks the caller itself or is deliberately public; a static matcher literal lets the pass judge them.",

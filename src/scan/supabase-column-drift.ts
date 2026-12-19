@@ -475,10 +475,15 @@ function columnScopeFinding(evidence: string, ran: boolean, unassessedUnits = 0)
     coverageClass: ran && unassessedUnits === 0 ? "method-limit" : "core-not-run",
     location: "(supabase project schema)",
     evidence,
-    impact: ran
+    // GitLab#3165: a full comparison is a method note, so its impact and fix name only what the method does not compare.
+    impact: ran && unassessedUnits === 0
+      ? "Every table in the compared schemas was compared for column identity and nullability. Column types, defaults, constraints, indexes, triggers and functions are not compared at all, so the absence of a column-drift finding for those means they were not compared, not that they match."
+      : ran
       ? "A column that is absent, unmanaged or differently nullable on a table in the UNASSESSED population is not reported, and column types, defaults, constraints, indexes, triggers and functions are not compared at all. The absence of a column-drift finding for those means they were not compared, not that they match."
       : "The absence of column-drift findings in this report means the question was never asked — not that the deployed columns match the committed migrations.",
-    fix: ran
+    fix: ran && unassessedUnits === 0
+      ? "For the column properties this check does not compare, compare `supabase db dump` of the deployed project against a local `supabase db reset` rebuilt from the committed migrations."
+      : ran
       ? "For unassessed tables, compare `supabase db dump` of the deployed project against a local `supabase db reset` rebuilt from the committed migrations."
       : "Re-run the connected Supabase pass with `--migrations <client repo>` and a role with catalog access to the compared schemas.",
     precisionTier: "high",

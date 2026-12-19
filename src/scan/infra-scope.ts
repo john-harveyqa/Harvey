@@ -111,7 +111,7 @@ export function checkInfrastructureScope(target: string | AdmittedFiles): Findin
   const checked = ranked.filter(([kind]) => kind === COMPOSE_KIND);
   const unread = ranked.filter(([kind]) => kind !== COMPOSE_KIND);
   if (checked.length > 0) {
-    const checkedText = `Checked for container and orchestration misconfiguration: ${describe(checked)}; what it found is reported with the other M1 findings, and a Compose file that could not be parsed is named in its own not-assessed row.`;
+    const checkedText = `Checked for container and orchestration misconfiguration: ${describe(checked)}; what it found is reported with the other M1 findings, and a Compose file that does not parse is named in a row of its own.`;
     if (unread.length === 0) {
       return [{
         id: "INFRA-SCOPE-00",

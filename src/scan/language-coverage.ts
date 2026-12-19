@@ -87,7 +87,10 @@ export function checkUnanalysedLanguages(dir: string): Finding[] {
   return [
     {
       id: "M1-LANG-00",
-      title: `Tenant isolation not assessed in ${ranked.map(([lang]) => lang).join("/")} source`,
+      // GitLab#3165: a method note says what the step examined and what its rules do not establish; only a core gap says the files were not assessed.
+      title: method
+        ? `Tenant-isolation rules read JavaScript/TypeScript only: ${unanalysed} ${ranked.map(([lang]) => lang).join("/")} file${unanalysed === 1 ? " is" : "s are"} outside them`
+        : `Tenant isolation not assessed in ${ranked.map(([lang]) => lang).join("/")} source`,
       severity: "Info",
       confidence: "N/A",
       category: "Multi-tenant isolation",
@@ -96,8 +99,9 @@ export function checkUnanalysedLanguages(dir: string): Finding[] {
       status: "Open",
       coverageClass: gap.coverageClass,
       evidence: `Source files in languages M1 cannot analyse were found in the target: ${summary}. ${gap.sentence}${named} Harvey's tenant-isolation rules are JavaScript/TypeScript-only (every custom semgrep rule declares \`languages: [javascript, typescript]\`, and the tenant-scope AST detectors parse TypeScript). The third-party packs Harvey also runs (p/owasp-top-ten, p/secrets, p/security-audit) cover some of these languages for generic issues, but none of them is tenant-isolation aware.`,
-      impact:
-        "A service in one of these languages that queries the same tables bypasses RLS with exactly the same effect as a broken policy — and it was NOT assessed for tenant scoping. Recorded so the absence of M1 findings for this code reads as 'not assessed', not 'assessed and clean'." + (method ? " The share is within the bounds, so M1 stays assessed and this row names where to look." : " The share is above a bound, so M1 reads partial."),
+      impact: method
+        ? "M1 ran its tenant-isolation checks over the JavaScript/TypeScript source; its rules do not read these languages, so they do not establish whether code in these files filters its queries by tenant. A service in one of these languages that queries the same tables bypasses RLS with exactly the same effect as a broken policy, so the absence of M1 findings for these files is not a statement that they are scoped. The share is within the bounds, so M1 stays assessed and this row names where to look."
+        : "A service in one of these languages that queries the same tables bypasses RLS with exactly the same effect as a broken policy — and it was NOT assessed for tenant scoping. Recorded so the absence of M1 findings for this code reads as 'not assessed', not 'assessed and clean'. The share is above a bound, so M1 reads partial.",
       fix: "Review data access in these files by hand: every query must filter on the tenant/owner column, and any service-role/superuser database credential used from them must not be reachable by user input.",
       value: 1,
       ease: 4,

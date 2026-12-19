@@ -102,7 +102,7 @@ function boundedReason(language: SourceLanguage, count: number, leftOut: number)
   const set = M5_BOUNDED_RULE_SETS[language]!;
   const examined = leftOut === 0
     ? `All ${count} ${language} file(s) were examined by a bounded high-signal rule set; this is not full semantic coverage.`
-    : `${count} ${language} file(s) were examined by a bounded high-signal rule set; this is not full semantic coverage. Any ${language} files beneath the directories left out of the copy were not examined.`;
+    : `${count} ${language} file(s) were examined by a bounded high-signal rule set; this is not full semantic coverage. Any ${language} files beneath the directories left out of the copy are outside the copy this step read, and M1-WIDE-STATIC-00 reports those directories.`;
   return `${examined} That rule set covers ${set.covers}. Beyond it, M5 opens ${language} files only for the unused-CSS check's class-name lookups, which report nothing about their code; ${set.leaves} are not read in them.`;
 }
 
@@ -290,7 +290,7 @@ export function classifyM5PolyglotQualityFindings(files: readonly SourceInput[])
 export function unexaminedLanguageGap(receipt: SourcePopulationReceipt): ReturnType<typeof proportionateGap> {
   const population = receipt.populations.reduce((sum, row) => sum + row.identified.count, 0);
   const unexamined = receipt.populations.filter((row) => row.status === "not-assessed").reduce((sum, row) => sum + row.identified.count, 0);
-  return proportionateGap(unexamined, population, `product source files ${receipt.module} identified`, (shown) => `Across every language ${receipt.module} has no classifier for, ${unexamined} of the ${population} product source files it identified (${shown}%) were not examined`);
+  return proportionateGap(unexamined, population, `product source files ${receipt.module} identified`, (shown) => `${unexamined} of the ${population} product source files ${receipt.module} identified (${shown}%) are in a language it has no classifier for`);
 }
 
 function sourcePopulationDisclosureFindings(receipt: SourcePopulationReceipt): Finding[] {
@@ -317,8 +317,8 @@ function sourcePopulationDisclosureFindings(receipt: SourcePopulationReceipt): F
           title: `${receipt.module} ${row.language} source examined by a limited rule set`,
           evidence: `${row.reason} ${digests}`,
           impact: row.unreadDirectories
-            ? `The audit does not present a bounded rule set as full semantic coverage. The rule set is a limit of the method, not a step that did not run; the directories left out of the copy are reported by M1-WIDE-STATIC-00 and keep ${receipt.module} partial.`
-            : `The audit does not present a bounded rule set as full semantic coverage. This is a limit of the method, not a step that did not run, so ${receipt.module} stays assessed on this account.`,
+            ? `The audit does not present a bounded rule set as full semantic coverage. The rule set is a limit of the method: the step examined every identified file with it. The directories left out of the copy are reported by M1-WIDE-STATIC-00 and keep ${receipt.module} partial.`
+            : `The audit does not present a bounded rule set as full semantic coverage. The rule set is a limit of the method: the step examined every identified file with it, so ${receipt.module} stays assessed on this account.`,
           confidence: "N/A",
           coverageClass: "method-limit",
         });
@@ -326,6 +326,8 @@ function sourcePopulationDisclosureFindings(receipt: SourcePopulationReceipt): F
       const method = gap.coverageClass === "method-limit";
       return mechanicalFinding({
         ...common,
+        // GitLab#3165: within the bounds the row is a method note, so its title states the limit; the taxonomy keeps the receipt status (a stable key).
+        ...(method ? { title: `${receipt.module} has no ${row.language} classifier: ${row.identified.count} identified file(s) outside its rules` } : {}),
         evidence: `${row.reason} ${gap.sentence} ${digests}`,
         impact: `The audit does not present an unexamined or bounded source population as clean coverage.${method ? ` The unexamined share is within the bounds, so ${receipt.module} stays assessed and this row gives the count and the digest of the files for a hand review.` : ` The unexamined share is above a bound, so ${receipt.module} reads partial.`}`,
         confidence: "N/A",

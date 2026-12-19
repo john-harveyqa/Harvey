@@ -2813,7 +2813,7 @@ export function semgrepScopeFinding(dir: string, output: SemgrepOutput, explicit
       evidence: `These files are in the scanned tree and carry a JS/TS extension the semgrep rules can analyse, but semgrep did not list them in paths.scanned${unscannedFiles.some((f) => VITE_CONFIG_EXPLICIT.test(basename(f))) ? " (a Vite .mts or .cts config counts only when the explicit-target pass read it)" : ""}: ${shown.join(", ")}${unscanned.length > shown.length ? `, and ${unscanned.length - shown.length} more` : ""}. ${gap.sentence}`,
       impact: gap.coverageClass === "core-not-run"
         ? "No semgrep rule ran against this code, so the absence of footgun findings in these files means nothing was looked for — not that nothing is there. Recorded so the gap reads as 'not assessed' rather than clean."
-        : "No semgrep rule ran against these few files, so the absence of footgun findings in them means nothing was looked for there. Every other targeted file was scanned, so this is recorded as a limit of the pass rather than as a pass that did not run.",
+        : "No semgrep rule ran against these few files, so the absence of footgun findings in them means nothing was looked for there. The pass ran and scanned every other targeted file, so this is recorded as a limit of the pass.",
       fix: viteOnly ? viteFix : unscannedFiles.some((f) => VITE_CONFIG_EXPLICIT.test(basename(f))) ? `${semgrepFix} ${viteFix}` : semgrepFix,
       value: 1,
       ease: 4,
@@ -3008,20 +3008,25 @@ export function semgrepApplicabilityFindings(execution: SemgrepExecutionOutcomeR
           impact: "This family made no clean or vulnerable claim because the target contained no file admitted by its bound rule-language population.",
           fix: falsifier,
           okWhen: falsifier,
-          notOkWhen: "The target gains an admitted file while this row remains not applicable.",
+          notOkWhen: "The target gains an admitted file while this row still reports no applicable target file.",
           value: 1, ease: 5, safety: 5, mechanical: true,
         } satisfies Finding;
       }
       if (family.applicability.status !== "not-assessed") throw new Error(`${family.id}: not-assessed family lacks a matching applicability receipt`);
       const unresolved = family.applicability;
+      const ran = unresolved.evidence === "selection-semantics-unresolved" && familyExaminedOutput(family, monolithicScanned);
+      const selectors = population.unresolvedLanguages.length > 0 ? population.unresolvedLanguages.join(", ") : "its rules";
       return {
         id: `SEM-APPLICABILITY-UNRESOLVED-${identity}`,
         // The class follows what the run measured, not the status word (GitLab #3037). An unresolved language selection
         // is a gap in Harvey's own language table (GitLab#3049): when the family's owned rules loaded and the command that
         // ran it scanned paths, the notice states a method limit, whether or not the family found anything. When its rules
         // did not load, the command scanned nothing, or the engine returned nothing for candidates, the step did not run.
-        coverageClass: unresolved.evidence === "selection-semantics-unresolved" && familyExaminedOutput(family, monolithicScanned) ? "method-limit" : "core-not-run",
-        title: `Semgrep family ${family.id} applicability was not assessed`,
+        // GitLab#3165: the title and impact say the same thing as the class, so a method note never reads "not assessed".
+        coverageClass: ran ? "method-limit" : "core-not-run",
+        title: ran
+          ? `Semgrep family ${family.id} ran; Harvey's language table does not resolve its selector(s) ${selectors}`
+          : `Semgrep family ${family.id} applicability was not assessed`,
         severity: "Info",
         confidence: "N/A",
         category: "Coverage",
@@ -3030,7 +3035,9 @@ export function semgrepApplicabilityFindings(execution: SemgrepExecutionOutcomeR
         status: "Open",
         assessment: { disposition: "inventory", evidenceKind: "scope", reviewStatus: "unreviewed", sourceScope: "current", reason: unresolved.reason },
         evidence: `${unresolved.reason} Independent selection policy ${population.policy} identified ${population.candidatePaths.length} candidate path(s) for ${population.ownedRuleIds.length} owned rule(s)${population.unresolvedLanguages.length > 0 ? ` with unresolved language selector(s): ${population.unresolvedLanguages.join(", ")}` : ""}. Candidate paths: ${shown.join(", ") || "none"}${population.candidatePaths.length > shown.length ? `, and ${population.candidatePaths.length - shown.length} more` : ""}. Population SHA-256 ${population.sha256}; config SHA-256 ${population.configSha256}. Provenance: ${unresolved.provenance.join("; ")}.`,
-        impact: "No successful execution receipt exists for this family, so absence of its findings cannot be read as a clean result.",
+        impact: ran
+          ? `The family's owned rules loaded and its command scanned files, so the findings it reports stand. Harvey's own language table does not resolve the selector(s) ${selectors}, so it does not independently confirm that the command scanned every candidate file those rules apply to: the absence of a finding from this family is a statement about the files it scanned, not a clean result for every candidate path listed.`
+          : "No successful execution receipt exists for this family, so absence of its findings cannot be read as a clean result.",
         fix: unresolved.falsifier,
         okWhen: unresolved.falsifier,
         notOkWhen: "The same population still lacks a successful examined receipt.",

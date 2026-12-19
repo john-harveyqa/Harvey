@@ -163,16 +163,19 @@ export function licenseCoverageFinding(names: readonly string[], reason: string,
     : proportionateGap(outcomes.misses, outcomes.population, "third-party packages", (shown) => `${outcomes.misses} of the ${outcomes.population} third-party packages the license check covered have no usable license record (${shown}%${outcomes.unresolved > 0 ? `; ${outcomes.unresolved} not resolved to a published version, so no request was made for ${outcomes.unresolved === 1 ? "it" : "them"}` : ""}; ${outcomes.requests} registry request${outcomes.requests === 1 ? "" : "s"} made)`);
   const aliasUnresolved = scope?.candidates.some((candidate) => candidate.unresolvedAlias !== undefined);
   const aliasFix = "Verify the alias installation, target name, selected version, and declared range in a supported npm lockfile, then re-run the license check.";
+  // GitLab#3165: within the bounds the check ran over the whole tree and the row states a limit of its method, so it says so.
+  const method = coverage.coverageClass === "method-limit";
   return coverageFinding({
     id: "SUP-LICENSE-00",
-    title:
-      names.length === 0
+    title: method
+      ? `Dependency license-compliance check ran over ${outcomes?.population ?? 0} third-party package${outcomes?.population === 1 ? "" : "s"}; ${names.length} without a usable license record`
+      : names.length === 0
         ? "Dependency license-compliance check could not see the whole dependency tree"
         : `Dependency license-compliance check did not run for ${names.length} package${names.length === 1 ? "" : "s"}`,
     taxonomy: "Coverage — dependency license not assessed",
     // A denied or skipped lookup, or a dependency tree that is not complete, is a step that did not run. Third-party packages the registry had no usable record for are proportionate to the packages covered, and the client's own private workspace packages are not counted (GitLab#3043, #3054). With no cause given the row is a step not run.
     coverageClass: coverage.coverageClass,
-    evidence: [scopeSentence, reason, names.length > 0 ? `Not assessed: ${sampleNames(names)}.` : undefined, coverage.sentence || undefined].filter(Boolean).join(" "),
+    evidence: [scopeSentence, reason, names.length > 0 ? `${method ? "No usable license record" : "Not assessed"}: ${sampleNames(names)}.` : undefined, coverage.sentence || undefined].filter(Boolean).join(" "),
     impact:
       "License classification reads the license the lockfile or the registry records; without it no copyleft or unlicensed dependency can be identified. The absence of license findings for these packages is a disclosed coverage gap, NOT a clean license bill.",
     fix: [
@@ -253,8 +256,12 @@ export function supplyChainScopeFinding(s: {
     // package.json location makes it substring-match the corpus entries keyed to that file — it
     // tripped P-UNPINNED-DEP's `match: ["unpinned"]` on its own "SUP-UNPINNED" mention.
     location: "(repo-wide)",
+    // GitLab#3165: an OSV assessment that is not complete is DEP-OSV-00's own row (src/scan/mechanical-dependency-registry.ts
+    // emits it whenever the status is not "assessed"), so its per-input reasons are quoted here as that row's, not as this row's step.
     evidence:
-      (s.osvAssessment ? `OSV ${s.osvAssessment.status}: ${s.osvAssessment.reason} ${s.osvAssessment.provenance} Falsifier: ${s.osvAssessment.falsifier} ` : "OSV examination was not established by an input receipt. ") +
+      (s.osvAssessment
+        ? `OSV ${s.osvAssessment.status}${s.osvAssessment.status === "assessed" ? "" : " (DEP-OSV-00 reports this assessment as its own row)"}: ${s.osvAssessment.reason} ${s.osvAssessment.provenance} Falsifier: ${s.osvAssessment.falsifier} `
+        : "OSV examination was not established by an input receipt. ") +
       `Declared set: ${s.declaredNames} package name${s.declaredNames === 1 ? "" : "s"} from ${describeManifestSources(s.license.declaredFrom)}. ` +
       `Resolved tree: ${s.treeNames} package name${s.treeNames === 1 ? "" : "s"} from ${s.license.source}. ` +
       `Read the whole resolved tree: ${treeWide.join("; ")}. ` +
