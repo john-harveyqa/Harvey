@@ -3,7 +3,7 @@
     "client": "Calibration target (internal dry run — GitLab #31)",
     "subtitle": "PARTIAL — mechanical scan + M1 detect-deeper only; no live DB/Docker in this pass",
     "date": "Undated calibration snapshot",
-    "commit": "Retained target tree 77885045eb80ba9886adaf0ef2b537b1600b0c83",
+    "commit": "Retained target tree f4594ce3f8054bd4e0965e64d9287837eb4cd571",
     "auditor": "Harvey dry-run harness (src/cli/dry-run.ts)",
     "confidential": false,
     "overallHealth": 0,
@@ -76834,7 +76834,7 @@
         "sourceScope": "current",
         "reason": "Rule language selection is unresolved for: c#, clojure, hcl, kt."
       },
-      "evidence": "Rule language selection is unresolved for: c#, clojure, hcl, kt. Independent selection policy owned-rule-language-extension-candidates-v1 identified 1250 candidate path(s) for 489 owned rule(s) with unresolved language selector(s): c#, clojure, hcl, kt. Candidate paths: .circleci/config.yml, .claude/hooks/claude-http-file-server.mjs, .codex/hooks/codex-http-file-server.mjs, .codex/hooks/fixed-workspace-read.mjs, .env, .env.example, .env.local, .github/workflows/saml-integration-test.yml, .github/workflows/token-job-write-all.yml, .github/workflows/token-least-privilege.yml, .github/workflows/token-write-all-safe.yml, .github/workflows/token-write-all.yml, .gitignore, .npmrc, GROUND-TRUTH.md, README.md, app/actions-auth.ts, app/actions-delete.ts, app/actions-guarded.ts, app/actions-owner-compared.ts, app/actions-owner-session.ts, app/actions-owner.ts, app/actions-rls-bareid.ts, app/actions-svc-bareid.ts, app/actions-svc-insert-session.ts, and 1225 more. Population SHA-256 994986324452d9c1cceb7613b8650dc1010b72a05a5c31cf4612ba48bc708d58; config SHA-256 37047aaef7a087443f86654403f7b9586ce94b3c53ceb8e81d8fb7924d2ede86. Provenance: owned Semgrep config; independent target candidate enumeration; Semgrep JSON execution envelope.",
+      "evidence": "Rule language selection is unresolved for: c#, clojure, hcl, kt. Independent selection policy owned-rule-language-extension-candidates-v1 identified 1272 candidate path(s) for 489 owned rule(s) with unresolved language selector(s): c#, clojure, hcl, kt. Candidate paths: .circleci/config.yml, .claude/hooks/claude-http-file-server.mjs, .codex/hooks/codex-http-file-server.mjs, .codex/hooks/fixed-workspace-read.mjs, .env, .env.example, .env.local, .github/workflows/saml-integration-test.yml, .github/workflows/token-job-write-all.yml, .github/workflows/token-least-privilege.yml, .github/workflows/token-write-all-safe.yml, .github/workflows/token-write-all.yml, .gitignore, .npmrc, GROUND-TRUTH.md, README.md, app/actions-auth.ts, app/actions-delete.ts, app/actions-guarded.ts, app/actions-owner-compared.ts, app/actions-owner-session.ts, app/actions-owner.ts, app/actions-rls-bareid.ts, app/actions-svc-bareid.ts, app/actions-svc-insert-session.ts, and 1247 more. Population SHA-256 fb13601f9b44ad20dbb58061c23b10def214bc933dcef51a84735dae3c5f8998; config SHA-256 37047aaef7a087443f86654403f7b9586ce94b3c53ceb8e81d8fb7924d2ede86. Provenance: owned Semgrep config; independent target candidate enumeration; Semgrep JSON execution envelope.",
       "impact": "No successful execution receipt exists for this family, so absence of its findings cannot be read as a clean result.",
       "fix": "Re-run with a pinned engine that reports loaded owned rules and scanned paths for the bound candidate population, or extend the selection policy for every unresolved language.",
       "okWhen": "Re-run with a pinned engine that reports loaded owned rules and scanned paths for the bound candidate population, or extend the selection policy for every unresolved language.",
@@ -76861,7 +76861,7 @@
         "sourceScope": "current",
         "reason": "Rule language selection is unresolved for: hcl."
       },
-      "evidence": "Rule language selection is unresolved for: hcl. Independent selection policy owned-rule-language-extension-candidates-v1 identified 1250 candidate path(s) for 130 owned rule(s) with unresolved language selector(s): hcl. Candidate paths: .circleci/config.yml, .claude/hooks/claude-http-file-server.mjs, .codex/hooks/codex-http-file-server.mjs, .codex/hooks/fixed-workspace-read.mjs, .env, .env.example, .env.local, .github/workflows/saml-integration-test.yml, .github/workflows/token-job-write-all.yml, .github/workflows/token-least-privilege.yml, .github/workflows/token-write-all-safe.yml, .github/workflows/token-write-all.yml, .gitignore, .npmrc, GROUND-TRUTH.md, README.md, app/actions-auth.ts, app/actions-delete.ts, app/actions-guarded.ts, app/actions-owner-compared.ts, app/actions-owner-session.ts, app/actions-owner.ts, app/actions-rls-bareid.ts, app/actions-svc-bareid.ts, app/actions-svc-insert-session.ts, and 1225 more. Population SHA-256 e089da8706d2fa25befdd1bacb2ba1471c0041ad78effec83137d25c723861da; config SHA-256 295a5bb502754a5a3749970ab26a7d2116332aaded70e56434d27b67943c1a29. Provenance: owned Semgrep config; independent target candidate enumeration; Semgrep JSON execution envelope.",
+      "evidence": "Rule language selection is unresolved for: hcl. Independent selection policy owned-rule-language-extension-candidates-v1 identified 1272 candidate path(s) for 130 owned rule(s) with unresolved language selector(s): hcl. Candidate paths: .circleci/config.yml, .claude/hooks/claude-http-file-server.mjs, .codex/hooks/codex-http-file-server.mjs, .codex/hooks/fixed-workspace-read.mjs, .env, .env.example, .env.local, .github/workflows/saml-integration-test.yml, .github/workflows/token-job-write-all.yml, .github/workflows/token-least-privilege.yml, .github/workflows/token-write-all-safe.yml, .github/workflows/token-write-all.yml, .gitignore, .npmrc, GROUND-TRUTH.md, README.md, app/actions-auth.ts, app/actions-delete.ts, app/actions-guarded.ts, app/actions-owner-compared.ts, app/actions-owner-session.ts, app/actions-owner.ts, app/actions-rls-bareid.ts, app/actions-svc-bareid.ts, app/actions-svc-insert-session.ts, and 1247 more. Population SHA-256 07a2a1279e6f2b2b584b385f8cef1e6dc00046e365b5d4661d5cbd2f59d7d7a8; config SHA-256 295a5bb502754a5a3749970ab26a7d2116332aaded70e56434d27b67943c1a29. Provenance: owned Semgrep config; independent target candidate enumeration; Semgrep JSON execution envelope.",
       "impact": "No successful execution receipt exists for this family, so absence of its findings cannot be read as a clean result.",
       "fix": "Re-run with a pinned engine that reports loaded owned rules and scanned paths for the bound candidate population, or extend the selection policy for every unresolved language.",
       "okWhen": "Re-run with a pinned engine that reports loaded owned rules and scanned paths for the bound candidate population, or extend the selection policy for every unresolved language.",
@@ -78698,17 +78698,424 @@
     },
     {
       "id": "INFRA-SCOPE-00",
-      "title": "Infrastructure code found and NOT assessed — out of scope for this audit",
+      "title": "Infrastructure code checked; live infrastructure not probed",
       "severity": "Info",
       "confidence": "N/A",
       "category": "Infrastructure",
-      "taxonomy": "Coverage — infrastructure/IaC out of scope",
-      "coverageClass": "optional-scope",
+      "taxonomy": "Coverage — infrastructure as code checked; live infrastructure not probed",
+      "coverageClass": "method-limit",
       "location": "(repo-wide)",
       "status": "Open",
-      "evidence": "The target contains infrastructure definitions that no Harvey module reads: Container orchestration (Compose): 1 file (e.g. src/owasp-nextjs/deploy-dev-compose/docker-compose.yml). None of these files was analysed — not for exposed ports or privileged containers, not for public storage buckets or over-broad IAM, not for missing network policies.",
-      "impact": "Container and IaC misconfiguration is a whole risk class this report says nothing about. It is excluded by design (see docs/design/infrastructure-out-of-scope.md), not by oversight — recorded here so its absence cannot be read as 'assessed and clean'.",
-      "fix": "If infrastructure assurance is in scope for your programme, run a dedicated IaC/container scanner (Trivy, Checkov, or your ASPM platform) over these paths. Harvey's audit covers the application and its database boundary.",
+      "evidence": "Checked for container and orchestration misconfiguration: Container orchestration (Compose): 24 files (e.g. src/compose/capabilities/docker-compose-safe.yml); what it found is reported with the other M1 findings, and a Compose file that could not be parsed is named in its own not-assessed row. Live infrastructure (the hosts, clusters and cloud accounts these files describe or deploy to) is not probed by this audit.",
+      "impact": "The files were read as written. A setting supplied when they are deployed (an environment variable, an override kept outside the repository, a change made by hand on the host) is not seen.",
+      "fix": "Keep the deployed configuration in the repository so it is audited with the code, and review any deployment-time overrides against the findings above.",
+      "value": 1,
+      "ease": 4,
+      "safety": 5,
+      "mechanical": true
+    },
+    {
+      "id": "COMPOSE-CAP-ADD-CE4E931C",
+      "title": "Compose service adds SYS_ADMIN (src/compose/capabilities/docker-compose.yml:7)",
+      "severity": "High",
+      "confidence": "Confirmed",
+      "category": "Container orchestration (Compose)",
+      "taxonomy": "Compose service adds a dangerous Linux capability",
+      "location": "src/compose/capabilities/docker-compose.yml:7",
+      "status": "Open",
+      "evidence": "the service at src/compose/capabilities/docker-compose.yml:4 adds SYS_ADMIN with `cap_add` (line 7). ALL, SYS_ADMIN, SYS_MODULE, SYS_PTRACE and DAC_READ_SEARCH each give a container a documented route out to the host.",
+      "impact": "A compromise of this service is no longer contained by the default capability set. If this file only starts a local development stack, the exposure is limited to the machine and network it runs on; it is reported because nothing in the file says where it runs.",
+      "fix": "Remove the capability, or replace it with the narrowest one the service actually uses. Start from `cap_drop: [ALL]` and add back only what a failing start names.",
+      "value": 4,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "high",
+      "cwe": [
+        "CWE-250: Execution with Unnecessary Privileges"
+      ],
+      "sourceSnippet": {
+        "startLine": 5,
+        "highlight": 7,
+        "lines": [
+          "    user: \"999:999\"",
+          "    cap_add:",
+          "      - SYS_ADMIN",
+          ""
+        ]
+      }
+    },
+    {
+      "id": "COMPOSE-CONFINEMENT-6AAA92A2",
+      "title": "Compose service disables seccomp:unconfined (src/compose/confinement/docker-compose.yml:7)",
+      "severity": "Medium",
+      "confidence": "Confirmed",
+      "category": "Container orchestration (Compose)",
+      "taxonomy": "Compose service disables container confinement",
+      "location": "src/compose/confinement/docker-compose.yml:7",
+      "status": "Open",
+      "evidence": "the service at src/compose/confinement/docker-compose.yml:4 sets `security_opt` `seccomp:unconfined` (line 7), which turns off a kernel confinement layer the engine applies by default (the seccomp system-call filter, the AppArmor profile, SELinux labelling or the masked /proc and /sys paths).",
+      "impact": "An exploit inside the container meets one fewer barrier on its way to the host kernel. If this file only starts a local development stack, the exposure is limited to the machine and network it runs on; it is reported because nothing in the file says where it runs.",
+      "fix": "Remove the option. If one system call or path is genuinely needed, write a custom seccomp or AppArmor profile that allows only it.",
+      "value": 3,
+      "ease": 4,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "high",
+      "cwe": [
+        "CWE-693: Protection Mechanism Failure"
+      ],
+      "sourceSnippet": {
+        "startLine": 5,
+        "highlight": 7,
+        "lines": [
+          "    user: \"999:999\"",
+          "    security_opt:",
+          "      - seccomp:unconfined",
+          ""
+        ]
+      }
+    },
+    {
+      "id": "COMPOSE-DATA-PORT-62E12DB3",
+      "title": "Compose service publishes PostgreSQL (5432) on all interfaces (src/compose/data-port/docker-compose.yml:7)",
+      "severity": "Medium",
+      "confidence": "Confirmed",
+      "category": "Container orchestration (Compose)",
+      "taxonomy": "Compose service publishes a data-store or admin port on all interfaces",
+      "location": "src/compose/data-port/docker-compose.yml:7",
+      "status": "Open",
+      "evidence": "the service at src/compose/data-port/docker-compose.yml:4 publishes container port 5432 (PostgreSQL, line 7) with no host address, so the engine binds it on every interface of the host (0.0.0.0). The engine writes its own firewall rules for a published port, so a host firewall such as ufw does not close it.",
+      "impact": "The data store or admin interface is reachable by anything that can reach the host, and its own authentication is the only control left. If this file only starts a local development stack, the exposure is limited to the machine and network it runs on; it is reported because nothing in the file says where it runs.",
+      "fix": "Bind it to the loopback address (`\"127.0.0.1:5432:5432\"`), or drop the `ports:` entry and let the other services reach it over the Compose network by service name.",
+      "value": 3,
+      "ease": 4,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "high",
+      "cwe": [
+        "CWE-668: Exposure of Resource to Wrong Sphere"
+      ],
+      "owasp": [
+        "A01:2021 - Broken Access Control"
+      ],
+      "sourceSnippet": {
+        "startLine": 5,
+        "highlight": 7,
+        "lines": [
+          "    user: \"999:999\"",
+          "    ports:",
+          "      - \"5432:5432\"",
+          ""
+        ]
+      }
+    },
+    {
+      "id": "COMPOSE-ENGINE-SOCKET-B6385B86",
+      "title": "Compose service mounts the container engine socket (src/compose/engine-socket/docker-compose.yml:7)",
+      "severity": "High",
+      "confidence": "Confirmed",
+      "category": "Container orchestration (Compose)",
+      "taxonomy": "Compose service mounts the container engine socket",
+      "location": "src/compose/engine-socket/docker-compose.yml:7",
+      "status": "Open",
+      "evidence": "the service at src/compose/engine-socket/docker-compose.yml:4 bind-mounts the container engine's control socket (line 7). A read-only mount (`:ro`) does not narrow it: the socket is an API, and a read-only file mode still lets the container send every API request.",
+      "impact": "Whoever controls this container can start a new privileged container with the host's root filesystem mounted, which is root on the host. If this file only starts a local development stack, the exposure is limited to the machine and network it runs on; it is reported because nothing in the file says where it runs.",
+      "fix": "Remove the mount. If the service needs engine events (a reverse proxy or a monitoring agent), put a socket proxy that allows only the read-only endpoints it uses between it and the socket, and mount the socket into the proxy alone.",
+      "value": 4,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "high",
+      "cwe": [
+        "CWE-250: Execution with Unnecessary Privileges"
+      ],
+      "sourceSnippet": {
+        "startLine": 5,
+        "highlight": 7,
+        "lines": [
+          "    user: \"1000:1000\"",
+          "    volumes:",
+          "      - /var/run/docker.sock:/var/run/docker.sock:ro",
+          ""
+        ]
+      }
+    },
+    {
+      "id": "COMPOSE-ENV-CREDENTIAL-A5B259B0",
+      "title": "Compose service sets a credential inline in environment (src/compose/env-credential/docker-compose.yml:8)",
+      "severity": "Medium",
+      "confidence": "Review",
+      "category": "Container orchestration (Compose)",
+      "taxonomy": "Compose service sets a credential inline in environment",
+      "location": "src/compose/env-credential/docker-compose.yml:8",
+      "status": "Open",
+      "evidence": "A variable whose name ends in PASSWORD in the `environment` of the service at src/compose/env-credential/docker-compose.yml:4 is set to a literal value in the file (line 8; neither the variable's name nor its value is shown here). Anyone who can read the repository has it, and every copy and fork of the history keeps it.",
+      "impact": "A credential committed to the repository cannot be withdrawn by editing the file; it stays in history until it is rotated. If this file only starts a local development stack, the exposure is limited to the machine and network it runs on; it is reported because nothing in the file says where it runs.",
+      "fix": "Rotate the credential if it was ever used outside a throwaway local stack, then pass it in at run time instead: reference the variable (`NAME: ${NAME}`) with the value in an untracked .env file or the deployment's secret store, or use Compose `secrets:` (with the image's `NAME_FILE` variable where it supports one).",
+      "value": 3,
+      "ease": 4,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "review",
+      "cwe": [
+        "CWE-798: Use of Hard-coded Credentials"
+      ],
+      "owasp": [
+        "A07:2021 - Identification and Authentication Failures"
+      ],
+      "sourceSnippet": {
+        "startLine": 6,
+        "highlight": 8,
+        "lines": [
+          "    environment:",
+          "      POSTGRES_USER: app",
+          "[withheld: this line carries a credential reported as its own finding]",
+          ""
+        ]
+      }
+    },
+    {
+      "id": "COMPOSE-HOST-NAMESPACE-709EF21D",
+      "title": "Compose service shares the host's network namespace (src/compose/host-namespace/docker-compose.yml:6)",
+      "severity": "Medium",
+      "confidence": "Confirmed",
+      "category": "Container orchestration (Compose)",
+      "taxonomy": "Compose service shares a host namespace",
+      "location": "src/compose/host-namespace/docker-compose.yml:6",
+      "status": "Open",
+      "evidence": "the service at src/compose/host-namespace/docker-compose.yml:4 sets `network_mode: host` (line 6). With the host network namespace every port the service opens is opened on the host itself, outside any published-port rule.",
+      "impact": "The container's isolation from the host is removed for that namespace. If this file only starts a local development stack, the exposure is limited to the machine and network it runs on; it is reported because nothing in the file says where it runs.",
+      "fix": "Remove the `host` setting and publish only the ports the service needs with `ports:`; a service that must observe other containers should join their namespace (`pid: service:<name>`) rather than the host's.",
+      "value": 3,
+      "ease": 4,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "high",
+      "cwe": [
+        "CWE-668: Exposure of Resource to Wrong Sphere"
+      ],
+      "owasp": [
+        "A01:2021 - Broken Access Control"
+      ],
+      "sourceSnippet": {
+        "startLine": 4,
+        "highlight": 6,
+        "lines": [
+          "    image: postgres:16.4",
+          "    user: \"999:999\"",
+          "    network_mode: host",
+          ""
+        ]
+      }
+    },
+    {
+      "id": "COMPOSE-HOST-PATH-78DC66A1",
+      "title": "Compose service mounts sensitive host path /etc (src/compose/host-path/docker-compose.yml:7)",
+      "severity": "High",
+      "confidence": "Confirmed",
+      "category": "Container orchestration (Compose)",
+      "taxonomy": "Compose service mounts a sensitive host path",
+      "location": "src/compose/host-path/docker-compose.yml:7",
+      "status": "Open",
+      "evidence": "the service at src/compose/host-path/docker-compose.yml:4 bind-mounts /etc from the host, at least one of them writable (line 7). These hold the host's system configuration, kernel interfaces, devices or credentials.",
+      "impact": "A writable mount of a host system path lets the container change the host's configuration or binaries, which is a route to root on the host. If this file only starts a local development stack, the exposure is limited to the machine and network it runs on; it is reported because nothing in the file says where it runs.",
+      "fix": "Mount only the specific file or directory the service needs, read-only (`:ro`), or copy the data into a named volume.",
+      "value": 4,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "high",
+      "cwe": [
+        "CWE-668: Exposure of Resource to Wrong Sphere"
+      ],
+      "owasp": [
+        "A01:2021 - Broken Access Control"
+      ],
+      "sourceSnippet": {
+        "startLine": 5,
+        "highlight": 7,
+        "lines": [
+          "    user: \"999:999\"",
+          "    volumes:",
+          "      - /etc:/host/etc",
+          ""
+        ]
+      }
+    },
+    {
+      "id": "COMPOSE-MUTABLE-IMAGE-66EBE170",
+      "title": "Compose service image is not pinned (src/compose/mutable-image/docker-compose.yml:4)",
+      "severity": "Low",
+      "confidence": "Confirmed",
+      "category": "Container orchestration (Compose)",
+      "taxonomy": "Compose service image uses a mutable tag",
+      "location": "src/compose/mutable-image/docker-compose.yml:4",
+      "status": "Open",
+      "evidence": "The `image:` of the service at src/compose/mutable-image/docker-compose.yml:4 names no tag, so the engine pulls `latest`. That tag is moved by the publisher at every release, so two pulls of this file can run different software.",
+      "impact": "A deployment can change its running code without any change to the repository: an unreviewed major upgrade, or a compromised publish, arrives on the next pull.",
+      "fix": "Pin a version tag (`image: <name>:<version>`), or a digest (`image: <name>@sha256:<digest>`) where the exact build must not change, and update it deliberately.",
+      "value": 2,
+      "ease": 4,
+      "safety": 5,
+      "mechanical": true,
+      "precisionTier": "high",
+      "cwe": [
+        "CWE-494: Download of Code Without Integrity Check"
+      ],
+      "owasp": [
+        "A08:2021 - Software and Data Integrity Failures"
+      ],
+      "sourceSnippet": {
+        "startLine": 2,
+        "highlight": 4,
+        "lines": [
+          "services:",
+          "  cache:",
+          "    image: redis",
+          "    user: \"999:999\"",
+          ""
+        ]
+      }
+    },
+    {
+      "id": "COMPOSE-PRIVILEGED-CFAB8BE7",
+      "title": "Compose service runs privileged (src/compose/privileged/docker-compose.yml:6)",
+      "severity": "High",
+      "confidence": "Confirmed",
+      "category": "Container orchestration (Compose)",
+      "taxonomy": "Compose service runs a privileged container",
+      "location": "src/compose/privileged/docker-compose.yml:6",
+      "status": "Open",
+      "evidence": "`privileged` is switched on for the service at src/compose/privileged/docker-compose.yml:4. A privileged container gets every Linux capability, every host device and no seccomp or AppArmor confinement.",
+      "impact": "Code running in this container (the service itself, a dependency, or an attacker who reaches it) can load kernel modules, mount the host's disks and take over the host. If this file only starts a local development stack, the exposure is limited to the machine and network it runs on; it is reported because nothing in the file says where it runs.",
+      "fix": "Remove `privileged: true`. If the service needs one specific kernel feature, grant only that capability with `cap_add` (and a device with `devices:`), and add `security_opt: [no-new-privileges:true]`.",
+      "value": 4,
+      "ease": 3,
+      "safety": 4,
+      "mechanical": true,
+      "precisionTier": "high",
+      "cwe": [
+        "CWE-250: Execution with Unnecessary Privileges"
+      ],
+      "sourceSnippet": {
+        "startLine": 4,
+        "highlight": 6,
+        "lines": [
+          "    image: postgres:16.4",
+          "    user: \"999:999\"",
+          "    privileged: true",
+          ""
+        ]
+      }
+    },
+    {
+      "id": "COMPOSE-ROOT-USER-EE5E6F01",
+      "title": "Compose service runs as root (node image, no user set; src/compose/root-image/docker-compose.yml:4)",
+      "severity": "Low",
+      "confidence": "Review",
+      "category": "Container orchestration (Compose)",
+      "taxonomy": "Compose service runs as root",
+      "location": "src/compose/root-image/docker-compose.yml:4",
+      "status": "Open",
+      "evidence": "the service at src/compose/root-image/docker-compose.yml:4 starts the official `node` image and sets no `user:`. That image's build sets no USER, so the container runs as root (UID 0).",
+      "impact": "A process that breaks out of the application inside this container is root in it, one step from the host if another isolation layer fails. If this file only starts a local development stack, the exposure is limited to the machine and network it runs on; it is reported because nothing in the file says where it runs.",
+      "fix": "Set `user:` to an unprivileged user (the node image provides `node`, UID 1000).",
+      "value": 2,
+      "ease": 4,
+      "safety": 5,
+      "mechanical": true,
+      "precisionTier": "review",
+      "cwe": [
+        "CWE-250: Execution with Unnecessary Privileges"
+      ],
+      "sourceSnippet": {
+        "startLine": 2,
+        "highlight": 4,
+        "lines": [
+          "services:",
+          "  app:",
+          "    image: node:24.22.1-slim",
+          ""
+        ]
+      }
+    },
+    {
+      "id": "COMPOSE-ROOT-USER-EED1BF87",
+      "title": "Compose service runs as root (src/compose/root-user/docker-compose.yml:5)",
+      "severity": "Low",
+      "confidence": "Confirmed",
+      "category": "Container orchestration (Compose)",
+      "taxonomy": "Compose service runs as root",
+      "location": "src/compose/root-user/docker-compose.yml:5",
+      "status": "Open",
+      "evidence": "`user:` sets the service at src/compose/root-user/docker-compose.yml:4 to run as root (UID 0).",
+      "impact": "A process that breaks out of the application inside this container is root in it, one step from the host if another isolation layer fails. If this file only starts a local development stack, the exposure is limited to the machine and network it runs on; it is reported because nothing in the file says where it runs.",
+      "fix": "Run the service as an unprivileged user (`user: \"1000:1000\"`, or the named user the image provides) and give that user only the files it writes.",
+      "value": 2,
+      "ease": 4,
+      "safety": 5,
+      "mechanical": true,
+      "precisionTier": "high",
+      "cwe": [
+        "CWE-250: Execution with Unnecessary Privileges"
+      ],
+      "sourceSnippet": {
+        "startLine": 3,
+        "highlight": 5,
+        "lines": [
+          "  jobs:",
+          "    image: postgres:16.4",
+          "    user: root",
+          ""
+        ]
+      }
+    },
+    {
+      "id": "COMPOSE-ROOT-USER-E23F9F6D",
+      "title": "Compose service runs as root (node image, no user set; src/owasp-nextjs/deploy-dev-compose/docker-compose.yml:6)",
+      "severity": "Low",
+      "confidence": "Review",
+      "category": "Container orchestration (Compose)",
+      "taxonomy": "Compose service runs as root",
+      "location": "src/owasp-nextjs/deploy-dev-compose/docker-compose.yml:6",
+      "status": "Open",
+      "evidence": "the service at src/owasp-nextjs/deploy-dev-compose/docker-compose.yml:6 starts the official `node` image and sets no `user:`. That image's build sets no USER, so the container runs as root (UID 0).",
+      "impact": "A process that breaks out of the application inside this container is root in it, one step from the host if another isolation layer fails. If this file only starts a local development stack, the exposure is limited to the machine and network it runs on; it is reported because nothing in the file says where it runs.",
+      "fix": "Set `user:` to an unprivileged user (the node image provides `node`, UID 1000).",
+      "value": 2,
+      "ease": 4,
+      "safety": 5,
+      "mechanical": true,
+      "precisionTier": "review",
+      "cwe": [
+        "CWE-250: Execution with Unnecessary Privileges"
+      ],
+      "sourceSnippet": {
+        "startLine": 4,
+        "highlight": 6,
+        "lines": [
+          "services:",
+          "  web:",
+          "    image: node:24.22.1-slim",
+          "    working_dir: /app",
+          "    command: npx next dev -H 0.0.0.0 -p 3000"
+        ]
+      }
+    },
+    {
+      "id": "COMPOSE-SCOPE-00",
+      "title": "Compose check: what the file alone does not decide",
+      "severity": "Info",
+      "confidence": "N/A",
+      "category": "Infrastructure",
+      "taxonomy": "Coverage — Compose construct not evaluated",
+      "coverageClass": "method-limit",
+      "location": "(repo-wide)",
+      "status": "Open",
+      "evidence": "24 Compose files and 25 services were checked. Not evaluated: 1 deciding value written with a variable and a default, judged by the default the file writes; a deployment that sets the variable can differ (src/compose/data-port/docker-compose-safe.yml:8 (`ports`)); 1 password-named variable holding a yes/no value (such as a database image's allow-empty or random-password switch), which this check does not judge (src/compose/env-credential/docker-compose-safe.yml:9); 1 service with no `user:` whose image or Dockerfile decides the user, which this check does not read, so whether it runs as root is not stated; 12 directories holding more than one Compose file (src/compose/capabilities, src/compose/confinement, src/compose/data-port, src/compose/engine-socket, src/compose/env-credential, and 7 more), each file checked as written: where files are combined at run time (an override file, or `-f`), a value one file sets and another replaces is reported where it is written.",
+      "impact": "A value judged by the default the file writes is reported or cleared on that default, which a deployment that sets the variable can change; a value with no default, and a password-named switch, is neither reported nor cleared; the rest of the file was checked.",
+      "fix": "Run `docker compose config` with the deployment's own environment and review the resolved file for the shapes this report lists, or commit the deciding values where they are not secret.",
       "value": 1,
       "ease": 4,
       "safety": 5,
@@ -151531,8 +151938,8 @@
   ],
   "artifactLinkage": {
     "schemaVersion": 1,
-    "rawSha256": "bba94ab9dd2743962c754c4055dcd9d35d67eebeff4b1a5fa31e41551a22eb1e",
-    "targetTree": "77885045eb80ba9886adaf0ef2b537b1600b0c83",
+    "rawSha256": "4bf684ff11f57d39d29ba734ffef7904c0ba0306ff167fd522e66833d8d8584d",
+    "targetTree": "f4594ce3f8054bd4e0965e64d9287837eb4cd571",
     "dynamicSha256": "c3d0ebf9a25a35dd8be1071bfb1c591f6034fc603da3bec48d19c4f83fd26b32",
     "semgrepRegistryIdentity": "3f8e0777b76ae28a0d1673cbd54cac3f828e94041cecb5e7c438012eca70a647"
   }
