@@ -505,7 +505,7 @@ describe("a deciding value written with a variable is judged by its default, or 
     const image = (spec: string) => scan({ "compose.yaml": services(`  s:\n    image: ${spec}\n    user: "999:999"\n`) });
     expect(image("\"nginx:${TAG:-latest}\"").some((f) => f.id.startsWith("COMPOSE-MUTABLE-IMAGE-"))).toBe(true);
     expect(image("\"nginx:${TAG:-1.27}\"").some((f) => f.id.startsWith("COMPOSE-MUTABLE-IMAGE-"))).toBe(false);
-    expect(image("\"nginx:${TAG}\"").find((f) => f.id === "COMPOSE-SCOPE-00")!.evidence).toContain("written with a variable that has no default (compose.yaml:3 (`image`))");
+    expect(image("\"nginx:${TAG}\"").find((f) => f.id === "COMPOSE-SCOPE-00")!.evidence).toContain("written with a variable that has no default, whose value is only known when Compose runs (compose.yaml:3 (`image`))");
   });
 
   it("says in the row's impact what each group means for the findings", () => {
