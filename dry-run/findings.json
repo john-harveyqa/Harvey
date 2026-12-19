@@ -78826,7 +78826,7 @@
     }
   },
   {
-    "id": "COMPOSE-ENV-CREDENTIAL-A5B259B0",
+    "id": "COMPOSE-ENV-CREDENTIAL-1E334274",
     "title": "Compose service sets a credential inline in environment (src/compose/env-credential/docker-compose.yml:8)",
     "severity": "Medium",
     "confidence": "Review",
@@ -78834,7 +78834,7 @@
     "taxonomy": "Compose service sets a credential inline in environment",
     "location": "src/compose/env-credential/docker-compose.yml:8",
     "status": "Open",
-    "evidence": "A variable whose name ends in PASSWORD in the `environment` of the service at src/compose/env-credential/docker-compose.yml:4 is set to a literal value in the file (line 8; neither the variable's name nor its value is shown here). Anyone who can read the repository has it, and every copy and fork of the history keeps it.",
+    "evidence": "A variable whose name ends in PASSWORD in the `environment` of the service at src/compose/env-credential/docker-compose.yml:4 is set to a literal value in the file (line 8; neither the variable's name nor its value is shown here). Anyone who can read the repository has it, and every copy and fork of the history keeps it. The secret scan may also report the same line; this finding is delivered either way, so a credential the scan does not match is never left unreported.",
     "impact": "A credential committed to the repository cannot be withdrawn by editing the file; it stays in history until it is rotated. If this file only starts a local development stack, the exposure is limited to the machine and network it runs on; it is reported because nothing in the file says where it runs.",
     "fix": "Rotate the credential if it was ever used outside a throwaway local stack, then pass it in at run time instead: reference the variable (`NAME: ${NAME}`) with the value in an untracked .env file or the deployment's secret store, or use Compose `secrets:` (with the image's `NAME_FILE` variable where it supports one).",
     "value": 3,

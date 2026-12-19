@@ -78842,7 +78842,7 @@
       }
     },
     {
-      "id": "COMPOSE-ENV-CREDENTIAL-A5B259B0",
+      "id": "COMPOSE-ENV-CREDENTIAL-1E334274",
       "title": "Compose service sets a credential inline in environment (src/compose/env-credential/docker-compose.yml:8)",
       "severity": "Medium",
       "confidence": "Review",
@@ -78850,7 +78850,7 @@
       "taxonomy": "Compose service sets a credential inline in environment",
       "location": "src/compose/env-credential/docker-compose.yml:8",
       "status": "Open",
-      "evidence": "A variable whose name ends in PASSWORD in the `environment` of the service at src/compose/env-credential/docker-compose.yml:4 is set to a literal value in the file (line 8; neither the variable's name nor its value is shown here). Anyone who can read the repository has it, and every copy and fork of the history keeps it.",
+      "evidence": "A variable whose name ends in PASSWORD in the `environment` of the service at src/compose/env-credential/docker-compose.yml:4 is set to a literal value in the file (line 8; neither the variable's name nor its value is shown here). Anyone who can read the repository has it, and every copy and fork of the history keeps it. The secret scan may also report the same line; this finding is delivered either way, so a credential the scan does not match is never left unreported.",
       "impact": "A credential committed to the repository cannot be withdrawn by editing the file; it stays in history until it is rotated. If this file only starts a local development stack, the exposure is limited to the machine and network it runs on; it is reported because nothing in the file says where it runs.",
       "fix": "Rotate the credential if it was ever used outside a throwaway local stack, then pass it in at run time instead: reference the variable (`NAME: ${NAME}`) with the value in an untracked .env file or the deployment's secret store, or use Compose `secrets:` (with the image's `NAME_FILE` variable where it supports one).",
       "value": 3,
@@ -151938,7 +151938,7 @@
   ],
   "artifactLinkage": {
     "schemaVersion": 1,
-    "rawSha256": "4bf684ff11f57d39d29ba734ffef7904c0ba0306ff167fd522e66833d8d8584d",
+    "rawSha256": "1a77ae335607c8bc84bfbe4100d0439126e3cfb6af0eebe057a0b199617169d3",
     "targetTree": "f4594ce3f8054bd4e0965e64d9287837eb4cd571",
     "dynamicSha256": "c3d0ebf9a25a35dd8be1071bfb1c591f6034fc603da3bec48d19c4f83fd26b32",
     "semgrepRegistryIdentity": "3f8e0777b76ae28a0d1673cbd54cac3f828e94041cecb5e7c438012eca70a647"
