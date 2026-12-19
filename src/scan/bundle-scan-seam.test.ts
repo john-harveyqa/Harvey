@@ -152,6 +152,8 @@ describe("the built-bundle secret scan through the mechanical seam (GitLab#3119)
       ["a supplied link", (dir) => { symlinkSync(join(outside, "real"), join(dir, "linked")); return { supplied: join(dir, "linked") }; }, "the supplied path is or lies behind a symbolic link"],
       [".next itself a link to outside", (dir) => { mkdirSync(join(outside, "nx", "static"), { recursive: true }); writeFileSync(join(outside, "nx", "static", "a.js"), "x\n"); symlinkSync(join(outside, "nx"), join(dir, ".next")); return {}; }, ".next/static is or lies behind a symbolic link"],
       [".next a real folder whose static is a link", (dir) => { mkdirSync(join(dir, ".next")); symlinkSync(join(outside, "real"), join(dir, ".next", "static")); return {}; }, ".next/static is or lies behind a symbolic link"],
+      [".next a link back inside the tree", (dir) => { mkdirSync(join(dir, "real-next", "static"), { recursive: true }); writeFileSync(join(dir, "real-next", "static", "a.js"), "x\n"); symlinkSync(join(dir, "real-next"), join(dir, ".next")); return {}; }, ".next/static is or lies behind a symbolic link"],
+      ["a supplied link given with a trailing slash", (dir) => { symlinkSync(join(outside, "real"), join(dir, "slashed")); return { supplied: `${join(dir, "slashed")}/` }; }, "the supplied path is or lies behind a symbolic link"],
       ["a dist link back inside the tree", (dir) => { mkdirSync(join(dir, "real-dist")); writeFileSync(join(dir, "real-dist", "a.js"), "x\n"); symlinkSync(join(dir, "real-dist"), join(dir, "dist")); return {}; }, "dist is or lies behind a symbolic link"],
     ];
     for (const [label, make, expected] of cases) {
@@ -183,6 +185,24 @@ describe("the built-bundle secret scan through the mechanical seam (GitLab#3119)
       expect(everyField(row), locked).not.toContain(tmpdir());
       chmodSync(join(dir, locked), 0o755);
     }
+  });
+
+  // 169-R3-1: the first build found is the only one scanned, as on main; a later odd location draws no row.
+  it.each([
+    ["a link to a real build", (dir: string, outside: string) => symlinkSync(join(outside, "real"), join(dir, "dist"))],
+    ["a dangling link", (dir: string) => symlinkSync(join(dir, "nowhere"), join(dir, "dist"))],
+    ["a plain file", (dir: string) => writeFileSync(join(dir, "dist"), "not a folder\n")],
+    ["an unreadable folder", (dir: string) => { mkdirSync(join(dir, "dist")); if (notRoot) { chmodSync(join(dir, "dist"), 0); locked_.push(join(dir, "dist")); } }],
+  ])("scans a real .next/static and draws no row when dist is %s", async (_label, makeDist) => {
+    const outside = mkdtempSync(join(tmpdir(), "harvey-bundle-outside-"));
+    containers.push(outside);
+    mkdirSync(join(outside, "real"));
+    writeFileSync(join(outside, "real", "a.js"), "x\n");
+    const dir = target({ ".next/static/chunks/a.js": "a\n" });
+    makeDist(dir, outside);
+    const findings = await runMechanicalScan({ dir, skipNetworkChecks: true });
+    expect(bundleArgument()).toBe(join(dir, ".next", "static"));
+    expect(bundleRows(findings)).toEqual([]);
   });
 
   it("still scans the readable build when the other location cannot be scanned, and says what was not", async () => {

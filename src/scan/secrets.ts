@@ -1119,21 +1119,21 @@ function probeBuild(path: string, label = "the supplied path", below?: string): 
 export function resolveBundleScan(dir: string, explicit?: string): { bundleDir?: string; disclosure?: Finding } {
   const unreadable = (why: string) => bundleScanUnavailableFinding(why, "supplied-unreadable");
   if (explicit) {
-    const probe = probeBuild(explicit);
+    // A trailing separator would make the system follow a final link; the path is judged as the link itself.
+    const probe = probeBuild(explicit.length > 1 ? explicit.replace(/[\\/]+$/, "") : explicit);
     if (probe.kind === "dir") return { bundleDir: explicit };
     return { disclosure: unreadable(probe.kind === "absent" ? "the --bundle path you supplied does not exist" : `the --bundle path was supplied but ${probe.why}`) };
   }
-  let bundleDir: string | undefined;
+  // As on main, the first location that yields a build is the one scanned. A problem at an EARLIER location is reported beside
+  // it (it was passed over); one at a LATER location is not reached, so a build that is scanned never draws a false "did not run".
   const problems: string[] = [];
   for (const rel of BUNDLE_CANDIDATES) {
     const candidate = join(dir, rel);
     const probe = probeBuild(candidate, rel.split(sep).join("/"), dir);
-    if (probe.kind === "dir") bundleDir ??= candidate;
-    else if (probe.kind === "problem") problems.push(probe.why);
+    if (probe.kind === "dir") return { bundleDir: candidate, ...(problems.length > 0 ? { disclosure: unreadable(`a path exists at a default build location and was not scanned: ${problems.join("; ")}`) } : {}) };
+    if (probe.kind === "problem") problems.push(probe.why);
   }
-  // What was readable is still scanned; the row says what was found and not scanned.
-  if (problems.length > 0) return { ...(bundleDir ? { bundleDir } : {}), disclosure: unreadable(`a build output was found but ${problems.join("; ")}`) };
-  if (bundleDir) return { bundleDir };
+  if (problems.length > 0) return { disclosure: unreadable(`a path exists at a default build location and was not scanned: ${problems.join("; ")}`) };
   return { disclosure: bundleScanUnavailableFinding(`none was supplied, and none was found at the two default locations checked (${LOCATIONS_CHECKED}); a build in another location is not looked for: supply it with the bundle option`, "none-supplied") };
 }
 
