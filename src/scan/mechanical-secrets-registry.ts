@@ -1,5 +1,4 @@
 import type { Finding } from "../findings.js";
-import { auditedFolderSpellings } from "./common.js";
 import { bundleScanSkippedFinding, resolveBundleScan, scanSecrets, type SecretVerificationTier } from "./secrets.js";
 import { producerAssurance } from "./mechanical-registry-assurance.js";
 import { routeTreeFramework } from "./route-tree-evidence.js";
@@ -51,7 +50,7 @@ function runSecretsEngine(input: SecretsInput): Finding[] {
     ...(input.scopeGitRefusal !== undefined ? { scopeGitRefusal: input.scopeGitRefusal } : {}),
     ...(input.secretVerificationTier !== undefined ? { verificationTier: input.secretVerificationTier } : {}),
     ...(bundle.bundleLabel !== undefined ? { bundleLabel: bundle.bundleLabel } : {}),
-    auditedFolders: auditedFolderSpellings(input.originalDir, input.context.legacyAdapterRoot()),
+    placeInAuditedFolder: true,
     // GitLab #1993: framework configuration for route trees, read through the context's admitted files once per scan.
     routeTrees: routeTreeFramework(input.context),
   }));

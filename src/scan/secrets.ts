@@ -37,7 +37,7 @@ import { lazyFetchRefusal } from "../client-git.js";
 import { isTestSourcePath } from "../detectors/load-sources.js";
 import { readEntriesSafe, statSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
-import { auditedFolderPlace, mechanicalFinding } from "./common.js";
+import { auditedFolderPlace, auditedFolderSpellings, mechanicalFinding } from "./common.js";
 import { gitRepoRootStatus } from "./git-probe.js";
 import { gitRefusalSummary } from "./git-refusal.js";
 import { relativizeScanScope } from "./scan-scope.js";
@@ -1308,7 +1308,7 @@ export function scanSecrets(
   sourceDir: string,
   historyDir: string,
   bundleDir?: string,
-  options: { providerVerification?: "live" | "deterministic-candidates"; candidateIdentity?: string; scopeGitRefusal?: string; routeTrees?: RouteTreeFramework; verificationTier?: SecretVerificationTier; bundleLabel?: string; auditedFolders?: readonly string[] } = {},
+  options: { providerVerification?: "live" | "deterministic-candidates"; candidateIdentity?: string; scopeGitRefusal?: string; routeTrees?: RouteTreeFramework; verificationTier?: SecretVerificationTier; bundleLabel?: string; placeInAuditedFolder?: boolean } = {},
 ): Finding[] {
   const findings: Finding[] = [];
   const liveProviderVerification = (options.providerVerification ?? "live") === "live";
@@ -1340,7 +1340,7 @@ export function scanSecrets(
 
   // Found-not-tested source hits wait for the source gitleaks pass, which reports a connection-URI line once.
   let untestedSource: TruffleHogResult[] = [];
-  const sourcePlace = options.auditedFolders === undefined ? undefined : auditedFolderPlace(options.auditedFolders);
+  const sourcePlace = options.placeInAuditedFolder ? auditedFolderPlace(auditedFolderSpellings(historyDir, sourceDir)) : undefined;
   if (liveProviderVerification) {
     const fsScan = runTruffleHogPasses(sourceDir, "filesystem", tier);
     if (fsScan.failure) truffleHogFailure = fsScan.failure;
