@@ -148,6 +148,10 @@ class DockerLocal {
 
 // This literal is the only program in container control argv. Target values arrive on stdin.
 // PID 1 owns the control directory and observer signals; the target has a distinct nonzero uid/gid.
+// The disposable root is the controller's own (mode 0700) and PID 1 holds no DAC capability, so where the daemon's host enforces
+// ownership (a native Linux filesystem) root is refused entry to it with EACCES (GitLab#3133). asTarget reads and removes the mount
+// marker, and enters the target's working directory before spawning, with only the effective uid switched to the target's, as
+// signal() does. The child inherits that directory, because libuv changes directory in the child while it is still root.
 const OBSERVER = String.raw`
 const fs=require('node:fs'), cp=require('node:child_process'), crypto=require('node:crypto'),path=require('node:path');
 const MAX=1048576, codes=new Set(['EACCES','EAGAIN','EBADF','E2BIG','EFAULT','EINTR','EINVAL','EIO','EISDIR','ELOOP','EMFILE','ENAMETOOLONG','ENFILE','ENOENT','ENOEXEC','ENOMEM','ENOSYS','ENOTDIR','EPERM','EPIPE','ESRCH','ETXTBSY']);
@@ -159,6 +163,7 @@ const finish=()=>{if(finished)return;finished=true;clearTimeout(deadline);clearT
 // kill permission uses the sender's effective UID and the receiver's real/saved UID.
 // Keep our real/saved UID root, changing only euid synchronously; no CAP_KILL is granted.
 const signal=s=>{if(!child||!child.pid)return;let status='sent',code=null;try{process.seteuid(q.uid);try{process.kill(-child.pid,s);}finally{process.seteuid(0);}}catch(e){code=safe(e);status=code==='ESRCH'?'absent':'failed';}m.attempts.push({at:at(),signal:s,status,code});save();};
+const asTarget=f=>{process.seteuid(q.uid);try{return f();}finally{process.seteuid(0);}};
 const terminate=(reason,state)=>{if(finished||m.reason)return;m.reason=reason;m.state=state;signal('SIGTERM');force=setTimeout(()=>signal('SIGKILL'),q.killGraceMs);closing=setTimeout(()=>{m.forced=!m.close;child?.stdout?.destroy();child?.stderr?.destroy();finish();},q.killGraceMs+q.closeGraceMs);};
 process.on('SIGTERM',()=>{if(child)terminate('abort','aborted');else finish();});
 process.on('uncaughtException',()=>{m.state='observer-error';m.errors.push({phase:'observer',code:'OBSERVER_FAILED'});if(child)terminate('observer-error','observer-error');else finish();});
@@ -172,14 +177,15 @@ process.stdin.on('end',()=>{
   if(!Number.isSafeInteger(q.uid)||q.uid<=0||!Number.isSafeInteger(q.gid)||q.gid<=0||!q.request||!Array.isArray(q.approvedEnvNames))throw Error();
   const r=q.request, argv=[r.bin,...r.args];
   if(r.shell!==false||argv.some(x=>typeof x!=='string'||x.includes('\0'))||q.approvedEnvNames.some(n=>typeof n!=='string'||(r.env[n]&&argv.some(a=>a.includes(r.env[n])))))throw Error();
-  if(fs.readFileSync(q.root+'/.harvey-mount-'+q.nonce,'utf8')!==q.nonce)throw Error();fs.unlinkSync(q.root+'/.harvey-mount-'+q.nonce);
+  const marker=q.root+'/.harvey-mount-'+q.nonce;if(asTarget(()=>fs.readFileSync(marker,'utf8'))!==q.nonce)throw Error();asTarget(()=>fs.unlinkSync(marker));
   prerequisite='IMAGE_TOOLCHAIN_UNTRUSTED';
   const imagePath=(p,directory)=>{const resolved=fs.realpathSync(p);if(resolved===q.root||resolved.startsWith(q.root+'/')||resolved===dir||resolved.startsWith(dir+'/'))throw Error();const s=fs.statSync(resolved);if(directory?!s.isDirectory():!s.isFile())throw Error();let current=resolved;for(;;){const entry=fs.statSync(current);if(entry.uid!==0||(entry.mode&0o022)!==0)throw Error();if(current==='/')break;current=path.dirname(current);}return resolved;};
   const search=r.env.PATH.split(':');for(const p of search){if(!path.isAbsolute(p))throw Error();imagePath(p,true);}
   const candidates=r.bin.includes('/')?[r.bin]:search.map(p=>path.join(p,r.bin));for(const p of candidates){try{fs.accessSync(p,fs.constants.X_OK);}catch(e){if(e.code==='ENOENT'||e.code==='ENOTDIR'||e.code==='EACCES')continue;throw e;}imagePath(p,false);break;}
   prerequisite='OBSERVER_PREREQUISITE_FAILED';
   save();
-  child=cp.spawn(r.bin,r.args,{cwd:r.cwd,env:r.env,shell:false,detached:true,uid:q.uid,gid:q.gid,stdio:['ignore','pipe','pipe']});
+  try{asTarget(()=>process.chdir(r.cwd));}catch(e){m.state='spawn-error';m.errors.push({phase:'spawn',code:safe(e)});finish();return;}
+  child=cp.spawn(r.bin,r.args,{env:r.env,shell:false,detached:true,uid:q.uid,gid:q.gid,stdio:['ignore','pipe','pipe']});
   child.once('spawn',()=>{
    m.pid=child.pid;m.spawnedAt=at();
    try{const status=fs.readFileSync('/proc/'+child.pid+'/status','utf8');const uid=status.match(/^Uid:\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)/m);const gid=status.match(/^Gid:\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)/m);const cap=status.match(/^CapEff:\s+(\w+)/m);const nnp=status.match(/^NoNewPrivs:\s+(\d+)/m);if(!uid||!gid||uid.slice(1).some(x=>Number(x)!==q.uid)||gid.slice(1).some(x=>Number(x)!==q.gid)||cap?.[1]!=='0000000000000000'||nnp?.[1]!=='1')throw Error();m.identity={uid:q.uid,gid:q.gid,capEff:cap[1],noNewPrivileges:true};}

@@ -1,13 +1,17 @@
+import * as crypto from "node:crypto";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { EventEmitter } from "node:events";
+import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest } from "node:http";
 import type { Socket } from "node:net";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
+import { PassThrough, Writable } from "node:stream";
 import { promisify } from "node:util";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { runInNewContext } from "node:vm";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { ReadinessSpawnRequest } from "./audit-readiness-authority.js";
 import { createReadinessContainedProcessRunner, type ReadinessContainmentConfig } from "./readiness-process-containment.js";
 import { cleanupDisposableTarget, createDisposableTarget, type DisposableTarget } from "./disposable-target.js";
@@ -92,6 +96,188 @@ async function runtimeProxy(parent: string, fail: "inspect-after-start" | "remov
   return { socketPath, owned, observedControls };
 }
 
+/** Whether uid 0 in a container of the image, holding only readiness containment's SETUID and SETGID, may open `root` through the daemon's bind mount. */
+async function containerRootOpens(root: string): Promise<boolean> {
+  const call = (method: string, path: string, body?: unknown) => new Promise<string>((resolve, reject) => {
+    const req = httpRequest({ socketPath: config!.socketPath, method, path: `/v1.44${path}`, headers: body === undefined ? {} : { "Content-Type": "application/json" } }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (chunk: Buffer) => chunks.push(chunk));
+      res.once("end", () => (res.statusCode ?? 0) < 300 ? resolve(Buffer.concat(chunks).toString("utf8")) : reject(new Error(`daemon ${method} answered ${res.statusCode}`)));
+    });
+    req.once("error", reject); req.end(body === undefined ? undefined : JSON.stringify(body));
+  });
+  const probe = "try{require('node:fs').closeSync(require('node:fs').openSync(process.argv[1],'r'));process.exitCode=0}catch(e){process.exitCode=e.code==='EACCES'?3:4}";
+  const { Id: id } = JSON.parse(await call("POST", "/containers/create", { Image: config!.imageId, User: "0:0", Entrypoint: [config!.nodePath ?? "/usr/local/bin/node", "-e", probe, root], NetworkDisabled: true,
+    HostConfig: { NetworkMode: "none", CapDrop: ["ALL"], CapAdd: ["SETUID", "SETGID"], SecurityOpt: ["no-new-privileges"], Mounts: [{ Type: "bind", Source: root, Target: root, ReadOnly: true }] } })) as { Id: string };
+  try {
+    await call("POST", `/containers/${id}/start`);
+    const { StatusCode: code } = JSON.parse(await call("POST", `/containers/${id}/wait`)) as { StatusCode: number };
+    expect([0, 3]).toContain(code);
+    return code === 0;
+  } finally { await call("DELETE", `/containers/${id}?force=true`); }
+}
+
+const STAND_IN_IMAGE =`sha256:${"b".repeat(64)}`;
+
+/** The observer program the runner gives the container, read from its create request to a stand-in daemon that then refuses the create. */
+async function observerProgram(): Promise<string> {
+  const p = await fixture("");
+  const socketPath = join(dirname(p.source), "d.sock");
+  let program: unknown;
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.once("end", () => {
+      const reply = (status: number, body: unknown) => { res.writeHead(status, { "Content-Type": "application/json" }); res.end(JSON.stringify(body)); };
+      if (req.url === "/version") return reply(200, { Os: "linux", Version: "29.2.1", ApiVersion: "1.44" });
+      if (req.url === `/v1.44/images/${STAND_IN_IMAGE}/json`) return reply(200, { Id: STAND_IN_IMAGE, Os: "linux", Config: {} });
+      if (req.url?.startsWith("/v1.44/containers/create")) program = JSON.parse(Buffer.concat(chunks).toString("utf8")).Entrypoint?.[4];
+      return reply(400, { message: "the stand-in daemon creates nothing" });
+    });
+  });
+  await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(socketPath, resolve); });
+  proxyCleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  await chmod(socketPath, 0o600);
+  // A controller running as root is refused before any create (containment-target-identity-unavailable), so stand in a user there.
+  const ids = process as NodeJS.Process & { getuid: () => number; getgid: () => number };
+  const [realUid, realGid] = [ids.getuid(), ids.getgid()];
+  const uid = vi.spyOn(ids, "getuid").mockReturnValue(realUid || 1000), gid = vi.spyOn(ids, "getgid").mockReturnValue(realGid || 1000);
+  try {
+    const runner = createReadinessContainedProcessRunner({ config: { kind: "docker-local", socketPath, imageId: STAND_IN_IMAGE }, target: p.target, approvedEnvNames: [], assertArgv: () => undefined });
+    expect((await runner.run(p.request, bounds)).containment).toMatchObject({ kind: "docker-pid-namespace", namespace: "not-started", cleanup: "not-required" });
+  } finally { uid.mockRestore(); gid.mockRestore(); }
+  if (typeof program !== "string") throw new Error("The runner sent the stand-in daemon no observer program.");
+  return program;
+}
+
+type Entry = { kind: "dir" | "file"; uid: number; mode: number; data?: string };
+const TARGET_UID = 1000, NONCE = "0123456789abcdef0123456789abcdef";
+const ROOT = "/harvey-sample/work/scratch/readiness/harvey-readiness-a1b2c3", MARKER = `${ROOT}/.harvey-mount-${NONCE}`;
+const OBSERVER_REQUEST = { nonce: NONCE, root: ROOT, uid: TARGET_UID, gid: TARGET_UID, approvedEnvNames: [], timeoutMs: 3_000, killGraceMs: 150, closeGraceMs: 400, request: { bin: "node", args: ["child.cjs"], cwd: `${ROOT}/target`, shell: false, env: { PATH: "/usr/local/bin:/usr/bin:/bin" } } };
+
+/** The container's view of the disposable root: mkdtemp's 0700 directory and the 0600 marker, both the controller's, under an image's root-owned toolchain. */
+function disposableRootLayout(marker: string | null): Map<string, Entry> {
+  const files = new Map<string, Entry>([["/", { kind: "dir", uid: 0, mode: 0o755 }]]);
+  for (const dir of ["/usr", "/usr/local", "/usr/local/bin", "/usr/bin", "/bin", "/harvey-sample"]) files.set(dir, { kind: "dir", uid: 0, mode: 0o755 });
+  files.set("/usr/local/bin/node", { kind: "file", uid: 0, mode: 0o755 });
+  for (const dir of ["/harvey-sample/work", "/harvey-sample/work/scratch", "/harvey-sample/work/scratch/readiness", `${ROOT}/target`]) files.set(dir, { kind: "dir", uid: TARGET_UID, mode: 0o755 });
+  files.set(ROOT, { kind: "dir", uid: TARGET_UID, mode: 0o700 });
+  if (marker !== null) files.set(MARKER, { kind: "file", uid: TARGET_UID, mode: 0o600, data: marker });
+  return files;
+}
+
+/**
+ * A model of what the observer meets as PID 1: uid 0 holding only CAP_SETUID and CAP_SETGID, so on a host that enforces ownership (a native
+ * Linux filesystem) file access follows the owner and other bits with no DAC override. Its child follows libuv: chdir with the observer's
+ * credentials, then setgid and setuid, which need uid 0 with those capabilities. `enforced: false` models a shared folder whose server does
+ * not hold container root to ownership (colima's virtiofs share of a macOS home directory).
+ */
+function observerHost(files: Map<string, Entry>, enforced: boolean) {
+  const state = { euid: 0, cwd: "/" };
+  // childCwd is the directory the child runs in: the one libuv changes to when the options name one, else the observer's own.
+  const spawned: { childCwd: string; euid: number; options: Record<string, unknown> }[] = [];
+  const fail = (code: string) => Object.assign(new Error(code), { code });
+  const permits = (entry: Entry, bits: number) => !enforced || (((entry.uid === state.euid ? entry.mode >> 6 : entry.mode) & bits) === bits);
+  const lookup = (path: string): Entry | undefined => {
+    const full = posix.resolve(state.cwd, path), parts = full.split("/").filter(Boolean);
+    for (let i = 0; i < parts.length; i++) {
+      const dir = files.get(`/${parts.slice(0, i).join("/")}`);
+      if (!dir) throw fail("ENOENT");
+      if (dir.kind !== "dir") throw fail("ENOTDIR");
+      if (!permits(dir, 1)) throw fail("EACCES");
+    }
+    return files.get(full);
+  };
+  const need = (path: string, bits = 0): Entry => { const entry = lookup(path); if (!entry) throw fail("ENOENT"); if (!permits(entry, bits)) throw fail("EACCES"); return entry; };
+  const at = (path: string) => posix.resolve(state.cwd, path);
+  const fs = {
+    constants: { X_OK: 1 },
+    mkdirSync(path: string, options: { mode: number }) { need(posix.dirname(at(path)), 3); if (files.has(at(path))) throw fail("EEXIST"); files.set(at(path), { kind: "dir", uid: state.euid, mode: options.mode }); },
+    writeFileSync(path: string, data: string, options: { mode: number }) { need(posix.dirname(at(path)), 3); files.set(at(path), { kind: "file", uid: files.get(at(path))?.uid ?? state.euid, mode: options.mode, data: String(data) }); },
+    renameSync(from: string, to: string) { need(posix.dirname(at(from)), 3); need(posix.dirname(at(to)), 3); files.set(at(to), need(from)); files.delete(at(from)); },
+    readFileSync(path: string) { return need(path, 4).data; },
+    unlinkSync(path: string) { need(posix.dirname(at(path)), 3); need(path); files.delete(at(path)); },
+    realpathSync(path: string) { need(path); return at(path); },
+    statSync(path: string) { const entry = need(path); return { uid: entry.uid, mode: entry.mode, isDirectory: () => entry.kind === "dir", isFile: () => entry.kind === "file" }; },
+    accessSync(path: string, bits: number) { need(path, bits); },
+  };
+  let exited!: (code: number) => void;
+  const exit = new Promise<number>((resolve) => { exited = resolve; });
+  const sink = () => new Writable({ write(_chunk, _encoding, done) { done(); } });
+  const proc = {
+    pid: 1, version: "v24.19.0", stdin: new EventEmitter(), stdout: sink(), stderr: sink(),
+    getuid: () => 0,
+    // Without CAP_SETUID in effect (euid nonzero) only the real and saved uid, both 0, may be taken back.
+    seteuid(id: number) { if (state.euid !== 0 && id !== 0) throw fail("EPERM"); state.euid = id; },
+    setgroups() { if (state.euid !== 0) throw fail("EPERM"); },
+    chdir(path: string) { if (need(path, 1).kind !== "dir") throw fail("ENOTDIR"); state.cwd = at(path); },
+    kill() { /* the model's child ends by itself */ },
+    on() { /* the observer's own signal handlers are not exercised */ },
+    exit(code: number) { exited(code); },
+  };
+  const cp = {
+    spawn(_bin: string, _args: string[], options: Record<string, unknown>) {
+      spawned.push({ childCwd: typeof options.cwd === "string" ? at(options.cwd) : state.cwd, euid: state.euid, options });
+      const child = Object.assign(new EventEmitter(), { pid: undefined as number | undefined, stdout: new PassThrough(), stderr: new PassThrough() });
+      let code: string | null = null;
+      if (typeof options.cwd === "string") { try { if (need(options.cwd, 1).kind !== "dir") code = "ENOTDIR"; } catch (error) { code = (error as { code: string }).code; } }
+      if (code === null && state.euid !== 0) code = "EPERM";
+      if (code !== null) { process.nextTick(() => { child.emit("error", fail(code!)); child.emit("exit", -13, null); child.emit("close", -13, null); }); return child; }
+      child.pid = 42;
+      files.set("/proc", { kind: "dir", uid: 0, mode: 0o555 }); files.set("/proc/42", { kind: "dir", uid: 0, mode: 0o555 });
+      files.set("/proc/42/status", { kind: "file", uid: 0, mode: 0o444, data: `Uid:\t${options.uid}\t${options.uid}\t${options.uid}\t${options.uid}\nGid:\t${options.gid}\t${options.gid}\t${options.gid}\t${options.gid}\nCapEff:\t0000000000000000\nNoNewPrivs:\t1\n` });
+      process.nextTick(() => { child.emit("spawn"); setImmediate(() => { child.stdout.end(); child.stderr.end(); child.emit("exit", 0, null); setImmediate(() => child.emit("close", 0, null)); }); });
+      return child;
+    },
+  };
+  return { fs, cp, proc, state, spawned, exit };
+}
+
+async function observeOnModel(program: string, files: Map<string, Entry>, enforced: boolean) {
+  const host = observerHost(files, enforced);
+  const timers: NodeJS.Timeout[] = [];
+  const modules: Record<string, unknown> = { "node:fs": host.fs, "node:child_process": host.cp, "node:crypto": crypto, "node:path": posix };
+  try {
+    runInNewContext(program, { require: (name: string) => modules[name], process: host.proc, Buffer, clearTimeout, setTimeout: (fn: () => void, ms: number) => { const t = setTimeout(fn, ms); t.unref(); timers.push(t); return t; } });
+    host.proc.stdin.emit("data", Buffer.from(JSON.stringify(OBSERVER_REQUEST))); host.proc.stdin.emit("end");
+    const code = await Promise.race([host.exit, new Promise<never>((_, reject) => setTimeout(() => reject(new Error("the observer did not finish")), 2_000).unref())]);
+    const metadata = JSON.parse(files.get(`/.harvey-readiness-${NONCE}/result.json`)?.data ?? "null") as Record<string, unknown>;
+    return { code, metadata, spawned: host.spawned, euid: host.state.euid };
+  } finally { for (const t of timers) clearTimeout(t); }
+}
+
+describe("the mount marker where the host holds container root to ownership (GitLab#3133)", () => {
+  let program: string;
+  beforeAll(async () => { program = await observerProgram(); });
+
+  it("the layout is one container root cannot read without a DAC capability", () => {
+    expect(() => observerHost(disposableRootLayout(NONCE), true).fs.readFileSync(MARKER)).toThrow(expect.objectContaining({ code: "EACCES" }));
+    expect(observerHost(disposableRootLayout(NONCE), false).fs.readFileSync(MARKER)).toBe(NONCE);
+  });
+
+  it.each([true, false])("starts the target as its own user in its own directory (ownership enforced: %s)", async (enforced) => {
+    const files = disposableRootLayout(NONCE);
+    const run = await observeOnModel(program, files, enforced);
+    expect(run.metadata, JSON.stringify(run.metadata)).toMatchObject({ state: "exited", pid: 42, errors: [], exit: { code: 0, signal: null }, close: { code: 0, signal: null }, identity: { uid: TARGET_UID, gid: TARGET_UID, capEff: "0000000000000000", noNewPrivileges: true } });
+    expect(run.spawned).toHaveLength(1);
+    expect(run.spawned[0]).toMatchObject({ childCwd: `${ROOT}/target`, euid: 0, options: { uid: TARGET_UID, gid: TARGET_UID, shell: false, detached: true } });
+    expect(files.has(MARKER)).toBe(false);
+    expect([run.code, run.euid]).toEqual([0, 0]);
+  });
+
+  it.each([
+    { marker: null, enforced: true }, { marker: null, enforced: false },
+    { marker: "fedcba9876543210fedcba9876543210", enforced: true }, { marker: "fedcba9876543210fedcba9876543210", enforced: false },
+  ])("starts nothing when the marker is $marker (ownership enforced: $enforced)", async ({ marker, enforced }) => {
+    const files = disposableRootLayout(marker);
+    const run = await observeOnModel(program, files, enforced);
+    expect(run.metadata, JSON.stringify(run.metadata)).toMatchObject({ state: "containment-unavailable", pid: null, spawnedAt: null, errors: [{ phase: "observer", code: "OBSERVER_PREREQUISITE_FAILED" }] });
+    expect(run.spawned).toEqual([]);
+    expect(files.get(MARKER)?.data).toBe(marker ?? undefined);
+    expect([run.code, run.euid]).toEqual([0, 0]);
+  });
+});
+
 describe("readiness containment prerequisites", () => {
   it("has no native execution fallback when containment is not configured", async () => {
     const p = await fixture("require('node:fs').writeFileSync('executed','bad');");
@@ -139,6 +325,16 @@ describe.skipIf(!config)("physical local PID namespace adapter", () => {
     expect(result, JSON.stringify(result)).toMatchObject({ state: "exited", succeeded: true, exit: { code: 0, signal: null }, close: { code: 0, signal: null }, errors: [], stderr: { head: "LAST-STDERR", complete: true }, containment: { kind: "docker-pid-namespace", namespace: "terminated", targetWork: "begun", metadata: "verified", cleanup: "removed", targetIdentity: { uid: process.getuid!(), gid: process.getgid!(), capEff: "0000000000000000", noNewPrivileges: true } } });
     expect(JSON.parse(result.stdout.head)).toEqual({ cwd: p.request.cwd, env: p.request.env, args: ["space kept", "$(false)"] });
     expect(result.pid).toBeGreaterThan(1);
+  });
+
+  it("starts the target in a disposable root container root may not enter without a DAC capability (GitLab#3133)", async (context) => {
+    const p = await fixture("process.stdout.write(process.cwd());");
+    expect((await stat(p.target.root)).mode & 0o777).toBe(0o700);
+    // colima's virtiofs share of a macOS home directory lets container root in, so there this row is skipped, not passed.
+    if (await containerRootOpens(p.target.root)) context.skip();
+    const result = await p.runner.run(p.request, bounds);
+    expect(result, JSON.stringify(result)).toMatchObject({ state: "exited", succeeded: true, errors: [], containment: { namespace: "terminated", targetWork: "begun", metadata: "verified", cleanup: "removed" } });
+    expect(result.stdout.head).toBe(p.request.cwd);
   });
 
   it("runs a selected npm script with a real zero exit", async () => {
