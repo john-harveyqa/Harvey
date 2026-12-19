@@ -2,11 +2,38 @@
 // supply-chain, leftover-auth, supabase-*). Keeps Finding construction consistent so
 // every module fills the schema's required fields the same way.
 
-import { readFileSync } from "node:fs";
-import { relative } from "node:path";
+import { readFileSync, realpathSync } from "node:fs";
+import { isAbsolute, relative, resolve } from "node:path";
 import { readEntriesSafe, WalkedFolders } from "../fs-walk.js";
 import type { SourceInput } from "../detectors/common.js";
 import type { Finding, PrecisionTier, Severity } from "../findings.js";
+
+/** What a secret finding's location reads, before its line, when its scanner named a file outside every spelling of the audited folder (GitLab#3145). */
+export const WITHHELD_LOCATION = "(location outside the audited folder)";
+
+// GitLab#3145 (173-S1-1): a scanner reports a file under the folder it was handed, spelled however that folder was handed
+// over. Every spelling of the audited folder is computed once from the disk: the scan copy and the audited folder as
+// resolved, as the system names them (real paths) and, when absolute, as typed; longest first, so a folder inside another is
+// stripped as its own. A relative `--dir` is no spelling the scanners see: they are handed absolute paths.
+export function auditedFolderSpellings(dir: string, scanDir: string): string[] {
+  const spellings = new Set<string>();
+  for (const base of [scanDir, dir]) {
+    spellings.add(resolve(base));
+    try { spellings.add(realpathSync(base)); } catch { /* a folder that is gone has no real path to strip */ }
+  }
+  if (isAbsolute(dir)) spellings.add(dir.length > 1 ? dir.replace(/[\\/]+$/, "") : dir);
+  return [...spellings].filter((spelling) => spelling.length > 1).sort((a, b) => b.length - a.length);
+}
+
+// A scanner path under a spelling of the audited folder reads relative to it. One that no spelling explains is never
+// delivered: it would name a folder of the operator's machine, so it reads a fixed label.
+export function auditedFolderPlace(spellings: readonly string[]): (file: string) => string {
+  return (file) => {
+    const root = spellings.find((spelling) => file.startsWith(`${spelling}/`));
+    if (root !== undefined) return file.slice(root.length + 1);
+    return isAbsolute(file) || file === ".." || file.startsWith("../") ? WITHHELD_LOCATION : file;
+  };
+}
 
 // Operator rulings 2026-12-17 (GitLab#3054) and the supervisor's decision after the first review of PR 160: units a step that ran
 // did not cover are proportionate. At or below BOTH bounds the row is a method note and the module stays assessed; above either

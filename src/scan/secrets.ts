@@ -37,7 +37,7 @@ import { lazyFetchRefusal } from "../client-git.js";
 import { isTestSourcePath } from "../detectors/load-sources.js";
 import { readEntriesSafe, statSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
-import { mechanicalFinding } from "./common.js";
+import { auditedFolderPlace, mechanicalFinding } from "./common.js";
 import { gitRepoRootStatus } from "./git-probe.js";
 import { gitRefusalSummary } from "./git-refusal.js";
 import { relativizeScanScope } from "./scan-scope.js";
@@ -1162,7 +1162,7 @@ export function resolveBundleScan(dir: string, explicit?: string): { bundleDir?:
     }
     const refuse = (): { disclosure: Finding } => ({ disclosure: probe.kind === "absent" ? unreadable("the --bundle path you supplied does not exist") : probe.kind === "problem" ? unreadable(`the --bundle path was supplied but ${probe.why}`) : behindLink });
     if (real === undefined) {
-      // The system names nothing: a path that is not there, or one it cannot examine. A by-spelling folder that exists is not that path.
+      // The system names no folder here (the path is missing or unreadable), so a by-spelling folder that exists differs from it.
       if ((realError as NodeJS.ErrnoException)?.code !== "ENOENT") return { disclosure: unreadable(`the --bundle path was supplied but the supplied path cannot be examined (${errorCode(realError)})`) };
       return refuse();
     }
@@ -1308,7 +1308,7 @@ export function scanSecrets(
   sourceDir: string,
   historyDir: string,
   bundleDir?: string,
-  options: { providerVerification?: "live" | "deterministic-candidates"; candidateIdentity?: string; scopeGitRefusal?: string; routeTrees?: RouteTreeFramework; verificationTier?: SecretVerificationTier; bundleLabel?: string } = {},
+  options: { providerVerification?: "live" | "deterministic-candidates"; candidateIdentity?: string; scopeGitRefusal?: string; routeTrees?: RouteTreeFramework; verificationTier?: SecretVerificationTier; bundleLabel?: string; auditedFolders?: readonly string[] } = {},
 ): Finding[] {
   const findings: Finding[] = [];
   const liveProviderVerification = (options.providerVerification ?? "live") === "live";
@@ -1340,10 +1340,11 @@ export function scanSecrets(
 
   // Found-not-tested source hits wait for the source gitleaks pass, which reports a connection-URI line once.
   let untestedSource: TruffleHogResult[] = [];
+  const sourcePlace = options.auditedFolders === undefined ? undefined : auditedFolderPlace(options.auditedFolders);
   if (liveProviderVerification) {
     const fsScan = runTruffleHogPasses(sourceDir, "filesystem", tier);
     if (fsScan.failure) truffleHogFailure = fsScan.failure;
-    findings.push(...parseTruffleHogFindings(fsScan.verified, "source", options.routeTrees));
+    findings.push(...parseTruffleHogFindings(fsScan.verified, "source", options.routeTrees, sourcePlace));
     untestedSource = fsScan.untested;
   }
 
@@ -1374,15 +1375,15 @@ export function scanSecrets(
   const glScan = runGitleaks(sourceDir);
   if (glScan.failure) gitleaksFailure = glScan.failure;
   else {
-    collectSuppressions(glScan.results);
-    findings.push(...parseGitleaksFindings(glScan.results, "source", sourceDir, options.routeTrees, untestedHitLines(untestedSource)));
+    collectSuppressions(glScan.results, sourcePlace);
+    findings.push(...parseGitleaksFindings(glScan.results, "source", sourceDir, options.routeTrees, untestedHitLines(untestedSource), sourcePlace));
   }
-  findings.push(...parseUntestedTruffleHogFindings(holdBackUntested(untestedSource), "source", glScan.failure ? undefined : reportedUriCredentialLines(glScan.results), options.routeTrees));
+  findings.push(...parseUntestedTruffleHogFindings(holdBackUntested(untestedSource, sourcePlace), "source", glScan.failure ? undefined : reportedUriCredentialLines(glScan.results), options.routeTrees, sourcePlace));
 
   if (bundleDir) {
-    // A supplied folder outside the audited tree is named by its label in every finding and suppression row; the failure rows
+    // A supplied folder outside the audited tree is named by its label, and a build inside it by its relative path, in every finding and suppression row; the failure rows
     // below carry exit facts only, never the folder (runGitleaks, classifyTruffleHogRun).
-    const place = options.bundleLabel === undefined ? undefined : suppliedBuildPlace(bundleDir);
+    const place = options.bundleLabel === undefined ? sourcePlace : suppliedBuildPlace(bundleDir);
     let untestedBundle: TruffleHogResult[] = [];
     if (liveProviderVerification && !truffleHogFailure) {
       const bundleTh = runTruffleHogPasses(bundleDir, "filesystem", tier);
