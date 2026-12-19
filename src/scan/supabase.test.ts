@@ -1538,17 +1538,15 @@ describe("the scan's own SQL names nothing through search_path (GitLab #2229)", 
       if (text.includes("harvey-m10-storage-presence")) return [{ schemaPresent: true, bucketsPresent: true }];
       if (text.includes("harvey-m10-storage-shape")) return [{ kind: "r", rules: false, children: false, isPartition: false, plainColumns: 2, expressionIndexes: 0, expressionStatistics: 0, checkConstraints: 0, constraintExclusion: "partition" }];
       if (text.includes("harvey-m10-storage-buckets")) return [{ id: "made-up-bucket", public: false }];
-      // A policy naming one function by oid, so the called-function read (harvey-m10-callees) is sent too.
-      if (text.includes("harvey-m10-policies")) return [{ schema: "public", table: "users", name: "made_up_policy", command: "r", permissive: true, roles: ["anon"], using: "made_up_check()", check: null, functions: ["1"] }];
-      if (text.includes("harvey-m10-callees")) return [{ oid: "1", schema: "public", name: "made_up_check", arguments: "", body: "select true", atomic: false }];
-      // A definer function calling a qualified helper, so the qualified-call read (harvey-m10-qualified-callees) is sent too.
+      if (text.includes("harvey-m10-policies")) return [{ schema: "public", table: "users", name: "made_up_policy", command: "r", permissive: true, roles: ["anon"], using: "made_up_check()", check: null, functions: [["public", "made_up_check"]] }];
+      // A definer function calling a helper, so the read of which names are the database's own functions is sent too.
       if (text.includes("harvey-m10-functions")) return [{ oid: "2", schema: "public", name: "made_up_rpc", arguments: "", definer: true, owner: "made_up_owner", language: "sql", body: "select made_up.helper()", atomic: false, callers: ["anon"], returns: [], dependsOn: [] }];
       return [];
     };
     const unsafe = async (text: string) => { evidence.push(text); return answer(text); };
     const checked = await pii.gatherProtectionEvidence({ begin: async (body) => body({ unsafe }) }, { schemas: ["public"], classified: [{ schema: "public", table: "users", column: "email", category: "PII", infotype: "EMAIL", encrypted: false }] });
     expect(checked.checks.find((c) => c.id === "storage")!.state).toBe("examined");
-    for (const marker of ["harvey-m10-views", "harvey-m10-view-reads", "harvey-m10-functions", "harvey-m10-policies", "harvey-m10-callees", "harvey-m10-qualified-callees", "harvey-m10-storage-shape", "harvey-m10-storage-buckets", "row_security"]) expect(evidence.some((q) => q.includes(marker)), marker).toBe(true);
+    for (const marker of ["harvey-m10-views", "harvey-m10-view-reads", "harvey-m10-functions", "harvey-m10-policies", "harvey-m10-own-function-names", "harvey-m10-storage-shape", "harvey-m10-storage-buckets", "row_security"]) expect(evidence.some((q) => q.includes(marker)), marker).toBe(true);
     const piiClassify = [pii.CONNECT_CHECK_SQL, ...catalog, ...sampled, ...evidence];
 
     expect([...extensions, ...detectDeeper, ...capacity, ...piiClassify].map((q) => ({ q, names: searchPathNames(q) })).filter(({ names }) => names.length > 0)).toEqual([]);

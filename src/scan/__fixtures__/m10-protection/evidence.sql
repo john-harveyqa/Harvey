@@ -1,7 +1,9 @@
 -- GitLab #3099: the M10 protection checks' answer key, applied to a fresh PostgreSQL (PGlite in the pg-controls lane,
 -- src/pii-protection-review-evidence.pg.test.ts; the real server in the opt-in src/pii-protection-review.postgres.test.ts).
 -- Every planted object says what it is: a name starting p_ (or a bucket p-) is a positive the check must flag, n_ (n-) a
--- negative it must clear. No value in it is real. app.patients holds the classified columns (email, ssn).
+-- negative it must clear. No value in it is real. app.patients holds the classified columns (email, ssn). Nothing here calls a
+-- function of the database's own without a caller check of its own: those objects are counted as not fully read, and are
+-- planted one at a time on top of evidence-calls.sql by the test.
 create role anon nologin;
 create role authenticated nologin;
 create schema auth;
@@ -17,7 +19,6 @@ grant select on app.patients to authenticated;
 create table app.widgets (id int primary key, label text);
 alter table app.widgets enable row level security;
 grant select on app.widgets to anon, authenticated;
-create function app.current_tenant() returns uuid language sql stable security definer as $$ select tenant_id from app.patients where owner_id = auth.uid() $$;
 
 -- Views.
 create view app.p_patient_directory as select id, email, ssn from app.patients;
@@ -51,7 +52,6 @@ create function app.n_widget_count() returns bigint language sql stable security
 
 -- Row policies on the classified table.
 create policy n_patients_own on app.patients for select to authenticated using (owner_id = auth.uid());
-create policy n_patients_tenant on app.patients for select to authenticated using (tenant_id = app.current_tenant());
 create policy p_patients_header on app.patients for select to anon using (tenant_id::text = (current_setting('request.headers', true)::json ->> 'x-tenant-id'));
 create policy p_patients_setting on app.patients for update to authenticated using (tenant_id::text = current_setting('app.tenant', true));
 create policy p_patients_role on app.patients for select to authenticated using (auth.role() = 'authenticated');
@@ -132,8 +132,6 @@ begin
 end $$;
 create function app.n_dump_app_metadata() returns setof app.patients language sql stable security definer as $$ select * from app.patients where tenant_id = ((auth.jwt() -> 'app_metadata') ->> 'tenant_id')::uuid $$;
 create function app.n_dump_member() returns setof app.patients language sql stable security definer as $$ select * from app.patients where auth.uid() in (select user_id from app.team_user) $$;
-create function app.n_is_owner(p_owner uuid, p_user uuid) returns boolean language sql stable as $$ select p_owner = p_user $$;
-create function app.n_dump_via_helper() returns setof app.patients language sql stable security definer as $$ select * from app.patients where app.n_is_owner(owner_id, auth.uid()) $$;
 create function app.n_guarded_read(p_owner uuid) returns setof app.patients language plpgsql stable security definer as $$
 begin
   if p_owner <> auth.uid() then raise exception 'not yours'; end if;
@@ -156,30 +154,3 @@ create policy n_patients_select_uid on app.patients for select to authenticated 
 create function app.n_dump_lower_email() returns setof app.patients language sql stable security definer as $$ select * from app.patients where lower(email) = lower(auth.jwt() ->> 'email') $$;
 create policy n_tenant_files on storage.objects for select using (bucket_id = 'n-private' and (storage.foldername(name))[1] = (((select auth.jwt()) -> 'app_metadata') ->> 'tenant_id'));
 
--- PR 164 review round 4 (164-R4-1): a call is judged by the function the catalog records for it, never by another function
--- of the same name. Beside each helper in a schema the run does not audit (private) sits an unrelated same-named function in
--- the audited schema (app): one that reads a request header, one that checks only the role, one that does compare the user.
-create schema private;
-create function private.current_tenant() returns uuid language sql stable security definer as $$ select tenant_id from app.patients where owner_id = auth.uid() $$;
-create function app.current_tenant(p_fallback uuid) returns uuid language sql stable as $$ select coalesce((current_setting('request.headers', true)::json ->> 'x-tenant-id')::uuid, p_fallback) $$;
-create policy n_patients_private_tenant on app.patients for select to authenticated using (tenant_id = private.current_tenant());
--- The same function in USING and WITH CHECK: pg_depend names it twice, and it is still the one function.
-create policy n_patients_tenant_write on app.patients for update to authenticated using (tenant_id = private.current_tenant()) with check (tenant_id = private.current_tenant());
-create function private.default_org() returns uuid language sql immutable as $$ select '00000000-0000-0000-0000-000000000001'::uuid $$;
-create function app.default_org(p_org uuid) returns uuid language sql stable as $$ select case when auth.role() = 'service_role' then p_org end $$;
-create policy n_patients_default_org on app.patients for select to authenticated using (tenant_id = private.default_org());
-create function private.staff() returns boolean language sql stable as $$ select current_user = 'authenticated' $$;
-create function app.staff() returns boolean language sql stable as $$ select exists (select 1 from app.team_user where user_id = auth.uid()) $$;
-create policy p_patients_private_staff on app.patients for select to authenticated using (private.staff());
-create view app.p_view_private_staff as select id, email from app.patients where private.staff();
-grant select on app.p_view_private_staff to anon;
--- Overloads: each call is the one taking its number of arguments.
-create function private.gate() returns boolean language sql stable as $$ select auth.role() = 'authenticated' $$;
-create function private.gate(p_owner uuid) returns boolean language sql stable as $$ select p_owner = auth.uid() $$;
-create policy p_patients_gate_role on app.patients for select to authenticated using (private.gate());
-create policy n_patients_gate_owner on app.patients for select to authenticated using (private.gate(owner_id));
-create function app.who() returns boolean language sql stable as $$ select current_user = 'authenticated' $$;
-create function app.who(p_owner uuid) returns boolean language sql stable as $$ select p_owner = auth.uid() $$;
-create function app.p_dump_who() returns setof app.patients language sql stable security definer as $$ select * from app.patients where app.who() $$;
--- A definer body calling a helper outside the audited schemas by its qualified name: read by that name, so it clears.
-create function app.n_dump_private_tenant() returns setof app.patients language sql stable security definer as $$ select * from app.patients where tenant_id = private.current_tenant() $$;
