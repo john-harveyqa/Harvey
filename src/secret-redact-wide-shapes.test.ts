@@ -19,9 +19,6 @@ import { createBoundedLineRedactor, hideQuotedValues, redactSecrets, redactSecre
 // The egress copy below is main 9f33cc921, which loads here against the base redactor copy: a pair that never existed on main,
 // kept because the GitLab#3039 rows need an egress check from before its GitLab#3029 exemption. The folder is named for the base.
 const MAIN_BLOBS = { "secret-redact.ts": "d0119683d6433c9b33863f3b36c005973432b855", "review-threads-github.ts": "bbdcbede74fec9a6e2e7f2a136db8288b4742309" } as const;
-// The source excerpt is pinned the same way (main 632be6b1e, GitLab #2848): a time reference built from this tree's own
-// source-excerpt.ts would slow with it, so the excerpt is timed against main's bytes.
-const MAIN_EXCERPT_BLOB = "594682bf2164d5656c510c366eccd585285e321a";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIXTURE = join(HERE, "__fixtures__", "secret-redact-main-632be6b1e");
 const gitBlobId = (bytes: Buffer): string => createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
@@ -29,7 +26,6 @@ const gitBlobId = (bytes: Buffer): string => createHash("sha1").update(`blob ${b
 let mainRedact: typeof redactSecrets;
 let mainTail: typeof redactSecretsTail;
 let mainLines: typeof createBoundedLineRedactor;
-let mainExcerpt: typeof redactedLines;
 let mainPost: typeof postFindingsGithub;
 let mainDir: string;
 beforeAll(async () => {
@@ -43,15 +39,6 @@ beforeAll(async () => {
   mainRedact = main.redactSecrets;
   mainTail = main.redactSecretsTail;
   mainLines = main.createBoundedLineRedactor;
-  // Main's source excerpt over main's redactor; its other imports (findings, scan scope) are this tree's.
-  const excerptBytes = readFileSync(join(FIXTURE, "source-excerpt.ts.pinned"));
-  expect(gitBlobId(excerptBytes), "source-excerpt.ts.pinned is not main's source-excerpt.ts byte for byte").toBe(MAIN_EXCERPT_BLOB);
-  const excerpt = excerptBytes.toString("utf8")
-    .replace('from "../secret-redact.js"', `from "${join(mainDir, "secret-redact.ts")}"`)
-    .replace(/from "\.\.\/([^"]+)"/g, (_m, path: string) => `from "${join(HERE, path)}"`)
-    .replace(/from "\.\/([^"]+)"/g, (_m, path: string) => `from "${join(HERE, "scan", path)}"`);
-  writeFileSync(join(mainDir, "source-excerpt.ts"), excerpt);
-  mainExcerpt = ((await import(join(mainDir, "source-excerpt.ts"))) as { redactedLines: typeof redactedLines }).redactedLines;
   mainPost = ((await import(join(mainDir, "review-threads-github.ts"))) as { postFindingsGithub: typeof postFindingsGithub }).postFindingsGithub;
 });
 afterAll(() => {
