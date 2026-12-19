@@ -192,6 +192,16 @@
    "kind": "M1|tax:Compose service image uses a mutable tag",
    "where": "deploy/docker-compose.data.yml:23",
    "reason": "The worker service's image carries the `latest` tag. Low, high tier. The pinned images (postgres:16.4, redis:7.4.1 and the tooling images) are the clean twins. The recorded run predates the file, so the key lists the kind here until the public sample is captured again (GitLab #3033). [MEASURED 2026-12-19: the producer over a source-tier run of this tree reports it at this line.]"
+  },
+  {
+   "kind": "M1|tax:Coverage — Compose construct not evaluated",
+   "where": "repository level (no file)",
+   "reason": "COMPOSE-SCOPE-00: three Compose files share the deploy directory, so values one file overrides in another are judged where each is written. The run writes it as an Info method note, not a defect, at the repository level. The recorded run predates the Compose check, so the key lists it here until the public sample is captured again (GitLab #3033). [MEASURED 2026-12-19: a source-tier run of this tree writes it.]"
+  },
+  {
+   "kind": "M1|tax:Coverage — infrastructure as code checked; live infrastructure not probed",
+   "where": "repository level (no file)",
+   "reason": "INFRA-SCOPE-00: says that Compose files were checked, that other infrastructure code is counted and named as not assessed, and that live infrastructure is not probed. The run writes it as an Info method note, not a defect, at the repository level. The recorded run predates the Compose check, so the key lists it here until the public sample is captured again (GitLab #3033). [MEASURED 2026-12-19: a source-tier run of this tree writes it.]"
   }
  ],
  "notPlanted": [

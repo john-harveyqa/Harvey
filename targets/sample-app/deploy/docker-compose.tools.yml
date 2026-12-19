@@ -1,5 +1,5 @@
-# Operator tooling for a Tideboard host, started next to deploy/docker-compose.yml. Synthetic: nothing here is run by
-# Harvey, which only reads the file.
+# Example operator tooling for a Tideboard host. An example file: Harvey reads it as text and nothing starts it. The
+# tideboard images sit under a reserved registry name (.example) that never resolves.
 services:
   proxy:
     image: traefik:v3.1.6
@@ -21,7 +21,7 @@ services:
       - /sys:/host/sys:ro
 
   profiler:
-    image: tideboard/profiler:2.3.1
+    image: registry.tideboard.example/profiler:2.3.1
     user: "1000:1000"
     privileged: true
     cap_add:

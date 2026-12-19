@@ -1,5 +1,5 @@
-# Data stores and the background worker for a Tideboard host, started next to deploy/docker-compose.yml. Synthetic: every value
-# is a placeholder, and Harvey only reads the file.
+# Example data stores and worker for a Tideboard host. An example file: Harvey reads it as text and nothing starts it. The
+# tideboard image sits under a reserved registry name (.example) that never resolves. Every value is a placeholder.
 services:
   db:
     image: postgres:16.4
@@ -20,7 +20,7 @@ services:
       - "127.0.0.1:6379:6379"
 
   worker:
-    image: tideboard/worker:latest
+    image: registry.tideboard.example/worker:latest
     user: root
     command: node dist/worker.js
     environment:
