@@ -218,15 +218,21 @@ describe("a supplied built-bundle folder outside the audited tree (GitLab#3145)"
       ["inside the tree, supplied", (f) => join(f.repo, "out", BUILD), `out/${BUILD}`],
       ["found by Harvey itself", () => undefined, "dist"],
     ];
-    it.each(spellings.flatMap(([spelling, spell]) => builds.map(([build, bundle, where]) => ({ spelling, spell, build, bundle, where }))))(
-      "--dir $spelling with a build $build: the location is repository-relative or labelled, and no output holds either marker",
-      async ({ spell, bundle, where }) => {
+    // `workingFolder` is the folder the run starts in, for the spellings that name the tree relative to it (GitLab#3152).
+    async function checkSpelling(spell: (tree: string, linkDir: string) => string, bundle: (f: { supplied: string; repo: string }) => string | undefined, where: string, workingFolder?: (tree: string) => string): Promise<void> {
         const bundleMark = marker();
         scanner.secret = ["Zk", "q9Hh7", "Vx2NwLp4", "Rt8Bc"].join("");
         const f = fixture(bundleMark);
         const linkDir = mkdtempSync(join(tmpdir(), "harvey-bundle-path-links-"));
         containers.push(linkDir);
-        const findings = await scan(spell(f.repo, linkDir), bundle(f));
+        const startedIn = process.cwd();
+        let findings: Finding[];
+        try {
+          if (workingFolder) process.chdir(workingFolder(f.repo));
+          findings = await scan(spell(f.repo, linkDir), bundle(f));
+        } finally {
+          process.chdir(startedIn);
+        }
         expect(bundleLocations(findings)).toEqual([`[bundle] ${where}/chunks/db.js:2`, `[bundle] ${where}/chunks/main.js:3`, `[bundle] ${where}/chunks/main.js:5`]);
         // The ordinary source finding keeps its repository-relative location, whatever the spelling.
         expect(findings.filter((row) => row.location.startsWith("[source]") && row.id.startsWith("SEC-GL")).map((row) => row.location)).toEqual(["[source] src/ok.ts:1"]);
@@ -235,7 +241,23 @@ describe("a supplied built-bundle folder outside the audited tree (GitLab#3145)"
           for (const mark of [bundleMark, f.treeMark]) expect(text, `${name} ${mark}`).not.toContain(mark);
           expect(text, name).not.toContain(tmpdir());
         }
-      },
+    }
+
+    it.each(spellings.flatMap(([spelling, spell]) => builds.map(([build, bundle, where]) => ({ spelling, spell, build, bundle, where }))))(
+      "--dir $spelling with a build $build: the location is repository-relative or labelled, and no output holds either marker",
+      ({ spell, bundle, where }) => checkSpelling(spell, bundle, where),
+    );
+
+    // GitLab#3152: the target named from the folder that holds it, as an operator types it.
+    const fromParent: [string, (tree: string) => string][] = [
+      ["./repo", (tree) => `./${basename(tree)}`],
+      ["repo", (tree) => basename(tree)],
+      ["repo/", (tree) => `${basename(tree)}/`],
+      ["./repo/.", (tree) => `./${basename(tree)}/.`],
+    ];
+    it.each(fromParent.flatMap(([spelling, spell]) => builds.map(([build, bundle, where]) => ({ spelling, spell, build, bundle, where }))))(
+      "--dir $spelling, started from the folder that holds the tree, with a build $build: the location is repository-relative or labelled",
+      ({ spell, bundle, where }) => checkSpelling(spell, bundle, where, (tree) => dirname(tree)),
     );
   });
 
