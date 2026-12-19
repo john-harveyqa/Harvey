@@ -6,7 +6,8 @@
 // CLI: `tools/harvey-tsx src/cli/scan.ts --mechanical --dir <path> [--bundle <path>]`
 
 import { createHash } from "node:crypto";
-import { basename, join, sep } from "node:path";
+import { realpathSync } from "node:fs";
+import { basename, isAbsolute, join, resolve, sep } from "node:path";
 import { CONFIG_FILE, SOURCE_FILE } from "../detectors/load-sources.js";
 import type { Finding } from "../findings.js";
 import { statSafe } from "../fs-walk.js";
@@ -121,6 +122,25 @@ export interface MechanicalSourcePopulation {
   falsifier: string;
 }
 
+/** What a secret finding's location reads when its scanner named a file outside every spelling of the audited folder (GitLab#3145). */
+const WITHHELD_LOCATION = "(location outside the audited folder)";
+
+// GitLab#3145 (173-S1-1): a scanner reports a file under the folder it was handed, spelled however that folder was handed
+// over. Every spelling of the audited folder is stripped, each computed once from the disk: the scan copy and the audited
+// folder as resolved, as the system names them (real paths) and, when it is absolute, as typed. Longest first, so a folder
+// inside another is stripped as its own. A relative `--dir` is no spelling the scanners see: they are handed absolute paths.
+function auditedFolderSpellings(dir: string, scanDir: string): string[] {
+  const spellings = new Set<string>();
+  for (const base of [scanDir, dir]) {
+    spellings.add(resolve(base));
+    try { spellings.add(realpathSync(base)); } catch { /* a folder that is gone has no real path to strip */ }
+  }
+  if (isAbsolute(dir)) spellings.add(dir.length > 1 ? dir.replace(/[\\/]+$/, "") : dir);
+  return [...spellings].filter((spelling) => spelling.length > 1).sort((a, b) => b.length - a.length);
+}
+
+const LEFTOVER_ABSOLUTE = /^(?:[\\/]|[A-Za-z]:[\\/]|\.\.(?:[\\/]|$))/;
+
 interface MechanicalScanResult {
   findings: Finding[];
   phases: MechanicalPhaseRecord[];
@@ -132,6 +152,8 @@ interface MechanicalScanResult {
    * the original target afterwards and must leave the same paths out (GitLab #2218).
    */
   unreadablePaths: readonly string[];
+  /** Secret findings whose scanner path fell outside every spelling of the audited folder and so read `(location outside the audited folder)` (GitLab#3145). */
+  withheldLocations: number;
   /** Entries this scan named in M1-ALIAS-00 and files it named in M1-PATH-00, for the free scorecard's per-row notes (GitLab #2254). */
   unassessedAliases: readonly ContextAlias[];
   unadmittedPaths: readonly string[];
@@ -211,16 +233,24 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
     const phases: MechanicalPhaseRecord[] = [];
     const allUnits = context.metrics().filesPresent;
     const sourceUnits = context.sourceFiles.length;
+    const spellings = auditedFolderSpellings(dir, scanDir);
     const stablePaths = (rows: Finding[]): Finding[] => rows.map((row) => Object.fromEntries(
       Object.entries(row).map(([key, value]) => [key, typeof value === "string"
-        ? value.replaceAll(`${scanDir}/`, "").replaceAll(scanDir, "(repo-wide)").replaceAll(`${dir}/`, "").replaceAll(dir, "(repo-wide)")
+        ? spellings.reduce((text, spelling) => text.replaceAll(`${spelling}/`, "").replaceAll(spelling, "(repo-wide)"), value)
         : value]),
     ) as unknown as Finding);
+    // A secret scanner's path that no spelling explains is never delivered: it would name a folder of the operator's machine.
+    const withholdStrayPaths = (rows: Finding[]): Finding[] => rows.map((row) => {
+      const at = /^(\[[^\]]*\] )?([\s\S]*)$/.exec(row.location);
+      if (!at || !LEFTOVER_ABSOLUTE.test(at[2]!)) return row;
+      return { ...row, location: `${at[1] ?? ""}${WITHHELD_LOCATION}`, evidence: `${row.evidence} The scanner reported this file at a path outside the audited folder, so its location is withheld rather than printed.` };
+    });
     const runPhase = async (phase: Parameters<typeof executeMechanicalPhase>[0], inputUnits: number, execute: () => MechanicalPhaseValue | Promise<MechanicalPhaseValue>): Promise<MechanicalPhaseValue> => {
       const phaseCache = phase === "semgrep" && semgrepRegistry ? bindSemgrepRegistryInput(semgrepRegistry, opts.phaseCache) : opts.phaseCache;
       const record = await executeMechanicalPhase(phase, phaseCache, async () => {
         const value = await execute();
-        if (inputUnits > 0) return { ...value, findings: stablePaths(value.findings) };
+        const tidy = (rows: Finding[]): Finding[] => (phase === "secrets-history" ? withholdStrayPaths(stablePaths(rows)) : stablePaths(rows));
+        if (inputUnits > 0) return { ...value, findings: tidy(value.findings) };
         const selected = value.producers?.flatMap((producer) => producer.examinedUnitIdentities) ?? [];
         const unitsExamined = new Set(selected.map(({ kind, identity }) => JSON.stringify([kind, identity]))).size;
         const scope = unitsExamined > 0
@@ -237,7 +267,7 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
                 falsifier: "Admit an applicable target input for this phase and rerun until a producer records actual examined-unit identities.",
               },
             };
-        return { ...value, findings: stablePaths(value.findings), scope };
+        return { ...value, findings: tidy(value.findings), scope };
       }, { inputUnits });
       if (phase === "semgrep" && semgrepRegistry && record.evidence?.semgrepExecution) {
         assertSemgrepRegistryExecution(semgrepRegistry, record.evidence?.semgrepExecution as SemgrepExecutionOutcomeReceipt);
@@ -426,6 +456,7 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
       context: context.metrics(),
       sourcePopulation,
       unreadablePaths: context.unreadablePaths,
+      withheldLocations: normalized.findings.filter((row) => row.location.endsWith(WITHHELD_LOCATION)).length,
       unassessedAliases: context.unassessedAliases,
       unadmittedPaths: context.unadmittedPaths,
       semgrepDiagnostics,
