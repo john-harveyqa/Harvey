@@ -7,7 +7,10 @@ import { assembleEngagementDocument } from "../audit-report.js";
 import { validateFindings, type Finding, type ReportMeta } from "../findings.js";
 import { checkInfrastructureScope } from "./infra-scope.js";
 import { checkComposeFiles, composeFilePaths, COMPOSE_CATEGORY, foldComposeCredentialsIntoSecretFindings, isComposeFileName } from "./compose-config.js";
+import { enrichFindingsCwe } from "../cwe-map.js";
 import { runRegisteredConfigurationDetectors } from "./mechanical-configuration-registry.js";
+import { runRegisteredNormalizationEngines } from "./mechanical-normalization-registry.js";
+import { attachSourceExcerpts } from "./source-excerpt.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
 
 // GitLab #3102: every rule has a row that fires and a row of the safe shape beside it, in the same run, so a rule
@@ -279,5 +282,144 @@ describe("the producer through its live phase registry", () => {
     const without = runRegisteredConfigurationDetectors({ context: context(tree({ "package.json": "{}\n", "app/page.tsx": "export default 1;\n" })) });
     expect(without.records.find((record) => record.detector === "compose-misconfiguration")).toMatchObject({ status: "not-applicable", unitsExamined: 0, findings: 0 });
     expect(without.findings.filter((f) => f.id.startsWith("COMPOSE-") || f.id === "INFRA-SCOPE-00")).toEqual([]);
+  });
+});
+
+// Round 1 of PR 171 (GitLab #3102): the reviews' findings, each with a test that fails with the fix reverted.
+
+/** A letters-only fragment built at run time, so no credential-shaped literal sits in this file. */
+const fragment = (seed: number): string => Array.from({ length: 10 }, (_, i) => String.fromCharCode(97 + ((seed * 7 + i * 11) % 26))).join("");
+
+describe("a credential folded over several lines is withheld from every excerpt (171-S1-1)", () => {
+  const styles: [string, (key: string, parts: string[]) => string][] = [
+    ["single-quoted", (key, [a, b, c]) => `      ${key}: '${a}\n        ${b}\n        ${c}'\n`],
+    ["double-quoted", (key, [a, b, c]) => `      ${key}: "${a}\n        ${b}\n        ${c}"\n`],
+    ["plain multi-line", (key, [a, b, c]) => `      ${key}: ${a}\n        ${b}\n        ${c}\n`],
+    ["literal block |", (key, [a, b, c]) => `      ${key}: |\n        ${a}\n        ${b}\n        ${c}\n`],
+    ["folded block >-", (key, [a, b, c]) => `      ${key}: >-\n        ${a}\n        ${b}\n        ${c}\n`],
+  ];
+
+  it.each(styles.map(([name, write], index) => [name, write, index] as const))("%s: no fragment of the value reaches any delivered finding, excerpt included", (_name, write, index) => {
+    const parts = [fragment(index * 3 + 1), fragment(index * 3 + 2), fragment(index * 3 + 3)];
+    const listParts = [fragment(index * 3 + 40), fragment(index * 3 + 41)];
+    const text = `services:\n  db:\n    image: postgres:16.4\n    user: "999:999"\n    privileged: true\n    environment:\n${write("DB_PASSWORD", parts)}      DB_USER: app\n  api:\n    image: postgres:16.4\n    user: "999:999"\n    privileged: true\n    environment:\n      - "API_PASSWORD=${listParts[0]}\n        ${listParts[1]}"\n      - API_USER=app\n`;
+    const root = tree({ "docker-compose.yml": text });
+    const scan = context(root);
+    // The order of src/scan/mechanical-normalization-registry.ts and src/scan/mechanical.ts: fold, CWE, then the excerpts.
+    const delivered = attachSourceExcerpts(enrichFindingsCwe(foldComposeCredentialsIntoSecretFindings(checkComposeFiles(scan))), (path) => scan.readAdmittedText(path), root);
+    const credentials = delivered.filter((f) => f.id.startsWith("COMPOSE-ENV-CREDENTIAL-"));
+    expect(credentials.map((f) => f.location)).toEqual(index >= 3 ? ["docker-compose.yml:7-10", "docker-compose.yml:17-18"] : ["docker-compose.yml:7-9", "docker-compose.yml:16-17"]);
+    expect(delivered.some((f) => f.sourceSnippet !== undefined)).toBe(true);
+    const all = JSON.stringify(delivered);
+    for (const part of [...parts, ...listParts]) expect(all, part).not.toContain(part);
+  });
+});
+
+describe("expansion through extends is bounded for the whole run (171-S1-2)", () => {
+  it("refuses the 6000 x 6000 file that ran the audit out of memory, names it, and checks nothing in it", () => {
+    const ports = Array.from({ length: 6000 }, (_, i) => `      - "\${P${i}}:5432"`).join("\n");
+    const services = Array.from({ length: 6000 }, (_, i) => `  s${i}:\n    extends: base`).join("\n");
+    const text = `services:\n  base:\n    image: postgres:16.4\n    user: "999:999"\n    ports:\n${ports}\n${services}\n`;
+    expect(text.length).toBeGreaterThan(160_000);
+    const findings = scan({ "docker-compose.yml": text, "ok/compose.yaml": services_ok() });
+    const row = findings.find((f) => f.id === "COMPOSE-PARSE-00")!;
+    expect(row).toMatchObject({ coverageClass: "core-not-run" });
+    expect(row.evidence).toContain("docker-compose.yml (refused: its services expand (through `extends`) past 200000 values this run checks)");
+    expect(findings.filter((f) => f.location.startsWith("docker-compose.yml"))).toEqual([]);
+    // The other file of the run is still checked, and the undecided values it counts are kept as five places and a count.
+    expect(findings.some((f) => f.id.startsWith("COMPOSE-PRIVILEGED-") && f.location.startsWith("ok/compose.yaml"))).toBe(true);
+    expect(findings.find((f) => f.id === "COMPOSE-SCOPE-00")!.evidence).toMatch(/7 deciding values written with a variable that has no default[^;]*, and 2 more\)/);
+  });
+  function services_ok(): string {
+    return `services:\n  web:\n${SAFE}    privileged: true\n    ports:\n${Array.from({ length: 7 }, (_, i) => `      - "\${H${i}}:5432:5432"`).join("\n")}\n`;
+  }
+});
+
+describe("short-syntax ports and volumes are read the way Compose reads them (171-R1-2)", () => {
+  const entries = (ports: string[]): Finding[] => scan({ "compose.yaml": services(ports.map((port, i) => `  s${i}:\n${SAFE}    ports:\n      - ${port}\n`).join("")) });
+  it.each([
+    ['"127.0.0.1:${PG_PORT:-5432}:5432"', "clean", ""],
+    ['"${BIND_IP:-127.0.0.1}:5432:5432"', "clean", "default"],
+    ['"${BIND_IP}:5432:5432"', "clean", "undecided"],
+    ['"::1:5432:5432"', "clean", ""],
+    ['"[::1]:5432:5432"', "clean", ""],
+    ['"127.0.0.2:5432:5432"', "clean", ""],
+    ['"${BIND_IP:-0.0.0.0}:5432:5432"', "flagged", "default"],
+    ['"5430-5435:5430-5435"', "flagged", ""],
+    ['"6379:6379/udp"', "flagged", ""],
+    ['"0.0.0.0:${PG_PORT:-15432}:5432"', "flagged", ""],
+    ['"${PG_PORT:-5432}:${PG_TARGET}"', "clean", "undecided"],
+  ])("%s is %s", (port, expected, note) => {
+    const findings = entries([port]);
+    expect(findings.some((f) => f.id.startsWith("COMPOSE-DATA-PORT-"))).toBe(expected === "flagged");
+    const scope = findings.find((f) => f.id === "COMPOSE-SCOPE-00")?.evidence ?? "";
+    expect(scope.includes("judged by the default")).toBe(note === "default");
+    expect(scope.includes("no default")).toBe(note === "undecided");
+  });
+
+  it("reads the long syntax's host_ip, a variable default in it, and a loopback address as not every interface", () => {
+    const findings = scan({ "compose.yaml": services(`  a:\n${SAFE}    ports:\n      - target: 5432\n        host_ip: 127.0.0.1\n  b:\n${SAFE}    ports:\n      - target: 6379\n        host_ip: "\${BIND:-0.0.0.0}"\n  c:\n${SAFE}    ports:\n      - target: 3306\n        host_ip: "::"\n`) });
+    expect(findings.filter((f) => f.id.startsWith("COMPOSE-DATA-PORT-")).map((f) => f.title)).toEqual([
+      "Compose service publishes Redis (6379) on all interfaces (compose.yaml:12)",
+      "Compose service publishes MySQL/MariaDB (3306) on all interfaces (compose.yaml:18)",
+    ]);
+  });
+
+  it.each([
+    ['"/etc/nginx:/etc/nginx:${MOUNT_MODE:-ro}"', "Medium", "default"],
+    ['"/etc/nginx:/etc/nginx:${MOUNT_MODE}"', "none", "undecided"],
+    ['"${CONF_DIR:-/etc}:/conf"', "High", "default"],
+    ['"${CONF_DIR}:/conf"', "none", "undecided"],
+    ['"/etc:/host/etc:ro,z"', "Medium", ""],
+    ['"./etc:/conf"', "none", ""],
+  ])("volume %s reads as %s", (volume, severity, note) => {
+    const findings = scan({ "compose.yaml": services(`  a:\n${SAFE}    volumes:\n      - ${volume}\n`) });
+    expect(findings.filter((f) => f.id.startsWith("COMPOSE-HOST-PATH-")).map((f) => f.severity)).toEqual(severity === "none" ? [] : [severity]);
+    const scope = findings.find((f) => f.id === "COMPOSE-SCOPE-00")?.evidence ?? "";
+    expect(scope.includes("judged by the default")).toBe(note === "default");
+    expect(scope.includes("no default")).toBe(note === "undecided");
+  });
+});
+
+describe("a password-named switch is not an inline credential (171-R1-3)", () => {
+  it("reports the real credential and counts the switches as not judged", () => {
+    const findings = scan({ "compose.yaml": services(`  db:\n${SAFE}    environment:\n      MYSQL_ALLOW_EMPTY_PASSWORD: "yes"\n      MYSQL_RANDOM_ROOT_PASSWORD: "1"\n      MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: "true"\n      ALLOW_EMPTY_PASSWORD: "yes"\n      DB_PASSWORD: "on"\n      MYSQL_PASSWORD: example-only\n`) });
+    expect(findings.filter((f) => f.id.startsWith("COMPOSE-ENV-CREDENTIAL-")).map((f) => f.location)).toEqual(["compose.yaml:11"]);
+    expect(findings.find((f) => f.id === "COMPOSE-SCOPE-00")!.evidence).toContain("5 password-named switches");
+  });
+});
+
+describe("the fold drops a Compose credential only where it matches one secret finding (171-R1-4)", () => {
+  const compose = (id: string, location: string): Finding => ({ id, title: "t", severity: "Medium", confidence: "Review", category: COMPOSE_CATEGORY, taxonomy: "Compose service sets a credential inline in environment", location, status: "Open", evidence: "", impact: "", fix: "", value: 3, ease: 4, safety: 4 });
+  const secret = (id: string, location: string): Finding => ({ id, title: "Committed credential", severity: "Critical", confidence: "Confirmed", category: "Secret exposure", taxonomy: "Committed credential", location, status: "Open", evidence: "", impact: "", fix: "", value: 5, ease: 3, safety: 4 });
+
+  it("delivers both Compose rows when two credentials share a line the secret scan reported once, in either order", () => {
+    const input = [compose("COMPOSE-ENV-CREDENTIAL-AAAAAAAA", "compose.yaml:6"), compose("COMPOSE-ENV-CREDENTIAL-BBBBBBBB", "compose.yaml:6"), secret("SEC-GL-source-1", "[source] compose.yaml:6")];
+    for (const order of [input, [...input].reverse()]) {
+      const out = foldComposeCredentialsIntoSecretFindings(order);
+      expect(out.map((f) => f.id).sort()).toEqual(["COMPOSE-ENV-CREDENTIAL-AAAAAAAA", "COMPOSE-ENV-CREDENTIAL-BBBBBBBB", "SEC-GL-source-1"]);
+      expect(out.find((f) => f.id === "SEC-GL-source-1")!.absorbed).toBeUndefined();
+    }
+  });
+
+  it("folds a multi-line Compose row into the secret row that reports one of its lines", () => {
+    const out = foldComposeCredentialsIntoSecretFindings([compose("COMPOSE-ENV-CREDENTIAL-AAAAAAAA", "compose.yaml:7-9"), secret("SEC-GL-source-1", "[source] compose.yaml:8")]);
+    expect(out.map((f) => [f.id, f.absorbed?.length])).toEqual([["SEC-GL-source-1", 1]]);
+  });
+
+  it("is applied by the normalization registry, so a discarded result fails here", () => {
+    const { findings } = runRegisteredNormalizationEngines({ findings: [secret("SEC-GL-source-1", "[source] compose.yaml:6"), compose("COMPOSE-ENV-CREDENTIAL-AAAAAAAA", "compose.yaml:6")], readLockfile: () => undefined, sources: [], directDeps: new Set() });
+    expect(findings.map((f) => f.id)).toEqual(["SEC-GL-source-1"]);
+    expect(findings[0]!.absorbed).toEqual([expect.objectContaining({ disposition: "deduped", by: "compose-misconfiguration (src/scan/compose-config.ts)" })]);
+  });
+});
+
+describe("a top-level services key written as an alias is read, not skipped (security note, round 1)", () => {
+  it.each([
+    ["an aliased key", "x-name: &svc services\n*svc :\n  web:\n    image: postgres:16.4\n    user: \"999:999\"\n    privileged: true\n"],
+    ["an aliased value", "x-all: &all\n  web:\n    image: postgres:16.4\n    user: \"999:999\"\n    privileged: true\nservices: *all\n"],
+  ])("%s", (_name, text) => {
+    const findings = scan({ "compose.yaml": text });
+    expect(findings.filter((f) => f.id.startsWith("COMPOSE-PRIVILEGED-")).length).toBe(1);
   });
 });

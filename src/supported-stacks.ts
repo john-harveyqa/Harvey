@@ -299,7 +299,7 @@ export const SUPPORTED_STACKS: { readonly version: 1; readonly categories: reado
         "Harvey checks the Docker Compose files in the repository for container misconfiguration. Other infrastructure code it finds, counts and names as not assessed, so its absence from the findings never reads as a clean result. Live infrastructure is not probed.",
       items: [
         { keys: ["Container image (Dockerfile)"], name: "Dockerfiles", status: "named-not-assessed", note: "Files are counted; their contents are not analysed." },
-        { keys: ["Container orchestration (Compose)"], name: "Docker Compose files", status: "full", note: "Checked for privileged containers, added capabilities, host namespaces, the engine socket and host mounts, exposed database ports, root users, inline credentials and unpinned images." },
+        { keys: ["Container orchestration (Compose)"], name: "Docker Compose files", status: "full", note: "Checked for privileged containers, added capabilities, disabled confinement, host namespaces, the engine socket and host mounts, exposed database ports, root users, inline credentials and unpinned images." },
         { keys: ["Terraform / OpenTofu"], name: "Terraform and OpenTofu", status: "named-not-assessed", note: "Files are counted; their contents are not analysed." },
         {
           keys: ["Kubernetes manifest", "Kubernetes (Helm chart)"],
