@@ -11,10 +11,11 @@ import { basename, dirname, join, relative } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Finding } from "../findings.js";
 import { toSarif } from "../sarif.js";
+import { AUDITED_FOLDER_REFUSAL } from "./common.js";
 
 // The folder every fake scanner treats as the bundle: any operand whose last segment is this name.
 const BUILD = "build-out";
-const scanner = vi.hoisted(() => ({ gitleaksFails: false, trufflehogOutput: undefined as string | undefined, secret: "", strayFile: undefined as string | undefined }));
+const scanner = vi.hoisted(() => ({ gitleaksFails: false, trufflehogOutput: undefined as string | undefined, secret: "", strayFile: undefined as string | undefined, rule: "generic-api-key", sourceExtra: [] as string[], bundleExtra: [] as string[] }));
 
 const bundleOperand = (args: string[]): string | undefined => {
   const operand = args.at(-1);
@@ -34,11 +35,13 @@ vi.mock("node:child_process", async (importOriginal) => {
         throw Object.assign(new Error(`Command failed: gitleaks detect --no-git -s ${dir} --report-path /scratch/report.json`), { status: 2 });
       }
       const sourceHits = [
-        { RuleID: "generic-api-key", Description: "Generic API Key", File: join(dir, "src", "ok.ts"), StartLine: 1, EndLine: 1, Match: `apiKey = "${scanner.secret}"`, Secret: scanner.secret },
+        { RuleID: scanner.rule, Description: "Generic API Key", File: join(dir, "src", "ok.ts"), StartLine: 1, EndLine: 1, Match: `apiKey = "${scanner.secret}"`, Secret: scanner.secret },
+        ...scanner.sourceExtra.map((file) => ({ RuleID: scanner.rule, Description: "Generic API Key", File: join(dir, file), StartLine: 7, EndLine: 7, Match: `apiKey = "${scanner.secret}"`, Secret: scanner.secret })),
         ...(scanner.strayFile ? [{ RuleID: "generic-api-key", Description: "Generic API Key", File: scanner.strayFile, StartLine: 2, EndLine: 2, Match: `apiKey = "${scanner.secret}"`, Secret: scanner.secret }] : []),
       ];
       const hits = !isBundle ? sourceHits : [
-        { RuleID: "generic-api-key", Description: "Generic API Key", File: join(dir, "chunks", "main.js"), StartLine: 5, EndLine: 5, Match: `apiKey = "${scanner.secret}"`, Secret: scanner.secret },
+        { RuleID: scanner.rule, Description: "Generic API Key", File: join(dir, "chunks", "main.js"), StartLine: 5, EndLine: 5, Match: `apiKey = "${scanner.secret}"`, Secret: scanner.secret },
+        ...scanner.bundleExtra.map((file) => ({ RuleID: scanner.rule, Description: "Generic API Key", File: join(dir, file), StartLine: 7, EndLine: 7, Match: `apiKey = "${scanner.secret}"`, Secret: scanner.secret })),
         { RuleID: "generic-api-key", Description: "Generic API Key", File: join(dir, "config.template"), StartLine: 1, EndLine: 1, Match: `apiKey = "${scanner.secret}"`, Secret: scanner.secret },
       ];
       writeFileSync(args[args.indexOf("--report-path") + 1]!, JSON.stringify(hits));
@@ -71,6 +74,9 @@ afterEach(() => {
   scanner.gitleaksFails = false;
   scanner.trufflehogOutput = undefined;
   scanner.strayFile = undefined;
+  scanner.rule = "generic-api-key";
+  scanner.sourceExtra = [];
+  scanner.bundleExtra = [];
   vi.mocked(spawnSync).mockClear();
   vi.mocked(execFileSync).mockClear();
   for (const dir of containers.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -331,5 +337,150 @@ describe("a supplied built-bundle folder outside the audited tree (GitLab#3145)"
     expect(result.withheldLocations).toBe(1);
     expect(result.findings.filter((row) => JSON.stringify(row).includes(mark)).map((row) => JSON.stringify(row))).toEqual([]);
     expect(result.findings.filter((row) => row.location === "[source] src/ok.ts:1").length).toBe(1);
+  });
+});
+
+// GitLab#3153: a finding is classified as documentation or example from the path below the build folder (or the repository-relative
+// path of a build inside the tree), never from the folders the operator stored the build or the tree under.
+describe("documentation and example classification ignores the folders above the build and the tree (GitLab#3153)", () => {
+  const credentialRule = "npm-access-token";
+
+  // A tree and a supplied build, both stored below `top/<above>`, each holding a build in the three ways of `fixture`.
+  function storedUnder(above: string): { top: string; repo: string; supplied: string } {
+    const top = mkdtempSync(join(tmpdir(), "harvey-stored-"));
+    containers.push(top);
+    const repo = join(top, above, "repo");
+    const supplied = join(top, above, BUILD);
+    for (const [path, text] of [["package.json", JSON.stringify({ name: "x", version: "1.0.0" })], ["src/ok.ts", "export const ok = 1;\n"]] as const) {
+      mkdirSync(dirname(join(repo, path)), { recursive: true });
+      writeFileSync(join(repo, path), text);
+    }
+    for (const folder of [supplied, join(repo, "out", BUILD), join(repo, "dist"), join(repo, "docs", BUILD)]) {
+      for (const path of ["chunks/main.js", "chunks/db.js", "config.template"]) {
+        mkdirSync(dirname(join(folder, path)), { recursive: true });
+        writeFileSync(join(folder, path), "x\n");
+      }
+    }
+    return { top, repo, supplied };
+  }
+  const severities = (findings: Finding[]): Record<string, string> => Object.fromEntries(
+    findings.filter((f) => (f.location.startsWith("[bundle]") || f.location.startsWith("[source]")) && (f.id.startsWith("SEC-GL-") || f.id.startsWith("SEC-TH-UNTESTED")) && f.id !== "SEC-GL-ALLOW-00")
+      .map((f) => [f.location, f.severity]),
+  );
+  const arm = (): void => {
+    scanner.secret = ["Zk", "q9Hh7", "Vx2NwLp4", "Rt8Bc"].join("");
+    scanner.rule = credentialRule;
+  };
+
+  it("grades the same credential alike for a build stored under `examples`, under `docs` and under a plain folder", async () => {
+    arm();
+    const seen: Record<string, Record<string, string>> = {};
+    for (const above of ["examples", "docs", "plain"]) {
+      const { repo, supplied } = storedUnder(above);
+      seen[above] = severities(await scan(repo, supplied));
+    }
+    expect(seen.plain).toEqual({
+      "[source] src/ok.ts:1": "Critical",
+      "[bundle] (supplied build)/chunks/main.js:5": "Critical",
+      "[bundle] (supplied build)/chunks/db.js:2": "High",
+    });
+    expect(seen.examples).toEqual(seen.plain);
+    expect(seen.docs).toEqual(seen.plain);
+  });
+
+  it("grades a tree stored under `docs` alike for the found build, the supplied build inside it and the source", async () => {
+    arm();
+    for (const above of ["docs", "examples", "plain"]) {
+      const { repo } = storedUnder(above);
+      expect(severities(await scan(repo)), above).toEqual({
+        "[source] src/ok.ts:1": "Critical",
+        "[bundle] dist/chunks/main.js:5": "Critical",
+        "[bundle] dist/chunks/db.js:2": "High",
+      });
+      expect(severities(await scan(repo, join(repo, "out", BUILD))), above).toEqual({
+        "[source] src/ok.ts:1": "Critical",
+        [`[bundle] out/${BUILD}/chunks/main.js:5`]: "Critical",
+        [`[bundle] out/${BUILD}/chunks/db.js:2`]: "High",
+      });
+    }
+  });
+
+  it("grades the source pass alike when the scratch folder the copy is made in sits under `examples`", async () => {
+    arm();
+    const { top, repo } = storedUnder("plain");
+    const scratch = join(top, "examples", "tmp");
+    mkdirSync(scratch, { recursive: true });
+    const before = process.env.TMPDIR;
+    process.env.TMPDIR = scratch;
+    try {
+      expect(severities(await scan(repo))["[source] src/ok.ts:1"]).toBe("Critical");
+    } finally {
+      if (before === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = before;
+    }
+  });
+
+  it("keeps the documentation demotion for a file under docs/ inside the build, inside the tree, and for a build inside the tree's docs folder", async () => {
+    arm();
+    scanner.bundleExtra = ["docs/guide.js"];
+    scanner.sourceExtra = ["docs/guide.js"];
+    const { repo, supplied } = storedUnder("plain");
+    const outside = await scan(repo, supplied);
+    expect(severities(outside)).toMatchObject({
+      "[bundle] (supplied build)/docs/guide.js:7": "Low",
+      "[bundle] (supplied build)/chunks/main.js:5": "Critical",
+      "[source] docs/guide.js:7": "Low",
+      "[source] src/ok.ts:1": "Critical",
+    });
+    expect(outside.find((f) => f.location === "[bundle] (supplied build)/docs/guide.js:7")?.taxonomy).toContain("docs/example context");
+    // A build whose own repository-relative path runs through docs/ is documentation content of the tree, as it was.
+    scanner.bundleExtra = [];
+    expect(severities(await scan(repo, join(repo, "docs", BUILD)))).toMatchObject({ [`[bundle] docs/${BUILD}/chunks/main.js:5`]: "Low" });
+  });
+});
+
+// GitLab#3163: the audited folder is read by the system's reading and by its spelling, and both must name one folder.
+describe("a --dir spelled with a parent step after a link (GitLab#3163)", () => {
+  // top/repo/sub holds the target's own files; top/link leads to it; top/dist is a decoy build that only the text `link/..` names.
+  function decoyed(): { top: string; repo: string; link: string } {
+    const top = mkdtempSync(join(tmpdir(), "harvey-decoy-"));
+    containers.push(top);
+    const repo = join(top, "repo");
+    for (const [path, text] of [["package.json", JSON.stringify({ name: "x", version: "1.0.0" })], ["src/ok.ts", "export const ok = 1;\n"], ["sub/.keep", "\n"], ["dist/chunks/main.js", "real\n"]] as const) {
+      mkdirSync(dirname(join(repo, path)), { recursive: true });
+      writeFileSync(join(repo, path), text);
+    }
+    mkdirSync(join(top, "dist", "chunks"), { recursive: true });
+    writeFileSync(join(top, "dist", "chunks", "main.js"), "decoy\n");
+    const link = join(top, "link");
+    symlinkSync(join(repo, "sub"), link);
+    return { top, repo, link };
+  }
+  const scannerCalls = (): number => vi.mocked(spawnSync).mock.calls.filter(([bin]) => bin === "trufflehog").length + vi.mocked(execFileSync).mock.calls.filter(([bin]) => bin === "gitleaks").length;
+
+  it.each([
+    ["the link's parent", (link: string) => `${link}/..`],
+    ["the link's parent, with a trailing slash", (link: string) => `${link}/../`],
+    ["the link's parent, reached through a sibling folder of the target", (link: string) => `${link}/../sub/..`],
+  ])("refuses %s, names no path, and scans nothing from the decoy build", async (_label, spell) => {
+    scanner.secret = ["Zk", "q9Hh7", "Vx2NwLp4", "Rt8Bc"].join("");
+    const { link, top } = decoyed();
+    await expect(scan(spell(link))).rejects.toThrow(AUDITED_FOLDER_REFUSAL);
+    expect(AUDITED_FOLDER_REFUSAL).not.toContain(top);
+    expect(scannerCalls()).toBe(0);
+    expect(vi.mocked(spawnSync).mock.calls.concat(vi.mocked(execFileSync).mock.calls as never).flatMap(([, args]) => args as string[]).filter((a) => a.includes(top))).toEqual([]);
+  });
+
+  it("still scans a target reached through a link that has no parent step after it, spelled with or without a trailing slash or dot", async () => {
+    scanner.secret = ["Zk", "q9Hh7", "Vx2NwLp4", "Rt8Bc"].join("");
+    const { top, repo } = decoyed();
+    const targetLink = join(top, "target-link");
+    symlinkSync(repo, targetLink);
+    for (const spelling of [targetLink, `${targetLink}/`, `${targetLink}/.`]) {
+      const findings = await scan(spelling);
+      expect(bundleLocations(findings), spelling).toContain("[bundle] dist/chunks/main.js:5");
+      expect(JSON.stringify(findings), spelling).not.toContain("decoy");
+    }
+    expect(vi.mocked(spawnSync).mock.calls.concat(vi.mocked(execFileSync).mock.calls as never).flatMap(([, args]) => args as string[]).filter((a) => a.startsWith(join(top, "dist")))).toEqual([]);
   });
 });

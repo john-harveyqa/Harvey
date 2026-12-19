@@ -25,6 +25,21 @@ export function auditedFolderSpellings(dir: string, scanDir: string): string[] {
   return [...spellings].filter((spelling) => spelling.length > 1).sort((a, b) => b.length - a.length);
 }
 
+// GitLab#3163: the audited folder is read two ways and both must name one folder. The system's reading is the real path of
+// the string as typed, which follows a link before it applies a `..` after it; the source copy reads the folder that way. The
+// by-spelling reading takes `.` and `..` out as text, which is how the found-build pass derives its candidates. A target
+// reached through a link with no `..` after it is one folder in both readings. When they differ the run is refused, so a
+// folder the operator did not name is never scanned and its files never read as this client's. The text names no path.
+export const AUDITED_FOLDER_REFUSAL = "Refused, nothing was scanned: the folder you named goes through a symbolic link and is then followed by a parent step (..), so the operating system and a reading of the text name two different folders, and it cannot be told which one you meant. Name the folder by its real path, with no parent step after a link, and rerun.";
+
+export function auditedFolderRefusal(dir: string): string | undefined {
+  let system: string;
+  try { system = realpathSync.native(dir); } catch { return undefined; } // a folder that is absent or unreadable is reported by the pass that reads it
+  let spelled: string | undefined;
+  try { spelled = realpathSync.native(resolve(dir)); } catch { /* the folder the text names is absent: it is not the system's */ }
+  return spelled === system ? undefined : AUDITED_FOLDER_REFUSAL;
+}
+
 // A scanner path under a spelling of the audited folder reads relative to it. One that no spelling explains is never
 // delivered: it would name a folder of the operator's machine, so it reads a fixed label.
 export function auditedFolderPlace(spellings: readonly string[]): (file: string) => string {

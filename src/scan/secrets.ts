@@ -391,7 +391,8 @@ export function parseUntestedTruffleHogFindings(results: TruffleHogResult[], sco
     .sort((a, b) => untestedSortKey(a).localeCompare(untestedSortKey(b)))
     .map((r, i) => {
       const file = r.SourceMetadata?.Data?.Filesystem?.file ?? r.SourceMetadata?.Data?.Git?.file;
-      const relPath = file === undefined ? undefined : relativizeScanScope(file);
+      // GitLab#3153: classified by the path as placed (below the audited folder or the build), never by the folders above it.
+      const relPath = file === undefined ? undefined : relativizeScanScope(place(file));
       const docContext = relPath !== undefined && isDocExamplePath(relPath);
       const nonShipping = scope !== "bundle" && relPath !== undefined && !docContext && downgradesAsNonShipping(relPath, false, routeTrees);
       const placeholder = !docContext && !nonShipping && placeholderMarker(undefined, r.Raw) !== undefined;
@@ -764,15 +765,19 @@ export function parseGitleaksFindings(results: GitleaksResult[], scope: string, 
       const high = !unresolvedKeyTemplate && HIGH_PRECISION_GITLEAKS_RULES.has(r.RuleID) && !testIdpPrivateKey && !generatedPrivateKeyFixture;
       // #934: doc/example context only reclassifies a hit that would otherwise be a graded
       // Critical — review-tier matches are already out of the free grade and keep their tier.
-      const docContext = high && isDocExamplePath(r.File);
+      // GitLab#3153: the folder names that decide this are the ones below the audited folder (source) or below the build
+      // (a bundle, as placed): never a folder above either, which is the operator's own choice of where it is stored.
+      const docPath = root !== undefined ? relative(root, r.File) : place(r.File);
+      const docExample = isDocExamplePath(docPath);
+      const docContext = high && docExample;
       // #1715: a built bundle ships by definition, so only the source tree is classified.
       const relPath = root !== undefined ? relative(root, r.File) : relativizeScanScope(r.File);
       // Docs and examples stay under #934 at every tier (its review-tier rows keep their taxonomy).
       const patchApplied = scope !== "bundle" && installTimePatch(relPath);
-      const nonShipping = scope !== "bundle" && !generatedPrivateKeyFixture && !isDocExamplePath(r.File) && downgradesAsNonShipping(relPath, patchApplied, routeTrees);
+      const nonShipping = scope !== "bundle" && !generatedPrivateKeyFixture && !docExample && downgradesAsNonShipping(relPath, patchApplied, routeTrees);
       // GitLab #1871: the folder reads as test or tooling, but the file is served, run by CI, or
       // applied on install, so the row keeps its severity and says why.
-      const keptReason = scope !== "bundle" && !generatedPrivateKeyFixture && !isDocExamplePath(r.File) && !nonShipping ? shippingDespitePath(relPath, patchApplied, routeTrees) : undefined;
+      const keptReason = scope !== "bundle" && !generatedPrivateKeyFixture && !docExample && !nonShipping ? shippingDespitePath(relPath, patchApplied, routeTrees) : undefined;
       // GitLab #1993: a lowered row in a route tree says why the framework evidence did not raise it.
       const frameworkNote = nonShipping ? frameworkNotEstablished(relPath, patchApplied, routeTrees) : undefined;
       const marker = !generatedPrivateKeyFixture && !docContext && !nonShipping ? placeholderMarker(matchedLine(r, lines), r.Secret ?? r.Match) : undefined;

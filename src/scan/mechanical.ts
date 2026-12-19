@@ -11,7 +11,7 @@ import { CONFIG_FILE, SOURCE_FILE } from "../detectors/load-sources.js";
 import type { Finding } from "../findings.js";
 import { statSafe } from "../fs-walk.js";
 import type { SecretVerificationTier } from "./secrets.js";
-import { auditedFolderSpellings, WITHHELD_LOCATION } from "./common.js";
+import { auditedFolderRefusal, auditedFolderSpellings, WITHHELD_LOCATION } from "./common.js";
 import { assertOsvExecution, type OsvAssessment, type OsvExecutionReceipt, type OsvScanResult } from "./dependencies.js";
 import { resolveScanScope } from "./scan-scope.js";
 import type { TenancyOverride } from "./supabase-static.js";
@@ -181,6 +181,8 @@ export function discoverMechanicalCorpusOwnership(
 
 export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Promise<MechanicalScanResult> {
   const { dir, bundleDir, tenancyOverride, handrolledIndicators, skipNetworkChecks, skipBundleScan, advisorySnapshot, advisoryParitySnapshot, secretCandidateIdentity, secretVerificationTier, semgrepRegistry } = opts;
+  const folderRefusal = auditedFolderRefusal(dir);
+  if (folderRefusal !== undefined) throw new Error(folderRefusal);
   if (advisorySnapshot && !skipNetworkChecks) throw new Error("an immutable advisory snapshot requires skipNetworkChecks so live registry fallbacks cannot masquerade as deterministic input");
 
   // Scope the walk to what should actually be scanned (issue #101): git-tracked files only
