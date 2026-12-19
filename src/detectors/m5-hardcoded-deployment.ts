@@ -370,17 +370,38 @@ function languageBreakdown(unread: readonly SourceInput[]): string {
     .join(", ");
 }
 
-// GitLab#3151 (operator ruling 2026-12-19): the check reads JavaScript and TypeScript only, which is a limit of its method.
-// The row says what it read and how many files of other languages it left unread; it does not change M5's status.
-function sourceCoverageFinding(
+/** The counts and names of one method-note row, as plain values: the finding quotes none of the source text. */
+interface M5HardcodedMethodNote {
+  readCount: number;
+  unreadCount: number;
+  breakdown: string;
+  unreadDigest: string;
+  inventoryCount: number;
+  leftOut: string;
+}
+
+function methodNote(
   productSourceInventory: readonly SourceInput[],
   selected: readonly SourceInput[],
   unread: readonly SourceInput[],
-  leftOut: readonly { readonly path: string }[],
-): Finding {
-  const left = leftOut.length === 0
-    ? ""
-    : ` ${leftOut.length} director${leftOut.length === 1 ? "y" : "ies"} wider than the per-directory enumeration bound (${leftOut.map((directory) => encodedTargetPath(directory.path)).sort().join(", ")}) ${leftOut.length === 1 ? "was" : "were"} left out of the copy unread, so these counts leave out every file beneath ${leftOut.length === 1 ? "it" : "them"}.`;
+  leftOutDirectories: readonly { readonly path: string }[],
+): M5HardcodedMethodNote {
+  const count = leftOutDirectories.length;
+  return {
+    readCount: selected.length,
+    unreadCount: unread.length,
+    breakdown: languageBreakdown(unread),
+    unreadDigest: digestObservedPaths(unread.map((file) => file.path)),
+    inventoryCount: productSourceInventory.length,
+    leftOut: count === 0
+      ? ""
+      : ` ${count} director${count === 1 ? "y" : "ies"} wider than the per-directory enumeration bound (${leftOutDirectories.map((directory) => encodedTargetPath(directory.path)).sort().join(", ")}) ${count === 1 ? "was" : "were"} left out of the copy unread, so these counts leave out every file beneath ${count === 1 ? "it" : "them"}.`,
+  };
+}
+
+// GitLab#3151 (operator ruling 2026-12-19): the check reads JavaScript and TypeScript only, which is a limit of its method.
+// The row says what it read and how many files of other languages it left unread; it does not change M5's status.
+function sourceCoverageFinding(note: M5HardcodedMethodNote): Finding {
   return mechanicalFinding({
     id: M5_HARDCODED_SOURCE_COVERAGE_ID,
     coverageClass: "method-limit",
@@ -391,9 +412,9 @@ function sourceCoverageFinding(
     taxonomy: M5_HARDCODED_SOURCE_COVERAGE_TAXONOMY,
     location: "product source inventory",
     evidence: `The hardcoded-deployment check reads JavaScript and TypeScript product source only (files ending .js, .jsx, .ts, .tsx, .mjs, .cjs, .mts or .cts, outside generated, test and non-product folders). `
-      + `It read ${selected.length} such file(s) in this run and did not read the ${unread.length} product source file(s) of other languages (${languageBreakdown(unread)}).${left} `
-      + `Path-set digest of the files not read: ${digestObservedPaths(unread.map((file) => file.path))}. `
-      + `Provenance: product-source inventory from src/detectors/load-sources.ts#loadSourceInventory (${productSourceInventory.length} path(s)); selector src/detectors/m5-hardcoded-deployment.ts#isM5HardcodedDeploymentSource. `
+      + `It read ${note.readCount} such file(s) in this run and did not read the ${note.unreadCount} product source file(s) of other languages (${note.breakdown}).${note.leftOut} `
+      + `Path-set digest of the files not read: ${note.unreadDigest}. `
+      + `Provenance: product-source inventory from src/detectors/load-sources.ts#loadSourceInventory (${note.inventoryCount} path(s)); selector src/detectors/m5-hardcoded-deployment.ts#isM5HardcodedDeploymentSource. `
       + "Falsifier: the row's counts change when the check reads another language or the product source holds no file of another language.",
     impact: "The check says nothing about hardcoded deployment URLs or provider identifiers written in the files it did not read, so the absence of such findings there is not a clean result. This is a limit of the method and does not change the status of M5.",
     fix: "Review deployment URLs and provider identifiers by hand in the files of other languages; the row's counts change once the check reads their language.",
@@ -460,7 +481,7 @@ export function detectM5HardcodedDeploymentFindings(
   const selected = files.filter(isM5HardcodedDeploymentSource);
   const unread = options.productSourceInventory ? unreadOtherLanguageSources(options.productSourceInventory) : [];
   const findings: Finding[] = options.productSourceInventory && unread.length > 0
-    ? [sourceCoverageFinding(options.productSourceInventory, selected, unread, options.leftOutDirectories ?? [])]
+    ? [sourceCoverageFinding(methodNote(options.productSourceInventory, selected, unread, options.leftOutDirectories ?? []))]
     : [];
   for (const file of selected) {
     const sf = parse(file.path, file.text);
