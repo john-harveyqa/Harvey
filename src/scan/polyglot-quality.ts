@@ -59,8 +59,8 @@ function supportedLanguages(module: SourcePopulationModule): ReadonlySet<SourceL
 /**
  * The receipt of a population counted from a scratch copy that left `leftOut` directories out unread (GitLab #1440,
  * 39-R1-1), so no row may read as complete: an `examined` row becomes `partial`, and every row's reason names them.
- * Kept apart from sourcePopulationReceipt so the disclosure findings built from that receipt never carry these paths;
- * the directories reach the client through the caller's own wide-directory row.
+ * Kept apart from sourcePopulationReceipt so a caller that has no left-out directories builds the same receipt; the
+ * caller's own wide-directory row names them too, and detect-static passes them to the M5 source-coverage rows (GitLab#3135).
  */
 export function withLeftOutDirectories(receipt: SourcePopulationReceipt, leftOut: readonly { readonly path: string }[]): SourcePopulationReceipt {
   if (leftOut.length === 0) return receipt;
@@ -102,7 +102,7 @@ function boundedReason(language: SourceLanguage, count: number, leftOut: number)
   const set = M5_BOUNDED_RULE_SETS[language]!;
   const examined = leftOut === 0
     ? `All ${count} ${language} file(s) were examined by a bounded high-signal rule set; this is not full semantic coverage.`
-    : `${count} ${language} file(s) were examined by a bounded high-signal rule set; this is not full semantic coverage, and ${leftOut} director${leftOut === 1 ? "y" : "ies"} left out of the copy unread (named below) ${leftOut === 1 ? "holds" : "hold"} further ${language} files that were not examined.`;
+    : `${count} ${language} file(s) were examined by a bounded high-signal rule set; this is not full semantic coverage. Any ${language} files beneath the directories left out of the copy were not examined.`;
   return `${examined} That rule set covers ${set.covers}. Beyond it, M5 opens ${language} files only for the unused-CSS check's class-name lookups, which report nothing about their code; ${set.leaves} are not read in them.`;
 }
 
