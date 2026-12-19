@@ -2,7 +2,7 @@
 // regular expression that the search counter of src/secret-redact-wide-shapes.test.ts does not follow step by step. One list
 // for the counter rows there, the counted-work rows of src/secret-redact-work-growth.test.ts and the CPU-time ceilings of
 // src/secret-redact-cpu-ceiling.test.ts, so a shape added to one is held by all three.
-export const fillTo = (unit: string, n: number): string => unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
+const fillTo = (unit: string, n: number): string => unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
 
 export const GROWTH_SHAPES: [string, (n: number) => string][] = [
   ["a login call and a backslash run", (n) => "login(a, " + "\\".repeat(n)],
