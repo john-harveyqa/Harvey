@@ -631,8 +631,11 @@ function filesystemPathsIn(read: string, neutralRoot: string): string[] {
  * the disposable root and each toolchain search-path entry. In a capture that records the root, each such value is the root or lies under it.
  */
 const SEALED_PATH_FIELDS: ReadonlySet<string> = new Set(["sourceRoot", "actualCwd", "root", "searchPath"]);
-/** The fields of the sealed blocks that hold a JSON pointer into a manifest (`/scripts/build`) and not a path. */
-const SEALED_POINTER_FIELDS: ReadonlySet<string> = new Set(["pointer"]);
+/**
+ * Where the sealed blocks hold a JSON pointer into a manifest (`/scripts/build`) and not a path: a provenance row's, a command source's and a lifecycle
+ * script's `pointer`, at those positions of the block's own schema (or of its artifacts' JSON, which is the same schema) and nowhere else (168-S3-1).
+ */
+const SEALED_POINTER_AT = /(?:\.provenance\[\d+\]|\.command\.source|\.lifecycle\[\d+\])\.pointer$/;
 /** Where a string sits in a sealed block, in the capture or in the document generated from it. */
 const SEALED_AT = /^(?:capture|sample\.findings)\.(?:readiness|builtBundle)(?:[.[]|$)/;
 /** The field a string was read from (`…stages[2].toolchain.searchPath[0]` is `searchPath`). */
@@ -670,6 +673,10 @@ const READINESS_IDENTIFIER = /^(?:receipt:)?(?:stage:)?workspace:(.+?)(?::[a-z]+
  */
 function sealedRefusal(text: string, at: string, rules: PathRules): PathRefusal | undefined {
   const root = rules.neutralRoot!;
+  const tokensOutside = (relativeAllowed: boolean) => decodedSlashes(withoutPublic(text, rules)).split(/[\s"'`,;()<>{}|[\]]+/).some((token) => tokenOutsideRoot(token, root, relativeAllowed));
+  // Stage output is decided by where the string sits in the block, before anything in it is parsed (168-S3-1): it is never read as JSON, so a key
+  // inside it is no field of the block, and every token in it, however nested, is held to the stage-output rule.
+  if (SEALED_OUTPUT_AT.test(at)) return tokensOutside(false) ? "output" : undefined;
   if (/^\s*[{[]/.test(text)) {
     let parsed: unknown;
     try { parsed = JSON.parse(text); } catch { parsed = undefined; }
@@ -681,15 +688,12 @@ function sealedRefusal(text: string, at: string, rules: PathRules): PathRefusal 
       return undefined;
     }
   }
-  const field = fieldOf(at);
-  if (SEALED_POINTER_FIELDS.has(field)) return undefined;
-  if (SEALED_PATH_FIELDS.has(field)) {
+  if (SEALED_POINTER_AT.test(at)) return undefined;
+  if (SEALED_PATH_FIELDS.has(fieldOf(at))) {
     const read = forwardSlashes(withoutPublic(text, rules));
     return read === root.slice(0, -1) || (read.startsWith(root) && underNeutralRoot(read.slice(root.length - 1))) ? undefined : "path";
   }
-  const output = SEALED_OUTPUT_AT.test(at);
-  const outside = decodedSlashes(withoutPublic(text, rules)).split(/[\s"'`,;()<>{}|[\]]+/).some((token) => tokenOutsideRoot(token, root, !output));
-  return outside ? (output ? "output" : "path") : undefined;
+  return tokensOutside(true) ? "path" : undefined;
 }
 
 /**

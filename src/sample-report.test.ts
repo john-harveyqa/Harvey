@@ -1676,9 +1676,9 @@ describe("the sample states what the run measured for mutation, readiness, built
   /**
    * A sealed readiness block of a run under the root, built here by Harvey's own producers and sealed by them (GitLab#3118 round 2, item 3): the sample
    * app's plan, a source sentinel and every identifier synthetic (zeroed digests, a fixed date, an image, container and lease of repeated digits), and
-   * an install stage that ran and wrote `stdout`. No value of a real run is in it.
+   * an install stage that ran and wrote `stdout` and `stderr`. No value of a real run is in it.
    */
-  const sealedUnderRoot = (stdout = ""): Record<string, unknown> => {
+  const sealedUnderRoot = (stdout = "", stderr = ""): Record<string, unknown> => {
     const at = "2000-01-01T00:00:00.000Z";
     const stream = (text: string) => ({ bytes: Buffer.byteLength(text), sha256: sha256(text), head: text, tail: "", headBytes: Buffer.byteLength(text), tailBytes: 0, omittedBytes: 0, truncated: false, redactionTruncated: false, complete: true });
     const plan = discoverReadinessPlan(fileURLToPath(new URL("targets/sample-app", ROOT)));
@@ -1700,7 +1700,7 @@ describe("the sample states what the run measured for mutation, readiness, built
     };
     const process = { state: "exited", succeeded: true, pid: 2, queuedAt: at, startedAt: at, spawnedAt: at, firstByteAt: at, endedAt: at, queueDurationMs: 0, durationMs: 0, fromFirstByteMs: 0,
       exit: { at, code: 0, signal: null }, close: { at, code: 0, signal: null }, errors: [], termination: { reason: null, attempts: [], tree: "absent", stdioForcedClosed: false },
-      stdout: stream(stdout), stderr: stream(""), containment } as unknown as Parameters<typeof createReadinessProcessReceipt>[2];
+      stdout: stream(stdout), stderr: stream(stderr), containment } as unknown as Parameters<typeof createReadinessProcessReceipt>[2];
     const limits = { timeoutMs: 1000, killGraceMs: 100, closeGraceMs: 100, headBytes: 4096, tailBytes: 4096 };
     const receipts = plan.stages.map((stage) => stage.id === install.id ? createReadinessProcessReceipt(evidence, admitted, process, limits)
       : createReadinessNotAssessedReceipt(evidence, stage.id, { reasonCode: "synthetic-not-run", reason: "Not run in this synthetic block.", provenance: ["synthetic block"], falsifier: "Run the stage." }));
@@ -1769,6 +1769,18 @@ describe("the sample states what the run measured for mutation, readiness, built
       expect(planted((b) => { const inner = JSON.parse(b.artifacts.descriptorJson) as { stages: { reason?: string }[] }; inner.stages.find((s) => s.reason)!.reason = `see ${shape}`; b.artifacts.descriptorJson = JSON.stringify(inner); }), `descriptor ${shape}`).toContain("capture.readiness.artifacts.descriptorJson: the capture carries a local filesystem path");
       expect(blockProblems(sealedUnderRoot(`cc ${shape} -o out\n`)).join("\n"), `stdout ${shape}`).toMatch(/capture\.readiness\.execution\.stages\[\d+\]\.execution\.process\.stdout\.head: the block's stage output holds text the public sample does not publish yet \(a string of \d+ characters; GitLab#3134\)/);
     }
+    // Stage output that is one whole JSON value is not read by its own keys (168-S3-1): a key named pointer holding an absolute path outside the root,
+    // and a relative path with an account in it under another key or in an array, at the top and nested two levels, are refused in stdout and stderr.
+    const json = [{ pointer: slash("scratch", "acct", "x") }, { result: { pointer: slash("scratch", "acct", "x") } }, { result: { report: { pointer: `-I${slash("scratch", "acct")}` } } },
+      { file: ["home", "acct", "x"].join("/") }, { result: { files: [["home", "acct", "x"].join("/")] } }, [["home", "acct", "x"].join("/")], [[["home", "acct", "x"].join("/")]]];
+    for (const value of json) {
+      const text = JSON.stringify(value);
+      expect(blockProblems(sealedUnderRoot(text)).join("\n"), `stdout ${text}`).toMatch(/stdout\.head: the block's stage output holds text the public sample does not publish yet/);
+      expect(blockProblems(sealedUnderRoot("", text)).join("\n"), `stderr ${text}`).toMatch(/stderr\.head: the block's stage output holds text the public sample does not publish yet/);
+    }
+    // The block's own pointer fields, at their schema positions in the block and in its artifacts' JSON, still pass.
+    expect(JSON.stringify(sealed)).toMatch(/"provenance":\[\{[^\]]*"pointer":"\/scripts\/build"/);
+    expect(blockProblems(sealed)).toEqual([]);
     // Stage output that passes: none, plain words, and a plain path under the root; a relative path, which passes in other free fields, does not.
     for (const output of ["", "added 412 packages in 3s\n", `compiled ${NEUTRAL_ROOT}work/tideboard/app/page.tsx\n`]) expect(blockProblems(sealedUnderRoot(output)), output).toEqual([]);
     expect(blockProblems(sealedUnderRoot("compiled app/page.tsx\n")).join("\n")).toContain("stage output holds text the public sample does not publish yet");
