@@ -5697,20 +5697,25 @@ function uncappedRetryScopeNote(sources: Map<string, ts.SourceFile>, nextId: Nex
     visit(sf);
   }
   if (handlers === 0) return [];
+  // The class is read from the two counted populations this pass could not judge; the title, the first sentence of the evidence and the
+  // impact say what that class says, so a row that declares a method limit never reads as partially assessed (GitLab #3104).
+  const partial = retryLibFiles + unscopedFanOuts > 0;
   return [
     {
       id: nextId(),
       // The two counted sub-shapes are populations this pass could not judge; with both at zero the row states the method's limits only (GitLab #3037).
-      coverageClass: retryLibFiles + unscopedFanOuts > 0 ? "core-not-run" : "method-limit",
-      title: `M9 partially assessed — uncapped retry/fan-out (${handlers} route/edge handler${handlers === 1 ? "" : "s"})`,
+      coverageClass: partial ? "core-not-run" : "method-limit",
+      title: partial ? `M9 partially assessed — uncapped retry/fan-out (${handlers} route/edge handler${handlers === 1 ? "" : "s"})` : `M9 uncapped retry/fan-out — ${handlers} route/edge handler${handlers === 1 ? "" : "s"} checked, limits of the method counted`,
       severity: "Info",
       confidence: "N/A",
       category: "Performance",
       taxonomy: "M9 — Uncapped retry/fan-out — scope",
       location: "(whole target)",
       status: "Open",
-      evidence: `${handlers} route/edge handler${handlers === 1 ? " was" : "s were"} checked for two uncapped shapes: a retry loop whose attempt count resolves to no literal/const bound in its header (\`while (true)\`, \`while (!done)\`, \`for (let i = 0; i < attempts; i++)\` alike), and a \`Promise.all(xs.map(…))\` fan-out over a request-sized collection. FOUR sub-shapes were NOT fully assessed, counted here on this target: (1) retries delegated to a retry/backoff/concurrency library, whose cap lives in a config object this pass does not read — ${retryLibFiles} handler file${retryLibFiles === 1 ? " imports" : "s import"} one; (2) fan-out over a collection this pass could not tie to the request (typically a DB read of unbounded size) — ${unscopedFanOuts} such site${unscopedFanOuts === 1 ? "" : "s"}, left unflagged to hold precision; (3) retry by RECURSION (a helper calling itself on failure) rather than by a loop — no loop node exists to bound, and no count is available for it; (4) a loop whose real cap lives in the BODY (a counter incremented then \`break\`-ed on, a flag the catch sets) rather than in the header — this pass reads the header only, so it errs LOUD and reports such a loop as uncapped: ${headerOnlyBounds} of the retry loops reported above ${headerOnlyBounds === 1 ? "has" : "have"} a non-literal header and may carry a body-side bound.`,
-      impact: "These four sub-shapes are not fully assessed on this target. Recorded explicitly with their counts so the absence of a retry/fan-out finding reads as 'partially assessed', not 'assessed and clean'.",
+      evidence: `${handlers} route/edge handler${handlers === 1 ? " was" : "s were"} checked for two uncapped shapes: a retry loop whose attempt count resolves to no literal/const bound in its header (\`while (true)\`, \`while (!done)\`, \`for (let i = 0; i < attempts; i++)\` alike), and a \`Promise.all(xs.map(…))\` fan-out over a request-sized collection. ${partial ? "FOUR sub-shapes were NOT fully assessed" : "FOUR sub-shapes are limits of this pass's method"}, counted here on this target: (1) retries delegated to a retry/backoff/concurrency library, whose cap lives in a config object this pass does not read — ${retryLibFiles} handler file${retryLibFiles === 1 ? " imports" : "s import"} one; (2) fan-out over a collection this pass could not tie to the request (typically a DB read of unbounded size) — ${unscopedFanOuts} such site${unscopedFanOuts === 1 ? "" : "s"}, left unflagged to hold precision; (3) retry by RECURSION (a helper calling itself on failure) rather than by a loop — no loop node exists to bound, and no count is available for it; (4) a loop whose real cap lives in the BODY (a counter incremented then \`break\`-ed on, a flag the catch sets) rather than in the header — this pass reads the header only, so it errs LOUD and reports such a loop as uncapped: ${headerOnlyBounds} of the retry loops reported above ${headerOnlyBounds === 1 ? "has" : "have"} a non-literal header and may carry a body-side bound.`,
+      impact: partial
+        ? "These four sub-shapes are not fully assessed on this target. Recorded explicitly with their counts so the absence of a retry/fan-out finding reads as 'partially assessed', not 'assessed and clean'."
+        : "No retry library import and no unscoped fan-out was counted on this target, which are the populations this pass could not judge; what it does not reach are limits of its method, counted in the evidence. Recorded so the absence of a retry/fan-out finding reads as 'a limit of the method', not 'assessed and clean'.",
       fix: "None — informational. Review the counted sites by hand: confirm each library retry declares a maximum-attempts option, each unscoped fan-out runs over a collection whose size the service controls, and each header-unbounded loop reported above really does terminate on the failure path.",
       value: 1,
       ease: 5,

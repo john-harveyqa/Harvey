@@ -1106,7 +1106,8 @@ describe("the M9 uncapped-retry scope row reaches the RENDERED report, sub-shape
     expect(reconcileRender(document, html)).toEqual([]);
     expect(html).toContain("route/edge handler");
     // #1440's requirement that the sub-shape list be EXHAUSTIVE is what the client actually reads.
-    expect(html).toContain("FOUR sub-shapes were NOT fully assessed");
+    // This target holds no retry library and no unscoped fan-out, so the row is a method limit and says so (GitLab #3104).
+    expect(html).toContain("FOUR sub-shapes are limits of this pass");
     expect(html).not.toContain("Not applicable in context.");
   });
 });
