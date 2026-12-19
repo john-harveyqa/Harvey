@@ -3137,10 +3137,10 @@ P-COMPOSE-ROOT-IMAGE; its entry keys on a disjoint `match` term. Its `next start
 | N-COMPOSE-HOST-NAMESPACE-SAFE | `src/compose/host-namespace/docker-compose-safe.yml` | `network_mode: bridge` |
 | N-COMPOSE-ENGINE-SOCKET-SAFE | `src/compose/engine-socket/docker-compose-safe.yml` | the socket goes into a socket proxy only, the mitigation the positive's fix names |
 | N-COMPOSE-HOST-PATH-SAFE | `src/compose/host-path/docker-compose-safe.yml` | a project directory read-only and `/etc/localtime:ro` |
-| N-COMPOSE-DATA-PORT-SAFE | `src/compose/data-port/docker-compose-safe.yml` | `"127.0.0.1:5432:5432"` |
+| N-COMPOSE-DATA-PORT-SAFE | `src/compose/data-port/docker-compose-safe.yml` | `"127.0.0.1:5432:5432"`, `"${REDIS_BIND:-127.0.0.1}:6379:6379"` (loopback by the variable's default) and `"[::1]:27017:27017"` |
 | N-COMPOSE-ROOT-USER-SAFE | `src/compose/root-user/docker-compose-safe.yml` | `user: "999:999"` |
 | N-COMPOSE-ROOT-IMAGE-SAFE | `src/compose/root-image/docker-compose-safe.yml` | the node image with `user: node` |
-| N-COMPOSE-ENV-CREDENTIAL-SAFE | `src/compose/env-credential/docker-compose-safe.yml` | `${POSTGRES_PASSWORD}`, supplied at run time |
+| N-COMPOSE-ENV-CREDENTIAL-SAFE | `src/compose/env-credential/docker-compose-safe.yml` | `${POSTGRES_PASSWORD}`, supplied at run time, and `MYSQL_RANDOM_ROOT_PASSWORD: "yes"`, a switch, not a credential |
 | N-COMPOSE-MUTABLE-IMAGE-SAFE | `src/compose/mutable-image/docker-compose-safe.yml` | `redis:7.4.1` |
 
 ### B32 disclosure rows

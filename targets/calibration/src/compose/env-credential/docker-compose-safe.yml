@@ -6,3 +6,4 @@ services:
     environment:
       POSTGRES_USER: app
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
