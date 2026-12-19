@@ -7,7 +7,6 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { postFindingsGithub, type GhApi } from "./review-threads-github.js";
 import { parseVerdict } from "./review-threads.js";
 import { redactedLines } from "./scan/source-excerpt.js";
-import { cpuMsPerPass } from "./cli/thread-cpu-test-support.js";
 import { createBoundedLineRedactor, hideQuotedValues, redactSecrets, redactSecretsKeepingNames, redactSecretsTail } from "./secret-redact.js";
 
 // GitLab #2756: credential shapes main's redactor and GitHub egress check left readable (a suffixed name, a wrapped or
@@ -721,32 +720,8 @@ describe("the shapes are read in time linear in the text (GitLab #2756)", () => 
   ])("does work in proportion to the text: %s", (_name, make) => {
     expect(growth(make, (text) => void redactSecrets(text))).toBeLessThan(1.5);
   });
-  // 31-R1-3, 31-S1-2: the loops whose work is a character loop or a copied array, which the counter above does not see,
-  // timed. Doubling the input may at most about double the time (growth exponent under 1.5 from 25 kB to 100 kB), and a
-  // 100 kB text takes no more than six times main's time plus 10 ms, in the redactor and in a source excerpt. That is
-  // GitLab #2756's third criterion (a 100 kB line in under 100 ms) held to a reference measured beside it: a fixed 100 ms
-  // failed a loaded hosted run at 126 ms (GitLab #2848). Six, not three: MEASURED in the hosted run 48978222174 (2.2 times the
-  // runner's cores) head read 3.44 times main on the long-flags row while the idle ratio is about two; the regressions this
-  // row is for read 23 to 6,000 times main (probe of the three redactors PR 31 fixed, 2026-12-12). The docs/runbooks/flaky-test-policy.md rule is to count work, not
-  // time, and the counter rows do that where a counter sees the work; these rows time what the counter misses (a character loop,
-  // a copied array), so they take the machine out of the measure instead: the CPU time of this thread (a spinning
-  // neighbour does not add to it), read through src/cli/thread-cpu-test-support.ts, which repeats whole passes until the thread
-  // clock has advanced a hundred of its ticks (on Linux it advances in whole milliseconds, so a 0.4 ms pass of the
-  // 25 kB backslash shapes reads 0 on one pass) and reports CPU per pass with no floor; head and main taken alternately,
-  // the least of ATTEMPTS readings of each side, so a burst of load covers both sides.
-  const ATTEMPTS = 3;
-  const leastOf = (runs: (() => void)[]): number[] => {
-    const least = runs.map(() => Infinity);
-    for (let attempt = 0; attempt < ATTEMPTS; attempt++) runs.forEach((run, i) => void (least[i] = Math.min(least[i]!, cpuMsPerPass(run))));
-    return least;
-  };
-  const GROWTH_LIMIT = 1.5;
-  const GROWTH_READINGS = 3;
-  const leastExponent = (reading: () => number): number => {
-    let least = Infinity;
-    for (let taken = 0; taken < GROWTH_READINGS && !(least < GROWTH_LIMIT); taken++) least = Math.min(least, reading());
-    return least;
-  };
+  // 31-R1-3, 31-S1-2: the loops whose work is a character loop or a copied array, which this counter does not see, are held
+  // in src/secret-redact-work-growth.test.ts by the engine's block counts (GitLab #2394), not by the clock.
   const loops: [string, (n: number) => string][] = [
     ["a login call and a backslash run", (n) => "login(a, " + "\\".repeat(n)],
     ["a closed login call and a backslash run", (n) => "connect(host, " + "\\".repeat(n) + ")"],
@@ -755,59 +730,6 @@ describe("the shapes are read in time linear in the text (GitLab #2756)", () => 
     ["an unterminated credential heredoc and identical word-only lines", (n) => "password <<EOF\n" + fill("x\n", n)],
     ["long flags that are each other's values", (n) => fill("--secret-key=", n)],
   ];
-  // The excerpt is held to main's excerpt (src/scan/source-excerpt.ts over main's pinned redactor), the redactor to main's
-  // redactor. Only a one-line text also has its excerpt timed for growth: on many lines main's own excerpt grows faster
-  // than its text (GitLab #2791).
-  it.each(loops)("does work in proportion to the text, by the clock: %s", (_name, make) => {
-    const sizes = [25_000, 50_000, 100_000];
-    const oneLine = !make(100).includes("\n");
-    const whole = make(100_000);
-    for (const [mine, theirs] of [[() => void redactedLines(whole), () => void mainExcerpt(whole)], [() => void redactSecrets(whole), () => void mainRedact(whole)]]) {
-      const [head, main] = leastOf([mine!, theirs!]) as [number, number];
-      expect(head, `${head.toFixed(2)} ms against main's ${main.toFixed(2)} ms of CPU`).toBeLessThan(6 * main + 10);
-    }
-    for (const run of [(text: string) => void redactSecrets(text), ...(oneLine ? [(text: string) => void redactedLines(text)] : [])]) {
-      const readings: string[] = [];
-      const exponent = leastExponent(() => {
-        const times = sizes.map((n) => {
-          const text = make(n);
-          return leastOf([() => run(text)])[0]!;
-        });
-        readings.push(`${times.map((t) => t.toFixed(2)).join(" ms, ")} ms at 25, 50 and 100 kB`);
-        return Math.log(times[2]! / times[0]!) / Math.log(4);
-      });
-      expect(exponent, readings.join("; ")).toBeLessThan(GROWTH_LIMIT);
-    }
-  });
-  // GitLab #2394: a hosted run read 1.5077 here on a head that touches no redaction code, while the counter rows passed and
-  // this machine reads 0.92 to 1.08 on the same rows. A quadratic loop reads 2 on every reading, a linear one 1 on most, so a
-  // reading at or over the limit is taken again, up to GROWTH_READINGS times, and the least of them is held to the limit.
-  it("takes a growth reading over the limit again, and fails only when every reading is over it", () => {
-    const sequence = (...exponents: number[]) => {
-      let next = 0;
-      return () => exponents[next++]!;
-    };
-    expect(leastExponent(sequence(1.51, 1.2))).toBe(1.2);
-    expect(leastExponent(sequence(1.2))).toBe(1.2);
-    expect(leastExponent(sequence(1.6, 1.7, 1.55))).toBeGreaterThanOrEqual(GROWTH_LIMIT);
-  });
-  // The clock rows' own failing direction: a character loop that reads the text up to each of its positions in strides of
-  // 64 is quadratic in the text and does not touch the instrumented searches, which is what these rows exist for.
-  it("reads a character loop that is quadratic in the text as growing, by the clock", () => {
-    const quadratic = (text: string): void => {
-      let sink = 0;
-      for (let i = 0; i < text.length; i++) for (let j = 0; j < i; j += 64) sink += text.charCodeAt(j);
-      if (sink < 0) throw new Error("unreachable");
-    };
-    const exponent = leastExponent(() => {
-      const times = [25_000, 50_000, 100_000].map((n) => {
-        const text = "a".repeat(n);
-        return leastOf([() => quadratic(text)])[0]!;
-      });
-      return Math.log(times[2]! / times[0]!) / Math.log(4);
-    });
-    expect(exponent).toBeGreaterThan(1.8);
-  });
   it.each(loops)("does work in proportion to the text, by the counter: %s", (_name, make) => {
     expect(growth(make, (text) => void redactSecrets(text))).toBeLessThan(1.5);
   });
