@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { buildHtml } from "../report-template/render.mjs";
-import { esc, NOT_ASSESSED_CWE_LABEL, notApplicableSection, reconcileReadinessDiffHtml, reconcileReadinessHtml } from "../report-template/sections.mjs";
+import { esc, notApplicableSection, reconcileReadinessDiffHtml, reconcileReadinessHtml } from "../report-template/sections.mjs";
 import { prepareFindings } from "../report-template/dispositions.mjs";
 import { enrichFindingsCwe } from "./cwe-map.js";
 import { checkAuthConfig } from "./scan/supabase-config.js";
@@ -54,6 +54,8 @@ import { createReadinessArtifactsV1 } from "./audit-readiness-artifacts.js";
 import { closeReadinessExecutionV1, createReadinessNotAssessedReceipt, createReadinessReceiptContext } from "./audit-readiness-receipts.js";
 import { assembleReadinessDelivery, type ReadinessEvidenceDeliveryV1 } from "./audit-readiness-delivery.js";
 import { applyBaseline } from "./audit-diff.js";
+// The #1417 wording (operator ruling 2026-10-17) every row but a method note keeps (GitLab #3157, src/coverage-presentation.mjs).
+const NOT_ASSESSED_CWE_LABEL = "Weakness class, named for reference only — NOT assessed on this target";
 
 const META: ReportMeta = {
   client: "Acme", subtitle: "Full audit", date: "2026-07-28", commit: "abc1234", auditor: "Harvey",

@@ -764,7 +764,6 @@ export function footerLabel(meta) {
 // guarantee structurally (src/sarif.ts, `harveyCweStatus`).
 // GitLab #3157: the label is the row's own class's (src/coverage-presentation.mjs). A method note's step ran, so its
 // weakness class is named for reference without the words "NOT assessed"; every other row keeps the #1417 wording.
-export const NOT_ASSESSED_CWE_LABEL = coveragePresentation(undefined).cweLabel;
 const listOf = (value) => (Array.isArray(value) ? value : value ? [value] : []);
 export function notAssessedCweLine(x) {
   const ids = [...listOf(x.cwe), ...listOf(x.owasp)];

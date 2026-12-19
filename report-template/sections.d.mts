@@ -28,7 +28,6 @@ export declare function derivedScopeLimits(coverage: CoverageRow[] | undefined):
 export declare function legalTermsSection(data: FindingsDocument): string;
 export declare function draftTermsBadge(data: FindingsDocument): string;
 export declare function footerLabel(meta: Pick<FindingsDocument["meta"], "client" | "confidential">): string;
-export declare const NOT_ASSESSED_CWE_LABEL: string;
 export declare function notApplicableSection(na: Finding[]): string;
 export declare function readinessSection(readiness?: ReadinessDeliveryV1): string;
 export declare function builtBundleSection(member?: ReadinessBuiltBundleDocumentV1, readiness?: ReadinessDeliveryV1): string;

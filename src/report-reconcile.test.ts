@@ -28,7 +28,7 @@ import type { Finding, FindingsDocument } from "./findings.js";
 import { admitStoredReport, buildHtml, reconcileBuiltBundleFindingsHtml } from "../report-template/render.mjs";
 import { detectAppRouterFindings } from "./detectors/app-router.js";
 import { importGraphNotAssessedRows } from "./scan/import-graph-scope.js";
-import { builtBundleSection, readinessSection, reconcileBuiltBundleHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml, esc, NOT_ASSESSED_CWE_LABEL } from "../report-template/sections.mjs";
+import { builtBundleSection, readinessSection, reconcileBuiltBundleHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml, esc } from "../report-template/sections.mjs";
 import { discoverReadinessPlan } from "./audit-readiness.js";
 import { admitReadinessStage, bindReadinessPlanV1, createReadinessAdmission } from "./audit-readiness-authority.js";
 import { captureSourceSentinel, cleanupDisposableTarget, createDisposableTarget, type DisposableTarget } from "./disposable-target.js";
@@ -45,6 +45,8 @@ import { BUILT_BUNDLE_SCAN_LIMITS, type BuiltBundleScanInput, type BuiltBundleSc
 import { reconcileBuiltBundleSarif, toSarif } from "./sarif.js";
 import { prepareFindings } from "../report-template/dispositions.mjs";
 import { capturePublicProblems, NEUTRAL_ROOT, pathRulesOf, pdfProblems, sampleKeyEvidence, sampleOutputs, sampleEvidence, sampleProblems, SAMPLE_FILES, type SampleCapture, type SampleManifest } from "./sample-report.js";
+// The #1417 wording (operator ruling 2026-10-17) every row but a method note keeps (GitLab #3157, src/coverage-presentation.mjs).
+const NOT_ASSESSED_CWE_LABEL = "Weakness class, named for reference only — NOT assessed on this target";
 
 // GitLab #1453: the shipping CWE map records the built-bundle candidate taxonomy as no-CWE, so a candidate
 // carries no CWE today. This switch maps it (off by default, so every other test sees the real map) to
