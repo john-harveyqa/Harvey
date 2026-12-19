@@ -395,6 +395,17 @@ describe("a method-limit row says what its step examined, never that the step wa
     expect(keys).toEqual([...TAXONOMY_KEYS].sort());
   });
 
+  // GitLab#3165 criterion 3: the public sample's capture records each notice's declared class from the re-capture on (GitLab#3033);
+  // every notice it records as a method note is held to the same vocabulary, title and summary, with the same exemptions.
+  it("finds none of the vocabulary in a method-limit notice of the committed sample capture", () => {
+    const capture = JSON.parse(readFileSync(`${ROOT}report-template/sample-capture.json`, "utf8")) as { notices: { id: string; title: string; summary: string; coverageClass?: string }[] };
+    const found = capture.notices.filter((notice) => notice.coverageClass === "method-limit").flatMap((notice) => {
+      const row = { id: notice.id, title: notice.title, evidence: notice.summary } as Finding;
+      return unexcused(row).map((phrase) => `${notice.id}: "${phrase}"`);
+    });
+    expect(found).toEqual([]);
+  });
+
   it("renders every such row, several producers in one document, with its own title and impact in the report", async () => {
     const rows = (await Promise.all(Object.values(SITES).map(methodRows))).flat();
     const unique = [...new Map(rows.map((row) => [row.id, renderable(row)])).values()];
