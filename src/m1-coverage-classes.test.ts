@@ -282,7 +282,7 @@ describe("M1-LANG-00, M1-SFC-00 and the M5 and M6 source-coverage rows are propo
     expect(core.impact).toContain("M6 reads partial");
   });
 
-  it("the M5 rows of languages with no classifier (csharp, c, cpp) read the proportionate class, and its bounded Python rule set declares none (GitLab#3135)", () => {
+  it("the M5 rows of languages with no classifier (csharp, c, cpp) read the proportionate class, and the bounded Python rule set is a method limit whatever its size (GitLab#3135)", () => {
     const rows = (ts: number, extra: Record<string, number>) => coverageRows(detectM5PolyglotQualityAndCoverageFindings(sources(ts, extra)));
     expect(rows(38, { cs: 2 }).map((f) => [f.id, f.coverageClass])).toEqual([["M5-SOURCE-COVERAGE-CSHARP", "method-limit"]]);
     expect(rows(37, { cs: 3 }).map((f) => [f.id, f.coverageClass])).toEqual([["M5-SOURCE-COVERAGE-CSHARP", "core-not-run"]]);
@@ -290,8 +290,9 @@ describe("M1-LANG-00, M1-SFC-00 and the M5 and M6 source-coverage rows are propo
     expect(rows(1000, { cs: 11 })[0]!.coverageClass).toBe("core-not-run");
     // c and cpp together: 6 of 106 is above the share bound although each language holds 3.
     expect(rows(100, { c: 3, cpp: 3 }).map((f) => [f.id, f.coverageClass]).sort()).toEqual([["M5-SOURCE-COVERAGE-C", "core-not-run"], ["M5-SOURCE-COVERAGE-CPP", "core-not-run"]]);
-    // Python is examined by a bounded rule set, so none of its files is unexamined and the row is no part of the gap.
-    expect(rows(1000, { py: 40, cs: 1 }).map((f) => [f.id, f.coverageClass]).sort()).toEqual([["M5-SOURCE-COVERAGE-CSHARP", "method-limit"], ["M5-SOURCE-COVERAGE-PYTHON", undefined]]);
+    // Python is examined by a bounded rule set, so none of its files is unexamined: 40 Python files are no part of the gap, and the row is a method note at any size.
+    expect(rows(1000, { py: 40, cs: 1 }).map((f) => [f.id, f.coverageClass]).sort()).toEqual([["M5-SOURCE-COVERAGE-CSHARP", "method-limit"], ["M5-SOURCE-COVERAGE-PYTHON", "method-limit"]]);
+    expect(rows(0, { py: 5 }).map((f) => [f.id, f.coverageClass])).toEqual([["M5-SOURCE-COVERAGE-PYTHON", "method-limit"]]);
   });
 
   it("the M5 and M6 rows keep the module Assessed within the bounds and Partial above them, in the assembled document", () => {
@@ -305,7 +306,7 @@ describe("M1-LANG-00, M1-SFC-00 and the M5 and M6 source-coverage rows are propo
 
   it("lists exactly the rows of the layers a target holds, and no row for a layer it does not", () => {
     const present = sources(0, { py: 1, c: 1 });
-    expect(coverageRows(detectM5PolyglotQualityAndCoverageFindings(present)).map((f) => [f.id, f.coverageClass]).sort()).toEqual([["M5-SOURCE-COVERAGE-C", "core-not-run"], ["M5-SOURCE-COVERAGE-PYTHON", undefined]]);
+    expect(coverageRows(detectM5PolyglotQualityAndCoverageFindings(present)).map((f) => [f.id, f.coverageClass]).sort()).toEqual([["M5-SOURCE-COVERAGE-C", "core-not-run"], ["M5-SOURCE-COVERAGE-PYTHON", "method-limit"]]);
     expect(detectM6PolyglotCoverageFindings(present).map((f) => [f.id, f.coverageClass]).sort()).toEqual([["M6-SOURCE-COVERAGE-C", "core-not-run"], ["M6-SOURCE-COVERAGE-PYTHON", "core-not-run"]]);
     expect(checkUnanalysedLanguages(scratch({ "svc/app.py": "print(1)\n" })).map((f) => [f.id, f.coverageClass])).toEqual([["M1-LANG-00", "core-not-run"]]);
     expect(checkUnassessedSfcFiles(scratch({ "src/A.vue": "<template></template>\n" })).map((f) => [f.id, f.coverageClass])).toEqual([["M1-SFC-00", "core-not-run"]]);

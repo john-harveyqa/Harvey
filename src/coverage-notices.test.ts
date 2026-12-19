@@ -355,9 +355,6 @@ describe("a re-audit baseline cannot give the delivered ledger and the export di
 // The lists may only shrink. When they are empty the field becomes required and an undeclared notice fails these tests and
 // validateFindings; no class is ever guessed for it.
 const UNDECLARED_DRY_RUN_FAMILIES: readonly string[] = [
-  "M5-SOURCE-COVERAGE-GO | M5 — Source coverage partial: go",
-  "M5-SOURCE-COVERAGE-PYTHON | M5 — Source coverage partial: python",
-  "M5-SOURCE-COVERAGE-RUST | M5 — Source coverage partial: rust",
   "M1-MWSOLE-<n> | Coverage — sole-middleware authorization not judged (middleware not confirmed to block anonymous callers)",
   "DEP-OSV-<n> | Known-vulnerable dependency — coverage not assessed",
   "M1-SQL-SCOPE-<n> | Coverage — SQL outside the schema surfaces M1 reads",
@@ -417,14 +414,13 @@ const UNDECLARED_ROWS: Record<string, number> = {
   "src/scan/mechanical-architecture.ts": 3,
   "src/scan/mw-sole-authz.ts": 1,
   "src/scan/path-scope.ts": 1,
-  "src/scan/polyglot-quality.ts": 1,
   "src/scan/runtime-version.ts": 1,
   "src/scan/supabase-config.ts": 1,
   "src/scan/supabase-static.ts": 1,
   "src/scan/supabase.ts": 1,
   "src/simplify-scan.ts": 1,
 };
-const UNDECLARED_CAP = 18;
+const UNDECLARED_CAP = 17;
 
 const familyOf = (f: { id: string; taxonomy: string }): string => `${f.id.replace(/@.*$/, "").replace(/-[0-9A-F]{8}$/, "-<hash>").replace(/-\d+$/, "-<n>").replace(/-[a-z][a-z_0-9]*$/, "-<name>")} | ${f.taxonomy}`;
 

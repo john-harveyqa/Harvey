@@ -166,7 +166,7 @@ try {
       unreadClassBearing,
       framework,
     }),
-    ...detectM5PolyglotQualityAndCoverageFindings(productSourceInventory),
+    ...detectM5PolyglotQualityAndCoverageFindings(productSourceInventory, wideDirectories),
     ...detectHandrolledFindings(sources), // M6 free-tier indicators — Info-only, non-grading (#267)
     ...detectM6PolyglotCoverageFindings(productSourceInventory),
     ...detectTestIntentFindings(allSources), // M8 free tier (#372) — needs the test files too
