@@ -18,7 +18,9 @@ import type { CoverageClass, CoverageNotice, CoverageRow, Finding } from "./find
 /** A notice as a producer declared it: the class decides what it does to a row. */
 export interface DeclaredNotice { id?: string; text: string; class: CoverageClass }
 
-const hasEffect = (notice: DeclaredNotice): notice is CoverageNotice => notice.class !== "method-limit";
+/** Whether a declared class changes the module row it sits on: every class but `method-limit`, the note on a step that ran. */
+export const affectsRow = (coverageClass: CoverageClass | undefined): coverageClass is CoverageNotice["class"] => coverageClass !== undefined && coverageClass !== "method-limit";
+const hasEffect = (notice: DeclaredNotice): notice is CoverageNotice => affectsRow(notice.class);
 
 /** One row with its declared notices applied. A row that is already partial or not run keeps its status and reason. */
 export function foldCoverageNotices(row: CoverageRow, declared: readonly DeclaredNotice[]): CoverageRow {
@@ -63,7 +65,7 @@ function rowsOf(rows: readonly CoverageRow[], module: string, id: string): { ind
 /** A declared notice that matched none of its module's rows and was applied to every one of them. */
 interface UnmatchedNotice { id: string; module: string; instance: string }
 
-const hasRowEffect = (finding: Finding): boolean => finding.coverageClass !== undefined && finding.coverageClass !== "method-limit";
+const hasRowEffect = (finding: Finding): boolean => affectsRow(finding.coverageClass);
 
 /** The notices `applyCoverageClasses` applies to every row of their module because their instance matched no row, in a stable order. */
 export function unmatchedCoverageNotices(rows: readonly CoverageRow[], findings: readonly Finding[]): UnmatchedNotice[] {

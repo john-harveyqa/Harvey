@@ -32,6 +32,7 @@
 // its client's name, so that a sample carrying one is refused (sampleEvidence).
 
 import { isLabelledNote } from "./sample-note-labels.mjs";
+import { coverageNoticeLine, coveragePresentation } from "./coverage-presentation.mjs";
 import { companionPhrase } from "./sample-page-counts.mjs";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
@@ -40,7 +41,7 @@ import { conservationIntegrityErrors, findingModule } from "../report-template/d
 import { conservationSection } from "../report-template/render.mjs";
 import { builtBundleSection, readinessSection, testQualityBlock } from "../report-template/sections.mjs";
 import { auditTargetId } from "./audit-diff.js";
-import { foldCoverageNotices, type DeclaredNotice } from "./coverage-notices.js";
+import { affectsRow, foldCoverageNotices, type DeclaredNotice } from "./coverage-notices.js";
 import { AUDIT_MODULES, MODULES, moduleOfFinding, type AuditModule } from "./audit-coverage.js";
 import { effectivenessProducerBindings, patternMatches } from "./effectiveness-registry.js";
 import type { ProducerFindingFamily } from "./effectiveness-schema.js";
@@ -1007,7 +1008,7 @@ export function sampleProblems(manifest: SampleManifest, capture: SampleCapture,
     }
   }
   for (const id of adjusted.notices) {
-    if (!manifest.selection.noticeDisplay[id] || !(reportDocument.coverage ?? []).some((c) => (c.notes?.some((n) => n.startsWith(`Coverage notice ${id}:`) && n.endsWith(ADJUSTED_MARK)) || c.notices?.some((n) => n.id === id && n.text.endsWith(ADJUSTED_MARK))))) problems.push(`notice ${id}: its adjusted wording lacks the mark`);
+    if (!manifest.selection.noticeDisplay[id] || !(reportDocument.coverage ?? []).some((c) => (c.notes?.some((n) => n.startsWith(coverageNoticeLine(capture.notices.find((notice) => notice.id === id)?.coverageClass, id, "")) && n.endsWith(ADJUSTED_MARK)) || c.notices?.some((n) => n.id === id && n.text.endsWith(ADJUSTED_MARK))))) problems.push(`notice ${id}: its adjusted wording lacks the mark`);
     for (const line of lineReferences(manifest.selection.noticeDisplay[id] ?? "")) problems.push(`notice ${id}: its adjusted wording cites line ${line}`);
   }
   if ((generated.webModule.split(ADJUSTED_MARK).length - 1) < adjusted.findings.length + adjusted.notices.length) problems.push("the page's data carries fewer adjusted-wording marks than there are adjusted rows");
@@ -1226,10 +1227,11 @@ function noticeBody(notice: CapturedNotice, display: SampleManifest["selection"]
   const summary = withoutTrackerReferences(notice.summary);
   return `${title}.${summary && !title.startsWith(summary.replace(/[.…]+$/, "")) && !summary.startsWith(title) ? ` ${summary}` : ""}`;
 }
-const noticeLine = (notice: CapturedNotice, display: SampleManifest["selection"]["noticeDisplay"]): string => `Coverage notice ${notice.id}: ${noticeBody(notice, display)}`;
+// GitLab #3157: worded by its class (src/coverage-presentation.mjs): a method limit reads "Method note: <id>: …", one with no class "Coverage notice <id>: …".
+const noticeLine = (notice: CapturedNotice, display: SampleManifest["selection"]["noticeDisplay"]): string => coverageNoticeLine(notice.coverageClass, notice.id, noticeBody(notice, display));
 
 /** A notice whose producer declared that it changes how its module reads: the row's notices carry it, and its status follows (src/coverage-notices.ts). */
-const declaredEffect = (notice: CapturedNotice): boolean => notice.coverageClass !== undefined && notice.coverageClass !== "method-limit";
+const declaredEffect = (notice: CapturedNotice): boolean => affectsRow(notice.coverageClass);
 
 /** A kind the sample withholds is a finding the run delivered and the report does not list: its module's coverage says which, where and why. */
 function withheldLines(capture: SampleCapture, module: string): string[] {
@@ -1250,7 +1252,7 @@ function sampleCoverage(manifest: SampleManifest, capture: SampleCapture): Cover
   return capture.coverage.map((row) => {
     const reason = manifest.coverageReasons[row.module as AuditModule];
     const mine = capture.notices.filter((notice) => notice.module === row.module);
-    // A notice with no declared effect, or a method limit, stays a note exactly as before the field existed.
+    // A notice with no declared class stays a note exactly as before the field existed; a method limit is a note worded as one.
     const notes = [...(row.notes ?? []).map(withoutTrackerReferences), ...mine.filter((notice) => !declaredEffect(notice)).map((notice) => noticeLine(notice, manifest.selection.noticeDisplay)), ...withheldLines(capture, row.module), ...capture.kinds.filter((kind) => kind.module === row.module).flatMap(setAsideLines)];
     const declared = mine.filter(declaredEffect).map((notice): DeclaredNotice => ({ id: notice.id, text: noticeBody(notice, manifest.selection.noticeDisplay), class: notice.coverageClass! }));
     const base: CoverageRow = { module: row.module, name: row.name, status: row.status, ...(reason ? { reason } : {}), ...(row.detail ? { detail: withoutTrackerReferences(row.detail) } : {}), ...(notes.length ? { notes } : {}) };
@@ -1411,7 +1413,7 @@ function webModel(manifest: SampleManifest, capture: SampleCapture, key: SampleK
       ran: row.detail ?? "",
       // The ledger's reasons carry no closing full stop: the report adds its own punctuation.
       reason: row.reason ? `${row.reason}.` : "",
-      ...(row.notes?.length || row.notices?.length ? { notes: [...(row.notes ?? []), ...(row.notices ?? []).map((notice) => (notice.class === "optional-scope" ? `Not assessed in this run: ${notice.id ? `${notice.id}: ` : ""}${notice.text}` : notice.class === "not-applicable" ? `Not applicable to this app: ${notice.id ? `${notice.id}: ` : ""}${notice.text}` : `Coverage notice ${notice.id ? `${notice.id}: ` : ""}${notice.text}`))].map(withoutTrackerReferences) } : {}),
+      ...(row.notes?.length || row.notices?.length ? { notes: [...(row.notes ?? []), ...(row.notices ?? []).map((notice) => coverageNoticeLine(notice.class, notice.id, notice.text))].map(withoutTrackerReferences) } : {}),
       findings: findings.filter((f) => f.module === row.module).map((f) => ({
         id: f.id, title: f.title, severity: f.severity, location: f.location, evidence: f.evidence, impact: f.impact, fix: f.fix,
         review: f.assessment?.reviewStatus === "reviewed" ? "Listed in the sample app's answer key" : "Scanner output, not independently reviewed",
@@ -1621,8 +1623,8 @@ export function pdfProblems(text: string, document: FindingsDocument): string[] 
     if (missing.length) problems.push(`the PDF does not carry ${missing.length} of the ${values.size} values ${what} prints from the document, for example ${JSON.stringify(missing[0]![1].text.slice(0, 80))}`);
   }
   // A note the generator labelled is shown as written, never under "Method note:" (GitLab #3064): a PDF rendered before that rule carries every such note's text and fails the check above on none of it.
-  const mislabelled = (document.coverage ?? []).flatMap((row) => row.notes ?? []).filter((note) => isLabelledNote(note) && haystacks.some((value) => value.includes(compact(`Method note: ${note.slice(0, 60)}`))));
-  if (mislabelled.length) problems.push(`the PDF labels ${mislabelled.length} set-aside, withheld or notice note(s) "Method note:"; render it again`);
+  const mislabelled = (document.coverage ?? []).flatMap((row) => row.notes ?? []).filter((note) => isLabelledNote(note) && haystacks.some((value) => value.includes(compact(`${coveragePresentation("method-limit").label}: ${note.slice(0, 60)}`))));
+  if (mislabelled.length) problems.push(`the PDF labels ${mislabelled.length} set-aside, withheld or notice note(s) "${coveragePresentation("method-limit").label}:"; render it again`);
   const marks = (document.findings.filter((f) => f.evidence.endsWith(ADJUSTED_MARK)).length) + (document.coverage ?? []).reduce((n, row) => n + (row.notes ?? []).filter((note) => note.endsWith(ADJUSTED_MARK)).length + (row.notices ?? []).filter((notice) => notice.text.endsWith(ADJUSTED_MARK)).length, 0);
   const markCount = (value: string) => value.split(compact(ADJUSTED_MARK)).length - 1;
   // The methodology quotes the mark once to explain it; that quotation is not a row's mark.

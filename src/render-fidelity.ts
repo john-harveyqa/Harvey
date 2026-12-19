@@ -46,7 +46,8 @@
 // suites. `reviewFlagSection` IS covered, at the granularity that section renders: location plus
 // each flagged column, because it deliberately does not restate evidence.
 
-import { esc, NOT_ASSESSED_CWE_LABEL } from "../report-template/sections.mjs";
+import { esc } from "../report-template/sections.mjs";
+import { coveragePresentation } from "./coverage-presentation.mjs";
 import { SARIF_NOT_ASSESSED_TAG } from "./sarif.js";
 import { findingIdAttribute } from "../report-template/navigation.mjs";
 import type { Finding, FindingsDocument } from "./findings.js";
@@ -185,13 +186,15 @@ export function renderFidelityBreaches(doc: FindingsDocument, html: string): Fid
         detail: `not-assessed row rendered without its impact, the sentence that states the limit a client must read (GitLab #2175). Expected in report.html: "${f.impact.slice(0, 120)}"`,
       });
     }
-    // #1417 (ruling b): the CWE stays, in a form that does not read to a client as an assessed weakness.
+    // #1417 (ruling b): the CWE stays, in a form that does not read to a client as an assessed weakness, under the label of the
+    // row's own class (GitLab #3157: a method note's step ran, so its label does not say "NOT assessed").
     const ids = notAssessedIds(f);
-    if (ids.length > 0 && (!rendered(region(f), `${NOT_ASSESSED_CWE_LABEL}: ${ids.join(" · ")}`) || region(f).includes("<b>CWE/OWASP</b>"))) {
+    const cweLabel = coveragePresentation(f.coverageClass).cweLabel;
+    if (ids.length > 0 && (!rendered(region(f), `${cweLabel}: ${ids.join(" · ")}`) || region(f).includes("<b>CWE/OWASP</b>"))) {
       breaches.push({
         id: f.id,
         kind: "not-assessed-cwe-unmarked",
-        detail: `not-assessed row carries ${ids.join(", ")} but the report does not render them under "${NOT_ASSESSED_CWE_LABEL}" (or renders them under the assessed-finding "CWE/OWASP" label). A bare CWE on a row that was not assessed reads as "we checked this weakness class".`,
+        detail: `not-assessed row carries ${ids.join(", ")} but the report does not render them under "${cweLabel}" (or renders them under the assessed-finding "CWE/OWASP" label). A bare CWE on a row that was not assessed reads as "we checked this weakness class".`,
       });
     }
   }

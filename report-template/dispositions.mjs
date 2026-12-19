@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
 
 export const DISPOSITIONS = ["confirmed", "actionable", "pending-review", "false-positive", "inventory", "superseded", "not-applicable"];
+// GitLab #3157: the not-applicable population holds every coverage and scope row, method notes on steps that ran among them,
+// so its label claims nothing a method note would contradict; the report lists each row under its class's own heading.
 export const DISPOSITION_LABELS = {
   confirmed: "Confirmed defects", actionable: "Current health findings", "pending-review": "Pending review",
-  "false-positive": "False positives", inventory: "Data inventory", superseded: "Superseded evidence", "not-applicable": "Not applicable / not assessed",
+  "false-positive": "False positives", inventory: "Data inventory", superseded: "Superseded evidence", "not-applicable": "Coverage and scope statements",
 };
 
 export function findingModule(f) {

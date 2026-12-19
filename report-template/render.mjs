@@ -19,6 +19,7 @@
 
 import fs from "node:fs";
 import { isLabelledNote } from "../src/sample-note-labels.mjs";
+import { coveragePresentation } from "../src/coverage-presentation.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadTs } from "./load-ts.mjs";
@@ -417,15 +418,11 @@ export function coverageSection(rows, m) {
     // GitLab #2983: the limits of the method (`notes`) are what a `ran` row says about what this kind of
     // assessment does not establish. They render last, labelled, so they are never read as a gap.
     const note = [r.detail, r.reason].filter((t) => t && t.trim()).map(esc).join("<br>");
-    const limits = (r.notes ?? []).filter((t) => t && t.trim()).map((t) => (isLabelledNote(t) ? `<span class="cov-note">${esc(t)}</span>` : `<span class="cov-note"><b>Method note:</b> ${esc(t)}</span>`)).join("<br>");
-    // GitLab #3037: a coverage notice is never a method note. Scope the engagement left out of the run ("optional-scope")
-    // is listed under its own label and leaves the badge at Assessed; a step that did not run ("core-not-run", which the
-    // row's status already reads as Partial) is a coverage notice. A layer the app does not hold ("not-applicable") also leaves the
-    // badge at Assessed and is listed as not applicable to this app.
-    const notices = (r.notices ?? []).filter((n) => n && n.text && n.text.trim()).map((n) => {
-      const label = n.class === "optional-scope" ? "Not assessed in this run:" : n.class === "not-applicable" ? "Not applicable to this app:" : "Coverage notice:";
-      return `<span class="cov-note"><b>${label}</b> ${esc(n.id ? `${n.id}: ${n.text}` : n.text)}</span>`;
-    }).join("<br>");
+    const limits = (r.notes ?? []).filter((t) => t && t.trim()).map((t) => (isLabelledNote(t) ? `<span class="cov-note">${esc(t)}</span>` : `<span class="cov-note"><b>${coveragePresentation("method-limit").label}:</b> ${esc(t)}</span>`)).join("<br>");
+    // GitLab #3037, #3157: a coverage notice on the row is labelled by its class, from the shared derivation
+    // (src/coverage-presentation.mjs): scope left out of the run and a layer the app does not hold leave the badge at
+    // Assessed; a core step that did not run is what reads Partial.
+    const notices = (r.notices ?? []).filter((n) => n && n.text && n.text.trim()).map((n) => `<span class="cov-note"><b>${coveragePresentation(n.class).label}:</b> ${esc(n.id ? `${n.id}: ${n.text}` : n.text)}</span>`).join("<br>");
     // #506: a per-app/per-DB row names its instance so a monorepo's second app/DB is a visible row,
     // never folded into the module's headline.
     const area = r.instance ? `${esc(r.name)} <span style="color:var(--muted)">· ${esc(r.instance)}</span>` : esc(r.name);
