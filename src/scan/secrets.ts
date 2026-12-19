@@ -795,7 +795,7 @@ export function parseGitleaksFindings(results: GitleaksResult[], scope: string, 
           : docContext
             ? `${evidence} Reclassified from Critical (GitLab #546): the file sits in documentation/example-deployment content (docs, contrib, an example/sample file, or a *.dev.yml compose), where a credential-format match is overwhelmingly a shipped placeholder/default, not an application secret.`
             : nonShipping
-            ? `${evidence} Reclassified from ${was} (GitLab #1715): ${relPath} is test, fixture, seed or dev-tooling code that does not ship in the deployed application, where a credential-format match is overwhelmingly a fixture value. It is reported in full so you can confirm that.${frameworkNote !== undefined ? ` ${frameworkNote}` : ""}${r.RuleID !== "private-key" ? "" : unresolvedKeyTemplate ? " The matched source contains template interpolation, but its exact generated-key provenance was not proved; confirm whether any committed credential contributes to the value." : " This is a committed private key: confirm it is a throwaway test key and rotate it if it was ever used."}`
+            ? `${evidence} Reclassified from ${was} (GitLab #1715): ${relPath === ".." || relPath.startsWith(".." + sep) || isAbsolute(relPath) ? "a file outside the audited folder" : relPath} is test, fixture, seed or dev-tooling code that does not ship in the deployed application, where a credential-format match is overwhelmingly a fixture value. It is reported in full so you can confirm that.${frameworkNote !== undefined ? ` ${frameworkNote}` : ""}${r.RuleID !== "private-key" ? "" : unresolvedKeyTemplate ? " The matched source contains template interpolation, but its exact generated-key provenance was not proved; confirm whether any committed credential contributes to the value." : " This is a committed private key: confirm it is a throwaway test key and rotate it if it was ever used."}`
             : marker !== undefined
             ? `${evidence} Reclassified from ${was} (GitLab #1715): the matched line marks the value as a placeholder to replace ("${marker}"), so it is a shipped default, not an application secret.`
             : unresolvedKeyTemplate
@@ -1136,34 +1136,56 @@ function probeBuild(path: string, label = "the supplied path", below?: string): 
 // The build the audited folder holds, as main looks for it: the first location that exists. A supplied path is the
 // operator's own choice, so it may lie anywhere; it is held to the same final-folder link rule and is never weaker than main.
 //
-// A supplied path is resolved once. `resolve` takes out trailing separators and the `.` and `..` segments, so the folder
-// judged by the link and not-a-folder rules is the folder the scanners read, under whatever spelling it was given; the real
-// path of that folder is what they receive (GitLab#3145, 169-S4-1). `bundleLabel` is set only for a folder outside the audited
-// tree; a folder inside it is handed over as a path below `dir`, which the phase makes repository-relative like a found build.
+// A supplied path is read twice and the two readings must name one folder (GitLab#3145, 173-R1-1, 173-S1-2). The operating
+// system's reading is the real path of the string as typed, which follows a link before it applies a `..` after it; main
+// handed that string to the scanners, so it is the folder the operator named. The by-spelling reading is `resolve`, which
+// takes out trailing separators and every `.` and `..` as text; the link and not-a-folder rules judge that folder's own final
+// component. If the by-spelling folder is absent, is not the folder the system names, or its final component is a link, the
+// path is refused as a link that is not followed, and nothing is scanned: a `..` after a link is never read as text, so a
+// folder the operator did not name is never scanned. A link above the folder with no `..` after it is read by both
+// readings as one folder and is scanned, as on main. The scanners receive the real path of that folder.
+// `bundleLabel` is set only for a folder outside the audited tree; a folder inside it is handed over as a path below the
+// audited folder, which the phase makes repository-relative like a found build.
 export function resolveBundleScan(dir: string, explicit?: string): { bundleDir?: string; bundleLabel?: string; disclosure?: Finding } {
   const unreadable = (why: string) => bundleScanUnavailableFinding(why, "supplied-unreadable");
+  const root = resolve(dir);
   if (explicit) {
+    const behindLink = unreadable("the --bundle path was supplied but the supplied path is or lies behind a symbolic link, which is not followed, so it was not scanned");
     const named = resolve(explicit);
     const probe = probeBuild(named);
-    if (probe.kind !== "dir") return { disclosure: unreadable(probe.kind === "absent" ? "the --bundle path you supplied does not exist" : `the --bundle path was supplied but ${probe.why}`) };
-    let real: string;
+    let real: string | undefined;
+    let realError: unknown;
+    try {
+      real = realpathSync.native(explicit);
+    } catch (error) {
+      realError = error;
+    }
+    const refuse = (): { disclosure: Finding } => ({ disclosure: probe.kind === "absent" ? unreadable("the --bundle path you supplied does not exist") : probe.kind === "problem" ? unreadable(`the --bundle path was supplied but ${probe.why}`) : behindLink });
+    if (real === undefined) {
+      // The system names nothing: a path that is not there, or one it cannot examine. A by-spelling folder that exists is not that path.
+      if ((realError as NodeJS.ErrnoException)?.code !== "ENOENT") return { disclosure: unreadable(`the --bundle path was supplied but the supplied path cannot be examined (${errorCode(realError)})`) };
+      return refuse();
+    }
+    if (probe.kind !== "dir") return probe.kind === "absent" ? { disclosure: behindLink } : refuse();
+    let spelled: string;
     let below: string;
     try {
-      real = realpathSync(named);
-      below = relative(realpathSync(dir), real);
+      spelled = realpathSync.native(named);
+      below = relative(realpathSync.native(root), real);
     } catch (error) {
       return { disclosure: unreadable(`the --bundle path was supplied but the supplied path cannot be examined (${errorCode(error)})`) };
     }
+    if (spelled !== real) return { disclosure: behindLink };
     const inside = below !== ".." && !below.startsWith(`..${sep}`) && !isAbsolute(below);
-    return inside ? { bundleDir: join(dir, below) } : { bundleDir: real, bundleLabel: SUPPLIED_BUILD_LABEL };
+    return inside ? { bundleDir: join(root, below) } : { bundleDir: real, bundleLabel: SUPPLIED_BUILD_LABEL };
   }
   // As on main, the first location that yields a build is the one scanned. A problem at an EARLIER location is reported beside
   // it, in its own wording (the build WAS scanned, the passed-over location was not); one at a LATER location is not reached,
   // so a build that is scanned never draws a "did not run" row.
   const problems: string[] = [];
   for (const rel of BUNDLE_CANDIDATES) {
-    const candidate = join(dir, rel);
-    const probe = probeBuild(candidate, rel.split(sep).join("/"), dir);
+    const candidate = join(root, rel);
+    const probe = probeBuild(candidate, rel.split(sep).join("/"), root);
     if (probe.kind === "dir") return { bundleDir: candidate, ...(problems.length > 0 ? { disclosure: bundleScanUnavailableFinding(`the default location ${problems.join("; ")}`, "partly-scanned", rel.split(sep).join("/")) } : {}) };
     if (probe.kind === "problem") problems.push(probe.why);
   }

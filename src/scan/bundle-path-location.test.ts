@@ -7,18 +7,18 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Finding } from "../findings.js";
 import { toSarif } from "../sarif.js";
 
 // The folder every fake scanner treats as the bundle: any operand whose last segment is this name.
 const BUILD = "build-out";
-const scanner = vi.hoisted(() => ({ gitleaksFails: false, trufflehogOutput: undefined as string | undefined, secret: "" }));
+const scanner = vi.hoisted(() => ({ gitleaksFails: false, trufflehogOutput: undefined as string | undefined, secret: "", strayFile: undefined as string | undefined }));
 
 const bundleOperand = (args: string[]): string | undefined => {
   const operand = args.at(-1);
-  return operand !== undefined && basename(operand) === "build-out" ? operand : undefined;
+  return operand !== undefined && (basename(operand) === "build-out" || basename(operand) === "dist") ? operand : undefined;
 };
 
 vi.mock("node:child_process", async (importOriginal) => {
@@ -29,10 +29,15 @@ vi.mock("node:child_process", async (importOriginal) => {
       if (bin === "osv-scanner") throw Object.assign(new Error("offline fixture"), { code: "ENOENT" });
       if (bin !== "gitleaks") return actual.execFileSync(bin as never, args as never, opts as never);
       const dir = args[args.indexOf("-s") + 1]!;
-      if (basename(dir) === "build-out" && scanner.gitleaksFails) {
+      const isBundle = basename(dir) === "build-out" || basename(dir) === "dist";
+      if (isBundle && scanner.gitleaksFails) {
         throw Object.assign(new Error(`Command failed: gitleaks detect --no-git -s ${dir} --report-path /scratch/report.json`), { status: 2 });
       }
-      const hits = basename(dir) !== "build-out" ? [] : [
+      const sourceHits = [
+        { RuleID: "generic-api-key", Description: "Generic API Key", File: join(dir, "src", "ok.ts"), StartLine: 1, EndLine: 1, Match: `apiKey = "${scanner.secret}"`, Secret: scanner.secret },
+        ...(scanner.strayFile ? [{ RuleID: "generic-api-key", Description: "Generic API Key", File: scanner.strayFile, StartLine: 2, EndLine: 2, Match: `apiKey = "${scanner.secret}"`, Secret: scanner.secret }] : []),
+      ];
+      const hits = !isBundle ? sourceHits : [
         { RuleID: "generic-api-key", Description: "Generic API Key", File: join(dir, "chunks", "main.js"), StartLine: 5, EndLine: 5, Match: `apiKey = "${scanner.secret}"`, Secret: scanner.secret },
         { RuleID: "generic-api-key", Description: "Generic API Key", File: join(dir, "config.template"), StartLine: 1, EndLine: 1, Match: `apiKey = "${scanner.secret}"`, Secret: scanner.secret },
       ];
@@ -59,12 +64,13 @@ vi.mock("./semgrep.js", async (importOriginal) => {
   return { ...actual, runSemgrep: vi.fn(() => ({ result: { results: [], errors: [], paths: { scanned: [], skipped: [] }, time: { rules: [], fixpoint_timeouts: [] } } })) };
 });
 
-const { runMechanicalScan } = await import("./mechanical.js");
+const { runMechanicalScan, runMechanicalScanDetailed } = await import("./mechanical.js");
 
 const containers: string[] = [];
 afterEach(() => {
   scanner.gitleaksFails = false;
   scanner.trufflehogOutput = undefined;
+  scanner.strayFile = undefined;
   vi.mocked(spawnSync).mockClear();
   vi.mocked(execFileSync).mockClear();
   for (const dir of containers.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -74,24 +80,27 @@ afterEach(() => {
 // no run holds it as a literal, and so a leak shows up as exactly this string.
 const marker = (): string => ["acct", "marker", Math.random().toString(36).slice(2, 10)].join("-");
 
-function fixture(mark: string): { repo: string; supplied: string; container: string } {
+function fixture(mark: string, treeMark = marker()): { repo: string; supplied: string; container: string; treeMark: string } {
   const container = mkdtempSync(join(tmpdir(), `harvey-${mark}-`));
   containers.push(container);
-  const repo = mkdtempSync(join(tmpdir(), "harvey-bundle-path-repo-"));
+  const repo = mkdtempSync(join(tmpdir(), `harvey-${treeMark}-repo-`));
   containers.push(repo);
   for (const [path, text] of [["package.json", JSON.stringify({ name: "x", version: "1.0.0" })], ["src/ok.ts", "export const ok = 1;\n"]] as const) {
     mkdirSync(dirname(join(repo, path)), { recursive: true });
     writeFileSync(join(repo, path), text);
   }
   const supplied = join(container, BUILD);
-  for (const path of ["chunks/main.js", "chunks/db.js", "config.template"]) {
-    mkdirSync(dirname(join(supplied, path)), { recursive: true });
-    writeFileSync(join(supplied, path), "x\n");
+  // The same build three ways: outside the tree, supplied from inside it, and where Harvey looks for one itself.
+  for (const folder of [supplied, join(repo, "out", BUILD), join(repo, "dist")]) {
+    for (const path of ["chunks/main.js", "chunks/db.js", "config.template"]) {
+      mkdirSync(dirname(join(folder, path)), { recursive: true });
+      writeFileSync(join(folder, path), "x\n");
+    }
   }
-  return { repo, supplied, container };
+  return { repo, supplied, container, treeMark };
 }
 
-const scan = (dir: string, bundleDir: string): Promise<Finding[]> => runMechanicalScan({ dir, bundleDir, skipNetworkChecks: true });
+const scan = (dir: string, bundleDir?: string): Promise<Finding[]> => runMechanicalScan({ dir, ...(bundleDir === undefined ? {} : { bundleDir }), skipNetworkChecks: true });
 const bundleLocations = (findings: Finding[]): string[] => findings.filter((f) => f.location.startsWith("[bundle]")).map((f) => f.location).sort();
 const bundleOperands = (): string[] => vi.mocked(spawnSync).mock.calls.filter(([bin]) => bin === "trufflehog").map(([, args]) => (args as string[]).at(-1)!).filter((operand) => basename(operand) !== "");
 
@@ -132,12 +141,7 @@ describe("a supplied built-bundle folder outside the audited tree (GitLab#3145)"
     const { repo, supplied } = fixture(mark);
     const outside = await scan(repo, supplied);
 
-    const inside = join(repo, "out", BUILD);
-    for (const path of ["chunks/main.js", "chunks/db.js", "config.template"]) {
-      mkdirSync(dirname(join(inside, path)), { recursive: true });
-      writeFileSync(join(inside, path), "x\n");
-    }
-    const within = await scan(repo, inside);
+    const within = await scan(repo, join(repo, "out", BUILD));
     expect(bundleLocations(within)).toEqual([
       `[bundle] out/${BUILD}/chunks/db.js:2`,
       `[bundle] out/${BUILD}/chunks/main.js:3`,
@@ -195,5 +199,116 @@ describe("a supplied built-bundle folder outside the audited tree (GitLab#3145)"
     expect(trufflehog?.evidence).toBe("TruffleHog failed to run: trufflehog exited 0 but its JSON stream did not parse");
     expect(JSON.stringify(findings)).not.toContain(mark);
     expect(JSON.stringify(findings)).not.toContain("/scratch/");
+  });
+
+  // 173-S1-1: the location of a bundle finding must not depend on how --dir was spelled.
+  describe("every spelling of the audited folder, with the marker in the tree's path and in the bundle's", () => {
+    const spellings: [string, (tree: string, linkDir: string) => string][] = [
+      ["absolute", (tree) => tree],
+      ["absolute with a trailing slash", (tree) => `${tree}/`],
+      ["absolute with a dot", (tree) => `${tree}/.`],
+      ["relative to the working folder", (tree) => relative(process.cwd(), tree)],
+      ["relative with a trailing slash", (tree) => `${relative(process.cwd(), tree)}/`],
+      ["relative with a dot", (tree) => `${relative(process.cwd(), tree)}/.`],
+      ["through a link", (tree, linkDir) => { const link = join(linkDir, "tree-link"); symlinkSync(tree, link); return link; }],
+      ["through a link with a dot", (tree, linkDir) => { const link = join(linkDir, "tree-link"); symlinkSync(tree, link); return `${link}/.`; }],
+    ];
+    const builds: [string, (f: { supplied: string; repo: string }) => string | undefined, string][] = [
+      ["outside the tree", (f) => f.supplied, "(supplied build)"],
+      ["inside the tree, supplied", (f) => join(f.repo, "out", BUILD), `out/${BUILD}`],
+      ["found by Harvey itself", () => undefined, "dist"],
+    ];
+    it.each(spellings.flatMap(([spelling, spell]) => builds.map(([build, bundle, where]) => ({ spelling, spell, build, bundle, where }))))(
+      "--dir $spelling with a build $build: the location is repository-relative or labelled, and no output holds either marker",
+      async ({ spell, bundle, where }) => {
+        const bundleMark = marker();
+        scanner.secret = ["Zk", "q9Hh7", "Vx2NwLp4", "Rt8Bc"].join("");
+        const f = fixture(bundleMark);
+        const linkDir = mkdtempSync(join(tmpdir(), "harvey-bundle-path-links-"));
+        containers.push(linkDir);
+        const findings = await scan(spell(f.repo, linkDir), bundle(f));
+        expect(bundleLocations(findings)).toEqual([`[bundle] ${where}/chunks/db.js:2`, `[bundle] ${where}/chunks/main.js:3`, `[bundle] ${where}/chunks/main.js:5`]);
+        // The ordinary source finding keeps its repository-relative location, whatever the spelling.
+        expect(findings.filter((row) => row.location.startsWith("[source]") && row.id.startsWith("SEC-GL")).map((row) => row.location)).toEqual(["[source] src/ok.ts:1"]);
+        const sarif = JSON.stringify(toSarif(findings, { coverageAbsent: "fixture" }, { baseUri: f.repo }));
+        for (const [name, text] of [["findings", JSON.stringify(findings)], ["sarif", sarif]] as const) {
+          for (const mark of [bundleMark, f.treeMark]) expect(text, `${name} ${mark}`).not.toContain(mark);
+          expect(text, name).not.toContain(tmpdir());
+        }
+      },
+    );
+  });
+
+  // 173-R1-1 / 173-S1-2: a `..` after a link is read the way the system reads it, or the path is refused.
+  describe("a `..` after a link", () => {
+    function linked(): { repo: string; supplied: string; container: string; linkDir: string; link: string; mark: string } {
+      const mark = marker();
+      const f = fixture(mark);
+      const linkDir = mkdtempSync(join(tmpdir(), `harvey-${mark}-links-`));
+      containers.push(linkDir);
+      const link = join(linkDir, "linked");
+      symlinkSync(f.supplied, link);
+      return { ...f, linkDir, link, mark };
+    }
+    const refused = async (spelling: string, repo: string, mark: string) => {
+      const findings = await scan(repo, spelling);
+      const row = findings.find((f) => f.id === "SEC-BUNDLE-00");
+      expect(row?.coverageClass).toBe("core-not-run");
+      expect(row?.evidence).toContain("the supplied path is or lies behind a symbolic link, which is not followed");
+      expect(JSON.stringify(findings)).not.toContain(mark);
+      expect(bundleOperands().filter((operand) => operand.includes(mark))).toEqual([]);
+    };
+
+    it("refuses the link's parent, which the system reads as the target's parent and the text as the link's own folder", async () => {
+      const { repo, link, mark } = linked();
+      await refused(`${link}/..`, repo, mark);
+    });
+
+    it("refuses a sibling named after `..` when a decoy of that name exists beside the link, and when none does", async () => {
+      const { repo, link, linkDir, container, mark } = linked();
+      mkdirSync(join(container, "x", "chunks"), { recursive: true });
+      writeFileSync(join(container, "x", "chunks", "main.js"), "real build\n");
+      await refused(`${link}/../x`, repo, mark);
+      mkdirSync(join(linkDir, "x", "chunks"), { recursive: true });
+      writeFileSync(join(linkDir, "x", "chunks", "main.js"), "decoy\n");
+      vi.mocked(spawnSync).mockClear();
+      await refused(`${link}/../x`, repo, mark);
+    });
+
+    it("refuses a path whose text exists and whose system reading does not", async () => {
+      const { repo, link, linkDir, mark } = linked();
+      mkdirSync(join(linkDir, "only-by-text"), { recursive: true });
+      await refused(`${link}/../only-by-text`, repo, mark);
+    });
+
+    it("still scans a build under a linked parent that is named without `..`, with or without a trailing slash", async () => {
+      const mark = marker();
+      scanner.secret = ["Zk", "q9Hh7", "Vx2NwLp4", "Rt8Bc"].join("");
+      const f = fixture(mark);
+      const linkDir = mkdtempSync(join(tmpdir(), `harvey-${mark}-volume-`));
+      containers.push(linkDir);
+      symlinkSync(f.container, join(linkDir, "volume"));
+      for (const spelling of [join(linkDir, "volume", BUILD), `${join(linkDir, "volume", BUILD)}/`]) {
+        const findings = await scan(f.repo, spelling);
+        expect(bundleLocations(findings), spelling).toContain("[bundle] (supplied build)/chunks/main.js:3");
+        expect(findings.find((row) => row.id === "SEC-BUNDLE-00"), spelling).toBeUndefined();
+        expect(JSON.stringify(findings), spelling).not.toContain(mark);
+      }
+    });
+  });
+
+  // 173-S1-1: a scanner path no spelling of the audited folder explains is counted and never printed.
+  it("withholds, counts and discloses a secret location that falls outside every spelling of the audited folder", async () => {
+    const mark = marker();
+    scanner.secret = ["Zk", "q9Hh7", "Vx2NwLp4", "Rt8Bc"].join("");
+    scanner.strayFile = join(tmpdir(), `harvey-${mark}-elsewhere`, "x.js");
+    const { repo } = fixture(marker());
+    const result = await runMechanicalScanDetailed({ dir: repo, skipNetworkChecks: true });
+    const stray = result.findings.filter((row) => row.location === "[source] (location outside the audited folder)");
+    expect(stray.length).toBe(1);
+    expect(result.withheldLocations).toBe(1);
+    expect(stray[0]!.evidence).toContain("its location is withheld rather than printed");
+    expect(result.findings.filter((row) => JSON.stringify(row).includes(mark)).map((row) => JSON.stringify(row))).toEqual([]);
+    expect(result.findings.filter((row) => row.location === "[source] src/ok.ts:1").length).toBe(1);
   });
 });
