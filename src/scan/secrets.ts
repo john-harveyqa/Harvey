@@ -379,7 +379,7 @@ function untestedSortKey(r: TruffleHogResult): string {
 }
 
 /** `mergedLines` are the lines a gitleaks connection-URI row already reports (reportedUriCredentialLines). */
-export function parseUntestedTruffleHogFindings(results: TruffleHogResult[], scope: string, mergedLines: ReadonlySet<string> = new Set(), routeTrees?: RouteTreeFramework, place?: BundleFilePlace): Finding[] {
+export function parseUntestedTruffleHogFindings(results: TruffleHogResult[], scope: string, mergedLines: ReadonlySet<string> = new Set(), routeTrees?: RouteTreeFramework, place: BundleFilePlace = (file) => file): Finding[] {
   const reviewed = connectToHostDetectors();
   return results
     .filter((r) => {
