@@ -41,12 +41,6 @@ const TAXONOMY_MUTABLE_IMAGE = "Compose service image uses a mutable tag";
 const TAXONOMY_NOT_PARSED = "Coverage — Compose file not parsed";
 const TAXONOMY_NOT_EVALUATED = "Coverage — Compose construct not evaluated";
 
-/** Every taxonomy this producer emits, for its registry row. */
-export const COMPOSE_TAXONOMIES: readonly string[] = Object.freeze([
-  TAXONOMY_PRIVILEGED, TAXONOMY_CAPABILITY, TAXONOMY_CONFINEMENT, TAXONOMY_HOST_NAMESPACE, TAXONOMY_DOCKER_SOCKET, TAXONOMY_HOST_PATH,
-  TAXONOMY_DATA_PORT, TAXONOMY_ROOT, TAXONOMY_CREDENTIAL, TAXONOMY_MUTABLE_IMAGE, TAXONOMY_NOT_PARSED, TAXONOMY_NOT_EVALUATED,
-]);
-
 // The same build and vendored directories src/scan/infra-scope.ts leaves out.
 const EXCLUDED_DIR = /^(node_modules|\.git|\.next|dist|build|coverage|out|vendor|venv|\.venv|__pycache__)$/;
 // compose.yaml / compose.yml / docker-compose.yml and every override or variant of them
