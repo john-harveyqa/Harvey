@@ -15,3 +15,4 @@ export declare const COVERAGE_PRESENTATIONS: readonly CoveragePresentation[];
 export declare function coveragePresentation(coverageClass: CoverageClass | undefined): CoveragePresentation;
 export declare function coverageNoticeLine(coverageClass: CoverageClass | undefined, id: string | undefined, text: string): string;
 export declare const COVERAGE_NOTICE_PREFIXES: readonly string[];
+export declare function isCoverageRow(finding: { coverageClass?: CoverageClass; assessment?: { disposition: string } }): boolean;

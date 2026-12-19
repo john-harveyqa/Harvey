@@ -181,7 +181,7 @@ function investorSummaryModel(data: FindingsDocument): InvestorSummaryModel {
     const rows = ledger.filter((row) => row.module === module);
     if (rows.length === 0) gaps.push({ module, kind: "no-row", blocked: false });
     const ranRows = rows.filter((row) => row.status === "ran");
-    const notAssessed = ranRows.reduce((sum, row) => sum + (row.notices ?? []).filter((notice) => coveragePresentation(notice.class).group === "optional-scope").length, 0);
+    const notAssessed = ranRows.reduce((sum, row) => sum + (row.notices ?? []).filter((notice) => coveragePresentation(notice.class) === coveragePresentation("optional-scope")).length, 0);
     const noteCount = ranRows.reduce((sum, row) => sum + (row.notes ?? []).filter((note) => note && note.trim()).length + (row.notices ?? []).length, 0);
     const states = new Set(rows.map((row) => ROW_STATUS[row.status] ?? "not"));
     const status: ModuleStatus = rows.length === 0 ? "not" : states.size === 1 ? (states.has("fully") && noteCount > 0 ? "limited" : [...states][0]!) : "partly";

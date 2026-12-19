@@ -36,7 +36,7 @@ import { BUILT_BUNDLE_SCAN_LIMITS } from "./scan/built-bundle-secrets.js";
 import { semanticFindingIdentity, validateReadinessDiffV1, type FindingIdentityOptions } from "./audit-diff.js";
 import type { AuditContext, BaselineSummary, CoverageRow, Finding, FindingsDocument, FindingsValidationContext, Severity } from "./findings.js";
 import { populationSummary, prepareFindings } from "../report-template/dispositions.mjs";
-import { COVERAGE_PRESENTATIONS, coveragePresentation } from "./coverage-presentation.mjs";
+import { COVERAGE_PRESENTATIONS, coveragePresentation, isCoverageRow } from "./coverage-presentation.mjs";
 import { relativizeScanScope } from "./scan/scan-scope.js";
 import { affectedRangeSentence } from "./affected-range.js";
 
@@ -144,13 +144,13 @@ interface SarifRule {
 // with `harveyCweStatus: "not-assessed"`, on both the rule and the result.
 // GitLab #3157: a method note's step ran, so the same re-labelling reads "method limit" there, from the row's class
 // (src/coverage-presentation.mjs): `<taxonomy> [method limit]`, `harvey/method-limit`, "Method limit — CWE-N: …".
-export const SARIF_NOT_ASSESSED_TAG = coveragePresentation(undefined).sarif.tag;
 interface NotAssessedCwe { harveyCweStatus: "not-assessed" | "method-limit"; harveyNotAssessedCwe: string[]; harveyNotAssessedOwasp: string[] }
 
 function notAssessedCwe(f: Finding & { assessment: { disposition: string } }): NotAssessedCwe | undefined {
   const cwe = asArray(f.cwe);
   const owasp = asArray(f.owasp);
-  if (f.assessment.disposition !== "not-applicable" || cwe.length + owasp.length === 0) return undefined;
+  // GitLab #3157: any row the report lists under a coverage heading, whatever its population.
+  if (!isCoverageRow(f) || cwe.length + owasp.length === 0) return undefined;
   return { harveyCweStatus: coveragePresentation(f.coverageClass).sarif.status, harveyNotAssessedCwe: cwe, harveyNotAssessedOwasp: owasp };
 }
 
@@ -389,7 +389,7 @@ function findingResults(findings: Finding[], opts: Pick<SarifOptions, "baseUri" 
       // The location string is repeated in the message so a finding whose location cannot be a
       // file region still says where it is, rather than reading as an unlocated repo-wide alert.
       // GitLab #3157: a coverage row says what its class means, so "not-applicable" never stands alone beside a method note.
-      message: { text: `${f.title} — ${f.location}${f.evidence ? `\n\n${f.evidence}` : ""}${f.note ? `\n\nNote: ${f.note}` : ""}\n\nDisposition: ${f.assessment.disposition}. ${f.assessment.reason}${presentation.sentence && f.assessment.disposition === "not-applicable" ? ` ${presentation.sentence}` : ""}` },
+      message: { text: `${f.title} — ${f.location}${f.evidence ? `\n\n${f.evidence}` : ""}${f.note ? `\n\nNote: ${f.note}` : ""}\n\nDisposition: ${f.assessment.disposition}. ${f.assessment.reason}${presentation.sentence && isCoverageRow(f) ? ` ${presentation.sentence}` : ""}` },
       ...(parsed
         ? {
             locations: [{

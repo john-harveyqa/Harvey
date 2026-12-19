@@ -23,8 +23,8 @@ const PRESENTATIONS = {
     group: "core-not-run",
     label: "Core step not run",
     heading: "Core steps that did not run",
-    intro: "A core step of a module did not run, or did not reach part of the population it covers, so that module reads Partial in Module coverage. An item here was not cleared: it was not reached.",
-    sentence: "Core step not run: a core step of this module did not run, or did not reach part of its population, and the module reads partial.",
+    intro: "A core step of a module did not run, or did not reach part of the population it covers. An item here was not cleared: it was not reached.",
+    sentence: "Core step not run: a core step of this module did not run, or did not reach part of its population.",
     cweLabel: NOT_ASSESSED_CWE_LABEL,
     sarif: NOT_ASSESSED_SARIF,
   },
@@ -32,8 +32,8 @@ const PRESENTATIONS = {
     group: "optional-scope",
     label: "Not assessed in this run",
     heading: "Not assessed in this run",
-    intro: "Scope this app holds that this run left out, such as an input the engagement did not supply. The module ran on the rest of its scope. An item here was not cleared: it was not assessed in this run.",
-    sentence: "Not assessed in this run: scope this app holds that this run left out; the module ran on the rest of its scope.",
+    intro: "Scope this app holds that this run left out, such as an input the engagement did not supply. An item here was not cleared: it was not assessed in this run.",
+    sentence: "Not assessed in this run: scope this app holds that this run left out.",
     cweLabel: NOT_ASSESSED_CWE_LABEL,
     sarif: NOT_ASSESSED_SARIF,
   },
@@ -50,8 +50,8 @@ const PRESENTATIONS = {
     group: "method-note",
     label: "Method note",
     heading: "Method notes (steps that ran)",
-    intro: "Each row states a limit of a step that ran on this engagement: what a method of this kind does not establish, even when it runs in full. None is a step that was skipped, and none changes its module's status in Module coverage.",
-    sentence: "Method note: the step ran; this row states a limit of its method, not a step that was skipped.",
+    intro: "Each row states a limit of a step that ran on this engagement: what a method of this kind does not establish, even when it runs in full. A row here does not by itself change its module's status.",
+    sentence: "Method note: the step ran; this row states a limit of its method.",
     cweLabel: "Weakness class, named for reference only — the step ran; this row states a limit of its method, not a finding",
     sarif: { status: "method-limit", ruleSuffix: " [method limit]", tag: "harvey/method-limit", cweTag: "harvey/method-limit-cwe/", prefix: "Method limit" },
   },
@@ -75,6 +75,16 @@ export function coveragePresentation(coverageClass) {
   if (coverageClass === undefined) return UNDECLARED;
   if (!Object.hasOwn(PRESENTATIONS, coverageClass)) throw new Error(`coverage class "${String(coverageClass)}" is not one of ${Object.keys(PRESENTATIONS).join("/")}`);
   return PRESENTATIONS[coverageClass];
+}
+
+/**
+ * Whether a row is shown under the coverage headings: it declares a class, or its population is the coverage and scope rows.
+ * A declared class decides where a row is listed whatever population its producer put it in (GitLab #3157: the Semgrep
+ * applicability rows are `inventory`), so a method note is never a card under another population's heading. Takes a row
+ * whose `assessment` is set, as the report and SARIF prepare it.
+ */
+export function isCoverageRow(finding) {
+  return finding.coverageClass !== undefined || finding.assessment?.disposition === "not-applicable";
 }
 
 /** The line a coverage row's notice is shown as beside its module: "<label>: <id>: <text>", or "Coverage notice <id>: <text>" for one with no class. */

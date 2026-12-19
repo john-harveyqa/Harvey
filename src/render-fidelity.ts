@@ -47,8 +47,7 @@
 // each flagged column, because it deliberately does not restate evidence.
 
 import { esc } from "../report-template/sections.mjs";
-import { coveragePresentation } from "./coverage-presentation.mjs";
-import { SARIF_NOT_ASSESSED_TAG } from "./sarif.js";
+import { coveragePresentation, isCoverageRow } from "./coverage-presentation.mjs";
 import { findingIdAttribute } from "../report-template/navigation.mjs";
 import type { Finding, FindingsDocument } from "./findings.js";
 import { assessmentFor, ledgerWithinBudget, populationSummary, prepareFindings } from "../report-template/dispositions.mjs";
@@ -60,8 +59,10 @@ interface FidelityBreach {
 }
 
 const listOf = (value: string[] | string | undefined): string[] => Array.isArray(value) ? value : value ? [value] : [];
+/** The report's own partition (GitLab #3157): a row that declares a coverage class, or is in the not-applicable population, is a coverage row. */
+const coverageRow = (f: Finding): boolean => isCoverageRow({ ...f, assessment: assessmentFor(f) });
 /** #1417: the CWE/OWASP identifiers a not-assessed row carries — kept, but only in a not-assessed form. */
-const notAssessedIds = (f: Finding): string[] => assessmentFor(f).disposition === "not-applicable" ? [...listOf(f.cwe), ...listOf(f.owasp)] : [];
+const notAssessedIds = (f: Finding): string[] => coverageRow(f) ? [...listOf(f.cwe), ...listOf(f.owasp)] : [];
 
 const shapeKey = (f: Finding): string => `${f.taxonomy} ${f.severity} ${assessmentFor(f).disposition}`;
 
@@ -107,8 +108,9 @@ function regionsById(html: string): Map<string, string> {
   marks.forEach((m, i) => {
     const start = (m.index ?? 0) + m[0].length;
     const nextMarker = marks[i + 1]?.index ?? html.length;
-    const nextHeading = html.indexOf("<h2>", start);
-    const end = Math.min(nextMarker, nextHeading === -1 ? html.length : nextHeading);
+    // A heading may carry attributes (the coverage groups' `<h2 data-coverage-group=…>`, GitLab #3157).
+    const nextHeading = html.slice(start).search(/<h2[\s>]/);
+    const end = Math.min(nextMarker, nextHeading === -1 ? html.length : start + nextHeading);
     const id = (m[1] ?? "").replace(/^✓\s*/, "").trim();
     regions.set(id, `${regions.get(id) ?? ""}\n${html.slice(start, end)}`);
   });
@@ -125,7 +127,7 @@ export function renderFidelityBreaches(doc: FindingsDocument, html: string): Fid
   doc = { ...doc, findings: prepareFindings(doc.findings) };
   const breaches: FidelityBreach[] = [];
   const population = populationSummary(doc.findings);
-  const actionable = doc.findings.filter((f) => ["confirmed", "actionable"].includes(assessmentFor(f).disposition) && !f.reviewFlagOnly);
+  const actionable = doc.findings.filter((f) => ["confirmed", "actionable"].includes(assessmentFor(f).disposition) && !f.reviewFlagOnly && !coverageRow(f));
   const actionHtml = /<table class="action">[\s\S]*?<\/table>/.exec(html)?.[0] ?? "";
   const actions = [...actionHtml.matchAll(/data-finding-link="([^"]+)"/g)].map((m) => m[1]);
   if (!html.includes(`data-population-total="${population.total}"`) || !html.includes(`data-chart-total="${actionable.length}"`) || Object.entries(population.counts).some(([key, count]) => !html.includes(`data-disposition="${key}" data-count="${count}"`)) || actions.some((id) => !actionable.some((f) => findingIdAttribute(f.id) === id))) {
@@ -170,7 +172,7 @@ export function renderFidelityBreaches(doc: FindingsDocument, html: string): Fid
     }
   }
 
-  for (const f of doc.findings.filter((x) => assessmentFor(x).disposition === "not-applicable")) {
+  for (const f of doc.findings.filter(coverageRow)) {
     const reason = f.note ?? f.evidence;
     if (!rendered(region(f), reason)) {
       breaches.push({
@@ -212,7 +214,7 @@ export function renderFidelityBreaches(doc: FindingsDocument, html: string): Fid
     }
   }
 
-  const live = doc.findings.filter((x) => assessmentFor(x).disposition !== "not-applicable" && !x.reviewFlagOnly);
+  const live = doc.findings.filter((x) => !coverageRow(x) && !x.reviewFlagOnly);
   const absent = live.filter((f) => !rendered(region(f), f.evidence));
 
   // #825 — the same invariant applied to the paid tier's most concrete deliverable. A verified
@@ -296,12 +298,15 @@ export function sarifNotAssessedCweBreaches(doc: FindingsDocument, sarif: unknow
     const result = run?.results?.find((r) => r.properties?.harveyId === f.id);
     const rule = run?.tool?.driver?.rules?.find((r) => r.id === result?.ruleId);
     const tags = rule?.properties?.tags ?? [];
+    // GitLab #3157: the status, tag and rule suffix the row's own class has (src/coverage-presentation.mjs), as the HTML half reads its label.
+    const expected = coveragePresentation(f.coverageClass).sarif;
     const problems = [
       ...(!result ? ["no SARIF result"] : []),
-      ...(result?.properties?.harveyCweStatus !== "not-assessed" ? ["result lacks harveyCweStatus=not-assessed"] : []),
+      ...(result?.properties?.harveyCweStatus !== expected.status ? [`result lacks harveyCweStatus=${expected.status}`] : []),
       ...(JSON.stringify(result?.properties?.harveyNotAssessedCwe) !== JSON.stringify(listOf(f.cwe)) ? ["result harveyNotAssessedCwe does not carry the row's CWE"] : []),
-      ...(rule?.properties?.harveyCweStatus !== "not-assessed" ? ["rule lacks harveyCweStatus=not-assessed (shared with an assessed occurrence?)"] : []),
-      ...(!tags.includes(SARIF_NOT_ASSESSED_TAG) ? [`rule lacks the ${SARIF_NOT_ASSESSED_TAG} tag`] : []),
+      ...(rule?.properties?.harveyCweStatus !== expected.status ? [`rule lacks harveyCweStatus=${expected.status} (shared with an assessed occurrence?)`] : []),
+      ...(!tags.includes(expected.tag) ? [`rule lacks the ${expected.tag} tag`] : []),
+      ...(result && !result.ruleId?.endsWith(expected.ruleSuffix) ? [`rule id lacks the "${expected.ruleSuffix.trim()}" suffix`] : []),
       ...tags.filter((tag) => tag.startsWith("external/cwe/") || ids.includes(tag)).map((tag) => `rule carries the assessed-form tag "${tag}"`),
     ];
     if (problems.length > 0) breaches.push({ id: f.id, kind: "not-assessed-cwe-unmarked", detail: `SARIF: ${problems.join("; ")}.` });
