@@ -22,7 +22,7 @@
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { isAlias, isMap, isScalar, isSeq, LineCounter, parseDocument, type Document, type Node as YamlNode } from "yaml";
-import type { AbsorbedResult, Finding } from "../findings.js";
+import type { Finding } from "../findings.js";
 import type { AdmittedFiles } from "./mechanical-context.js";
 
 /** The category every Compose finding is reported under; non-grading (src/quick-scan.ts). */
@@ -72,8 +72,10 @@ const MAX_EXTENDS_DEPTH = 10;
 // Values `extends` may copy from base services into the services of one file. A file's own values are bounded by
 // MAX_NODES; this bounds what inheritance multiplies, per file.
 const MAX_EXPANDED_VALUES = 200_000;
-// Values parsed across every Compose file of one run: past it, the remaining files are named as not read.
+// Values parsed, plus values `extends` copies, across every Compose file of one run: past it, the file being read and the
+// remaining files are named as not read. The copies of a file are released once its services are judged.
 const MAX_RUN_PARSED_VALUES = 2_000_000;
+const RUN_BUDGET_REASON = `not read: the run's Compose budget of ${MAX_RUN_PARSED_VALUES} values (parsed, and copied through \`extends\`) was reached`;
 
 interface Located { file: string; line: number; endLine: number }
 type Value =
@@ -82,6 +84,8 @@ type Value =
   | (Located & { kind: "scalar"; value: unknown });
 
 class ResolveBound extends Error {}
+/** The run-wide budget, not one file's, was reached: the file is named as not read, like every file after it. */
+class RunBound extends ResolveBound {}
 
 function resolveDocument(doc: Document, file: string, lines: LineCounter, budget: { aliases: number; nodes: number }): Value | undefined {
   const lineOf = (node: YamlNode | null | undefined): number => (node?.range ? lines.linePos(node.range[0]).line : 1);
@@ -352,21 +356,17 @@ function literalCredential(key: string, value: Value | undefined): { how: string
   return fallback && !interpolated(fallback[1]!) ? { how: "a literal default used whenever the variable is unset", what } : undefined;
 }
 
-/**
- * Each `environment` entry, with whether it sits on lines of its own: in block style each entry starts its own line; in
- * a flow map or flow list (`{ A: 1, B: 2 }`, `[A=1, B=2]`) entries can share a line.
- */
-function environmentEntries(service: Map<string, Value>): { key: string; value: Value | undefined; written: Value; alone: boolean }[] {
+/** Each `environment` entry, with its position in the service's `environment`, which tells apart two entries on one line. */
+function environmentEntries(service: Map<string, Value>): { key: string; value: Value | undefined; written: Value; index: number }[] {
   const env = service.get("environment");
   const map = mapOf(env);
-  const alone = !(env?.kind === "map" || env?.kind === "seq") || env.flow !== true;
-  if (map) return [...map].map(([key, value]) => ({ key, value, written: value, alone }));
-  return itemsOf(env).flatMap((item) => {
+  if (map) return [...map].map(([key, value], index) => ({ key, value, written: value, index }));
+  return itemsOf(env).flatMap((item, index) => {
     const text = scalarText(item);
     if (text === undefined || !text.includes("=")) return [];
     const eq = text.indexOf("=");
     const literal: Value = { kind: "scalar", value: text.slice(eq + 1), file: item.file, line: item.line, endLine: item.endLine };
-    return [{ key: text.slice(0, eq), value: literal, written: item, alone }];
+    return [{ key: text.slice(0, eq), value: literal, written: item, index }];
   });
 }
 
@@ -424,8 +424,9 @@ function checkService(unit: ServiceUnit, limits: Limits): Finding[] {
     if (part.defaulted) note(limits.defaulted, `${value.file}:${value.line} (\`${key}\`)`);
     return part.text;
   };
-  const image = decide("image", service.get("image"));
   const built = service.has("build");
+  // Under `build:` an `image:` names the image the build produces, not a base image to pin or judge, so it is not read.
+  const image = built ? undefined : decide("image", service.get("image"));
 
   const privileged = service.get("privileged");
   const privilegedText = decide("privileged", privileged);
@@ -593,15 +594,14 @@ function checkService(unit: ServiceUnit, limits: Limits): Finding[] {
     }));
   } else limits.userUndecided += 1;
 
-  for (const { key, value, written, alone } of environmentEntries(service)) {
+  for (const { key, value, written, index } of environmentEntries(service)) {
     const credential = literalCredential(key, value);
     if (credential === "switch") note(limits.switches, `${written.file}:${written.line}`);
     if (!credential || credential === "switch") continue;
     out.push(composeFinding({
-      // A credential on a line it shares with other entries gets its own id, which the fold with the secret scan never
-      // absorbs: the scan does not say which entry of a shared line it matched (src/scan/compose-config.ts fold below).
-      id: id(alone ? "ENV-CREDENTIAL" : "ENV-CREDENTIAL-SHARED", written.line), title: `Compose service sets a credential inline in environment (${span(written)})`, severity: "Medium", taxonomy: TAXONOMY_CREDENTIAL, location: span(written), precisionTier: "review",
-      evidence: `${credential.what} in the \`environment\` of ${where} is set to ${credential.how} in the file (line${written.endLine > written.line ? `s ${written.line}-${written.endLine}` : ` ${written.line}`}; neither the variable's name nor its value is shown here). Anyone who can read the repository has it, and every copy and fork of the history keeps it.${alone ? "" : " It shares its line with other entries of a flow-style `environment`, so it is reported here even where the secret scan also reports that line."}`,
+      // One id per entry: the value's line range and the entry's position, so two credentials on one line stay two findings.
+      id: `COMPOSE-ENV-CREDENTIAL-${hash(file, String(unit.line), String(written.line), String(written.endLine), String(index))}`, title: `Compose service sets a credential inline in environment (${span(written)})`, severity: "Medium", taxonomy: TAXONOMY_CREDENTIAL, location: span(written), precisionTier: "review",
+      evidence: `${credential.what} in the \`environment\` of ${where} is set to ${credential.how} in the file (line${written.endLine > written.line ? `s ${written.line}-${written.endLine}` : ` ${written.line}`}; neither the variable's name nor its value is shown here). Anyone who can read the repository has it, and every copy and fork of the history keeps it. The secret scan may also report the same line; this finding is delivered either way, so a credential the scan does not match is never left unreported.`,
       impact: `A credential committed to the repository cannot be withdrawn by editing the file; it stays in history until it is rotated. ${LOCAL_STACK}`,
       fix: "Rotate the credential if it was ever used outside a throwaway local stack, then pass it in at run time instead: reference the variable (`NAME: ${NAME}`) with the value in an untracked .env file or the deployment's secret store, or use Compose `secrets:` (with the image's `NAME_FILE` variable where it supports one).",
     }));
@@ -639,7 +639,7 @@ export function checkComposeFiles(target: AdmittedFiles): Finding[] {
     if (parsed.has(file)) return parsed.get(file)!;
     const size = target.admittedFileSize(file);
     let result: Parsed;
-    if (work.parsed >= MAX_RUN_PARSED_VALUES) result = { ok: false, reason: `not read: the run's Compose parse budget of ${MAX_RUN_PARSED_VALUES} values was reached` };
+    if (work.parsed >= MAX_RUN_PARSED_VALUES) result = { ok: false, reason: RUN_BUDGET_REASON };
     else if (size === undefined) result = { ok: false, reason: "not readable" };
     else if (size > MAX_COMPOSE_BYTES) result = { ok: false, reason: `${size} bytes, over the ${MAX_COMPOSE_BYTES}-byte bound` };
     else {
@@ -665,7 +665,8 @@ export function checkComposeFiles(target: AdmittedFiles): Finding[] {
 
   const queue = [...named];
   const examined = new Set<string>();
-  const units: ServiceUnit[] = [];
+  const findings: Finding[] = [];
+  let servicesChecked = 0;
   const byDirectory = new Map<string, number>();
   while (queue.length > 0) {
     const file = queue.shift()!;
@@ -707,15 +708,23 @@ export function checkComposeFiles(target: AdmittedFiles): Finding[] {
       }
     } catch (error) {
       if (!(error instanceof ResolveBound)) throw error;
-      notParsed.push({ file, reason: `refused: ${error.message}` });
+      notParsed.push({ file, reason: error instanceof RunBound ? RUN_BUDGET_REASON : `refused: ${error.message}` });
       continue;
     }
-    units.push(...own);
+    // Judged now, so the copies `extends` made for this file are not held while later files are read.
+    for (const unit of own) {
+      if (unit.service.has("profiles")) limits.profiled += 1;
+      if (unit.service.has("env_file")) limits.envFile += 1;
+      findings.push(...checkService(unit, limits));
+      servicesChecked += 1;
+    }
   }
   for (const [directory, count] of byDirectory) if (count > 1) limits.overrideDirectories.add(directory);
 
   function charge(values: number): void {
     work.used += values;
+    work.parsed += values;
+    if (work.parsed > MAX_RUN_PARSED_VALUES) throw new RunBound("the run's Compose budget was reached");
     if (work.used > MAX_EXPANDED_VALUES) throw new ResolveBound(`its services copy (through \`extends\`) more than ${MAX_EXPANDED_VALUES} values from base services`);
   }
 
@@ -744,12 +753,6 @@ export function checkComposeFiles(target: AdmittedFiles): Finding[] {
     }
     return merged;
   }
-
-  const findings = units.flatMap((unit) => {
-    if (unit.service.has("profiles")) limits.profiled += 1;
-    if (unit.service.has("env_file")) limits.envFile += 1;
-    return checkService(unit, limits);
-  });
 
   const found = new Set([...examined, ...notParsed.map((row) => row.file)]);
   const parsedFiles = [...found].filter((file) => !notParsed.some((row) => row.file === file));
@@ -799,7 +802,7 @@ export function checkComposeFiles(target: AdmittedFiles): Finding[] {
       coverageClass: "method-limit",
       location: "(repo-wide)",
       status: "Open",
-      evidence: `${parsedFiles.length} Compose file${parsedFiles.length === 1 ? "" : "s"} and ${units.length} service${units.length === 1 ? "" : "s"} were checked. Not evaluated: ${gaps.join("; ")}.`,
+      evidence: `${parsedFiles.length} Compose file${parsedFiles.length === 1 ? "" : "s"} and ${servicesChecked} service${servicesChecked === 1 ? "" : "s"} were checked. Not evaluated: ${gaps.join("; ")}.`,
       impact: "A value judged by the default the file writes is reported or cleared on that default, which a deployment that sets the variable can change; a value with no default, and a password-named switch, is neither reported nor cleared; the rest of the file was checked.",
       fix: "Run `docker compose config` with the deployment's own environment and review the resolved file for the shapes this report lists, or commit the deciding values where they are not secret.",
       value: 1,
@@ -809,60 +812,4 @@ export function checkComposeFiles(target: AdmittedFiles): Finding[] {
     });
   }
   return findings;
-}
-
-const COMPOSE_CREDENTIAL_ID = /^COMPOSE-ENV-CREDENTIAL-/;
-// Only a credential on lines of its own (block style) may be absorbed; a shared-line one has `-SHARED-` in its id.
-const FOLDABLE_CREDENTIAL_ID = /^COMPOSE-ENV-CREDENTIAL-[0-9A-F]{8}$/;
-
-/**
- * GitLab #3102: an inline Compose credential the secret scan also reported is delivered once, as the secret finding (which
- * carries the scanner's verification and context classification); the Compose finding is declared on it as deduped, so the
- * conservation ledger counts both. It fails safe: a duplicate is acceptable, a lost or unmasked credential is not. A
- * Compose finding is absorbed only when every one of these holds; otherwise both are delivered:
- *   - the secret finding's lines cover the Compose finding's whole line range, so no line of a value folded over several
- *     lines leaves the excerpt mask with it (the scanners report the first line of such a value);
- *   - the credential sits on lines of its own in block style, so the line the scan matched is this credential's;
- *   - it is the only Compose credential on the secret finding's lines, and that is the only secret finding on its lines.
- */
-export function foldComposeCredentialsIntoSecretFindings(findings: readonly Finding[]): Finding[] {
-  const rangeOf = (location: string): { file: string; from: number; to: number } | undefined => {
-    const match = /^(?:\[source\] )?(.+):(\d+)(?:-(\d+))?$/.exec(location);
-    return match ? { file: match[1]!, from: Number(match[2]), to: Number(match[3] ?? match[2]) } : undefined;
-  };
-  type Place = { file: string; from: number; to: number };
-  const overlaps = (a: Place, b: Place): boolean => a.file === b.file && a.from <= b.to && b.from <= a.to;
-  const covers = (outer: Place, inner: Place): boolean => outer.file === inner.file && outer.from <= inner.from && inner.to <= outer.to;
-  const secrets = findings.flatMap((finding, index) => {
-    const place = finding.category === "Secret exposure" && finding.location.startsWith("[source] ") ? rangeOf(finding.location) : undefined;
-    return place ? [{ index, place }] : [];
-  });
-  const composeRows = findings.flatMap((finding, index) => {
-    const place = COMPOSE_CREDENTIAL_ID.test(finding.id) ? rangeOf(finding.location) : undefined;
-    return place ? [{ index, place, foldable: FOLDABLE_CREDENTIAL_ID.test(finding.id) }] : [];
-  });
-  const absorbed = new Map<number, AbsorbedResult[]>();
-  const folded = new Set<number>();
-  for (const secret of secrets) {
-    const onLines = composeRows.filter((row) => overlaps(row.place, secret.place));
-    if (onLines.length !== 1) continue;
-    const row = onLines[0]!;
-    if (!row.foldable || !covers(secret.place, row.place) || folded.has(row.index)) continue;
-    if (secrets.filter((other) => overlaps(row.place, other.place)).length !== 1) continue;
-    folded.add(row.index);
-    // Fixed text only: the absorbing finding's own id and line name the place (the conservation ledger prints both), so no
-    // text of the folded finding is copied into another finding (GitLab #1959).
-    absorbed.set(secret.index, [{
-      ruleId: "compose-misconfiguration:inline-credential",
-      location: "the line of the finding this is declared on",
-      disposition: "deduped",
-      reason: "The Compose check also found this credential written inline in a service's `environment`; it is reported once, by the secret scan.",
-      by: "compose-misconfiguration (src/scan/compose-config.ts)",
-    }]);
-  }
-  return findings.flatMap((finding, index) => {
-    if (folded.has(index)) return [];
-    const declared = absorbed.get(index);
-    return [declared ? { ...finding, absorbed: [...(finding.absorbed ?? []), ...declared] } : finding];
-  });
 }

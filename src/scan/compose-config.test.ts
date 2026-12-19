@@ -6,7 +6,7 @@ import { AUDIT_MODULES, type ModuleCoverage } from "../audit-coverage.js";
 import { assembleEngagementDocument } from "../audit-report.js";
 import { validateFindings, type Finding, type ReportMeta } from "../findings.js";
 import { checkInfrastructureScope } from "./infra-scope.js";
-import { checkComposeFiles, composeFilePaths, COMPOSE_CATEGORY, foldComposeCredentialsIntoSecretFindings, isComposeFileName } from "./compose-config.js";
+import { checkComposeFiles, composeFilePaths, COMPOSE_CATEGORY, isComposeFileName } from "./compose-config.js";
 import { enrichFindingsCwe } from "../cwe-map.js";
 import { runRegisteredConfigurationDetectors } from "./mechanical-configuration-registry.js";
 import { runRegisteredNormalizationEngines } from "./mechanical-normalization-registry.js";
@@ -224,27 +224,6 @@ describe("what the parser does not resolve is disclosed with a class and a count
   });
 });
 
-describe("an inline credential the secret scan also reported is delivered once", () => {
-  const compose = (id: string, location: string): Finding => ({ id, title: "Compose service `db` in compose.yaml sets POSTGRES_PASSWORD inline", severity: "Medium", confidence: "Review", category: COMPOSE_CATEGORY, taxonomy: "Compose service sets a credential inline in environment", location, status: "Open", evidence: "", impact: "", fix: "", value: 3, ease: 4, safety: 4 });
-  const secret = (id: string, location: string): Finding => ({ id, title: "Committed credential", severity: "Critical", confidence: "Confirmed", category: "Secret exposure", taxonomy: "Committed credential", location, status: "Open", evidence: "", impact: "", fix: "", value: 5, ease: 3, safety: 4 });
-
-  it("folds the Compose row into the secret row at the same line, declared deduped, and keeps a Compose row no scanner reported", () => {
-    const input = [secret("SEC-GL-source-1", "[source] deploy/compose.yaml:6"), compose("COMPOSE-ENV-CREDENTIAL-AAAAAAAA", "deploy/compose.yaml:6"), compose("COMPOSE-ENV-CREDENTIAL-BBBBBBBB", "deploy/compose.yaml:7"), secret("SEC-GL-source-2", "[source] other/compose.yaml:7")];
-    for (const order of [input, [...input].reverse()]) {
-      const out = foldComposeCredentialsIntoSecretFindings(order);
-      expect(out.map((f) => f.id).sort()).toEqual(["COMPOSE-ENV-CREDENTIAL-BBBBBBBB", "SEC-GL-source-1", "SEC-GL-source-2"]);
-      expect(out.find((f) => f.id === "SEC-GL-source-1")!.absorbed).toEqual([expect.objectContaining({ ruleId: "compose-misconfiguration:inline-credential", disposition: "deduped", by: "compose-misconfiguration (src/scan/compose-config.ts)" })]);
-      expect(out.find((f) => f.id === "SEC-GL-source-2")!.absorbed).toBeUndefined();
-    }
-    expect(input[0]!.absorbed).toBeUndefined();
-  });
-
-  it("reads a gitleaks line range as covering the Compose line inside it", () => {
-    const out = foldComposeCredentialsIntoSecretFindings([secret("SEC-GL-source-1", "[source] compose.yaml:5-8"), compose("COMPOSE-ENV-CREDENTIAL-AAAAAAAA", "compose.yaml:7")]);
-    expect(out.map((f) => f.id)).toEqual(["SEC-GL-source-1"]);
-  });
-});
-
 describe("the rows reach the assembled document with the class they declare", () => {
   const meta: ReportMeta = { client: "C", subtitle: "s", date: "2026-12-18", commit: "x", auditor: "a", confidential: true, overallHealth: 7, tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc", methodology: "m", outOfScope: "none" };
   const document = (findings: Finding[]) => assembleEngagementDocument(AUDIT_MODULES.map((module): ModuleCoverage => ({ module, status: "ran", detail: `ran ${module}` })), { connected: false, dynamic: false, llm: false }, findings, meta);
@@ -306,7 +285,7 @@ describe("a credential folded over several lines is withheld from every excerpt 
     const root = tree({ "docker-compose.yml": text });
     const scan = context(root);
     // The order of src/scan/mechanical-normalization-registry.ts and src/scan/mechanical.ts: fold, CWE, then the excerpts.
-    const delivered = attachSourceExcerpts(enrichFindingsCwe(foldComposeCredentialsIntoSecretFindings(checkComposeFiles(scan))), (path) => scan.readAdmittedText(path), root);
+    const delivered = attachSourceExcerpts(enrichFindingsCwe(checkComposeFiles(scan)), (path) => scan.readAdmittedText(path), root);
     const credentials = delivered.filter((f) => f.id.startsWith("COMPOSE-ENV-CREDENTIAL-"));
     expect(credentials.map((f) => f.location)).toEqual(index >= 3 ? ["docker-compose.yml:7-10", "docker-compose.yml:17-18"] : ["docker-compose.yml:7-9", "docker-compose.yml:16-17"]);
     expect(delivered.some((f) => f.sourceSnippet !== undefined)).toBe(true);
@@ -390,38 +369,6 @@ describe("a password-named switch is not an inline credential (171-R1-3)", () =>
   });
 });
 
-describe("the fold drops a Compose credential only where it matches one secret finding (171-R1-4)", () => {
-  const compose = (id: string, location: string): Finding => ({ id, title: "t", severity: "Medium", confidence: "Review", category: COMPOSE_CATEGORY, taxonomy: "Compose service sets a credential inline in environment", location, status: "Open", evidence: "", impact: "", fix: "", value: 3, ease: 4, safety: 4 });
-  const secret = (id: string, location: string): Finding => ({ id, title: "Committed credential", severity: "Critical", confidence: "Confirmed", category: "Secret exposure", taxonomy: "Committed credential", location, status: "Open", evidence: "", impact: "", fix: "", value: 5, ease: 3, safety: 4 });
-
-  it("delivers both Compose rows when two credentials share a line the secret scan reported once, in either order", () => {
-    const input = [compose("COMPOSE-ENV-CREDENTIAL-AAAAAAAA", "compose.yaml:6"), compose("COMPOSE-ENV-CREDENTIAL-BBBBBBBB", "compose.yaml:6"), secret("SEC-GL-source-1", "[source] compose.yaml:6")];
-    for (const order of [input, [...input].reverse()]) {
-      const out = foldComposeCredentialsIntoSecretFindings(order);
-      expect(out.map((f) => f.id).sort()).toEqual(["COMPOSE-ENV-CREDENTIAL-AAAAAAAA", "COMPOSE-ENV-CREDENTIAL-BBBBBBBB", "SEC-GL-source-1"]);
-      expect(out.find((f) => f.id === "SEC-GL-source-1")!.absorbed).toBeUndefined();
-    }
-  });
-
-  it("delivers a multi-line Compose row the secret row covers only in part, and folds one it covers whole (171-S2-1)", () => {
-    const partly = foldComposeCredentialsIntoSecretFindings([compose("COMPOSE-ENV-CREDENTIAL-AAAAAAAA", "compose.yaml:7-9"), secret("SEC-GL-source-1", "[source] compose.yaml:7")]);
-    expect(partly.map((f) => [f.id, f.absorbed?.length])).toEqual([["COMPOSE-ENV-CREDENTIAL-AAAAAAAA", undefined], ["SEC-GL-source-1", undefined]]);
-    const whole = foldComposeCredentialsIntoSecretFindings([compose("COMPOSE-ENV-CREDENTIAL-AAAAAAAA", "compose.yaml:7-9"), secret("SEC-GL-source-1", "[source] compose.yaml:7-9")]);
-    expect(whole.map((f) => [f.id, f.absorbed?.length])).toEqual([["SEC-GL-source-1", 1]]);
-  });
-
-  it("never folds a credential that shares its line with other entries (171-R1-4)", () => {
-    const out = foldComposeCredentialsIntoSecretFindings([compose("COMPOSE-ENV-CREDENTIAL-SHARED-AAAAAAAA", "compose.yaml:6"), secret("SEC-GL-source-1", "[source] compose.yaml:6")]);
-    expect(out.map((f) => f.id).sort()).toEqual(["COMPOSE-ENV-CREDENTIAL-SHARED-AAAAAAAA", "SEC-GL-source-1"]);
-  });
-
-  it("is applied by the normalization registry, so a discarded result fails here", () => {
-    const { findings } = runRegisteredNormalizationEngines({ findings: [secret("SEC-GL-source-1", "[source] compose.yaml:6"), compose("COMPOSE-ENV-CREDENTIAL-AAAAAAAA", "compose.yaml:6")], readLockfile: () => undefined, sources: [], directDeps: new Set() });
-    expect(findings.map((f) => f.id)).toEqual(["SEC-GL-source-1"]);
-    expect(findings[0]!.absorbed).toEqual([expect.objectContaining({ disposition: "deduped", by: "compose-misconfiguration (src/scan/compose-config.ts)" })]);
-  });
-});
-
 describe("a top-level services key written as an alias is read, not skipped (security note, round 1)", () => {
   it.each([
     ["an aliased key", "x-name: &svc services\n*svc :\n  web:\n    image: postgres:16.4\n    user: \"999:999\"\n    privileged: true\n"],
@@ -433,43 +380,6 @@ describe("a top-level services key written as an alias is read, not skipped (sec
 });
 
 // Round 2 of PR 171 (GitLab #3102).
-
-describe("the fold through the normalization registry and the excerpt builder (171-R1-4, 171-S2-1)", () => {
-  const secretAt = (location: string): Finding => ({ id: "SEC-GL-source-1", title: "Committed credential", severity: "Critical", confidence: "Confirmed", category: "Secret exposure", taxonomy: "Committed credential", location, status: "Open", evidence: "", impact: "", fix: "", value: 5, ease: 3, safety: 4 });
-  const deliver = (root: string, scan: MechanicalScanContext, secret: Finding): Finding[] => {
-    const { findings } = runRegisteredNormalizationEngines({ findings: [secret, ...checkComposeFiles(scan)], readLockfile: () => undefined, sources: [], directDeps: new Set() });
-    return attachSourceExcerpts(findings, (path) => scan.readAdmittedText(path), root);
-  };
-
-  it("(a) delivers a credential in a one-line flow environment beside an unrelated key the secret scan reported", () => {
-    const value = fragment(70);
-    const root = tree({ "compose.yaml": services(`  db:\n${SAFE}    privileged: true\n    environment: { DB_PASSWORD: ${value}, ACCESS_KEY_ID: AKIA${fragment(71).toUpperCase()} }\n`) });
-    const scan = context(root);
-    const delivered = deliver(root, scan, secretAt("[source] compose.yaml:6"));
-    expect(delivered.filter((f) => f.id.startsWith("COMPOSE-ENV-CREDENTIAL-SHARED-")).map((f) => f.location)).toEqual(["compose.yaml:6"]);
-    expect(delivered.find((f) => f.id === "SEC-GL-source-1")!.absorbed).toBeUndefined();
-    expect(JSON.stringify(delivered)).not.toContain(value);
-  });
-
-  it("(b) keeps a multi-line credential masked when the secret scan reports only its first line", () => {
-    const parts = [fragment(80), fragment(81), fragment(82)];
-    const root = tree({ "compose.yaml": services(`  db:\n${SAFE}    privileged: true\n    environment:\n      DB_PASSWORD: '${parts[0]}\n        ${parts[1]}\n        ${parts[2]}'\n      DB_USER: app\n`) });
-    const scan = context(root);
-    const delivered = deliver(root, scan, secretAt("[source] compose.yaml:7"));
-    expect(delivered.filter((f) => f.id.startsWith("COMPOSE-ENV-CREDENTIAL-")).map((f) => f.location)).toEqual(["compose.yaml:7-9"]);
-    expect(delivered.some((f) => f.sourceSnippet !== undefined)).toBe(true);
-    const all = JSON.stringify(delivered);
-    for (const part of parts) expect(all, part).not.toContain(part);
-  });
-
-  it("(c) still folds a one-line block credential into the secret row on its line, conservation declared", () => {
-    const root = tree({ "compose.yaml": services(`  db:\n${SAFE}    environment:\n      DB_PASSWORD: ${fragment(90)}\n      DB_USER: app\n`) });
-    const scan = context(root);
-    const delivered = deliver(root, scan, secretAt("[source] compose.yaml:6"));
-    expect(delivered.filter((f) => f.id.startsWith("COMPOSE-ENV-CREDENTIAL-"))).toEqual([]);
-    expect(delivered.find((f) => f.id === "SEC-GL-source-1")!.absorbed).toEqual([expect.objectContaining({ disposition: "deduped" })]);
-  });
-});
 
 describe("a password-named key is a switch only when its value is a yes/no word (171-R2-2)", () => {
   it("reports a long literal under a name holding allow-empty, random, skip, disable, enable, insecure or require", () => {
@@ -524,5 +434,102 @@ describe("the expansion budget is per file and charges only what extends copies 
     const findings = scan(files);
     expect(findings.find((f) => f.id === "COMPOSE-PARSE-00")).toBeUndefined();
     expect(findings.filter((f) => f.id.startsWith("COMPOSE-PRIVILEGED-")).map((f) => f.location)).toEqual(["zzz/compose.yaml:5"]);
+  });
+});
+
+// Round 3 of PR 171 (GitLab #3102): the fold with the secret scan is removed; every Compose credential is delivered.
+
+describe("every Compose inline credential is delivered, whatever the secret scan reports (171-R1-4, 171-S3-2)", () => {
+  const secretAt = (location: string): Finding => ({ id: "SEC-GL-source-1", title: "Committed credential", severity: "Critical", confidence: "Confirmed", category: "Secret exposure", taxonomy: "Committed credential", location, status: "Open", evidence: "", impact: "", fix: "", value: 5, ease: 3, safety: 4 });
+  // The registered normalization, then the excerpts, as src/scan/mechanical.ts runs them.
+  const deliver = (root: string, scan: MechanicalScanContext, secret: Finding): Finding[] => {
+    const { findings } = runRegisteredNormalizationEngines({ findings: [secret, ...checkComposeFiles(scan)], readLockfile: () => undefined, sources: [], directDeps: new Set() });
+    return attachSourceExcerpts(findings, (path) => scan.readAdmittedText(path), root);
+  };
+  const keyId = () => `ACCESS_KEY_ID: AKIA${fragment(71).toUpperCase()}`;
+
+  it.each([
+    ["a one-line flow anchor merged with <<: into a block environment", (v: string) => `x-env: &env { DB_PASSWORD: ${v}, ${keyId()} }\nservices:\n  db:\n${SAFE}    environment:\n      <<: *env\n      DB_USER: app\n`, "compose.yaml:1"],
+    ["a credential beside an unrelated key on one flow line", (v: string) => services(`  db:\n${SAFE}    environment: { DB_PASSWORD: ${v}, ${keyId()} }\n`), "compose.yaml:5"],
+    ["a block entry whose trailing comment carries another key", (v: string) => services(`  db:\n${SAFE}    environment:\n      DB_PASSWORD: ${v} # ${keyId()}\n`), "compose.yaml:6"],
+  ])("%s: the Compose credential is delivered beside the secret finding, nothing absorbed, no value in any excerpt", (_name, write, line) => {
+    const value = fragment(70);
+    const root = tree({ "compose.yaml": write(value) });
+    const scan = context(root);
+    const delivered = deliver(root, scan, secretAt(`[source] ${line}`));
+    expect(delivered.filter((f) => f.id.startsWith("COMPOSE-ENV-CREDENTIAL-")).map((f) => f.location)).toEqual([line]);
+    expect(delivered.some((f) => f.id === "SEC-GL-source-1")).toBe(true);
+    expect(delivered.every((f) => f.absorbed === undefined)).toBe(true);
+    expect(JSON.stringify(delivered)).not.toContain(value);
+  });
+
+  it("an extends child with its own block environment: its credential is delivered", () => {
+    const value = fragment(72);
+    const root = tree({
+      "compose.yaml": services(`  child:\n    extends:\n      file: common/base.yml\n      service: base\n    environment:\n      APP_USER: app\n`),
+      "common/base.yml": services(`  base:\n${SAFE}    environment: { DB_PASSWORD: ${value}, ${keyId()} }\n`),
+    });
+    const scan = context(root);
+    const delivered = deliver(root, scan, secretAt("[source] common/base.yml:5"));
+    expect(delivered.filter((f) => f.id.startsWith("COMPOSE-ENV-CREDENTIAL-")).map((f) => f.location)).toEqual(["common/base.yml:5"]);
+    expect(delivered.every((f) => f.absorbed === undefined)).toBe(true);
+  });
+
+  it("a plain one-line block credential the secret scan reports on its line: both findings are delivered", () => {
+    const root = tree({ "compose.yaml": services(`  db:\n${SAFE}    environment:\n      DB_PASSWORD: ${fragment(90)}\n      DB_USER: app\n`) });
+    const scan = context(root);
+    const delivered = deliver(root, scan, secretAt("[source] compose.yaml:6"));
+    expect(delivered.filter((f) => f.id.startsWith("COMPOSE-ENV-CREDENTIAL-")).map((f) => f.location)).toEqual(["compose.yaml:6"]);
+    expect(delivered.find((f) => f.id.startsWith("COMPOSE-ENV-CREDENTIAL-"))!.evidence).toContain("The secret scan may also report the same line; this finding is delivered either way");
+    expect(delivered.every((f) => f.absorbed === undefined)).toBe(true);
+  });
+
+  it("a multi-line credential with a secret finding on its first line only: the Compose finding stays, and every line stays masked", () => {
+    const parts = [fragment(80), fragment(81), fragment(82)];
+    const root = tree({ "compose.yaml": services(`  db:\n${SAFE}    privileged: true\n    environment:\n      DB_PASSWORD: '${parts[0]}\n        ${parts[1]}\n        ${parts[2]}'\n      DB_USER: app\n`) });
+    const scan = context(root);
+    const delivered = deliver(root, scan, secretAt("[source] compose.yaml:7"));
+    expect(delivered.filter((f) => f.id.startsWith("COMPOSE-ENV-CREDENTIAL-")).map((f) => f.location)).toEqual(["compose.yaml:7-9"]);
+    expect(delivered.some((f) => f.sourceSnippet !== undefined)).toBe(true);
+    const all = JSON.stringify(delivered);
+    for (const part of parts) expect(all, part).not.toContain(part);
+  });
+});
+
+describe("two credentials on one line are two findings (171-R3-n1)", () => {
+  it("gives same-suffix keys on one flow line distinct ids that survive assembly", () => {
+    const findings = scan({ "compose.yaml": services(`  db:\n${SAFE}    environment: { APP_PASSWORD: ${fragment(120)}, DB_PASSWORD: ${fragment(121)} }\n`) });
+    const credentials = findings.filter((f) => f.id.startsWith("COMPOSE-ENV-CREDENTIAL-"));
+    expect(credentials.length).toBe(2);
+    expect(new Set(credentials.map((f) => f.id)).size).toBe(2);
+    const meta: ReportMeta = { client: "C", subtitle: "s", date: "2026-12-19", commit: "x", auditor: "a", confidential: true, overallHealth: 7, tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc", methodology: "m", outOfScope: "none" };
+    const doc = assembleEngagementDocument(AUDIT_MODULES.map((module): ModuleCoverage => ({ module, status: "ran", detail: `ran ${module}` })), { connected: false, dynamic: false, llm: false }, findings, meta);
+    expect(doc.findings.filter((f) => f.id.startsWith("COMPOSE-ENV-CREDENTIAL-")).length).toBe(2);
+  });
+});
+
+describe("the run-wide budget counts what extends copies, not only what is parsed (171-S3-1)", () => {
+  it("names later files of many small inheriting files as not read, and checks the first ones", () => {
+    // Each file: a base of 630 keys and 316 services that extend it, about 199000 copies, just under the per-file bound.
+    const baseKeys = Array.from({ length: 630 }, (_, i) => `    x-k${i}: v`).join("\n");
+    const extenders = Array.from({ length: 316 }, (_, i) => `  s${i}:\n    extends: base`).join("\n");
+    const one = `services:\n  base:\n    image: postgres:16.4\n    user: "999:999"\n${baseKeys}\n${extenders}\n`;
+    const files = Object.fromEntries(Array.from({ length: 16 }, (_, i) => [`f${String(i).padStart(2, "0")}/compose.yaml`, one]));
+    const findings = scan(files);
+    const row = findings.find((f) => f.id === "COMPOSE-PARSE-00")!;
+    expect(row.evidence).toContain("not read: the run's Compose budget of 2000000 values (parsed, and copied through `extends`) was reached");
+    const notRead = (row.evidence.match(/compose\.yaml \(not read/g) ?? []).length;
+    expect(notRead).toBeGreaterThan(0);
+    expect(notRead).toBeLessThan(16);
+    expect(row.evidence).not.toContain("f00/compose.yaml");
+  });
+});
+
+describe("an image under build is the build's tag, not a deciding value (171-R3-n2)", () => {
+  it("does not count a built service's image variable as undecided or as judged by a default", () => {
+    const findings = scan({ "compose.yaml": services(`  app:\n    build: .\n    image: "registry.example/app:\${TAG}"\n    user: "1000"\n  web:\n    build: .\n    image: "registry.example/web:\${TAG:-latest}"\n    user: "1000"\n`) });
+    const scope = findings.find((f) => f.id === "COMPOSE-SCOPE-00")?.evidence ?? "";
+    expect(scope).not.toContain("`image`");
+    expect(findings.some((f) => f.id.startsWith("COMPOSE-MUTABLE-IMAGE-"))).toBe(false);
   });
 });
