@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { postFindingsGithub, type GhApi } from "./review-threads-github.js";
 import { parseVerdict } from "./review-threads.js";
 import { redactedLines } from "./scan/source-excerpt.js";
+import { GROWTH_SHAPES } from "./secret-redact-growth-shapes-test-support.js";
 import { createBoundedLineRedactor, hideQuotedValues, redactSecrets, redactSecretsKeepingNames, redactSecretsTail } from "./secret-redact.js";
 
 // GitLab #2756: credential shapes main's redactor and GitHub egress check left readable (a suffixed name, a wrapped or
@@ -708,15 +709,9 @@ describe("the shapes are read in time linear in the text (GitLab #2756)", () => 
     expect(growth(make, (text) => void redactSecrets(text))).toBeLessThan(1.5);
   });
   // 31-R1-3, 31-S1-2: the loops whose work is a character loop or a copied array, which this counter does not see, are held
-  // in src/secret-redact-work-growth.test.ts by the engine's block counts (GitLab #2394), not by the clock.
-  const loops: [string, (n: number) => string][] = [
-    ["a login call and a backslash run", (n) => "login(a, " + "\\".repeat(n)],
-    ["a closed login call and a backslash run", (n) => "connect(host, " + "\\".repeat(n) + ")"],
-    ["-p and attached -p runs", (n) => "x -p" + fill(".-p", n)],
-    ["a credential heredoc and identical word-only lines", (n) => "password=$(cat <<EOF\n" + fill("end\n", n) + "EOF\n)"],
-    ["an unterminated credential heredoc and identical word-only lines", (n) => "password <<EOF\n" + fill("x\n", n)],
-    ["long flags that are each other's values", (n) => fill("--secret-key=", n)],
-  ];
+  // in src/secret-redact-work-growth.test.ts by the engine's block counts, and the time inside one built-in call by the coarse
+  // ceiling of src/secret-redact-cpu-ceiling.test.ts (GitLab #2394), not by a ratio or an exponent of the clock.
+  const loops = GROWTH_SHAPES;
   it.each(loops)("does work in proportion to the text, by the counter: %s", (_name, make) => {
     expect(growth(make, (text) => void redactSecrets(text))).toBeLessThan(1.5);
   });

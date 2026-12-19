@@ -2,6 +2,7 @@ import inspector from "node:inspector";
 import { describe, expect, it } from "vitest";
 import { redactedLines } from "./scan/source-excerpt.js";
 import { redactSecrets } from "./secret-redact.js";
+import { GROWTH_SHAPES } from "./secret-redact-growth-shapes-test-support.js";
 
 // GitLab #2394, GitLab #2756 (31-R1-3, 31-S1-2): the redactor reads a character loop, a pass that copies an array and a
 // source excerpt in time linear in the text. The counter rows of src/secret-redact-wide-shapes.test.ts charge the searches
@@ -11,10 +12,15 @@ import { redactSecrets } from "./secret-redact.js";
 // and a retake only narrows that, so these rows count work (docs/runbooks/flaky-test-policy.md, "Growth (linearity) rows").
 //
 // `workOf` is the engine's own count of how many times each block of code ran (block coverage: every loop body, branch and
-// call of any code in the process outside node itself and node_modules), plus the elements an array copy moves. It is the
-// same number on a busy machine and an idle one. What it does not see is the time inside one call of a built-in (a regular
-// expression's backtracking, a string copy): those are held by the per-expression rules of the wide-shapes file and by its
-// counter rows' scanned-character charge, and no row here claims them.
+// call of any code in the process outside node itself and node_modules; a call of a built-in is ONE count, whatever it scans),
+// plus what the copying built-ins move, charged by the length of what they return: Array slice, concat, splice and join, and
+// String toUpperCase, toLowerCase, normalize, repeat, padStart, padEnd and concat (split by the length it reads). It is the
+// same number on a busy machine and an idle one. It does not charge String slice and substring (V8 shares their storage, so
+// a length charge would invent growth), the scans of includes, startsWith and endsWith, nor the steps inside one regular
+// expression. The wide-shapes file's counter rows charge `exec`, `indexOf` and `lastIndexOf` by the characters the call
+// covers, not by backtracking steps, and its "anchors every new expression" row checks a fixed list of eight expression
+// names (GitLab #3160 tracks making that discover every expression). So time inside one built-in call that this file does
+// not charge is bounded only by the coarse CPU-time ceiling of src/secret-redact-cpu-ceiling.test.ts.
 //
 // V8 counts the blocks of a function only if it first runs after counting starts, and a function that has run before reads
 // as nearly nothing (MEASURED 2026-12-19: 300 earlier passes of each shape left 0.0 to 0.3 blocks per character where a cold
@@ -38,31 +44,30 @@ const takeCoverage = ((): (() => Coverage[]) => {
   return () => post("Profiler.takePreciseCoverage");
 })();
 
+type Method = (this: unknown, ...args: unknown[]) => unknown;
+const COPIES: [object, string, (self: unknown, out: unknown) => number][] = [
+  ...["slice", "concat", "splice"].map((name): [object, string, (self: unknown, out: unknown) => number] => [Array.prototype, name, (_self, out) => (out as unknown[]).length]),
+  [Array.prototype, "join", (_self, out) => (out as string).length],
+  ...["toUpperCase", "toLowerCase", "normalize", "repeat", "padStart", "padEnd", "concat"].map((name): [object, string, (self: unknown, out: unknown) => number] => [String.prototype, name, (_self, out) => (out as string).length]),
+  [String.prototype, "split", (self, out) => (self as string).length + (out as unknown[]).length],
+];
 const workOf = (run: () => void): number => {
-  const { slice, concat, splice } = Array.prototype;
   let copied = 0;
+  const originals = COPIES.map(([proto, name, charge]) => {
+    const record = proto as Record<string, Method>;
+    const original = record[name]!;
+    record[name] = function (this: unknown, ...args: unknown[]) {
+      const out = original.apply(this, args);
+      copied += charge(this, out);
+      return out;
+    };
+    return [record, name, original] as const;
+  });
   takeCoverage();
-  Array.prototype.slice = function (this: unknown[], ...args: [number?, number?]) {
-    const out = slice.apply(this, args);
-    copied += out.length;
-    return out;
-  };
-  Array.prototype.concat = function (this: unknown[], ...args: unknown[]) {
-    const out = concat.apply(this, args);
-    copied += out.length;
-    return out;
-  };
-  Array.prototype.splice = function (this: unknown[], ...args: [number, number?]) {
-    const out = splice.apply(this, args as [number, number]);
-    copied += out.length;
-    return out;
-  };
   try {
     run();
   } finally {
-    Array.prototype.slice = slice;
-    Array.prototype.concat = concat;
-    Array.prototype.splice = splice;
+    for (const [record, name, original] of originals) record[name] = original;
   }
   let ran = copied;
   for (const script of takeCoverage()) {
@@ -98,24 +103,14 @@ const isFlat = (g: { overall: number; doubling: number }): boolean => g.overall 
 const fill = (unit: string, n: number): string => unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
 
 describe("the redactor reads a character loop in work linear in the text, counted, not timed (GitLab #2394)", () => {
-  // The shapes of the wide-shapes file's counter rows ("by the counter"), which the counter reads as flat while these loops
-  // read characters one at a time.
-  const loops: [string, (n: number) => string][] = [
-    ["a login call and a backslash run", (n) => "login(a, " + "\\".repeat(n)],
-    ["a closed login call and a backslash run", (n) => "connect(host, " + "\\".repeat(n) + ")"],
-    ["-p and attached -p runs", (n) => "x -p" + fill(".-p", n)],
-    ["a credential heredoc and identical word-only lines", (n) => "password=$(cat <<EOF\n" + fill("end\n", n) + "EOF\n)"],
-    ["an unterminated credential heredoc and identical word-only lines", (n) => "password <<EOF\n" + fill("x\n", n)],
-    ["long flags that are each other's values", (n) => fill("--secret-key=", n)],
-  ];
+  const loops = GROWTH_SHAPES;
   // A constant factor on top of the growth bound: a text of 100 kB costs at most this many counted units per character
   // (MEASURED 2026-12-19: 1 to 13.5 on these shapes, in the redactor and in the excerpt, so the cap is seven times the most).
   const PER_CHARACTER_CAP = 100;
   it.each(loops)("does work in proportion to the text: %s", (_name, make) => {
-    // The excerpt over the text, as the report reads a finding's source line. On many lines the excerpt's own work per
-    // character is not flat (GitLab #2791), so only a one-line text holds the excerpt to the bound.
-    const oneLine = !make(100).includes("\n");
-    const runs = [(text: string) => void redactSecrets(text), ...(oneLine ? [(text: string) => void redactedLines(text)] : [])];
+    // The redactor, and the excerpt over the same text as the report reads a finding's source lines, the multi-line shapes
+    // included: both held to the cap and the growth bound.
+    const runs = [(text: string) => void redactSecrets(text), (text: string) => void redactedLines(text)];
     for (const run of runs) {
       const work = perCharacter(make, run);
       expect(work.at(-1)!).toBeLessThan(PER_CHARACTER_CAP);
@@ -146,6 +141,14 @@ describe("the redactor reads a character loop in work linear in the text, counte
     expect(growth((n) => "a".repeat(n), quadratic, small).overall).toBeGreaterThan(3);
     expect(isFlat(growth((n) => "a".repeat(n), quadratic, small))).toBe(false);
     expect(growth((n) => "a".repeat(n), linear, small).overall).toBeLessThan(1.1);
+  });
+  it("counts a pass that upper-cases the rest of the text every few characters as growing (177-R1-1)", () => {
+    const copying = (text: string): void => {
+      let seen = 0;
+      for (let i = 0; i < text.length; i += 8) seen += text.slice(i).toUpperCase().length;
+      if (seen < 0) throw new Error("unreachable");
+    };
+    expect(isFlat(growth((n) => "a".repeat(n), copying))).toBe(false);
   });
   it("counts a pass that copies an array at each of the text's lines as growing", () => {
     const copying = (text: string): void => {

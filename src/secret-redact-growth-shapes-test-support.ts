@@ -1,0 +1,14 @@
+// GitLab #2394, #2756 (31-R1-3, 31-S1-2): the six shapes whose redaction work is a character loop, a copied array or a
+// regular expression that the search counter of src/secret-redact-wide-shapes.test.ts does not follow step by step. One list
+// for the counter rows there, the counted-work rows of src/secret-redact-work-growth.test.ts and the CPU-time ceilings of
+// src/secret-redact-cpu-ceiling.test.ts, so a shape added to one is held by all three.
+export const fillTo = (unit: string, n: number): string => unit.repeat(Math.ceil(n / unit.length)).slice(0, n);
+
+export const GROWTH_SHAPES: [string, (n: number) => string][] = [
+  ["a login call and a backslash run", (n) => "login(a, " + "\\".repeat(n)],
+  ["a closed login call and a backslash run", (n) => "connect(host, " + "\\".repeat(n) + ")"],
+  ["-p and attached -p runs", (n) => "x -p" + fillTo(".-p", n)],
+  ["a credential heredoc and identical word-only lines", (n) => "password=$(cat <<EOF\n" + fillTo("end\n", n) + "EOF\n)"],
+  ["an unterminated credential heredoc and identical word-only lines", (n) => "password <<EOF\n" + fillTo("x\n", n)],
+  ["long flags that are each other's values", (n) => fillTo("--secret-key=", n)],
+];
