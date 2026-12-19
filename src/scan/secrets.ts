@@ -1084,7 +1084,7 @@ const BUNDLE_CANDIDATES = [join(".next", "static"), "dist"];
 type BuildProbe = { kind: "absent" } | { kind: "dir" } | { kind: "problem"; why: string };
 
 const errorCode = (error: unknown): string => (error as NodeJS.ErrnoException)?.code ?? "unknown error";
-const LOCATIONS_CHECKED = BUNDLE_CANDIDATES.map((rel) => rel.split(sep).join("/"));
+const LOCATIONS_CHECKED = ".next/static, dist";
 
 // A path is never echoed from the caller's arguments: the row names a found build by the location it was looked for at (a
 // constant) and a supplied one as "the supplied path", so a client document carries no machine path and no OS message.
@@ -1134,7 +1134,7 @@ export function resolveBundleScan(dir: string, explicit?: string): { bundleDir?:
   // What was readable is still scanned; the row says what was found and not scanned.
   if (problems.length > 0) return { ...(bundleDir ? { bundleDir } : {}), disclosure: unreadable(`a build output was found but ${problems.join("; ")}`) };
   if (bundleDir) return { bundleDir };
-  return { disclosure: bundleScanUnavailableFinding(`none was supplied, and none was found at the two default locations checked (${LOCATIONS_CHECKED.join(", ")}); a build in another location is not looked for: supply it with the bundle option`, "none-supplied") };
+  return { disclosure: bundleScanUnavailableFinding(`none was supplied, and none was found at the two default locations checked (${LOCATIONS_CHECKED}); a build in another location is not looked for: supply it with the bundle option`, "none-supplied") };
 }
 
 // Same disclosure contract as SEC-TH-GH-00/DEP-OSV-00: a visible not-assessed row, never a silent
