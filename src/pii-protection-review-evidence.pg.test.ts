@@ -180,10 +180,24 @@ describe("M10 protection checks on a real engine (GitLab #3099)", () => {
       ["164-R5-1: an overload with a defaulted argument, in a definer body", "functions", definer("u_dump_gate", "private.gate(owner_id)"), "not fully read"],
       ["164-R5-1 reversed: the defaulted overload checks only the role", "functions", definer("u_dump_chk", "private.chk(owner_id)"), "not fully read"],
       ["an unqualified call its search path resolves", "functions", definer("u_dump_unqualified", "who()", "set search_path = app, pg_catalog"), "not fully read"],
-      ["164-S5-1: a quoted mixed-case function name", "functions", definer("u_dump_quoted_name", 'private."Audit"()'), "not fully read"],
+      ["164-S5-1: a quoted mixed-case function name, the only function of that exact name, which compares the user", "functions", definer("n_dump_quoted_name", 'private."Audit"()'), "cleared"],
       ["164-S5-1: a quoted mixed-case schema name", "functions", definer("u_dump_quoted_schema", '"Private".audit()'), "not fully read"],
       ["a caller check of its own beside a helper, in a definer body", "functions", definer("n_dump_own_and_helper", "owner_id = auth.uid() and app.who()"), "cleared"],
       ["no caller check and only built-ins, in a definer body", "functions", definer("p_dump_builtin_only", "lower(email) is not null"), RPC_ROW],
+      ["a unique helper that compares the user itself (the sample's shape)", "policies", policy("n_patients_unique_lookup", "tenant_id = (select private.tenant_of_user())"), "cleared"],
+      ["a unique helper whose whole body returns an app_metadata claim, compared by the policy (GitLab #3131)", "policies", policy("n_patients_returns_claim", "tenant_id = private.jwt_tenant()"), "cleared"],
+      ["a unique PL/pgSQL helper that returns the user id, compared by the policy", "policies", policy("n_patients_returns_uid", "owner_id = private.me()"), "cleared"],
+      ["a unique helper that returns the user id, not compared", "policies", policy("u_patients_uid_not_compared", "private.me() is not null"), "not fully read"],
+      ["a unique helper that returns the role claim", "policies", policy("u_patients_role_claim", "private.my_role() = 'authenticated'"), "not fully read"],
+      ["a unique helper that returns a user_metadata claim", "policies", policy("u_patients_user_metadata", "tenant_id = private.my_meta_tenant()"), "not fully read"],
+      ["a unique helper that returns the user id beside a FROM", "policies", policy("u_patients_uid_from", "owner_id = private.me_logged()"), "not fully read"],
+      ["a helper named like a pg_catalog function, which compares the user", "policies", policy("u_patients_builtin_name", "tenant_id = private.age()"), "not fully read"],
+      ["a unique helper with a SQL-standard body", "policies", policy("u_patients_atomic_helper", "tenant_id = private.atomic_tenant()"), "not fully read"],
+      ["a unique helper that returns the role claim, in a view", "views", view("u_view_role_claim", "private.my_role() = 'authenticated'"), "not fully read"],
+      ["a unique helper that compares the user itself, in a view", "views", view("n_view_unique_lookup", "tenant_id = private.tenant_of_user()"), "cleared"],
+      ["a unique helper that compares the user itself, in a definer body", "functions", definer("n_dump_unique_lookup", "tenant_id = private.tenant_of_user()"), "cleared"],
+      ["a unique helper that returns the user id, compared in a definer body", "functions", definer("n_dump_returns_uid", "owner_id = private.me()"), "cleared"],
+      ["a unique helper that returns the user id, passed on in a definer body", "functions", definer("u_dump_uid_passed", "app.n_is_owner(owner_id, private.me())"), "not fully read"],
       ["a storage helper and no caller check", "storage", [`create policy u_storage_folder on storage.objects for select to anon using (bucket_id = 'n-private' and (storage.foldername(name))[1] = 'shared');`, "drop policy u_storage_folder on storage.objects;", "storage.objects (policy u_storage_folder)"], "not fully read"],
     ] as const)("%s (%s)", async (_label, id, [create, drop, location], expected) => {
       await calls.exec(create);
@@ -194,7 +208,7 @@ describe("M10 protection checks on a real engine (GitLab #3099)", () => {
         if (expected === "not fully read") {
           expect(row?.title).toBeUndefined();
           expect(check.state).toBe("partial");
-          expect(check.text).toContain("1 object(s) were not fully read (1 with no caller check of its own and a call to a function of the database's own: its caller check, if any, is inside a function it calls, which this check does not read)");
+          expect(check.text).toContain("1 object(s) were not fully read (1 with no caller check of its own and a call to a function of the database's own that is ambiguous or adds none: its caller check, if any, is inside a function it calls, which this check does not read)");
         } else {
           expect(check.state).toBe("examined");
           if (expected === "cleared") expect(row?.title).toBeUndefined();
