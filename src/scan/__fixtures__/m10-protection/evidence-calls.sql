@@ -21,6 +21,7 @@ create function private.gate(p_owner uuid, p_strict boolean default true) return
 create function private.gate(p_role text) returns boolean language sql stable as $$ select p_role = 'authenticated' $$;
 create function private.chk(p_owner uuid, p_strict boolean default true) returns boolean language sql stable as $$ select auth.role() = 'authenticated' $$;
 create function private.chk(p_user text) returns boolean language sql stable as $$ select p_user = auth.uid()::text $$;
--- 164-S5-1: quoted names are compared as written; "Staff" in private and staff in "Private" are not private.staff.
-create function private."Staff"() returns boolean language sql stable as $$ select exists (select 1 from app.team_user where user_id = auth.uid()) $$;
-create function "Private".staff() returns boolean language sql stable as $$ select current_user = 'authenticated' $$;
+-- 164-S5-1: quoted names are compared as written. Only the mixed-case spellings exist, so a reader that folded them to lower
+-- case would find no function of that name, take the call for a built-in, and judge the body without it.
+create function private."Audit"() returns boolean language sql stable as $$ select exists (select 1 from app.team_user where user_id = auth.uid()) $$;
+create function "Private".audit() returns boolean language sql stable as $$ select current_user = 'authenticated' $$;
