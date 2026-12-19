@@ -4,6 +4,7 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import { loadEffectiveAuthorization } from "./scan/supabase-authorization.js";
 import type { CoverageClass } from "./findings.js";
 import type { ExposureFacts } from "./pii-protection-review.js";
+import { PROTECTION_CHECK_IDS, type ProtectionCheck } from "./pii-protection-review-evidence.js";
 
 interface InventoryColumn {
   table_schema: string;
@@ -31,9 +32,14 @@ interface ProtectionScopeVerdict {
   schemas: { schema: string; status: SchemaInventory["status"]; relations: number | null; columns: number | null }[];
   failedQueries: number;
   apiConfigurationKnown: boolean;
+  /** GitLab #3099: each protection check's result, when the run gathered them (src/pii-protection-review-evidence.ts). */
+  checks?: { id: ProtectionCheck["id"]; state: ProtectionCheck["state"]; examined: number; flagged: number }[];
 }
 const VERDICT_KEYS = ["allowlistSource", "apiConfigurationKnown", "failedQueries", "schemaVersion", "schemas"];
+const VERDICT_KEYS_WITH_CHECKS = ["allowlistSource", "apiConfigurationKnown", "checks", "failedQueries", "schemaVersion", "schemas"];
 const SCHEMA_KEYS = ["columns", "relations", "schema", "status"];
+const CHECK_KEYS = ["examined", "flagged", "id", "state"];
+const CHECK_STATES: readonly string[] = ["examined", "partial", "not-applicable", "not-requested", "not-supplied", "not-run"];
 
 /**
  * The verdict from the structured scope file pii-classify writes (`--scope-out`, written with JSON.stringify, so a
@@ -43,15 +49,22 @@ const SCHEMA_KEYS = ["columns", "relations", "schema", "status"];
 export function readProtectionScopeVerdict(value: unknown): ProtectionScopeVerdict | undefined {
   const exactKeys = (record: object, keys: string[]): boolean => JSON.stringify(Object.keys(record).sort()) === JSON.stringify(keys);
   const nullableCount = (n: unknown): boolean => n === null || (typeof n === "number" && Number.isSafeInteger(n) && n >= 0);
-  if (typeof value !== "object" || value === null || Array.isArray(value) || !exactKeys(value, VERDICT_KEYS)) return undefined;
+  if (typeof value !== "object" || value === null || Array.isArray(value) || !(exactKeys(value, VERDICT_KEYS) || exactKeys(value, VERDICT_KEYS_WITH_CHECKS))) return undefined;
   const v = value as Record<string, unknown>;
+  const checksOk = v.checks === undefined || (Array.isArray(v.checks) && v.checks.length === PROTECTION_CHECK_IDS.length
+    && PROTECTION_CHECK_IDS.every((id, i) => {
+      const row = (v.checks as unknown[])[i];
+      return typeof row === "object" && row !== null && !Array.isArray(row) && exactKeys(row, CHECK_KEYS) && (row as Record<string, unknown>).id === id
+        && CHECK_STATES.includes((row as Record<string, unknown>).state as string) && nullableCount((row as Record<string, unknown>).examined) && (row as Record<string, unknown>).examined !== null
+        && nullableCount((row as Record<string, unknown>).flagged) && (row as Record<string, unknown>).flagged !== null;
+    }));
   const ok = v.schemaVersion === 1 && (v.allowlistSource === "default" || v.allowlistSource === "operator") && typeof v.apiConfigurationKnown === "boolean"
     && typeof v.failedQueries === "number" && Number.isSafeInteger(v.failedQueries) && v.failedQueries >= 0
     && Array.isArray(v.schemas) && v.schemas.length > 0
     && v.schemas.every((row: unknown) => typeof row === "object" && row !== null && !Array.isArray(row) && exactKeys(row, SCHEMA_KEYS)
       && typeof (row as Record<string, unknown>).schema === "string" && ["examined", "not-selected", "unavailable"].includes((row as Record<string, unknown>).status as string)
       && nullableCount((row as Record<string, unknown>).relations) && nullableCount((row as Record<string, unknown>).columns));
-  return ok ? (v as unknown as ProtectionScopeVerdict) : undefined;
+  return ok && checksOk ? (v as unknown as ProtectionScopeVerdict) : undefined;
 }
 
 /**
@@ -217,9 +230,9 @@ export async function loadProtectionCatalog(query: Query, options: ProtectionCat
   if (!authorization.tables.length) limitations.push(failed("Effective column authorization"));
   const selectedTables = authorization.tables.filter((t) => selected.includes(t.schema));
   const conditional = selectedTables.flatMap((t) => t.columns).filter((c) => c.principals.some((p) => p.read === "conditional")).length;
-  if (conditional) limitations.push(`${conditional} table column(s) have conditional row policies: row predicates/caller context unassessed. Falsifier: paired allowed/denied synthetic role/context queries. Next step: review policy predicates with the application authorization owner.`);
+  if (conditional) limitations.push(`${conditional} table column(s) have conditional row policies; the caller-dependent policy check below classifies what each predicate reads about the caller, and whether a predicate isolates every row remains a review question. Falsifier: paired allowed/denied synthetic role/context queries. Next step: review policy predicates with the application authorization owner.`);
   const unsupported = columns.filter((c) => !["r", "p"].includes(c.relation_kind));
-  if (unsupported.length) limitations.push(`${unsupported.length} column(s) belong to views, materialized views or foreign tables; effective read/decrypt/owner behavior unassessed. Falsifier: traced underlying grants, view security mode and synthetic caller controls. Next step: review these relation definitions and RPC paths.`);
+  if (unsupported.length) limitations.push(`${unsupported.length} column(s) belong to views, materialized views or foreign tables; the view check below reports each view's security mode, owner and client readers, and what a foreign table reads remotely is outside the catalog. Falsifier: traced underlying grants and synthetic caller controls. Next step: review these relation definitions.`);
   let encryption = "";
   try {
     const rows = await query(LABELS);
@@ -227,7 +240,6 @@ export async function loadProtectionCatalog(query: Query, options: ProtectionCat
     const observed = rows.filter((r) => selected.includes(r.schema as string) && r.encryption_configured);
     encryption = `pg_seclabel pgsodium encryption configuration observed for ${observed.length} selected column(s)${observed.length ? `: ${observed.map((r) => `${r.schema}.${r.relation}.${r.column}`).join(", ")}` : ""}. Labels are configuration evidence, not proof of write coverage or safe decrypted views; absence does not establish plaintext.`;
   } catch { encryption = failed("pg_seclabel encryption configuration"); }
-  limitations.push("Storage/backups and key management unassessed by database catalogs. Falsifier: scoped non-secret infrastructure/control attestations with synthetic restore and key-access evidence. Next step: obtain those attestations from the infrastructure owner.");
   limitations.push(reviewSourceEncryptionBoundaries(options));
   const examined = schemas.filter((s) => s.status === "examined");
   const unexamined = schemas.filter((s) => s.status !== "examined");

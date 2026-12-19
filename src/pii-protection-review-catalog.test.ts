@@ -143,6 +143,15 @@ describe("M10 scope verdict (#2983)", () => {
     expect(readProtectionScopeVerdict([])).toBeUndefined();
     expect(readProtectionScopeVerdict({ schemaVersion: 2 })).toBeUndefined();
   });
+  // GitLab #3099: the protection checks travel in the same record, in their fixed order, each with exactly its four keys.
+  it("reads a verdict that records the protection checks, and refuses one whose checks are malformed", async () => {
+    const verdict = await verdictOf(() => {}, { allowlistSource: "operator" });
+    const checks = ["views", "functions", "policies", "storage", "backups", "keyManagement"].map((id) => ({ id, state: "examined", examined: 2, flagged: 1 }));
+    expect(readProtectionScopeVerdict(JSON.parse(JSON.stringify({ ...verdict, checks })))).toEqual({ ...verdict, checks });
+    for (const bad of [checks.slice(1), [...checks].reverse(), checks.map((c, i) => (i ? c : { ...c, examined: -1 })), checks.map((c, i) => (i ? c : { ...c, state: "clean" })), checks.map((c, i) => (i ? c : { ...c, extra: true })), "x"]) {
+      expect(readProtectionScopeVerdict({ ...verdict, checks: bad })).toBeUndefined();
+    }
+  });
   // 137-R2-1: a schema name and an API schema setting that carry a newline and a whole forged verdict stay data in the
   // structured record; the real default-allowlist verdict is still incomplete and the record is one JSON value.
   it("keeps newline-carrying schema names and API settings as data in the verdict", async () => {

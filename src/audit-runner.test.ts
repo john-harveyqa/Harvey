@@ -4581,6 +4581,45 @@ describe("ran with notes: the status word and the limits of the method are separ
     expect(row?.notes).toHaveLength(1);
   });
 
+  // GitLab #3099: a run whose verdict records the protection checks states each one's result instead of "remains partial",
+  // and names only the checks that did not run when some did not.
+  const CHECKS = ["views", "functions", "policies", "storage", "backups", "keyManagement"].map((id) => ({ id, state: "examined", examined: 3, flagged: 1 }));
+  it("M10 live with every protection check recorded drops the 'remains partial' sentence and states each check", async () => {
+    const row = await m10Row(liveM10(COMPLETE_SCOPE, { ...OPERATOR_COMPLETE, checks: CHECKS.map((c) => (c.id === "storage" ? { ...c, state: "not-applicable", examined: 0, flagged: 0 } : c)) }));
+    expect(row?.status).toBe("ran");
+    const note = row?.notes?.join(" ") ?? "";
+    expect(note).not.toContain("protection remains partial");
+    expect(note).toContain("every protection check were assessed");
+    expect(note).toContain("views examined (3 examined, 1 flagged)");
+    expect(note).toContain("storage buckets not applicable (measured absence)");
+  });
+  it("M10 live names a protection check that could not read some objects' text as not complete", async () => {
+    const row = await m10Row(liveM10(COMPLETE_SCOPE, { ...OPERATOR_COMPLETE, checks: CHECKS.map((c) => (c.id === "policies" ? { ...c, state: "partial" } : c)) }));
+    expect(row?.notes?.join(" ")).toContain("protection remains partial (caller-dependent row policies require evidence");
+    expect(row?.notes?.join(" ")).toContain("caller-dependent row policies partly read (some objects not fully read) (3 examined, 1 flagged)");
+  });
+  it("M10 live names the protection checks that did not run, and keeps the rest", async () => {
+    const row = await m10Row(liveM10(COMPLETE_SCOPE, { ...OPERATOR_COMPLETE, checks: CHECKS.map((c) => (c.id === "backups" || c.id === "keyManagement" ? { ...c, state: "not-run", examined: 0, flagged: 0 } : c)) }));
+    expect(row?.notes?.join(" ")).toContain("protection remains partial (backups, key management require evidence; encryption behavior");
+  });
+  // Supervisor decision (GitLab #3099, round 1): no statement file is scope this run left out; the row stays ran, the note names the two items.
+  it("M10 live with no protection statement stays ran and names backups and key management as not assessed in this run", async () => {
+    const row = await m10Row(liveM10(COMPLETE_SCOPE, { ...OPERATOR_COMPLETE, checks: CHECKS.map((c) => (c.id === "backups" || c.id === "keyManagement" ? { ...c, state: "not-supplied", examined: 0, flagged: 0 } : c)) }));
+    expect(row?.status).toBe("ran");
+    expect(row?.notes?.join(" ")).toContain("not assessed in this run: backups, key management");
+    expect(row?.notes?.join(" ")).not.toContain("protection remains partial");
+  });
+  it.each([
+    ["a check out of order", [...CHECKS].reverse()],
+    ["a check missing", CHECKS.slice(1)],
+    ["a check with an unknown state", CHECKS.map((c, i) => (i === 0 ? { ...c, state: "clean" } : c))],
+    ["a check with an extra key", CHECKS.map((c, i) => (i === 0 ? { ...c, note: "x" } : c))],
+  ])("M10 live reads a verdict whose checks hold %s as unreadable and stays partial", async (_name, checks) => {
+    const row = await m10Row(liveM10(COMPLETE_SCOPE, { ...OPERATOR_COMPLETE, checks }));
+    expect(row?.status).toBe("partial");
+    expect(row?.notes?.join(" ")).toContain("protection remains partial (caller-dependent policies, views/RPCs, encryption behavior");
+  });
+
   // Operator ruling 2026-12-15 (GitLab#2989): an operator-supplied allowlist that leaves schemas unselected is scoped
   // on purpose, so the row reads ran with the scope as a note. Kept as built.
   it("M10 live with an operator allowlist that leaves other schemas unselected reads ran", async () => {

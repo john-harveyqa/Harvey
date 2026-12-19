@@ -13,6 +13,7 @@ import { renderFidelityBreaches } from "./render-fidelity.js";
 import { toSarif } from "./sarif.js";
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { runAudit, type ProbeResult } from "./audit-runner.js";
+import { assembleEngagementDocument } from "./audit-report.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { createAuditReplayBinding, replayAuditBundle, writeAuditReplayBundle } from "./audit-replay.js";
 import { deliverAuditReplay } from "./audit-replay-delivery.js";
@@ -105,7 +106,10 @@ describe.runIf(process.env.HARVEY_M10_POSTGRES_TESTS === "1")("M10 actual Postgr
     expect(sarif.runs[0]!.results).toHaveLength(findings.length);
     const json = JSON.parse(JSON.stringify(doc)) as FindingsDocument;
     const ledger = conservationLedger(findings, json.findings, { M10: findings });
-    expect(ledger).toMatchObject({ ok: true, produced: 15, delivered: 15, unaccounted: 0, suppressed: 0, capped: 0, deduped: 0 });
+    // GitLab #3099: two of them are protection-check rows this fixture plants without naming them so: private.patient_view
+    // reads ssn with its owner's rights for anon, and tenant_read compares a session setting (fixture.tenant).
+    expect(findings.filter((f) => /^M10-PROT-(VIEW|POLICY)-/.test(f.id)).map((f) => f.location)).toEqual(["private.patient_view", "private.patient_conditional (policy tenant_read)"]);
+    expect(ledger).toMatchObject({ ok: true, produced: 17, delivered: 17, unaccounted: 0, suppressed: 0, capped: 0, deduped: 0 });
     if (evidence) {
       writeFileSync(join(evidence, "document.json"), JSON.stringify(json, null, 2));
       writeFileSync(join(evidence, "report.html"), html);
@@ -133,6 +137,40 @@ describe.runIf(process.env.HARVEY_M10_POSTGRES_TESTS === "1")("M10 actual Postgr
     expect(changed.find((f) => f.id === "M10-PROT-00")!.evidence).toContain("did not match file bytes");
     if (evidence) writeFileSync(join(evidence, "source-boundary-original.mjs.txt"), source);
     if (evidence) writeFileSync(join(evidence, "ciphertext-control.json"), JSON.stringify({ plaintextBytes: Buffer.byteLength("synthetic-ssn"), ciphertextBytes: ciphertext.length, differs: true, sourceSha256: createHash("sha256").update(source).digest("hex"), findingRemainsReview: true, changedSourceRejected: true }, null, 2));
+  });
+
+  // GitLab #3099: the protection checks through the real CLI on a real server: the answer-key fixture in its own database
+  // (the roles are the cluster's, already created above), the sample statement, the M10 runner reading the CLI's files,
+  // the assembled document and the rendered report.
+  it("delivers the protection checks from the real CLI through the runner, the document and the report", async () => {
+    await sql.unsafe("create database m10_evidence");
+    const evidenceSql = postgres({ host: join(root, "socket"), port: 55439, username: "harvey_fixture", database: "m10_evidence", max: 1, onnotice() {} });
+    try { await evidenceSql.unsafe(readFileSync(new URL("./scan/__fixtures__/m10-protection/evidence.sql", import.meta.url), "utf8").replace(/^create role .*$/gm, "")); } finally { await evidenceSql.end(); }
+    const statement = new URL("../targets/sample-app/supabase/protection-statement.sample.json", import.meta.url).pathname;
+    const out = join(root, "evidence.json");
+    const scopeOut = join(root, "evidence-scope.json");
+    const env = { ...process.env, SUPABASE_DB_URL: "postgres:///m10_evidence", PGHOST: join(root, "socket"), PGPORT: "55439", PGUSER: "harvey_fixture", PGDATABASE: "m10_evidence" };
+    const result = await execute(process.execPath, ["--import", "tsx", "tools/pii-classify.mjs", "--schemas", "app,internal", "--exposed-schemas", "app", "--protection-statement", statement, "--out", out, "--scope-out", scopeOut], { env, maxBuffer: 8 * 1024 * 1024 });
+    expect(result.stdout).toContain("M10 protection checks: views=examined, functions=examined, policies=examined, storage=examined, backups=examined, keyManagement=examined.");
+    const rows = JSON.parse(readFileSync(out, "utf8")) as Finding[];
+    const counts = { VIEW: 5, RPC: 6, POLICY: 6, STORAGE: 2, KEYS: 1 };
+    expect(rows.filter((f) => f.id.startsWith("M10-PROT-") && f.id !== "M10-PROT-00").map((f) => f.id)).toEqual(Object.entries(counts).flatMap(([check, n]) => Array.from({ length: n }, (_, i) => `M10-PROT-${check}-${String(i + 1).padStart(2, "0")}`)));
+    const verdict = JSON.parse(readFileSync(scopeOut, "utf8")) as { checks: { id: string; state: string }[] };
+    expect(verdict.checks.map((c) => c.state)).toEqual(["examined", "examined", "examined", "examined", "examined", "examined"]);
+    const context = { targetDir: root, env: { connected: true, dynamic: false, llm: false }, captureDir: root, exists: () => false, exec: async () => ({ ok: true, output: result.stdout }), readFindings: (path: string) => (path.endsWith("M10.json") ? rows : []), readArtifact: (path: string) => (path.endsWith("M10-scope.json") ? verdict : undefined) };
+    const m10 = AUDIT_RUNNERS.find((r) => r.module === "M10")!;
+    const run = await runAudit(AUDIT_MODULES.map((module) => module === "M10" ? m10 : { module, producers: [], typed: true as const, run: () => ({ kind: "not-assessed" as const, reason: "outside focused synthetic fixture", provenance: "MEASURED" as const, falsifier: "run this module separately" }) }), context);
+    const document = assembleEngagementDocument(run.recorded, context.env, run.findings, META);
+    const row = document.coverage!.find((r) => r.module === "M10")!;
+    expect(row.status).toBe("ran");
+    expect(row.notes!.join(" ")).toContain("every protection check were assessed");
+    expect(validateFindings(document).ok).toBe(true);
+    const html = buildHtml(document);
+    for (const text of ["M10-PROT-VIEW-01", "M10-PROT-KEYS-01", "Sample operator (a placeholder for the public sample; not a real person)", "keyManagement examined 1 (1 flagged)"]) expect(html).toContain(text);
+    if (evidence) {
+      writeFileSync(join(evidence, "protection-checks-findings.json"), readFileSync(out));
+      writeFileSync(join(evidence, "protection-checks-report.html"), html);
+    }
   });
 
   it("reports non-public unexamined populations when authorization selects only public", async () => {
