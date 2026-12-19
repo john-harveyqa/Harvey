@@ -69,19 +69,21 @@ const MAX_ALIASES = 1000;
 const MAX_NODES = 100_000;
 const MAX_DEPTH = 64;
 const MAX_EXTENDS_DEPTH = 10;
-// Values checked in one run after `extends` copies a base service's lists into the services that extend it.
+// Values `extends` may copy from base services into the services of one file. A file's own values are bounded by
+// MAX_NODES; this bounds what inheritance multiplies, per file.
 const MAX_EXPANDED_VALUES = 200_000;
+// Values parsed across every Compose file of one run: past it, the remaining files are named as not read.
+const MAX_RUN_PARSED_VALUES = 2_000_000;
 
 interface Located { file: string; line: number; endLine: number }
 type Value =
-  | (Located & { kind: "map"; entries: Map<string, Value> })
-  | (Located & { kind: "seq"; items: Value[] })
+  | (Located & { kind: "map"; entries: Map<string, Value>; flow?: boolean })
+  | (Located & { kind: "seq"; items: Value[]; flow?: boolean })
   | (Located & { kind: "scalar"; value: unknown });
 
 class ResolveBound extends Error {}
 
-function resolveDocument(doc: Document, file: string, lines: LineCounter): Value | undefined {
-  const budget = { aliases: 0, nodes: 0 };
+function resolveDocument(doc: Document, file: string, lines: LineCounter, budget: { aliases: number; nodes: number }): Value | undefined {
   const lineOf = (node: YamlNode | null | undefined): number => (node?.range ? lines.linePos(node.range[0]).line : 1);
   // The last line the node's value occupies: a quoted or plain scalar folded over several lines, or a block scalar.
   const endOf = (node: YamlNode | null | undefined): number => (node?.range ? Math.max(lineOf(node), lines.linePos(Math.max(node.range[0], node.range[1] - 1)).line) : 1);
@@ -114,23 +116,24 @@ function resolveDocument(doc: Document, file: string, lines: LineCounter): Value
         if (source.kind !== "map") continue;
         for (const [key, value] of source.entries) if (!entries.has(key)) entries.set(key, value);
       }
-      return { kind: "map", entries, file, line: lineOf(node), endLine: endOf(node) };
+      return { kind: "map", entries, file, line: lineOf(node), endLine: endOf(node), flow: node.flow === true };
     }
-    if (isSeq(node)) return { kind: "seq", items: node.items.map((item) => convert(item, depth + 1, active)), file, line: lineOf(node), endLine: endOf(node) };
+    if (isSeq(node)) return { kind: "seq", items: node.items.map((item) => convert(item, depth + 1, active)), file, line: lineOf(node), endLine: endOf(node), flow: node.flow === true };
     if (isScalar(node)) return { kind: "scalar", value: node.value, file, line: lineOf(node), endLine: endOf(node) };
     return { kind: "scalar", value: null, file, line: 1, endLine: 1 };
   };
   return doc.contents === null ? undefined : convert(doc.contents, 0, new Set());
 }
 
-type Parsed = { ok: true; root: Value | undefined } | { ok: false; reason: string };
+type Parsed = { ok: true; root: Value | undefined; nodes: number } | { ok: false; reason: string };
 
 function parseComposeText(text: string, file: string): Parsed {
   const lines = new LineCounter();
   const doc = parseDocument(text, { lineCounter: lines, prettyErrors: false, uniqueKeys: true });
   if (doc.errors.length > 0) return { ok: false, reason: `a YAML syntax error at line ${lines.linePos(doc.errors[0]!.pos[0]).line}` };
+  const budget = { aliases: 0, nodes: 0 };
   try {
-    return { ok: true, root: resolveDocument(doc, file, lines) };
+    return { ok: true, root: resolveDocument(doc, file, lines, budget), nodes: budget.nodes };
   } catch (error) {
     if (error instanceof ResolveBound) return { ok: false, reason: `refused: ${error.message}` };
     throw error;
@@ -162,7 +165,7 @@ interface Limits {
   defaulted: Tally;
   unresolvedInclude: Tally;
   unresolvedExtends: Tally;
-  switches: number;
+  switches: Tally;
   userUndecided: number;
   profiled: number;
   envFile: number;
@@ -248,9 +251,12 @@ function splitParts(text: string): string[] {
  */
 type Part = { decided: true; text: string; defaulted: boolean } | { decided: false };
 function resolvePart(raw: string): Part {
-  if (!interpolated(raw)) return { decided: true, text: raw.replaceAll("$$", "$"), defaulted: false };
-  const fallback = /^\$\{[A-Za-z_][A-Za-z0-9_]*:?-([^{}$]*)\}$/.exec(raw);
-  return fallback ? { decided: true, text: fallback[1]!, defaulted: true } : { decided: false };
+  let defaulted = false;
+  const text = raw.replace(/\$\{[A-Za-z_][A-Za-z0-9_]*:?-([^{}$]*)\}/g, (_whole, fallback: string) => {
+    defaulted = true;
+    return fallback;
+  });
+  return interpolated(text) ? { decided: false } : { decided: true, text: text.replaceAll("$$", "$"), defaulted };
 }
 
 // Any other host address (a loopback address such as 127.0.0.1 or ::1, or one interface) does not publish to every interface.
@@ -325,15 +331,15 @@ function publishedOnAllInterfaces(value: Value): { ports: number[]; defaulted: b
   return { ports: Array.from({ length: to - from + 1 }, (_, i) => from + i), defaulted };
 }
 
-// A database image's switch that allows an empty or a generated password, or a setting named after one: a flag, not a credential.
-const SWITCH_KEY = /(ALLOW_EMPTY|RANDOM|SKIP|DISABLE|ENABLE|INSECURE|REQUIRE)/i;
+// A yes/no value under a password-named key (a database image's allow-empty or random-password switch): a flag, not a
+// credential. Decided by the value alone: a name never hides a literal that is not one of these words.
 const SWITCH_VALUE = /^(yes|no|true|false|on|off|y|n|1|0)$/i;
 
 /** The literal credential an environment entry writes, or undefined: the key, where the value is written, and how. */
 function literalCredential(key: string, value: Value | undefined): { how: string; what: string } | "switch" | undefined {
   const text = scalarText(value);
   if (text === undefined || text === "" || (value?.kind === "scalar" && typeof value.value === "boolean")) return undefined;
-  if (CREDENTIAL_KEY.test(key) && (SWITCH_KEY.test(key) || SWITCH_VALUE.test(text.trim()))) return "switch";
+  if (CREDENTIAL_KEY.test(key) && SWITCH_VALUE.test(text.trim())) return "switch";
   const url = URL_PASSWORD.exec(text);
   if (url && !interpolated(url[1]!)) return { how: "a URL with a password in its user-info part", what: "A variable" };
   if (!CREDENTIAL_KEY.test(key) || /^(OLD)?PWD$/i.test(key) || /_FILE$/i.test(key) || text.startsWith("/run/secrets/")) return undefined;
@@ -346,16 +352,21 @@ function literalCredential(key: string, value: Value | undefined): { how: string
   return fallback && !interpolated(fallback[1]!) ? { how: "a literal default used whenever the variable is unset", what } : undefined;
 }
 
-function environmentEntries(service: Map<string, Value>): { key: string; value: Value | undefined; written: Value }[] {
+/**
+ * Each `environment` entry, with whether it sits on lines of its own: in block style each entry starts its own line; in
+ * a flow map or flow list (`{ A: 1, B: 2 }`, `[A=1, B=2]`) entries can share a line.
+ */
+function environmentEntries(service: Map<string, Value>): { key: string; value: Value | undefined; written: Value; alone: boolean }[] {
   const env = service.get("environment");
   const map = mapOf(env);
-  if (map) return [...map].map(([key, value]) => ({ key, value, written: value }));
+  const alone = !(env?.kind === "map" || env?.kind === "seq") || env.flow !== true;
+  if (map) return [...map].map(([key, value]) => ({ key, value, written: value, alone }));
   return itemsOf(env).flatMap((item) => {
     const text = scalarText(item);
     if (text === undefined || !text.includes("=")) return [];
     const eq = text.indexOf("=");
     const literal: Value = { kind: "scalar", value: text.slice(eq + 1), file: item.file, line: item.line, endLine: item.endLine };
-    return [{ key: text.slice(0, eq), value: literal, written: item }];
+    return [{ key: text.slice(0, eq), value: literal, written: item, alone }];
   });
 }
 
@@ -400,14 +411,26 @@ function checkService(unit: ServiceUnit, limits: Limits): Finding[] {
   const undecided = (key: string, value: Value): void => {
     note(limits.interpolated, `${value.file}:${value.line} (\`${key}\`)`);
   };
-  const image = scalarText(service.get("image"));
+  // The value a deciding key holds as the file alone gives it: written out, or a variable's default (judged by it, and
+  // counted as judged by a default); undefined, and counted as undecided, for a variable with no default.
+  const decide = (key: string, value: Value | undefined): string | undefined => {
+    const text = scalarText(value);
+    if (value === undefined || text === undefined) return undefined;
+    const part = resolvePart(text);
+    if (!part.decided) {
+      undecided(key, value);
+      return undefined;
+    }
+    if (part.defaulted) note(limits.defaulted, `${value.file}:${value.line} (\`${key}\`)`);
+    return part.text;
+  };
+  const image = decide("image", service.get("image"));
   const built = service.has("build");
 
   const privileged = service.get("privileged");
-  const privilegedText = scalarText(privileged);
+  const privilegedText = decide("privileged", privileged);
   if (privileged && privilegedText !== undefined) {
-    if (interpolated(privilegedText)) undecided("privileged", privileged);
-    else if (truthy(privilegedText)) {
+    if (truthy(privilegedText)) {
       out.push(composeFinding({
         id: id("PRIVILEGED"), title: `Compose service runs privileged (${at(privileged)})`, severity: "High", taxonomy: TAXONOMY_PRIVILEGED, location: at(privileged), precisionTier: "high",
         evidence: `\`privileged\` is switched on for ${where}. A privileged container gets every Linux capability, every host device and no seccomp or AppArmor confinement.`,
@@ -420,12 +443,8 @@ function checkService(unit: ServiceUnit, limits: Limits): Finding[] {
   const requested = new Set<string>();
   const capLines: number[] = [];
   for (const value of itemsOf(service.get("cap_add"))) {
-    const text = scalarText(value);
+    const text = decide("cap_add", value);
     if (text === undefined) continue;
-    if (interpolated(text)) {
-      undecided("cap_add", value);
-      continue;
-    }
     const cap = text.toUpperCase().replace(/^CAP_/, "");
     if (DANGEROUS_CAPABILITIES.has(cap)) {
       requested.add(cap);
@@ -447,9 +466,8 @@ function checkService(unit: ServiceUnit, limits: Limits): Finding[] {
   const disabled = new Set<string>();
   const confinementLines: number[] = [];
   for (const value of itemsOf(service.get("security_opt"))) {
-    const text = scalarText(value);
+    const text = decide("security_opt", value);
     if (text === undefined) continue;
-    if (interpolated(text)) undecided("security_opt", value);
     const kind = CONFINEMENT_OFF.exec(text.trim());
     if (kind) {
       disabled.add((kind[1] ?? "label").toLowerCase());
@@ -469,12 +487,8 @@ function checkService(unit: ServiceUnit, limits: Limits): Finding[] {
 
   const namespaces = (["network_mode", "pid", "ipc"] as const).flatMap((key) => {
     const value = service.get(key);
-    const text = scalarText(value);
+    const text = decide(key, value);
     if (value === undefined || text === undefined) return [];
-    if (interpolated(text)) {
-      undecided(key, value);
-      return [];
-    }
     return text.trim() === "host" ? [{ key, line: value.line }] : [];
   });
   if (namespaces.length > 0) {
@@ -560,8 +574,8 @@ function checkService(unit: ServiceUnit, limits: Limits): Finding[] {
   const userText = scalarText(user);
   const rootImage = !built && imageName !== undefined ? [...ROOT_DEFAULT_IMAGES].find((name) => name === imageName) : undefined;
   if (user && userText !== undefined) {
-    if (interpolated(userText)) undecided("user", user);
-    else if (/^(root|0)(:.*)?$/.test(userText.trim())) {
+    const decided = decide("user", user);
+    if (decided !== undefined && /^(root|0)(:.*)?$/.test(decided.trim())) {
       out.push(composeFinding({
         id: id("ROOT-USER"), title: `Compose service runs as root (${at(user)})`, severity: "Low", taxonomy: TAXONOMY_ROOT, location: at(user), precisionTier: "high",
         evidence: `\`user:\` sets ${where} to run as root (UID 0).`,
@@ -579,13 +593,15 @@ function checkService(unit: ServiceUnit, limits: Limits): Finding[] {
     }));
   } else limits.userUndecided += 1;
 
-  for (const { key, value, written } of environmentEntries(service)) {
+  for (const { key, value, written, alone } of environmentEntries(service)) {
     const credential = literalCredential(key, value);
-    if (credential === "switch") limits.switches += 1;
+    if (credential === "switch") note(limits.switches, `${written.file}:${written.line}`);
     if (!credential || credential === "switch") continue;
     out.push(composeFinding({
-      id: id("ENV-CREDENTIAL", written.line), title: `Compose service sets a credential inline in environment (${span(written)})`, severity: "Medium", taxonomy: TAXONOMY_CREDENTIAL, location: span(written), precisionTier: "review",
-      evidence: `${credential.what} in the \`environment\` of ${where} is set to ${credential.how} in the file (line${written.endLine > written.line ? `s ${written.line}-${written.endLine}` : ` ${written.line}`}; neither the variable's name nor its value is shown here). Anyone who can read the repository has it, and every copy and fork of the history keeps it.`,
+      // A credential on a line it shares with other entries gets its own id, which the fold with the secret scan never
+      // absorbs: the scan does not say which entry of a shared line it matched (src/scan/compose-config.ts fold below).
+      id: id(alone ? "ENV-CREDENTIAL" : "ENV-CREDENTIAL-SHARED", written.line), title: `Compose service sets a credential inline in environment (${span(written)})`, severity: "Medium", taxonomy: TAXONOMY_CREDENTIAL, location: span(written), precisionTier: "review",
+      evidence: `${credential.what} in the \`environment\` of ${where} is set to ${credential.how} in the file (line${written.endLine > written.line ? `s ${written.line}-${written.endLine}` : ` ${written.line}`}; neither the variable's name nor its value is shown here). Anyone who can read the repository has it, and every copy and fork of the history keeps it.${alone ? "" : " It shares its line with other entries of a flow-style `environment`, so it is reported here even where the secret scan also reports that line."}`,
       impact: `A credential committed to the repository cannot be withdrawn by editing the file; it stays in history until it is rotated. ${LOCAL_STACK}`,
       fix: "Rotate the credential if it was ever used outside a throwaway local stack, then pass it in at run time instead: reference the variable (`NAME: ${NAME}`) with the value in an untracked .env file or the deployment's secret store, or use Compose `secrets:` (with the image's `NAME_FILE` variable where it supports one).",
     }));
@@ -593,17 +609,14 @@ function checkService(unit: ServiceUnit, limits: Limits): Finding[] {
 
   const imageValue = service.get("image");
   if (image !== undefined && imageValue && !built) {
-    if (interpolated(image)) undecided("image", imageValue);
-    else {
-      const parts = imageParts(image);
-      if (!parts.digest && (parts.tag === undefined || parts.tag === "latest")) {
-        out.push(composeFinding({
-          id: id("MUTABLE-IMAGE"), title: `Compose service image is not pinned (${at(imageValue)})`, severity: "Low", taxonomy: TAXONOMY_MUTABLE_IMAGE, location: at(imageValue), precisionTier: "high",
-          evidence: `The \`image:\` of ${where} names ${parts.tag === undefined ? "no tag, so the engine pulls `latest`" : "the `latest` tag"}. That tag is moved by the publisher at every release, so two pulls of this file can run different software.`,
-          impact: "A deployment can change its running code without any change to the repository: an unreviewed major upgrade, or a compromised publish, arrives on the next pull.",
-          fix: "Pin a version tag (`image: <name>:<version>`), or a digest (`image: <name>@sha256:<digest>`) where the exact build must not change, and update it deliberately.",
-        }));
-      }
+    const parts = imageParts(image);
+    if (!parts.digest && (parts.tag === undefined || parts.tag === "latest")) {
+      out.push(composeFinding({
+        id: id("MUTABLE-IMAGE"), title: `Compose service image is not pinned (${at(imageValue)})`, severity: "Low", taxonomy: TAXONOMY_MUTABLE_IMAGE, location: at(imageValue), precisionTier: "high",
+        evidence: `The \`image:\` of ${where} names ${parts.tag === undefined ? "no tag, so the engine pulls `latest`" : "the `latest` tag"}. That tag is moved by the publisher at every release, so two pulls of this file can run different software.`,
+        impact: "A deployment can change its running code without any change to the repository: an unreviewed major upgrade, or a compromised publish, arrives on the next pull.",
+        fix: "Pin a version tag (`image: <name>:<version>`), or a digest (`image: <name>@sha256:<digest>`) where the exact build must not change, and update it deliberately.",
+      }));
     }
   }
   return out;
@@ -618,15 +631,16 @@ function checkService(unit: ServiceUnit, limits: Limits): Finding[] {
 export function checkComposeFiles(target: AdmittedFiles): Finding[] {
   const named = composeFilePaths(target);
   if (named.length === 0) return [];
-  const limits: Limits = { interpolated: tally(), defaulted: tally(), unresolvedInclude: tally(), unresolvedExtends: tally(), switches: 0, userUndecided: 0, profiled: 0, envFile: 0, overrideDirectories: new Set() };
-  const work = { used: 0 };
+  const limits: Limits = { interpolated: tally(), defaulted: tally(), unresolvedInclude: tally(), unresolvedExtends: tally(), switches: tally(), userUndecided: 0, profiled: 0, envFile: 0, overrideDirectories: new Set() };
+  const work = { used: 0, parsed: 0 };
   const notParsed: { file: string; reason: string }[] = [];
   const parsed = new Map<string, Value | undefined | null>();
   const parseFile = (file: string): Value | undefined | null => {
     if (parsed.has(file)) return parsed.get(file)!;
     const size = target.admittedFileSize(file);
     let result: Parsed;
-    if (size === undefined) result = { ok: false, reason: "not readable" };
+    if (work.parsed >= MAX_RUN_PARSED_VALUES) result = { ok: false, reason: `not read: the run's Compose parse budget of ${MAX_RUN_PARSED_VALUES} values was reached` };
+    else if (size === undefined) result = { ok: false, reason: "not readable" };
     else if (size > MAX_COMPOSE_BYTES) result = { ok: false, reason: `${size} bytes, over the ${MAX_COMPOSE_BYTES}-byte bound` };
     else {
       const text = target.readAdmittedText(file);
@@ -637,6 +651,7 @@ export function checkComposeFiles(target: AdmittedFiles): Finding[] {
       parsed.set(file, null);
       return null;
     }
+    work.parsed += result.nodes;
     parsed.set(file, result.root);
     return result.root;
   };
@@ -680,21 +695,18 @@ export function checkComposeFiles(target: AdmittedFiles): Finding[] {
       if (top && [...top.values()].some((value) => mapOf(value)?.has("image") || mapOf(value)?.has("build"))) notParsed.push({ file, reason: "a Compose v1 file (services at the top level), which this check does not read" });
       continue;
     }
-    // One budget for the whole run: what `extends` copies into a service counts against it as the service's own values
-    // do, before any check runs. A file past it is named as not checked, and none of its services is checked.
-    const before = work.used;
+    // One budget per file for what `extends` copies from base services, charged before any check runs (a file's own
+    // values are already bounded by MAX_NODES). A file past it is named as not checked, and none of its services is.
+    work.used = 0;
     const own: ServiceUnit[] = [];
     try {
       for (const value of services.values()) {
         const service = mapOf(value);
         if (!service) continue;
-        const resolved = resolveExtends(file, service, 0);
-        charge([...resolved.values()].reduce((sum, entry) => sum + (entry.kind === "seq" ? entry.items.length : entry.kind === "map" ? entry.entries.size : 1), 0));
-        own.push({ file, service: resolved, line: value.line });
+        own.push({ file, service: resolveExtends(file, service, 0), line: value.line });
       }
     } catch (error) {
       if (!(error instanceof ResolveBound)) throw error;
-      work.used = before;
       notParsed.push({ file, reason: `refused: ${error.message}` });
       continue;
     }
@@ -704,7 +716,7 @@ export function checkComposeFiles(target: AdmittedFiles): Finding[] {
 
   function charge(values: number): void {
     work.used += values;
-    if (work.used > MAX_EXPANDED_VALUES) throw new ResolveBound(`its services expand (through \`extends\`) past ${MAX_EXPANDED_VALUES} values this run checks`);
+    if (work.used > MAX_EXPANDED_VALUES) throw new ResolveBound(`its services copy (through \`extends\`) more than ${MAX_EXPANDED_VALUES} values from base services`);
   }
 
   function resolveExtends(file: string, service: Map<string, Value>, depth: number): Map<string, Value> {
@@ -719,18 +731,16 @@ export function checkComposeFiles(target: AdmittedFiles): Finding[] {
       return service;
     }
     const resolvedBase = resolveExtends(baseFile!, base, depth + 1);
+    // Every value the base hands on is copied into this service, whether or not the service names its key.
+    charge([...resolvedBase.values()].reduce((sum, entry) => sum + (entry.kind === "seq" ? entry.items.length : entry.kind === "map" ? entry.entries.size : 1), 0));
     const merged = new Map(resolvedBase);
     for (const [key, value] of service) {
       if (key === "extends") continue;
       const inherited = merged.get(key);
       // Sequences such as cap_add, volumes and ports are combined by Compose; a mapping is merged key by key.
-      if (inherited?.kind === "seq" && value.kind === "seq") {
-        charge(inherited.items.length + value.items.length);
-        merged.set(key, { ...value, items: [...inherited.items, ...value.items] });
-      } else if (inherited?.kind === "map" && value.kind === "map") {
-        charge(inherited.entries.size + value.entries.size);
-        merged.set(key, { ...value, entries: new Map([...inherited.entries, ...value.entries]) });
-      } else merged.set(key, value);
+      if (inherited?.kind === "seq" && value.kind === "seq") merged.set(key, { ...value, items: [...inherited.items, ...value.items] });
+      else if (inherited?.kind === "map" && value.kind === "map") merged.set(key, { ...value, entries: new Map([...inherited.entries, ...value.entries]) });
+      else merged.set(key, value);
     }
     return merged;
   }
@@ -743,10 +753,12 @@ export function checkComposeFiles(target: AdmittedFiles): Finding[] {
 
   const found = new Set([...examined, ...notParsed.map((row) => row.file)]);
   const parsedFiles = [...found].filter((file) => !notParsed.some((row) => row.file === file));
+  // A file over the size bound, past a resolver or expansion bound, or past the run's parse budget was refused, not unparsable.
+  const refusedCount = notParsed.filter(({ reason }) => /^(refused|not read):|-byte bound$/.test(reason)).length;
   if (notParsed.length > 0) {
     findings.push({
       id: "COMPOSE-PARSE-00",
-      title: `${notParsed.length} Compose file${notParsed.length === 1 ? "" : "s"} found and NOT checked — the file could not be parsed`,
+      title: `${notParsed.length} Compose file${notParsed.length === 1 ? "" : "s"} found and NOT checked — ${refusedCount === 0 ? "the file could not be parsed" : refusedCount === notParsed.length ? "refused by a bound on the work this check does" : "not parsed, or refused by a bound on the work this check does"}`,
       severity: "Info",
       confidence: "N/A",
       category: "Infrastructure",
@@ -769,7 +781,7 @@ export function checkComposeFiles(target: AdmittedFiles): Finding[] {
     limits.defaulted.count > 0 ? `${limits.defaulted.count} deciding value${limits.defaulted.count === 1 ? "" : "s"} written with a variable and a default, judged by the default the file writes; a deployment that sets the variable can differ (${limits.defaulted.first.join(", ")}${limits.defaulted.count > 5 ? `, and ${limits.defaulted.count - 5} more` : ""})` : "",
     limits.unresolvedInclude.count > 0 ? `${limits.unresolvedInclude.count} \`include\` entr${limits.unresolvedInclude.count === 1 ? "y" : "ies"} that do not resolve to a readable file inside the audited tree (${limits.unresolvedInclude.first.join(", ")}${limits.unresolvedInclude.count > 5 ? `, and ${limits.unresolvedInclude.count - 5} more` : ""}), so the files they name were not checked` : "",
     limits.unresolvedExtends.count > 0 ? `${limits.unresolvedExtends.count} \`extends\` that could not be followed to a service inside the audited tree (${limits.unresolvedExtends.first.join(", ")}${limits.unresolvedExtends.count > 5 ? `, and ${limits.unresolvedExtends.count - 5} more` : ""}), so those services were checked on their own keys only` : "",
-    limits.switches > 0 ? `${limits.switches} password-named switch${limits.switches === 1 ? "" : "es"} (a yes/no value, or a setting such as an allow-empty or random-password switch of a database image), which this check does not judge` : "",
+    limits.switches.count > 0 ? `${limits.switches.count} password-named variable${limits.switches.count === 1 ? "" : "s"} holding a yes/no value (such as a database image's allow-empty or random-password switch), which this check does not judge (${limits.switches.first.join(", ")}${limits.switches.count > 5 ? `, and ${limits.switches.count - 5} more` : ""})` : "",
     limits.userUndecided > 0 ? `${limits.userUndecided} service${limits.userUndecided === 1 ? "" : "s"} with no \`user:\` whose image or Dockerfile decides the user, which this check does not read, so whether ${limits.userUndecided === 1 ? "it runs" : "they run"} as root is not stated` : "",
     limits.profiled > 0 ? `${limits.profiled} service${limits.profiled === 1 ? "" : "s"} behind a \`profiles:\` entry, checked as if the profile were active` : "",
     limits.envFile > 0 ? `${limits.envFile} service${limits.envFile === 1 ? "" : "s"} with an \`env_file\`, whose values this check does not read (the secret scan reads files in the tree)` : "",
@@ -788,7 +800,7 @@ export function checkComposeFiles(target: AdmittedFiles): Finding[] {
       location: "(repo-wide)",
       status: "Open",
       evidence: `${parsedFiles.length} Compose file${parsedFiles.length === 1 ? "" : "s"} and ${units.length} service${units.length === 1 ? "" : "s"} were checked. Not evaluated: ${gaps.join("; ")}.`,
-      impact: "A rule that depends on one of these is neither reported nor cleared for that service; the rest of the file was checked.",
+      impact: "A value judged by the default the file writes is reported or cleared on that default, which a deployment that sets the variable can change; a value with no default, and a password-named switch, is neither reported nor cleared; the rest of the file was checked.",
       fix: "Run `docker compose config` with the deployment's own environment and review the resolved file for the shapes this report lists, or commit the deciding values where they are not secret.",
       value: 1,
       ease: 4,
@@ -800,28 +812,34 @@ export function checkComposeFiles(target: AdmittedFiles): Finding[] {
 }
 
 const COMPOSE_CREDENTIAL_ID = /^COMPOSE-ENV-CREDENTIAL-/;
+// Only a credential on lines of its own (block style) may be absorbed; a shared-line one has `-SHARED-` in its id.
+const FOLDABLE_CREDENTIAL_ID = /^COMPOSE-ENV-CREDENTIAL-[0-9A-F]{8}$/;
 
 /**
  * GitLab #3102: an inline Compose credential the secret scan also reported is delivered once, as the secret finding (which
  * carries the scanner's verification and context classification); the Compose finding is declared on it as deduped, so the
- * conservation ledger counts both. A secret finding absorbs a Compose finding only when exactly one Compose credential sits
- * on its lines and that Compose finding meets no other secret finding: the secret scan does not say which variable it
- * matched, so where two credentials share a line, every Compose finding there is delivered rather than one being dropped
- * for a credential the scan may not have reported.
+ * conservation ledger counts both. It fails safe: a duplicate is acceptable, a lost or unmasked credential is not. A
+ * Compose finding is absorbed only when every one of these holds; otherwise both are delivered:
+ *   - the secret finding's lines cover the Compose finding's whole line range, so no line of a value folded over several
+ *     lines leaves the excerpt mask with it (the scanners report the first line of such a value);
+ *   - the credential sits on lines of its own in block style, so the line the scan matched is this credential's;
+ *   - it is the only Compose credential on the secret finding's lines, and that is the only secret finding on its lines.
  */
 export function foldComposeCredentialsIntoSecretFindings(findings: readonly Finding[]): Finding[] {
   const rangeOf = (location: string): { file: string; from: number; to: number } | undefined => {
     const match = /^(?:\[source\] )?(.+):(\d+)(?:-(\d+))?$/.exec(location);
     return match ? { file: match[1]!, from: Number(match[2]), to: Number(match[3] ?? match[2]) } : undefined;
   };
-  const overlaps = (a: { file: string; from: number; to: number }, b: { file: string; from: number; to: number }): boolean => a.file === b.file && a.from <= b.to && b.from <= a.to;
+  type Place = { file: string; from: number; to: number };
+  const overlaps = (a: Place, b: Place): boolean => a.file === b.file && a.from <= b.to && b.from <= a.to;
+  const covers = (outer: Place, inner: Place): boolean => outer.file === inner.file && outer.from <= inner.from && inner.to <= outer.to;
   const secrets = findings.flatMap((finding, index) => {
     const place = finding.category === "Secret exposure" && finding.location.startsWith("[source] ") ? rangeOf(finding.location) : undefined;
     return place ? [{ index, place }] : [];
   });
   const composeRows = findings.flatMap((finding, index) => {
     const place = COMPOSE_CREDENTIAL_ID.test(finding.id) ? rangeOf(finding.location) : undefined;
-    return place ? [{ index, place }] : [];
+    return place ? [{ index, place, foldable: FOLDABLE_CREDENTIAL_ID.test(finding.id) }] : [];
   });
   const absorbed = new Map<number, AbsorbedResult[]>();
   const folded = new Set<number>();
@@ -829,7 +847,8 @@ export function foldComposeCredentialsIntoSecretFindings(findings: readonly Find
     const onLines = composeRows.filter((row) => overlaps(row.place, secret.place));
     if (onLines.length !== 1) continue;
     const row = onLines[0]!;
-    if (folded.has(row.index) || secrets.filter((other) => overlaps(row.place, other.place)).length !== 1) continue;
+    if (!row.foldable || !covers(secret.place, row.place) || folded.has(row.index)) continue;
+    if (secrets.filter((other) => overlaps(row.place, other.place)).length !== 1) continue;
     folded.add(row.index);
     // Fixed text only: the absorbing finding's own id and line name the place (the conservation ledger prints both), so no
     // text of the folded finding is copied into another finding (GitLab #1959).
