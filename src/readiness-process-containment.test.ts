@@ -2,7 +2,7 @@ import * as crypto from "node:crypto";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest } from "node:http";
 import type { Socket } from "node:net";
 import { createRequire } from "node:module";
@@ -329,7 +329,7 @@ describe.skipIf(!config)("physical local PID namespace adapter", () => {
 
   it("starts the target in a disposable root container root may not enter without a DAC capability (GitLab#3133)", async (context) => {
     const p = await fixture("process.stdout.write(process.cwd());");
-    expect((await stat(p.target.root)).mode & 0o777).toBe(0o700);
+    expect((await lstat(p.target.root)).mode & 0o777).toBe(0o700);
     // colima's virtiofs share of a macOS home directory lets container root in, so there this row is skipped, not passed.
     if (await containerRootOpens(p.target.root)) context.skip();
     const result = await p.runner.run(p.request, bounds);
