@@ -200,13 +200,43 @@ describe("the fixture history's AI-attributed commits", () => {
       const result = attributeCommit({ author: { name: an, email: ae }, committer: { name: cn, email: ce }, message });
       for (const match of result.matches) sources.add(match.source);
       if (result.matches.length === 0) unattributed.push(subject);
-      if (an === "github-actions[bot]") expect(result).toMatchObject({ matches: [], automation: true });
+      if (an === "example-ci[bot]") expect(result).toMatchObject({ matches: [], automation: true });
       if (an === "Claude Devereaux") expect(result.matches).toEqual([]);
     }
     expect([...sources].sort()).toEqual(["author", "co-author trailer", "committer", "footer line", "marker trailer"]);
     expect(unattributed).toHaveLength(18);
     expect(unattributed).toContain("Format the helper");
     expect(unattributed).toContain("Fix a typo in the helper");
+  });
+
+  it("uses only fictional identities or the addresses the reader's own pattern tests pin as a tool's (170-S1-1)", () => {
+    const { out } = materializeSampleHistory({ source: sourceRepo(), out: join(temp("a"), "o"), end: END });
+    const pinnedText = readFileSync(join(REPO_ROOT, "src", "ai-authorship-patterns.test.ts"), "utf8");
+    // Each address a tool's identity may use, and the name the reader's test pairs it with.
+    const PINNED = [
+      { name: "Cursor Agent", email: "cursoragent@cursor.com" },
+      { name: "copilot-swe-agent[bot]", email: "198982749+Copilot@users.noreply.github.com" },
+      { name: "Claude", email: "noreply@anthropic.com" },
+      { name: "Copilot", email: "copilot@github.com" },
+    ];
+    for (const { email } of PINNED) expect(pinnedText, `${email} is pinned by the pattern tests`).toContain(`"${email}"`);
+    const seen = new Set<string>();
+    const log = git(out, "log", "--format=%an%x1f%ae%x1f%cn%x1f%ce%x1f%B%x1e").split("\x1e").map((row) => row.replace(/^\n/, "")).filter((row) => row !== "");
+    for (const row of log) {
+      const [an, ae, cn, ce, message] = row.split("\x1f") as [string, string, string, string, string];
+      seen.add(`${an}\0${ae}`).add(`${cn}\0${ce}`);
+      for (const trailer of message.matchAll(/^co-authored-by:\s*(.+?)\s*<([^<>\s]+)>\s*$/gim)) seen.add(`${trailer[1]}\0${trailer[2]}`);
+    }
+    expect(seen.size).toBeGreaterThan(8);
+    for (const identity of seen) {
+      const [name, email] = identity.split("\0") as [string, string];
+      const fictional = email.endsWith("@example.test");
+      const pinned = PINNED.some((p) => p.email === email && (name === p.name || name.startsWith("Claude")));
+      expect(fictional || pinned, `${name} <${email}> is neither fictional nor pinned`).toBe(true);
+    }
+    // A wrong id is caught: the numeric id before +Copilot is the pinned one, not another account's.
+    expect([...seen].some((identity) => identity.includes("198345671"))).toBe(false);
+    expect([...seen].some((identity) => identity.includes("198982749+Copilot@users.noreply.github.com"))).toBe(true);
   });
 
   it("keeps the dates of the thirteen base commits: the first is 36 days before the end and the AI commits lie between 26 and 5 days before it", () => {

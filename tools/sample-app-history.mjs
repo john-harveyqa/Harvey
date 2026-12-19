@@ -20,8 +20,9 @@
 // Vitals labels more than eight HIGH and scores a file's churn in the same band from eleven to fifteen, and eight of the thirteen
 // are attributed, so the AI-authored high-churn row for the file is the expected result, not an accident of a threshold. The
 // last two kinds must not count, and a test pins the reader's counts on the whole history. README.md is left alone, with the one
-// change the history gives it. Every identity is fictional (example.test addresses, or the tools' own published bot identities,
-// which are not people).
+// change the history gives it. Every identity is a fictional person or bot at the reserved example.test domain, or one the
+// reader's own pattern tests pin as a tool's (Claude's no-reply address, the Cursor agent, the Copilot agent and co-author
+// addresses): never a real person's account.
 //
 // The schedule is compressed on purpose: the thirteen base commits are three days apart, so the oldest commit is 36 days
 // before the end date and every figure Vitals and the reader measure over their 90-day windows holds until a run 54 days after
@@ -63,10 +64,11 @@ const PEOPLE = [
 const DANA = { name: "Dana Whitfield", email: "dana.whitfield@example.test" };
 // A person whose name is a tool's name, at no tool's address: a human, and not counted.
 const CLAUDE_HUMAN = { name: "Claude Devereaux", email: "claude.devereaux@example.test" };
-// Identities of tools and bots as they appear in real histories: published bot accounts, not people.
-const COPILOT_BOT = { name: "copilot-swe-agent[bot]", email: "198345671+Copilot@users.noreply.github.com" };
+// The two tool identities are the ones src/ai-authorship-patterns.test.ts pins as that tool's own (a test holds each to the
+// literal there); the CI bot and every person are fictional, at the reserved example.test domain.
+const COPILOT_BOT = { name: "copilot-swe-agent[bot]", email: "198982749+Copilot@users.noreply.github.com" };
 const CURSOR_AGENT = { name: "Cursor Agent", email: "cursoragent@cursor.com" };
-const CI_BOT = { name: "github-actions[bot]", email: "41898282+github-actions[bot]@users.noreply.github.com" };
+const CI_BOT = { name: "example-ci[bot]", email: "ci-bot@example.test" };
 
 const CLAUDE_FOOTER = [
   "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>",

@@ -614,13 +614,13 @@ with `--only-verified`, and a synthetic credential cannot verify against a provi
 M3 reads AI authorship from the history itself (`src/ai-authorship-history.ts`, row `M3-AIAUTHOR-00`). Thirteen of the 26 commits are a
 fixture for it: they grow one small source file, `lib/mongo.ts` (the in-memory document-store helper of the NoSQL route fixture), in
 steps, each dated a day after one of the 13 commits. They touch no other file, so the three hotspot files keep their changes and no
-co-change pair is added. All identities are fictional (`example.test` addresses) or a tool's own published bot account. On a run of the
+co-change pair is added. Every identity is a fictional person or bot at the reserved `example.test` domain, or an address the reader's own pattern tests pin as a tool's (Claude's no-reply address, the Cursor agent, the Copilot agent and co-author addresses); none is a real person's account. On a run of the
 generated directory the expected result is:
 
 | Commits | What they carry | Counted |
 |---|---|---|
 | 8 | AI attribution: a Claude co-author trailer with its session trailer and generated-with footer (one commit, one tool); `Made-with: Cursor`; the Cursor assistance footer; a `Copilot <copilot@github.com>` co-author; a Copilot bot as author; a Cursor agent as committer; a plain Claude co-author trailer; a Claude session trailer alone | yes: Claude 3, Cursor 3, GitHub Copilot 2 |
-| 1 | `github-actions[bot]` as author (a CI bot that is no AI tool) | no: reported as automation |
+| 1 | `example-ci[bot]` as author (a CI bot that is no AI tool) | no: reported as automation |
 | 1 | a person named Claude Devereaux at an `example.test` address | no: a name alone is no attribution |
 | 16 | people only: the 13 commits of the three fixed authors and three commits by Dana Whitfield and the fixed authors that carry nothing | no |
 
@@ -640,7 +640,8 @@ changes and a 50% share). File health, which Vitals rolls into the overall figur
 The complexity of 49 sits 1.8 below the point where the file's health band changes (a total of 50.5 before rounding): one more deeply
 nested line would move it, so an edit to `lib/mongo.ts` itself is an edit to the sample's M3 result. The file ranks fourth, 15.1 risk
 points (36.4 against 51.5) below third place. Truck factor is 3: it would be 1 only if one author wrote more than half of the file's
-commits (7 of 13; the most any author has is 3).
+commits (7 of 13; the most any author has is 3). The nearer edge: giving one plain fixture commit to a different author drops the factor
+from 3 to 2 and moves the file to health 6.7, risk 42.9 and the overall health to 5.7 (the pin test catches it).
 
 What a run of the generated history gives M3 beyond the AI rows (measured with the Vitals plugin): the hotspot table has four rows
 (`lib/reports/monthly.ts`, `lib/reports/weekly.ts` and `lib/util/web.ts` as before, and `lib/mongo.ts` fourth, risk 36.4, health 7.2, HIGH, 13
@@ -649,7 +650,7 @@ it was 3. `tools/sample-app-history.test.ts` pins these figures (where Vitals is
 
 **The window follows the capture date.** The reader's and Vitals' 90-day windows end at the run's own date, so the history's dates are
 counted back from `--end` (today unless given): build it on the day of the audit, and run the audit within 54 days of it. The base
-commits are three days apart, so the oldest commit is 36 days before the end and the newest fixture commit 5; every figure above holds
+commits are three days apart, so the oldest commit is 36 days before the end, the newest fixture commit 2 and the newest AI-attributed commit 5; every figure above holds
 until a run 54 days after `--end` (the count of commits in the window then drops from 26), and the Vitals figures alone until 60 days
 (the helper's first commit then leaves the window: 12 changes, risk 33.6). A test builds a history ending 45 days back, 9 days inside
 the stated limit, and reads the same counts. After 85 days no AI commit is in the window (the whole-history count of 8 does not move).
