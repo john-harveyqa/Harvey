@@ -28,14 +28,14 @@
 // the sweep's actual scope (verified-only, working-tree pattern pass) on every run.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, posix, relative, resolve } from "node:path";
+import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import ts from "typescript";
 import { parse as parseYaml } from "yaml";
 import { lazyFetchRefusal } from "../client-git.js";
 import { isTestSourcePath } from "../detectors/load-sources.js";
-import { statSafe } from "../fs-walk.js";
+import { readEntriesSafe, statSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
 import { mechanicalFinding } from "./common.js";
 import { gitRepoRootStatus } from "./git-probe.js";
@@ -1076,49 +1076,124 @@ export function gitHistorySecretsUnavailableFinding(reason: string, fix = "Deliv
 // as "no bundle secrets" is the #345 clean-bill-of-health trap.
 const BUNDLE_CANDIDATES = [join(".next", "static"), "dist"];
 
-export function resolveBundleScan(dir: string, explicit?: string): { bundleDir?: string; disclosure?: Finding } {
-  if (explicit) {
-    return existsSync(explicit)
-      ? { bundleDir: explicit }
-      : { disclosure: bundleScanUnavailableFinding(`the --bundle path ${explicit} does not exist`) };
+// GitLab#3119 (operator ruling 2026-12-18): "no build output was supplied or found" is a different fact from "a build was
+// supplied or found and the scan failed". The first reads not assessed in this run (the tier was not requested, M1 stays
+// assessed); the second is a step that did not run (M1 reads partial). Only a measured absence (ENOENT) is the first: a
+// path that is there but is a link, is no folder, or fails to stat or list is the second. The locations looked at are
+// the two main always looked at; a wider search is GitLab#3136.
+type BuildProbe = { kind: "absent" } | { kind: "dir" } | { kind: "problem"; why: string };
+
+const errorCode = (error: unknown): string => (error as NodeJS.ErrnoException)?.code ?? "unknown error";
+const LOCATIONS_CHECKED = ".next/static, dist";
+
+// A path is never echoed from the caller's arguments: the row names a found build by the location it was looked for at (a
+// constant) and a supplied one as "the supplied path", so a client document carries no machine path and no OS message.
+// `below` is the audited folder the candidate lies under, or undefined for a path the operator supplied: every component
+// from that folder down must be a real folder (a link anywhere, even back inside the tree, is not followed), and the
+// resolved path must lie inside the folder's own resolved path, which keeps a client tree from pointing a scanner at files outside it.
+function probeBuild(path: string, label = "the supplied path", below?: string): BuildProbe {
+  const behindLink = `${label} is or lies behind a symbolic link, which is not followed, so it was not scanned`;
+  try {
+    if (below !== undefined) {
+      let current = below;
+      for (const part of relative(below, path).split(sep)) {
+        current = join(current, part);
+        const step = lstatSync(current);
+        if (step.isSymbolicLink()) return { kind: "problem", why: behindLink };
+      }
+      const root = realpathSync(below);
+      if (!(realpathSync(path) + sep).startsWith(root + sep)) return { kind: "problem", why: behindLink };
+    }
+    const stat = lstatSync(path);
+    if (stat.isSymbolicLink()) return { kind: "problem", why: behindLink };
+    if (!stat.isDirectory()) return { kind: "problem", why: `${label} exists but is not a directory` };
+    readEntriesSafe(path);
+    return { kind: "dir" };
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === "ENOENT" ? { kind: "absent" } : { kind: "problem", why: `${label} cannot be examined (${errorCode(error)})` };
   }
+}
+
+// The build the audited folder holds, as main looks for it: the first location that exists. A supplied path is the
+// operator's own choice, so it may lie anywhere; it is held to the same final-folder link rule and is never weaker than main.
+export function resolveBundleScan(dir: string, explicit?: string): { bundleDir?: string; disclosure?: Finding } {
+  const unreadable = (why: string) => bundleScanUnavailableFinding(why, "supplied-unreadable");
+  if (explicit) {
+    // A trailing separator would make the system follow a final link; the path is judged as the link itself.
+    const probe = probeBuild(explicit.length > 1 ? explicit.replace(/[\\/]+$/, "") : explicit);
+    if (probe.kind === "dir") return { bundleDir: explicit };
+    return { disclosure: unreadable(probe.kind === "absent" ? "the --bundle path you supplied does not exist" : `the --bundle path was supplied but ${probe.why}`) };
+  }
+  // As on main, the first location that yields a build is the one scanned. A problem at an EARLIER location is reported beside
+  // it, in its own wording (the build WAS scanned, the passed-over location was not); one at a LATER location is not reached,
+  // so a build that is scanned never draws a "did not run" row.
+  const problems: string[] = [];
   for (const rel of BUNDLE_CANDIDATES) {
     const candidate = join(dir, rel);
-    if (existsSync(candidate)) return { bundleDir: candidate };
+    const probe = probeBuild(candidate, rel.split(sep).join("/"), dir);
+    if (probe.kind === "dir") return { bundleDir: candidate, ...(problems.length > 0 ? { disclosure: bundleScanUnavailableFinding(`the default location ${problems.join("; ")}`, "partly-scanned", rel.split(sep).join("/")) } : {}) };
+    if (probe.kind === "problem") problems.push(probe.why);
   }
-  return {
-    disclosure: bundleScanUnavailableFinding(
-      "no built bundle found (.next/static or dist/) — run a production build so client-inlined secrets can be scanned",
-    ),
-  };
+  if (problems.length > 0) return { disclosure: unreadable(`a path exists at a default build location and was not scanned: ${problems.join("; ")}`) };
+  return { disclosure: bundleScanUnavailableFinding(`none was supplied, and none was found at the two default locations checked (${LOCATIONS_CHECKED}); a build in another location is not looked for: supply it with the bundle option`, "none-supplied") };
 }
 
 // Same disclosure contract as SEC-TH-GH-00/DEP-OSV-00: a visible not-assessed row, never a silent
 // skip. Info severity — a coverage gap, not a finding of zero bundle secrets.
 // The deterministic variant, for the committed-artifact path (dry-run.ts). Distinct wording from the
 // auto-detect miss on purpose: "we did not look" is a different statement from "we looked and there
-// was no build", and the artifact should say which one it means.
+// was no build", and the artifact should say which one it means. The dry-run supplies no build output at all, so its
+// class is the same as a run that was given none.
 export function bundleScanSkippedFinding(): Finding {
   return bundleScanUnavailableFinding(
-    "the bundle pass is pinned off on this path so the committed artifact stays deterministic — local build state must not change it",
+    "the bundle pass is pinned off in this run so the committed artifact stays deterministic: local build state must not change it, so no build output was looked for and none was supplied",
+    "none-supplied",
   );
 }
 
-function bundleScanUnavailableFinding(reason: string): Finding {
+function bundleScanUnavailableFinding(reason: string, situation: "none-supplied" | "supplied-unreadable" | "partly-scanned", scanned?: string): Finding {
+  const none = situation === "none-supplied";
+  if (situation === "partly-scanned") {
+    // A build at a later default location WAS scanned; an earlier default location could not be, so its secrets are not covered.
+    return {
+      id: "SEC-BUNDLE-00",
+      title: `Built-bundle secret scan covered ${scanned} only: another default build location could not be scanned`,
+      severity: "Info",
+      confidence: "N/A",
+      category: "Secret exposure",
+      taxonomy: "Client-inlined secret — coverage not assessed",
+      location: "(bundle)",
+      status: "Open",
+      coverageClass: "core-not-run",
+      evidence: `The build at ${scanned} was scanned. ${reason.charAt(0).toUpperCase()}${reason.slice(1)}, so that location was passed over and not scanned.`,
+      impact: "Client-inlined secrets (VITE_*/NEXT_PUBLIC_*/REACT_APP_* baked into the shipped JS) in the location that was passed over are not covered — a disclosed coverage gap, not a finding of zero secrets there, and M1 reads partial on this account.",
+      fix: "Make the other default build location a readable folder that holds the built assets (not a link, and readable), or remove it if it is stale, and re-run the scan; or pass the build you want scanned with `--bundle <dir>` to `quick-scan` or `scan`.",
+      value: 1,
+      ease: 3,
+      safety: 5,
+    };
+  }
   return {
     id: "SEC-BUNDLE-00",
-    title: "Built-bundle secret scan did not run",
+    title: none ? "Built-bundle secret scan not assessed in this run: no build output was supplied" : "Built-bundle secret scan did not run: the build output supplied could not be read",
     severity: "Info",
     confidence: "N/A",
     category: "Secret exposure",
     taxonomy: "Client-inlined secret — coverage not assessed",
     location: "(bundle)",
     status: "Open",
-    // A step of M1's secret scan that did not run (GitLab #3037).
-    coverageClass: "core-not-run",
-    evidence: `Built-bundle secret pass did not run: ${reason}.`,
-    impact: "Client-inlined secrets (VITE_*/NEXT_PUBLIC_*/REACT_APP_* baked into the shipped JS) are not covered — a disclosed coverage gap, not a finding of zero secrets in the bundle.",
-    fix: "Produce a production build (`next build` -> .next/static, or `vite build` -> dist/) and re-run the scan, or pass --bundle <dir> at the built assets.",
+    // GitLab#3119: the class follows what was measured. No build output supplied or found is a tier that was not requested
+    // (optional scope); a build that was supplied or found and could not be scanned is a step of M1's secret scan that did not run.
+    coverageClass: none ? "optional-scope" : "core-not-run",
+    evidence: none
+      ? `Built-bundle secret pass did not run: ${reason}. The built-bundle tier was not requested: it is not assessed in this run, and M1's other secret passes ran as reported.`
+      : `Built-bundle secret pass did not run: ${reason}. A build output was supplied or found, so this is a step that did not run, not a tier that was left out.`,
+    impact: none
+      ? "Client-inlined secrets (VITE_*/NEXT_PUBLIC_*/REACT_APP_* baked into the shipped JS) are not covered by this run — a disclosed coverage gap, not a finding of zero secrets in the bundle."
+      : "Client-inlined secrets (VITE_*/NEXT_PUBLIC_*/REACT_APP_* baked into the shipped JS) are not covered, although a build was supplied — a disclosed coverage gap, not a finding of zero secrets in the bundle, and M1 reads partial on this account.",
+    fix: none
+      ? "To scan the built bundle, build the app in the audited folder before the run (`next build` -> .next/static, or `vite build` -> dist/), or pass the built assets with `--bundle <dir>` to `quick-scan` or `scan`."
+      : "Make the supplied build output a readable folder that holds the built assets (`next build` -> .next/static, or `vite build` -> dist/), or pass a different one with `--bundle <dir>`, and re-run the scan.",
     value: 1,
     ease: 3,
     safety: 5,

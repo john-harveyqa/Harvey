@@ -38,7 +38,7 @@ import { journeyTierVerdict, linkTestIntentFindings } from "./journey-grade.js";
 import { M3_EXPORT_NOT_PRODUCED_EXIT, parseM3DisclosureLines } from "./hotspot-scan.js";
 import { mutationExecutionFailureReason, mutationRunnerValidityReason, testQualityFromArtifact } from "./mutation-scan.js";
 import { detectOrm, ORM_LABELS, type TargetOrm } from "./scan/framework-detect.js";
-import { parseSourcePopulationReceipt, type SourcePopulationReceipt } from "./scan/polyglot-quality.js";
+import { parseSourcePopulationReceipt, type SourcePopulationReceipt, unexaminedLanguageGap } from "./scan/polyglot-quality.js";
 import { checkUnreadablePaths } from "./scan/path-identity-coverage.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
 import { notRegularFileFinding, outsideTargetLinkFinding, parseUnreadableSidecar, unresolvedLinkFinding } from "./simplify-scan.js";
@@ -1045,8 +1045,11 @@ const identifiedSourceFilesScanned = (output: string): number | undefined => {
   return m ? Number(m[1]) : undefined;
 };
 
+// GitLab#3076: a module reads partial on languages it has no classifier for only above the proportionate bounds, the same
+// class its source-coverage rows declare. At or below both, those rows are method notes and the module stays assessed.
 const populationGap = (receipt: SourcePopulationReceipt): string | undefined => {
-  const gaps = receipt.populations.filter((row) => row.identified.count > 0 && row.status !== "examined");
+  const aboveBounds = unexaminedLanguageGap(receipt).coverageClass === "core-not-run";
+  const gaps = receipt.populations.filter((row) => row.identified.count > 0 && row.status !== "examined" && (row.status !== "not-assessed" || aboveBounds));
   return gaps.length
     ? `Source-language coverage: ${gaps.map((row) => `${row.language} ${row.status} (${row.examined.count}/${row.identified.count} examined; ${row.reason})`).join("; ")}`
     : undefined;
@@ -1209,7 +1212,7 @@ const m1: ModuleRunner = {
     if (!run.ok) return { kind: "not-assessed", reason: `pnpm quick-scan ${childFailure(ctx, run.output, run.receipt)}`, provenance: "MEASURED", falsifier: command };
     const mechanical = [
       ...briefProvenanceFinding(ctx.targetDir),
-      ...readCaptured(ctx, outPath).filter((f) => !["M5 — ", "M6 — ", "M8 — "].some((prefix) => f.taxonomy.startsWith(prefix)) && f.id !== "M1-SFC-00"),
+      ...readCaptured(ctx, outPath).filter((f) => !["M5 — ", "M6 — ", "M8 — "].some((prefix) => f.taxonomy.startsWith(prefix))),
     ];
     const assessment = m1SourceAssessment(report);
     const filesMeasured = assessment?.population.productJsTs.files;
@@ -2284,8 +2287,10 @@ const m8: ModuleRunner = {
 // double-count is removed without silently dropping an unowned class (the failure mode the issue's
 // option 1 warned about).
 const M9_OWNED_BY_OTHER_PROBE = ["M5 — ", M6_TAXONOMY_PREFIX, M7_TAXONOMY_PREFIX, M8_TAXONOMY_PREFIX];
+// GitLab#3076 (169-R1-2): M1-SFC-00 judges single-file components against the whole tree's source files, so the M1 step
+// delivers the one whole-target row; M9 runs per app and each app's own copy would be judged against the bound alone.
 const m9CollectorFindings = (findings: Finding[]): Finding[] =>
-  findings.filter((f) => !M9_OWNED_BY_OTHER_PROBE.some((prefix) => f.taxonomy.startsWith(prefix)));
+  findings.filter((f) => f.id !== "M1-SFC-00" && !M9_OWNED_BY_OTHER_PROBE.some((prefix) => f.taxonomy.startsWith(prefix)));
 
 // #1682: apps nest (pnpm globs `libs/*` plus `libs/*/*`), and detect-static on an app scans every file
 // beneath it, nested apps' included. Each file belongs to the DEEPEST enumerated app, so an outer app's

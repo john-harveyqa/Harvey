@@ -102,4 +102,23 @@ describe("M6 indicator rows sit beside a recorded verdict in the delivered repor
     expect(document.coverage?.find((row) => row.module === "M6")?.status).toBe("partial");
     expect(m6).toContain("javascript/typescript partial (10/12 examined; two files were not readable)");
   });
+
+  // GitLab#3076 (operator ruling 2026-12-18): files in a language M6 has no classifier for are proportionate, the same rule the
+  // M6 source-coverage rows declare, so the row's status and the notice's class agree.
+  it.each([
+    ["2 Python files of 40 (5%, the share boundary)", 38, 2, "ran"],
+    ["3 Python files of 40 (7.5%)", 37, 3, "partial"],
+  ] as const)("a language with no M6 classifier: %s leaves the row %s", async (_label, typescript, python, expected) => {
+    const population = (count: number, language: string, status: string, examined: number) => ({
+      language, identified: { count, pathsDigest: "a".repeat(64) }, examined: { count: examined, pathsDigest: "b".repeat(64) },
+      status, reason: `M6 has no calibrated ${language} source classifier`, provenance: "test receipt", falsifier: "add a classifier",
+    });
+    const receipt = JSON.stringify({ schema: 1, module: "M6", populations: [population(typescript, "javascript/typescript", "examined", typescript), population(python, "python", "not-assessed", 0)] });
+    const output = `loaded ${typescript + python} source files (${typescript + python} product source, 0 config, 0 test/story) from /audited\nHARVEY_SOURCE_POPULATION M6 ${receipt}\n`;
+    const { document } = await deliver(true, true, output);
+    const row = document.coverage?.find((r) => r.module === "M6");
+    expect(row?.status).toBe(expected);
+    if (expected === "partial") expect(row?.reason).toContain("python not-assessed (0/3 examined");
+    else expect(row?.reason).toBeUndefined();
+  });
 });

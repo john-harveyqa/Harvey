@@ -1,3 +1,5 @@
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { fileURLToPath } from "node:url";
@@ -19,9 +21,12 @@ import { lighthouseScopeDisclosureFinding } from "./lighthouse.js";
 import { protectionScopeClass, readProtectionScopeVerdict } from "./pii-protection-review-catalog.js";
 import { piiProtectionScope } from "./pii-protection-review.js";
 import { realtimeScopeDisclosure } from "./pentest/realtime-probe.js";
-import { bundleScanSkippedFinding } from "./scan/secrets.js";
+import { resolveBundleScan } from "./scan/secrets.js";
 import { semgrepApplicabilityFindings } from "./scan/semgrep.js";
 import { toSarif } from "./sarif.js";
+
+// A supplied build output that is not there: the built-bundle secret scan's core-not-run row, from the producer (GitLab#3119).
+const bundleNotRun = (): Finding => resolveBundleScan(tmpdir(), join(tmpdir(), "harvey-no-such-build-output")).disclosure!;
 
 // GitLab #3037: a coverage notice is never a "Method note". The producer of a notice declares what it does to its
 // module's row, from what it measured; one derivation (src/coverage-notices.ts) turns the declarations into row state in
@@ -40,7 +45,7 @@ const document = (findings: Finding[]) => assembleEngagementDocument(everyModule
 
 describe("a notice's declared class changes the module row of the document Harvey delivers", () => {
   it("reads Partial for the built-bundle secret scan that did not run, and lists it as the reason", () => {
-    const doc = document([bundleScanSkippedFinding()]);
+    const doc = document([bundleNotRun()]);
     expect(statusOf(doc.coverage, "M1")).toBe("partial");
     const m1 = doc.coverage!.find((row) => row.module === "M1")!;
     expect(m1.reason).toContain("SEC-BUNDLE-00");
@@ -72,7 +77,7 @@ describe("a notice's declared class changes the module row of the document Harve
     expect(html).not.toContain("Not assessed in this run:");
     expect(JSON.stringify(toSarif(doc.findings, { coverage: doc.coverage as CoverageRow[] }))).toContain("Not applicable to this app: M7-SCOPE-00:");
     // Order of findings and the other classes beside it do not change that.
-    for (const order of [[absent, bundleScanSkippedFinding()], [bundleScanSkippedFinding(), absent]]) {
+    for (const order of [[absent, bundleNotRun()], [bundleNotRun(), absent]]) {
       const both = document(order);
       expect([statusOf(both.coverage, "M7"), statusOf(both.coverage, "M1")]).toEqual(["ran", "partial"]);
     }
@@ -86,7 +91,7 @@ describe("a notice's declared class changes the module row of the document Harve
   });
 
   it("leaves a notice that declares nothing as it was: no row effect and nothing attached", () => {
-    const undeclared: Finding = { ...bundleScanSkippedFinding(), id: "X-UNDECLARED-00" };
+    const undeclared: Finding = { ...bundleNotRun(), id: "X-UNDECLARED-00" };
     delete undeclared.coverageClass;
     const doc = document([undeclared]);
     expect(statusOf(doc.coverage, "M1")).toBe("ran");
@@ -94,7 +99,7 @@ describe("a notice's declared class changes the module row of the document Harve
   });
 
   it("does not let the order of the findings, or notices on other modules, decide a module's status", () => {
-    const all = [lighthouseScopeDisclosureFinding(), bundleScanSkippedFinding(), divergedScopeFinding(27, 231), { ...bundleScanSkippedFinding(), id: "SEC-BUNDLE-01" }];
+    const all = [lighthouseScopeDisclosureFinding(), bundleNotRun(), divergedScopeFinding(27, 231), { ...bundleNotRun(), id: "SEC-BUNDLE-01" }];
     for (const order of [all, [...all].reverse(), [all[2]!, all[0]!, all[3]!, all[1]!]]) {
       const doc = document(order);
       expect(AUDIT_MODULES.map((module) => statusOf(doc.coverage, module))).toEqual(["partial", "ran", "ran", "ran", "ran", "ran", "ran", "ran", "ran", "ran"]);
@@ -217,7 +222,7 @@ describe("one document, three readers", () => {
   const modulesFullyAssessed = (html: string): number => Number(/(\d+)\/\d+ modules fully assessed/.exec(html)![1]);
 
   it("gives the report banner, the investor summary and the validator the same reading of a client-path document", () => {
-    const doc = document([bundleScanSkippedFinding(), lighthouseScopeDisclosureFinding(), divergedScopeFinding(27, 231)]);
+    const doc = document([bundleNotRun(), lighthouseScopeDisclosureFinding(), divergedScopeFinding(27, 231)]);
     const ran = doc.coverage!.filter((row) => row.status === "ran").length;
     expect(ran).toBe(9);
     expect(modulesFullyAssessed(completenessBanner(doc.coverage as CoverageRow[]))).toBe(ran);
@@ -229,7 +234,7 @@ describe("one document, three readers", () => {
   });
 
   it("refuses a document that sets a step that did not run under a row that reads ran", () => {
-    const doc = document([bundleScanSkippedFinding()]);
+    const doc = document([bundleNotRun()]);
     const m1 = doc.coverage!.find((row) => row.module === "M1")!;
     m1.status = "ran";
     delete m1.reason;
@@ -237,7 +242,7 @@ describe("one document, three readers", () => {
     expect(result.ok).toBe(false);
     expect(result.errors.join("\n")).toMatch(/core-not-run notice .* cannot sit on a row that reads "ran"/);
     const bad = document([]);
-    (bad.findings as Finding[]).push({ ...bundleScanSkippedFinding(), coverageClass: "favourable" as never });
+    (bad.findings as Finding[]).push({ ...bundleNotRun(), coverageClass: "favourable" as never });
     expect(validateFindings(bad).errors.join("\n")).toMatch(/coverageClass: "favourable" not one of/);
   });
 });
@@ -260,7 +265,7 @@ describe("the report's wording", () => {
 
 describe("a notice is applied to the row of its own instance (GitLab #3037, review 153-R2-3)", () => {
   const row = (module: string, instance: string | undefined, status: CoverageRow["status"] = "ran"): CoverageRow => ({ module, name: module, status, ...(instance === undefined ? {} : { instance }), ...(status === "ran" ? {} : { reason: "earlier reason" }) });
-  const notice = (id: string, coverageClass: Finding["coverageClass"], taxonomy = "M5 — Unused CSS selector coverage bounded"): Finding => ({ ...bundleScanSkippedFinding(), id, taxonomy, title: `title of ${id}`, coverageClass });
+  const notice = (id: string, coverageClass: Finding["coverageClass"], taxonomy = "M5 — Unused CSS selector coverage bounded"): Finding => ({ ...bundleNotRun(), id, taxonomy, title: `title of ${id}`, coverageClass });
 
   it("demotes only the app whose step did not run, and names it", () => {
     const rows = [row("M5", "web"), row("M5", "admin")];
@@ -298,7 +303,7 @@ describe("a notice is applied to the row of its own instance (GitLab #3037, revi
 
 describe("a notice with no instance on a module that holds only per-app rows (GitLab #3057)", () => {
   const row = (module: string, instance: string | undefined): CoverageRow => ({ module, name: module, status: "ran", ...(instance === undefined ? {} : { instance }) });
-  const escalation = (): Finding => ({ ...bundleScanSkippedFinding(), id: "M10-ESCALATION-00", taxonomy: "M10 \u2014 Data-aware severity escalation", title: "Escalation not applied", coverageClass: "optional-scope" });
+  const escalation = (): Finding => ({ ...bundleNotRun(), id: "M10-ESCALATION-00", taxonomy: "M10 \u2014 Data-aware severity escalation", title: "Escalation not applied", coverageClass: "optional-scope" });
   const instances = ["proj-main", "proj-rag", "libs/a"];
 
   it("is a module-wide statement: it lands on every row of the module, in any order, and on no other module", () => {
@@ -327,7 +332,7 @@ describe("a notice with no instance on a module that holds only per-app rows (Gi
 
 describe("a re-audit baseline cannot give the delivered ledger and the export different notices (GitLab #3037)", () => {
   it("keeps the declared notices and the coverage rows of the document, whether the notice persists, is new, or only the prior held it", () => {
-    const current = document([bundleScanSkippedFinding(), lighthouseScopeDisclosureFinding()]);
+    const current = document([bundleNotRun(), lighthouseScopeDisclosureFinding()]);
     const prior = document([lighthouseScopeDisclosureFinding(), divergedScopeFinding(27, 231)]);
     const result = applyBaseline(current, prior, "prior");
     // The comparison keeps the findings it was given, with the declared class, and the coverage it was given.
@@ -350,20 +355,9 @@ describe("a re-audit baseline cannot give the delivered ledger and the export di
 // The lists may only shrink. When they are empty the field becomes required and an undeclared notice fails these tests and
 // validateFindings; no class is ever guessed for it.
 const UNDECLARED_DRY_RUN_FAMILIES: readonly string[] = [
-  "M1-LANG-<n> | Coverage — non-JS/TS source not analysed for tenant isolation",
-  "M1-SFC-<n> | Coverage — single-file-component (.svelte/.vue/.astro) source not analysed",
-  "M5-SOURCE-COVERAGE-C | M5 — Source coverage not-assessed: c",
-  "M5-SOURCE-COVERAGE-CPP | M5 — Source coverage not-assessed: cpp",
-  "M5-SOURCE-COVERAGE-CSHARP | M5 — Source coverage not-assessed: csharp",
   "M5-SOURCE-COVERAGE-GO | M5 — Source coverage partial: go",
   "M5-SOURCE-COVERAGE-PYTHON | M5 — Source coverage partial: python",
   "M5-SOURCE-COVERAGE-RUST | M5 — Source coverage partial: rust",
-  "M6-SOURCE-COVERAGE-C | M6 — Source coverage not-assessed: c",
-  "M6-SOURCE-COVERAGE-CPP | M6 — Source coverage not-assessed: cpp",
-  "M6-SOURCE-COVERAGE-CSHARP | M6 — Source coverage not-assessed: csharp",
-  "M6-SOURCE-COVERAGE-GO | M6 — Source coverage not-assessed: go",
-  "M6-SOURCE-COVERAGE-PYTHON | M6 — Source coverage not-assessed: python",
-  "M6-SOURCE-COVERAGE-RUST | M6 — Source coverage not-assessed: rust",
   "M1-MWSOLE-<n> | Coverage — sole-middleware authorization not judged (middleware not confirmed to block anonymous callers)",
   "DEP-OSV-<n> | Known-vulnerable dependency — coverage not assessed",
   "M1-SQL-SCOPE-<n> | Coverage — SQL outside the schema surfaces M1 reads",
@@ -418,19 +412,17 @@ const UNDECLARED_ROWS: Record<string, number> = {
   "src/detectors/hook-deps.ts": 1,
   "src/hotspot-scan.ts": 1,
   "src/scan/dependencies.ts": 1,
-  "src/scan/language-coverage.ts": 1,
   "src/scan/mechanical-architecture.ts": 3,
   "src/scan/mw-sole-authz.ts": 1,
   "src/scan/path-scope.ts": 1,
   "src/scan/polyglot-quality.ts": 1,
   "src/scan/runtime-version.ts": 1,
-  "src/scan/sfc-coverage.ts": 1,
   "src/scan/supabase-config.ts": 1,
   "src/scan/supabase-static.ts": 1,
   "src/scan/supabase.ts": 1,
   "src/simplify-scan.ts": 1,
 };
-const UNDECLARED_CAP = 20;
+const UNDECLARED_CAP = 18;
 
 const familyOf = (f: { id: string; taxonomy: string }): string => `${f.id.replace(/@.*$/, "").replace(/-[0-9A-F]{8}$/, "-<hash>").replace(/-\d+$/, "-<n>").replace(/-[a-z][a-z_0-9]*$/, "-<name>")} | ${f.taxonomy}`;
 
