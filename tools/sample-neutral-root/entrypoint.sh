@@ -9,7 +9,10 @@ work=$root/work
 chown node:node "$work"
 install -d -o node -g node -m 700 "$root/run"
 if [ -S /var/run/docker.sock ]; then
-  socat "UNIX-LISTEN:$root/run/docker.sock,fork,user=node,group=node,mode=600" UNIX-CONNECT:/var/run/docker.sock &
+  # A stage's attach stream half-closes when its request is sent and stays open while the stage runs. socat closes both directions 0.5 s
+  # after one side's end by default, which ended every stage that ran longer as aborted (GitLab#3133); -t holds the other direction open
+  # for an hour, longer than the run's stage timeout, and a connection still ends at once when the daemon closes it.
+  socat -t 3600 "UNIX-LISTEN:$root/run/docker.sock,fork,user=node,group=node,mode=600" UNIX-CONNECT:/var/run/docker.sock &
   for _ in $(seq 100); do [ -S "$root/run/docker.sock" ] && break; sleep 0.1; done
 fi
 cd "$work"

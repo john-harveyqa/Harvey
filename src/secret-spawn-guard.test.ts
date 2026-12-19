@@ -1053,7 +1053,8 @@ function validatePolicy(census: SpawnCensus, policy: unknown, readSource: (path:
     const template = discoveredTemplates.get(row.templateKey);
     if (!template) { errors.push(`${at}: stale template key ${row.templateKey}`); continue; }
     if (row.path !== template.path || row.symbol !== template.symbol) errors.push(`${at}: path/symbol does not match discovered template`);
-    if (row.templateSha256 !== template.templateSha256) errors.push(`${at}: stale template digest for ${row.templateKey}`);
+    // The discovered digest is printed so a re-stamp takes it from the guard, as the source fingerprints are (GitLab#3133).
+    if (row.templateSha256 !== template.templateSha256) errors.push(`${at}: stale template digest for ${row.templateKey} (digest of the current template: ${template.templateSha256})`);
     const discoveredCalls = template.calls.map((call) => call.callKey).sort();
     if (!Array.isArray(row.callKeys) || JSON.stringify([...row.callKeys].sort()) !== JSON.stringify(discoveredCalls)) errors.push(`${at}.callKeys: embedded launcher calls ${JSON.stringify(discoveredCalls)} do not match the registered calls`);
     substantial(row.reason, `${at}.reason`);
