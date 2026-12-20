@@ -1,11 +1,17 @@
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
 import { discoverReadinessPlan, serializeReadinessPlanV1 } from "../src/audit-readiness.js";
+import { admitReadinessStage, bindReadinessPlanV1, createReadinessAdmission } from "../src/audit-readiness-authority.js";
+import { captureReadinessAuthorization } from "../src/audit-readiness-cli-boundary.js";
 import { parseReadinessAuthorizations } from "../src/audit-readiness-run.js";
+import { captureSourceSentinel, cleanupDisposableTarget, createDisposableTarget } from "../src/disposable-target.js";
+import { redactSecrets } from "../src/secret-redact.js";
 import { capturePublicProblems, machinePaths, neutralRootProblems, pathRulesOf, type SampleCapture, type SampleManifest } from "../src/sample-report.js";
 // @ts-expect-error -- plain .mjs maintenance tool, no type declarations
-import { IMAGE_FILES, LAYOUT, layout, sampleAuthorization } from "./sample-neutral-root.mjs";
+import { IMAGE_FILES, LAYOUT, SAMPLE_BUILD_ENVIRONMENT, layout, sampleAuthorization } from "./sample-neutral-root.mjs";
 
 // GitLab#3118: the public sample's run is made under the neutral root its manifest declares, so every path its sealed readiness block records
 // (the audited directory, each stage's working directory, the toolchain's search path) is one the public-text check allows.
@@ -16,6 +22,8 @@ const manifest = JSON.parse(text("report-template/sample-manifest.json")) as Sam
 const rules = () => pathRulesOf(manifest);
 // The rule a capture taken under the root meets (operator ruling 2026-12-18): every filesystem path outside the root refused.
 const strict = () => pathRulesOf(manifest, { neutralRoot: manifest.neutralRoot });
+const roots: string[] = [];
+afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 const paths = (value: Record<string, string>): [string, string][] => Object.entries(value).filter(([key]) => key !== "root");
 
 describe("tools/sample-neutral-root.mjs", () => {
@@ -77,5 +85,72 @@ describe("tools/sample-neutral-root.mjs", () => {
     // Without -t, socat ends a connection 0.5 s after one side's end, and readiness containment then reads the stage as aborted.
     const [, seconds] = /^\s*socat -t (\d+) /m.exec(text("tools/sample-neutral-root/entrypoint.sh")) ?? [];
     expect(Number(seconds) * 1000).toBeGreaterThan(sampleAuthorization({ stages: [] }, "0".repeat(64), `sha256:${"a".repeat(64)}`).timeoutMs);
+  });
+
+  // GitLab#3183: the build reads two names from next.config.js. Admission withholds a stage whose required names are not approved and present, so
+  // the sample's authorization approves exactly them, with fixed placeholders, and the capture hands those to run-audit as its environment.
+  const sampleBuild = async (approvedEnvNames: readonly string[], environment: Record<string, string | undefined>) => {
+    const sourceDir = new URL("targets/sample-app", ROOT).pathname;
+    const scratch = realpathSync(mkdtempSync(join(tmpdir(), "harvey-sample-build-env-")));
+    roots.push(scratch);
+    const plan = discoverReadinessPlan(sourceDir);
+    const binding = bindReadinessPlanV1(plan, await captureSourceSentinel(sourceDir));
+    const authorization = sampleAuthorization(plan, binding.planSha256, `sha256:${"a".repeat(64)}`);
+    const created = await createDisposableTarget(sourceDir, { tempParent: scratch });
+    if (created.status !== "ready") throw new Error(JSON.stringify(created));
+    const build = plan.stages.find((stage) => stage.kind === "build")!;
+    try {
+      const context = createReadinessAdmission(plan, binding, { allowTargetInstall: true, stageAuthorizations: authorization.stageAuthorizations as never, approvedEnvNames, environment });
+      return { build, authorization, admission: await admitReadinessStage(context, build.id, created.target) };
+    } finally { await cleanupDisposableTarget(created.target); }
+  };
+
+  it("approves the two names the sample's build reads, and admits the build with the placeholders the capture supplies", async () => {
+    const plan = discoverReadinessPlan(new URL("targets/sample-app", ROOT).pathname);
+    const authorization = sampleAuthorization(plan, "0".repeat(64), `sha256:${"a".repeat(64)}`);
+    const { build, admission } = await sampleBuild(authorization.approvedEnvNames, { ...SAMPLE_BUILD_ENVIRONMENT });
+    expect(build.requiredEnvNames).toEqual(["APP_VERSION", "SUPABASE_SERVICE_ROLE_KEY"]);
+    expect([...authorization.approvedEnvNames].sort()).toEqual([...build.requiredEnvNames].sort());
+    expect(admission.status).toBe("admitted");
+    // Only the approved values reach the stage, and its receipt names them without their values.
+    expect(admission.status === "admitted" && admission.request.env.APP_VERSION).toBe(SAMPLE_BUILD_ENVIRONMENT.APP_VERSION);
+    expect(JSON.stringify(admission.authority)).not.toContain(SAMPLE_BUILD_ENVIRONMENT.SUPABASE_SERVICE_ROLE_KEY);
+    expect(JSON.stringify(admission.authority)).not.toContain(SAMPLE_BUILD_ENVIRONMENT.APP_VERSION);
+  });
+
+  it("keeps a client engagement's path as it was: names come only from the authorization file the operator supplies, and the build is withheld without them", async () => {
+    // run-audit reads names from the file alone: with no file the sample's placeholders approve nothing, even when they are in the environment.
+    expect(captureReadinessAuthorization(undefined, { ...SAMPLE_BUILD_ENVIRONMENT })).toMatchObject({ redactionNames: [], redactionValues: [] });
+    const { admission } = await sampleBuild([], { ...SAMPLE_BUILD_ENVIRONMENT });
+    expect(admission).toMatchObject({ status: "not-assessed", reasonCode: "required-environment-missing", reason: expect.stringContaining("APP_VERSION, SUPABASE_SERVICE_ROLE_KEY") });
+    // Production source holds no mention of the sample's names or placeholders: the approval lives in the sample's own capture tool.
+    const rules = (path: string) => text(path);
+    for (const path of ["src/audit-readiness-authority.ts", "src/audit-readiness-run.ts", "src/audit-readiness-cli-boundary.ts", "src/cli/run-audit.ts"]) {
+      expect(rules(path), path).not.toContain(SAMPLE_BUILD_ENVIRONMENT.SUPABASE_SERVICE_ROLE_KEY);
+      expect(rules(path), path).not.toContain("SAMPLE_BUILD_ENVIRONMENT");
+    }
+  });
+
+  it("holds the placeholders to fixed non-secret text that no secret rule changes, and forwards exactly those two names into the run's environment", () => {
+    for (const [name, value] of Object.entries(SAMPLE_BUILD_ENVIRONMENT)) {
+      const line = `${name}=${value}`;
+      expect(redactSecrets(line, []), name).toBe(line);
+      expect(value, name).toMatch(/^[A-Za-z0-9.-]+$/);
+      expect(machinePaths(value, rules()), name).toEqual([]);
+    }
+    // What the receipts print for an approved value is the redaction mark, which the public-text check accepts.
+    expect(capturePublicProblems({ readiness: { reason: "[REDACTED]" } } as unknown as SampleCapture, [], rules())).toEqual([]);
+    const entrypoint = text("tools/sample-neutral-root/entrypoint.sh");
+    expect([...entrypoint.matchAll(/\$\{([A-Z_]+)\+"\1=/g)].map(([, name]) => name).sort()).toEqual(Object.keys(SAMPLE_BUILD_ENVIRONMENT).sort());
+    // They reach the container only through the build-environment form of `run`.
+    expect(text("tools/sample-neutral-root.mjs")).toContain('args[0] === "--build-environment"');
+  });
+
+  it("creates the disposable temp parent the sample's authorization names, which readiness requires to exist before it copies the target", () => {
+    // Without it the run's disposable copy reads filesystem-unavailable and every stage is not assessed (measured on a fresh work directory, GitLab#3183).
+    const entrypoint = text("tools/sample-neutral-root/entrypoint.sh");
+    expect(sampleAuthorization({ stages: [] }, "0".repeat(64), `sha256:${"a".repeat(64)}`).disposableTempParent).toBe(`${LAYOUT.root}work/scratch/readiness`);
+    expect(entrypoint).toContain('mkdir -p "$HOME" "$TMPDIR" "$0"');
+    expect(entrypoint).toContain('"$work/scratch/readiness" "$@"');
   });
 });

@@ -17,9 +17,12 @@ if [ -S /var/run/docker.sock ]; then
 fi
 cd "$work"
 if [ -d "$work/harvey" ]; then cd "$work/harvey"; fi
+# The sample's two build placeholders (SAMPLE_BUILD_ENVIRONMENT in tools/sample-neutral-root.mjs) pass only when the command was started with
+# `run --build-environment`, which sets them in this container; nothing else of its environment passes through `env -i` (GitLab#3183).
 exec runuser -u node -- env -i \
   HOME="$work/user-home" TMPDIR="$work/scratch/temporary" XDG_CACHE_HOME="$work/user-home/.cache" \
   COREPACK_HOME="$work/user-home/.cache/corepack" COREPACK_ENABLE_DOWNLOAD_PROMPT=0 npm_config_cache="$work/user-home/.npm" \
   PATH="$root/toolchain/bin:$root/toolchain/tools/bin:/usr/bin:/bin" LANG=C.UTF-8 CI=1 \
   HARVEY_SAMPLE_IMAGE="${HARVEY_SAMPLE_IMAGE:-}" \
-  bash -c 'mkdir -p "$HOME" "$TMPDIR" && exec "$@"' bash "$@"
+  ${APP_VERSION+"APP_VERSION=$APP_VERSION"} ${SUPABASE_SERVICE_ROLE_KEY+"SUPABASE_SERVICE_ROLE_KEY=$SUPABASE_SERVICE_ROLE_KEY"} \
+  bash -c 'mkdir -p "$HOME" "$TMPDIR" "$0" && exec "$@"' "$work/scratch/readiness" "$@"
