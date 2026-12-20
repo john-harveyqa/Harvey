@@ -16,7 +16,7 @@
 // not run, so M1 reads partial). An `include` or `extends` this check could not follow is classed by why (GitLab #3175,
 // operator ruling 2026-12-19): a target outside the audited project is COMPOSE-OUTSIDE-00 (optional scope, not assessed in
 // this run); one inside it that could not be read, or whose cause is not known, is COMPOSE-UNREAD-00 (a step that did not
-// run, so M1 reads partial). No class is guessed: a cause the code cannot tell is treated as a step that did not run.
+// run, so M1 reads partial). A cause the code does not distinguish is stated as unknown and treated as a step that did not run, never guessed.
 //
 // Where the file runs is not in the file: a Compose file is as often a developer's local stack as a production
 // deployment. So the findings are reported in full in their own non-grading category (src/quick-scan.ts), the way
@@ -172,7 +172,7 @@ const note = (list: Tally, place: string): void => {
 /**
  * An `include` or `extends` target this run did not read, and why. `outside` is a target that lies outside the audited
  * project (optional scope); `inside` is one inside it that could not be read or does not exist; `unknown` is a path whose
- * cause the code cannot tell (written with a variable). Both `inside` and `unknown` are a step that did not run.
+ * cause the code does not distinguish (written with a variable). Both `inside` and `unknown` are a step that did not run.
  */
 interface UnreadTarget {
   kind: "include" | "extends";
