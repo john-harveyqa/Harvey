@@ -187,7 +187,7 @@ describe("what the parser does not resolve is disclosed with a class and a count
 
   it("states the files and services examined, and each construct it did not evaluate, as a method limit", () => {
     const findings = scan({
-      "compose.yaml": `include:\n  - ../outside/compose.yaml\n  - https://example.com/compose.yaml\n  - path: ./db/db.yml\nservices:\n  web:\n${SAFE}    profiles: [debug]\n    env_file: .env\n    extends:\n      file: /etc/compose/base.yml\n      service: web\n`,
+      "compose.yaml": `include:\n  - ../outside/compose.yaml\n  - https://example.com/repo.git\n  - path: ./db/db.yml\nservices:\n  web:\n${SAFE}    profiles: [debug]\n    env_file: .env\n    extends:\n      file: /etc/compose/base.yml\n      service: web\n`,
       "db/db.yml": services(`  db:\n    image: postgres:16.4\n    user: "999"\n    ports: ["\${DB_BIND}:5432:5432"]\n`),
       "compose.override.yaml": services(`  web:\n    privileged: true\n`),
     });
@@ -233,7 +233,7 @@ describe("an unread include or extends target is classed by cause", () => {
   const head = (body: string): string => `${body}services:\n  web:\n${SAFE}`;
 
   it("a target outside the project is optional scope, with its count and reason per file", () => {
-    const findings = scan({ "compose.yaml": head("include:\n  - ../outside/compose.yaml\n  - /etc/compose/base.yml\n  - https://deploy:hunter2@example.com/compose.yaml\n") });
+    const findings = scan({ "compose.yaml": head("include:\n  - ../outside/compose.yaml\n  - /etc/compose/base.yml\n  - https://deploy:hunter2@example.com/repo.git\n") });
     const row = rowOf(findings, "COMPOSE-OUTSIDE-00")!;
     expect(row).toMatchObject({ coverageClass: "optional-scope", confidence: "N/A", taxonomy: "Coverage — Compose include or extends outside the project" });
     expect(row.title).toBe("3 Compose `include` targets outside the audited project — not assessed in this run");
@@ -264,8 +264,184 @@ describe("an unread include or extends target is classed by cause", () => {
     const row = rowOf(findings, "COMPOSE-UNREAD-00")!;
     expect(row.coverageClass).toBe("core-not-run");
     expect(row.evidence).toContain("the path is written with a variable, so which file it names is not known to this check");
-    expect(row.evidence).toContain("a cause this check cannot tell");
+    expect(row.evidence).toContain("location or cause this check cannot tell");
     expect(rowOf(findings, "COMPOSE-OUTSIDE-00")).toBeUndefined();
+  });
+
+  // GitLab #3207: only a documented remote form is outside; a colon alone is not a remote.
+  it("a colon-named file inside the project is read as a file, not taken for a remote", () => {
+    const findings = scan({ "compose.yaml": head("include:\n  - db:prod.yml\n"), "db:prod.yml": `services:\n  db:\n    image: postgres:16.4\n    user: "999"\n    privileged: true\n` });
+    expect(findings.some((f) => f.id.startsWith("COMPOSE-PRIVILEGED-") && f.location === "db:prod.yml:5")).toBe(true);
+    expect(rowOf(findings, "COMPOSE-OUTSIDE-00")).toBeUndefined();
+    expect(rowOf(findings, "COMPOSE-UNREAD-00")).toBeUndefined();
+  });
+
+  it("a missing colon-named file is a cause this check cannot tell, counted as not run, and its title claims no location", () => {
+    const findings = scan({ "compose.yaml": head("include:\n  - db:prod.yml\n") });
+    expect(rowOf(findings, "COMPOSE-OUTSIDE-00")).toBeUndefined();
+    const row = rowOf(findings, "COMPOSE-UNREAD-00")!;
+    expect(row.coverageClass).toBe("core-not-run");
+    expect(row.title).toBe("1 Compose `include` target NOT read — the file it names was not checked");
+    expect(row.evidence).toContain("whether it names a remote location of a kind this check does not know or a file is not known to this check");
+    expect(row.evidence).not.toContain("inside the audited project");
+  });
+
+  it("an scp-style remote and the documented schemes are outside, whichever order they come in", () => {
+    const remotes = ["git@github.com:org/repo.git", "https://example.com/org/c.git", "oci://registry.example/stack:1", "ssh://git@host/repo.git", "git://host/repo.git"];
+    for (const order of [remotes, [...remotes].reverse()]) {
+      const findings = scan({ "compose.yaml": head(`include:\n${order.map((remote) => `  - ${remote}\n`).join("")}`) });
+      const row = rowOf(findings, "COMPOSE-OUTSIDE-00")!;
+      expect(row.title).toBe("5 Compose `include` targets outside the audited project — not assessed in this run");
+      expect(row.evidence.match(/a remote location, outside the audited project/g)).toHaveLength(5);
+      expect(rowOf(findings, "COMPOSE-UNREAD-00")).toBeUndefined();
+    }
+  });
+
+  it("a variable path, with or without a default, is unknown and its title claims no location", () => {
+    for (const path of ["${STACK_DIR}/db.yml", "$STACK_DIR/db.yml", "${STACK_DIR:-./db.yml}"]) {
+      const findings = scan({ "compose.yaml": head(`include:\n  - ${path}\n`) });
+      const row = rowOf(findings, "COMPOSE-UNREAD-00")!;
+      expect(row.title).toBe("1 Compose `include` target NOT read — the file it names was not checked");
+      expect(row.evidence).toContain("written with a variable");
+      expect(rowOf(findings, "COMPOSE-OUTSIDE-00")).toBeUndefined();
+    }
+  });
+
+  it("a row with an unknown and an inside target claims no location; a row of inside targets only still says inside", () => {
+    const mixed = rowOf(scan({ "compose.yaml": head("include:\n  - gone.yml\n  - ${X}/db.yml\n") }), "COMPOSE-UNREAD-00")!;
+    expect(mixed.title).toBe("2 Compose `include` targets NOT read — the files they name were not checked");
+    expect(rowOf(scan({ "compose.yaml": head("include:\n  - gone.yml\n") }), "COMPOSE-UNREAD-00")!.title).toContain("inside the audited project NOT read");
+  });
+
+  it("the unknown and the outside class reach the assembled document: unknown makes M1 partial, a remote leaves it ran", () => {
+    const m1Of = (include: string) => {
+      const findings = checkComposeFiles(context(tree({ "compose.yaml": `include:\n  - ${include}\nservices:\n  a:\n${SAFE}` })));
+      const doc = assembleEngagementDocument(AUDIT_MODULES.map((module): ModuleCoverage => ({ module, status: "ran", detail: `ran ${module}` })), { connected: false, dynamic: false, llm: false }, findings, { client: "C", subtitle: "s", date: "2026-12-18", commit: "x", auditor: "a", confidential: true, overallHealth: 7, tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc", methodology: "m", outOfScope: "none" });
+      return doc.coverage!.find((row) => row.module === "M1")!;
+    };
+    expect(m1Of("db:prod.yml").status).toBe("partial");
+    expect(m1Of("db:prod.yml").reason).toContain("COMPOSE-UNREAD-00");
+    expect(m1Of("${DIR}/db.yml").status).toBe("partial");
+    expect(m1Of("git@github.com:org/repo.git").status).toBe("ran");
+    expect(m1Of("git@github.com:org/repo.git").notices?.map((n) => n.id)).toEqual(["COMPOSE-OUTSIDE-00"]);
+  });
+
+  // 208-R1-2 and 208-S1-1: the scp form is Compose's own, `user@host:` with no `.` in the user (moby/buildkit util/sshutil/scpurl.go).
+  it("a dotted-user scp-looking name is a local file to Compose: read when present, not run when missing; a plain user stays remote even beside a file of that name", () => {
+    const privileged = `services:\n  db:\n    image: postgres:16.4\n    user: "999"\n    privileged: true\n`;
+    const present = scan({ "compose.yaml": head("include:\n  - first.last@host:db.yml\n"), "first.last@host:db.yml": privileged });
+    expect(present.some((f) => f.id.startsWith("COMPOSE-PRIVILEGED-"))).toBe(true);
+    expect(rowOf(present, "COMPOSE-OUTSIDE-00")).toBeUndefined();
+    const missing = scan({ "compose.yaml": head("include:\n  - first.last@host:db.yml\n") });
+    expect(rowOf(missing, "COMPOSE-UNREAD-00")?.coverageClass).toBe("core-not-run");
+    expect(rowOf(missing, "COMPOSE-OUTSIDE-00")).toBeUndefined();
+    const remote = scan({ "compose.yaml": head("include:\n  - git@host:db.yml\n"), "git@host:db.yml": privileged });
+    expect(rowOf(remote, "COMPOSE-OUTSIDE-00")?.coverageClass).toBe("optional-scope");
+    expect(remote.some((f) => f.id.startsWith("COMPOSE-PRIVILEGED-"))).toBe(false);
+  });
+
+  // 208-S2-1: remote only where Compose v2.32.4 loads a remote (see isRemoteLocation); the rest is a local path.
+  describe.each([
+    // [written, a local file that exists in the tree ("" for none), expected]
+    ["https://example.com/org/repo.git", "", "outside"],
+    ["https://example.com/org/repo.git#main:sub", "", "outside"],
+    ["HTTPS://h/r.git", "", "outside"],
+    ["oci://x", "", "outside"],
+    ["git://h/x", "", "outside"],
+    ["ssh://h/x", "", "outside"],
+    ["git@h:x.yml", "git@h:x.yml", "outside"],
+    ["https://example.com/c.yml", "https:/example.com/c.yml", "read"],
+    ["https://example.com/c.yml", "", "unread"],
+    ["OCI://x.yml", "OCI:/x.yml", "read"],
+    ["OCI://x.yml", "", "unread"],
+    ["git+ssh://h/r.git", "", "unread"],
+    ["ssh:/x", "", "unread"],
+    ["file://x", "", "unread"],
+    ["s3://x", "", "unread"],
+    ["first.last@host:db.yml", "first.last@host:db.yml", "read"],
+    ["first.last@host:db.yml", "", "unread"],
+    ['"git@h:x\\n.yml"', "", "unread"],
+  ] as const)("the written path %s with local file %j", (written, local, expected) => {
+    it(`is ${expected}`, () => {
+      const privileged = `services:\n  db:\n    image: postgres:16.4\n    user: "999"\n    privileged: true\n`;
+      const findings = scan({ "compose.yaml": head(`include:\n  - ${written}\n`), ...(local === "" ? {} : { [local]: privileged }) });
+      expect(findings.some((f) => f.id.startsWith("COMPOSE-PRIVILEGED-"))).toBe(expected === "read");
+      expect(rowOf(findings, "COMPOSE-OUTSIDE-00") !== undefined).toBe(expected === "outside");
+      expect(rowOf(findings, "COMPOSE-UNREAD-00") !== undefined).toBe(expected === "unread");
+    });
+  });
+
+  // 208-R2-1: an anchored declaration expanded for several services is one target.
+  it("one extends declaration reached through an anchor, an alias or a merge key is counted once", () => {
+    const gone = "  extends:\n    file: gone.yml\n    service: x\n";
+    const texts = [
+      `x-ext: &ext\n  file: gone.yml\n  service: x\nservices:\n  a:\n${SAFE}    extends: *ext\n  b:\n${SAFE}    extends: *ext\n  c:\n${SAFE}    extends: *ext\n`,
+      `x-svc: &svc\n  image: postgres:16.4\n  user: "999"\n${gone}services:\n  a: *svc\n  b: *svc\n  c: *svc\n`,
+      `x-svc: &svc\n  image: postgres:16.4\n  user: "999"\n${gone}services:\n  a:\n    <<: *svc\n  b:\n    <<: *svc\n  c:\n    <<: *svc\n`,
+    ];
+    for (const text of texts) {
+      const row = rowOf(scan({ "compose.yaml": text }), "COMPOSE-UNREAD-00")!;
+      expect(row.title).toMatch(/^1 Compose `extends` target/);
+      // Services written as one alias share the anchor's line, so their places can coincide; the count of three is what is kept.
+      expect(row.evidence).toMatch(/reached from the services at (compose\.yaml:\d+(, )?){3}\)/);
+    }
+  });
+
+  // 208-R1-1: two targets on one YAML line share a printed place; they are two targets.
+  it("different unread targets written on one line stay separate, in either order, and a remote never hides a missing local", () => {
+    const remote = "https://example.com/org/repo.git";
+    for (const list of [`["${remote}", missing.yml]`, `[missing.yml, "${remote}"]`]) {
+      const findings = scan({ "compose.yaml": head(`include: ${list}\n`) });
+      expect(rowOf(findings, "COMPOSE-OUTSIDE-00")!.title).toMatch(/^1 Compose/);
+      expect(rowOf(findings, "COMPOSE-UNREAD-00")!.title).toMatch(/^1 Compose/);
+    }
+    expect(rowOf(scan({ "compose.yaml": head("include: [one.yml, two.yml]\n") }), "COMPOSE-UNREAD-00")!.title).toMatch(/^2 Compose/);
+    const long = scan({ "compose.yaml": `include:\n  - path: [git@github.com:o/r.git, missing.yml]\nservices:\n  web:\n${SAFE}` });
+    expect(rowOf(long, "COMPOSE-OUTSIDE-00")).toBeDefined();
+    expect(rowOf(long, "COMPOSE-UNREAD-00")).toBeDefined();
+  });
+
+  it("flow-style services on one line, one with a remote extends and one with a missing file, keep both rows", () => {
+    const text = `services: {a: {image: "postgres:16.4", user: "999", extends: {file: "ssh://h/r.git", service: x}}, b: {image: "postgres:16.4", user: "999", extends: {file: missing.yml, service: y}}}\n`;
+    const findings = scan({ "compose.yaml": text });
+    expect(rowOf(findings, "COMPOSE-OUTSIDE-00")!.title).toMatch(/^1 Compose/);
+    expect(rowOf(findings, "COMPOSE-UNREAD-00")!.title).toMatch(/^1 Compose/);
+  });
+
+  // 208-S1-2: the reaching-services list is bounded and the lookup is by declaration.
+  it("many services reaching one unread target print a few and the full count, and many targets stay linear", () => {
+    const count = 400;
+    const body = Array.from({ length: count }, (_, i) => `  s${i}:\n${SAFE}    extends:\n      service: base\n`).join("");
+    const row = rowOf(scan({ "compose.yaml": `services:\n  base:\n${SAFE}    extends:\n      file: gone.yml\n      service: x\n${body}` }), "COMPOSE-UNREAD-00")!;
+    expect(row.title).toMatch(/^1 Compose/);
+    expect(row.evidence).toContain(`and ${count + 1 - 5} more`);
+    expect(row.evidence.length).toBeLessThan(1200);
+    const includes = Array.from({ length: 3000 }, (_, i) => `  - missing${i}.yml\n`).join("");
+    expect(rowOf(scan({ "compose.yaml": `include:\n${includes}services:\n  web:\n${SAFE}` }), "COMPOSE-UNREAD-00")!.title).toMatch(/^3000 Compose/);
+  });
+
+  // 208-S1-3
+  it("an include naming a FIFO inside the project is inside and not read, not a link that leaves the folder", () => {
+    // The tree's own record of a special file is stood in here, as for an unreadable path above; the scan context builds the same entry for a real FIFO.
+    const real = context(tree({ "compose.yaml": head("include:\n  - pipe.yml\n") }));
+    const target = { paths: real.paths, readAdmittedText: (path: string) => real.readAdmittedText(path), admittedFileSize: (path: string) => real.admittedFileSize(path), unassessedAliases: [{ path: "pipe.yml", reason: "not a regular file (a FIFO, socket or device)", kind: "special-file" as const }] };
+    const findings = checkComposeFiles(target);
+    expect(rowOf(findings, "COMPOSE-OUTSIDE-00")).toBeUndefined();
+    expect(rowOf(findings, "COMPOSE-UNREAD-00")!.evidence).toContain("a FIFO, socket or device");
+  });
+
+  // GitLab #3208: a target is counted once however many services reach it.
+  it("one unread extends target reached by several services is counted and listed once, with each service that reaches it", () => {
+    const base = `    extends:\n      file: gone.yml\n      service: x\n`;
+    const chain = (name: string, to: string): string => `  ${name}:\n${SAFE}    extends:\n      service: ${to}\n`;
+    const forward = `services:\n  b:\n${SAFE}${base}${chain("a", "b")}${chain("c", "b")}`;
+    const backward = `services:\n${chain("c", "b")}${chain("a", "b")}  b:\n${SAFE}${base}`;
+    for (const text of [forward, backward]) {
+      const row = rowOf(scan({ "compose.yaml": text }), "COMPOSE-UNREAD-00")!;
+      expect(row.title).toBe("1 Compose `extends` target inside the audited project NOT read — the file it names was not checked");
+      expect(row.evidence.match(/extends: inside the audited project, but no such file is there/g)).toHaveLength(1);
+      expect(row.evidence).toMatch(/reached from the services at compose\.yaml:\d+, compose\.yaml:\d+, compose\.yaml:\d+\)/);
+    }
   });
 
   it("each cause of extends, several in one run and in either order, gets its own class", () => {
