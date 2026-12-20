@@ -187,7 +187,7 @@ describe("what the parser does not resolve is disclosed with a class and a count
 
   it("states the files and services examined, and each construct it did not evaluate, as a method limit", () => {
     const findings = scan({
-      "compose.yaml": `include:\n  - ../outside/compose.yaml\n  - https://example.com/compose.yaml\n  - path: ./db/db.yml\nservices:\n  web:\n${SAFE}    profiles: [debug]\n    env_file: .env\n    extends:\n      file: /etc/compose/base.yml\n      service: web\n`,
+      "compose.yaml": `include:\n  - ../outside/compose.yaml\n  - https://example.com/repo.git\n  - path: ./db/db.yml\nservices:\n  web:\n${SAFE}    profiles: [debug]\n    env_file: .env\n    extends:\n      file: /etc/compose/base.yml\n      service: web\n`,
       "db/db.yml": services(`  db:\n    image: postgres:16.4\n    user: "999"\n    ports: ["\${DB_BIND}:5432:5432"]\n`),
       "compose.override.yaml": services(`  web:\n    privileged: true\n`),
     });
@@ -233,7 +233,7 @@ describe("an unread include or extends target is classed by cause", () => {
   const head = (body: string): string => `${body}services:\n  web:\n${SAFE}`;
 
   it("a target outside the project is optional scope, with its count and reason per file", () => {
-    const findings = scan({ "compose.yaml": head("include:\n  - ../outside/compose.yaml\n  - /etc/compose/base.yml\n  - https://deploy:hunter2@example.com/compose.yaml\n") });
+    const findings = scan({ "compose.yaml": head("include:\n  - ../outside/compose.yaml\n  - /etc/compose/base.yml\n  - https://deploy:hunter2@example.com/repo.git\n") });
     const row = rowOf(findings, "COMPOSE-OUTSIDE-00")!;
     expect(row).toMatchObject({ coverageClass: "optional-scope", confidence: "N/A", taxonomy: "Coverage — Compose include or extends outside the project" });
     expect(row.title).toBe("3 Compose `include` targets outside the audited project — not assessed in this run");
@@ -287,7 +287,7 @@ describe("an unread include or extends target is classed by cause", () => {
   });
 
   it("an scp-style remote and the documented schemes are outside, whichever order they come in", () => {
-    const remotes = ["git@github.com:org/repo.git", "https://example.com/c.yml", "oci://registry.example/stack:1", "ssh://git@host/repo.git", "git://host/repo.git"];
+    const remotes = ["git@github.com:org/repo.git", "https://example.com/org/c.git", "oci://registry.example/stack:1", "ssh://git@host/repo.git", "git://host/repo.git"];
     for (const order of [remotes, [...remotes].reverse()]) {
       const findings = scan({ "compose.yaml": head(`include:\n${order.map((remote) => `  - ${remote}\n`).join("")}`) });
       const row = rowOf(findings, "COMPOSE-OUTSIDE-00")!;
@@ -338,6 +338,53 @@ describe("an unread include or extends target is classed by cause", () => {
     const remote = scan({ "compose.yaml": head("include:\n  - git@host:db.yml\n"), "git@host:db.yml": privileged });
     expect(rowOf(remote, "COMPOSE-OUTSIDE-00")?.coverageClass).toBe("optional-scope");
     expect(remote.some((f) => f.id.startsWith("COMPOSE-PRIVILEGED-"))).toBe(false);
+  });
+
+  // 208-S2-1: remote only where Compose v2.32.4 loads a remote (see isRemoteLocation); the rest is a local path.
+  describe.each([
+    // [written, a local file that exists in the tree ("" for none), expected]
+    ["https://example.com/org/repo.git", "", "outside"],
+    ["https://example.com/org/repo.git#main:sub", "", "outside"],
+    ["HTTPS://h/r.git", "", "outside"],
+    ["oci://x", "", "outside"],
+    ["git://h/x", "", "outside"],
+    ["ssh://h/x", "", "outside"],
+    ["git@h:x.yml", "git@h:x.yml", "outside"],
+    ["https://example.com/c.yml", "https:/example.com/c.yml", "read"],
+    ["https://example.com/c.yml", "", "unread"],
+    ["OCI://x.yml", "OCI:/x.yml", "read"],
+    ["OCI://x.yml", "", "unread"],
+    ["git+ssh://h/r.git", "", "unread"],
+    ["ssh:/x", "", "unread"],
+    ["file://x", "", "unread"],
+    ["s3://x", "", "unread"],
+    ["first.last@host:db.yml", "first.last@host:db.yml", "read"],
+    ["first.last@host:db.yml", "", "unread"],
+    ['"git@h:x\\n.yml"', "", "unread"],
+  ] as const)("the written path %s with local file %j", (written, local, expected) => {
+    it(`is ${expected}`, () => {
+      const privileged = `services:\n  db:\n    image: postgres:16.4\n    user: "999"\n    privileged: true\n`;
+      const findings = scan({ "compose.yaml": head(`include:\n  - ${written}\n`), ...(local === "" ? {} : { [local]: privileged }) });
+      expect(findings.some((f) => f.id.startsWith("COMPOSE-PRIVILEGED-"))).toBe(expected === "read");
+      expect(rowOf(findings, "COMPOSE-OUTSIDE-00") !== undefined).toBe(expected === "outside");
+      expect(rowOf(findings, "COMPOSE-UNREAD-00") !== undefined).toBe(expected === "unread");
+    });
+  });
+
+  // 208-R2-1: an anchored declaration expanded for several services is one target.
+  it("one extends declaration reached through an anchor, an alias or a merge key is counted once", () => {
+    const gone = "  extends:\n    file: gone.yml\n    service: x\n";
+    const texts = [
+      `x-ext: &ext\n  file: gone.yml\n  service: x\nservices:\n  a:\n${SAFE}    extends: *ext\n  b:\n${SAFE}    extends: *ext\n  c:\n${SAFE}    extends: *ext\n`,
+      `x-svc: &svc\n  image: postgres:16.4\n  user: "999"\n${gone}services:\n  a: *svc\n  b: *svc\n  c: *svc\n`,
+      `x-svc: &svc\n  image: postgres:16.4\n  user: "999"\n${gone}services:\n  a:\n    <<: *svc\n  b:\n    <<: *svc\n  c:\n    <<: *svc\n`,
+    ];
+    for (const text of texts) {
+      const row = rowOf(scan({ "compose.yaml": text }), "COMPOSE-UNREAD-00")!;
+      expect(row.title).toMatch(/^1 Compose `extends` target/);
+      // Services written as one alias share the anchor's line, so their places can coincide; the count of three is what is kept.
+      expect(row.evidence).toMatch(/reached from the services at (compose\.yaml:\d+(, )?){3}\)/);
+    }
   });
 
   // 208-R1-1: two targets on one YAML line share a printed place; they are two targets.

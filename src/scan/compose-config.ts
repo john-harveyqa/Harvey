@@ -82,7 +82,7 @@ const MAX_EXPANDED_VALUES = 200_000;
 const MAX_RUN_PARSED_VALUES = 2_000_000;
 const RUN_BUDGET_REASON = `not read: the run's Compose budget of ${MAX_RUN_PARSED_VALUES} values (parsed, and copied through \`extends\`) was reached`;
 
-interface Located { file: string; line: number; endLine: number }
+interface Located { file: string; line: number; endLine: number; offset: number }
 type Value =
   | (Located & { kind: "map"; entries: Map<string, Value>; flow?: boolean })
   | (Located & { kind: "seq"; items: Value[]; flow?: boolean })
@@ -96,6 +96,8 @@ function resolveDocument(doc: Document, file: string, lines: LineCounter, budget
   const lineOf = (node: YamlNode | null | undefined): number => (node?.range ? lines.linePos(node.range[0]).line : 1);
   // The last line the node's value occupies: a quoted or plain scalar folded over several lines, or a block scalar.
   const endOf = (node: YamlNode | null | undefined): number => (node?.range ? Math.max(lineOf(node), lines.linePos(Math.max(node.range[0], node.range[1] - 1)).line) : 1);
+  // Where the node is written, kept through alias expansion: every expansion of an anchor is a new object at the same offset.
+  const offsetOf = (node: YamlNode | null | undefined): number => node?.range?.[0] ?? 0;
   const convert = (node: unknown, depth: number, active: Set<unknown>): Value => {
     if (++budget.nodes > MAX_NODES) throw new ResolveBound(`more than ${MAX_NODES} nodes after alias expansion`);
     if (depth > MAX_DEPTH) throw new ResolveBound(`nesting deeper than ${MAX_DEPTH}`);
@@ -116,7 +118,7 @@ function resolveDocument(doc: Document, file: string, lines: LineCounter, budget
           keyNode = keyNode.resolve(doc);
         }
         const key = isScalar(keyNode) ? String(keyNode.value) : String(pair.key);
-        const value = pair.value === null ? { kind: "scalar" as const, value: null, file, line: lineOf(pair.key as YamlNode), endLine: lineOf(pair.key as YamlNode) } : convert(pair.value, depth + 1, active);
+        const value = pair.value === null ? { kind: "scalar" as const, value: null, file, line: lineOf(pair.key as YamlNode), endLine: lineOf(pair.key as YamlNode), offset: offsetOf(pair.key as YamlNode) } : convert(pair.value, depth + 1, active);
         if (key === "<<") merged.push(value);
         else entries.set(key, value);
       }
@@ -125,11 +127,11 @@ function resolveDocument(doc: Document, file: string, lines: LineCounter, budget
         if (source.kind !== "map") continue;
         for (const [key, value] of source.entries) if (!entries.has(key)) entries.set(key, value);
       }
-      return { kind: "map", entries, file, line: lineOf(node), endLine: endOf(node), flow: node.flow === true };
+      return { kind: "map", entries, file, line: lineOf(node), endLine: endOf(node), flow: node.flow === true, offset: offsetOf(node) };
     }
-    if (isSeq(node)) return { kind: "seq", items: node.items.map((item) => convert(item, depth + 1, active)), file, line: lineOf(node), endLine: endOf(node), flow: node.flow === true };
-    if (isScalar(node)) return { kind: "scalar", value: node.value, file, line: lineOf(node), endLine: endOf(node) };
-    return { kind: "scalar", value: null, file, line: 1, endLine: 1 };
+    if (isSeq(node)) return { kind: "seq", items: node.items.map((item) => convert(item, depth + 1, active)), file, line: lineOf(node), endLine: endOf(node), flow: node.flow === true, offset: offsetOf(node) };
+    if (isScalar(node)) return { kind: "scalar", value: node.value, file, line: lineOf(node), endLine: endOf(node), offset: offsetOf(node) };
+    return { kind: "scalar", value: null, file, line: 1, endLine: 1, offset: 0 };
   };
   return doc.contents === null ? undefined : convert(doc.contents, 0, new Set());
 }
@@ -154,12 +156,21 @@ const scalarText = (value: Value | undefined): string | undefined =>
 const mapOf = (value: Value | undefined): Map<string, Value> | undefined => (value?.kind === "map" ? value.entries : undefined);
 const itemsOf = (value: Value | undefined): Value[] => (value?.kind === "seq" ? value.items : value === undefined ? [] : [value]);
 // `$$` is a literal dollar sign in Compose; any other `$NAME` or `${...}` is replaced from the environment.
-// A path is a remote location only in a form Compose documents for a remote `include`: a scheme with `//` (http, https, git,
-// ssh, oci), or an scp-style `user@host:`. Any other text with a colon in it is not told apart from a file
-// name that holds one. Why the scp user has no `.`: Compose accepts a remote through buildkit's ParseGitRef, whose scp form is
-// gitSSHRegex in moby/buildkit util/sshutil/scpurl.go, `^([a-zA-Z0-9-_]+)@([a-zA-Z0-9-.]+):`; Compose treats a name of that
-// form as a remote even where a file of that name exists, so it is outside here too, and `first.last@host:x.yml` is a local path.
-const REMOTE_LOCATION = /^((https?|git|ssh|oci):\/\/|[A-Za-z0-9_-]+@[A-Za-z0-9.-]+:)/i;
+// Whether Compose loads an `include` or `extends` path as a remote, from what Compose v2.32.4 itself accepts (read from the
+// installed plugin, 2026-12-20): `ociRemoteLoader.Accept` takes the exact lower-case prefix `oci://`; the git loader takes what
+// buildkit's `gitutil.ParseGitRef` takes, which is a `git` or `ssh` URL, an `http` or `https` URL whose path ends in `.git`
+// (the scheme is lower-cased first), or the scp form of `sshutil`'s `gitSSHRegex`, `user@host:` with no `.` in the user. Every
+// other path, however much it looks like a URL, is a local path to Compose. Where this reading is uncertain (a control
+// character in a URL, a form not listed) the answer is no, so the path falls through to the tree and is read or counted as not run.
+function isRemoteLocation(path: string): boolean {
+  if (path.startsWith("oci://")) return true;
+  if (/^[A-Za-z0-9_-]+@[A-Za-z0-9.-]+:[^\n]*$/.test(path)) return true;
+  const scheme = /^([a-zA-Z0-9]+):\/\//.exec(path)?.[1]?.toLowerCase();
+  // eslint-disable-next-line no-control-regex
+  if (scheme === undefined || /[\u0000-\u001f\u007f]/.test(path)) return false;
+  if (scheme === "git" || scheme === "ssh") return true;
+  return (scheme === "http" || scheme === "https") && path.split("#", 1)[0]!.endsWith(".git");
+}
 const COLON_PREFIX = /^[a-z][a-z0-9+.-]*:/i;
 const interpolated = (text: string): boolean => /\$(\{|[A-Za-z_])/.test(text.replaceAll("$$", ""));
 const truthy = (text: string): boolean => /^(true|yes|y|on|1)$/i.test(text.trim());
@@ -186,8 +197,8 @@ interface UnreadTarget {
   cause: "outside" | "inside" | "unknown";
   place: string;
   reason: string;
-  /** The parsed declaration (an include item or an `extends` value): two targets are one only when they are the same node, never by a printed place two items on one YAML line share. */
-  declaration?: object;
+  /** The parsed declaration (an include item or an `extends` value): two targets are one only when they are written at the same file and offset, never by a printed place two items on one YAML line share. */
+  declaration?: string;
   /** For an `extends`, the first few services (by place) whose chain reaches this one unread target, and how many reach it in all; the target is counted once. */
   via?: string[];
   viaCount?: number;
@@ -399,7 +410,7 @@ function environmentEntries(service: Map<string, Value>): { key: string; value: 
     const text = scalarText(item);
     if (text === undefined || !text.includes("=")) return [];
     const eq = text.indexOf("=");
-    const literal: Value = { kind: "scalar", value: text.slice(eq + 1), file: item.file, line: item.line, endLine: item.endLine };
+    const literal: Value = { kind: "scalar", value: text.slice(eq + 1), file: item.file, line: item.line, endLine: item.endLine, offset: item.offset };
     return [{ key: text.slice(0, eq), value: literal, written: item, index }];
   });
 }
@@ -691,7 +702,7 @@ export function checkComposeFiles(target: ComposeTarget): Finding[] {
   };
   // An `include` or `extends` file path, resolved against the including file, only when it stays inside the tree.
   const inTree = (from: string, path: string): string | undefined => {
-    if (interpolated(path) || path.startsWith("/") || REMOTE_LOCATION.test(path)) return undefined;
+    if (interpolated(path) || path.startsWith("/") || isRemoteLocation(path)) return undefined;
     const resolved = posix.normalize(posix.join(posix.dirname(from), path));
     // The scan's own listing entry is what is kept, so the path a finding prints is the listing's, not the file's text.
     return resolved.startsWith("../") || resolved === ".." || target.admittedFileSize(resolved) === undefined ? undefined : target.paths.find((listed) => listed === resolved);
@@ -702,7 +713,7 @@ export function checkComposeFiles(target: ComposeTarget): Finding[] {
   const outsideOrInside = (from: string, path: string): Pick<UnreadTarget, "cause" | "reason"> => {
     if (interpolated(path)) return { cause: "unknown", reason: "the path is written with a variable, so which file it names is not known to this check" };
     if (path.startsWith("/")) return { cause: "outside", reason: "an absolute path, outside the audited project" };
-    if (REMOTE_LOCATION.test(path)) return { cause: "outside", reason: "a remote location, outside the audited project" };
+    if (isRemoteLocation(path)) return { cause: "outside", reason: "a remote location, outside the audited project" };
     const resolved = posix.normalize(posix.join(posix.dirname(from), path));
     if (resolved.startsWith("../") || resolved === "..") return { cause: "outside", reason: "a path that leaves the audited folder" };
     const within = (entry: string): boolean => {
@@ -722,20 +733,22 @@ export function checkComposeFiles(target: ComposeTarget): Finding[] {
   // The path as the file writes it is the project's own text and is not printed (GitLab #1959): the place names the entry.
   // One target is one row entry however many services reach it (GitLab #3208); each service that does is kept in `via`.
   let reachedFrom: string | undefined;
-  const byDeclaration = new Map<object, UnreadTarget[]>();
-  const unread = (kind: UnreadTarget["kind"], place: string, declaration: object, why: Pick<UnreadTarget, "cause" | "reason">): void => {
+  const byDeclaration = new Map<string, UnreadTarget[]>();
+  // The declaring file and the offset it is written at: one anchored declaration expanded for several services is one.
+  const declarationKey = (value: Value): string => `${value.file}\0${value.offset}`;
+  const unread = (kind: UnreadTarget["kind"], place: string, declaration: Value, why: Pick<UnreadTarget, "cause" | "reason">): void => {
     // Merged only for the same declaration and the same class; where the class differs both stay.
-    const known = byDeclaration.get(declaration)?.find((entry) => entry.kind === kind && entry.cause === why.cause);
+    const known = byDeclaration.get(declarationKey(declaration))?.find((entry) => entry.kind === kind && entry.cause === why.cause);
     if (known) {
-      if (reachedFrom !== undefined && !known.via?.includes(reachedFrom)) {
+      if (reachedFrom !== undefined) {
         known.viaCount = (known.viaCount ?? 0) + 1;
         if ((known.via ??= []).length < MAX_REACHED_FROM) known.via.push(reachedFrom);
       }
       return;
     }
-    const entry: UnreadTarget = { kind, place, declaration, ...why, ...(reachedFrom === undefined ? {} : { via: [reachedFrom], viaCount: 1 }) };
+    const entry: UnreadTarget = { kind, place, declaration: declarationKey(declaration), ...why, ...(reachedFrom === undefined ? {} : { via: [reachedFrom], viaCount: 1 }) };
     limits.unread.push(entry);
-    byDeclaration.set(declaration, [...(byDeclaration.get(declaration) ?? []), entry]);
+    byDeclaration.set(entry.declaration!, [...(byDeclaration.get(entry.declaration!) ?? []), entry]);
   };
 
   const queue = [...named];
