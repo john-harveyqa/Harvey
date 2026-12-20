@@ -101,6 +101,8 @@ export function notAssessedCheckNote(nextId: NextId, adapter: BoundaryAdapter, c
   const checkLabel = CHECK_LABELS[check];
   return {
     id: nextId(),
+    // Harvey has this check only for Next.js, so the step did not run on this scope: a gap, and M9 reads partial (operator ruling 2026-12-20, GitLab#3065).
+    coverageClass: "core-not-run",
     title: `M9 not assessed — ${checkLabel} (${label})`,
     severity: "Info",
     confidence: "N/A",

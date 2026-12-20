@@ -17,6 +17,7 @@ import reactHooks from "eslint-plugin-react-hooks";
 import tseslint from "typescript-eslint";
 import type { Finding } from "../findings.js";
 import type { SourceInput } from "./common.js";
+import { proportionateGap } from "../scan/common.js";
 import { SOURCE_FILE } from "./load-sources.js";
 
 const HOOK_CALL = /\buse(Effect|LayoutEffect|InsertionEffect|Memo|Callback|ImperativeHandle)\s*\(/;
@@ -57,9 +58,11 @@ export function detectHookDepFindings(files: SourceInput[]): Finding[] {
   const findings: Finding[] = [];
   const unparseable: { path: string; reason: string }[] = [];
   let n = 0;
+  let attempted = 0; // the files the lint was run against: those with a dependency-taking hook call
   for (const file of files) {
     if (!SOURCE_FILE.test(file.path)) continue; // #1065: the loader's own filter, imported so the two can never drift apart
     if (!HOOK_CALL.test(file.text)) continue; // cheap pre-filter: no dep-taking hooks, no lint run
+    attempted += 1;
     let result: LintResult;
     try {
       result = lintFile(file);
@@ -98,16 +101,20 @@ export function detectHookDepFindings(files: SourceInput[]): Finding[] {
     });
   }
   if (unparseable.length > 0) {
+    // Units the lint could not read out of the files it was run against: proportionate at or below 5% and 10 files, so a method
+    // note; above either, a core step that did not run and M7 reads partial (operator rulings 2026-12-17 and 2026-12-20, GitLab#3069).
+    const gap = proportionateGap(unparseable.length, attempted, "files with a dependency-taking hook call");
     findings.push({
       id: "M7H-00",
+      coverageClass: gap.coverageClass,
       status: "Open",
       category: "Coverage",
       title: `Hook-dependency lint could not parse ${unparseable.length} file${unparseable.length === 1 ? "" : "s"}`,
       severity: "Info",
       confidence: "N/A",
-      taxonomy: "Coverage — hook-dependency lint parse failure",
+      taxonomy: "M7 — Hook-dependency lint parse failure",
       location: unparseable.slice(0, 5).map(({ path }) => path).join(", ") + (unparseable.length > 5 ? `, +${unparseable.length - 5} more` : ""),
-      evidence: `react-hooks/exhaustive-deps could not be run against: ${unparseable.map(({ path, reason }) => `${path} (${reason})`).join(", ")} — this pass's ESLint+typescript-eslint configuration could not parse the file.`,
+      evidence: `react-hooks/exhaustive-deps could not be run against: ${unparseable.map(({ path, reason }) => `${path} (${reason})`).join(", ")} — this pass's ESLint+typescript-eslint configuration could not parse ${unparseable.length === 1 ? "the file" : "these files"}. ${gap.sentence}`,
       impact: "Any missing/stale hook-dependency issue in these specific files is NOT assessed by this pass.",
       fix: "Review these files by hand for missing-dependency / stale-closure bugs in useEffect/useMemo/useCallback/useLayoutEffect/useInsertionEffect/useImperativeHandle.",
       value: 1,
