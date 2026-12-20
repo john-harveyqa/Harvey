@@ -193,7 +193,7 @@ function coverageParts(rows: readonly Finding[], describe: (f: Finding) => strin
     reasons: notRead.map(describe),
     needs: [...new Set(notRead.map((f) => f.fix))],
     // Only a core step that did not run earns Partial (operator rulings 2026-12-16 and 2026-12-20); a row that was left out of scope is not assessed, never partial.
-    core: notRead.filter((f) => coveragePresentation(f.coverageClass).group === "core-not-run").map(describe),
+    core: notRead.filter((f) => coveragePresentation(f.coverageClass).earnsPartial).map(describe),
     notes: rows.filter((f) => !notRead.includes(f)).map((f) => coverageNoticeLine(f.coverageClass, f.id, describe(f))),
   };
 }

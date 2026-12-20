@@ -5,6 +5,8 @@ export interface CoveragePresentation {
   readonly group: "core-not-run" | "optional-scope" | "not-applicable" | "coverage-notice" | "method-note";
   /** Whether the row states what the run did not read or run: a count worded "could not read" includes these rows and no others. */
   readonly notRead: boolean;
+  /** Whether a graded free-scorecard row holding this class is marked partial: a core step that did not run. */
+  readonly earnsPartial: boolean;
   readonly label: string;
   readonly heading: string;
   readonly intro: string;
