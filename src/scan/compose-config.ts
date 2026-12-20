@@ -178,7 +178,6 @@ interface UnreadTarget {
   kind: "include" | "extends";
   cause: "outside" | "inside" | "unknown";
   place: string;
-  target: string;
   reason: string;
 }
 
@@ -701,8 +700,9 @@ export function checkComposeFiles(target: ComposeTarget): Finding[] {
     if (target.paths.includes(resolved)) return { cause: "inside", reason: "inside the audited project, but it is not a regular file the scan could read" };
     return { cause: "inside", reason: "inside the audited project, but no such file is there" };
   };
-  const unread = (kind: UnreadTarget["kind"], place: string, written: string | undefined, why: Pick<UnreadTarget, "cause" | "reason">): void => {
-    limits.unread.push({ kind, place, target: written ?? "(not a plain text value)", ...why });
+  // The path as the file writes it is the project's own text and is not printed (GitLab #1959): the place names the entry.
+  const unread = (kind: UnreadTarget["kind"], place: string, why: Pick<UnreadTarget, "cause" | "reason">): void => {
+    limits.unread.push({ kind, place, ...why });
   };
 
   const queue = [...named];
@@ -728,7 +728,7 @@ export function checkComposeFiles(target: ComposeTarget): Finding[] {
       for (const pathValue of paths) {
         const path = scalarText(pathValue);
         const resolved = path === undefined ? undefined : inTree(file, path);
-        if (resolved === undefined) unread("include", `${file}:${pathValue.line}`, path, path === undefined ? { cause: "inside", reason: "inside the audited project, but the entry's path is not a plain text value" } : outsideOrInside(file, path));
+        if (resolved === undefined) unread("include", `${file}:${pathValue.line}`, path === undefined ? { cause: "inside", reason: "inside the audited project, but the entry's path is not a plain text value" } : outsideOrInside(file, path));
         else if (!examined.has(resolved)) queue.push(resolved);
       }
     }
@@ -780,11 +780,11 @@ export function checkComposeFiles(target: ComposeTarget): Finding[] {
     const base = depth < MAX_EXTENDS_DEPTH && baseName !== undefined && baseFile !== undefined ? mapOf(mapOf(mapOf(parseFile(baseFile) ?? undefined)?.get("services"))?.get(baseName)) : undefined;
     if (!base) {
       const place = `${file}:${ext.line}`;
-      if (baseFile === undefined) unread("extends", place, fileText, fileText === undefined ? { cause: "inside", reason: "inside the audited project, but the `file` value is not a plain text value" } : outsideOrInside(file, fileText));
-      else if (baseName === undefined) unread("extends", place, fileText, { cause: "inside", reason: "inside the audited project, but the `extends` names no service" });
-      else if (depth >= MAX_EXTENDS_DEPTH) unread("extends", place, fileText ?? baseName, { cause: "inside", reason: `inside the audited project, but the \`extends\` chain is deeper than the ${MAX_EXTENDS_DEPTH} levels this check follows` });
-      else if (parsed.get(baseFile) === null) unread("extends", place, fileText ?? baseFile, { cause: "inside", reason: `${baseFile} could not be read or parsed (listed in COMPOSE-PARSE-00)` });
-      else unread("extends", place, fileText ?? baseName, { cause: "inside", reason: `${baseFile} is read, but it defines no service \`${baseName}\`` });
+      if (baseFile === undefined) unread("extends", place, fileText === undefined ? { cause: "inside", reason: "inside the audited project, but the `file` value is not a plain text value" } : outsideOrInside(file, fileText));
+      else if (baseName === undefined) unread("extends", place, { cause: "inside", reason: "inside the audited project, but the `extends` names no service" });
+      else if (depth >= MAX_EXTENDS_DEPTH) unread("extends", place, { cause: "inside", reason: `inside the audited project, but the \`extends\` chain is deeper than the ${MAX_EXTENDS_DEPTH} levels this check follows` });
+      else if (parsed.get(baseFile) === null) unread("extends", place, { cause: "inside", reason: `${baseFile} could not be read or parsed (listed in COMPOSE-PARSE-00)` });
+      else unread("extends", place, { cause: "inside", reason: `${baseFile} is read, but it defines no service of the name this \`extends\` gives` });
       return service;
     }
     const resolvedBase = resolveExtends(baseFile!, base, depth + 1);
@@ -834,7 +834,7 @@ export function checkComposeFiles(target: ComposeTarget): Finding[] {
     if (mine.length === 0) return undefined;
     const n = mine.length;
     const kinds = [...new Set(mine.map((entry) => entry.kind))].map((kind) => `\`${kind}\``).join(" and ");
-    const list = mine.slice(0, 10).map((entry) => `${entry.place} (${entry.kind} \`${entry.target}\`: ${entry.reason})`).join("; ") + (n > 10 ? `; and ${n - 10} more` : "");
+    const list = mine.slice(0, 10).map((entry) => `${entry.place} (${entry.kind}: ${entry.reason})`).join("; ") + (n > 10 ? `; and ${n - 10} more` : "");
     const common = { severity: "Info" as const, confidence: "N/A" as const, category: "Infrastructure", location: "(repo-wide)", status: "Open" as const, value: 1, ease: 4, safety: 5, mechanical: true };
     if (cause === "outside") {
       return {

@@ -233,13 +233,15 @@ describe("an unread include or extends target is classed by cause", () => {
   const head = (body: string): string => `${body}services:\n  web:\n${SAFE}`;
 
   it("a target outside the project is optional scope, with its count and reason per file", () => {
-    const findings = scan({ "compose.yaml": head("include:\n  - ../outside/compose.yaml\n  - /etc/compose/base.yml\n  - https://example.com/compose.yaml\n") });
+    const findings = scan({ "compose.yaml": head("include:\n  - ../outside/compose.yaml\n  - /etc/compose/base.yml\n  - https://deploy:hunter2@example.com/compose.yaml\n") });
     const row = rowOf(findings, "COMPOSE-OUTSIDE-00")!;
     expect(row).toMatchObject({ coverageClass: "optional-scope", confidence: "N/A", taxonomy: "Coverage — Compose include or extends outside the project" });
     expect(row.title).toBe("3 Compose `include` targets outside the audited project — not assessed in this run");
-    expect(row.evidence).toContain("compose.yaml:2 (include `../outside/compose.yaml`: a path that leaves the audited folder)");
-    expect(row.evidence).toContain("compose.yaml:3 (include `/etc/compose/base.yml`: an absolute path, outside the audited project)");
-    expect(row.evidence).toContain("compose.yaml:4 (include `https://example.com/compose.yaml`: a remote location, outside the audited project)");
+    expect(row.evidence).toContain("compose.yaml:2 (include: a path that leaves the audited folder)");
+    expect(row.evidence).toContain("compose.yaml:3 (include: an absolute path, outside the audited project)");
+    expect(row.evidence).toContain("compose.yaml:4 (include: a remote location, outside the audited project)");
+    // The path as written is the project's own text, and a remote location can carry a credential: the row names the entry by place only.
+    expect(JSON.stringify(row)).not.toMatch(/hunter2|example\.com|etc\/compose|outside\/compose/);
     expect(row.fix).toContain("place them inside the audited folder");
     expect(rowOf(findings, "COMPOSE-UNREAD-00")).toBeUndefined();
     expect(rowOf(findings, "COMPOSE-SCOPE-00")).toBeUndefined();
@@ -250,8 +252,8 @@ describe("an unread include or extends target is classed by cause", () => {
     const row = rowOf(findings, "COMPOSE-UNREAD-00")!;
     expect(row).toMatchObject({ coverageClass: "core-not-run", confidence: "N/A", taxonomy: "Coverage — Compose include or extends inside the project not read" });
     expect(row.title).toBe("2 Compose `include` targets inside the audited project NOT read — the files they name were not checked");
-    expect(row.evidence).toContain("compose.yaml:2 (include `missing.yaml`: inside the audited project, but no such file is there)");
-    expect(row.evidence).toContain("compose.yaml:3 (include `sub`: inside the audited project, but it is a directory, not a file)");
+    expect(row.evidence).toContain("compose.yaml:2 (include: inside the audited project, but no such file is there)");
+    expect(row.evidence).toContain("compose.yaml:3 (include: inside the audited project, but it is a directory, not a file)");
     // The third resolved to a file that exists and does not parse: COMPOSE-PARSE-00 names it, not this row.
     expect(rowOf(findings, "COMPOSE-PARSE-00")?.evidence).toContain("db/db.yml");
     expect(rowOf(findings, "COMPOSE-OUTSIDE-00")).toBeUndefined();
@@ -271,8 +273,8 @@ describe("an unread include or extends target is classed by cause", () => {
     const missing = "    extends:\n      service: nowhere\n";
     for (const order of [[outside, missing], [missing, outside]]) {
       const findings = scan({ "compose.yaml": `services:\n  a:\n${SAFE}${order[0]}  b:\n${SAFE}${order[1]}` });
-      expect(rowOf(findings, "COMPOSE-OUTSIDE-00")!.evidence).toContain("extends `../shared/base.yml`: a path that leaves the audited folder");
-      expect(rowOf(findings, "COMPOSE-UNREAD-00")!.evidence).toContain("`nowhere`: compose.yaml is read, but it defines no service `nowhere`");
+      expect(rowOf(findings, "COMPOSE-OUTSIDE-00")!.evidence).toContain("extends: a path that leaves the audited folder");
+      expect(rowOf(findings, "COMPOSE-UNREAD-00")!.evidence).toContain("extends: compose.yaml is read, but it defines no service of the name this `extends` gives");
       expect(rowOf(findings, "COMPOSE-OUTSIDE-00")!.title).toContain("1 Compose `extends` target ");
       expect(rowOf(findings, "COMPOSE-UNREAD-00")!.title).toContain("1 Compose `extends` target ");
     }
@@ -290,8 +292,9 @@ describe("an unread include or extends target is classed by cause", () => {
     const target = { paths: real.paths, readAdmittedText: (path: string) => real.readAdmittedText(path), admittedFileSize: (path: string) => real.admittedFileSize(path), unreadablePaths: ["locked", "locked.yml"] };
     const row = rowOf(checkComposeFiles(target), "COMPOSE-UNREAD-00")!;
     expect(row.coverageClass).toBe("core-not-run");
-    expect(row.evidence).toContain("include `locked/db.yml`: inside the audited project, but the process could not read it (listed in M1-UNREAD-00)");
-    expect(row.evidence).toContain("include `locked.yml`: inside the audited project, but the process could not read it");
+    expect(row.title).toBe("2 Compose `include` targets inside the audited project NOT read — the files they name were not checked");
+    expect(row.evidence).toContain("compose.yaml:2 (include: inside the audited project, but the process could not read it (listed in M1-UNREAD-00))");
+    expect(row.evidence).toContain("compose.yaml:3 (include: inside the audited project, but the process could not read it (listed in M1-UNREAD-00))");
   });
 
   it("a link that leaves the tree is outside, even for a name the tree also lists as missing", () => {
@@ -299,8 +302,8 @@ describe("an unread include or extends target is classed by cause", () => {
     const root = tree({ "compose.yaml": head("include:\n  - link.yml\n  - nolink.yml\n") });
     symlinkSync(join(outside, "real.yml"), join(root, "link.yml"));
     const findings = checkComposeFiles(context(root));
-    expect(rowOf(findings, "COMPOSE-OUTSIDE-00")!.evidence).toContain("compose.yaml:2 (include `link.yml`: a link that leads out of the audited folder");
-    expect(rowOf(findings, "COMPOSE-UNREAD-00")!.evidence).toContain("compose.yaml:3 (include `nolink.yml`");
+    expect(rowOf(findings, "COMPOSE-OUTSIDE-00")!.evidence).toContain("compose.yaml:2 (include: a link that leads out of the audited folder");
+    expect(rowOf(findings, "COMPOSE-UNREAD-00")!.evidence).toContain("compose.yaml:3 (include: inside the audited project, but no such file is there");
   });
 });
 
