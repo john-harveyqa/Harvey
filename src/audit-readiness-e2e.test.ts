@@ -159,7 +159,7 @@ async function materialize(shape: Shape, direction: Direction, root: string, evi
   // scripts. No public descriptor or invented receipt is used as execution authority.
   const stageAuthorizations = plan.stages.filter((stage) => stage.assessment === "planned").map((stage) => {
     expect(stage.command.bin).toBe("npm");
-    expect(stage.command.args).toEqual(stage.kind === "install" ? ["install", "--no-audit", "--no-fund"] : ["run", stage.kind]);
+    expect(stage.command.args).toEqual(stage.kind === "install" ? ["ci", "--offline", "--no-audit", "--no-fund"] : ["run", stage.kind]);
     expect(fixture.packages.map((pkg) => pkg.dir)).toContain(stage.command.cwd);
     return { stageId: stage.id, effect: stage.kind === "install" ? "target-install" : "disposable-local",
       source: "operator-reviewed #1898 dependency-free E2E fixture",

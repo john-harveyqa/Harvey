@@ -110,6 +110,37 @@ export interface ReadinessExecutionV1 {
    * own reason. Absent when there is none, so a receipt from a tree without one is unchanged.
    */
   copyOmissions?: ReadinessCopyOmissionV1[];
+  /**
+   * The install stage's dependency fetch before containment (GitLab#3155): what was fetched, from where, verified how,
+   * and why the install did or did not run. Absent when no install was admitted, and in receipts from producers before it.
+   */
+  dependencyPrefetch?: ReadinessDependencyPrefetchV1;
+}
+
+/** The stage container's platform, which decides which optional per-platform packages npm installs. */
+export interface ReadinessStagePlatform {
+  os: string;
+  /** Node's `process.arch` name; null when the image's architecture has no known Node name, so no cpu filter is applied. */
+  cpu: string | null;
+}
+
+/** Written by src/readiness-dependency-prefetch.ts (GitLab#3155); validated here with the receipts it sits beside. */
+export interface ReadinessDependencyPrefetchV1 {
+  stageId: string;
+  manager: string;
+  status: "passed" | "failed" | "not-assessed";
+  reasonCode: string;
+  reason: string;
+  falsifier: string;
+  lockfile: string | null;
+  registryHost: string | null;
+  platform: ReadinessStagePlatform;
+  /** entries = planned + duplicates + otherPlatform + local: every lockfile package entry is one of the four. */
+  packages: { entries: number; planned: number; duplicates: number; otherPlatform: number; local: number; verified: number };
+  bytes: number;
+  startedAt: string;
+  endedAt: string;
+  durationMs: number;
 }
 
 /** One source link the disposable copy left out; every readiness stage ran without it. */
@@ -756,6 +787,42 @@ function validateCopyOmissions(value: unknown): asserts value is ReadinessCopyOm
   }
   if (new Set(paths).size !== paths.length) invalid("duplicate copy omission");
 }
+/**
+ * GitLab#3155 (187-S1-1): what a delivery may say about the install's dependencies. The prefetch record describes only the
+ * fetch, which happens before the install's container exists; the sentence that the install ran offline from that store is
+ * added only when the install receipt itself shows contained target work began. Null when no passed prefetch served `stageId`.
+ */
+export function readinessDependencyPrefetchSummary(execution: Pick<ReadinessExecutionV1, "dependencyPrefetch" | "stages">, stageId: string): string | null {
+  const prefetch = execution.dependencyPrefetch;
+  if (prefetch?.status !== "passed" || prefetch.stageId !== stageId) return null;
+  const install = execution.stages.find((stage) => stage.stageId === stageId);
+  const ran = install?.execution.kind === "process" && install.execution.process.containment.kind === "docker-pid-namespace"
+    && install.execution.process.containment.targetWork === "begun";
+  return ran ? `${prefetch.reason} The install stage then ran npm ci --offline from that store with no network.` : prefetch.reason;
+}
+
+const PREFETCH_COUNTS = ["entries", "planned", "duplicates", "otherPlatform", "local", "verified"] as const;
+/** A prefetch record agrees with itself and with the install receipt it served: no install ran on a prefetch that did not pass. */
+function validateDependencyPrefetch(value: unknown, stages: readonly StageReceiptV1[]): void {
+  const row = object(value, ["stageId", "manager", "status", "reasonCode", "reason", "falsifier", "lockfile", "registryHost", "platform", "packages", "bytes", "startedAt", "endedAt", "durationMs"]);
+  text(row.stageId); text(row.manager); text(row.reasonCode); text(row.reason); text(row.falsifier);
+  if (!["passed", "failed", "not-assessed"].includes(row.status as string) || !(row.reasonCode as string).startsWith("prefetch-")) invalid("dependency prefetch status");
+  if (row.lockfile !== null) text(row.lockfile);
+  if (row.registryHost !== null) text(row.registryHost);
+  const platform = object(row.platform, ["os", "cpu"]); text(platform.os); if (platform.cpu !== null) text(platform.cpu);
+  const packages = object(row.packages, [...PREFETCH_COUNTS]);
+  for (const name of PREFETCH_COUNTS) integer(packages[name]);
+  integer(row.bytes); instant(row.startedAt); instant(row.endedAt); duration(row.durationMs);
+  if (Date.parse(row.startedAt) > Date.parse(row.endedAt) || (packages.verified as number) > (packages.planned as number)) invalid("dependency prefetch observations");
+  if (row.status === "passed" && (packages.verified !== packages.planned || row.lockfile === null || row.reasonCode !== "prefetch-verified"
+    || (packages.planned as number) + (packages.duplicates as number) + (packages.otherPlatform as number) + (packages.local as number) !== packages.entries
+    || ((packages.planned as number) > 0) !== (row.registryHost !== null))) invalid("dependency prefetch accounting");
+  const install = stages.find((stage) => stage.stageId === row.stageId);
+  if (!install || install.kind !== "install") invalid("dependency prefetch stage binding");
+  if (row.status !== "passed" && install.execution.kind === "process") invalid("install ran without a passed dependency prefetch");
+  if (install.status === "not-assessed" && install.diagnostic.reasonCode.startsWith("prefetch-") && (row.status === "passed" || install.diagnostic.reasonCode !== row.reasonCode)) invalid("dependency prefetch diagnostic binding");
+}
+
 function aggregate(stages: readonly StageReceiptV1[], cleanup: DisposableCleanupReceipt): ReadinessExecutionV1["status"] {
   if (cleanup.status === "failed" || stages.some((stage) => stage.status === "failed")) return "failed";
   if (cleanup.status === "not-required" && stages.some((stage) => stage.execution.kind !== "not-run")) return "failed";
@@ -811,6 +878,12 @@ function safeExecution(state: ReceiptState, input: ReadinessExecutionV1): Readin
     ...(input.copyOmissions === undefined ? {} : { copyOmissions: input.copyOmissions.map((row) => ({
       ...row, path: state.registry.redact(row.path), reason: state.registry.redact(row.reason), falsifier: state.registry.redact(row.falsifier),
     })) }),
+    ...(input.dependencyPrefetch === undefined ? {} : { dependencyPrefetch: {
+      ...input.dependencyPrefetch, manager: state.registry.redact(input.dependencyPrefetch.manager),
+      reasonCode: state.registry.redact(input.dependencyPrefetch.reasonCode), reason: state.registry.redact(input.dependencyPrefetch.reason),
+      falsifier: state.registry.redact(input.dependencyPrefetch.falsifier),
+      lockfile: input.dependencyPrefetch.lockfile === null ? null : state.registry.redact(input.dependencyPrefetch.lockfile),
+    } }),
   };
 }
 
@@ -820,6 +893,7 @@ export function closeReadinessExecutionV1(context: ReadinessReceiptContext, inpu
   receipts: readonly StageReceiptV1[];
   cleanup: DisposableCleanupReceipt;
   copyOmissions?: readonly ReadinessCopyOmissionV1[];
+  dependencyPrefetch?: ReadinessDependencyPrefetchV1;
 }): ReadinessExecutionV1 {
   const state = stateOf(context);
   assertPublicIdentities(state);
@@ -837,6 +911,7 @@ export function closeReadinessExecutionV1(context: ReadinessReceiptContext, inpu
     status: aggregate(input.receipts, input.cleanup), stages: structuredClone([...input.receipts]).sort((a, b) => a.stageId.localeCompare(b.stageId, "en")),
     cleanup: structuredClone(input.cleanup),
     ...(omissions ? { copyOmissions: omissions } : {}),
+    ...(input.dependencyPrefetch ? { dependencyPrefetch: structuredClone(input.dependencyPrefetch) } : {}),
   };
   return immutable(validateReadinessExecutionV1(context, safeExecution(state, value)));
 }
@@ -851,7 +926,7 @@ export function validateReadinessExecutionV1(context: ReadinessReceiptContext, i
 
 /** Pure evidence checks shared by the live producer and offline importer; never grants execution authority. */
 export function validateReadinessExecutionAgainstExpectationsV1(expected: ExecutionExpectations, input: unknown, expectedSource?: SourceSentinelV1): ReadinessExecutionV1 {
-  const row = object(input, ["schemaVersion", "kind", "planSha256", "source", "status", "stages", "cleanup"], ["copyOmissions"]);
+  const row = object(input, ["schemaVersion", "kind", "planSha256", "source", "status", "stages", "cleanup"], ["copyOmissions", "dependencyPrefetch"]);
   if (row.schemaVersion !== 1 || row.kind !== "harvey-audit-readiness-execution" || row.planSha256 !== expected.originalPlanSha256 || !Array.isArray(row.stages)) invalid("execution version/plan binding");
   validateSource(row.source); validateCleanup(row.cleanup, row.source);
   if (row.copyOmissions !== undefined) {
@@ -862,6 +937,8 @@ export function validateReadinessExecutionAgainstExpectationsV1(expected: Execut
   if (expectedSource !== undefined) { validateSource(expectedSource); if (!equal(row.source, expectedSource)) invalid("expected source binding"); }
   for (const stage of row.stages) validateStage(expected, stage);
   const stages = row.stages as StageReceiptV1[];
+  if (row.dependencyPrefetch !== undefined) validateDependencyPrefetch(row.dependencyPrefetch, stages);
+  else if (stages.some((stage) => stage.status === "not-assessed" && stage.diagnostic.reasonCode.startsWith("prefetch-"))) invalid("prefetch diagnostic without its prefetch record");
   const ids = stages.map((stage) => stage.stageId);
   const expectedIds = expected.stages.map((stage) => stage.id).sort((a, b) => a.localeCompare(b, "en"));
   if (!equal(ids, expectedIds)) invalid("missing, duplicate, unknown, or unordered stage receipt");

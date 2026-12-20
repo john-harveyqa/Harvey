@@ -47,7 +47,8 @@ function stage(plan: ReadinessPlanV1, workspaceId: string, kind: ReadinessStageK
 
 describe("discoverReadinessPlan", () => {
   it.each([
-    ["npm", "package-lock.json", ["install", "--no-audit", "--no-fund"]],
+    // GitLab#3155: stages have no network, so npm installs exactly the lockfile, offline, from the store Harvey fetched first.
+    ["npm", "package-lock.json", ["ci", "--offline", "--no-audit", "--no-fund"]],
     ["pnpm", "pnpm-lock.yaml", ["install"]],
     ["yarn", "yarn.lock", ["install"]],
   ] as const)("plans a %s install only from matching target evidence", (manager, lockfile, args) => {

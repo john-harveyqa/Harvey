@@ -19,7 +19,7 @@ export interface ReadinessContainmentConfig {
 }
 
 export type ReadinessContainmentAvailability =
-  | { status: "ready"; runtimeVersion: string; apiVersion: string; imageId: string; toolchainPath: string }
+  | { status: "ready"; runtimeVersion: string; apiVersion: string; imageId: string; toolchainPath: string; platform: { os: "linux"; cpu: string | null } }
   | { status: "unavailable"; reasonCode: string; reason: string; falsifier: string };
 
 type ContainerEvidence = Extract<ReadinessProcessContainment, { kind: "docker-pid-namespace" }>;
@@ -30,6 +30,14 @@ const CONTROL_TIMEOUT = 5_000;
 const REQUEST_LIMIT = 1024 * 1024;
 const CONTROL_LIMIT = 128 * 1024;
 const OWNER_LABEL = "org.harvey.readiness.owner";
+// Each stage container's resource bounds, set at creation and required again at inspection. GitLab#3155 (MEASURED 2026-12-19,
+// the sample app, a Next.js 14 target with 394 locked packages, in the stage image with no network and 2 CPUs): `npm ci --offline`
+// was killed at 512 MiB and completed at 768 MiB, and `next build` stopped on pthread_create at 64 PIDs and peaked at 92.
+const STAGE_MEMORY_BYTES = 2 * 1024 * 1024 * 1024;
+// Memory plus swap equal to memory: no swap (187-S1-2). Unset, the daemon allows the same amount again in swap (MEASURED
+// 2026-12-19, Docker 29.2.1 on cgroup v2: MemorySwap reported 4294967296 and memory.swap.max 2147483648 in the container).
+const STAGE_MEMORY_SWAP_BYTES = STAGE_MEMORY_BYTES;
+const STAGE_PIDS_LIMIT = 512;
 const SHA256 = /^sha256:[a-f0-9]{64}$/;
 const CONTAINER_ID = /^[a-f0-9]{64}$/;
 const SYSTEM_CODES = new Set(["EACCES", "EAGAIN", "EBADF", "E2BIG", "EFAULT", "EINTR", "EINVAL", "EIO", "EISDIR", "ELOOP", "EMFILE", "ENAMETOOLONG", "ENFILE", "ENOENT", "ENOEXEC", "ENOMEM", "ENOSYS", "ENOTDIR", "EPERM", "EPIPE", "ESRCH", "ETXTBSY"]);
@@ -52,6 +60,11 @@ function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new RuntimeFailure("RUNTIME_RESPONSE_INVALID");
   return value as Record<string, unknown>;
 }
+
+// The image's Docker architecture in Node's `process.arch` names, which npm matches against a package's `cpu` field
+// (GitLab#3155: the install prefetch fetches the optional per-platform packages the stage's npm installs). An
+// architecture with no entry here is null, and the prefetch then applies no cpu filter.
+const NODE_ARCH: Readonly<Record<string, string>> = { amd64: "x64", arm64: "arm64", arm: "arm", "386": "ia32", ppc64le: "ppc64", s390x: "s390x", riscv64: "riscv64", loong64: "loong64" };
 
 function absolute(path: unknown): path is string { return typeof path === "string" && isAbsolute(path) && !path.includes("\0") && path !== "/"; }
 function confined(root: string, path: string): boolean { const rel = relative(root, path); return rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`)); }
@@ -233,7 +246,7 @@ function isolated(inspection: Record<string, unknown>, config: Required<Readines
   const security = host.SecurityOpt;
   const mounts = inspection.Mounts;
   if (inspection.Image !== config.imageId || host.Privileged !== false || host.PidMode !== "" || host.NetworkMode !== "none"
-    || host.ReadonlyRootfs !== false || host.PidsLimit !== 64 || host.Memory !== 512 * 1024 * 1024
+    || host.ReadonlyRootfs !== false || host.PidsLimit !== STAGE_PIDS_LIMIT || host.Memory !== STAGE_MEMORY_BYTES || host.MemorySwap !== STAGE_MEMORY_SWAP_BYTES
     || JSON.stringify(host.CapDrop) !== '["ALL"]' || JSON.stringify(host.CapAdd) !== '["SETUID","SETGID"]'
     || !Array.isArray(security) || !security.includes("no-new-privileges") || host.AutoRemove !== false
     || !Array.isArray(mounts) || mounts.length !== 1 || record(mounts[0]).Type !== "bind" || record(mounts[0]).Source !== root || record(mounts[0]).Destination !== root
@@ -316,7 +329,8 @@ export function createReadinessContainedProcessRunner(options: {
       if (image.Id !== config.imageId || image.Os !== "linux" || (imageConfig.Volumes !== null && imageConfig.Volumes !== undefined && Object.keys(record(imageConfig.Volumes)).length > 0)) return unavailable("containment-image-unsupported");
       if (imageConfig.Env !== null && imageConfig.Env !== undefined && (!Array.isArray(imageConfig.Env) || imageConfig.Env.some((entry) => typeof entry !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*=/.test(entry)))) return unavailable("containment-image-environment-invalid");
       imageEnvNames = (imageConfig.Env as string[] | null | undefined ?? []).map((entry) => entry.slice(0, entry.indexOf("=")));
-      return { status: "ready", runtimeVersion: version.Version, apiVersion: API, imageId: config.imageId, toolchainPath: config.toolchainPath };
+      const cpu = typeof image.Architecture === "string" && Object.hasOwn(NODE_ARCH, image.Architecture) ? NODE_ARCH[image.Architecture]! : null;
+      return { status: "ready", runtimeVersion: version.Version, apiVersion: API, imageId: config.imageId, toolchainPath: config.toolchainPath, platform: { os: "linux", cpu } };
     } catch { return unavailable("containment-runtime-unavailable"); }
   }
 
@@ -424,7 +438,7 @@ async function executeContained(config: Required<ReadinessContainmentConfig>, re
       Env: imageEnvNames.map((name) => `${name}=`), OpenStdin: true, StdinOnce: true, AttachStdin: true, AttachStdout: true, AttachStderr: true, Tty: false,
       Labels: { [OWNER_LABEL]: nonce }, Healthcheck: { Test: ["NONE"] }, StopSignal: "SIGTERM", NetworkDisabled: true,
       HostConfig: { NetworkMode: "none", PidMode: "", IpcMode: "private", Privileged: false, ReadonlyRootfs: false, AutoRemove: false,
-        CapDrop: ["ALL"], CapAdd: ["SETUID", "SETGID"], SecurityOpt: ["no-new-privileges"], PidsLimit: 64, Memory: 512 * 1024 * 1024, NanoCpus: 2_000_000_000,
+        CapDrop: ["ALL"], CapAdd: ["SETUID", "SETGID"], SecurityOpt: ["no-new-privileges"], PidsLimit: STAGE_PIDS_LIMIT, Memory: STAGE_MEMORY_BYTES, MemorySwap: STAGE_MEMORY_SWAP_BYTES, NanoCpus: 2_000_000_000,
         RestartPolicy: { Name: "no" }, LogConfig: { Type: "none", Config: {} }, Mounts: [{ Type: "bind", Source: root.root, Target: root.root, ReadOnly: false, BindOptions: { Propagation: "rprivate" } }] },
     }).catch((failure: unknown) => {
       if (failure instanceof RuntimeFailure && [400, 404, 409, 422].includes(failure.httpStatus ?? 0)) { creationAttempted = false; evidence.cleanup = "not-required"; }

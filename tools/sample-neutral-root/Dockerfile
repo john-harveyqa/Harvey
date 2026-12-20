@@ -11,5 +11,8 @@ RUN mkdir -p /harvey-sample/toolchain \
   && cp -a /usr/local/bin /usr/local/lib /usr/local/include /usr/local/share /harvey-sample/toolchain/ \
   && /harvey-sample/toolchain/bin/corepack enable --install-directory /harvey-sample/toolchain/bin pnpm
 RUN HARVEY_TOOL_BIN=/harvey-sample/toolchain/tools/bin /harvey-setup/install-mechanical-binaries.sh
+# A stage's search path is this directory alone, and npm runs every lifecycle and `npm run` script through `sh` found on it: without one,
+# the install stage stopped on `spawn sh ENOENT` at its first dependency script (GitLab#3155). The link keeps that path under the root.
+RUN ln -s /bin/sh /harvey-sample/toolchain/bin/sh
 COPY tools/sample-neutral-root/entrypoint.sh /harvey-sample/entrypoint.sh
 ENTRYPOINT ["/harvey-sample/entrypoint.sh"]

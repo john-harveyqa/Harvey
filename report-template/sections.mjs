@@ -18,6 +18,7 @@ import { COVERAGE_PRESENTATIONS, coveragePresentation } from "../src/coverage-pr
 // installed public loader API instead of maintaining another readiness validator.
 const { createReadinessDisclosureV1, validateReadinessDeliveryV1 } = await loadTs("../src/audit-readiness-delivery.ts", import.meta.url);
 const { READINESS_POPULATIONS, readinessConservationLedger } = await loadTs("../src/readiness-conservation.ts", import.meta.url);
+const { readinessDependencyPrefetchSummary } = await loadTs("../src/audit-readiness-receipts.ts", import.meta.url);
 const { validateReadinessDiffV1 } = await loadTs("../src/audit-diff.ts", import.meta.url);
 const { BUILT_BUNDLE_POPULATION_NAMES, validateReadinessBuiltBundleDeliveryV1 } = await loadTs("../src/audit-built-bundle-delivery.ts", import.meta.url);
 const { assembleReadinessBuiltBundleDocumentV1, resolveReadinessBuiltBundleSourceV1, validateReadinessBuiltBundleDocumentV1 } = await loadTs("../src/audit-built-bundle-evidence.ts", import.meta.url);
@@ -74,7 +75,9 @@ function readinessMetadata(delivery) {
   return metadata;
 }
 
-function readinessEdgeSummary(stage, receipt) {
+/** GitLab#3155: an install's summary says where its packages came from, and that it ran offline only when its receipt shows it ran. */
+function readinessEdgeSummary(stage, receipt, deliveryExecution) {
+  const prefetch = deliveryExecution ? readinessDependencyPrefetchSummary(deliveryExecution, receipt.stageId) : null;
   const execution = receipt.execution;
   const reason = receipt.status !== "passed" ? receipt.diagnostic.reason
     : execution.kind === "install-lifecycle" ? stage.reason
@@ -84,6 +87,7 @@ function readinessEdgeSummary(stage, receipt) {
     ...(receipt.status !== "passed" ? { reasonCode: receipt.diagnostic.reasonCode, provenance: receipt.diagnostic.provenance, falsifier: receipt.diagnostic.falsifier } : {}),
     ...(receipt.status === "not-assessed" ? { blockedByStageIds: receipt.blockedByStageIds } : {}),
     ...(execution.kind === "install-lifecycle" ? { fulfilledByStageId: execution.fulfilledByStageId, falsifier: stage.falsifier } : {}),
+    ...(prefetch ? { dependencyPrefetch: prefetch } : {}),
     receiptReference: `receipt:${receipt.stageId}:1`,
   };
 }
@@ -105,7 +109,7 @@ export function readinessSection(input) {
     const edges = workspace.stageIds.map((stageId) => {
       const receipt = receipts.get(stageId);
       const stage = stages.get(stageId);
-      return readinessUnitRow("workspaceStageEdges", JSON.stringify([workspace.id, stageId]), `${workspace.id} / ${stage.kind}: ${readinessStatus(receipt.status)}`, { workspaceId: workspace.id, stageId }, readinessEdgeSummary(stage, receipt));
+      return readinessUnitRow("workspaceStageEdges", JSON.stringify([workspace.id, stageId]), `${workspace.id} / ${stage.kind}: ${readinessStatus(receipt.status)}`, { workspaceId: workspace.id, stageId }, readinessEdgeSummary(stage, receipt, delivery.execution));
     }).join("");
     return `<div class="readiness-workspace">${workspaceRow}${edges}</div>`;
   }).join("");
@@ -201,7 +205,7 @@ export function reconcileReadinessHtml(input, html) {
       const stage = stages.get(value?.stageId);
       const receipt = receipts.get(value?.stageId);
       const summary = readinessRegion(row[3], "data-readiness-summary", errors, label);
-      if (!stage || !receipt || readinessJson(summary) !== readinessJson(readinessEdgeSummary(stage, receipt))) errors.push(`${label}: status, original reason, blocker, falsifier or receipt reference changed`);
+      if (!stage || !receipt || readinessJson(summary) !== readinessJson(readinessEdgeSummary(stage, receipt, delivery.execution))) errors.push(`${label}: status, original reason, blocker, falsifier or receipt reference changed`);
       if (receipt?.status !== "passed" && receipt && (summary?.reason !== receipt.diagnostic.reason || summary?.falsifier !== receipt.diagnostic.falsifier || readinessJson(summary?.provenance) !== readinessJson(receipt.diagnostic.provenance))) errors.push(`${label}: original diagnostic did not reach the workspace edge`);
       if (receipt?.execution.kind === "install-lifecycle" && (summary?.reason !== stage?.reason || summary?.falsifier !== stage?.falsifier)) errors.push(`${label}: original lifecycle explanation did not reach the workspace edge`);
       const statusLabel = receipt?.status === "passed" ? "Passed" : receipt?.status === "failed" ? "Failed" : "Not assessed";

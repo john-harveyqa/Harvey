@@ -63,7 +63,12 @@ async function fixture(options: {
     ...(options.workspace ? { workspaces: ["apps/*"] } : {}),
   };
   await writeFile(join(source, "package.json"), JSON.stringify(packageJson));
-  await writeFile(join(source, "package-lock.json"), JSON.stringify({ name: "dag-fixture", version: "1.0.0", lockfileVersion: 3, requires: true, packages: { "": packageJson } }));
+  // The install stage runs `npm ci --offline` (GitLab#3155), which refuses a lockfile out of step with package.json, so a
+  // workspace fixture's lockfile carries the workspace and its link exactly as npm writes them.
+  await writeFile(join(source, "package-lock.json"), JSON.stringify({ name: "dag-fixture", version: "1.0.0", lockfileVersion: 3, requires: true, packages: {
+    "": packageJson,
+    ...(options.workspace ? { "apps/plain": { name: "plain-fixture", version: "1.0.0" }, "node_modules/plain-fixture": { resolved: "apps/plain", link: true } } : {}),
+  } }));
   await writeFile(join(source, "runner.cjs"), script);
   if (options.workspace) {
     await mkdir(join(source, "apps/plain"), { recursive: true });
