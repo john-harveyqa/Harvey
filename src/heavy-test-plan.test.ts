@@ -203,7 +203,8 @@ describe("heavy PR impact planner", () => {
       ...censusOwners,
       "corpus-cache-preflight",
     ]);
-    expect(selectHeavyWorkloads(registry, ["src/audit-report.ts"]).selected).toEqual(["run-audit", "quick-scan", "quick-scan-inventory", "mutation-scan", ...censusOwners]);
+    // GitLab#3179: src/cli/quality-scan.test.ts assembles the document for its M4 and M5 rows.
+    expect(selectHeavyWorkloads(registry, ["src/audit-report.ts"]).selected).toEqual(["run-audit", "quick-scan", "quick-scan-inventory", "mutation-scan", "quality-scan", ...censusOwners]);
     expect(selectHeavyWorkloads(registry, ["src/health-scorecard.ts"]).selected).toEqual(["run-audit", ...quickScanOwners, ...censusOwners]);
     // GitLab #2325: the CLI tests that pin the duplication pass's refusals and M4 rows.
     expect(selectHeavyWorkloads(registry, ["src/scan/duplication.ts"]).selected).toEqual(["quick-scan-inventory", "quick-scan-inventory-boundary", "quality-scan", ...censusOwners]);
