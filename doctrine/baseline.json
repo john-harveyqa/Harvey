@@ -50,14 +50,14 @@
     "at": "2026-10-18"
   },
   "docs/runbooks/flaky-test-policy.md": {
-    "sha": "d1a20361e1480313d233b13ec8fe3c2c7f67cee2b0302659917a642d6099bfab",
-    "entryId": "DD-0323",
-    "at": "2026-12-16"
+    "sha": "6546d8d51d402a93e2207815dcd9a487e9c408c53580f3255278b20d73abd93c",
+    "entryId": "DD-0329",
+    "at": "2026-12-20"
   },
   "docs/runbooks/full-engagement-run.md": {
-    "sha": "4a5c02957efe420985ea2d0c6245998487d4e4168569d656434d9d6709083d13",
-    "entryId": "DD-0189",
-    "at": "2026-12-04"
+    "sha": "8dd5c67a0f6e9e93f41153344dde7994499a90c890fdf52aad621df4d0b9b327",
+    "entryId": "DD-0330",
+    "at": "2026-12-20"
   },
   "docs/runbooks/github-migration-handoff.md": {
     "sha": "35e4eaf0e5c620bdfe5493c01a45c71a505c15dab850d524a6ddabcf4713ee81",
