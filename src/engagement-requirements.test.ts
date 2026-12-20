@@ -83,17 +83,15 @@ describe("shared non-secret engagement prerequisites #2134 #2141", () => {
 // from these records, so it must equal renderEngagementRequirements() byte for byte. A hand edit to the document is lost
 // at the next regeneration, and a record edit that is not rendered leaves the document stating the old text.
 //
-// The one reviewed exception below records the difference that exists today: the document is a doctrine-gated path and
-// is regenerated only with the operator's approval, which GitLab #3154 owns. It pins the digest of BOTH sides, so any
-// further change to the document or to what the records render fails here. It expires with the regeneration: once the
-// document equals the render, an exception still present fails, and the way to clear it is to delete it.
+// The document is a doctrine-gated path, regenerated only with the operator's approval. KNOWN_DRIFT is the one place a
+// reviewed difference may be recorded while such an approval is pending: it pins the digest of BOTH sides, so any
+// further change to the document or to what the records render fails here, and it expires with the regeneration: once
+// the document equals the render, an exception still present fails, and the way to clear it is to delete it. None is
+// recorded today: the document was regenerated on 2026-12-19.
 describe("the committed prerequisites document equals its renderer's output (GitLab #3158)", () => {
   const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
   interface DriftException { committedSha256: string; renderedSha256: string }
-  const KNOWN_DRIFT: DriftException | undefined = {
-    committedSha256: "f17f9449f086022bf40bbbd9a431c805229797b35b3fe4d9819999008e9aef54",
-    renderedSha256: "9f8c8dc03ac5936d8def13ab6d98b74c2d72dbc58125392198d581dd3fba0589",
-  };
+  const KNOWN_DRIFT: DriftException | undefined = undefined;
   /** Why `committed` and `rendered` are not an accepted pair, or undefined when they are. */
   const driftProblem = (committed: string, rendered: string, exception: DriftException | undefined): string | undefined => {
     if (committed === rendered) return exception ? "the document equals the render, so the reviewed exception is no longer needed: delete KNOWN_DRIFT" : undefined;
