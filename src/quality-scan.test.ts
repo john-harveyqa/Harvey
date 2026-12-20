@@ -2304,6 +2304,9 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
           UNKNOWN, "core-not-run", '(".env": could not be opened)'] as [string, Array<[string, string | Buffer]>, Parameters<typeof scan>[1], string, "core-not-run" | "method-limit", string]]),
         ["a clone read from its two files while the .env is UTF-16 text", [[".gitignore", ".env\n"], [".env", Buffer.from(`\uFEFFSERVICE_TOKEN=${VALUE}\n`, "utf16le")], ...PAIR], {},
           "endpoint_suffix = [REDACTED]", "core-not-run", '(".env": holds bytes that are not UTF-8 text, so this report could not decode it)'],
+        // Hidden on main too (its assignment still parsed); the row now says the file was not decoded rather than read.
+        ["a clone read from its two files while the .env holds binary bytes", [[".gitignore", ".env\n"], [".env", Buffer.concat([Buffer.from(`SERVICE_TOKEN=${VALUE}\n`), Buffer.from([0, 159, 146, 150, 0])])], ...PAIR], {},
+          "endpoint_suffix = [REDACTED]", "core-not-run", '(".env": holds bytes that are not UTF-8 text, so this report could not decode it)'],
       ])("withholds what it could not check when %s", (_what, files, hooks, evidence, coverageClass, said) => {
         const { report, runs } = scan(files, hooks);
         expect(report.duplicates.some((dup) => dup.fragment.includes(VALUE))).toBe(true);
