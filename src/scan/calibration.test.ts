@@ -696,6 +696,40 @@ describe("Batch B30 lockfile-source rows in the committed dry-run (#1509, #1544)
   });
 });
 
+describe("a key written as a finding id names that row, not any row that quotes it (GitLab#3193)", () => {
+  const coverage = entry({ id: "P-COVERAGE-ROW", kind: "positive", cls: "c", location: "(repo-wide)", match: ["DEP-OSV-00"], expectedTier: "high", note: "n" });
+  const own = finding({ id: "DEP-OSV-00", location: "(repo-wide)", precisionTier: "high", title: "Dependency assessment: not assessed" });
+  // PR 181's shape: another coverage row at the same location whose prose names DEP-OSV-00 and carries no tier.
+  const quoting = { ...finding({ id: "SUP-SCOPE-00", location: "(repo-wide)", precisionTier: "high" }), precisionTier: undefined, evidence: "OSV not-assessed (DEP-OSV-00 reports this assessment as its own row)" } as unknown as Finding;
+
+  it("scores the row whose id it is and leaves a row that only quotes the id out of the relevant set", () => {
+    expect(relevantFindings(coverage, [quoting, own]).map((f) => f.id)).toEqual(["DEP-OSV-00"]);
+    expect(relevantFindings(coverage, [own, quoting]).map((f) => f.id)).toEqual(["DEP-OSV-00"]);
+    expect(scoreEntry(coverage, [quoting, own]).pass).toBe(true);
+    // Without its own row the quoting row must not stand in for it: a silent DEP-OSV-00 is a miss.
+    expect(scoreEntry(coverage, [quoting]).pass).toBe(false);
+  });
+
+  it("still matches an id that carries a per-location suffix, and still reads an advisory number as prose", () => {
+    const lock = entry({ id: "P-LOCK", kind: "positive", cls: "c", location: "fixtures/legacy-app", match: ["SUP-NO-LOCKFILE"], expectedTier: "high", note: "n" });
+    expect(relevantFindings(lock, [finding({ id: "SUP-NO-LOCKFILE-fixtures/legacy-app/package.json", location: "fixtures/legacy-app/package.json", precisionTier: "high" })])).toHaveLength(1);
+    const cve = entry({ id: "P-CVE", kind: "positive", cls: "c", location: "next", match: ["CVE-2025-29927"], expectedTier: "high", note: "n" });
+    expect(relevantFindings(cve, [finding({ id: "DEP-CVE-x", location: "next", precisionTier: "high", evidence: "CVE-2025-29927 middleware bypass" })])).toHaveLength(1);
+  });
+
+  it("holds over the committed dry-run: no positive row matches an untiered finding, and the coverage rows score on their own id", () => {
+    const delivered = JSON.parse(readFileSync(join(import.meta.dirname, "../../dry-run/findings.json"), "utf8")) as Finding[];
+    // Positives only: the offline dry-run also emits SUP-SLOPSQUAT-00 untiered, which the negative N-DEP-PINNED
+    // matches on "lodash" in its prose; the gate's live pass never emits that row, so it is not what the gate refuses.
+    const untiered = CORPUS.filter((e) => e.kind === "positive").flatMap((e) => relevantFindings(e, delivered).filter((f) => f.precisionTier === undefined).map((f) => `${e.id} <- ${f.id}`));
+    expect(untiered).toEqual([]);
+    for (const [rowId, findingId] of [["P-DEP-OSV-COVERAGE-NOT-ASSESSED", "DEP-OSV-00"], ["P-DEP-OSVQ-COVERAGE", "DEP-OSVQ-00"]] as const) {
+      const e = CORPUS.find((c) => c.id === rowId)!;
+      expect(relevantFindings(e, delivered).map((f) => f.id), rowId).toEqual([findingId]);
+    }
+  });
+});
+
 describe("Batch B11 crypto-API misuse corpus (recorded semgrep output → tier mapping)", () => {
   // Recorded semgrep findings mirroring the live `pnpm validate:calibration` run over
   // targets/calibration, fed through the real semgrep.ts tier mapping (no binary invoked). Exercises
@@ -1488,6 +1522,8 @@ describe("buildCoverageMatrix", () => {
     const staticPositives = CORPUS.filter((e) => e.kind === "positive" && !isLiveTier(e.expectedTier) && e.expectedTier !== "none");
     const synth: Finding[] = staticPositives.map((e) =>
       finding({
+        // A key written as a finding id is held against the id (GitLab#3193), so the stand-in carries it as one.
+        id: (e.match ?? ["X"])[0],
         location: e.manifest ? `${e.manifest} (${e.location})` : `${e.location}:1`,
         title: (e.match ?? [""])[0],
         taxonomy: (e.match ?? [""])[0],
