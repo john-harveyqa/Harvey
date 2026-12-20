@@ -24,6 +24,7 @@ import type { ReadinessExecutionV1, StageReceiptV1 } from "./audit-readiness-rec
 import { executeBoundReadinessPlan } from "./audit-readiness-run.js";
 import { captureSourceSentinel, cleanupDisposableTarget, createDisposableTarget, type DisposableTarget } from "./disposable-target.js";
 import { createReadinessContainedProcessRunner } from "./readiness-process-containment.js";
+import { toSarif } from "./sarif.js";
 import { READINESS_DISK_LIMIT_BYTES, type ReadinessDiskReading } from "./readiness-disk-limit.js";
 
 /** The stand-in filesystem: by default 8 GB with 6 GB free, inside the cap. `read` answers each statfs, numbered in the order the run asks. */
@@ -511,6 +512,10 @@ describe("a failed stage's reason beside its daemon clock record (GitLab#3215 wi
 /** The output note the report carries beside a stage whose streams each printed 20000 bytes, kept as 2048 from the start and 512 from the end. */
 const OUTPUT_NOTE = "The stage's output is shortened in this receipt (standard output: the first 2048 and the last 512 of its 20000 bytes are kept; standard error: the first 2048 and the last 512 of its 20000 bytes are kept). Each stream's byte count and SHA-256 cover all of it, and shortening it does not change the stage's result.";
 const CHATTY = { stdout: "o".repeat(20_000), stderr: "e".repeat(20_000) };
+const sarifStageMessages = (delivery: ReturnType<typeof assembleReadinessDelivery>): string[] => {
+  const log = toSarif([], { coverage: [{ module: "M1", name: "Multi-tenant security", status: "ran" }] }, { readiness: delivery }) as { runs: { invocations: { toolExecutionNotifications: { descriptor: { id: string }; message: { text: string } }[] }[] }[] };
+  return log.runs[0]!.invocations[0]!.toolExecutionNotifications.filter((row) => row.descriptor.id === "harvey/readiness/stage").map((row) => row.message.text);
+};
 
 describe("a readiness plan whose stages print past the kept head and tail (GitLab#3218)", () => {
   it("passes every stage that exits 0, keeps each stream's count and digest, and notes each shortened output in the report", async () => {
@@ -524,6 +529,8 @@ describe("a readiness plan whose stages print past the kept head and tail (GitLa
     expect(reconcileReadinessHtml(delivery, html)).toMatchObject({ ok: true, errors: [] });
     expect(html.split(OUTPUT_NOTE).length - 1).toBe(4);
     expect(html).not.toContain("output-truncated");
+    const notes = sarifStageMessages(delivery);
+    expect(RUN_STAGES.map((kind) => notes.find((text) => text.startsWith(`Readiness stage ${stage(result.execution, kind).stageId}: passed.`))?.endsWith(OUTPUT_NOTE))).toEqual(RUN_STAGES.map(() => true));
   });
 
   it.each([
@@ -538,6 +545,8 @@ describe("a readiness plan whose stages print past the kept head and tail (GitLa
     expect(reconcileReadinessHtml(delivery, html)).toMatchObject({ ok: true, errors: [] });
     expect(html).toContain(reasonCode);
     expect(html).toContain("The stage's output is shortened in this receipt");
+    const install = sarifStageMessages(delivery).find((text) => text.startsWith(`Readiness stage ${stage(result.execution, "install").stageId}: failed.`));
+    expect(install).toContain("The stage's output is shortened in this receipt");
   });
 });
 
