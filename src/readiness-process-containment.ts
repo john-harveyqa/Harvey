@@ -57,7 +57,8 @@ function safeCode(error: unknown): string {
 }
 
 class RuntimeFailure extends Error {
-  constructor(readonly code: string, readonly httpStatus?: number) { super(code); }
+  /** `difference` is a path of Harvey's own create request or inspection keys, never a value the daemon reported. */
+  constructor(readonly code: string, readonly httpStatus?: number, readonly difference?: string) { super(code); }
 }
 
 function unavailable(code: string): ReadinessContainmentAvailability {
@@ -269,18 +270,45 @@ function stageContainer(config: Required<ReadinessContainmentConfig>, imageEnvNa
   };
 }
 
+// The values a healthy daemon reports differently from what the create request sent, each with what it may report instead and why
+// that changes nothing for the stage (review finding 194-R1-1; read in moby docker-v29.2.1). Every other value must come back exactly.
+const LOG_CACHE_OPTIONS = new Set(["cache-disabled", "cache-max-file", "cache-max-size", "cache-compress"]);
+const DAEMON_EQUIVALENTS: Readonly<Record<string, { reason: string; accepts: (sent: unknown, reported: unknown) => boolean }>> = {
+  "HostConfig.LogConfig.Config": {
+    reason: "The daemon merges the cache-* keys of its own log-opts into every container's log options whatever the driver "
+      + "(daemon/logs.go mergeAndVerifyLogConfig, logger/loggerutils/cache MergeDefaultLogConfig), and a container whose driver is "
+      + "`none`, which `HostConfig.LogConfig.Type` must still read, starts no logger (daemon/container/container.go StartLogger).",
+    accepts: (sent, reported) => isRecord(sent) && Object.keys(sent).length === 0 && isRecord(reported)
+      && Object.entries(reported).every(([key, value]) => LOG_CACHE_OPTIONS.has(key) && typeof value === "string"),
+  },
+  "Config.Env": {
+    reason: "An image with no environment gets no names set to empty, and the daemon then copies the image's absent list, so the "
+      + "container reports null where the request sent none (daemon/commit.go merge).",
+    accepts: (sent, reported) => Array.isArray(sent) && sent.length === 0 && reported === null,
+  },
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === "object" && !Array.isArray(value); }
+
 /**
- * Whether `actual` carries every value of `expected`: arrays element by element at the same length, objects key by key (the daemon
- * reports defaults beside what was set, such as a restart count), and an empty object only as an empty object.
+ * The first path at which `actual` does not carry `expected`, or null: arrays element by element at the same length, objects key by
+ * key (the daemon reports defaults beside what was set, such as a restart count), an empty object only as an empty object, and the
+ * DAEMON_EQUIVALENTS above as stated there. The path is built from the request's own keys and indices.
  */
-function holds(expected: unknown, actual: unknown): boolean {
-  if (Array.isArray(expected)) return Array.isArray(actual) && actual.length === expected.length && expected.every((item, index) => holds(item, actual[index]));
-  if (expected !== null && typeof expected === "object") {
-    const entries = Object.entries(expected);
-    return actual !== null && typeof actual === "object" && !Array.isArray(actual) && (entries.length > 0 || Object.keys(actual).length === 0)
-      && entries.every(([key, value]) => holds(value, (actual as Record<string, unknown>)[key]));
+function difference(expected: unknown, actual: unknown, path: string): string | null {
+  if (DAEMON_EQUIVALENTS[path]?.accepts(expected, actual)) return null;
+  if (Array.isArray(expected)) {
+    if (!Array.isArray(actual) || actual.length !== expected.length) return path;
+    for (const [index, item] of expected.entries()) { const found = difference(item, actual[index], `${path}[${index}]`); if (found) return found; }
+    return null;
   }
-  return Object.is(expected, actual);
+  if (isRecord(expected)) {
+    const entries = Object.entries(expected);
+    if (!isRecord(actual) || (entries.length === 0 && Object.keys(actual).length > 0)) return path;
+    for (const [key, value] of entries) { const found = difference(value, actual[key], `${path}.${key}`); if (found) return found; }
+    return null;
+  }
+  return Object.is(expected, actual) ? null : path;
 }
 
 const field = (value: unknown, key: string): unknown => value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>)[key] : undefined;
@@ -292,16 +320,20 @@ function isolated(inspection: Record<string, unknown>, config: Required<Readines
   const inspected = record(inspection.Config);
   const host = record(inspection.HostConfig);
   const mounts = inspection.Mounts;
+  const mount = Array.isArray(mounts) && mounts.length === 1 && isRecord(mounts[0]) ? mounts[0] : null;
   const networks = field(inspection.NetworkSettings, "Networks");
   const none = field(networks, "none");
-  if (inspection.Image !== config.imageId || !holds(createdConfig, inspected) || !holds(createdHost, host) || inspected.NetworkDisabled === true
+  const found = (inspection.Image !== config.imageId ? "Image" : null)
+    ?? difference(createdConfig, inspected, "Config") ?? difference(createdHost, host, "HostConfig")
+    ?? (inspected.NetworkDisabled === true ? "Config.NetworkDisabled" : null)
     // Nothing beyond the stage's own loopback: no added host names (`host-gateway` among them), links or published ports, and the
     // one network the daemon attached is `none`, with no address or gateway (GitLab#3182).
-    || !empty(host.ExtraHosts) || !empty(host.Links) || !empty(host.PortBindings) || host.PublishAllPorts !== false
-    || networks === null || typeof networks !== "object" || Object.keys(networks).length !== 1
-    || ["IPAddress", "GlobalIPv6Address", "Gateway", "IPv6Gateway"].some((key) => field(none, key) !== "")
-    || !Array.isArray(mounts) || mounts.length !== 1 || record(mounts[0]).Type !== "bind" || record(mounts[0]).Source !== root || record(mounts[0]).Destination !== root
-    || record(mounts[0]).RW !== true || record(mounts[0]).Propagation !== "rprivate") throw new RuntimeFailure("CONTAINER_ISOLATION_UNVERIFIED");
+    ?? (["ExtraHosts", "Links", "PortBindings"] as const).map((key) => empty(host[key]) ? null : `HostConfig.${key}`).find((path) => path !== null)
+    ?? (host.PublishAllPorts !== false ? "HostConfig.PublishAllPorts" : null)
+    ?? (!isRecord(networks) || Object.keys(networks).length !== 1 || !isRecord(none) ? "NetworkSettings.Networks" : null)
+    ?? ["IPAddress", "GlobalIPv6Address", "Gateway", "IPv6Gateway"].map((key) => field(none, key) === "" ? null : `NetworkSettings.Networks.none.${key}`).find((path) => path !== null)
+    ?? (!mount || mount.Type !== "bind" || mount.Source !== root || mount.Destination !== root || mount.RW !== true || mount.Propagation !== "rprivate" ? "Mounts" : null);
+  if (found) throw new RuntimeFailure("CONTAINER_ISOLATION_UNVERIFIED", undefined, found);
 }
 
 interface Metadata {
@@ -512,6 +544,8 @@ async function executeContained(config: Required<ReadinessContainmentConfig>, re
     }
   } catch (failure) {
     error(startAttempted ? "observer" : "spawn", failure instanceof RuntimeFailure ? failure.code : "CONTAINMENT_OPERATION_FAILED");
+    // Which setting the daemon reported otherwise, so a refused host is diagnosable from the receipt (194-R1-1).
+    if (failure instanceof RuntimeFailure && failure.difference) error("spawn", `CONTAINER_ISOLATION_DIFFERS_AT ${failure.difference}`);
   } finally {
     clearTimeout(timer); bounds.signal?.removeEventListener("abort", abort);
     if (creationAttempted) {

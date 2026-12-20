@@ -680,6 +680,23 @@ describe("a contained stage failure on a withheld network", () => {
     await cleanupDisposableTarget(f.target);
   });
 
+  // 194-S1-1: a network sign in the output of a run that failed one of Harvey's own checks says nothing about why it failed, so the
+  // generic reason stays and the failed check stays the lead, whether the command exited 0 or not.
+  const keptContainer = (p: ReadinessProcessEvidenceV1) => { p.succeeded = false; docker(p).cleanup = "retained"; p.errors.push({ phase: "termination", code: "CONTAINER_REMOVAL_UNCONFIRMED" }); };
+  const forcedClose = (p: ReadinessProcessEvidenceV1) => { p.succeeded = false; p.termination.stdioForcedClosed = true; };
+  it.each([
+    ["exit 0, the container kept after the run", "connect ENETUNREACH 192.0.2.1:443", 0, keptContainer],
+    ["exit 0, the output force-closed", "getaddrinfo EAI_AGAIN registry.npmjs.org", 0, forcedClose],
+    ["exit 1, the container kept after the run", "connect ENETUNREACH 192.0.2.1:443", 1, keptContainer],
+    ["exit 1, the output force-closed", "Temporary failure in name resolution", 1, forcedClose],
+  ] as const)("keeps the generic reason for a run with %s, whatever network sign it printed", async (_label, text, code, edit) => {
+    const { f, receipt } = await failed(text, { code, edit });
+    expect(receipt).toMatchObject({ status: "failed", diagnostic: { reasonCode: "process-failed" } });
+    if (receipt.status !== "failed") throw new Error("expected a failed receipt");
+    expect(receipt.diagnostic.reason).not.toContain("network");
+    await cleanupDisposableTarget(f.target);
+  });
+
   it("passes a stage that printed a lookup failure and exited 0", async () => {
     const { f, receipt } = await failed("getaddrinfo EAI_AGAIN telemetry.example.test (ignored)", { code: 0 });
     expect(receipt.status).toBe("passed");

@@ -440,7 +440,7 @@ export function createReadinessProcessReceipt(context: ReadinessReceiptContext, 
   const reasonCode = processEvidence.stdout.truncated || processEvidence.stderr.truncated || processEvidence.stdout.redactionTruncated || processEvidence.stderr.redactionTruncated
     ? "output-truncated" : successfulLifecycle(processEvidence) && !containedWork(processEvidence.containment)
       ? "containment-unproven" : result.state === "exited" ? "process-failed" : result.state;
-  const network = reasonCode === "process-failed" ? withheldNetworkSign(processEvidence) : null;
+  const network = reasonCode === "process-failed" && failedOnItsOwn(processEvidence) ? withheldNetworkSign(processEvidence) : null;
   const provenance = [`bounded process observation for ${stage.id}`, ...result.errors.map((error) => `${error.phase}: ${error.code}`)];
   return immutable({
     ...common, status: "failed", execution,
@@ -461,6 +461,19 @@ export function createReadinessProcessReceipt(context: ReadinessReceiptContext, 
 // and Python's glibc texts for the same two errors). A sign is read only from a contained run whose target work began, so the network the
 // stage reached for was withheld by Harvey's containment.
 const NETWORK_WITHHELD_SIGNS = [/\bgetaddrinfo EAI_AGAIN\b/, /\bTemporary failure in name resolution\b/, /\bENETUNREACH\b/, /\bNetwork is unreachable\b/];
+
+/**
+ * The command itself ended without success (a non-zero exit or a signal) while every other part of the contained run is clean: no
+ * error, no termination, nothing left running, both streams drained, and the container verified, terminated and removed. Only such a
+ * run's failure is the command's own to explain; any other failed check keeps the generic reason (review finding 194-S1-1).
+ */
+function failedOnItsOwn(process: ReadinessProcessEvidenceV1): boolean {
+  return process.state === "exited" && process.pid !== null && process.exit !== null && (process.exit.code !== 0 || process.exit.signal !== null)
+    && process.close !== null && process.errors.length === 0 && process.termination.reason === null && process.termination.attempts.length === 0
+    && process.termination.tree === "absent" && !process.termination.stdioForcedClosed
+    && [process.stdout, process.stderr].every((stream) => stream.complete && !stream.truncated && !stream.redactionTruncated)
+    && containedWork(process.containment);
+}
 
 function withheldNetworkSign(process: ReadinessProcessEvidenceV1): string | null {
   if (process.containment.kind !== "docker-pid-namespace" || process.containment.isolation.network !== "none" || process.containment.targetWork !== "begun") return null;
