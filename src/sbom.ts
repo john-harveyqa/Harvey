@@ -1538,7 +1538,7 @@ function manifestComponents(dir: string): { components: SbomComponent[]; unreada
 }
 
 /** Every filename a lockfile of a package manager Harvey reads, or knows and does not read (bun), can have at a project root. */
-export const LOCKFILE_NAMES: readonly string[] = ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "npm-shrinkwrap.json", "bun.lockb", "bun.lock"];
+const LOCKFILE_NAMES: readonly string[] = ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "npm-shrinkwrap.json", "bun.lockb", "bun.lock"];
 
 /**
  * GitLab#3216 (fail-safe first): "none" only when lstat finds no entry under any lockfile name in `targetDir`, the folder that was

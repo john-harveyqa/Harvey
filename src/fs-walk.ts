@@ -429,9 +429,9 @@ export function entryExistsLstat(path: string): boolean {
 }
 
 /** The most entries `findEntriesNamed` visits before it stops and says it did not finish. */
-export const NAMED_ENTRY_WALK_LIMIT = 500_000;
+const NAMED_ENTRY_WALK_LIMIT = 500_000;
 
-export interface NamedEntryWalk {
+interface NamedEntryWalk {
   /** Target-relative POSIX paths of every entry called `name`, of any kind (a link included), in walk order. */
   found: string[];
   /** False when the walk stopped before it had met every entry: `found` may then be missing some. */
