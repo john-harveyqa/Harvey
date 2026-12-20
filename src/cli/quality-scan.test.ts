@@ -13,7 +13,11 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer, type Server } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import type { Finding } from "../findings.js";
+import type { Finding, ReportMeta } from "../findings.js";
+import { AUDIT_MODULES, type AuditModule } from "../audit-coverage.js";
+import { runAudit, type ModuleRunner, type RunContext } from "../audit-runner.js";
+import { assembleEngagementDocument } from "../audit-report.js";
+import { probeExec } from "../probe-exec.js";
 import { digestObservedPaths, readCorpusScannerScope } from "../corpus-scanner-scope.js";
 import { AUDIT_RUNNERS } from "../audit-runners.js";
 import { readRecursiveSafe } from "../fs-walk.js";
@@ -112,9 +116,13 @@ if(mode==='timeout')setInterval(()=>{},1000);
     const findings = JSON.parse(readFileSync(output, "utf8")) as Finding[];
     const scope = readCorpusScannerScope(receipt, "quality-scan");
     const gap = findings.find((finding) => finding.id === "M4-99");
-    if (mode === "valid" || mode === "tiny") {
+    if (mode === "valid") {
       expect(gap).toBeUndefined();
       expect(scope.observation).toMatchObject({ jscpd: { status: "completed" } });
+    } else if (mode === "tiny") {
+      // GitLab#3179: one file and no report is a completed run that compared nothing, which M4-99 says in those words.
+      expect(gap).toMatchObject({ coverageClass: "core-not-run", title: "M4 duplication scan (jscpd) compared no file" });
+      expect(scope.observation).toMatchObject({ jscpd: { status: "completed", comparedLines: 0 } });
     } else {
       const diagnostic = mode === "nonzero" ? "jscpd native failure canary"
         : mode === "timeout" ? "did not complete within 0.5s (timed out)"
@@ -3998,4 +4006,187 @@ describe("quality-scan CLI: a Prisma schema the tenant-key check did not read is
       for (const leaked of [fixture, realpathSync(fixture), outside, tmpdir()]) expect(document, leaked).not.toContain(leaked);
     }
   }, 120_000);
+});
+
+// GitLab#3179 (operator ruling 2026-12-19): jscpd compares every format it supports, so on an app with no JavaScript or
+// TypeScript the duplication pass still runs. M4-99 is said only when jscpd did not complete or compared no file, and M5-00
+// is a method note when the tree holds no JavaScript or TypeScript for knip. Each tree goes through the real seams: the
+// real quality-scan and detect-static (through `pnpm`, as run-audit starts them), the real M4 and M5 runners, and the
+// assembled document, whose rows read the coverage notices through the shared derivation. The other eight modules are
+// stubs that ran, so only M4 and M5 decide anything here.
+describe("quality-scan CLI — M4 and M5 on a target with no JavaScript or TypeScript (GitLab#3179)", () => {
+  const META = { client: "C", subtitle: "s", date: "2026-12-19", commit: "abc", auditor: "a", confidential: true, overallHealth: 7, tenantIsolation: "HOLDS", authModel: "none", headline: "h", scope: "sc", methodology: "m", outOfScope: "none" } as ReportMeta;
+  // Made at run time, so no credential-shaped literal sits in this file; it is copied into both Python copies below.
+  const VALUE = `Zq${Date.now().toString(36)}k3Hd6Wy5Tn8Rw1`;
+  const PY_BLOCK = (name: string) => `def ${name}(rows, currency, tax_rate, discount_codes):
+    api_key = "${VALUE}"
+    totals = {}
+    for row in rows:
+        customer = row["customer_id"]
+        amount = Decimal(row["amount"])
+        if row.get("code") in discount_codes:
+            amount = amount * (Decimal(1) - Decimal(discount_codes[row["code"]]))
+        if row.get("refunded"):
+            amount = Decimal(0)
+        taxed = (amount * (Decimal(1) + Decimal(tax_rate))).quantize(Decimal("0.01"))
+        bucket = totals.setdefault(customer, {"count": 0, "gross": Decimal(0), "net": Decimal(0)})
+        bucket["count"] += 1
+        bucket["gross"] += taxed
+        bucket["net"] += amount
+    report = []
+    for customer, bucket in sorted(totals.items()):
+        flag = "high-volume" if bucket["count"] > 100 else "normal"
+        report.append(f"{customer}: {bucket['count']} rows, {bucket['gross']} {currency}, {flag}, {api_key[:2]}")
+    return report
+`;
+  const GO_BLOCK = (name: string) => `func ${name}(rows []Row, currency string, taxRate float64, codes map[string]float64) []string {
+\ttotals := map[string][3]float64{}
+\tfor _, row := range rows {
+\t\tamount := row.Amount
+\t\tif d, ok := codes[row.Code]; ok {
+\t\t\tamount = amount * (1 - d)
+\t\t}
+\t\tif row.Refunded {
+\t\t\tamount = 0
+\t\t}
+\t\ttaxed := amount * (1 + taxRate)
+\t\tbucket := totals[row.Customer]
+\t\tbucket[0] += 1
+\t\tbucket[1] += taxed
+\t\tbucket[2] += amount
+\t\ttotals[row.Customer] = bucket
+\t}
+\treport := []string{}
+\tfor customer, bucket := range totals {
+\t\treport = append(report, fmt.Sprintf("%s: %v rows, %v %s", customer, bucket[0], bucket[1], currency))
+\t}
+\treturn report
+}
+`;
+  const TREES: Record<string, Record<string, string>> = {
+    "python-only": {
+      "app/invoices.py": `from decimal import Decimal\n\nPREFIX = "INV"\n\n\n${PY_BLOCK("summarize_invoices")}`,
+      "app/orders.py": `from decimal import Decimal\n\nLIMIT = 50\n\n\n${PY_BLOCK("summarize_orders")}`,
+      "app/main.py": "from app.orders import summarize_orders\n\n\ndef run(rows):\n    return summarize_orders(rows, \"USD\", 0, {})\n",
+    },
+    "go-only": {
+      "go.mod": "module example.com/billing\n\ngo 1.22\n",
+      "svc/invoices.go": `package svc\n\nimport "fmt"\n\ntype Row struct {\n\tCustomer string\n\tAmount   float64\n\tCode     string\n\tRefunded bool\n}\n\n${GO_BLOCK("SummarizeInvoices")}`,
+      "svc/orders.go": `package svc\n\nimport "fmt"\n\nconst limit = 50\n\n${GO_BLOCK("SummarizeOrders")}`,
+    },
+    "rust-only": {
+      "Cargo.toml": "[package]\nname = \"ledger\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+      "src/main.rs": "mod ledger;\n\nfn main() {\n    let mut book = ledger::Ledger::new();\n    book.post(\"rent\", -1200);\n    book.post(\"salary\", 4000);\n    println!(\"balance: {}\", book.balance());\n}\n",
+      "src/ledger.rs": "pub struct Entry {\n    pub label: String,\n    pub amount: i64,\n}\n\npub struct Ledger {\n    entries: Vec<Entry>,\n}\n\nimpl Ledger {\n    pub fn new() -> Self {\n        Ledger { entries: Vec::new() }\n    }\n\n    pub fn post(&mut self, label: &str, amount: i64) {\n        self.entries.push(Entry { label: label.to_string(), amount });\n    }\n\n    pub fn balance(&self) -> i64 {\n        self.entries.iter().map(|entry| entry.amount).sum()\n    }\n}\n",
+    },
+    "flask-only": {
+      "app.py": "from flask import Flask, jsonify, request\n\napp = Flask(__name__)\n\n\n@app.route(\"/health\")\ndef health():\n    return jsonify({\"ok\": True})\n\n\n@app.route(\"/items\", methods=[\"POST\"])\ndef create_item():\n    body = request.get_json(force=True)\n    name = body.get(\"name\", \"\")\n    if not name:\n        return jsonify({\"error\": \"name required\"}), 400\n    return jsonify({\"name\": name}), 201\n",
+      "requirements.txt": "flask==3.0.3\n",
+    },
+    "no-source": { LICENSE: "Copyright (c) 2026 Example. All rights reserved.\n" },
+    // A Python clone beside a TypeScript workspace: knip has JavaScript/TypeScript to read, so M5-00 is never the method note.
+    "mixed": {
+      "package.json": JSON.stringify({ name: "mixed", private: true }),
+      "web/src/index.ts": "export function greet(name: string): string {\n  return `hello ${name}`;\n}\n",
+      "app/invoices.py": `from decimal import Decimal\n\nPREFIX = "INV"\n\n\n${PY_BLOCK("summarize_invoices")}`,
+      "app/orders.py": `from decimal import Decimal\n\nLIMIT = 50\n\n\n${PY_BLOCK("summarize_orders")}`,
+    },
+    // TypeScript with no package.json: knip stops for want of one. The tree holds JavaScript/TypeScript, so that is a
+    // knip gap (M5-00 core-not-run, M5 partial), never the method note.
+    "typescript-knip-fails": {
+      "src/one.ts": CLONED_BLOCK,
+      "src/two.ts": CLONED_BLOCK,
+    },
+  };
+
+  async function audit(tree: string): Promise<{ findings: Finding[]; m4: ReturnType<typeof row>; m5: ReturnType<typeof row>; doc: { m4?: string; m5?: string; m4Reason?: string; m5Reason?: string }; delivered: Finding[] }> {
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), `harvey-3179-${tree}-`)));
+    const capture = realpathSync(mkdtempSync(join(tmpdir(), "harvey-3179-capture-")));
+    dirs.push(repo, capture);
+    for (const [rel, text] of Object.entries(TREES[tree]!)) write(repo, rel, text);
+    // The M4 and M5 runners each start the same quality-scan; the first run's output stands for both.
+    const scans = new Map<string, { result: Awaited<ReturnType<typeof probeExec>>; out: string }>();
+    const exec: RunContext["exec"] = async (command, argv, options) => {
+      if (argv[0] !== "quality-scan") return probeExec(command, argv, { ...options, cwd: REPO_ROOT });
+      const at = argv.indexOf("--out");
+      const out = argv[at + 1]!;
+      const seen = scans.get(argv[1]!);
+      if (seen) {
+        writeFileSync(out, readFileSync(seen.out));
+        return seen.result;
+      }
+      const result = await probeExec(command, argv, { ...options, cwd: REPO_ROOT });
+      scans.set(argv[1]!, { result, out });
+      return result;
+    };
+    const ctx: RunContext = {
+      targetDir: repo, env: { connected: false, dynamic: false, llm: false }, exists: existsSync, exec, captureDir: capture,
+      readFindings: (path) => existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) as Finding[] : [],
+    };
+    const stub = (module: AuditModule): ModuleRunner => ({ module, producers: [], run: () => ({ status: "ran", detail: `stub ${module}` }) });
+    const runners = AUDIT_MODULES.map((module) => module === "M4" || module === "M5" ? AUDIT_RUNNERS.find((runner) => runner.module === module)! : stub(module));
+    const result = await runAudit(runners, ctx);
+    const document = assembleEngagementDocument(result.recorded, ctx.env, result.findings, META);
+    const docRow = (module: AuditModule) => document.coverage?.find((c) => c.module === module);
+    const findings = JSON.parse(readFileSync(join(capture, "M4.json"), "utf8")) as Finding[];
+    return {
+      findings, m4: row(result.recorded, "M4"), m5: row(result.recorded, "M5"),
+      doc: { m4: docRow("M4")?.status, m5: docRow("M5")?.status, m4Reason: docRow("M4")?.reason, m5Reason: docRow("M5")?.reason },
+      delivered: document.findings,
+    };
+  }
+  const row = (recorded: { module: string; status: string; reason?: string; detail?: string }[], module: AuditModule) => recorded.find((r) => r.module === module);
+
+  it.each(["python-only", "go-only", "rust-only", "flask-only"])("a healthy %s app reads M4 and M5 assessed, with the method notes and no M4-99", async (tree) => {
+    const { findings, m4, m5, doc, delivered } = await audit(tree);
+    expect(findings.some((f) => f.id === "M4-99")).toBe(false);
+    expect(findings.find((f) => f.id === "M5-00")).toMatchObject({ coverageClass: "method-limit", title: "M5 dead-code engine (knip) reads JavaScript and TypeScript, and this app holds none" });
+    expect(findings.find((f) => f.id === "M4-LANG-00")).toMatchObject({ coverageClass: "method-limit" });
+    expect([m4?.status, doc.m4], m4?.reason).toEqual(["ran", "ran"]);
+    expect([m5?.status, doc.m5], m5?.reason).toEqual(["ran", "ran"]);
+    expect(m4?.detail).toMatch(/\[examined [1-9]\d* source lines compared by jscpd\]/);
+    expect(m5?.detail).toMatch(/\[examined [1-9]\d* identified product source files/);
+    expect(delivered.find((f) => f.id === "M5-00")).toMatchObject({ coverageClass: "method-limit" });
+    if (tree === "python-only" || tree === "go-only") {
+      const clone = findings.find((f) => f.id === "M4-01");
+      expect(clone?.title).toMatch(tree === "python-only" ? /^Duplicated code: app\/(invoices|orders)\.py ↔ app\/(invoices|orders)\.py$/ : /^Duplicated code: svc\/(invoices|orders)\.go ↔ svc\/(invoices|orders)\.go$/);
+      expect(delivered.map((f) => f.id)).toContain("M4-01");
+    }
+    if (tree === "python-only") {
+      // The clone preview quotes the Python copy and hides the value its credential-named variable holds.
+      expect(findings.find((f) => f.id === "M4-01")?.evidence).toContain("[REDACTED]");
+      expect(JSON.stringify(findings)).not.toContain(VALUE);
+      expect(JSON.stringify(delivered)).not.toContain(VALUE);
+    }
+  }, 240_000);
+
+  it("a tree with no source in any format jscpd reads gives M4-99 'compared no file', and M4 reads not assessed", async () => {
+    const { findings, m4, doc } = await audit("no-source");
+    expect(findings.find((f) => f.id === "M4-99")).toMatchObject({ coverageClass: "core-not-run", title: "M4 duplication scan (jscpd) compared no file" });
+    expect(findings.find((f) => f.id === "M5-00")).toMatchObject({ coverageClass: "method-limit" });
+    expect(findings.find((f) => f.id === "M5-00")?.evidence).toContain("It holds no Python, Go, Rust, C#, C or C++ source file either.");
+    expect([m4?.status, doc.m4]).toEqual(["requires-live-run", "requires-live-run"]);
+    expect(doc.m4Reason).toContain("compared no file");
+  }, 240_000);
+
+  it("a mixed Python and TypeScript tree keeps the Python clone and the near-miss note, and never the M5 method note", async () => {
+    const { findings, m4, doc } = await audit("mixed");
+    expect(findings.find((f) => f.id === "M4-01")?.title).toMatch(/app\/(invoices|orders)\.py/);
+    expect(findings.find((f) => f.id === "M4-LANG-00")?.evidence).toContain("Python 2 files");
+    expect(findings.some((f) => f.id === "M4-99")).toBe(false);
+    expect(findings.find((f) => f.id === "M5-00" && f.coverageClass === "method-limit")).toBeUndefined();
+    expect([m4?.status, doc.m4]).toEqual(["ran", "ran"]);
+  }, 240_000);
+
+  it("a TypeScript tree where knip fails keeps M5-00 core-not-run with its wording, and M5 reads partial", async () => {
+    const { findings, m4, m5, doc } = await audit("typescript-knip-fails");
+    const gap = findings.find((f) => f.id === "M5-00");
+    expect(gap).toMatchObject({ coverageClass: "core-not-run", title: "M5 dead-code scan (knip) did not complete for every workspace" });
+    expect(gap?.evidence).toMatch(/^knip did not complete: /);
+    expect(findings.some((f) => f.id === "M4-LANG-00")).toBe(false);
+    expect([m4?.status, doc.m4]).toEqual(["ran", "ran"]);
+    expect(m5?.status).toBe("partial");
+    expect(doc.m5).toBe("partial");
+    expect(m5?.reason).toMatch(/knip did not run on any scope/);
+  }, 240_000);
 });

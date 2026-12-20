@@ -8,12 +8,15 @@ import { readEntriesSafe } from "./fs-walk.js";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { cloneEvidence, IGNORED_VALUE_LENGTH, quoteClones } from "./clone-evidence.js";
-import { divergedCloneFindings, divergedScopeFinding, wholeRepoDivergedCloneFindings } from "./diverged-clones.js";
+import { divergedCloneFindings, divergedLanguageScopeFinding, divergedScopeFinding, wholeRepoDivergedCloneFindings } from "./diverged-clones.js";
 import {
+  comparedFilesByFormat,
   duplicationSummary,
   JSCPD_DISCLOSED_GLOBS,
+  JSCPD_GENERATED_GLOB_REASONS,
   JSCPD_IGNORE_GLOBS,
   jscpdAnalysedNothingReason,
+  jscpdComparedNothingFinding,
   jscpdIgnoreScopeFinding,
   jscpdSettingsFinding,
   RESERVED_POSITIONAL_IDS,
@@ -21,6 +24,7 @@ import {
   jscpdUnavailableFinding,
   knipEntryUncertainFinding,
   knipEntryUncertainReason,
+  knipNoJavaScriptSourceFinding,
   knipReducedTierFinding,
   knipSettingsFinding,
   knipToFindings,
@@ -2982,7 +2986,75 @@ describe("JSCPD_IGNORE_GLOBS", () => {
   it("keeps only stable generated-file and dependency exclusions; directory output is contextual", () => {
     expect(JSCPD_IGNORE_GLOBS).toEqual(expect.arrayContaining(["**/node_modules/**", "**/.git/**"]));
     expect(JSCPD_IGNORE_GLOBS.some((g) => g.includes("database.types.ts"))).toBe(true);
-    expect(JSCPD_IGNORE_GLOBS.some((g) => /(?:dist|vendor|demo|generated)/.test(g))).toBe(false);
+    // A folder is left out only on evidence (the source inventory); the two universal stores are the only folder globs here.
+    expect(JSCPD_IGNORE_GLOBS.filter((g) => g.endsWith("/**"))).toEqual(["**/node_modules/**", "**/.git/**"]);
+    expect(JSCPD_IGNORE_GLOBS.some((g) => /(?:dist|vendor|demo)/.test(g))).toBe(false);
+  });
+
+  // GitLab#3179: jscpd compares every format it supports, so the generated files of other languages' code generators are
+  // left out by name, each with the reason M4-SCOPE-00 prints. Each glob takes its generator's own name and leaves the
+  // hand-written file beside it compared.
+  it.each([
+    ["**/*_pb2.py", "api/orders_pb2.py", "api/orders.py"],
+    ["**/*_pb2_grpc.py", "api/orders_pb2_grpc.py", "api/orders_grpc.py"],
+    ["**/*.pb.go", "gen/orders.pb.go", "svc/orders.go"],
+    ["**/*.pb.go", "gen/orders_grpc.pb.go", "svc/orders_grpc.go"],
+    ["**/*.pb.gw.go", "gen/orders.pb.gw.go", "gen/orders.gw.go"],
+    ["**/zz_generated*.go", "apis/v1/zz_generated.deepcopy.go", "apis/v1/generated_types.go"],
+    ["**/*.Designer.cs", "Forms/Main.Designer.cs", "Forms/Main.cs"],
+    ["**/*.g.cs", "obj/App.g.cs", "App.cs"],
+  ])("leaves out %s files such as %s and compares %s", (glob, generated, written) => {
+    expect(JSCPD_IGNORE_GLOBS).toContain(glob);
+    expect(JSCPD_DISCLOSED_GLOBS).toContain(glob);
+    expect(JSCPD_GENERATED_GLOB_REASONS[glob]).toMatch(/generat|designer/i);
+    expect(matchesGlob(glob, generated)).toBe(true);
+    expect(JSCPD_IGNORE_GLOBS.some((g) => matchesGlob(g, written))).toBe(false);
+  });
+
+  it("names each such glob's reason in M4-SCOPE-00 beside its count", () => {
+    const row = jscpdIgnoreScopeFinding([{ glob: "**/*_pb2.py", count: 2, example: "api/orders_pb2.py", reason: JSCPD_GENERATED_GLOB_REASONS["**/*_pb2.py"] }]);
+    expect(row?.evidence).toContain("`**/*_pb2.py`: 2 files (e.g. api/orders_pb2.py) — Python code the protocol buffer compiler (protoc) generates");
+  });
+});
+
+// GitLab#3179: the rows that say what M4 and M5 read on a target with no JavaScript or TypeScript.
+describe("M4 and M5 rows on a target with no JavaScript or TypeScript (GitLab#3179)", () => {
+  it("counts the files jscpd compared per format from its own report", () => {
+    expect(comparedFilesByFormat({ statistics: { total: { percentage: 0, duplicatedLines: 0, lines: 68 }, formats: {
+      python: { sources: { "app/a.py": {}, "app/b.py": {}, "app/c.py": {} } }, markdown: { sources: {} }, go: { sources: { "x.go": {} } },
+    } }, duplicates: [] })).toEqual({ go: 1, python: 3 });
+    expect(comparedFilesByFormat({ statistics: { total: { percentage: 0, duplicatedLines: 0, lines: 0 } }, duplicates: [] })).toBeUndefined();
+  });
+
+  it("says jscpd compared no file as a core step that did not run, not as a failure to complete", () => {
+    const row = jscpdComparedNothingFinding();
+    expect(row).toMatchObject({ id: "M4-99", coverageClass: "core-not-run", taxonomy: "M4 — Duplication", title: "M4 duplication scan (jscpd) compared no file" });
+    expect(row.evidence).toContain("compared no file");
+    expect(row.evidence).not.toContain("did not complete");
+  });
+
+  it("makes M5-00 a method note that names what knip reads and the languages the app holds", () => {
+    const row = knipNoJavaScriptSourceFinding({ python: 3, go: 1, "javascript/typescript": 0 });
+    expect(row).toMatchObject({ id: "M5-00", coverageClass: "method-limit", taxonomy: "M5 — Slop / dead code" });
+    expect(row.evidence).toContain("This app's product source holds no JavaScript or TypeScript file.");
+    expect(row.evidence).toContain("Go 1 file, Python 3 files (4 source files in all)");
+    expect(knipNoJavaScriptSourceFinding({}).evidence).toContain("It holds no Python, Go, Rust, C#, C or C++ source file either.");
+    // The words a method note may not say about its own step (the method-limit wording rule).
+    for (const text of [row.title, row.evidence, row.impact, row.fix]) {
+      expect(text).not.toMatch(/\bnot[- ]assessed\b|\bnot (?:been )?run\b|\b(?:was|were|been|did|had) not read\b|\bskipped\b|\bnot applicable\b|\bcould not be\b/i);
+    }
+  });
+
+  it("notes the near-miss layer's languages only when jscpd compared files in another language", () => {
+    expect(divergedLanguageScopeFinding(12, { typescript: 10, tsx: 2, json: 4, markdown: 1, css: 3 })).toBeUndefined();
+    const row = divergedLanguageScopeFinding(0, { python: 3, go: 2, yaml: 1 })!;
+    expect(row).toMatchObject({ id: "M4-LANG-00", coverageClass: "method-limit", taxonomy: "M4 — Duplication" });
+    expect(row.evidence).toContain("compared 5 files in other languages for exact and renamed copies (Go 2 files, Python 3 files)");
+    expect(row.evidence).toContain("of which this scan found none.");
+    expect(divergedLanguageScopeFinding(1, { kotlin: 1, typescript: 1 })!.evidence).toContain("(Kotlin 1 file)");
+    for (const text of [row.title, row.evidence, row.impact, row.fix]) {
+      expect(text).not.toMatch(/\bnot[- ]assessed\b|\bnot (?:been )?run\b|\b(?:was|were|been|did|had) not read\b|\bskipped\b|\bnot applicable\b|\bcould not be\b/i);
+    }
   });
 });
 

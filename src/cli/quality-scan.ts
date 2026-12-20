@@ -1027,6 +1027,9 @@ function sourceFilePaths(dir: string, inventory: ProductSourceInventory, rel = "
 // one of JSCPD_DISCLOSED_GLOBS's counts read as zero. This walk only skips the build-artifact dirs
 // (node_modules/dist/.next/.git — the ones deliberately NOT in JSCPD_DISCLOSED_GLOBS, see its header)
 // so it actually visits the files the disclosed globs are about.
+// GitLab#3179: because it enters the excluded folders too, it also counts every JavaScript or TypeScript file of the tree
+// outside dependency stores and git metadata, generated or not, so M5-00's method note is said only of a tree with none.
+let javaScriptFilesInTree = 0;
 function tallyJscpdIgnoredFiles(dir: string, rel = ""): JscpdGlobMatch[] {
   const configured = sourceInventory.excludedDirectories
     .filter((entry) => entry.path !== "node_modules" && entry.path !== ".git")
@@ -1047,6 +1050,7 @@ function tallyJscpdIgnoredFiles(dir: string, rel = ""): JscpdGlobMatch[] {
         if (!sourceInventory.exclusionsFor(relPath).some((exclusion) => exclusion.path === "node_modules" || exclusion.path === ".git") && walked.enter(entry)) walk(relPath);
         continue;
       }
+      if (sourceLanguage(entry.name) === "javascript/typescript") javaScriptFilesInTree += 1;
       const primary = entries.find(({ glob }) => matchesGlob(glob, relPath));
       if (!primary) continue;
       const hit = counts.get(primary.glob)!;
@@ -1524,10 +1528,11 @@ const findings: Finding[] = [
 // #505: a gap disclosure coexists with real findings from the scopes that DID complete — unlike
 // the old whole-repo-or-nothing shape, a monorepo run can be a genuine partial (2 of 3 workspaces
 // scanned clean, 1 timed out).
-// GitLab#3179 (operator ruling 2026-12-19): a tree with no JavaScript or TypeScript file at all, every folder of it listed and
-// every source configuration resolved, gives knip nothing to read; M5-00 is then a method note naming the languages it does
-// hold. A knip failure from a folder with no package.json is part of that; any other knip gap still makes M5-00 core-not-run.
-const noJavaScriptSource = eligibleFileCount === 0 && !sourceLanguageCounts.has("javascript/typescript")
+// GitLab#3179 (operator ruling 2026-12-19): a tree with no JavaScript or TypeScript file at all (generated or excluded ones
+// included), every folder of it listed and every source configuration resolved, gives knip nothing to read; M5-00 is then a
+// method note naming the languages it does hold. A knip failure from a folder with no package.json is part of that; any
+// other knip gap still makes M5-00 core-not-run.
+const noJavaScriptSource = eligibleFileCount === 0 && !sourceLanguageCounts.has("javascript/typescript") && javaScriptFilesInTree === 0
   && unreadablePaths.size === 0 && sourceInventory.unresolvedConfigurations.length === 0;
 const reportedKnipGaps = noJavaScriptSource ? knipGaps.filter((gap) => !manifestlessKnipFailures.has(gap)) : knipGaps;
 if (reportedKnipGaps.length) findings.push(knipUnavailableFinding(reportedKnipGaps.map((g) => `${g.scope}: ${g.reason}`).join("; ")));

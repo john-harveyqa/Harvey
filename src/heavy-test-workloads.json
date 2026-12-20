@@ -375,7 +375,11 @@
         "src/scan/jscpd-primed.mjs",
         "src/__tests__/fake-jscpd.ts",
         "src/source-inventory.ts",
-        "src/sarif.ts"
+        "src/sarif.ts",
+        "src/audit-coverage.ts",
+        "src/audit-runner.ts",
+        "src/audit-report.ts",
+        "src/probe-exec.ts"
       ]
     },
     {

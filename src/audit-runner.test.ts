@@ -31,6 +31,8 @@ import { createCommandExecutionReceipt } from "./producer-execution-receipt.js";
 import { detectDryRunFailure, dryRunFailureFinding, dryRunFailureModuleRecord } from "./mutation-scan.js";
 import { runStubCheck, stubCheckInterruptedModuleRecord, stubSurvivalFindings, type StubRunReceipt } from "./stub-check.js";
 import { toSarif } from "./sarif.js";
+import { knipNoJavaScriptSourceFinding, knipUnavailableFinding } from "./quality-scan.js";
+import { divergedLanguageScopeFinding } from "./diverged-clones.js";
 // @ts-expect-error -- plain .mjs maintenance tool, no type declarations
 import { unresolvableReferences } from "../tools/issue-reference-census.mjs";
 
@@ -728,6 +730,54 @@ describe("the real ten probes (AUDIT_RUNNERS)", () => {
     const delivered = assembleEngagementDocument(recorded, partial.env, findings, m5137Meta).findings.map((f) => f.id);
     expect(delivered).toContain("M5-01");
     expect(delivered).toContain("M5-00");
+  });
+
+  // GitLab#3179 (operator ruling 2026-12-19): on a Python app quality-scan's M5-00 is a method note, knip analysed no scope
+  // (it had no JavaScript or TypeScript to read), and M5 is what its source tier examined. The rows are the producers' own,
+  // and the M4 output is the shape the real CLI now writes for a Python tree: a clone, the near-miss note, no M4-99. The
+  // runner's row and the assembled document's row must agree (Assessed), and the method notes are delivered beside them.
+  // The second case is the failing direction: the same tree with M5-00 as the knip gap it was before reads M5 partial.
+  it.each([
+    ["the method note", knipNoJavaScriptSourceFinding({ python: 3 }), "ran"],
+    ["the knip gap it was before", knipUnavailableFinding("(repo root): the dead-code engine stopped with an error (exit 2) while loading or analysing the project"), "partial"],
+  ] as const)("M5 on a Python-only app with %s reads %s through the runner and the assembled document (GitLab#3179)", async (_label, m5Row, expected) => {
+    const python = JSON.stringify({ schema: 1, module: "M5", populations: [{
+      language: "python",
+      identified: { count: 3, pathsDigest: "b".repeat(64) },
+      examined: { count: 3, pathsDigest: "b".repeat(64) },
+      status: "examined",
+      provenance: "python fixture",
+      falsifier: "remove the python files",
+    }] });
+    const m5Polyglot = { id: "M5-POLY-00", title: "Python bounded rules", taxonomy: "M5 — Slop / dead code", coverageClass: "method-limit" } as unknown as Finding;
+    const m4Rows: Finding[] = [
+      { id: "M4-01", title: "Duplicated code: app/invoices.py ↔ app/orders.py", severity: "Low", confidence: "Confirmed", category: "Maintainability", taxonomy: "M4 — Duplication", location: "app/invoices.py:4-30 ↔ app/orders.py:4-30", status: "Open", evidence: "e", impact: "i", fix: "f", value: 3, ease: 4, safety: 4 },
+      divergedLanguageScopeFinding(0, { python: 3 })!,
+    ];
+    const captured: Record<string, Finding[]> = { "M4.json": m4Rows, "M5.json": [m5Row], "M5-static.json": [m5Polyglot] };
+    const context = ctx({
+      captureDir: "/capture",
+      readFindings: (p) => captured[p.split("/").at(-1)!] ?? [],
+      exec: async (_c, argv) =>
+        argv.includes("quality-scan")
+          ? { ok: true, output: "", stderr: "M4 duplication: 39.71% (27/68 lines) — 1 clone cluster(s)\nM5 dead code: the target holds no JavaScript or TypeScript source for knip to read (GitLab#3179, see M5-00)" }
+          : argv.includes("detect-static")
+            ? { ok: true, output: `loaded 0 source files from /target\nidentified 3 source files across the polyglot inventory\nHARVEY_SOURCE_POPULATION M5 ${python}\nHARVEY_SOURCE_POPULATION M6 ${python.replace('"M5"', '"M6"')}`, stderr: "" }
+            : cleanRun(argv),
+    });
+    const { recorded, findings } = await runAudit(AUDIT_RUNNERS, context);
+    const document = assembleEngagementDocument(recorded, context.env, findings, m5137Meta);
+    const runnerRow = (module: AuditModule) => recorded.find((r) => r.module === module);
+    const documentRow = (module: AuditModule) => document.coverage?.find((c) => c.module === module);
+    expect([runnerRow("M4")?.status, documentRow("M4")?.status]).toEqual(["ran", "ran"]);
+    expect([runnerRow("M5")?.status, documentRow("M5")?.status]).toEqual([expected, expected]);
+    if (expected === "ran") {
+      expect(runnerRow("M5")?.detail).toContain("[examined 3 identified product source files");
+      expect(document.findings.find((f) => f.id === "M5-00")).toMatchObject({ coverageClass: "method-limit" });
+      expect(document.findings.map((f) => f.id)).toEqual(expect.arrayContaining(["M4-01", "M4-LANG-00", "M5-POLY-00"]));
+    } else {
+      expect(runnerRow("M5")?.reason).toMatch(/knip did not run on any scope/);
+    }
   });
 
   // GitLab #2371: the client's configuration runs inside knip, can read other programs' command lines and can write the
