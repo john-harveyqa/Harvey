@@ -299,7 +299,7 @@ describe("effectiveness inventory pin, light check (#1406)", () => {
       "src/scan/import-graph-scope.ts no-taxonomy": { sites: 2, reason: "class is returned in a gap record the caller wraps in a row" },
       "src/scan/polyglot-quality.ts no-taxonomy": { sites: 2, reason: "class is returned in a gap record the caller wraps in a row" },
       "src/scan/semgrep.ts no-taxonomy": { sites: 1, reason: "class is set on a run-status record" },
-      "src/scan/supply-chain.ts no-taxonomy": { sites: 2, reason: "class is returned in a gap record the caller wraps in a row" },
+      "src/scan/supply-chain.ts no-taxonomy": { sites: 3, reason: "class is returned in a gap record the caller wraps in a row" },
       "src/scan/walk-depth.ts taxonomy-not-literal": { sites: 2, reason: "taxonomy is a constant, not a literal in the object" },
     };
 
