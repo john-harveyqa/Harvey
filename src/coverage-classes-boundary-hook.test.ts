@@ -26,7 +26,7 @@ const route = { path: "app/routes/posts.tsx", text: "export async function loade
 const NON_NEXT: TargetFramework[] = ["remix", "react-router", "tanstack-start"];
 const boundaryRows = (framework: TargetFramework): Finding[] => detectAppRouterFindings([route], framework).filter((f) => / — not assessed \(/.test(f.taxonomy));
 
-/** A hook file the lint parses, and one it cannot. */
+/** A hook file the lint reads, and one it fails on. */
 const parses = (n: number) => ({ path: `src/ok-${n}.tsx`, text: "import { useEffect } from 'react';\nexport const A = () => { useEffect(() => {}, []); return null; };\n" });
 const broken = (n: number) => ({ path: `src/broken-${n}.tsx`, text: "useEffect(() => { const = ;\n" });
 const hookRow = (parsing: number, failing: number, order: "broken-first" | "broken-last" = "broken-last"): Finding => {
