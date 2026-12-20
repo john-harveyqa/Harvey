@@ -130,6 +130,7 @@ const TAXONOMY_KEYS: readonly string[] = [
   "Coverage — non-JS/TS source not analysed for tenant isolation",
   "Coverage — single-file-component (.svelte/.vue/.astro) source not analysed",
   "Coverage — Compose construct not evaluated",
+  "Next.js/web footgun — not applicable",
   "Coverage — infrastructure as code checked; live infrastructure not probed",
   "Coverage — dependency license not assessed",
   "Coverage — files semgrep errored on or skipped",
@@ -345,8 +346,9 @@ const SITES: Record<string, Check> = {
   "src/scan/semgrep.ts#crossFilePathBuilderUncheckedFinding": { factory: () => crossFilePathBuilderUncheckedFinding({ files: ["a.ts"], reasons: ["semgrep exited 2"], reported: 1 }) },
   "src/scan/semgrep.ts#semgrepScopeFinding": { factory: () => { const dir = scratch(forty()); return semgrepScopeFinding(dir, { paths: { scanned: Array.from({ length: 39 }, (_, i) => join(dir, `src/f${i + 1}.ts`)) } }); } },
   "src/scan/semgrep.ts#semgrepErrorFinding": { factory: () => { const dir = scratch(forty()); const scanned = Array.from({ length: 40 }, (_, i) => join(dir, `src/f${i}.ts`)); return semgrepErrorFinding(dir, { paths: { scanned }, errors: [{ path: scanned[0], type: "Syntax error", message: "m" }] } as never); } },
-  // The not-applicable rows of this producer left the method-limit set (operator ruling 2026-12-19); the unresolved rows stay in it.
-  "src/scan/semgrep.ts#semgrepApplicabilityFindings": { dryRun: /^SEM-APPLICABILITY-UNRESOLVED-/ },
+  // A family owning no rule of its own (SEM-APPLICABILITY-NA-*) and an unresolved one that ran are method notes; a family that owns
+  // rules and finds no candidate file is not-applicable (operator ruling 2026-12-19, corrected).
+  "src/scan/semgrep.ts#semgrepApplicabilityFindings": { dryRun: /^SEM-APPLICABILITY-/ },
   "src/scan/sfc-coverage.ts#checkUnassessedSfcFiles": { dryRun: /^M1-SFC-00$/ },
   "src/scan/supabase-authorization.ts#loadEffectiveAuthorization": { static: "needs a recorded catalog snapshot; its literal text is read" },
   "src/scan/supabase-column-drift.ts#columnScopeFinding": { factory: () => checkColumnDrift(drift.columns, drift.tables, drift.migrations, undefined, drift.full) as Finding[] },

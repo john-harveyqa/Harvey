@@ -2992,13 +2992,46 @@ export function semgrepApplicabilityFindings(execution: SemgrepExecutionOutcomeR
       const shown = population.candidatePaths.slice(0, 25);
       const identity = `${family.id.replace(/[^A-Za-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").toUpperCase()}-${sha256(family.id).slice(0, 8).toUpperCase()}`;
       if (family.status === "not-applicable") {
+        // Operator ruling 2026-12-19, corrected (GitLab#3165, review 181-R2-2): a family that owns no rule of its own (each rule it
+        // carries is owned by the family of the lowest-ordinal pack that carries it, so the React and Next.js packs' rules run under
+        // the TypeScript pack) is a method note naming where its rules run; a family that owns rules and finds no candidate file is
+        // not applicable to the target. The owning family is read from the families' own ownership lists, never guessed.
+        const carried = new Set(family.excludedRuleIds ?? []);
+        if (population.ownedRuleIds.length === 0) {
+          const owners = execution.families.filter((other) => other.id !== family.id && (other.ownedRuleIds ?? []).some((ruleId) => carried.has(ruleId))).map((other) => other.id).sort();
+          const runUnder = owners.length > 0 ? `the ${owners.length === 1 ? "family" : "families"} ${owners.join(", ")}` : "the families that own them";
+          // A pack that loaded with no rule at all carries none to run elsewhere, and says so rather than naming an owner.
+          const reason = carried.size === 0
+            ? `Family ${family.id} owns no rules of its own: the pack as loaded for this run carries no rule, so the family runs nothing and has nothing to run under another family.`
+            : `Family ${family.id} owns no rules of its own: each rule it carries is owned by another family of the run (a registry rule by the family of the lowest-ordinal pack that carries it), and runs under ${runUnder}.`;
+          return {
+            id: `SEM-APPLICABILITY-NA-${identity}`,
+            coverageClass: "method-limit",
+            title: carried.size === 0 ? `Semgrep family ${family.id} owns no rules of its own; its pack carries none` : `Semgrep family ${family.id} owns no rules of its own; its rules run under ${runUnder}`,
+            severity: "Info",
+            confidence: "N/A",
+            category: "Coverage",
+            taxonomy: "Next.js/web footgun — not applicable",
+            location: "(repo-wide)",
+            status: "Open",
+            assessment: { disposition: "not-applicable", evidenceKind: "scope", reviewStatus: "unreviewed", sourceScope: "current", reason },
+            evidence: `${reason} ${carried.size} carried rule(s) ${carried.size === 1 ? "is" : "are"} owned elsewhere; with no rule of its own the independent selection policy ${population.policy} has no rule language to select files for, and enumerated zero candidates. Population SHA-256 ${population.sha256}; config SHA-256 ${population.configSha256}. Provenance: the families' rule ownership lists and the owned Semgrep config digest.`,
+            impact: carried.size === 0
+              ? "This family runs no rule and reports nothing; no rule of this pack's set is left to any other family either."
+              : "This family runs no rule of its own, so it reports nothing itself: the findings of the rules it carries are reported by the family that owns them.",
+            fix: carried.size === 0 ? "None: the pack carries no rule on this run." : "None: the rules this family carries run, and their findings are reported, under the family that owns them.",
+            okWhen: carried.size === 0 ? "The pack carries no rule." : `Every rule this family carries is owned by a family that ran (${runUnder}).`,
+            notOkWhen: "A rule this family carries is owned by no family of the run.",
+            value: 1, ease: 5, safety: 5, mechanical: true,
+          } satisfies Finding;
+        }
         const reason = `Independent rule-language selection found no applicable target files for family ${family.id}.`;
         const provenance = "Owned Semgrep config digest and independently enumerated target candidate paths.";
         const falsifier = "Add an admitted target-language file or change the owned rule-language population, then rerun.";
         return {
           id: `SEM-APPLICABILITY-NA-${identity}`,
-          // No target file for this family: the layer is absent from the target, nothing was left out (GitLab #3037). Operator ruling
-          // 2026-12-19 (GitLab#3165): not-applicable, as the row's disposition and taxonomy already say.
+          // The family owns rules and no target file is in their languages: the layer is absent from the target (operator ruling
+          // 2026-12-19, GitLab#3165).
           coverageClass: "not-applicable",
           title: `Semgrep family ${family.id} had no applicable target files`,
           severity: "Info",
