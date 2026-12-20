@@ -459,8 +459,9 @@ const ended = (process: ReadinessProcessEvidenceV1): string => process.exit?.sig
  * from the stage's output (194-S1-1). "Stopped by" is said only where the evidence shows it: the command itself ended on SIGKILL, which
  * Harvey did not send (no termination attempt), and the daemon reported an out-of-memory kill in the container. A kill of another
  * process of the stage, or process creations the kernel refused at the limit, show the limit was reached, so the failure "may" come
- * from it. The daemon's flag is read first: an out-of-memory kill ends a process outright, where a refused creation is an error the
- * command may handle.
+ * from it. A package script runs under a shell, which reports its killed child as exit code 137 (MEASURED 2026-12-20 for `npm run`), a
+ * code the target could also choose, so such a stage reads "may" too. The daemon's flag is read first: an out-of-memory kill ends a
+ * process outright, where a refused creation is an error the command may handle.
  */
 function stageLimitStop(process: ReadinessProcessEvidenceV1, provenance: readonly string[]): ReadinessDiagnosticV1 | null {
   const limits = process.containment.kind === "docker-pid-namespace" ? process.containment.stageLimits : undefined;
@@ -477,7 +478,7 @@ function stageLimitStop(process: ReadinessProcessEvidenceV1, provenance: readonl
     };
     return {
       reasonCode: "process-failed-memory-limit",
-      reason: `The kernel killed a process of the stage's container for exceeding ${memory}, and the stage's command then ended ${ended(process)}. This failure may come from that limit rather than from the target's own code.`,
+      reason: `The kernel killed a process of the stage's container for exceeding ${memory}, and the stage's command then ended ${ended(process)}${process.exit?.code === 137 ? ", the code a shell reports for a command it ran that was killed by SIGKILL" : ""}. This failure may come from that limit rather than from the target's own code.`,
       provenance: [...provenance, evidence], falsifier,
     };
   }

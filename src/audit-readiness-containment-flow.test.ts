@@ -258,14 +258,19 @@ describe.skipIf(!config)("a stage stopped at Harvey's memory or process limit (G
     printed: "let w;try{require('node:fs').writeFileSync('/sys/fs/cgroup/pids.events','max 9');w='written';}catch(e){w=e.code;}console.error('Error: spawn EAGAIN');console.error('cgroup write: '+w);process.exit(6);",
   };
 
-  it("names the memory limit as the stop of a killed stage command, and the process limit as a possible cause, in one run", async () => {
+  // A package script runs under a shell, which reports its killed child as exit code 137, so the stage reads "may": the "stopped by" reading
+  // needs the stage's own command killed, shown at the runner in src/readiness-process-containment.test.ts and classified in
+  // src/audit-readiness-receipts.test.ts.
+  it("names the memory limit and the process limit as possible causes of two stages' failures in one run", async () => {
     const state = await fixture("none", { codegen: scripts.direct, lint: scripts.fork }, 60_000);
     const result = await state.run();
     expect(state.proxy.errors).toEqual([]);
     expect(row(result.execution, "install")).toMatchObject({ status: "passed", execution: { process: { containment: { stageLimits: { memoryBytes: 2 ** 31, pidsLimit: 512, oomKilled: false, pidsLimitHits: 0 } } } } });
     const codegen = row(result.execution, "codegen");
-    expect(codegen, JSON.stringify(codegen)).toMatchObject({ status: "failed", diagnostic: { reasonCode: "process-stopped-memory-limit" },
-      execution: { process: { exit: { code: null, signal: "SIGKILL" }, containment: { stageLimits: { oomKilled: true, pidsLimitHits: 0 }, cleanup: "removed" } } } });
+    expect(codegen, JSON.stringify(codegen)).toMatchObject({ status: "failed", diagnostic: { reasonCode: "process-failed-memory-limit" },
+      execution: { process: { exit: { code: 137, signal: null }, stderr: { head: "Killed\n" }, containment: { stageLimits: { oomKilled: true, pidsLimitHits: 0 }, cleanup: "removed" } } } });
+    if (codegen.status !== "failed") throw new Error("expected a failed codegen");
+    expect(codegen.diagnostic.reason).toContain("ended with exit code 137, the code a shell reports for a command it ran that was killed by SIGKILL. This failure may come from that limit");
     const lint = row(result.execution, "lint");
     expect(lint, JSON.stringify(lint)).toMatchObject({ status: "failed", diagnostic: { reasonCode: "process-failed-process-limit" },
       execution: { process: { exit: { code: 4, signal: null }, containment: { stageLimits: { oomKilled: false }, cleanup: "removed" } } } });

@@ -755,6 +755,7 @@ describe("a contained stage failure at Harvey's memory or process limit", () => 
 
   it.each([
     ["exit code 3, a child killed", { code: 3 }, "with exit code 3"],
+    ["exit code 137, as npm run reports a script's shell whose command the kernel killed", { code: 137 }, "with exit code 137, the code a shell reports for a command it ran that was killed by SIGKILL"],
     ["SIGTERM, from the target's own code", { code: null, signal: "SIGTERM" as const }, "on SIGTERM"],
   ])("says only that the failure may come from the memory limit when the daemon reported an out-of-memory kill and the command ended with %s", async (_label, end, ending) => {
     const diagnostic = diagnosticOf(await limited(recorded({ oomKilled: true }), end));
