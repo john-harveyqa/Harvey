@@ -139,7 +139,7 @@ describe("M4 in the free scorecard reads what the duplication engine compared (G
   // The same formats in two key orders: a verdict kept from the first format read would give different rows.
   const orders = (formats: Record<string, number>): Record<string, number>[] => [formats, Object.fromEntries(Object.entries(formats).reverse())];
 
-  it.each([["python", { python: 2 }], ["go", { go: 2 }], ["a language beside configuration", { json: 1, yaml: 2, python: 1 }], ["javascript", { javascript: 2 }]] as const)("grades M4 on %s files with no JS/TS product source", (_label, formats) => {
+  it.each([["python", { python: 2 }], ["go", { go: 2 }], ["a language beside configuration", { json: 1, yaml: 2, python: 1 }], ["javascript", { javascript: 2 }], ["SQL only (operator ruling: SQL counts as code)", { sql: 2 }], ["shell only (operator ruling: shell counts as code)", { bash: 2 }]] as const)("grades M4 on %s files with no JS/TS product source", (_label, formats) => {
     for (const comparedFormats of orders(formats)) {
       const m4 = m4Of({ sourcePopulationGap: NO_JS, duplicationComparedFormats: comparedFormats });
       expect(m4).toMatchObject({ status: "graded", grade: "D", score: 68, count: 24 });
@@ -155,7 +155,28 @@ describe("M4 in the free scorecard reads what the duplication engine compared (G
       expect(m4.reason).toContain("compared no code in a programming language");
       for (const format of Object.keys(formats)) expect(m4.reason).toContain(format);
       expect(m4.reason).toContain(NO_JS);
+      expect(m4.reason).toContain("manifest, lockfile, configuration, data, markup, template, style or prose formats");
+      expect(m4.reason).not.toMatch(/shell or SQL/);
     }
+  });
+
+  it("keeps the clones found in a no-code tree on the not-assessed row, with the reason saying they are not a code measure", () => {
+    const clone = (location: string): Finding => ({
+      id: `M4-${location}`, title: "Duplicate block", severity: "Low", confidence: "Confirmed", category: "Maintainability", taxonomy: "M4 — Duplication", location,
+      status: "Open", evidence: "e", impact: "i", fix: "f", value: 1, ease: 3, safety: 5, mechanical: true,
+    });
+    for (const comparedFormats of orders({ yaml: 2, json: 1 })) {
+      const m4 = m4Of({ sourcePopulationGap: NO_JS, duplicationComparedFormats: comparedFormats, duplicationFindings: [clone("a.yml:1"), clone("b.yml:1")] });
+      expect(m4.status).toBe("not-assessed");
+      expect(m4.evidence).toMatchObject({ totalFindings: 2 });
+      expect(m4.reason).toContain("The 2 duplicate blocks it found in those files are listed below; they are not a measure of the duplication of code.");
+      expect(m4.reason).toContain("manifest, lockfile, configuration, data, markup, template, style or prose formats");
+      expect(renderScorecard(buildHealthScorecard({
+        m1: { grade: "B", score: 80, gradedCount: 1, indicatorCount: 0 }, sources: [], kloc: 0, handrolledClasses: 0, handrolledTotal: 0,
+        duplication: { percentage: 12, duplicatedLines: 24, totalLines: 200 }, duplicationComparedFormats: comparedFormats, duplicationFindings: [clone("a.yml:1"), clone("b.yml:1")],
+      })).join("\n")).toContain("a.yml:1");
+    }
+    expect(m4Of({ sourcePopulationGap: NO_JS, duplicationComparedFormats: { yaml: 2 } }).evidence).toBeUndefined();
   });
 
   it("reads M4 not assessed when the engine compared no line, and says so", () => {

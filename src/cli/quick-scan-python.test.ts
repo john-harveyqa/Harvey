@@ -117,6 +117,8 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan M5 Python evidence (#2
 describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan scorecard: M4 by what jscpd compared, M1 by its own core rows (GitLab#3200, GitLab#3216)", () => {
   const block = (line: (i: number) => string): string => Array.from({ length: 16 }, (_, i) => line(i)).join("\n") + "\n";
   const PYTHON = block((i) => `    total_${i} = compute(items, ${i}) + offset_${i}`);
+  const SQL = block((i) => `insert into totals_${i} (id, amount) values (${i}, ${i} * 3);`);
+  const SHELL = block((i) => `export TOTAL_${i}="$(compute_total ${i} --offset ${i})"`);
   const TYPESCRIPT = block((i) => `  const total${i} = compute(items, ${i}) + offset${i};`);
   const scan = async (prefix: string, files: Record<string, string>, git = false): Promise<HealthScorecard> => {
     const target = mkdtempSync(join(tmpdir(), `harvey-${prefix}-`));
@@ -135,6 +137,8 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan scorecard: M4 by what 
 
   it.each<{ shape: string; files: Record<string, string> }>([
     { shape: "Python only", files: { "a.py": `def a(items, offset_0):\n${PYTHON}`, "b.py": `def b(items, offset_0):\n${PYTHON}` } },
+    { shape: "SQL only", files: { "a.sql": `-- a\n${SQL}`, "b.sql": `-- b\n${SQL}` } },
+    { shape: "shell only", files: { "a.sh": `#!/bin/sh\n${SHELL}`, "b.sh": `#!/bin/sh\n${SHELL}` } },
     { shape: "Go only", files: { "a.go": `package a\nfunc A(items []int) {\n${PYTHON.replaceAll("_", "")}}\n`, "b.go": `package b\nfunc B(items []int) {\n${PYTHON.replaceAll("_", "")}}\n` } },
   ])("grades M4 on a $shape tree with a copied block", async ({ files }) => {
     const m4 = dimension(await scan("m4-other-language", files), "M4");
@@ -150,6 +154,12 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan scorecard: M4 by what 
     expect(m4.status).toBe("not-assessed");
     expect(m4.grade).toBeUndefined();
     expect(m4.reason).toContain("compared no code in a programming language");
+    expect(m4.reason).not.toMatch(/shell or SQL/);
+    // GitLab#3200: the clones the engine found in those files still reach the output, as the row's examples (the same two
+    // files are copies of each other), and the reason says they are not a measure of code.
+    expect(m4.reason).toMatch(/The \d+ duplicate blocks? it found in those files (is|are) listed below; (it is|they are) not a measure of the duplication of code/);
+    expect(m4.evidence?.totalFindings).toBeGreaterThan(0);
+    expect(JSON.stringify(m4.evidence?.examples)).toMatch(/\.yml/);
   }, QUICK_SCAN_TEST_TIMEOUT_MS);
 
   it.each<{ shape: string; files: Record<string, string>; git: boolean; partial: boolean }>([

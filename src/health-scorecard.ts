@@ -597,11 +597,18 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
     && (input.duplication.totalLines === 0 || (input.duplicationComparedFormats !== undefined && !comparedProgrammingLanguage(input.duplicationComparedFormats)));
   if (input.duplication && comparedNoCode) {
     const listed = Object.entries(input.duplicationComparedFormats ?? {}).filter(([, count]) => count > 0).map(([format, count]) => `${format} (${count} file${count === 1 ? "" : "s"})`).join(", ");
-    dimensions.push(notAssessedRow(
+    // A clone the engine found in those files is still a finding of this module: it stays on the row as examples, so the
+    // not-assessed status never drops what the scan produced (GitLab#3200; the paid M4-99 row lists them the same way).
+    const clones = input.duplicationFindings ?? [];
+    const cloneSentence = clones.length > 0
+      ? `The ${clones.length} duplicate block${clones.length === 1 ? "" : "s"} it found in those files ${clones.length === 1 ? "is" : "are"} listed below; ${clones.length === 1 ? "it is" : "they are"} not a measure of the duplication of code.`
+      : "";
+    const row = notAssessedRow(
       spec("M4"),
-      `The duplication engine compared no code in a programming language: ${listed ? `it compared only ${listed}, formats that hold manifest, lockfile, configuration, data, markup, style, shell or SQL content, so no duplication of code was measured` : "it compared no file"}. ${input.sourcePopulationGap ?? ""}`.trim(),
+      `The duplication engine compared no code in a programming language: ${listed ? `it compared only ${listed}, which are manifest, lockfile, configuration, data, markup, template, style or prose formats, so no duplication of code was measured` : "it compared no file"}. ${cloneSentence} ${input.sourcePopulationGap ?? ""}`.replace(/\s+/g, " ").trim(),
       SOURCE_POPULATION_NEXT_STEP,
-    ));
+    );
+    dimensions.push(clones.length > 0 ? { ...row, evidence: rollupExamples(clones) } : row);
   } else if (input.duplication) {
     const score = duplicationScore(input.duplication.percentage);
     const settingsNote = jscpdSettingsNotAppliedSentence(input.duplicationSettingsNotApplied ?? []);
