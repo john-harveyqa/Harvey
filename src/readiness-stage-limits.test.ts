@@ -6,9 +6,13 @@
 // packages, is read from the same stand-in image record.
 // GitLab#3182: the stage has loopback names (no `NetworkDisabled`, which left /etc/hosts empty), the hostname `localhost` and only a
 // loopback nameserver, and inspection refuses any route or name beyond loopback. GitLab#3192: inspection requires back every value
-// the create request sets, the CPU limit and shared-memory mode among them.
+// the create request sets, the CPU limit and shared-memory mode among them. GitLab#3203: the stage has a private cgroup namespace, and
+// once its container ended the runner records the daemon's out-of-memory flag and the kernel's count of process creations the limit
+// refused; a stand-in that also runs a stage (attach, start, the ended container's inspection and the observer's record) shows it.
+import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
+import type { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -51,9 +55,26 @@ function mobyStores(config: Record<string, unknown>, host: Record<string, unknow
 }
 
 /** A daemon that creates nothing real: its inspection reports the create request as Docker stores it, changed by `alter`. */
-async function standInDaemon(root: string, options: { architecture?: string; alter?: (view: Inspection) => void; daemon?: DaemonSetup } = {}) {
+/**
+ * How a stand-in that runs a stage ends it: what the observer records (its exit, and `max` of pids.events, or no such key as an
+ * observer before GitLab#3203 wrote) and the daemon's out-of-memory flag for the ended container (absent: the key is not reported).
+ */
+interface StageEnd { exit: { code: number | null; signal: string | null }; pidsLimitHits?: number | null | "absent"; oomKilled?: boolean | "absent" }
+
+/** The single-file archive the daemon returns for the observer's record: a ustar header for a root-owned 0600 `result.json`, then its bytes. */
+function resultArchive(json: string): Buffer {
+  const body = Buffer.from(json);
+  const header = Buffer.alloc(512);
+  const put = (text: string, offset: number) => header.write(text, offset, "ascii");
+  put("result.json", 0); put("0000600\0", 100); put("0000000\0", 108); put("0000000\0", 116); put(`${body.length.toString(8).padStart(11, "0")}\0`, 124); put("0", 156);
+  return Buffer.concat([header, body, Buffer.alloc(512 - (body.length % 512))]);
+}
+
+async function standInDaemon(root: string, options: { architecture?: string; alter?: (view: Inspection) => void; daemon?: DaemonSetup; run?: () => StageEnd } = {}) {
   const socketPath = join(root, "d.sock");
   let created: Record<string, unknown> & { HostConfig: Record<string, unknown> & { Mounts: { Source: string; Target: string }[] } } | undefined;
+  // A stage the stand-in ran: the digest of the request the runner sent on stdin, and how it ended.
+  let ran: { digest: string; end: StageEnd } | undefined;
   const server = createServer((req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (chunk: Buffer) => chunks.push(chunk));
@@ -62,7 +83,18 @@ async function standInDaemon(root: string, options: { architecture?: string; alt
       const url = req.url ?? "";
       if (url === "/version") return reply(200, { Os: "linux", Version: "29.2.1", ApiVersion: "1.44" });
       if (url === `/v1.44/images/${IMAGE}/json`) return reply(200, { Id: IMAGE, Os: "linux", ...(options.architecture ? { Architecture: options.architecture } : {}), Config: options.daemon?.imageEnv ? { Env: options.daemon.imageEnv } : {} });
-      if (url.startsWith("/v1.44/containers/create")) { created = JSON.parse(Buffer.concat(chunks).toString("utf8")); return reply(201, { Id: CONTAINER }); }
+      if (url.startsWith("/v1.44/containers/create")) { created = JSON.parse(Buffer.concat(chunks).toString("utf8")); ran = undefined; return reply(201, { Id: CONTAINER }); }
+      if (options.run && req.method === "POST" && url.endsWith("/start")) return reply(204);
+      if (ran && req.method === "GET" && url.includes("/archive?path=")) {
+        const at = new Date().toISOString();
+        const { pidsLimitHits = 0, exit } = ran.end;
+        const ids = process as NodeJS.Process & { getuid: () => number; getgid: () => number };
+        const record = { version: 1, requestSha256: ran.digest, pid: 7, spawnedAt: at, exit: { at, ...exit }, close: { at, ...exit }, state: "exited", errors: [], reason: null, attempts: [],
+          stdoutEnded: true, stderrEnded: true, forced: false, identity: { uid: ids.getuid(), gid: ids.getgid(), capEff: "0000000000000000", noNewPrivileges: true }, nodeVersion: "v24.19.0",
+          ...(pidsLimitHits === "absent" ? {} : { pidsLimitHits }) };
+        res.writeHead(200, { "Content-Type": "application/x-tar" });
+        return res.end(resultArchive(JSON.stringify(record)));
+      }
       if (created && req.method === "GET" && url.endsWith("/json")) {
         const { HostConfig: host, ...config } = structuredClone(created);
         mobyStores(config, host, options.daemon ?? {});
@@ -74,12 +106,20 @@ async function standInDaemon(root: string, options: { architecture?: string; alt
           NetworkSettings: { Networks: { none: { NetworkID: "", EndpointID: "", Gateway: "", IPAddress: "", IPPrefixLen: 0, IPv6Gateway: "", GlobalIPv6Address: "", GlobalIPv6PrefixLen: 0, MacAddress: "" } } },
         };
         options.alter?.(view);
-        return reply(200, { Id: CONTAINER, Image: IMAGE, ...view, State: { Running: false, Pid: 0, Paused: false, Restarting: false, Status: "created" } });
+        const oomKilled = ran?.end.oomKilled ?? false;
+        return reply(200, { Id: CONTAINER, Image: IMAGE, ...view, State: { Running: false, Pid: 0, Paused: false, Restarting: false, Status: ran ? "exited" : "created", ...(oomKilled === "absent" ? {} : { OOMKilled: oomKilled }) } });
       }
       if (req.method === "DELETE") return reply(204);
       // Attach and everything else: the stand-in starts nothing, so the run stops before any target work.
       return reply(400, { message: "the stand-in daemon starts nothing" });
     });
+  });
+  // Attach: the runner sends the observer's request on stdin and half-closes; the stand-in records its digest and ends the stage.
+  if (options.run) server.on("upgrade", (_req, socket: Socket) => {
+    socket.write("HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n");
+    const stdin: Buffer[] = [];
+    socket.on("data", (chunk: Buffer) => stdin.push(chunk));
+    socket.once("end", () => { ran = { digest: createHash("sha256").update(Buffer.concat(stdin)).digest("hex"), end: options.run!() }; socket.end(); });
   });
   await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(socketPath, resolve); });
   servers.push(server);
@@ -112,7 +152,7 @@ describe("readiness stage container limits (GitLab#3155)", () => {
   it("creates each stage container with 2 GiB of memory, no swap, 512 processes and two CPUs, and verifies them before going on", async () => {
     const { runner, request, daemon } = await standIn();
     const result = await runner.run(request, bounds);
-    expect(daemon.request()?.HostConfig).toMatchObject({ Memory: 2 * GIB, MemorySwap: 2 * GIB, PidsLimit: 512, NanoCpus: 2_000_000_000, NetworkMode: "none" });
+    expect(daemon.request()?.HostConfig).toMatchObject({ Memory: 2 * GIB, MemorySwap: 2 * GIB, PidsLimit: 512, NanoCpus: 2_000_000_000, NetworkMode: "none", CgroupnsMode: "private" });
     // The inspection matched, so the runner went on to attach, where the stand-in stops it; no target work began.
     expect(result.containment).toMatchObject({ kind: "docker-pid-namespace", isolationVerified: true, targetWork: "not-started", namespace: "not-started", cleanup: "removed" });
     expect(result.errors).toContainEqual({ phase: "spawn", code: "RUNTIME_ATTACH_FAILED" });
@@ -127,6 +167,9 @@ describe("readiness stage container limits (GitLab#3155)", () => {
     ["unlimited swap", "HostConfig.MemorySwap", (view: Inspection) => { view.HostConfig.MemorySwap = -1; }],
     ["no swap setting", "HostConfig.MemorySwap", (view: Inspection) => { delete view.HostConfig.MemorySwap; }],
     ["no process limit", "HostConfig.PidsLimit", (view: Inspection) => { view.HostConfig.PidsLimit = -1; }],
+    // GitLab#3203: in the daemon host's cgroup namespace /sys/fs/cgroup is not the container's own, so its process count would not be the stage's.
+    ["the daemon host's cgroup namespace", "HostConfig.CgroupnsMode", (view: Inspection) => { view.HostConfig.CgroupnsMode = "host"; }],
+    ["no cgroup namespace setting", "HostConfig.CgroupnsMode", (view: Inspection) => { delete view.HostConfig.CgroupnsMode; }],
   ])("refuses a created container that reports %s at %s, before any target work", async (_label, path, alter) => {
     const { runner, request } = await standIn({ alter });
     const result = await runner.run(request, bounds);
@@ -280,5 +323,54 @@ describe("stage container inspection on daemons that merge values at create", ()
     expect(result.containment).toMatchObject({ isolationVerified: false, targetWork: "not-started", cleanup: "removed" });
     // The path is Harvey's own key, never a value the daemon reported.
     expect(JSON.stringify(result.errors)).not.toMatch(/10m|non-blocking|192\.0\.2\.1|NODE_VERSION/);
+  });
+});
+
+// GitLab#3203: the runner records, for a stage it started, the limits the container was created and inspected with, the daemon's
+// out-of-memory flag for the ended container and the observer's count of process creations the kernel refused at the limit.
+describe("what a started stage's container recorded against its memory and process limits", () => {
+  const SIGKILLED = { code: null, signal: "SIGKILL" };
+  it.each([
+    ["the daemon's out-of-memory flag, the stage's command killed", { exit: SIGKILLED, oomKilled: true }, { oomKilled: true, pidsLimitHits: 0 }, { code: null, signal: "SIGKILL" }],
+    ["the kernel's count of refused process creations", { exit: { code: 4, signal: null }, pidsLimitHits: 3 }, { oomKilled: false, pidsLimitHits: 3 }, { code: 4, signal: null }],
+    ["neither limit reached", { exit: { code: 0, signal: null } }, { oomKilled: false, pidsLimitHits: 0 }, { code: 0, signal: null }],
+    ["a daemon that reports no out-of-memory flag, as unobserved", { exit: { code: 1, signal: null }, oomKilled: "absent" as const }, { oomKilled: null, pidsLimitHits: 0 }, { code: 1, signal: null }],
+    ["an observer that could not read the count, as unobserved", { exit: { code: 1, signal: null }, pidsLimitHits: null }, { oomKilled: false, pidsLimitHits: null }, { code: 1, signal: null }],
+  ])("records %s", async (_label, end, stageLimits, exit) => {
+    const { runner, request } = await standIn({ run: () => end });
+    const result = await runner.run(request, bounds);
+    expect(result.errors).toEqual([]);
+    expect(result).toMatchObject({ state: "exited", exit, containment: { kind: "docker-pid-namespace", namespace: "terminated", targetWork: "begun", metadata: "verified", cleanup: "removed" } });
+    expect(result.containment).toMatchObject({ stageLimits: { memoryBytes: 2 * GIB, pidsLimit: 512, ...stageLimits } });
+  });
+
+  it("refuses an observer's record with no process count, as an observer before the count wrote, keeping the daemon's flag", async () => {
+    const { runner, request } = await standIn({ run: () => ({ exit: SIGKILLED, oomKilled: true, pidsLimitHits: "absent" }) });
+    const result = await runner.run(request, bounds);
+    expect(result.errors).toEqual([{ phase: "observer", code: "OBSERVER_METADATA_UNVERIFIED" }]);
+    expect(result).toMatchObject({ state: "observer-error", containment: { metadata: "unavailable", stageLimits: { oomKilled: true, pidsLimitHits: null } } });
+  });
+
+  it("records nothing against the limits for a stage that never started", async () => {
+    const { runner, request } = await standIn();
+    const result = await runner.run(request, bounds);
+    expect(result.containment).toMatchObject({ namespace: "not-started" });
+    expect(result.containment).not.toHaveProperty("stageLimits");
+  });
+
+  // One runner, several stages in turn and in two orders: each records its own container's values, never an earlier stage's.
+  it.each([
+    [["oom", "pids", "clean"]],
+    [["clean", "pids", "oom", "clean"]],
+  ] as const)("records each stage's own values through one runner, in the order %j", async (order) => {
+    const ends = { oom: { exit: SIGKILLED, oomKilled: true }, pids: { exit: { code: 4, signal: null }, pidsLimitHits: 2 }, clean: { exit: { code: 0, signal: null } } };
+    const expected = { oom: { oomKilled: true, pidsLimitHits: 0 }, pids: { oomKilled: false, pidsLimitHits: 2 }, clean: { oomKilled: false, pidsLimitHits: 0 } };
+    let next: StageEnd = ends.clean;
+    const { runner, request } = await standIn({ run: () => next });
+    for (const name of order) {
+      next = ends[name];
+      const result = await runner.run(request, bounds);
+      expect(result.containment, name).toMatchObject({ metadata: "verified", stageLimits: expected[name] });
+    }
   });
 });

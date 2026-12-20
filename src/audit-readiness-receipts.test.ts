@@ -716,3 +716,158 @@ describe("a contained stage failure on a withheld network", () => {
     expect(JSON.stringify(toSarif([], { coverage: [] }, { readiness: delivery }))).toContain("Readiness stages run with no network by design");
   });
 });
+
+// GitLab#3203: a contained stage that failed at Harvey's own memory or process limit says so in its diagnostic, from what the containment
+// recorded (the daemon's out-of-memory flag, the kernel's count of refused process creations), never from the stage's output (194-S1-1).
+// SCHEMA ONLY: no container runs; src/readiness-stage-limits.test.ts and the physical rows of src/readiness-process-containment.test.ts
+// show the runner recording these values.
+describe("a contained stage failure at Harvey's memory or process limit", () => {
+  type StageLimits = NonNullable<Extract<ReadinessProcessEvidenceV1["containment"], { kind: "docker-pid-namespace" }>["stageLimits"]>;
+  const GIB = 2 ** 30;
+  const recorded = (change: Partial<StageLimits> = {}): StageLimits => ({ memoryBytes: 2 * GIB, pidsLimit: 512, oomKilled: false, pidsLimitHits: 0, ...change });
+
+  /** The receipt of one stage of `f` for a contained run that ended with `end`, printed `text` on stderr and recorded `stageLimits`. */
+  async function receiptFor(f: Awaited<ReturnType<typeof fixture>>, kind: ReadinessStageV1["kind"], stageLimits: StageLimits | undefined, end: { code: number | null; signal?: NodeJS.Signals | null }, text = "", edit?: (process: ReadinessProcessEvidenceV1) => void) {
+    const stage = f.plan.stages.find((row) => row.kind === kind)!;
+    const admission = await admitReadinessStage(f.admission, stage.id, f.target) as Admitted;
+    prepareReadinessSpawn(f.context, admission);
+    const process = schemaOnlyContainedProcess();
+    Object.assign(process.stderr, { head: text, bytes: Buffer.byteLength(text), headBytes: Buffer.byteLength(text), sha256: createHash("sha256").update(text).digest("hex") });
+    const signal = end.signal ?? null;
+    Object.assign(process, { succeeded: end.code === 0 && signal === null, exit: { ...process.exit!, code: end.code, signal }, close: { ...process.close!, code: end.code, signal } });
+    if (stageLimits) docker(process).stageLimits = stageLimits;
+    edit?.(process);
+    return createReadinessProcessReceipt(f.context, admission, process, limits);
+  }
+  async function limited(stageLimits: StageLimits | undefined, end: { code: number | null; signal?: NodeJS.Signals | null }, text = "", edit?: (process: ReadinessProcessEvidenceV1) => void) {
+    const f = await fixture();
+    try { return await receiptFor(f, "test", stageLimits, end, text, edit); } finally { await cleanupDisposableTarget(f.target); }
+  }
+  const diagnosticOf = (receipt: StageReceiptV1) => { if (receipt.status !== "failed") throw new Error(`expected a failed receipt, got ${receipt.status}`); return receipt.diagnostic; };
+
+  it("says the memory limit most likely stopped the stage when its command ended on a SIGKILL Harvey did not send and the daemon reported an out-of-memory kill", async () => {
+    const diagnostic = diagnosticOf(await limited(recorded({ oomKilled: true }), { code: null, signal: "SIGKILL" }));
+    expect(diagnostic.reasonCode).toBe("process-failed-memory-limit-likely");
+    expect(diagnostic.reason).toContain("while the kernel killed a process of the stage's container for exceeding Harvey's stage memory limit (2 GiB, no swap), so that limit most likely stopped the stage");
+    expect(diagnostic.provenance).toContain("the daemon's inspection of the ended stage container: State.OOMKilled true at a 2147483648-byte memory limit");
+  });
+
+  // 199-S1-1: the daemon's flag is per container and the SIGKILL may be the target's own, so no memory-limit reading may state as fact
+  // that Harvey's limit stopped the stage, nor clear the target's code of the failure.
+  it.each([
+    ["its command killed by a SIGKILL Harvey did not send", { code: null, signal: "SIGKILL" as const }],
+    ["exit code 137", { code: 137 }],
+    ["exit code 3", { code: 3 }],
+  ])("attributes the failure to the memory limit only as likely or possible, never as fact, for %s", async (_label, end) => {
+    const { reason } = diagnosticOf(await limited(recorded({ oomKilled: true }), end));
+    expect(reason).toMatch(/most likely stopped the stage|may come from that limit/);
+    expect(reason).not.toMatch(/\bwas stopped by\b|\bstopped by Harvey|not a failure the target|This is Harvey's containment limit/i);
+  });
+
+  it.each([
+    ["exit code 3, a child killed", { code: 3 }, "with exit code 3"],
+    ["exit code 137, as npm run reports a script's shell whose command the kernel killed", { code: 137 }, "with exit code 137, the code a shell reports for a command it ran that was killed by SIGKILL"],
+    ["SIGTERM, from the target's own code", { code: null, signal: "SIGTERM" as const }, "on SIGTERM"],
+  ])("says only that the failure may come from the memory limit when the daemon reported an out-of-memory kill and the command ended with %s", async (_label, end, ending) => {
+    const diagnostic = diagnosticOf(await limited(recorded({ oomKilled: true }), end));
+    expect(diagnostic.reasonCode).toBe("process-failed-memory-limit");
+    expect(diagnostic.reason).toContain(`exceeding Harvey's stage memory limit (2 GiB, no swap), and the stage's command then ended ${ending}. This failure may come from that limit`);
+  });
+
+  it.each([
+    [1, "refused a new process or thread in the stage's container at Harvey's stage process limit (512 processes)"],
+    [7, "refused new processes or threads 7 times in the stage's container at Harvey's stage process limit (512 processes)"],
+  ])("says the failure may come from the process limit when the kernel refused %i process creation(s) at it", async (hits, text) => {
+    const diagnostic = diagnosticOf(await limited(recorded({ pidsLimitHits: hits }), { code: 4 }, "Error: spawn sleep EAGAIN"));
+    expect(diagnostic.reasonCode).toBe("process-failed-process-limit");
+    expect(diagnostic.reason).toContain(text);
+    expect(diagnostic.reason).toContain("may come from that limit");
+    expect(diagnostic.provenance).toContain(`the kernel's count of refused process creations in the stage container's own cgroup (pids.events max): ${hits}`);
+  });
+
+  // 194-S1-1: what the target prints selects nothing; only the containment's own record does.
+  it.each([
+    ["a printed process-creation failure", "Error: spawn EAGAIN\npthread_create: Resource temporarily unavailable"],
+    ["a printed out-of-memory kill", "Killed\nFATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory"],
+  ])("keeps %s the target's own process-failed when the containment recorded no limit reached", async (_label, text) => {
+    for (const end of [{ code: 1 }, { code: null, signal: "SIGKILL" as const }]) {
+      expect(diagnosticOf(await limited(recorded(), end, text)).reasonCode).toBe("process-failed");
+    }
+  });
+
+  it("keeps a delivery made before the record existed, with no stage limits on its evidence, the target's own process-failed", async () => {
+    expect(diagnosticOf(await limited(undefined, { code: null, signal: "SIGKILL" }, "Killed")).reasonCode).toBe("process-failed");
+  });
+
+  it("keeps an unobserved memory flag and an unread process count from naming a limit", async () => {
+    expect(diagnosticOf(await limited(recorded({ oomKilled: null, pidsLimitHits: null }), { code: null, signal: "SIGKILL" })).reasonCode).toBe("process-failed");
+  });
+
+  it("names the memory limit before the process limit and before a withheld network when the record shows both limits reached", async () => {
+    const diagnostic = diagnosticOf(await limited(recorded({ oomKilled: true, pidsLimitHits: 2 }), { code: 1 }, "getaddrinfo EAI_AGAIN registry.npmjs.org"));
+    expect(diagnostic.reasonCode).toBe("process-failed-memory-limit");
+    expect(diagnosticOf(await limited(recorded({ pidsLimitHits: 2 }), { code: 1 }, "getaddrinfo EAI_AGAIN registry.npmjs.org")).reasonCode).toBe("process-failed-process-limit");
+  });
+
+  it.each([
+    ["an out-of-memory kill", recorded({ oomKilled: true })],
+    ["refused process creations", recorded({ pidsLimitHits: 5 })],
+  ])("passes a stage that exited 0 after %s", async (_label, stageLimits) => {
+    expect((await limited(stageLimits, { code: 0 })).status).toBe("passed");
+  });
+
+  // Harvey's own failed check or stop leads, as for the withheld network (194-S1-1).
+  it.each([
+    ["Harvey's timeout stopped it", (p: ReadinessProcessEvidenceV1) => { p.state = "timed-out"; p.termination.reason = "timeout"; p.termination.attempts.push({ at: p.exit!.at, signal: "SIGKILL", status: "sent", code: null }); }, "timed-out"],
+    ["the container was kept after the run", (p: ReadinessProcessEvidenceV1) => { docker(p).cleanup = "retained"; p.errors.push({ phase: "termination", code: "CONTAINER_REMOVAL_UNCONFIRMED" }); }, "process-failed"],
+    ["Harvey sent the SIGKILL, with no deadline recorded", (p: ReadinessProcessEvidenceV1) => { p.termination.attempts.push({ at: p.exit!.at, signal: "SIGKILL", status: "sent", code: null }); }, "process-failed"],
+  ] as const)("keeps the generic reason for a run in which %s, whatever the memory flag", async (_label, edit, reasonCode) => {
+    expect(diagnosticOf(await limited(recorded({ oomKilled: true, pidsLimitHits: 3 }), { code: null, signal: "SIGKILL" }, "", edit)).reasonCode).toBe(reasonCode);
+  });
+
+  it.each([
+    ["a record of a container whose target was never started", (p: ReadinessProcessEvidenceV1) => { noTargetFacts(p); p.state = "spawn-error"; p.errors.push({ phase: "spawn", code: "ENOENT" }); const c = docker(p); c.namespace = "not-started"; c.targetWork = "not-started"; c.metadata = "unavailable"; c.targetIdentity = null; c.observerNodeVersion = null; p.termination.tree = "not-started"; }],
+    ["a kernel count without the observer's verified record", (p: ReadinessProcessEvidenceV1) => { noTargetFacts(p); p.state = "observer-error"; p.errors.push({ phase: "observer", code: "OBSERVER_METADATA_UNVERIFIED" }); const c = docker(p); c.metadata = "unavailable"; c.targetWork = "unknown"; c.targetIdentity = null; c.observerNodeVersion = null; }],
+    ["a negative count", (p: ReadinessProcessEvidenceV1) => { docker(p).stageLimits!.pidsLimitHits = -1; }],
+    ["a memory flag that is not a flag", (p: ReadinessProcessEvidenceV1) => { (docker(p).stageLimits as { oomKilled: unknown }).oomKilled = "true"; }],
+    ["no memory limit", (p: ReadinessProcessEvidenceV1) => { docker(p).stageLimits!.memoryBytes = 0; }],
+    ["an unknown field", (p: ReadinessProcessEvidenceV1) => { (docker(p).stageLimits as Record<string, unknown>).diskBytes = 10; }],
+  ])("refuses %s", async (_label, edit) => {
+    await expect(limited(recorded({ oomKilled: true, pidsLimitHits: 1 }), { code: 1 }, "", edit)).rejects.toThrow(/stage limit|integer|object fields/);
+  });
+
+  /** One closure of `f` with these receipts in place of withheld ones, and the report section and SARIF of its delivery. */
+  async function delivered(f: Awaited<ReturnType<typeof fixture>>, own: StageReceiptV1[]) {
+    const byStage = new Map(own.map((row) => [row.stageId, row]));
+    const execution = closeReadinessExecutionV1(f.context, { binding: f.binding, receipts: withheld(f).map((row) => byStage.get(row.stageId) ?? row), cleanup: await cleanupDisposableTarget(f.target) });
+    expect(importChanged(f, execution).execution).toEqual(execution);
+    const delivery = deliver(f, execution);
+    const html = readinessSection(delivery);
+    expect(reconcileReadinessHtml(delivery, html)).toMatchObject({ ok: true, errors: [] });
+    return { html, sarif: JSON.stringify(toSarif([], { coverage: [] }, { readiness: delivery })) };
+  }
+
+  it("carries each stage's own limit diagnostic through one closure into the report's stage edges and SARIF", async () => {
+    // The install passed though a process of it was killed at the memory limit; of the stages after it, one failed after refused process
+    // creations and one printed a process-creation failure the kernel never counted.
+    const f = await fixture();
+    const install = await receiptFor(f, "install", recorded({ oomKilled: true }), { code: 0 });
+    const codegen = await receiptFor(f, "codegen", recorded(), { code: 0 });
+    const test = await receiptFor(f, "test", recorded({ pidsLimitHits: 3 }), { code: 1 });
+    const typecheck = await receiptFor(f, "typecheck", recorded(), { code: 2 }, "Error: spawn EAGAIN");
+    expect([install.status, codegen.status, test.status, typecheck.status]).toEqual(["passed", "passed", "failed", "failed"]);
+    const { html, sarif } = await delivered(f, [install, codegen, test, typecheck]);
+    for (const text of ["process-failed-process-limit", "at Harvey's stage process limit (512 processes)", "(process-failed)"]) expect(html).toContain(text);
+    expect(html).not.toMatch(/memory-limit/);
+    for (const text of ["at Harvey's stage process limit (512 processes)", "The stage did not produce complete successful process evidence (process-failed)"]) expect(sarif).toContain(text);
+
+    const stopped = await fixture();
+    const { html: stoppedHtml, sarif: stoppedSarif } = await delivered(stopped, [await receiptFor(stopped, "install", recorded({ oomKilled: true }), { code: null, signal: "SIGKILL" })]);
+    for (const text of ["process-failed-memory-limit-likely", "so that limit most likely stopped the stage"]) expect(stoppedHtml).toContain(text);
+    expect(stoppedSarif).toContain("so that limit most likely stopped the stage");
+
+    const possible = await fixture();
+    const { html: possibleHtml } = await delivered(possible, [await receiptFor(possible, "install", recorded({ oomKilled: true }), { code: 3 })]);
+    expect(possibleHtml).toContain("process-failed-memory-limit");
+  });
+});

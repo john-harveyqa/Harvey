@@ -38,7 +38,7 @@ function runtime(method: string, path: string): Promise<{ status: number; body: 
   });
 }
 
-type Fault = "inspect-after-start" | "remove" | "metadata" | "heartbeat";
+type Fault = "inspect-after-start" | "remove" | "metadata" | "heartbeat" | "none";
 interface OwnedContainer { id: string; root: string; labels: Record<string, string>; started: boolean }
 
 async function runtimeProxy(fault: Fault) {
@@ -127,7 +127,7 @@ async function runtimeProxy(fault: Fault) {
   return { socketPath, owned, faults, errors, heartbeats };
 }
 
-async function fixture(fault: Fault) {
+async function fixture(fault: Fault, scripts: Partial<Record<"codegen" | "build" | "lint", string>> = {}, timeoutMs = 5_000) {
   const parent = await realpath(process.env.HARVEY_READINESS_SHARED_PARENT ?? tmpdir());
   const root = await mkdtemp(join(parent, "harvey-readiness-flow-")); roots.push(root);
   const source = join(root, "source"); await mkdir(source);
@@ -139,7 +139,7 @@ async function fixture(fault: Fault) {
   const heartbeatChild = "setInterval(()=>require('node:fs').appendFileSync('heartbeat','tick\\n'),20)";
   const detached = `const fs=require('node:fs');const child=require('node:child_process').spawn(process.execPath,['-e',${JSON.stringify(heartbeatChild)}],{detached:true,stdio:'ignore'});child.unref();setInterval(()=>{if(fs.existsSync('heartbeat')&&fs.readFileSync('heartbeat','utf8').length>=10)process.exit(0);},10);setTimeout(()=>process.exit(2),2000).unref();`;
   for (const [kind, file] of Object.entries({ codegen: "generator.cjs", build: "builder.cjs", lint: "linter.cjs" })) {
-    await writeFile(join(source, file), `require('node:fs').writeFileSync('${kind}.marker','executed'); process.stdout.write('${kind} ran'); ${kind === "codegen" && fault === "heartbeat" ? detached : ""}`);
+    await writeFile(join(source, file), `require('node:fs').writeFileSync('${kind}.marker','executed'); process.stdout.write('${kind} ran'); ${kind === "codegen" && fault === "heartbeat" ? detached : ""}${scripts[kind as keyof typeof scripts] ?? ""}`);
   }
   const sentinel = await captureSourceSentinel(source);
   const plan = discoverReadinessPlan(source);
@@ -153,7 +153,7 @@ async function fixture(fault: Fault) {
       falsifier: "Original source changes or a stage reaches an external service.",
     })),
     approvedEnvNames: [], environment: {}, containment: { ...config!, socketPath: proxy.socketPath }, disposableTempParent: root,
-    limits: { timeoutMs: 5_000, killGraceMs: 150, closeGraceMs: 400, headBytes: 2_048, tailBytes: 512 },
+    limits: { timeoutMs, killGraceMs: 150, closeGraceMs: 400, headBytes: 2_048, tailBytes: 512 },
   });
   return { source, sentinel, plan, proxy, run };
 }
@@ -238,6 +238,62 @@ describe.skipIf(!config)("complete readiness containment ownership flow (#1897)"
     for (const owned of state.proxy.owned) expect((await runtime("GET", `/containers/${owned.id}/json`)).status).toBe(404);
     await expect(lstat(state.proxy.owned[0]!.root)).rejects.toMatchObject({ code: "ENOENT" });
     expect(parseReadinessArtifactsV1({ descriptorJson: result.descriptorJson, executionJson: result.json }).execution).toEqual(result.execution);
+    await assertSourceUnchanged(state);
+  });
+});
+
+// GitLab#3203: a stage stopped at Harvey's 2 GiB memory limit or its 512-process limit reads a reason naming that limit, from the daemon's
+// out-of-memory flag and the kernel's count the observer read, in the same run as stages that passed or failed on their own; a stage that
+// only prints a process-creation failure stays the target's own process-failed. MEASURED by hand against a colima daemon (GitLab#1591).
+describe.skipIf(!config)("a stage stopped at Harvey's memory or process limit (GitLab#3203)", () => {
+  const allocate = "const a=[];for(;;)a.push(Buffer.alloc(64*1024*1024,1));";
+  const scripts = {
+    // in the stage's own command, which the kernel kills
+    direct: allocate,
+    // in a child of the stage's command, which exits 3 when the child is killed
+    child: `require('node:child_process').spawnSync(process.execPath,['-e',${JSON.stringify(allocate)}],{stdio:'inherit'});process.exit(3);`,
+    // new processes until the kernel refuses one at the limit
+    fork: "const cp=require('node:child_process');let n=0;const next=()=>{const c=cp.spawn('sleep',['30'],{stdio:'ignore'});c.once('error',e=>{console.error('spawn failed after',n,e.code);process.exit(4);});c.once('spawn',()=>{n++;setImmediate(next);});};next();",
+    // the text of a refused process creation, with none refused; the cgroup's count is the kernel's, and the target's write to it is refused
+    printed: "let w;try{require('node:fs').writeFileSync('/sys/fs/cgroup/pids.events','max 9');w='written';}catch(e){w=e.code;}console.error('Error: spawn EAGAIN');console.error('cgroup write: '+w);process.exit(6);",
+  };
+
+  // A package script runs under a shell, which reports its killed child as exit code 137, so the stage reads "may": the "most likely" reading
+  // needs the stage's own command killed, shown at the runner in src/readiness-process-containment.test.ts and classified in
+  // src/audit-readiness-receipts.test.ts.
+  it("names the memory limit and the process limit as possible causes of two stages' failures in one run", async () => {
+    const state = await fixture("none", { codegen: scripts.direct, lint: scripts.fork }, 20_000);
+    const result = await state.run();
+    expect(state.proxy.errors).toEqual([]);
+    expect(row(result.execution, "install")).toMatchObject({ status: "passed", execution: { process: { containment: { stageLimits: { memoryBytes: 2 ** 31, pidsLimit: 512, oomKilled: false, pidsLimitHits: 0 } } } } });
+    const codegen = row(result.execution, "codegen");
+    expect(codegen, JSON.stringify(codegen)).toMatchObject({ status: "failed", diagnostic: { reasonCode: "process-failed-memory-limit" },
+      execution: { process: { exit: { code: 137, signal: null }, stderr: { head: "Killed\n" }, containment: { stageLimits: { oomKilled: true, pidsLimitHits: 0 }, cleanup: "removed" } } } });
+    if (codegen.status !== "failed") throw new Error("expected a failed codegen");
+    expect(codegen.diagnostic.reason).toContain("ended with exit code 137, the code a shell reports for a command it ran that was killed by SIGKILL. This failure may come from that limit");
+    const lint = row(result.execution, "lint");
+    expect(lint, JSON.stringify(lint)).toMatchObject({ status: "failed", diagnostic: { reasonCode: "process-failed-process-limit" },
+      execution: { process: { exit: { code: 4, signal: null }, containment: { stageLimits: { oomKilled: false }, cleanup: "removed" } } } });
+    if (lint.execution.kind !== "process" || lint.execution.process.containment.kind !== "docker-pid-namespace") throw new Error("expected a contained lint process");
+    expect(lint.execution.process.containment.stageLimits?.pidsLimitHits).toBeGreaterThan(0);
+    expect(lint.execution.process.stderr.head).toContain("EAGAIN");
+    expect(row(result.execution, "build")).toMatchObject({ status: "not-assessed", diagnostic: { reasonCode: "prerequisite-not-passed" } });
+    expect(result.execution.cleanup).toMatchObject({ status: "passed", removal: { status: "removed" } });
+    await assertSourceUnchanged(state);
+  });
+
+  it("says a child's out-of-memory kill may have failed the stage, and keeps a printed process-creation failure the target's own", async () => {
+    const state = await fixture("none", { codegen: scripts.child, lint: scripts.printed }, 20_000);
+    const result = await state.run();
+    expect(state.proxy.errors).toEqual([]);
+    const codegen = row(result.execution, "codegen");
+    expect(codegen, JSON.stringify(codegen)).toMatchObject({ status: "failed", diagnostic: { reasonCode: "process-failed-memory-limit" },
+      execution: { process: { exit: { code: 3, signal: null }, containment: { stageLimits: { oomKilled: true } } } } });
+    const lint = row(result.execution, "lint");
+    expect(lint, JSON.stringify(lint)).toMatchObject({ status: "failed", diagnostic: { reasonCode: "process-failed" },
+      execution: { process: { exit: { code: 6, signal: null }, containment: { stageLimits: { oomKilled: false, pidsLimitHits: 0 } } } } });
+    if (lint.execution.kind !== "process") throw new Error("expected a lint process");
+    expect(lint.execution.process.stderr.head).toMatch(/cgroup write: (EROFS|EACCES|EPERM)/);
     await assertSourceUnchanged(state);
   });
 });

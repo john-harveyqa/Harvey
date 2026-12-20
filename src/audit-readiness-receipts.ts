@@ -440,20 +440,66 @@ export function createReadinessProcessReceipt(context: ReadinessReceiptContext, 
   const reasonCode = processEvidence.stdout.truncated || processEvidence.stderr.truncated || processEvidence.stdout.redactionTruncated || processEvidence.stderr.redactionTruncated
     ? "output-truncated" : successfulLifecycle(processEvidence) && !containedWork(processEvidence.containment)
       ? "containment-unproven" : result.state === "exited" ? "process-failed" : result.state;
-  const network = reasonCode === "process-failed" && failedOnItsOwn(processEvidence) ? withheldNetworkSign(processEvidence) : null;
   const provenance = [`bounded process observation for ${stage.id}`, ...result.errors.map((error) => `${error.phase}: ${error.code}`)];
+  const own = reasonCode === "process-failed" && failedOnItsOwn(processEvidence);
   return immutable({
     ...common, status: "failed", execution,
-    diagnostic: diagnostic(state, network === null ? {
+    diagnostic: diagnostic(state, (own ? stageLimitStop(processEvidence, provenance) ?? withheldNetwork(processEvidence, provenance) : null) ?? {
       reasonCode, reason: `The stage did not produce complete successful process evidence (${reasonCode}).`, provenance,
       falsifier: "Rerun the authorized stage with verified private-namespace containment; retain actual target spawn, exit 0, close 0, complete bounded streams, matching unprivileged target identity, terminal namespace evidence, and confirmed owned-container removal.",
-    } : {
-      reasonCode: "process-failed-network-withheld",
-      reason: `The stage's command exited without success after a network lookup or connection failed (its output reads "${network}"). Readiness stages run with no network by design, so this failure may come from that containment rather than from the target's own code.`,
-      provenance: [...provenance, `network failure sign in the stage's captured output: ${network}`],
-      falsifier: "Rerun the stage with the network service it reached for provided inside the stage, or with that access removed from the command; a pass shows the containment caused the failure, and the same failure shows it did not.",
     }),
   });
+}
+
+const amount = (bytes: number): string => bytes % 2 ** 30 === 0 ? `${bytes / 2 ** 30} GiB` : bytes % 2 ** 20 === 0 ? `${bytes / 2 ** 20} MiB` : `${bytes} bytes`;
+const ended = (process: ReadinessProcessEvidenceV1): string => process.exit?.signal ? `on ${process.exit.signal}` : `with exit code ${process.exit?.code}`;
+
+/**
+ * GitLab#3203: a failure Harvey's own memory or process limit caused or may have caused, from what the containment recorded and never
+ * from the stage's output (194-S1-1). No reading says the limit stopped the stage as fact: the daemon's flag is per container and
+ * the kernel's oom_kill count per cgroup, so neither names the process killed, and a SIGKILL Harvey did not send may be one the target
+ * sent itself after a child of it was killed (199-S1-1). Where the command itself ended on such a SIGKILL while the daemon reported an
+ * out-of-memory kill, the limit "most likely" stopped it; a failure of any other shape after such a kill, or after process creations
+ * the kernel refused at the limit, "may" come from it. A package script runs under a shell, which reports its killed child as exit code 137 (MEASURED 2026-12-20 for `npm run`), a
+ * code the target could also choose, so such a stage reads "may" too. The daemon's flag is read first: an out-of-memory kill ends a
+ * process outright, where a refused creation is an error the command may handle.
+ */
+function stageLimitStop(process: ReadinessProcessEvidenceV1, provenance: readonly string[]): ReadinessDiagnosticV1 | null {
+  const limits = process.containment.kind === "docker-pid-namespace" ? process.containment.stageLimits : undefined;
+  if (!limits) return null;
+  const memory = `Harvey's stage memory limit (${amount(limits.memoryBytes)}, no swap)`;
+  const processes = `Harvey's stage process limit (${limits.pidsLimit} processes)`;
+  if (limits.oomKilled === true) {
+    const evidence = `the daemon's inspection of the ended stage container: State.OOMKilled true at a ${limits.memoryBytes}-byte memory limit`;
+    const falsifier = "Rerun the stage's command with more memory than the stage limit, outside Harvey's containment or in a container of its own; a pass shows the limit stopped it, and the same failure shows it did not.";
+    if (process.exit?.signal === "SIGKILL" && process.termination.attempts.length === 0) return {
+      reasonCode: "process-failed-memory-limit-likely",
+      reason: `The stage's command ended on SIGKILL, which Harvey did not send, while the kernel killed a process of the stage's container for exceeding ${memory}, so that limit most likely stopped the stage. Neither the daemon nor the kernel names the process it killed, so this does not show that the killed process was the command.`,
+      provenance: [...provenance, evidence, "the stage's command ended on SIGKILL with no termination attempt by Harvey"], falsifier,
+    };
+    return {
+      reasonCode: "process-failed-memory-limit",
+      reason: `The kernel killed a process of the stage's container for exceeding ${memory}, and the stage's command then ended ${ended(process)}${process.exit?.code === 137 ? ", the code a shell reports for a command it ran that was killed by SIGKILL" : ""}. This failure may come from that limit rather than from the target's own code.`,
+      provenance: [...provenance, evidence], falsifier,
+    };
+  }
+  if (limits.pidsLimitHits !== null && limits.pidsLimitHits > 0) return {
+    reasonCode: "process-failed-process-limit",
+    reason: `The kernel refused ${limits.pidsLimitHits === 1 ? "a new process or thread" : `new processes or threads ${limits.pidsLimitHits} times`} in the stage's container at ${processes}, and the stage's command then ended ${ended(process)}. This failure may come from that limit rather than from the target's own code.`,
+    provenance: [...provenance, `the kernel's count of refused process creations in the stage container's own cgroup (pids.events max): ${limits.pidsLimitHits}`],
+    falsifier: "Rerun the stage's command with more processes allowed than the stage limit, outside Harvey's containment or in a container of its own; a pass shows the limit caused the failure, and the same failure shows it did not.",
+  };
+  return null;
+}
+
+function withheldNetwork(process: ReadinessProcessEvidenceV1, provenance: readonly string[]): ReadinessDiagnosticV1 | null {
+  const network = withheldNetworkSign(process);
+  return network === null ? null : {
+    reasonCode: "process-failed-network-withheld",
+    reason: `The stage's command exited without success after a network lookup or connection failed (its output reads "${network}"). Readiness stages run with no network by design, so this failure may come from that containment rather than from the target's own code.`,
+    provenance: [...provenance, `network failure sign in the stage's captured output: ${network}`],
+    falsifier: "Rerun the stage with the network service it reached for provided inside the stage, or with that access removed from the command; a pass shows the containment caused the failure, and the same failure shows it did not.",
+  };
 }
 
 // GitLab#3182: what a lookup or connection prints where the stage has no route and only a loopback nameserver (MEASURED
@@ -614,7 +660,7 @@ function validateContainment(process: ReadinessProcessEvidenceV1): void {
     return;
   }
   if (kind !== "docker-pid-namespace") invalid("containment kind");
-  const row = object(value, ["kind", "imageId", "containerId", "leaseName", "runtimeVersion", "apiVersion", "namespace", "targetWork", "terminalObservation", "metadata", "cleanup", "isolationVerified", "isolation", "targetIdentity", "observerNodeVersion"]);
+  const row = object(value, ["kind", "imageId", "containerId", "leaseName", "runtimeVersion", "apiVersion", "namespace", "targetWork", "terminalObservation", "metadata", "cleanup", "isolationVerified", "isolation", "targetIdentity", "observerNodeVersion"], ["stageLimits"]);
   if (typeof row.imageId !== "string" || !/^sha256:[a-f0-9]{64}$/.test(row.imageId)
     || (row.containerId !== null && (typeof row.containerId !== "string" || !SHA256.test(row.containerId)))
     || (row.leaseName !== null && (typeof row.leaseName !== "string" || !/^harvey-readiness-[a-f0-9]{32}$/.test(row.leaseName)))) invalid("containment identity");
@@ -651,6 +697,14 @@ function validateContainment(process: ReadinessProcessEvidenceV1): void {
   } else if (row.namespace !== "terminated" || row.isolationVerified !== true || row.observerNodeVersion === null
     || row.targetWork !== (process.pid === null ? "not-started" : "begun")) invalid("verified target metadata");
   if (process.state === "containment-unavailable" && (process.pid !== null || process.exit !== null || process.close !== null || row.targetWork !== "not-started")) invalid("unavailable target lifecycle");
+  // GitLab#3203: recorded only once a started container ended, and a kernel count only from the observer's verified record.
+  if (Object.hasOwn(row, "stageLimits")) {
+    const limits = object(row.stageLimits, ["memoryBytes", "pidsLimit", "oomKilled", "pidsLimitHits"]);
+    integer(limits.memoryBytes, 1); integer(limits.pidsLimit, 1);
+    if (limits.oomKilled !== null && typeof limits.oomKilled !== "boolean") invalid("stage limit observation");
+    if (limits.pidsLimitHits !== null) integer(limits.pidsLimitHits);
+    if (row.namespace !== "terminated" || (limits.pidsLimitHits !== null && row.metadata !== "verified")) invalid("stage limit evidence");
+  }
 }
 
 /** Generic adapter success describes only the lifecycle that the adapter actually observed. */

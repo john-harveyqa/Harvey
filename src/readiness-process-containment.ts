@@ -39,6 +39,9 @@ const STAGE_MEMORY_BYTES = 2 * 1024 * 1024 * 1024;
 const STAGE_MEMORY_SWAP_BYTES = STAGE_MEMORY_BYTES;
 const STAGE_PIDS_LIMIT = 512;
 const STAGE_NANO_CPUS = 2_000_000_000;
+// GitLab#3203: the observer reads the kernel's count of refused process creations from /sys/fs/cgroup/pids.events, which is the
+// container's own cgroup only in a private cgroup namespace (the default on cgroup v2, which a daemon may change, so it is set here).
+const STAGE_CGROUP_NAMESPACE = "private";
 // Loopback names without a route out (GitLab#3182, MEASURED 2026-12-19 and 2026-12-20 on Docker 29.2.1). `Config.NetworkDisabled`, which
 // stage containers once also carried, makes the daemon write no /etc/hosts, /etc/hostname or /etc/resolv.conf, so the image's
 // empty files stood and `localhost` did not resolve: vitest stopped at startup on `getaddrinfo EAI_AGAIN localhost`. With
@@ -175,14 +178,17 @@ class DockerLocal {
 // ownership (a native Linux filesystem) root is refused entry to it with EACCES (GitLab#3133). asTarget reads and removes the mount
 // marker, and enters the target's working directory before spawning, with only the effective uid switched to the target's, as
 // signal() does. The child inherits that directory, because libuv changes directory in the child while it is still root.
+// At finish it records `max` of the container's own pids.events, the kernel's count of process creations the pids limit refused
+// (GitLab#3203): a file of the read-only cgroup mount, which the target can read but not change.
 const OBSERVER = String.raw`
 const fs=require('node:fs'), cp=require('node:child_process'), crypto=require('node:crypto'),path=require('node:path');
 const MAX=1048576, codes=new Set(['EACCES','EAGAIN','EBADF','E2BIG','EFAULT','EINTR','EINVAL','EIO','EISDIR','ELOOP','EMFILE','ENAMETOOLONG','ENFILE','ENOENT','ENOEXEC','ENOMEM','ENOSYS','ENOTDIR','EPERM','EPIPE','ESRCH','ETXTBSY']);
 const at=()=>new Date().toISOString(), safe=e=>codes.has(e&&e.code)?e.code:'UNKNOWN';
 let input=[],size=0,finished=false,child,dir,deadline,force,closing;
-let m={version:1,requestSha256:null,pid:null,spawnedAt:null,exit:null,close:null,state:'exited',errors:[],reason:null,attempts:[],stdoutEnded:false,stderrEnded:false,forced:false,identity:null,nodeVersion:process.version};
+let m={version:1,requestSha256:null,pid:null,spawnedAt:null,exit:null,close:null,state:'exited',errors:[],reason:null,attempts:[],stdoutEnded:false,stderrEnded:false,forced:false,identity:null,nodeVersion:process.version,pidsLimitHits:null};
 const save=()=>{if(dir){fs.writeFileSync(dir+'/pending',JSON.stringify(m),{mode:0o600});fs.renameSync(dir+'/pending',dir+'/result.json');}};
-const finish=()=>{if(finished)return;finished=true;clearTimeout(deadline);clearTimeout(force);clearTimeout(closing);save();let n=0;const end=()=>{if(++n===2){save();process.exit(0);}};process.stdout.write('',end);process.stderr.write('',end);setTimeout(()=>process.exit(1),1000);};
+const pidsLimitHits=()=>{try{const x=/^max (\d+)$/m.exec(fs.readFileSync('/sys/fs/cgroup/pids.events','utf8'));return x?Number(x[1]):null;}catch{return null;}};
+const finish=()=>{if(finished)return;finished=true;clearTimeout(deadline);clearTimeout(force);clearTimeout(closing);m.pidsLimitHits=pidsLimitHits();save();let n=0;const end=()=>{if(++n===2){save();process.exit(0);}};process.stdout.write('',end);process.stderr.write('',end);setTimeout(()=>process.exit(1),1000);};
 // kill permission uses the sender's effective UID and the receiver's real/saved UID.
 // Keep our real/saved UID root, changing only euid synchronously; no CAP_KILL is granted.
 const signal=s=>{if(!child||!child.pid)return;let status='sent',code=null;try{process.seteuid(q.uid);try{process.kill(-child.pid,s);}finally{process.seteuid(0);}}catch(e){code=safe(e);status=code==='ESRCH'?'absent':'failed';}m.attempts.push({at:at(),signal:s,status,code});save();};
@@ -264,6 +270,7 @@ function stageContainer(config: Required<ReadinessContainmentConfig>, imageEnvNa
     Labels: { [OWNER_LABEL]: nonce }, Healthcheck: { Test: ["NONE"] }, StopSignal: "SIGTERM",
     HostConfig: { NetworkMode: "none", Dns: STAGE_DNS, PidMode: "", IpcMode: "private", Privileged: false, ReadonlyRootfs: false, AutoRemove: false,
       CapDrop: ["ALL"], CapAdd: ["SETUID", "SETGID"], SecurityOpt: ["no-new-privileges"], PidsLimit: STAGE_PIDS_LIMIT, Memory: STAGE_MEMORY_BYTES, MemorySwap: STAGE_MEMORY_SWAP_BYTES, NanoCpus: STAGE_NANO_CPUS,
+      CgroupnsMode: STAGE_CGROUP_NAMESPACE,
       RestartPolicy: { Name: "no" }, LogConfig: { Type: "none", Config: {} },
       // A bind is writable unless `ReadOnly` is set, and the daemon echoes no `ReadOnly: false`, so the key is left out.
       Mounts: [{ Type: "bind", Source: root, Target: root, BindOptions: { Propagation: "rprivate" } }] },
@@ -342,7 +349,7 @@ interface Metadata {
   state: BoundedProcessResult["state"]; errors: BoundedProcessResult["errors"];
   reason: BoundedProcessResult["termination"]["reason"]; attempts: BoundedProcessResult["termination"]["attempts"];
   stdoutEnded: boolean; stderrEnded: boolean; forced: boolean;
-  identity: ContainerEvidence["targetIdentity"]; nodeVersion: string;
+  identity: ContainerEvidence["targetIdentity"]; nodeVersion: string; pidsLimitHits: number | null;
 }
 
 /** Docker archive extraction is bounded and accepts only the single private root-owned regular file. */
@@ -360,7 +367,8 @@ function metadataFromArchive(bytes: Buffer, digest: string, uid: number, gid: nu
     || (value.pid !== null && (!Number.isSafeInteger(value.pid) || Number(value.pid) < 2)) || (value.spawnedAt !== null && !date(value.spawnedAt))
     || (value.pid === null) !== (value.spawnedAt === null) || !Array.isArray(value.errors) || !Array.isArray(value.attempts)
     || ![null, "timeout", "abort", "process-error", "io-error", "observer-error", "descendants"].includes(value.reason as null)
-    || [value.stdoutEnded, value.stderrEnded, value.forced].some((v) => typeof v !== "boolean") || typeof value.nodeVersion !== "string" || !/^v\d+\.\d+\.\d+$/.test(value.nodeVersion)) throw new RuntimeFailure("OBSERVER_METADATA_INVALID");
+    || [value.stdoutEnded, value.stderrEnded, value.forced].some((v) => typeof v !== "boolean") || typeof value.nodeVersion !== "string" || !/^v\d+\.\d+\.\d+$/.test(value.nodeVersion)
+    || (value.pidsLimitHits !== null && (!Number.isSafeInteger(value.pidsLimitHits) || Number(value.pidsLimitHits) < 0))) throw new RuntimeFailure("OBSERVER_METADATA_INVALID");
   for (const v of [value.exit, value.close]) {
     if (v === null) continue;
     const end = record(v);
@@ -563,10 +571,16 @@ async function executeContained(config: Required<ReadinessContainmentConfig>, re
         result.termination.tree = startAttempted ? "absent" : "not-started";
         if (attachment) streamComplete = await Promise.race([attachment.done, delay(bounds.closeGraceMs).then(() => false)]);
         if (startAttempted) {
+          // GitLab#3203 (MEASURED 2026-12-20, Docker 29.2.1 on cgroup v2): the daemon sets State.OOMKilled when the kernel kills any
+          // process of the container at its memory limit, a child of PID 1 included, while PID 1 itself exits 0.
+          const oomKilled = record(view.State).OOMKilled;
+          const limits = { memoryBytes: STAGE_MEMORY_BYTES, pidsLimit: STAGE_PIDS_LIMIT, oomKilled: typeof oomKilled === "boolean" ? oomKilled : null, pidsLimitHits: null as number | null };
+          evidence.stageLimits = limits;
           try {
             const archived = await client.bytes("GET", `/v${API}/containers/${evidence.containerId}/archive?path=${encodeURIComponent(`/.harvey-readiness-${nonce}/result.json`)}`, undefined, 64 * 1024);
             const observed = metadataFromArchive(archived, digest, uid, gid);
             evidence.metadata = "verified"; evidence.targetIdentity = observed.identity; evidence.observerNodeVersion = observed.nodeVersion;
+            limits.pidsLimitHits = observed.pidsLimitHits;
             evidence.targetWork = observed.pid === null ? "not-started" : "begun";
             result.pid = observed.pid; result.spawnedAt = observed.spawnedAt; result.exit = observed.exit; result.close = observed.close; result.state = observed.state;
             result.errors.push(...observed.errors); result.termination.reason = observed.reason; result.termination.attempts = observed.attempts;

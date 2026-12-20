@@ -278,6 +278,23 @@ describe("the mount marker where the host holds container root to ownership (Git
   });
 });
 
+// GitLab#3203: at finish the observer records `max` of the container's own pids.events, the kernel's count of process creations the
+// stage's process limit refused, or null where no count is readable.
+describe("the observer's record of refused process creations", () => {
+  let program: string;
+  beforeAll(async () => { program = await observerProgram(); });
+
+  it.each([["max 3\n", 3], ["max 0\n", 0], ["max 12", 12], ["max\n", null], ["maximum 3\n", null], [null, null]] as const)("records pids.events %j as %j", async (events, hits) => {
+    const files = disposableRootLayout(NONCE);
+    if (events !== null) {
+      for (const dir of ["/sys", "/sys/fs", "/sys/fs/cgroup"]) files.set(dir, { kind: "dir", uid: 0, mode: 0o555 });
+      files.set("/sys/fs/cgroup/pids.events", { kind: "file", uid: 0, mode: 0o444, data: events });
+    }
+    const run = await observeOnModel(program, files, true);
+    expect(run.metadata, JSON.stringify(run.metadata)).toMatchObject({ state: "exited", exit: { code: 0, signal: null }, pidsLimitHits: hits });
+  });
+});
+
 describe("readiness containment prerequisites", () => {
   it("has no native execution fallback when containment is not configured", async () => {
     const p = await fixture("require('node:fs').writeFileSync('executed','bad');");
@@ -372,6 +389,31 @@ const reach=(host,port)=>new Promise(r=>{const s=net.connect({host,port,timeout:
     const p = await fixture(script);
     const result = await p.runner.run(p.request, bounds);
     expect(result, JSON.stringify(result)).toMatchObject({ state: "exited", succeeded: false, exit: { code, signal }, close: { code, signal }, containment: { namespace: "terminated", metadata: "verified", cleanup: "removed" } });
+  });
+
+  // GitLab#3203 (MEASURED 2026-12-20 on Docker 29.2.1, cgroup v2): the daemon flags an out-of-memory kill of the target, a child of the
+  // observer, and the observer reads the kernel's count of process creations refused at the limit; a printed refusal counts nothing.
+  it("records the daemon's out-of-memory flag when the kernel kills the target at the stage's 2 GiB limit", async () => {
+    const p = await fixture("const a=[];for(;;)a.push(Buffer.alloc(64*1024*1024,1));");
+    const result = await p.runner.run(p.request, { ...bounds, timeoutMs: 20_000 });
+    expect(result, JSON.stringify(result)).toMatchObject({ state: "exited", succeeded: false, exit: { code: null, signal: "SIGKILL" }, termination: { attempts: [] },
+      containment: { namespace: "terminated", metadata: "verified", cleanup: "removed", stageLimits: { memoryBytes: 2 ** 31, pidsLimit: 512, oomKilled: true, pidsLimitHits: 0 } } });
+  });
+
+  it("records the kernel's count of process creations refused at the stage's 512-process limit", async () => {
+    const p = await fixture("const cp=require('node:child_process');let n=0;const next=()=>{const c=cp.spawn('sleep',['30'],{stdio:'ignore'});c.once('error',e=>{process.stderr.write(e.code+' after '+n);process.exit(4);});c.once('spawn',()=>{n++;setImmediate(next);});};next();");
+    const result = await p.runner.run(p.request, { ...bounds, timeoutMs: 20_000 });
+    expect(result, JSON.stringify(result)).toMatchObject({ state: "exited", exit: { code: 4, signal: null }, containment: { metadata: "verified", cleanup: "removed", stageLimits: { oomKilled: false } } });
+    expect(result.stderr.head).toMatch(/^EAGAIN after \d+$/);
+    if (result.containment.kind !== "docker-pid-namespace") throw new Error("expected contained evidence");
+    expect(result.containment.stageLimits?.pidsLimitHits).toBeGreaterThan(0);
+  });
+
+  it("records no limit reached for a target that prints a refused process creation and a kill, and cannot write the cgroup's count", async () => {
+    const p = await fixture("let w;try{require('node:fs').writeFileSync('/sys/fs/cgroup/pids.events','max 9');w='written';}catch(e){w=e.code;}process.stderr.write('Error: spawn EAGAIN\\nKilled\\n'+w);process.exitCode=6;");
+    const result = await p.runner.run(p.request, bounds);
+    expect(result, JSON.stringify(result)).toMatchObject({ state: "exited", exit: { code: 6, signal: null }, containment: { metadata: "verified", stageLimits: { oomKilled: false, pidsLimitHits: 0 } } });
+    expect(result.stderr.head).toMatch(/^Error: spawn EAGAIN\nKilled\n(EROFS|EACCES|EPERM)$/);
   });
 
   it("reports a missing executable without inventing a target exit", async () => {
