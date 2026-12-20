@@ -1,11 +1,13 @@
 // GitLab#3155: the readiness install's dependency prefetch, with a stand-in fetch, so no row reaches a network. Each row
 // reads the lockfile from a temporary copy and the store the install stage's npm would read (content-v2 by sha512).
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { discoverReadinessPlan } from "./audit-readiness.js";
+import { readNamesSafe, readRecursiveSafe } from "./fs-walk.js";
 import { prefetchReadinessDependencies } from "./readiness-dependency-prefetch.js";
 import type { ReadinessStagePlatform } from "./audit-readiness-receipts.js";
 
@@ -50,13 +52,11 @@ async function target(lockfile: unknown, options: { manager?: "npm" | "pnpm"; lo
 
 const lock = (packages: Record<string, unknown>, lockfileVersion = 3) => ({ name: "prefetch-fixture", version: "1.0.0", lockfileVersion, packages: { "": { name: "prefetch-fixture", version: "1.0.0" }, ...packages } });
 
+/** Every tarball in the store, as the integrity its content-v2 path spells (`sha512/<aa>/<bb>/<rest>` of the digest's hex). */
 async function storedDigests(store: string): Promise<string[]> {
   const root = join(store, "_cacache", "content-v2", "sha512");
-  const found: string[] = [];
-  for (const a of await readdir(root).catch(() => [])) for (const b of await readdir(join(root, a))) for (const rest of await readdir(join(root, a, b))) {
-    found.push(`sha512-${Buffer.from(a + b + rest, "hex").toString("base64")}`);
-  }
-  return found.sort();
+  if (!existsSync(root)) return [];
+  return readRecursiveSafe(root).filter((path) => path.split("/").length === 3).map((path) => `sha512-${Buffer.from(path.split("/").join(""), "hex").toString("base64")}`).sort();
 }
 
 describe("readiness dependency prefetch (GitLab#3155)", () => {
@@ -98,7 +98,7 @@ describe("readiness dependency prefetch (GitLab#3155)", () => {
     expect(record.reason).toContain("The install stage then ran npm ci --offline from that store with no network.");
     expect(record.reason).toContain("no project .npmrc registry or credential setting was used");
     // Staging never remains in the store.
-    expect(await readdir(join(t.store, "_cacache"))).toEqual(["content-v2"]);
+    expect(readNamesSafe(join(t.store, "_cacache"))).toEqual(["content-v2"]);
   });
 
   it("applies no cpu filter when the image architecture has no Node name, and fetches nothing for a lockfile with no packages", async () => {
@@ -164,7 +164,7 @@ describe("readiness dependency prefetch (GitLab#3155)", () => {
     const stored = await storedDigests(t.store);
     expect(stored).not.toContain(sri(Buffer.from("substituted bytes")));
     expect(stored).not.toContain(entry("evil").integrity);
-    expect(await readdir(join(t.store, "_cacache"))).not.toContain("tmp");
+    expect(readNamesSafe(join(t.store, "_cacache"))).not.toContain("tmp");
   });
 
   it("fails the prefetch on a registry error without storing the missing tarball", async () => {
