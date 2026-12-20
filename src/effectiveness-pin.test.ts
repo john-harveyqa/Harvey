@@ -37,6 +37,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { CALIBRATION_PLANTS } from "./audit-conservation.js";
 import { effectivenessPinSeal, effectivenessProducerBindings, effectivenessRegistryProjection, effectivenessRegistryProjectionSha256, projectEffectivenessInventory } from "./effectiveness-registry.js";
 import { SCORED_GATES } from "./scored-gates.js";
+import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { MECHANICAL_REGISTRY, type MechanicalRegistryEntry } from "./scan/mechanical-engine-registry.js";
 
 const PIN_FILE = "src/__fixtures__/effectiveness-delivery/inventory-digest.json";
@@ -257,6 +258,29 @@ describe("effectiveness inventory pin, light check (#1406)", () => {
         expect(kindFor(["src/declares-a.ts", "src/plain.ts"])).toBe("finding");
         expect(kindFor(["src/plain.ts", "src/declares-a.ts"])).toBe("finding");
       });
+    });
+
+    // The heavy `literal taxonomy source facts` test holds the read bound; this holds it in the light suite, in process: an
+    // implementation file that is a directory fails the build if a producer of explicit disclosure families is read.
+    it("reads no implementation source for a producer whose explicit families are all disclosures (GitLab #3225)", () => {
+      const root = mkdtempSync(join(tmpdir(), "harvey-read-bound-"));
+      try {
+        mkdirSync(join(root, "src", "scan", "rules", "semgrep"), { recursive: true });
+        mkdirSync(join(root, "src", "unreadable.ts"), { recursive: true });
+        const base = AUDIT_RUNNERS.flatMap((runner) => runner.producers).find((binding) => binding.id === "disclosure:source-extension")!;
+        const withKind = (kind: "not-assessed" | "finding") => ({
+          ...AUDIT_RUNNERS[0]!,
+          producers: [{ ...base, populationClass: kind === "finding" ? "true-finding-producer" as const : base.populationClass,
+            implementations: [{ ...base.implementations[0]!, file: "src/unreadable.ts" }],
+            findingFamilies: [{ ...base.findingFamilies[0]!, kind }] }],
+        });
+        const build = (kind: "not-assessed" | "finding") => effectivenessRegistryProjection({ root, auditRunners: [withKind(kind)], mechanicalRegistry: [], plants: [], registryPacks: [], scoredGates: [] });
+        expect(() => build("not-assessed")).not.toThrow();
+        // The same producer with a family whose wording says finding is the case that does read: the fixture proves the file is a read that fails.
+        expect(() => build("finding")).toThrow(/EISDIR/);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
     });
 
     // A class the source-text read does not attribute to a taxonomy literal (set through a helper or spread, or beside a taxonomy

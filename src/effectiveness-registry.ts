@@ -212,7 +212,10 @@ function kindOfLiteralFamily(id: string, taxonomy: string, declaresCoverageClass
 const KIND_FROM_REGISTRY_ROW = /^(semgrep:|plant:|adapter:)/;
 
 function normalizeBinding(binding: ProductionProducerBinding, readTaxonomies: (file: string) => readonly LiteralTaxonomy[]): ProductionProducerBinding {
-  const readsSource = !KIND_FROM_REGISTRY_ROW.test(binding.id);
+  // Source is read only where a declared class could change a kind: a family spelled out explicitly reads nothing unless the wording makes it
+  // a finding, so a producer of explicit disclosure families costs no read (the bound src/effectiveness-registry.test.ts holds, GitLab #3225).
+  const readsSource = !KIND_FROM_REGISTRY_ROW.test(binding.id)
+    && binding.findingFamilies.some((entry) => entry.taxonomyPattern === "@literal-taxonomies" || entry.kind === "finding");
   const read = readsSource ? binding.implementations.flatMap((item) => readTaxonomies(item.file)) : [];
   const literal = unique(read.map((item) => item.taxonomy)).sort(byText);
   // Same rule as one file's: a taxonomy declares a coverage class only when every literal that carries it, in every implementation file, does.
