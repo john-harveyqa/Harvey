@@ -278,6 +278,23 @@ describe("the mount marker where the host holds container root to ownership (Git
   });
 });
 
+// GitLab#3203: at finish the observer records `max` of the container's own pids.events, the kernel's count of process creations the
+// stage's process limit refused, or null where it cannot read one.
+describe("the observer's record of refused process creations", () => {
+  let program: string;
+  beforeAll(async () => { program = await observerProgram(); });
+
+  it.each([["max 3\n", 3], ["max 0\n", 0], ["max 12", 12], ["max\n", null], ["maximum 3\n", null], [null, null]] as const)("records pids.events %j as %j", async (events, hits) => {
+    const files = disposableRootLayout(NONCE);
+    if (events !== null) {
+      for (const dir of ["/sys", "/sys/fs", "/sys/fs/cgroup"]) files.set(dir, { kind: "dir", uid: 0, mode: 0o555 });
+      files.set("/sys/fs/cgroup/pids.events", { kind: "file", uid: 0, mode: 0o444, data: events });
+    }
+    const run = await observeOnModel(program, files, true);
+    expect(run.metadata, JSON.stringify(run.metadata)).toMatchObject({ state: "exited", exit: { code: 0, signal: null }, pidsLimitHits: hits });
+  });
+});
+
 describe("readiness containment prerequisites", () => {
   it("has no native execution fallback when containment is not configured", async () => {
     const p = await fixture("require('node:fs').writeFileSync('executed','bad');");
