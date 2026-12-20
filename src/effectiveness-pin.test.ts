@@ -185,4 +185,44 @@ describe("effectiveness inventory pin, light check (#1406)", () => {
       }
     });
   });
+
+  // GitLab #3225: the heavy `effectiveness-registry.test.ts` used to hold these counts alone, so a merged registry row left
+  // the nightly red with every pull request green. They are asserted here too, from the registries alone, so the hosted
+  // `verify` of a change that adds or removes a row fails until the counts are re-stamped from a measurement.
+  describe("registry populations and family kinds (GitLab #3225, #3223)", () => {
+    let built: ReturnType<typeof effectivenessRegistryProjection>;
+    beforeAll(() => { built = effectivenessRegistryProjection(); });
+
+    it("holds the exact registry populations", () => {
+      const { receipt } = built.source;
+      // 81: GitLab #3102 (PR 171, 6c757d3a3, merged 2026-12-19) added configuration:compose-misconfiguration.
+      expect({
+        mechanicalDefinitions: receipt.mechanicalDefinitions,
+        mechanicalProducerIds: receipt.mechanicalProducerIds.length,
+        localSemgrepFamilies: receipt.localSemgrepFamilies,
+        localSemgrepRuleIds: receipt.localSemgrepRuleIds,
+        registrySemgrepPacks: receipt.registrySemgrepPacks,
+      }).toEqual({ mechanicalDefinitions: 81, mechanicalProducerIds: 81, localSemgrepFamilies: 10, localSemgrepRuleIds: 128, registrySemgrepPacks: 6 });
+    });
+
+    it("counts a row that declares a coverage class as a coverage disclosure, whatever its label says (#3223)", () => {
+      const families = built.source.producers.flatMap((producer) => producer.findingFamilies.map((entry) => ({ producer, entry })));
+      const kindOf = (producerId: string, taxonomy: string): string | undefined =>
+        families.find(({ producer, entry }) => producer.id === producerId && entry.taxonomyPattern === taxonomy)?.entry.kind;
+      expect(kindOf("detector:hook-deps", "M7 — Hook-dependency lint parse failure")).toBe("coverage-disclosure");
+      expect(kindOf("detector:lighthouse", "M7 — Core Web Vitals not measured")).toBe("coverage-disclosure");
+      expect(kindOf("detector:lighthouse", "M7 — Lighthouse categories out of scope")).toBe("coverage-disclosure");
+      expect(kindOf("detector:lighthouse", "M7 — * not measured (Lighthouse audit error)")).toBe("coverage-disclosure");
+      // A row that declares none keeps the kind its wording gives it.
+      expect(kindOf("detector:hook-deps", "M7 — Missing hook dependencies")).toBe("finding");
+    });
+
+    it("holds the exact finding and disclosure family counts", () => {
+      const all = built.source.producers.flatMap((producer) => producer.findingFamilies.map((entry) => ({ producer, entry })));
+      expect({
+        findingFamilies: all.filter(({ producer, entry }) => producer.populationClass === "true-finding-producer" && entry.kind === "finding").length,
+        disclosureFamilies: all.filter(({ entry }) => entry.kind === "coverage-disclosure").length,
+      }).toEqual({ findingFamilies: 440, disclosureFamilies: 68 });
+    });
+  });
 });

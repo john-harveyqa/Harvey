@@ -741,6 +741,8 @@ describe("effectiveness producer inventory (#1910)", () => {
     // 78: GitLab #1001 (6694dd318, 2026-11-04) added structural-ast:mw-sole-authz (M1 cross-file middleware-sole-authz).
     // 79: GitLab #1719 (2d82c8b0d, authored 2026-11-07, on main 2026-11-08) added dependency-advisory:lockfile-sync.
     // 80: GitLab !324 (#2020, a4c43068a, merged 2026-11-24 as e8d109572) added structural-ast:unwalkable-source-disclosure.
+    // 81: GitLab #3102 (PR 171, 6c757d3a3, merged 2026-12-19 as 91ee87bb3) added configuration:compose-misconfiguration. The same counts are asserted in the light
+    //     suite (src/effectiveness-pin.test.ts, GitLab #3225), so a row added after this one fails the hosted verify, not only this nightly file.
     // 128 local Semgrep rules: GitLab !310 (#1767, 1253f3746, merged 2026-11-23 as 2a05dc7f7) added harvey-csp-nonce-constant and
     // harvey-route-revalidate-no-caller-check (headers.yml) = 128, confirmed by diffing the inventory's own rule list at 3f50cd306 (126 ids) and e11ab392f (128 ids).
     // 126 local Semgrep rules before them: GitLab !295 (#1889) added harvey-next-dev-pm2-production and harvey-next-dev-production-command (headers.yml) = 126.
@@ -750,15 +752,16 @@ describe("effectiveness producer inventory (#1910)", () => {
     // added harvey-secret-in-router-state, harvey-json-state-injection, harvey-unvalidated-resource-origin; 305c0b50a (2026-10-31)
     // added harvey-vite-config-env-exposure.
     expect(inventory.receipt).toMatchObject({
-      mechanicalDefinitions: 80,
+      mechanicalDefinitions: 81,
       localSemgrepFamilies: 10,
       localSemgrepRuleIds: 128,
       registrySemgrepPacks: 6,
     });
-    expect(inventory.receipt.mechanicalProducerIds).toHaveLength(80);
+    expect(inventory.receipt.mechanicalProducerIds).toHaveLength(81);
     expect(inventory.receipt.mechanicalProducerIds).toContain("configuration:path-identity-coverage");
     expect(inventory.receipt.mechanicalProducerIds).toContain("structural-ast:mw-sole-authz");
     expect(inventory.receipt.mechanicalProducerIds).toContain("structural-ast:unwalkable-source-disclosure");
+    expect(inventory.receipt.mechanicalProducerIds).toContain("configuration:compose-misconfiguration");
     expect(inventory.receipt.mechanicalProducerIds.some((id: string) => id.endsWith(":lockfile-sync"))).toBe(true);
     expect(inventory.receipt.localSemgrepFamilyIds).toHaveLength(10);
     expect(inventory.receipt.localSemgrepRules).toHaveLength(128);

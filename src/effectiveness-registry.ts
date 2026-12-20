@@ -151,7 +151,17 @@ function stringValues(node: ts.Node): string[] {
   return node.getChildren().flatMap(stringValues);
 }
 
-function literalTaxonomies(root: string, file: string): string[] {
+/**
+ * A taxonomy literal, and whether every object literal that carries it also declares a `coverageClass`
+ * (GitLab #3223): a producer declares that field only on a coverage notice, so it, not the label's wording, says the row
+ * is a coverage disclosure. A taxonomy set by one object that declares it and another that does not stays undeclared.
+ */
+interface LiteralTaxonomy {
+  readonly taxonomy: string;
+  readonly declaresCoverageClass: boolean;
+}
+
+function literalTaxonomies(root: string, file: string): LiteralTaxonomy[] {
   const path = join(root, file);
   if (!existsSync(path)) return [];
   const source = ts.createSourceFile(
@@ -161,20 +171,26 @@ function literalTaxonomies(root: string, file: string): string[] {
     true,
     [".js", ".mjs", ".cjs"].includes(extname(file)) ? ts.ScriptKind.JS : ts.ScriptKind.TS,
   );
-  const values: string[] = [];
+  const declared = new Map<string, boolean>();
   const visit = (node: ts.Node): void => {
     if (ts.isPropertyAssignment(node)) {
       const name = ts.isIdentifier(node.name) || ts.isStringLiteralLike(node.name) ? node.name.text : undefined;
-      if (name === "taxonomy") values.push(...stringValues(node.initializer));
+      if (name === "taxonomy") {
+        const owner = node.parent;
+        const declares = ts.isObjectLiteralExpression(owner) && owner.properties.some((property) =>
+          (ts.isPropertyAssignment(property) || ts.isShorthandPropertyAssignment(property))
+          && (ts.isIdentifier(property.name) || ts.isStringLiteralLike(property.name)) && property.name.text === "coverageClass");
+        for (const value of stringValues(node.initializer).filter(nonEmpty)) declared.set(value, (declared.get(value) ?? true) && declares);
+      }
     }
     ts.forEachChild(node, visit);
   };
   visit(source);
-  return unique(values.filter(nonEmpty)).sort(byText);
+  return [...declared.entries()].map(([taxonomy, declaresCoverageClass]) => ({ taxonomy, declaresCoverageClass })).sort((a, b) => byText(a.taxonomy, b.taxonomy));
 }
 
-function literalTaxonomyReader(root: string): (file: string) => readonly string[] {
-  const facts = new Map<string, readonly string[]>();
+function literalTaxonomyReader(root: string): (file: string) => readonly LiteralTaxonomy[] {
+  const facts = new Map<string, readonly LiteralTaxonomy[]>();
   return (file) => {
     const path = join(root, file);
     let values = facts.get(path);
@@ -186,10 +202,18 @@ function literalTaxonomyReader(root: string): (file: string) => readonly string[
   };
 }
 
-function normalizeBinding(binding: ProductionProducerBinding, readTaxonomies: (file: string) => readonly string[]): ProductionProducerBinding {
-  const literal = binding.findingFamilies.some((entry) => entry.taxonomyPattern === "@literal-taxonomies")
-    ? unique(binding.implementations.flatMap((item) => readTaxonomies(item.file)))
+/** A taxonomy that a coverage notice declares is a disclosure unless its wording says not assessed; otherwise the wording decides. */
+function kindOfLiteralFamily(id: string, taxonomy: string, declaresCoverageClass: boolean): ProducerFindingFamily["kind"] {
+  const byWording = findingFamilyKind({ id, taxonomy });
+  return declaresCoverageClass && byWording === "finding" ? "coverage-disclosure" : byWording;
+}
+
+function normalizeBinding(binding: ProductionProducerBinding, readTaxonomies: (file: string) => readonly LiteralTaxonomy[]): ProductionProducerBinding {
+  const read = binding.findingFamilies.some((entry) => entry.taxonomyPattern === "@literal-taxonomies")
+    ? binding.implementations.flatMap((item) => readTaxonomies(item.file))
     : [];
+  const literal = unique(read.map((item) => item.taxonomy)).sort(byText);
+  const declaresCoverage = new Set(read.filter((item) => item.declaresCoverageClass).map((item) => item.taxonomy));
   const families = binding.findingFamilies.flatMap((entry) => {
     if (entry.taxonomyPattern !== "@literal-taxonomies") return [entry];
     const scoped = binding.modules.length === 1
@@ -202,7 +226,7 @@ function normalizeBinding(binding: ProductionProducerBinding, readTaxonomies: (f
       taxonomy,
       binding.populationClass === "disclosure-only"
         ? entry.kind
-        : findingFamilyKind({ id: entry.idPattern, taxonomy }),
+        : kindOfLiteralFamily(entry.idPattern, taxonomy, declaresCoverage.has(taxonomy)),
     ));
   });
   return {
