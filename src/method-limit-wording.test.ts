@@ -476,3 +476,17 @@ describe("a method-limit row says what its step examined, never that the step wa
     expect(missing).toEqual([]);
   });
 });
+
+// Review 181-R2-1: SEM-SCOPE-02 measures the re-check, not which files the scan covered (SEM-SCOPE-00 and SEM-ERR-00 state that from
+// the same output), so its own words claim nothing about every file.
+describe("SEM-SCOPE-02 says only what its re-check measured", () => {
+  it("states the delivered findings, the files the re-check did not finish and the findings in them, in whole sentences", () => {
+    const [one] = crossFilePathBuilderUncheckedFinding({ files: ["a.ts"], reasons: ["semgrep exited 2"], reported: 1 });
+    expect(one!.title).toBe("Open-redirect findings delivered; the cross-file re-check did not finish for 1 file, so 1 finding in it may be false positives");
+    expect(one!.evidence).toBe("The open-redirect rule's findings are delivered. The cross-file re-check, which can only remove a finding, did not finish for 1 file: a.ts. Reason: semgrep exited 2. Provenance: the second Semgrep run of runCrossFilePathBuilderPass (src/scan/semgrep.ts), which re-reads each importing file with the same-origin path builders it imports treated as sanitizers. The 1 open-redirect finding the directory scan reported in these files stays reported, not narrowed.");
+    expect(one!.impact).toBe("An open redirect whose target is built by an imported helper that only returns same-origin paths may be reported here as if the helper were unknown, because the re-check that would have cleared it did not finish, so some of these findings may be false positives.");
+    const [two] = crossFilePathBuilderUncheckedFinding({ files: ["a.ts", "b.ts"], reasons: ["r"], reported: 3 });
+    expect(two!.title).toBe("Open-redirect findings delivered; the cross-file re-check did not finish for 2 files, so 3 findings in those files may be false positives");
+    for (const row of [one!, two!]) for (const text of [row.title, row.evidence, row.impact]) expect(text).not.toMatch(/every file|unexamined/i);
+  });
+});
