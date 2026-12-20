@@ -384,7 +384,9 @@ function methodNote(
   selected: readonly SourceInput[],
   unread: readonly SourceInput[],
   count: number,
+  wideRowId: string | undefined,
 ): M5HardcodedMethodNote {
+  if (count > 0 && wideRowId === undefined) throw new Error("a left-out directory is named by the row of the caller's own path: pass leftOutRowId");
   return {
     readCount: selected.length,
     unreadCount: unread.length,
@@ -393,7 +395,7 @@ function methodNote(
     inventoryCount: productSourceInventory.length,
     leftOut: count === 0
       ? ""
-      : ` ${count} director${count === 1 ? "y" : "ies"} wider than the per-directory enumeration bound ${count === 1 ? "was" : "were"} left out of the copy (M1-WIDE-STATIC-00 names ${count === 1 ? "it" : "them"}), so these counts leave out every file beneath ${count === 1 ? "it" : "them"}.`,
+      : ` ${count} director${count === 1 ? "y" : "ies"} wider than the per-directory enumeration bound ${count === 1 ? "was" : "were"} left out of the copy (${wideRowId} names ${count === 1 ? "it" : "them"}), so these counts leave out every file beneath ${count === 1 ? "it" : "them"}.`,
   };
 }
 
@@ -425,6 +427,8 @@ interface HardcodedDeploymentOptions {
   productSourceInventory?: readonly SourceInput[];
   /** Directories left out of the copy unread (detect-static's wide directories): the counts of the row are short by every file beneath them. Only their number is read. */
   leftOutDirectories?: readonly object[];
+  /** The id of the row that names those directories in the same output (M1-WIDE-STATIC-00 from detect-static, M1-WIDE-00 from the mechanical scan). */
+  leftOutRowId?: string;
 }
 
 /** The typed producer receipt for a run whose selector admitted nothing while the product source holds files of other languages. */
@@ -479,7 +483,7 @@ export function detectM5HardcodedDeploymentFindings(
   const selected = files.filter(isM5HardcodedDeploymentSource);
   const unread = options.productSourceInventory ? unreadOtherLanguageSources(options.productSourceInventory) : [];
   const findings: Finding[] = options.productSourceInventory && unread.length > 0
-    ? [sourceCoverageFinding(methodNote(options.productSourceInventory, selected, unread, options.leftOutDirectories?.length ?? 0))]
+    ? [sourceCoverageFinding(methodNote(options.productSourceInventory, selected, unread, options.leftOutDirectories?.length ?? 0, options.leftOutRowId))]
     : [];
   for (const file of selected) {
     const sf = parse(file.path, file.text);

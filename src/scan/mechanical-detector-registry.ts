@@ -333,7 +333,7 @@ export const MECHANICAL_DETECTORS: readonly MechanicalDetectorDefinition[] = Obj
     prerequisites: M5_HARDCODED_DEPLOYMENT_METADATA.prerequisites,
     fallback: M5_HARDCODED_DEPLOYMENT_METADATA.fallback,
     notAssessed: (context, selected) => m5HardcodedSourceNotAssessed(context.productSourceFiles, selected),
-    invoke: (context, selected) => detectM5HardcodedDeploymentFindings(selected, { productSourceInventory: context.productSourceFiles, leftOutDirectories: context.wideDirectories }),
+    invoke: (context, selected) => detectM5HardcodedDeploymentFindings(selected, { productSourceInventory: context.productSourceFiles, leftOutDirectories: context.wideDirectories, leftOutRowId: "M1-WIDE-00" }),
   }),
   detector({
     id: "m5-unused-css", order: 355, module: "M5",
@@ -353,7 +353,7 @@ export const MECHANICAL_DETECTORS: readonly MechanicalDetectorDefinition[] = Obj
     taxonomies: [M5_PYTHON_EMPTY_HANDLER_TAXONOMY, M5_GO_LIBRARY_PANIC_TAXONOMY, M5_RUST_STUB_TAXONOMY, "M5 — Source coverage *"],
     applicableFiles: { description: "every identified product source path, including populations without a calibrated classifier", select: (context) => context.productSourceFiles },
     fallback: "Every non-empty unsupported language population emits an exact-count NotAssessed disclosure with provenance and a falsifier.",
-    invoke: (context, selected) => detectM5PolyglotQualityAndCoverageFindings(selected, context.wideDirectories),
+    invoke: (context, selected) => detectM5PolyglotQualityAndCoverageFindings(selected, context.wideDirectories, "M1-WIDE-00"),
   }),
   detector({
     id: "m6-polyglot-coverage", order: 370, module: "M6",

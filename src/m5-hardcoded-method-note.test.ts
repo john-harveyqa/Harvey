@@ -4,6 +4,7 @@ import { assembleEngagementDocument } from "./audit-report.js";
 import { runAudit, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { M5_HARDCODED_SOURCE_COVERAGE_ID, detectM5HardcodedDeploymentFindings, isM5HardcodedDeploymentSource } from "./detectors/m5-hardcoded-deployment.js";
+import { checkWideDirectories } from "./scan/path-identity-coverage.js";
 import { validateFindings, type Finding, type ReportMeta } from "./findings.js";
 import {
   detectM5PolyglotQualityAndCoverageFindings,
@@ -32,8 +33,10 @@ const typescript = (count: number): Source[] => files("src", "ts", count, "expor
 
 /** What detect-static produces for a target's product-source population: the hardcoded row and the polyglot rows. */
 const produced = (inventory: readonly Source[], leftOut: { path: string }[] = []): Finding[] => [
-  ...detectM5HardcodedDeploymentFindings(inventory.filter(isM5HardcodedDeploymentSource), { productSourceInventory: inventory, leftOutDirectories: leftOut }),
-  ...detectM5PolyglotQualityAndCoverageFindings(inventory, leftOut),
+  ...detectM5HardcodedDeploymentFindings(inventory.filter(isM5HardcodedDeploymentSource), { productSourceInventory: inventory, leftOutDirectories: leftOut, leftOutRowId: "M1-WIDE-STATIC-00" }),
+  ...detectM5PolyglotQualityAndCoverageFindings(inventory, leftOut, "M1-WIDE-STATIC-00"),
+  // detect-static writes this row beside them from the same directories (src/cli/static-detect.ts).
+  ...checkWideDirectories(leftOut.map((directory) => ({ ...directory, reason: "wider than the bound" })), "M1-WIDE-STATIC-00"),
 ];
 const hardcoded = (found: Finding[]) => found.filter((finding) => finding.id === M5_HARDCODED_SOURCE_COVERAGE_ID);
 
@@ -122,6 +125,8 @@ describe("the M5 runner agrees with the row (GitLab#3151)", () => {
       expect(row.reason).toContain("(gen/wide/) was left out of the copy unread");
       const note = findings.find((f) => f.id === M5_HARDCODED_SOURCE_COVERAGE_ID);
       expect(note?.coverageClass).toBe("method-limit");
+      const named = produced(inventory, [{ path: "gen/wide/" }]).find((f) => f.id === "M1-WIDE-STATIC-00");
+      expect(named?.evidence, "the row the caveat points to is in the same output and names the directory").toContain("gen/wide/");
       expect(note?.evidence).toContain("1 directory wider than the per-directory enumeration bound was left out of the copy (M1-WIDE-STATIC-00 names it), so these counts leave out every file beneath it.");
     }
   });

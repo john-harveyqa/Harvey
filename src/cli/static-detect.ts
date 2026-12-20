@@ -159,14 +159,14 @@ try {
     ...detectM1ExceptionFlowFindings(sources),
     ...detectM5ExceptionFlowFindings(sources),
     ...detectM5TypeEscapeFindings(sources),
-    ...detectM5HardcodedDeploymentFindings(sources, { productSourceInventory, leftOutDirectories: wideDirectories }),
+    ...detectM5HardcodedDeploymentFindings(sources, { productSourceInventory, leftOutDirectories: wideDirectories, leftOutRowId: "M1-WIDE-STATIC-00" }),
     ...detectM5UnusedCssFindings({
       stylesheets: styleSheets,
       references: m5UnusedCssReferences({ envSourceFiles: allSources, identifiedSourceFiles: identifiedSources, markupFiles, styleSheetFiles: styleSheets }),
       unreadClassBearing,
       framework,
     }),
-    ...detectM5PolyglotQualityAndCoverageFindings(productSourceInventory, wideDirectories),
+    ...detectM5PolyglotQualityAndCoverageFindings(productSourceInventory, wideDirectories, "M1-WIDE-STATIC-00"),
     ...detectHandrolledFindings(sources), // M6 free-tier indicators — Info-only, non-grading (#267)
     ...detectM6PolyglotCoverageFindings(productSourceInventory),
     ...detectTestIntentFindings(allSources), // M8 free tier (#372) — needs the test files too

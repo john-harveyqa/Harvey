@@ -293,7 +293,7 @@ export function unexaminedLanguageGap(receipt: SourcePopulationReceipt): ReturnT
   return proportionateGap(unexamined, population, `product source files ${receipt.module} identified`, (shown) => `${unexamined} of the ${population} product source files ${receipt.module} identified (${shown}%) are in a language it has no classifier for`);
 }
 
-function sourcePopulationDisclosureFindings(receipt: SourcePopulationReceipt): Finding[] {
+function sourcePopulationDisclosureFindings(receipt: SourcePopulationReceipt, wideRowId?: string): Finding[] {
   const gap = unexaminedLanguageGap(receipt);
   return receipt.populations
     .filter((row) => row.identified.count > 0 && ((row.status === "partial" && M5_BOUNDED_RULE_SETS[row.language] !== undefined) || row.status === "not-assessed"))
@@ -317,7 +317,7 @@ function sourcePopulationDisclosureFindings(receipt: SourcePopulationReceipt): F
           title: `${receipt.module} ${row.language} source examined by a limited rule set`,
           evidence: `${row.reason} ${digests}`,
           impact: row.unreadDirectories
-            ? `The audit does not present a bounded rule set as full semantic coverage. The rule set is a limit of the method: the step examined every identified file with it. The directories left out of the copy are reported by M1-WIDE-STATIC-00 and keep ${receipt.module} partial.`
+            ? `The audit does not present a bounded rule set as full semantic coverage. The rule set is a limit of the method: the step examined every identified file with it. The directories left out of the copy are reported by ${wideRowId} and keep ${receipt.module} partial.`
             : `The audit does not present a bounded rule set as full semantic coverage. The rule set is a limit of the method: the step examined every identified file with it, so ${receipt.module} stays assessed on this account.`,
           confidence: "N/A",
           coverageClass: "method-limit",
@@ -336,9 +336,11 @@ function sourcePopulationDisclosureFindings(receipt: SourcePopulationReceipt): F
     });
 }
 
-export function detectM5PolyglotQualityAndCoverageFindings(files: readonly SourceInput[], leftOut: readonly { readonly path: string }[] = []): Finding[] {
+/** `wideRowId` is the id of the row that names `leftOut` in the same output: M1-WIDE-STATIC-00 from detect-static, M1-WIDE-00 from the mechanical scan. */
+export function detectM5PolyglotQualityAndCoverageFindings(files: readonly SourceInput[], leftOut: readonly { readonly path: string }[] = [], wideRowId?: string): Finding[] {
+  if (leftOut.length > 0 && wideRowId === undefined) throw new Error("a left-out directory is named by the row of the caller's own path: pass wideRowId");
   const receipt = withLeftOutDirectories(sourcePopulationReceipt("M5", files), leftOut);
-  return [...classifyM5PolyglotQualityFindings(files), ...sourcePopulationDisclosureFindings(receipt)];
+  return [...classifyM5PolyglotQualityFindings(files), ...sourcePopulationDisclosureFindings(receipt, wideRowId)];
 }
 
 export function detectM6PolyglotCoverageFindings(files: readonly SourceInput[]): Finding[] {

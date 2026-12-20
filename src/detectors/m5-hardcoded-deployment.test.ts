@@ -247,8 +247,13 @@ describe("M5 hardcoded deployment classifier (#1929)", () => {
     expect(row?.evidence).toContain("It read 1 such file(s) in this run. The product source also holds 4 file(s) of other languages, outside the files it reads (Python 1, C# 1, C 2).");
     expect(m5HardcodedSourceNotAssessed(inventory, [ts])).toBeUndefined();
     expect(detectM5HardcodedDeploymentFindings([ts], { productSourceInventory: [...inventory].reverse() })).toEqual([row]);
-    const [left] = detectM5HardcodedDeploymentFindings([ts], { productSourceInventory: inventory, leftOutDirectories: [{ path: "gen/wide/" }] });
+    const [left] = detectM5HardcodedDeploymentFindings([ts], { productSourceInventory: inventory, leftOutDirectories: [{ path: "gen/wide/" }], leftOutRowId: "M1-WIDE-STATIC-00" });
     expect(left?.evidence).toContain("(Python 1, C# 1, C 2). 1 directory wider than the per-directory enumeration bound was left out of the copy (M1-WIDE-STATIC-00 names it), so these counts leave out every file beneath it. Path-set digest");
+  });
+
+  it("refuses to name a left-out directory without the id of the row that names it on the caller's path", () => {
+    const ts: SourceInput = { path: "src/index.ts", text: "export const value = 1;\n" };
+    expect(() => detectM5HardcodedDeploymentFindings([ts], { productSourceInventory: [ts, { path: "a.py", text: "" }], leftOutDirectories: [{ path: "gen/wide/" }] })).toThrow(/leftOutRowId/);
   });
 
   it("keeps targets with nothing of another language silent, whatever JavaScript/TypeScript the selector drops", () => {

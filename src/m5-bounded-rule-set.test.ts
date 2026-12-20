@@ -60,7 +60,7 @@ describe.each(LANGUAGES)("M5 $language source coverage row is a method note (Git
   });
 
   it("does not say all files were examined when a directory left out of the copy shortened the count, and M5 stays partial", () => {
-    const [row, ...rest] = detectM5PolyglotQualityAndCoverageFindings([...typescript(3), ...files(ext, 2)], [{ path: "gen/wide/" }]).filter((f) => f.id.includes("SOURCE-COVERAGE"));
+    const [row, ...rest] = detectM5PolyglotQualityAndCoverageFindings([...typescript(3), ...files(ext, 2)], [{ path: "gen/wide/" }], "M1-WIDE-STATIC-00").filter((f) => f.id.includes("SOURCE-COVERAGE"));
     expect(rest).toEqual([]);
     expect(row!.evidence).toContain(`2 ${language} file(s) were examined by a bounded high-signal rule set; this is not full semantic coverage. Any ${language} files beneath the directories left out of the copy are outside the copy this step read, and M1-WIDE-STATIC-00 reports those directories. That rule set covers `);
     expect(row!.evidence).toContain("1 directory wider than the per-directory enumeration bound (gen/wide/) was left out of the copy unread, so this count leaves out every file beneath it.");
@@ -90,7 +90,7 @@ describe.each(LANGUAGES)("M5 $language source coverage row is a method note (Git
 
 describe("a left-out directory's contents are unknown, so no row says what it holds", () => {
   it("Python and Go rows beside a left-out directory that may hold neither claim nothing about its contents", () => {
-    const found = detectM5PolyglotQualityAndCoverageFindings([...typescript(3), ...files("py", 1), ...files("go", 1)], [{ path: "assets/icons/" }]).filter((f) => f.id.includes("SOURCE-COVERAGE"));
+    const found = detectM5PolyglotQualityAndCoverageFindings([...typescript(3), ...files("py", 1), ...files("go", 1)], [{ path: "assets/icons/" }], "M1-WIDE-STATIC-00").filter((f) => f.id.includes("SOURCE-COVERAGE"));
     expect(found.map((f) => f.id).sort()).toEqual(["M5-SOURCE-COVERAGE-GO", "M5-SOURCE-COVERAGE-PYTHON"]);
     for (const row of found) {
       expect(row.evidence).not.toMatch(/holds|further/);

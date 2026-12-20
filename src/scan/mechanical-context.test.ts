@@ -11,6 +11,7 @@ import {
 } from "../detectors/m5-hardcoded-deployment.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
 import { MECHANICAL_DETECTORS, runRegisteredMechanicalDetectors } from "./mechanical-detector-registry.js";
+import { runRegisteredConfigurationDetectors } from "./mechanical-configuration-registry.js";
 
 const roots: string[] = [];
 
@@ -242,7 +243,7 @@ describe("#1851 immutable one-scan context", () => {
     context.dispose();
   });
 
-  it("tells both M5 language rows, through the registry, that a wide directory left out of the copy shortens their counts (184-R1-1)", () => {
+  it("names, on the mechanical path, the row that really names a wide directory, for both M5 rows (184-R1-1, 184-R2-1)", () => {
     for (const wide of [[], [{ path: "gen/wide/", reason: "wider than the per-directory enumeration bound" }]] as const) {
       const root = mkdtempSync(join(tmpdir(), "harvey-m5-wide-registry-"));
       roots.push(root);
@@ -251,15 +252,23 @@ describe("#1851 immutable one-scan context", () => {
       writeFileSync(join(root, "src", "worker.py"), "def run():\n    return 1\n");
       writeFileSync(join(root, "src", "index.ts"), "export const v = 1;\n");
       const context = new MechanicalScanContext(root, { wideDirectories: wide });
-      const found = runRegisteredMechanicalDetectors(context).findings;
+      const output = [...runRegisteredMechanicalDetectors(context).findings, ...runRegisteredConfigurationDetectors({ context }).findings];
       const rows = [
-        found.find((finding) => finding.id === M5_HARDCODED_SOURCE_COVERAGE_ID),
-        found.find((finding) => finding.id === "M5-SOURCE-COVERAGE-PYTHON"),
+        output.find((finding) => finding.id === M5_HARDCODED_SOURCE_COVERAGE_ID),
+        output.find((finding) => finding.id === "M5-SOURCE-COVERAGE-PYTHON"),
       ];
-      for (const row of rows) {
-        expect(row, "both rows are produced").toBeDefined();
-        if (wide.length === 0) expect(row!.evidence).not.toContain("left out of the copy");
-        else expect(row!.evidence).toMatch(/1 director(?:y|ies) wider than the per-directory enumeration bound.*left out of the copy/);
+      for (const row of rows) expect(row, "both rows are produced").toBeDefined();
+      const text = rows.map((row) => `${row!.evidence} ${row!.impact}`).join(" ");
+      if (wide.length === 0) {
+        expect(text).not.toMatch(/left out of the copy|M1-WIDE/);
+        expect(output.some((finding) => /^M1-WIDE/.test(finding.id))).toBe(false);
+      } else {
+        expect(rows[0]!.evidence).toContain("1 directory wider than the per-directory enumeration bound was left out of the copy (M1-WIDE-00 names it)");
+        expect(rows[1]!.impact).toContain("are reported by M1-WIDE-00 and keep M5 partial");
+        expect(text.match(/M1-WIDE[A-Z-]*-00/g)!.every((id) => id === "M1-WIDE-00")).toBe(true);
+        const named = output.find((finding) => finding.id === "M1-WIDE-00");
+        expect(named, "the row the caveat points to is in the same output").toBeDefined();
+        expect(named!.evidence).toContain("gen/wide/");
       }
       context.dispose();
     }
