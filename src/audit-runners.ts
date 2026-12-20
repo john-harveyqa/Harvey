@@ -169,8 +169,8 @@ const QUALITY_PRODUCERS: readonly ProductionProducerBinding[] = Object.freeze([
   binding({ id: "quality:diverged-security-clones", modules: ["M4"], tiers: ["free"], populationClass: "true-finding-producer", implementations: [impl("src/diverged-clones.ts", "divergedCloneFindings")], findingFamilies: [family("M4", "M4-DIV-*", "M4 — Diverged security-path clone*"), family("M4", "M4-DUPD-*", "M4 — Duplication")] }),
   binding({ id: "quality:diverged-whole-repo", modules: ["M4"], tiers: ["free"], populationClass: "true-finding-producer", implementations: [impl("src/diverged-clones.ts", "wholeRepoDivergedCloneFindings")], findingFamilies: [family("M4", "M4-DIVW-*", "M4 — Diverged clone*"), family("M4", "M4-DUPDW-*", "M4 — Duplication")] }),
   binding({ id: "quality:knip", modules: ["M5"], tiers: ["free"], populationClass: "true-finding-producer", implementations: [impl("src/quality-scan.ts", "knipToFindings")], findingFamilies: [family("M5", "M5-<n>", "M5 — Slop / dead code")] }),
-  binding({ id: "quality:jscpd-disclosures", modules: ["M4"], tiers: ["free"], populationClass: "disclosure-only", implementations: [impl("src/quality-scan.ts", "jscpdIgnoreScopeFinding"), impl("src/quality-scan.ts", "jscpdSettingsFinding"), impl("src/quality-scan.ts", "jscpdUnavailableFinding"), impl("src/diverged-clones.ts", "divergedScopeFinding")], findingFamilies: [family("M4", "M4-SCOPE-00|M4-CONFIG-00|M4-97|M4-99", "M4 — Duplication", "coverage-disclosure")] }),
-  binding({ id: "quality:knip-disclosures", modules: ["M5"], tiers: ["free"], populationClass: "disclosure-only", implementations: [impl("src/quality-scan.ts", "knipUnavailableFinding"), impl("src/quality-scan.ts", "knipEntryUncertainFinding"), impl("src/quality-scan.ts", "knipReducedTierFinding"), impl("src/quality-scan.ts", "knipSettingsFinding"), impl("src/quality-scan.ts", "knipReachFinding")], findingFamilies: [family("M5", "M5-00|M5-CONFIG-00|M5-SCOPE-00|M5-98|M5-99", "M5 — Slop / dead code", "coverage-disclosure")] }),
+  binding({ id: "quality:jscpd-disclosures", modules: ["M4"], tiers: ["free"], populationClass: "disclosure-only", implementations: [impl("src/quality-scan.ts", "jscpdIgnoreScopeFinding"), impl("src/quality-scan.ts", "jscpdSettingsFinding"), impl("src/quality-scan.ts", "jscpdUnavailableFinding"), impl("src/quality-scan.ts", "jscpdComparedNothingFinding"), impl("src/diverged-clones.ts", "divergedScopeFinding"), impl("src/diverged-clones.ts", "divergedLanguageScopeFinding")], findingFamilies: [family("M4", "M4-SCOPE-00|M4-CONFIG-00|M4-LANG-00|M4-97|M4-99", "M4 — Duplication", "coverage-disclosure")] }),
+  binding({ id: "quality:knip-disclosures", modules: ["M5"], tiers: ["free"], populationClass: "disclosure-only", implementations: [impl("src/quality-scan.ts", "knipUnavailableFinding"), impl("src/quality-scan.ts", "knipNoJavaScriptSourceFinding"), impl("src/quality-scan.ts", "knipEntryUncertainFinding"), impl("src/quality-scan.ts", "knipReducedTierFinding"), impl("src/quality-scan.ts", "knipSettingsFinding"), impl("src/quality-scan.ts", "knipReachFinding")], findingFamilies: [family("M5", "M5-00|M5-CONFIG-00|M5-SCOPE-00|M5-98|M5-99", "M5 — Slop / dead code", "coverage-disclosure")] }),
 ]);
 
 const M2_PRODUCERS: readonly ProductionProducerBinding[] = Object.freeze([
@@ -1680,9 +1680,33 @@ const m5Run = async (ctx: RunContext): Promise<ProbeResult> => {
   // bare Finding[] there and stays silent on stdout), else parsed from stdout (#312/#419).
   const findings = outPath && ctx.readFindings ? ctx.readFindings(outPath) : parseFindings(output);
   if (!findings) return withSourceTier({ kind: "not-assessed", reason: `could not read quality-scan output to confirm knip ran: ${trimOut(ctx, output)}`, provenance: "MEASURED", falsifier: command });
-  const emitted = (id: string): boolean => findings.some((f) => (f as { id?: string }).id === id);
+  // GitLab#3179 (operator ruling 2026-12-19): an M5-00 that declares `method-limit` says the target holds no JavaScript or
+  // TypeScript for knip to read. It is a method note, never the gap below: M5 is then what the source tier examined, and
+  // the note is delivered beside that tier's rows. Every other M5-00 is a knip gap, as before.
+  const knipNote = findings.find((f) => (f as { id?: string }).id === "M5-00" && (f as { coverageClass?: string }).coverageClass === "method-limit") as Finding | undefined;
+  const emitted = (id: string): boolean => findings.some((f) => (f as { id?: string }).id === id && (id !== "M5-00" || f !== knipNote));
   const scopeFalsifier = `${command} 2>&1 >/dev/null | grep -E "^M5 dead code across [1-9][0-9]* scope\\(s\\)"`;
   const scopes = scopesAnalysed(stderr);
+  if (knipNote && !scopes) {
+    const noteRows = outPath ? declaredHiddenOutsideClientText([knipNote], ctx.targetDir) : [];
+    if (!staticReceipt || identified === 0 || sourceExamined === 0) {
+      return {
+        kind: "not-assessed",
+        findings: noteRows,
+        reason: [`the target holds no JavaScript or TypeScript source for knip (M5-00: ${renderClientText([recordedReason(ctx, knipNote.evidence)], reportFrame(ctx.targetDir))}), and the M5 source tier examined no file.`, sourceGap].filter(Boolean).join(" "),
+        provenance: "MEASURED",
+        falsifier: staticCommand,
+      };
+    }
+    return {
+      kind: "examined",
+      detail: `${staticCommand} (source tier; ${identified} identified, ${sourceExamined} examined); ${command} (no JavaScript or TypeScript source for knip, see M5-00)`,
+      unitsExamined: sourceExamined,
+      scope: `identified product source files (${identified} identified; exact per-language receipt emitted)`,
+      findings: [...noteRows, ...staticFindings],
+      ...(sourceGap ? { reason: sourceGap } : {}),
+    };
+  }
   if (!scopes) {
     // knip analysed no scope this pass. Either it emitted the M5-00 "did not run" disclosure, or it
     // exited 0 with no scope summary at all — both are NotAssessed (nothing examined), and the M5-00
@@ -1729,7 +1753,8 @@ const m5Run = async (ctx: RunContext): Promise<ProbeResult> => {
       reason: "reduced (no-dependencies) tier — knip ran with all plugins disabled and Harvey-inferred entry points instead of the target's own configuration (M5-98, GitLab #449; its row says why: the configuration could not be loaded, dependency preparation was incomplete, or the machine has no sandbox for it). Dead code IS reported; the file-level findings are review-tier, not confirmed. Install the target's dependencies, or re-run on a machine with a sandbox, for confirmed file findings (GitLab #599)",
     });
   }
-  if (!depsInstalled) {
+  // GitLab#3179: with no JavaScript or TypeScript source there is no file-level dead code for installed dependencies to confirm.
+  if (!depsInstalled && !knipNote) {
     return withSourceTier({
       kind: "examined",
       detail: command,
