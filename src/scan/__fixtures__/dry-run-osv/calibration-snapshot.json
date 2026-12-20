@@ -4,9 +4,9 @@
     "target": "targets/calibration",
     "inventorySha256": "5d2d7b3098ba1dea128fb47e30128e59c8b6e7a8f034856674aa63c0ab4356e5"
   },
-  "file": "calibration-snapshot.66465c7bf8262b08ad76b7e98128516b6610b18c621d29e157646a6c499e9c88.osv.json.gz",
-  "sha256": "66465c7bf8262b08ad76b7e98128516b6610b18c621d29e157646a6c499e9c88",
-  "capturedAt": "2026-12-07T16:03:03.090Z",
-  "expiresAt": "2027-01-06T16:03:03.090Z",
+  "file": "calibration-snapshot.b63fab82a31b0ec6d45a079088f2e8a34fb569881a71f0c031c4269f2deef1b2.osv.json.gz",
+  "sha256": "b63fab82a31b0ec6d45a079088f2e8a34fb569881a71f0c031c4269f2deef1b2",
+  "capturedAt": "2026-12-20T19:29:21.532Z",
+  "expiresAt": "2027-01-19T19:29:21.532Z",
   "osvScannerVersion": "osv-scanner version: 2.3.8\nosv-scalibr version: 0.4.5\ncommit: n/a\nbuilt at: n/a"
 }
