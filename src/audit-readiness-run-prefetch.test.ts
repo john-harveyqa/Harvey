@@ -16,6 +16,13 @@ import { bindReadinessPlanV1 } from "./audit-readiness-authority.js";
 import { executeBoundReadinessPlan } from "./audit-readiness-run.js";
 import { captureSourceSentinel } from "./disposable-target.js";
 
+// GitLab#3205: a run starts no stage, and fetches nothing, unless the filesystem holding its disposable copy is within Harvey's disk cap;
+// this stand-in reading of an 8 GB filesystem replaces statfs, so the rows reach the prefetch (src/audit-readiness-clock.test.ts reads the cap).
+vi.mock("./readiness-disk-limit.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("./readiness-disk-limit.js")>(),
+  readReadinessDisk: async () => ({ capacityBytes: 8_000_000_000, availableBytes: 6_000_000_000 }),
+}));
+
 const IMAGE = `sha256:${"c".repeat(64)}`;
 const CONTAINER = "d".repeat(64);
 const roots: string[] = [];

@@ -7,6 +7,7 @@ import { type DisposableCleanupReceipt, type SourceSentinelV1 } from "./disposab
 import { SecretRegistry, type SecretExcerptContext } from "./secret-argv.js";
 import type { ReadinessProcessContainment } from "./bounded-process.js";
 import { DAEMON_CLOCK_OFFSET_BOUND_MS, daemonClockEvidence, observerTimes, type DaemonClockEvidence } from "./audit-readiness-clock.js";
+import { READINESS_DISK_FULL_BYTES, READINESS_DISK_LIMIT_BYTES } from "./readiness-disk-limit.js";
 
 type StageId = ReadinessStageV1["id"];
 type Admitted = Extract<ReadinessStageAdmission, { status: "admitted" }>;
@@ -438,9 +439,10 @@ export function createReadinessProcessReceipt(context: ReadinessReceiptContext, 
   const execution: ProcessExecution = { kind: "process", limits: { ...limits }, process: processEvidence };
   const common = base(state, stage, admission.authority, admission.request);
   if (cleanProcess(processEvidence)) return immutable({ ...common, status: "passed", execution });
-  const reasonCode = processEvidence.stdout.truncated || processEvidence.stderr.truncated || processEvidence.stdout.redactionTruncated || processEvidence.stderr.redactionTruncated
-    ? "output-truncated" : successfulLifecycle(processEvidence) && !containedWork(processEvidence.containment)
-      ? "containment-unproven" : result.state === "exited" ? "process-failed" : result.state;
+  // GitLab#3218: output past the kept head and tail is shortened in the receipt (readinessOutputNote), which changes no result and
+  // hides no reason; deliveries before it read "output-truncated" here.
+  const reasonCode = successfulLifecycle(processEvidence) && !containedWork(processEvidence.containment)
+    ? "containment-unproven" : result.state === "exited" ? "process-failed" : result.state;
   const provenance = [`bounded process observation for ${stage.id}`, ...result.errors.map((error) => `${error.phase}: ${error.code}`)];
   // GitLab#3215 with GitLab#3203 and GitLab#3182: a limit or withheld-network reason explains why a command that failed on its own
   // failed, from records that carry no time (the daemon's out-of-memory flag, the kernel's count, the command's exit, Harvey's
@@ -448,7 +450,7 @@ export function createReadinessProcessReceipt(context: ReadinessReceiptContext, 
   // of any other status than verified is added to its provenance. The clock reason is given to any other command that ran and ended.
   const own = reasonCode === "process-failed" && failedOnItsOwn(processEvidence);
   const cause = own ? stageLimitStop(processEvidence, provenance) ?? withheldNetwork(processEvidence, provenance) : null;
-  const clock = reasonCode !== "output-truncated" && result.state === "exited" ? daemonClockReason(processEvidence, provenance) : null;
+  const clock = result.state === "exited" ? daemonClockReason(processEvidence, provenance) : null;
   return immutable({
     ...common, status: "failed", execution,
     diagnostic: diagnostic(state, (cause && clock ? { ...cause, provenance: [...cause.provenance, ...clock.provenance.slice(provenance.length)] } : cause ?? clock) ?? {
@@ -495,6 +497,14 @@ function stageLimitStop(process: ReadinessProcessEvidenceV1, provenance: readonl
     reason: `The kernel refused ${limits.pidsLimitHits === 1 ? "a new process or thread" : `new processes or threads ${limits.pidsLimitHits} times`} in the stage's container at ${processes}, and the stage's command then ended ${ended(process)}. This failure may come from that limit rather than from the target's own code.`,
     provenance: [...provenance, `the kernel's count of refused process creations in the stage container's own cgroup (pids.events max): ${limits.pidsLimitHits}`],
     falsifier: "Rerun the stage's command with more processes allowed than the stage limit, outside Harvey's containment or in a container of its own; a pass shows the limit caused the failure, and the same failure shows it did not.",
+  };
+  // GitLab#3205: the run's disposable copy sits on a filesystem Harvey required to be within its disk cap, so a stage that leaves it
+  // all but full when it fails may have been stopped by that cap, read from the filesystem's free space and never from the output.
+  if (limits.disk && limits.disk.capacityBytes <= READINESS_DISK_LIMIT_BYTES && limits.disk.availableBytes < READINESS_DISK_FULL_BYTES) return {
+    reasonCode: "process-failed-disk-limit",
+    reason: `The stage's command ended ${ended(process)} with ${limits.disk.availableBytes} bytes left free on the ${limits.disk.capacityBytes}-byte filesystem that holds the run's disposable copy, which Harvey caps at ${READINESS_DISK_LIMIT_BYTES / 1e9} GB so that a stage cannot fill the machine's disk. A write fails once that space runs out, so this failure may come from Harvey's disk limit rather than from the target's own code.`,
+    provenance: [...provenance, `Harvey's reading of that filesystem (statfs) once the stage's container ended: ${limits.disk.availableBytes} of ${limits.disk.capacityBytes} bytes free, below the ${READINESS_DISK_FULL_BYTES} bytes Harvey reads as full`],
+    falsifier: "Rerun the stage's command with more free disk space than Harvey's cap leaves, outside Harvey's containment or on a larger filesystem; a pass shows the cap stopped it, and the same failure shows it did not.",
   };
   return null;
 }
@@ -555,8 +565,7 @@ function failedOnItsOwn(process: ReadinessProcessEvidenceV1): boolean {
   return process.state === "exited" && process.pid !== null && process.exit !== null && (process.exit.code !== 0 || process.exit.signal !== null)
     && process.close !== null && process.errors.length === 0 && process.termination.reason === null && process.termination.attempts.length === 0
     && process.termination.tree === "absent" && !process.termination.stdioForcedClosed
-    && [process.stdout, process.stderr].every((stream) => stream.complete && !stream.truncated && !stream.redactionTruncated)
-    && containedWorkApartFromClock(process.containment);
+    && [process.stdout, process.stderr].every((stream) => stream.complete) && containedWorkApartFromClock(process.containment);
 }
 
 function withheldNetworkSign(process: ReadinessProcessEvidenceV1): string | null {
@@ -683,7 +692,8 @@ function validateProcess(value: unknown, limits: ReadinessProcessLimitsV1): asse
   if (process.stdout.bytes + process.stderr.bytes > 0 && process.firstByteAt === null) invalid("missing first byte observation");
   validateContainment(process);
   if (process.succeeded && !successfulLifecycle(process)) invalid("inconsistent successful process");
-  if (process.containment.kind === "docker-pid-namespace" && process.succeeded !== (successfulLifecycle(process) && containedWork(process.containment))) invalid("inconsistent contained process success");
+  if (process.containment.kind === "docker-pid-namespace" && process.succeeded !== (successfulLifecycle(process) && containedWork(process.containment))
+    && !shortenedOutputBeforeGitLab3218(process)) invalid("inconsistent contained process success");
 }
 
 function validateContainment(process: ReadinessProcessEvidenceV1): void {
@@ -743,8 +753,13 @@ function validateContainment(process: ReadinessProcessEvidenceV1): void {
   if (process.state === "containment-unavailable" && (process.pid !== null || process.exit !== null || process.close !== null || row.targetWork !== "not-started")) invalid("unavailable target lifecycle");
   // GitLab#3203: recorded only once a started container ended, and a kernel count only from the observer's verified record.
   if (Object.hasOwn(row, "stageLimits")) {
-    const limits = object(row.stageLimits, ["memoryBytes", "pidsLimit", "oomKilled", "pidsLimitHits"]);
+    const limits = object(row.stageLimits, ["memoryBytes", "pidsLimit", "oomKilled", "pidsLimitHits"], ["disk"]);
     integer(limits.memoryBytes, 1); integer(limits.pidsLimit, 1);
+    if (Object.hasOwn(limits, "disk")) {
+      const disk = object(limits.disk, ["capacityBytes", "availableBytes"]);
+      integer(disk.capacityBytes, 1); integer(disk.availableBytes);
+      if (disk.availableBytes > disk.capacityBytes) invalid("stage disk observation");
+    }
     if (limits.oomKilled !== null && typeof limits.oomKilled !== "boolean") invalid("stage limit observation");
     if (limits.pidsLimitHits !== null) integer(limits.pidsLimitHits);
     if (row.namespace !== "terminated" || (limits.pidsLimitHits !== null && row.metadata !== "verified")) invalid("stage limit evidence");
@@ -786,7 +801,30 @@ function successfulLifecycle(process: ReadinessProcessEvidenceV1): boolean {
     && Date.parse(process.spawnedAt) <= Date.parse(process.exit.at) && Date.parse(process.exit.at) <= Date.parse(process.close.at)
     && process.errors.length === 0 && process.termination.reason === null && process.termination.attempts.length === 0
     && process.termination.tree === "absent" && !process.termination.stdioForcedClosed
-    && [process.stdout, process.stderr].every((stream) => stream.complete && !stream.truncated && !stream.redactionTruncated);
+    && [process.stdout, process.stderr].every((stream) => stream.complete);
+}
+
+/**
+ * GitLab#3218: a delivery made before then carried a contained run whose only fault was its shortened output as not succeeded, and
+ * failed it ("output-truncated"). That record still validates, and still fails: it is the weaker claim.
+ */
+function shortenedOutputBeforeGitLab3218(process: ReadinessProcessEvidenceV1): boolean {
+  return !process.succeeded && [process.stdout, process.stderr].some((stream) => stream.truncated || stream.redactionTruncated);
+}
+
+/**
+ * GitLab#3218: each stream keeps a bounded head and tail, and its byte count and SHA-256 cover every byte it carried. A stream kept
+ * in part changes no stage result; the report says it was shortened, beside the stage's result. Null when nothing was cut.
+ */
+export function readinessOutputNote(process: Pick<ReadinessProcessEvidenceV1, "stdout" | "stderr">): string | null {
+  const cut = (["stdout", "stderr"] as const).filter((name) => process[name].truncated || process[name].redactionTruncated);
+  if (cut.length === 0) return null;
+  const parts = cut.map((name) => {
+    const stream = process[name];
+    const kept = stream.truncated ? `the first ${stream.headBytes} and the last ${stream.tailBytes} of its ${stream.bytes} bytes are kept` : `its ${stream.bytes} bytes are kept`;
+    return `${name === "stdout" ? "standard output" : "standard error"}: ${kept}${stream.redactionTruncated ? ", cut again where redaction lengthened them" : ""}`;
+  });
+  return `The stage's output is shortened in this receipt (${parts.join("; ")}). Each stream's byte count and SHA-256 cover all of it, and shortening it does not change the stage's result.`;
 }
 
 function containedWork(containment: ReadinessProcessContainment): boolean {
@@ -835,7 +873,6 @@ function sanitizeProcess(state: ReceiptState, input: ReadinessProcessEvidenceV1,
     stream.tail = clipUtf8(tail, limits.tailBytes, true);
     stream.redactionTruncated ||= stream.head !== head || stream.tail !== tail;
   }
-  copy.succeeded &&= [copy.stdout, copy.stderr].every((stream) => !stream.redactionTruncated);
   copy.errors = copy.errors.map((error) => ({ phase: error.phase, code: state.registry.redact(error.code) }));
   copy.termination.attempts = copy.termination.attempts.map((attempt) => ({ ...attempt, code: attempt.code === null ? null : state.registry.redact(attempt.code) }));
   return copy;

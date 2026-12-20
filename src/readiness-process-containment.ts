@@ -8,6 +8,7 @@ import type { ReadinessSpawnRequest } from "./audit-readiness-authority.js";
 import { daemonClockEvidence, daemonInstant, observerTimes, type DaemonClockSample } from "./audit-readiness-clock.js";
 import { BoundedOutputCapture, configureBoundedProcess, validateBoundedProcessRequest, type BoundedProcessOptions, type BoundedProcessResult, type ReadinessProcessContainment } from "./bounded-process.js";
 import { verifyRunRoot, type DisposableTarget } from "./disposable-target.js";
+import { readReadinessDisk } from "./readiness-disk-limit.js";
 
 export interface ReadinessContainmentConfig {
   kind: "docker-local";
@@ -460,7 +461,8 @@ export function createReadinessContainedProcessRunner(options: {
         && result.errors.length === 0 && result.termination.reason === null && result.termination.tree === "absent" && !result.termination.stdioForcedClosed
         && result.containment.kind === "docker-pid-namespace" && result.containment.namespace === "terminated" && result.containment.isolationVerified && result.containment.metadata === "verified" && result.containment.cleanup === "removed" && result.containment.targetIdentity !== null
         && result.containment.daemonClock?.status === "verified"
-        && [result.stdout, result.stderr].every((stream) => stream.complete && !stream.truncated && !stream.redactionTruncated);
+        // GitLab#3218: a stream kept in part (truncated) is still drained whole and counted; only an incomplete one fails the run.
+        && [result.stdout, result.stderr].every((stream) => stream.complete);
       return result;
     };
     if (active || poisoned) { result.containment = { kind: "unavailable", reasonCode: poisoned ? "containment-ownership-unconfirmed" : "containment-run-active" }; return finish(); }
@@ -589,7 +591,10 @@ async function executeContained(config: Required<ReadinessContainmentConfig>, re
           // GitLab#3203 (MEASURED 2026-12-20, Docker 29.2.1 on cgroup v2): the daemon sets State.OOMKilled when the kernel kills any
           // process of the container at its memory limit, a child of PID 1 included, while PID 1 itself exits 0.
           const oomKilled = record(view.State).OOMKilled;
-          const limits = { memoryBytes: STAGE_MEMORY_BYTES, pidsLimit: STAGE_PIDS_LIMIT, oomKilled: typeof oomKilled === "boolean" ? oomKilled : null, pidsLimitHits: null as number | null };
+          const limits: NonNullable<ContainerEvidence["stageLimits"]> = { memoryBytes: STAGE_MEMORY_BYTES, pidsLimit: STAGE_PIDS_LIMIT, oomKilled: typeof oomKilled === "boolean" ? oomKilled : null, pidsLimitHits: null };
+          // GitLab#3205: what the stage left free on the capped filesystem it wrote to, read before the next stage can write there.
+          const disk = await readReadinessDisk(root.root);
+          if (disk) limits.disk = disk;
           evidence.stageLimits = limits;
           try {
             const archived = await client.bytes("GET", `/v${API}/containers/${evidence.containerId}/archive?path=${encodeURIComponent(`/.harvey-readiness-${nonce}/result.json`)}`, undefined, 64 * 1024);

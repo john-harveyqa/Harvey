@@ -490,13 +490,13 @@ describe("the gate (#1451)", () => {
   });
 
   it("population drift fires in both directions", () => {
-    const zeroGained = [{ path: "src/x.ts", text: "import { statfsSync } from \"node:fs\";\nstatfsSync(p);\nrealpathSync(p); await realpath(p);\n" }];
+    const zeroGained = [{ path: "src/x.ts", text: "import { statfsSync } from \"node:fs\";\nstatfsSync(p);\nrealpathSync(p); await realpath(p); await statfs(p);\n" }];
     expect(populationDrift(zeroGained).map((row) => row.token)).toEqual(["statfsSync"]);
     const nonzeroLost = [{ path: "src/x.ts", text: "export const a = 1;\n" }];
-    expect(populationDrift(nonzeroLost).map((row) => row.token)).toEqual(["realpathSync", "realpath"]);
+    expect(populationDrift(nonzeroLost).map((row) => row.token)).toEqual(["statfs", "realpathSync", "realpath"]);
     // realpathSync.native counts as realpathSync.
-    const native = [{ path: "src/x.ts", text: "realpathSync.native(p); await realpath(p);\n" }];
+    const native = [{ path: "src/x.ts", text: "realpathSync.native(p); await realpath(p); await statfs(p);\n" }];
     expect(populationDrift(native)).toEqual([]);
-    expect(unbannedPopulations(native).map((row) => [row.token, row.measured])).toEqual(UNBANNED.map((row) => [row.token, row.token.startsWith("realpath") ? 1 : 0]));
+    expect(unbannedPopulations(native).map((row) => [row.token, row.measured])).toEqual(UNBANNED.map((row) => [row.token, row.token.startsWith("realpath") || row.token === "statfs" ? 1 : 0]));
   });
 });
