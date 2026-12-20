@@ -600,6 +600,24 @@ describe("dependency prefetch record", () => {
     expect(() => closeReadinessExecutionV1(f.context, { binding: f.binding, receipts: notRun, cleanup, dependencyPrefetch: prefetch(f) })).toThrow(/dependency prefetch diagnostic binding/);
   });
 
+  // 187-R1-1: a store failure is Harvey's own disk, and the delivered row must say so, not blame the registry or the lockfile.
+  it("closes and renders a prefetch-store-write-failed record as a storage failure", async () => {
+    const f = await fixture();
+    const reason = "Harvey could not write zod@1.0.0 in its own disposable store (a full disk, a quota or a file-size limit, not the registry or the lockfile)";
+    const falsifier = "Free space under the disposable temp parent, then rerun; the registry and the lockfile were not shown to be at fault.";
+    const notRun = withheld(f).map((row) => row.kind !== "install" ? row
+      : createReadinessNotAssessedReceipt(f.context, row.stageId, { reasonCode: "prefetch-store-write-failed", reason: `The install was not run: ${reason}`, provenance: ["readiness dependency prefetch, before containment"], falsifier }));
+    const record = prefetch(f, { status: "failed", reasonCode: "prefetch-store-write-failed", reason, falsifier, packages: { entries: 1, planned: 1, duplicates: 0, otherPlatform: 0, local: 0, verified: 0 } });
+    const execution = closeReadinessExecutionV1(f.context, { binding: f.binding, receipts: notRun, cleanup: await cleanupDisposableTarget(f.target), dependencyPrefetch: record });
+    const delivery = deliver(f, execution);
+    const html = readinessSection(delivery);
+    const sarif = JSON.stringify(toSarif([], { coverage: [] }, { readiness: delivery }));
+    expect(reconcileReadinessHtml(delivery, html)).toMatchObject({ ok: true, errors: [] });
+    expect(html).toContain("its own disposable store");
+    expect(sarif).toContain("its own disposable store");
+    expect(sarif).toContain("Dependency prefetch (failed)");
+  });
+
   it.each([
     ["fewer verified than planned", { packages: { entries: 3, planned: 2, duplicates: 1, otherPlatform: 0, local: 0, verified: 1 } }, /accounting/],
     ["entries that do not add up", { packages: { entries: 9, planned: 2, duplicates: 1, otherPlatform: 0, local: 0, verified: 2 } }, /accounting/],

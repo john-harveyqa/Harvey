@@ -13,7 +13,8 @@
 // refuses the whole prefetch, and the install stage reads not assessed with that cause. No child process is
 // started: the fetch is this process's own `fetch`, which carries the URL and two fixed headers and no environment.
 import { createHash, randomBytes } from "node:crypto";
-import { lstat, mkdir, open, readFile, rename, rm } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { type FileHandle, lstat, mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { dirname, join, posix } from "node:path";
 import type { ReadinessPlanV1 } from "./audit-readiness.js";
 import type { ReadinessDependencyPrefetchV1, ReadinessStagePlatform } from "./audit-readiness-receipts.js";
@@ -52,6 +53,14 @@ function platformAllows(value: string, list: unknown): boolean {
   }
   return match || negated === entries.length;
 }
+
+/** A C0/C1 control character or a Unicode line separator, none of which may reach a reason or a report. */
+function hasControl(value: string): boolean {
+  for (const char of value) { const code = char.codePointAt(0)!; if (code < 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029) return true; }
+  return false;
+}
+/** A client-controlled string as it may appear in a reason: quoted, with no raw control character. */
+function shown(value: string): string { return JSON.stringify(value.length > 200 ? `${value.slice(0, 200)}…` : value); }
 
 function sha512Of(integrity: unknown): string | undefined {
   if (typeof integrity !== "string") return undefined;
@@ -96,19 +105,20 @@ function npmFetchList(lockfile: string, text: string, platform: ReadinessStagePl
   for (const [path, meta] of Object.entries(raw.packages)) {
     if (!path.includes("node_modules/")) continue;
     counts.entries++;
-    if (!record(meta)) return refuse("prefetch-lockfile-unreadable", `${lockfile} entry ${path} is not an object.`, `Commit a valid ${lockfile} and rediscover the plan.`, counts.entries);
+    if (hasControl(path)) return refuse("prefetch-lockfile-unreadable", `${lockfile} has an entry whose key contains a control character; the key is not shown, no fetch list was made and the install was not run.`, `Regenerate ${lockfile} so no entry key contains a control character, and rediscover the plan.`, counts.entries);
+    if (!record(meta)) return refuse("prefetch-lockfile-unreadable", `${lockfile} entry ${shown(path)} is not an object.`, `Commit a valid ${lockfile} and rediscover the plan.`, counts.entries);
     if (meta.link === true || meta.inBundle === true) { counts.local++; continue; }
     if (meta.optional === true && (!platformAllows(platform.os, meta.os) || (platform.cpu !== null && !platformAllows(platform.cpu, meta.cpu)))) { counts.otherPlatform++; continue; }
     const name = typeof meta.name === "string" && meta.name ? meta.name : path.slice(path.lastIndexOf("node_modules/") + "node_modules/".length);
     const version = typeof meta.version === "string" ? meta.version : "";
     const url = registryTarball(meta.resolved, name, version);
     if (!url) {
-      return refuse("prefetch-entry-not-registry", `${lockfile} entry ${path} resolves from ${describeSource(meta.resolved)}, not a ${REGISTRY_HOST} tarball. Harvey fetches only https ${REGISTRY_HOST} tarballs named by the lockfile, so a git, file or tarball-URL entry, or a package from another registry (which may need the client's credentials), is not fetched and the install is not run.`,
+      return refuse("prefetch-entry-not-registry", `${lockfile} entry ${shown(path)} resolves from ${describeSource(meta.resolved)}, not a ${REGISTRY_HOST} tarball. Harvey fetches only https ${REGISTRY_HOST} tarballs named by the lockfile, so a git, file or tarball-URL entry, or a package from another registry (which may need the client's credentials), is not fetched and the install is not run.`,
         `Pin every installed package to a ${REGISTRY_HOST} tarball with its sha512 integrity in ${lockfile}, or extend the readiness prefetch to that source, and rerun.`, counts.entries);
     }
     const sha512 = sha512Of(meta.integrity);
     if (!sha512) {
-      return refuse("prefetch-entry-integrity-missing", `${lockfile} entry ${path} records no sha512 integrity, so a fetched tarball could not be checked against the lockfile before it entered the store.`,
+      return refuse("prefetch-entry-integrity-missing", `${lockfile} entry ${shown(path)} records no sha512 integrity, so a fetched tarball could not be checked against the lockfile before it entered the store.`,
         `Regenerate ${lockfile} so every registry entry carries its sha512 integrity, and rerun.`, counts.entries);
     }
     if (tarballs.has(sha512)) { counts.duplicates++; continue; }
@@ -127,38 +137,69 @@ function contentPath(storeDir: string, sha512: string): string {
   return join(storeDir, "_cacache", "content-v2", "sha512", hex.slice(0, 2), hex.slice(2, 4), hex.slice(4));
 }
 
+/** Writes `chunk` in full: one `FileHandle.write` call may write less than asked, and a failed write must not pass silently. */
+async function writeFully(file: FileHandle, chunk: Uint8Array): Promise<void> {
+  for (let offset = 0; offset < chunk.byteLength;) {
+    const { bytesWritten } = await file.write(chunk, offset, chunk.byteLength - offset);
+    if (bytesWritten <= 0) throw new Error("no progress");
+    offset += bytesWritten;
+  }
+}
+
+async function sha512OfFile(path: string): Promise<{ digest: string; size: number }> {
+  const hash = createHash("sha512");
+  let size = 0;
+  for await (const chunk of createReadStream(path)) { hash.update(chunk as Buffer); size += (chunk as Buffer).byteLength; }
+  return { digest: hash.digest("base64"), size };
+}
+
 async function fetchVerified(tarball: PlannedTarball, storeDir: string, fetchImpl: typeof fetch, signal: AbortSignal, spend: (bytes: number) => void): Promise<number> {
+  const label = `${tarball.name}@${tarball.version}`;
+  const storeFailure = (step: string): PrefetchFailure => new PrefetchFailure("prefetch-store-write-failed", `Harvey could not ${step} ${label} in its own disposable store (a full disk, a quota or a file-size limit, not the registry or the lockfile)`);
   let response: Response;
   try {
     response = await fetchImpl(tarball.url, { redirect: "error", headers: { accept: "application/octet-stream", "user-agent": "harvey-readiness-prefetch" }, signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) });
   } catch {
-    throw new PrefetchFailure("prefetch-fetch-failed", `the request for ${tarball.name}@${tarball.version} failed before a response (network, timeout or redirect)`);
+    throw new PrefetchFailure("prefetch-fetch-failed", `the request for ${label} failed before a response (network, timeout or redirect)`);
   }
-  if (!response.ok || !response.body) throw new PrefetchFailure("prefetch-fetch-failed", `${REGISTRY_HOST} answered HTTP ${response.status} for ${tarball.name}@${tarball.version}`);
+  if (!response.ok || !response.body) throw new PrefetchFailure("prefetch-fetch-failed", `${REGISTRY_HOST} answered HTTP ${response.status} for ${label}`);
   const staging = join(storeDir, "_cacache", "tmp", `harvey-prefetch-${randomBytes(12).toString("hex")}`);
   const hash = createHash("sha512");
   let bytes = 0;
-  const file = await open(staging, "wx", 0o600);
+  let file: FileHandle;
+  try { file = await open(staging, "wx", 0o600); } catch { throw storeFailure("create a staging file for"); }
+  let bodyFailure: unknown;
   try {
     try {
       for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
         bytes += chunk.byteLength;
         spend(chunk.byteLength);
         hash.update(chunk);
-        await file.write(chunk);
+        try { await writeFully(file, chunk); } catch { throw storeFailure("write"); }
       }
     } catch (error) {
       if (error instanceof PrefetchFailure) throw error;
-      throw new PrefetchFailure("prefetch-fetch-failed", `the body of ${tarball.name}@${tarball.version} was interrupted`);
+      throw new PrefetchFailure("prefetch-fetch-failed", `the body of ${label} was interrupted`);
     }
-  } finally { await file.close(); }
+  } catch (error) { bodyFailure = error; }
+  const closed = await file.close().then(() => true, () => false);
+  if (bodyFailure) { await rm(staging, { force: true }).catch(() => undefined); throw bodyFailure; }
+  if (!closed) throw storeFailure("close the staged file of");
   if (hash.digest("base64") !== tarball.sha512) {
     await rm(staging, { force: true });
-    throw new PrefetchFailure("prefetch-integrity-mismatch", `the bytes ${REGISTRY_HOST} served for ${tarball.name}@${tarball.version} do not match the sha512 integrity ${tarball.sha512.slice(0, 16)}… the lockfile records; the tarball was discarded before it entered the store`);
+    throw new PrefetchFailure("prefetch-integrity-mismatch", `the bytes ${REGISTRY_HOST} served for ${label} do not match the sha512 integrity ${tarball.sha512.slice(0, 16)}… the lockfile records; the tarball was discarded before it entered the store`);
+  }
+  // The digest above covers what arrived; only bytes read back from disk that match it may enter the store.
+  const staged = await sha512OfFile(staging).catch(() => undefined);
+  if (!staged || staged.size !== bytes || staged.digest !== tarball.sha512) {
+    await rm(staging, { force: true }).catch(() => undefined);
+    throw storeFailure("keep an intact copy of");
   }
   const destination = contentPath(storeDir, tarball.sha512);
-  await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
-  await rename(staging, destination);
+  try {
+    await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
+    await rename(staging, destination);
+  } catch { throw storeFailure("move into place"); }
   return bytes;
 }
 
@@ -245,7 +286,9 @@ export async function prefetchReadinessDependencies(input: {
     const deadlinePassed = failure.reasonCode === "prefetch-fetch-failed" && performance.now() - started >= DEADLINE_MS;
     return close("failed", deadlinePassed ? "prefetch-deadline" : failure.reasonCode,
       `Harvey's dependency fetch before containment stopped: ${deadlinePassed ? `the ${DEADLINE_MS / 1000} s prefetch deadline passed` : failure.detail}. ${counts.verified} of ${counts.planned} tarballs were verified; the install was not run, because an offline install from an incomplete store would fail on the missing packages.`,
-      `Rerun with ${REGISTRY_HOST} reachable from the controller (not from the stage); a tarball whose bytes differ from the lockfile's integrity stays refused until the lockfile or the registry content is corrected.`);
+      failure.reasonCode === "prefetch-store-write-failed"
+        ? "Free space under the disposable temp parent (and lift any quota or file-size limit on the controller process), then rerun; the registry and the lockfile were not shown to be at fault."
+        : `Rerun with ${REGISTRY_HOST} reachable from the controller (not from the stage); a tarball whose bytes differ from the lockfile's integrity stays refused until the lockfile or the registry content is corrected.`);
   }
   const platformText = `${platform.os}${platform.cpu ? `/${platform.cpu}` : ""}`;
   return close("passed", "prefetch-verified",

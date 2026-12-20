@@ -5,14 +5,36 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { discoverReadinessPlan } from "./audit-readiness.js";
 import { readNamesSafe, readRecursiveSafe } from "./fs-walk.js";
 import { prefetchReadinessDependencies } from "./readiness-dependency-prefetch.js";
 import type { ReadinessStagePlatform } from "./audit-readiness-receipts.js";
 
+// 187-R1-1: a stand-in for the store's file handle, so a short, silently truncating or failing write is reachable without a full disk.
+const storeFaults = vi.hoisted(() => ({ mode: "none" as "none" | "short" | "truncate" | "throw" }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...real,
+    open: (async (...args: Parameters<typeof real.open>) => {
+      const handle = await real.open(...args);
+      if (storeFaults.mode === "none" || !String(args[0]).includes("harvey-prefetch-")) return handle;
+      const write = handle.write.bind(handle) as (buffer: Uint8Array, offset: number, length: number) => Promise<{ bytesWritten: number }>;
+      handle.write = (async (buffer: Uint8Array, offset: number, length: number) => {
+        if (storeFaults.mode === "throw") throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+        // "short": an honest partial write, which a correct caller continues. "truncate": claims all, stores half.
+        if (storeFaults.mode === "short") return write(buffer, offset, Math.max(1, Math.floor(length / 2)));
+        await write(buffer, offset, Math.floor(length / 2));
+        return { bytesWritten: length };
+      }) as unknown as typeof handle.write;
+      return handle;
+    }) as typeof real.open,
+  };
+});
+
 const roots: string[] = [];
-afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
+afterEach(async () => { storeFaults.mode = "none"; for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 
 const ARM64: ReadinessStagePlatform = { os: "linux", cpu: "arm64" };
 const tarballBytes = (name: string): Buffer => Buffer.from(`tarball bytes of ${name}`);
@@ -176,5 +198,49 @@ describe("readiness dependency prefetch (GitLab#3155)", () => {
     expect(record).toMatchObject({ status: "failed", reasonCode: "prefetch-fetch-failed", registryHost: "registry.npmjs.org", packages: { planned: 1, verified: 0 } });
     expect(record.reason).toContain("HTTP 503 for gone@1.0.0");
     expect(await storedDigests(t.store)).toEqual([]);
+  });
+  it("continues a short write until the whole tarball is on disk, and stores it", async () => {
+    storeFaults.mode = "short";
+    const t = await target(lock({ "node_modules/zod": entry("zod", "3.25.76") }));
+    const r = registry(); r.serve("zod", "3.25.76");
+    const record = await prefetchReadinessDependencies({ plan: t.plan, stageId: t.stageId, sourceRoot: t.source, storeDir: t.store, platform: ARM64, fetchImpl: r.fetchImpl });
+    expect(record).toMatchObject({ status: "passed", reasonCode: "prefetch-verified" });
+    expect(await storedDigests(t.store)).toEqual([sri(tarballBytes("zod@3.25.76"))]);
+  });
+
+  // 187-R1-1: the digest covers what arrived, so a store that keeps less must end in its own reason code, never in the store.
+  it.each([
+    ["a write that throws (a full disk)", "throw"],
+    ["a write that reports success and keeps half the bytes", "truncate"],
+  ] as const)("ends in prefetch-store-write-failed, naming Harvey's storage, for %s, and leaves nothing in the store", async (_label, mode) => {
+    storeFaults.mode = mode;
+    const t = await target(lock({ "node_modules/zod": entry("zod", "3.25.76") }));
+    const r = registry(); r.serve("zod", "3.25.76");
+    const record = await prefetchReadinessDependencies({ plan: t.plan, stageId: t.stageId, sourceRoot: t.source, storeDir: t.store, platform: ARM64, fetchImpl: r.fetchImpl });
+    expect(record).toMatchObject({ status: "failed", reasonCode: "prefetch-store-write-failed", packages: { planned: 1, verified: 0 } });
+    expect(record.reason).toContain("its own disposable store");
+    expect(record.reason).not.toContain("interrupted");
+    expect(record.falsifier).toContain("Free space under the disposable temp parent");
+    expect(record.falsifier).not.toContain("reachable");
+    expect(await storedDigests(t.store)).toEqual([]);
+    expect(readNamesSafe(join(t.store, "_cacache"))).not.toContain("tmp");
+  });
+
+  // 187-D1-2: a client-controlled key is never echoed raw; a control character in it is a disclosed refusal, not a throw later.
+  it("refuses a lockfile entry key with a control character without echoing it", async () => {
+    const t = await target(lock({ "node_modules/a\u0000b": entry("a", "1.0.0", { resolved: "git+ssh://git@github.com/acme/a.git" }), "node_modules/ok": entry("ok") }));
+    const r = registry(); r.serve("ok");
+    const record = await prefetchReadinessDependencies({ plan: t.plan, stageId: t.stageId, sourceRoot: t.source, storeDir: t.store, platform: ARM64, fetchImpl: r.fetchImpl });
+    expect(record).toMatchObject({ status: "not-assessed", reasonCode: "prefetch-lockfile-unreadable", registryHost: null });
+    expect(record.reason).toContain("control character");
+    expect([...JSON.stringify(record)].every((char) => char.charCodeAt(0) >= 0x20) && !JSON.stringify(record).includes("\\u0000")).toBe(true);
+    expect(r.requests).toEqual([]);
+  });
+
+  it("quotes an entry key it does name, so a quote in it cannot end the quoted key early", async () => {
+    const t = await target(lock({ 'node_modules/x"y': entry("x", "1.0.0", { resolved: "file:../x.tgz" }) }));
+    const record = await prefetchReadinessDependencies({ plan: t.plan, stageId: t.stageId, sourceRoot: t.source, storeDir: t.store, platform: ARM64, fetchImpl: registry().fetchImpl });
+    expect(record.reasonCode).toBe("prefetch-entry-not-registry");
+    expect(record.reason).toContain('entry "node_modules/x\\"y"');
   });
 });
