@@ -1,4 +1,4 @@
-// dup/go/project_handler.go: the other half of M4-N-GO-ERR-BOILERPLATE (see user_handler.go).
+// calibration-polyglot/go/project_handler.go: the other half of M4-N-GO-ERR-BOILERPLATE (see user_handler.go).
 package billing
 
 import (

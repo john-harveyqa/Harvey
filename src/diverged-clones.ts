@@ -1841,24 +1841,22 @@ export function divergedScopeFinding(narrowFileCount: number, eligibleFileCount:
 
 // GitLab#3179: jscpd compares every format it supports, so an app's Python, Go or Java copies reach the exact-clone findings,
 // while this file's near-miss comparison parses with the TypeScript compiler and reads JavaScript and TypeScript only. The
-// formats below are the ones jscpd reads that hold no program code (documents, data, configuration, stylesheets); a format
-// outside them is counted as another language, so the note errs towards naming a format rather than leaving one out.
-const NEAR_MISS_FORMATS = new Set(["javascript", "typescript", "jsx", "tsx"]);
-const NON_PROGRAM_FORMATS = new Set([
-  "markdown", "json", "json5", "yaml", "toml", "ini", "properties", "txt", "csv", "markup", "css", "css-extras", "scss", "sass", "less",
-  "stylus", "asciidoc", "latex", "rest", "textile", "wiki", "log", "diff", "git", "ignore", "editorconfig", "comments", "gettext",
-  "mermaid", "plant-uml", "dot", "bnf", "ebnf", "abnf", "regex", "uri", "http", "hpkp", "hsts", "csp", "arff", "gedcom", "keymap",
-  "dns-zone-file", "excel-formula",
-]);
-const FORMAT_NAMES: Readonly<Record<string, string>> = {
-  python: "Python", go: "Go", rust: "Rust", csharp: "C#", java: "Java", kotlin: "Kotlin", php: "PHP", ruby: "Ruby", scala: "Scala",
-  swift: "Swift", c: "C", cpp: "C++", "c-header": "C header", "cpp-header": "C++ header", dart: "Dart", elixir: "Elixir",
+// note counts jscpd's formats for general-purpose application languages, named here. Shell scripts, SQL, markup, styles,
+// data and configuration are left out: a JavaScript app carries them beside its code (migrations, build scripts), and the
+// note is about the app's code being written in another language. MEASURED 2026-12-19 on targets/sample-app: jscpd
+// compared 1 bash and 9 sql files there, which an exclusion list would have reported as other languages.
+const APPLICATION_LANGUAGE_FORMATS: Readonly<Record<string, string>> = {
+  python: "Python", go: "Go", rust: "Rust", csharp: "C#", java: "Java", kotlin: "Kotlin", scala: "Scala", groovy: "Groovy",
+  php: "PHP", ruby: "Ruby", swift: "Swift", objectivec: "Objective-C", c: "C", "c-header": "C header", cpp: "C++",
+  "cpp-header": "C++ header", dart: "Dart", elixir: "Elixir", erlang: "Erlang", haskell: "Haskell", clojure: "Clojure",
+  fsharp: "F#", vbnet: "VB.NET", "visual-basic": "Visual Basic", lua: "Lua", perl: "Perl", r: "R", julia: "Julia",
+  ocaml: "OCaml", crystal: "Crystal", nim: "Nim", zig: "Zig", d: "D", solidity: "Solidity", apex: "Apex", elm: "Elm",
 };
 
 /** The formats jscpd compared that hold program code outside JavaScript and TypeScript, with their file counts, by name. */
 export function otherLanguageFormats(comparedByFormat: Readonly<Record<string, number>>): [string, number][] {
   return Object.entries(comparedByFormat)
-    .filter(([format, count]) => count > 0 && !NEAR_MISS_FORMATS.has(format) && !NON_PROGRAM_FORMATS.has(format))
+    .filter(([format, count]) => count > 0 && Object.hasOwn(APPLICATION_LANGUAGE_FORMATS, format))
     .sort(([a], [b]) => a.localeCompare(b));
 }
 
@@ -1871,7 +1869,7 @@ export function divergedLanguageScopeFinding(nearMissFileCount: number, compared
   if (others.length === 0) return undefined;
   const total = others.reduce((sum, [, count]) => sum + count, 0);
   const files = (count: number): string => `${count} file${count === 1 ? "" : "s"}`;
-  const listed = others.map(([format, count]) => `${FORMAT_NAMES[format] ?? format} ${files(count)}`).join(", ");
+  const listed = others.map(([format, count]) => `${APPLICATION_LANGUAGE_FORMATS[format]} ${files(count)}`).join(", ");
   const nearMiss = `so the files it reads are JavaScript and TypeScript product source, of which this scan found ${nearMissFileCount === 0 ? "none" : files(nearMissFileCount)}.`;
   return {
     id: "M4-LANG-00",

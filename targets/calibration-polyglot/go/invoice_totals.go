@@ -1,12 +1,18 @@
-// dup/go/order_totals.go: order totals per customer, for the fulfilment dashboard.
+// calibration-polyglot/go/invoice_totals.go: invoice totals per customer, with tax and discounts.
 package billing
 
 import "fmt"
 
-const dashboardLimit = 50
+type Row struct {
+	Customer string
+	Amount   float64
+	Code     string
+	Refunded bool
+}
 
-// SummarizeOrders is the planted copy of M4-P-CLONE-GO (see invoice_totals.go).
-func SummarizeOrders(rows []Row, currency string, taxRate float64, codes map[string]float64) []string {
+// SummarizeInvoices holds the planted clone M4-P-CLONE-GO: the per-customer tax and discount
+// block below was copy-pasted into order_totals.go instead of being extracted into a helper.
+func SummarizeInvoices(rows []Row, currency string, taxRate float64, codes map[string]float64) []string {
 	totals := map[string][3]float64{}
 	for _, row := range rows {
 		amount := row.Amount
@@ -32,9 +38,6 @@ func SummarizeOrders(rows []Row, currency string, taxRate float64, codes map[str
 			flag = "high-value"
 		}
 		report = append(report, fmt.Sprintf("%s: %v rows, %v %s gross, %v net, %s", customer, bucket[0], bucket[1], currency, bucket[2], flag))
-	}
-	if len(report) > dashboardLimit {
-		report = report[:dashboardLimit]
 	}
 	return report
 }

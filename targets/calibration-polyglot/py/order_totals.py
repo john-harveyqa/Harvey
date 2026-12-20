@@ -1,4 +1,4 @@
-# dup/py/order_totals.py: order totals per customer, for the fulfilment dashboard.
+# calibration-polyglot/py/order_totals.py: order totals per customer, for the fulfilment dashboard.
 from decimal import Decimal, ROUND_HALF_UP
 
 DASHBOARD_LIMIT = 50

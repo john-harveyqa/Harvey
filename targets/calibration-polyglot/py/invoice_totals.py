@@ -1,4 +1,4 @@
-# dup/py/invoice_totals.py: invoice totals per customer, with tax and discounts.
+# calibration-polyglot/py/invoice_totals.py: invoice totals per customer, with tax and discounts.
 from decimal import Decimal, ROUND_HALF_UP
 
 INVOICE_PREFIX = "INV"

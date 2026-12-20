@@ -1,4 +1,4 @@
-# dup/py/shipping_rates.py: an independently written aggregation of a similar size (M4-N-PY-DISTINCT).
+# calibration-polyglot/py/shipping_rates.py: an independently written aggregation of a similar size (M4-N-PY-DISTINCT).
 from collections import defaultdict
 
 ZONE_SURCHARGE = {"domestic": 0, "continental": 7, "overseas": 19}

@@ -286,14 +286,16 @@ describe("touchesTenantSupabasePath (#399)", () => {
 describe("M4 calibration corpus — measured against a live jscpd + diverged-clone run (#361/#360)", () => {
   const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const dupDir = join(repoRoot, "targets", "calibration", "dup");
+  // GitLab#3179: the Python and Go rows are planted beside the calibration target (its README says why).
+  const polyglotDir = join(repoRoot, "targets", "calibration-polyglot");
 
-  function runJscpdLive(): JscpdReport {
+  function runJscpdLive(dir: string = dupDir): JscpdReport {
     const outDir = mkdtempSync(join(tmpdir(), "harvey-jscpd-test-"));
     try {
       execFileSync(
         join(repoRoot, "node_modules", ".bin", "jscpd"),
         [
-          dupDir,
+          dir,
           "--reporters",
           "json",
           "--output",
@@ -317,12 +319,12 @@ describe("M4 calibration corpus — measured against a live jscpd + diverged-clo
       );
       const reportPath = join(outDir, "jscpd-report.json");
       if (!existsSync(reportPath)) {
-        throw new Error(`jscpd exited without writing a report to ${reportPath} — expected real M4 findings from ${dupDir}`);
+        throw new Error(`jscpd exited without writing a report to ${reportPath} — expected real M4 findings from ${dir}`);
       }
       const report = JSON.parse(readFileSync(reportPath, "utf8")) as JscpdReport;
       for (const dup of report.duplicates) {
-        dup.firstFile.name = relative(dupDir, resolve(dup.firstFile.name));
-        dup.secondFile.name = relative(dupDir, resolve(dup.secondFile.name));
+        dup.firstFile.name = relative(dir, resolve(dup.firstFile.name));
+        dup.secondFile.name = relative(dir, resolve(dup.secondFile.name));
       }
       return report;
     } finally {
@@ -365,6 +367,7 @@ describe("M4 calibration corpus — measured against a live jscpd + diverged-clo
     const wideFiles = wideRepoFiles(join(dupDir, "wide"));
     const findings = [
       ...jscpdToFindings(runJscpdLive()),
+      ...jscpdToFindings(runJscpdLive(polyglotDir)),
       ...divergedCloneFindings(securityFiles),
       ...wholeRepoDivergedCloneFindings(wideFiles),
     ];
@@ -3047,6 +3050,8 @@ describe("M4 and M5 rows on a target with no JavaScript or TypeScript (GitLab#31
 
   it("notes the near-miss layer's languages only when jscpd compared files in another language", () => {
     expect(divergedLanguageScopeFinding(12, { typescript: 10, tsx: 2, json: 4, markdown: 1, css: 3 })).toBeUndefined();
+    // targets/sample-app's own shape: the shell script and SQL migrations of a JavaScript app are not its code in another language.
+    expect(divergedLanguageScopeFinding(233, { typescript: 200, tsx: 33, bash: 1, sql: 9, yaml: 2 })).toBeUndefined();
     const row = divergedLanguageScopeFinding(0, { python: 3, go: 2, yaml: 1 })!;
     expect(row).toMatchObject({ id: "M4-LANG-00", coverageClass: "method-limit", taxonomy: "M4 — Duplication" });
     expect(row.evidence).toContain("compared 5 files in other languages for exact and renamed copies (Go 2 files, Python 3 files)");

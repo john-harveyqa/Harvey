@@ -1,4 +1,4 @@
-// dup/go/user_handler.go: idiomatic Go error handling (M4-N-GO-ERR-BOILERPLATE, with project_handler.go).
+// calibration-polyglot/go/user_handler.go: idiomatic Go error handling (M4-N-GO-ERR-BOILERPLATE, with project_handler.go).
 // Every step returns early on an error, so `if err != nil { return nil, err }` repeats in both files
 // between calls that differ; the language's convention, not a copied block.
 package billing
