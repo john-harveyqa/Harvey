@@ -298,7 +298,7 @@
     "M9|tax:M9 — SPA missing root error boundary",
     "M7|tax:M7 — React Compiler flag unresolvable",
     "M8|tax:M8 — In-source testing coverage-crediting",
-    "M7|tax:Coverage — hook-dependency lint parse failure",
+    "M7|tax:M7 — Hook-dependency lint parse failure",
     "M1|tax:Known-vulnerable dependency — coverage not assessed",
     "M1|tax:Known-vulnerable dependency — declared range not assessed",
     "M1|tax:Known-vulnerable dependency — reachability not assessed",

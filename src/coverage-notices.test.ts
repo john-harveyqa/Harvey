@@ -452,8 +452,6 @@ const UNDECLARED_ROWS: Record<string, number> = {
   "src/data-class-escalation.ts": 1,
   "tools/pii-classify.mjs": 1,
   "src/detectors/app-router.ts": 1,
-  "src/detectors/boundary-model.ts": 1,
-  "src/detectors/hook-deps.ts": 1,
   "src/hotspot-scan.ts": 1,
   "src/scan/dependencies.ts": 1,
   "src/scan/mechanical-architecture.ts": 3,
@@ -465,7 +463,7 @@ const UNDECLARED_ROWS: Record<string, number> = {
   "src/scan/supabase.ts": 1,
   "src/simplify-scan.ts": 1,
 };
-const UNDECLARED_CAP = 17;
+const UNDECLARED_CAP = 15;
 
 const familyOf = (f: { id: string; taxonomy: string }): string => `${f.id.replace(/@.*$/, "").replace(/-[0-9A-F]{8}$/, "-<hash>").replace(/-\d+$/, "-<n>").replace(/-[a-z][a-z_0-9]*$/, "-<name>")} | ${f.taxonomy}`;
 

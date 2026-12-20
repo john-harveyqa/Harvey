@@ -135,14 +135,15 @@ describe("M7 bundle, hook and Lighthouse rows (GitLab #3046)", () => {
     });
   });
 
-  it("the hook lint row exists only when a file could not be parsed, and stays undeclared: it is routed through the M9 runner's instance, a module-less taxonomy would land it on M1", () => {
+  it("the hook lint row exists only when a file could not be parsed, carries an M7 taxonomy and declares its class from the share of files (GitLab#3069)", () => {
     const parses = { path: "src/a.tsx", text: "import { useEffect } from 'react';\nexport const A = () => { useEffect(() => {}, []); return null; };\n" };
     expect(detectHookDepFindings([parses]).filter((f) => f.id === "M7H-00")).toEqual([]);
     const broken = { path: "src/b.tsx", text: "useEffect(() => { const = ;\n" };
     const rows = detectHookDepFindings([parses, broken]).filter((f) => f.id === "M7H-00");
     expect(rows).toHaveLength(1);
-    expect(rows[0]!.coverageClass).toBeUndefined();
-    expect(rows[0]!.module).toBeUndefined();
+    expect(rows[0]!.coverageClass).toBe("core-not-run");
+    expect(rows[0]!.taxonomy).toBe("M7 — Hook-dependency lint parse failure");
+    expect(statusOf(documentOf(rows).coverage, "M7")).toBe("partial");
   });
 
   it("Lighthouse: an errored metric audit and a tier that could not run are measurements that did not happen", () => {

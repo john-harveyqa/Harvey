@@ -76,6 +76,7 @@ async function declaredRows(): Promise<Declared[]> {
   add("M7", lighthouseUnavailableFinding("no build script"), ...parseLighthouseFindings([{ route: "/", result: { categories: { performance: { score: 0.4 } }, audits: { "largest-contentful-paint": { scoreDisplayMode: "error" } } } } as never]).filter((f) => f.taxonomy.includes("not measured")));
   inTree({ ".next/build-manifest.json": JSON.stringify({ pages: {}, rootMainFiles: [] }), ".next/app-path-routes-manifest.json": JSON.stringify({ "/page": "/" }) }, (root) => add("M7", ...parseBundleStats(join(root, ".next"))));
   inTree({ "dist/assets/a.js": "x\n".repeat(50) }, (root) => add("M7", ...parseViteBundleStats(join(root, "dist"))));
+  // GitLab#3069: the taxonomy is M7's, so the M7 runner delivers it in every run shape (per project included).
   add(detectStaticRunner, ...detectHookDepFindings([{ path: "src/b.tsx", text: "useEffect(() => { const = ;\n" }]));
   add(detectStaticRunner, ...detectM5HardcodedDeploymentFindings([], { productSourceInventory: [{ path: "a.py", text: "" }] }));
   const cache = "import { unstable_cache } from \"next/cache\";\nimport { loadOrders } from \"../../lib/orders\";\nconst cached = unstable_cache(loadOrders, [\"orders\"]);\nexport default async function Page() { return <div>{(await cached()).length}</div>; }\n";
@@ -85,6 +86,8 @@ async function declaredRows(): Promise<Declared[]> {
   add(detectStaticRunner, ...notes([{ path: "apps/site/src/p.ts", text: "export const x = 1;\n" }], "other", [{ rel: "apps/site", framework: "astro" }]));
   add(detectStaticRunner, ...notes([{ path: "src/main.tsx", text: "export const x = 1;\n" }], "vite"));
   add(detectStaticRunner, ...notes([{ path: "app/page.tsx", text: "export default function P() { return null; }\n" }], undefined, [], "prisma"));
+  // GitLab#3065: the not-assessed rows of a framework that has some M9 checks only (core-not-run, operator ruling 2026-12-20).
+  for (const framework of ["remix", "react-router", "tanstack-start"] as const) add(detectStaticRunner, ...notes([{ path: "app/routes/p.tsx", text: "export default function P() { return null; }\n" }], framework));
   add("M3", capScopeFinding(vitals, 10, ""));
   const base = { currentHealth: ok, historyTrend: ok, knowledgeRisk: ok, aiProvenance: ok };
   add("M3", vitalsAvailabilityFinding(base), { ...vitalsAvailabilityFinding({ ...base, historyTrend: { status: "failed", unitsExamined: 0 } }), id: "M3-AVAILABILITY-01" });
@@ -159,7 +162,7 @@ function declaredRowsIn(text: string, name: string): number {
 }
 
 describe("a file that declares a row has an owner in these tests (156-R2-7)", () => {
-  const HERE = ["src/quality-scan.ts", "src/simplify-scan.ts", "src/mutation-workspace.ts", "src/detectors/bundle-stats.ts", "src/detectors/m5-hardcoded-deployment.ts", "src/hotspot-scan.ts", "src/vitals-history.ts", "src/ai-authorship-history.ts", "src/diverged-clones.ts", "src/scan/supabase-authorization.ts", "src/detectors/app-router.ts", "src/lighthouse.ts"];
+  const HERE = ["src/quality-scan.ts", "src/simplify-scan.ts", "src/mutation-workspace.ts", "src/detectors/bundle-stats.ts", "src/detectors/m5-hardcoded-deployment.ts", "src/hotspot-scan.ts", "src/vitals-history.ts", "src/ai-authorship-history.ts", "src/diverged-clones.ts", "src/scan/supabase-authorization.ts", "src/detectors/app-router.ts", "src/lighthouse.ts", "src/detectors/boundary-model.ts", "src/detectors/hook-deps.ts"];
   const REAL_RUNNER = ["src/audit-runners.ts"]; // M1-BRIEF-00 and M10-ALIAS-00: src/audit-runner.test.ts runs them through runAudit and assembleEngagementDocument
   it("lists every scanned file that declares a row", () => {
     const roots: [string, RegExp][] = [["src", /\.(ts|mjs)$/], ["tools", /\.(ts|mjs)$/], ["report-template", /\.mjs$/]];
@@ -171,6 +174,6 @@ describe("a file that declares a row has an owner in these tests (156-R2-7)", ()
     const mine = found.filter((file) => [...HERE, ...REAL_RUNNER].includes(file));
     expect(mine.sort()).toEqual([...HERE, ...REAL_RUNNER].filter((file) => !unseen.includes(file)).sort());
     // Declared elsewhere, by the batches that own them: none of this change's files may be missing from the two lists above.
-    expect(found.filter((file) => file.startsWith("src/detectors/hook-deps") || file === "src/data-class-escalation.ts" || file === "tools/pii-classify.mjs")).toEqual([]);
+    expect(found.filter((file) => file === "src/data-class-escalation.ts" || file === "tools/pii-classify.mjs")).toEqual([]);
   });
 });
