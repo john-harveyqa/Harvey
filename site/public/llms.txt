@@ -47,7 +47,11 @@ nothing is silently omitted.
 Each row below is one of: Supported (Harvey's checks for it run), Partly covered (some run,
 and the report names the rest), or Named in the report, not assessed (Harvey recognises it
 and the report says plainly that it was not assessed). The same table is published at
-https://harvey-qa.com/the-audit#supported-stacks.
+https://harvey-qa.com/the-audit#supported-stacks. For source languages and component files,
+the report's row also states how many files Harvey's rules do not read: at or below 5% of
+the source files it recognises and at most 10 files, the row is a method note and the module
+stays assessed; above either bound the row is a core step that did not run and the module
+reads Partial.
 
 ### Languages
 

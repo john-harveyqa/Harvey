@@ -140,15 +140,33 @@ Mutation testing (StrykerJS) + tests-for-intent review. The headline: *your cove
 | Module / file | Line cov | Mutation score | Surviving mutants (critical) | Action |
 |---|---|---|---|---|
 
-## 3c. Checked & ruled out (applicability gate)
+## 3c. Coverage sections (what ran, what did not, what does not apply)
 
-Items a generic checklist/advisor would flag, **suppressed because they don't apply to this app's auth model or
-architecture** (the *applicability* gate, distinct from the *correctness* gate). Listing them is a credibility
-signal — it shows what was checked and *why it's not a finding* — and it stops context-blind false positives from
-reaching the action plan.
+Every coverage row is listed once, under the heading of the coverage class its producer declared, in this order.
+A row is a statement of scope, not a finding: it is excluded from severity counts and the action plan. Each heading
+carries an introduction that says what an item under it means.
 
-> Example: *Leaked-password protection disabled* — **N/A**: this app uses federated/OAuth auth exclusively, so
-> there are no managed passwords to protect. Captured at kickoff via the auth questionnaire.
+1. **Core steps that did not run**: a core step of a module did not run, or did not reach part of the population it
+   covers. An item here was not cleared: it was not reached. This is the only class that makes its module read Partial.
+2. **Not assessed in this run**: scope the app holds that the run left out, such as an input the engagement did not
+   supply. An item here was not cleared: it was not assessed in this run.
+3. **Checked & ruled out (not applicable)**: layers or features the app does not hold, as measured on this engagement.
+   There was nothing of this kind to assess. Listing them is a credibility signal: it shows what was checked and *why it
+   is not a finding*, and it stops context-blind false positives (the *applicability* gate, distinct from the
+   *correctness* gate) from reaching the action plan.
+4. **Other coverage notices**: rows that declare no class. The heading adds nothing to the row's own text, which says
+   what was and was not examined.
+5. **Method notes (steps that ran)**: each row states a limit of a step that ran: what a method of this kind does not
+   establish, even when it runs in full. A row here does not by itself change its module's status.
+
+A row that asserts a finding (disposition Confirmed or actionable) is never moved here by its class: it stays among the
+findings, counted as before, and its card carries the class label ("Core step not run", "Not assessed in this run",
+"Not applicable to this app" or "Method note"). Beside each module, a notice reads "<label>: <id>: <text>", or
+"Coverage notice <id>: <text>" for a row with no class.
+
+> Example, under "Checked & ruled out (not applicable)": *Leaked-password protection disabled* — **N/A**: this app uses
+> federated/OAuth auth exclusively, so there are no managed passwords to protect. Captured at kickoff via the auth
+> questionnaire.
 
 ## 4. Remediation plan
 
