@@ -176,7 +176,7 @@ const note = (list: Tally, place: string): void => {
 /**
  * An `include` or `extends` target this run did not read, and why. `outside` is a target that lies outside the audited
  * project (optional scope); `inside` is one inside it that could not be read or does not exist; `unknown` is a path whose
- * location or cause the code does not distinguish (a variable, a value that is not plain text, or a colon it cannot place). Both `inside` and `unknown` are a step that did not run.
+ * location or cause is not known (a variable, a value that is not plain text, or a colon with no file behind it). Both `inside` and `unknown` are a step that did not run.
  */
 interface UnreadTarget {
   kind: "include" | "extends";
