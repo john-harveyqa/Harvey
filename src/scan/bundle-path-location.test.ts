@@ -11,7 +11,7 @@ import { basename, dirname, join, relative } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Finding } from "../findings.js";
 import { toSarif } from "../sarif.js";
-import { AUDITED_FOLDER_REFUSAL } from "./common.js";
+import { AUDITED_FOLDER_REFUSAL, AUDITED_FOLDER_UNRESOLVED } from "./common.js";
 
 // The folder every fake scanner treats as the bundle: any operand whose last segment is this name.
 const BUILD = "build-out";
@@ -469,6 +469,30 @@ describe("a --dir spelled with a parent step after a link (GitLab#3163)", () => 
     expect(AUDITED_FOLDER_REFUSAL).not.toContain(top);
     expect(scannerCalls()).toBe(0);
     expect(vi.mocked(spawnSync).mock.calls.concat(vi.mocked(execFileSync).mock.calls as never).flatMap(([, args]) => args as string[]).filter((a) => a.includes(top))).toEqual([]);
+  });
+
+  // 182-S1-1: when the system gives no answer, the text's folder is never audited in its place.
+  it.each([
+    ["a broken link", (top: string) => { symlinkSync(join(top, "gone"), join(top, "broken")); return join(top, "broken"); }],
+    ["a link that points at itself", (top: string) => { symlinkSync("selfloop", join(top, "selfloop")); return join(top, "selfloop"); }],
+  ])("refuses a parent step after %s, whose text names the folder holding a decoy build, and scans nothing", async (_label, make) => {
+    scanner.secret = ["Zk", "q9Hh7", "Vx2NwLp4", "Rt8Bc"].join("");
+    const { top } = decoyed();
+    const link = make(top);
+    for (const spelling of [`${link}/..`, `${link}/../`]) {
+      await expect(scan(spelling), spelling).rejects.toThrow(AUDITED_FOLDER_UNRESOLVED);
+    }
+    expect(AUDITED_FOLDER_UNRESOLVED).not.toContain(top);
+    expect(scannerCalls()).toBe(0);
+  });
+
+  it("keeps the ordinary absent-folder failure for a typed folder that no reading names, and does not call it a link", async () => {
+    const { top } = decoyed();
+    const failure = await scan(join(top, "no-such-folder")).then(() => undefined, (error: unknown) => String(error));
+    expect(failure).toBeDefined();
+    expect(failure).not.toContain(AUDITED_FOLDER_UNRESOLVED);
+    expect(failure).not.toContain(AUDITED_FOLDER_REFUSAL);
+    expect(scannerCalls()).toBe(0);
   });
 
   it("still scans a target reached through a link that has no parent step after it, spelled with or without a trailing slash or dot", async () => {

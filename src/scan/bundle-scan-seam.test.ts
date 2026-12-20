@@ -2,7 +2,7 @@
 // runMechanicalScan, the seam quick-scan and the dry-run share, over a target on disk, so the build the run finds or is given reaches
 // the secret scan, or the row says why it did not. Network, Semgrep and the secret binaries are stubbed the way
 // unreadable-disclosure.test.ts stubs them; `resolveBundleScan` is the real one.
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -57,7 +57,8 @@ function target(extra: Record<string, string> = {}, mark = ""): string {
     mkdirSync(dirname(join(repo, path)), { recursive: true });
     writeFileSync(join(repo, path), text);
   }
-  return repo;
+  // The audited folder is handed on by its real path (GitLab#3163), so the expected operands are spelled from it.
+  return realpathSync(repo);
 }
 
 const bundleRows = (findings: Finding[]): Finding[] => findings.filter((finding) => finding.id === "SEC-BUNDLE-00");

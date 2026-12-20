@@ -11,7 +11,7 @@ import { CONFIG_FILE, SOURCE_FILE } from "../detectors/load-sources.js";
 import type { Finding } from "../findings.js";
 import { statSafe } from "../fs-walk.js";
 import type { SecretVerificationTier } from "./secrets.js";
-import { auditedFolderRefusal, auditedFolderSpellings, WITHHELD_LOCATION } from "./common.js";
+import { auditedFolderSpellings, resolveAuditedFolder, WITHHELD_LOCATION } from "./common.js";
 import { assertOsvExecution, type OsvAssessment, type OsvExecutionReceipt, type OsvScanResult } from "./dependencies.js";
 import { resolveScanScope } from "./scan-scope.js";
 import type { TenancyOverride } from "./supabase-static.js";
@@ -180,9 +180,11 @@ export function discoverMechanicalCorpusOwnership(
 }
 
 export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Promise<MechanicalScanResult> {
-  const { dir, bundleDir, tenancyOverride, handrolledIndicators, skipNetworkChecks, skipBundleScan, advisorySnapshot, advisoryParitySnapshot, secretCandidateIdentity, secretVerificationTier, semgrepRegistry } = opts;
-  const folderRefusal = auditedFolderRefusal(dir);
-  if (folderRefusal !== undefined) throw new Error(folderRefusal);
+  const { dir: typedDir, bundleDir, tenancyOverride, handrolledIndicators, skipNetworkChecks, skipBundleScan, advisorySnapshot, advisoryParitySnapshot, secretCandidateIdentity, secretVerificationTier, semgrepRegistry } = opts;
+  // GitLab#3163: one resolution of the audited folder, and every pass below reads its real path, never the typed string again.
+  const folder = resolveAuditedFolder(typedDir);
+  if ("refusal" in folder) throw new Error(folder.refusal);
+  const dir = "real" in folder ? folder.real : typedDir;
   if (advisorySnapshot && !skipNetworkChecks) throw new Error("an immutable advisory snapshot requires skipNetworkChecks so live registry fallbacks cannot masquerade as deterministic input");
 
   // Scope the walk to what should actually be scanned (issue #101): git-tracked files only
@@ -216,7 +218,7 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
     const phases: MechanicalPhaseRecord[] = [];
     const allUnits = context.metrics().filesPresent;
     const sourceUnits = context.sourceFiles.length;
-    const spellings = auditedFolderSpellings(dir, scanDir);
+    const spellings = [...new Set([...auditedFolderSpellings(typedDir, scanDir), ...auditedFolderSpellings(dir, scanDir)])].sort((a, b) => b.length - a.length);
     const stablePaths = (rows: Finding[]): Finding[] => rows.map((row) => Object.fromEntries(
       Object.entries(row).map(([key, value]) => [key, typeof value === "string"
         ? spellings.reduce((text, spelling) => text.replaceAll(`${spelling}/`, "").replaceAll(spelling, "(repo-wide)"), value)
