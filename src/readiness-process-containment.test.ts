@@ -344,6 +344,30 @@ describe.skipIf(!config)("physical local PID namespace adapter", () => {
     expect(result.stdout.head).toContain("NPM-SCRIPT-RAN");
   });
 
+  // GitLab#3182: the stage container resolves its loopback names and its own hostname, names only a loopback nameserver, and
+  // reaches nothing past loopback. Before the fix every lookup here, `localhost` included, failed with EAI_AGAIN.
+  it("resolves localhost and its own hostname to loopback and reaches nothing past loopback", async () => {
+    const p = await fixture(String.raw`
+const dns=require('node:dns'),os=require('node:os'),net=require('node:net'),fs=require('node:fs');
+const look=n=>new Promise(r=>dns.lookup(n,{all:true},(e,a)=>r(e?'ERR '+e.code:a.map(x=>x.address).sort())));
+const reach=(host,port)=>new Promise(r=>{const s=net.connect({host,port,timeout:1500});s.on('connect',()=>{s.destroy();r('CONNECTED');});s.on('error',e=>r('ERR '+e.code));s.on('timeout',()=>{s.destroy();r('TIMEOUT');});});
+(async()=>{
+ const server=net.createServer(s=>s.end()).listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
+ const out={hostname:os.hostname(),localhost:await look('localhost'),ip6:await look('ip6-localhost'),self:await look(os.hostname()),
+  registry:await look('registry.npmjs.org'),hostGateway:await look('host.docker.internal'),interfaces:Object.keys(os.networkInterfaces()).sort(),
+  nameservers:fs.readFileSync('/etc/resolv.conf','utf8').split('\n').filter(l=>/^nameserver\s/.test(l)).map(l=>l.split(/\s+/)[1]),
+  loopback:await reach('127.0.0.1',server.address().port),bridgeGateway:await reach('172.17.0.1',80),documentation:await reach('192.0.2.1',80),documentation6:await reach('2001:db8::1',80)};
+ server.close();process.stdout.write(JSON.stringify(out));
+})();`);
+    const result = await p.runner.run(p.request, bounds);
+    expect(result, JSON.stringify(result)).toMatchObject({ state: "exited", succeeded: true, containment: { namespace: "terminated", targetWork: "begun", metadata: "verified", cleanup: "removed" } });
+    expect(JSON.parse(result.stdout.head)).toEqual({
+      hostname: "localhost", localhost: ["127.0.0.1", "::1"], ip6: ["::1"], self: ["127.0.0.1", "::1"],
+      registry: "ERR EAI_AGAIN", hostGateway: "ERR EAI_AGAIN", interfaces: ["lo"], nameservers: ["127.0.0.1"],
+      loopback: "CONNECTED", bridgeGateway: "ERR ENETUNREACH", documentation: "ERR ENETUNREACH", documentation6: "ERR ENETUNREACH",
+    });
+  });
+
   it.each([{ script: "process.exitCode=7", code: 7, signal: null }, { script: "process.kill(process.pid,'SIGTERM')", code: null, signal: "SIGTERM" }, { script: "process.exitCode=137", code: 137, signal: null }])("retains actual code $code and signal $signal", async ({ script, code, signal }) => {
     const p = await fixture(script);
     const result = await p.runner.run(p.request, bounds);

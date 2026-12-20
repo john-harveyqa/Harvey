@@ -47,9 +47,12 @@ async function standInDaemon(root: string, events: Event[]) {
       if (url === `/v1.44/images/${IMAGE}/json`) return reply(200, { Id: IMAGE, Os: "linux", Architecture: "arm64", Config: {} });
       if (url.startsWith("/v1.44/containers/create")) { events.push("container-create"); created = JSON.parse(Buffer.concat(chunks).toString("utf8")); return reply(201, { Id: CONTAINER }); }
       if (created && req.method === "GET" && url.endsWith("/json")) {
+        // What the daemon reports for the create request: its settings back, the bind as a writable private mount, and the `none` network.
+        const { HostConfig: host, ...config } = created;
         return reply(200, {
-          Id: CONTAINER, Image: IMAGE, Config: { Labels: created.Labels, Healthcheck: { Test: ["NONE"] } }, HostConfig: structuredClone(created.HostConfig),
-          Mounts: created.HostConfig.Mounts.map((mount) => ({ Type: "bind", Source: mount.Source, Destination: mount.Target })),
+          Id: CONTAINER, Image: IMAGE, Config: config, HostConfig: structuredClone(host),
+          Mounts: host.Mounts.map((mount) => ({ Type: "bind", Source: mount.Source, Destination: mount.Target, RW: true, Propagation: "rprivate" })),
+          NetworkSettings: { Networks: { none: { IPAddress: "", GlobalIPv6Address: "", Gateway: "", IPv6Gateway: "" } } },
           State: { Running: false, Pid: 0, Paused: false, Restarting: false, Status: "created" },
         });
       }

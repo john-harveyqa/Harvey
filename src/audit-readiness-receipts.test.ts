@@ -509,6 +509,16 @@ describe("versioned receipt closure", () => {
   });
 });
 
+/** The client-facing delivery of a closed execution, as the report and SARIF read it. */
+function deliver(f: Awaited<ReturnType<typeof fixture>>, execution: ReturnType<typeof closeReadinessExecutionV1>) {
+  const artifacts = createReadinessArtifactsV1(f.context, { binding: f.binding, execution });
+  const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+  return assembleReadinessDelivery({
+    artifacts: { descriptorJson: artifacts.descriptorJson, executionJson: artifacts.executionJson },
+    bindings: { descriptorSha256: digest(artifacts.descriptorJson), executionSha256: digest(artifacts.executionJson), originalPlanSha256: f.binding.planSha256, sourceContentSha256: f.binding.source.contentSha256 },
+  });
+}
+
 // GitLab#3155: the install's dependency prefetch before containment is recorded beside the receipts, and no install may
 // have run on a prefetch that did not pass. SCHEMA ONLY: no container or registry is reached.
 describe("dependency prefetch record", () => {
@@ -525,14 +535,6 @@ describe("dependency prefetch record", () => {
   const refusedInstall = (f: Awaited<ReturnType<typeof fixture>>, reasonCode: string) => withheld(f).map((row) => row.kind !== "install" ? row
     : createReadinessNotAssessedReceipt(f.context, row.stageId, { reasonCode, reason: "The install was not run: a git dependency.", provenance: ["readiness dependency prefetch, before containment"], falsifier: "Pin registry tarballs." }));
 
-  const deliver = (f: Awaited<ReturnType<typeof fixture>>, execution: ReturnType<typeof closeReadinessExecutionV1>) => {
-    const artifacts = createReadinessArtifactsV1(f.context, { binding: f.binding, execution });
-    const digest = (text: string) => createHash("sha256").update(text).digest("hex");
-    return assembleReadinessDelivery({
-      artifacts: { descriptorJson: artifacts.descriptorJson, executionJson: artifacts.executionJson },
-      bindings: { descriptorSha256: digest(artifacts.descriptorJson), executionSha256: digest(artifacts.executionJson), originalPlanSha256: f.binding.planSha256, sourceContentSha256: f.binding.source.contentSha256 },
-    });
-  };
   const RAN = "ran npm ci --offline from that store with no network";
 
   it("carries a passed prefetch beside a contained install into the artifact, the report's install edge and SARIF", async () => {
@@ -630,5 +632,70 @@ describe("dependency prefetch record", () => {
     const receipts = await schemaOnlyReceipts(f);
     expect(() => closeReadinessExecutionV1(f.context, { binding: f.binding, receipts, cleanup: { status: "not-required", root: null, reason: "schema only" }, dependencyPrefetch: prefetch(f, change) })).toThrow(error);
     await cleanupDisposableTarget(f.target);
+  });
+});
+
+// GitLab#3182: a contained stage that failed after a network lookup or connection failed says so in its diagnostic, because the
+// stage had no network by Harvey's design; any other failure stays the target's own `process-failed`. SCHEMA ONLY: no container runs.
+describe("a contained stage failure on a withheld network", () => {
+  /** A stage's receipt (the test stage unless named) for a contained run whose target exited 1 with this text on stderr (or stdout). */
+  async function failed(text: string, options: { kind?: ReadinessStageV1["kind"]; stream?: "stdout" | "stderr"; code?: number; edit?: (process: ReadinessProcessEvidenceV1) => void } = {}) {
+    const f = await fixture();
+    const stage = f.plan.stages.find((row) => row.kind === (options.kind ?? "test"))!;
+    const admission = await admitReadinessStage(f.admission, stage.id, f.target) as Admitted;
+    prepareReadinessSpawn(f.context, admission);
+    const process = schemaOnlyContainedProcess();
+    const output = process[options.stream ?? "stderr"];
+    Object.assign(output, { head: text, bytes: Buffer.byteLength(text), headBytes: Buffer.byteLength(text), sha256: createHash("sha256").update(text).digest("hex") });
+    const code = options.code ?? 1;
+    Object.assign(process, { succeeded: code === 0, exit: { ...process.exit!, code }, close: { ...process.close!, code } });
+    options.edit?.(process);
+    return { f, receipt: createReadinessProcessReceipt(f.context, admission, process, limits) };
+  }
+
+  it.each([
+    ["Node's failed lookup", "stderr", "Startup Error\nError: getaddrinfo EAI_AGAIN localhost\n    at GetAddrInfoReqWrap.onlookupall", "getaddrinfo EAI_AGAIN"],
+    ["Node's unreachable network", "stdout", "FetchError: request to https://api.example.test/ failed, reason: connect ENETUNREACH 192.0.2.1:443", "ENETUNREACH"],
+    ["glibc's failed lookup", "stderr", "socket.gaierror: [Errno -3] Temporary failure in name resolution", "Temporary failure in name resolution"],
+    ["glibc's unreachable network", "stderr", "OSError: [Errno 101] Network is unreachable", "Network is unreachable"],
+  ] as const)("names the withheld network in the diagnostic for %s", async (_label, stream, text, sign) => {
+    const { f, receipt } = await failed(text, { stream });
+    expect(receipt).toMatchObject({ status: "failed", diagnostic: { reasonCode: "process-failed-network-withheld" } });
+    if (receipt.status !== "failed") throw new Error("expected a failed receipt");
+    expect(receipt.diagnostic.reason).toContain(`its output reads "${sign}"`);
+    expect(receipt.diagnostic.reason).toContain("may come from that containment rather than from the target's own code");
+    expect(receipt.diagnostic.provenance).toContain(`network failure sign in the stage's captured output: ${sign}`);
+    await cleanupDisposableTarget(f.target);
+  });
+
+  it.each([
+    ["an assertion failure", "AssertionError: expected 2 to be 3", {}],
+    ["a refused loopback connection, a service the target did not start", "Error: connect ECONNREFUSED 127.0.0.1:5432", {}],
+    ["a lookup failure in a run outside Harvey's container, where no network was withheld", "getaddrinfo EAI_AGAIN localhost",
+      { edit: (p: ReadinessProcessEvidenceV1) => { p.containment = { kind: "native-process-group", descendantOwnership: "unproven", groupObservation: "absent" }; } }],
+  ] as const)("keeps %s the target's own process-failed", async (_label, text, options) => {
+    const { f, receipt } = await failed(text, options);
+    if (receipt.status !== "failed") throw new Error("expected a failed receipt");
+    expect(receipt.diagnostic.reasonCode).not.toBe("process-failed-network-withheld");
+    await cleanupDisposableTarget(f.target);
+  });
+
+  it("passes a stage that printed a lookup failure and exited 0", async () => {
+    const { f, receipt } = await failed("getaddrinfo EAI_AGAIN telemetry.example.test (ignored)", { code: 0 });
+    expect(receipt.status).toBe("passed");
+    await cleanupDisposableTarget(f.target);
+  });
+
+  it("carries the withheld-network diagnostic through closure into the report's install edge and SARIF", async () => {
+    const { f, receipt } = await failed("npm error request to https://registry.npmjs.org/left-pad failed, reason: getaddrinfo EAI_AGAIN registry.npmjs.org", { kind: "install" });
+    const receipts = withheld(f).map((row) => row.stageId === receipt.stageId ? receipt : row);
+    const execution = closeReadinessExecutionV1(f.context, { binding: f.binding, receipts, cleanup: await cleanupDisposableTarget(f.target) });
+    expect(importChanged(f, execution).execution).toEqual(execution);
+    const delivery = deliver(f, execution);
+    const html = readinessSection(delivery);
+    expect(reconcileReadinessHtml(delivery, html)).toMatchObject({ ok: true, errors: [] });
+    expect(html).toContain("process-failed-network-withheld");
+    expect(html).toContain("Readiness stages run with no network by design");
+    expect(JSON.stringify(toSarif([], { coverage: [] }, { readiness: delivery }))).toContain("Readiness stages run with no network by design");
   });
 });

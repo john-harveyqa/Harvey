@@ -38,6 +38,15 @@ const STAGE_MEMORY_BYTES = 2 * 1024 * 1024 * 1024;
 // 2026-12-19, Docker 29.2.1 on cgroup v2: MemorySwap reported 4294967296 and memory.swap.max 2147483648 in the container).
 const STAGE_MEMORY_SWAP_BYTES = STAGE_MEMORY_BYTES;
 const STAGE_PIDS_LIMIT = 512;
+const STAGE_NANO_CPUS = 2_000_000_000;
+// Loopback names without a route out (GitLab#3182, MEASURED 2026-12-19 and 2026-12-20 on Docker 29.2.1). `Config.NetworkDisabled`, which
+// stage containers once also carried, makes the daemon write no /etc/hosts, /etc/hostname or /etc/resolv.conf, so the image's
+// empty files stood and `localhost` did not resolve: vitest stopped at startup on `getaddrinfo EAI_AGAIN localhost`. With
+// `NetworkMode: "none"` alone the container has the same lone loopback interface and no route, and the daemon writes the
+// loopback names (`localhost`, `ip6-localhost`). The hostname is `localhost`, so a program that resolves its own host name finds
+// loopback, and the only nameserver is the stage's own loopback, so its resolver names no address outside the container.
+const STAGE_HOSTNAME = "localhost";
+const STAGE_DNS = ["127.0.0.1"];
 const SHA256 = /^sha256:[a-f0-9]{64}$/;
 const CONTAINER_ID = /^[a-f0-9]{64}$/;
 const SYSTEM_CODES = new Set(["EACCES", "EAGAIN", "EBADF", "E2BIG", "EFAULT", "EINTR", "EINVAL", "EIO", "EISDIR", "ELOOP", "EMFILE", "ENAMETOOLONG", "ENFILE", "ENOENT", "ENOEXEC", "ENOMEM", "ENOSYS", "ENOTDIR", "EPERM", "EPIPE", "ESRCH", "ETXTBSY"]);
@@ -241,16 +250,58 @@ function owned(inspection: Record<string, unknown>, nonce: string, expectedId?: 
   return id;
 }
 
-function isolated(inspection: Record<string, unknown>, config: Required<ReadinessContainmentConfig>, root: string): void {
+type StageContainer = ReturnType<typeof stageContainer>;
+
+/**
+ * The one create request of a stage container; `isolated` requires every value set here back from the daemon (GitLab#3192). The
+ * entrypoint, which runs OBSERVER, is written in executeContained, the spawn policy's shipping consumer of that template.
+ */
+function stageContainer(config: Required<ReadinessContainmentConfig>, imageEnvNames: readonly string[], nonce: string, root: string, entrypoint: string[]) {
+  return {
+    Image: config.imageId, User: "0:0", WorkingDir: "/", Entrypoint: entrypoint, Cmd: [] as string[], Hostname: STAGE_HOSTNAME,
+    Env: imageEnvNames.map((name) => `${name}=`), OpenStdin: true, StdinOnce: true, AttachStdin: true, AttachStdout: true, AttachStderr: true, Tty: false,
+    Labels: { [OWNER_LABEL]: nonce }, Healthcheck: { Test: ["NONE"] }, StopSignal: "SIGTERM",
+    HostConfig: { NetworkMode: "none", Dns: STAGE_DNS, PidMode: "", IpcMode: "private", Privileged: false, ReadonlyRootfs: false, AutoRemove: false,
+      CapDrop: ["ALL"], CapAdd: ["SETUID", "SETGID"], SecurityOpt: ["no-new-privileges"], PidsLimit: STAGE_PIDS_LIMIT, Memory: STAGE_MEMORY_BYTES, MemorySwap: STAGE_MEMORY_SWAP_BYTES, NanoCpus: STAGE_NANO_CPUS,
+      RestartPolicy: { Name: "no" }, LogConfig: { Type: "none", Config: {} },
+      // A bind is writable unless `ReadOnly` is set, and the daemon echoes no `ReadOnly: false`, so the key is left out.
+      Mounts: [{ Type: "bind", Source: root, Target: root, BindOptions: { Propagation: "rprivate" } }] },
+  };
+}
+
+/**
+ * Whether `actual` carries every value of `expected`: arrays element by element at the same length, objects key by key (the daemon
+ * reports defaults beside what was set, such as a restart count), and an empty object only as an empty object.
+ */
+function holds(expected: unknown, actual: unknown): boolean {
+  if (Array.isArray(expected)) return Array.isArray(actual) && actual.length === expected.length && expected.every((item, index) => holds(item, actual[index]));
+  if (expected !== null && typeof expected === "object") {
+    const entries = Object.entries(expected);
+    return actual !== null && typeof actual === "object" && !Array.isArray(actual) && (entries.length > 0 || Object.keys(actual).length === 0)
+      && entries.every(([key, value]) => holds(value, (actual as Record<string, unknown>)[key]));
+  }
+  return Object.is(expected, actual);
+}
+
+const field = (value: unknown, key: string): unknown => value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>)[key] : undefined;
+const empty = (value: unknown) => value === null || value === undefined || (Array.isArray(value) && value.length === 0)
+  || (typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 0);
+
+function isolated(inspection: Record<string, unknown>, config: Required<ReadinessContainmentConfig>, root: string, created: StageContainer): void {
+  const { HostConfig: createdHost, ...createdConfig } = created;
+  const inspected = record(inspection.Config);
   const host = record(inspection.HostConfig);
-  const security = host.SecurityOpt;
   const mounts = inspection.Mounts;
-  if (inspection.Image !== config.imageId || host.Privileged !== false || host.PidMode !== "" || host.NetworkMode !== "none"
-    || host.ReadonlyRootfs !== false || host.PidsLimit !== STAGE_PIDS_LIMIT || host.Memory !== STAGE_MEMORY_BYTES || host.MemorySwap !== STAGE_MEMORY_SWAP_BYTES
-    || JSON.stringify(host.CapDrop) !== '["ALL"]' || JSON.stringify(host.CapAdd) !== '["SETUID","SETGID"]'
-    || !Array.isArray(security) || !security.includes("no-new-privileges") || host.AutoRemove !== false
+  const networks = field(inspection.NetworkSettings, "Networks");
+  const none = field(networks, "none");
+  if (inspection.Image !== config.imageId || !holds(createdConfig, inspected) || !holds(createdHost, host) || inspected.NetworkDisabled === true
+    // Nothing beyond the stage's own loopback: no added host names (`host-gateway` among them), links or published ports, and the
+    // one network the daemon attached is `none`, with no address or gateway (GitLab#3182).
+    || !empty(host.ExtraHosts) || !empty(host.Links) || !empty(host.PortBindings) || host.PublishAllPorts !== false
+    || networks === null || typeof networks !== "object" || Object.keys(networks).length !== 1
+    || ["IPAddress", "GlobalIPv6Address", "Gateway", "IPv6Gateway"].some((key) => field(none, key) !== "")
     || !Array.isArray(mounts) || mounts.length !== 1 || record(mounts[0]).Type !== "bind" || record(mounts[0]).Source !== root || record(mounts[0]).Destination !== root
-    || record(record(inspection.Config).Healthcheck).Test?.toString() !== "NONE") throw new RuntimeFailure("CONTAINER_ISOLATION_UNVERIFIED");
+    || record(mounts[0]).RW !== true || record(mounts[0]).Propagation !== "rprivate") throw new RuntimeFailure("CONTAINER_ISOLATION_UNVERIFIED");
 }
 
 interface Metadata {
@@ -433,20 +484,14 @@ async function executeContained(config: Required<ReadinessContainmentConfig>, re
     digest = createHash("sha256").update(requestBytes).digest("hex");
     await writeFile(join(root.root, `.harvey-mount-${nonce}`), nonce, { flag: "wx", mode: 0o600 }); markerCreated = true;
     creationAttempted = true; evidence.cleanup = "retained";
-    const created = await client.json("POST", `/v${API}/containers/create?name=${name}`, {
-      Image: config.imageId, User: "0:0", WorkingDir: "/", Entrypoint: [config.envPath, "-i", config.nodePath, "-e", OBSERVER], Cmd: [],
-      Env: imageEnvNames.map((name) => `${name}=`), OpenStdin: true, StdinOnce: true, AttachStdin: true, AttachStdout: true, AttachStderr: true, Tty: false,
-      Labels: { [OWNER_LABEL]: nonce }, Healthcheck: { Test: ["NONE"] }, StopSignal: "SIGTERM", NetworkDisabled: true,
-      HostConfig: { NetworkMode: "none", PidMode: "", IpcMode: "private", Privileged: false, ReadonlyRootfs: false, AutoRemove: false,
-        CapDrop: ["ALL"], CapAdd: ["SETUID", "SETGID"], SecurityOpt: ["no-new-privileges"], PidsLimit: STAGE_PIDS_LIMIT, Memory: STAGE_MEMORY_BYTES, MemorySwap: STAGE_MEMORY_SWAP_BYTES, NanoCpus: 2_000_000_000,
-        RestartPolicy: { Name: "no" }, LogConfig: { Type: "none", Config: {} }, Mounts: [{ Type: "bind", Source: root.root, Target: root.root, ReadOnly: false, BindOptions: { Propagation: "rprivate" } }] },
-    }).catch((failure: unknown) => {
+    const body = stageContainer(config, imageEnvNames, nonce, root.root, [config.envPath, "-i", config.nodePath, "-e", OBSERVER]);
+    const created = await client.json("POST", `/v${API}/containers/create?name=${name}`, body).catch((failure: unknown) => {
       if (failure instanceof RuntimeFailure && [400, 404, 409, 422].includes(failure.httpStatus ?? 0)) { creationAttempted = false; evidence.cleanup = "not-required"; }
       throw failure;
     });
     if (typeof created.Id !== "string" || !CONTAINER_ID.test(created.Id)) throw new RuntimeFailure("CONTAINER_ID_INVALID");
     evidence.containerId = created.Id;
-    isolated(await inspect(), config, root.root);
+    isolated(await inspect(), config, root.root, body);
     evidence.isolationVerified = true;
     attachment = await client.attach(evidence.containerId, (stream, bytes) => { try { onData(stream, bytes); } catch { parentFailure = "observer-error"; wake(); } });
     if (bounds.signal?.aborted) { parentFailure = "abort"; throw new RuntimeFailure("ABORTED_BEFORE_START"); }

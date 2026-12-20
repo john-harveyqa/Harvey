@@ -440,14 +440,34 @@ export function createReadinessProcessReceipt(context: ReadinessReceiptContext, 
   const reasonCode = processEvidence.stdout.truncated || processEvidence.stderr.truncated || processEvidence.stdout.redactionTruncated || processEvidence.stderr.redactionTruncated
     ? "output-truncated" : successfulLifecycle(processEvidence) && !containedWork(processEvidence.containment)
       ? "containment-unproven" : result.state === "exited" ? "process-failed" : result.state;
+  const network = reasonCode === "process-failed" ? withheldNetworkSign(processEvidence) : null;
+  const provenance = [`bounded process observation for ${stage.id}`, ...result.errors.map((error) => `${error.phase}: ${error.code}`)];
   return immutable({
     ...common, status: "failed", execution,
-    diagnostic: diagnostic(state, {
-      reasonCode, reason: `The stage did not produce complete successful process evidence (${reasonCode}).`,
-      provenance: [`bounded process observation for ${stage.id}`, ...result.errors.map((error) => `${error.phase}: ${error.code}`)],
+    diagnostic: diagnostic(state, network === null ? {
+      reasonCode, reason: `The stage did not produce complete successful process evidence (${reasonCode}).`, provenance,
       falsifier: "Rerun the authorized stage with verified private-namespace containment; retain actual target spawn, exit 0, close 0, complete bounded streams, matching unprivileged target identity, terminal namespace evidence, and confirmed owned-container removal.",
+    } : {
+      reasonCode: "process-failed-network-withheld",
+      reason: `The stage's command exited without success after a network lookup or connection failed (its output reads "${network}"). Readiness stages run with no network by design, so this failure may come from that containment rather than from the target's own code.`,
+      provenance: [...provenance, `network failure sign in the stage's captured output: ${network}`],
+      falsifier: "Rerun the stage with the network service it reached for provided inside the stage, or with that access removed from the command; a pass shows the containment caused the failure, and the same failure shows it did not.",
     }),
   });
+}
+
+// GitLab#3182: what a lookup or connection prints where the stage has no route and only a loopback nameserver (MEASURED
+// 2026-12-20 in a stage container on Docker 29.2.1: Node's `getaddrinfo EAI_AGAIN <name>` and `connect ENETUNREACH <address>`,
+// and Python's glibc texts for the same two errors). A sign is read only from a contained run whose target work began, so the network the
+// stage reached for was withheld by Harvey's containment.
+const NETWORK_WITHHELD_SIGNS = [/\bgetaddrinfo EAI_AGAIN\b/, /\bTemporary failure in name resolution\b/, /\bENETUNREACH\b/, /\bNetwork is unreachable\b/];
+
+function withheldNetworkSign(process: ReadinessProcessEvidenceV1): string | null {
+  if (process.containment.kind !== "docker-pid-namespace" || process.containment.isolation.network !== "none" || process.containment.targetWork !== "begun") return null;
+  for (const text of [process.stderr.head, process.stderr.tail, process.stdout.head, process.stdout.tail]) {
+    for (const sign of NETWORK_WITHHELD_SIGNS) { const match = sign.exec(text); if (match) return match[0]; }
+  }
+  return null;
 }
 
 export function createReadinessNotAssessedReceipt(context: ReadinessReceiptContext, stageId: StageId, input: ReadinessDiagnosticV1 & {
