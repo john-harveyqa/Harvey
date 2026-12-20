@@ -29,7 +29,8 @@ import { appBehaviorCoverageFinding, appRouteCoverageFinding, controlRouteCovera
 import { buildScopeLedger } from "./pentest/scope-ledger.js";
 import type { HttpClient } from "./pentest/types.js";
 import { piiProtectionScope } from "./pii-protection-review.js";
-import { jscpdIgnoreScopeFinding, jscpdSettingsFinding, jscpdToFindings, knipEntryUncertainFinding, knipReachFinding, knipReducedTierFinding, knipSettingsFinding } from "./quality-scan.js";
+import { jscpdIgnoreScopeFinding, jscpdSettingsFinding, jscpdToFindings, knipEntryUncertainFinding, knipNoJavaScriptSourceFinding, knipReachFinding, knipReducedTierFinding, knipSettingsFinding } from "./quality-scan.js";
+import { divergedLanguageScopeFinding } from "./diverged-clones.js";
 import { unrankedCveDisclosure } from "./scan/dep-reachability.js";
 import { checkComposeFiles } from "./scan/compose-config.js";
 import { importGraphNotAssessedRows } from "./scan/import-graph-scope.js";
@@ -345,6 +346,8 @@ const SITES: Record<string, Check> = {
   "src/quality-scan.ts#knipReachFinding": { factory: () => [knipReachFinding(true, "No reference leaves the folder."), knipReachFinding(false, "No reference leaves the folder.", true)] },
   "src/quality-scan.ts#knipEntryUncertainFinding": { factory: () => [knipEntryUncertainFinding("apps/web: 90% of files unused")] },
   "src/quality-scan.ts#knipReducedTierFinding": { factory: () => [knipReducedTierFinding("apps/web: dependencies not installed")] },
+  "src/quality-scan.ts#knipNoJavaScriptSourceFinding": { factory: () => [knipNoJavaScriptSourceFinding({ python: 3, go: 1 }), knipNoJavaScriptSourceFinding({})] },
+  "src/diverged-clones.ts#divergedLanguageScopeFinding": { factory: () => [divergedLanguageScopeFinding(0, { python: 3 })!, divergedLanguageScopeFinding(4, { go: 2, typescript: 4 })!] },
   "src/scan/cache-tenant-scope.ts#cacheScopeDisclosure": { dryRun: /^CACHE-SCOPE-00$/ },
   // Driven too, because the calibration Compose files resolve every include and extends: the unresolved branch is reached only here.
   "src/scan/compose-config.ts#checkComposeFiles": {

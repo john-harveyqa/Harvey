@@ -92,7 +92,7 @@ export const m4m5Entries: CorpusEntry[] = [
   // GitLab#3179: jscpd compares every format it supports, so Python and Go copies are M4 findings too. The floor
   // (MIN_SIGNIFICANT_LINES = 10, jscpd's 50 tokens) was tuned on JavaScript/TypeScript; the negatives measure it on each
   // language's own repetition. A shared Python import header of 12 lines is reported as a clone at that floor (MEASURED
-  // 2026-12-19); it is not planted here until the floor question is ruled (follow-up of GitLab#3179).
+  // 2026-12-19); it is not planted here until the floor question is ruled (GitLab#3188).
   { module: "M4", id: "M4-P-CLONE-PY", kind: "positive", cls: "Copy-pasted Python tax/discount aggregation block", location: "invoice_totals.py", match: ["duplication"], expectedTier: "high", note: "dup/py/invoice_totals.py and dup/py/order_totals.py share a copy-pasted per-customer tax, discount and flagging block. jscpd's python format compares them; jscpdToFindings emits an M4-* finding (Low, 15-49 lines)." },
   { module: "M4", id: "M4-P-CLONE-GO", kind: "positive", cls: "Copy-pasted Go tax/discount aggregation block", location: "invoice_totals.go", match: ["duplication"], expectedTier: "high", note: "dup/go/invoice_totals.go and dup/go/order_totals.go share a copy-pasted per-customer tax, discount and flagging block. jscpd's go format compares them; jscpdToFindings emits an M4-* finding (Low, 15-49 lines)." },
   { module: "M4", id: "M4-N-PY-DISTINCT", kind: "negative", cls: "Independently-written Python aggregation of a similar size", location: "shipping_rates.py", note: "dup/py/shipping_rates.py loops, sums and rounds like the M4-P-CLONE-PY pair but shares no copied span with it — the safe twin of that positive." },

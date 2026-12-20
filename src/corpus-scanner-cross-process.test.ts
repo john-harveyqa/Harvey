@@ -334,8 +334,17 @@ describe("corpus scanner execution across processes and checkout paths (#1871/#1
       const verified = await run("verify");
       expect([cold.cacheRecord?.cache, warm.cacheRecord?.cache, verified.cacheRecord?.cache]).toEqual(["miss", "hit", "recomputed"]);
       const gapReason = shape === "external-only" ? "external-src" : "no eligible";
-      expect(cold.findings.find((finding) => finding.id === "M4-99")?.evidence).toContain(gapReason);
-      expect(cold.findings.find((finding) => finding.id === "M5-00")?.evidence).toContain(gapReason);
+      if (shape === "external-only") {
+        expect(cold.findings.find((finding) => finding.id === "M4-99")?.evidence).toContain(gapReason);
+        expect(cold.findings.find((finding) => finding.id === "M5-00")?.evidence).toContain(gapReason);
+      } else {
+        // GitLab#3179: jscpd compared the manifest and lockfile, so M4 ran; knip had no JavaScript or TypeScript to
+        // read, which M5-00 says as a method note. The receipt's zero-source disposition below is unchanged.
+        expect(cold.findings.some((finding) => finding.id === "M4-99")).toBe(false);
+        expect(cold.findings.find((finding) => finding.id === "M5-00")).toMatchObject({
+          coverageClass: "method-limit", evidence: expect.stringContaining("holds no JavaScript or TypeScript file"),
+        });
+      }
       expect(cold.cacheRecord?.scope).toMatchObject({
         unitsExamined: 0,
         observation: {

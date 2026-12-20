@@ -364,10 +364,19 @@ describe("quality-scan CLI — context-aware product inventory (#2132)", () => {
       for (const id of ["M4-99", "M5-00"]) {
         const gap = findings.find((finding) => finding.id === id);
         expect(gap).toBeDefined();
-        // !373 373-S1-2: knip's own message about the missing package.json is kept in the operator's log, not in M5-00.
-        expect(gap!.evidence).toContain(shape === "external-only" ? "external-src" : shape === "empty" && id === "M5-00" ? "not quoted here" : "no eligible");
+        if (shape === "external-only") expect(gap!.evidence).toContain("external-src");
       }
-      if (shape === "empty") expect(stderr).toContain("Unable to find package.json");
+      if (shape !== "external-only") {
+        // GitLab#3179: jscpd completed and compared no file (both JSON files are one line, under its minimum), and the tree
+        // holds no JavaScript or TypeScript for knip, which M5-00 says as a method note.
+        expect(findings.find((finding) => finding.id === "M4-99")).toMatchObject({ coverageClass: "core-not-run", title: "M4 duplication scan (jscpd) compared no file" });
+        expect(findings.find((finding) => finding.id === "M5-00")).toMatchObject({ coverageClass: "method-limit", evidence: expect.stringContaining("holds no JavaScript or TypeScript file") });
+      }
+      // !373 373-S1-2: knip's own message about the missing package.json is kept in the operator's log, out of every row.
+      if (shape === "empty") {
+        expect(stderr).toContain("Unable to find package.json");
+        expect(JSON.stringify(findings)).not.toContain("Unable to find package.json");
+      }
       if (shape === "external-only") {
         expect(receipt.observation.zeroSourceDisposition!.reason).toContain("external-src");
         const assessment = await AUDIT_RUNNERS.find((runner) => runner.module === "M4")!.run({
@@ -731,7 +740,8 @@ describe("quality-scan CLI — context-aware product inventory (#2132)", () => {
       const scopePath = join(root, "generated-scope.json");
       const findings = await runCli(app, [...args, "--scope-out", scopePath]);
       expect(findings.some((finding) => finding.id.startsWith("M4-DIV"))).toBe(false);
-      expect(findings.find((finding) => finding.id === "M4-99")?.evidence).toContain("no eligible");
+      // GitLab#3179: every source file is compiler output, so jscpd compared none; M4-99 says that, from jscpd's own result.
+      expect(findings.find((finding) => finding.id === "M4-99")?.title).toBe("M4 duplication scan (jscpd) compared no file");
       expect(readCorpusScannerScope(scopePath, "quality-scan")).toMatchObject({
         unitsExamined: 0,
         observation: { zeroSourceDisposition: { status: "not-assessed" } },
