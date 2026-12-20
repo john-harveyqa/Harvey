@@ -138,6 +138,15 @@ const CODEGEN_LIFECYCLE = /^\s*(?:prisma\s+generate|graphql-codegen|drizzle-kit\
 const PLACEHOLDER_TEST = /no test specified/i;
 const ENV_REFERENCE = /(?:\b(?:process\.env\.|import\.meta\.env\.)([A-Z][A-Z0-9_]*)|\$\{([A-Z][A-Z0-9_]*)\}|\$([A-Z][A-Z0-9_]*)|%([A-Z][A-Z0-9_]*)%)/g;
 
+/**
+ * The install stage's argv. Stages have no network (GitLab#3155): npm installs exactly the lockfile (`ci`) from the store
+ * Harvey fills before containment (src/readiness-dependency-prefetch.ts), offline. pnpm and yarn keep their plain install;
+ * the prefetch refuses them, so their install stage is not run.
+ */
+function readinessInstallCommand(manager: PackageManager): { bin: string; args: string[] } {
+  return manager === "npm" ? { bin: "npm", args: ["ci", "--offline", "--no-audit", "--no-fund"] } : installAllCommand(manager);
+}
+
 export function readinessStageId(workspaceId: WorkspaceId, kind: ReadinessStageKind): ReadinessStageId {
   return `stage:${workspaceId}:${kind}`;
 }
@@ -238,7 +247,7 @@ function installStage(
     provenance,
   };
   if (resolution.status === "selected") {
-    const command = installAllCommand(resolution.manager);
+    const command = readinessInstallCommand(resolution.manager);
     return {
       ...base,
       assessment: "planned",
@@ -761,7 +770,7 @@ export function validateReadinessPlanV1(value: unknown): ReadinessPlanV1 {
       if (candidate.command.source.pointer !== undefined && typeof candidate.command.source.pointer !== "string") throw new Error(`planned stage ${candidate.id} has an invalid source pointer`);
       if (packageManager.status !== "selected" || candidate.command.bin !== packageManager.manager) throw new Error(`planned stage ${candidate.id} is detached from selected package-manager evidence`);
       if (candidate.kind === "install") {
-        const expected = installAllCommand(packageManager.manager);
+        const expected = readinessInstallCommand(packageManager.manager);
         const expectedSourcePath = packageManager.lockfile ?? "package.json";
         const expectedPointer = packageManager.lockfile ? undefined : "/packageManager";
         if (

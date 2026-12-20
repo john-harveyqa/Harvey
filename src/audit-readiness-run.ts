@@ -1,6 +1,7 @@
 import { type ReadinessPlanV1 } from "./audit-readiness.js";
 import {
   createReadinessAdmission,
+  readinessNpmCacheDir,
   validateReadinessEnvironmentNames,
   type ReadinessPlanBindingV1,
   type ReadinessStageAuthorization,
@@ -29,6 +30,7 @@ import type { MechanicalScanContext } from "./scan/mechanical-context.js";
 import type { BoundedProcessResult } from "./bounded-process.js";
 import { createReadinessContainedProcessRunner, type ReadinessContainmentConfig } from "./readiness-process-containment.js";
 import { cleanupDisposableTarget, createDisposableTarget, retainDisposableTarget, type DisposableCleanupReceipt } from "./disposable-target.js";
+import { prefetchReadinessDependencies, type ReadinessDependencyPrefetchV1 } from "./readiness-dependency-prefetch.js";
 
 const DEFAULT_LIMITS: ReadinessProcessLimitsV1 = {
   timeoutMs: 120_000,
@@ -166,6 +168,7 @@ export async function executeBoundReadinessPlan(options: BoundReadinessOptions):
   const create = await createDisposableTarget(options.sourceRoot, { tempParent: options.disposableTempParent });
   let receipts: StageReceiptV1[];
   let cleanup: DisposableCleanupReceipt;
+  let dependencyPrefetch: ReadinessDependencyPrefetchV1 | undefined;
   const copyOmissions = create.status === "ready"
     ? create.target.copy.excluded.flatMap((row) => row.reasonCode === "unresolvable-source-link" ? [row] : [])
     : [];
@@ -211,7 +214,25 @@ export async function executeBoundReadinessPlan(options: BoundReadinessOptions):
         const outcomes = await executeReadinessPlan<StageReceiptV1>(admission, target, {
           concurrency: 1,
           executionBarrier: () => stopReason,
-          runStage: async (_stage, admitted) => {
+          runStage: async (stage, admitted) => {
+            // GitLab#3155: the install's packages are fetched here, by the controller, before its contained stage starts.
+            // The stage itself has no network; without a passed prefetch the install is not run.
+            if (stage.kind === "install") {
+              dependencyPrefetch = await prefetchReadinessDependencies({
+                plan: options.plan, stageId: stage.id, sourceRoot: target.targetRoot, storeDir: readinessNpmCacheDir(target.root), platform: available.platform,
+              });
+              if (dependencyPrefetch.status !== "passed") {
+                const receipt = createReadinessNotAssessedReceipt(evidence, admitted.stageId, {
+                  reasonCode: dependencyPrefetch.reasonCode,
+                  reason: `The install was not run: ${dependencyPrefetch.reason}`,
+                  provenance: ["readiness dependency prefetch, before containment"],
+                  falsifier: dependencyPrefetch.falsifier,
+                  authority: admitted.authority,
+                });
+                if (receipt.status === "passed") throw new Error("A prefetch that did not pass cannot produce a passing install.");
+                return { status: "not-assessed", receipt, ...receipt.diagnostic };
+              }
+            }
             const request = prepareReadinessSpawn(evidence, admitted);
             admittedRequests.set(request, admitted);
             await bundles?.beforeBuild(target, admitted.stageId);
@@ -271,7 +292,7 @@ export async function executeBoundReadinessPlan(options: BoundReadinessOptions):
         : await retainDisposableTarget(target, stopReason ?? unresolvedOwnership());
     }
   }
-  const execution = closeReadinessExecutionV1(evidence, { binding: options.binding, receipts, cleanup, copyOmissions });
+  const execution = closeReadinessExecutionV1(evidence, { binding: options.binding, receipts, cleanup, copyOmissions, dependencyPrefetch });
   return finalizeReadinessArtifacts(evidence, options.binding, execution, bundles);
 }
 

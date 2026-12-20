@@ -19,7 +19,7 @@ export interface ReadinessContainmentConfig {
 }
 
 export type ReadinessContainmentAvailability =
-  | { status: "ready"; runtimeVersion: string; apiVersion: string; imageId: string; toolchainPath: string }
+  | { status: "ready"; runtimeVersion: string; apiVersion: string; imageId: string; toolchainPath: string; platform: { os: "linux"; cpu: string | null } }
   | { status: "unavailable"; reasonCode: string; reason: string; falsifier: string };
 
 type ContainerEvidence = Extract<ReadinessProcessContainment, { kind: "docker-pid-namespace" }>;
@@ -52,6 +52,11 @@ function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new RuntimeFailure("RUNTIME_RESPONSE_INVALID");
   return value as Record<string, unknown>;
 }
+
+// The image's Docker architecture in Node's `process.arch` names, which npm matches against a package's `cpu` field
+// (GitLab#3155: the install prefetch fetches the optional per-platform packages the stage's npm installs). An
+// architecture with no entry here is null, and the prefetch then applies no cpu filter.
+const NODE_ARCH: Readonly<Record<string, string>> = { amd64: "x64", arm64: "arm64", arm: "arm", "386": "ia32", ppc64le: "ppc64", s390x: "s390x", riscv64: "riscv64", loong64: "loong64" };
 
 function absolute(path: unknown): path is string { return typeof path === "string" && isAbsolute(path) && !path.includes("\0") && path !== "/"; }
 function confined(root: string, path: string): boolean { const rel = relative(root, path); return rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`)); }
@@ -316,7 +321,8 @@ export function createReadinessContainedProcessRunner(options: {
       if (image.Id !== config.imageId || image.Os !== "linux" || (imageConfig.Volumes !== null && imageConfig.Volumes !== undefined && Object.keys(record(imageConfig.Volumes)).length > 0)) return unavailable("containment-image-unsupported");
       if (imageConfig.Env !== null && imageConfig.Env !== undefined && (!Array.isArray(imageConfig.Env) || imageConfig.Env.some((entry) => typeof entry !== "string" || !/^[A-Za-z_][A-Za-z0-9_]*=/.test(entry)))) return unavailable("containment-image-environment-invalid");
       imageEnvNames = (imageConfig.Env as string[] | null | undefined ?? []).map((entry) => entry.slice(0, entry.indexOf("=")));
-      return { status: "ready", runtimeVersion: version.Version, apiVersion: API, imageId: config.imageId, toolchainPath: config.toolchainPath };
+      const cpu = typeof image.Architecture === "string" && Object.hasOwn(NODE_ARCH, image.Architecture) ? NODE_ARCH[image.Architecture]! : null;
+      return { status: "ready", runtimeVersion: version.Version, apiVersion: API, imageId: config.imageId, toolchainPath: config.toolchainPath, platform: { os: "linux", cpu } };
     } catch { return unavailable("containment-runtime-unavailable"); }
   }
 

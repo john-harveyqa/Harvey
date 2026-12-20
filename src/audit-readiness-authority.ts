@@ -212,7 +212,12 @@ function within(root: string, path: string): boolean {
   return rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`));
 }
 
-function childEnvironment(root: string, path: string, values: Record<string, string>): Record<string, string> {
+/** The npm cache every stage's npm uses; the install prefetch stores its verified tarballs here (GitLab#3155). */
+export function readinessNpmCacheDir(root: string): string {
+  return join(root, "cache", "npm");
+}
+
+function childEnvironment(root: string, path: string, values: Record<string, string>, manager: string | null): Record<string, string> {
   return Object.assign(Object.create(null) as Record<string, string>, {
     PATH: path,
     HOME: join(root, "home"),
@@ -226,11 +231,12 @@ function childEnvironment(root: string, path: string, values: Record<string, str
     NO_COLOR: "1",
     LANG: "C.UTF-8",
     LC_ALL: "C.UTF-8",
-    npm_config_cache: join(root, "cache", "npm"),
+    npm_config_cache: readinessNpmCacheDir(root),
     npm_config_prefix: join(root, "home", "npm-global"),
     npm_config_userconfig: join(root, "home", ".npmrc"),
     npm_config_globalconfig: join(root, "home", ".npmrc-global"),
-    npm_config_store_dir: join(root, "cache", "pnpm"),
+    // pnpm reads its store from this npm-style key; npm warns on it as an unknown setting (GitLab#3155), so only pnpm gets it.
+    ...(manager === "pnpm" ? { npm_config_store_dir: join(root, "cache", "pnpm") } : {}),
     npm_config_update_notifier: "false",
     npm_config_audit: "false",
     npm_config_fund: "false",
@@ -302,7 +308,7 @@ export async function admitReadinessStage(context: ReadinessAdmissionContext, st
     return denied(authority, "unsafe-argv", "The command contains an invalid argument or an approved environment value; it cannot be spawned safely.", "Keep approved values exclusively in the child environment and retain only clean tokenized plan argv.");
   }
   const request = { bin: stage.command.bin, args: Object.freeze([...stage.command.args]), cwd: root.cwd, shell: false as const } as ReadinessSpawnRequest;
-  Object.defineProperty(request, "env", { value: Object.freeze(childEnvironment(target.root, toolchain.join(delimiter), state.values)), enumerable: false });
+  Object.defineProperty(request, "env", { value: Object.freeze(childEnvironment(target.root, toolchain.join(delimiter), state.values, context.plan.packageManager.status === "selected" ? context.plan.packageManager.manager : null)), enumerable: false });
   return {
     status: "admitted",
     stageId: stage.id,

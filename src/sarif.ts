@@ -260,10 +260,13 @@ function readinessNotifications(delivery: ReadinessDeliveryV1): SarifNotificatio
   // GitLab #1439: a committed link that resolves to nothing is left out of the disposable copy and named here.
   const omissions = delivery.execution.copyOmissions ?? [];
   const omitted = omissions.length ? ` ${omissions.length} committed source link(s) did not resolve and were left out of the disposable copy: ${omissions.map((row) => row.path).join(", ")}.` : "";
+  // GitLab#3155: the install's dependency fetch before containment, and whether the install ran on it.
+  const prefetch = delivery.execution.dependencyPrefetch;
+  const fetched = prefetch ? ` Dependency prefetch (${prefetch.status}): ${prefetch.reason}` : "";
   return [...workspaceRows, ...stageRows, {
     descriptor: { id: "harvey/readiness/execution" }, level: delivery.status === "passed" && !omissions.length ? "note" : "warning",
-    message: { text: `Readiness execution: ${delivery.status}; cleanup: ${delivery.execution.cleanup.status}.${omitted} Process success does not establish target test assertions or a quality score.` },
-    properties: { cleanup: delivery.execution.cleanup, ...(omissions.length ? { copyOmissions: omissions } : {}), bindings: delivery.bindings, unitsExamined: delivery.unitsExamined, rawPlanExport: delivery.rawPlanExport, interpretation: delivery.interpretation },
+    message: { text: `Readiness execution: ${delivery.status}; cleanup: ${delivery.execution.cleanup.status}.${omitted}${fetched} Process success does not establish target test assertions or a quality score.` },
+    properties: { cleanup: delivery.execution.cleanup, ...(omissions.length ? { copyOmissions: omissions } : {}), ...(prefetch ? { dependencyPrefetch: prefetch } : {}), bindings: delivery.bindings, unitsExamined: delivery.unitsExamined, rawPlanExport: delivery.rawPlanExport, interpretation: delivery.interpretation },
   }];
 }
 
