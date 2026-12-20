@@ -2,7 +2,8 @@
 
 > **Template + worked example.** This is the report we hand clients, populated with the ATC self-audit so the
 > format is concrete. Replace the findings per engagement; keep the structure, the BFTB scoring, and the
-> Action Plan. Generated 2026-06-27.
+> Action Plan. Generated 2026-06-27. The report's coverage rows are now listed under five headings by their
+> declared class, which this dated example predates; `docs/audit-report-skeleton.md` §3c defines the current layout.
 
 **Engagement:** point-in-time advisory review of the named repository at the reviewed commit. **Not** a guarantee
 of completeness; **not** a substitute for a full penetration test. **Liability capped at fees paid.** Dynamic

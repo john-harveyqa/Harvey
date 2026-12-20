@@ -151,8 +151,10 @@ before it reaches the report:
    proven repro. Un-reproducible high-severity findings get demoted, not shipped as Critical.
 6. **Confidence labels** on every finding — `Confirmed` (repro'd) | `Likely` (needs one check) |
    `Review` (heuristic/candidate) | `N/A` (ruled out by applicability). Heuristic detectors are
-   labeled as such. `N/A` findings go in the report's "Checked & ruled out" section (skeleton §3c),
-   excluded from severity counts and the action plan.
+   labeled as such. An `N/A` row, like every other coverage row, is listed by its declared coverage
+   class under one of the report's coverage headings (skeleton §3c), not among the findings, and is
+   excluded from severity counts and the action plan. A row that asserts a finding (disposition
+   Confirmed or actionable) is not moved: it stays among the findings with its class label.
 7. **Human sign-off.** The deliverable is the operator's verified report, not raw tool output.
 
 **Tool-specific FP classes to filter, not relay verbatim:**
