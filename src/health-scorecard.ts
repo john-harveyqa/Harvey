@@ -72,6 +72,8 @@ export interface HealthDimension {
   needs?: string; // how the unassessed scope can be answered
   notAssessedRows?: number; // in-dimension coverage rows that state what was not read or run (core-not-run, optional-scope): the count "could not read" is true of
   coverageNotes?: string[]; // the other in-dimension coverage rows (method notes, not-applicable, undeclared), worded by src/coverage-presentation.mjs, never under reason
+  partial?: true; // graded rows only: a core step of this dimension did not run or did not reach part of its population (a core-not-run coverage row), so the letter and score cover only what was read. Absent otherwise; never set by an optional-scope, method-note or not-applicable row
+  partialReasons?: string[]; // the core-not-run rows behind `partial`, worded like `reason`
   band?: RiskBand; // risk-band rows only
   bandDerivation?: string; // risk-band rows only: the inputs and the rule that produced the band
   bandCaveat?: string; // risk-band rows only: what the band does NOT mean, in the client's words
@@ -138,6 +140,7 @@ export interface HealthScorecard {
   grade?: Grade; // absent when no dimension produced a grade
   score?: number; // absent when no dimension produced a grade
   gradedModules: string[];
+  partialModules: string[]; // graded dimensions marked `partial`; when non-empty the overall grade covers only what those dimensions read
   unassessedModules: string[];
   composition: string; // how the overall grade was arrived at, in one sentence
   scopeSentence: string; // the #1305 disclosure: how many modules this run did not attempt
@@ -182,16 +185,20 @@ const isDisclosureRow = (f: Finding): boolean => f.confidence === "N/A";
 // What a dimension's coverage rows are shown as (GitLab #3159). Which rows state something the run did not read or run, and the
 // words of the rest, come from src/coverage-presentation.mjs, the derivation the report, the sample and SARIF read: a method note on
 // a step that ran is no "could not read" row, so it neither raises the count nor reaches `reason` and `needs`.
-interface CoverageParts { count: number; reasons: string[]; needs: string[]; notes: string[] }
+interface CoverageParts { count: number; reasons: string[]; needs: string[]; notes: string[]; core: string[] }
 function coverageParts(rows: readonly Finding[], describe: (f: Finding) => string): CoverageParts {
   const notRead = rows.filter((f) => coveragePresentation(f.coverageClass).notRead);
   return {
     count: notRead.length,
     reasons: notRead.map(describe),
     needs: [...new Set(notRead.map((f) => f.fix))],
+    // Only a core step that did not run earns Partial (operator rulings 2026-12-16 and 2026-12-20); a row that was left out of scope is not assessed, never partial.
+    core: notRead.filter((f) => coveragePresentation(f.coverageClass).group === "core-not-run").map(describe),
     notes: rows.filter((f) => !notRead.includes(f)).map((f) => coverageNoticeLine(f.coverageClass, f.id, describe(f))),
   };
 }
+/** The marker a graded row carries for a core step that did not run: absent when there is none. */
+const partialFields = (core: readonly string[]): Pick<HealthDimension, "partial" | "partialReasons"> => (core.length ? { partial: true, partialReasons: [...core] } : {});
 const locationTitleImpact = (f: Finding): string => `${f.location}: ${f.title}. ${f.impact}`;
 /** The row fields for coverage rows alone: absent when there are none, `reason` and `needs` only from rows that were not read or run. */
 function coverageFields(parts: CoverageParts): Pick<HealthDimension, "notAssessedRows" | "reason" | "needs" | "coverageNotes"> {
@@ -266,6 +273,7 @@ function gradedDensityRow(
   scopeTail: string,
 ): HealthDimension {
   const disclosures = findings.filter(isDisclosureRow);
+  const parts = coverageParts(disclosures, locationTitleImpact);
   const defects = findings.filter((f) => !isDisclosureRow(f));
   // The score is computed on `defects` — the FULL set — and the rollup is derived from the same
   // array AFTERWARDS. A dimension graded on the five shown rows when forty-seven exist would be a
@@ -282,7 +290,8 @@ function gradedDensityRow(
     measure: kloc > 0 ? `${round1(defects.length / kloc)} per 1,000 lines (${defects.length} in ${round1(kloc)}k lines)` : `${defects.length} finding(s)`,
     scope: `${scopeTail} Banding: ${DENSITY_BAND_TEXT}.`,
     evidence: rollupExamples(defects),
-    ...coverageFields(coverageParts(disclosures, locationTitleImpact)),
+    ...coverageFields(parts),
+    ...partialFields(parts.core),
   };
 }
 
@@ -634,6 +643,7 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
         row.reason = [row.reason, ...parts.reasons].filter(Boolean).join("\n");
         row.needs = [row.needs, ...parts.needs].filter(Boolean).join("\n");
       }
+      if (parts.core.length) Object.assign(row, partialFields([...(row.partialReasons ?? []), ...parts.core]));
       if (parts.notes.length) row.coverageNotes = [...(row.coverageNotes ?? []), ...parts.notes];
       dimensions.push(row);
     }
@@ -803,6 +813,9 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
   // the exact inversion #1305 exists to stop.
   const score = graded.length === 0 ? undefined : Math.round(graded.reduce((sum, d) => sum + (d.score ?? 0), 0) / graded.length);
   const unassessed = dimensions.filter((d) => d.status === "not-assessed").map((d) => d.module);
+  // A partial dimension keeps its letter and its score in the mean (no score is invented for what was not read), but the overall
+  // line is qualified so a reader never takes the mean for a full read of every graded dimension (operator ruling 2026-12-20).
+  const partialModules = graded.filter((d) => d.partial).map((d) => d.module);
 
   const banded = dimensions.filter((d) => d.status === "risk-band");
   // The risk band is named on its own: folding it into "indicators" would hide that M10 carries a
@@ -822,12 +835,14 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
     dimensions,
     ...(score === undefined ? {} : { grade: gradeOf(score), score }),
     gradedModules: graded.map((d) => d.module),
+    partialModules,
     unassessedModules: unassessed,
     composition:
       graded.length === 0
         ? "No dimension could be graded by this scan, so there is no health grade — see the rows below."
         : `Equal-weight mean of the ${graded.length} graded dimension(s): ${graded.map((d) => `${d.module} ${d.score}`).join(", ")}. ` +
-          `Indicator-only and not-assessed dimensions are deliberately excluded rather than scored as clean.`,
+          `Indicator-only and not-assessed dimensions are deliberately excluded rather than scored as clean.` +
+          (partialModules.length ? ` ${partialModules.join(", ")} ${partialModules.length === 1 ? "is" : "are"} partial: a core step did not run or did not reach part of its population, so that score covers only what was read.` : ""),
     scopeSentence,
   };
 }

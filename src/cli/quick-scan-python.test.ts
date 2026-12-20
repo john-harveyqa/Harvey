@@ -86,4 +86,27 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan M5 Python evidence (#2
       expect(scorecard.gradedModules).not.toContain("M5");
     }
   }, QUICK_SCAN_TEST_TIMEOUT_MS);
+
+  // GitLab #3206: the real CLI marks a graded M5 partial when a source language has no classifier (a core-not-run row).
+  it.each([
+    { shape: "a C# file beside TypeScript", cs: true, partial: true },
+    { shape: "TypeScript alone", cs: false, partial: false },
+  ])("prints and records M5 partial only for $shape", async ({ cs, partial }) => {
+    const target = mkdtempSync(join(tmpdir(), "harvey-m5-partial-grade-"));
+    dirs.push(target);
+    writeFileSync(join(target, "package.json"), JSON.stringify({ name: "m5-partial-grade", private: true }));
+    writeFileSync(join(target, "index.ts"), "export const ready = true;\n");
+    if (cs) writeFileSync(join(target, "Worker.cs"), "namespace A { class B { void M() {} } }\n");
+    const jsonOut = join(target, "quick.json");
+    await run([CLI, "--dir", target, "--json", "--out", jsonOut]);
+    const scorecard = (JSON.parse(readFileSync(jsonOut, "utf8")) as { scorecard: HealthScorecard }).scorecard;
+    const m5 = scorecard.dimensions.find((row) => row.module === "M5")!;
+    expect(m5).toMatchObject({ status: "graded", grade: "A", score: 100 });
+    expect(m5.partial === true).toBe(partial);
+    expect(scorecard.partialModules).toEqual(partial ? ["M5"] : []);
+    const { stdout } = await run([CLI, "--dir", target]);
+    const text = stdout.replace(/\s+/g, " ");
+    expect(/M5 +Dead code & slop — A \(partial, 100\/100 on the part read\)/.test(text)).toBe(partial);
+    expect(text.includes("(partial: M5)")).toBe(partial);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
 });
