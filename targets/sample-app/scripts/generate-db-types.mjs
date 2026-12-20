@@ -21,35 +21,30 @@ const TS_TYPES = {
   jsonb: "Json",
 };
 
-function splitTopLevel(body) {
-  const parts = [];
-  let depth = 0;
-  let current = "";
-  for (const ch of body) {
-    if (ch === "(") depth += 1;
-    if (ch === ")") depth -= 1;
-    if (ch === "," && depth === 0) {
-      parts.push(current.trim());
-      current = "";
-    } else current += ch;
-  }
-  if (current.trim()) parts.push(current.trim());
-  return parts;
-}
-
-function parseTables(sql) {
-  const tables = new Map();
-  const header = /create table public\.(\w+)\s*\(/gi;
+const tables = new Map();
+const header = /create table public\.(\w+)\s*\(/gi;
+for (const file of readdirSync(migrationsDir).filter((name) => name.endsWith(".sql")).sort()) {
+  const sql = readFileSync(join(migrationsDir, file), "utf8");
+  header.lastIndex = 0;
   for (let match = header.exec(sql); match; match = header.exec(sql)) {
+    // The column list runs to the parenthesis that closes the table; commas split it only at depth zero.
+    const parts = [];
     let depth = 1;
+    let current = "";
     let end = header.lastIndex;
-    while (depth > 0 && end < sql.length) {
-      if (sql[end] === "(") depth += 1;
-      if (sql[end] === ")") depth -= 1;
-      end += 1;
+    for (; depth > 0 && end < sql.length; end += 1) {
+      const ch = sql[end];
+      if (ch === "(") depth += 1;
+      if (ch === ")") depth -= 1;
+      if (depth === 0) break;
+      if (ch === "," && depth === 1) {
+        parts.push(current.trim());
+        current = "";
+      } else current += ch;
     }
+    if (current.trim()) parts.push(current.trim());
     const columns = [];
-    for (const part of splitTopLevel(sql.slice(header.lastIndex, end - 1))) {
+    for (const part of parts) {
       if (/^(primary\s+key|unique|foreign\s+key|check|constraint)\b/i.test(part)) continue;
       const column = /^(\w+)\s+(double precision|\w+)(.*)$/is.exec(part);
       if (!column) throw new Error(`Cannot read column definition in table ${match[1]}: ${part}`);
@@ -61,12 +56,6 @@ function parseTables(sql) {
     }
     tables.set(match[1], columns);
   }
-  return tables;
-}
-
-const tables = new Map();
-for (const file of readdirSync(migrationsDir).filter((name) => name.endsWith(".sql")).sort()) {
-  for (const [name, columns] of parseTables(readFileSync(join(migrationsDir, file), "utf8"))) tables.set(name, columns);
 }
 
 const lines = [
