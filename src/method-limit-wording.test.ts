@@ -112,11 +112,6 @@ const EXEMPT: Record<string, { phrases: string[]; fields: TextField[]; reason: s
     fields: ["title", "evidence"],
     reason: "operator ruling 2026-12-17 (GitLab#3102): infrastructure code in the repository is checked and live infrastructure is not probed by this audit's method; the phrase speaks about the live hosts, clusters and cloud accounts, which no Harvey step probes",
   },
-  "COMPOSE-SCOPE-00": {
-    phrases: ["not checked"],
-    fields: ["evidence"],
-    reason: "GitLab#3175 (operator ruling 2026-12-19: split by cause): an include entry that does not resolve to a readable file inside the audited tree names a file that was not checked; the row keeps its class until that issue splits the cause (outside the project: optional scope; unreadable inside it: core step not run)",
-  },
 };
 const rowPhrases = (row: Finding): string[] => fieldPhrases(row);
 
@@ -349,11 +344,11 @@ const SITES: Record<string, Check> = {
   "src/quality-scan.ts#knipNoJavaScriptSourceFinding": { factory: () => [knipNoJavaScriptSourceFinding({ python: 3, go: 1 }), knipNoJavaScriptSourceFinding({})] },
   "src/diverged-clones.ts#divergedLanguageScopeFinding": { factory: () => [divergedLanguageScopeFinding(0, { python: 3 })!, divergedLanguageScopeFinding(4, { go: 2, typescript: 4 })!] },
   "src/scan/cache-tenant-scope.ts#cacheScopeDisclosure": { dryRun: /^CACHE-SCOPE-00$/ },
-  // Driven too, because the calibration Compose files resolve every include and extends: the unresolved branch is reached only here.
+  // Driven too, because the calibration Compose files resolve every include and extends and decide every value: the variable-written port is reached only here. The unresolved include and extends beside it are classed by cause in their own rows (GitLab#3175), so the method note must not speak of them.
   "src/scan/compose-config.ts#checkComposeFiles": {
     dryRun: /^COMPOSE-SCOPE-00$/,
     factory: () => {
-      const root = scratch({ "compose.yaml": "include:\n  - ../outside/compose.yaml\nservices:\n  web:\n    image: nginx:1.27.0\n    user: \"101\"\n    extends:\n      file: /etc/compose/base.yml\n      service: web\n" });
+      const root = scratch({ "compose.yaml": "include:\n  - ../outside/compose.yaml\nservices:\n  web:\n    image: nginx:1.27.0\n    user: \"101\"\n    ports: [\"${BIND}:80:80\"]\n    extends:\n      file: /etc/compose/base.yml\n      service: web\n" });
       const context = new MechanicalScanContext(root);
       try { return checkComposeFiles(context); } finally { context.dispose(); }
     },
