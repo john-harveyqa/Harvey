@@ -343,13 +343,16 @@ function stage(execution: ReadinessExecutionV1, kind: StageReceiptV1["kind"]): S
   return found;
 }
 
+// The stages the package runs; it has no typecheck or test script.
+const RUN_STAGES = ["install", "codegen", "build", "lint"] as const;
+
 describe("a readiness plan on a daemon whose clock is not the controller's (GitLab#3215)", () => {
   it.each([
     ["250 ms ahead", 250],
     ["250 ms behind", -250],
   ])("passes every stage on a daemon %s, with receipts that validate and reach the report", async (_label, skew) => {
     const { result, delivery } = await planRun({ skewMs: () => skew });
-    for (const kind of ["install", "codegen", "build", "lint"] as const) {
+    for (const kind of RUN_STAGES) {
       expect(stage(result.execution, kind), kind).toMatchObject({ status: "passed", execution: { kind: "process", process: { succeeded: true,
         containment: { namespace: "terminated", metadata: "verified", cleanup: "removed", daemonClock: { status: "verified" } } } } });
     }
@@ -512,7 +515,7 @@ const CHATTY = { stdout: "o".repeat(20_000), stderr: "e".repeat(20_000) };
 describe("a readiness plan whose stages print past the kept head and tail (GitLab#3218)", () => {
   it("passes every stage that exits 0, keeps each stream's count and digest, and notes each shortened output in the report", async () => {
     const { result, delivery } = await planRun({ skewMs: () => 0 }, CHATTY);
-    for (const kind of ["install", "codegen", "build", "lint"] as const) {
+    for (const kind of RUN_STAGES) {
       expect(stage(result.execution, kind), kind).toMatchObject({ status: "passed", execution: { process: { succeeded: true,
         stdout: { bytes: 20_000, truncated: true, complete: true, omittedBytes: 20_000 - 2_048 - 512 }, stderr: { bytes: 20_000, truncated: true, complete: true } } } });
     }
