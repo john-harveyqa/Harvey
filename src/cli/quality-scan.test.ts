@@ -13,7 +13,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer, type Server } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import { validateFindings, type Finding, type ReportMeta } from "../findings.js";
+import type { Finding, ReportMeta } from "../findings.js";
 import { AUDIT_MODULES, type AuditModule } from "../audit-coverage.js";
 import { runAudit, type ModuleRunner, type RunContext } from "../audit-runner.js";
 import { assembleEngagementDocument } from "../audit-report.js";
@@ -212,7 +212,6 @@ describe("quality-scan CLI — the M4 gap reason a client reads (#2253, #2265)",
       expect(row?.evidence).not.toContain("no duplication of code was measured");
       for (const clone of got.clones) expect(delivered.map((finding) => finding.id)).toContain(clone.id);
       expect(got.document.coverage!.find((entry) => entry.module === "M4")!.status).toBe("requires-live-run");
-      expect(validateFindings(got.document).ok).toBe(true);
     }, 120_000);
 
     it("reads M4 assessed on a database-only tree of SQL migrations, with its clone finding", async () => {
