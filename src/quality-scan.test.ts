@@ -1,14 +1,15 @@
 import { assembleEngagementDocument } from "./audit-report.js";
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { readEntriesSafe } from "./fs-walk.js";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { cloneEvidence, IGNORED_VALUE_LENGTH, quoteClones } from "./clone-evidence.js";
-import { divergedCloneFindings, divergedLanguageScopeFinding, divergedScopeFinding, wholeRepoDivergedCloneFindings } from "./diverged-clones.js";
+import { comparedProgrammingLanguage, divergedCloneFindings, NON_CODE_FORMATS, divergedLanguageScopeFinding, divergedScopeFinding, wholeRepoDivergedCloneFindings } from "./diverged-clones.js";
 import {
   comparedFilesByFormat,
   duplicationSummary,
@@ -16,6 +17,7 @@ import {
   JSCPD_GENERATED_GLOB_REASONS,
   JSCPD_IGNORE_GLOBS,
   jscpdAnalysedNothingReason,
+  jscpdComparedNoCodeFinding,
   jscpdComparedNothingFinding,
   jscpdIgnoreScopeFinding,
   jscpdSettingsFinding,
@@ -2068,7 +2070,7 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
       // hidden and the row is a core step that did not run (MEASURED on main 09e71091b: the values printed, as this test asserted).
       it.each<[string, { entries: number; milliseconds: number }, string]>([
         ["an entry limit", { entries: 3, milliseconds: 600_000 }, "stopped at its limit of 3 folder entries"],
-        ["a time limit", { entries: 1_000_000, milliseconds: 0 }, "stopped at its limit of 0 seconds"],
+        ["a time limit", { entries: 1_000_000, milliseconds: 0 }, "failed: it ran past its safety time limit of 0 seconds"],
       ])("hides every preview value, and says so, when the listing stops at %s", (_what, limits, said) => {
         const { report, runs } = scanWith([[".gitignore", "secrets.json"], ["secrets.json", jsonOf("")], ...pair("")], undefined, { ignoredListingLimits: limits });
         expect(report.credentialFilesIgnoredByTarget?.files).toBeUndefined();
@@ -2078,6 +2080,28 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
           expect(credRow(findings)?.coverageClass).toBe("core-not-run");
         }
         expectNoValue(runs);
+      });
+
+      // GitLab #3194 (operator ruling 2026-12-20): the same tree gives the same status however slow the host is. The walk's
+      // clock is injected: one read of a folder costs 2 s, 40 s or 10 minutes, and the entry count decides alone until the
+      // safety time limit, which is a failed step and says so.
+      it("gives the same M4 status for the same tree under a slow clock, and reads the safety time limit as a failed step", () => {
+        const tree: Array<[string, string]> = [[".gitignore", "secrets.json\nlocal/"], ["secrets.json", jsonOf("")], ["local/a/b.txt", "x"], ...pair("")];
+        const under = (stepMs: number) => {
+          let now = 0;
+          return scanWith(tree, undefined, { ignoredListingClock: () => (now += stepMs) });
+        };
+        const outcome = (result: ReturnType<typeof under>) => ({ files: result.report.credentialFilesIgnoredByTarget?.files, rows: result.runs.map((findings) => { const row = credRow(findings); return row ? { id: row.id, coverageClass: row.coverageClass } : undefined; }) });
+        const fast = outcome(under(0));
+        expect(fast.files).toEqual(["secrets.json"]);
+        for (const stepMs of [2_000, 10_000]) expect(outcome(under(stepMs))).toEqual(fast);
+        const failed = under(600_000);
+        expect(failed.report.credentialFilesIgnoredByTarget?.unlisted).toBe("time");
+        for (const findings of failed.runs) {
+          expect(credRow(findings)?.coverageClass).toBe("core-not-run");
+          expect(credRow(findings)?.evidence).toContain("failed: it ran past its safety time limit of 60 seconds");
+        }
+        expectNoValue(failed.runs);
       });
 
       // A listing whose modules did not load or that threw: the report says so, and every preview value is hidden (GitLab #3178).
@@ -3034,6 +3058,34 @@ describe("M4 and M5 rows on a target with no JavaScript or TypeScript (GitLab#31
     expect(row).toMatchObject({ id: "M4-99", coverageClass: "core-not-run", taxonomy: "M4 — Duplication", title: "M4 duplication scan (jscpd) compared no file" });
     expect(row.evidence).toContain("compared no file");
     expect(row.evidence).not.toContain("did not complete");
+  });
+
+  // GitLab#3199 (operator ruling 2026-12-20, "SQL and shell count"): every format jscpd's tokenizer names is classified here, so an
+  // upgrade that adds one fails this test until the format is put in NON_CODE_FORMATS or listed as code below. An extension
+  // shared between code and data (.edn under clojure, LaTeX .cls under apex, .gradle under groovy) leaves the format code.
+  it("classifies every format jscpd's tokenizer knows as code or not, and counts only code as compared", () => {
+    const jscpdPackage = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), "..", "node_modules", "jscpd", "package.json"));
+    const tokenizer = createRequire(createRequire(jscpdPackage).resolve("@jscpd/finder"))("@jscpd/tokenizer") as { getSupportedFormats: () => string[] };
+    const known = tokenizer.getSupportedFormats().sort();
+    const code = ["abap", "actionscript", "ada", "apl", "applescript", "arduino", "asm6502", "aspnet", "autohotkey", "autoit", "basic", "bash", "batch", "bison", "brainfuck", "bro", "c", "c-header", "clike", "clojure", "coffeescript", "cpp", "cpp-header", "crystal", "csharp", "d", "dart", "docker", "eiffel", "elm", "erlang", "flow", "fortran", "fsharp", "gdscript", "glsl", "go", "graphql", "groovy", "haskell", "haxe", "icon", "inform7", "io", "j", "java", "javascript", "jolie", "jsx", "julia", "kotlin", "lisp", "livescript", "lolcode", "lua", "makefile", "matlab", "mel", "mizar", "monkey", "n4js", "nasm", "nim", "nix", "objectivec", "ocaml", "opencl", "oz", "parigp", "pascal", "perl", "php", "plsql", "powershell", "processing", "prolog", "protobuf", "pure", "python", "q", "qore", "r", "reason", "renpy", "rip", "ruby", "rust", "sas", "scala", "scheme", "smalltalk", "sql", "svelte", "swift", "tcl", "tsx", "typescript", "vbnet", "verilog", "vhdl", "vim", "visual-basic", "vue", "wasm", "xeora", "xquery", "abnf", "agda", "antlr4", "apex", "aql", "armasm", "astro", "awk", "bicep", "bnf", "cfml", "cfscript", "cmake", "cobol", "cypher", "dhall", "dot", "ebnf", "factor", "gcode", "hcl", "hlsl", "idris", "jq", "kusto", "lilypond", "linker-script", "llvm", "mongodb", "n1ql", "odin", "openqasm", "powerquery", "promql", "puppet", "purescript", "qsharp", "racket", "rego", "rescript", "robotframework", "shell-session", "smali", "solidity", "sparql", "stata", "typoscript", "unrealscript", "vala", "wgsl", "wolfram", "zig", "elixir", "gml", "ichigojam", "nsis", "xojo"];
+    expect(code.filter((format) => !known.includes(format)), "formats listed as code that jscpd never names").toEqual([]);
+    expect([...NON_CODE_FORMATS].filter((format) => !known.includes(format)), "formats listed as not code that jscpd never names").toEqual([]);
+    expect(known.filter((format) => !code.includes(format) && !NON_CODE_FORMATS.has(format)), "a format jscpd names that is classified nowhere").toEqual([]);
+    expect(code.filter((format) => NON_CODE_FORMATS.has(format)), "a format classified twice").toEqual([]);
+    for (const format of ["typescript", "tsx", "javascript", "jsx", "python", "go", "csharp", "c-header", "sql", "bash", "powershell", "coffeescript", "pascal", "racket", "ada", "purescript", "plsql", "batch"]) expect(comparedProgrammingLanguage({ json: 3, [format]: 1 }), format).toBe(true);
+    for (const only of [{}, { json: 3, yaml: 2 }, { markup: 1, css: 4, scss: 1, markdown: 2, toml: 1, ini: 1, json5: 1, "go-module": 1 }, { python: 0, json: 2 }] as Array<Record<string, number>>) expect(comparedProgrammingLanguage(only), JSON.stringify(only)).toBe(false);
+  });
+
+  it("says jscpd compared no file in a programming language as a core step that did not run, naming what it compared", () => {
+    const row = jscpdComparedNoCodeFinding({ yaml: 2, json: 1 });
+    expect(row).toMatchObject({ id: "M4-99", coverageClass: "core-not-run", taxonomy: "M4 — Duplication", title: "M4 duplication scan (jscpd) compared no file in a programming language" });
+    expect(row.evidence).toContain("compared no file in a programming language");
+    expect(row.evidence).toContain("it compared yaml 2 files, json 1 file");
+    expect(row.evidence).not.toContain("duplicate block");
+    // Clones found in those files are said to be listed, so the row never reads "nothing measured" beside a percentage (197-R1-1).
+    expect(jscpdComparedNoCodeFinding({ yaml: 2 }, 1).evidence).toContain("The 1 duplicate block it found in those files is listed as findings");
+    expect(jscpdComparedNoCodeFinding({ yaml: 2 }, 3).evidence).toContain("The 3 duplicate blocks it found in those files are listed as findings");
+    expect(row.impact).toContain("not a finding of zero duplication in code");
   });
 
   it("makes M5-00 a method note that names what knip reads and the languages the app holds", () => {

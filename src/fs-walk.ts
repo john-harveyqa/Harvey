@@ -375,13 +375,13 @@ interface BoundedGlobListing {
  * (readNamesBounded bounds that for a single listing). No link is followed here:
  * the caller also passes `followSymbolicLinks: false`.
  */
-export function boundedGlobFileSystem(root: string, limits: { entries: number; milliseconds: number }): { fs: { readdirSync: (path: string) => Dirent[] }; listing: BoundedGlobListing } {
+export function boundedGlobFileSystem(root: string, limits: { entries: number; milliseconds: number }, now: () => number = () => performance.now()): { fs: { readdirSync: (path: string) => Dirent[] }; listing: BoundedGlobListing } {
   const listing: BoundedGlobListing = { unreadable: [] };
-  const started = performance.now();
+  const started = now();
   let entries = 0;
   const below = (path: string): string => relative(root, path).split(sep).join("/");
   const readdir = (path: string): Dirent[] => {
-    if (listing.stopped === undefined && performance.now() - started >= limits.milliseconds) listing.stopped = "time";
+    if (listing.stopped === undefined && now() - started >= limits.milliseconds) listing.stopped = "time";
     if (listing.stopped !== undefined) throw new Error("the listing passed its limit");
     let dirents: Dirent[];
     try {

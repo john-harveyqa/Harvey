@@ -39,6 +39,8 @@ interface JscpdRunOptions {
   ignoreGlobs?: readonly string[];
   /** The limits of the walk of the target's gitignored files (GitLab #2455); IGNORED_LISTING_LIMITS when absent. */
   ignoredListingLimits?: { entries: number; milliseconds: number };
+  /** The clock of that walk's safety time limit; a test injects one to show the status does not move with it (GitLab #3194). */
+  ignoredListingClock?: () => number;
 }
 
 /** Target-relative literal paths (a directory with a trailing `/`) as ignore entries that match only themselves. */
@@ -410,10 +412,13 @@ const TOOL_COPY_GLOBS: readonly string[] = [
   ".venv", "venv", ".tox", "__pycache__", "vendor", "target", "bin", "obj", ".pnpm-store", ".cache",
 ].map((name) => `**/${name}/**`);
 
-// GitLab #2455: the walk of the target's gitignored files stops at these, so it ends whatever the working tree holds; a
-// stopped walk reads none of them and M4-CRED-00 says so. MEASURED 2026-12-02 (load average 5-6): the walk took 14 to
-// 279 ms over 324 to 6,131 files on the AoP and ATC working trees, a fresh ATC clone and the 11 corpus pins.
-const IGNORED_LISTING_LIMITS = { entries: 100_000, milliseconds: 5_000 };
+// GitLab #2455, #3194 (operator ruling 2026-12-20): the walk of the target's gitignored files ends on a count of entries, so the
+// same project always gives the same M4 status. The time limit is only a safety net for a walk that hangs (a stalled
+// network folder); a walk it stops is a failed step and its row says so. MEASURED 2026-12-20 (load average under 5): the walk
+// read 385 entries of targets/sample-app, 1,633 of targets/calibration, 3,832 of an ATC working tree and 22,118 of an AoP
+// working tree, at about 110 entries a millisecond, so the entry limit is about 4.5 times the largest of them and the time
+// limit about 60 times the time the entry limit takes.
+const IGNORED_LISTING_LIMITS = { entries: 100_000, milliseconds: 60_000 };
 
 /**
  * GitLab #2455: the credential-named files that the target's .gitignore or .git/info/exclude kept from jscpd, and nothing
@@ -432,9 +437,9 @@ const IGNORED_LISTING_LIMITS = { entries: 100_000, milliseconds: 5_000 };
  */
 function credentialFilesIgnoredByTarget(
   scanDir: string, configDir: string, honoured: Record<string, unknown>, walkIgnore: readonly string[], contextIgnore: readonly string[],
-  considered: readonly string[], limits: { entries: number; milliseconds: number },
+  considered: readonly string[], limits: { entries: number; milliseconds: number }, now?: () => number,
 ): IgnoredCredentialFiles {
-  const bounded = boundedGlobFileSystem(scanDir, limits);
+  const bounded = boundedGlobFileSystem(scanDir, limits, now);
   const known = new Set(considered);
   let listed: string[] | undefined;
   try {
@@ -738,7 +743,7 @@ export function runJscpd(dir: string, opts: JscpdRunOptions): JscpdRun {
     // GitLab #2455: the ones only the target's own rules kept from jscpd. With no such rule there are none to walk for.
     const ignoredByTarget = listed === undefined ? undefined
       : targetRules.length === 0 ? { files: [], unreadable: [] }
-      : withoutFilesGitKeeps(credentialFilesIgnoredByTarget(scanDir, outDir, honoured, clientAndHarveyIgnore, contextIgnore, listed, opts.ignoredListingLimits ?? IGNORED_LISTING_LIMITS), scanDir, honoured);
+      : withoutFilesGitKeeps(credentialFilesIgnoredByTarget(scanDir, outDir, honoured, clientAndHarveyIgnore, contextIgnore, listed, opts.ignoredListingLimits ?? IGNORED_LISTING_LIMITS, opts.ignoredListingClock), scanDir, honoured);
     const clientExcludes = [...(targetIgnore.length > 0 ? ["ignore"] : []), ...["pattern", "format", "formatsExts", "formatsNames"].filter((key) => honoured[key] !== undefined && !notApplied.includes(key))];
     return {
       ...report,
