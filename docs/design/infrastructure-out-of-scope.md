@@ -66,8 +66,12 @@ ports published on every interface, root users, credentials set inline in `envir
 on a mutable tag. The findings are M1's, reported in their own category, `Container orchestration
 (Compose)`, which `src/quick-scan.ts` reports but does not grade: a Compose file is as often a
 developer's local stack as a production deployment. What the file alone does not decide (a value
-written with a variable, an `include` or `extends` that does not resolve inside the tree, a user set
-by an image or Dockerfile this check does not read) is counted in `COMPOSE-SCOPE-00`, a method note.
+written with a variable, a user set by an image or Dockerfile this check does not read) is counted in
+`COMPOSE-SCOPE-00`, a method note. An `include` or `extends` target that was not read is classed by
+cause (GitLab #3175): outside the audited folder is `COMPOSE-OUTSIDE-00` (optional scope, listed as
+not assessed in this run); inside it, a target that could not be read or followed, or whose cause is
+unknown, is `COMPOSE-UNREAD-00` (a step that did not run, so M1 reads partial when it otherwise ran).
+`COMPOSE-SCOPE-00` keeps the method-limit facts only.
 A Compose file that does not parse, or that a bound on the check's work refused, is named in
 `COMPOSE-PARSE-00`, and M1 then reads partial. Nothing in a Compose file is fetched or executed, and
 `env_file` targets are not read.
