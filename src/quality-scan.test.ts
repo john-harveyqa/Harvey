@@ -1546,22 +1546,28 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         expect(evidenceOf(scanWith(pair("")).runs).flat().some((evidence) => evidence.includes(`${MARKER}0`))).toBe(true);
       });
 
-      // GitLab #3046: the row states a limit of what the previews print, in both of its situations, and leaves the clones alone.
-      it("declares M4-CRED-00 a method limit whether a file left out was read or the listing did not complete", () => {
+      // GitLab #3046: the row states a limit of what the previews print when the check read every file it needed, and leaves the
+      // clones alone. GitLab #3176 (operator ruling 2026-12-19): when it could not read some, the row is a core step that did not
+      // run and M4 reads Partial, the clones still delivered. Both situations in one test, in both orders.
+      it("declares M4-CRED-00 a method limit when a file left out was read, and a core step not run when the listing did not complete", () => {
         const read = scanWith([[".gitignore", "secrets.json"], ["secrets.json", jsonOf("")], ...pair("")]);
         const unlisted = scanWith(pair(""), undefined, {}, { edit: (r) => ({ ...r, credentialFilesUnlisted: true }) });
-        for (const { runs } of [read, unlisted, read]) {
+        for (const [{ runs }, expected] of [[read, "method-limit"], [unlisted, "core-not-run"], [read, "method-limit"]] as const) {
           for (const findings of runs) {
-            expect(credRow(findings)?.coverageClass).toBe("method-limit");
+            expect(credRow(findings)?.coverageClass).toBe(expected);
             expect(clonesOf(findings).length).toBe(1);
           }
         }
-        expect(credRow(unlisted.runs[0]!)?.title).toContain("were not checked");
-        // Beside per-app M4 rows, tagged as the per-app runner tags it, the row lands on the app's row and the document builds.
-        const tagged = { ...credRow(unlisted.runs[0]!)!, id: "M4-CRED-00@apps/web" };
+        expect(credRow(unlisted.runs[0]!)?.title).toBe("Clone previews: values withheld because the credential check on clone previews could not read the full list of the files it reads");
+        expect(credRow(unlisted.runs[0]!)?.impact).toContain("The duplication percentage and the clone findings themselves are unaffected.");
+        // Beside per-app M4 rows, tagged as the per-app runner tags it, the row lands on the app's row, which alone reads partial.
+        const meta = { client: "C", subtitle: "s", date: "2026-12-17", commit: "x", auditor: "a", confidential: true, overallHealth: 7, tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc", methodology: "m", outOfScope: "none" };
         const rows = AUDIT_MODULES.flatMap((module) => (module === "M4" ? ["apps/web", "apps/api"] : [undefined]).map((instance) => ({ module, status: "ran" as const, detail: "d", ...(instance ? { instance } : {}) })));
-        const doc = assembleEngagementDocument(rows, { connected: false, dynamic: false, llm: false }, [tagged], { client: "C", subtitle: "s", date: "2026-12-17", commit: "x", auditor: "a", confidential: true, overallHealth: 7, tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc", methodology: "m", outOfScope: "none" });
-        expect(doc.coverage!.filter((r) => r.module === "M4").map((r) => r.status)).toEqual(["ran", "ran"]);
+        const tagged = { ...credRow(unlisted.runs[0]!)!, id: "M4-CRED-00@apps/web" };
+        const doc = assembleEngagementDocument(rows, { connected: false, dynamic: false, llm: false }, [tagged], meta);
+        expect(doc.coverage!.filter((r) => r.module === "M4").map((r) => r.status)).toEqual(["partial", "ran"]);
+        const methodNote = { ...credRow(read.runs[0]!)!, id: "M4-CRED-00@apps/web" };
+        expect(assembleEngagementDocument(rows, { connected: false, dynamic: false, llm: false }, [methodNote], meta).coverage!.filter((r) => r.module === "M4").map((r) => r.status)).toEqual(["ran", "ran"]);
       });
 
       // Several units in one run: two gitignored files and one skipped for its size, each holding the values of its own clone,
@@ -2041,8 +2047,9 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
           expect(clonesOf(findings).some((clone) => clone.evidence.includes(`${MARKER}0`))).toBe(true);
           const row = credRow(findings);
           expect(row?.evidence).toContain(`leaves files out of the duplication comparison with its ${named}`);
-          expect(row?.evidence).toContain("copied values from files the project's jscpd configuration excludes are not checked");
-          for (const document of documentsOf(findings)) expect(document).toContain("copied values from files the project");
+          expect(row?.evidence).toContain("by decision the previews' credential check does not read the files that configuration excludes");
+          expect(row?.coverageClass).toBe("method-limit");
+          for (const document of documentsOf(findings)) expect(document).toContain("does not read the files that configuration excludes");
         }
       });
 
@@ -2050,28 +2057,32 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         for (const findings of scanWith(pair("")).runs) expect(credRow(findings)).toBeUndefined();
       });
 
-      // The listing is bounded, and each way it ends early prints the values as main does and says so.
+      // The listing is bounded. GitLab #3178: each way it ends early leaves the gitignored files unread, so every preview value is
+      // hidden and the row is a core step that did not run (MEASURED on main 09e71091b: the values printed, as this test asserted).
       it.each<[string, { entries: number; milliseconds: number }, string]>([
         ["an entry limit", { entries: 3, milliseconds: 600_000 }, "stopped at its limit of 3 folder entries"],
         ["a time limit", { entries: 1_000_000, milliseconds: 0 }, "stopped at its limit of 0 seconds"],
-      ])("prints the values as main does, and says so, when the listing stops at %s", (_what, limits, said) => {
+      ])("hides every preview value, and says so, when the listing stops at %s", (_what, limits, said) => {
         const { report, runs } = scanWith([[".gitignore", "secrets.json"], ["secrets.json", jsonOf("")], ...pair("")], undefined, { ignoredListingLimits: limits });
         expect(report.credentialFilesIgnoredByTarget?.files).toBeUndefined();
         for (const findings of runs) {
-          expect(clonesOf(findings).some((clone) => clone.evidence.includes(`${MARKER}0`))).toBe(true);
-          expect(credRow(findings)?.evidence).toContain(said);
+          expect(clonesOf(findings).length).toBe(1);
+          expect(credRow(findings)?.evidence).toContain(`${said}, so which values those files hold is not known on this scan: every string, number and comment of every clone preview read from its two files is hidden`);
+          expect(credRow(findings)?.coverageClass).toBe("core-not-run");
         }
+        expectNoValue(runs);
       });
 
-      // A listing whose modules did not load or that threw: the report says so, and the values print as on main.
-      it("says the listing did not complete when the report records that", () => {
+      // A listing whose modules did not load or that threw: the report says so, and every preview value is hidden (GitLab #3178).
+      it("says the listing did not complete when the report records that, and hides every preview value", () => {
         const { runs } = scanWith([[".gitignore", "secrets.json"], ["secrets.json", jsonOf("")], ...pair("")], undefined, {}, {
           edit: (report) => ({ ...report, credentialFilesIgnoredByTarget: { unlisted: "unavailable", unreadable: [] } }),
         });
         for (const findings of runs) {
-          expect(credRow(findings)?.evidence).toContain("leave out did not complete, so none of them was read for its values");
-          expect(clonesOf(findings).some((clone) => clone.evidence.includes(`${MARKER}0`))).toBe(true);
+          expect(credRow(findings)?.evidence).toContain("leave out did not complete, so which values those files hold is not known on this scan");
+          expect(credRow(findings)?.coverageClass).toBe("core-not-run");
         }
+        expectNoValue(runs);
       });
 
       it("does not follow a gitignored link out of the target, nor loop on links in a gitignored folder, and still reads what is inside", () => {
@@ -2150,13 +2161,17 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         expectNoValue(runs);
       });
 
-      it.skipIf(process.getuid?.() === 0)("keeps the #2455 disclosure, not hide-all, when the walk stopped and no folder is known to be unlistable", () => {
+      // GitLab #3178: a walk that stopped with no folder known to be unlistable hides every preview value too; it kept the #2455
+      // disclosure (a value can appear) before.
+      it.skipIf(process.getuid?.() === 0)("hides every preview value, not the #2455 disclosure, when the walk stopped and no folder is known to be unlistable", () => {
         const { report, runs } = scanWith([[".gitignore", "aaa/"], ["aaa/1.ts", "export const a = 1;"], ["secrets.json", jsonOf("")], ...pair("")], undefined, { ignoredListingLimits: { entries: 1, milliseconds: 5_000 } });
         expect(report.credentialFilesIgnoredByTarget).toMatchObject({ unlisted: "entries", unreadable: [] });
         for (const findings of runs) {
           expect(credRow(findings)?.evidence).toContain("stopped at its limit of 1 folder entries");
-          expect(credRow(findings)?.impact).toContain("A credential value can be shown in a clone preview");
+          expect(credRow(findings)?.impact).toContain("show no strings, numbers or comments");
+          expect(credRow(findings)?.impact).not.toContain("A credential value can be shown in a clone preview");
         }
+        expectNoValue(runs);
       });
 
       it("adds the folders, sorted and once each, and returns the same report when it adds none", () => {
@@ -2218,11 +2233,140 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
         expect(report.credentialFilesIgnoredByTarget?.unreadable).toEqual(["private/x/"]);
         for (const findings of runs) {
           const row = credRow(findings)!;
-          expect(row.evidence).toBe('One folder of the project could not be listed by this scan ("private/x/"), so Harvey cannot tell which values in the files inside it are credentials: every string, number and comment of every clone preview read from its two files is hidden in this report, and the words and structure of the code are still shown.');
-          expect(row.title).toBe("Clone previews: credential values in some files left out of the comparison were not checked");
+          // GitLab #3178: the listing that stopped at its limit is a hide-all case too, said after the folder.
+          expect(row.evidence).toBe('One folder of the project could not be listed by this scan ("private/x/"), so Harvey cannot tell which values in the files inside it are credentials: every string, number and comment of every clone preview read from its two files is hidden in this report, and the words and structure of the code are still shown. The listing of the files the project\'s .gitignore and .git/info/exclude leave out stopped at its limit of 1 folder entries, so which values those files hold is not known on this scan: every string, number and comment of every clone preview read from its two files is hidden in this report, and the words and structure of the code are still shown.');
+          expect(row.title).toBe("Clone previews: values withheld because the credential check on clone previews could not read 1 folder and the full list of the files it reads");
           for (const text of [row.evidence, row.impact, row.fix]) expect(text).not.toMatch(/can be shown|can appear|would print|were read for|was read for/);
         }
         expectNoValue(runs);
+      });
+    });
+
+    // GitLab #3178: each way the previews' credential check can fail to read, or fully check, a file a preview is built from, through
+    // real jscpd and cloneSourceIn into the findings, the HTML report and the SARIF. The value is put together at run time and sits in
+    // a statement that names no credential, so only the reading of the gitignored `.env` that holds it can hide it. MEASURED on main
+    // 09e71091b: every row below printed it in all three documents.
+    describe("a preview the credential check could not read or fully check fails closed (GitLab #3178)", () => {
+      const VALUE = ["Qx7", "mV2", "pL9", "zR4", "tK8", "wN3"].join("");
+      /** A Python body of 32 lines holding `value` under a name that names no credential, the same in every file of `group`. */
+      const body = (group: string, value: string): string => [`endpoint_suffix = "${value}"`, ...Array.from({ length: 30 }, (_, i) => `${group}_${i} = compute(${i}, "${group}${i}")`)].join("\n");
+      const py = (group: string, file: string, value = VALUE): string => `${body(group, value)}\n# ${file}\n`;
+      const md = (group: string, file: string, value = VALUE): string => `# Setup ${file}\n\n\`\`\`python\n${body(group, value)}\n\`\`\`\n`;
+      const ENV: Array<[string, string]> = [[".gitignore", ".env\n"], [".env", `SERVICE_TOKEN=${VALUE}\n`]];
+      const PAIR: Array<[string, string]> = [["lib/a.py", py("pair", "a")], ["lib/b.py", py("pair", "b")]];
+      const DOCS: Array<[string, string]> = [["docs/a.md", md("docs", "a")], ["docs/b.md", md("docs", "b")]];
+      const UNCHECKED = "The cloned text is not quoted (format: python): this copy was not read from its two files";
+      const UNKNOWN = "The cloned text is not quoted (format: python): the check that hides credential values could not read every credential-named file of the project on this scan";
+      type Findings = ReturnType<typeof jscpdToFindings>;
+      /** Real jscpd over the files after `setup`; `between` runs after the duplication pass and before the check; the clones in both orders. */
+      const scan = (files: Array<[string, string | Buffer]>, hooks: { setup?: (target: string) => void; between?: (target: string) => void; restore?: (target: string) => void } = {}) => {
+        const target = mkdtempSync(join(tmpdir(), "harvey-m4-3178-"));
+        try {
+          for (const [path, text] of files) {
+            mkdirSync(dirname(join(target, path)), { recursive: true });
+            writeFileSync(join(target, path), text);
+          }
+          hooks.setup?.(target);
+          const report = runJscpd(target, { timeoutMs: 60_000, sourceFileCount: () => files.length });
+          hooks.between?.(target);
+          return { report, runs: [jscpdToFindings(report, cloneSourceIn(target)), jscpdToFindings({ ...report, duplicates: [...report.duplicates].reverse() }, cloneSourceIn(target))] };
+        } finally {
+          hooks.restore?.(target);
+          rmSync(target, { recursive: true, force: true });
+        }
+      };
+      const credOf = (findings: Findings) => findings.find((finding) => finding.id === "M4-CRED-00");
+      const expectAbsent = (runs: Findings[]): void => {
+        for (const findings of runs) for (const document of documentsOf(findings)) expect(document).not.toContain(VALUE);
+      };
+
+      it("hides the value in a clone read from its two files, and prints it when no credential-named file holds it (the controls)", () => {
+        const read = scan([...ENV, ...PAIR]);
+        for (const findings of read.runs) expect(clonesOf(findings).map((clone) => clone.evidence.startsWith("endpoint_suffix = [REDACTED]"))).toEqual([true]);
+        expectAbsent(read.runs);
+        // With nothing to check against, a copy judged on its own text prints as on main: the rule is about the check's own reach.
+        const alone = scan(PAIR, { between: (target) => rmSync(join(target, "lib/b.py")) });
+        for (const findings of alone.runs) {
+          expect(clonesOf(findings)[0]!.evidence).toContain(`endpoint_suffix = "${VALUE}"`);
+          expect(credOf(findings)).toBeUndefined();
+        }
+      });
+
+      const root = process.getuid?.() === 0;
+      it.each<[string, Array<[string, string | Buffer]>, Parameters<typeof scan>[1], string, "core-not-run" | "method-limit", string]>([
+        ["a clone's file removed between the duplication pass and the check", [...ENV, ...PAIR], { between: (target) => rmSync(join(target, "lib/b.py")) },
+          UNCHECKED, "core-not-run", 'One file that a clone is in could not be read by this check, or no longer held the copy where the duplication engine found it ("lib/b.py"), so the preview of each clone in it is withheld.'],
+        ...(root ? [] : [["a clone's file this process may not read", [...ENV, ...PAIR], { between: (target: string) => chmodSync(join(target, "lib/b.py"), 0o000), restore: (target: string) => chmodSync(join(target, "lib/b.py"), 0o644) },
+          UNCHECKED, "core-not-run", '("lib/b.py"), so the preview of each clone in it is withheld.'] as [string, Array<[string, string | Buffer]>, Parameters<typeof scan>[1], string, "core-not-run" | "method-limit", string]]),
+        ["a clone in Markdown code blocks, which no reader here reads from start to end", [...ENV, ...DOCS], {},
+          UNCHECKED, "method-limit", "One clone preview is withheld because this check could not compare its copied text with the values of the project's credential-named files (only the copied text was at hand, not its two files read whole)"],
+        ...(root ? [] : [["a clone in Markdown code blocks while the .env may not be read", [...ENV, ...DOCS], { between: (target: string) => chmodSync(join(target, ".env"), 0o000), restore: (target: string) => chmodSync(join(target, ".env"), 0o644) },
+          UNKNOWN, "core-not-run", '(".env": could not be opened)'] as [string, Array<[string, string | Buffer]>, Parameters<typeof scan>[1], string, "core-not-run" | "method-limit", string]]),
+        ["a clone read from its two files while the .env is UTF-16 text", [[".gitignore", ".env\n"], [".env", Buffer.from(`﻿SERVICE_TOKEN=${VALUE}\n`, "utf16le")], ...PAIR], {},
+          "endpoint_suffix = [REDACTED]", "core-not-run", '(".env": holds bytes that are not UTF-8 text, so this report could not decode it)'],
+      ])("withholds what it could not check when %s", (_what, files, hooks, evidence, coverageClass, said) => {
+        const { report, runs } = scan(files, hooks);
+        expect(report.duplicates.some((dup) => dup.fragment.includes(VALUE))).toBe(true);
+        for (const findings of runs) {
+          const clones = clonesOf(findings);
+          expect(clones.length).toBe(1);
+          expect(clones[0]!.evidence.startsWith(evidence)).toBe(true);
+          // Withheld or hidden, the finding still names its files, line ranges and size.
+          expect(clones[0]!.location).toMatch(/^\S+:\d+-\d+ ↔ \S+:\d+-\d+$/);
+          expect(credOf(findings)?.coverageClass).toBe(coverageClass);
+          expect(credOf(findings)?.evidence).toContain(said);
+        }
+        expectAbsent(runs);
+      });
+
+      it("withholds the clone of a file that is a link out of the target", () => {
+        const outside = mkdtempSync(join(tmpdir(), "harvey-m4-3178-out-"));
+        try {
+          writeFileSync(join(outside, "b.py"), py("pair", "b"));
+          const { report, runs } = scan([...ENV, ["lib/a.py", py("pair", "a")]], { setup: (target) => symlinkSync(join(outside, "b.py"), join(target, "lib", "b.py")) });
+          expect(report.duplicates.some((dup) => dup.fragment.includes(VALUE))).toBe(true);
+          for (const findings of runs) {
+            expect(clonesOf(findings).map((clone) => clone.evidence.startsWith(UNCHECKED))).toEqual([true]);
+            expect(credOf(findings)?.coverageClass).toBe("core-not-run");
+          }
+          expectAbsent(runs);
+        } finally {
+          rmSync(outside, { recursive: true, force: true });
+        }
+      });
+
+      // Several units in one run, the report's clones in both orders and either file of the second pair removed: a clone read from its
+      // files is hidden by the value it shares, and the two the check could not read whole are withheld, each with its own reason.
+      it.each(["lib/c.py", "lib/d.py"])("keeps each clone to its own answer when three share the run and %s is removed, and delivers the row as a core step not run", (removed) => {
+        const files: Array<[string, string]> = [
+          [".gitignore", ".env\n"], [".env", `SERVICE_TOKEN=${VALUE}A\nOTHER_TOKEN=${VALUE}B\nTHIRD_TOKEN=${VALUE}C\n`],
+          ["lib/a.py", py("first", "a", `${VALUE}A`)], ["lib/b.py", py("first", "b", `${VALUE}A`)],
+          ["lib/c.py", py("second", "c", `${VALUE}B`)], ["lib/d.py", py("second", "d", `${VALUE}B`)],
+          ["docs/a.md", md("third", "a", `${VALUE}C`)], ["docs/b.md", md("third", "b", `${VALUE}C`)],
+        ];
+        const { runs } = scan(files, { between: (target) => rmSync(join(target, removed)) });
+        for (const findings of runs) {
+          const byFile = (name: string) => clonesOf(findings).find((clone) => clone.location.includes(name))!.evidence;
+          expect(clonesOf(findings).length).toBe(3);
+          expect(byFile("lib/a.py").startsWith("endpoint_suffix = [REDACTED]")).toBe(true);
+          expect(byFile("lib/c.py").startsWith(UNCHECKED)).toBe(true);
+          expect(byFile("docs/a.md").startsWith(UNCHECKED)).toBe(true);
+          const row = credOf(findings)!;
+          expect(row.coverageClass).toBe("core-not-run");
+          expect(row.title).toBe("Clone previews: values withheld because the credential check on clone previews could not read 1 file");
+          expect(row.evidence).toContain(`("${removed}"), so the preview of each clone in it is withheld.`);
+          expect(row.evidence).toContain("2 clone previews are withheld because this check could not compare their copied text");
+          expect(row.impact).toContain("2 clone previews are withheld, each finding naming its two files, line ranges and size instead. The duplication percentage and the clone findings themselves are unaffected.");
+          // Assembled and rendered: M4 reads partial, and the row sits under the core steps that did not run.
+          const meta = { client: "C", subtitle: "s", date: "2026-12-19", commit: "x", auditor: "a", confidential: true, overallHealth: 7, tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc", methodology: "m", outOfScope: "none" };
+          const doc = assembleEngagementDocument(AUDIT_MODULES.map((module) => ({ module, status: "ran" as const, detail: "d" })), { connected: false, dynamic: false, llm: false }, findings, meta);
+          expect(doc.coverage!.find((r) => r.module === "M4")).toMatchObject({ status: "partial", notices: [expect.objectContaining({ id: "M4-CRED-00", class: "core-not-run" })] });
+          const html = buildHtml(doc);
+          const core = html.slice(html.indexOf('<h2 data-coverage-group="core-not-run">'), html.indexOf("<h2", html.indexOf('<h2 data-coverage-group="core-not-run">') + 1));
+          expect(core).toContain('data-finding-id="M4-CRED-00"');
+          expect(html).not.toContain(VALUE);
+          for (const document of documentsOf(findings)) expect(document).not.toContain(VALUE);
+        }
       });
     });
   });

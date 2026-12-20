@@ -29,7 +29,7 @@ import { appBehaviorCoverageFinding, appRouteCoverageFinding, controlRouteCovera
 import { buildScopeLedger } from "./pentest/scope-ledger.js";
 import type { HttpClient } from "./pentest/types.js";
 import { piiProtectionScope } from "./pii-protection-review.js";
-import { jscpdIgnoreScopeFinding, jscpdSettingsFinding, knipEntryUncertainFinding, knipReachFinding, knipReducedTierFinding, knipSettingsFinding } from "./quality-scan.js";
+import { jscpdIgnoreScopeFinding, jscpdSettingsFinding, jscpdToFindings, knipEntryUncertainFinding, knipReachFinding, knipReducedTierFinding, knipSettingsFinding } from "./quality-scan.js";
 import { unrankedCveDisclosure } from "./scan/dep-reachability.js";
 import { checkComposeFiles } from "./scan/compose-config.js";
 import { importGraphNotAssessedRows } from "./scan/import-graph-scope.js";
@@ -115,11 +115,6 @@ const EXEMPT: Record<string, { phrases: string[]; fields: TextField[]; reason: s
     phrases: ["not checked"],
     fields: ["evidence"],
     reason: "GitLab#3175 (operator ruling 2026-12-19: split by cause): an include entry that does not resolve to a readable file inside the audited tree names a file that was not checked; the row keeps its class until that issue splits the cause (outside the project: optional scope; unreadable inside it: core step not run)",
-  },
-  "M4-CRED-00": {
-    phrases: ["not checked", "not read"],
-    fields: ["title", "evidence", "impact"],
-    reason: "GitLab#3176 (operator question 4 of GitLab#3165): the clone previews' credential check did not read some credential-named files left out of the duplication comparison, or their values were not checked against the clones; GitLab#3046 classed the row method-limit because the clone findings and the percentage are unaffected, so the class and the text stay until that issue is ruled",
   },
 };
 const rowPhrases = (row: Finding): string[] => fieldPhrases(row);
@@ -284,6 +279,29 @@ const scratch = (files: Record<string, string>): string => {
 const forty = (): Record<string, string> => Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`src/f${i}.ts`, `export const v${i} = ${i};\n`]));
 const seeds = (over: Partial<DerivedSeeds>): DerivedSeeds => ({ ssrfSinks: [], xssSinks: [], injectionSinks: [], skipped: [], unreadable: [], ...over });
 const sink = { id: "s", method: "GET", url: "u", param: "p", injectVia: "query" } as unknown as DerivedSeeds["ssrfSinks"][number];
+/** M4-CRED-00 as a method note, through jscpdToFindings with every file the check needed readable (GitLab#3176). */
+const credentialCheckMethodNote = (): Finding[] => {
+  const code = Array.from({ length: 12 }, (_, i) => `export const setting${i} = "plain-${i}";`).join("\n");
+  const block = Array.from({ length: 12 }, (_, i) => `setting_${i} = compute(${i}, "plain-${i}")`).join("\n");
+  const files = new Map<string, string>([
+    ["lib/a.ts", code], ["lib/b.ts", code],
+    ["config/secrets.ts", "export const signingKey = \"held-in-a-long-file-0001\";\n"],
+    ["secrets.json", "{\"apiKey\": \"held-in-an-ignored-file-0002\"}"],
+    [".env.local", "SERVICE_TOKEN=held-in-an-unconfirmed-file-0003\n"],
+    ["empty/secrets.json", "{}"], ["config/keys.ts", "export {};\n"],
+  ]);
+  const ref = (name: string) => ({ name, start: 1, end: 12, startLoc: { line: 1, column: 1 } });
+  return jscpdToFindings({
+    statistics: { total: { percentage: 50, duplicatedLines: 24, lines: 48 }, formats: { typescript: { sources: { "lib/a.ts": {}, "lib/b.ts": {} } } } },
+    duplicates: [
+      { format: "typescript", lines: 12, tokens: 96, fragment: code, firstFile: ref("lib/a.ts"), secondFile: ref("lib/b.ts") },
+      { format: "python", lines: 12, tokens: 96, fragment: block, firstFile: ref("docs/a.md"), secondFile: ref("docs/b.md") },
+    ],
+    credentialFilesInTarget: ["config/keys.ts", "config/secrets.ts"],
+    credentialFilesIgnoredByTarget: { files: ["secrets.json", ".env.local", "notes/secrets.toml", "empty/secrets.json"], unreadable: [], unconfirmed: [".env.local"] },
+    credentialCheckClientExcludes: ["ignore"],
+  }, (name) => { const text = files.get(name); return text === undefined ? undefined : { text }; }).filter((row) => row.id === "M4-CRED-00");
+};
 const drift = { migrations: [{ file: "supabase/migrations/001.sql", sql: "create table public.a (id int not null);\nalter table public.a enable row level security;\n" }], tables: [{ schema: "public", name: "a", rlsEnabled: true, extensionOwned: false }], columns: [{ schema: "public", table: "a", name: "id", notNull: true }], full: { schemas: [{ schema: "public", status: "queried" as const }], queriesAttempted: 1, queriesCompleted: 1 } };
 
 const SITES: Record<string, Check> = {
@@ -319,7 +337,10 @@ const SITES: Record<string, Check> = {
   "src/pii-protection-review.ts#piiProtectionScope": { factory: () => [piiProtectionScope({ assessed: true, detail: "Classified 2 column(s) in public.", columnsChecked: 2, unprotected: 0, coverage: { coverageClass: "method-limit", leftOutSchemas: 0 } })] },
   "src/quality-scan.ts#jscpdIgnoreScopeFinding": { factory: () => [jscpdIgnoreScopeFinding([{ glob: "**/.pnpm-store/**", count: 3 }])!] },
   "src/quality-scan.ts#jscpdSettingsFinding": { factory: () => [jscpdSettingsFinding(["output"])!] },
-  "src/quality-scan.ts#uncheckedCredentialFilesFinding": { static: "not exported; reached only through the duplication scan, so its literal text is read" },
+  // GitLab#3176: driven through jscpdToFindings to the method-note row with every sentence it can write when the check read every
+  // file it needed (a file read for its size, a gitignored one, a dotenv file git did not confirm, one in a format it does not read,
+  // one with no value, a jscpd exclude, and a preview withheld from a document's code block).
+  "src/quality-scan.ts#uncheckedCredentialFilesFinding": { factory: () => credentialCheckMethodNote() },
   "src/quality-scan.ts#knipSettingsFinding": { factory: () => [knipSettingsFinding(["entry"])!] },
   "src/quality-scan.ts#knipReachFinding": { factory: () => [knipReachFinding(true, "No reference leaves the folder."), knipReachFinding(false, "No reference leaves the folder.", true)] },
   "src/quality-scan.ts#knipEntryUncertainFinding": { factory: () => [knipEntryUncertainFinding("apps/web: 90% of files unused")] },

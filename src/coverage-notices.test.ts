@@ -19,6 +19,7 @@ import { readRecursiveSafe } from "./fs-walk.js";
 import { summaryFigures } from "./investor-summary.js";
 import { lighthouseScopeDisclosureFinding } from "./lighthouse.js";
 import { protectionScopeClass, readProtectionScopeVerdict } from "./pii-protection-review-catalog.js";
+import { jscpdToFindings } from "./quality-scan.js";
 import { piiProtectionScope } from "./pii-protection-review.js";
 import { realtimeScopeDisclosure } from "./pentest/realtime-probe.js";
 import { resolveBundleScan } from "./scan/secrets.js";
@@ -158,6 +159,27 @@ describe("a producer that emits one id for different situations declares the cla
     expect(of(legacy).filter((f) => kind(f) === "rows").some((f) => f.evidence.includes("no hot query") && f.coverageClass === undefined)).toBe(true);
     expect(findingsOf(evidence, sha256).find((f) => f.id === "M7CAP-SCOPE-00")!.coverageClass).toBe("method-limit");
     expect(capacityUnavailableFinding("r", "p", "f").coverageClass).toBe("core-not-run");
+  });
+
+  // GitLab #3176 (operator ruling 2026-12-19): the clone previews' credential check is a core step that did not run when it could not
+  // read some files it needed (a credential-named file, a clone's own file), and a method note when it read every one.
+  it("M4 clone previews' credential check: core when it could not read a file it needed, a method limit when it read every one", () => {
+    const code = Array.from({ length: 12 }, (_, i) => `x${i} = compute(${i}, "plain-${i}")`).join("\n");
+    const files = new Map([["lib/a.py", code], ["lib/b.py", code], ["secrets.json", "{\"apiKey\": \"held-in-an-ignored-file-0002\"}"]]);
+    const ref = (name: string) => ({ name, start: 1, end: 12, startLoc: { line: 1, column: 1 } });
+    const run = (missing: string | undefined) => jscpdToFindings({
+      statistics: { total: { percentage: 50, duplicatedLines: 12, lines: 24 }, formats: { python: { sources: { "lib/a.py": {}, "lib/b.py": {} } } } },
+      duplicates: [{ format: "python", lines: 12, tokens: 96, fragment: code, firstFile: ref("lib/a.py"), secondFile: ref("lib/b.py") }],
+      credentialFilesInTarget: [], credentialFilesIgnoredByTarget: { files: ["secrets.json"], unreadable: [] }, credentialCheckClientExcludes: [],
+    }, (name) => { const text = name === missing ? undefined : files.get(name); return text === undefined ? undefined : { text }; });
+    const situations: Array<[string | undefined, string]> = [[undefined, "method-limit"], ["secrets.json", "core-not-run"], ["lib/b.py", "core-not-run"]];
+    for (const order of [situations, [...situations].reverse()]) {
+      for (const [missing, expected] of order) {
+        const findings = run(missing);
+        expect(classes(findings, "M4-CRED-00")).toEqual([expected]);
+        expect(statusOf(document(findings).coverage, "M4")).toBe(expected === "core-not-run" ? "partial" : "ran");
+      }
+    }
   });
 
   it("M2 Realtime: a verified verdict is a statement, a not-assessed one is a probe that did not run", () => {
