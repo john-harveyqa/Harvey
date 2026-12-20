@@ -6,9 +6,9 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { marksItselfScope } from "./sample-report.js";
 import { completenessBanner, coverageSection } from "../report-template/render.mjs";
-import { AUDIT_MODULES, type ModuleCoverage } from "./audit-coverage.js";
+import { AUDIT_MODULES, buildAuditCoverage, formatAuditCoverage, type ModuleCoverage } from "./audit-coverage.js";
 import { applyBaseline } from "./audit-diff.js";
-import { assembleEngagementDocument, coverageLedger } from "./audit-report.js";
+import { assembleEngagementDocument, coverageLedger, deriveCoverage, recordedWithDerivedStatuses, withDerivedStatuses } from "./audit-report.js";
 import { capacityEvidenceFindings, capacityUnavailableFinding, readCapacityEvidenceDirectory } from "./capacity-findings.js";
 import { applyCoverageClasses, foldCoverageNotices } from "./coverage-notices.js";
 import { detectAppRouterFindings } from "./detectors/app-router.js";
@@ -307,6 +307,52 @@ describe("the report's wording", () => {
   });
 });
 
+
+// GitLab #3222: run-audit prints a ledger and writes one with --out before it assembles the document, and both said a
+// module "ran" while the document said Partial. They are now laid over by the document's own derivation (deriveCoverage).
+describe("the ledger run-audit prints and writes reads the statuses of the document (GitLab #3222)", () => {
+  const printed = (recorded: ModuleCoverage[], findings: Finding[]) => formatAuditCoverage(withDerivedStatuses(buildAuditCoverage(recorded, env), deriveCoverage(recorded, env, findings).coverage));
+  const lineOf = (text: string, module: string) => text.split("\n").find((line) => new RegExp(`^ {2}(RAN |PART|LIVE) {2}${module} `).test(line))!;
+  const perApp = (): ModuleCoverage[] => [...everyModuleRan().filter((r) => r.module !== "M5"), { module: "M5", status: "ran", instance: "web" }, { module: "M5", status: "ran", instance: "admin" }];
+  const notice = (id: string): Finding => ({ ...bundleNotRun(), id, taxonomy: "M5 — Unused CSS selector coverage bounded", title: `title of ${id}`, coverageClass: "core-not-run" });
+
+  it("prints Partial for a module a core-not-run notice demoted, and counts it as not run in full", () => {
+    const text = printed(everyModuleRan(), [bundleNotRun()]);
+    expect(lineOf(text, "M1")).toMatch(/^ {2}PART {2}M1 .*SEC-BUNDLE-00/);
+    expect(lineOf(text, "M2")).toMatch(/^ {2}RAN /);
+    expect(text).toContain("9/10 modules ran in full.");
+  });
+
+  it("agrees with the assembled document on every module's status, whichever order the findings come in", () => {
+    const findings = [bundleNotRun(), notice("M5-UNUSED-CSS-SCOPE-00@admin"), lighthouseScopeDisclosureFinding()];
+    for (const order of [findings, [...findings].reverse()]) {
+      const recorded = perApp();
+      const doc = assembleEngagementDocument(recorded, env, order, meta);
+      const text = printed(recorded, order);
+      for (const module of AUDIT_MODULES) {
+        const lines = text.split("\n").filter((line) => new RegExp(`^ {2}(RAN |PART|LIVE) {2}${module} `).test(line));
+        const rows = doc.coverage!.filter((row) => row.module === module);
+        expect(lines.map((line) => line.slice(2, 6))).toEqual(rows.map((row) => (row.status === "ran" ? "RAN " : row.status === "partial" ? "PART" : "LIVE")));
+      }
+      // The notice names the admin app: only that row is demoted, in the print and in the document.
+      expect(doc.coverage!.filter((row) => row.module === "M5").map((row) => [row.instance, row.status])).toEqual([["web", "ran"], ["admin", "partial"]]);
+      expect(text).toContain("8/10 modules ran in full.");
+    }
+  });
+
+  it("writes the same statuses to --out, and leaves an unchanged entry as it was recorded", () => {
+    const recorded = perApp();
+    const out = recordedWithDerivedStatuses(recorded, deriveCoverage(recorded, env, [bundleNotRun(), notice("M5-UNUSED-CSS-SCOPE-00@admin")]).coverage);
+    expect(out.find((r) => r.module === "M1")).toMatchObject({ status: "partial", reason: expect.stringContaining("SEC-BUNDLE-00") });
+    expect(out.filter((r) => r.module === "M5").map((r) => [r.instance, r.status])).toEqual([["web", "ran"], ["admin", "partial"]]);
+    expect(out.filter((r) => r.module !== "M1" && !(r.module === "M5" && r.instance === "admin"))).toEqual(recorded.filter((r) => r.module !== "M1" && !(r.module === "M5" && r.instance === "admin")));
+  });
+
+  it("prints a module that ran with only method or optional-scope notes as ran", () => {
+    const text = printed(everyModuleRan(), [lighthouseScopeDisclosureFinding()]);
+    expect(text).toContain("10/10 modules ran in full.");
+  });
+});
 
 describe("a notice is applied to the row of its own instance (GitLab #3037, review 153-R2-3)", () => {
   const row = (module: string, instance: string | undefined, status: CoverageRow["status"] = "ran"): CoverageRow => ({ module, name: module, status, ...(instance === undefined ? {} : { instance }), ...(status === "ran" ? {} : { reason: "earlier reason" }) });

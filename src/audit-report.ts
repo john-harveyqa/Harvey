@@ -9,7 +9,7 @@
 // and found nothing (a "ran" row) — those are different claims and the report must not collapse
 // them into the same silence (#349).
 
-import { buildAuditCoverage, type EngagementEnv, type ModuleCoverage } from "./audit-coverage.js";
+import { AUDIT_MODULES, buildAuditCoverage, type EngagementEnv, type ModuleCoverage } from "./audit-coverage.js";
 import { type DataClassMap, dataClassJoinNotAssessed, escalateFindingsByDataClass } from "./data-class-escalation.js";
 import type { AuditContext, CoverageRow, Finding, FindingsDocument, ReportMeta, TestQuality } from "./findings.js";
 import { enrichFindingsWithHotspots } from "./hotspot-scan.js";
@@ -75,6 +75,20 @@ export function assembleEngagementDocument(recorded: ModuleCoverage[], env: Enga
   const member = builtBundle === undefined ? undefined : validateReadinessBuiltBundleDocumentV1(builtBundle, readiness);
   // Check before deduplication: repeated candidate injection must not disappear as a repeat row.
   if (member !== undefined) reconcileReadinessBuiltBundleFindingsV1(member, findings, readiness);
+  const { prepared, coverage } = deriveCoverage(recorded, env, findings, hotspots, dataMap);
+  if (member !== undefined) reconcileReadinessBuiltBundleFindingsV1(member, prepared, readiness);
+  // Operator metadata supplies presentation, while only the execution owner supplies context.
+  const presentation = { ...meta };
+  delete presentation.auditContext;
+  return { meta: { ...presentation, ...(auditContext ? { auditContext } : {}) }, ...(auditContext ? { auditContext } : {}), coverage, findings: prepared, populations: populationSummary(prepared), conservation: conservationLedger(findings, prepared), ...(meta.identityMigrations ? { identityMigrations: meta.identityMigrations } : {}), ...(testQuality ? { testQuality } : {}), ...(journeyCoverage === undefined ? {} : { journeyCoverage: parseJourneyCoverageV1(journeyCoverage) }), ...(readiness === undefined ? {} : { readiness: validateReadinessDeliveryV1(readiness) }), ...(member === undefined ? {} : { builtBundle: member }) };
+}
+
+/**
+ * The findings the document delivers and the coverage ledger with the run's declared coverage classes applied: the one
+ * derivation behind the assembled document, the SARIF ledger and the ledger run-audit prints and writes with `--out`
+ * (GitLab #3222). A caller that needs the status a client will read calls this, not a copy of the rule.
+ */
+export function deriveCoverage(recorded: ModuleCoverage[], env: EngagementEnv, findings: Finding[], hotspots?: string[], dataMap?: DataClassMap): { prepared: Finding[]; coverage: CoverageRow[] } {
   const deduped = prepareFindings(dedupeFindings(findings));
   const enriched = hotspots?.length ? enrichFindingsWithHotspots(deduped, hotspots) : deduped;
   const weighted = dataMap
@@ -87,11 +101,26 @@ export function assembleEngagementDocument(recorded: ModuleCoverage[], env: Enga
   const ledger = coverageLedger(recorded, env);
   const unmatched = unmatchedCoverageNotices(ledger, weighted);
   const prepared = prepareFindings(unmatched.length === 0 || weighted.some((finding) => finding.id === NOTICE_FALLBACK_ID) ? weighted : [...weighted, noticeFallbackDisclosure(unmatched)]);
-  if (member !== undefined) reconcileReadinessBuiltBundleFindingsV1(member, prepared, readiness);
-  // Operator metadata supplies presentation, while only the execution owner supplies context.
-  const presentation = { ...meta };
-  delete presentation.auditContext;
-  return { meta: { ...presentation, ...(auditContext ? { auditContext } : {}) }, ...(auditContext ? { auditContext } : {}), coverage: applyCoverageClasses(ledger, prepared), findings: prepared, populations: populationSummary(prepared), conservation: conservationLedger(findings, prepared), ...(meta.identityMigrations ? { identityMigrations: meta.identityMigrations } : {}), ...(testQuality ? { testQuality } : {}), ...(journeyCoverage === undefined ? {} : { journeyCoverage: parseJourneyCoverageV1(journeyCoverage) }), ...(readiness === undefined ? {} : { readiness: validateReadinessDeliveryV1(readiness) }), ...(member === undefined ? {} : { builtBundle: member }) };
+  return { prepared, coverage: applyCoverageClasses(ledger, prepared) };
+}
+
+/**
+ * The console report of a run with the derived statuses laid over it: a row a declared notice made partial prints as
+ * partial, and the count of modules that ran in full counts it as not run in full. Rows pair with the derived ledger by
+ * position, because `coverageLedger` projects `buildAuditCoverage(...).rows` one for one.
+ */
+export function withDerivedStatuses<T extends ReturnType<typeof buildAuditCoverage>>(report: T, derived: readonly CoverageRow[]): T {
+  const rows = report.rows.map((row, index) => (derived[index]!.status === row.status ? row : { ...row, status: derived[index]!.status, ...(derived[index]!.reason ? { reason: derived[index]!.reason } : {}) }));
+  const ranCount = AUDIT_MODULES.filter((module) => derived.some((row) => row.module === module) && derived.filter((row) => row.module === module).every((row) => row.status === "ran")).length;
+  return { ...report, rows, ranCount };
+}
+
+/** The `--out` ledger: each recorded entry whose derived row changed status carries that status and its reason; every other entry is written as recorded. */
+export function recordedWithDerivedStatuses(recorded: ModuleCoverage[], derived: readonly CoverageRow[]): ModuleCoverage[] {
+  return recorded.map((entry) => {
+    const row = derived.find((candidate) => candidate.module === entry.module && (candidate.instance ?? "") === (entry.instance ?? ""));
+    return row && row.status !== entry.status ? { ...entry, status: row.status, ...(row.reason ? { reason: row.reason } : {}) } : entry;
+  });
 }
 
 // The M10 rows' own words for why nothing was classified — quoted into M10-ESCALATION-00 so the

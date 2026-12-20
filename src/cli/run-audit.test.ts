@@ -982,6 +982,28 @@ describe("run-audit symlinked targets, boundary diagnosis and scratch cleanup", 
     expect(text).not.toContain("Zq9plainCookieBody");
   }, CASE_TIMEOUT_MS);
 
+  // GitLab #3222: a target whose M5 row reads "ran" from its runner but holds a core-not-run notice (the unused-CSS
+  // classifier left an escaped selector unjudged). The ledger run-audit prints, the one it writes with --out and the
+  // document it assembles all read M5 Partial.
+  it("prints and writes the Partial status the document derives from a core-not-run notice (GitLab #3222)", async () => {
+    const dir = tinyTarget("core-not-run");
+    mkdirSync(join(dir, "node_modules", "left-pad"), { recursive: true });
+    writeFileSync(join(dir, "node_modules", "left-pad", "package.json"), '{"name":"left-pad","version":"1.3.0"}\n');
+    writeFileSync(join(dir, "package.json"), '{"name":"t","version":"1.0.0","dependencies":{"left-pad":"1.3.0"}}\n');
+    writeFileSync(join(dir, "index.ts"), 'import "./s.css";\nexport const cls = "a";\n');
+    writeFileSync(join(dir, "s.css"), ".a{color:red}\n.md\\:x{color:blue}\n.unused-thing{color:green}\n");
+    const ledger = join(base, "core-not-run-ledger.json");
+    const findings = join(base, "core-not-run.json");
+    const result = await runCapturing([dir, "--out", ledger, "--findings-out", findings]);
+    expect(result.code, result.out).toBe(0);
+    const doc = JSON.parse(readFileSync(findings, "utf8")) as FindingsDocument;
+    const m5 = doc.coverage!.filter((row) => row.module === "M5");
+    expect(m5.map((row) => row.status), "the fixture must hold a core-not-run notice on M5").toEqual(["partial"]);
+    expect(m5[0]!.notices!.some((notice) => notice.class === "core-not-run")).toBe(true);
+    expect(result.out).toMatch(/^ {2}PART {2}M5 /m);
+    expect(JSON.parse(readFileSync(ledger, "utf8")).filter((row: { module: string }) => row.module === "M5").map((row: { status: string }) => row.status)).toEqual(["partial"]);
+  }, CASE_TIMEOUT_MS);
+
   // GitLab #2449 (438-R6-1): run-audit takes --checkout-root, as quality-scan and mutation-scan do, and passes it to every
   // module child that takes one: M8's mutation-scan (its --install copy of a member's workspace root) and M4/M5's
   // quality-scan. A stand-in `pnpm` first on PATH records each module child's arguments and fails it. The flag and its

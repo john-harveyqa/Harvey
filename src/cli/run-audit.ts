@@ -104,7 +104,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { mkdtempRemovedOnExit } from "../capture-dir.js";
 import { basename, delimiter, join, resolve } from "node:path";
-import { assembleEngagementDocument, coverageLedger } from "../audit-report.js";
+import { assembleEngagementDocument, coverageLedger, deriveCoverage, recordedWithDerivedStatuses, withDerivedStatuses } from "../audit-report.js";
 import { applyCoverageClasses } from "../coverage-notices.js";
 import { rewriteCapturedOutputPaths } from "../captured-output-paths.js";
 import { beginFreshAuditContext, auditContextDigest } from "../audit-context.js";
@@ -700,7 +700,9 @@ if (idCollisions.length) console.error(`\n${formatIdCollisions(idCollisions)}`);
 // #975 — declare CWEs across the assembled deliverable (mechanical rows arrive enriched; captured
 // artifact/config-tier rows get theirs here) so --findings-out and --sarif-out both carry them.
 enrichFindingsCwe(findings);
-const report = buildAuditCoverage(recorded, env);
+// GitLab #3222: the printed and `--out` ledgers carry the statuses the delivered document derives from the declared coverage classes.
+const derivedCoverage = deriveCoverage(recorded, env, findings, hotspots, dataMap).coverage;
+const report = withDerivedStatuses(buildAuditCoverage(recorded, env), derivedCoverage);
 
 console.log(formatAuditCoverage(report));
 
@@ -709,7 +711,7 @@ console.log(formatAuditCoverage(report));
 // the ATC engagement, silently un-prioritizing the semantic review).
 console.log(`\n${formatExecutionPlan(buildExecutionPlan(env))}`);
 if (outPath) {
-  if (writeRequestedArtifact("--out", outPath, JSON.stringify(recorded, null, 2))) {
+  if (writeRequestedArtifact("--out", outPath, JSON.stringify(recordedWithDerivedStatuses(recorded, derivedCoverage), null, 2))) {
     console.log(`\nDerived coverage ledger → ${outPath}`);
   }
 }
