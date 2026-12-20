@@ -192,7 +192,17 @@ deployment values and every other construct are not read in them. Each such lang
 (`M1-WIDE-STATIC-00` then keeps M5 partial). C#, C and C++ source, which M5 has no classifier for
 yet, gets the same row under M1's bounds, applied to the sum of those files against every product
 source file M5 identified: at most 5% and at most 10 files is a method note, above either bound M5
-reads partial.
+reads partial. The hardcoded-deployment check reads JavaScript and TypeScript only: when the product source
+holds files of another language M5 identifies (Python, Go, Rust, C#, C or C++), alone or beside JavaScript
+and TypeScript, `M5-HARDCODED-SOURCE-COVERAGE-00` is a method note that counts the JavaScript and TypeScript
+files the check read and, by language, the files of other languages outside it, and it does not make M5
+partial (operator ruling 2026-12-19, GitLab #3151); a directory left out of the copy unread still keeps M5
+partial. The dead-code engine (knip) reads JavaScript and TypeScript only, following their imports from the
+entry points `package.json` names: on a target whose tree holds no JavaScript or TypeScript file at all, with
+every folder readable and its source configuration resolved, `M5-00` is a method note naming the app's source
+files by language, and M5 stays assessed on what its other checks examined (operator ruling 2026-12-19,
+GitLab #3179); a knip failure on a target that holds JavaScript or TypeScript keeps `M5-00` a step that did
+not run, and M5 partial.
 
 ---
 
