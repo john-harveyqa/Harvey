@@ -43,6 +43,7 @@ import { detectAppRouterFindings } from "./detectors/app-router.js";
 import { detectPerfCodeFindings } from "./detectors/perf-code.js";
 import { detectSlopFindings } from "./detectors/slop.js";
 import { CONFIG_FILE, NON_PRODUCT, SOURCE_FILE } from "./detectors/load-sources.js";
+import { coverageNoticeLine, coveragePresentation } from "./coverage-presentation.mjs";
 import { gradeOf, type Grade } from "./quick-scan.js";
 import { jscpdSettingsNotAppliedSentence } from "./quality-scan.js";
 
@@ -69,7 +70,8 @@ export interface HealthDimension {
   scope: string; // what this row does and does not cover — travels WITH the number, never separately
   reason?: string; // why this tier could not answer all or part of the scope
   needs?: string; // how the unassessed scope can be answered
-  notAssessedRows?: number; // in-dimension disclosure rows (confidence "N/A") the detector emitted
+  notAssessedRows?: number; // in-dimension coverage rows that state what was not read or run (core-not-run, optional-scope): the count "could not read" is true of
+  coverageNotes?: string[]; // the other in-dimension coverage rows (method notes, not-applicable, undeclared), worded by src/coverage-presentation.mjs, never under reason
   band?: RiskBand; // risk-band rows only
   bandDerivation?: string; // risk-band rows only: the inputs and the rule that produced the band
   bandCaveat?: string; // risk-band rows only: what the band does NOT mean, in the client's words
@@ -177,6 +179,28 @@ const EXPECTED_MODULES = Array.from({ length: 10 }, (_, i) => `M${i + 1}`);
 // It is counted separately and printed, because dropping it silently is the other failure.
 const isDisclosureRow = (f: Finding): boolean => f.confidence === "N/A";
 
+// What a dimension's coverage rows are shown as (GitLab #3159). Which rows state something the run did not read or run, and the
+// words of the rest, come from src/coverage-presentation.mjs, the derivation the report, the sample and SARIF read: a method note on
+// a step that ran is no "could not read" row, so it neither raises the count nor reaches `reason` and `needs`.
+interface CoverageParts { count: number; reasons: string[]; needs: string[]; notes: string[] }
+function coverageParts(rows: readonly Finding[], describe: (f: Finding) => string): CoverageParts {
+  const notRead = rows.filter((f) => coveragePresentation(f.coverageClass).notRead);
+  return {
+    count: notRead.length,
+    reasons: notRead.map(describe),
+    needs: [...new Set(notRead.map((f) => f.fix))],
+    notes: rows.filter((f) => !notRead.includes(f)).map((f) => coverageNoticeLine(f.coverageClass, f.id, describe(f))),
+  };
+}
+const locationTitleImpact = (f: Finding): string => `${f.location}: ${f.title}. ${f.impact}`;
+/** The row fields for coverage rows alone: absent when there are none, `reason` and `needs` only from rows that were not read or run. */
+function coverageFields(parts: CoverageParts): Pick<HealthDimension, "notAssessedRows" | "reason" | "needs" | "coverageNotes"> {
+  return {
+    ...(parts.count ? { notAssessedRows: parts.count, reason: parts.reasons.join("\n"), needs: parts.needs.join("\n") } : {}),
+    ...(parts.notes.length ? { coverageNotes: parts.notes } : {}),
+  };
+}
+
 // Density → score on the SAME curve the overall grade and M1's hygiene grade use (A ≥ 90 … F < 60),
 // by piecewise-linear interpolation between published band edges. One curve in the codebase: a
 // second grading scale would make two rows labelled "B" mean different things.
@@ -258,11 +282,7 @@ function gradedDensityRow(
     measure: kloc > 0 ? `${round1(defects.length / kloc)} per 1,000 lines (${defects.length} in ${round1(kloc)}k lines)` : `${defects.length} finding(s)`,
     scope: `${scopeTail} Banding: ${DENSITY_BAND_TEXT}.`,
     evidence: rollupExamples(defects),
-    ...(disclosures.length ? {
-      notAssessedRows: disclosures.length,
-      reason: disclosures.map((f) => `${f.location}: ${f.title}. ${f.impact}`).join("\n"),
-      needs: [...new Set(disclosures.map((f) => f.fix))].join("\n"),
-    } : {}),
+    ...coverageFields(coverageParts(disclosures, locationTitleImpact)),
   };
 }
 
@@ -275,15 +295,14 @@ function whollyUnassessedM9Row(spec: { module: string; label: string }, findings
   if (!unsupported.length || !sources.every((source) => unsupported.some((row) => covers(row, source.path)))) return undefined;
   const defects = findings.filter((f) => !isDisclosureRow(f));
   if (defects.length > 0) return undefined;
+  const parts = coverageParts(disclosures, (f) => `${f.title}. ${f.location}: ${f.impact}`);
   return {
     module: spec.module,
     label: spec.label,
     status: "not-assessed",
     count: 0,
     scope: unsupported.map((f) => `${f.location}: ${f.impact}`).join("\n"),
-    reason: disclosures.map((f) => `${f.title}. ${f.location}: ${f.impact}`).join("\n"),
-    needs: [...new Set(disclosures.map((f) => f.fix))].join("\n"),
-    notAssessedRows: disclosures.length,
+    ...coverageFields(parts),
     evidence: rollupExamples(defects),
   };
 }
@@ -300,6 +319,7 @@ function sourcePopulationGapM9Row(
 ): HealthDimension {
   const disclosures = findings.filter(isDisclosureRow);
   const defects = findings.filter((finding) => !isDisclosureRow(finding));
+  const parts = coverageParts(disclosures, locationTitleImpact);
   return {
     module: spec.module,
     label: spec.label,
@@ -308,15 +328,10 @@ function sourcePopulationGapM9Row(
     measure: `${defects.length} configuration-visible finding(s); no product-source density grade assigned`,
     scope:
       "M9 configuration findings, when present, remain visible. A density grade was not assigned because no JS/TS product population was available.",
-    reason: [
-      sourcePopulationGap,
-      ...disclosures.map((finding) => `${finding.location}: ${finding.title}. ${finding.impact}`),
-    ].join("\n"),
-    needs: [
-      SOURCE_POPULATION_NEXT_STEP,
-      ...new Set(disclosures.map((finding) => finding.fix)),
-    ].join("\n"),
-    ...(disclosures.length ? { notAssessedRows: disclosures.length } : {}),
+    reason: [sourcePopulationGap, ...parts.reasons].join("\n"),
+    needs: [SOURCE_POPULATION_NEXT_STEP, ...parts.needs].join("\n"),
+    ...(parts.count ? { notAssessedRows: parts.count } : {}),
+    ...(parts.notes.length ? { coverageNotes: parts.notes } : {}),
     evidence: rollupExamples(defects),
   };
 }
@@ -584,7 +599,7 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
     const gradedFindings = assessment?.findings ?? detectSlopFindings(sources);
     const reviewFindings = assessment?.reviewFindings ?? [];
     const reviewDefects = reviewFindings.filter((finding) => !isDisclosureRow(finding));
-    const disclosures = reviewFindings.filter(isDisclosureRow);
+    const parts = coverageParts(reviewFindings.filter(isDisclosureRow), locationTitleImpact);
     const scope = assessment?.scope
       ?? "Unused/unreachable code and machine-authored slop, from your source. A count, not a judgment call — no verification needed.";
     const reviewScope = " Bounded source-rule signals marked review-tier are shown as evidence but excluded from the density grade until triaged.";
@@ -599,25 +614,27 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
         scope: scope + reviewScope,
         reason: [
           "No JS/TS product source population was admitted for a density grade; bounded source rules may still report review signals.",
-          ...disclosures.map((finding) => `${finding.location}: ${finding.title}. ${finding.impact}`),
+          ...parts.reasons,
         ].join("\n"),
         needs: [
           "triage the review-tier signals in the deep scan; add admitted JS/TS product source for a density grade",
-          ...new Set(disclosures.map((finding) => finding.fix)),
+          ...parts.needs,
         ].join("\n"),
         evidence: rollupExamples(reviewDefects),
-        ...(disclosures.length ? { notAssessedRows: disclosures.length } : {}),
+        ...(parts.count ? { notAssessedRows: parts.count } : {}),
+        ...(parts.notes.length ? { coverageNotes: parts.notes } : {}),
       });
     } else {
       const row = gradedDensityRow(spec("M5"), gradedFindings, assessment?.kloc ?? kloc, scope + reviewScope);
       row.count = gradedFindings.length + reviewDefects.length;
       row.measure += `; ${reviewDefects.length} review-tier signal(s) shown separately from the grade`;
       row.evidence = rollupExamples([...gradedFindings, ...reviewDefects]);
-      if (disclosures.length) {
-        row.notAssessedRows = (row.notAssessedRows ?? 0) + disclosures.length;
-        row.reason = [row.reason, ...disclosures.map((finding) => `${finding.location}: ${finding.title}. ${finding.impact}`)].filter(Boolean).join("\n");
-        row.needs = [row.needs, ...new Set(disclosures.map((finding) => finding.fix))].filter(Boolean).join("\n");
+      if (parts.count) {
+        row.notAssessedRows = (row.notAssessedRows ?? 0) + parts.count;
+        row.reason = [row.reason, ...parts.reasons].filter(Boolean).join("\n");
+        row.needs = [row.needs, ...parts.needs].filter(Boolean).join("\n");
       }
+      if (parts.notes.length) row.coverageNotes = [...(row.coverageNotes ?? []), ...parts.notes];
       dimensions.push(row);
     }
   }

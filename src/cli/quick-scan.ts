@@ -474,6 +474,7 @@ export function renderScorecard(s: HealthScorecard): string[] {
     if (d.reason) lines.push(...wrap(`Why: ${d.reason}`, "         "));
     if (d.needs) lines.push(`         Answered by: ${d.needs}`);
     if (d.notAssessedRows) lines.push(`         (${d.notAssessedRows} coverage row(s) inside this dimension state what it could not read — see --json)`);
+    for (const note of d.coverageNotes ?? []) lines.push(...wrap(note, "         "));
     lines.push(...wrap(d.scope, "         "));
     if (d.bandCaveat) lines.push(...wrap(d.bandCaveat, "         "));
     if (d.evidence) lines.push(...renderEvidence(d));

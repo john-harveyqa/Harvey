@@ -3,6 +3,8 @@ import type { CoverageClass } from "./findings.js";
 
 export interface CoveragePresentation {
   readonly group: "core-not-run" | "optional-scope" | "not-applicable" | "coverage-notice" | "method-note";
+  /** Whether the row states what the run did not read or run: a count worded "could not read" includes these rows and no others. */
+  readonly notRead: boolean;
   readonly label: string;
   readonly heading: string;
   readonly intro: string;
