@@ -738,9 +738,9 @@ describe("the real ten probes (AUDIT_RUNNERS)", () => {
   // runner's row and the assembled document's row must agree (Assessed), and the method notes are delivered beside them.
   // The second case is the failing direction: the same tree with M5-00 as the knip gap it was before reads M5 partial.
   it.each([
-    ["the method note", knipNoJavaScriptSourceFinding({ python: 3 }), "ran"],
-    ["the knip gap it was before", knipUnavailableFinding("(repo root): the dead-code engine stopped with an error (exit 2) while loading or analysing the project"), "partial"],
-  ] as const)("M5 on a Python-only app with %s reads %s through the runner and the assembled document (GitLab#3179)", async (_label, m5Row, expected) => {
+    ["the method note", "ran", knipNoJavaScriptSourceFinding({ python: 3 })],
+    ["the knip gap it was before", "partial", knipUnavailableFinding("(repo root): the dead-code engine stopped with an error (exit 2) while loading or analysing the project")],
+  ] as const)("M5 on a Python-only app with %s reads %s through the runner and the assembled document (GitLab#3179)", async (_label, expected, m5Row) => {
     const python = JSON.stringify({ schema: 1, module: "M5", populations: [{
       language: "python",
       identified: { count: 3, pathsDigest: "b".repeat(64) },
