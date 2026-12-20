@@ -39,7 +39,8 @@ export function foldCoverageNotices(row: CoverageRow, declared: readonly Declare
 const RENAME_SUFFIX = /~[0-9a-f]{64}-\d+(?:~\d+)?$/;
 const producerIdOf = (finding: Finding): string => finding.origin?.producerId ?? finding.id.replace(RENAME_SUFFIX, "");
 
-const moduleOf = (finding: Finding): string => findingModule(finding) ?? /^M(?:10|[1-9])-/.exec(producerIdOf(finding))?.[0].slice(0, -1) ?? moduleOfFinding(finding.taxonomy);
+/** The module a coverage row belongs to: the one the shared derivation lands its notice on (GitLab#3216: the free scorecard reads M1's rows by it). */
+export const moduleOf = (finding: Finding): string => findingModule(finding) ?? /^M(?:10|[1-9])-/.exec(producerIdOf(finding))?.[0].slice(0, -1) ?? moduleOfFinding(finding.taxonomy);
 
 /**
  * The rows a declared notice belongs to. A per-app or per-database tier writes one row per instance and the audit runner

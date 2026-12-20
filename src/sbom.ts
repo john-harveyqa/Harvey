@@ -712,6 +712,8 @@ interface DependencySource {
   completeness: SbomCompleteness;
   note: string;
   rangeScopes: DependencyRangeScope[];
+  /** Measured: no lockfile of any kind sits in the target, so the inventory is the manifests alone (GitLab#3216). */
+  lockfileAbsent?: true;
 }
 
 export type DependencyRangeSection = "dependencies" | "devDependencies" | "optionalDependencies";
@@ -1623,6 +1625,8 @@ export function collectDependencies(dir: string, only?: string): DependencySourc
     unresolvedLockAliases: [],
     source: "package.json",
     completeness: "incomplete",
+    // Only a whole-directory read can say no lockfile exists, and a lockfile of a package manager Harvey has no parser for (bun's) is one.
+    ...(unsupportedLockfiles === undefined && only === undefined && !["bun.lockb", "bun.lock"].some((file) => existsSync(join(dir, file))) ? { lockfileAbsent: true as const } : {}),
     note: `${unsupportedLockfiles ?? "No lockfile was found."}${unreadable ? ` ${unreadable}.` : ""} This BOM lists the manifest's DIRECT dependencies at their declared version RANGES only — the transitive tree is NOT included and the versions are not resolved.`,
     rangeScopes,
   };
@@ -1688,6 +1692,8 @@ export interface LicenseScope {
   direct: number;
   transitive: number;
   rangeScopes: DependencyRangeScope[];
+  /** Measured: the target holds no lockfile at all (GitLab#3216); absent when one is there, whether or not it was read. */
+  lockfileAbsent?: true;
   /** #1232 — how the DECLARED half of the scope was resolved, so a monorepo can say so. */
   declaredFrom: { manifests: number; source: string; unresolvedGlobs: string[]; unreadable: string[] };
 }
@@ -1890,6 +1896,7 @@ export function licenseScope(dir: string): LicenseScope {
     candidates,
     source: deps.source,
     completeness: deps.completeness,
+    ...(deps.lockfileAbsent ? { lockfileAbsent: true as const } : {}),
     note: deps.note,
     direct: candidates.filter((c) => c.direct).length,
     transitive: candidates.filter((c) => !c.direct).length,

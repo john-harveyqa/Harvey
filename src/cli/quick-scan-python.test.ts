@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -108,5 +109,65 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan M5 Python evidence (#2
     const text = stdout.replace(/\s+/g, " ");
     expect(/M5 +Dead code & slop — A \(partial, 100\/100 on the part read\)/.test(text)).toBe(partial);
     expect(text.includes("(partial: M5)")).toBe(partial);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
+});
+
+// GitLab#3200 and GitLab#3216 (operator rulings 2026-12-20), through the real CLI: M4 reads what the duplication engine compared,
+// whatever the JS/TS count, and M1 reads partial only for a core step that did not run.
+describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan scorecard: M4 by what jscpd compared, M1 by its own core rows (GitLab#3200, GitLab#3216)", () => {
+  const block = (line: (i: number) => string): string => Array.from({ length: 16 }, (_, i) => line(i)).join("\n") + "\n";
+  const PYTHON = block((i) => `    total_${i} = compute(items, ${i}) + offset_${i}`);
+  const TYPESCRIPT = block((i) => `  const total${i} = compute(items, ${i}) + offset${i};`);
+  const scan = async (prefix: string, files: Record<string, string>, git = false): Promise<HealthScorecard> => {
+    const target = mkdtempSync(join(tmpdir(), `harvey-${prefix}-`));
+    dirs.push(target);
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(target, name), text);
+    if (git) {
+      execFileSync("git", ["init", "-q", target]);
+      execFileSync("git", ["-C", target, "add", "-A"]);
+      execFileSync("git", ["-C", target, "-c", "user.email=t@example.test", "-c", "user.name=t", "commit", "-q", "-m", "init"]);
+    }
+    const jsonOut = join(target, "quick.json");
+    await run([CLI, "--dir", target, "--json", "--out", jsonOut]);
+    return (JSON.parse(readFileSync(jsonOut, "utf8")) as { scorecard: HealthScorecard }).scorecard;
+  };
+  const dimension = (card: HealthScorecard, module: string) => card.dimensions.find((d) => d.module === module)!;
+
+  it.each<{ shape: string; files: Record<string, string> }>([
+    { shape: "Python only", files: { "a.py": `def a(items, offset_0):\n${PYTHON}`, "b.py": `def b(items, offset_0):\n${PYTHON}` } },
+    { shape: "Go only", files: { "a.go": `package a\nfunc A(items []int) {\n${PYTHON.replaceAll("_", "")}}\n`, "b.go": `package b\nfunc B(items []int) {\n${PYTHON.replaceAll("_", "")}}\n` } },
+  ])("grades M4 on a $shape tree with a copied block", async ({ files }) => {
+    const m4 = dimension(await scan("m4-other-language", files), "M4");
+    expect(m4.status).toBe("graded");
+    expect(m4.grade).toBeDefined();
+    expect(m4.measure).toMatch(/% duplicated \(\d+ of \d+ comparable lines\)/);
+    expect(m4.count).toBeGreaterThan(0);
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
+
+  it("reads M4 not assessed on a tree of configuration and data only, saying no code was compared", async () => {
+    const lines = (key: string): string => Array.from({ length: 30 }, (_, i) => `${key}${i}: value${i}`).join("\n") + "\n";
+    const m4 = dimension(await scan("m4-config-only", { "package.json": JSON.stringify({ name: "cfg", private: true }), "config.yml": lines("key"), "settings.yml": lines("key") }), "M4");
+    expect(m4.status).toBe("not-assessed");
+    expect(m4.grade).toBeUndefined();
+    expect(m4.reason).toContain("compared no code in a programming language");
+  }, QUICK_SCAN_TEST_TIMEOUT_MS);
+
+  it.each<{ shape: string; files: Record<string, string>; git: boolean; partial: boolean }>([
+    { shape: "a TypeScript and a C# file", files: { "a.ts": `export function a(items: number[]) {\n${TYPESCRIPT}}\n`, "B.cs": "class B { void M(int[] items) { var x = items.Length; } }\n" }, git: false, partial: true },
+    { shape: "a plain folder of TypeScript", files: { "a.ts": `export function a(items: number[]) {\n${TYPESCRIPT}}\n` }, git: false, partial: false },
+    { shape: "a git repository of TypeScript", files: { "a.ts": `export function a(items: number[]) {\n${TYPESCRIPT}}\n` }, git: true, partial: false },
+  ])("marks M1 partial only for a genuine core step that did not run: $shape", async ({ files, git, partial }) => {
+    const card = await scan("m1-partial", files, git);
+    const m1 = dimension(card, "M1");
+    expect(m1.status).toBe("graded");
+    expect(m1.partial === true).toBe(partial);
+    expect(card.partialModules.includes("M1")).toBe(partial);
+    const reasons = JSON.stringify(m1.partialReasons ?? []);
+    if (partial) expect(reasons).toContain("Tenant isolation not assessed in C#");
+    // A folder with no history says so as a row that is not assessed in this run, and a repository root runs the pass.
+    expect(m1.reason ?? "").not.toMatch(/did not run: git|git refused/);
+    if (!git) expect(m1.reason).toContain("no git history was supplied");
+    else expect(m1.reason ?? "").not.toContain("no git history was supplied");
+    expect(reasons).not.toContain("Git-history secret scan");
   }, QUICK_SCAN_TEST_TIMEOUT_MS);
 });

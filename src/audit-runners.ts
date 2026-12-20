@@ -1168,7 +1168,7 @@ const gitHistoryGapNote = (ctx: RunContext): string => {
     return ` Coverage note: the git-history secret scan (TruffleHog) did not run — git refused to read this target's repository (${refusal}), so committed-secret history was not assessed and the scan scope may include untracked files (SEC-TH-GH-00, GitLab #1663).`;
   }
   if (!ctx.isGitRepoRoot || ctx.isGitRepoRoot(ctx.targetDir)) return "";
-  return " Coverage note: the git-history secret scan (TruffleHog) did not run — this target is not a git repository root (archive/subdirectory delivery), so committed-secret history was not assessed (SEC-TH-GH-00, GitLab #294, GitLab #299).";
+  return " Coverage note: the git-history secret scan (TruffleHog) is not assessed in this run — no git history was supplied: this target is not a git repository root (archive/subdirectory delivery), so committed-secret history was not assessed (SEC-TH-GH-00, GitLab #294, GitLab #299).";
 };
 
 // #1040: the mechanical tier's own findings — semgrep `harvey-*` rules, gitleaks/trufflehog

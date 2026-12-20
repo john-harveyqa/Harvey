@@ -55,13 +55,15 @@ import { isJscpdRuleFile, jscpdFailureReason, jscpdOperatorLine, literalIgnoreGl
 import { detectOrm, detectTargetFramework, nonNextWorkspaces } from "../scan/framework-detect.js";
 import type { MechanicalSourcePopulation } from "../scan/mechanical.js";
 import { runMechanicalScanOrDiscloseLoop } from "../scan/unstaged-scope.js";
+import { moduleOf } from "../coverage-notices.js";
+import { coveragePresentation } from "../coverage-presentation.mjs";
 import { checkUnassessedAliases, checkUnreadablePaths, isConfigurationInput } from "../scan/path-identity-coverage.js";
 import { relativizeScanScope } from "../scan/scan-scope.js";
 import { CI_PIPELINE_CATEGORY } from "../scan/semgrep.js";
 import { COMPOSE_CATEGORY } from "../scan/compose-config.js";
 import { buildSbom } from "../sbom.js";
 import { buildHealthScorecard, type HealthDimension, type HealthScorecard, type PiiTableBand, type ScorecardInput } from "../health-scorecard.js";
-import { duplicationSummary, jscpdToFindings } from "../quality-scan.js";
+import { comparedFilesByFormat, duplicationSummary, jscpdToFindings } from "../quality-scan.js";
 import { productSourceInventoryForTarget } from "../source-inventory.js";
 import { sourcePopulationReceipt } from "../scan/polyglot-quality.js";
 import { buildQuickScanReport, selectGradedFindings, HANDROLLED_FILES_SHOWN, HANDROLLED_SECTION_BLURB, HANDROLLED_SECTION_TITLE, type QuickScanReport } from "../quick-scan.js";
@@ -325,7 +327,7 @@ function declaresTestScript(dir: string): boolean {
   }
 }
 
-function measureDuplication(dir: string, sourceFileCount: number, ignoreGlobs: readonly string[]): Pick<ScorecardInput, "duplication" | "duplicationGap" | "duplicationFindings" | "duplicationSettingsNotApplied"> {
+function measureDuplication(dir: string, sourceFileCount: number, ignoreGlobs: readonly string[]): Pick<ScorecardInput, "duplication" | "duplicationGap" | "duplicationFindings" | "duplicationSettingsNotApplied" | "duplicationComparedFormats"> {
   try {
     const report = runJscpd(dir, { timeoutMs: JSCPD_TIMEOUT_MS, sourceFileCount: () => sourceFileCount, ignoreGlobs });
     const { percentage, duplicatedLines, totalLines } = duplicationSummary(report);
@@ -336,6 +338,8 @@ function measureDuplication(dir: string, sourceFileCount: number, ignoreGlobs: r
       // anywhere, pass cloneSourceIn(dir) as quality-scan does: without it a quote judges the copied text alone.
       duplicationFindings: jscpdToFindings(report),
       duplicationSettingsNotApplied: report.settingsNotApplied,
+      // GitLab#3200: M4 reads what the engine compared, not the JS/TS count of the pricing walk.
+      ...(comparedFilesByFormat(report) ? { duplicationComparedFormats: comparedFilesByFormat(report) } : {}),
     };
   } catch (err) {
     // Every failure becomes a stated reason on the row, never a silent clean 0%. Decision (GitLab #2253): jscpd's own
@@ -347,6 +351,14 @@ function measureDuplication(dir: string, sourceFileCount: number, ignoreGlobs: r
     return { duplicationGap: reason };
   }
 }
+
+/**
+ * M1's own rows that state something the run did not read or run (GitLab#3216), for the scorecard's graded M1 row to split like M5's.
+ * Method notes and rows with no class stay in --json and SARIF as before: the free scorecard lists what a dimension could not read,
+ * and a mechanical scan emits dozens of notes about steps that ran.
+ */
+const m1CoverageRows = (rawFindings: readonly Finding[]): Finding[] =>
+  rawFindings.filter((f) => f.confidence === "N/A" && moduleOf(f) === "M1" && coveragePresentation(f.coverageClass).notRead);
 
 const SEVERITY_ORDER = ["Critical", "High", "Medium", "Low", "Perf", "Info", "Watch"] as const;
 
@@ -740,7 +752,7 @@ async function main(): Promise<void> {
     const m1AssessmentGap = `${unstaged.reason} ${mechanicalInputAvailability(m1SourcePopulation)}`;
     const report = buildQuickScanReport(rawFindings, { m1SourcePopulation, m1AssessmentGap });
     const scorecard = buildHealthScorecard({
-      m1: { grade: report.grade, score: report.score, gradedCount: report.total, indicatorCount: report.indicators.length, findings: selectGradedFindings(rawFindings) },
+      m1: { grade: report.grade, score: report.score, gradedCount: report.total, indicatorCount: report.indicators.length, findings: selectGradedFindings(rawFindings), coverageRows: m1CoverageRows(rawFindings) },
       sources: [],
       kloc: 0,
       handrolledClasses: 0,
@@ -857,7 +869,7 @@ async function main(): Promise<void> {
   };
   const pii = classifySchema(absDir, disclosedUnreadable);
   const scorecard = buildHealthScorecard({
-    m1: { grade: report.grade, score: report.score, gradedCount: report.total, indicatorCount: report.indicators.length, findings: selectGradedFindings(rawFindings) },
+    m1: { grade: report.grade, score: report.score, gradedCount: report.total, indicatorCount: report.indicators.length, findings: selectGradedFindings(rawFindings), coverageRows: m1CoverageRows(rawFindings) },
     sources,
     kloc: size.loc / 1000,
     framework: detectTargetFramework(absDir, sourceScope),

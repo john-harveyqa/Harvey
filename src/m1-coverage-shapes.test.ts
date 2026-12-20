@@ -19,7 +19,7 @@ import { architectureFindings } from "./scan/mechanical-architecture.js";
 import { checkUnadmittedTargetPaths, checkUnassessedAliases, checkUnreadablePaths, checkWideDirectories } from "./scan/path-identity-coverage.js";
 import { detectM5PolyglotQualityAndCoverageFindings, detectM6PolyglotCoverageFindings } from "./scan/polyglot-quality.js";
 import { checkRuntimeVersions } from "./scan/runtime-version.js";
-import { deterministicSecretCandidateScopeFinding, gitHistorySecretsUnavailableFinding, gitleaksAllowlistDisclosure, gitleaksUnavailableFinding, secretScanScopeFinding, truffleHogUnavailableFinding } from "./scan/secrets.js";
+import { deterministicSecretCandidateScopeFinding, gitHistoryNotSuppliedFinding, gitHistorySecretsUnavailableFinding, gitleaksAllowlistDisclosure, gitleaksUnavailableFinding, secretScanScopeFinding, truffleHogUnavailableFinding } from "./scan/secrets.js";
 import { crossFileGuardListUnreadFinding, crossFilePathBuilderUncheckedFinding, semgrepErrorFinding, semgrepPinnedRuleExclusionFindings, semgrepScopeFinding, semgrepSuppressionFinding, semgrepUnavailableFinding } from "./scan/semgrep.js";
 import { checkColumnDrift } from "./scan/supabase-column-drift.js";
 import { checkMigrationDrift } from "./scan/supabase-drift.js";
@@ -70,6 +70,7 @@ gitleaksAllowlistDisclosure([{ file: "a.ts", rule: "r", reason: "sample-path" }]
     deterministicSecretCandidateScopeFinding("id"),
     gitleaksUnavailableFinding("missing"),
     gitHistorySecretsUnavailableFinding("not a repository"),
+    gitHistoryNotSuppliedFinding(),
     only(semgrepSuppressionFinding([{ check_id: "r", path: join(dir, "a.ts"), start: { line: 1 } }], dir), "SEM-SUPPRESS-00"),
     only(crossFilePathBuilderUncheckedFinding({ files: ["a.ts"], reasons: ["r"], reported: 1 }), "SEM-SCOPE-02"),
     only(crossFileGuardListUnreadFinding(["a.ts"]), "SEM-SCOPE-01"),
