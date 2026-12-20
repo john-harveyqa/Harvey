@@ -313,12 +313,27 @@ const FRAGMENT_PREVIEW_LEN = 240;
 // generated code (including Supabase's two common CLI-generated-types filenames), vendored
 // fork-mirror directories, and demo/mock-labeled files or directories. Starting list from that
 // evidence; extend as new FP shapes surface.
+// GitLab#3179: jscpd compares every format it supports (Harvey gives it no format list), so a Python, Go or C# app's copies
+// are compared too, and the files those languages' code generators write are left out on the same terms. A name is listed
+// only when its generator writes that name by default and marks the file as generated; each carries the reason M4-SCOPE-00
+// prints beside its count. Shapes that are generated only sometimes (migrations, mocks, `*_string.go`) stay compared.
+export const JSCPD_GENERATED_GLOB_REASONS: Readonly<Record<string, string>> = {
+  "**/*_pb2.py": "Python code the protocol buffer compiler (protoc) generates",
+  "**/*_pb2_grpc.py": "Python gRPC stubs the gRPC code generator (grpcio-tools) generates",
+  "**/*.pb.go": "Go code the protocol buffer compiler's Go plugins (protoc-gen-go, protoc-gen-go-grpc) generate",
+  "**/*.pb.gw.go": "Go code the gRPC-Gateway generator (protoc-gen-grpc-gateway) generates",
+  "**/zz_generated*.go": "Go code the Kubernetes code generators (deepcopy-gen and the others) generate",
+  "**/*.Designer.cs": "C# code the Visual Studio designers and resource generator write",
+  "**/*.g.cs": "C# code build-time generators (XAML compilation, source generators) write",
+};
+
 export const JSCPD_IGNORE_GLOBS = [
   "**/node_modules/**",
   "**/*.gen.ts",
   "**/database.types.ts",
   "**/types_db.ts",
   "**/.git/**",
+  ...Object.keys(JSCPD_GENERATED_GLOB_REASONS),
 ];
 
 // #1080: the project-scope subset of JSCPD_IGNORE_GLOBS worth a disclosed file count. The
@@ -334,7 +349,7 @@ export const JSCPD_DISCLOSED_GLOBS = JSCPD_IGNORE_GLOBS.filter((g) => !["**/node
 // "**/" (zero or more leading path segments), a trailing "/**" (zero or more trailing path segments),
 // and "*" within a segment (any run of non-separator characters). Anchored full-match against a
 // POSIX-relative path. Not a general globber — deliberately narrow to what this list needs, so it
-// stays auditable against the 8 patterns above rather than pulling in a transitive glob dependency
+// stays auditable against the patterns above rather than pulling in a transitive glob dependency
 // undeclared in package.json (the exact "unlisted" defect #1080's knip fix discloses).
 function globToRegExp(glob: string): RegExp {
   let g = glob;
@@ -865,6 +880,15 @@ export function duplicationSummary(
   return { percentage, duplicatedLines, totalLines, subThresholdCloneCount, selfFileCloneCount };
 }
 
+/** GitLab#3179: how many files jscpd compared in each format, from its own report; undefined when the report does not say. */
+export function comparedFilesByFormat(report: JscpdReport): Record<string, number> | undefined {
+  if (report.statistics.formats === undefined) return undefined;
+  return Object.fromEntries(Object.entries(report.statistics.formats)
+    .map(([format, { sources }]) => [format, Object.keys(sources ?? {}).length] as const)
+    .filter(([, count]) => count > 0)
+    .sort(([a], [b]) => a.localeCompare(b)));
+}
+
 // #223/#505: knip throws (rather than reporting) when it can't resolve a target's config/plugin
 // imports — most often because the target's own node_modules isn't installed, or (on a monorepo)
 // because a per-workspace run timed out (#505: the whole-repo run hung indefinitely in knip's
@@ -894,6 +918,43 @@ export function knipUnavailableFinding(reason: string): Finding {
     value: 1,
     ease: 3,
     safety: 5,
+  };
+}
+
+const LANGUAGE_NAMES: Readonly<Record<string, string>> = { python: "Python", go: "Go", rust: "Rust", csharp: "C#", c: "C", cpp: "C++" };
+
+/**
+ * GitLab#3179 (operator ruling 2026-12-19): on a target whose product source holds no JavaScript or TypeScript file, M5-00
+ * is a method note. knip follows the imports of JavaScript and TypeScript files from the entry points package.json names,
+ * so an app written in other languages gives it nothing to follow; that is how the engine works, not a step that failed.
+ * `otherLanguages` counts the target's other source files by the language the shared source inventory names
+ * (sourceLanguage, src/detectors/load-sources.ts), as quality-scan's own walk found them. The CLI emits this only when that
+ * walk listed every folder and resolved every source configuration; a knip failure on a target that holds JavaScript or
+ * TypeScript stays knipUnavailableFinding.
+ */
+export function knipNoJavaScriptSourceFinding(otherLanguages: Readonly<Record<string, number>>): Finding {
+  const held = Object.entries(otherLanguages).filter(([, count]) => count > 0).sort(([a], [b]) => a.localeCompare(b));
+  const total = held.reduce((sum, [, count]) => sum + count, 0);
+  const languages = held.length > 0
+    ? `Its source is in other languages: ${held.map(([language, count]) => `${LANGUAGE_NAMES[language] ?? language} ${count} file${count === 1 ? "" : "s"}`).join(", ")} (${total} source file${total === 1 ? "" : "s"} in all), and dead code in them is outside what this engine reads.`
+    : "It holds no Python, Go, Rust, C#, C or C++ source file either.";
+  return {
+    id: "M5-00",
+    coverageClass: "method-limit",
+    title: "M5 dead-code engine (knip) reads JavaScript and TypeScript, and this app holds none",
+    severity: "Info",
+    confidence: "N/A",
+    category: "Maintainability",
+    taxonomy: "M5 — Slop / dead code",
+    location: "(repo-wide)",
+    status: "Open",
+    evidence: `The dead-code engine (knip) builds the import graph of an app's JavaScript and TypeScript files from the entry points its package.json and framework configuration name, and reports the files, exports and dependencies nothing in that graph reaches. This app's product source holds no JavaScript or TypeScript file. ${languages}`,
+    impact: "This engine reports no unused file or export for this app, because none of its source is in a language the engine reads. The other M5 checks in this report state, in their own rows, what they read in each language.",
+    fix: "No change is needed for this audit.",
+    value: 1,
+    ease: 3,
+    safety: 5,
+    precisionTier: "high",
   };
 }
 
@@ -990,6 +1051,32 @@ export function jscpdUnavailableFinding(reason: string): Finding {
     evidence: `jscpd did not complete: ${reason}`,
     impact: "Duplication coverage for this engagement is incomplete for this pass — a disclosed coverage gap, not a finding of zero duplication.",
     fix: "Re-run `pnpm quality-scan` with a longer --timeout, or investigate the affected workspace(s) individually.",
+    value: 1,
+    ease: 3,
+    safety: 5,
+  };
+}
+
+/**
+ * GitLab#3179: jscpd ran to the end and its report counts no line compared, so M4 examined nothing. It is emitted on that
+ * measurement alone, whatever language the target is written in: a Python or Go app that jscpd compared is examined,
+ * and the JavaScript/TypeScript count of quality-scan's own source walk no longer decides it. The audit runner reads the
+ * same zero as not assessed (an Examined with no unit is refused, src/audit-runner.ts), so the row and this notice agree.
+ */
+export function jscpdComparedNothingFinding(): Finding {
+  return {
+    id: "M4-99",
+    coverageClass: "core-not-run",
+    title: "M4 duplication scan (jscpd) compared no file",
+    severity: "Info",
+    confidence: "N/A",
+    category: "Maintainability",
+    taxonomy: "M4 — Duplication",
+    location: "(repo-wide)",
+    status: "Open",
+    evidence: "The duplication engine (jscpd) ran over the target and compared no file, so no duplication was measured. It compares source in JavaScript, TypeScript, Python, Go, Rust, Java, C#, PHP, Ruby and many other languages, and markup and configuration files; a file is left out of the comparison when an ignore rule named in this report matches it, when it is in no format the engine reads, or when it is outside the engine's size limits.",
+    impact: "Duplication was not measured for this target — a disclosed coverage gap, not a finding of zero duplication.",
+    fix: "If the target holds source code, check that no ignore rule named in this report matches it, then re-run `pnpm quality-scan`.",
     value: 1,
     ease: 3,
     safety: 5,

@@ -40,9 +40,10 @@ import { isPermissionError, readCitedTextInside, readEntriesSafe, readFileInside
 import { errorCause, renderClientText, reportFrame } from "../client-path-text.js";
 import { literalGlob, productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, type ProductSourceInventory } from "../source-inventory.js";
 import { fileURLToPath } from "node:url";
-import { divergedCloneFindings, divergedScopeFinding, type SecurityPathFile, tenantKeySchemaFinding, wholeRepoDivergedCloneFindings } from "../diverged-clones.js";
+import { divergedCloneFindings, divergedLanguageScopeFinding, divergedScopeFinding, type SecurityPathFile, tenantKeySchemaFinding, wholeRepoDivergedCloneFindings } from "../diverged-clones.js";
 import type { Finding } from "../findings.js";
 import { prismaTenantKeys } from "../prisma-schema-parse.js";
+import { sourceLanguage } from "../detectors/load-sources.js";
 import { discoverTargets } from "../pentest/targets.js";
 import { discoverWorkspaceInventory } from "../workspaces.js";
 import { cloneSourceIn, jscpdFailureReason, jscpdOperatorLine, runJscpd as runJscpdLive, type JscpdRun } from "../scan/duplication.js";
@@ -56,8 +57,11 @@ import { realOrSelf, seatbeltCommand, seatbeltProfile } from "../client-sandbox.
 import { heldCredentials, redactSecrets } from "../secret-redact.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
 import {
+  comparedFilesByFormat,
   duplicationSummary,
   JSCPD_DISCLOSED_GLOBS,
+  JSCPD_GENERATED_GLOB_REASONS,
+  jscpdComparedNothingFinding,
   jscpdIgnoreScopeFinding,
   jscpdSettingsFinding,
   jscpdToFindings,
@@ -69,6 +73,7 @@ import {
   knipSettingsFinding,
   catalogFileKey,
   isCatalogYamlFile,
+  knipNoJavaScriptSourceFinding,
   knipToFindings,
   knipUnavailableFinding,
   matchesGlob,
@@ -954,12 +959,15 @@ function readSource(dir: string, relPath: string): string | undefined {
 // diverged pass reads the target's own tenant key (prismaTenantKeys). A schema is read only as a regular file inside the
 // target of at most PRISMA_SCHEMA_LIMIT bytes (PR 47 review 47-S1-1); one it does not read is disclosed in M4-TKEY-00.
 const PRISMA_SCHEMA_LIMIT = 2 * 1024 * 1024;
-function securityPathFiles(dir: string, rel = "", observed?: Set<string>, walked: WalkedFolders = new WalkedFolders(join(dir, rel)), prismaSchemas?: string[]): SecurityPathFile[] {
+// GitLab#3179: the same walk counts every other file the shared source inventory names a language for (sourceLanguage), by
+// that language, for M5-00's method note. A JavaScript or TypeScript file the product walk does not admit (a test, a
+// generated name, an .mts file) is counted under its own language, so the note is said only of a tree that holds none at all.
+function securityPathFiles(dir: string, rel = "", observed?: Set<string>, walked: WalkedFolders = new WalkedFolders(join(dir, rel)), prismaSchemas?: string[], languages?: Map<string, number>): SecurityPathFile[] {
   const files: SecurityPathFile[] = [];
   for (const entry of listFolder(dir, rel)) {
     const relPath = rel ? `${rel}/${entry.name}` : entry.name;
     if (entry.isDirectory) {
-      if (!excludedProductPath(relPath) && walked.enter(entry)) files.push(...securityPathFiles(dir, relPath, observed, walked, prismaSchemas));
+      if (!excludedProductPath(relPath) && walked.enter(entry)) files.push(...securityPathFiles(dir, relPath, observed, walked, prismaSchemas, languages));
     } else if (prismaSchemas && !excludedProductPath(relPath) && entry.name.endsWith(".prisma")) {
       prismaSchemas.push(relPath);
     } else if (!excludedProductPath(relPath) && SOURCE_EXT.test(entry.name) && !SKIP_FILE.test(entry.name)) {
@@ -967,6 +975,9 @@ function securityPathFiles(dir: string, rel = "", observed?: Set<string>, walked
       const source = readSource(dir, relPath);
       if (source === undefined) continue;
       if (touchesSecurityPath(relPath) || touchesTenantSupabasePath(source)) files.push({ path: relPath, source });
+    } else if (languages && !excludedProductPath(relPath)) {
+      const language = sourceLanguage(entry.name);
+      if (language) languages.set(language, (languages.get(language) ?? 0) + 1);
     }
   }
   return files;
@@ -1016,13 +1027,16 @@ function sourceFilePaths(dir: string, inventory: ProductSourceInventory, rel = "
 // one of JSCPD_DISCLOSED_GLOBS's counts read as zero. This walk only skips the build-artifact dirs
 // (node_modules/dist/.next/.git — the ones deliberately NOT in JSCPD_DISCLOSED_GLOBS, see its header)
 // so it actually visits the files the disclosed globs are about.
+// GitLab#3179: because it enters the excluded folders too, it also counts every JavaScript or TypeScript file of the tree
+// outside dependency stores and git metadata, generated or not, so M5-00's method note is said only of a tree with none.
+let javaScriptFilesInTree = 0;
 function tallyJscpdIgnoredFiles(dir: string, rel = ""): JscpdGlobMatch[] {
   const configured = sourceInventory.excludedDirectories
     .filter((entry) => entry.path !== "node_modules" && entry.path !== ".git")
     .map((entry) => ({ glob: sourceExclusionGlob(entry), reason: entry.reason }));
   // Configured directories are the primary allocation. A generated filename inside a package store
   // is one physical exclusion, so it contributes once here while the configured reason remains visible.
-  const entries: Array<{ glob: string; reason?: string }> = [...configured, ...JSCPD_DISCLOSED_GLOBS.map((glob) => ({ glob }))]
+  const entries: Array<{ glob: string; reason?: string }> = [...configured, ...JSCPD_DISCLOSED_GLOBS.map((glob) => ({ glob, reason: JSCPD_GENERATED_GLOB_REASONS[glob] }))]
     .filter((entry, index, all) => all.findIndex((candidate) => candidate.glob === entry.glob) === index);
   const counts = new Map<string, { count: number; example?: string; reason?: string }>(entries.map((entry) => [entry.glob, { count: 0, reason: entry.reason }]));
   const walked = new WalkedFolders(join(dir, rel));
@@ -1036,6 +1050,7 @@ function tallyJscpdIgnoredFiles(dir: string, rel = ""): JscpdGlobMatch[] {
         if (!sourceInventory.exclusionsFor(relPath).some((exclusion) => exclusion.path === "node_modules" || exclusion.path === ".git") && walked.enter(entry)) walk(relPath);
         continue;
       }
+      if (sourceLanguage(entry.name) === "javascript/typescript") javaScriptFilesInTree += 1;
       const primary = entries.find(({ glob }) => matchesGlob(glob, relPath));
       if (!primary) continue;
       const hit = counts.get(primary.glob)!;
@@ -1077,6 +1092,8 @@ for (const gap of sourceInventory.unresolvedConfigurations) {
   jscpdGaps.push({ scope: "(whole repo product inventory)", reason });
 }
 const knipUncertainScopes: ScanGap[] = [];
+// GitLab#3179: the knip failures of runs from a folder with no package.json (see the knip loop).
+const manifestlessKnipFailures = new Set<ScanGap>();
 // GitLab #2324: the client's knip settings Harvey wrote its own value over, named in M5-CONFIG-00.
 const knipSettingsNotAppliedNames = new Set<string>();
 // #810: scopes that only produced findings after the degraded (all-plugins-disabled) retry.
@@ -1162,7 +1179,8 @@ const deepestScopes = [...scopes].sort((left, right) => right.length - left.leng
 // framework-detection walk below and it leaves them out instead of throwing.
 const observedProductSources = new Set<string>();
 const prismaSchemas: string[] = [];
-const narrowFiles = securityPathFiles(targetDir, "", observedProductSources, undefined, prismaSchemas);
+const sourceLanguageCounts = new Map<string, number>();
+const narrowFiles = securityPathFiles(targetDir, "", observedProductSources, undefined, prismaSchemas, sourceLanguageCounts);
 const schemaRead = readTextsInside(targetDir, prismaSchemas, PRISMA_SCHEMA_LIMIT);
 const tenantKeys = prismaTenantKeys(schemaRead.texts);
 for (const run of knipRuns) {
@@ -1294,7 +1312,14 @@ for (const run of knipRuns) {
     const detail = renderClientText([err instanceof KnipConfigRefusal ? err.message : knipFailureReason(err)], reportFrame(targetDir));
     if (!(err instanceof KnipConfigRefusal)) console.error(knipOperatorLine(label, err));
     const reason = degradedKnipReason ? `${degradedKnipReason}; source-only Knip failed: ${detail}` : detail;
-    for (const covered of run.covered) knipGaps.push({ scope: scopeLabel(covered), reason });
+    // GitLab#3179: a run from a folder with no package.json had no manifest to read; on a tree with no JavaScript or
+    // TypeScript either it had nothing at all, and M5-00 says so as a method note instead of this failure.
+    const manifestless = !existsSync(join(run.dir, "package.json"));
+    for (const covered of run.covered) {
+      const gap = { scope: scopeLabel(covered), reason };
+      knipGaps.push(gap);
+      if (manifestless) manifestlessKnipFailures.add(gap);
+    }
     console.error(`⚠ knip ${isTimeout(err) ? "timed out" : "failed"} on ${label} — M5 dead-code coverage skipped for this scope: ${reason}`);
   }
 }
@@ -1386,6 +1411,10 @@ const knipPopulations = knipReceiptLabels.map((scope) => {
 const divergedScopeDisclosure = wholeRepoDiverged || eligibleFileCount === 0
   ? undefined
   : divergedScopeFinding(narrowFiles.length, eligibleFileCount);
+// GitLab#3179: what jscpd compared, per format, from its own report. The near-miss pass above reads JavaScript and TypeScript
+// only, which M4-LANG-00 says with these counts when jscpd compared files in other languages.
+const comparedByFormat = comparedFilesByFormat(jscpdReport);
+const nearMissLanguageDisclosure = comparedByFormat ? divergedLanguageScopeFinding(eligibleFileCount, comparedByFormat) : undefined;
 
 const knipReport = knipReports.length ? mergeKnipReports(knipReports) : undefined;
 
@@ -1471,6 +1500,7 @@ const findings: Finding[] = [
   ...divergedFindings,
   ...wholeRepoDivergedFindings,
   ...(divergedScopeDisclosure ? [divergedScopeDisclosure] : []),
+  ...(nearMissLanguageDisclosure ? [nearMissLanguageDisclosure] : []),
   ...tenantKeySchemaFinding(schemaRead.skipped),
   ...checkUnreadablePaths([...unreadablePaths], "M4-UNREAD-00", {
     evidenceLead: "quality-scan reads the target in place. The operating system refused it permission to list these folders or read these files, so its source passes (M4 duplication, M5 dead code) did not read the files beneath them or the files named:",
@@ -1498,10 +1528,21 @@ const findings: Finding[] = [
 // #505: a gap disclosure coexists with real findings from the scopes that DID complete — unlike
 // the old whole-repo-or-nothing shape, a monorepo run can be a genuine partial (2 of 3 workspaces
 // scanned clean, 1 timed out).
-if (knipGaps.length) findings.push(knipUnavailableFinding(knipGaps.map((g) => `${g.scope}: ${g.reason}`).join("; ")));
+// GitLab#3179 (operator ruling 2026-12-19): a tree with no JavaScript or TypeScript file at all (generated or excluded ones
+// included), every folder of it listed and every source configuration resolved, gives knip nothing to read; M5-00 is then a
+// method note naming the languages it does hold. A knip failure from a folder with no package.json is part of that; any
+// other knip gap still makes M5-00 core-not-run.
+const noJavaScriptSource = eligibleFileCount === 0 && !sourceLanguageCounts.has("javascript/typescript") && javaScriptFilesInTree === 0
+  && unreadablePaths.size === 0 && sourceInventory.unresolvedConfigurations.length === 0;
+const reportedKnipGaps = noJavaScriptSource ? knipGaps.filter((gap) => !manifestlessKnipFailures.has(gap)) : knipGaps;
+if (reportedKnipGaps.length) findings.push(knipUnavailableFinding(reportedKnipGaps.map((g) => `${g.scope}: ${g.reason}`).join("; ")));
+else if (noJavaScriptSource) findings.push(knipNoJavaScriptSourceFinding(Object.fromEntries(sourceLanguageCounts)));
 else if (zeroSourceDisposition) findings.push(knipUnavailableFinding(zeroSourceDisposition.reason));
+// GitLab#3179: M4-99 says the duplication engine did not complete (jscpdGaps: it failed, timed out, was refused, wrote no
+// report despite comparable files, or a source configuration was left unresolved) or that it completed and compared no
+// file. The JavaScript/TypeScript count above decides neither: jscpd compares every format it supports.
 if (jscpdGaps.length) findings.push(jscpdUnavailableFinding(jscpdGaps.map((g) => `${g.scope}: ${g.reason}`).join("; ")));
-else if (zeroSourceDisposition) findings.push(jscpdUnavailableFinding(zeroSourceDisposition.reason));
+else if (jscpdReport.statistics.total.lines === 0) findings.push(jscpdComparedNothingFinding());
 // #580: a completed-without-error knip run that still looks untrustworthy — disclosed separately
 // from knipGaps (which is "didn't complete at all") so the two failure shapes stay distinguishable
 // in the report.
@@ -1534,7 +1575,9 @@ if (knipReport) {
       (knipSettingsDisclosure ? `, ${knipSettingsNotAppliedNames.size} knip setting(s) not applied disclosed in M5-CONFIG-00 (GitLab #2324)` : ""),
   );
 } else {
-  console.error("M5 dead code: skipped (knip failed on every scope — see warnings above)");
+  console.error(noJavaScriptSource
+    ? "M5 dead code: the target holds no JavaScript or TypeScript source for knip to read (GitLab#3179, see M5-00)"
+    : "M5 dead code: skipped (knip failed on every scope — see warnings above)");
 }
 
 const json = JSON.stringify(findings, null, 2);

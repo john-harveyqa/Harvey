@@ -1839,6 +1839,59 @@ export function divergedScopeFinding(narrowFileCount: number, eligibleFileCount:
   }), coverageClass: "optional-scope" };
 }
 
+// GitLab#3179: jscpd compares every format it supports, so an app's Python, Go or Java copies reach the exact-clone findings,
+// while this file's near-miss comparison parses with the TypeScript compiler and reads JavaScript and TypeScript only. The
+// note counts jscpd's formats for general-purpose application languages, named here. Shell scripts, SQL, markup, styles,
+// data and configuration are left out: a JavaScript app carries them beside its code (migrations, build scripts), and the
+// note is about the app's code being written in another language. MEASURED 2026-12-19 on targets/sample-app: jscpd
+// compared 1 bash and 9 sql files there, which an exclusion list would have reported as other languages.
+const APPLICATION_LANGUAGE_FORMATS: Readonly<Record<string, string>> = {
+  python: "Python", go: "Go", rust: "Rust", csharp: "C#", java: "Java", kotlin: "Kotlin", scala: "Scala", groovy: "Groovy",
+  php: "PHP", ruby: "Ruby", swift: "Swift", objectivec: "Objective-C", c: "C", "c-header": "C header", cpp: "C++",
+  "cpp-header": "C++ header", dart: "Dart", elixir: "Elixir", erlang: "Erlang", haskell: "Haskell", clojure: "Clojure",
+  fsharp: "F#", vbnet: "VB.NET", "visual-basic": "Visual Basic", lua: "Lua", perl: "Perl", r: "R", julia: "Julia",
+  ocaml: "OCaml", crystal: "Crystal", nim: "Nim", zig: "Zig", d: "D", solidity: "Solidity", apex: "Apex", elm: "Elm",
+};
+
+/** The formats jscpd compared that hold program code outside JavaScript and TypeScript, with their file counts, by name. */
+function otherLanguageFormats(comparedByFormat: Readonly<Record<string, number>>): [string, number][] {
+  return Object.entries(comparedByFormat)
+    .filter(([format, count]) => count > 0 && Object.hasOwn(APPLICATION_LANGUAGE_FORMATS, format))
+    .sort(([a], [b]) => a.localeCompare(b));
+}
+
+/**
+ * GitLab#3179 (operator ruling 2026-12-19): the near-miss layer says it reads JavaScript and TypeScript, as a method note
+ * with counts, when the duplication engine compared files in other languages. Undefined when it compared none.
+ */
+export function divergedLanguageScopeFinding(nearMissFileCount: number, comparedByFormat: Readonly<Record<string, number>>): Finding | undefined {
+  const others = otherLanguageFormats(comparedByFormat);
+  if (others.length === 0) return undefined;
+  const total = others.reduce((sum, [, count]) => sum + count, 0);
+  const files = (count: number): string => `${count} file${count === 1 ? "" : "s"}`;
+  const listed = others.map(([format, count]) => `${APPLICATION_LANGUAGE_FORMATS[format]} ${files(count)}`).join(", ");
+  const nearMiss = `so the files it reads are JavaScript and TypeScript product source, of which this scan found ${nearMissFileCount === 0 ? "none" : files(nearMissFileCount)}.`;
+  return {
+    id: "M4-LANG-00",
+    // The duplication engine compared these files; the near-miss comparison reads its own languages by design (GitLab#3179).
+    coverageClass: "method-limit",
+    title: "M4 near-miss (diverged copy) comparison reads JavaScript and TypeScript",
+    severity: "Info",
+    confidence: "N/A",
+    category: "Maintainability",
+    taxonomy: "M4 — Duplication",
+    location: "(repo-wide)",
+    status: "Open",
+    evidence: `The duplication engine (jscpd) compared ${files(total)} in other languages for exact and renamed copies (${listed}); its clone findings and the duplication percentage in this report include them. The near-miss comparison, which looks for copies that have since diverged, parses code with the TypeScript compiler, ${nearMiss}`,
+    impact: "Copies in the other languages are reported while they still match closely enough for the duplication engine. A copy in those languages that has since diverged (a fix applied to one copy and not the other) is outside what the near-miss comparison reads; its findings in this report come from JavaScript and TypeScript files.",
+    fix: "No change is needed for this audit.",
+    value: 1,
+    ease: 3,
+    safety: 5,
+    precisionTier: "high",
+  };
+}
+
 // PR 47 review 47-R2-1: the disclosure that the tenant-key comparison (GitLab #2146) ran without one or more of the
 // target's Prisma schemas, each named by its path relative to the target with the reason it was left out. No row when
 // every schema was read, or when the target has none.
