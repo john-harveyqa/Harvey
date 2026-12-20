@@ -41,11 +41,12 @@ import "./sync-stdio.js";
 // generic package registry documents JOB-TOKEN for publish and download on Free. Whatever fails to
 // fetch, parse, or explain itself is FULL.
 //
-// The base is `--base`, else the manifest's own commit when that commit is an ancestor of HEAD (the
-// tree the receipts describe, so the diff is exactly what changed since the trace), else
-// HARVEY_TEST_SELECTION_BASE, else the merge-request diff base on a merge-request pipeline, else on
-// GitHub the pull request's base from the event payload, or for a run of another branch its merge
-// base with the default branch.
+// Selection diffs against the manifest's own commit, which HEAD must descend from (else FULL): the
+// tree the receipts describe, so the diff is exactly what changed since the trace, main's later
+// merges included (GitLab #3224). The change's own paths are the diff against the base: `--base`,
+// else HARVEY_TEST_SELECTION_BASE, else the merge-request diff base on a merge-request pipeline, else
+// on GitHub the pull request's base from the event payload, or for a run of another branch its
+// merge base with the default branch.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -55,7 +56,7 @@ import { fileURLToPath } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 import {
   assembleManifest, checkManifest, formatSelection, githubManifestCandidate, MANIFEST_PATH, manifestJson, parseManifest, parseNameStatus,
-  PUBLISHED_VERSION, publishReason, publishVersion, selectionBase, selectTests, staleExplained, testReaders, trustedGithubPublication, trustedPublication, tracedRows,
+  PUBLISHED_VERSION, publishReason, publishVersion, selectionBase, selectTests, testReaders, trustedGithubPublication, trustedPublication, tracedRows, unexplainedStaleness,
   type ChangedPath, type GithubArtifactRecord, type GithubRunRecord, type Manifest, type PackageFileRecord, type TestRow, type TraceRecord,
 } from "../test-deps.js";
 import { runInOwnGroup } from "../grouped-spawn.js";
@@ -606,23 +607,26 @@ async function select(root: string, manifestPath: string, baseFlag: string | und
   }
   const suite = lightSuite(root);
   const checked = checkManifest(manifest, root, gitUniverse(root), suite);
-  // The manifest's own commit is the tree its receipts describe. When HEAD descends from it, the
-  // diff against it is exactly what changed since the trace, including whatever merged to main
-  // after the trace and under this branch (a rebase), so those changes are selected too.
-  const ancestor = !baseFlag && isAncestor(root, manifest.commit);
-  const base = ancestor ? manifest.commit : where.base;
-  const changed = changedPaths(root, base);
-  if (changed === null) return { files: null, text: `test selection: FULL: could not diff against ${base}` };
-  notes.push(`test selection: manifest traced at ${manifest.commit}; ${baseFlag ? `selecting against --base ${base}` : ancestor ? "an ancestor of HEAD, so selecting against it" : `not an ancestor of HEAD, so selecting against ${base}`}`);
+  // The manifest's own commit is the tree its receipts describe, and only a manifest whose commit HEAD descends from
+  // was traced on a tree this one grew from: a published one was traced by a green push run of main (the trace writes
+  // nothing when a test fails, and ci.yml uploads only after `pnpm verify` passed).
+  const full = (reason: string): { files: null; text: string } => ({ files: null, text: [...notes, `test selection: FULL: ${reason}`].join("\n") });
+  if (!isAncestor(root, manifest.commit)) return full(`manifest traced at ${manifest.commit}, which is not an ancestor of HEAD, so its receipts describe a tree this one did not grow from (rebase onto main, or fetch a manifest HEAD descends from)`);
+  // GitLab #3224: everything the tree differs in from the manifest's commit is selected on, because a row whose inputs
+  // moved has edges the manifest may no longer describe, whoever moved them. The change's own paths, against the base,
+  // are the ones the uncovered-path rule holds; main's merges after the trace no longer make every pull request FULL.
+  const changed = changedPaths(root, manifest.commit);
+  const own = changedPaths(root, where.base);
+  if (changed === null || own === null) return full(`could not diff against ${changed === null ? manifest.commit : where.base}`);
+  const ownPaths = new Set(own.map((c) => c.path));
+  notes.push(`test selection: manifest traced at ${manifest.commit}, an ancestor of HEAD; this tree differs from it in ${changed.length} path(s), ${changed.filter((c) => ownPaths.has(c.path)).length} of them in this change against ${baseFlag ? `--base ${where.base}` : where.base}`);
   if (!checked.ok) {
-    // Stale only through dependencies this very change set names: every stale row is then a
-    // selected row, so selection is sound. Stale through anything else, the manifest describes a
-    // tree this run has no account of, and the whole suite runs.
-    if (!staleExplained(checked, changed)) return { files: null, text: `${notes.join("\n")}\ntest selection: FULL: manifest is stale (${checked.problems[0]}${checked.problems.length > 1 ? `; +${checked.problems.length - 1} more` : ""})` };
-    notes.push(`test selection: manifest is stale for ${checked.stale.size} row(s), all through paths in this change; they are selected`);
+    const unexplained = unexplainedStaleness(checked, changed);
+    if (unexplained) return full(`manifest is stale (${unexplained}${checked.problems.length > 1 ? `; ${checked.problems.length} problem(s) in all` : ""})`);
+    notes.push(`test selection: manifest is stale for ${checked.stale.size} row(s), all through paths that differ from its commit; they are selected`);
   }
-  const selection = selectTests(manifest, changed, isSuiteTestIn(suite));
-  const text = [...notes, formatSelection(selection, base, changed.length)].join("\n");
+  const selection = selectTests(manifest, changed, isSuiteTestIn(suite), undefined, ownPaths);
+  const text = [...notes, formatSelection(selection, manifest.commit, changed.length)].join("\n");
   return { files: selection.kind === "full" ? null : [...selection.files.keys()].sort(), text };
 }
 

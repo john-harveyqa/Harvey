@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   assembleManifest, buildManifest, checkManifest, classifyTrace, coarsen, directoryCounts, emptyEdges, formatSelection, githubManifestCandidate, MANIFEST_PATH, manifestControls, parseManifest,
-  parseNameStatus, pruneToAncestors, publishReason, publishRows, publishVersion, retraceRows, rowDigest, selectionBase, selectTests, staleExplained, testReaders, tracedRows, trustedGithubPublication, trustedPublication, unionRetrace,
+  parseNameStatus, pruneToAncestors, publishReason, publishRows, publishVersion, retraceRows, rowDigest, selectionBase, selectTests, testReaders, tracedRows, trustedGithubPublication, trustedPublication, unexplainedStaleness, unionRetrace,
   type ChangedPath, type GithubArtifactRecord, type GithubRunRecord, type Manifest, type TestRow, type TraceRecord,
 } from "./test-deps.js";
 import { AFFECTS_NOTHING, ALWAYS_FULL, affectsNothingReason, alwaysFullReason, type PathPolicy } from "./test-selection-policy.js";
@@ -398,7 +398,7 @@ describe("checkManifest against a real tree", () => {
     expect([...check.stale]).toEqual(["src/a.test.ts"]);
   });
 
-  it("staleness is explained only by moved receipts that the change set names; anything structural is not", () => {
+  it("staleness is explained only by moved receipts that the change set names; a damaged row is not", () => {
     const f = fixture();
     writeFileSync(join(f.root, "src/data.json"), "{\"changed\":true}");
     writeFileSync(join(f.root, "briefs/three.md"), "3");
@@ -407,15 +407,32 @@ describe("checkManifest against a real tree", () => {
     expect(check.structural).toEqual([]);
     expect([...check.moved.paths]).toEqual(["src/data.json"]);
     expect([...check.moved.listings]).toEqual(["briefs"]);
-    expect(staleExplained(check, changed(["src/data.json", "M"], ["briefs/three.md", "A"]))).toBe(true);
-    expect(staleExplained(check, changed(["src/data.json", "M"]))).toBe(false);
-    expect(staleExplained(check, changed(["src/data.json", "M"], ["briefs/one.md", "M"]))).toBe(false);
-    expect(staleExplained(check, changed(["briefs/three.md", "A"]))).toBe(false);
+    expect(unexplainedStaleness(check, changed(["src/data.json", "M"], ["briefs/three.md", "A"]))).toBeNull();
+    expect(unexplainedStaleness(check, changed(["src/data.json", "M"]))).toBe("listing changed: briefs/, under which the diff adds or removes nothing");
+    expect(unexplainedStaleness(check, changed(["src/data.json", "M"], ["briefs/one.md", "M"]))).toBe("listing changed: briefs/, under which the diff adds or removes nothing");
+    expect(unexplainedStaleness(check, changed(["briefs/three.md", "A"]))).toBe("dependency moved: src/data.json, which the diff does not name");
     const edited = parseManifest(JSON.stringify(f.manifest));
     edited.tests["src/a.test.ts"]!.reads = [];
     const structural = checkManifest(edited, f.root, universe, f.suite);
-    expect(structural.structural.length).toBeGreaterThan(0);
-    expect(staleExplained(structural, changed(["src/data.json", "M"], ["briefs/three.md", "A"]))).toBe(false);
+    expect(structural.integrity.length).toBeGreaterThan(0);
+    expect(unexplainedStaleness(structural, changed(["src/data.json", "M"], ["briefs/three.md", "A"]))).toBe("row digest mismatch (edited by hand?): src/a.test.ts");
+  });
+
+  // GitLab #3224: main merged a new test and deleted another after the trace. Neither damages the manifest: the
+  // new test runs because the diff adds it, and the deleted one is not selected because the suite no longer collects it.
+  it("a test with no row is explained only by a diff that adds it, and a row for an uncollected test only by one that removes it", () => {
+    const f = fixture();
+    writeFileSync(join(f.root, "src/b.test.ts"), "b");
+    rmSync(join(f.root, "src/a.test.ts"));
+    const universe = new Set([...f.universe, "src/b.test.ts"]);
+    universe.delete("src/a.test.ts");
+    const check = checkManifest(f.manifest, f.root, universe, ["src/b.test.ts"]);
+    expect([...check.unrowed]).toEqual(["src/b.test.ts"]);
+    expect([...check.removed]).toEqual(["src/a.test.ts"]);
+    expect(check.integrity).toEqual([]);
+    expect(unexplainedStaleness(check, changed(["src/b.test.ts", "A"], ["src/a.test.ts", "D"]))).toBeNull();
+    expect(unexplainedStaleness(check, changed(["src/b.test.ts", "M"], ["src/a.test.ts", "D"]))).toBe("test without a manifest row: src/b.test.ts, which the diff does not add");
+    expect(unexplainedStaleness(check, changed(["src/b.test.ts", "A"]))).toBe("manifest row for a test the suite does not collect: src/a.test.ts, which the diff does not remove");
   });
 
   it("a row that names a path or listing with no recorded receipt is stale", () => {
@@ -507,6 +524,64 @@ describe("selectTests: reasons", () => {
   });
 });
 
+// GitLab #3224: main's manifest lags main whenever main's newest push run has not finished green, so the diff against
+// the manifest's commit holds main's later merges beside the pull request's own paths. Main's paths must not force FULL,
+// and the rows they moved still run, because their edges are not known on the tree under test.
+describe("selectTests against a manifest older than the base: the change's own paths and main's", () => {
+  const suite = ["src/a.test.ts", "src/b.test.ts", "src/c.test.ts", "src/d.test.ts", "src/e.test.ts", "src/r.test.ts", "src/t.test.ts"];
+  const inSuite = (path: string): boolean => suite.includes(path);
+  const M = manifest({
+    "src/a.test.ts": row({ imports: ["src/a.test.ts", "src/a.ts"] }),
+    "src/b.test.ts": row({ imports: ["src/b.test.ts"], reads: ["SESSION.md"] }),
+    "src/c.test.ts": row({ imports: ["src/c.test.ts", "src/shared.ts"] }),
+    "src/d.test.ts": row({ imports: ["src/d.test.ts"], repo: ["git log"] }),
+  });
+  // The shape of pull request 205 (run 50653890854): it changed SESSION.md, and main had since changed a module, a file
+  // no test reads, and added a test file.
+  const sinceManifest = changed(["SESSION.md", "M"], ["src/a.ts", "M"], ["targets/answer.md", "M"], ["src/e.test.ts", "A"]);
+  const selected = (sel: ReturnType<typeof selectTests>): string[] | string => (sel.kind === "selected" ? [...sel.files.keys()].sort() : `FULL: ${sel.reason}`);
+
+  it("a handoff-only change selects its readers and the rows main moved, instead of FULL", () => {
+    expect(selected(selectTests(M, sinceManifest, inSuite))).toBe("FULL: targets/answer.md changed and no light-suite test depends on it (not on the reviewed affects-nothing list)");
+    for (const order of [sinceManifest, [...sinceManifest].reverse()]) {
+      const sel = selectTests(M, order, inSuite, undefined, new Set(["SESSION.md"]));
+      expect(selected(sel)).toEqual(["src/a.test.ts", "src/b.test.ts", "src/d.test.ts", "src/e.test.ts"]);
+      expect(sel.kind === "selected" && sel.notOwn).toEqual({ tests: ["src/a.test.ts", "src/e.test.ts"], uncovered: ["targets/answer.md"] });
+      expect(sel.kind === "selected" && sel.files.get("src/b.test.ts")).toEqual([{ path: "SESSION.md", why: "read at runtime" }]);
+      expect(formatSelection(sel, COMMIT, order.length)).toContain("test selection: 2 of these only through paths changed since the manifest's commit but not in this change");
+      expect(formatSelection(sel, COMMIT, order.length)).toContain("test selection: no test depends on 1 path(s) changed since the manifest's commit but not in this change, which therefore force nothing: targets/answer.md");
+    }
+  });
+
+  it("a source change selects its dependents while main moved other files, and its own uncovered path is still FULL", () => {
+    const since = changed(["src/shared.ts", "M"], ["src/a.ts", "M"], ["targets/answer.md", "M"]);
+    expect(selected(selectTests(M, since, inSuite, undefined, new Set(["src/shared.ts"])))).toEqual(["src/a.test.ts", "src/c.test.ts", "src/d.test.ts"]);
+    const docs = changed(["docs/design/x.md", "M"], ["src/a.ts", "M"]);
+    expect(selected(selectTests(M, docs, inSuite, undefined, new Set(["docs/design/x.md"])))).toBe("FULL: docs/design/x.md changed and no light-suite test depends on it (not on the reviewed affects-nothing list)");
+    expect(selected(selectTests(M, docs, inSuite, undefined, new Set(["src/a.ts"])))).toEqual(["src/a.test.ts", "src/d.test.ts"]);
+  });
+
+  // An edge missing from the manifest: after the trace, main made src/y.ts import src/p.ts, and this change edits src/p.ts.
+  // src/t.test.ts reaches src/p.ts only through that new import; it runs because main moved src/y.ts, one of its inputs.
+  it("a test that newly reaches the changed file through an importer main changed after the trace is selected, or the run is FULL", () => {
+    const N = manifest({
+      "src/t.test.ts": row({ imports: ["src/t.test.ts", "src/y.ts"] }),
+      "src/r.test.ts": row({ imports: ["src/r.test.ts", "src/p.ts"] }),
+    });
+    const since = changed(["src/y.ts", "M"], ["src/p.ts", "M"]);
+    const sel = selectTests(N, since, inSuite, undefined, new Set(["src/p.ts"]));
+    expect(selected(sel)).toEqual(["src/r.test.ts", "src/t.test.ts"]);
+    expect(sel.kind === "selected" && sel.files.get("src/t.test.ts")).toEqual([{ path: "src/y.ts", why: "import" }]);
+    const unread = manifest({ "src/t.test.ts": row({ imports: ["src/t.test.ts", "src/y.ts"] }) });
+    expect(selected(selectTests(unread, since, inSuite, undefined, new Set(["src/p.ts"])))).toBe("FULL: src/p.ts changed and no light-suite test depends on it (not on the reviewed affects-nothing list)");
+  });
+
+  it("a toolchain file main changed after the trace is FULL, saying the change did not touch it", () => {
+    const since = changed(["SESSION.md", "M"], ["vitest.config.ts", "M"]);
+    expect(selected(selectTests(M, since, inSuite, undefined, new Set(["SESSION.md"])))).toBe("FULL: vitest.config.ts changed since the manifest's commit, though not in this change (vitest configuration: collection, pools, timeouts)");
+  });
+});
+
 describe("selectTests: fail-safe triggers", () => {
   const M = manifest({ "src/a.test.ts": row({ imports: ["src/a.test.ts", "src/a.ts"], lists: [""] }) });
 
@@ -538,9 +613,20 @@ describe("selectTests: fail-safe triggers", () => {
     expect(selectTests(scoped, changed(["docs/new.md", "A"]), isSuite)).toMatchObject({ kind: "selected" });
   });
 
-  it("a light-suite test file with no manifest row means the manifest is stale", () => {
-    expect(selectTests(M, changed(["src/b.test.ts", "A"]), isSuite)).toEqual({ kind: "full", reason: "src/b.test.ts is a light-suite test with no manifest row (manifest stale)" });
+  it("a light-suite test file with no manifest row runs when the diff adds it, and is FULL when it does not", () => {
+    const added = selectTests(M, changed(["src/b.test.ts", "A"]), isSuite);
+    expect(added.kind === "selected" && Object.fromEntries(added.files)).toEqual({
+      "src/a.test.ts": [{ path: "src/b.test.ts", why: "added under listed <repo root>/" }],
+      "src/b.test.ts": [{ path: "src/b.test.ts", why: "a light-suite test with no manifest row: it runs" }],
+    });
+    expect(selectTests(M, changed(["src/b.test.ts", "M"]), isSuite)).toEqual({ kind: "full", reason: "src/b.test.ts is a light-suite test with no manifest row that this diff does not add (manifest stale)" });
     expect(selectTests(M, changed(["src/b.test.ts", "D"]), isSuite)).toMatchObject({ kind: "full", reason: /was removed and no light-suite test depends on it/ });
+  });
+
+  it("a deleted test that still has a row is not selected: the suite no longer collects it", () => {
+    const both = manifest({ "src/a.test.ts": row({ imports: ["src/a.test.ts", "src/a.ts"] }), "src/c.test.ts": row({ imports: ["src/c.test.ts", "src/a.ts"] }) });
+    const sel = selectTests(both, changed(["src/c.test.ts", "D"], ["src/a.ts", "M"]), isSuite);
+    expect(sel.kind === "selected" && [...sel.files.keys()]).toEqual(["src/a.test.ts"]);
   });
 
   it("the base comes from the explicit variable or a merge-request pipeline; main, schedules and bare runs are full", () => {

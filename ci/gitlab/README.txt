@@ -369,10 +369,14 @@ main; the pull request's base comes from the event payload. The
 registry rather than the job artifact was chosen on GitLab because artifact download by job token is Premium-only
 (MEASURED 2026-10-31: HTTP 401 from a merge-request pipeline) and the project drops to Free on
 2026-11-10. It prints "FULL: <reason>" and runs everything when no manifest can be fetched or
-parsed, when it is stale through any path outside the diff, when a changed path is covered by no measured edge and is not on the reviewed list in
-src/test-selection-policy.ts, when the change touches the toolchain or CI configuration
+parsed, when HEAD does not descend from the commit it was traced at, when it is damaged or stale through any path outside the diff
+against that commit, when a path of the change's own (the diff against the pull request's base) is covered by no measured edge and
+is not on the reviewed list in src/test-selection-policy.ts, when the tree differs from the manifest's commit in the toolchain or CI configuration
 (package.json, the lockfile, vitest/tsconfig, the tracer, .gitlab-ci.yml, ci/gitlab/**), on the
-default branch, on schedules, and whenever there is no merge-request diff base. The GitLab
+default branch, on schedules, and whenever there is no merge-request diff base. Main's own merges after the trace (the
+manifest lags main until main's newest push run finishes green) force nothing else (GitLab #3224): the rows whose inputs
+they moved are selected, because their edges are not known on the tree under test, a test file they added runs, and a path
+they changed that no test reads is listed, not FULL. The GitLab
 light:verify job ran on every pipeline with no `changes:` rule until GitLab #2922, so selection was a property of
 its test step, backstopped by the full run on every main pipeline, and a miss found there was a manifest defect to
 file and fix. The hosted verify job selects the same way: a pull request run selects, and a push run of main, which
