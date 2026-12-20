@@ -58,7 +58,21 @@ metadata and observer signal ownership belong to root, distinct from the target 
 image overlay holds that metadata and is recorded explicitly. Fixed limits are
 64 PIDs, 512 MiB and two CPUs per container. Linux and macOS controllers require
 an owned local Unix socket and a Linux daemon; unsupported configurations are
-disclosed before target work.
+disclosed before target work. The target runs as the controller's own user, so
+a controller running as root is refused before a container starts
+(`containment-target-identity-unavailable`). The disposable root belongs to the
+controller and is closed to other users, and the observer holds no file-permission
+override, so it reads and removes the mount marker, and enters the stage's working
+directory, with only its effective user switched to the target's, as it already
+does to signal the target. On a native Linux filesystem with a rootful daemon a
+stage therefore starts (GitLab #3133; tried once by hand in a container, since no
+pipeline runs the physical containment cases on Linux: GitLab #1591). Once a
+stage starts, on any controller, an install that needs a package registry fails,
+because the stage has no network: in that container the sample app's
+`npm install` stopped on the registry lookup, and the stages that need the
+install (build, test and typecheck) read not assessed (`prerequisite-not-passed`,
+GitLab #3155). The ruled fix is an install from packages fetched before
+containment, outside the stage; it is not built yet (GitLab #3155).
 
 Approved values enter the target environment through bounded private stdin,
 never runtime argv or container configuration. Runtime inspection proves the

@@ -76,9 +76,14 @@ an `include` or `extends` outside the tree, an image's default user) is counted 
 Dockerfiles, Terraform, Kubernetes and Helm are still listed as found and not assessed by
 `INFRA-SCOPE-00` (GitLab #3103). A client's live infrastructure is not probed.
 
-**What it cannot see:** M1's rules are JS/TS-only. Every other language present in the target gets
-an `M1-LANG-00` not-assessed row naming it. Files the source loader cannot read
-(`.svelte`/`.vue`/`.astro`) get a counted row too.
+**What it cannot see:** M1's tenant-isolation rules are JS/TS-only (every custom Semgrep rule and the
+tenant-scope AST detectors); the third-party Semgrep packs M1 also runs cover some other languages for
+generic issues, not for tenant scoping. Source in Python, Go, Ruby, Java, Kotlin, PHP, C#, Rust,
+Elixir or Scala gets an `M1-LANG-00` row naming each language; source in another language (C or C++,
+for example) does not yet get one, a gap tracked as GitLab #2897. When those files are at most 5% of the source files M1
+recognises and at most 10 files, the row is a method note that names every file and M1 stays
+assessed; above either bound M1 reads partial. Files the source loader cannot read
+(`.svelte`/`.vue`/`.astro`) get a counted row (`M1-SFC-00`) under the same bounds.
 
 ---
 
@@ -177,6 +182,18 @@ silent downgrade.
 Every slop class is gated by a **positive + negative fixture pair**, so a class that stops firing
 fails the suite.
 
+**Other languages:** Python, Go and Rust source is examined by a bounded rule set: `except` handlers
+whose first statement is `pass` or `...` (Python), `panic(...)` outside package `main` (Go), and
+`todo!`/`unimplemented!` stubs and `unsafe` blocks that call `.unwrap()` (Rust). Beyond it, M5 opens
+those files only for the unused-CSS check's class-name lookups; dead or unused code, hardcoded
+deployment values and every other construct are not read in them. Each such language gets an
+`M5-SOURCE-COVERAGE-<LANGUAGE>` method note saying so, and M5 stays assessed on that account
+(operator ruling 2026-12-19, GitLab #3135), unless a directory too wide to copy was left out unread
+(`M1-WIDE-STATIC-00` then keeps M5 partial). C#, C and C++ source, which M5 has no classifier for
+yet, gets the same row under M1's bounds, applied to the sum of those files against every product
+source file M5 identified: at most 5% and at most 10 files is a method note, above either bound M5
+reads partial.
+
 ---
 
 ## M6 — Simplification / reuse / maintainability
@@ -202,6 +219,14 @@ well-known library already does; over-abstraction; inconsistent patterns that ra
 Unanimous flags go to human triage, unanimous spares are spared, **a split goes to a human
 adjudicator with both arguments and never straight into a report**, and a file reviewed by only one
 pass is surfaced loudly as uncompared rather than defaulted to spare.
+
+**Other languages:** M6 reads JavaScript/TypeScript only: its indicators and the `simplify-scan`
+packet take those files alone. Python, Go, Rust, C#, C and C++ source each gets an
+`M6-SOURCE-COVERAGE-<LANGUAGE>` row under the same bounds as M5's, applied to the sum of those files
+against every product source file M6 identified: at most 5% and at most 10 files is a method note,
+above either bound M6 reads partial. Whether to add a classifier for any of them is an open
+question, tracked as GitLab #3076. Source in Ruby, Java, Kotlin, PHP, Elixir or Scala does not yet
+get an M5 or M6 source-coverage row; that gap is tracked as GitLab #3174.
 
 ---
 
@@ -314,7 +339,12 @@ cardholder data → PCI.
 schema list and compares exact column grants with supported role/RLS semantics. Configure
 `--schemas public,private` (or `PII_PRODUCT_SCHEMAS`); the default selects `public` and reports
 other discovered schemas as unexamined. `M10-PROT-00` states examined and unexamined populations,
-configuration provenance and remaining review. Missing encryption metadata does not establish
+configuration provenance and remaining review. On a connected run it also states six protection
+checks: views, functions callable as RPCs, the row policies on classified tables and Supabase Storage
+buckets, read from the catalog in a transaction the database confirms read-only; and backups and key
+management, read from a statement file the operator supplies (`--protection-statement <file>` or
+`PII_PROTECTION_STATEMENT`) and reported as attested, not inspected. With no statement file those
+two read not assessed in this run. Missing encryption metadata does not establish
 plaintext storage. Source references bind a reviewed file/digest/line; they do not certify
 cryptographic behavior, every read/write path or key management. The schema tier retains
 sensitivity classification with protection explicitly unassessed.

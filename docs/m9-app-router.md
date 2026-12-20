@@ -296,11 +296,14 @@ terminates a *nested* loop — a false negative, never a false positive. Pattern
    through further local assignments), with no `.slice(...)`/`.splice(...)` bound anywhere in the
    mapped expression's receiver chain.
 
-**Detection method:** AST, reading only the loop HEADER and the mapped expression — never the loop
-body or any other code in the handler; both scope statements appear in the finding's own evidence,
-not only here. **Disclosed limitation, with the population MEASURED on the target it runs against**
-(`M9 — Uncapped retry/fan-out — scope`, an Info row emitted whenever the target has any route/edge
-handler at all, naming its own count for each): four sub-shapes this pass does not reach — retries
+**Detection method:** AST. The loop BODY is read only to recognise a retry loop (an outbound call and
+a `catch`); whether the loop is capped is read from its HEADER alone. A fan-out's cap is read from the
+mapped expression's receiver chain alone, and its collection is tied to the request through the
+handler's parameters and local variable declarations. Both scope statements appear in the finding's own
+evidence, not only here. **Disclosed limitation, with the population MEASURED on the target it runs
+against** (`M9 — Uncapped retry/fan-out — scope`, an Info row emitted whenever the target has any
+route/edge handler at all, naming its count on the target for each sub-shape but recursion, which it
+names with no count; GitLab #3128): four sub-shapes this pass does not reach — retries
 delegated to a retry/backoff/concurrency library (the cap lives in a config object this pass doesn't
 read); a fan-out over a collection this pass does not tie to the request, typically an unbounded DB
 read (left unflagged to hold precision, not silently dropped); retry by RECURSION, a helper calling
