@@ -516,7 +516,7 @@ describe("dependency prefetch record", () => {
     const at = new Date().toISOString();
     return {
       stageId: f.plan.stages.find((row) => row.kind === "install")!.id, manager: "npm", status: "passed", reasonCode: "prefetch-verified",
-      reason: "Harvey fetched the 2 package tarballs package-lock.json pins for linux/arm64 from registry.npmjs.org before containment, outside any stage, and checked each against the lockfile's sha512 integrity before storing it (10 bytes; 0 optional packages for other platforms left out). The install stage then ran npm ci --offline from that store with no network.",
+      reason: "Harvey fetched the 2 package tarballs package-lock.json pins for linux/arm64 from registry.npmjs.org before containment, outside any stage, and checked each against the lockfile's sha512 integrity before storing it (10 bytes; 0 optional packages for other platforms left out), for the install stage to read offline.",
       falsifier: "An install that needed a package the store lacks stops with ENOTCACHED.", lockfile: "package-lock.json", registryHost: "registry.npmjs.org",
       platform: { os: "linux", cpu: "arm64" }, packages: { entries: 3, planned: 2, duplicates: 1, otherPlatform: 0, local: 0, verified: 2 }, bytes: 10,
       startedAt: at, endedAt: at, durationMs: 0, ...change,
@@ -525,6 +525,16 @@ describe("dependency prefetch record", () => {
   const refusedInstall = (f: Awaited<ReturnType<typeof fixture>>, reasonCode: string) => withheld(f).map((row) => row.kind !== "install" ? row
     : createReadinessNotAssessedReceipt(f.context, row.stageId, { reasonCode, reason: "The install was not run: a git dependency.", provenance: ["readiness dependency prefetch, before containment"], falsifier: "Pin registry tarballs." }));
 
+  const deliver = (f: Awaited<ReturnType<typeof fixture>>, execution: ReturnType<typeof closeReadinessExecutionV1>) => {
+    const artifacts = createReadinessArtifactsV1(f.context, { binding: f.binding, execution });
+    const digest = (text: string) => createHash("sha256").update(text).digest("hex");
+    return assembleReadinessDelivery({
+      artifacts: { descriptorJson: artifacts.descriptorJson, executionJson: artifacts.executionJson },
+      bindings: { descriptorSha256: digest(artifacts.descriptorJson), executionSha256: digest(artifacts.executionJson), originalPlanSha256: f.binding.planSha256, sourceContentSha256: f.binding.source.contentSha256 },
+    });
+  };
+  const RAN = "ran npm ci --offline from that store with no network";
+
   it("carries a passed prefetch beside a contained install into the artifact, the report's install edge and SARIF", async () => {
     const f = await fixture();
     const receipts = await schemaOnlyReceipts(f);
@@ -532,16 +542,11 @@ describe("dependency prefetch record", () => {
     const execution = closeReadinessExecutionV1(f.context, { binding: f.binding, receipts, cleanup: await cleanupDisposableTarget(f.target), dependencyPrefetch: record });
     expect(execution.dependencyPrefetch).toEqual(record);
     expect(importChanged(f, execution).execution).toEqual(execution);
-    const artifacts = createReadinessArtifactsV1(f.context, { binding: f.binding, execution });
-    const digest = (text: string) => createHash("sha256").update(text).digest("hex");
-    const delivery = assembleReadinessDelivery({
-      artifacts: { descriptorJson: artifacts.descriptorJson, executionJson: artifacts.executionJson },
-      bindings: { descriptorSha256: digest(artifacts.descriptorJson), executionSha256: digest(artifacts.executionJson), originalPlanSha256: f.binding.planSha256, sourceContentSha256: f.binding.source.contentSha256 },
-    });
+    const delivery = deliver(f, execution);
     const html = readinessSection(delivery);
     const install = /<article data-readiness-population="workspaceStageEdges"[^>]*>(?:(?!<\/article>)[\s\S])*?\/ install: Passed[\s\S]*?<\/article>/.exec(html)?.[0] ?? "";
     expect(install).toContain("from registry.npmjs.org before containment, outside any stage");
-    expect(install).toContain("ran npm ci --offline from that store with no network");
+    expect(install).toContain(RAN);
     expect(reconcileReadinessHtml(delivery, html)).toMatchObject({ ok: true, errors: [] });
     // The sentence on the install edge is bound: a summary without it is refused.
     const stripped = html.replace(install, install.replace(/<div class="readiness-field"><dt>dependency Prefetch<\/dt>[\s\S]*?<\/div>/, ""));
@@ -549,6 +554,34 @@ describe("dependency prefetch record", () => {
     expect(reconcileReadinessHtml(delivery, stripped).ok).toBe(false);
     const sarif = JSON.stringify(toSarif([], { coverage: [] }, { readiness: delivery }));
     expect(sarif).toContain("Dependency prefetch (passed): Harvey fetched the 2 package tarballs");
+    expect(sarif).toContain(RAN);
+  });
+
+  // 187-S1-1: the prefetch passes before the install's container exists, so its record says nothing of the install. Here the
+  // stage container is refused at inspection (no target work begins): no output may say the install ran.
+  it("never says the install ran when its container was refused at inspection after a passed prefetch", async () => {
+    const f = await fixture();
+    const install = f.plan.stages.find((row) => row.kind === "install")!;
+    const admission = await admitReadinessStage(f.admission, install.id, f.target) as Admitted;
+    prepareReadinessSpawn(f.context, admission);
+    const refused = schemaOnlyContainedProcess();
+    noTargetFacts(refused);
+    Object.assign(refused, { state: "spawn-error", errors: [{ phase: "spawn", code: "CONTAINER_ISOLATION_UNVERIFIED" }] });
+    refused.termination.tree = "not-started";
+    Object.assign(docker(refused), { namespace: "not-started", targetWork: "not-started", metadata: "unavailable", isolationVerified: false, targetIdentity: null, observerNodeVersion: null });
+    const receipt = createReadinessProcessReceipt(f.context, admission, refused, limits);
+    expect(receipt.status).toBe("failed");
+    const receipts = withheld(f).map((row) => row.stageId === install.id ? receipt : row);
+    const execution = closeReadinessExecutionV1(f.context, { binding: f.binding, receipts, cleanup: await cleanupDisposableTarget(f.target), dependencyPrefetch: prefetch(f) });
+    const delivery = deliver(f, execution);
+    const html = readinessSection(delivery);
+    const sarif = JSON.stringify(toSarif([], { coverage: [] }, { readiness: delivery }));
+    expect(reconcileReadinessHtml(delivery, html)).toMatchObject({ ok: true, errors: [] });
+    for (const output of [html, sarif]) {
+      expect(output).toContain("from registry.npmjs.org before containment, outside any stage");
+      expect(output).not.toContain(RAN);
+      expect(output).not.toMatch(/install stage then ran/i);
+    }
   });
 
   it("refuses an install that ran on a prefetch that did not pass, and a prefetch diagnostic without its record", async () => {

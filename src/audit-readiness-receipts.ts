@@ -787,6 +787,20 @@ function validateCopyOmissions(value: unknown): asserts value is ReadinessCopyOm
   }
   if (new Set(paths).size !== paths.length) invalid("duplicate copy omission");
 }
+/**
+ * GitLab#3155 (187-S1-1): what a delivery may say about the install's dependencies. The prefetch record describes only the
+ * fetch, which happens before the install's container exists; the sentence that the install ran offline from that store is
+ * added only when the install receipt itself shows contained target work began. Null when no passed prefetch served `stageId`.
+ */
+export function readinessDependencyPrefetchSummary(execution: Pick<ReadinessExecutionV1, "dependencyPrefetch" | "stages">, stageId: string): string | null {
+  const prefetch = execution.dependencyPrefetch;
+  if (prefetch?.status !== "passed" || prefetch.stageId !== stageId) return null;
+  const install = execution.stages.find((stage) => stage.stageId === stageId);
+  const ran = install?.execution.kind === "process" && install.execution.process.containment.kind === "docker-pid-namespace"
+    && install.execution.process.containment.targetWork === "begun";
+  return ran ? `${prefetch.reason} The install stage then ran npm ci --offline from that store with no network.` : prefetch.reason;
+}
+
 const PREFETCH_COUNTS = ["entries", "planned", "duplicates", "otherPlatform", "local", "verified"] as const;
 /** A prefetch record agrees with itself and with the install receipt it served: no install ran on a prefetch that did not pass. */
 function validateDependencyPrefetch(value: unknown, stages: readonly StageReceiptV1[]): void {

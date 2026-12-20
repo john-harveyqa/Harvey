@@ -32,6 +32,7 @@ import { createReadinessDisclosureV1, validateReadinessDeliveryV1, type Readines
 import { assembleReadinessBuiltBundleDocumentV1, assertReadinessBuiltBundlePreservedV1, reconcileReadinessBuiltBundleFindingsV1, resolveReadinessBuiltBundleSourceV1, validateReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evidence.js";
 import type { ReadinessBuiltBundleDeliveryV1 } from "./audit-built-bundle-delivery.js";
 import { parseReadinessBuiltBundleAssessmentV1 } from "./audit-readiness-bundles.js";
+import { readinessDependencyPrefetchSummary } from "./audit-readiness-receipts.js";
 import { BUILT_BUNDLE_SCAN_LIMITS } from "./scan/built-bundle-secrets.js";
 import { semanticFindingIdentity, validateReadinessDiffV1, type FindingIdentityOptions } from "./audit-diff.js";
 import type { AuditContext, BaselineSummary, CoverageRow, Finding, FindingsDocument, FindingsValidationContext, Severity } from "./findings.js";
@@ -261,8 +262,9 @@ function readinessNotifications(delivery: ReadinessDeliveryV1): SarifNotificatio
   const omissions = delivery.execution.copyOmissions ?? [];
   const omitted = omissions.length ? ` ${omissions.length} committed source link(s) did not resolve and were left out of the disposable copy: ${omissions.map((row) => row.path).join(", ")}.` : "";
   // GitLab#3155: the install's dependency fetch before containment, and whether the install ran on it.
+  // 187-S1-1: the prefetch's own record describes the fetch alone; that the install then ran offline is said only from its receipt.
   const prefetch = delivery.execution.dependencyPrefetch;
-  const fetched = prefetch ? ` Dependency prefetch (${prefetch.status}): ${prefetch.reason}` : "";
+  const fetched = prefetch ? ` Dependency prefetch (${prefetch.status}): ${readinessDependencyPrefetchSummary(delivery.execution, prefetch.stageId) ?? prefetch.reason}` : "";
   return [...workspaceRows, ...stageRows, {
     descriptor: { id: "harvey/readiness/execution" }, level: delivery.status === "passed" && !omissions.length ? "note" : "warning",
     message: { text: `Readiness execution: ${delivery.status}; cleanup: ${delivery.execution.cleanup.status}.${omitted}${fetched} Process success does not establish target test assertions or a quality score.` },

@@ -95,7 +95,9 @@ describe("readiness dependency prefetch (GitLab#3155)", () => {
     expect(await readFile(join(t.store, "_cacache", "content-v2", "sha512", zod.slice(0, 2), zod.slice(2, 4), zod.slice(4)))).toEqual(tarballBytes("zod@3.25.76"));
     expect(record.bytes).toBe(["zod@3.25.76", "@scope/pkg@2.0.0", "@esbuild/linux-arm64@0.21.5", "not-windows@1.0.0", "a@1.0.0"].reduce((sum, id) => sum + tarballBytes(id).length, 0));
     expect(record.reason).toContain("from registry.npmjs.org before containment, outside any stage");
-    expect(record.reason).toContain("The install stage then ran npm ci --offline from that store with no network.");
+    // 187-S1-1: the record is written before the install's container exists, so it says nothing of the install having run.
+    expect(record.reason).toContain("for the install stage to read offline");
+    expect(record.reason).not.toMatch(/install stage then ran|ran npm ci/);
     expect(record.reason).toContain("no project .npmrc registry or credential setting was used");
     // Staging never remains in the store.
     expect(readNamesSafe(join(t.store, "_cacache"))).toEqual(["content-v2"]);

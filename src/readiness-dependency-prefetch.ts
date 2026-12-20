@@ -249,6 +249,6 @@ export async function prefetchReadinessDependencies(input: {
   }
   const platformText = `${platform.os}${platform.cpu ? `/${platform.cpu}` : ""}`;
   return close("passed", "prefetch-verified",
-    `Harvey fetched the ${counts.planned} package tarballs ${lockfile} pins for ${platformText} from ${REGISTRY_HOST} before containment, outside any stage, and checked each against the lockfile's sha512 integrity before storing it (${bytes} bytes; ${counts.otherPlatform} optional packages for other platforms left out). The install stage then ran npm ci --offline from that store with no network. Only the lockfile was read for the fetch: no project .npmrc registry or credential setting was used.`,
+    `Harvey fetched the ${counts.planned} package tarballs ${lockfile} pins for ${platformText} from ${REGISTRY_HOST} before containment, outside any stage, and checked each against the lockfile's sha512 integrity before storing it (${bytes} bytes; ${counts.otherPlatform} optional packages for other platforms left out), for the install stage to read offline. Only the lockfile was read for the fetch: no project .npmrc registry or credential setting was used.`,
     "An install that needed a package the store lacks, or whose stored bytes differ from the lockfile, stops with ENOTCACHED rather than reaching the network; such a stop in the install receipt shows the store was incomplete.");
 }
