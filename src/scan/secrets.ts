@@ -38,7 +38,7 @@ import { isTestSourcePath } from "../detectors/load-sources.js";
 import { readEntriesSafe, statSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
 import { auditedFolderPlace, auditedFolderSpellings, mechanicalFinding } from "./common.js";
-import { gitRepoRootStatus } from "./git-probe.js";
+import { gitHistoryInput, gitRepoRootStatus, type GitHistoryInput } from "./git-probe.js";
 import { gitRefusalSummary } from "./git-refusal.js";
 import { relativizeScanScope } from "./scan-scope.js";
 import { scannerChildEnv } from "./scanner-root.js";
@@ -1103,14 +1103,16 @@ export function gitHistoryNotSuppliedFinding(): Finding {
  * to read is a step that did not run (#1663), a target that is not a repository root was given no history (not assessed in this run),
  * and a repository root has no row here. Undefined when the pass may start.
  */
-export function gitHistoryRootDisclosure(historyRoot: ReturnType<typeof gitRepoRootStatus> | undefined, scopeGitRefusal: string | undefined, historyDir: string): Finding | undefined {
+export function gitHistoryRootDisclosure(historyRoot: GitHistoryInput | undefined, scopeGitRefusal: string | undefined, historyDir: string): Finding | undefined {
   if (scopeGitRefusal !== undefined || historyRoot?.state === "refused") {
     // Git refused to answer (dubious ownership, a corrupt .git), which is not "not a repository":
     // the scope fell back to the working tree and the history pass could not run (#1663).
     const refusal = scopeGitRefusal ?? (historyRoot?.state === "refused" ? gitRefusalSummary(historyRoot.reason, historyDir) : "");
     return gitHistorySecretsUnavailableFinding(`git refused to read the repository (${refusal})${scopeGitRefusal !== undefined ? "; the scan scope fell back from tracked files to the working tree, so untracked files may be included, and" : ", so"} git history was not scanned`);
   }
-  return historyRoot !== undefined && historyRoot.state !== "root" ? gitHistoryNotSuppliedFinding() : undefined;
+  // History that is in the tree and was not scanned (a damaged .git, a nested repository, a search that could not finish) is not an input the run was never given.
+  if (historyRoot?.state === "unusable") return gitHistorySecretsUnavailableFinding(`${historyRoot.reason}`, "Deliver the engagement as a full git checkout that git reads (run `git status` in it), or run `trufflehog git` directly against the client's repository.");
+  return historyRoot?.state === "absent" ? gitHistoryNotSuppliedFinding() : undefined;
 }
 
 // #588 — the built bundle is where a client-inlined secret (Vite VITE_*, CRA REACT_APP_*, Next
@@ -1396,7 +1398,7 @@ export function scanSecrets(
   // target root (no signal beyond what location "(repo-wide)" already says), and on the
   // deterministic dry-run harness (src/cli/dry-run.ts) historyDir is a freshly minted scratch
   // path — embedding it would make the committed findings.json non-reproducible across runs.
-  const historyRoot = liveProviderVerification ? gitRepoRootStatus(historyDir) : undefined;
+  const historyRoot = liveProviderVerification ? gitHistoryInput(historyDir) : undefined;
   const rootRow = gitHistoryRootDisclosure(historyRoot, options.scopeGitRefusal, historyDir);
   if (rootRow) {
     findings.push(rootRow);

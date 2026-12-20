@@ -157,6 +157,8 @@ describe("M4 in the free scorecard reads what the duplication engine compared (G
       expect(m4.reason).toContain(NO_JS);
       expect(m4.reason).toContain("manifest, lockfile, configuration, data, markup, template, style or prose formats");
       expect(m4.reason).not.toMatch(/shell or SQL/);
+      expect(m4.scope).toContain("The duplication engine ran on this tree and compared no code");
+      expect(m4.scope).not.toContain("Not attempted");
     }
   });
 

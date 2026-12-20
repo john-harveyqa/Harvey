@@ -37,6 +37,7 @@ import { journeyCoverageNotAssessed, validateJourneyCoverageV1, type JourneyCove
 import { journeyTierVerdict, linkTestIntentFindings } from "./journey-grade.js";
 import { M3_EXPORT_NOT_PRODUCED_EXIT, parseM3DisclosureLines } from "./hotspot-scan.js";
 import { mutationExecutionFailureReason, mutationRunnerValidityReason, testQualityFromArtifact } from "./mutation-scan.js";
+import { GIT_HISTORY_UNUSABLE_PREFIX } from "./scan/git-probe.js";
 import { detectOrm, ORM_LABELS, type TargetOrm } from "./scan/framework-detect.js";
 import { isBoundedRuleSetRow, parseSourcePopulationReceipt, type SourcePopulationReceipt, unexaminedLanguageGap } from "./scan/polyglot-quality.js";
 import { checkUnreadablePaths } from "./scan/path-identity-coverage.js";
@@ -1164,6 +1165,9 @@ function m1TierScope(orm: TargetOrm): { applicable: typeof M1_PASS_TIERS; naNote
 
 const gitHistoryGapNote = (ctx: RunContext): string => {
   const refusal = ctx.gitRefusal?.(ctx.targetDir);
+  if (refusal?.startsWith(GIT_HISTORY_UNUSABLE_PREFIX)) {
+    return ` Coverage note: the git-history secret scan (TruffleHog) did not run — ${refusal.slice(GIT_HISTORY_UNUSABLE_PREFIX.length)} (SEC-TH-GH-00).`;
+  }
   if (refusal !== undefined) {
     return ` Coverage note: the git-history secret scan (TruffleHog) did not run — git refused to read this target's repository (${refusal}), so committed-secret history was not assessed and the scan scope may include untracked files (SEC-TH-GH-00, GitLab #1663).`;
   }

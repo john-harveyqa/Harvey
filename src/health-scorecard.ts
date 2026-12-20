@@ -608,7 +608,9 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
       `The duplication engine compared no code in a programming language: ${listed ? `it compared only ${listed}, which are manifest, lockfile, configuration, data, markup, template, style or prose formats, so no duplication of code was measured` : "it compared no file"}. ${cloneSentence} ${input.sourcePopulationGap ?? ""}`.replace(/\s+/g, " ").trim(),
       SOURCE_POPULATION_NEXT_STEP,
     );
-    dimensions.push(clones.length > 0 ? { ...row, evidence: rollupExamples(clones) } : row);
+    // The engine ran on this tree, so the row does not say "Not attempted by the free scan".
+    const ran = { ...row, scope: "The duplication engine ran on this tree and compared no code, so no duplication grade is given. Absence of a result here is not evidence of absence of a problem." };
+    dimensions.push(clones.length > 0 ? { ...ran, evidence: rollupExamples(clones) } : ran);
   } else if (input.duplication) {
     const score = duplicationScore(input.duplication.percentage);
     const settingsNote = jscpdSettingsNotAppliedSentence(input.duplicationSettingsNotApplied ?? []);

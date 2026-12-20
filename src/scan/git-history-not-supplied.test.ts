@@ -1,12 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { AUDIT_MODULES, type ModuleCoverage } from "../audit-coverage.js";
 import { assembleEngagementDocument } from "../audit-report.js";
 import type { Finding, ReportMeta } from "../findings.js";
-import { gitRepoRootStatus } from "./git-probe.js";
+import { GIT_HISTORY_UNUSABLE_PREFIX, gitHistoryInput, gitRefusalOf } from "./git-probe.js";
 import { resolveScanScope } from "./scan-scope.js";
 import { gitHistoryRootDisclosure } from "./secrets.js";
 
@@ -45,7 +45,7 @@ function historyRow(delivery: Delivery): Finding | undefined {
   if (delivery === "repository git refuses to read") process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER = "1";
   const scope = resolveScanScope(dir);
   try {
-    return gitHistoryRootDisclosure(gitRepoRootStatus(dir), scope.gitRefusal, dir);
+    return gitHistoryRootDisclosure(gitHistoryInput(dir), scope.gitRefusal, dir);
   } finally {
     scope.cleanup();
     delete process.env.GIT_TEST_ASSUME_DIFFERENT_OWNER;
@@ -70,5 +70,82 @@ describe("the git-history secret row follows what the run was given (GitLab#3216
     const read = (order: typeof cases) => order.map(([delivery]) => historyRow(delivery)?.coverageClass);
     expect(read([...cases].reverse())).toEqual([...cases].reverse().map(([, coverageClass]) => coverageClass));
     expect(read(cases)).toEqual(cases.map(([, coverageClass]) => coverageClass));
+  });
+});
+
+// GitLab#3216 round 1 (203-S1-1): "no history was supplied" is read from the delivered tree, not from git's answer. A `.git` entry of any
+// kind at the root or below it, a search that could not finish, or no git to ask, is history that is there (or cannot be shown absent),
+// so the row stays a step that did not run. Each shape is built from a real repository and damaged the way a delivery can be.
+describe("history that is in the tree is never read as 'no history was supplied' (203-S1-1)", () => {
+  const commit = (repo: string): void => {
+    execFileSync("git", ["init", "-q", repo]);
+    writeFileSync(join(repo, "creds.js"), "export const k = 1;\n");
+    execFileSync("git", ["-C", repo, "add", "-A"]);
+    execFileSync("git", ["-C", repo, "-c", "user.email=t@example.test", "-c", "user.name=t", "commit", "-q", "-m", "init"]);
+  };
+  const build = (shape: string): string => {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-history-shape-"));
+    dirs.push(dir);
+    writeFileSync(join(dir, "app.js"), "export const answer = 42;\n");
+    if (shape === "damaged HEAD") { commit(dir); writeFileSync(join(dir, ".git", "HEAD"), "garbage\n"); }
+    else if (shape === "missing objects directory") { commit(dir); rmSync(join(dir, ".git", "objects"), { recursive: true, force: true }); }
+    else if (shape === "empty .git folder") mkdirSync(join(dir, ".git"));
+    else if (shape === "nested repository") { mkdirSync(join(dir, "nested", "inner"), { recursive: true }); commit(join(dir, "nested", "inner")); }
+    else if (shape === "dangling .git link") symlinkSync(join(dir, "no-such-place"), join(dir, ".git"));
+    else if (shape === "gitfile to a missing folder") writeFileSync(join(dir, ".git"), `gitdir: ${join(dir, "no-such-gitdir")}\n`);
+    return dir;
+  };
+  const rowOf = (dir: string): Finding | undefined => gitHistoryRootDisclosure(gitHistoryInput(dir), undefined, dir);
+
+  const shapes: [string, string | undefined][] = [
+    ["damaged HEAD", ".git"], ["missing objects directory", ".git"], ["empty .git folder", ".git"], ["nested repository", "nested/inner/.git"],
+    ["dangling .git link", ".git"], ["gitfile to a missing folder", ".git"],
+  ];
+  it.each(shapes)("%s stays a step that did not run, naming the entry", (shape, entry) => {
+    const row = rowOf(build(shape));
+    expect(row).toMatchObject({ id: "SEC-TH-GH-00", coverageClass: "core-not-run" });
+    expect(row!.evidence).toContain(JSON.stringify(entry));
+    expect(row!.evidence).not.toContain("no git history was supplied");
+    expect(m1Of([row!]).status).toBe("partial");
+  });
+
+  it("the paid runner's note takes the same decision from the same function", () => {
+    for (const [shape] of shapes) expect(gitRefusalOf(build(shape)), shape).toMatch(new RegExp(`^${GIT_HISTORY_UNUSABLE_PREFIX}`));
+    expect(gitRefusalOf(build("archive"))).toBeUndefined();
+  });
+
+  it("an archive and a folder inside a repository still read optional scope, in either order", () => {
+    const parent = mkdtempSync(join(tmpdir(), "harvey-history-sub-"));
+    dirs.push(parent);
+    mkdirSync(join(parent, "app"));
+    writeFileSync(join(parent, "app", "app.js"), "export const answer = 42;\n");
+    commit(parent);
+    const trees = [build("archive"), join(parent, "app")];
+    for (const order of [trees, [...trees].reverse()]) for (const dir of order) expect(rowOf(dir)).toMatchObject({ coverageClass: "optional-scope" });
+  });
+
+  it("a search that cannot finish is unknown, not absent", () => {
+    const dir = build("archive");
+    mkdirSync(join(dir, "locked"));
+    writeFileSync(join(dir, "locked", "x.js"), "1\n");
+    chmodSync(join(dir, "locked"), 0o000);
+    try {
+      if (process.getuid?.() === 0) return; // root reads any folder, so the shape cannot be built
+      expect(rowOf(dir)).toMatchObject({ coverageClass: "core-not-run" });
+    } finally {
+      chmodSync(join(dir, "locked"), 0o755);
+    }
+  });
+
+  it("no git binary is a step that did not run, not 'no history was supplied'", () => {
+    const dir = build("archive");
+    const path = process.env.PATH;
+    process.env.PATH = mkdtempSync(join(tmpdir(), "harvey-no-git-"));
+    dirs.push(process.env.PATH);
+    try {
+      expect(rowOf(dir)).toMatchObject({ id: "SEC-TH-GH-00", coverageClass: "core-not-run" });
+    } finally {
+      process.env.PATH = path;
+    }
   });
 });

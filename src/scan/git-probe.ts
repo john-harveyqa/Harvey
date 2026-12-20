@@ -1,5 +1,5 @@
 import { runClientGit } from "../client-git.js";
-import { statSafe } from "../fs-walk.js";
+import { findEntriesNamed, statSafe } from "../fs-walk.js";
 import { gitRefusalSummary } from "./git-refusal.js";
 
 // A probe that asks git "is this a repository?" expects exactly one failure: git's own
@@ -17,11 +17,38 @@ export function gitProbeRefusal(error: unknown): string | undefined {
 // The refusal text for `dir` when git refuses to answer, else undefined (a repository root, or an
 // ordinary "not a repository root"). run-audit hands it to the M1 probe's history-gap note.
 export function gitRefusalOf(dir: string): string | undefined {
-  const status = gitRepoRootStatus(dir);
-  return status.state === "refused" ? gitRefusalSummary(status.reason, dir) : undefined;
+  const input = gitHistoryInput(dir);
+  if (input.state === "refused") return gitRefusalSummary(input.reason, dir);
+  return input.state === "unusable" ? `${GIT_HISTORY_UNUSABLE_PREFIX}${input.reason}` : undefined;
 }
 
-type GitRepoRootStatus = { state: "root" } | { state: "not-root" } | { state: "refused"; reason: string };
+/** Leads the text gitRefusalOf returns for history that is in the tree and was not scanned, so the paid note can word it apart from a refusal. */
+export const GIT_HISTORY_UNUSABLE_PREFIX = "git history is in the target and was not scanned: ";
+
+/**
+ * GitLab#3216 (fail-safe first): what the target holds for the git-history secret pass.
+ *   root      a repository root git accepts: the pass runs.
+ *   absent    git says "not a repository root" AND a finished no-follow walk met no `.git` entry of any kind (directory, file or
+ *             link) at the root or below it: an archive export, or a folder inside a repository. An input the run was never given.
+ *   refused   git refused to answer, or could not be started: a step that did not run.
+ *   unusable  git says "not a repository root" but the tree holds a `.git` entry (damaged HEAD, missing objects, an empty folder, a link
+ *             that points nowhere, a gitfile to a missing folder, a repository nested below the root), or the walk could not finish:
+ *             history that is there and was not scanned, or cannot be shown to be absent. A step that did not run.
+ * Both the free scan and the paid runner decide from this one function.
+ */
+export type GitHistoryInput = Exclude<GitRepoRootStatus, { state: "not-root" }> | { state: "absent" } | { state: "unusable"; reason: string };
+
+export function gitHistoryInput(dir: string): GitHistoryInput {
+  const status = gitRepoRootStatus(dir);
+  if (status.state !== "not-root") return status;
+  const walk = findEntriesNamed(dir, ".git");
+  if (!walk.complete) return { state: "unusable", reason: `whether the tree holds a \`.git\` entry could not be established (the search stopped at ${JSON.stringify(walk.stopped ?? "an unknown place")}), so history may be there` };
+  if (walk.found.length === 0) return { state: "absent" };
+  const named = walk.found.slice(0, 5).map((path) => JSON.stringify(path)).join(", ");
+  return { state: "unusable", reason: `the tree holds ${walk.found.length} \`.git\` entr${walk.found.length === 1 ? "y" : "ies"} (${named}${walk.found.length > 5 ? ", and more" : ""}) that git does not accept as the repository root of this target, so that history was not scanned` };
+}
+
+export type GitRepoRootStatus = { state: "root" } | { state: "not-root" } | { state: "refused"; reason: string };
 
 // "Not a repository" and "a subdirectory of one" are answers; any other git failure (dubious
 // ownership, a corrupt .git) is git refusing to answer, which the caller must not report as
@@ -31,6 +58,8 @@ export function gitRepoRootStatus(dir: string): GitRepoRootStatus {
   try {
     top = runClientGit(dir, ["rev-parse", "--show-toplevel"]).trim();
   } catch (error) {
+    // No git at all is not "not a repository": a checkout would read as an input the run was never given.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { state: "refused", reason: "git could not be started (not installed, or the target folder is missing)" };
     const refusal = gitProbeRefusal(error);
     if (refusal === undefined) return { state: "not-root" };
     process.stderr.write(`${gitRefusalSummary(refusal, dir)}\n`);

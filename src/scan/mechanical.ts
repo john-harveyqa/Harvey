@@ -33,6 +33,7 @@ import {
 import { MechanicalScanContext, type ContextAlias, type MechanicalContextMetrics } from "./mechanical-context.js";
 import { runRegisteredMechanicalDetectors, type DetectorExecutionRecord } from "./mechanical-detector-registry.js";
 import { runRegisteredConfigurationDetectors } from "./mechanical-configuration-registry.js";
+import { targetLockfileEntries } from "../sbom.js";
 import { observeOsvInputs, runRegisteredDependencyDetectors } from "./mechanical-dependency-registry.js";
 import { liveManifestAdvisorySource, type ManifestAdvisorySource } from "./manifest-osv.js";
 import { liveRegistryIntegritySource, type RegistryIntegritySource } from "./registry-integrity.js";
@@ -299,6 +300,7 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
       pkg,
       osv: parityLiveRaw ? { ...osv, result: parityLiveRaw } : osv,
       skipNetworkChecks,
+      targetLockfiles: targetLockfileEntries(dir),
       manifestAdvisories: opts.manifestAdvisories ?? (skipNetworkChecks ? undefined : liveManifestAdvisorySource()),
       registryIntegrity: opts.registryIntegrity ?? (skipNetworkChecks ? undefined : liveRegistryIntegritySource()),
     };

@@ -35,7 +35,7 @@ import { join, posix } from "node:path";
 import { parse as parseYaml } from "yaml";
 import parseSpdxExpression from "spdx-expression-parse";
 import { errorCause, renderClientText, reportFrame } from "./client-path-text.js";
-import { readFileInside, RefusedTargetFileError } from "./fs-walk.js";
+import { entryExistsLstat, readFileInside, RefusedTargetFileError } from "./fs-walk.js";
 import { stripTrailingComment } from "./line-rest.js";
 import { redactSecrets } from "./secret-redact.js";
 import { collectWorkspaceManifests } from "./workspaces.js";
@@ -1535,6 +1535,18 @@ function manifestComponents(dir: string): { components: SbomComponent[]; unreada
     ],
     ...(malformed.length ? { unreadable: `package.json ${malformed.join(" and ")} ${malformed.length > 1 ? "are" : "is"} not an object of version ranges and contributed no components` } : {}),
   };
+}
+
+/** Every filename a lockfile of a package manager Harvey reads, or knows and does not read (bun), can have at a project root. */
+export const LOCKFILE_NAMES: readonly string[] = ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "npm-shrinkwrap.json", "bun.lockb", "bun.lock"];
+
+/**
+ * GitLab#3216 (fail-safe first): "none" only when lstat finds no entry under any lockfile name in `targetDir`, the folder that was
+ * delivered, not Harvey's scratch copy of it (which leaves out what the OS refused to let Harvey read and what a Git scope does not
+ * track). A link counts whether or not it resolves, an unreadable file counts, and so does any lstat answer but "no such entry".
+ */
+export function targetLockfileEntries(targetDir: string): "none" | "present" {
+  return LOCKFILE_NAMES.some((file) => entryExistsLstat(join(targetDir, file))) ? "present" : "none";
 }
 
 export function collectDependencies(dir: string, only?: string): DependencySource {

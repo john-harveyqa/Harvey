@@ -414,3 +414,65 @@ export function readNamesVolatile(dir: string, limit: number, exceeded: () => Er
   if (all.length > limit) throw exceeded();
   return all.map((name) => ({ name, key: Buffer.from(name) })).sort((a, b) => Buffer.compare(a.key, b.key)).map(({ name }) => name);
 }
+
+/**
+ * Whether `path` is an entry of any kind, read with lstat so a link is an entry whether or not it resolves (GitLab#3216). Only
+ * ENOENT says "absent": a refused read (EACCES), a link loop or any other failure leaves the question open, so it reads as
+ * present, which is the fail-safe answer for a caller deciding that an input was never supplied.
+ */
+export function entryExistsLstat(path: string): boolean {
+  try {
+    return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ENOENT";
+  }
+}
+
+/** The most entries `findEntriesNamed` visits before it stops and says it did not finish. */
+export const NAMED_ENTRY_WALK_LIMIT = 500_000;
+
+export interface NamedEntryWalk {
+  /** Target-relative POSIX paths of every entry called `name`, of any kind (a link included), in walk order. */
+  found: string[];
+  /** False when the walk stopped before it had met every entry: `found` may then be missing some. */
+  complete: boolean;
+  /** Why the walk stopped, naming a target-relative folder. */
+  stopped?: string;
+}
+
+/**
+ * Every entry called `name` at or below `root`, found without following a link (a link to a folder is not entered). A folder the
+ * process cannot list, a folder wider than the per-directory bound or a tree past `limit` entries ends the walk as incomplete
+ * instead of being skipped, so "none found" is only read from a walk that finished.
+ */
+export function findEntriesNamed(root: string, name: string, limit = NAMED_ENTRY_WALK_LIMIT): NamedEntryWalk {
+  const found: string[] = [];
+  let visited = 0;
+  const pending: string[] = [""];
+  while (pending.length > 0) {
+    const prefix = pending.pop()!;
+    const dir = prefix === "" ? root : join(root, prefix);
+    let names: string[];
+    try {
+      names = readNamesBounded(dir, DIRECTORY_ENTRY_LIMIT, () => new Error("wider than the per-directory bound"));
+    } catch (error) {
+      return { found, complete: false, stopped: `${prefix === "" ? "." : prefix}: ${(error as NodeJS.ErrnoException).code ?? (error as Error).message}` };
+    }
+    for (const entry of names) {
+      visited += 1;
+      if (visited > limit) return { found, complete: false, stopped: `more than ${limit} entries` };
+      const path = prefix === "" ? entry : `${prefix}/${entry}`;
+      if (entry === name) {
+        // Its inside is the entry's own business: a match is not entered.
+        found.push(path);
+        continue;
+      }
+      try {
+        if (lstatSync(join(root, path)).isDirectory()) pending.push(path);
+      } catch (error) {
+        return { found, complete: false, stopped: `${path}: ${(error as NodeJS.ErrnoException).code ?? (error as Error).message}` };
+      }
+    }
+  }
+  return { found, complete: true };
+}
