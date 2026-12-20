@@ -104,7 +104,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { mkdtempRemovedOnExit } from "../capture-dir.js";
 import { basename, delimiter, join, resolve } from "node:path";
-import { assembleEngagementDocument, coverageLedger, deriveCoverage, recordedWithDerivedStatuses, withDerivedStatuses } from "../audit-report.js";
+import { assembleEngagementDocument, coverageLedger, deriveCoverage, modulesRanInReport, recordedWithDerivedStatuses, withDerivedStatuses } from "../audit-report.js";
 import { applyCoverageClasses } from "../coverage-notices.js";
 import { rewriteCapturedOutputPaths } from "../captured-output-paths.js";
 import { beginFreshAuditContext, auditContextDigest } from "../audit-context.js";
@@ -916,10 +916,12 @@ if (undelivered.length) {
 // Written with --record so a dry run can't quietly retire an alarm; the diff is reviewed like any
 // other claim about what happened.
 if (args.includes("--record")) {
-  const ranModules = AUDIT_MODULES.filter((m) => recorded.some((r) => r.module === m && r.status === "ran"));
+  // GitLab #3232: the derived rows, the ones the client reads, so a module the report shows as Partial banks nothing.
+  const ranModules = modulesRanInReport(derivedCoverage);
   const updated = recordExecutions(AUDIT_MODULES, readExecutionLog(), ranModules, targetDir, new Date().toISOString().slice(0, 10), `pnpm exec tsx src/cli/run-audit.ts ${targetDir}`);
   writeFileSync(EXECUTION_LOG_PATH, `${JSON.stringify(updated, null, 2)}\n`);
-  console.log(`\nExecution log updated → ${EXECUTION_LOG_PATH} (commit it: it is the evidence behind MODULES_NEVER_EXECUTED)`);
+  console.log(`\nBanked as ran: ${ranModules.join(", ") || "none"}`);
+  console.log(`Execution log updated → ${EXECUTION_LOG_PATH} (commit it: it is the evidence behind MODULES_NEVER_EXECUTED)`);
 }
 
 if (failures.length) {

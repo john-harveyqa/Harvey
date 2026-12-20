@@ -9,7 +9,7 @@
 // and found nothing (a "ran" row) — those are different claims and the report must not collapse
 // them into the same silence (#349).
 
-import { AUDIT_MODULES, buildAuditCoverage, type EngagementEnv, type ModuleCoverage } from "./audit-coverage.js";
+import { AUDIT_MODULES, buildAuditCoverage, type AuditModule, type EngagementEnv, type ModuleCoverage } from "./audit-coverage.js";
 import { type DataClassMap, dataClassJoinNotAssessed, escalateFindingsByDataClass } from "./data-class-escalation.js";
 import type { AuditContext, CoverageRow, Finding, FindingsDocument, ReportMeta, TestQuality } from "./findings.js";
 import { enrichFindingsWithHotspots } from "./hotspot-scan.js";
@@ -78,9 +78,11 @@ export function assembleEngagementDocument(recorded: ModuleCoverage[], env: Enga
   const { prepared, coverage } = deriveCoverage(recorded, env, findings, hotspots, dataMap);
   if (member !== undefined) reconcileReadinessBuiltBundleFindingsV1(member, prepared, readiness);
   // Operator metadata supplies presentation, while only the execution owner supplies context.
-  const presentation = { ...meta };
+  const presentation = { ...meta, tenantIsolation: tenantIsolationFor(meta.tenantIsolation, coverage) };
   delete presentation.auditContext;
-  return { meta: { ...presentation, ...(auditContext ? { auditContext } : {}) }, ...(auditContext ? { auditContext } : {}), coverage, findings: prepared, populations: populationSummary(prepared), conservation: conservationLedger(findings, prepared), ...(meta.identityMigrations ? { identityMigrations: meta.identityMigrations } : {}), ...(testQuality ? { testQuality } : {}), ...(journeyCoverage === undefined ? {} : { journeyCoverage: parseJourneyCoverageV1(journeyCoverage) }), ...(readiness === undefined ? {} : { readiness: validateReadinessDeliveryV1(readiness) }), ...(member === undefined ? {} : { builtBundle: member }) };
+  // GitLab #3232: the scope flag reads the ledger the client reads, here, so a fresh run and an assembled one agree.
+  const held = auditContext ? scopeFollowingReport(auditContext, coverage) : undefined;
+  return { meta: { ...presentation, ...(held ? { auditContext: held } : {}) }, ...(held ? { auditContext: held } : {}), coverage, findings: prepared, populations: populationSummary(prepared), conservation: conservationLedger(findings, prepared), ...(meta.identityMigrations ? { identityMigrations: meta.identityMigrations } : {}), ...(testQuality ? { testQuality } : {}), ...(journeyCoverage === undefined ? {} : { journeyCoverage: parseJourneyCoverageV1(journeyCoverage) }), ...(readiness === undefined ? {} : { readiness: validateReadinessDeliveryV1(readiness) }), ...(member === undefined ? {} : { builtBundle: member }) };
 }
 
 /**
@@ -102,6 +104,37 @@ export function deriveCoverage(recorded: ModuleCoverage[], env: EngagementEnv, f
   const unmatched = unmatchedCoverageNotices(ledger, weighted);
   const prepared = prepareFindings(unmatched.length === 0 || weighted.some((finding) => finding.id === NOTICE_FALLBACK_ID) ? weighted : [...weighted, noticeFallbackDisclosure(unmatched)]);
   return { prepared, coverage: applyCoverageClasses(ledger, prepared) };
+}
+
+export const TENANT_ISOLATION_NOT_VERIFIED = "Not fully verified — see M2 scope";
+
+/**
+ * The cover's tenant-isolation sentence for a derived ledger (GitLab #3238): the operator's own words while every M2 row
+ * ran, and a fixed weaker one otherwise (also when the ledger holds no M2 row, as the cover's pill reads it). It is applied
+ * where the document is assembled, so a fresh run and an assembly of its saved evidence print the same sentence, and it
+ * never replaces a sentence with a stronger one.
+ */
+export function tenantIsolationFor(stated: string, coverage: readonly CoverageRow[]): string {
+  const m2 = coverage.filter((row) => row.module === "M2");
+  return m2.length > 0 && m2.every((row) => row.status === "ran") ? stated : TENANT_ISOLATION_NOT_VERIFIED;
+}
+
+/**
+ * The audit context with its complete-scope flag following the derived ledger (GitLab #3232, operator ruling 2026-12-20):
+ * a module the report shows as anything but `ran`, a core-not-run notice included, makes the assessed scope incomplete,
+ * and the limitation says which row. The flag only ever moves to false, so applying it twice, or to a context that
+ * already reads incomplete, changes nothing. The baseline comparison reads it (`scope-change`, src/audit-diff.ts).
+ */
+export function scopeFollowingReport(context: AuditContext, coverage: readonly CoverageRow[]): AuditContext {
+  const gaps = coverage.filter((row) => row.status !== "ran");
+  if (!context.scopeComplete || gaps.length === 0) return context;
+  const reasons = gaps.map((row) => `${row.module}${row.instance ? ` (${row.instance})` : ""}: the report shows this module as ${row.status}, so the assessed scope is incomplete.`);
+  return { ...context, scopeComplete: false, limitations: [...new Set([...(context.limitations ?? []), ...reasons])] };
+}
+
+/** The modules with a derived row that ran in full: what `run-audit --record` banks (GitLab #3232). */
+export function modulesRanInReport(coverage: readonly CoverageRow[]): AuditModule[] {
+  return AUDIT_MODULES.filter((module) => coverage.some((row) => row.module === module && row.status === "ran"));
 }
 
 /**
