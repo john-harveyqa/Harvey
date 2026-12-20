@@ -189,6 +189,7 @@ const REVIEWED: Readonly<Record<string, Row>> = {
   "ci/gitlab/empty-store-install-falsifier.sh": { calls: 1, none: "a grep of an earlier install's log for its phase line; it installs nothing" },
   "epic-builder-web/e2e/negative-controls.mjs": { calls: 1, none: "`pnpm exec vitest run <test>` with the test file in a variable; no install verb" },
   "src/audit-readiness-authority.test.ts": { calls: 1, none: EXPECTED },
+  "src/audit-readiness-clock.test.ts": { calls: 1, none: EXPECTED },
   "src/audit-readiness-containment-flow.test.ts": { calls: 1, none: EXPECTED },
   "src/audit-readiness-e2e.test.ts": { calls: 1, none: EXPECTED },
   "src/audit-readiness-exec.test.ts": { calls: 1, none: EXPECTED },
