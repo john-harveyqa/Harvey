@@ -208,14 +208,21 @@ function kindOfLiteralFamily(id: string, taxonomy: string, declaresCoverageClass
   return declaresCoverageClass && byWording === "finding" ? "coverage-disclosure" : byWording;
 }
 
+/** Producers whose family kinds are fixed by their registry row, not read from the source files they implement. */
+const KIND_FROM_REGISTRY_ROW = /^(semgrep:|plant:|adapter:)/;
+
 function normalizeBinding(binding: ProductionProducerBinding, readTaxonomies: (file: string) => readonly LiteralTaxonomy[]): ProductionProducerBinding {
-  const read = binding.findingFamilies.some((entry) => entry.taxonomyPattern === "@literal-taxonomies")
-    ? binding.implementations.flatMap((item) => readTaxonomies(item.file))
-    : [];
+  const readsSource = !KIND_FROM_REGISTRY_ROW.test(binding.id);
+  const read = readsSource ? binding.implementations.flatMap((item) => readTaxonomies(item.file)) : [];
   const literal = unique(read.map((item) => item.taxonomy)).sort(byText);
-  const declaresCoverage = new Set(read.filter((item) => item.declaresCoverageClass).map((item) => item.taxonomy));
+  // Same rule as one file's: a taxonomy declares a coverage class only when every literal that carries it, in every implementation file, does.
+  const declared = new Map<string, boolean>();
+  for (const item of read) declared.set(item.taxonomy, (declared.get(item.taxonomy) ?? true) && item.declaresCoverageClass);
+  const declaresCoverage = new Set([...declared].filter(([, declares]) => declares).map(([taxonomy]) => taxonomy));
   const families = binding.findingFamilies.flatMap((entry) => {
-    if (entry.taxonomyPattern !== "@literal-taxonomies") return [entry];
+    if (entry.taxonomyPattern !== "@literal-taxonomies") {
+      return [entry.kind === "finding" && declaresCoverage.has(entry.taxonomyPattern) ? { ...entry, kind: kindOfLiteralFamily(entry.idPattern, entry.taxonomyPattern, true) } : entry];
+    }
     const scoped = binding.modules.length === 1
       ? literal
       : literal.filter((taxonomy) => taxonomy.startsWith(`${entry.module} `) || taxonomy.startsWith(`${entry.module} —`));
