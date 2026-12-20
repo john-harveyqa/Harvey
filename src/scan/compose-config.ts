@@ -154,6 +154,10 @@ const scalarText = (value: Value | undefined): string | undefined =>
 const mapOf = (value: Value | undefined): Map<string, Value> | undefined => (value?.kind === "map" ? value.entries : undefined);
 const itemsOf = (value: Value | undefined): Value[] => (value?.kind === "seq" ? value.items : value === undefined ? [] : [value]);
 // `$$` is a literal dollar sign in Compose; any other `$NAME` or `${...}` is replaced from the environment.
+// A path is a remote location only in a form Compose documents for a remote `include`: a scheme with `//` (http, https, git,
+// ssh, oci) or an scp-style `user@host:`. Any other text with a colon in it is not told apart from a file name that holds one.
+const REMOTE_LOCATION = /^((https?|git|ssh|oci):\/\/|[A-Za-z0-9._-]+@[A-Za-z0-9.-]+:)/i;
+const COLON_PREFIX = /^[a-z][a-z0-9+.-]*:/i;
 const interpolated = (text: string): boolean => /\$(\{|[A-Za-z_])/.test(text.replaceAll("$$", ""));
 const truthy = (text: string): boolean => /^(true|yes|y|on|1)$/i.test(text.trim());
 
@@ -172,13 +176,15 @@ const note = (list: Tally, place: string): void => {
 /**
  * An `include` or `extends` target this run did not read, and why. `outside` is a target that lies outside the audited
  * project (optional scope); `inside` is one inside it that could not be read or does not exist; `unknown` is a path whose
- * cause the code does not distinguish (written with a variable). Both `inside` and `unknown` are a step that did not run.
+ * location or cause the code does not distinguish (a variable, a value that is not plain text, or a colon it cannot place). Both `inside` and `unknown` are a step that did not run.
  */
 interface UnreadTarget {
   kind: "include" | "extends";
   cause: "outside" | "inside" | "unknown";
   place: string;
   reason: string;
+  /** For an `extends`, the services (by place) whose chain reaches this one unread target; the target is counted once. */
+  via?: Set<string>;
 }
 
 /** The audited tree's own record of what it left out, when the caller passes the scan context (a link out of the tree, a path the process may not read). */
@@ -676,7 +682,7 @@ export function checkComposeFiles(target: ComposeTarget): Finding[] {
   };
   // An `include` or `extends` file path, resolved against the including file, only when it stays inside the tree.
   const inTree = (from: string, path: string): string | undefined => {
-    if (interpolated(path) || path.startsWith("/") || /^[a-z][a-z0-9+.-]*:/i.test(path)) return undefined;
+    if (interpolated(path) || path.startsWith("/") || REMOTE_LOCATION.test(path)) return undefined;
     const resolved = posix.normalize(posix.join(posix.dirname(from), path));
     // The scan's own listing entry is what is kept, so the path a finding prints is the listing's, not the file's text.
     return resolved.startsWith("../") || resolved === ".." || target.admittedFileSize(resolved) === undefined ? undefined : target.paths.find((listed) => listed === resolved);
@@ -687,7 +693,7 @@ export function checkComposeFiles(target: ComposeTarget): Finding[] {
   const outsideOrInside = (from: string, path: string): Pick<UnreadTarget, "cause" | "reason"> => {
     if (interpolated(path)) return { cause: "unknown", reason: "the path is written with a variable, so which file it names is not known to this check" };
     if (path.startsWith("/")) return { cause: "outside", reason: "an absolute path, outside the audited project" };
-    if (/^[a-z][a-z0-9+.-]*:/i.test(path)) return { cause: "outside", reason: "a remote location, outside the audited project" };
+    if (REMOTE_LOCATION.test(path)) return { cause: "outside", reason: "a remote location, outside the audited project" };
     const resolved = posix.normalize(posix.join(posix.dirname(from), path));
     if (resolved.startsWith("../") || resolved === "..") return { cause: "outside", reason: "a path that leaves the audited folder" };
     const within = (entry: string): boolean => {
@@ -698,11 +704,20 @@ export function checkComposeFiles(target: ComposeTarget): Finding[] {
     if (target.unreadablePaths?.some(within)) return { cause: "inside", reason: "inside the audited project, but the process could not read it (listed in M1-UNREAD-00)" };
     if (target.paths.some((listed) => listed.startsWith(`${resolved}/`))) return { cause: "inside", reason: "inside the audited project, but it is a directory, not a file" };
     if (target.paths.includes(resolved)) return { cause: "inside", reason: "inside the audited project, but it is not a regular file the scan could read" };
+    // A colon in the name is a remote form this check does not know or a local file name that holds one; no such file is in the tree, so which it is is not known.
+    if (COLON_PREFIX.test(path)) return { cause: "unknown", reason: "the path has a colon in it and no such file is in the audited project, so whether it names a remote location of a kind this check does not know or a file is not known to this check" };
     return { cause: "inside", reason: "inside the audited project, but no such file is there" };
   };
   // The path as the file writes it is the project's own text and is not printed (GitLab #1959): the place names the entry.
+  // One target is one row entry however many services reach it (GitLab #3208); each service that does is kept in `via`.
+  let reachedFrom: string | undefined;
   const unread = (kind: UnreadTarget["kind"], place: string, why: Pick<UnreadTarget, "cause" | "reason">): void => {
-    limits.unread.push({ kind, place, ...why });
+    const known = limits.unread.find((entry) => entry.kind === kind && entry.place === place);
+    if (known) {
+      if (reachedFrom !== undefined) (known.via ??= new Set()).add(reachedFrom);
+      return;
+    }
+    limits.unread.push({ kind, place, ...why, ...(reachedFrom === undefined ? {} : { via: new Set([reachedFrom]) }) });
   };
 
   const queue = [...named];
@@ -728,7 +743,7 @@ export function checkComposeFiles(target: ComposeTarget): Finding[] {
       for (const pathValue of paths) {
         const path = scalarText(pathValue);
         const resolved = path === undefined ? undefined : inTree(file, path);
-        if (resolved === undefined) unread("include", `${file}:${pathValue.line}`, path === undefined ? { cause: "inside", reason: "inside the audited project, but the entry's path is not a plain text value" } : outsideOrInside(file, path));
+        if (resolved === undefined) unread("include", `${file}:${pathValue.line}`, path === undefined ? { cause: "unknown", reason: "the entry's path is not a plain text value, so which file it names is not known to this check" } : outsideOrInside(file, path));
         else if (!examined.has(resolved)) queue.push(resolved);
       }
     }
@@ -746,13 +761,16 @@ export function checkComposeFiles(target: ComposeTarget): Finding[] {
       for (const value of services.values()) {
         const service = mapOf(value);
         if (!service) continue;
+        reachedFrom = `${file}:${value.line}`;
         own.push({ file, service: resolveExtends(file, service, 0), line: value.line });
       }
     } catch (error) {
+      reachedFrom = undefined;
       if (!(error instanceof ResolveBound)) throw error;
       notParsed.push({ file, reason: error instanceof RunBound ? RUN_BUDGET_REASON : `refused: ${error.message}` });
       continue;
     }
+    reachedFrom = undefined;
     // Judged now, so the copies `extends` made for this file are not held while later files are read.
     for (const unit of own) {
       if (unit.service.has("profiles")) limits.profiled += 1;
@@ -780,7 +798,7 @@ export function checkComposeFiles(target: ComposeTarget): Finding[] {
     const base = depth < MAX_EXTENDS_DEPTH && baseName !== undefined && baseFile !== undefined ? mapOf(mapOf(mapOf(parseFile(baseFile) ?? undefined)?.get("services"))?.get(baseName)) : undefined;
     if (!base) {
       const place = `${file}:${ext.line}`;
-      if (baseFile === undefined) unread("extends", place, fileText === undefined ? { cause: "inside", reason: "inside the audited project, but the `file` value is not a plain text value" } : outsideOrInside(file, fileText));
+      if (baseFile === undefined) unread("extends", place, fileText === undefined ? { cause: "unknown", reason: "the `file` value is not a plain text value, so which file it names is not known to this check" } : outsideOrInside(file, fileText));
       else if (baseName === undefined) unread("extends", place, { cause: "inside", reason: "inside the audited project, but the `extends` names no service" });
       else if (depth >= MAX_EXTENDS_DEPTH) unread("extends", place, { cause: "inside", reason: `inside the audited project, but the \`extends\` chain is deeper than the ${MAX_EXTENDS_DEPTH} levels this check follows` });
       else if (parsed.get(baseFile) === null) unread("extends", place, { cause: "inside", reason: `${baseFile} could not be read or parsed (listed in COMPOSE-PARSE-00)` });
@@ -834,7 +852,8 @@ export function checkComposeFiles(target: ComposeTarget): Finding[] {
     if (mine.length === 0) return undefined;
     const n = mine.length;
     const kinds = [...new Set(mine.map((entry) => entry.kind))].map((kind) => `\`${kind}\``).join(" and ");
-    const list = mine.slice(0, 10).map((entry) => `${entry.place} (${entry.kind}: ${entry.reason})`).join("; ") + (n > 10 ? `; and ${n - 10} more` : "");
+    const reached = (entry: UnreadTarget): string => (entry.via === undefined || entry.via.size === 0 ? "" : `; reached from the service${entry.via.size === 1 ? "" : "s"} at ${[...entry.via].join(", ")}`);
+    const list = mine.slice(0, 10).map((entry) => `${entry.place} (${entry.kind}: ${entry.reason}${reached(entry)})`).join("; ") + (n > 10 ? `; and ${n - 10} more` : "");
     const common = { severity: "Info" as const, category: "Infrastructure", location: "(repo-wide)", status: "Open" as const, value: 1, ease: 4, safety: 5, mechanical: true };
     if (cause === "outside") {
       return {
@@ -847,8 +866,9 @@ export function checkComposeFiles(target: ComposeTarget): Finding[] {
     }
     return {
       ...common, confidence: "N/A", id: "COMPOSE-UNREAD-00", taxonomy: TAXONOMY_UNREAD, coverageClass: "core-not-run",
-      title: `${n} Compose ${kinds} target${n === 1 ? "" : "s"} inside the audited project NOT read — the ${n === 1 ? "file it names was" : "files they name were"} not checked`,
-      evidence: `${n} ${kinds} target${n === 1 ? "" : "s"} could not be read: ${list}.${mine.some((entry) => entry.cause === "unknown") ? " A target whose reason says the path is written with a variable is a cause this check cannot tell, and is counted here rather than guessed to be optional." : ""}`,
+      // Only a row whose every target is known to lie inside the project says so; a target of unknown location claims none.
+      title: `${n} Compose ${kinds} target${n === 1 ? "" : "s"}${mine.every((entry) => entry.cause === "inside") ? " inside the audited project" : ""} NOT read — the ${n === 1 ? "file it names was" : "files they name were"} not checked`,
+      evidence: `${n} ${kinds} target${n === 1 ? "" : "s"} could not be read: ${list}.${mine.some((entry) => entry.cause === "unknown") ? " A target whose reason says its path is written with a variable, is not plain text, or has a colon this check cannot place is one whose location or cause this check cannot tell, and is counted here rather than guessed to be optional." : ""}`,
       impact: "The services these targets define, and the values an `extends` copies from them, were not checked for privileged containers, mounted host paths or the engine socket, published data-store ports, inline credentials or unpinned images, so their absence from the findings is not a clean result.",
       fix: "Check that each path names a file that exists in the repository and can be read, or write the path without a variable; then run again.",
     };

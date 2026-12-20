@@ -264,8 +264,80 @@ describe("an unread include or extends target is classed by cause", () => {
     const row = rowOf(findings, "COMPOSE-UNREAD-00")!;
     expect(row.coverageClass).toBe("core-not-run");
     expect(row.evidence).toContain("the path is written with a variable, so which file it names is not known to this check");
-    expect(row.evidence).toContain("a cause this check cannot tell");
+    expect(row.evidence).toContain("location or cause this check cannot tell");
     expect(rowOf(findings, "COMPOSE-OUTSIDE-00")).toBeUndefined();
+  });
+
+  // GitLab #3207: only a documented remote form is outside; a colon alone is not a remote.
+  it("a colon-named file inside the project is read as a file, not taken for a remote", () => {
+    const findings = scan({ "compose.yaml": head("include:\n  - db:prod.yml\n"), "db:prod.yml": `services:\n  db:\n    image: postgres:16.4\n    user: "999"\n    privileged: true\n` });
+    expect(findings.some((f) => f.id.startsWith("COMPOSE-PRIVILEGED-") && f.location === "db:prod.yml:5")).toBe(true);
+    expect(rowOf(findings, "COMPOSE-OUTSIDE-00")).toBeUndefined();
+    expect(rowOf(findings, "COMPOSE-UNREAD-00")).toBeUndefined();
+  });
+
+  it("a missing colon-named file is a cause this check cannot tell, counted as not run, and its title claims no location", () => {
+    const findings = scan({ "compose.yaml": head("include:\n  - db:prod.yml\n") });
+    expect(rowOf(findings, "COMPOSE-OUTSIDE-00")).toBeUndefined();
+    const row = rowOf(findings, "COMPOSE-UNREAD-00")!;
+    expect(row.coverageClass).toBe("core-not-run");
+    expect(row.title).toBe("1 Compose `include` target NOT read — the file it names was not checked");
+    expect(row.evidence).toContain("whether it names a remote location of a kind this check does not know or a file is not known to this check");
+    expect(row.evidence).not.toContain("inside the audited project");
+  });
+
+  it("an scp-style remote and the documented schemes are outside, whichever order they come in", () => {
+    const remotes = ["git@github.com:org/repo.git", "https://example.com/c.yml", "oci://registry.example/stack:1", "ssh://git@host/repo.git", "git://host/repo.git"];
+    for (const order of [remotes, [...remotes].reverse()]) {
+      const findings = scan({ "compose.yaml": head(`include:\n${order.map((remote) => `  - ${remote}\n`).join("")}`) });
+      const row = rowOf(findings, "COMPOSE-OUTSIDE-00")!;
+      expect(row.title).toBe("5 Compose `include` targets outside the audited project — not assessed in this run");
+      expect(row.evidence.match(/a remote location, outside the audited project/g)).toHaveLength(5);
+      expect(rowOf(findings, "COMPOSE-UNREAD-00")).toBeUndefined();
+    }
+  });
+
+  it("a variable path, with or without a default, is unknown and its title claims no location", () => {
+    for (const path of ["${STACK_DIR}/db.yml", "$STACK_DIR/db.yml", "${STACK_DIR:-./db.yml}"]) {
+      const findings = scan({ "compose.yaml": head(`include:\n  - ${path}\n`) });
+      const row = rowOf(findings, "COMPOSE-UNREAD-00")!;
+      expect(row.title).toBe("1 Compose `include` target NOT read — the file it names was not checked");
+      expect(row.evidence).toContain("written with a variable");
+      expect(rowOf(findings, "COMPOSE-OUTSIDE-00")).toBeUndefined();
+    }
+  });
+
+  it("a row with an unknown and an inside target claims no location; a row of inside targets only still says inside", () => {
+    const mixed = rowOf(scan({ "compose.yaml": head("include:\n  - gone.yml\n  - ${X}/db.yml\n") }), "COMPOSE-UNREAD-00")!;
+    expect(mixed.title).toBe("2 Compose `include` targets NOT read — the files they name were not checked");
+    expect(rowOf(scan({ "compose.yaml": head("include:\n  - gone.yml\n") }), "COMPOSE-UNREAD-00")!.title).toContain("inside the audited project NOT read");
+  });
+
+  it("the unknown and the outside class reach the assembled document: unknown makes M1 partial, a remote leaves it ran", () => {
+    const m1Of = (include: string) => {
+      const findings = checkComposeFiles(context(tree({ "compose.yaml": `include:\n  - ${include}\nservices:\n  a:\n${SAFE}` })));
+      const doc = assembleEngagementDocument(AUDIT_MODULES.map((module): ModuleCoverage => ({ module, status: "ran", detail: `ran ${module}` })), { connected: false, dynamic: false, llm: false }, findings, { client: "C", subtitle: "s", date: "2026-12-18", commit: "x", auditor: "a", confidential: true, overallHealth: 7, tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc", methodology: "m", outOfScope: "none" });
+      return doc.coverage!.find((row) => row.module === "M1")!;
+    };
+    expect(m1Of("db:prod.yml").status).toBe("partial");
+    expect(m1Of("db:prod.yml").reason).toContain("COMPOSE-UNREAD-00");
+    expect(m1Of("${DIR}/db.yml").status).toBe("partial");
+    expect(m1Of("git@github.com:org/repo.git").status).toBe("ran");
+    expect(m1Of("git@github.com:org/repo.git").notices?.map((n) => n.id)).toEqual(["COMPOSE-OUTSIDE-00"]);
+  });
+
+  // GitLab #3208: a target is counted once however many services reach it.
+  it("one unread extends target reached by several services is counted and listed once, with each service that reaches it", () => {
+    const base = `    extends:\n      file: gone.yml\n      service: x\n`;
+    const chain = (name: string, to: string): string => `  ${name}:\n${SAFE}    extends:\n      service: ${to}\n`;
+    const forward = `services:\n  b:\n${SAFE}${base}${chain("a", "b")}${chain("c", "b")}`;
+    const backward = `services:\n${chain("c", "b")}${chain("a", "b")}  b:\n${SAFE}${base}`;
+    for (const text of [forward, backward]) {
+      const row = rowOf(scan({ "compose.yaml": text }), "COMPOSE-UNREAD-00")!;
+      expect(row.title).toBe("1 Compose `extends` target inside the audited project NOT read — the file it names was not checked");
+      expect(row.evidence.match(/extends: inside the audited project, but no such file is there/g)).toHaveLength(1);
+      expect(row.evidence).toMatch(/reached from the services at compose\.yaml:\d+, compose\.yaml:\d+, compose\.yaml:\d+\)/);
+    }
   });
 
   it("each cause of extends, several in one run and in either order, gets its own class", () => {
