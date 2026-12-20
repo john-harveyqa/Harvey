@@ -62,8 +62,9 @@ export const LAYOUT = layout(JSON.parse(readFileSync(join(REPO, "report-template
 
 /**
  * The readiness authorization of the sample's run: every planned stage, the install as the target install and the rest as disposable local
- * work, executed in the image's containment with the toolchain under the root. The stages have no network (src/readiness-process-containment.ts),
- * so a stage that needs the package registry records its own failure.
+ * work, executed in the image's containment with the toolchain under the root. The stages have no network (src/readiness-process-containment.ts):
+ * the run fetches the install's packages first, outside every stage, and the install runs offline from them (src/readiness-dependency-prefetch.ts,
+ * GitLab#3155), so the controller in this container needs the package registry and the stages do not.
  */
 export function sampleAuthorization(plan, planSha256, imageId) {
   return {

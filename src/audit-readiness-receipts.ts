@@ -6,7 +6,6 @@ import { type ReadinessAuthorityReceipt, type ReadinessPlanBindingV1, type Readi
 import { type DisposableCleanupReceipt, type SourceSentinelV1 } from "./disposable-target.js";
 import { SecretRegistry, type SecretExcerptContext } from "./secret-argv.js";
 import type { ReadinessProcessContainment } from "./bounded-process.js";
-import type { ReadinessDependencyPrefetchV1 } from "./readiness-dependency-prefetch.js";
 
 type StageId = ReadinessStageV1["id"];
 type Admitted = Extract<ReadinessStageAdmission, { status: "admitted" }>;
@@ -116,6 +115,32 @@ export interface ReadinessExecutionV1 {
    * and why the install did or did not run. Absent when no install was admitted, and in receipts from producers before it.
    */
   dependencyPrefetch?: ReadinessDependencyPrefetchV1;
+}
+
+/** The stage container's platform, which decides which optional per-platform packages npm installs. */
+export interface ReadinessStagePlatform {
+  os: string;
+  /** Node's `process.arch` name; null when the image's architecture has no known Node name, so no cpu filter is applied. */
+  cpu: string | null;
+}
+
+/** Written by src/readiness-dependency-prefetch.ts (GitLab#3155); validated here with the receipts it sits beside. */
+export interface ReadinessDependencyPrefetchV1 {
+  stageId: string;
+  manager: string;
+  status: "passed" | "failed" | "not-assessed";
+  reasonCode: string;
+  reason: string;
+  falsifier: string;
+  lockfile: string | null;
+  registryHost: string | null;
+  platform: ReadinessStagePlatform;
+  /** entries = planned + duplicates + otherPlatform + local: every lockfile package entry is one of the four. */
+  packages: { entries: number; planned: number; duplicates: number; otherPlatform: number; local: number; verified: number };
+  bytes: number;
+  startedAt: string;
+  endedAt: string;
+  durationMs: number;
 }
 
 /** One source link the disposable copy left out; every readiness stage ran without it. */

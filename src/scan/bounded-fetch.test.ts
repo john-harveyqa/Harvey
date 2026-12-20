@@ -52,6 +52,7 @@ const OUTSIDE_THE_CLOSURE: Record<string, string> = {
   "src/cli/test-deps.ts": "downloads Harvey's own published test-dependency manifest from GitLab's registry or a GitHub artifact, and reads GitHub's records of the run that uploaded it (GitLab #2722), not a target",
   "src/pentest/client.ts": "M2 dynamic-tier HTTP client for the local two-tenant harness, with its own request timeout and response byte cap (GitLab #2190)",
   "src/pentest/realtime-transport.ts": "M2 dynamic-tier Realtime probe: a WebSocket to the stack's Realtime service, each wait for a frame under its own timeout (waitQueue)",
+  "src/readiness-dependency-prefetch.ts": "GitLab#3155: before a readiness install stage starts, fetches the registry.npmjs.org tarballs the target's lockfile pins (https only, redirects refused, each under a 120 s timeout, a 30 min deadline and a byte budget), checks each against the lockfile's sha512 integrity before storing it; a third party, not the target",
   "src/readiness-process-containment.ts":"talks to the local Docker engine over its Unix socket, not a target",
   "src/scan/manifest-osv.ts": "queries the OSV vulnerability database (a third party) for lockfile packages, under a per-request timeout",
   "src/scan/supply-chain.ts": "queries public package registries (third parties) for supply-chain metadata",

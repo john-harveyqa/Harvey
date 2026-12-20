@@ -17,6 +17,7 @@ import {
   createReadinessReceiptContext,
   prepareReadinessSpawn,
   prepareReadinessPlanExportV1,
+  type ReadinessDependencyPrefetchV1,
   type ReadinessExecutionV1,
   type ReadinessProcessLimitsV1,
   type StageReceiptV1,
@@ -30,7 +31,7 @@ import type { MechanicalScanContext } from "./scan/mechanical-context.js";
 import type { BoundedProcessResult } from "./bounded-process.js";
 import { createReadinessContainedProcessRunner, type ReadinessContainmentConfig } from "./readiness-process-containment.js";
 import { cleanupDisposableTarget, createDisposableTarget, retainDisposableTarget, type DisposableCleanupReceipt } from "./disposable-target.js";
-import { prefetchReadinessDependencies, type ReadinessDependencyPrefetchV1 } from "./readiness-dependency-prefetch.js";
+import { prefetchReadinessDependencies } from "./readiness-dependency-prefetch.js";
 
 const DEFAULT_LIMITS: ReadinessProcessLimitsV1 = {
   timeoutMs: 120_000,

@@ -16,6 +16,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { lstat, mkdir, open, readFile, rename, rm } from "node:fs/promises";
 import { dirname, join, posix } from "node:path";
 import type { ReadinessPlanV1 } from "./audit-readiness.js";
+import type { ReadinessDependencyPrefetchV1, ReadinessStagePlatform } from "./audit-readiness-receipts.js";
 
 const REGISTRY_HOST = "registry.npmjs.org";
 // Budgets for one prefetch, chosen for the run's time and disk, not measured capabilities of the registry.
@@ -25,31 +26,6 @@ const MAX_TOTAL_BYTES = 4 * 1024 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 120_000;
 const DEADLINE_MS = 1_800_000;
 const IN_FLIGHT = 8;
-
-/** The stage container's platform, which decides which optional per-platform packages npm installs. */
-export interface ReadinessStagePlatform {
-  os: string;
-  /** Node's `process.arch` name; null when the image's architecture has no known Node name, so no cpu filter is applied. */
-  cpu: string | null;
-}
-
-export interface ReadinessDependencyPrefetchV1 {
-  stageId: string;
-  manager: string;
-  status: "passed" | "failed" | "not-assessed";
-  reasonCode: string;
-  reason: string;
-  falsifier: string;
-  lockfile: string | null;
-  registryHost: string | null;
-  platform: ReadinessStagePlatform;
-  /** entries = planned + duplicates + otherPlatform + local: every lockfile package entry is one of the four. */
-  packages: { entries: number; planned: number; duplicates: number; otherPlatform: number; local: number; verified: number };
-  bytes: number;
-  startedAt: string;
-  endedAt: string;
-  durationMs: number;
-}
 
 interface PlannedTarball { name: string; version: string; url: string; sha512: string }
 
@@ -103,7 +79,7 @@ function describeSource(resolved: unknown): string {
   if (resolved.startsWith("file:")) return "a local file";
   try {
     const url = new URL(resolved);
-    return url.hostname === REGISTRY_HOST ? "a registry URL that does not name the entry's own tarball" : `${url.protocol}//${url.hostname}`;
+    return url.protocol === "https:" && url.hostname === REGISTRY_HOST ? `a ${REGISTRY_HOST} URL other than the entry's own plain tarball URL` : `${url.protocol}//${url.hostname}`;
   } catch { return "a source Harvey does not recognise"; }
 }
 

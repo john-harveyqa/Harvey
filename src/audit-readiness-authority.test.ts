@@ -246,6 +246,34 @@ describe("environment names and values", () => {
     }
   });
 
+  // GitLab#3155: npm warns on npm_config_store_dir ("Unknown env config"), which only pnpm reads, so npm stages go without it.
+  it("names pnpm's store only to a pnpm target's stages, never to an npm target's", async () => {
+    const npmTarget = await fixture();
+    const npmContext = createReadinessAdmission(npmTarget.plan, npmTarget.binding, optionsFor(npmTarget.plan));
+    for (const kind of ["build", "install"] as const) {
+      const admission = await admitReadinessStage(npmContext, stage(npmTarget.plan, kind).id, npmTarget.target);
+      if (admission.status !== "admitted") throw new Error(`expected the npm ${kind} admitted`);
+      expect(admission.request.env.npm_config_cache).toBe(join(npmTarget.target.root, "cache", "npm"));
+      expect(Object.keys(admission.request.env)).not.toContain("npm_config_store_dir");
+    }
+    expect((await cleanupDisposableTarget(npmTarget.target)).status).toBe("passed");
+    const root = await realpath(await mkdtemp(join(tmpdir(), "harvey-readiness-authority-test-")));
+    roots.push(root);
+    const source = join(root, "source");
+    await mkdir(source);
+    await mkdir(join(root, "scratch"));
+    await writeFile(join(source, "package.json"), JSON.stringify({ name: "pnpm-fixture", version: "1.0.0", packageManager: "pnpm@9.15.0", scripts: { build: "node runner.cjs" } }));
+    await writeFile(join(source, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+    const plan = discoverReadinessPlan(source);
+    const created = await createDisposableTarget(source, { tempParent: join(root, "scratch") });
+    if (created.status !== "ready") throw new Error("pnpm fixture target unavailable");
+    const context = createReadinessAdmission(plan, bindReadinessPlanV1(plan, await captureSourceSentinel(source)), optionsFor(plan));
+    const admission = await admitReadinessStage(context, stage(plan, "build").id, created.target);
+    if (admission.status !== "admitted") throw new Error("expected the pnpm build admitted");
+    expect(admission.request.env.npm_config_store_dir).toBe(join(created.target.root, "cache", "pnpm"));
+    expect((await cleanupDisposableTarget(created.target)).status).toBe("passed");
+  });
+
   it.each([
     "NODE_OPTIONS", "NODE_PATH", "NODE_V8_COVERAGE", "NODE_REDIRECT_WARNINGS", "NODE_COMPILE_CACHE",
     "NODE_REPL_HISTORY", "NODE_REPL_EXTERNAL_MODULE", "NODE_EXTRA_CA_CERTS", "NODE_ICU_DATA", "NODE_DEBUG",
