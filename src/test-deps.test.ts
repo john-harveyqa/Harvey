@@ -580,6 +580,84 @@ describe("selectTests against a manifest older than the base: the change's own p
     const since = changed(["SESSION.md", "M"], ["vitest.config.ts", "M"]);
     expect(selected(selectTests(M, since, inSuite, undefined, new Set(["SESSION.md"])))).toBe("FULL: vitest.config.ts changed since the manifest's commit, though not in this change (vitest configuration: collection, pools, timeouts)");
   });
+
+  // 212-R1-1: a deleted test's row neither selects nor covers. A fixture whose only reader was that test is uncovered.
+  it("an edited fixture whose only reader is a deleted test is FULL, whether this change or main deleted the test", () => {
+    const N = manifest({
+      "src/t.test.ts": row({ imports: ["src/t.test.ts"], reads: ["fixtures/h.json"] }),
+      "src/a.test.ts": row({ imports: ["src/a.test.ts", "src/a.ts"] }),
+    });
+    const since = changed(["fixtures/h.json", "M"], ["src/t.test.ts", "D"]);
+    const gone = (path: string): boolean => inSuite(path) && path !== "src/t.test.ts";
+    const full = "FULL: fixtures/h.json changed and no light-suite test depends on it (not on the reviewed affects-nothing list)";
+    expect(selected(selectTests(N, since, gone, undefined, new Set(["fixtures/h.json", "src/t.test.ts"])))).toBe(full);
+    expect(selected(selectTests(N, since, gone, undefined, new Set(["fixtures/h.json"])))).toBe(full);
+    const kept = selectTests(N, changed(["src/a.ts", "M"], ["src/t.test.ts", "D"]), gone, undefined, new Set(["src/a.ts", "src/t.test.ts"]));
+    expect(selected(kept)).toEqual(["src/a.test.ts"]);
+    expect(kept.kind === "selected" && formatSelection(kept, COMMIT, 2)).toContain("test selection: 1 light-suite test file(s) this diff removes do not run: src/t.test.ts");
+  });
+
+  // A selection of nothing exits green, so it rests on a stated positive reason or is FULL.
+  it("selects nothing only for a change with no paths of its own or with every own path on the reviewed list, and says which", () => {
+    const quiet = manifest({ "src/a.test.ts": row({ imports: ["src/a.test.ts", "src/a.ts"] }) });
+    const mainOnly = selectTests(quiet, changed(["targets/answer.md", "M"]), inSuite, undefined, new Set());
+    expect(mainOnly.kind === "selected" && formatSelection(mainOnly, COMMIT, 1)).toContain("test selection: nothing selected: this change has no path of its own that differs from the manifest's commit; what differs, main changed after the trace, and no light-suite test depends on it");
+    const listed = selectTests(quiet, changed(["docs/design/x.md", "M"]), inSuite, ALLOW_DOCS_X, new Set(["docs/design/x.md"]));
+    expect(listed.kind === "selected" && formatSelection(listed, COMMIT, 1)).toContain("test selection: nothing selected: every path of this change is on the reviewed affects-nothing list");
+    const removedOnly = manifest({ "src/a.test.ts": row({ imports: ["src/a.test.ts"] }), "src/t.test.ts": row({ imports: ["src/t.test.ts"] }) });
+    expect(selected(selectTests(removedOnly, changed(["src/t.test.ts", "D"]), (path) => path === "src/a.test.ts", undefined, new Set(["src/t.test.ts"])))).toBe("FULL: nothing selected, and src/t.test.ts of this change is not on the reviewed affects-nothing list, so nothing shows that no test depends on it");
+  });
+});
+
+// 212 round 1, item 3: what the tracer (tools/test-deps-trace.mjs) records for each way a test can look at a path that
+// is absent when it is traced, classified the way the publishing run classifies it, and what the selection does when
+// main later adds that path. classifyTrace drops a probe or read of an absent path and a listing of an absent directory,
+// fs.glob records its pattern verbatim (no file matches it, so it is dropped), and a dynamic import that fails to resolve
+// loads no module, so records nothing: in every such case no row names the new file, and FULL is the safe answer.
+describe("a path main adds after the trace, by how a test looked for it", () => {
+  const suite = ["src/p.test.ts", "src/l.test.ts", "src/o.test.ts", "src/s.test.ts"];
+  const inSuite = (path: string): boolean => suite.includes(path);
+  const universe = new Set([...suite, "SESSION.md", "fixtures/a.json", "src/s.ts"]);
+  const selected = (sel: ReturnType<typeof selectTests>): string[] | string => (sel.kind === "selected" ? [...sel.files.keys()].sort() : `FULL: ${sel.reason}`);
+  const traced = (records: TraceRecord[]): Manifest => {
+    const rows = classifyTrace([{ test: "src/s.test.ts", kind: "read", path: "SESSION.md" }, ...records], universe, suite);
+    return manifest(Object.fromEntries(Object.entries(rows).map(([test, r]) => [test, row(r)])));
+  };
+  const added = "FULL: cfg/flag.json was added since the manifest's commit, though not in this change, and no light-suite test depends on it or lists its directory: a test that probed for it while it was absent recorded no edge";
+
+  it.each<[string, TraceRecord[]]>([
+    ["existsSync, statSync or accessSync of the missing file (a probe)", [{ test: "src/p.test.ts", kind: "probe", path: "cfg/flag.json" }]],
+    ["readFileSync of the missing file inside try/catch", [{ test: "src/p.test.ts", kind: "read", path: "cfg/flag.json" }]],
+    ["readdirSync of the missing directory", [{ test: "src/p.test.ts", kind: "list", path: "cfg" }]],
+    ["fs.globSync('cfg/**/*.json'), recorded as its pattern", [{ test: "src/p.test.ts", kind: "list", path: "cfg/**/*.json" }]],
+    ["a dynamic import of it inside try/catch, which loads nothing and so records nothing", []],
+    ["a Node child's existsSync of it", [{ test: "src/p.test.ts", kind: "probe", path: "cfg/flag.json", child: true }]],
+  ])("%s records no edge, so main adding the file is FULL", (_kind, records) => {
+    const M = traced(records);
+    expect(Object.values(M.tests).some((r) => [...r.imports, ...r.reads, ...r.children, ...r.lists, ...r.content].some((p) => p.startsWith("cfg")))).toBe(false);
+    expect(selected(selectTests(M, changed(["SESSION.md", "M"], ["cfg/flag.json", "A"]), inSuite, undefined, new Set(["SESSION.md"])))).toBe(added);
+    expect(selected(selectTests(M, changed(["SESSION.md", "M"], ["cfg/flag.json", "A"]), inSuite, undefined, new Set(["SESSION.md", "cfg/flag.json"])))).toBe("FULL: cfg/flag.json changed and no light-suite test depends on it (not on the reviewed affects-nothing list)");
+  });
+
+  it("readdirSync of a directory that existed at the trace selects its lister when main adds a file there", () => {
+    const M = traced([{ test: "src/l.test.ts", kind: "list", path: "fixtures" }]);
+    expect(M.tests["src/l.test.ts"]!.lists).toEqual(["fixtures"]);
+    expect(selected(selectTests(M, changed(["SESSION.md", "M"], ["fixtures/b.json", "A"]), inSuite, undefined, new Set(["SESSION.md"])))).toEqual(["src/l.test.ts", "src/s.test.ts"]);
+  });
+
+  it("a child the tracer does not enter, started in the repository, runs on every change", () => {
+    const M = traced([{ test: "src/o.test.ts", kind: "opaque", path: "openssl" }]);
+    expect(M.tests["src/o.test.ts"]!.opaque).toEqual(["openssl"]);
+    expect(selected(selectTests(M, changed(["SESSION.md", "M"]), inSuite, undefined, new Set(["SESSION.md"])))).toEqual(["src/o.test.ts", "src/s.test.ts"]);
+  });
+
+  it("a file main modified or deleted that no row names forces nothing: it existed at the trace, so a test that looked at it holds an edge", () => {
+    const M = traced([{ test: "src/p.test.ts", kind: "probe", path: "fixtures/a.json" }]);
+    expect(M.tests["src/p.test.ts"]!.reads).toEqual(["fixtures/a.json"]);
+    const sel = selectTests(traced([]), changed(["SESSION.md", "M"], ["fixtures/a.json", "M"]), inSuite, undefined, new Set(["SESSION.md"]));
+    expect(selected(sel)).toEqual(["src/s.test.ts"]);
+    expect(sel.kind === "selected" && sel.notOwn.uncovered).toEqual(["fixtures/a.json"]);
+  });
 });
 
 describe("selectTests: fail-safe triggers", () => {
@@ -589,7 +667,7 @@ describe("selectTests: fail-safe triggers", () => {
     expect(selectTests(M, [], isSuite)).toEqual({ kind: "full", reason: "no changed paths against the base" });
   });
 
-  it.each([".gitlab-ci.yml", "ci/gitlab/run-unprivileged.sh", "package.json", "pnpm-lock.yaml", "vitest.config.ts", "vitest.test-boundary-yield.ts", "tsconfig.json", "tools/test-deps-trace.mjs", "tools/test-deps.vitest.config.ts", "src/test-deps.ts", "src/test-selection-policy.ts", "src/cli/test-deps.ts", "src/suite-scope.ts", "src/heavy-test-workloads.json", ".pnpmfile.mjs", "tools/harvey-tsx"])(
+  it.each([".gitlab-ci.yml", "ci/gitlab/run-unprivileged.sh", "package.json", "pnpm-lock.yaml", "vitest.config.ts", "vitest.test-boundary-yield.ts", "tsconfig.json", "tools/test-deps-trace.mjs", "tools/test-deps.vitest.config.ts", "src/test-deps.ts", "src/test-selection-policy.ts", "src/cli/test-deps.ts", "src/suite-scope.ts", "src/heavy-test-workloads.json", ".pnpmfile.mjs", "tools/harvey-tsx", ".github/workflows/ci.yml", ".github/actions/prepare/action.yml", ".nvmrc"])(
     "%s changed is always the full suite, even when a row depends on it",
     (path) => {
       const withEdge = manifest({ "src/a.test.ts": row({ imports: ["src/a.test.ts"], reads: [path] }) });

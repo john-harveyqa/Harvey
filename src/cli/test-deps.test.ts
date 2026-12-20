@@ -571,7 +571,7 @@ describe("test-deps CLI (GitLab #1603)", () => {
 
   /**
    * GitLab #3224: a manifest traced at `traced`, then main moving on without publishing a newer one (it changes data.txt,
-   * which a.test.ts reads, adds the test c.test.ts, and adds notes.txt, which no test reads), and a pull request branched
+   * which a.test.ts reads, adds the test c.test.ts, and changes notes.txt, which no test reads), and a pull request branched
    * from `traced` on branch `pr` that changes handoff.md, which b.test.ts reads. d.test.ts reads other.txt.
    */
   function laggingRepo(): { root: string; manifest: string; traced: string; main: string; git: (args: string[]) => string } {
@@ -584,7 +584,7 @@ describe("test-deps CLI (GitLab #1603)", () => {
       return result.stdout.trim();
     };
     const test = 'import { it } from "vitest";\nit("passes", () => {});\n';
-    const files: Record<string, string> = { ".gitignore": "node_modules\nmanifest.json\nmanifest.json.provenance.json\n", "data.txt": "one\n", "handoff.md": "handoff\n", "other.txt": "other\n", "a.test.ts": test, "b.test.ts": test, "d.test.ts": test };
+    const files: Record<string, string> = { ".gitignore": "node_modules\nmanifest.json\nmanifest.json.provenance.json\n", "data.txt": "one\n", "handoff.md": "handoff\n", "other.txt": "other\n", "notes.txt": "read by no test\n", "a.test.ts": test, "b.test.ts": test, "d.test.ts": test };
     for (const [path, body] of Object.entries(files)) writeFileSync(join(root, path), body);
     git(["init", "-q", "-b", "main"]);
     git(["add", "-A"]);
@@ -600,7 +600,7 @@ describe("test-deps CLI (GitLab #1603)", () => {
     git(["checkout", "-q", "main"]);
     appendFileSync(join(root, "data.txt"), "two\n");
     writeFileSync(join(root, "c.test.ts"), test);
-    writeFileSync(join(root, "notes.txt"), "read by no test\n");
+    appendFileSync(join(root, "notes.txt"), "still read by no test\n");
     git(["add", "-A"]);
     git(["commit", "-qm", "main moves on"]);
     return { root, manifest, traced, main: git(["rev-parse", "HEAD"]), git };
@@ -647,6 +647,16 @@ describe("test-deps CLI (GitLab #1603)", () => {
     const after = selectOnHead(r);
     expect(after).toContain(`test selection: 3 of 4 light-suite files (base ${r.traced}, 4 changed paths)`);
     expect(after).not.toContain("d.test.ts");
+  });
+
+  // 212-S1-1: the base is a revision, never an option, whatever the environment or the flag hands in.
+  it("a base that begins with a dash is not read as a git option: the run is FULL", () => {
+    const r = laggingRepo();
+    r.git(["checkout", "-q", "--detach", "main"]);
+    r.git(["merge", "-q", "--no-ff", "pr", "-m", "Merge pr into main"]);
+    const run = cli(["select", "--base", "-Sone", "--root", r.root, "--manifest", r.manifest]);
+    expect(run.code, run.stderr).toBe(0);
+    expect(run.stdout).toContain("test selection: FULL: could not diff against -Sone");
   });
 
   it("refuses contradictory arguments", () => {

@@ -572,7 +572,7 @@ function check(root: string, manifestPath: string): boolean {
 
 function changedPaths(root: string, base: string): ChangedPath[] | null {
   try {
-    const diff = parseNameStatus(git(root, ["diff", "--name-status", "--no-renames", base]));
+    const diff = parseNameStatus(git(root, ["diff", "--name-status", "--no-renames", "--end-of-options", base]));
     const untracked = git(root, ["ls-files", "--others", "--exclude-standard", "-z"]).split("\0").filter((path) => path && !isArtifact(path));
     const seen = new Set(diff.map((c) => c.path));
     for (const path of untracked) if (!seen.has(path)) diff.push({ path, status: "A" });
@@ -633,10 +633,8 @@ async function select(root: string, manifestPath: string, baseFlag: string | und
 async function run(root: string, manifestPath: string, baseFlag: string | undefined): Promise<number> {
   const { files, text } = await select(root, manifestPath, baseFlag);
   console.log(text);
-  if (files !== null && files.length === 0) {
-    console.log("test selection: nothing selected; every changed path is on the reviewed affects-nothing list");
-    return 0;
-  }
+  // The selection's own text says why nothing runs, and selectTests is FULL whenever no positive reason exists.
+  if (files !== null && files.length === 0) return 0;
   if (files === null) {
     const publish = publishReason(process.env);
     if (publish) {
