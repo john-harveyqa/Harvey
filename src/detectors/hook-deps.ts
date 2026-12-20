@@ -104,18 +104,21 @@ export function detectHookDepFindings(files: SourceInput[]): Finding[] {
     // Units the lint could not read out of the files it was run against: proportionate at or below 5% and 10 files, so a method
     // note; above either, a core step that did not run and M7 reads partial (operator rulings 2026-12-17 and 2026-12-20, GitLab#3069).
     const gap = proportionateGap(unparseable.length, attempted, "files with a dependency-taking hook call");
+    const files = `${unparseable.length} file${unparseable.length === 1 ? "" : "s"}`;
     findings.push({
       id: "M7H-00",
       coverageClass: gap.coverageClass,
       status: "Open",
       category: "Coverage",
-      title: `Hook-dependency lint could not parse ${unparseable.length} file${unparseable.length === 1 ? "" : "s"}`,
+      title: gap.coverageClass === "method-limit" ? `Hook-dependency lint read all but ${files} of ${attempted}` : `Hook-dependency lint could not parse ${files}`,
       severity: "Info",
       confidence: "N/A",
       taxonomy: "M7 — Hook-dependency lint parse failure",
       location: unparseable.slice(0, 5).map(({ path }) => path).join(", ") + (unparseable.length > 5 ? `, +${unparseable.length - 5} more` : ""),
-      evidence: `react-hooks/exhaustive-deps could not be run against: ${unparseable.map(({ path, reason }) => `${path} (${reason})`).join(", ")} — this pass's ESLint+typescript-eslint configuration could not parse ${unparseable.length === 1 ? "the file" : "these files"}. ${gap.sentence}`,
-      impact: "Any missing/stale hook-dependency issue in these specific files is NOT assessed by this pass.",
+      evidence: `react-hooks/exhaustive-deps ${gap.coverageClass === "method-limit" ? "ran on every other file; it cannot read" : "could not be run against"}: ${unparseable.map(({ path, reason }) => `${path} (${reason})`).join(", ")} — this pass's ESLint+typescript-eslint configuration could not parse ${unparseable.length === 1 ? "the file" : "these files"}. ${gap.sentence}`,
+      impact: gap.coverageClass === "method-limit"
+        ? "A missing or stale hook-dependency issue in these specific files is outside what this pass's parser reads; every other file with a dependency-taking hook was linted."
+        : "Any missing/stale hook-dependency issue in these specific files is NOT assessed by this pass.",
       fix: "Review these files by hand for missing-dependency / stale-closure bugs in useEffect/useMemo/useCallback/useLayoutEffect/useInsertionEffect/useImperativeHandle.",
       value: 1,
       ease: 4,

@@ -12,6 +12,7 @@ import { assembleEngagementDocument } from "./audit-report.js";
 import { capacityEvidenceFindings, readCapacityEvidenceDirectory } from "./capacity-findings.js";
 import { noticeFallbackDisclosure } from "./coverage-notices.js";
 import { detectAppRouterFindings } from "./detectors/app-router.js";
+import { detectHookDepFindings } from "./detectors/hook-deps.js";
 import { detectM5UnusedCssFindings } from "./detectors/m5-unused-css.js";
 import type { Finding, ReportMeta } from "./findings.js";
 import { readRecursiveSafe } from "./fs-walk.js";
@@ -307,6 +308,7 @@ const SITES: Record<string, Check> = {
   "src/coverage-notices.ts#noticeFallbackDisclosure": { factory: () => [noticeFallbackDisclosure([{ id: "M10-X-00@a", module: "M10", instance: "a" }])] },
   "src/detectors/app-router.ts#waterfallScopeNote": { factory: () => detectAppRouterFindings([{ path: "app/dashboard/page.tsx", text: "export default async function Page() {\n  const { data: team } = await supabase.from(\"teams\").select(\"id\").single();\n  if (!team) return null;\n  const { data: settings } = await supabase.from(\"settings\").select(\"theme\").single();\n  return null;\n}\n" }]) },
   "src/detectors/app-router.ts#uncappedRetryScopeNote": { factory: () => detectAppRouterFindings([{ path: "app/api/a/route.ts", text: "export async function GET() { return new Response('ok'); }\n" }]) },
+  "src/detectors/hook-deps.ts#detectHookDepFindings": { factory: () => detectHookDepFindings([{ path: "src/broken.tsx", text: "useEffect(() => { const = ;\n" }, ...Array.from({ length: 39 }, (_, i) => ({ path: `src/ok-${i}.tsx`, text: "import { useEffect } from 'react';\nexport const A = () => { useEffect(() => {}, []); return null; };\n" }))]).filter((f) => f.id === "M7H-00") },
   "src/detectors/m5-hardcoded-deployment.ts#sourceCoverageFinding": { dryRun: /^M5-HARDCODED-SOURCE-COVERAGE-00$/ },
   "src/detectors/m5-unused-css.ts#scopeFinding": { factory: () => detectM5UnusedCssFindings({ stylesheets: [{ path: "styles/a.css", text: ".a { color: red; }\n" }], references: [{ path: "app/page.tsx", text: "export default () => <div className=\"a\" />;\n" }] }) },
   "src/dynamic-validate.ts#prunedDepsFinding": { static: "not exported; reached only through a live stand-up, so its literal text is read" },

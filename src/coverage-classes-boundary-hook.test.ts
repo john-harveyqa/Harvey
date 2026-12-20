@@ -75,9 +75,10 @@ describe("the M9 'not assessed' rows of Remix, React Router 7 and TanStack decla
   it("per app: the row is applied to its own app's M9 row and the other app stays assessed", () => {
     const tagged = boundaryRows("remix").map((f) => ({ ...f, id: `${f.id}@apps/web` }));
     const doc = assemble(tagged, { M9: ["apps/web", "apps/api"] });
-    const [web, api] = ["apps/web", "apps/api"].map((instance) => rowsOf(doc.coverage, "M9").find((row) => row.instance === instance)!);
-    expect(web.status).toBe("partial");
-    expect(api.status).toBe("ran");
+    const at = (instance: string) => rowsOf(doc.coverage, "M9").find((row) => row.instance === instance)!;
+
+    expect(at("apps/web").status).toBe("partial");
+    expect(at("apps/api").status).toBe("ran");
   });
 
   it("the free scorecard counts each row as a gap again and carries the not-assessed reason", () => {
@@ -112,6 +113,7 @@ describe("M7H-00 is a core step not run only above the proportionality bounds, a
       expect(row.taxonomy).toBe("M7 — Hook-dependency lint parse failure");
       expect(row.evidence).toContain(`${failing} of the ${parsing + failing} files with a dependency-taking hook call`);
       expect(row.evidence).toContain(expected === "core-not-run" ? "so the module reads partial" : "so this is a limit of the method and the module stays assessed");
+      expect(`${row.title} ${row.impact}`).toMatch(expected === "core-not-run" ? /could not parse.*NOT assessed/s : /^Hook-dependency lint read all but (?!.*(?:NOT assessed|could not))/s);
       const m7 = rowsOf(assemble([row]).coverage, "M7")[0]!;
       expect(m7.status).toBe(expected === "core-not-run" ? "partial" : "ran");
     }
