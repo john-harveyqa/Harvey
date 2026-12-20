@@ -3155,9 +3155,11 @@ P-COMPOSE-ROOT-IMAGE; its entry keys on a disjoint `match` term. Its `next start
 ### B32 disclosure rows
 
 `COMPOSE-SCOPE-00` (`method-limit`, repo-wide) states how many Compose files and services were checked and counts
-what the file alone does not decide: a deciding value written with variable interpolation, an `include` or `extends`
-that does not resolve inside the tree, a service whose user an unread image or Dockerfile decides, services behind
-`profiles:`, `env_file` values, and directories holding more than one Compose file. `COMPOSE-PARSE-00`
-(`core-not-run`) names a Compose file that could not be parsed (a YAML error, over the 1 MiB bound, alias expansion
-over its bound, or a v1 file); none is planted here, because it would make this target's M1 row partial. Both are
-covered by `src/scan/compose-config.test.ts`.
+what the file alone does not decide: a deciding value written with variable interpolation, a service whose user an
+unread image or Dockerfile decides, services behind `profiles:`, `env_file` values, and directories holding more than
+one Compose file. `COMPOSE-PARSE-00` (`core-not-run`) names a Compose file that could not be parsed (a YAML error, over
+the 1 MiB bound, alias expansion over its bound, or a v1 file). An `include` or `extends` target that was not read is
+classed by cause (GitLab #3175): `COMPOSE-OUTSIDE-00` (`optional-scope`, listed as not assessed in this run) for one
+outside the audited project, and `COMPOSE-UNREAD-00` (`core-not-run`) for one inside it that could not be read or whose
+cause is not known. No file here includes or extends another, and none is planted, because a `core-not-run` row would
+make this target's M1 row partial. All are covered by `src/scan/compose-config.test.ts`.
