@@ -442,7 +442,7 @@ export interface NamedEntryWalk {
 
 /**
  * Every entry called `name` at or below `root`, found without following a link (a link to a folder is not entered). A folder the
- * process cannot list, a folder wider than the per-directory bound or a tree past `limit` entries ends the walk as incomplete
+ * process is refused a listing of, a folder wider than the per-directory bound or a tree past `limit` entries ends the walk as incomplete
  * instead of being skipped, so "none found" is only read from a walk that finished.
  */
 export function findEntriesNamed(root: string, name: string, limit = NAMED_ENTRY_WALK_LIMIT): NamedEntryWalk {
@@ -452,26 +452,24 @@ export function findEntriesNamed(root: string, name: string, limit = NAMED_ENTRY
   while (pending.length > 0) {
     const prefix = pending.pop()!;
     const dir = prefix === "" ? root : join(root, prefix);
-    let names: string[];
+    let entries: Dirent[];
     try {
-      names = readNamesBounded(dir, DIRECTORY_ENTRY_LIMIT, () => new Error("wider than the per-directory bound"));
+      entries = readdirSync(dir, { withFileTypes: true });
     } catch (error) {
       return { found, complete: false, stopped: `${prefix === "" ? "." : prefix}: ${(error as NodeJS.ErrnoException).code ?? (error as Error).message}` };
     }
-    for (const entry of names) {
+    if (entries.length > DIRECTORY_ENTRY_LIMIT) return { found, complete: false, stopped: `${prefix === "" ? "." : prefix}: wider than ${DIRECTORY_ENTRY_LIMIT} entries` };
+    for (const entry of entries) {
       visited += 1;
       if (visited > limit) return { found, complete: false, stopped: `more than ${limit} entries` };
-      const path = prefix === "" ? entry : `${prefix}/${entry}`;
-      if (entry === name) {
+      const path = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
+      if (entry.name === name) {
         // Its inside is the entry's own business: a match is not entered.
         found.push(path);
         continue;
       }
-      try {
-        if (lstatSync(join(root, path)).isDirectory()) pending.push(path);
-      } catch (error) {
-        return { found, complete: false, stopped: `${path}: ${(error as NodeJS.ErrnoException).code ?? (error as Error).message}` };
-      }
+      // A link is not entered, whether or not it resolves: the type comes from the entry itself, not from following it.
+      if (entry.isDirectory()) pending.push(path);
     }
   }
   return { found, complete: true };

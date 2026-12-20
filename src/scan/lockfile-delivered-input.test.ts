@@ -10,7 +10,7 @@ import { resolveScanScope } from "./scan-scope.js";
 
 // GitLab#3216 round 1 (203-R1-1, 203-S1-1): "no lockfile was supplied" is read from what lstat finds in the DELIVERED target, not from
 // Harvey's scratch copy of it, which leaves out what the OS refused to let Harvey read. A link that points nowhere, a link out of the
-// tree and a file that cannot be read are lockfiles that are there and were not read: a step that did not run.
+// tree and a file the reader is refused are lockfiles that are there and were not read: a step that did not run.
 const dirs: string[] = [];
 afterEach(() => {
   for (const d of dirs.splice(0)) {

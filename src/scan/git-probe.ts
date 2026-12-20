@@ -33,7 +33,7 @@ export const GIT_HISTORY_UNUSABLE_PREFIX = "git history is in the target and was
  *   refused   git refused to answer, or could not be started: a step that did not run.
  *   unusable  git says "not a repository root" but the tree holds a `.git` entry (damaged HEAD, missing objects, an empty folder, a link
  *             that points nowhere, a gitfile to a missing folder, a repository nested below the root), or the walk could not finish:
- *             history that is there and was not scanned, or cannot be shown to be absent. A step that did not run.
+ *             history that is there and was not scanned, or whose absence is not shown. A step that did not run.
  * Both the free scan and the paid runner decide from this one function.
  */
 export type GitHistoryInput = Exclude<GitRepoRootStatus, { state: "not-root" }> | { state: "absent" } | { state: "unusable"; reason: string };

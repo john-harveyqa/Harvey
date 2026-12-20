@@ -74,7 +74,7 @@ describe("the git-history secret row follows what the run was given (GitLab#3216
 });
 
 // GitLab#3216 round 1 (203-S1-1): "no history was supplied" is read from the delivered tree, not from git's answer. A `.git` entry of any
-// kind at the root or below it, a search that could not finish, or no git to ask, is history that is there (or cannot be shown absent),
+// kind at the root or below it, an unfinished search, or no git to ask, is history that is there (or whose absence is not shown),
 // so the row stays a step that did not run. Each shape is built from a real repository and damaged the way a delivery can be.
 describe("history that is in the tree is never read as 'no history was supplied' (203-S1-1)", () => {
   const commit = (repo: string): void => {
