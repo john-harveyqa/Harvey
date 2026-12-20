@@ -11,9 +11,12 @@
 // `env_file` targets are never read (the secret scan reads files in the tree).
 //
 // A rule whose answer the file alone does not give is disclosed, never guessed: a deciding value written with variable
-// interpolation, an `include` or `extends` this check could not follow, and a container whose user depends on an
-// image or Dockerfile it does not read. Those are counted in COMPOSE-SCOPE-00 (a method limit), and a Compose file
-// it could not parse is named in COMPOSE-PARSE-00 (a step that did not run, so M1 reads partial).
+// interpolation and a container whose user depends on an image or Dockerfile it does not read are counted in
+// COMPOSE-SCOPE-00 (a method limit), and a Compose file it could not parse is named in COMPOSE-PARSE-00 (a step that did
+// not run, so M1 reads partial). An `include` or `extends` this check could not follow is classed by why (GitLab #3175,
+// operator ruling 2026-12-19): a target outside the audited project is COMPOSE-OUTSIDE-00 (optional scope, not assessed in
+// this run); one inside it that could not be read, or whose cause is not known, is COMPOSE-UNREAD-00 (a step that did not
+// run, so M1 reads partial). A cause the code does not distinguish is stated as unknown and treated as a step that did not run, never guessed.
 //
 // Where the file runs is not in the file: a Compose file is as often a developer's local stack as a production
 // deployment. So the findings are reported in full in their own non-grading category (src/quick-scan.ts), the way
@@ -23,7 +26,7 @@ import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { isAlias, isMap, isScalar, isSeq, LineCounter, parseDocument, type Document, type Node as YamlNode } from "yaml";
 import type { Finding } from "../findings.js";
-import type { AdmittedFiles } from "./mechanical-context.js";
+import type { AdmittedFiles, MechanicalScanContext } from "./mechanical-context.js";
 
 /** The category every Compose finding is reported under; non-grading (src/quick-scan.ts). */
 export const COMPOSE_CATEGORY = "Container orchestration (Compose)";
@@ -40,6 +43,8 @@ const TAXONOMY_CREDENTIAL = "Compose service sets a credential inline in environ
 const TAXONOMY_MUTABLE_IMAGE = "Compose service image uses a mutable tag";
 const TAXONOMY_NOT_PARSED = "Coverage — Compose file not parsed";
 const TAXONOMY_NOT_EVALUATED = "Coverage — Compose construct not evaluated";
+const TAXONOMY_UNREAD = "Coverage — Compose include or extends inside the project not read";
+const TAXONOMY_OUTSIDE = "Coverage — Compose include or extends outside the project";
 
 // The same build and vendored directories src/scan/infra-scope.ts leaves out.
 const EXCLUDED_DIR = /^(node_modules|\.git|\.next|dist|build|coverage|out|vendor|venv|\.venv|__pycache__)$/;
@@ -164,11 +169,25 @@ const note = (list: Tally, place: string): void => {
   if (list.first.length < 5) list.first.push(place);
 };
 
+/**
+ * An `include` or `extends` target this run did not read, and why. `outside` is a target that lies outside the audited
+ * project (optional scope); `inside` is one inside it that could not be read or does not exist; `unknown` is a path whose
+ * cause the code does not distinguish (written with a variable). Both `inside` and `unknown` are a step that did not run.
+ */
+interface UnreadTarget {
+  kind: "include" | "extends";
+  cause: "outside" | "inside" | "unknown";
+  place: string;
+  reason: string;
+}
+
+/** The audited tree's own record of what it left out, when the caller passes the scan context (a link out of the tree, a path the process may not read). */
+type ComposeTarget = AdmittedFiles & Partial<Pick<MechanicalScanContext, "unassessedAliases" | "unreadablePaths">>;
+
 interface Limits {
   interpolated: Tally;
   defaulted: Tally;
-  unresolvedInclude: Tally;
-  unresolvedExtends: Tally;
+  unread: UnreadTarget[];
   switches: Tally;
   userUndecided: number;
   profiled: number;
@@ -628,10 +647,10 @@ function checkService(unit: ServiceUnit, limits: Limits): Finding[] {
  * interfaces, root users, inline credentials and unpinned images; with one row for files it could not parse and one
  * for what it could not evaluate.
  */
-export function checkComposeFiles(target: AdmittedFiles): Finding[] {
+export function checkComposeFiles(target: ComposeTarget): Finding[] {
   const named = composeFilePaths(target);
   if (named.length === 0) return [];
-  const limits: Limits = { interpolated: tally(), defaulted: tally(), unresolvedInclude: tally(), unresolvedExtends: tally(), switches: tally(), userUndecided: 0, profiled: 0, envFile: 0, overrideDirectories: new Set() };
+  const limits: Limits = { interpolated: tally(), defaulted: tally(), unread: [], switches: tally(), userUndecided: 0, profiled: 0, envFile: 0, overrideDirectories: new Set() };
   const work = { used: 0, parsed: 0 };
   const notParsed: { file: string; reason: string }[] = [];
   const parsed = new Map<string, Value | undefined | null>();
@@ -663,6 +682,29 @@ export function checkComposeFiles(target: AdmittedFiles): Finding[] {
     return resolved.startsWith("../") || resolved === ".." || target.admittedFileSize(resolved) === undefined ? undefined : target.paths.find((listed) => listed === resolved);
   };
 
+  // Why a path was not followed, from what the audited tree itself recorded: lexical escape, a link out of the tree and an
+  // absolute or remote location are outside the project; a path the tree holds but could not read, or does not hold, is inside.
+  const outsideOrInside = (from: string, path: string): Pick<UnreadTarget, "cause" | "reason"> => {
+    if (interpolated(path)) return { cause: "unknown", reason: "the path is written with a variable, so which file it names is not known to this check" };
+    if (path.startsWith("/")) return { cause: "outside", reason: "an absolute path, outside the audited project" };
+    if (/^[a-z][a-z0-9+.-]*:/i.test(path)) return { cause: "outside", reason: "a remote location, outside the audited project" };
+    const resolved = posix.normalize(posix.join(posix.dirname(from), path));
+    if (resolved.startsWith("../") || resolved === "..") return { cause: "outside", reason: "a path that leaves the audited folder" };
+    const within = (entry: string): boolean => {
+      const base = entry.replace(/\/+$/, "");
+      return resolved === base || resolved.startsWith(`${base}/`);
+    };
+    if (target.unassessedAliases?.some((alias) => within(alias.path))) return { cause: "outside", reason: "a link that leads out of the audited folder (listed in M1-ALIAS-00)" };
+    if (target.unreadablePaths?.some(within)) return { cause: "inside", reason: "inside the audited project, but the process could not read it (listed in M1-UNREAD-00)" };
+    if (target.paths.some((listed) => listed.startsWith(`${resolved}/`))) return { cause: "inside", reason: "inside the audited project, but it is a directory, not a file" };
+    if (target.paths.includes(resolved)) return { cause: "inside", reason: "inside the audited project, but it is not a regular file the scan could read" };
+    return { cause: "inside", reason: "inside the audited project, but no such file is there" };
+  };
+  // The path as the file writes it is the project's own text and is not printed (GitLab #1959): the place names the entry.
+  const unread = (kind: UnreadTarget["kind"], place: string, why: Pick<UnreadTarget, "cause" | "reason">): void => {
+    limits.unread.push({ kind, place, ...why });
+  };
+
   const queue = [...named];
   const examined = new Set<string>();
   const findings: Finding[] = [];
@@ -686,7 +728,7 @@ export function checkComposeFiles(target: AdmittedFiles): Finding[] {
       for (const pathValue of paths) {
         const path = scalarText(pathValue);
         const resolved = path === undefined ? undefined : inTree(file, path);
-        if (resolved === undefined) note(limits.unresolvedInclude, `${file}:${pathValue.line}`);
+        if (resolved === undefined) unread("include", `${file}:${pathValue.line}`, path === undefined ? { cause: "inside", reason: "inside the audited project, but the entry's path is not a plain text value" } : outsideOrInside(file, path));
         else if (!examined.has(resolved)) queue.push(resolved);
       }
     }
@@ -733,10 +775,16 @@ export function checkComposeFiles(target: AdmittedFiles): Finding[] {
     if (ext === undefined) return service;
     const spec = mapOf(ext);
     const baseName = spec ? scalarText(spec.get("service")) : scalarText(ext);
-    const baseFile = spec?.has("file") ? (scalarText(spec.get("file")) === undefined ? undefined : inTree(file, scalarText(spec.get("file"))!)) : file;
+    const fileText = spec?.has("file") ? scalarText(spec.get("file")) : undefined;
+    const baseFile = spec?.has("file") ? (fileText === undefined ? undefined : inTree(file, fileText)) : file;
     const base = depth < MAX_EXTENDS_DEPTH && baseName !== undefined && baseFile !== undefined ? mapOf(mapOf(mapOf(parseFile(baseFile) ?? undefined)?.get("services"))?.get(baseName)) : undefined;
     if (!base) {
-      note(limits.unresolvedExtends, `${file}:${ext.line}`);
+      const place = `${file}:${ext.line}`;
+      if (baseFile === undefined) unread("extends", place, fileText === undefined ? { cause: "inside", reason: "inside the audited project, but the `file` value is not a plain text value" } : outsideOrInside(file, fileText));
+      else if (baseName === undefined) unread("extends", place, { cause: "inside", reason: "inside the audited project, but the `extends` names no service" });
+      else if (depth >= MAX_EXTENDS_DEPTH) unread("extends", place, { cause: "inside", reason: `inside the audited project, but the \`extends\` chain is deeper than the ${MAX_EXTENDS_DEPTH} levels this check follows` });
+      else if (parsed.get(baseFile) === null) unread("extends", place, { cause: "inside", reason: `${baseFile} could not be read or parsed (listed in COMPOSE-PARSE-00)` });
+      else unread("extends", place, { cause: "inside", reason: `${baseFile} is read, but it defines no service of the name this \`extends\` gives` });
       return service;
     }
     const resolvedBase = resolveExtends(baseFile!, base, depth + 1);
@@ -779,11 +827,36 @@ export function checkComposeFiles(target: AdmittedFiles): Finding[] {
       mechanical: true,
     });
   }
+  // GitLab #3175: one row per cause. Outside the project is a population the run was not given (optional scope); inside the
+  // project, unreadable or of unknown cause, is a step that did not run (core).
+  const unreadRow = (cause: "outside" | "core"): Finding | undefined => {
+    const mine = limits.unread.filter((entry) => (cause === "outside" ? entry.cause === "outside" : entry.cause !== "outside"));
+    if (mine.length === 0) return undefined;
+    const n = mine.length;
+    const kinds = [...new Set(mine.map((entry) => entry.kind))].map((kind) => `\`${kind}\``).join(" and ");
+    const list = mine.slice(0, 10).map((entry) => `${entry.place} (${entry.kind}: ${entry.reason})`).join("; ") + (n > 10 ? `; and ${n - 10} more` : "");
+    const common = { severity: "Info" as const, category: "Infrastructure", location: "(repo-wide)", status: "Open" as const, value: 1, ease: 4, safety: 5, mechanical: true };
+    if (cause === "outside") {
+      return {
+        ...common, confidence: "N/A", id: "COMPOSE-OUTSIDE-00", taxonomy: TAXONOMY_OUTSIDE, coverageClass: "optional-scope",
+        title: `${n} Compose ${kinds} target${n === 1 ? "" : "s"} outside the audited project — not assessed in this run`,
+        evidence: `${n} ${kinds} target${n === 1 ? " lies" : "s lie"} outside the audited project, so ${n === 1 ? "it was" : "they were"} not read: ${list}.`,
+        impact: "The services these files define, and the values an `extends` copies from them, were not checked for privileged containers, mounted host paths or the engine socket, published data-store ports, inline credentials or unpinned images; the Compose files inside the project were checked.",
+        fix: "Supply the files to the audit: place them inside the audited folder, or audit the folder that holds them, and run again; that adds the same checks over the services they define.",
+      };
+    }
+    return {
+      ...common, confidence: "N/A", id: "COMPOSE-UNREAD-00", taxonomy: TAXONOMY_UNREAD, coverageClass: "core-not-run",
+      title: `${n} Compose ${kinds} target${n === 1 ? "" : "s"} inside the audited project NOT read — the ${n === 1 ? "file it names was" : "files they name were"} not checked`,
+      evidence: `${n} ${kinds} target${n === 1 ? "" : "s"} could not be read: ${list}.${mine.some((entry) => entry.cause === "unknown") ? " A target whose reason says the path is written with a variable is a cause this check cannot tell, and is counted here rather than guessed to be optional." : ""}`,
+      impact: "The services these targets define, and the values an `extends` copies from them, were not checked for privileged containers, mounted host paths or the engine socket, published data-store ports, inline credentials or unpinned images, so their absence from the findings is not a clean result.",
+      fix: "Check that each path names a file that exists in the repository and can be read, or write the path without a variable; then run again.",
+    };
+  };
+  findings.push(...[unreadRow("core"), unreadRow("outside")].filter((row): row is Finding => row !== undefined));
   const gaps = [
     limits.interpolated.count > 0 ? `${limits.interpolated.count} deciding value${limits.interpolated.count === 1 ? "" : "s"} written with a variable that has no default, whose value is only known when Compose runs (${limits.interpolated.first.join(", ")}${limits.interpolated.count > 5 ? `, and ${limits.interpolated.count - 5} more` : ""})` : "",
     limits.defaulted.count > 0 ? `${limits.defaulted.count} deciding value${limits.defaulted.count === 1 ? "" : "s"} written with a variable and a default, judged by the default the file writes; a deployment that sets the variable can differ (${limits.defaulted.first.join(", ")}${limits.defaulted.count > 5 ? `, and ${limits.defaulted.count - 5} more` : ""})` : "",
-    limits.unresolvedInclude.count > 0 ? `${limits.unresolvedInclude.count} \`include\` entr${limits.unresolvedInclude.count === 1 ? "y" : "ies"} that do not resolve to a readable file inside the audited tree (${limits.unresolvedInclude.first.join(", ")}${limits.unresolvedInclude.count > 5 ? `, and ${limits.unresolvedInclude.count - 5} more` : ""}), so the files they name were not checked` : "",
-    limits.unresolvedExtends.count > 0 ? `${limits.unresolvedExtends.count} \`extends\` that ${limits.unresolvedExtends.count === 1 ? "does" : "do"} not resolve to a service inside the audited tree (${limits.unresolvedExtends.first.join(", ")}${limits.unresolvedExtends.count > 5 ? `, and ${limits.unresolvedExtends.count - 5} more` : ""}), so those services were checked on their own keys only` : "",
     limits.switches.count > 0 ? `${limits.switches.count} password-named variable${limits.switches.count === 1 ? "" : "s"} holding a yes/no value (such as a database image's allow-empty or random-password switch), which this check does not judge (${limits.switches.first.join(", ")}${limits.switches.count > 5 ? `, and ${limits.switches.count - 5} more` : ""})` : "",
     limits.userUndecided > 0 ? `${limits.userUndecided} service${limits.userUndecided === 1 ? "" : "s"} with no \`user:\` whose image or Dockerfile decides the user, which this check does not read, so whether ${limits.userUndecided === 1 ? "it runs" : "they run"} as root is not stated` : "",
     limits.profiled > 0 ? `${limits.profiled} service${limits.profiled === 1 ? "" : "s"} behind a \`profiles:\` entry, checked as if the profile were active` : "",
