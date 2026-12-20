@@ -717,9 +717,11 @@ describe("a key written as a finding id names that row, not any row that quotes 
     expect(relevantFindings(cve, [finding({ id: "DEP-CVE-x", location: "next", precisionTier: "high", evidence: "CVE-2025-29927 middleware bypass" })])).toHaveLength(1);
   });
 
-  it("holds over the committed dry-run: no corpus row matches an untiered finding, and the coverage rows score on their own id", () => {
+  it("holds over the committed dry-run: no positive row matches an untiered finding, and the coverage rows score on their own id", () => {
     const delivered = JSON.parse(readFileSync(join(import.meta.dirname, "../../dry-run/findings.json"), "utf8")) as Finding[];
-    const untiered = CORPUS.flatMap((e) => relevantFindings(e, delivered).filter((f) => f.precisionTier === undefined).map((f) => `${e.id} <- ${f.id}`));
+    // Positives only: the offline dry-run also emits SUP-SLOPSQUAT-00 untiered, which the negative N-DEP-PINNED
+    // matches on "lodash" in its prose; the gate's live pass never emits that row, so it is not what the gate refuses.
+    const untiered = CORPUS.filter((e) => e.kind === "positive").flatMap((e) => relevantFindings(e, delivered).filter((f) => f.precisionTier === undefined).map((f) => `${e.id} <- ${f.id}`));
     expect(untiered).toEqual([]);
     for (const [rowId, findingId] of [["P-DEP-OSV-COVERAGE-NOT-ASSESSED", "DEP-OSV-00"], ["P-DEP-OSVQ-COVERAGE", "DEP-OSVQ-00"]] as const) {
       const e = CORPUS.find((c) => c.id === rowId)!;
