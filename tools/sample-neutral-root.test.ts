@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +12,7 @@ import { captureSourceSentinel, cleanupDisposableTarget, createDisposableTarget 
 import { redactSecrets } from "../src/secret-redact.js";
 import { capturePublicProblems, machinePaths, neutralRootProblems, pathRulesOf, type SampleCapture, type SampleManifest } from "../src/sample-report.js";
 // @ts-expect-error -- plain .mjs maintenance tool, no type declarations
-import { IMAGE_FILES, LAYOUT, SAMPLE_BUILD_ENVIRONMENT, layout, sampleAuthorization } from "./sample-neutral-root.mjs";
+import { IMAGE_FILES, LAYOUT, SAMPLE_BUILD_ENVIRONMENT, layout, refusedRun, sampleAuthorization } from "./sample-neutral-root.mjs";
 
 // GitLab#3118: the public sample's run is made under the neutral root its manifest declares, so every path its sealed readiness block records
 // (the audited directory, each stage's working directory, the toolchain's search path) is one the public-text check allows.
@@ -152,5 +153,28 @@ describe("tools/sample-neutral-root.mjs", () => {
     expect(sampleAuthorization({ stages: [] }, "0".repeat(64), `sha256:${"a".repeat(64)}`).disposableTempParent).toBe(`${LAYOUT.root}work/scratch/readiness`);
     expect(entrypoint).toContain('mkdir -p "$HOME" "$TMPDIR" "$0"');
     expect(entrypoint).toContain('"$work/scratch/readiness" "$@"');
+  });
+
+  // GitLab#3212: without the placeholders the capture's build reads Not assessed with no warning, so `run` refuses the command before a container starts.
+  const captureCommand = ["--", "tools/harvey-tsx", "src/cli/run-audit.ts", "/harvey-sample/work/tideboard", "--readiness-execute-out", "/harvey-sample/work/out/readiness.json", "--readiness-authorizations", "/harvey-sample/work/out/authorization.json"];
+
+  it("refuses a run whose command carries --readiness-authorizations without --build-environment, naming the flag, and starts no container", () => {
+    expect(refusedRun(captureCommand)).toMatch(/^REFUSED: .*--readiness-authorizations without --build-environment\..*run --build-environment -- <command>/);
+    expect(refusedRun(["--", "tools/harvey-tsx", "src/cli/run-audit.ts", "--readiness-authorizations=/harvey-sample/work/out/authorization.json"])).toMatch(/^REFUSED: /);
+    // The command runs through the real entry point: the refusal exits 1 with its message, and the empty PATH shows no container was reached.
+    const empty = mkdtempSync(join(tmpdir(), "harvey-sample-refusal-"));
+    roots.push(empty);
+    const script = new URL("tools/sample-neutral-root.mjs", ROOT).pathname;
+    const run = spawnSync(process.execPath, [script, "run", ...captureCommand], { encoding: "utf8", env: { PATH: empty, HOME: empty } });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("REFUSED: this run carries --readiness-authorizations without --build-environment.");
+    expect(run.stderr).not.toContain("docker");
+  });
+
+  it("does not refuse a run that carries the placeholders, or one whose command does not read a readiness authorization", () => {
+    expect(refusedRun(["--build-environment", ...captureCommand])).toBeUndefined();
+    expect(refusedRun(["--", "tools/harvey-tsx", "src/cli/sample-report.ts", "check"])).toBeUndefined();
+    expect(refusedRun(["--", "node", "-e", "0"])).toBeUndefined();
+    expect(refusedRun(["--build-environment", "--", "node", "-e", "0"])).toBeUndefined();
   });
 });

@@ -17,6 +17,7 @@
 //   node tools/sample-neutral-root.mjs run -- <command> [args]     one command in the checkout, as the unprivileged user
 //   node tools/sample-neutral-root.mjs run --build-environment -- <command> [args]
 //                                                                  the same, with the sample's fixed build placeholders in its environment
+//                                                                  (a command carrying --readiness-authorizations is refused without this, GitLab#3212)
 //   node tools/sample-neutral-root.mjs get <path under work> <host directory>
 //
 // The capture, in that container (each line through `run --`; the commands are the header of src/cli/sample-report.ts with the paths of LAYOUT):
@@ -95,6 +96,23 @@ export function sampleAuthorization(plan, planSha256, imageId) {
   };
 }
 
+/** The flag the capture's run-audit command reads its readiness authorization with (GitLab#3212). */
+const READINESS_AUTHORIZATIONS = "--readiness-authorizations";
+
+/**
+ * The refusal of a `run` whose command reads a readiness authorization without the sample's build placeholders. Without them the build reads
+ * Not assessed (required-environment-missing) and nothing says why, so the run is refused before any container starts. Undefined when it may start.
+ */
+export function refusedRun(args) {
+  const withEnvironment = args[0] === "--build-environment";
+  const invocation = withEnvironment ? args.slice(1) : args;
+  if (withEnvironment || invocation[0] !== "--") return undefined;
+  const readsAuthorization = invocation.slice(1).some((part) => part === READINESS_AUTHORIZATIONS || part.startsWith(`${READINESS_AUTHORIZATIONS}=`));
+  return readsAuthorization
+    ? `REFUSED: this run carries ${READINESS_AUTHORIZATIONS} without --build-environment. The sample's readiness build then reads Not assessed (required-environment-missing) with no warning. Start the command as \`run --build-environment -- <command>\`; nothing was started.`
+    : undefined;
+}
+
 /** Runs a command with the caller's PATH and HOME only (the Docker CLI reads its context from HOME), and stops on failure. */
 function sh(command, args, options = {}) {
   const result = spawnSync(command, args, { stdio: ["inherit", "inherit", "inherit"], env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: process.env.HOME ?? "/" }, ...options });
@@ -107,6 +125,8 @@ const imageId = () => sh("docker", ["image", "inspect", "--format", "{{.Id}}", I
 const container = (command, input, environment = {}) => sh("docker", ["run", "--rm", ...(input ? ["-i"] : []), ...Object.entries(environment).flatMap(([name, value]) => ["-e", `${name}=${value}`]), "-v", `${LAYOUT.work}:${LAYOUT.work}`, "-v", "/var/run/docker.sock:/var/run/docker.sock", "-e", `HARVEY_SAMPLE_IMAGE=${imageId()}`, IMAGE, ...command], input ? { input, stdio: ["pipe", "inherit", "inherit"], maxBuffer: 1 << 30 } : {});
 
 async function main([command, ...args]) {
+  const refusal = command === "run" ? refusedRun(args) : undefined;
+  if (refusal) throw new Error(refusal);
   if (command === "image") return sh("docker", ["build", "--file", DOCKERFILE, "--tag", IMAGE, "-"], { input: tar(IMAGE_FILES), stdio: ["pipe", "inherit", "inherit"] });
   if (command === "sync") {
     // A repository of its own holding exactly this commit's tracked files, so the tools that read what git tracks (sample-app-history) work there.

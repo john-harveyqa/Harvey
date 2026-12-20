@@ -30,6 +30,12 @@
 // audited copy is /harvey-sample/work/tideboard, the passes are recorded with that target, and step 1 adds the readiness flags
 // (--readiness-execute-out, --readiness-authorizations from `authorize`, --readiness-allow-target-install). A real readiness block is sealed by
 // digests and records the run's paths, so capture carries it as it is and the public-text check refuses it unless every path lies under the root.
+// Step 1 as the neutral root runs it (GitLab#3212; the same command as the header of tools/sample-neutral-root.mjs). The run-audit command reads
+// the readiness authorization, so it is started with `run --build-environment --`, which supplies the build's two placeholders. Started through
+// plain `run --` it is refused, because without them the build reads Not assessed (required-environment-missing) with no warning.
+//   node tools/sample-neutral-root.mjs run --build-environment -- tools/harvey-tsx src/cli/run-audit.ts /harvey-sample/work/tideboard --connected --dynamic --llm
+//     --artifacts-dir /harvey-sample/work/artifacts --readiness-execute-out /harvey-sample/work/out/readiness.json
+//     --readiness-authorizations /harvey-sample/work/out/authorization.json --readiness-allow-target-install --findings-out /harvey-sample/work/out/engagement.json
 
 import "./sync-stdio.js";
 import { createHash } from "node:crypto";
