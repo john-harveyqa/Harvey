@@ -47,7 +47,7 @@ describe("run-audit supplies the git refusal to the M1 probe (#1663)", () => {
 // GitLab#3163, 182-S1-1: run-audit resolves its target once and refuses, with exit 2 and no output file, a folder the two readings
 // (the system's and the text's) do not name as one, or one the system fails to resolve while the text names a folder that exists.
 describe("run-audit refuses a target whose readings differ or cannot be resolved (GitLab#3163)", () => {
-  const { run, cleanup } = createQuickScanTestHarness({ timeoutMs: 45_000 });
+  const { run, cleanup } = createQuickScanTestHarness({ timeoutMs: 25_000 });
   afterEach(cleanup);
   const RUN_AUDIT = new URL("./run-audit.ts", import.meta.url).pathname;
 
@@ -80,5 +80,5 @@ describe("run-audit refuses a target whose readings differ or cannot be resolved
     expect(failure).not.toContain("Full audit");
     expect(existsSync(findingsOut)).toBe(false);
     expect(existsSync(coverageOut)).toBe(false);
-  }, 60_000);
+  });
 });
