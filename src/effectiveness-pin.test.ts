@@ -259,7 +259,7 @@ describe("effectiveness inventory pin, light check (#1406)", () => {
       });
     });
 
-    // A class the source-text read cannot attribute to a taxonomy literal (set through a helper or spread, or beside a taxonomy
+    // A class the source-text read does not attribute to a taxonomy literal (set through a helper or spread, or beside a taxonomy
     // that is a constant) leaves its family's kind to the label's wording. The list is exact: a new site fails until it is read and
     // listed with its reason, and a site that becomes attributable fails until it is removed.
     const UNATTRIBUTED: Record<string, { sites: number; reason: string }> = {
