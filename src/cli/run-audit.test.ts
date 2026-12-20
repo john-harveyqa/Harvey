@@ -994,7 +994,8 @@ describe("run-audit symlinked targets, boundary diagnosis and scratch cleanup", 
     writeFileSync(join(dir, "s.css"), ".a{color:red}\n.md\\:x{color:blue}\n.unused-thing{color:green}\n");
     const ledger = join(base, "core-not-run-ledger.json");
     const findings = join(base, "core-not-run.json");
-    const result = await runCapturing([dir, "--out", ledger, "--findings-out", findings]);
+    const bundle = join(base, "core-not-run-bundle");
+    const result = await runCapturing([dir, "--out", ledger, "--findings-out", findings, "--retain-artifacts", bundle]);
     expect(result.code, result.out).toBe(0);
     const doc = JSON.parse(readFileSync(findings, "utf8")) as FindingsDocument;
     const m5 = doc.coverage!.filter((row) => row.module === "M5");
@@ -1002,6 +1003,11 @@ describe("run-audit symlinked targets, boundary diagnosis and scratch cleanup", 
     expect(m5[0]!.notices!.some((notice) => notice.class === "core-not-run")).toBe(true);
     expect(result.out).toMatch(/^ {2}PART {2}M5 /m);
     expect(JSON.parse(readFileSync(ledger, "utf8")).filter((row: { module: string }) => row.module === "M5").map((row: { status: string }) => row.status)).toEqual(["partial"]);
+    // The assembly of the saved evidence writes the same --out ledger as the run that retained it.
+    const assembledLedger = join(base, "core-not-run-assembled-ledger.json");
+    const assembled = await runCapturing([dir, "--assemble", bundle, "--out", assembledLedger, "--findings-out", join(base, "core-not-run-assembled.json")]);
+    expect(assembled.code, assembled.out).toBe(0);
+    expect(JSON.parse(readFileSync(assembledLedger, "utf8"))).toEqual(JSON.parse(readFileSync(ledger, "utf8")));
   }, CASE_TIMEOUT_MS);
 
   // GitLab #2449 (438-R6-1): run-audit takes --checkout-root, as quality-scan and mutation-scan do, and passes it to every

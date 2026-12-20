@@ -405,7 +405,7 @@ async function fixture(options: { allGap?: boolean; failedCleanup?: boolean } = 
 const meta: ReportMeta = { client: "Retained bundle", subtitle: "schema fixture", date: "2026-09-26", commit: "fixture", auditor: "Harvey", confidential: false, overallHealth: 5, tenantIsolation: "Not fully verified", authModel: "fixture", headline: "Original observations", scope: "retained module reports", methodology: "schema-only local evidence", outOfScope: "live services" };
 const otherFinding = (module: AuditModule): Finding => ({ id: `${module}-OTHER`, title: `${module} retained observation`, severity: "Medium", confidence: "Confirmed", category: "Maintainability", taxonomy: `${module} — replay plant`, location: "source.ts:1", status: "Open", evidence: `${module} original observation`, impact: "Measured scope", fix: "Review the original scope", value: 2, ease: 2, safety: 2 });
 let serial = 0;
-function retention(state: Awaited<ReturnType<typeof fixture>>) {
+function retention(state: Awaited<ReturnType<typeof fixture>>, planted: Partial<Record<AuditModule, Partial<Finding>>> = {}) {
   const root = join(state.root, `retention-${++serial}`); mkdirSync(root);
   const bundle = join(root, "bundle");
   const binding = createAuditReplayBinding(state.target, { mode: "retained-bundle-schema-fixture" });
@@ -413,7 +413,7 @@ function retention(state: Awaited<ReturnType<typeof fixture>>) {
   const scopes: AuditEvidenceScope[] = AUDIT_MODULES.map((module) => ({ module, workspace: ".", tier: "orchestrated", surface: "module", wholeModule: true }));
   const reports: ProbeReport[] = scopes.map(({ module }) => module === "M1"
     ? { kind: "not-assessed", reason: "Source and semantic scope remain unassessed; retained bundle candidates are separate.", provenance: "TRIED", falsifier: "Complete the original M1 source and semantic assessment.", findings: structuredClone(prepareFindings(state.findings)) }
-    : { kind: "examined", unitsExamined: 1, scope: "schema fixture observation", detail: `${module} retained fixture`, findings: [otherFinding(module)], ...(module === "M10" ? { dataMap: {} } : {}) });
+    : { kind: "examined", unitsExamined: 1, scope: "schema fixture observation", detail: `${module} retained fixture`, findings: [{ ...otherFinding(module), ...planted[module] }], ...(module === "M10" ? { dataMap: {} } : {}) });
   const passes: AuditEvidenceInput[] = scopes.map((scope, index) => {
     const raw = join(root, `${scope.module}-owning-run.json`);
     writeFileSync(raw, JSON.stringify({ module: scope.module, reports: [reports[index]!], commandExecution: { kind: "in-process", reason: "Schema fixture declares no child command." }, commandExecutionReceipts: [],
@@ -491,6 +491,21 @@ describe("source-bound built-bundle retention and actual replay delivery", () =>
     const only = join(f.root, "only.sarif");
     await deliverAuditReplay({ target: f.target, bundle: f.bundle, sarifOut: only });
     expect(reconcileBuiltBundleSarif(state.member, state.readiness, doc.findings, JSON.parse(readFileSync(only, "utf8")), { baseUri: f.target }).ok).toBe(true);
+  });
+
+  // GitLab #3222: the replay assembly wrote its --out ledger, and chose the M2 tenant-isolation wording, from the raw
+  // recorded statuses while its own document carried the derived ones.
+  it.each([["M5", "an M5 notice", false], ["M2", "an M2 notice", true]] as const)("reads %s as Partial in --out and the metadata when %s is core-not-run", async (module, _label, wording) => {
+    const planted = { [module]: { coverageClass: "core-not-run" as const } };
+    const f = retention(state, planted); f.write();
+    const findingsOut = join(f.root, "findings.json"), coverageOut = join(f.root, "ledger.json");
+    await deliverAuditReplay({ target: f.target, bundle: f.bundle, findingsOut, coverageOut });
+    const doc = JSON.parse(readFileSync(findingsOut, "utf8")) as FindingsDocument;
+    const ledger = JSON.parse(readFileSync(coverageOut, "utf8")) as { module: string; status: string }[];
+    expect(doc.coverage!.find((row) => row.module === module)!.status).toBe("partial");
+    expect(ledger.find((row) => row.module === module)!.status).toBe("partial");
+    for (const row of doc.coverage!) expect(ledger.find((entry) => entry.module === row.module)!.status).toBe(row.status);
+    expect(doc.meta.tenantIsolation).toBe(wording ? "Not fully verified — see M2 scope" : "Not fully verified");
   });
 
   it.each(["all-gap", "failed-cleanup"])("preserves available %s evidence without inventing full M1 credit", async (kind) => {

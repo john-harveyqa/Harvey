@@ -3,7 +3,7 @@ import { readinessConservationLedger } from "./readiness-conservation.js";
 import { readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { assembleEngagementDocument } from "./audit-report.js";
+import { assembleEngagementDocument, recordedWithDerivedStatuses } from "./audit-report.js";
 import { replayAuditBundle, type AuditEvidenceReconciliation } from "./audit-replay.js";
 import { assertAuditComplete } from "./audit-coverage.js";
 import { baselineLedger, conservationLedger, formatLedger } from "./conservation-ledger.js";
@@ -120,7 +120,8 @@ export async function deliverAuditReplay(options: {
     auditContext,
   };
   doc.meta = { ...doc.meta, auditContext };
-  if (result.recorded.some((row) => row.module === "M2" && row.status !== "ran")) doc.meta = { ...doc.meta, tenantIsolation: "Not fully verified — see M2 scope" };
+  // GitLab #3222: the M2 wording follows the row the report shows, so a notice that makes M2 partial reads as partial here too.
+  if (doc.coverage!.some((row) => row.module === "M2" && row.status !== "ran")) doc.meta = { ...doc.meta, tenantIsolation: "Not fully verified — see M2 scope" };
   doc.conservation = conservationLedger(result.findings, doc.findings, result.findingsByModule);
   if (!doc.conservation.ok) throw new Error(`Replay conservation failed: ${formatLedger(doc.conservation)}`);
   if (baseline) {
@@ -135,7 +136,7 @@ export async function deliverAuditReplay(options: {
   const valid = validateFindings(doc, validationContext);
   if (!valid.ok) throw new Error(`Replayed document is invalid: ${valid.errors.join("; ")}`);
   const outputs: [string | undefined, unknown][] = [
-    [options.findingsOut, doc], [options.coverageOut, forClient(result.recorded)],
+    [options.findingsOut, doc], [options.coverageOut, recordedWithDerivedStatuses(forClient(result.recorded), doc.coverage!)],
     [options.sarifOut, toSarif(doc.findings, { coverage: doc.coverage ?? [] }, { baseUri: options.target, auditContext: doc.auditContext, baseline: doc.baseline, conservation: doc.conservation, readiness: doc.readiness, builtBundle: doc.builtBundle, validationContext, readinessDiff: doc.readinessDiff })],
     [options.sbomOut, replay.sbom],
     [options.conservationOut, { ...doc.conservation, findingOwners: evidence.findingOwners, currentReceipts: evidence.current.map((receipt) => receipt.id), history: evidence.history.map((row) => ({ receipt: row.receipt.id, supersededBy: row.supersededBy, reason: row.reason })) }],
