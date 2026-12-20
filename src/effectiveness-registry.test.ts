@@ -7,7 +7,7 @@ import type { Readable } from "node:stream";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { CORPUS } from "./scan/calibration.js";
-import { buildEffectivenessInventory, serializeEffectivenessInventory } from "./effectiveness-registry.js";
+import { buildEffectivenessInventory, effectivenessRegistryProjection, serializeEffectivenessInventory } from "./effectiveness-registry.js";
 import { ownGroupUntilExit } from "./cli/cpu-bound-child-test-support.js";
 import { signalOwnedGroup } from "./process-group-signal.js";
 import { createCpuBoundJudge, GroupCpuMeter, type CpuBoundJudge, type CpuBoundKind } from "./process-group-cpu.js";
@@ -741,6 +741,9 @@ describe("effectiveness producer inventory (#1910)", () => {
     // 78: GitLab #1001 (6694dd318, 2026-11-04) added structural-ast:mw-sole-authz (M1 cross-file middleware-sole-authz).
     // 79: GitLab #1719 (2d82c8b0d, authored 2026-11-07, on main 2026-11-08) added dependency-advisory:lockfile-sync.
     // 80: GitLab !324 (#2020, a4c43068a, merged 2026-11-24 as e8d109572) added structural-ast:unwalkable-source-disclosure.
+    // The exact counts are pinned once, in the light suite (src/effectiveness-pin.test.ts, GitLab #3225), so a change that adds a row
+    // fails the hosted verify there. This file checks that the reversed census child's inventory agrees with the in-process registry
+    // projection on every one of them, so it holds no second copy that can go stale. A census child that dropped or added a producer fails here.
     // 128 local Semgrep rules: GitLab !310 (#1767, 1253f3746, merged 2026-11-23 as 2a05dc7f7) added harvey-csp-nonce-constant and
     // harvey-route-revalidate-no-caller-check (headers.yml) = 128, confirmed by diffing the inventory's own rule list at 3f50cd306 (126 ids) and e11ab392f (128 ids).
     // 126 local Semgrep rules before them: GitLab !295 (#1889) added harvey-next-dev-pm2-production and harvey-next-dev-production-command (headers.yml) = 126.
@@ -749,19 +752,20 @@ describe("effectiveness producer inventory (#1910)", () => {
     // 123 before it: GitLab #1517 added harvey-jsx-prop-allowlist-admits-type (xss.yml) = 119; 123d83fe3 (2026-10-30)
     // added harvey-secret-in-router-state, harvey-json-state-injection, harvey-unvalidated-resource-origin; 305c0b50a (2026-10-31)
     // added harvey-vite-config-env-exposure.
-    expect(inventory.receipt).toMatchObject({
-      mechanicalDefinitions: 80,
-      localSemgrepFamilies: 10,
-      localSemgrepRuleIds: 128,
-      registrySemgrepPacks: 6,
-    });
-    expect(inventory.receipt.mechanicalProducerIds).toHaveLength(80);
+    const projected = effectivenessRegistryProjection().source.receipt;
+    expect(inventory.receipt.mechanicalDefinitions).toBe(projected.mechanicalDefinitions);
+    expect(inventory.receipt.mechanicalProducerIds).toEqual(projected.mechanicalProducerIds);
+    expect(inventory.receipt.localSemgrepFamilies).toBe(projected.localSemgrepFamilies);
+    expect(inventory.receipt.localSemgrepRuleIds).toBe(projected.localSemgrepRuleIds);
+    expect(inventory.receipt.registrySemgrepPacks).toBe(projected.registrySemgrepPacks);
+    expect(projected.mechanicalDefinitions).toBeGreaterThan(0);
     expect(inventory.receipt.mechanicalProducerIds).toContain("configuration:path-identity-coverage");
     expect(inventory.receipt.mechanicalProducerIds).toContain("structural-ast:mw-sole-authz");
     expect(inventory.receipt.mechanicalProducerIds).toContain("structural-ast:unwalkable-source-disclosure");
+    expect(inventory.receipt.mechanicalProducerIds).toContain("configuration:compose-misconfiguration");
     expect(inventory.receipt.mechanicalProducerIds.some((id: string) => id.endsWith(":lockfile-sync"))).toBe(true);
-    expect(inventory.receipt.localSemgrepFamilyIds).toHaveLength(10);
-    expect(inventory.receipt.localSemgrepRules).toHaveLength(128);
+    expect(inventory.receipt.localSemgrepFamilyIds).toEqual(projected.localSemgrepFamilyIds);
+    expect(inventory.receipt.localSemgrepRules).toEqual(projected.localSemgrepRules);
     expect(inventory.receipt.localSemgrepRules).toEqual(expect.arrayContaining(["harvey-csp-nonce-constant", "harvey-route-revalidate-no-caller-check"]));
     expect(inventory.receipt.registrySemgrepPackIds).toEqual([
       "p/nextjs",
