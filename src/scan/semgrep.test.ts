@@ -53,6 +53,8 @@ import { executeMechanicalPhase } from "./mechanical-phase-cache.js";
 import { isNonShippingPath } from "./shipping-path.js";
 import { assembleEngagementDocument } from "../audit-report.js";
 import { buildHtml } from "../../report-template/render.mjs";
+import { findingIdAttribute } from "../../report-template/navigation.mjs";
+import { esc } from "../../report-template/sections.mjs";
 
 const CACHE_REGISTRY_PACKS = ["p/typescript", "p/react", "p/nextjs", "p/owasp-top-ten", "p/secrets", "p/security-audit"];
 
@@ -2394,7 +2396,12 @@ describe("runSemgrep pins the deterministic invocation (#1710)", () => {
       const html = buildHtml(document);
       // GitLab #1461 — NotAssessed rows are disclosures and render in full rather than rolling up.
       expect(html).not.toContain("more Info finding(s) of this shape are not individually rendered");
-      expect(html.match(/Next\.js\/web footgun — coverage not assessed/g)?.length ?? 0).toBeGreaterThanOrEqual(cold.findings.length);
+      // GitLab #3157: each row declares a coverage class, so it is listed once under that class's heading with its own reason,
+      // whatever population its producer counts it in; a scope row there shows its reason and impact, not its taxonomy.
+      for (const finding of cold.findings) {
+        expect(html.split(`data-finding-id="${findingIdAttribute(finding.id)}"`).length - 1, finding.id).toBe(1);
+        expect(html, finding.id).toContain(esc(finding.evidence));
+      }
       expect(html).toContain("Rule language selection is unresolved for: xml.");
       expect(html).toContain(xml!.id);
       expect(semgrepArgvs().length - afterCold).toBe(afterCold - before);

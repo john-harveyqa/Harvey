@@ -12,6 +12,7 @@
 import { createHash } from "node:crypto";
 import { loadTs } from "./load-ts.mjs";
 import { findingAnchor, findingIdAttribute } from "./navigation.mjs";
+import { COVERAGE_PRESENTATIONS, coveragePresentation } from "../src/coverage-presentation.mjs";
 
 // The shipping renderer is plain Node. Load the owning TS contracts through the
 // installed public loader API instead of maintaining another readiness validator.
@@ -742,7 +743,7 @@ export function footerLabel(meta) {
 }
 
 // ---------------------------------------------------------------------------
-// §"Checked & ruled out (not applicable)" — the N/A rows — #1262
+// The N/A rows — #1262; listed by declared class since GitLab #3157 (src/coverage-presentation.mjs)
 // ---------------------------------------------------------------------------
 //
 // This section renders every `confidence: "N/A"` finding: the whole disclosure-row family
@@ -761,12 +762,13 @@ export function footerLabel(meta) {
 // (3) only inside this not-assessed section. It is appended after the reason, so it survives every
 // branch of the `note ?? evidence ?? "Not applicable in context."` fallback. SARIF carries the same
 // guarantee structurally (src/sarif.ts, `harveyCweStatus`).
-export const NOT_ASSESSED_CWE_LABEL = "Weakness class, named for reference only — NOT assessed on this target";
+// GitLab #3157: the label is the row's own class's (src/coverage-presentation.mjs). A method note's step ran, so its
+// weakness class is named for reference without the words "NOT assessed"; every other row keeps the #1417 wording.
 const listOf = (value) => (Array.isArray(value) ? value : value ? [value] : []);
 export function notAssessedCweLine(x) {
   const ids = [...listOf(x.cwe), ...listOf(x.owasp)];
   if (!ids.length) return "";
-  return `<div class="na-cwe" data-not-assessed-cwe="true">${NOT_ASSESSED_CWE_LABEL}: ${ids.map(esc).join(" · ")}</div>`;
+  return `<div class="na-cwe" data-not-assessed-cwe="true">${esc(coveragePresentation(x.coverageClass).cweLabel)}: ${ids.map(esc).join(" · ")}</div>`;
 }
 
 // GitLab #2175 (operator ruling 2026-12-10): a row's `impact` is where it states the limit a client must
@@ -780,10 +782,18 @@ function notAssessedImpactLine(x) {
   return `<div class="na-impact" data-not-assessed-impact="true"><b>Impact</b> ${esc(x.impact)}</div>`;
 }
 
+// GitLab #3157: the rows are listed by the class their producer declared, each group under the heading and introduction
+// the shared derivation gives it (src/coverage-presentation.mjs), so a method note on a step that ran is never under words
+// that say it was not assessed, and a row that declares no class is under a heading that claims nothing. Every row is
+// listed exactly once, in the order it came within its group.
 export function notApplicableSection(na) {
   if (!na.length) return "";
-  const rows = na.map((x) => `<div class="na" id="${findingAnchor(x.id)}" data-finding-id="${findingIdAttribute(x.id)}" tabindex="-1"><span class="fid">${esc(x.id)}</span> <b>${esc(x.title)}</b> — ${esc(x.note ?? x.evidence ?? "Not applicable in context.")}${notAssessedImpactLine(x)}${notAssessedCweLine(x)}</div>`).join("");
-  return `<h2>Checked &amp; ruled out (not applicable)</h2>
-    <div style="font-size:11px;color:var(--muted);margin-bottom:8px">Items a checklist would flag, suppressed by the applicability gate (relevant to this app's auth model / architecture), plus every row a module recorded as NOT assessed. Shown for transparency — an item here was not cleared, it was not reached.</div>
-    ${rows}`;
+  const row = (x) => `<div class="na" id="${findingAnchor(x.id)}" data-finding-id="${findingIdAttribute(x.id)}" tabindex="-1"><span class="fid">${esc(x.id)}</span> <b>${esc(x.title)}</b> — ${esc(x.note ?? x.evidence ?? "Not applicable in context.")}${notAssessedImpactLine(x)}${notAssessedCweLine(x)}</div>`;
+  return COVERAGE_PRESENTATIONS.map((presentation) => {
+    const members = na.filter((x) => coveragePresentation(x.coverageClass) === presentation);
+    if (!members.length) return "";
+    return `<h2 data-coverage-group="${presentation.group}">${esc(presentation.heading)}</h2>
+    <div style="font-size:11px;color:var(--muted);margin-bottom:8px">${esc(presentation.intro)}</div>
+    ${members.map(row).join("")}`;
+  }).join("");
 }

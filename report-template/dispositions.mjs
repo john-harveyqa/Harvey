@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
+import { assertsFinding } from "../src/coverage-presentation.mjs";
 
 export const DISPOSITIONS = ["confirmed", "actionable", "pending-review", "false-positive", "inventory", "superseded", "not-applicable"];
+// GitLab #3157: the not-applicable population holds every coverage and scope row, method notes on steps that ran among them,
+// so its label claims nothing a method note would contradict; the report lists each row under its class's own heading.
 export const DISPOSITION_LABELS = {
   confirmed: "Confirmed defects", actionable: "Current health findings", "pending-review": "Pending review",
-  "false-positive": "False positives", inventory: "Data inventory", superseded: "Superseded evidence", "not-applicable": "Not applicable / not assessed",
+  "false-positive": "False positives", inventory: "Data inventory", superseded: "Superseded evidence", "not-applicable": "Coverage and scope statements",
 };
 
 export function findingModule(f) {
@@ -120,7 +123,7 @@ export function baselineIntegrityErrors(baseline, findings) {
       || !text(a.schemaVersion) || a.schemaVersion !== b.schemaVersion || !a.producerVersions || !b.producerVersions || !Object.keys(a.producerVersions).length
       || JSON.stringify(canonical(a.producerVersions)) !== JSON.stringify(canonical(b.producerVersions))
       || !Array.isArray(a.assessedScope) || !a.assessedScope.length || !Array.isArray(b.assessedScope) || JSON.stringify([...new Set(a.assessedScope)].sort()) !== JSON.stringify([...new Set(b.assessedScope)].sort())) errors.push("source-change claims require matching complete scope and producer/schema provenance across distinct client audits and source revisions");
-    if ([...findings.filter((f) => f.baselineStatus === "new"), ...(baseline.resolved ?? [])].some((f) => !f || (f.assessment !== undefined && assessmentErrors(f.assessment).length > 0) || !["confirmed", "actionable"].includes(assessmentFor(f).disposition))) errors.push("new/resolved defect counts cannot include pending review or inventory");
+    if ([...findings.filter((f) => f.baselineStatus === "new"), ...(baseline.resolved ?? [])].some((f) => !f || (f.assessment !== undefined && assessmentErrors(f.assessment).length > 0) || !assertsFinding({ ...f, assessment: assessmentFor(f) }))) errors.push("new/resolved defect counts cannot include pending review or inventory");
   }
   return errors;
 }

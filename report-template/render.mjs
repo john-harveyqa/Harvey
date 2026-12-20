@@ -19,6 +19,7 @@
 
 import fs from "node:fs";
 import { isLabelledNote } from "../src/sample-note-labels.mjs";
+import { assertsFinding, coveragePresentation, isCoverageRow } from "../src/coverage-presentation.mjs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadTs } from "./load-ts.mjs";
@@ -100,8 +101,9 @@ function bftbBars(items) {
 // defensible mapping renders exactly as before (no empty "CWE: —" line).
 // GitLab #1453: a not-applicable row reaches findingCard too (the built-bundle candidate tail), so it
 // takes the same not-assessed form as notApplicableSection; "CWE/OWASP" is the assessed label (GitLab #1417).
+// GitLab #3157: so does any row that declares a coverage class, whatever its population.
 function cweOwaspLine(f) {
-  if (f.assessment?.disposition === "not-applicable") return notAssessedCweLine(f);
+  if (isCoverageRow(f)) return notAssessedCweLine(f);
   const parts = [
     ...(f.cwe ?? []).map((id) => esc(id)),
     ...(f.owasp ?? []).map((id) => esc(id)),
@@ -177,6 +179,7 @@ function findingCard(f) {
       <span class="badge" style="background:${sc}">${esc(f.severity)}</span>
       <span class="badge bftb" style="background:${bftbColor(s)}">BFTB ${s}</span>
       <span class="badge" style="background:#475569">${esc(DISPOSITION_LABELS[f.assessment.disposition])}</span>
+      ${f.coverageClass === undefined ? "" : `<span class="badge" style="background:#475569">${esc(coveragePresentation(f.coverageClass).label)}</span>`}
       ${baselineBadge(f)}
       ${f.onHotspot ? `<span class="badge" style="background:#7c3aed" title="On an M3 churn×complexity hotspot — higher remediation priority">🔥 Hotspot${f.hotspotRank ? ` #${f.hotspotRank}` : ""}</span>` : ""}
       ${f.dataClass?.escalatedFrom ? `<span class="badge" style="background:#be123c" title="${esc(f.dataClass.reason)}">↑ ${esc(f.dataClass.escalatedFrom)} · ${esc(f.dataClass.categories.join("/"))}</span>` : ""}
@@ -417,15 +420,11 @@ export function coverageSection(rows, m) {
     // GitLab #2983: the limits of the method (`notes`) are what a `ran` row says about what this kind of
     // assessment does not establish. They render last, labelled, so they are never read as a gap.
     const note = [r.detail, r.reason].filter((t) => t && t.trim()).map(esc).join("<br>");
-    const limits = (r.notes ?? []).filter((t) => t && t.trim()).map((t) => (isLabelledNote(t) ? `<span class="cov-note">${esc(t)}</span>` : `<span class="cov-note"><b>Method note:</b> ${esc(t)}</span>`)).join("<br>");
-    // GitLab #3037: a coverage notice is never a method note. Scope the engagement left out of the run ("optional-scope")
-    // is listed under its own label and leaves the badge at Assessed; a step that did not run ("core-not-run", which the
-    // row's status already reads as Partial) is a coverage notice. A layer the app does not hold ("not-applicable") also leaves the
-    // badge at Assessed and is listed as not applicable to this app.
-    const notices = (r.notices ?? []).filter((n) => n && n.text && n.text.trim()).map((n) => {
-      const label = n.class === "optional-scope" ? "Not assessed in this run:" : n.class === "not-applicable" ? "Not applicable to this app:" : "Coverage notice:";
-      return `<span class="cov-note"><b>${label}</b> ${esc(n.id ? `${n.id}: ${n.text}` : n.text)}</span>`;
-    }).join("<br>");
+    const limits = (r.notes ?? []).filter((t) => t && t.trim()).map((t) => (isLabelledNote(t) ? `<span class="cov-note">${esc(t)}</span>` : `<span class="cov-note"><b>${coveragePresentation("method-limit").label}:</b> ${esc(t)}</span>`)).join("<br>");
+    // GitLab #3037, #3157: a coverage notice on the row is labelled by its class, from the shared derivation
+    // (src/coverage-presentation.mjs): scope left out of the run and a layer the app does not hold leave the badge at
+    // Assessed; a core step that did not run is what reads Partial.
+    const notices = (r.notices ?? []).filter((n) => n && n.text && n.text.trim()).map((n) => `<span class="cov-note"><b>${coveragePresentation(n.class).label}:</b> ${esc(n.id ? `${n.id}: ${n.text}` : n.text)}</span>`).join("<br>");
     // #506: a per-app/per-DB row names its instance so a monorepo's second app/DB is a visible row,
     // never folded into the module's headline.
     const area = r.instance ? `${esc(r.name)} <span style="color:var(--muted)">· ${esc(r.instance)}</span>` : esc(r.name);
@@ -529,7 +528,8 @@ function reviewFlagSection(items) {
   // row's text to. Before this, the loop scored against the whole document, so two rows sharing a
   // location and column set covered for each other (the #1062 masking shape #1627 closed
   // everywhere else this table's own siblings render).
-  const rows = items.map((x) => `<tr${x.reviewFlagOnly && x.confidence !== "N/A" ? ` id="${findingAnchor(x.id)}" data-finding-id="${findingIdAttribute(x.id)}" tabindex="-1"` : ""}><td class="b"><span class="fid">${esc(x.id)}</span> ${esc(x.location)}</td>
+  // GitLab #3157: a coverage row has its anchor under its class's heading, so it is not anchored here too.
+  const rows = items.map((x) => `<tr${x.reviewFlagOnly && !isCoverageRow(x) ? ` id="${findingAnchor(x.id)}" data-finding-id="${findingIdAttribute(x.id)}" tabindex="-1"` : ""}><td class="b"><span class="fid">${esc(x.id)}</span> ${esc(x.location)}</td>
     <td>${x.reviewFlagColumns.map(esc).join(", ")}</td>
     <td>${x.reviewFlagOnly ? "No" : findingLink(x, "Yes — see finding details")}</td></tr>`).join("");
   return `<h2>Review for nested PII</h2>
@@ -650,8 +650,12 @@ export function buildHtml(data, validationContext = {}, { publicSample = false }
     throw new Error("Report findings require nonempty unique identities for navigation");
   }
   const population = populationSummary(all);
-  const f = all.filter((x) => ["confirmed", "actionable"].includes(x.assessment.disposition) && !x.reviewFlagOnly);
-  const na = all.filter((x) => x.assessment.disposition === "not-applicable");
+  // GitLab #3157: a row that declares a coverage class is listed under its class's heading whatever population it is counted
+  // in (src/coverage-presentation.mjs), so it is never a card under another population's heading; a row that asserts a
+  // finding stays among the findings with its class's label on its card (review 179-R2-1).
+  const f = all.filter((x) => assertsFinding(x) && !x.reviewFlagOnly);
+  const na = all.filter(isCoverageRow);
+  const listedAsCoverage = na.filter((x) => x.assessment.disposition !== "not-applicable").length;
   const reviewFlagged = all.filter((x) => (x.reviewFlagColumns?.length ?? 0) > 0); // #459
   const counts = {};
   for (const x of f) counts[x.severity] = (counts[x.severity] || 0) + 1;
@@ -677,7 +681,7 @@ export function buildHtml(data, validationContext = {}, { publicSample = false }
   const findingItems = rollupFindings(sorted);
   const rolledUp = findingItems.filter((x) => x.kind === "group");
   const separated = ["pending-review", "false-positive", "inventory", "superseded"].map((disposition) => {
-    const members = all.filter((x) => x.assessment.disposition === disposition && !x.reviewFlagOnly);
+    const members = all.filter((x) => x.assessment.disposition === disposition && !x.reviewFlagOnly && !isCoverageRow(x));
     if (!members.length) return "";
     return `<section data-population="${disposition}"><h2>${DISPOSITION_LABELS[disposition]} (${members.length})</h2><div>These ${members.length} rows are accounted for separately from confirmed defects and current health remediation.</div>${rollupFindings(members).map((item) => item.kind === "group" ? groupCard(item) : findingCard(item.finding)).join("")}</section>`;
   }).join("");
@@ -825,7 +829,7 @@ export function buildHtml(data, validationContext = {}, { publicSample = false }
     </div>
 
     ${completenessBanner(data.coverage)}
-    <div class="population-summary" data-population-total="${population.total}"><b>Accounted population: ${population.total}</b> — ${DISPOSITIONS.map((key) => `<span data-disposition="${key}" data-count="${population.counts[key]}">${DISPOSITION_LABELS[key]}: ${population.counts[key]}</span>`).join(" · ")}. Severity and scanner confidence are separate from review status. Current module measurements retain their original scores.</div>
+    <div class="population-summary" data-population-total="${population.total}"><b>Accounted population: ${population.total}</b> — ${DISPOSITIONS.map((key) => `<span data-disposition="${key}" data-count="${population.counts[key]}">${DISPOSITION_LABELS[key]}: ${population.counts[key]}</span>`).join(" · ")}.${listedAsCoverage ? ` ${listedAsCoverage} of these rows are counted in another population and declare a coverage class, so each is listed under its class's heading after the findings.` : ""} Severity and scanner confidence are separate from review status. Current module measurements retain their original scores.</div>
     <div class="headline">${esc(m.headline)}</div>
 
     ${data.baseline ? baselineBanner(data.baseline) : ""}

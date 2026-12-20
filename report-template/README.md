@@ -29,9 +29,13 @@ evidence, impact, fix, status, note`
 
 - **confidence** drives FP control. `Confirmed` = repro'd; `Likely` = needs one check; `Review` =
   heuristic/candidate; `N/A` = ruled out by the **applicability gate** (irrelevant to this app's auth model /
-  architecture). N/A findings are excluded from the severity counts, Top-BFTB, and Action Plan, and rendered in a
-  separate **"Checked & ruled out"** section (with `note` explaining why) — so context-blind false positives never
-  reach the action plan but are still shown for transparency.
+  architecture), and also marks every coverage and scope row a module writes. N/A findings are excluded from the
+  severity counts, Top-BFTB, and Action Plan, and rendered after the findings (with `note`, else `evidence`,
+  explaining why) — so context-blind false positives never reach the action plan but are still shown for
+  transparency. Each lands under the heading its declared `coverageClass` has in `src/coverage-presentation.mjs`
+  (GitLab #3157): a layer the app does not hold under **"Checked & ruled out (not applicable)"**, a limit of a step
+  that ran under **"Method notes (steps that ran)"**, and a row that declares no class, an applicability-gated one
+  included, under **"Other coverage notices"**.
 - **reviewFlagOnly / reviewFlagColumns** (#459, M10-specific): a finding whose only PII signal is an
   `OPAQUE_JSON_BLOB` review flag (#377 — a JSON/JSONB container column named like a denormalization
   bucket) sets `reviewFlagOnly: true` and is excluded from the asserted findings list, severity

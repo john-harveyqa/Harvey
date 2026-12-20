@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { buildHtml } from "../report-template/render.mjs";
-import { esc, NOT_ASSESSED_CWE_LABEL, notApplicableSection, reconcileReadinessDiffHtml, reconcileReadinessHtml } from "../report-template/sections.mjs";
+import { esc, notApplicableSection, reconcileReadinessDiffHtml, reconcileReadinessHtml } from "../report-template/sections.mjs";
 import { prepareFindings } from "../report-template/dispositions.mjs";
 import { enrichFindingsCwe } from "./cwe-map.js";
 import { checkAuthConfig } from "./scan/supabase-config.js";
@@ -54,6 +54,8 @@ import { createReadinessArtifactsV1 } from "./audit-readiness-artifacts.js";
 import { closeReadinessExecutionV1, createReadinessNotAssessedReceipt, createReadinessReceiptContext } from "./audit-readiness-receipts.js";
 import { assembleReadinessDelivery, type ReadinessEvidenceDeliveryV1 } from "./audit-readiness-delivery.js";
 import { applyBaseline } from "./audit-diff.js";
+// The #1417 wording (operator ruling 2026-10-17) every row but a method note keeps (GitLab #3157, src/coverage-presentation.mjs).
+const NOT_ASSESSED_CWE_LABEL = "Weakness class, named for reference only — NOT assessed on this target";
 
 const META: ReportMeta = {
   client: "Acme", subtitle: "Full audit", date: "2026-07-28", commit: "abc1234", auditor: "Harvey",
@@ -1252,7 +1254,7 @@ describe("#1417 a not-assessed row's CWE is kept but cannot read as an assessmen
 
   it("report: the CWE renders under the not-assessed label in the row's own region, never as CWE/OWASP", () => {
     expect(renderFidelityBreaches(doc, html)).toEqual([]);
-    const naSection = html.slice(html.indexOf("Checked &amp; ruled out"));
+    const naSection = html.slice(html.indexOf("<h2 data-coverage-group="));
     const row = /<div class="na" id="[^"]*" data-finding-id="SB-AUTH-HIBP"[\s\S]*?<div class="na-cwe"[^>]*>([^<]*)<\/div><\/div>/.exec(naSection);
     expect(row?.[1]).toBe(`${esc(NOT_ASSESSED_CWE_LABEL)}: CWE-521: Weak Password Requirements · ${esc("A07:2021 - Identification and Authentication Failures")}`);
     // The asserted twin keeps the assessed form.
@@ -1360,7 +1362,7 @@ describe("GitLab #2175 a not-assessed row's impact reaches the rendered document
   const gated = checkAuthConfig({ password_hibp_enabled: false, external_email_enabled: false }, { email: false, phone: false }).filter((f) => f.id === "SB-AUTH-HIBP");
   const doc = assembleEngagementDocument(RECORDED, ENV, [...unread, ...gated], META);
   const html = buildHtml(doc);
-  const naSection = html.slice(html.indexOf("Checked &amp; ruled out"));
+  const naSection = html.slice(html.indexOf("<h2 data-coverage-group="));
   const ownRow = (id: string): string => naSection.slice(naSection.indexOf(`data-finding-id="${id}"`)).split('<div class="na" ')[0]!;
 
   it("renders M1-UNREAD-00's limit sentence in that row of the not-assessed section", () => {

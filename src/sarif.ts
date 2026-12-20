@@ -36,6 +36,7 @@ import { BUILT_BUNDLE_SCAN_LIMITS } from "./scan/built-bundle-secrets.js";
 import { semanticFindingIdentity, validateReadinessDiffV1, type FindingIdentityOptions } from "./audit-diff.js";
 import type { AuditContext, BaselineSummary, CoverageRow, Finding, FindingsDocument, FindingsValidationContext, Severity } from "./findings.js";
 import { populationSummary, prepareFindings } from "../report-template/dispositions.mjs";
+import { assertsFinding, COVERAGE_PRESENTATIONS, coveragePresentation, isCoverageRow } from "./coverage-presentation.mjs";
 import { relativizeScanScope } from "./scan/scan-scope.js";
 import { affectedRangeSentence } from "./affected-range.js";
 
@@ -141,24 +142,26 @@ interface SarifRule {
 // bare "CWE-N: …" string, only `harvey/not-assessed`, `harvey/not-assessed-cwe/cwe-N` and
 // "Not assessed — CWE-N: …"; (3) the identifiers in `harveyNotAssessedCwe`/`harveyNotAssessedOwasp`
 // with `harveyCweStatus: "not-assessed"`, on both the rule and the result.
-export const SARIF_NOT_ASSESSED_TAG = "harvey/not-assessed";
-const NOT_ASSESSED_RULE_SUFFIX = " [not assessed]";
-interface NotAssessedCwe { harveyCweStatus: "not-assessed"; harveyNotAssessedCwe: string[]; harveyNotAssessedOwasp: string[] }
+// GitLab #3157: a method note's step ran, so the same re-labelling reads "method limit" there, from the row's class
+// (src/coverage-presentation.mjs): `<taxonomy> [method limit]`, `harvey/method-limit`, "Method limit — CWE-N: …".
+interface NotAssessedCwe { harveyCweStatus: "not-assessed" | "method-limit"; harveyNotAssessedCwe: string[]; harveyNotAssessedOwasp: string[] }
 
 function notAssessedCwe(f: Finding & { assessment: { disposition: string } }): NotAssessedCwe | undefined {
   const cwe = asArray(f.cwe);
   const owasp = asArray(f.owasp);
-  if (f.assessment.disposition !== "not-applicable" || cwe.length + owasp.length === 0) return undefined;
-  return { harveyCweStatus: "not-assessed", harveyNotAssessedCwe: cwe, harveyNotAssessedOwasp: owasp };
+  // GitLab #3157: any row the report lists under a coverage heading, whatever its population.
+  if (!isCoverageRow(f) || cwe.length + owasp.length === 0) return undefined;
+  return { harveyCweStatus: coveragePresentation(f.coverageClass).sarif.status, harveyNotAssessedCwe: cwe, harveyNotAssessedOwasp: owasp };
 }
 
 function ruleTags(f: Finding, notAssessed: NotAssessedCwe | undefined): string[] {
   if (!notAssessed) return [f.category, ...cweTags(f.cwe), ...asArray(f.cwe), ...asArray(f.owasp)].filter(Boolean);
+  const { sarif } = coveragePresentation(f.coverageClass);
   return [
     f.category,
-    SARIF_NOT_ASSESSED_TAG,
-    ...cweTags(notAssessed.harveyNotAssessedCwe).map((tag) => tag.replace("external/cwe/", "harvey/not-assessed-cwe/")),
-    ...[...notAssessed.harveyNotAssessedCwe, ...notAssessed.harveyNotAssessedOwasp].map((id) => `Not assessed — ${id}`),
+    sarif.tag,
+    ...cweTags(notAssessed.harveyNotAssessedCwe).map((tag) => tag.replace("external/cwe/", sarif.cweTag)),
+    ...[...notAssessed.harveyNotAssessedCwe, ...notAssessed.harveyNotAssessedOwasp].map((id) => `${sarif.prefix} — ${id}`),
   ].filter(Boolean);
 }
 
@@ -209,13 +212,11 @@ function coverageNotifications(input: CoverageInput): SarifNotification[] {
   const gaps = input.coverage.filter((r) => r.status !== "ran");
   // GitLab #2983: a `ran` row's notes are the limits of its method; they reach the export as their own
   // notification, so the sentences that left the status word are still in it.
-  // GitLab #3037: a coverage notice is not a method limit. Scope left out of the run is stated as "not assessed in this run".
-  const noticeText = (row: CoverageRow): string => {
-    const left = (row.notices ?? []).filter((n) => n.class === "optional-scope").map((n) => (n.id ? `${n.id}: ${n.text}` : n.text));
-    const absent = (row.notices ?? []).filter((n) => n.class === "not-applicable").map((n) => (n.id ? `${n.id}: ${n.text}` : n.text));
-    const said = (row.notices ?? []).filter((n) => n.class === "core-not-run").map((n) => (n.id ? `${n.id}: ${n.text}` : n.text));
-    return `${left.length ? ` Not assessed in this run: ${left.join(" ")}` : ""}${absent.length ? ` Not applicable to this app: ${absent.join(" ")}` : ""}${said.length ? ` Coverage notices: ${said.join(" ")}` : ""}`;
-  };
+  // GitLab #3037, #3157: a coverage notice is not a method limit. Each is stated under its class's label (src/coverage-presentation.mjs).
+  const noticeText = (row: CoverageRow): string => COVERAGE_PRESENTATIONS.map((presentation) => {
+    const texts = (row.notices ?? []).filter((n) => coveragePresentation(n.class) === presentation).map((n) => (n.id ? `${n.id}: ${n.text}` : n.text));
+    return texts.length ? ` ${presentation.label}: ${texts.join(" ")}` : "";
+  }).join("");
   const methodLimits = input.coverage.filter((r) => r.status === "ran" && (r.notes?.length || r.notices?.length)).map((row) => ({
     descriptor: { id: "harvey/coverage/method-limits" },
     level: "note" as const,
@@ -329,8 +330,9 @@ function findingResults(findings: Finding[], opts: Pick<SarifOptions, "baseUri" 
 
   const results = prepareFindings(findings).map((f) => {
     const notAssessed = notAssessedCwe(f);
-    const ruleId = notAssessed ? `${ruleIdOf(f)}${NOT_ASSESSED_RULE_SUFFIX}` : ruleIdOf(f);
-    const asserted = ["confirmed", "actionable"].includes(f.assessment.disposition);
+    const presentation = coveragePresentation(f.coverageClass);
+    const ruleId = notAssessed ? `${ruleIdOf(f)}${presentation.sarif.ruleSuffix}` : ruleIdOf(f);
+    const asserted = assertsFinding(f);
     // SARIF 2.1.0 §3.27.9–10 requires level=none for review/informational results.
     const level: SarifLevel = asserted ? LEVEL[f.severity] : "none";
     const semantic = semanticFindingIdentity(f, { root: opts.baseUri, caseSensitive: opts.caseSensitive });
@@ -340,7 +342,7 @@ function findingResults(findings: Finding[], opts: Pick<SarifOptions, "baseUri" 
       rules.set(ruleId, {
         id: ruleId,
         name: ruleId,
-        shortDescription: { text: notAssessed ? `Not assessed: ${f.title}` : f.title },
+        shortDescription: { text: notAssessed ? `${presentation.sarif.prefix}: ${f.title}` : f.title },
         ...(f.impact ? { fullDescription: { text: f.impact } } : {}),
         ...(f.fix ? { help: { text: [f.fix, affectedRangeSentence(f)].filter(Boolean).join(" ") } } : {}),
         defaultConfiguration: { level },
@@ -386,7 +388,8 @@ function findingResults(findings: Finding[], opts: Pick<SarifOptions, "baseUri" 
       level,
       // The location string is repeated in the message so a finding whose location cannot be a
       // file region still says where it is, rather than reading as an unlocated repo-wide alert.
-      message: { text: `${f.title} — ${f.location}${f.evidence ? `\n\n${f.evidence}` : ""}${f.note ? `\n\nNote: ${f.note}` : ""}\n\nDisposition: ${f.assessment.disposition}. ${f.assessment.reason}` },
+      // GitLab #3157: a coverage row says what its class means, so "not-applicable" never stands alone beside a method note.
+      message: { text: `${f.title} — ${f.location}${f.evidence ? `\n\n${f.evidence}` : ""}${f.note ? `\n\nNote: ${f.note}` : ""}\n\nDisposition: ${f.assessment.disposition}. ${f.assessment.reason}${presentation.sentence && isCoverageRow(f) ? ` ${presentation.sentence}` : ""}` },
       ...(parsed
         ? {
             locations: [{

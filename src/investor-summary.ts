@@ -26,6 +26,7 @@ import { AUDIT_MODULES, MODULES, type AuditModule } from "./audit-coverage.js";
 import type { CoverageRow, FindingDisposition, FindingsDocument } from "./findings.js";
 import { baselineIntegrityErrors, DISPOSITION_LABELS, DISPOSITIONS, findingModule, prepareFindings } from "../report-template/dispositions.mjs";
 import { DRAFT_NOTICE, DRAFT_TERMS, draftTermsBadge, esc } from "../report-template/sections.mjs";
+import { assertsFinding, COVERAGE_PRESENTATIONS, coveragePresentation } from "./coverage-presentation.mjs";
 
 /** The tier flags an engagement was run with, as run-audit and file-findings take them. */
 interface EngagementTiers { connected: boolean; dynamic: boolean }
@@ -128,7 +129,8 @@ interface InvestorSummaryModel {
   severities: string[];
   populations: Population[];
   unattributed: string[];
-  /** Rows the full report lists under "Checked & ruled out": scope statements, not defects. */
+  /** The headings the full report lists its coverage and scope statements under, one per class present (GitLab #3157). */
+  scopeHeadings: string[];
   figures: Map<string, SummaryFigure>;
 }
 
@@ -137,7 +139,7 @@ type Prepared = ReturnType<typeof prepareFindings>[number];
 const severityRank = (severity: string): number => { const at = SEVERITY_ORDER.indexOf(severity); return at < 0 ? SEVERITY_ORDER.length : at; };
 const bySeverity = (a: string, b: string): number => severityRank(a) - severityRank(b) || a.localeCompare(b);
 const populationOf = (finding: Prepared): Population =>
-  finding.reviewFlagOnly && ACTIONABLE.has(finding.assessment.disposition) ? REVIEW_FLAG : finding.assessment.disposition;
+  finding.reviewFlagOnly && assertsFinding(finding) ? REVIEW_FLAG : finding.assessment.disposition;
 const isModule = (value: string | undefined): value is AuditModule => (AUDIT_MODULES as readonly string[]).includes(value ?? "");
 
 /** The summary's content as data. Throws, as the full report's renderer does, on a document whose counts do not reconcile. */
@@ -157,7 +159,8 @@ function investorSummaryModel(data: FindingsDocument): InvestorSummaryModel {
   const unlisted = (key: string, listed: string[], counts: SummaryFigure["counts"] = "findings"): void => {
     if (listed.length > IDS_SHOWN) figure(`${key}:more`, `${figures.get(key)!.label}, beyond the ${IDS_SHOWN} named`, listed.slice(IDS_SHOWN), counts);
   };
-  const actionable = all.filter((finding) => ACTIONABLE.has(populationOf(finding)));
+  // The full report's findings and actionable total read the same rule (src/coverage-presentation.mjs, review 179-R2-1).
+  const actionable = all.filter((finding) => assertsFinding(finding) && !finding.reviewFlagOnly);
 
   figure("total", "Rows the full report accounts for", ids(all));
   figure("actionable", "Findings to act on (confirmed defects and current health findings)", ids(actionable));
@@ -179,7 +182,7 @@ function investorSummaryModel(data: FindingsDocument): InvestorSummaryModel {
     const rows = ledger.filter((row) => row.module === module);
     if (rows.length === 0) gaps.push({ module, kind: "no-row", blocked: false });
     const ranRows = rows.filter((row) => row.status === "ran");
-    const notAssessed = ranRows.reduce((sum, row) => sum + (row.notices ?? []).filter((notice) => notice.class === "optional-scope").length, 0);
+    const notAssessed = ranRows.reduce((sum, row) => sum + (row.notices ?? []).filter((notice) => coveragePresentation(notice.class) === coveragePresentation("optional-scope")).length, 0);
     const noteCount = ranRows.reduce((sum, row) => sum + (row.notes ?? []).filter((note) => note && note.trim()).length + (row.notices ?? []).length, 0);
     const states = new Set(rows.map((row) => ROW_STATUS[row.status] ?? "not"));
     const status: ModuleStatus = rows.length === 0 ? "not" : states.size === 1 ? (states.has("fully") && noteCount > 0 ? "limited" : [...states][0]!) : "partly";
@@ -231,7 +234,9 @@ function investorSummaryModel(data: FindingsDocument): InvestorSummaryModel {
   const perPopulation = populations.reduce((sum, population) => sum + figures.get(`population:${population}`)!.count, 0);
   if (perModule + unattributed.length !== all.length || perPopulation !== all.length) throw new Error("Invalid summary: the per-module and per-population counts do not add up to the document's findings");
 
-  return { modules, gaps, severities, populations, unattributed: ids(unattributed), figures };
+  const scope = all.filter((finding) => populationOf(finding) === "not-applicable").map((finding) => coveragePresentation(finding.coverageClass));
+  const scopeHeadings = COVERAGE_PRESENTATIONS.filter((presentation) => scope.includes(presentation)).map((presentation) => presentation.heading);
+  return { modules, gaps, severities, populations, unattributed: ids(unattributed), scopeHeadings, figures };
 }
 
 /** Every figure of the summary with the ids it counts: the file a reader traces a number through. */
@@ -360,7 +365,7 @@ export function buildInvestorSummaryHtml(data: FindingsDocument, options: { samp
 
     <section data-summary="coverage-gaps"><h2>Module coverage: what did not fully run, and why</h2>
       ${model.gaps.length ? `<div class="note">Where a module, or a part of one, was not examined, an absence of findings there means only that it did not run. That is not a clean result. Each line below says in plain words what was left out; the engagement's own technical reason for it is in the full report.</div>${gapRows}` : `<div>${limited.length ? "Every module row in the coverage ledger ran; the modules with notes are named above, and the full report states those notes beside each module's row." : "Every module row in the coverage ledger ran."}</div>`}
-      ${model.figures.has("population:not-applicable") ? `<div class="note" data-summary="scope-notes">The full report also lists ${n("population:not-applicable")} narrower scope statements under "Checked &amp; ruled out", each with its reason: ${refs("population:not-applicable")}.</div>` : ""}
+      ${model.figures.has("population:not-applicable") ? `<div class="note" data-summary="scope-notes">The full report also lists ${n("population:not-applicable")} coverage and scope statements, each with its reason, under ${model.scopeHeadings.map((heading) => `"${esc(heading)}"`).join(", ")}: ${refs("population:not-applicable")}.</div>` : ""}
     </section>
 
     <section data-summary="terms" class="terms"><h2>Limitations &amp; liability</h2>
