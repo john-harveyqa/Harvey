@@ -2302,7 +2302,7 @@ describe("jscpdToFindings — clone evidence is redacted (#2330)", () => {
           UNCHECKED, "method-limit", "One clone preview is withheld because this check could not compare its copied text with the values of the project's credential-named files (only the copied text was at hand, not its two files read whole)"],
         ...(root ? [] : [["a clone in Markdown code blocks while the .env may not be read", [...ENV, ...DOCS], { between: (target: string) => chmodSync(join(target, ".env"), 0o000), restore: (target: string) => chmodSync(join(target, ".env"), 0o644) },
           UNKNOWN, "core-not-run", '(".env": could not be opened)'] as [string, Array<[string, string | Buffer]>, Parameters<typeof scan>[1], string, "core-not-run" | "method-limit", string]]),
-        ["a clone read from its two files while the .env is UTF-16 text", [[".gitignore", ".env\n"], [".env", Buffer.from(`﻿SERVICE_TOKEN=${VALUE}\n`, "utf16le")], ...PAIR], {},
+        ["a clone read from its two files while the .env is UTF-16 text", [[".gitignore", ".env\n"], [".env", Buffer.from(`\uFEFFSERVICE_TOKEN=${VALUE}\n`, "utf16le")], ...PAIR], {},
           "endpoint_suffix = [REDACTED]", "core-not-run", '(".env": holds bytes that are not UTF-8 text, so this report could not decode it)'],
       ])("withholds what it could not check when %s", (_what, files, hooks, evidence, coverageClass, said) => {
         const { report, runs } = scan(files, hooks);

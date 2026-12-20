@@ -2757,7 +2757,7 @@ function literalsOfSkippedCredentialFiles(
     if (YAML_EXTENSIONS.has(extensionOf(name)) && got.text.length > YAML_READ_LIMIT) { notRead(name, "too-large"); continue; }
     // GitLab #3178: bytes that are not UTF-8 text (a UTF-16 file, a binary one) read as NUL or U+FFFD, and a dotenv file read so
     // gave no value while the file held one (MEASURED: a UTF-16 `.env` was read through with no value, and its value printed).
-    if (got.text.includes("\u0000") || got.text.includes("�")) { notRead(name, "not-decoded"); continue; }
+    if (got.text.includes("\u0000") || got.text.includes("\uFFFD")) { notRead(name, "not-decoded"); continue; }
     // 453-S1-1: a file read through in which no string or number was found is not reported as read for its values. A
     // gitignored file's literals that the length rule turns down still count as found: the report says that rule.
     let found = 0;
