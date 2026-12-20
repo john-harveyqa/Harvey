@@ -30,13 +30,30 @@ function manifestOf(location: string): string | undefined {
   return m?.[1]?.toLowerCase();
 }
 
+// GitLab#3193: a key written as a finding id (DEP-OSV-00, SUP-NO-LOCKFILE) names the row it is about, so
+// it is held against the finding's own id and not its prose. As a prose keyword it matched any row that
+// merely QUOTED that id: PR 181's wording "(DEP-OSV-00 reports this assessment as its own row)" in
+// SUP-SCOPE-00 made that row, which carries no precisionTier, a match of P-DEP-OSV-COVERAGE-NOT-ASSESSED,
+// and the scorer refused the run. An id is the whole key, or the key followed by a per-location suffix
+// (SUP-NO-LOCKFILE-<manifest>). Advisory numbers (CVE-, CWE-) are prose, not rule ids.
+function isFindingIdKey(key: string): boolean {
+  return /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+$/.test(key) && !/^(?:CVE|CWE)-/.test(key);
+}
+
+function keyMatches(key: string, f: Finding, hay: string): boolean {
+  if (!isFindingIdKey(key)) return hay.includes(key.toLowerCase());
+  const id = f.id.toLowerCase();
+  const k = key.toLowerCase();
+  return id === k || id.startsWith(`${k}-`);
+}
+
 // A finding is relevant to an entry when its location contains the entry's location substring
 // and (if the entry lists keywords) at least one keyword appears anywhere in the finding text.
 // An entry that declares a `manifest` additionally requires an EXACT manifest match, so a bare
 // package name does not cross-match another fixture's manifest (#253).
 export function relevantFindings(entry: CorpusEntry, findings: Finding[]): Finding[] {
   const loc = entry.location.toLowerCase();
-  const keys = entry.match?.map((m) => m.toLowerCase());
+  const keys = entry.match;
   const manifest = entry.manifest?.toLowerCase();
   return findings.filter((f) => {
     if (!f.location.toLowerCase().includes(loc)) return false;
@@ -45,7 +62,7 @@ export function relevantFindings(entry: CorpusEntry, findings: Finding[]): Findi
     if (manifest !== undefined && manifestOf(f.location) !== manifest) return false;
     if (!keys) return true;
     const hay = haystack(f);
-    return keys.some((k) => hay.includes(k));
+    return keys.some((k) => keyMatches(k, f, hay));
   });
 }
 
