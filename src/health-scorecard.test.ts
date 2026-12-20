@@ -818,8 +818,10 @@ describe("M5 scorecard: polyglot evidence merge per language (GitLab #1419)", ()
       expect(m5.measure).toContain("1 review-tier signal(s) shown separately from the grade");
       expect(m5.evidence?.totalFindings).toBe(2);
       expect(m5.evidence?.examples).toContainEqual(expect.objectContaining({ shape: sample.taxonomy, location: sample.location }));
-      expect(m5.notAssessedRows).toBe(1);
-      expect(m5.reason).toContain(`M5 ${language} source examined by a limited rule set`);
+      // GitLab #3159: the bounded rule set is a limit of a step that ran (a method note), not a row the scan could not read.
+      expect(m5.notAssessedRows).toBeUndefined();
+      expect(m5.reason).toBeUndefined();
+      expect(m5.coverageNotes).toEqual([expect.stringContaining(`Method note: M5-SOURCE-COVERAGE-${language.toUpperCase()}: M5 ${language} source examined by a limited rule set`)]);
     });
 
     it("carries its review finding alone on an indicator-only M5 row", () => {

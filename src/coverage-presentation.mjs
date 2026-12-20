@@ -10,6 +10,8 @@
 //   optional-scope  not assessed in this run: scope this app holds that the run left out.
 //   core-not-run    a core step that did not run, or did not reach part of its population; its module reads Partial.
 //   not-applicable  a layer or feature this app does not hold.
+// `notRead` is whether the row states something the run did not read or run (core-not-run and optional-scope): the only rows a
+// count worded "could not read" may include (GitLab #3159, the free tier's scorecard).
 // A row that declares no class (src/coverage-notices.test.ts lists the producers that still emit one) is a "Coverage notice"
 // under a heading that adds no claim to the row's own text. No class is guessed for it.
 
@@ -21,6 +23,7 @@ const NOT_ASSESSED_SARIF = { status: "not-assessed", ruleSuffix: " [not assessed
 const PRESENTATIONS = {
   "core-not-run": {
     group: "core-not-run",
+    notRead: true,
     label: "Core step not run",
     heading: "Core steps that did not run",
     intro: "A core step of a module did not run, or did not reach part of the population it covers. An item here was not cleared: it was not reached.",
@@ -30,6 +33,7 @@ const PRESENTATIONS = {
   },
   "optional-scope": {
     group: "optional-scope",
+    notRead: true,
     label: "Not assessed in this run",
     heading: "Not assessed in this run",
     intro: "Scope this app holds that this run left out, such as an input the engagement did not supply. An item here was not cleared: it was not assessed in this run.",
@@ -39,6 +43,7 @@ const PRESENTATIONS = {
   },
   "not-applicable": {
     group: "not-applicable",
+    notRead: false,
     label: "Not applicable to this app",
     heading: "Checked & ruled out (not applicable)",
     intro: "Layers or features this app does not hold, as measured on this engagement. There was nothing of this kind in the app to assess.",
@@ -48,6 +53,7 @@ const PRESENTATIONS = {
   },
   "method-limit": {
     group: "method-note",
+    notRead: false,
     label: "Method note",
     heading: "Method notes (steps that ran)",
     intro: "Each row states a limit of a step that ran on this engagement: what a method of this kind does not establish, even when it runs in full. A row here does not by itself change its module's status.",
@@ -59,6 +65,7 @@ const PRESENTATIONS = {
 
 const UNDECLARED = {
   group: "coverage-notice",
+  notRead: false,
   label: "Coverage notice",
   heading: "Other coverage notices",
   intro: "Scope statements recorded by a module, or by the applicability gate for this app's auth model or architecture. Each row's own text says what was and was not examined; this heading adds nothing to it.",
