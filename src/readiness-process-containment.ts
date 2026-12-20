@@ -34,6 +34,9 @@ const OWNER_LABEL = "org.harvey.readiness.owner";
 // the sample app, a Next.js 14 target with 394 locked packages, in the stage image with no network and 2 CPUs): `npm ci --offline`
 // was killed at 512 MiB and completed at 768 MiB, and `next build` stopped on pthread_create at 64 PIDs and peaked at 92.
 const STAGE_MEMORY_BYTES = 2 * 1024 * 1024 * 1024;
+// Memory plus swap equal to memory: no swap (187-S1-2). Unset, the daemon allows the same amount again in swap (MEASURED
+// 2026-12-19, Docker 29.2.1 on cgroup v2: MemorySwap reported 4294967296 and memory.swap.max 2147483648 in the container).
+const STAGE_MEMORY_SWAP_BYTES = STAGE_MEMORY_BYTES;
 const STAGE_PIDS_LIMIT = 512;
 const SHA256 = /^sha256:[a-f0-9]{64}$/;
 const CONTAINER_ID = /^[a-f0-9]{64}$/;
@@ -243,7 +246,7 @@ function isolated(inspection: Record<string, unknown>, config: Required<Readines
   const security = host.SecurityOpt;
   const mounts = inspection.Mounts;
   if (inspection.Image !== config.imageId || host.Privileged !== false || host.PidMode !== "" || host.NetworkMode !== "none"
-    || host.ReadonlyRootfs !== false || host.PidsLimit !== STAGE_PIDS_LIMIT || host.Memory !== STAGE_MEMORY_BYTES
+    || host.ReadonlyRootfs !== false || host.PidsLimit !== STAGE_PIDS_LIMIT || host.Memory !== STAGE_MEMORY_BYTES || host.MemorySwap !== STAGE_MEMORY_SWAP_BYTES
     || JSON.stringify(host.CapDrop) !== '["ALL"]' || JSON.stringify(host.CapAdd) !== '["SETUID","SETGID"]'
     || !Array.isArray(security) || !security.includes("no-new-privileges") || host.AutoRemove !== false
     || !Array.isArray(mounts) || mounts.length !== 1 || record(mounts[0]).Type !== "bind" || record(mounts[0]).Source !== root || record(mounts[0]).Destination !== root
@@ -435,7 +438,7 @@ async function executeContained(config: Required<ReadinessContainmentConfig>, re
       Env: imageEnvNames.map((name) => `${name}=`), OpenStdin: true, StdinOnce: true, AttachStdin: true, AttachStdout: true, AttachStderr: true, Tty: false,
       Labels: { [OWNER_LABEL]: nonce }, Healthcheck: { Test: ["NONE"] }, StopSignal: "SIGTERM", NetworkDisabled: true,
       HostConfig: { NetworkMode: "none", PidMode: "", IpcMode: "private", Privileged: false, ReadonlyRootfs: false, AutoRemove: false,
-        CapDrop: ["ALL"], CapAdd: ["SETUID", "SETGID"], SecurityOpt: ["no-new-privileges"], PidsLimit: STAGE_PIDS_LIMIT, Memory: STAGE_MEMORY_BYTES, NanoCpus: 2_000_000_000,
+        CapDrop: ["ALL"], CapAdd: ["SETUID", "SETGID"], SecurityOpt: ["no-new-privileges"], PidsLimit: STAGE_PIDS_LIMIT, Memory: STAGE_MEMORY_BYTES, MemorySwap: STAGE_MEMORY_SWAP_BYTES, NanoCpus: 2_000_000_000,
         RestartPolicy: { Name: "no" }, LogConfig: { Type: "none", Config: {} }, Mounts: [{ Type: "bind", Source: root.root, Target: root.root, ReadOnly: false, BindOptions: { Propagation: "rprivate" } }] },
     }).catch((failure: unknown) => {
       if (failure instanceof RuntimeFailure && [400, 404, 409, 422].includes(failure.httpStatus ?? 0)) { creationAttempted = false; evidence.cleanup = "not-required"; }

@@ -1,5 +1,5 @@
-// GitLab#3155 (operator ruling 2026-12-19): each readiness stage container is created with 2 GiB of memory and 512 processes,
-// and the runner's inspection of the created container refuses any other value before a target starts. MEASURED on the sample
+// GitLab#3155 (operator ruling 2026-12-19): each readiness stage container is created with 2 GiB of memory, no swap (memory plus
+// swap equal to memory, 187-S1-2) and 512 processes, and the runner's inspection of the created container refuses any other value before a target starts. MEASURED on the sample
 // app: `npm ci --offline` was killed at the old 512 MiB, and `next build` stopped at the old 64 processes. A stand-in daemon on a
 // private Unix socket answers the runner here, so no container runs: it records the create request and reports it back on
 // inspection, with one setting changed per refusal row. The probe's platform, which chooses the install prefetch's optional
@@ -81,10 +81,10 @@ async function standIn(options: Parameters<typeof standInDaemon>[1] = {}) {
 const bounds = { timeoutMs: 3_000, killGraceMs: 150, closeGraceMs: 400, redact: (text: string) => text };
 
 describe("readiness stage container limits (GitLab#3155)", () => {
-  it("creates each stage container with 2 GiB of memory, 512 processes and two CPUs, and verifies them before going on", async () => {
+  it("creates each stage container with 2 GiB of memory, no swap, 512 processes and two CPUs, and verifies them before going on", async () => {
     const { runner, request, daemon } = await standIn();
     const result = await runner.run(request, bounds);
-    expect(daemon.request()?.HostConfig).toMatchObject({ Memory: 2 * GIB, PidsLimit: 512, NanoCpus: 2_000_000_000, NetworkMode: "none" });
+    expect(daemon.request()?.HostConfig).toMatchObject({ Memory: 2 * GIB, MemorySwap: 2 * GIB, PidsLimit: 512, NanoCpus: 2_000_000_000, NetworkMode: "none" });
     // The inspection matched, so the runner went on to attach, where the stand-in stops it; no target work began.
     expect(result.containment).toMatchObject({ kind: "docker-pid-namespace", isolationVerified: true, targetWork: "not-started", namespace: "not-started", cleanup: "removed" });
     expect(result.errors).toContainEqual({ phase: "spawn", code: "RUNTIME_ATTACH_FAILED" });
@@ -95,6 +95,9 @@ describe("readiness stage container limits (GitLab#3155)", () => {
     ["more memory than ruled", (host: Record<string, unknown>) => { host.Memory = 4 * GIB; }],
     ["no memory limit", (host: Record<string, unknown>) => { host.Memory = 0; }],
     ["the earlier 64 processes", (host: Record<string, unknown>) => { host.PidsLimit = 64; }],
+    ["the daemon's default swap, as much again as memory", (host: Record<string, unknown>) => { host.MemorySwap = 4 * GIB; }],
+    ["unlimited swap", (host: Record<string, unknown>) => { host.MemorySwap = -1; }],
+    ["no swap setting", (host: Record<string, unknown>) => { delete host.MemorySwap; }],
     ["no process limit", (host: Record<string, unknown>) => { host.PidsLimit = -1; }],
   ])("refuses a created container that reports %s, before any target work", async (_label, alter) => {
     const { runner, request } = await standIn({ alter });
