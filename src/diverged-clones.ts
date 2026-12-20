@@ -1854,7 +1854,7 @@ const APPLICATION_LANGUAGE_FORMATS: Readonly<Record<string, string>> = {
 };
 
 /** The formats jscpd compared that hold program code outside JavaScript and TypeScript, with their file counts, by name. */
-export function otherLanguageFormats(comparedByFormat: Readonly<Record<string, number>>): [string, number][] {
+function otherLanguageFormats(comparedByFormat: Readonly<Record<string, number>>): [string, number][] {
   return Object.entries(comparedByFormat)
     .filter(([format, count]) => count > 0 && Object.hasOwn(APPLICATION_LANGUAGE_FORMATS, format))
     .sort(([a], [b]) => a.localeCompare(b));
