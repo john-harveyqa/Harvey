@@ -2,7 +2,7 @@
 // supply-chain, leftover-auth, supabase-*). Keeps Finding construction consistent so
 // every module fills the schema's required fields the same way.
 
-import { readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { readEntriesSafe, WalkedFolders } from "../fs-walk.js";
 import type { SourceInput } from "../detectors/common.js";
@@ -23,6 +23,39 @@ export function auditedFolderSpellings(dir: string, scanDir: string): string[] {
   }
   if (isAbsolute(dir)) spellings.add(dir.length > 1 ? dir.replace(/[\\/]+$/, "") : dir);
   return [...spellings].filter((spelling) => spelling.length > 1).sort((a, b) => b.length - a.length);
+}
+
+// GitLab#3163: the audited folder is read two ways and both must name one folder. The system's reading is the real path of
+// the string as typed, which follows a link before it applies a `..` after it; the source copy reads the folder that way. The
+// by-spelling reading takes `.` and `..` out as text, which is how the found-build pass derives its candidates. A target
+// reached through a link with no `..` after it is one folder in both readings. When they differ the run is refused, so a
+// folder the operator did not name is never scanned and its files never read as this client's. The text names no path.
+export const AUDITED_FOLDER_REFUSAL = "Refused, nothing was scanned: the folder you named goes through a symbolic link and is then followed by a parent step (..), so the operating system and a reading of the text name two different folders, and it cannot be told which one you meant. Name the folder by its real path, with no parent step after a link, and rerun.";
+
+export const AUDITED_FOLDER_UNRESOLVED = "Refused, nothing was scanned: the operating system could not resolve the folder you named (a part of it does not exist, a symbolic link in it is broken or points back at itself, or a part of it cannot be read), while the text of the path names a folder that exists, so it cannot be told which one you meant. Name the folder by its real path and rerun.";
+
+/**
+ * The audited folder, read once: its real path when the two readings name one folder, a refusal when they differ or the system
+ * does not answer while the text names something that exists (the run is stopped, never continued on the text's folder), and
+ * `absent` when neither reading names anything, which each caller reports as it always did. Callers read the returned real
+ * path and never the typed string again.
+ */
+export function resolveAuditedFolder(dir: string): { real: string } | { refusal: string } | { absent: true } {
+  let system: string;
+  try {
+    system = realpathSync.native(dir);
+  } catch {
+    try {
+      lstatSync(resolve(dir));
+      return { refusal: AUDITED_FOLDER_UNRESOLVED };
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      return code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP" ? { absent: true } : { refusal: AUDITED_FOLDER_UNRESOLVED };
+    }
+  }
+  let spelled: string | undefined;
+  try { spelled = realpathSync.native(resolve(dir)); } catch { /* the folder the text names is absent: it is not the system's */ }
+  return spelled === system ? { real: system } : { refusal: AUDITED_FOLDER_REFUSAL };
 }
 
 // A scanner path under a spelling of the audited folder reads relative to it. One that no spelling explains is never

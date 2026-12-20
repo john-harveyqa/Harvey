@@ -141,6 +141,7 @@ import { discoverSchemaFiles } from "../dynamic-validate.js";
 import { probeExec } from "../probe-exec.js";
 import { assertCommandExecutionReceipt, type CommandExecutionReceipt } from "../producer-execution-receipt.js";
 import { discoverTargets } from "../pentest/targets.js";
+import { resolveAuditedFolder } from "../scan/common.js";
 import { gitRefusalOf } from "../scan/git-probe.js";
 import { isGitRepoRoot } from "../scan/secrets.js";
 import { enrichFindingsCwe } from "../cwe-map.js";
@@ -292,7 +293,14 @@ const baseline = baselinePath ? (() => {
   catch (error) { console.error(error instanceof Error ? error.message : String(error)); process.exit(1); }
 })() : undefined;
 
-const targetDir = resolve(targetArg);
+// GitLab#3163: `resolve` reads a parent step as text, so a link followed by `..` would audit a folder the system does not name.
+// The target is resolved once here, and every pass below (and every child it starts) is handed that real path.
+const auditedFolder = resolveAuditedFolder(targetArg);
+if ("refusal" in auditedFolder) {
+  console.error(auditedFolder.refusal);
+  process.exit(2);
+}
+const targetDir = "real" in auditedFolder ? auditedFolder.real : resolve(targetArg);
 // 438-R6-1 (GitLab #2449): the client checkout that holds the target, as quality-scan and mutation-scan take it. It is the
 // outer limit for every module that uses one (RunContext.checkoutRoot): M8's --install copy of a monorepo member's root.
 const checkoutRootArg = flagValue("--checkout-root");
