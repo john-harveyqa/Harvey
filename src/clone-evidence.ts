@@ -89,7 +89,10 @@ type Withheld =
   // GitLab #2400, reached only when the two files were read: a file over the size limit, a file whose strings, brackets
   // or syntax this module did not read from start to end, a copy that starts or ends partway through a literal, and a
   // second copy that does not begin as the first does.
-  | "file-too-large" | "file-unread" | "file-unpaired" | "file-syntax" | "partial-literal" | "copies-unmatched";
+  | "file-too-large" | "file-unread" | "file-unpaired" | "file-syntax" | "partial-literal" | "copies-unmatched"
+  // GitLab #3178, reached only with the files read: a copy judged on its own text while the credential-named files have values
+  // to check it against (`copy-unchecked`) or were not all read (`credential-values-unknown`).
+  | "copy-unchecked" | "credential-values-unknown";
 
 // 383-S3-1, the lexer's state at the first character. The lexer starts in code. A copy can instead start inside an
 // interpolation of a string that runs over lines (MEASURED 2026-11-29: jscpd starts a clone directly after the token
@@ -2376,8 +2379,11 @@ function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote
     return key;
   };
   const ids: TokenIds = { next: 0, named: [], pathed: [], unpaired: [], unpartnered: [], parted: [], leftOut: [], statement: [], statements: 0 };
+  // GitLab #3178: the files of a clone that were not there to read, or no longer held the copy where the report places it.
+  const notThere = new Set<string>();
   for (const [name, list] of uses) {
     const got = source(name);
+    if (got === undefined) notThere.add(name);
     const before = ids.next;
     // An extension belongs to one format, so every clone that names this file names it under the same one.
     const file = got === undefined ? undefined
@@ -2411,7 +2417,7 @@ function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote
             // A clone of another run, compared under other settings, has no reading here: one is kept for a file.
             if (compared.index !== undefined && compared.key === key) alike = comparedCopy(file, compared.index, at, to, limit, ids, meter);
           }
-        }
+        } else notThere.add(name);
       }
       (use.second ? seconds : firsts)[use.clone] = copy;
       (use.second ? secondsCompared : firstsCompared)[use.clone] = alike;
@@ -2571,7 +2577,8 @@ function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote
       else quoted.push([index, first]);
     }
   }
-  const fromFile = literalsOfSkippedCredentialFiles(planned.length > 0, skipped, ignored, source, meter, readings);
+  // GitLab #3178: read for any preview that quotes text, a copy judged on its own text included (a clone in a document's code block).
+  const fromFile = literalsOfSkippedCredentialFiles(planned.length > 0 || quotes.some((quote) => quote?.text !== undefined), skipped, ignored, source, meter, readings);
   const byFile = new Uint8Array(clones.length);
   if (fromFile.hashes.size > 0 || fromFile.unread) {
     for (const index of planned) {
@@ -2583,6 +2590,17 @@ function quoteFromFiles(clones: readonly QuotedClone[], quotes: Array<CloneQuote
         }
       }
     }
+    // GitLab #3178: the hiding above reaches only a copy read from its two files. A copy judged on its own text (a file not
+    // readable, one that no longer holds the copy, a document's code block) printed a value the files hold, and printed every
+    // value while those files were not all read (MEASURED on main 09e71091b through runJscpd and cloneSourceIn, in the
+    // findings, the HTML report and the SARIF). Its preview is withheld; the finding keeps its files, line ranges and size.
+    const fromFiles = new Set(quoted.map(([index]) => index));
+    const because: Withheld = fromFile.unread ? "credential-values-unknown" : "copy-unchecked";
+    clones.forEach((clone, index) => {
+      if (fromFiles.has(index) || quotes[index]?.text === undefined) return;
+      quotes[index] = withheld(because);
+      for (const { name } of [clone.firstFile, clone.secondFile]) if (notThere.has(name) && readings !== undefined && !readings.cloneFiles.includes(name)) readings.cloneFiles.push(name);
+    });
   }
   // Every pair has spoken: a literal is hidden when its own file hides it, or the file of any copy it was matched to.
   const hidden = new Uint8Array(ids.next);
@@ -2737,6 +2755,9 @@ function literalsOfSkippedCredentialFiles(
     if ("tooLarge" in got) { notRead(name, "too-large"); continue; }
     // 453-S5-2: the YAML parser's work grows with the text past what one scan should spend; past the bound it is not read.
     if (YAML_EXTENSIONS.has(extensionOf(name)) && got.text.length > YAML_READ_LIMIT) { notRead(name, "too-large"); continue; }
+    // GitLab #3178: bytes that are not UTF-8 text (a UTF-16 file, a binary one) read as NUL or U+FFFD, and a dotenv file read so
+    // gave no value while the file held one (MEASURED: a UTF-16 `.env` was read through with no value, and its value printed).
+    if (got.text.includes("\u0000") || got.text.includes("\uFFFD")) { notRead(name, "not-decoded"); continue; }
     // 453-S1-1: a file read through in which no string or number was found is not reported as read for its values. A
     // gitignored file's literals that the length rule turns down still count as found: the report says that rule.
     let found = 0;
@@ -2757,13 +2778,15 @@ const YAML_READ_LIMIT = 400_000;
 const YAML_EXTENSIONS: ReadonlySet<string> = new Set(["yml", "yaml"]);
 
 /** GitLab #2498: why a credential-named file left out of the comparison was not read for its values. */
-export type CredentialFileUnread = "past-limit" | "not-readable" | "too-large" | "not-parsed";
+export type CredentialFileUnread = "past-limit" | "not-readable" | "too-large" | "not-parsed" | "not-decoded";
 /**
  * GitLab #2498, filled by quoteClones: the credential-named files left out of the comparison that were read for their values,
  * the ones in a format that is read that were not (with why), the ones in a format that is not read (readForValues), and
- * the ones read through that gave no value this module counts (`noValue`, 453-S1-1).
+ * the ones read through that gave no value this module counts (`noValue`, 453-S1-1). GitLab #3178: `cloneFiles`, the files
+ * of a clone whose preview was withheld because the file could not be read, or no longer held the copy where the report
+ * places it.
  */
-export interface CredentialFileReadings { read: string[]; unread: Array<{ name: string; why: CredentialFileUnread }>; otherFormat: string[]; noValue: string[] }
+export interface CredentialFileReadings { read: string[]; unread: Array<{ name: string; why: CredentialFileUnread }>; otherFormat: string[]; noValue: string[]; cloneFiles: string[] }
 
 /**
  * Adds the hashes of the values of one credential-named file (see literalsOfSkippedCredentialFiles), by its format; false when
@@ -3048,8 +3071,8 @@ function addJsonLiteralHashes(text: string, into: Set<number>, meter: { steps: n
 // ignore globs or the inventory's excluded directories left out, a gitignored one in a tool copy, build output or
 // dependency folder (TOOL_COPY_GLOBS and any folder holding its own .git, in src/scan/duplication.ts), one reached
 // through a symbolic link (the gitignored listing follows none; the other drops a link whose real path is outside the
-// target), and every gitignored one when their listing stopped at its limit or a folder of them was not readable
-// (M4-CRED-00 says which). Reading tool copies and agent worktrees blanked most previews on real working trees, and a
+// target). A listing of the gitignored ones that stopped at its limit, or a folder of them that was not readable, hides every
+// preview value instead (GitLab #2499, #3178; M4-CRED-00 says which). Reading tool copies and agent worktrees blanked most previews on real working trees, and a
 // link out of the target every preview (MEASURED by !409's round-3 reviews). Also in
 // the residual: a credential copy under jscpd's minimum (the client's minLines or minTokens, default 5 lines or 50
 // tokens) in a file jscpd did compare, so that no clone names the file and the clone between two ordinary files that
@@ -3078,6 +3101,9 @@ const NOT_QUOTED_BECAUSE: Record<Withheld, string> = {
   "file-syntax": "this report did not read a file this clone is in as JavaScript or TypeScript from its start to its end (the file has a syntax error, is nested too deeply, or uses a form this report does not read), so the check that hides credential values had no sure way to tell this copy's strings and markup text from its code",
   "partial-literal": "read from the start of its file, this copy starts or ends partway through a string or comment, and this report reads such a string as one piece, any code inside it included, so the check that hides credential values had no sure way to tell strings from code in the part that was copied",
   "copies-unmatched": "read from the start of their files, the two copies do not begin with the same code, so the check that hides credential values had no sure way to apply what the second file shows around its copy",
+  // GitLab #3178: each says why this copy had no file reading to hide values in, and what the check lacked for it.
+  "copy-unchecked": "this copy was not read from its two files (a file was not readable to this report, no longer held the copy where the duplication engine found it, or is not source code from its first character, such as a block of code inside a document), so the check that hides credential values could not compare it with the values this report read from the project's credential-named files",
+  "credential-values-unknown": "the check that hides credential values could not read every credential-named file of the project on this scan, so which values are credentials is not known, and this copy was not read from its two files, where each of its strings, numbers and comments would have been hidden instead",
 };
 
 // 383-R4-1: one sentence per reason, each stating only what happened to this clone.

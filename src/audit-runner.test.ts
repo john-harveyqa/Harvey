@@ -1227,6 +1227,22 @@ describe("probes derive status from evidence, not the exit code (#350)", () => {
     expect(m4?.reason).toMatch(/jscpd did not complete/);
   });
 
+  // GitLab #3176 (operator ruling 2026-12-19): M4-CRED-00 declared core-not-run when the clone previews' credential check could not
+  // read some files; the runner reads M4 partial for it, and ran for the method-note form, whichever order the rows come in.
+  it("M4 — the clone previews' credential check that could not read some files (M4-CRED-00 core-not-run) is NOT recorded ran", async () => {
+    const credRow = (coverageClass: string) => ({ id: "M4-CRED-00", title: "Clone previews: values withheld because the credential check on clone previews could not read 1 file", coverageClass });
+    const runner = (rows: object[]) => ({ exec: async (_c: string, argv: string[]) => ({ ...cleanRun(argv), output: JSON.stringify(rows) }) });
+    for (const rows of [[{ id: "M4-01" }, credRow("core-not-run")], [credRow("core-not-run"), { id: "M4-01" }]]) {
+      const m4 = await status(AUDIT_RUNNERS, runner(rows), "M4");
+      expect(m4?.status).toBe("partial");
+      expect(m4?.reason).toMatch(/the credential check on clone previews could not read some files it needed.*the clone findings and the duplication percentage are complete/);
+    }
+    expect((await status(AUDIT_RUNNERS, runner([{ id: "M4-01" }, credRow("method-limit")]), "M4"))?.status).toBe("ran");
+    // Beside the M4-99 gap, both reasons are kept.
+    const both = await status(AUDIT_RUNNERS, runner([{ id: "M4-99", title: "M4 duplication scan (jscpd) did not complete for every workspace" }, credRow("core-not-run")]), "M4");
+    expect(both?.reason).toMatch(/jscpd did not complete.*; the credential check on clone previews could not read/);
+  });
+
   it("M4 — zero compared lines retain the excluded source-alias reason in the assessment", async () => {
     const sourceGap = "external-src points outside the selected target; its source population was excluded and not assessed";
     const qualityZero = {

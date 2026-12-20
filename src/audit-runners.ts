@@ -1588,9 +1588,14 @@ const m4Run = async (ctx: RunContext): Promise<ProbeResult> => {
   }
   const own = ownRows(findings, "M4");
   const scanned = { unitsExamined: lines, scope: "source lines compared by jscpd" } as const;
-  if (findings.some((f) => (f as { id?: string }).id === "M4-99")) {
-    return { kind: "examined", detail: command, ...scanned, reason: "jscpd did not complete on every workspace — quality-scan emitted the M4-99 disclosure finding, so duplication coverage is incomplete for this pass (GitLab #279)", findings: own };
-  }
+  // GitLab #3176 (operator ruling 2026-12-19): M4-CRED-00 declared a core step that did not run when the credential check on
+  // clone previews could not read some files it needed. The row status follows it here as the assembled ledger does.
+  const previews = own.find((finding) => /^M4-CRED-00(?:@|$)/.test(finding.id) && finding.coverageClass === "core-not-run");
+  const reasons = [
+    ...(findings.some((f) => (f as { id?: string }).id === "M4-99") ? ["jscpd did not complete on every workspace — quality-scan emitted the M4-99 disclosure finding, so duplication coverage is incomplete for this pass (GitLab #279)"] : []),
+    ...(previews ? [`the credential check on clone previews could not read some files it needed, so quality-scan withheld clone previews or their values (M4-CRED-00: ${previews.title}); the clone findings and the duplication percentage are complete`] : []),
+  ];
+  if (reasons.length > 0) return { kind: "examined", detail: command, ...scanned, reason: reasons.join("; "), findings: own };
   return { kind: "examined", detail: command, ...scanned, findings: own };
 };
 const m4: ModuleRunner = { module: "M4", typed: true, producers: [...forModule(QUALITY_PRODUCERS, "M4"), typedNotAssessed("M4", "m4Run")], run: perApp(m4Run) };
