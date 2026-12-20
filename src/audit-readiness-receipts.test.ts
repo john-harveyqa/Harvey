@@ -745,12 +745,23 @@ describe("a contained stage failure at Harvey's memory or process limit", () => 
   }
   const diagnosticOf = (receipt: StageReceiptV1) => { if (receipt.status !== "failed") throw new Error(`expected a failed receipt, got ${receipt.status}`); return receipt.diagnostic; };
 
-  it("says the stage was stopped by the memory limit when its command ended on a SIGKILL Harvey did not send and the daemon reported an out-of-memory kill", async () => {
+  it("says the memory limit most likely stopped the stage when its command ended on a SIGKILL Harvey did not send and the daemon reported an out-of-memory kill", async () => {
     const diagnostic = diagnosticOf(await limited(recorded({ oomKilled: true }), { code: null, signal: "SIGKILL" }));
-    expect(diagnostic.reasonCode).toBe("process-stopped-memory-limit");
-    expect(diagnostic.reason).toContain("The stage was stopped by Harvey's stage memory limit (2 GiB, no swap)");
-    expect(diagnostic.reason).not.toContain("may");
+    expect(diagnostic.reasonCode).toBe("process-failed-memory-limit-likely");
+    expect(diagnostic.reason).toContain("while the kernel killed a process of the stage's container for exceeding Harvey's stage memory limit (2 GiB, no swap), so that limit most likely stopped the stage");
     expect(diagnostic.provenance).toContain("the daemon's inspection of the ended stage container: State.OOMKilled true at a 2147483648-byte memory limit");
+  });
+
+  // 199-S1-1: the daemon's flag is per container and the SIGKILL may be the target's own, so no memory-limit reading may state as fact
+  // that Harvey's limit stopped the stage, nor clear the target's code of the failure.
+  it.each([
+    ["its command killed by a SIGKILL Harvey did not send", { code: null, signal: "SIGKILL" as const }],
+    ["exit code 137", { code: 137 }],
+    ["exit code 3", { code: 3 }],
+  ])("attributes the failure to the memory limit only as likely or possible, never as fact, for %s", async (_label, end) => {
+    const { reason } = diagnosticOf(await limited(recorded({ oomKilled: true }), end));
+    expect(reason).toMatch(/most likely stopped the stage|may come from that limit/);
+    expect(reason).not.toMatch(/\bwas stopped by\b|\bstopped by Harvey|not a failure the target|This is Harvey's containment limit/i);
   });
 
   it.each([
@@ -852,8 +863,8 @@ describe("a contained stage failure at Harvey's memory or process limit", () => 
 
     const stopped = await fixture();
     const { html: stoppedHtml, sarif: stoppedSarif } = await delivered(stopped, [await receiptFor(stopped, "install", recorded({ oomKilled: true }), { code: null, signal: "SIGKILL" })]);
-    for (const text of ["process-stopped-memory-limit", "The stage was stopped by Harvey's stage memory limit (2 GiB, no swap)"]) expect(stoppedHtml).toContain(text);
-    expect(stoppedSarif).toContain("The stage was stopped by Harvey's stage memory limit (2 GiB, no swap)");
+    for (const text of ["process-failed-memory-limit-likely", "so that limit most likely stopped the stage"]) expect(stoppedHtml).toContain(text);
+    expect(stoppedSarif).toContain("so that limit most likely stopped the stage");
 
     const possible = await fixture();
     const { html: possibleHtml } = await delivered(possible, [await receiptFor(possible, "install", recorded({ oomKilled: true }), { code: 3 })]);

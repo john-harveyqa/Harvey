@@ -456,10 +456,11 @@ const ended = (process: ReadinessProcessEvidenceV1): string => process.exit?.sig
 
 /**
  * GitLab#3203: a failure Harvey's own memory or process limit caused or may have caused, from what the containment recorded and never
- * from the stage's output (194-S1-1). "Stopped by" is said only where the evidence shows it: the command itself ended on SIGKILL, which
- * Harvey did not send (no termination attempt), and the daemon reported an out-of-memory kill in the container. A kill of another
- * process of the stage, or process creations the kernel refused at the limit, show the limit was reached, so the failure "may" come
- * from it. A package script runs under a shell, which reports its killed child as exit code 137 (MEASURED 2026-12-20 for `npm run`), a
+ * from the stage's output (194-S1-1). No reading says the limit stopped the stage as fact: the daemon's flag is per container and
+ * the kernel's oom_kill count per cgroup, so neither names the process killed, and a SIGKILL Harvey did not send may be one the target
+ * sent itself after a child of it was killed (199-S1-1). Where the command itself ended on such a SIGKILL while the daemon reported an
+ * out-of-memory kill, the limit "most likely" stopped it; a failure of any other shape after such a kill, or after process creations
+ * the kernel refused at the limit, "may" come from it. A package script runs under a shell, which reports its killed child as exit code 137 (MEASURED 2026-12-20 for `npm run`), a
  * code the target could also choose, so such a stage reads "may" too. The daemon's flag is read first: an out-of-memory kill ends a
  * process outright, where a refused creation is an error the command may handle.
  */
@@ -472,8 +473,8 @@ function stageLimitStop(process: ReadinessProcessEvidenceV1, provenance: readonl
     const evidence = `the daemon's inspection of the ended stage container: State.OOMKilled true at a ${limits.memoryBytes}-byte memory limit`;
     const falsifier = "Rerun the stage's command with more memory than the stage limit, outside Harvey's containment or in a container of its own; a pass shows the limit stopped it, and the same failure shows it did not.";
     if (process.exit?.signal === "SIGKILL" && process.termination.attempts.length === 0) return {
-      reasonCode: "process-stopped-memory-limit",
-      reason: `The stage was stopped by ${memory}: the kernel killed a process of the stage's container for exceeding it, and the stage's command ended on SIGKILL, which Harvey did not send. This is Harvey's containment limit, not a failure the target's code reported.`,
+      reasonCode: "process-failed-memory-limit-likely",
+      reason: `The stage's command ended on SIGKILL, which Harvey did not send, while the kernel killed a process of the stage's container for exceeding ${memory}, so that limit most likely stopped the stage. Neither the daemon nor the kernel names the process it killed, so this does not show that the killed process was the command.`,
       provenance: [...provenance, evidence, "the stage's command ended on SIGKILL with no termination attempt by Harvey"], falsifier,
     };
     return {

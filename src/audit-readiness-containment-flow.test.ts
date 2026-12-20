@@ -258,7 +258,7 @@ describe.skipIf(!config)("a stage stopped at Harvey's memory or process limit (G
     printed: "let w;try{require('node:fs').writeFileSync('/sys/fs/cgroup/pids.events','max 9');w='written';}catch(e){w=e.code;}console.error('Error: spawn EAGAIN');console.error('cgroup write: '+w);process.exit(6);",
   };
 
-  // A package script runs under a shell, which reports its killed child as exit code 137, so the stage reads "may": the "stopped by" reading
+  // A package script runs under a shell, which reports its killed child as exit code 137, so the stage reads "may": the "most likely" reading
   // needs the stage's own command killed, shown at the runner in src/readiness-process-containment.test.ts and classified in
   // src/audit-readiness-receipts.test.ts.
   it("names the memory limit and the process limit as possible causes of two stages' failures in one run", async () => {
