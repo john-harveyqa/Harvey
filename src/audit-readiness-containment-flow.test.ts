@@ -254,7 +254,7 @@ describe.skipIf(!config)("a stage stopped at Harvey's memory or process limit (G
     child: `require('node:child_process').spawnSync(process.execPath,['-e',${JSON.stringify(allocate)}],{stdio:'inherit'});process.exit(3);`,
     // new processes until the kernel refuses one at the limit
     fork: "const cp=require('node:child_process');let n=0;const next=()=>{const c=cp.spawn('sleep',['30'],{stdio:'ignore'});c.once('error',e=>{console.error('spawn failed after',n,e.code);process.exit(4);});c.once('spawn',()=>{n++;setImmediate(next);});};next();",
-    // the text of a refused process creation, with none refused; the cgroup's count is the kernel's, which the target cannot write
+    // the text of a refused process creation, with none refused; the cgroup's count is the kernel's, and the target's write to it is refused
     printed: "let w;try{require('node:fs').writeFileSync('/sys/fs/cgroup/pids.events','max 9');w='written';}catch(e){w=e.code;}console.error('Error: spawn EAGAIN');console.error('cgroup write: '+w);process.exit(6);",
   };
 
@@ -262,7 +262,7 @@ describe.skipIf(!config)("a stage stopped at Harvey's memory or process limit (G
   // needs the stage's own command killed, shown at the runner in src/readiness-process-containment.test.ts and classified in
   // src/audit-readiness-receipts.test.ts.
   it("names the memory limit and the process limit as possible causes of two stages' failures in one run", async () => {
-    const state = await fixture("none", { codegen: scripts.direct, lint: scripts.fork }, 60_000);
+    const state = await fixture("none", { codegen: scripts.direct, lint: scripts.fork }, 20_000);
     const result = await state.run();
     expect(state.proxy.errors).toEqual([]);
     expect(row(result.execution, "install")).toMatchObject({ status: "passed", execution: { process: { containment: { stageLimits: { memoryBytes: 2 ** 31, pidsLimit: 512, oomKilled: false, pidsLimitHits: 0 } } } } });
@@ -280,10 +280,10 @@ describe.skipIf(!config)("a stage stopped at Harvey's memory or process limit (G
     expect(row(result.execution, "build")).toMatchObject({ status: "not-assessed", diagnostic: { reasonCode: "prerequisite-not-passed" } });
     expect(result.execution.cleanup).toMatchObject({ status: "passed", removal: { status: "removed" } });
     await assertSourceUnchanged(state);
-  }, 180_000);
+  });
 
   it("says a child's out-of-memory kill may have failed the stage, and keeps a printed process-creation failure the target's own", async () => {
-    const state = await fixture("none", { codegen: scripts.child, lint: scripts.printed }, 60_000);
+    const state = await fixture("none", { codegen: scripts.child, lint: scripts.printed }, 20_000);
     const result = await state.run();
     expect(state.proxy.errors).toEqual([]);
     const codegen = row(result.execution, "codegen");
@@ -295,5 +295,5 @@ describe.skipIf(!config)("a stage stopped at Harvey's memory or process limit (G
     if (lint.execution.kind !== "process") throw new Error("expected a lint process");
     expect(lint.execution.process.stderr.head).toMatch(/cgroup write: (EROFS|EACCES|EPERM)/);
     await assertSourceUnchanged(state);
-  }, 180_000);
+  });
 });

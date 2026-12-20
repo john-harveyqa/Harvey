@@ -279,7 +279,7 @@ describe("the mount marker where the host holds container root to ownership (Git
 });
 
 // GitLab#3203: at finish the observer records `max` of the container's own pids.events, the kernel's count of process creations the
-// stage's process limit refused, or null where it cannot read one.
+// stage's process limit refused, or null where no count is readable.
 describe("the observer's record of refused process creations", () => {
   let program: string;
   beforeAll(async () => { program = await observerProgram(); });
@@ -395,19 +395,19 @@ const reach=(host,port)=>new Promise(r=>{const s=net.connect({host,port,timeout:
   // observer, and the observer reads the kernel's count of process creations refused at the limit; a printed refusal counts nothing.
   it("records the daemon's out-of-memory flag when the kernel kills the target at the stage's 2 GiB limit", async () => {
     const p = await fixture("const a=[];for(;;)a.push(Buffer.alloc(64*1024*1024,1));");
-    const result = await p.runner.run(p.request, { ...bounds, timeoutMs: 60_000 });
+    const result = await p.runner.run(p.request, { ...bounds, timeoutMs: 20_000 });
     expect(result, JSON.stringify(result)).toMatchObject({ state: "exited", succeeded: false, exit: { code: null, signal: "SIGKILL" }, termination: { attempts: [] },
       containment: { namespace: "terminated", metadata: "verified", cleanup: "removed", stageLimits: { memoryBytes: 2 ** 31, pidsLimit: 512, oomKilled: true, pidsLimitHits: 0 } } });
-  }, 120_000);
+  });
 
   it("records the kernel's count of process creations refused at the stage's 512-process limit", async () => {
     const p = await fixture("const cp=require('node:child_process');let n=0;const next=()=>{const c=cp.spawn('sleep',['30'],{stdio:'ignore'});c.once('error',e=>{process.stderr.write(e.code+' after '+n);process.exit(4);});c.once('spawn',()=>{n++;setImmediate(next);});};next();");
-    const result = await p.runner.run(p.request, { ...bounds, timeoutMs: 60_000 });
+    const result = await p.runner.run(p.request, { ...bounds, timeoutMs: 20_000 });
     expect(result, JSON.stringify(result)).toMatchObject({ state: "exited", exit: { code: 4, signal: null }, containment: { metadata: "verified", cleanup: "removed", stageLimits: { oomKilled: false } } });
     expect(result.stderr.head).toMatch(/^EAGAIN after \d+$/);
     if (result.containment.kind !== "docker-pid-namespace") throw new Error("expected contained evidence");
     expect(result.containment.stageLimits?.pidsLimitHits).toBeGreaterThan(0);
-  }, 120_000);
+  });
 
   it("records no limit reached for a target that prints a refused process creation and a kill, and cannot write the cgroup's count", async () => {
     const p = await fixture("let w;try{require('node:fs').writeFileSync('/sys/fs/cgroup/pids.events','max 9');w='written';}catch(e){w=e.code;}process.stderr.write('Error: spawn EAGAIN\\nKilled\\n'+w);process.exitCode=6;");
