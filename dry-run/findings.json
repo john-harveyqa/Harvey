@@ -76749,7 +76749,7 @@
   },
   {
     "id": "SEM-APPLICABILITY-NA-REGISTRY-1-P-REACT-C795C39B",
-    "coverageClass": "method-limit",
+    "coverageClass": "not-applicable",
     "title": "Semgrep family registry-1-p-react had no applicable target files",
     "severity": "Info",
     "confidence": "N/A",
@@ -76776,7 +76776,7 @@
   },
   {
     "id": "SEM-APPLICABILITY-NA-REGISTRY-2-P-NEXTJS-58DC4BEB",
-    "coverageClass": "method-limit",
+    "coverageClass": "not-applicable",
     "title": "Semgrep family registry-2-p-nextjs had no applicable target files",
     "severity": "Info",
     "confidence": "N/A",

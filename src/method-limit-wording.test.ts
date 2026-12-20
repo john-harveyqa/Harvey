@@ -31,7 +31,9 @@ import type { HttpClient } from "./pentest/types.js";
 import { piiProtectionScope } from "./pii-protection-review.js";
 import { jscpdIgnoreScopeFinding, jscpdSettingsFinding, knipEntryUncertainFinding, knipReachFinding, knipReducedTierFinding, knipSettingsFinding } from "./quality-scan.js";
 import { unrankedCveDisclosure } from "./scan/dep-reachability.js";
+import { checkComposeFiles } from "./scan/compose-config.js";
 import { importGraphNotAssessedRows } from "./scan/import-graph-scope.js";
+import { MechanicalScanContext } from "./scan/mechanical-context.js";
 import { crossFilePathBuilderUncheckedFinding, semgrepErrorFinding, semgrepScopeFinding, semgrepSuppressionFinding } from "./scan/semgrep.js";
 import { checkColumnDrift } from "./scan/supabase-column-drift.js";
 import { checkMigrationDrift } from "./scan/supabase-drift.js";
@@ -55,6 +57,16 @@ const VOCABULARY: readonly { says: string; pattern: RegExp }[] = [
   { says: "not evaluated", pattern: /\bnot evaluated\b/i },
   { says: "could not be", pattern: /\bcould not be\b/i },
   { says: "skipped", pattern: /\bskipped\b/i },
+  // Review round 1 of the PR for GitLab#3165: the same denial said of the units a step looks at. Found by reading every "not <verb>ed"
+  // in the method-limit rows; verdict words ("not judged", "not confirmed", "not established") stay out, because a method note exists
+  // to say what its method does not establish.
+  { says: "not checked", pattern: /\bnot (?:been )?checked\b/i },
+  { says: "not scanned", pattern: /\bnot (?:been )?scanned\b/i },
+  // Past tense only: "was not read" says a run left a unit out, while "this pass does not read X" states the method's design.
+  { says: "not read", pattern: /\b(?:was|were|been|did|had) not read\b/i },
+  { says: "not probed", pattern: /\bnot (?:been )?probed\b/i },
+  { says: "not inspected", pattern: /\bnot (?:been )?inspected\b/i },
+  { says: "not attempted", pattern: /\bnot (?:been )?attempted\b/i },
   { says: "not applicable", pattern: /\bnot applicable\b/i },
 ];
 
@@ -69,11 +81,6 @@ const fieldPhrases = (row: Finding, fields: readonly TextField[] = TEXT_FIELDS):
 
 // A row may keep a phrase, in the fields named, only with a reason naming what the phrase refers to. Keyed by the row's producer id.
 const EXEMPT: Record<string, { phrases: string[]; fields: TextField[]; reason: string }> = {
-  "SEM-SCOPE-02": {
-    phrases: ["not assessed", "not run"],
-    fields: ["evidence", "impact"],
-    reason: "OPERATOR QUESTION (GitLab#3165): the cross-file re-check of the open-redirect rule did not run for the files named, and the row says so; GitLab#3042 classed it method-limit because the re-check only removes false positives. Whether a step that did not run but drops nothing is a method note is not decided by an existing ruling, so the class and the text stay until it is.",
-  },
   "SUP-SCOPE-00": {
     phrases: ["not assessed"],
     fields: ["evidence"],
@@ -95,9 +102,24 @@ const EXEMPT: Record<string, { phrases: string[]; fields: TextField[]; reason: s
     reason: "every M10-PROT-00 row quotes the engagement prerequisite contract, whose text defines the states a protection check can read (examined, not applicable, partly read, not run, not assessed in this run); it is a legend of the check states, while the row's own title and check line read examined on a method-limit row",
   },
   "M2-SCOPE-RECONSTRUCTION": {
-    phrases: ["not applicable"],
+    phrases: ["not applicable", "not probed"],
     fields: ["evidence"],
-    reason: "the data-residue ledger line says soft delete and restore were not applicable because no soft-delete column resolved from the applied schema: a layer the target does not hold, inside a ledger whose surface was probed",
+    reason: "the ledger indexes every M2 surface: a surface it lists as not probed is classed by the scope row of the probe that owns it (src/pentest/scope-ledger.ts), and the data-residue line says soft delete and restore were not applicable because no soft-delete column resolved from the applied schema, a layer the target does not hold",
+  },
+  "INFRA-SCOPE-00": {
+    phrases: ["not probed"],
+    fields: ["title", "evidence"],
+    reason: "operator ruling 2026-12-17 (GitLab#3102): infrastructure code in the repository is checked and live infrastructure is not probed by this audit's method; the phrase speaks about the live hosts, clusters and cloud accounts, which no Harvey step probes",
+  },
+  "COMPOSE-SCOPE-00": {
+    phrases: ["not checked"],
+    fields: ["evidence"],
+    reason: "GitLab#3175 (operator ruling 2026-12-19: split by cause): an include entry that does not resolve to a readable file inside the audited tree names a file that was not checked; the row keeps its class until that issue splits the cause (outside the project: optional scope; unreadable inside it: core step not run)",
+  },
+  "M4-CRED-00": {
+    phrases: ["not checked", "not read"],
+    fields: ["title", "evidence", "impact"],
+    reason: "GitLab#3176 (operator question 4 of GitLab#3165): the clone previews' credential check did not read some credential-named files left out of the duplication comparison, or their values were not checked against the clones; GitLab#3046 classed the row method-limit because the clone findings and the percentage are unaffected, so the class and the text stay until that issue is ruled",
   },
 };
 const rowPhrases = (row: Finding): string[] => fieldPhrases(row);
@@ -108,6 +130,7 @@ const TAXONOMY_KEYS: readonly string[] = [
   "Coverage — non-JS/TS source not analysed for tenant isolation",
   "Coverage — single-file-component (.svelte/.vue/.astro) source not analysed",
   "Coverage — Compose construct not evaluated",
+  "Coverage — infrastructure as code checked; live infrastructure not probed",
   "Coverage — dependency license not assessed",
   "Coverage — files semgrep errored on or skipped",
   "Known-vulnerable dependency — reachability not assessed",
@@ -121,7 +144,6 @@ const TAXONOMY_KEYS: readonly string[] = [
   "M6 — Source coverage not-assessed: python",
   "M6 — Source coverage not-assessed: rust",
   "Next.js/web footgun — coverage not assessed",
-  "Next.js/web footgun — not applicable",
 ];
 
 const producerId = (row: Finding): string => row.origin?.producerId ?? row.id;
@@ -198,23 +220,38 @@ function methodBranch(condition: ts.Expression, site: Site): "whenTrue" | "whenF
 
 /** The literal text a site's row can print when it is a method note: every fragment of its text properties outside a branch only another class takes. */
 function methodFragments(site: Site): string[] {
-  const out: string[] = [];
+  return methodFieldFragments(site).map(([, text]) => text);
+}
+
+function methodFieldFragments(site: Site): [string, string][] {
+  const out: [string, string][] = [];
+  let field = "";
   const visit = (n: ts.Node): void => {
     if (ts.isConditionalExpression(n)) {
       const branch = methodBranch(n.condition, site);
       if (branch) { visit(n[branch]); return; }
     }
-    if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) out.push(n.text);
+    if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) out.push([field, n.text]);
     else if (ts.isTemplateExpression(n)) {
-      out.push(n.head.text);
-      for (const span of n.templateSpans) { visit(span.expression); out.push(span.literal.text); }
+      out.push([field, n.head.text]);
+      for (const span of n.templateSpans) { visit(span.expression); out.push([field, span.literal.text]); }
       return;
     }
     ts.forEachChild(n, visit);
   };
-  for (const property of site.literal.properties) if (ts.isPropertyAssignment(property) && TEXT.has(property.name.getText())) visit(property.initializer);
+  for (const property of site.literal.properties) {
+    if (!ts.isPropertyAssignment(property) || !TEXT.has(property.name.getText())) continue;
+    field = property.name.getText();
+    visit(property.initializer);
+  }
   return out;
 }
+
+/** The id a site writes as a string literal, so its exemption applies to its literal text too. */
+const siteId = (site: Site): string | undefined => {
+  const property = site.literal.properties.find((p): p is ts.PropertyAssignment => ts.isPropertyAssignment(p) && p.name.getText() === "id");
+  return property && ts.isStringLiteral(property.initializer) ? property.initializer.text : undefined;
+};
 
 const PRODUCER_ROOTS: readonly [string, RegExp][] = [["src", /\.(ts|mjs)$/], ["tools", /\.(ts|mjs)$/], ["report-template", /\.mjs$/]];
 const discoveredSites = (): Site[] => PRODUCER_ROOTS.flatMap(([root, extension]) => readRecursiveSafe(`${ROOT}${root}`)
@@ -227,7 +264,7 @@ const discoveredSites = (): Site[] => PRODUCER_ROOTS.flatMap(([root, extension])
 // ── How each discovered site is checked. A producer site is driven to its method-limit row ("factory"), read from the committed
 // dry-run family ("dryRun", the rows the calibration target makes), or, where no fixture reaches its method-limit branch, read
 // statically ("static", with the reason no fixture drives it).
-type Check = { factory: () => Finding[] | Promise<Finding[]> } | { dryRun: RegExp } | { static: string };
+type Check = { factory: () => Finding[] | Promise<Finding[]>; dryRun?: RegExp } | { dryRun: RegExp } | { static: string };
 
 const APP = "http://127.0.0.1:3000";
 const vitals = JSON.parse(readFileSync(new URL("./__fixtures__/vitals-report.json", import.meta.url), "utf8")) as VitalsReport;
@@ -285,7 +322,15 @@ const SITES: Record<string, Check> = {
   "src/quality-scan.ts#knipEntryUncertainFinding": { factory: () => [knipEntryUncertainFinding("apps/web: 90% of files unused")] },
   "src/quality-scan.ts#knipReducedTierFinding": { factory: () => [knipReducedTierFinding("apps/web: dependencies not installed")] },
   "src/scan/cache-tenant-scope.ts#cacheScopeDisclosure": { dryRun: /^CACHE-SCOPE-00$/ },
-  "src/scan/compose-config.ts#checkComposeFiles": { dryRun: /^COMPOSE-SCOPE-00$/ },
+  // Driven too, because the calibration Compose files resolve every include and extends: the unresolved branch is reached only here.
+  "src/scan/compose-config.ts#checkComposeFiles": {
+    dryRun: /^COMPOSE-SCOPE-00$/,
+    factory: () => {
+      const root = scratch({ "compose.yaml": "include:\n  - ../outside/compose.yaml\nservices:\n  web:\n    image: nginx:1.27.0\n    user: \"101\"\n    extends:\n      file: /etc/compose/base.yml\n      service: web\n" });
+      const context = new MechanicalScanContext(root);
+      try { return checkComposeFiles(context); } finally { context.dispose(); }
+    },
+  },
   "src/scan/dep-reachability.ts#unrankedCveDisclosure": { factory: () => [unrankedCveDisclosure(2)] },
   "src/scan/dep-review-queue.ts#dependencyReviewQueueFinding": { dryRun: /^DEP-REVIEW-00$/ },
   "src/scan/import-graph-scope.ts#importGraphNotAssessedRows": { factory: () => importGraphNotAssessedRows([{ path: "package.json", text: JSON.stringify({ name: "root", workspaces: ["packages/*"] }) }, { path: "packages/lib/package.json", text: JSON.stringify({ name: "@w/lib" }) }, { path: "src/a.ts", text: "export const a = 1;\n" }]) },
@@ -300,7 +345,8 @@ const SITES: Record<string, Check> = {
   "src/scan/semgrep.ts#crossFilePathBuilderUncheckedFinding": { factory: () => crossFilePathBuilderUncheckedFinding({ files: ["a.ts"], reasons: ["semgrep exited 2"], reported: 1 }) },
   "src/scan/semgrep.ts#semgrepScopeFinding": { factory: () => { const dir = scratch(forty()); return semgrepScopeFinding(dir, { paths: { scanned: Array.from({ length: 39 }, (_, i) => join(dir, `src/f${i + 1}.ts`)) } }); } },
   "src/scan/semgrep.ts#semgrepErrorFinding": { factory: () => { const dir = scratch(forty()); const scanned = Array.from({ length: 40 }, (_, i) => join(dir, `src/f${i}.ts`)); return semgrepErrorFinding(dir, { paths: { scanned }, errors: [{ path: scanned[0], type: "Syntax error", message: "m" }] } as never); } },
-  "src/scan/semgrep.ts#semgrepApplicabilityFindings": { dryRun: /^SEM-APPLICABILITY-/ },
+  // The not-applicable rows of this producer left the method-limit set (operator ruling 2026-12-19); the unresolved rows stay in it.
+  "src/scan/semgrep.ts#semgrepApplicabilityFindings": { dryRun: /^SEM-APPLICABILITY-UNRESOLVED-/ },
   "src/scan/sfc-coverage.ts#checkUnassessedSfcFiles": { dryRun: /^M1-SFC-00$/ },
   "src/scan/supabase-authorization.ts#loadEffectiveAuthorization": { static: "needs a recorded catalog snapshot; its literal text is read" },
   "src/scan/supabase-column-drift.ts#columnScopeFinding": { factory: () => checkColumnDrift(drift.columns, drift.tables, drift.migrations, undefined, drift.full) as Finding[] },
@@ -315,7 +361,11 @@ const dryRunRows = (): Finding[] => {
   const doc = JSON.parse(readFileSync(`${ROOT}dry-run/findings.json`, "utf8")) as Finding[] | { findings: Finding[] };
   return (Array.isArray(doc) ? doc : doc.findings).filter((row) => row.coverageClass === "method-limit");
 };
-const methodRows = async (check: Check): Promise<Finding[]> => ("factory" in check ? (await check.factory()).filter((row) => row.coverageClass === "method-limit") : "dryRun" in check ? dryRunRows().filter((row) => check.dryRun.test(producerId(row))) : []);
+const methodRows = async (check: Check): Promise<Finding[]> => {
+  const driven = "factory" in check ? (await check.factory()).filter((row) => row.coverageClass === "method-limit") : [];
+  const committed = "dryRun" in check && check.dryRun ? dryRunRows().filter((row) => check.dryRun!.test(producerId(row))) : [];
+  return [...driven, ...committed];
+};
 
 const meta: ReportMeta = {
   client: "C", subtitle: "s", date: "2026-12-19", commit: "x", auditor: "a", confidential: true, overallHealth: 7,
@@ -369,13 +419,16 @@ describe("a method-limit row says what its step examined, never that the step wa
     const found: string[] = [];
     for (const site of discoveredSites()) {
       if (!("static" in (SITES[site.key] ?? {}))) continue;
-      for (const fragment of methodFragments(site)) for (const phrase of phrasesIn(fragment)) found.push(`${site.key}: "${phrase}" in "${fragment.slice(0, 80)}"`);
+      const exempt = EXEMPT[siteId(site) ?? ""];
+      for (const [field, fragment] of methodFieldFragments(site)) {
+        for (const phrase of phrasesIn(fragment)) if (!(exempt?.fields.includes(field as TextField) && exempt.phrases.includes(phrase))) found.push(`${site.key}: "${phrase}" in "${fragment.slice(0, 80)}"`);
+      }
     }
     expect(found).toEqual([]);
   });
 
   it("finds every committed dry-run method-limit row under a site, with no unexcused phrase", () => {
-    const patterns = Object.values(SITES).flatMap((check) => ("dryRun" in check ? [check.dryRun] : []));
+    const patterns = Object.values(SITES).flatMap((check) => ("dryRun" in check && check.dryRun ? [check.dryRun] : []));
     const rows = dryRunRows();
     expect(rows.length).toBeGreaterThan(0);
     expect(rows.filter((row) => !patterns.some((pattern) => pattern.test(producerId(row)))).map((row) => row.id)).toEqual([]);
@@ -384,8 +437,10 @@ describe("a method-limit row says what its step examined, never that the step wa
 
   it("keeps each exemption in use, so a reworded row leaves the list", async () => {
     const rows = (await Promise.all(Object.values(SITES).map(methodRows))).flat();
-    // Every phrase of an exemption is still found, in its fields, on a row it covers.
-    const used = Object.entries(EXEMPT).filter(([prefix, { phrases, fields }]) => phrases.every((phrase) => rows.some((row) => (producerId(row) === prefix || producerId(row).startsWith(`${prefix}@`)) && fieldPhrases(row, fields).includes(phrase))));
+    // Every phrase of an exemption is still found, in its fields, on a row it covers or in the literal text of a site read statically.
+    const statically = discoveredSites().filter((site) => "static" in (SITES[site.key] ?? {}));
+    const inStatic = (id: string, phrase: string, fields: readonly TextField[]) => statically.some((site) => siteId(site) === id && methodFieldFragments(site).some(([field, text]) => fields.includes(field as TextField) && phrasesIn(text).includes(phrase)));
+    const used = Object.entries(EXEMPT).filter(([prefix, { phrases, fields }]) => phrases.every((phrase) => inStatic(prefix, phrase, fields) || rows.some((row) => (producerId(row) === prefix || producerId(row).startsWith(`${prefix}@`)) && fieldPhrases(row, fields).includes(phrase))));
     expect(used.map(([prefix]) => prefix).sort()).toEqual(Object.keys(EXEMPT).sort());
   });
 

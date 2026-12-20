@@ -2706,7 +2706,9 @@ export function crossFilePathBuilderUncheckedFinding(unchecked: UncheckedRecheck
   return [
     {
       id: "SEM-SCOPE-02",
-      title: `${unchecked.files.length} file${unchecked.files.length === 1 ? "" : "s"} with an open-redirect finding not re-checked against same-origin path builders`,
+      // Operator ruling 2026-12-19 (GitLab#3165): method-limit, worded as what ran: the scan ran on every file and its findings stand;
+      // only the re-check, which can only remove a finding, did not finish for the files named.
+      title: `Open-redirect scan ran on every file; the cross-file re-check did not finish for ${unchecked.files.length} file${unchecked.files.length === 1 ? "" : "s"}, so ${unchecked.reported} finding${unchecked.reported === 1 ? "" : "s"} there may be false positives`,
       severity: "Info",
       confidence: "N/A",
       category: "Coverage",
@@ -2715,8 +2717,8 @@ export function crossFilePathBuilderUncheckedFinding(unchecked: UncheckedRecheck
       coverageClass: "method-limit",
       location: "(repo-wide)",
       status: "Open",
-      evidence: `Not assessed: the cross-file re-check of the open-redirect rule did not complete for ${unchecked.files.length} file${unchecked.files.length === 1 ? "" : "s"}: ${shown.join(", ")}${unchecked.files.length > shown.length ? `, and ${unchecked.files.length - shown.length} more` : ""}. Reason: ${unchecked.reasons.join("; ")}. Provenance: the second Semgrep run of runCrossFilePathBuilderPass (src/scan/semgrep.ts), which re-reads each importing file with the same-origin path builders it imports treated as sanitizers. The ${unchecked.reported} open-redirect finding${unchecked.reported === 1 ? "" : "s"} the directory scan reported in these files stay${unchecked.reported === 1 ? "s" : ""} reported, not narrowed.`,
-      impact: "An open redirect whose target is built by an imported helper that only returns same-origin paths is reported here as if the helper were unknown; the re-check that would have cleared it did not run, so those findings may include false positives.",
+      evidence: `The open-redirect rule ran on every file and its findings are delivered. The cross-file re-check, which can only remove a finding, did not finish for ${unchecked.files.length} file${unchecked.files.length === 1 ? "" : "s"}: ${shown.join(", ")}${unchecked.files.length > shown.length ? `, and ${unchecked.files.length - shown.length} more` : ""}. Reason: ${unchecked.reasons.join("; ")}. Provenance: the second Semgrep run of runCrossFilePathBuilderPass (src/scan/semgrep.ts), which re-reads each importing file with the same-origin path builders it imports treated as sanitizers. The ${unchecked.reported} open-redirect finding${unchecked.reported === 1 ? "" : "s"} the directory scan reported in these files stay${unchecked.reported === 1 ? "s" : ""} reported, not narrowed.`,
+      impact: "Nothing went unexamined: every file was scanned for open redirects. An open redirect whose target is built by an imported helper that only returns same-origin paths may be reported here as if the helper were unknown, because the re-check that would have cleared it did not finish, so some of these findings may be false positives.",
       fix: "Re-run the scan, or read each listed finding's redirect target and the helper that builds it by hand.",
       okWhen: "A re-run completes the cross-file re-check for each listed file with no Semgrep failure or per-file error.",
       notOkWhen: "The re-check fails or errors on any listed file again, or Semgrep is refused or unavailable for it.",
@@ -2994,8 +2996,9 @@ export function semgrepApplicabilityFindings(execution: SemgrepExecutionOutcomeR
         const falsifier = "Add an admitted target-language file or change the owned rule-language population, then rerun.";
         return {
           id: `SEM-APPLICABILITY-NA-${identity}`,
-          // No target file for this family: nothing was left out (GitLab #3037).
-          coverageClass: "method-limit",
+          // No target file for this family: the layer is absent from the target, nothing was left out (GitLab #3037). Operator ruling
+          // 2026-12-19 (GitLab#3165): not-applicable, as the row's disposition and taxonomy already say.
+          coverageClass: "not-applicable",
           title: `Semgrep family ${family.id} had no applicable target files`,
           severity: "Info",
           confidence: "N/A",

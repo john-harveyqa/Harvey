@@ -215,7 +215,8 @@ describe("every row the producers declare, read from the source, assembles in ea
   it("finds the declared rows of the producers", () => {
     const rows = sourceRows();
     expect(rows.length).toBeGreaterThan(50);
-    expect(new Set(rows.map((r) => r.finding.coverageClass))).toEqual(new Set(["method-limit", "optional-scope", "core-not-run"]));
+    // The Semgrep family with no candidate file is not applicable to the target (operator ruling 2026-12-19, GitLab#3165).
+    expect(new Set(rows.map((r) => r.finding.coverageClass))).toEqual(new Set(["method-limit", "optional-scope", "core-not-run", "not-applicable"]));
     // Rows whose class comes from a helper or a variable are in the derived set too, each with both classes the helper can return.
     const ids = rows.map((r) => r.finding.id);
     for (const id of ["SEM-SCOPE-00", "SEM-ERR-00", "M1-IMPORTGRAPH-00"]) expect(ids.filter((x) => x.startsWith(`${id}-`)).sort(), id).toEqual([`${id}-core-not-run`, `${id}-method-limit`]);

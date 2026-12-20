@@ -193,9 +193,15 @@ describe("a producer that emits one id for different situations declares the cla
     const own = [family("own-ran", "selection-semantics-unresolved", ["r1"], examined, "paired-cold-exact"), family("own-idle", "selection-semantics-unresolved", ["r1"], noResults, "paired-cold-exact")];
     expect(classes(own, 120)).toEqual({ "own-ran": "method-limit", "own-idle": "core-not-run" });
     expect(classes(own)).toEqual({ "own-ran": "method-limit", "own-idle": "core-not-run" });
-    // A family with no applicable files states a method limit.
+    // A family with no applicable files is not applicable to the target (operator ruling 2026-12-19, GitLab#3165): it lists the item and
+    // leaves M1 Assessed, alone and beside a family that ran, in either order.
     const na = { id: "fam-na", status: "not-applicable", loadedRuleIds: [], attempts: [], applicability: { status: "not-applicable", population } };
-    expect(classes([na], 120)).toEqual({ "fam-na": "method-limit" });
+    expect(classes([na], 120)).toEqual({ "fam-na": "not-applicable" });
+    for (const order of [[na, unresolved[1]!], [unresolved[1]!, na]]) {
+      const doc = document(semgrepApplicabilityFindings({ families: order } as never, 120));
+      expect(statusOf(doc.coverage, "M1")).toBe("ran");
+      expect(doc.coverage!.find((row) => row.module === "M1")!.notices).toEqual([expect.objectContaining({ class: "not-applicable" })]);
+    }
     // The client-path document: a clean target whose unresolved family ran reads Assessed; a family whose rules did not load reads Partial.
     const rows = (families: object[], scanned: number) => semgrepApplicabilityFindings({ families } as never, scanned);
     expect(statusOf(document(rows([unresolved[1]!], 120)).coverage, "M1")).toBe("ran");
