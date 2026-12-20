@@ -1875,7 +1875,7 @@ describe("the sample states what the run measured for mutation, readiness, built
       expect(planted((b) => { b.status = shape; }), `status ${shape}`).toContain("capture.readiness.status: the capture carries a local filesystem path");
       expect(planted((b) => { b.execution.stages.find((s) => s.command)!.command!.args.push(shape); }), `argument ${shape}`).toMatch(/capture\.readiness\.execution\.stages\[\d+\]\.command\.args\[\d+\]: the capture carries a local filesystem path/);
       expect(planted((b) => { b.execution.stages[0]!.diagnostic = { ...b.execution.stages[0]!.diagnostic, reason: `see ${shape} here` }; }), `reason ${shape}`).toContain("capture.readiness.execution.stages[0].diagnostic.reason: the capture carries a local filesystem path");
-      expect(planted((b) => { const inner = JSON.parse(b.artifacts.descriptorJson) as { stages: { reason?: string }[] }; inner.stages.find((s) => s.reason)!.reason = `see ${shape}`; b.artifacts.descriptorJson = JSON.stringify(inner); }), `descriptor ${shape}`).toContain("capture.readiness.artifacts.descriptorJson: the capture carries a local filesystem path");
+      expect(planted((b) => { const inner = JSON.parse(b.artifacts.descriptorJson) as { stages: { reason?: string }[] }; inner.stages[0]!.reason = `see ${shape}`; b.artifacts.descriptorJson = JSON.stringify(inner); }), `descriptor ${shape}`).toContain("capture.readiness.artifacts.descriptorJson: the capture carries a local filesystem path");
       expect(blockProblems(sealedUnderRoot(`cc ${shape} -o out\n`)).join("\n"), `stdout ${shape}`).toMatch(/capture\.readiness\.execution\.stages\[\d+\]\.execution\.process\.stdout\.head: the block's stage output holds text the public sample does not publish yet \(a string of \d+ characters; GitLab#3134\)/);
     }
     // Stage output that is one whole JSON value is not read by its own keys (168-S3-1): a key named pointer holding an absolute path outside the root,
@@ -1922,8 +1922,9 @@ describe("the sample states what the run measured for mutation, readiness, built
       set(block);
       return block;
     };
-    // The sample's own scripts are in the block as the plan holds them and pass; a codegen script that names a file in the tree is among the rows below.
-    expect(JSON.stringify(sealed)).toMatch(/"rawScript":"[^"]+"/);
+    // The sample's own scripts, the codegen one among them, are in the block as the plan holds them and pass.
+    const own = JSON.stringify(sealed);
+    expect(own).toContain('"rawScript":"node scripts/generate-db-types.mjs"');
     expect(blockProblems(sealed)).toEqual([]);
     for (const script of ["node scripts/generate-db-types.mjs", "node scripts/a.mjs scripts/b.mjs", "eslint .", "next build", "tsc --noEmit", `node ${NEUTRAL_ROOT}work/tideboard/scripts/x.mjs`]) {
       expect(blockProblems(withScript(script)), script).toEqual([]);

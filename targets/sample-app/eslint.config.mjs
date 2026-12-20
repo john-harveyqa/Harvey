@@ -11,7 +11,9 @@ export default tseslint.config(
     extends: [js.configs.recommended],
     languageOptions: { parser: tseslint.parser },
     rules: {
-      // TypeScript checks these itself (`npm run typecheck`), and the core rules misread type-only declarations.
+      // The core rules misread type-only declarations, and `no-undef` is the compiler's job (`npm run typecheck`). This tsconfig sets neither
+      // noUnusedLocals nor noUnusedParameters, so nothing checks unused variables: the planted unused imports and parameters of ANSWER-KEY.md stay
+      // for the audit's own modules to report.
       "no-undef": "off",
       "no-unused-vars": "off",
       // The planted defects of ANSWER-KEY.md include empty handlers, a dead assignment, a pass-through try/catch and a constant
