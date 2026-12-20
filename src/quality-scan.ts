@@ -1084,15 +1084,17 @@ export function jscpdComparedNothingFinding(): Finding {
 }
 
 /**
- * GitLab#3199 (operator ruling 2026-12-20): jscpd compared files, but none in a programming language (a manifest, a lockfile,
- * configuration and data files). The line total it reports then counts those lines, and "0% duplication" would read as a
- * result about code that is not there, so M4 is not assessed. The audit runner reads the stderr marker of the same
- * measurement (NO_CODE_COMPARED_MARKER), so the row and the module status agree.
+ * GitLab#3199 (operator ruling 2026-12-20): jscpd compared files, but none in a programming language (manifests, lockfiles,
+ * configuration, data, markup, templates, styles or prose; SQL and shell scripts are code, NON_CODE_FORMATS). The line
+ * total it reports then counts those lines, and "0% duplication" would read as a result about code that is not there, so M4
+ * is not assessed. The clones it found in those files are still listed, as findings of the module. The audit runner reads
+ * the stderr marker of the same measurement (NO_CODE_COMPARED_MARKER), so the row and the module status agree.
  */
 export const NO_CODE_COMPARED_MARKER = "compared no file in a programming language";
-export function jscpdComparedNoCodeFinding(comparedByFormat: Readonly<Record<string, number>>): Finding {
+export function jscpdComparedNoCodeFinding(comparedByFormat: Readonly<Record<string, number>>, cloneCount = 0): Finding {
   const files = (count: number): string => `${count} file${count === 1 ? "" : "s"}`;
   const listed = Object.entries(comparedByFormat).filter(([, count]) => count > 0).map(([format, count]) => `${format} ${files(count)}`).join(", ");
+  const found = cloneCount > 0 ? ` The ${cloneCount} duplicate block${cloneCount === 1 ? "" : "s"} it found in those files ${cloneCount === 1 ? "is" : "are"} listed as findings, and the duplication percentage counts their lines; it is not a measure of the duplication of code.` : "";
   return {
     id: "M4-99",
     coverageClass: "core-not-run",
@@ -1103,8 +1105,8 @@ export function jscpdComparedNoCodeFinding(comparedByFormat: Readonly<Record<str
     taxonomy: "M4 — Duplication",
     location: "(repo-wide)",
     status: "Open",
-    evidence: `The duplication engine (jscpd) ${NO_CODE_COMPARED_MARKER}, so no duplication of code was measured. It compared ${listed || "no file"}: manifest, lockfile, configuration, data, markup, style, shell or SQL files, whose lines are not counted as code here. It reads source in JavaScript, TypeScript, Python, Go, Rust, Java, C#, PHP, Ruby and many other languages; a source file is left out of the comparison when an ignore rule named in this report matches it, when it is in no format the engine reads, or when it is outside the engine's size limits.`,
-    impact: "Duplication was not measured for this target: it holds no source code the engine compared. A duplication percentage printed for it counts configuration and data lines, and is not a finding of zero duplication in code.",
+    evidence: `The duplication engine (jscpd) ${NO_CODE_COMPARED_MARKER}: it compared ${listed || "no file"}, which are manifest, lockfile, configuration, data, markup, template, style or prose formats, so no code was compared.${found} It reads source in JavaScript, TypeScript, Python, Go, Rust, Java, C#, PHP, Ruby, shell, SQL and many other languages; a source file is left out of the comparison when an ignore rule named in this report matches it, when it is in no format the engine reads, or when it is outside the engine's size limits.`,
+    impact: "Duplication of code was not measured for this target: it holds no source code the engine compared. Any duplication percentage printed for it counts the lines of the files named above and is not a finding of zero duplication in code.",
     fix: "If the target holds source code, check that no ignore rule named in this report matches it, then re-run `pnpm quality-scan`.",
     value: 1,
     ease: 3,

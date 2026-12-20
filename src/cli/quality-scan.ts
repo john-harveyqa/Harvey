@@ -1545,9 +1545,9 @@ else if (zeroSourceDisposition) findings.push(knipUnavailableFinding(zeroSourceD
 // file. The JavaScript/TypeScript count above decides neither: jscpd compares every format it supports.
 if (jscpdGaps.length) findings.push(jscpdUnavailableFinding(jscpdGaps.map((g) => `${g.scope}: ${g.reason}`).join("; ")));
 else if (jscpdReport.statistics.total.lines === 0) findings.push(jscpdComparedNothingFinding());
-// GitLab#3199: a report that names its formats and holds no programming language is configuration and data alone.
+// GitLab#3199: a report that names its formats and holds no programming language is manifests, configuration, data, markup or prose alone.
 const comparedNoCode = comparedByFormat !== undefined && jscpdReport.statistics.total.lines > 0 && !jscpdGaps.length && !comparedProgrammingLanguage(comparedByFormat);
-if (comparedNoCode) findings.push(jscpdComparedNoCodeFinding(comparedByFormat));
+if (comparedNoCode) findings.push(jscpdComparedNoCodeFinding(comparedByFormat, jscpdReport.duplicates.length));
 // #580: a completed-without-error knip run that still looks untrustworthy — disclosed separately
 // from knipGaps (which is "didn't complete at all") so the two failure shapes stay distinguishable
 // in the report.

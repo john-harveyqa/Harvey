@@ -1848,22 +1848,31 @@ export function divergedScopeFinding(narrowFileCount: number, eligibleFileCount:
 const APPLICATION_LANGUAGE_FORMATS: Readonly<Record<string, string>> = {
   python: "Python", go: "Go", rust: "Rust", csharp: "C#", java: "Java", kotlin: "Kotlin", scala: "Scala", groovy: "Groovy",
   php: "PHP", ruby: "Ruby", swift: "Swift", objectivec: "Objective-C", c: "C", "c-header": "C header", cpp: "C++",
-  "cpp-header": "C++ header", dart: "Dart", elixir: "Elixir", erlang: "Erlang", haskell: "Haskell", clojure: "Clojure",
+  "cpp-header": "C++ header", dart: "Dart", erlang: "Erlang", haskell: "Haskell", clojure: "Clojure",
   fsharp: "F#", vbnet: "VB.NET", "visual-basic": "Visual Basic", lua: "Lua", perl: "Perl", r: "R", julia: "Julia",
-  ocaml: "OCaml", crystal: "Crystal", nim: "Nim", zig: "Zig", d: "D", solidity: "Solidity", apex: "Apex", elm: "Elm",
+  ocaml: "OCaml", crystal: "Crystal", zig: "Zig", d: "D", solidity: "Solidity", apex: "Apex", elm: "Elm",
 };
 
-// GitLab#3199: the formats jscpd names for JavaScript and TypeScript, which the list above leaves out because the near-miss
-// comparison reads them.
-const JAVASCRIPT_FORMATS: ReadonlySet<string> = new Set(["javascript", "typescript", "jsx", "tsx"]);
-
 /**
- * GitLab#3199 (operator ruling 2026-12-20): whether jscpd compared a file in a programming language, by the same list M4-LANG-00
- * uses plus JavaScript and TypeScript. A tree of only a manifest, a lockfile, configuration, data, markup, styles, shell
- * scripts or SQL has none.
+ * GitLab#3199 (operator rulings 2026-12-20, "Not assessed" and "SQL and shell count"): the formats jscpd compares that are
+ * NOT code: manifests, lockfiles, configuration and data, markup, templates, styles, prose and logs. Every other format its
+ * tokenizer names is code, SQL and shell scripts included, so a format a jscpd upgrade adds counts as code until it is
+ * classified here (src/quality-scan.test.ts classifies every format the installed tokenizer knows). A format whose
+ * extension is shared between code and data (.edn under clojure, LaTeX .cls under apex, .gradle under groovy) stays code:
+ * the format is decided, never the single file. Styles (css, scss, sass, less, stylus) and template languages are counted
+ * with markup.
  */
+export const NON_CODE_FORMATS: ReadonlySet<string> = new Set([
+  "apacheconf", "arff", "asciidoc", "comments", "csp", "css", "css-extras", "csv", "diff", "django", "dns-zone-file",
+  "editorconfig", "erb", "excel-formula", "ftl", "gedcom", "gettext", "git", "go-module", "gherkin", "haml", "handlebars",
+  "hpkp", "hsts", "http", "ignore", "ini", "json", "json5", "keymap", "latex", "less", "liquid", "log", "markdown", "markup",
+  "mermaid", "nginx", "plant-uml", "properties", "pug", "regex", "rest", "roboconf", "sass", "scss", "smarty", "soy", "stylus",
+  "tap", "textile", "toml", "tt2", "turtle", "twig", "txt", "uri", "velocity", "wiki", "yaml",
+]);
+
+/** Whether jscpd compared a file in a programming language: any compared format outside NON_CODE_FORMATS. */
 export function comparedProgrammingLanguage(comparedByFormat: Readonly<Record<string, number>>): boolean {
-  return Object.entries(comparedByFormat).some(([format, count]) => count > 0 && (JAVASCRIPT_FORMATS.has(format) || Object.hasOwn(APPLICATION_LANGUAGE_FORMATS, format)));
+  return Object.entries(comparedByFormat).some(([format, count]) => count > 0 && !NON_CODE_FORMATS.has(format));
 }
 
 /** The formats jscpd compared that hold program code outside JavaScript and TypeScript, with their file counts, by name. */

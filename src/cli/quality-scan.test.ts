@@ -13,7 +13,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer, type Server } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import type { Finding, ReportMeta } from "../findings.js";
+import { validateFindings, type Finding, type ReportMeta } from "../findings.js";
 import { AUDIT_MODULES, type AuditModule } from "../audit-coverage.js";
 import { runAudit, type ModuleRunner, type RunContext } from "../audit-runner.js";
 import { assembleEngagementDocument } from "../audit-report.js";
@@ -157,42 +157,79 @@ describe("quality-scan CLI — the M4 gap reason a client reads (#2253, #2265)",
   }
   const m4Gap = async (repo: string, fixture: string, preload?: string): Promise<Finding | undefined> => (await m4Run(repo, fixture, preload)).gap;
 
-  // GitLab#3199 (operator ruling 2026-12-20): measured on main 301437263, a tree of a manifest, a lockfile and configuration read
-  // `M4 duplication: 0% (0/17 lines)`, no M4-99, and M4 examined. It now reads not assessed on both status paths, and a tree
-  // with one source file beside the same configuration still reads examined.
-  it("reads M4 not assessed on a tree whose compared files are configuration and data only, and examined once it holds code (GitLab#3199)", async () => {
+  // GitLab#3199 (operator rulings 2026-12-20, "Not assessed" and "SQL and shell count"): measured on main 301437263, a tree of a
+  // manifest, a lockfile and configuration read `M4 duplication: 0% (0/17 lines)`, no M4-99, and M4 examined. The runner's own
+  // result goes through runAudit and assembleEngagementDocument here: a tree whose compared files are configuration and data
+  // reads M4 not assessed and still delivers the M4-99 row and the clone found in two identical YAML files; a database-only
+  // tree of SQL migrations is code, so M4 is assessed with its clone finding (review 197-R1-1: the not-assessed result used to
+  // carry no findings, which dropped every M4 row of such a tree from the document).
+  describe("a tree with no code compared, through the runner and the assembled document (GitLab#3199)", () => {
     const config: Record<string, string> = {
       "pnpm-lock.yaml": "lockfileVersion: 9\npackages:\n  a@1.0.0:\n    resolution: {integrity: sha512-x}\n",
-      "config.yaml": "a: 1\nb: 2\nc:\n  - 1\n  - 2\n  - 3\n  - 4\n",
       "data.json": '{\n"x": 1,\n"y": 2,\n"z": [1,2,3],\n"w": "a"\n}\n',
     };
-    const statusOf = async (fixture: string, repo: string): Promise<{ assessment: Awaited<ReturnType<(typeof AUDIT_RUNNERS)[number]["run"]>>; findings: Finding[]; stderr: string }> => {
+    const yamlBlock = Array.from({ length: 40 }, (_, i) => `setting_${i}: value_${i}\n`).join("");
+    const sqlBlock = Array.from({ length: 12 }, (_, i) => `create table t${i} (id int primary key, name text not null);\nalter table t${i} enable row level security;\n`).join("");
+    const meta = { client: "C", subtitle: "s", date: "2026-12-20", commit: "x", auditor: "a", confidential: true, overallHealth: 7, tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc", methodology: "m", outOfScope: "none" };
+    const deliver = async (files: Record<string, string>) => {
+      const fixture = mkdtempSync(join(tmpdir(), "harvey-quality-m4-nocode-"));
+      dirs.push(fixture);
+      const repo = join(fixture, "target");
+      mkdirSync(repo);
+      writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "m4-no-code", private: true, dependencies: { a: "1.0.0" } }));
+      for (const [name, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(repo, name)), { recursive: true });
+        writeFileSync(join(repo, name), text);
+      }
       const output = join(fixture, "findings.json");
       const stderr = await spawnCli(process.execPath, ["--import", "tsx", CLI, repo, "--timeout", "30", "--out", output], REPO_ROOT);
-      const assessment = await AUDIT_RUNNERS.find((runner) => runner.module === "M4")!.run({
-        targetDir: repo, env: { connected: false, dynamic: false, llm: false }, exists: existsSync,
+      const emitted = JSON.parse(readFileSync(output, "utf8")) as Finding[];
+      const m4Runner = AUDIT_RUNNERS.find((runner) => runner.module === "M4")!;
+      const others = AUDIT_MODULES.filter((module) => module !== "M4").map((module): ModuleRunner => ({ module, producers: [], run: () => ({ status: "ran", detail: `ran ${module}` }) }));
+      const env = { connected: false, dynamic: false, llm: false };
+      const result = await runAudit([...others, m4Runner], {
+        targetDir: repo, env, exists: existsSync, isGitRepoRoot: () => true, detectOrm: () => "unknown",
         exec: async () => ({ ok: true, output: readFileSync(output, "utf8"), stderr }),
-      });
-      return { assessment, findings: JSON.parse(readFileSync(output, "utf8")) as Finding[], stderr };
+      } as RunContext);
+      const document = assembleEngagementDocument(result.recorded, env, result.findings, meta);
+      const m4 = result.recorded.find((row) => row.module === "M4")!;
+      const clones = emitted.filter((finding) => /^M4-\d+$/.test(finding.id) && finding.id !== "M4-99");
+      return { emitted, stderr, result, document, m4, clones };
     };
-    const only = mkdtempSync(join(tmpdir(), "harvey-quality-m4-nocode-"));
-    dirs.push(only);
-    const repo = join(only, "target");
-    mkdirSync(repo);
-    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "m4-no-code", private: true, dependencies: { a: "1.0.0" } }));
-    for (const [name, text] of Object.entries(config)) writeFileSync(join(repo, name), text);
-    const bare = await statusOf(only, repo);
-    const row = bare.findings.find((finding) => finding.id === "M4-99");
-    expect(row).toMatchObject({ coverageClass: "core-not-run", title: "M4 duplication scan (jscpd) compared no file in a programming language", evidence: expect.stringContaining("json 1 file, yaml 2 files") });
-    expect(bare.assessment).toMatchObject({ kind: "not-assessed", reason: expect.stringContaining("compared no file in a programming language"), provenance: "MEASURED" });
-    expect(bare.assessment).not.toHaveProperty("unitsExamined");
 
-    const { fixture, repo: withCode } = duplicationFixture({ ...config, "authored.ts": CLONED_BLOCK });
-    const code = await statusOf(fixture, withCode);
-    expect(code.findings.some((finding) => finding.id === "M4-99")).toBe(false);
-    expect(code.stderr).not.toContain("compared no file in a programming language");
-    expect(code.assessment).toMatchObject({ kind: "examined" });
-  }, 120_000);
+    it("reads M4 not assessed on configuration and data, delivers the M4-99 row and the clone of two identical YAML files", async () => {
+      const got = await deliver({ ...config, "a/settings.yaml": yamlBlock, "b/settings.yaml": yamlBlock });
+      expect(got.stderr).toContain("compared no file in a programming language");
+      expect(got.clones.length).toBeGreaterThan(0);
+      expect(got.m4.status).toBe("requires-live-run");
+      expect(got.m4.reason).toContain("compared no file in a programming language");
+      expect(got.m4.reason).not.toContain("manifest, lockfile, configuration or data files");
+      const delivered = got.document.findings.filter((finding) => finding.id.startsWith("M4-"));
+      const row = delivered.find((finding) => finding.id === "M4-99");
+      expect(row?.title).toBe("M4 duplication scan (jscpd) compared no file in a programming language");
+      expect(row?.evidence).toMatch(/it compared json 1 file, yaml \d+ files/);
+      expect(row?.evidence).toMatch(/duplicate blocks? it found in those files (is|are) listed as findings/);
+      expect(row?.evidence).not.toContain("no duplication of code was measured");
+      for (const clone of got.clones) expect(delivered.map((finding) => finding.id)).toContain(clone.id);
+      expect(got.document.coverage!.find((entry) => entry.module === "M4")!.status).toBe("requires-live-run");
+      expect(validateFindings(got.document).ok).toBe(true);
+    }, 120_000);
+
+    it("reads M4 assessed on a database-only tree of SQL migrations, with its clone finding", async () => {
+      const got = await deliver({ "supabase/migrations/001_a.sql": sqlBlock, "supabase/migrations/002_b.sql": sqlBlock });
+      expect(got.stderr).not.toContain("compared no file in a programming language");
+      expect(got.emitted.some((finding) => finding.id === "M4-99")).toBe(false);
+      expect(got.clones.length).toBeGreaterThan(0);
+      expect(got.m4.status).toBe("ran");
+      for (const clone of got.clones) expect(got.document.findings.map((finding) => finding.id)).toContain(clone.id);
+    }, 120_000);
+
+    it("still reads M4 examined once the tree holds one source file beside the configuration", async () => {
+      const got = await deliver({ ...config, "authored.ts": CLONED_BLOCK });
+      expect(got.emitted.some((finding) => finding.id === "M4-99")).toBe(false);
+      expect(got.m4.status).toBe("ran");
+    }, 120_000);
+  });
 
   // 361-R1-4: the client's reason is safe, and the operator's own log keeps what jscpd printed.
   it("keeps jscpd's own output in the operator's log and out of the client's M4 row", async () => {

@@ -1303,6 +1303,9 @@ describe("probes derive status from evidence, not the exit code (#350)", () => {
     expect(noCode).toMatchObject({ status: "requires-live-run", reason: expect.stringContaining("compared no file in a programming language") });
     expect(noCode?.reason).toContain("It compared json 1 file, yaml 2 files.");
     expect(noCode?.detail).toBeUndefined();
+    // 197-R1-1: the module's own rows travel with the not-assessed result, so the row and the clones found are delivered.
+    const delivered = await runAudit(AUDIT_RUNNERS, ctx({ exec: async (_c: string, argv: string[]) => argv.includes("quality-scan") ? { ok: true, output: JSON.stringify([row, { id: "M4-01", title: "clone" }, { id: "M5-01", title: "dead" }]), stderr: `${line}, compared no file in a programming language (see M4-99)` } : cleanRun(argv) }));
+    expect(delivered.findings.map((finding) => finding.id).filter((id) => id.startsWith("M4-"))).toEqual(["M4-99", "M4-01"]);
     // The same row without the marker is the existing partial: the marker is the measurement, not the row's id.
     expect((await status(AUDIT_RUNNERS, quality(line), "M4"))?.status).toBe("partial");
   });
