@@ -101,8 +101,8 @@ try {
     `loaded ${allSources.length} source files (${productSources.length} product source, ${sources.length - productSources.length} config, ${allSources.length - sources.length} test/story) from ${targetDir}`,
   );
   console.log(`identified ${identifiedSources.length} source files across the polyglot inventory`);
-  console.log(formatSourcePopulationReceipt(withLeftOutDirectories(sourcePopulationReceipt("M5", productSourceInventory), wideDirectories)));
-  console.log(formatSourcePopulationReceipt(withLeftOutDirectories(sourcePopulationReceipt("M6", productSourceInventory), wideDirectories)));
+  console.log(formatSourcePopulationReceipt(withLeftOutDirectories(sourcePopulationReceipt("M5", productSourceInventory), wideDirectories, "M1-WIDE-STATIC-00")));
+  console.log(formatSourcePopulationReceipt(withLeftOutDirectories(sourcePopulationReceipt("M6", productSourceInventory), wideDirectories, "M1-WIDE-STATIC-00")));
 
   // M9 assumes a Next.js App Router shape; on a Vite/SPA target it is N/A (see detectAppRouterFindings).
   // M7's client-JS tiers and bundle reader also branch on it (#577).
@@ -159,14 +159,14 @@ try {
     ...detectM1ExceptionFlowFindings(sources),
     ...detectM5ExceptionFlowFindings(sources),
     ...detectM5TypeEscapeFindings(sources),
-    ...detectM5HardcodedDeploymentFindings(sources, { productSourceInventory }),
+    ...detectM5HardcodedDeploymentFindings(sources, { productSourceInventory, leftOutDirectories: wideDirectories, leftOutRowId: "M1-WIDE-STATIC-00" }),
     ...detectM5UnusedCssFindings({
       stylesheets: styleSheets,
       references: m5UnusedCssReferences({ envSourceFiles: allSources, identifiedSourceFiles: identifiedSources, markupFiles, styleSheetFiles: styleSheets }),
       unreadClassBearing,
       framework,
     }),
-    ...detectM5PolyglotQualityAndCoverageFindings(productSourceInventory, wideDirectories),
+    ...detectM5PolyglotQualityAndCoverageFindings(productSourceInventory, wideDirectories, "M1-WIDE-STATIC-00"),
     ...detectHandrolledFindings(sources), // M6 free-tier indicators — Info-only, non-grading (#267)
     ...detectM6PolyglotCoverageFindings(productSourceInventory),
     ...detectTestIntentFindings(allSources), // M8 free tier (#372) — needs the test files too

@@ -988,7 +988,7 @@ describe("#1929 hardcoded tenant/source-coverage rows survive production, assemb
     expect(html).toContain(esc(m1.evidence));
     expect(html).toContain(esc(m5.evidence));
     expect(html).toContain(esc("authenticated/session context"));
-    expect(html).toContain(esc("exact JavaScript/TypeScript selector: 0 admitted"));
+    expect(html).toContain(esc("It read 0 such file(s) in this run. The product source also holds 1 file(s) of other languages, outside the files it reads (Python 1)."));
     expect(renderFidelityBreaches(doc, html)).toEqual([]);
   });
 

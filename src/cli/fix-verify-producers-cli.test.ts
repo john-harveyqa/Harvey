@@ -16,6 +16,7 @@ import type { Finding } from "../findings.js";
 import type { GateReport } from "../fix/gate.js";
 import { detectSlopFindings } from "../detectors/slop.js";
 import { loadSources } from "../detectors/load-sources.js";
+import { M5_HARDCODED_SOURCE_COVERAGE_ID } from "../detectors/m5-hardcoded-deployment.js";
 import { MechanicalScanContext } from "../scan/mechanical-context.js";
 import { MECHANICAL_DETECTORS, runRegisteredMechanicalDetectors } from "../scan/mechanical-detector-registry.js";
 import { REPLAYED_M1_PRODUCERS, rerunOwner } from "../fix/rerun-engines.js";
@@ -175,7 +176,7 @@ describe("fix-verify on a checkout where the M5 findings are still present (#148
     for (const f of disclosures) {
       const row = report.results.find((r) => r.findingId === f.id);
       expect(row?.status, f.taxonomy).toBe("unverifiable");
-      expect(row?.detail, f.taxonomy).toContain("m5-polyglot-quality");
+      expect(row?.detail, f.taxonomy).toContain(f.id === M5_HARDCODED_SOURCE_COVERAGE_ID ? "m5-hardcoded-deployment" : "m5-polyglot-quality");
       expect(out).not.toContain(`close  ticket of ${f.id}`);
     }
   });
