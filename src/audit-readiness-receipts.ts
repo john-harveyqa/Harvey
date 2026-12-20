@@ -444,8 +444,8 @@ export function createReadinessProcessReceipt(context: ReadinessReceiptContext, 
   const provenance = [`bounded process observation for ${stage.id}`, ...result.errors.map((error) => `${error.phase}: ${error.code}`)];
   // GitLab#3215 with GitLab#3203 and GitLab#3182: a limit or withheld-network reason explains why a command that failed on its own
   // failed, from records that carry no time (the daemon's out-of-memory flag, the kernel's count, the command's exit, Harvey's
-  // termination attempts, the captured output). So it is read with the clock record set aside and given first, and an unverified
-  // clock record is added to its provenance. The clock reason is given to any other command that ran and ended.
+  // termination attempts, the captured output). So it is read with the clock record set aside and given first, and a clock record
+  // of any other status than verified is added to its provenance. The clock reason is given to any other command that ran and ended.
   const own = reasonCode === "process-failed" && failedOnItsOwn(processEvidence);
   const cause = own ? stageLimitStop(processEvidence, provenance) ?? withheldNetwork(processEvidence, provenance) : null;
   const clock = reasonCode !== "output-truncated" && result.state === "exited" ? daemonClockReason(processEvidence, provenance) : null;

@@ -445,7 +445,7 @@ describe("receipts before and beside the daemon clock record (GitLab#3215)", () 
 });
 
 // The rule in createReadinessProcessReceipt: a limit or withheld-network reason is read from records that carry no time, so it is given
-// whether or not the clocks were joined, and an unverified clock record is added to its provenance; the clock reason is given to any
+// whether or not the clocks were joined, and a clock record of any other status than verified is added to its provenance; the clock reason is given to any
 // other command that ran and ended. Each row runs with the daemon's clock inside the bound and then beyond it.
 describe("a failed stage's reason beside its daemon clock record (GitLab#3215 with GitLab#3203 and GitLab#3182)", () => {
   const CLOCK_LINE = /the container runtime's clock record, status offset-beyond-bound: the container runtime's clock differed from Harvey's/;
