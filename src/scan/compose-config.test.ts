@@ -326,6 +326,63 @@ describe("an unread include or extends target is classed by cause", () => {
     expect(m1Of("git@github.com:org/repo.git").notices?.map((n) => n.id)).toEqual(["COMPOSE-OUTSIDE-00"]);
   });
 
+  // 208-R1-2 and 208-S1-1: the scp form is Compose's own, `user@host:` with no `.` in the user (moby/buildkit util/sshutil/scpurl.go).
+  it("a dotted-user scp-looking name is a local file to Compose: read when present, not run when missing; a plain user stays remote even beside a file of that name", () => {
+    const privileged = `services:\n  db:\n    image: postgres:16.4\n    user: "999"\n    privileged: true\n`;
+    const present = scan({ "compose.yaml": head("include:\n  - first.last@host:db.yml\n"), "first.last@host:db.yml": privileged });
+    expect(present.some((f) => f.id.startsWith("COMPOSE-PRIVILEGED-"))).toBe(true);
+    expect(rowOf(present, "COMPOSE-OUTSIDE-00")).toBeUndefined();
+    const missing = scan({ "compose.yaml": head("include:\n  - first.last@host:db.yml\n") });
+    expect(rowOf(missing, "COMPOSE-UNREAD-00")?.coverageClass).toBe("core-not-run");
+    expect(rowOf(missing, "COMPOSE-OUTSIDE-00")).toBeUndefined();
+    const remote = scan({ "compose.yaml": head("include:\n  - git@host:db.yml\n"), "git@host:db.yml": privileged });
+    expect(rowOf(remote, "COMPOSE-OUTSIDE-00")?.coverageClass).toBe("optional-scope");
+    expect(remote.some((f) => f.id.startsWith("COMPOSE-PRIVILEGED-"))).toBe(false);
+  });
+
+  // 208-R1-1: two targets on one YAML line share a printed place; they are two targets.
+  it("different unread targets written on one line stay separate, in either order, and a remote never hides a missing local", () => {
+    const remote = "https://example.com/org/repo.git";
+    for (const list of [`["${remote}", missing.yml]`, `[missing.yml, "${remote}"]`]) {
+      const findings = scan({ "compose.yaml": head(`include: ${list}\n`) });
+      expect(rowOf(findings, "COMPOSE-OUTSIDE-00")!.title).toMatch(/^1 Compose/);
+      expect(rowOf(findings, "COMPOSE-UNREAD-00")!.title).toMatch(/^1 Compose/);
+    }
+    expect(rowOf(scan({ "compose.yaml": head("include: [one.yml, two.yml]\n") }), "COMPOSE-UNREAD-00")!.title).toMatch(/^2 Compose/);
+    const long = scan({ "compose.yaml": `include:\n  - path: [git@github.com:o/r.git, missing.yml]\nservices:\n  web:\n${SAFE}` });
+    expect(rowOf(long, "COMPOSE-OUTSIDE-00")).toBeDefined();
+    expect(rowOf(long, "COMPOSE-UNREAD-00")).toBeDefined();
+  });
+
+  it("flow-style services on one line, one with a remote extends and one with a missing file, keep both rows", () => {
+    const text = `services: {a: {image: "postgres:16.4", user: "999", extends: {file: "ssh://h/r.git", service: x}}, b: {image: "postgres:16.4", user: "999", extends: {file: missing.yml, service: y}}}\n`;
+    const findings = scan({ "compose.yaml": text });
+    expect(rowOf(findings, "COMPOSE-OUTSIDE-00")!.title).toMatch(/^1 Compose/);
+    expect(rowOf(findings, "COMPOSE-UNREAD-00")!.title).toMatch(/^1 Compose/);
+  });
+
+  // 208-S1-2: the reaching-services list is bounded and the lookup is by declaration.
+  it("many services reaching one unread target print a few and the full count, and many targets stay linear", () => {
+    const count = 400;
+    const body = Array.from({ length: count }, (_, i) => `  s${i}:\n${SAFE}    extends:\n      service: base\n`).join("");
+    const row = rowOf(scan({ "compose.yaml": `services:\n  base:\n${SAFE}    extends:\n      file: gone.yml\n      service: x\n${body}` }), "COMPOSE-UNREAD-00")!;
+    expect(row.title).toMatch(/^1 Compose/);
+    expect(row.evidence).toContain(`and ${count + 1 - 5} more`);
+    expect(row.evidence.length).toBeLessThan(1200);
+    const includes = Array.from({ length: 3000 }, (_, i) => `  - missing${i}.yml\n`).join("");
+    expect(rowOf(scan({ "compose.yaml": `include:\n${includes}services:\n  web:\n${SAFE}` }), "COMPOSE-UNREAD-00")!.title).toMatch(/^3000 Compose/);
+  });
+
+  // 208-S1-3
+  it("an include naming a FIFO inside the project is inside and not read, not a link that leaves the folder", () => {
+    // The tree's own record of a special file is stood in here, as for an unreadable path above; the scan context builds the same entry for a real FIFO.
+    const real = context(tree({ "compose.yaml": head("include:\n  - pipe.yml\n") }));
+    const target = { paths: real.paths, readAdmittedText: (path: string) => real.readAdmittedText(path), admittedFileSize: (path: string) => real.admittedFileSize(path), unassessedAliases: [{ path: "pipe.yml", reason: "not a regular file (a FIFO, socket or device)", kind: "special-file" as const }] };
+    const findings = checkComposeFiles(target);
+    expect(rowOf(findings, "COMPOSE-OUTSIDE-00")).toBeUndefined();
+    expect(rowOf(findings, "COMPOSE-UNREAD-00")!.evidence).toContain("a FIFO, socket or device");
+  });
+
   // GitLab #3208: a target is counted once however many services reach it.
   it("one unread extends target reached by several services is counted and listed once, with each service that reaches it", () => {
     const base = `    extends:\n      file: gone.yml\n      service: x\n`;
