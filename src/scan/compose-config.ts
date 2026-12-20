@@ -835,10 +835,10 @@ export function checkComposeFiles(target: ComposeTarget): Finding[] {
     const n = mine.length;
     const kinds = [...new Set(mine.map((entry) => entry.kind))].map((kind) => `\`${kind}\``).join(" and ");
     const list = mine.slice(0, 10).map((entry) => `${entry.place} (${entry.kind}: ${entry.reason})`).join("; ") + (n > 10 ? `; and ${n - 10} more` : "");
-    const common = { severity: "Info" as const, confidence: "N/A" as const, category: "Infrastructure", location: "(repo-wide)", status: "Open" as const, value: 1, ease: 4, safety: 5, mechanical: true };
+    const common = { severity: "Info" as const, category: "Infrastructure", location: "(repo-wide)", status: "Open" as const, value: 1, ease: 4, safety: 5, mechanical: true };
     if (cause === "outside") {
       return {
-        ...common, id: "COMPOSE-OUTSIDE-00", taxonomy: TAXONOMY_OUTSIDE, coverageClass: "optional-scope",
+        ...common, confidence: "N/A", id: "COMPOSE-OUTSIDE-00", taxonomy: TAXONOMY_OUTSIDE, coverageClass: "optional-scope",
         title: `${n} Compose ${kinds} target${n === 1 ? "" : "s"} outside the audited project — not assessed in this run`,
         evidence: `${n} ${kinds} target${n === 1 ? " lies" : "s lie"} outside the audited project, so ${n === 1 ? "it was" : "they were"} not read: ${list}.`,
         impact: "The services these files define, and the values an `extends` copies from them, were not checked for privileged containers, mounted host paths or the engine socket, published data-store ports, inline credentials or unpinned images; the Compose files inside the project were checked.",
@@ -846,7 +846,7 @@ export function checkComposeFiles(target: ComposeTarget): Finding[] {
       };
     }
     return {
-      ...common, id: "COMPOSE-UNREAD-00", taxonomy: TAXONOMY_UNREAD, coverageClass: "core-not-run",
+      ...common, confidence: "N/A", id: "COMPOSE-UNREAD-00", taxonomy: TAXONOMY_UNREAD, coverageClass: "core-not-run",
       title: `${n} Compose ${kinds} target${n === 1 ? "" : "s"} inside the audited project NOT read — the ${n === 1 ? "file it names was" : "files they name were"} not checked`,
       evidence: `${n} ${kinds} target${n === 1 ? "" : "s"} could not be read: ${list}.${mine.some((entry) => entry.cause === "unknown") ? " A target whose reason says the path is written with a variable is a cause this check cannot tell, and is counted here rather than guessed to be optional." : ""}`,
       impact: "The services these targets define, and the values an `extends` copies from them, were not checked for privileged containers, mounted host paths or the engine socket, published data-store ports, inline credentials or unpinned images, so their absence from the findings is not a clean result.",
