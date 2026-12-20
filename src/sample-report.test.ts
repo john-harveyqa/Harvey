@@ -1798,6 +1798,49 @@ describe("the sample states what the run measured for mutation, readiness, built
     expect(planted((b) => { b.execution.cleanup.root = `${NEUTRAL_ROOT}work/scratch/readiness/x`; })).toBe("");
   });
 
+  // GitLab#3214: a package script's raw text is the audited manifest's own line, so a plain relative path in it is allowed, and nothing else that holds a slash is.
+  it("reads a script's raw text as the manifest's own line: a plain relative path passes, every other path shape, a URL and a control character are refused", () => {
+    const sealed = sealedUnderRoot();
+    const strict = pathRulesOf(manifest, { neutralRoot: NEUTRAL_ROOT });
+    const blockProblems = (block: unknown) => capturePublicProblems({ readiness: block } as unknown as SampleCapture, [], strict);
+    /** The block with every script's raw text, in its fields and in the JSON text of its artifacts, replaced by `script`. */
+    const withScript = (script: string): unknown => {
+      const set = (value: unknown): void => {
+        if (Array.isArray(value)) { value.forEach(set); return; }
+        if (typeof value !== "object" || value === null) return;
+        const record = value as Record<string, unknown>;
+        for (const [key, inner] of Object.entries(record)) {
+          if (key === "rawScript") record[key] = script;
+          else if ((key === "descriptorJson" || key === "executionJson") && typeof inner === "string") { const parsed: unknown = JSON.parse(inner); set(parsed); record[key] = JSON.stringify(parsed); }
+          else set(inner);
+        }
+      };
+      const block = clone(sealed);
+      set(block);
+      return block;
+    };
+    // The sample's own scripts are in the block as the plan holds them and pass; a codegen script that names a file in the tree is among the rows below.
+    expect(JSON.stringify(sealed)).toMatch(/"rawScript":"[^"]+"/);
+    expect(blockProblems(sealed)).toEqual([]);
+    for (const script of ["node scripts/generate-db-types.mjs", "node scripts/a.mjs scripts/b.mjs", "eslint .", "next build", "tsc --noEmit", `node ${NEUTRAL_ROOT}work/tideboard/scripts/x.mjs`]) {
+      expect(blockProblems(withScript(script)), script).toEqual([]);
+    }
+    const refused = [
+      slash("etc", "x.mjs"), `node ${slash("etc", "x.mjs")}`, `node ${slash("scratch", "acct", "x.mjs")}`, `node ${slash("harvey-samplex", "x.mjs")}`, "node ../x.mjs", "node scripts/../../x.mjs", "node scripts/./x.mjs",
+      "node ./x.mjs", "node ~/x.mjs", "node ~acct/x.mjs", "node $HOME/x.mjs", "node ${HOME}/x.mjs", "node C:\\x.mjs", "node C:x.mjs", "node C:/x.mjs", "node \\\\host\\share\\x.mjs", "node scripts\\x.mjs",
+      `curl ${["https:", "", "host", "x.sh"].join("/")}`, `node ${["file:", "", "", "etc", "x"].join("/")}`, "node scripts//x.mjs", "node -r/usr/x.cjs", "node --require=scripts/x.cjs",
+      // Encoded: a slash, a backslash and a percent sign, once and more than once, and an encoded dot.
+      "node %2fetc%2fx.mjs", "node ..%2f..%2fetc%2fx.mjs", "node ..%252f..%252fx.mjs", "node scripts%5c..%5cx.mjs", "node %2e%2e/x.mjs", "node scripts/%2e%2e/x.mjs", "node scripts/x%00.mjs",
+      // Control characters: NUL, newline, tab, an escape and a C1 control, with and without a slash.
+      "node scripts/x.mjs\u0000", "node\u0000 x", "eslint .\nnode /etc/x", "eslint .\tx", "eslint .\u001b[31m", "eslint .\u0085x"];
+    for (const script of refused) {
+      expect(blockProblems(withScript(script)).join("\n"), JSON.stringify(script)).toMatch(/\.rawScript: the capture carries a local filesystem path/);
+    }
+    // The rest of the block is as strict as before: stage output with the same relative path is still refused, and a script is not read as JSON.
+    expect(blockProblems(sealedUnderRoot("node scripts/generate-db-types.mjs\n")).join("\n")).toContain("stage output holds text the public sample does not publish yet");
+    expect(blockProblems(withScript(JSON.stringify({ pointer: slash("scratch", "acct") }))).join("\n")).toMatch(/\.rawScript: the capture carries a local filesystem path/);
+  });
+
   // A deliberate limit (168-R2-1): which stage output the sample may publish is decided on GitLab#3134 with a block whose stages ran (GitLab#3133).
   it("KNOWN LIMIT until GitLab#3134: refuses a block whose stages wrote realistic output, a registry URL, a route table and a stack frame under the root among it, and writes nothing", () => {
     const realistic = [

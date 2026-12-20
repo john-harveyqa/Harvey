@@ -643,10 +643,16 @@ const SEALED_AT = /^(?:capture|sample\.findings)\.(?:readiness|builtBundle)(?:[.
 const fieldOf = (at: string): string => at.replace(/(?:\[\d+\])+$/, "").split(".").pop()!;
 
 /**
- * Where a sealed block holds text the target or its tools wrote, not Harvey: each stage's bounded stdout and stderr and a script's raw text. The public
- * sample does not publish such text yet (GitLab#3134): in it only a plain path under the root passes (168-S2-1, 168-R2-1).
+ * Where a sealed block holds text a stage's process wrote: its bounded stdout and stderr. The public sample does not publish such text yet
+ * (GitLab#3134): in it only a plain path under the root passes (168-S2-1, 168-R2-1).
  */
-const SEALED_OUTPUT_AT = /\.(?:stdout|stderr)\.(?:head|tail)$|\.rawScript$/;
+const SEALED_OUTPUT_AT = /\.(?:stdout|stderr)\.(?:head|tail)$/;
+/**
+ * Where a sealed block holds a package script's raw text, which is the audited manifest's own line and no process output (GitLab#3214: a script that
+ * names a file in the tree, `node scripts/x.mjs`). It is read like the block's other free strings, a plain relative path allowed, and is also
+ * refused when it holds a control character, which no script line the sample publishes carries.
+ */
+const SEALED_SCRIPT_AT = /\.rawScript$/;
 /** A plain relative path: segments that open with a word character, or a workspace glob's `*` and `**`, with no option prefix, encoding, climb or backslash. */
 const PLAIN_RELATIVE = /^(?:\w[\w.-]*|\*\*?)(?:\/(?:\w[\w.-]*|\*\*?))*\/?$/;
 /** Why a sealed string is refused: it holds a path outside the root, or stage output the sample does not publish yet. */
@@ -678,6 +684,8 @@ function sealedRefusal(text: string, at: string, rules: PathRules): PathRefusal 
   // Stage output is decided by where the string sits in the block, before anything in it is parsed (168-S3-1): it is never read as JSON, so a key
   // inside it is no field of the block, and every token in it, however nested, is held to the stage-output rule.
   if (SEALED_OUTPUT_AT.test(at)) return tokensOutside(false) ? "output" : undefined;
+  // Read before anything is parsed, as stage output is: a script's text is never read as JSON, so a key inside it is no field of the block.
+  if (SEALED_SCRIPT_AT.test(at)) return /\p{Cc}/u.test(text) || tokensOutside(true) ? "path" : undefined;
   if (/^\s*[{[]/.test(text)) {
     let parsed: unknown;
     try { parsed = JSON.parse(text); } catch { parsed = undefined; }
