@@ -145,4 +145,12 @@ describe("tools/sample-neutral-root.mjs", () => {
     // They reach the container only through the build-environment form of `run`.
     expect(text("tools/sample-neutral-root.mjs")).toContain('args[0] === "--build-environment"');
   });
+
+  it("creates the disposable temp parent the sample's authorization names, which readiness requires to exist before it copies the target", () => {
+    // Without it the run's disposable copy reads filesystem-unavailable and every stage is not assessed (measured on a fresh work directory, GitLab#3183).
+    const entrypoint = text("tools/sample-neutral-root/entrypoint.sh");
+    expect(sampleAuthorization({ stages: [] }, "0".repeat(64), `sha256:${"a".repeat(64)}`).disposableTempParent).toBe(`${LAYOUT.root}work/scratch/readiness`);
+    expect(entrypoint).toContain('mkdir -p "$HOME" "$TMPDIR" "$0"');
+    expect(entrypoint).toContain('"$work/scratch/readiness" "$@"');
+  });
 });

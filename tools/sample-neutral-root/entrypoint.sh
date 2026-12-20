@@ -25,4 +25,4 @@ exec runuser -u node -- env -i \
   PATH="$root/toolchain/bin:$root/toolchain/tools/bin:/usr/bin:/bin" LANG=C.UTF-8 CI=1 \
   HARVEY_SAMPLE_IMAGE="${HARVEY_SAMPLE_IMAGE:-}" \
   ${APP_VERSION+"APP_VERSION=$APP_VERSION"} ${SUPABASE_SERVICE_ROLE_KEY+"SUPABASE_SERVICE_ROLE_KEY=$SUPABASE_SERVICE_ROLE_KEY"} \
-  bash -c 'mkdir -p "$HOME" "$TMPDIR" && exec "$@"' bash "$@"
+  bash -c 'mkdir -p "$HOME" "$TMPDIR" "$0" && exec "$@"' "$work/scratch/readiness" "$@"
