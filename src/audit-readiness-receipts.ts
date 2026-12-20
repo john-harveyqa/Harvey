@@ -6,6 +6,7 @@ import { type ReadinessAuthorityReceipt, type ReadinessPlanBindingV1, type Readi
 import { type DisposableCleanupReceipt, type SourceSentinelV1 } from "./disposable-target.js";
 import { SecretRegistry, type SecretExcerptContext } from "./secret-argv.js";
 import type { ReadinessProcessContainment } from "./bounded-process.js";
+import { DAEMON_CLOCK_OFFSET_BOUND_MS, daemonClockEvidence, observerTimes, type DaemonClockEvidence } from "./audit-readiness-clock.js";
 
 type StageId = ReadinessStageV1["id"];
 type Admitted = Extract<ReadinessStageAdmission, { status: "admitted" }>;
@@ -441,10 +442,16 @@ export function createReadinessProcessReceipt(context: ReadinessReceiptContext, 
     ? "output-truncated" : successfulLifecycle(processEvidence) && !containedWork(processEvidence.containment)
       ? "containment-unproven" : result.state === "exited" ? "process-failed" : result.state;
   const provenance = [`bounded process observation for ${stage.id}`, ...result.errors.map((error) => `${error.phase}: ${error.code}`)];
+  // GitLab#3215 with GitLab#3203 and GitLab#3182: a limit or withheld-network reason explains why a command that failed on its own
+  // failed, from records that carry no time (the daemon's out-of-memory flag, the kernel's count, the command's exit, Harvey's
+  // termination attempts, the captured output). So it is read with the clock record set aside and given first, and a clock record
+  // of any other status than verified is added to its provenance. The clock reason is given to any other command that ran and ended.
   const own = reasonCode === "process-failed" && failedOnItsOwn(processEvidence);
+  const cause = own ? stageLimitStop(processEvidence, provenance) ?? withheldNetwork(processEvidence, provenance) : null;
+  const clock = reasonCode !== "output-truncated" && result.state === "exited" ? daemonClockReason(processEvidence, provenance) : null;
   return immutable({
     ...common, status: "failed", execution,
-    diagnostic: diagnostic(state, (own ? stageLimitStop(processEvidence, provenance) ?? withheldNetwork(processEvidence, provenance) : null) ?? {
+    diagnostic: diagnostic(state, (cause && clock ? { ...cause, provenance: [...cause.provenance, ...clock.provenance.slice(provenance.length)] } : cause ?? clock) ?? {
       reasonCode, reason: `The stage did not produce complete successful process evidence (${reasonCode}).`, provenance,
       falsifier: "Rerun the authorized stage with verified private-namespace containment; retain actual target spawn, exit 0, close 0, complete bounded streams, matching unprivileged target identity, terminal namespace evidence, and confirmed owned-container removal.",
     }),
@@ -502,6 +509,36 @@ function withheldNetwork(process: ReadinessProcessEvidenceV1, provenance: readon
   };
 }
 
+/**
+ * GitLab#3215: a stage whose command ran and ended in its container, but whose daemon clock record does not place its work inside
+ * the window Harvey observed, is failed with that reason rather than a generic one, naming the offset Harvey measured.
+ */
+function daemonClockReason(process: ReadinessProcessEvidenceV1, provenance: readonly string[]): ReadinessDiagnosticV1 | null {
+  const clock = process.containment.kind === "docker-pid-namespace" ? process.containment.daemonClock : undefined;
+  if (!clock || clock.status === "verified") return null;
+  const offsets = [clock.offsetMs.beforeStart, clock.offsetMs.afterEnd].filter((offset) => offset !== null);
+  const seconds = (ms: number) => `${(ms / 1000).toFixed(3)} s`;
+  const bound = seconds(clock.offsetBoundMs);
+  const measured = offsets.length === 0 ? "Harvey took no reading of it"
+    : `Harvey measured it at between ${seconds(Math.min(...offsets.map((offset) => offset.low)))} and ${seconds(Math.max(...offsets.map((offset) => offset.high)))} from its own (ahead when positive)`;
+  const detail = {
+    "container-times-unread": [`the container runtime did not report both when the stage's container started and when it ended; ${measured}`,
+      "Rerun the stage against a container runtime that reports an ended container's StartedAt and FinishedAt; a pass shows the missing times caused this."],
+    "offset-unread": [`Harvey could not read the container runtime's clock ${clock.samples.beforeStart ? "after the stage's container ended" : clock.samples.afterEnd ? "before the stage's container started" : "before the stage's container started or after it ended"}`,
+      "Rerun the stage against a container runtime that answers GET /info with its SystemTime; a pass shows the missing reading caused this."],
+    "offset-beyond-bound": [`the container runtime's clock differed from Harvey's by more than the ${bound} Harvey accepts either way: ${measured}`,
+      `Bring the container runtime's clock within ${bound} of this machine's (a Colima or Lima virtual machine's guest agent sets it; restart the machine if it has not), then rerun the stage; a pass shows the clock difference caused this.`],
+    "daemon-times-out-of-order": [`the container runtime's own times for the stage are out of order (its clock reading before the start, the container's start, the command's spawn, exit and close and any signal Harvey's observer sent, the container's end, its reading after the end); ${measured}, so its clock may have been set during the stage`,
+      "Rerun the stage while the container runtime's clock is left alone (a Colima or Lima virtual machine's guest agent sets it when it drifts); times in order and a pass show a clock change caused this, and the same result shows the observer's record does not match its container."],
+  }[clock.status];
+  return {
+    reasonCode: "containment-clock-unverified",
+    reason: `The stage's command ran in its container, but Harvey could not place its work inside the window it observed: ${detail[0]}. The container runtime stamps the container's start and end and the command's spawn, exit and close on its own clock, which Harvey reads beside its own, so without that the stage is not counted as passed.`,
+    provenance: [...provenance, `the stage's containment evidence: the container runtime's clock record, status ${clock.status}: ${detail[0]}`],
+    falsifier: detail[1]!,
+  };
+}
+
 // GitLab#3182: what a lookup or connection prints where the stage has no route and only a loopback nameserver (MEASURED
 // 2026-12-20 in a stage container on Docker 29.2.1: Node's `getaddrinfo EAI_AGAIN <name>` and `connect ENETUNREACH <address>`,
 // and Python's glibc texts for the same two errors). A sign is read only from a contained run whose target work began, so the network the
@@ -511,14 +548,15 @@ const NETWORK_WITHHELD_SIGNS = [/\bgetaddrinfo EAI_AGAIN\b/, /\bTemporary failur
 /**
  * The command itself ended without success (a non-zero exit or a signal) while every other part of the contained run is clean: no
  * error, no termination, nothing left running, both streams drained, and the container verified, terminated and removed. Only such a
- * run's failure is the command's own to explain; any other failed check keeps the generic reason (review finding 194-S1-1).
+ * run's failure is the command's own to explain; any other failed check keeps the generic reason (review finding 194-S1-1). The
+ * daemon clock record (GitLab#3215) is set aside here: it places the run's times, not its outcome.
  */
 function failedOnItsOwn(process: ReadinessProcessEvidenceV1): boolean {
   return process.state === "exited" && process.pid !== null && process.exit !== null && (process.exit.code !== 0 || process.exit.signal !== null)
     && process.close !== null && process.errors.length === 0 && process.termination.reason === null && process.termination.attempts.length === 0
     && process.termination.tree === "absent" && !process.termination.stdioForcedClosed
     && [process.stdout, process.stderr].every((stream) => stream.complete && !stream.truncated && !stream.redactionTruncated)
-    && containedWork(process.containment);
+    && containedWorkApartFromClock(process.containment);
 }
 
 function withheldNetworkSign(process: ReadinessProcessEvidenceV1): string | null {
@@ -608,8 +646,14 @@ function validateProcess(value: unknown, limits: ReadinessProcessLimitsV1): asse
   flag(row.succeeded); if (row.pid !== null) integer(row.pid, 1);
   instant(row.queuedAt); instant(row.startedAt); instant(row.endedAt); duration(row.queueDurationMs); duration(row.durationMs);
   if (Date.parse(row.queuedAt) > Date.parse(row.startedAt) || Date.parse(row.startedAt) > Date.parse(row.endedAt)) invalid("process time ordering");
+  // GitLab#3215: with a daemon clock record the observer's spawn, exit and close are on the daemon host's clock, ordered against that
+  // clock alone (validateDaemonClock); without one, as from deliveries before it, they are read on the controller's clock as before.
+  const daemonClocked = isDaemonClocked(row.containment);
   for (const name of ["spawnedAt", "firstByteAt"] as const) {
-    if (row[name] !== null) { instant(row[name]); if (Date.parse(row[name]) < Date.parse(row.startedAt) || Date.parse(row[name]) > Date.parse(row.endedAt)) invalid("process observation time"); }
+    if (row[name] !== null) {
+      instant(row[name]);
+      if (!(name === "spawnedAt" && daemonClocked) && (Date.parse(row[name]) < Date.parse(row.startedAt) || Date.parse(row[name]) > Date.parse(row.endedAt))) invalid("process observation time");
+    }
   }
   if ((row.pid === null) !== (row.spawnedAt === null)) invalid("spawn observation");
   if (row.fromFirstByteMs !== null) duration(row.fromFirstByteMs);
@@ -619,7 +663,7 @@ function validateProcess(value: unknown, limits: ReadinessProcessLimitsV1): asse
     const observation = object(row[name], ["at", "code", "signal"]);
     instant(observation.at); if (observation.code !== null) integer(observation.code, Number.MIN_SAFE_INTEGER);
     if (observation.signal !== null && (typeof observation.signal !== "string" || !Object.hasOwn(osConstants.signals, observation.signal))) invalid("process signal");
-    if (Date.parse(observation.at) < Date.parse(row.startedAt) || Date.parse(observation.at) > Date.parse(row.endedAt)) invalid("exit/close time");
+    if (!daemonClocked && (Date.parse(observation.at) < Date.parse(row.startedAt) || Date.parse(observation.at) > Date.parse(row.endedAt))) invalid("exit/close time");
   }
   if (!Array.isArray(row.errors)) invalid("process errors");
   for (const item of row.errors) {
@@ -660,7 +704,7 @@ function validateContainment(process: ReadinessProcessEvidenceV1): void {
     return;
   }
   if (kind !== "docker-pid-namespace") invalid("containment kind");
-  const row = object(value, ["kind", "imageId", "containerId", "leaseName", "runtimeVersion", "apiVersion", "namespace", "targetWork", "terminalObservation", "metadata", "cleanup", "isolationVerified", "isolation", "targetIdentity", "observerNodeVersion"], ["stageLimits"]);
+  const row = object(value, ["kind", "imageId", "containerId", "leaseName", "runtimeVersion", "apiVersion", "namespace", "targetWork", "terminalObservation", "metadata", "cleanup", "isolationVerified", "isolation", "targetIdentity", "observerNodeVersion"], ["stageLimits", "daemonClock"]);
   if (typeof row.imageId !== "string" || !/^sha256:[a-f0-9]{64}$/.test(row.imageId)
     || (row.containerId !== null && (typeof row.containerId !== "string" || !SHA256.test(row.containerId)))
     || (row.leaseName !== null && (typeof row.leaseName !== "string" || !/^harvey-readiness-[a-f0-9]{32}$/.test(row.leaseName)))) invalid("containment identity");
@@ -677,7 +721,7 @@ function validateContainment(process: ReadinessProcessEvidenceV1): void {
     const terminal = object(row.terminalObservation, ["at", "running", "pid"]); instant(terminal.at);
     const at = Date.parse(terminal.at);
     if (terminal.running !== false || terminal.pid !== 0 || at < Date.parse(process.startedAt) || at > Date.parse(process.endedAt)
-      || [process.spawnedAt, process.exit?.at, process.close?.at].some((time) => time != null && Date.parse(time) > at)) invalid("terminal namespace observation");
+      || (!Object.hasOwn(row, "daemonClock") && [process.spawnedAt, process.exit?.at, process.close?.at].some((time) => time != null && Date.parse(time) > at))) invalid("terminal namespace observation");
   }
   if (row.observerNodeVersion !== null && (typeof row.observerNodeVersion !== "string" || !/^v\d+\.\d+\.\d+$/.test(row.observerNodeVersion))) invalid("observer Node version");
   if (row.targetIdentity !== null) {
@@ -705,6 +749,34 @@ function validateContainment(process: ReadinessProcessEvidenceV1): void {
     if (limits.pidsLimitHits !== null) integer(limits.pidsLimitHits);
     if (row.namespace !== "terminated" || (limits.pidsLimitHits !== null && row.metadata !== "verified")) invalid("stage limit evidence");
   }
+  if (Object.hasOwn(row, "daemonClock")) validateDaemonClock(row.daemonClock, row, process);
+}
+
+function isDaemonClocked(containment: unknown): boolean {
+  return !!containment && typeof containment === "object" && (containment as { kind?: unknown }).kind === "docker-pid-namespace" && Object.hasOwn(containment, "daemonClock");
+}
+
+/**
+ * GitLab#3215 (src/audit-readiness-clock.ts): each clock is ordered on its own. On the controller's: the stage's start, the reading
+ * before the container started, the observed end, the reading after it and the stage's end. The daemon's times and the derived
+ * offsets and status must be exactly what the record's own readings give.
+ */
+function validateDaemonClock(value: unknown, containment: Record<string, unknown>, process: ReadinessProcessEvidenceV1): void {
+  const clock = object(value, ["container", "samples", "offsetMs", "offsetBoundMs", "status"]);
+  if (containment.namespace !== "terminated" || containment.terminalObservation === null) invalid("daemon clock without an observed end");
+  if (clock.container !== null) { const times = object(clock.container, ["startedAt", "finishedAt"]); instant(times.startedAt); instant(times.finishedAt); }
+  const samples = object(clock.samples, ["beforeStart", "afterEnd"]);
+  for (const sample of [samples.beforeStart, samples.afterEnd]) {
+    if (sample === null) continue;
+    const row = object(sample, ["requestedAt", "daemonAt", "answeredAt"]); instant(row.requestedAt); instant(row.daemonAt); instant(row.answeredAt);
+  }
+  const before = samples.beforeStart as DaemonClockEvidence["samples"]["beforeStart"], after = samples.afterEnd as DaemonClockEvidence["samples"]["afterEnd"];
+  const terminalAt = (containment.terminalObservation as { at: string }).at;
+  const controller = [process.startedAt, before?.requestedAt, before?.answeredAt, terminalAt, after?.requestedAt, after?.answeredAt, process.endedAt]
+    .filter((time): time is string => time !== undefined).map((time) => Date.parse(time));
+  if (controller.some((time, index) => index > 0 && time < controller[index - 1]!)) invalid("daemon clock readings outside the stage");
+  if (clock.offsetBoundMs !== DAEMON_CLOCK_OFFSET_BOUND_MS
+    || !equal(clock, daemonClockEvidence(clock.container as DaemonClockEvidence["container"], { beforeStart: before, afterEnd: after }, observerTimes(process)))) invalid("daemon clock record");
 }
 
 /** Generic adapter success describes only the lifecycle that the adapter actually observed. */
@@ -718,6 +790,11 @@ function successfulLifecycle(process: ReadinessProcessEvidenceV1): boolean {
 }
 
 function containedWork(containment: ReadinessProcessContainment): boolean {
+  return containedWorkApartFromClock(containment) && containment.kind === "docker-pid-namespace"
+    && (containment.daemonClock === undefined || containment.daemonClock.status === "verified");
+}
+
+function containedWorkApartFromClock(containment: ReadinessProcessContainment): boolean {
   return containment.kind === "docker-pid-namespace" && containment.containerId !== null && containment.leaseName !== null
     && containment.isolationVerified && containment.namespace === "terminated" && containment.terminalObservation !== null
     && containment.targetWork === "begun" && containment.metadata === "verified" && containment.cleanup === "removed"

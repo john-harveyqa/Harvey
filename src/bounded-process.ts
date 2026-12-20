@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { isAbsolute } from "node:path";
 import type { ReadinessSpawnRequest } from "./audit-readiness-authority.js";
+import type { DaemonClockEvidence } from "./audit-readiness-clock.js";
 
 export type BoundedProcessRedactor = (text: string, context: {
   stream: "stdout" | "stderr" | "error";
@@ -41,6 +42,13 @@ export type ReadinessProcessContainment =
     namespace: "not-started" | "terminated" | "unconfirmed";
     targetWork: "not-started" | "begun" | "unknown";
     terminalObservation: { at: string; running: false; pid: 0 } | null;
+    /**
+     * GitLab#3215: in this arm the result's `spawnedAt`, `exit.at`, `close.at` and termination attempt times are the observer's, on the
+     * container runtime host's clock; every other time is the controller's. This record joins the two clocks (src/audit-readiness-clock.ts):
+     * present once a started container's end was observed, absent before that and from deliveries made before it, whose times were
+     * compared as one clock.
+     */
+    daemonClock?: DaemonClockEvidence;
     metadata: "verified" | "unavailable";
     cleanup: "not-required" | "removed" | "retained";
     /** The fixed restrictions below were compared with this exact container before start. */
