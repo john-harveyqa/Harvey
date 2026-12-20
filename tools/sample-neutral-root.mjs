@@ -15,13 +15,15 @@
 //   node tools/sample-neutral-root.mjs sync                        this commit's tracked files -> /harvey-sample/work/harvey, then pnpm install
 //   node tools/sample-neutral-root.mjs put <host path> <name>      a recorded input (a tier's findings file) -> /harvey-sample/work/in/<name>
 //   node tools/sample-neutral-root.mjs run -- <command> [args]     one command in the checkout, as the unprivileged user
+//   node tools/sample-neutral-root.mjs run --build-environment -- <command> [args]
+//                                                                  the same, with the sample's fixed build placeholders in its environment
 //   node tools/sample-neutral-root.mjs get <path under work> <host directory>
 //
 // The capture, in that container (each line through `run --`; the commands are the header of src/cli/sample-report.ts with the paths of LAYOUT):
 //   node tools/sample-app-history.mjs /harvey-sample/work/tideboard --end <YYYY-MM-DD>
 //   each tier's pass, recorded with `--target /harvey-sample/work/tideboard --out /harvey-sample/work/artifacts`
 //   tools/harvey-tsx tools/sample-neutral-root.mjs authorize /harvey-sample/work/tideboard /harvey-sample/work/out/authorization.json
-//   tools/harvey-tsx src/cli/run-audit.ts /harvey-sample/work/tideboard --connected --dynamic --llm --artifacts-dir /harvey-sample/work/artifacts
+//   (through `run --build-environment --`) tools/harvey-tsx src/cli/run-audit.ts /harvey-sample/work/tideboard --connected --dynamic --llm --artifacts-dir /harvey-sample/work/artifacts
 //     --readiness-execute-out /harvey-sample/work/out/readiness.json --readiness-authorizations /harvey-sample/work/out/authorization.json
 //     --readiness-allow-target-install --findings-out /harvey-sample/work/out/engagement.json
 //   tools/harvey-tsx src/cli/sample-report.ts capture /harvey-sample/work/out/engagement.json /harvey-sample/work/tideboard
@@ -61,6 +63,14 @@ export function layout(root) {
 export const LAYOUT = layout(JSON.parse(readFileSync(join(REPO, "report-template", "sample-manifest.json"), "utf8")).neutralRoot);
 
 /**
+ * The environment the sample's build reads (`env` in targets/sample-app/next.config.js, which inlines both into the client bundle), as fixed
+ * placeholders written here: nothing is read from the machine that runs the capture. The run-audit command of the capture receives them through
+ * `run --build-environment` (the entrypoint forwards exactly these two names) and the authorization approves exactly these names, so the
+ * readiness receipt names them and redacts their values. They are not credentials and are shaped so that no secret rule matches them.
+ */
+export const SAMPLE_BUILD_ENVIRONMENT = Object.freeze({ APP_VERSION: "0.0.0-sample", SUPABASE_SERVICE_ROLE_KEY: "sample-placeholder-not-a-credential" });
+
+/**
  * The readiness authorization of the sample's run: every planned stage, the install as the target install and the rest as disposable local
  * work, executed in the image's containment with the toolchain under the root. The stages have no network (src/readiness-process-containment.ts):
  * the run fetches the install's packages first, outside every stage, and the install runs offline from them (src/readiness-dependency-prefetch.ts,
@@ -70,7 +80,7 @@ export function sampleAuthorization(plan, planSha256, imageId) {
   return {
     schemaVersion: 1,
     planSha256,
-    approvedEnvNames: [],
+    approvedEnvNames: Object.keys(SAMPLE_BUILD_ENVIRONMENT).sort(),
     stageAuthorizations: plan.stages.filter((stage) => stage.assessment === "planned").map((stage) => ({
       stageId: stage.id,
       effect: stage.kind === "install" ? "target-install" : "disposable-local",
@@ -94,7 +104,7 @@ function sh(command, args, options = {}) {
 const tar = (paths) => sh("git", ["-C", REPO, "archive", "--format=tar", "HEAD", ...paths], { stdio: ["ignore", "pipe", "inherit"], maxBuffer: 1 << 30 }).stdout;
 const imageId = () => sh("docker", ["image", "inspect", "--format", "{{.Id}}", IMAGE], { stdio: ["ignore", "pipe", "inherit"] }).stdout.toString().trim();
 /** One container of the image: the work directory of the daemon's host at its own path, the daemon's socket, and the command. */
-const container = (command, input) => sh("docker", ["run", "--rm", ...(input ? ["-i"] : []), "-v", `${LAYOUT.work}:${LAYOUT.work}`, "-v", "/var/run/docker.sock:/var/run/docker.sock", "-e", `HARVEY_SAMPLE_IMAGE=${imageId()}`, IMAGE, ...command], input ? { input, stdio: ["pipe", "inherit", "inherit"], maxBuffer: 1 << 30 } : {});
+const container = (command, input, environment = {}) => sh("docker", ["run", "--rm", ...(input ? ["-i"] : []), ...Object.entries(environment).flatMap(([name, value]) => ["-e", `${name}=${value}`]), "-v", `${LAYOUT.work}:${LAYOUT.work}`, "-v", "/var/run/docker.sock:/var/run/docker.sock", "-e", `HARVEY_SAMPLE_IMAGE=${imageId()}`, IMAGE, ...command], input ? { input, stdio: ["pipe", "inherit", "inherit"], maxBuffer: 1 << 30 } : {});
 
 async function main([command, ...args]) {
   if (command === "image") return sh("docker", ["build", "--file", DOCKERFILE, "--tag", IMAGE, "-"], { input: tar(IMAGE_FILES), stdio: ["pipe", "inherit", "inherit"] });
@@ -110,6 +120,7 @@ async function main([command, ...args]) {
     return container(["bash", "-c", `mkdir -p ${LAYOUT.inputs}/${args[1]} && tar -x -C ${LAYOUT.inputs}/${args[1]}`], packed);
   }
   if (command === "run" && args[0] === "--" && args.length > 1) return container(args.slice(1));
+  if (command === "run" && args[0] === "--build-environment" && args[1] === "--" && args.length > 2) return container(args.slice(2), undefined, SAMPLE_BUILD_ENVIRONMENT);
   if (command === "get" && args.length === 2) {
     const packed = sh("docker", ["run", "--rm", "-v", `${LAYOUT.work}:${LAYOUT.work}`, "--entrypoint", "tar", IMAGE, "-c", "-C", LAYOUT.work, args[0]], { stdio: ["ignore", "pipe", "inherit"], maxBuffer: 1 << 30 }).stdout;
     return sh("tar", ["-x", "-C", resolve(args[1])], { input: packed, stdio: ["pipe", "inherit", "inherit"] });
@@ -123,7 +134,7 @@ async function main([command, ...args]) {
     writeFileSync(args[1], `${JSON.stringify(sampleAuthorization(plan, createHash("sha256").update(serializeReadinessPlanV1(plan)).digest("hex"), image), null, 2)}\n`);
     return undefined;
   }
-  throw new Error("usage: node tools/sample-neutral-root.mjs image | sync | put <host path> <name> | run -- <command> [args] | get <path under work> <host directory> | authorize <audited dir> <out.json>");
+  throw new Error("usage: node tools/sample-neutral-root.mjs image | sync | put <host path> <name> | run [--build-environment] -- <command> [args] | get <path under work> <host directory> | authorize <audited dir> <out.json>");
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
