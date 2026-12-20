@@ -80,7 +80,7 @@ Dockerfiles, Terraform, Kubernetes and Helm are still listed as found and not as
 tenant-scope AST detectors); the third-party Semgrep packs M1 also runs cover some other languages for
 generic issues, not for tenant scoping. Source in Python, Go, Ruby, Java, Kotlin, PHP, C#, Rust,
 Elixir or Scala gets an `M1-LANG-00` row naming each language; source in another language (C or C++,
-for example) gets none yet (GitLab #2897). When those files are at most 5% of the source files M1
+for example) does not yet get one, a gap tracked as GitLab #2897. When those files are at most 5% of the source files M1
 recognises and at most 10 files, the row is a method note that names every file and M1 stays
 assessed; above either bound M1 reads partial. Files the source loader cannot read
 (`.svelte`/`.vue`/`.astro`) get a counted row (`M1-SFC-00`) under the same bounds.
@@ -183,17 +183,16 @@ Every slop class is gated by a **positive + negative fixture pair**, so a class 
 fails the suite.
 
 **Other languages:** Python, Go and Rust source is examined by a bounded rule set: `except` handlers
-that only `pass` (Python), `panic(...)` outside package `main` (Go), and `todo!`/`unimplemented!`
-stubs and `unsafe` blocks that call `.unwrap()` (Rust). Beyond it, M5 opens those files only for the
-unused-CSS check's class-name lookups; dead or unused code, hardcoded deployment values and every
-other construct are not read in them. Each such language gets an `M5-SOURCE-COVERAGE-<LANGUAGE>`
-method note saying so, and M5 stays assessed on that account (operator ruling 2026-12-19,
-GitLab #3135), unless a directory too wide to copy was left out unread (`M1-WIDE-STATIC-00` then
-keeps M5 partial). A target with no JavaScript/TypeScript source still reads M5 partial from the
-hardcoded-deployment check's own coverage row; that class is an open decision (GitLab #3151). C#, C
-and C++ source, which M5 has no classifier for, gets the same row under M1's bounds, applied to the
-sum of those files against every product source file M5 identified: at most 5% and at most 10 files
-is a method note, above either bound M5 reads partial.
+whose first statement is `pass` or `...` (Python), `panic(...)` outside package `main` (Go), and
+`todo!`/`unimplemented!` stubs and `unsafe` blocks that call `.unwrap()` (Rust). Beyond it, M5 opens
+those files only for the unused-CSS check's class-name lookups; dead or unused code, hardcoded
+deployment values and every other construct are not read in them. Each such language gets an
+`M5-SOURCE-COVERAGE-<LANGUAGE>` method note saying so, and M5 stays assessed on that account
+(operator ruling 2026-12-19, GitLab #3135), unless a directory too wide to copy was left out unread
+(`M1-WIDE-STATIC-00` then keeps M5 partial). C#, C and C++ source, which M5 has no classifier for
+yet, gets the same row under M1's bounds, applied to the sum of those files against every product
+source file M5 identified: at most 5% and at most 10 files is a method note, above either bound M5
+reads partial.
 
 ---
 
@@ -225,9 +224,9 @@ pass is surfaced loudly as uncompared rather than defaulted to spare.
 packet take those files alone. Python, Go, Rust, C#, C and C++ source each gets an
 `M6-SOURCE-COVERAGE-<LANGUAGE>` row under the same bounds as M5's, applied to the sum of those files
 against every product source file M6 identified: at most 5% and at most 10 files is a method note,
-above either bound M6 reads partial. Whether to add a classifier for any of them is open
-(GitLab #3076). Source in a language outside those seven gets no M5 or M6 source-coverage row
-(GitLab #3174).
+above either bound M6 reads partial. Whether to add a classifier for any of them is an open
+question, tracked as GitLab #3076. Source in Ruby, Java, Kotlin, PHP, Elixir or Scala does not yet
+get an M5 or M6 source-coverage row; that gap is tracked as GitLab #3174.
 
 ---
 
