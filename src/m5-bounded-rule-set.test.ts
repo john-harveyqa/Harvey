@@ -126,7 +126,7 @@ describe("the rows of the three languages together and beside a language with no
 describe("the M5 runner agrees with the rows: a bounded rule set alone never makes M5 partial (GitLab#3135)", () => {
   const M5 = AUDIT_RUNNERS.find((runner) => runner.module === "M5")!;
   const status = async (sources: { path: string; text: string }[], leftOut: { path: string }[] = []) => {
-    const receipt = withLeftOutDirectories(sourcePopulationReceipt("M5", sources), leftOut);
+    const receipt = withLeftOutDirectories(sourcePopulationReceipt("M5", sources), leftOut, "M1-WIDE-STATIC-00");
     const detect = `loaded ${sources.length} source files (${sources.length} product source, 0 config, 0 test/story) from /target\nidentified ${sources.length} source files across the polyglot inventory\n${formatSourcePopulationReceipt(receipt)}\n`;
     const context: RunContext = {
       targetDir: "/target",

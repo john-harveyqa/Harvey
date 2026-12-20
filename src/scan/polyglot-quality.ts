@@ -60,10 +60,11 @@ function supportedLanguages(module: SourcePopulationModule): ReadonlySet<SourceL
  * The receipt of a population counted from a scratch copy that left `leftOut` directories out unread (GitLab #1440,
  * 39-R1-1), so no row may read as complete: an `examined` row becomes `partial`, and every row's reason names them.
  * Kept apart from sourcePopulationReceipt so a caller that has no left-out directories builds the same receipt; the
- * caller's own wide-directory row names them too, and detect-static passes them to the M5 source-coverage rows (GitLab#3135).
+ * caller's own wide-directory row names them too (`wideRowId` is its id), and detect-static passes them to the M5 source-coverage rows (GitLab#3135).
  */
-export function withLeftOutDirectories(receipt: SourcePopulationReceipt, leftOut: readonly { readonly path: string }[]): SourcePopulationReceipt {
+export function withLeftOutDirectories(receipt: SourcePopulationReceipt, leftOut: readonly { readonly path: string }[], wideRowId?: string): SourcePopulationReceipt {
   if (leftOut.length === 0) return receipt;
+  if (wideRowId === undefined) throw new Error("a left-out directory is named by the row of the caller's own path: pass wideRowId");
   const named = leftOut.map((directory) => encodedTargetPath(directory.path)).sort().join(", ");
   const note = `${leftOut.length} director${leftOut.length === 1 ? "y" : "ies"} wider than the per-directory enumeration bound (${named}) `
     + `${leftOut.length === 1 ? "was" : "were"} left out of the copy unread, so this count leaves out every file beneath ${leftOut.length === 1 ? "it" : "them"}.`;
@@ -72,7 +73,7 @@ export function withLeftOutDirectories(receipt: SourcePopulationReceipt, leftOut
     populations: receipt.populations.map((row) => ({
       ...row,
       status: row.status === "examined" ? "partial" : row.status,
-      reason: row.reason ? `${receipt.module === "M5" && row.status === "partial" && M5_BOUNDED_RULE_SETS[row.language] ? boundedReason(row.language, row.identified.count, leftOut.length) : row.reason} ${note}` : note,
+      reason: row.reason ? `${receipt.module === "M5" && row.status === "partial" && M5_BOUNDED_RULE_SETS[row.language] ? boundedReason(row.language, row.identified.count, leftOut.length, wideRowId) : row.reason} ${note}` : note,
       unreadDirectories: leftOut.length,
     })),
   };
@@ -98,11 +99,11 @@ const M5_BOUNDED_RULE_SETS: Partial<Record<SourceLanguage, { covers: string; lea
 // What the three producers read in these files (GitLab#3135): the limited rule set, and the unused-CSS check, which looks up
 // class names in their string literals and reports nothing about the code. The hardcoded-deployment and dead-code checks
 // read JavaScript/TypeScript only.
-function boundedReason(language: SourceLanguage, count: number, leftOut: number): string {
+function boundedReason(language: SourceLanguage, count: number, leftOut: number, wideRowId?: string): string {
   const set = M5_BOUNDED_RULE_SETS[language]!;
   const examined = leftOut === 0
     ? `All ${count} ${language} file(s) were examined by a bounded high-signal rule set; this is not full semantic coverage.`
-    : `${count} ${language} file(s) were examined by a bounded high-signal rule set; this is not full semantic coverage. Any ${language} files beneath the directories left out of the copy are outside the copy this step read, and M1-WIDE-STATIC-00 reports those directories.`;
+    : `${count} ${language} file(s) were examined by a bounded high-signal rule set; this is not full semantic coverage. Any ${language} files beneath the directories left out of the copy are outside the copy this step read, and ${wideRowId} reports those directories.`;
   return `${examined} That rule set covers ${set.covers}. Beyond it, M5 opens ${language} files only for the unused-CSS check's class-name lookups, which report nothing about their code; ${set.leaves} are not read in them.`;
 }
 
@@ -339,7 +340,7 @@ function sourcePopulationDisclosureFindings(receipt: SourcePopulationReceipt, wi
 /** `wideRowId` is the id of the row that names `leftOut` in the same output: M1-WIDE-STATIC-00 from detect-static, M1-WIDE-00 from the mechanical scan. */
 export function detectM5PolyglotQualityAndCoverageFindings(files: readonly SourceInput[], leftOut: readonly { readonly path: string }[] = [], wideRowId?: string): Finding[] {
   if (leftOut.length > 0 && wideRowId === undefined) throw new Error("a left-out directory is named by the row of the caller's own path: pass wideRowId");
-  const receipt = withLeftOutDirectories(sourcePopulationReceipt("M5", files), leftOut);
+  const receipt = withLeftOutDirectories(sourcePopulationReceipt("M5", files), leftOut, wideRowId);
   return [...classifyM5PolyglotQualityFindings(files), ...sourcePopulationDisclosureFindings(receipt, wideRowId)];
 }
 

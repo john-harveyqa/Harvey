@@ -101,8 +101,8 @@ try {
     `loaded ${allSources.length} source files (${productSources.length} product source, ${sources.length - productSources.length} config, ${allSources.length - sources.length} test/story) from ${targetDir}`,
   );
   console.log(`identified ${identifiedSources.length} source files across the polyglot inventory`);
-  console.log(formatSourcePopulationReceipt(withLeftOutDirectories(sourcePopulationReceipt("M5", productSourceInventory), wideDirectories)));
-  console.log(formatSourcePopulationReceipt(withLeftOutDirectories(sourcePopulationReceipt("M6", productSourceInventory), wideDirectories)));
+  console.log(formatSourcePopulationReceipt(withLeftOutDirectories(sourcePopulationReceipt("M5", productSourceInventory), wideDirectories, "M1-WIDE-STATIC-00")));
+  console.log(formatSourcePopulationReceipt(withLeftOutDirectories(sourcePopulationReceipt("M6", productSourceInventory), wideDirectories, "M1-WIDE-STATIC-00")));
 
   // M9 assumes a Next.js App Router shape; on a Vite/SPA target it is N/A (see detectAppRouterFindings).
   // M7's client-JS tiers and bundle reader also branch on it (#577).

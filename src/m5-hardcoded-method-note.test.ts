@@ -82,7 +82,7 @@ describe("the M5 runner agrees with the row (GitLab#3151)", () => {
   const M5 = AUDIT_RUNNERS.find((runner) => runner.module === "M5")!;
   const OUT = "/capture/M5-static.json";
   const run = async (inventory: readonly Source[], leftOut: { path: string }[] = []) => {
-    const receipt = withLeftOutDirectories(sourcePopulationReceipt("M5", inventory), leftOut);
+    const receipt = withLeftOutDirectories(sourcePopulationReceipt("M5", inventory), leftOut, "M1-WIDE-STATIC-00");
     const detect = `loaded ${inventory.length} source files (${inventory.length} product source, 0 config, 0 test/story) from /target\nidentified ${inventory.length} source files across the polyglot inventory\n${formatSourcePopulationReceipt(receipt)}\n`;
     const rows = produced(inventory, leftOut);
     const context: RunContext = {

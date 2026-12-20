@@ -130307,6 +130307,25 @@
     }
   },
   {
+    "id": "M5-HARDCODED-SOURCE-COVERAGE-00",
+    "title": "M5 hardcoded-deployment check reads JavaScript and TypeScript source only",
+    "severity": "Info",
+    "confidence": "N/A",
+    "category": "Coverage",
+    "taxonomy": "M5 — Hardcoded deployment source coverage not-assessed",
+    "location": "product source inventory",
+    "status": "Open",
+    "evidence": "The hardcoded-deployment check reads JavaScript and TypeScript product source only (files ending .js, .jsx, .ts, .tsx, .mjs, .cjs, .mts or .cts, outside generated, test and non-product folders). It read 1084 such file(s) in this run. The product source also holds 9 file(s) of other languages, outside the files it reads (Python 2, Go 2, Rust 2, C# 1, C 1, C++ 1). Path-set digest of the files outside the check: 77e980d94f0d4bd6183c4d103c78a0aa43ea6af9d5b415c9bd3e7d26a9b67d06. Provenance: product-source inventory from src/detectors/load-sources.ts#loadSourceInventory (1101 path(s)); selector src/detectors/m5-hardcoded-deployment.ts#isM5HardcodedDeploymentSource. Falsifier: the row's counts change when the check covers another language or the product source holds no file of another language.",
+    "impact": "The check looks for hardcoded deployment URLs and provider identifiers in JavaScript and TypeScript only, so the absence of such findings in the files of other languages is not a clean result. This is a limit of the method and does not change the status of M5.",
+    "fix": "Review deployment URLs and provider identifiers by hand in the files of other languages; the row's counts change once the check covers their language.",
+    "value": 1,
+    "ease": 5,
+    "safety": 5,
+    "mechanical": true,
+    "precisionTier": "review",
+    "coverageClass": "method-limit"
+  },
+  {
     "id": "M5-HARDCODED-ENDPOINT-lib-admin-js-780",
     "title": "lib/admin.js — deployment endpoint is coupled to one environment",
     "severity": "Medium",
