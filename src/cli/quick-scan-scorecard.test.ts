@@ -36,7 +36,7 @@ describe("quick-scan scorecard consumer", () => {
     kloc: 1, handrolledClasses: 0, handrolledTotal: 0,
     m5SourceAssessment: { reviewFindings, kloc: 1, examinedFiles: 1, gradedFiles: 1, scope: "M5 fixture scope." },
   }).dimensions.find((d) => d.module === "M5")!;
-  const printed = (d: HealthDimension): string => renderScorecard({ dimensions: [d], gradedModules: [], unassessedModules: [], composition: "c", scopeSentence: "s" }).join("\n");
+  const printed = (d: HealthDimension): string => renderScorecard({ dimensions: [d], gradedModules: [], partialModules: [], unassessedModules: [], composition: "c", scopeSentence: "s" }).join("\n");
 
   it.each([[ROWS], [[...ROWS].reverse()]])("counts and words one row of each class by its class, whatever their order", (rows) => {
     const m5 = m5Of(rows);
@@ -89,5 +89,39 @@ describe("quick-scan scorecard consumer", () => {
     for (const ws of [first, second]) expect(m5.coverageNotes, ws).toContainEqual(expect.stringContaining(`${ws}: M9 not assessed`));
     const text = printed(m5).replace(/\s+/g, " ");
     for (const ws of [first, second]) expect(text, ws).toContain(`${ws}: M9 not assessed`);
+  });
+
+  // GitLab #3206 (operator ruling 2026-12-20): a graded dimension with a core step that did not run keeps its letter, marked partial.
+  const scorecardOf = (reviewFindings: Finding[]) => buildHealthScorecard({
+    m1: { grade: "B", score: 80, gradedCount: 1, indicatorCount: 0 },
+    sources: [{ path: "src/main.ts", text: "export const value = 1;\n" }],
+    kloc: 1, handrolledClasses: 0, handrolledTotal: 0,
+    m5SourceAssessment: { reviewFindings, kloc: 1, examinedFiles: 1, gradedFiles: 1, scope: "M5 fixture scope." },
+  });
+
+  it.each([[ROWS], [[...ROWS].reverse()]])("marks a graded dimension partial for its core-not-run row alone, whatever the order", (rows) => {
+    const card = scorecardOf(rows);
+    const m5 = card.dimensions.find((d) => d.module === "M5")!;
+    expect(m5).toMatchObject({ status: "graded", grade: "A", score: 100, partial: true });
+    expect(m5.partialReasons).toEqual([expect.stringContaining("ROW-CORE title")]);
+    expect(JSON.stringify(m5.partialReasons)).not.toMatch(/ROW-(OPTIONAL|METHOD|NA|NONE)/);
+    expect(card.partialModules).toEqual(["M5"]);
+    expect(card.composition).toContain("M5 is partial");
+    const text = renderScorecard(card).join("\n").replace(/\s+/g, " ");
+    expect(text).toMatch(/Codebase Health [A-F] \(partial: M5\) \(\d+\/100\)/);
+    expect(text).toMatch(/M5 +Dead code & slop — A \(partial, 100\/100 on the part read\)/);
+    expect(text).toMatch(/Why: .*ROW-CORE title/);
+    expect(text).not.toMatch(/M1 +Security[^—]*— [A-F] \(partial/);
+  });
+
+  it.each([["optional-scope"], ["method-limit"], ["not-applicable"], [undefined]] as const)("does not mark a graded dimension partial for a %s row", (coverageClass) => {
+    const card = scorecardOf([row("ROW-X", coverageClass)]);
+    const m5 = card.dimensions.find((d) => d.module === "M5")!;
+    expect(m5.partial).toBeUndefined();
+    expect(m5.partialReasons).toBeUndefined();
+    expect(card.partialModules).toEqual([]);
+    const text = renderScorecard(card).join("\n");
+    expect(text).not.toContain("partial");
+    expect(text).toMatch(/M5 +Dead code & slop — A \(100\/100\)/);
   });
 });

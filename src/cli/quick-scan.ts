@@ -89,7 +89,7 @@ function emittedModule(finding: Pick<Finding, "id">): string | undefined {
 }
 
 function scorecardDescription(dimension: HealthDimension): string {
-  if (dimension.status === "graded") return `graded ${dimension.module}`;
+  if (dimension.status === "graded") return `graded ${dimension.module}${dimension.partial ? " (partial: a core step did not run or did not reach part of its population)" : ""}`;
   if (dimension.status === "indicator-only") return `produced indicators for ${dimension.module}`;
   return `produced a ${dimension.band} data-exposure rating for ${dimension.module}`;
 }
@@ -452,7 +452,7 @@ export function renderDependencyRollups(rollups: readonly DependencyAdvisoryRoll
 export function renderScorecard(s: HealthScorecard): string[] {
   const lines: string[] = [];
   lines.push(s.grade && s.score !== undefined
-    ? `  Harvey Quick Scan — Codebase Health ${s.grade}  (${s.score}/100)`
+    ? `  Harvey Quick Scan — Codebase Health ${s.grade}${s.partialModules.length ? ` (partial: ${s.partialModules.join(", ")})` : ""}  (${s.score}/100)`
     : "  Harvey Quick Scan — Codebase Health NOT ASSESSED");
   lines.push("  Ran 100% locally. No source code left your machine.");
   lines.push("");
@@ -462,7 +462,7 @@ export function renderScorecard(s: HealthScorecard): string[] {
   for (const d of s.dimensions) {
     const head =
       d.status === "graded"
-        ? `${d.grade} (${d.score}/100)`
+        ? d.partial ? `${d.grade} (partial, ${d.score}/100 on the part read)` : `${d.grade} (${d.score}/100)`
         : d.status === "risk-band"
           ? `${d.band} data-exposure risk (not a letter grade)`
           : d.status === "indicator-only"
