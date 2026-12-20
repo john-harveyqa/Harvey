@@ -790,7 +790,7 @@ function uncheckedCredentialFilesFinding(report: JscpdReport, readings: Credenti
   const files = (count: number): string => count === 1 ? "One credential-named file" : `${count} credential-named files`;
   const allHidden = "every string, number and comment of every clone preview read from its two files is hidden in this report, and the words and structure of the code are still shown";
   const stopped = ignored?.unlisted === "entries" && ignored.limits ? `stopped at its limit of ${ignored.limits.entries.toLocaleString("en-US")} folder entries`
-    : ignored?.unlisted === "time" && ignored.limits ? `stopped at its limit of ${(ignored.limits.milliseconds / 1000).toLocaleString("en-US")} seconds`
+    : ignored?.unlisted === "time" && ignored.limits ? `failed: it ran past its safety time limit of ${(ignored.limits.milliseconds / 1000).toLocaleString("en-US")} seconds`
     : ignored?.unlisted !== undefined ? "did not complete" : undefined;
   // The sentences after which a credential value can still be shown in a preview: none while every preview value is hidden.
   const leaks = hidesAll ? [] : [
@@ -1076,6 +1076,35 @@ export function jscpdComparedNothingFinding(): Finding {
     status: "Open",
     evidence: "The duplication engine (jscpd) ran over the target and compared no file, so no duplication was measured. It compares source in JavaScript, TypeScript, Python, Go, Rust, Java, C#, PHP, Ruby and many other languages, and markup and configuration files; a file is left out of the comparison when an ignore rule named in this report matches it, when it is in no format the engine reads, or when it is outside the engine's size limits.",
     impact: "Duplication was not measured for this target — a disclosed coverage gap, not a finding of zero duplication.",
+    fix: "If the target holds source code, check that no ignore rule named in this report matches it, then re-run `pnpm quality-scan`.",
+    value: 1,
+    ease: 3,
+    safety: 5,
+  };
+}
+
+/**
+ * GitLab#3199 (operator ruling 2026-12-20): jscpd compared files, but none in a programming language (a manifest, a lockfile,
+ * configuration and data files). The line total it reports then counts those lines, and "0% duplication" would read as a
+ * result about code that is not there, so M4 is not assessed. The audit runner reads the stderr marker of the same
+ * measurement (NO_CODE_COMPARED_MARKER), so the row and the module status agree.
+ */
+export const NO_CODE_COMPARED_MARKER = "compared no file in a programming language";
+export function jscpdComparedNoCodeFinding(comparedByFormat: Readonly<Record<string, number>>): Finding {
+  const files = (count: number): string => `${count} file${count === 1 ? "" : "s"}`;
+  const listed = Object.entries(comparedByFormat).filter(([, count]) => count > 0).map(([format, count]) => `${format} ${files(count)}`).join(", ");
+  return {
+    id: "M4-99",
+    coverageClass: "core-not-run",
+    title: "M4 duplication scan (jscpd) compared no file in a programming language",
+    severity: "Info",
+    confidence: "N/A",
+    category: "Maintainability",
+    taxonomy: "M4 — Duplication",
+    location: "(repo-wide)",
+    status: "Open",
+    evidence: `The duplication engine (jscpd) ${NO_CODE_COMPARED_MARKER}, so no duplication of code was measured. It compared ${listed || "no file"}: manifest, lockfile, configuration, data, markup, style, shell or SQL files, whose lines are not counted as code here. It reads source in JavaScript, TypeScript, Python, Go, Rust, Java, C#, PHP, Ruby and many other languages; a source file is left out of the comparison when an ignore rule named in this report matches it, when it is in no format the engine reads, or when it is outside the engine's size limits.`,
+    impact: "Duplication was not measured for this target: it holds no source code the engine compared. A duplication percentage printed for it counts configuration and data lines, and is not a finding of zero duplication in code.",
     fix: "If the target holds source code, check that no ignore rule named in this report matches it, then re-run `pnpm quality-scan`.",
     value: 1,
     ease: 3,

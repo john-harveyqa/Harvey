@@ -157,6 +157,43 @@ describe("quality-scan CLI — the M4 gap reason a client reads (#2253, #2265)",
   }
   const m4Gap = async (repo: string, fixture: string, preload?: string): Promise<Finding | undefined> => (await m4Run(repo, fixture, preload)).gap;
 
+  // GitLab#3199 (operator ruling 2026-12-20): measured on main 301437263, a tree of a manifest, a lockfile and configuration read
+  // `M4 duplication: 0% (0/17 lines)`, no M4-99, and M4 examined. It now reads not assessed on both status paths, and a tree
+  // with one source file beside the same configuration still reads examined.
+  it("reads M4 not assessed on a tree whose compared files are configuration and data only, and examined once it holds code (GitLab#3199)", async () => {
+    const config: Record<string, string> = {
+      "pnpm-lock.yaml": "lockfileVersion: 9\npackages:\n  a@1.0.0:\n    resolution: {integrity: sha512-x}\n",
+      "config.yaml": "a: 1\nb: 2\nc:\n  - 1\n  - 2\n  - 3\n  - 4\n",
+      "data.json": '{\n"x": 1,\n"y": 2,\n"z": [1,2,3],\n"w": "a"\n}\n',
+    };
+    const statusOf = async (fixture: string, repo: string): Promise<{ assessment: Awaited<ReturnType<(typeof AUDIT_RUNNERS)[number]["run"]>>; findings: Finding[]; stderr: string }> => {
+      const output = join(fixture, "findings.json");
+      const stderr = await spawnCli(process.execPath, ["--import", "tsx", CLI, repo, "--timeout", "30", "--out", output], REPO_ROOT);
+      const assessment = await AUDIT_RUNNERS.find((runner) => runner.module === "M4")!.run({
+        targetDir: repo, env: { connected: false, dynamic: false, llm: false }, exists: existsSync,
+        exec: async () => ({ ok: true, output: readFileSync(output, "utf8"), stderr }),
+      });
+      return { assessment, findings: JSON.parse(readFileSync(output, "utf8")) as Finding[], stderr };
+    };
+    const only = mkdtempSync(join(tmpdir(), "harvey-quality-m4-nocode-"));
+    dirs.push(only);
+    const repo = join(only, "target");
+    mkdirSync(repo);
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "m4-no-code", private: true, dependencies: { a: "1.0.0" } }));
+    for (const [name, text] of Object.entries(config)) writeFileSync(join(repo, name), text);
+    const bare = await statusOf(only, repo);
+    const row = bare.findings.find((finding) => finding.id === "M4-99");
+    expect(row).toMatchObject({ coverageClass: "core-not-run", title: "M4 duplication scan (jscpd) compared no file in a programming language", evidence: expect.stringContaining("json 1 file, yaml 2 files") });
+    expect(bare.assessment).toMatchObject({ kind: "not-assessed", reason: expect.stringContaining("compared no file in a programming language"), provenance: "MEASURED" });
+    expect(bare.assessment).not.toHaveProperty("unitsExamined");
+
+    const { fixture, repo: withCode } = duplicationFixture({ ...config, "authored.ts": CLONED_BLOCK });
+    const code = await statusOf(fixture, withCode);
+    expect(code.findings.some((finding) => finding.id === "M4-99")).toBe(false);
+    expect(code.stderr).not.toContain("compared no file in a programming language");
+    expect(code.assessment).toMatchObject({ kind: "examined" });
+  }, 120_000);
+
   // 361-R1-4: the client's reason is safe, and the operator's own log keeps what jscpd printed.
   it("keeps jscpd's own output in the operator's log and out of the client's M4 row", async () => {
     const { fixture, repo } = duplicationFixture();

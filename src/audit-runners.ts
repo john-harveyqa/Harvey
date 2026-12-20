@@ -1586,6 +1586,17 @@ const m4Run = async (ctx: RunContext): Promise<ProbeResult> => {
       falsifier: `${command} 2>&1 >/dev/null | grep -E "^M4 duplication: [0-9.]+% \\([0-9]+/[1-9][0-9]* lines\\)"`,
     };
   }
+  // GitLab#3199 (operator ruling 2026-12-20): jscpd compared lines, but of manifest, lockfile, configuration or data files only.
+  // The CLI says so on the same stderr line as the total and in an M4-99 row, so the module reads not assessed as that row says.
+  const noCode = findings.find((finding) => finding.id === "M4-99" && stderr?.includes("compared no file in a programming language"));
+  if (noCode) {
+    return {
+      kind: "not-assessed",
+      reason: `quality-scan compared no file in a programming language under ${ctx.targetDir} (${lines} lines of manifest, lockfile, configuration or data files), so no duplication of code was measured. Source coverage disclosure: ${(noCode as { evidence?: unknown }).evidence}`,
+      provenance: "MEASURED",
+      falsifier: `${command} 2>&1 >/dev/null | grep -c "compared no file in a programming language" | grep -qx 0`,
+    };
+  }
   const own = ownRows(findings, "M4");
   const scanned = { unitsExamined: lines, scope: "source lines compared by jscpd" } as const;
   // GitLab #3176 (operator ruling 2026-12-19): M4-CRED-00 declared a core step that did not run when the credential check on

@@ -40,7 +40,7 @@ import { isPermissionError, readCitedTextInside, readEntriesSafe, readFileInside
 import { errorCause, renderClientText, reportFrame } from "../client-path-text.js";
 import { literalGlob, productSourceInventoryForScope, productSourceInventoryForTarget, readStaticConfigObject, sourceExclusionGlob, type ProductSourceInventory } from "../source-inventory.js";
 import { fileURLToPath } from "node:url";
-import { divergedCloneFindings, divergedLanguageScopeFinding, divergedScopeFinding, type SecurityPathFile, tenantKeySchemaFinding, wholeRepoDivergedCloneFindings } from "../diverged-clones.js";
+import { comparedProgrammingLanguage, divergedCloneFindings, divergedLanguageScopeFinding, divergedScopeFinding, type SecurityPathFile, tenantKeySchemaFinding, wholeRepoDivergedCloneFindings } from "../diverged-clones.js";
 import type { Finding } from "../findings.js";
 import { prismaTenantKeys } from "../prisma-schema-parse.js";
 import { sourceLanguage } from "../detectors/load-sources.js";
@@ -62,6 +62,8 @@ import {
   JSCPD_DISCLOSED_GLOBS,
   JSCPD_GENERATED_GLOB_REASONS,
   jscpdComparedNothingFinding,
+  jscpdComparedNoCodeFinding,
+  NO_CODE_COMPARED_MARKER,
   jscpdIgnoreScopeFinding,
   jscpdSettingsFinding,
   jscpdToFindings,
@@ -1543,6 +1545,9 @@ else if (zeroSourceDisposition) findings.push(knipUnavailableFinding(zeroSourceD
 // file. The JavaScript/TypeScript count above decides neither: jscpd compares every format it supports.
 if (jscpdGaps.length) findings.push(jscpdUnavailableFinding(jscpdGaps.map((g) => `${g.scope}: ${g.reason}`).join("; ")));
 else if (jscpdReport.statistics.total.lines === 0) findings.push(jscpdComparedNothingFinding());
+// GitLab#3199: a report that names its formats and holds no programming language is configuration and data alone.
+const comparedNoCode = comparedByFormat !== undefined && jscpdReport.statistics.total.lines > 0 && !jscpdGaps.length && !comparedProgrammingLanguage(comparedByFormat);
+if (comparedNoCode) findings.push(jscpdComparedNoCodeFinding(comparedByFormat));
 // #580: a completed-without-error knip run that still looks untrustworthy — disclosed separately
 // from knipGaps (which is "didn't complete at all") so the two failure shapes stay distinguishable
 // in the report.
@@ -1557,6 +1562,7 @@ console.error(
   // orchestrator reads the total off stderr to say how much source jscpd actually compared.
   `M4 duplication: ${dup.percentage}% (${dup.duplicatedLines}/${dup.totalLines} lines) — ${jscpdReport.duplicates.length} clone cluster(s), ${dup.subThresholdCloneCount} sub-threshold small clone(s) disclosed in M4-00 (#365), ${dup.selfFileCloneCount} sub-threshold self-file clone(s) disclosed in M4-SELF-00 (#1080/#1095), ${divergedFindings.filter((f) => f.taxonomy !== "M4 — Duplication").length} diverged security-path clone famil(ies) (#360, review tier), ${divergedFindings.filter((f) => f.taxonomy === "M4 — Duplication").length} data-only duplicate famil(ies) (#1804)` +
     (jscpdGaps.length ? `, whole-repo scan incomplete (#544, see M4-99)` : "") +
+    (comparedNoCode ? `, ${NO_CODE_COMPARED_MARKER} (see M4-99)` : "") +
     (jscpdScopeDisclosure ? `, ${jscpdGlobMatches.reduce((sum, m) => sum + m.count, 0)} file(s) excluded by ignore globs disclosed in M4-SCOPE-00 (#1080)` : "") +
     (jscpdSettingsNotApplied.length ? `, ${jscpdSettingsNotApplied.length} jscpd setting(s) not applied disclosed in M4-CONFIG-00 (GitLab #2316)` : "") +
     (ignoreFilesAbove === "unchecked" ? `, ignore rules above the target not applied (none looked for), disclosed in M4-CONFIG-00 (GitLab #2395)` : ignoreFilesAbove.length ? `, ${ignoreFilesAbove.length} ignore file(s) above the target not applied, disclosed in M4-CONFIG-00 (GitLab #2395)` : "") +

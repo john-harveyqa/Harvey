@@ -1853,6 +1853,19 @@ const APPLICATION_LANGUAGE_FORMATS: Readonly<Record<string, string>> = {
   ocaml: "OCaml", crystal: "Crystal", nim: "Nim", zig: "Zig", d: "D", solidity: "Solidity", apex: "Apex", elm: "Elm",
 };
 
+// GitLab#3199: the formats jscpd names for JavaScript and TypeScript, which the list above leaves out because the near-miss
+// comparison reads them.
+const JAVASCRIPT_FORMATS: ReadonlySet<string> = new Set(["javascript", "typescript", "jsx", "tsx"]);
+
+/**
+ * GitLab#3199 (operator ruling 2026-12-20): whether jscpd compared a file in a programming language, by the same list M4-LANG-00
+ * uses plus JavaScript and TypeScript. A tree of only a manifest, a lockfile, configuration, data, markup, styles, shell
+ * scripts or SQL has none.
+ */
+export function comparedProgrammingLanguage(comparedByFormat: Readonly<Record<string, number>>): boolean {
+  return Object.entries(comparedByFormat).some(([format, count]) => count > 0 && (JAVASCRIPT_FORMATS.has(format) || Object.hasOwn(APPLICATION_LANGUAGE_FORMATS, format)));
+}
+
 /** The formats jscpd compared that hold program code outside JavaScript and TypeScript, with their file counts, by name. */
 function otherLanguageFormats(comparedByFormat: Readonly<Record<string, number>>): [string, number][] {
   return Object.entries(comparedByFormat)

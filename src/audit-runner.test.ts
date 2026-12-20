@@ -1293,6 +1293,20 @@ describe("probes derive status from evidence, not the exit code (#350)", () => {
     expect(both?.reason).toMatch(/jscpd did not complete.*; the credential check on clone previews could not read/);
   });
 
+  // GitLab#3199 (operator ruling 2026-12-20): lines of manifest, lockfile, configuration and data files are not code compared. The
+  // CLI says so with an M4-99 row and a marker on the line total's own stderr line; the module reads not assessed, not ran.
+  it("M4 — jscpd compared lines but no file in a programming language is NOT recorded ran (GitLab#3199)", async () => {
+    const row = { id: "M4-99", title: "M4 duplication scan (jscpd) compared no file in a programming language", coverageClass: "core-not-run", evidence: "It compared json 1 file, yaml 2 files." };
+    const quality = (stderr: string) => ({ exec: async (_c: string, argv: string[]) => argv.includes("quality-scan") ? { ok: true, output: JSON.stringify([row]), stderr } : cleanRun(argv) });
+    const line = "M4 duplication: 0% (0/17 lines) — 0 clone cluster(s)";
+    const noCode = await status(AUDIT_RUNNERS, quality(`${line}, compared no file in a programming language (see M4-99)`), "M4");
+    expect(noCode).toMatchObject({ status: "requires-live-run", reason: expect.stringContaining("compared no file in a programming language") });
+    expect(noCode?.reason).toContain("It compared json 1 file, yaml 2 files.");
+    expect(noCode?.detail).toBeUndefined();
+    // The same row without the marker is the existing partial: the marker is the measurement, not the row's id.
+    expect((await status(AUDIT_RUNNERS, quality(line), "M4"))?.status).toBe("partial");
+  });
+
   it("M4 — zero compared lines retain the excluded source-alias reason in the assessment", async () => {
     const sourceGap = "external-src points outside the selected target; its source population was excluded and not assessed";
     const qualityZero = {

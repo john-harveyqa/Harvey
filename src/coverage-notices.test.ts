@@ -19,7 +19,7 @@ import { readRecursiveSafe } from "./fs-walk.js";
 import { summaryFigures } from "./investor-summary.js";
 import { lighthouseScopeDisclosureFinding } from "./lighthouse.js";
 import { protectionScopeClass, readProtectionScopeVerdict } from "./pii-protection-review-catalog.js";
-import { jscpdToFindings } from "./quality-scan.js";
+import { jscpdComparedNoCodeFinding, jscpdToFindings } from "./quality-scan.js";
 import { piiProtectionScope } from "./pii-protection-review.js";
 import { realtimeScopeDisclosure } from "./pentest/realtime-probe.js";
 import { resolveBundleScan } from "./scan/secrets.js";
@@ -105,6 +105,15 @@ describe("a notice's declared class changes the module row of the document Harve
       const doc = document(order);
       expect(AUDIT_MODULES.map((module) => statusOf(doc.coverage, module))).toEqual(["partial", "ran", "ran", "ran", "ran", "ran", "ran", "ran", "ran", "ran"]);
     }
+  });
+
+  // GitLab#3199: the module row the runner wrote for a tree with no code compared (not assessed) keeps its status in the document, with the row beside it.
+  it("keeps M4 not assessed, and lists the no-code row, when jscpd compared configuration and data only (GitLab#3199)", () => {
+    const rows = everyModuleRan().map((row) => row.module === "M4" ? { ...row, status: "requires-live-run" as const, reason: "quality-scan compared no file in a programming language" } : row);
+    const doc = assembleEngagementDocument(rows, env, [jscpdComparedNoCodeFinding({ json: 1, yaml: 2 })], meta);
+    expect(statusOf(doc.coverage, "M4")).toBe("requires-live-run");
+    expect(doc.coverage!.find((row) => row.module === "M4")!.notices).toEqual([expect.objectContaining({ id: "M4-99", class: "core-not-run" })]);
+    expect(validateFindings(doc).ok).toBe(true);
   });
 
   it("keeps the status and reason of a row that already did not fully run", () => {
