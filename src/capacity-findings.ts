@@ -494,7 +494,8 @@ export function capacityEvidenceFindings(document: CapacityEvidenceDocument, evi
       "A measurement is compared only with a number the contract states; there is no built-in threshold.",
       `Over budget: ${over.length}${overFindings.length > 0 ? ` (${overFindings.map((finding) => finding.id).join(", ")})` : ""}.`,
       `Within budget: ${within.length}${within.length > 0 ? ` — ${within.map((row) => `${rowName(row)}, ${measured(row)}`).join("; ")}` : ""}.`,
-      `Not assessed: ${unassessed.length} measurement(s) and ${document.notAssessed.length} collector record(s)${disclosures.length > 0 ? ` (${disclosures.map((finding) => finding.id).join(", ")})` : ""}.`,
+      // GitLab#3165: those measurements are reported, with their own class, by the rows named here; this row only counts them.
+      `Without a verdict, each reported in its own row: ${unassessed.length} measurement(s) and ${document.notAssessed.length} collector record(s)${disclosures.length > 0 ? ` (${disclosures.map((finding) => finding.id).join(", ")})` : ""}.`,
       source,
     ].join(" "),
     impact: "Sets the reach of the capacity verdicts in this report: they hold for the routes, the load and the budgets of this one contract, measured once.",

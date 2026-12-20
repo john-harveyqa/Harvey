@@ -193,9 +193,31 @@ describe("a producer that emits one id for different situations declares the cla
     const own = [family("own-ran", "selection-semantics-unresolved", ["r1"], examined, "paired-cold-exact"), family("own-idle", "selection-semantics-unresolved", ["r1"], noResults, "paired-cold-exact")];
     expect(classes(own, 120)).toEqual({ "own-ran": "method-limit", "own-idle": "core-not-run" });
     expect(classes(own)).toEqual({ "own-ran": "method-limit", "own-idle": "core-not-run" });
-    // A family with no applicable files states a method limit.
-    const na = { id: "fam-na", status: "not-applicable", loadedRuleIds: [], attempts: [], applicability: { status: "not-applicable", population } };
-    expect(classes([na], 120)).toEqual({ "fam-na": "method-limit" });
+    // Operator ruling 2026-12-19, corrected (GitLab#3165, review 181-R2-2): a family that owns rules and finds no candidate file is not
+    // applicable to the target; one that owns no rule of its own is a method note naming the family its rules run under. Neither makes
+    // M1 Partial, alone or beside a family that ran, in either order.
+    const owning = { id: "fam-own", status: "not-applicable", loadedRuleIds: [], attempts: [], excludedRuleIds: [], ownedRuleIds: ["r9"], applicability: { status: "not-applicable", population: { ...population, ownedRuleIds: ["r9"] } } };
+    const owner = { id: "fam-typescript", status: "succeeded", ownedRuleIds: ["r1", "r2"] };
+    const borrowing = { id: "fam-react", status: "not-applicable", loadedRuleIds: [], attempts: [], excludedRuleIds: ["r1", "r2"], ownedRuleIds: [], applicability: { status: "not-applicable", population } };
+    const orphan = { ...borrowing, id: "fam-orphan", excludedRuleIds: ["r-nowhere"] };
+    const empty = { ...borrowing, id: "fam-empty-pack", excludedRuleIds: [] };
+    expect(classes([owning, owner, borrowing, orphan, empty], 120)).toEqual({ "fam-own": "not-applicable", "fam-react": "method-limit", "fam-orphan": "method-limit", "fam-empty-pack": "method-limit" });
+    // A pack that loaded with no rule names no owner: it carries nothing to run elsewhere.
+    expect(semgrepApplicabilityFindings({ families: [empty] } as never, 120)[0]!.title).toBe("Semgrep family fam-empty-pack owns no rules of its own; its pack carries none");
+    const byId = (families: object[]) => Object.fromEntries(semgrepApplicabilityFindings({ families } as never, 120).map((f) => [f.title.split(" ")[2], f]));
+    for (const order of [[owning, owner, borrowing, orphan], [orphan, borrowing, owner, owning]]) {
+      const rows = byId(order);
+      expect(rows["fam-own"]!.title).toBe("Semgrep family fam-own had no applicable target files");
+      expect(rows["fam-react"]!.title).toBe("Semgrep family fam-react owns no rules of its own; its rules run under the family fam-typescript");
+      expect(rows["fam-react"]!.assessment!.reason).toBe("Family fam-react owns no rules of its own: each rule it carries is owned by another family of the run (a registry rule by the family of the lowest-ordinal pack that carries it), and runs under the family fam-typescript.");
+      // An owner the run's ownership lists do not name is not guessed.
+      expect(rows["fam-orphan"]!.title).toBe("Semgrep family fam-orphan owns no rules of its own; its rules run under the families that own them");
+    }
+    for (const order of [[owning, borrowing, unresolved[1]!], [unresolved[1]!, borrowing, owning]]) {
+      const doc = document(semgrepApplicabilityFindings({ families: [owner, ...order] } as never, 120));
+      expect(statusOf(doc.coverage, "M1")).toBe("ran");
+      expect(doc.coverage!.find((row) => row.module === "M1")!.notices).toEqual([expect.objectContaining({ id: expect.stringContaining("SEM-APPLICABILITY-NA-FAM-OWN"), class: "not-applicable" })]);
+    }
     // The client-path document: a clean target whose unresolved family ran reads Assessed; a family whose rules did not load reads Partial.
     const rows = (families: object[], scanned: number) => semgrepApplicabilityFindings({ families } as never, scanned);
     expect(statusOf(document(rows([unresolved[1]!], 120)).coverage, "M1")).toBe("ran");

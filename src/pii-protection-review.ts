@@ -107,7 +107,7 @@ export function piiProtectionScope(
       : `Name/type classification is an inventory, not a protection verdict. Reason: ${scope.reason}. [MEASURED — protection metadata was not assessed on this run.] ${prerequisites}`,
     // 164-R1-3: a row with no protection checks (the schema tier, a live run that gathered none) keeps main's sentence as it was.
     impact: `${checks.length
-      ? "No finding is a claim that encryption is absent. A denied direct client SELECT path does not certify application/server roles or storage encryption; views, RPCs, row-policy caller context, storage buckets, backups and key management are each reported by their own check above, which states what it examined or why it did not run."
+      ? `No finding is a claim that encryption is absent. A denied direct client SELECT path does not certify application/server roles or storage encryption; views, RPCs, row-policy caller context, storage buckets, backups and key management are each reported by their own check above, which states what it examined${checkClass === "method-limit" ? "." : " or why it did not run."}`
       : "No finding is a claim that encryption is absent. A denied direct client SELECT path does not certify views, RPCs, application/server roles, backups, storage encryption, or key management."} Prerequisite contract ${ENGAGEMENT_REQUIREMENTS_VERSION}. ${requirements.map((r) => `${r.id}: ${r.limitation} Falsifier: ${r.falsifier}`).join(" ")}`,
     fix: requirements.map((r) => `${r.id}: ${r.nextStep}`).join(" "),
     value: 1,

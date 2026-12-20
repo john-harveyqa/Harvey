@@ -99,7 +99,7 @@ export function noticeFallbackDisclosure(unmatched: readonly UnmatchedNotice[]):
     location: "(engagement-wide)",
     status: "Open",
     evidence: `A producer tagged ${unmatched.length === 1 ? "a notice" : "notices"} with an instance (an app or a database) that none of the module's coverage rows carries: ${list}. Each notice was applied to every row of its module rather than to one guessed row.`,
-    impact: "A notice that reports a step that did not run reads on every row of its module, so the rows may show a gap for an instance that was not the one affected. A notice of another class does not change any row's status. Nothing was dropped: each notice is listed on the rows it landed on.",
+    impact: "A notice that makes its module partial reads on every row of that module, so the rows may show a gap for an instance that was not the one affected. A notice of another class does not change any row's status. Nothing was dropped: each notice is listed on the rows it landed on.",
     fix: "Make the producer's instance tag match the instance name of its module's coverage rows (the app for a per-app tier, the database for a per-database one), so the notice lands on its own row.",
     value: 1,
     ease: 4,

@@ -451,6 +451,26 @@ describe("checkLicenseCompliance", () => {
       expect(evidence).toContain("nothing to look up and no gap");
       expect(evidence).not.toContain("not known");
     });
+    // GitLab#3165, review 181-R1-1: the title counted every package without a verdict against the third-party population, so a private
+    // workspace package with no license read as a third-party miss the evidence denied. Title and evidence now count the same population.
+    it("titles a private workspace package with no license apart from the third-party misses, in agreement with the evidence, in either order", async () => {
+      const privatePackage: LicenseCandidate = { name: "@local/p", direct: true, localMetadata: { manifest: "p/package.json", private: true, hasInstallScript: false } };
+      const licensed = (n: number): LicenseCandidate[] => Array.from({ length: n }, (_, i) => ({ name: `lic${i}`, version: "1.0.0", direct: true, license: "MIT" }));
+      const unlicensed: LicenseCandidate = { name: "nolic", version: "1.0.0", direct: true };
+      const rowOf = async (candidates: LicenseCandidate[]) => (await checkLicenseCompliance(scope(candidates), { fetchImpl: vi.fn(async () => new Response("", { status: 200 })) as unknown as typeof fetch })).find((f) => f.id === "SUP-LICENSE-00")!;
+      for (const order of [[privatePackage, ...licensed(200)], [...licensed(200), privatePackage]]) {
+        const row = await rowOf(order);
+        expect(row.coverageClass).toBe("method-limit");
+        expect(row.title).toBe("Dependency license-compliance check ran over 200 third-party packages; 0 without a usable license record; 1 private workspace package declares no license");
+        expect(row.evidence).toContain("0 of the 200 third-party packages the license check covered have no usable license record (0%; 0 registry requests made)");
+        expect(row.evidence).toContain("1 of the packages without a verdict is a private workspace package of the client's own that declares no license; it is not among the 200 third-party packages the license check covers.");
+      }
+      for (const order of [[privatePackage, unlicensed, ...licensed(99)], [...licensed(99), unlicensed, privatePackage]]) {
+        const row = await rowOf(order);
+        expect(row.title).toBe("Dependency license-compliance check ran over 100 third-party packages; 1 without a usable license record; 1 private workspace package declares no license");
+        expect(row.evidence).toContain("1 of the 100 third-party packages the license check covered have no usable license record (1%; 1 registry request made)");
+      }
+    });
     it("reads each cause in either order", async () => {
       const cases: [string, () => Promise<readonly [string | undefined, string] | undefined>, string][] = [
         ["private first-party packages only", () => classOf([{ name: "@local/p", direct: true, localMetadata: { manifest: "p/package.json", private: true, hasInstallScript: false } }, ...mk(3)], { fetchImpl: missing(0) }), "method-limit"],

@@ -456,30 +456,35 @@ function scopeFinding(counts: ScopeCounts): Finding {
   const utilitySignals = index.utilityConfigs.length + index.utilityDirectives.length;
   const fragments = [...index.prefixes].map((prefix) => `${prefix}\${…}`).concat([...index.suffixes].map((suffix) => `\${…}${suffix}`));
   const appliedFragments = [...new Set(counts.dynamicSuppressed.map((row) => row.fragment))];
+  // Emitted on every run that admits a sheet, so the class comes from what this run measured: a bounded population above
+  // zero is a population that was not assessed; with every count at zero the row states the method's built-in bounds only.
+  const unassessed = bounds.preprocessor.length + bounds.excludedPath.length + bounds.generated.length + counts.unparseable.length + counts.escapedSelectors
+    + counts.dynamicSuppressed.length + index.sfcStyleBlocks + counts.unread.length;
   const parts = [
     `Admitted ${bounds.admitted.length} plain CSS stylesheet(s) (path-set digest ${digestObservedPaths(bounds.admitted.map((file) => file.path))}) and searched ${populationSentence(index)}${counts.framework ? ` on a ${counts.framework} target` : ""}.`,
-    `Bounded, not assessed: ${bounds.preprocessor.length} preprocessor stylesheet(s) (.scss/.sass/.less/.styl) not parsed${shownPaths(bounds.preprocessor)}; ${bounds.excludedPath.length} vendor/build-path stylesheet(s) excluded${shownPaths(bounds.excludedPath)}; ${bounds.generated.length} generated/minified stylesheet(s) excluded${shownPaths(bounds.generated)}; ${counts.unparseable.length} stylesheet(s) failed to parse${counts.unparseable.length ? ` [${counts.unparseable.slice(0, SHOWN_PATHS).map((row) => `${row.path}: ${row.message}`).join("; ")}]` : ""}; ${counts.escapedSelectors} escaped selector(s) that cannot be token-matched; ${counts.dynamicSuppressed.length} selector(s) suppressed because a recorded dynamic class fragment covers the name (${appliedFragments.length} of ${fragments.length} recorded fragment(s) applied${appliedFragments.length ? `: ${appliedFragments.slice(0, SHOWN_FRAGMENTS).join(", ")}` : ""}); ${index.sfcStyleBlocks} single-file component(s) carry <style> blocks whose selectors were not parsed; ${counts.unread.length ? unreadSentence(counts.unread).replace(/\.$/, "") : "0 file(s) of a type no reference inventory reads carry a class attribute (class=/className=)"}.`,
+    // GitLab#3165: with every bounded count at zero the list states the bounds the model applies, not populations left out.
+    `${unassessed > 0 ? "Bounded, not assessed" : "Bounded populations, each counted at zero on this target"}: ${bounds.preprocessor.length} preprocessor stylesheet(s) (.scss/.sass/.less/.styl) not parsed${shownPaths(bounds.preprocessor)}; ${bounds.excludedPath.length} vendor/build-path stylesheet(s) excluded${shownPaths(bounds.excludedPath)}; ${bounds.generated.length} generated/minified stylesheet(s) excluded${shownPaths(bounds.generated)}; ${counts.unparseable.length} stylesheet(s) failed to parse${counts.unparseable.length ? ` [${counts.unparseable.slice(0, SHOWN_PATHS).map((row) => `${row.path}: ${row.message}`).join("; ")}]` : ""}; ${counts.escapedSelectors} escaped selector(s) that cannot be token-matched; ${counts.dynamicSuppressed.length} selector(s) suppressed because a recorded dynamic class fragment covers the name (${appliedFragments.length} of ${fragments.length} recorded fragment(s) applied${appliedFragments.length ? `: ${appliedFragments.slice(0, SHOWN_FRAGMENTS).join(", ")}` : ""}); ${index.sfcStyleBlocks} single-file component(s) carry <style> blocks whose selectors were not parsed; ${counts.unread.length ? unreadSentence(counts.unread).replace(/\.$/, "") : "0 file(s) of a type no reference inventory reads carry a class attribute (class=/className=)"}.`,
     utilitySignals > 0
       ? `A utility CSS framework is in use (${index.utilityConfigs.length} config file(s)${shownPaths(index.utilityConfigs)}; ${index.utilityDirectives.length} stylesheet(s) with framework directives${shownPaths(index.utilityDirectives)}): its build-generated utility classes are not source selectors and sit outside this population; authored @layer/@apply rules remain in scope.`
       : "",
     `Known bounds on this model: a class whose name also occurs as an unrelated identifier is treated as referenced (a recall cost, never a false report); a class name computed entirely at runtime with no literal fragment cannot be modelled, so a selector matching only such a name would be reported and must be triaged; a class referenced only from a file type outside the markup extensions read (${MARKUP_EXTENSIONS.map((extension) => `.${extension}`).join(", ")}) is not seen either, so its selector would also be reported and must be triaged — the unread class-bearing count above measures that population on this target; template-syntax fragments (\`{\`, \`<?\`, \`<%\`, \`#{\`, \`$v\`, \`@v\`, PHP \`.\`/Twig \`~\` concatenation) are recorded from markup and template files outside element text, so in a template without tag delimiters (Pug, HAML, Slim, plain MDX text) or inside a template code block incidental text that happens to open with a dead selector's name still hides it (a recall cost); printf (\`%s\`, \`%d\`, \`%(name)s\`) and interpolated-string (Python f"", C# $"") fragments in other source are recorded only from a single-line string literal in a class attribute or class-helper argument (class=, className=, cn(), clsx() …) or made only of the fragment and names the admitted stylesheets define, so a literal that is exactly such a fragment, like a log line "user-%s", still hides a dead selector (a recall cost), and a class assembled from such a literal outside those shapes is not recorded, so its selector would be reported and must be triaged.`,
     "Provenance: MEASURED by src/detectors/m5-unused-css.ts over the shared stylesheet, markup and source inventories of this scan. Falsifier: compile preprocessor sources to tracked CSS, replace escaped or dynamically built class names with literal references, and add each counted unread class-bearing file type to MARKUP_EXTENSIONS (src/detectors/load-sources.ts), then rerun — the bounded counts above, the unread class-bearing count included, must fall to zero.",
   ].filter(Boolean);
-  // Emitted on every run that admits a sheet, so the class comes from what this run measured: a bounded population above
-  // zero is a population that was not assessed; with every count at zero the row states the method's built-in bounds only.
-  const unassessed = bounds.preprocessor.length + bounds.excludedPath.length + bounds.generated.length + counts.unparseable.length + counts.escapedSelectors
-    + counts.dynamicSuppressed.length + index.sfcStyleBlocks + counts.unread.length;
   return mechanicalFinding({
     coverageClass: unassessed > 0 ? "core-not-run" : "method-limit",
     id: M5_UNUSED_CSS_SCOPE_ID,
-    title: "M5 unused-CSS coverage is bounded: counted populations were not assessed",
+    title: unassessed > 0
+      ? "M5 unused-CSS coverage is bounded: counted populations were not assessed"
+      : `M5 unused-CSS check searched every stylesheet (${bounds.admitted.length}); the bounds of its model are stated`,
     severity: "Info",
     confidence: "N/A",
     category: "Coverage",
     taxonomy: M5_UNUSED_CSS_SCOPE_TAXONOMY,
     location: "(repo-wide)",
     evidence: parts.join(" "),
-    impact: "Unused-CSS findings cover only the admitted plain CSS population; the counted populations above received no clean-coverage credit.",
+    impact: unassessed > 0
+      ? "Unused-CSS findings cover only the admitted plain CSS population; the counted populations above received no clean-coverage credit."
+      : "Unused-CSS findings cover the admitted plain CSS population, which on this target is every stylesheet; the known bounds of the model stated above are what a clean result does not establish.",
     fix: "Review the bounded populations by hand or move them into the admitted population (compiled CSS, literal class references) so the next scan reaches them.",
     precisionTier: "review",
   });

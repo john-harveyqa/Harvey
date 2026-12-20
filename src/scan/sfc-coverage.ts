@@ -95,7 +95,10 @@ export function checkUnassessedSfcFiles(dir: string): Finding[] {
   return [
     {
       id: "M1-SFC-00",
-      title: `Single-file-component source not analysed: ${ranked.map(([lang]) => lang).join("/")}`,
+      // GitLab#3165: a method note says what the passes read and what they do not establish; only a core gap says the files were not analysed.
+      title: method
+        ? `No static pass parses ${ranked.map(([lang]) => lang).join("/")} single-file components: ${sfcTotal} file${sfcTotal === 1 ? " is" : "s are"} outside the passes`
+        : `Single-file-component source not analysed: ${ranked.map(([lang]) => lang).join("/")}`,
       severity: "Info",
       confidence: "N/A",
       category: "Coverage",
@@ -104,8 +107,9 @@ export function checkUnassessedSfcFiles(dir: string): Finding[] {
       status: "Open",
       coverageClass: gap.coverageClass,
       evidence: `Source files in formats no Harvey static/AST pass reads were found in the target: ${summary}.${proportion}. ${gap.sentence}${named} The shared source loader (src/detectors/load-sources.ts) and every detector module's own file-extension filter recognise only JavaScript/TypeScript source — none parse Svelte/Vue/Astro single-file components.`,
-      impact:
-        "On a SvelteKit/Nuxt/Astro app whose logic lives mostly in these files, M5 (dead code), M6 (hand-rolled indicators), M7 (code-tier performance), M9 (App Router boundaries), and the TypeScript-side M1 tenant-scope/BOLA detectors report status having read almost none of the actual codebase. Recorded here so that absence reads as 'not assessed', not 'assessed and clean' — the same failure Harvey's coverage disclosures exist to prevent for other gaps (GitLab #494)." + (method ? " The share is within the bounds, so M1 stays assessed and this row names where to look." : " The share is above a bound, so M1 reads partial."),
+      impact: method
+        ? "M5 (dead code), M6 (hand-rolled indicators), M7 (code-tier performance), M9 (App Router boundaries) and the TypeScript-side M1 tenant-scope/BOLA detectors ran over the JavaScript/TypeScript source; none of them parses these components, so they do not establish whether the components hold the defects those passes look for, and the absence of findings for these files is not a statement that they are clean. The share is within the bounds, so M1 stays assessed and this row names where to look."
+        : "On a SvelteKit/Nuxt/Astro app whose logic lives mostly in these files, M5 (dead code), M6 (hand-rolled indicators), M7 (code-tier performance), M9 (App Router boundaries), and the TypeScript-side M1 tenant-scope/BOLA detectors report status having read almost none of the actual codebase. Recorded here so that absence reads as 'not assessed', not 'assessed and clean' — the same failure Harvey's coverage disclosures exist to prevent for other gaps (GitLab #494). The share is above a bound, so M1 reads partial.",
       fix: "Review these files by hand for the same classes Harvey's static passes check in .ts/.tsx (dead code, duplication, perf anti-patterns, auth/tenant scoping) until SFC parsing support lands (tracked separately, GitLab #533).",
       value: 1,
       ease: 4,

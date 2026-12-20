@@ -196,7 +196,7 @@ describe("what the parser does not resolve is disclosed with a class and a count
     expect(row.evidence).toContain("3 Compose files and 3 services were checked");
     expect(row.evidence).toContain("db/db.yml:5 (`ports`)");
     expect(row.evidence).toContain("2 `include` entries that do not resolve to a readable file inside the audited tree (compose.yaml:2, compose.yaml:3)");
-    expect(row.evidence).toContain("1 `extends` that could not be followed to a service inside the audited tree (compose.yaml:12)");
+    expect(row.evidence).toContain("1 `extends` that does not resolve to a service inside the audited tree (compose.yaml:12)");
     expect(row.evidence).toContain("1 service behind a `profiles:` entry");
     expect(row.evidence).toContain("1 service with an `env_file`");
     expect(row.evidence).toContain("1 directory holding more than one Compose file (.)");

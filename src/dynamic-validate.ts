@@ -586,7 +586,7 @@ function prunedDepsFinding(appDir: string, pruned: PrunedDep[]): Finding {
       .join("; ")}. Every M2 result in this report therefore describes the app MINUS ${pruned.length === 1 ? "that dependency" : "those dependencies"}; any behaviour they would have contributed at runtime was not exercised. The static supply-chain tier still reads the unmodified manifest, so their presence is assessed there.`,
     impact:
       "A live probe is only evidence about the code it actually ran. A dependency dropped to make the install succeed is a silent narrowing of the target unless it is stated, and a narrowed target reads exactly like a clean one.",
-    fix: "If a pruned dependency is a deliberate scan fixture, nothing to change. If it is real application code, the M2 verdict for any route touching it is not assessed — resolve the dependency and re-run the stand-up.",
+    fix: "If a pruned dependency is a deliberate scan fixture, nothing to change. If it is real application code, the M2 verdict for any route touching it describes the app without that dependency — resolve the dependency and re-run the stand-up.",
     precisionTier: "high",
     confidence: "N/A",
   });

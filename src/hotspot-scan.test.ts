@@ -584,7 +584,7 @@ describe("M3 input-scope disclosure (#1290)", () => {
     const f = capScopeFinding(wideScope(), undefined, "the report was supplied pre-captured via --report");
     expect(f.evidence).toContain("exactly vitals' cap of 5 — the true total is NOT derivable here (the report was supplied pre-captured via --report)");
     expect(f.confidence).toBe("N/A");
-    expect(f.title).toContain("1 of 3 totals could not be derived");
+    expect(f.title).toContain("1 of 3 true totals are not derivable from its output");
     expect(f.fix).toContain("Re-run M3 live");
   });
 

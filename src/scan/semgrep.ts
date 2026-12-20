@@ -2706,7 +2706,10 @@ export function crossFilePathBuilderUncheckedFinding(unchecked: UncheckedRecheck
   return [
     {
       id: "SEM-SCOPE-02",
-      title: `${unchecked.files.length} file${unchecked.files.length === 1 ? "" : "s"} with an open-redirect finding not re-checked against same-origin path builders`,
+      // Operator ruling 2026-12-19 (GitLab#3165): method-limit, worded as what this row measured: the open-redirect findings stand, and
+      // the re-check, which can only remove a finding, did not finish for the files named. Which files the scan covered is not this
+      // row's measurement (SEM-SCOPE-00 and SEM-ERR-00 state it), so it claims nothing about every file (review 181-R2-1).
+      title: `Open-redirect findings delivered; the cross-file re-check did not finish for ${unchecked.files.length} file${unchecked.files.length === 1 ? "" : "s"}, so ${unchecked.reported} finding${unchecked.reported === 1 ? "" : "s"} in ${unchecked.files.length === 1 ? "it" : "those files"} may be false positives`,
       severity: "Info",
       confidence: "N/A",
       category: "Coverage",
@@ -2715,8 +2718,8 @@ export function crossFilePathBuilderUncheckedFinding(unchecked: UncheckedRecheck
       coverageClass: "method-limit",
       location: "(repo-wide)",
       status: "Open",
-      evidence: `Not assessed: the cross-file re-check of the open-redirect rule did not complete for ${unchecked.files.length} file${unchecked.files.length === 1 ? "" : "s"}: ${shown.join(", ")}${unchecked.files.length > shown.length ? `, and ${unchecked.files.length - shown.length} more` : ""}. Reason: ${unchecked.reasons.join("; ")}. Provenance: the second Semgrep run of runCrossFilePathBuilderPass (src/scan/semgrep.ts), which re-reads each importing file with the same-origin path builders it imports treated as sanitizers. The ${unchecked.reported} open-redirect finding${unchecked.reported === 1 ? "" : "s"} the directory scan reported in these files stay${unchecked.reported === 1 ? "s" : ""} reported, not narrowed.`,
-      impact: "An open redirect whose target is built by an imported helper that only returns same-origin paths is reported here as if the helper were unknown; the re-check that would have cleared it did not run, so those findings may include false positives.",
+      evidence: `The open-redirect rule's findings are delivered. The cross-file re-check, which can only remove a finding, did not finish for ${unchecked.files.length} file${unchecked.files.length === 1 ? "" : "s"}: ${shown.join(", ")}${unchecked.files.length > shown.length ? `, and ${unchecked.files.length - shown.length} more` : ""}. Reason: ${unchecked.reasons.join("; ")}. Provenance: the second Semgrep run of runCrossFilePathBuilderPass (src/scan/semgrep.ts), which re-reads each importing file with the same-origin path builders it imports treated as sanitizers. The ${unchecked.reported} open-redirect finding${unchecked.reported === 1 ? "" : "s"} the directory scan reported in these files stay${unchecked.reported === 1 ? "s" : ""} reported, not narrowed.`,
+      impact: "An open redirect whose target is built by an imported helper that only returns same-origin paths may be reported here as if the helper were unknown, because the re-check that would have cleared it did not finish, so some of these findings may be false positives.",
       fix: "Re-run the scan, or read each listed finding's redirect target and the helper that builds it by hand.",
       okWhen: "A re-run completes the cross-file re-check for each listed file with no Semgrep failure or per-file error.",
       notOkWhen: "The re-check fails or errors on any listed file again, or Semgrep is refused or unavailable for it.",
@@ -2813,7 +2816,7 @@ export function semgrepScopeFinding(dir: string, output: SemgrepOutput, explicit
       evidence: `These files are in the scanned tree and carry a JS/TS extension the semgrep rules can analyse, but semgrep did not list them in paths.scanned${unscannedFiles.some((f) => VITE_CONFIG_EXPLICIT.test(basename(f))) ? " (a Vite .mts or .cts config counts only when the explicit-target pass read it)" : ""}: ${shown.join(", ")}${unscanned.length > shown.length ? `, and ${unscanned.length - shown.length} more` : ""}. ${gap.sentence}`,
       impact: gap.coverageClass === "core-not-run"
         ? "No semgrep rule ran against this code, so the absence of footgun findings in these files means nothing was looked for — not that nothing is there. Recorded so the gap reads as 'not assessed' rather than clean."
-        : "No semgrep rule ran against these few files, so the absence of footgun findings in them means nothing was looked for there. Every other targeted file was scanned, so this is recorded as a limit of the pass rather than as a pass that did not run.",
+        : "No semgrep rule ran against these few files, so the absence of footgun findings in them means nothing was looked for there. The pass ran and scanned every other targeted file, so this is recorded as a limit of the pass.",
       fix: viteOnly ? viteFix : unscannedFiles.some((f) => VITE_CONFIG_EXPLICIT.test(basename(f))) ? `${semgrepFix} ${viteFix}` : semgrepFix,
       value: 1,
       ease: 4,
@@ -2989,13 +2992,47 @@ export function semgrepApplicabilityFindings(execution: SemgrepExecutionOutcomeR
       const shown = population.candidatePaths.slice(0, 25);
       const identity = `${family.id.replace(/[^A-Za-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").toUpperCase()}-${sha256(family.id).slice(0, 8).toUpperCase()}`;
       if (family.status === "not-applicable") {
+        // Operator ruling 2026-12-19, corrected (GitLab#3165, review 181-R2-2): a family that owns no rule of its own (each rule it
+        // carries is owned by the family of the lowest-ordinal pack that carries it, so the React and Next.js packs' rules run under
+        // the TypeScript pack) is a method note naming where its rules run; a family that owns rules and finds no candidate file is
+        // not applicable to the target. The owning family is read from the families' own ownership lists, never guessed.
+        const carried = new Set(family.excludedRuleIds ?? []);
+        if (population.ownedRuleIds.length === 0) {
+          const owners = execution.families.filter((other) => other.id !== family.id && (other.ownedRuleIds ?? []).some((ruleId) => carried.has(ruleId))).map((other) => other.id).sort();
+          const runUnder = owners.length > 0 ? `the ${owners.length === 1 ? "family" : "families"} ${owners.join(", ")}` : "the families that own them";
+          // A pack that loaded with no rule at all carries none to run elsewhere, and says so rather than naming an owner.
+          const reason = carried.size === 0
+            ? `Family ${family.id} owns no rules of its own: the pack as loaded for this run carries no rule, so the family runs nothing and has nothing to run under another family.`
+            : `Family ${family.id} owns no rules of its own: each rule it carries is owned by another family of the run (a registry rule by the family of the lowest-ordinal pack that carries it), and runs under ${runUnder}.`;
+          return {
+            id: `SEM-APPLICABILITY-NA-${identity}`,
+            coverageClass: "method-limit",
+            title: carried.size === 0 ? `Semgrep family ${family.id} owns no rules of its own; its pack carries none` : `Semgrep family ${family.id} owns no rules of its own; its rules run under ${runUnder}`,
+            severity: "Info",
+            confidence: "N/A",
+            category: "Coverage",
+            taxonomy: "Next.js/web footgun — not applicable",
+            location: "(repo-wide)",
+            status: "Open",
+            assessment: { disposition: "not-applicable", evidenceKind: "scope", reviewStatus: "unreviewed", sourceScope: "current", reason },
+            evidence: `${reason} ${carried.size} carried rule(s) ${carried.size === 1 ? "is" : "are"} owned elsewhere; with no rule of its own the independent selection policy ${population.policy} has no rule language to select files for, and enumerated zero candidates. Population SHA-256 ${population.sha256}; config SHA-256 ${population.configSha256}. Provenance: the families' rule ownership lists and the owned Semgrep config digest.`,
+            impact: carried.size === 0
+              ? "This family runs no rule and reports nothing; no rule of this pack's set is left to any other family either."
+              : "This family runs no rule of its own, so it reports nothing itself: the findings of the rules it carries are reported by the family that owns them.",
+            fix: carried.size === 0 ? "None: the pack carries no rule on this run." : "None: the rules this family carries run, and their findings are reported, under the family that owns them.",
+            okWhen: carried.size === 0 ? "The pack carries no rule." : `Every rule this family carries is owned by a family that ran (${runUnder}).`,
+            notOkWhen: "A rule this family carries is owned by no family of the run.",
+            value: 1, ease: 5, safety: 5, mechanical: true,
+          } satisfies Finding;
+        }
         const reason = `Independent rule-language selection found no applicable target files for family ${family.id}.`;
         const provenance = "Owned Semgrep config digest and independently enumerated target candidate paths.";
         const falsifier = "Add an admitted target-language file or change the owned rule-language population, then rerun.";
         return {
           id: `SEM-APPLICABILITY-NA-${identity}`,
-          // No target file for this family: nothing was left out (GitLab #3037).
-          coverageClass: "method-limit",
+          // The family owns rules and no target file is in their languages: the layer is absent from the target (operator ruling
+          // 2026-12-19, GitLab#3165).
+          coverageClass: "not-applicable",
           title: `Semgrep family ${family.id} had no applicable target files`,
           severity: "Info",
           confidence: "N/A",
@@ -3008,20 +3045,25 @@ export function semgrepApplicabilityFindings(execution: SemgrepExecutionOutcomeR
           impact: "This family made no clean or vulnerable claim because the target contained no file admitted by its bound rule-language population.",
           fix: falsifier,
           okWhen: falsifier,
-          notOkWhen: "The target gains an admitted file while this row remains not applicable.",
+          notOkWhen: "The target gains an admitted file while this row still reports no applicable target file.",
           value: 1, ease: 5, safety: 5, mechanical: true,
         } satisfies Finding;
       }
       if (family.applicability.status !== "not-assessed") throw new Error(`${family.id}: not-assessed family lacks a matching applicability receipt`);
       const unresolved = family.applicability;
+      const ran = unresolved.evidence === "selection-semantics-unresolved" && familyExaminedOutput(family, monolithicScanned);
+      const selectors = population.unresolvedLanguages.length > 0 ? population.unresolvedLanguages.join(", ") : "its rules";
       return {
         id: `SEM-APPLICABILITY-UNRESOLVED-${identity}`,
         // The class follows what the run measured, not the status word (GitLab #3037). An unresolved language selection
         // is a gap in Harvey's own language table (GitLab#3049): when the family's owned rules loaded and the command that
         // ran it scanned paths, the notice states a method limit, whether or not the family found anything. When its rules
         // did not load, the command scanned nothing, or the engine returned nothing for candidates, the step did not run.
-        coverageClass: unresolved.evidence === "selection-semantics-unresolved" && familyExaminedOutput(family, monolithicScanned) ? "method-limit" : "core-not-run",
-        title: `Semgrep family ${family.id} applicability was not assessed`,
+        // GitLab#3165: the title and impact say the same thing as the class, so a method note never reads "not assessed".
+        coverageClass: ran ? "method-limit" : "core-not-run",
+        title: ran
+          ? `Semgrep family ${family.id} ran; Harvey's language table does not resolve its selector(s) ${selectors}`
+          : `Semgrep family ${family.id} applicability was not assessed`,
         severity: "Info",
         confidence: "N/A",
         category: "Coverage",
@@ -3030,7 +3072,9 @@ export function semgrepApplicabilityFindings(execution: SemgrepExecutionOutcomeR
         status: "Open",
         assessment: { disposition: "inventory", evidenceKind: "scope", reviewStatus: "unreviewed", sourceScope: "current", reason: unresolved.reason },
         evidence: `${unresolved.reason} Independent selection policy ${population.policy} identified ${population.candidatePaths.length} candidate path(s) for ${population.ownedRuleIds.length} owned rule(s)${population.unresolvedLanguages.length > 0 ? ` with unresolved language selector(s): ${population.unresolvedLanguages.join(", ")}` : ""}. Candidate paths: ${shown.join(", ") || "none"}${population.candidatePaths.length > shown.length ? `, and ${population.candidatePaths.length - shown.length} more` : ""}. Population SHA-256 ${population.sha256}; config SHA-256 ${population.configSha256}. Provenance: ${unresolved.provenance.join("; ")}.`,
-        impact: "No successful execution receipt exists for this family, so absence of its findings cannot be read as a clean result.",
+        impact: ran
+          ? `The family's owned rules loaded and its command scanned files, so the findings it reports stand. Harvey's own language table does not resolve the selector(s) ${selectors}, so it does not independently confirm that the command scanned every candidate file those rules apply to: the absence of a finding from this family is a statement about the files it scanned, not a clean result for every candidate path listed.`
+          : "No successful execution receipt exists for this family, so absence of its findings cannot be read as a clean result.",
         fix: unresolved.falsifier,
         okWhen: unresolved.falsifier,
         notOkWhen: "The same population still lacks a successful examined receipt.",

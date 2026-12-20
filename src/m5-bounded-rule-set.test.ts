@@ -55,19 +55,19 @@ describe.each(LANGUAGES)("M5 $language source coverage row is a method note (Git
       `^All 2 ${language} file\\(s\\) were examined by a bounded high-signal rule set; this is not full semantic coverage\\. `
       + `That rule set covers ${covers.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\. Beyond it, M5 opens ${language} files only for the unused-CSS check's class-name lookups, which report nothing about their code; ${leaves} are not read in them\\. `
       + "Identified=2 \\([0-9a-f]{64}\\); examined=2 \\([0-9a-f]{64}\\)\\. "));
-    expect(row!.impact).toBe("The audit does not present a bounded rule set as full semantic coverage. This is a limit of the method, not a step that did not run, so M5 stays assessed on this account.");
+    expect(row!.impact).toBe("The audit does not present a bounded rule set as full semantic coverage. The rule set is a limit of the method: the step examined every identified file with it, so M5 stays assessed on this account.");
     expect(validateFindings(document([row!])).ok).toBe(true);
   });
 
   it("does not say all files were examined when a directory left out of the copy shortened the count, and M5 stays partial", () => {
     const [row, ...rest] = detectM5PolyglotQualityAndCoverageFindings([...typescript(3), ...files(ext, 2)], [{ path: "gen/wide/" }]).filter((f) => f.id.includes("SOURCE-COVERAGE"));
     expect(rest).toEqual([]);
-    expect(row!.evidence).toContain(`2 ${language} file(s) were examined by a bounded high-signal rule set; this is not full semantic coverage. Any ${language} files beneath the directories left out of the copy were not examined. That rule set covers `);
+    expect(row!.evidence).toContain(`2 ${language} file(s) were examined by a bounded high-signal rule set; this is not full semantic coverage. Any ${language} files beneath the directories left out of the copy are outside the copy this step read, and M1-WIDE-STATIC-00 reports those directories. That rule set covers `);
     expect(row!.evidence).toContain("1 directory wider than the per-directory enumeration bound (gen/wide/) was left out of the copy unread, so this count leaves out every file beneath it.");
     expect(row!.evidence).not.toContain("holds further");
     expect(row!.evidence).not.toContain("All 2");
     expect(row!.evidence).toContain("(gen/wide/) was left out of the copy unread");
-    expect(row!.impact).toBe("The audit does not present a bounded rule set as full semantic coverage. The rule set is a limit of the method, not a step that did not run; the directories left out of the copy are reported by M1-WIDE-STATIC-00 and keep M5 partial.");
+    expect(row!.impact).toBe("The audit does not present a bounded rule set as full semantic coverage. The rule set is a limit of the method: the step examined every identified file with it. The directories left out of the copy are reported by M1-WIDE-STATIC-00 and keep M5 partial.");
     expect(row!.coverageClass).toBe("method-limit");
   });
 
@@ -160,7 +160,7 @@ describe("the M5 runner agrees with the rows: a bounded rule set alone never mak
     expect(left.status).toBe("partial");
     expect(left.reason).toContain("python partial (3/3 examined;");
     expect(left.reason).toContain("(gen/wide/) was left out of the copy unread");
-    expect(left.reason).toContain("Any python files beneath the directories left out of the copy were not examined.");
+    expect(left.reason).toContain("Any python files beneath the directories left out of the copy are outside the copy this step read, and M1-WIDE-STATIC-00 reports those directories.");
     expect(left.reason).not.toMatch(/holds further|further python/);
     const over = await status([...typescript(37), ...files("py", 3), ...files("cs", 3)]);
     expect(over.status).toBe("partial");
