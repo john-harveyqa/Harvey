@@ -228,12 +228,12 @@ describe("M5 hardcoded deployment classifier (#1929)", () => {
     });
     expect(findings[0]?.evidence).toBe(
       "The hardcoded-deployment check reads JavaScript and TypeScript product source only (files ending .js, .jsx, .ts, .tsx, .mjs, .cjs, .mts or .cts, outside generated, test and non-product folders). "
-      + "It read 0 such file(s) in this run and did not read the 4 product source file(s) of other languages (Python 2, Go 1, Rust 1). "
-      + `Path-set digest of the files not read: ${digestObservedPaths(broad.map((file) => file.path))}. `
+      + "It read 0 such file(s) in this run. The product source also holds 4 file(s) of other languages, outside the files it reads (Python 2, Go 1, Rust 1). "
+      + `Path-set digest of the files outside the check: ${digestObservedPaths(broad.map((file) => file.path))}. `
       + "Provenance: product-source inventory from src/detectors/load-sources.ts#loadSourceInventory (4 path(s)); selector src/detectors/m5-hardcoded-deployment.ts#isM5HardcodedDeploymentSource. "
-      + "Falsifier: the row's counts change when the check reads another language or the product source holds no file of another language.",
+      + "Falsifier: the row's counts change when the check covers another language or the product source holds no file of another language.",
     );
-    expect(findings[0]?.impact).toBe("The check says nothing about hardcoded deployment URLs or provider identifiers written in the files it did not read, so the absence of such findings there is not a clean result. This is a limit of the method and does not change the status of M5.");
+    expect(findings[0]?.impact).toBe("The check looks for hardcoded deployment URLs and provider identifiers in JavaScript and TypeScript only, so the absence of such findings in the files of other languages is not a clean result. This is a limit of the method and does not change the status of M5.");
     expect(`${findings[0]?.title} ${findings[0]?.evidence} ${findings[0]?.impact}`).not.toMatch(/not.assessed|did not run|not reached/i);
     expect(detectM5HardcodedDeploymentFindings([], { productSourceInventory: [...broad].reverse() })).toEqual(findings);
   });
@@ -244,11 +244,11 @@ describe("M5 hardcoded deployment classifier (#1929)", () => {
     const [row, ...rest] = detectM5HardcodedDeploymentFindings([ts], { productSourceInventory: inventory });
     expect(rest).toEqual([]);
     expect(row?.coverageClass).toBe("method-limit");
-    expect(row?.evidence).toContain("It read 1 such file(s) in this run and did not read the 4 product source file(s) of other languages (Python 1, C# 1, C 2).");
+    expect(row?.evidence).toContain("It read 1 such file(s) in this run. The product source also holds 4 file(s) of other languages, outside the files it reads (Python 1, C# 1, C 2).");
     expect(m5HardcodedSourceNotAssessed(inventory, [ts])).toBeUndefined();
     expect(detectM5HardcodedDeploymentFindings([ts], { productSourceInventory: [...inventory].reverse() })).toEqual([row]);
     const [left] = detectM5HardcodedDeploymentFindings([ts], { productSourceInventory: inventory, leftOutDirectories: [{ path: "gen/wide/" }] });
-    expect(left?.evidence).toContain("(Python 1, C# 1, C 2). 1 directory wider than the per-directory enumeration bound was left out of the copy unread (M1-WIDE-STATIC-00 names it), so these counts leave out every file beneath it. Path-set digest");
+    expect(left?.evidence).toContain("(Python 1, C# 1, C 2). 1 directory wider than the per-directory enumeration bound was left out of the copy (M1-WIDE-STATIC-00 names it), so these counts leave out every file beneath it. Path-set digest");
   });
 
   it("keeps targets with nothing of another language silent, whatever JavaScript/TypeScript the selector drops", () => {

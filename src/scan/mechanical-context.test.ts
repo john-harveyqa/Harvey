@@ -238,8 +238,31 @@ describe("#1851 immutable one-scan context", () => {
     const disclosure = execution.findings.find((finding) => finding.id === M5_HARDCODED_SOURCE_COVERAGE_ID);
     expect(disclosure?.coverageClass).toBe("method-limit");
     expect(disclosure?.evidence).toContain(digestObservedPaths(["src/worker.py"]));
-    expect(disclosure?.evidence).toContain("It read 0 such file(s) in this run and did not read the 1 product source file(s) of other languages (Python 1).");
+    expect(disclosure?.evidence).toContain("It read 0 such file(s) in this run. The product source also holds 1 file(s) of other languages, outside the files it reads (Python 1).");
     context.dispose();
+  });
+
+  it("tells both M5 language rows, through the registry, that a wide directory left out of the copy shortens their counts (184-R1-1)", () => {
+    for (const wide of [[], [{ path: "gen/wide/", reason: "wider than the per-directory enumeration bound" }]] as const) {
+      const root = mkdtempSync(join(tmpdir(), "harvey-m5-wide-registry-"));
+      roots.push(root);
+      mkdirSync(join(root, "src"));
+      writeFileSync(join(root, "package.json"), JSON.stringify({ name: "mixed" }));
+      writeFileSync(join(root, "src", "worker.py"), "def run():\n    return 1\n");
+      writeFileSync(join(root, "src", "index.ts"), "export const v = 1;\n");
+      const context = new MechanicalScanContext(root, { wideDirectories: wide });
+      const found = runRegisteredMechanicalDetectors(context).findings;
+      const rows = [
+        found.find((finding) => finding.id === M5_HARDCODED_SOURCE_COVERAGE_ID),
+        found.find((finding) => finding.id === "M5-SOURCE-COVERAGE-PYTHON"),
+      ];
+      for (const row of rows) {
+        expect(row, "both rows are produced").toBeDefined();
+        if (wide.length === 0) expect(row!.evidence).not.toContain("left out of the copy");
+        else expect(row!.evidence).toMatch(/1 director(?:y|ies) wider than the per-directory enumeration bound.*left out of the copy/);
+      }
+      context.dispose();
+    }
   });
 
   it("keeps a truly empty product-source target silent and records the M5 selector as not applicable", () => {

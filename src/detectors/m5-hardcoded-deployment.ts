@@ -393,7 +393,7 @@ function methodNote(
     inventoryCount: productSourceInventory.length,
     leftOut: count === 0
       ? ""
-      : ` ${count} director${count === 1 ? "y" : "ies"} wider than the per-directory enumeration bound ${count === 1 ? "was" : "were"} left out of the copy unread (M1-WIDE-STATIC-00 names ${count === 1 ? "it" : "them"}), so these counts leave out every file beneath ${count === 1 ? "it" : "them"}.`,
+      : ` ${count} director${count === 1 ? "y" : "ies"} wider than the per-directory enumeration bound ${count === 1 ? "was" : "were"} left out of the copy (M1-WIDE-STATIC-00 names ${count === 1 ? "it" : "them"}), so these counts leave out every file beneath ${count === 1 ? "it" : "them"}.`,
   };
 }
 
@@ -410,12 +410,12 @@ function sourceCoverageFinding(note: M5HardcodedMethodNote): Finding {
     taxonomy: M5_HARDCODED_SOURCE_COVERAGE_TAXONOMY,
     location: "product source inventory",
     evidence: `The hardcoded-deployment check reads JavaScript and TypeScript product source only (files ending .js, .jsx, .ts, .tsx, .mjs, .cjs, .mts or .cts, outside generated, test and non-product folders). `
-      + `It read ${note.readCount} such file(s) in this run and did not read the ${note.unreadCount} product source file(s) of other languages (${note.breakdown}).${note.leftOut} `
-      + `Path-set digest of the files not read: ${note.unreadDigest}. `
+      + `It read ${note.readCount} such file(s) in this run. The product source also holds ${note.unreadCount} file(s) of other languages, outside the files it reads (${note.breakdown}).${note.leftOut} `
+      + `Path-set digest of the files outside the check: ${note.unreadDigest}. `
       + `Provenance: product-source inventory from src/detectors/load-sources.ts#loadSourceInventory (${note.inventoryCount} path(s)); selector src/detectors/m5-hardcoded-deployment.ts#isM5HardcodedDeploymentSource. `
-      + "Falsifier: the row's counts change when the check reads another language or the product source holds no file of another language.",
-    impact: "The check says nothing about hardcoded deployment URLs or provider identifiers written in the files it did not read, so the absence of such findings there is not a clean result. This is a limit of the method and does not change the status of M5.",
-    fix: "Review deployment URLs and provider identifiers by hand in the files of other languages; the row's counts change once the check reads their language.",
+      + "Falsifier: the row's counts change when the check covers another language or the product source holds no file of another language.",
+    impact: "The check looks for hardcoded deployment URLs and provider identifiers in JavaScript and TypeScript only, so the absence of such findings in the files of other languages is not a clean result. This is a limit of the method and does not change the status of M5.",
+    fix: "Review deployment URLs and provider identifiers by hand in the files of other languages; the row's counts change once the check covers their language.",
     precisionTier: "review",
   });
 }

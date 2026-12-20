@@ -565,10 +565,10 @@ describe("the real ten probes (AUDIT_RUNNERS)", () => {
   // method note naming how many files of other languages it left unread, and does not make M5 partial. Each case runs the
   // shipping static-detect over a real tree and the shipping M5 runner over what it wrote.
   const HARDCODED_CASES = [
-    { name: "a Flask app of one file", files: { "src/service.py": "def run():\n    return 1\n" }, row: "It read 0 such file(s) in this run and did not read the 1 product source file(s) of other languages (Python 1)." },
-    { name: "a Go tree", files: { "cmd/main.go": "package main\n", "pkg/a.go": "package pkg\n" }, row: "It read 0 such file(s) in this run and did not read the 2 product source file(s) of other languages (Go 2)." },
-    { name: "a Rust tree", files: { "src/lib.rs": "pub fn f() {}\n", "src/b.rs": "pub fn g() {}\n", "src/c.rs": "pub fn h() {}\n" }, row: "It read 0 such file(s) in this run and did not read the 3 product source file(s) of other languages (Rust 3)." },
-    { name: "a Flask app with one TypeScript file", files: { "src/service.py": "def run():\n    return 1\n", "web/index.ts": "export const v = 1;\n" }, row: "It read 1 such file(s) in this run and did not read the 1 product source file(s) of other languages (Python 1)." },
+    { name: "a Flask app of one file", files: { "src/service.py": "def run():\n    return 1\n" }, row: "It read 0 such file(s) in this run. The product source also holds 1 file(s) of other languages, outside the files it reads (Python 1)." },
+    { name: "a Go tree", files: { "cmd/main.go": "package main\n", "pkg/a.go": "package pkg\n" }, row: "It read 0 such file(s) in this run. The product source also holds 2 file(s) of other languages, outside the files it reads (Go 2)." },
+    { name: "a Rust tree", files: { "src/lib.rs": "pub fn f() {}\n", "src/b.rs": "pub fn g() {}\n", "src/c.rs": "pub fn h() {}\n" }, row: "It read 0 such file(s) in this run. The product source also holds 3 file(s) of other languages, outside the files it reads (Rust 3)." },
+    { name: "a Flask app with one TypeScript file", files: { "src/service.py": "def run():\n    return 1\n", "web/index.ts": "export const v = 1;\n" }, row: "It read 1 such file(s) in this run. The product source also holds 1 file(s) of other languages, outside the files it reads (Python 1)." },
     { name: "a TypeScript app", files: { "src/index.ts": "export const v = 1;\n", "src/b.ts": "export const w = 2;\n" }, row: undefined },
   ] as const;
   it.each(HARDCODED_CASES)("M5 delivers the hardcoded-deployment method note for $name and stays assessed (GitLab#3151)", async ({ files, row }) => {

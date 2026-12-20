@@ -38,11 +38,11 @@ const produced = (inventory: readonly Source[], leftOut: { path: string }[] = []
 const hardcoded = (found: Finding[]) => found.filter((finding) => finding.id === M5_HARDCODED_SOURCE_COVERAGE_ID);
 
 const CASES = [
-  { name: "Flask-only", inventory: [...files("app", "py", 1)], sentence: "It read 0 such file(s) in this run and did not read the 1 product source file(s) of other languages (Python 1)." },
-  { name: "Go-only", inventory: [...files("cmd", "go", 4)], sentence: "It read 0 such file(s) in this run and did not read the 4 product source file(s) of other languages (Go 4)." },
-  { name: "Rust-only", inventory: [...files("src", "rs", 2)], sentence: "It read 0 such file(s) in this run and did not read the 2 product source file(s) of other languages (Rust 2)." },
-  { name: "Flask plus one TypeScript file", inventory: [...files("app", "py", 3), ...typescript(1)], sentence: "It read 1 such file(s) in this run and did not read the 3 product source file(s) of other languages (Python 3)." },
-  { name: "Python and Go beside two TypeScript files", inventory: [...files("app", "py", 2), ...files("cmd", "go", 1), ...typescript(2)], sentence: "It read 2 such file(s) in this run and did not read the 3 product source file(s) of other languages (Python 2, Go 1)." },
+  { name: "Flask-only", inventory: [...files("app", "py", 1)], sentence: "It read 0 such file(s) in this run. The product source also holds 1 file(s) of other languages, outside the files it reads (Python 1)." },
+  { name: "Go-only", inventory: [...files("cmd", "go", 4)], sentence: "It read 0 such file(s) in this run. The product source also holds 4 file(s) of other languages, outside the files it reads (Go 4)." },
+  { name: "Rust-only", inventory: [...files("src", "rs", 2)], sentence: "It read 0 such file(s) in this run. The product source also holds 2 file(s) of other languages, outside the files it reads (Rust 2)." },
+  { name: "Flask plus one TypeScript file", inventory: [...files("app", "py", 3), ...typescript(1)], sentence: "It read 1 such file(s) in this run. The product source also holds 3 file(s) of other languages, outside the files it reads (Python 3)." },
+  { name: "Python and Go beside two TypeScript files", inventory: [...files("app", "py", 2), ...files("cmd", "go", 1), ...typescript(2)], sentence: "It read 2 such file(s) in this run. The product source also holds 3 file(s) of other languages, outside the files it reads (Python 2, Go 1)." },
 ] as const;
 
 describe.each(CASES)("the hardcoded-deployment row for $name (GitLab#3151)", ({ inventory, sentence }) => {
@@ -122,7 +122,7 @@ describe("the M5 runner agrees with the row (GitLab#3151)", () => {
       expect(row.reason).toContain("(gen/wide/) was left out of the copy unread");
       const note = findings.find((f) => f.id === M5_HARDCODED_SOURCE_COVERAGE_ID);
       expect(note?.coverageClass).toBe("method-limit");
-      expect(note?.evidence).toContain("1 directory wider than the per-directory enumeration bound was left out of the copy unread (M1-WIDE-STATIC-00 names it), so these counts leave out every file beneath it.");
+      expect(note?.evidence).toContain("1 directory wider than the per-directory enumeration bound was left out of the copy (M1-WIDE-STATIC-00 names it), so these counts leave out every file beneath it.");
     }
   });
 });
