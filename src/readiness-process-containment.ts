@@ -5,6 +5,7 @@ import { isAbsolute, join, relative, sep } from "node:path";
 import type { Socket } from "node:net";
 import { debuglog } from "node:util";
 import type { ReadinessSpawnRequest } from "./audit-readiness-authority.js";
+import { daemonClockEvidence, daemonInstant, observerTimes, type DaemonClockSample } from "./audit-readiness-clock.js";
 import { BoundedOutputCapture, configureBoundedProcess, validateBoundedProcessRequest, type BoundedProcessOptions, type BoundedProcessResult, type ReadinessProcessContainment } from "./bounded-process.js";
 import { verifyRunRoot, type DisposableTarget } from "./disposable-target.js";
 
@@ -131,6 +132,16 @@ class DockerLocal {
   async json(method: string, path: string, body?: unknown): Promise<Record<string, unknown>> {
     try { return record(JSON.parse((await this.bytes(method, path, body)).toString("utf8"))); }
     catch (error) { if (error instanceof RuntimeFailure) throw error; throw new RuntimeFailure("RUNTIME_RESPONSE_INVALID"); }
+  }
+
+  /** GitLab#3215: the daemon host's clock between two readings of the controller's, or null when it does not answer with one. */
+  async clock(): Promise<DaemonClockSample | null> {
+    try {
+      const requestedAt = timestamp();
+      const daemonAt = daemonInstant((await this.json("GET", `/v${API}/info`)).SystemTime);
+      const answeredAt = timestamp();
+      return daemonAt === null ? null : { requestedAt, daemonAt, answeredAt };
+    } catch { return null; }
   }
 
   async attach(id: string, onData: (stream: 1 | 2, bytes: Buffer) => void): Promise<{ send: (bytes: Buffer) => void; done: Promise<boolean>; destroy: () => void }> {
@@ -448,6 +459,7 @@ export function createReadinessContainedProcessRunner(options: {
       result.succeeded = result.state === "exited" && result.pid !== null && result.exit?.code === 0 && result.exit.signal === null && result.close?.code === 0 && result.close.signal === null
         && result.errors.length === 0 && result.termination.reason === null && result.termination.tree === "absent" && !result.termination.stdioForcedClosed
         && result.containment.kind === "docker-pid-namespace" && result.containment.namespace === "terminated" && result.containment.isolationVerified && result.containment.metadata === "verified" && result.containment.cleanup === "removed" && result.containment.targetIdentity !== null
+        && result.containment.daemonClock?.status === "verified"
         && [result.stdout, result.stderr].every((stream) => stream.complete && !stream.truncated && !stream.redactionTruncated);
       return result;
     };
@@ -495,6 +507,7 @@ async function executeContained(config: Required<ReadinessContainmentConfig>, re
   let attachment: Awaited<ReturnType<DockerLocal["attach"]>> | undefined;
   let creationAttempted = false, startAttempted = false, streamComplete = false;
   let markerCreated = false;
+  let clockBeforeStart: DaemonClockSample | null = null;
   let digest = "";
   let parentFailure: "abort" | "timeout" | "observer-error" | null = null;
   const observedFailure = (): "abort" | "timeout" | "observer-error" | null => parentFailure;
@@ -536,6 +549,7 @@ async function executeContained(config: Required<ReadinessContainmentConfig>, re
     attachment = await client.attach(evidence.containerId, (stream, bytes) => { try { onData(stream, bytes); } catch { parentFailure = "observer-error"; wake(); } });
     if (bounds.signal?.aborted) { parentFailure = "abort"; throw new RuntimeFailure("ABORTED_BEFORE_START"); }
     assertArgv(request);
+    clockBeforeStart = await client.clock();
     startAttempted = true; evidence.namespace = "unconfirmed"; evidence.targetWork = "unknown"; result.termination.tree = "unconfirmed";
     await client.bytes("POST", `/v${API}/containers/${evidence.containerId}/start`);
     attachment.send(requestBytes);
@@ -568,6 +582,7 @@ async function executeContained(config: Required<ReadinessContainmentConfig>, re
         requireTerminal(view);
         evidence.namespace = startAttempted ? "terminated" : "not-started";
         evidence.terminalObservation = { at: timestamp(), running: false, pid: 0 };
+        const clockAfterEnd = startAttempted ? await client.clock() : null;
         result.termination.tree = startAttempted ? "absent" : "not-started";
         if (attachment) streamComplete = await Promise.race([attachment.done, delay(bounds.closeGraceMs).then(() => false)]);
         if (startAttempted) {
@@ -586,6 +601,11 @@ async function executeContained(config: Required<ReadinessContainmentConfig>, re
             result.errors.push(...observed.errors); result.termination.reason = observed.reason; result.termination.attempts = observed.attempts;
             result.termination.stdioForcedClosed = observed.forced || !streamComplete || !observed.stdoutEnded || !observed.stderrEnded;
           } catch { error("observer", "OBSERVER_METADATA_UNVERIFIED"); result.state = "observer-error"; result.termination.stdioForcedClosed = true; }
+          // GitLab#3215: the ended container's own start and end, on the daemon host's clock with the observer's times.
+          const state = record(view.State);
+          const containerStartedAt = daemonInstant(state.StartedAt), containerFinishedAt = daemonInstant(state.FinishedAt);
+          evidence.daemonClock = daemonClockEvidence(containerStartedAt && containerFinishedAt ? { startedAt: containerStartedAt, finishedAt: containerFinishedAt } : null,
+            { beforeStart: clockBeforeStart, afterEnd: clockAfterEnd }, observerTimes(result));
         }
         await client.bytes("DELETE", `/v${API}/containers/${evidence.containerId}?force=false&v=false`);
         evidence.cleanup = "removed";
