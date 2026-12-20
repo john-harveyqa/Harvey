@@ -685,7 +685,7 @@ function sealedRefusal(text: string, at: string, rules: PathRules): PathRefusal 
   // inside it is no field of the block, and every token in it, however nested, is held to the stage-output rule.
   if (SEALED_OUTPUT_AT.test(at)) return tokensOutside(false) ? "output" : undefined;
   // Read before anything is parsed, as stage output is: a script's text is never read as JSON, so a key inside it is no field of the block.
-  if (SEALED_SCRIPT_AT.test(at)) return /[\u0000-\u001f\u007f-\u009f]/.test(text) || tokensOutside(true) ? "path" : undefined;
+  if (SEALED_SCRIPT_AT.test(at)) return /\p{Cc}/u.test(text) || tokensOutside(true) ? "path" : undefined;
   if (/^\s*[{[]/.test(text)) {
     let parsed: unknown;
     try { parsed = JSON.parse(text); } catch { parsed = undefined; }
