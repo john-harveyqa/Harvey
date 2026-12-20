@@ -189,7 +189,7 @@ function coverageParts(rows: readonly Finding[], describe: (f: Finding) => strin
     count: notRead.length,
     reasons: notRead.map(describe),
     needs: [...new Set(notRead.map((f) => f.fix))],
-    notes: rows.filter((f) => !notRead.includes(f)).map((f) => coverageNoticeLine(f.coverageClass, f.id, `${f.title}. ${f.impact}`)),
+    notes: rows.filter((f) => !notRead.includes(f)).map((f) => coverageNoticeLine(f.coverageClass, f.id, describe(f))),
   };
 }
 const locationTitleImpact = (f: Finding): string => `${f.location}: ${f.title}. ${f.impact}`;

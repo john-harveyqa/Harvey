@@ -45,9 +45,9 @@ describe("quick-scan scorecard consumer", () => {
     expect(m5.reason).toContain("ROW-CORE title");
     for (const id of ["ROW-METHOD", "ROW-NA", "ROW-NONE"]) { expect(m5.reason, id).not.toContain(id); expect(m5.needs, id).not.toContain(id); }
     expect([...(m5.coverageNotes ?? [])].sort()).toEqual([
-      "Coverage notice ROW-NONE: ROW-NONE title. ROW-NONE impact",
-      "Method note: ROW-METHOD: ROW-METHOD title. ROW-METHOD impact",
-      "Not applicable to this app: ROW-NA: ROW-NA title. ROW-NA impact",
+      "Coverage notice ROW-NONE: (repo-wide): ROW-NONE title. ROW-NONE impact",
+      "Method note: ROW-METHOD: (repo-wide): ROW-METHOD title. ROW-METHOD impact",
+      "Not applicable to this app: ROW-NA: (repo-wide): ROW-NA title. ROW-NA impact",
     ]);
     const text = printed(m5).replace(/\s+/g, " ");
     expect(text).toContain("(2 coverage row(s) inside this dimension state what it could not read");
@@ -78,7 +78,16 @@ describe("quick-scan scorecard consumer", () => {
     expect(m9.status).toBe("graded");
     expect(m9.notAssessedRows).toBeUndefined();
     expect(m9.reason).toBeUndefined();
-    expect(m9.coverageNotes).toEqual([expect.stringMatching(/^Method note: M9-\S+: M9 data-fetching waterfall/)]);
+    expect(m9.coverageNotes).toEqual([expect.stringMatching(/^Method note: M9-\S+: \(whole target\): M9 data-fetching waterfall/)]);
     expect(printed(m9)).not.toContain("could not read");
+  });
+
+  // Review 195-R1-1: a note keeps the row's location, so two same-titled rows of two workspaces stay told apart.
+  it.each([["apps/a", "apps/b"], ["apps/b", "apps/a"]])("names each workspace on two same-titled notes (%s then %s)", (first, second) => {
+    const at = (id: string, location: string): Finding => ({ ...row(id, undefined), title: "M9 not assessed — server-only module guard (Remix)", location });
+    const m5 = m5Of([at("M9-02", first), at("M9-11", second)]);
+    for (const ws of [first, second]) expect(m5.coverageNotes, ws).toContainEqual(expect.stringContaining(`${ws}: M9 not assessed`));
+    const text = printed(m5).replace(/\s+/g, " ");
+    for (const ws of [first, second]) expect(text, ws).toContain(`${ws}: M9 not assessed`);
   });
 });
