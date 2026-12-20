@@ -1522,6 +1522,8 @@ describe("buildCoverageMatrix", () => {
     const staticPositives = CORPUS.filter((e) => e.kind === "positive" && !isLiveTier(e.expectedTier) && e.expectedTier !== "none");
     const synth: Finding[] = staticPositives.map((e) =>
       finding({
+        // A key written as a finding id is held against the id (GitLab#3193), so the stand-in carries it as one.
+        id: (e.match ?? ["X"])[0],
         location: e.manifest ? `${e.manifest} (${e.location})` : `${e.location}:1`,
         title: (e.match ?? [""])[0],
         taxonomy: (e.match ?? [""])[0],
