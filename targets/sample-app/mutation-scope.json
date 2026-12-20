@@ -3,6 +3,8 @@
  "exclusions": {
   "next.config.js": "Build configuration, not application code: it only sets Next.js options.",
   "vitest.config.ts": "Test-runner configuration.",
+  "eslint.config.mjs": "Lint configuration, not application code: it only selects ESLint rules.",
+  "scripts/generate-db-types.mjs": "A build-time code generator read by the codegen script, never imported by the app; its output is lib/db/database.types.ts.",
   "lib/legacy/index.ts": "A barrel of re-exports: it holds no statement a mutant could change.",
   "lib/ui/index.ts": "A barrel of re-exports: it holds no statement a mutant could change.",
   "deploy/ecosystem.config.js": "Process-manager deployment configuration read by an external tool, never imported by the app.",
