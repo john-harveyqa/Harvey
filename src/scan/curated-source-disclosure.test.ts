@@ -283,7 +283,9 @@ describe("the two disclosure rows", () => {
     { lockfile: "package-lock.json", name: "next", source: "https://example.test/…/next.tgz", why: "the lockfile's version field holds a source, not a release version" },
   ];
 
-  it("splits the copies between the curated check and the Next.js check, each row naming package, source, reason, provenance and falsifier", () => {
+  // GitLab #3255 curated next advisories, so a next copy with no comparable version is unassessed by BOTH checks: the
+  // curated row names it with the other packages, and the end-of-life row names only next.
+  it("names each copy in the check that judged it, each row naming package, source, reason, provenance and falsifier", () => {
     const [curated] = curatedSourceDisclosure(gaps);
     const [eol] = nextEolSourceDisclosure(gaps);
     expect([curated!.id, eol!.id]).toEqual(["DEP-CURATED-00", "DEP-NEXT-EOL-00"]);
@@ -297,7 +299,8 @@ describe("the two disclosure rows", () => {
     }
     expect(curated!.evidence).toContain("undici in package-lock.json, installed from github:acme/undici#abc1234");
     expect(curated!.evidence).toContain("axios in services/api/pnpm-lock.yaml, installed from file:../axios");
-    expect(curated!.evidence).not.toContain("next");
+    expect(curated!.evidence).toContain("next in package-lock.json, installed from https://example.test/…/next.tgz");
+    expect(curated!.evidence).toContain("axios, jsonwebtoken, next, undici, ws");
     expect(eol!.evidence).toContain("next in package-lock.json, installed from https://example.test/…/next.tgz");
     expect(eol!.evidence).not.toContain("undici");
   });
@@ -305,7 +308,8 @@ describe("the two disclosure rows", () => {
   it("draws no row when there is nothing to disclose, and none of the other check's rows", () => {
     expect(curatedSourceDisclosure([])).toEqual([]);
     expect(nextEolSourceDisclosure([])).toEqual([]);
-    expect(curatedSourceDisclosure(gaps.filter((gap) => gap.name === "next"))).toEqual([]);
+    expect(curatedSourceDisclosure(gaps.filter((gap) => gap.name === "next")).map((row) => row.id)).toEqual(["DEP-CURATED-00"]);
+    expect(curatedSourceDisclosure(gaps.filter((gap) => gap.name === "left-pad"))).toEqual([]);
     expect(nextEolSourceDisclosure(gaps.filter((gap) => gap.name !== "next"))).toEqual([]);
   });
 });
