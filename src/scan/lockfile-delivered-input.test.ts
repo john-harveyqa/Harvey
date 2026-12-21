@@ -22,11 +22,27 @@ afterEach(() => {
 const manifest = JSON.stringify({ name: "x", version: "1.0.0", dependencies: { "left-pad": "1.3.0" } });
 const asRoot = process.getuid?.() === 0;
 
-type Shape = "no lockfile" | "dangling lockfile link" | "lockfile link out of the tree" | "unreadable lockfile" | "lockfile that does not parse";
+type Shape = "no lockfile" | "workspace lockfile below the root" | "nested project lockfile" | "lockfile in a case variant" | "lockfile inside node_modules" | "dangling lockfile link" | "lockfile link out of the tree" | "unreadable lockfile" | "lockfile that does not parse";
 function deliver(shape: Shape): string {
   const dir = mkdtempSync(join(tmpdir(), "harvey-lock-input-"));
   dirs.push(dir);
   writeFileSync(join(dir, "package.json"), manifest);
+  if (shape === "workspace lockfile below the root") {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "x", version: "1.0.0", workspaces: ["packages/*"], dependencies: { "left-pad": "1.3.0" } }));
+    mkdirSync(join(dir, "packages", "a"), { recursive: true });
+    writeFileSync(join(dir, "packages", "a", "package.json"), JSON.stringify({ name: "a", version: "1.0.0" }));
+    writeFileSync(join(dir, "packages", "a", "package-lock.json"), "{}");
+  }
+  if (shape === "nested project lockfile") {
+    mkdirSync(join(dir, "apps", "web"), { recursive: true });
+    writeFileSync(join(dir, "apps", "web", "package.json"), JSON.stringify({ name: "web", version: "1.0.0" }));
+    writeFileSync(join(dir, "apps", "web", "package-lock.json"), "{}");
+  }
+  if (shape === "lockfile in a case variant") writeFileSync(join(dir, "Package-Lock.JSON"), "{}");
+  if (shape === "lockfile inside node_modules") {
+    mkdirSync(join(dir, "node_modules", "dep"), { recursive: true });
+    writeFileSync(join(dir, "node_modules", "dep", "package-lock.json"), "{}");
+  }
   if (shape === "dangling lockfile link") symlinkSync(join(dir, "no-such-file"), join(dir, "package-lock.json"));
   if (shape === "lockfile link out of the tree") {
     const outside = mkdtempSync(join(tmpdir(), "harvey-lock-outside-"));
@@ -56,7 +72,7 @@ async function scopeRow(target: string, told: "from the target" | "nothing"): Pr
 }
 
 describe("a lockfile that is in the target reads as a step that did not run (203-R1-1, 203-S1-1)", () => {
-  const present: Shape[] = ["dangling lockfile link", "lockfile link out of the tree", "lockfile that does not parse", ...(asRoot ? [] : ["unreadable lockfile" as const])];
+  const present: Shape[] = ["workspace lockfile below the root", "nested project lockfile", "lockfile in a case variant", "dangling lockfile link", "lockfile link out of the tree", "lockfile that does not parse", ...(asRoot ? [] : ["unreadable lockfile" as const])];
 
   it.each(present)("%s: lstat of the target finds it, and SUP-SCOPE-00 stays core-not-run", async (shape) => {
     const target = deliver(shape);
@@ -90,5 +106,13 @@ describe("a lockfile that is in the target reads as a step that did not run (203
     } finally {
       scope.cleanup();
     }
+  });
+
+  // A package manager's install folder carries the lockfiles of the packages in it, which are not this project's: it is not entered
+  // (the same folder every scan of the project skips). The decision is stated here so a change to it is a decision, not a drift.
+  it("does not read a dependency's own lockfile inside node_modules as the project's", async () => {
+    const target = deliver("lockfile inside node_modules");
+    expect(targetLockfileEntries(target)).toBe("none");
+    expect((await scopeRow(target, "from the target")).coverageClass).toBe("optional-scope");
   });
 });

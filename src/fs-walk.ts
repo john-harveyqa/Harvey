@@ -415,19 +415,6 @@ export function readNamesVolatile(dir: string, limit: number, exceeded: () => Er
   return all.map((name) => ({ name, key: Buffer.from(name) })).sort((a, b) => Buffer.compare(a.key, b.key)).map(({ name }) => name);
 }
 
-/**
- * Whether `path` is an entry of any kind, read with lstat so a link is an entry whether or not it resolves (GitLab#3216). Only
- * ENOENT says "absent": a refused read (EACCES), a link loop or any other failure leaves the question open, so it reads as
- * present, which is the fail-safe answer for a caller deciding that an input was never supplied.
- */
-export function entryExistsLstat(path: string): boolean {
-  try {
-    return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code !== "ENOENT";
-  }
-}
-
 /** The most entries `findEntriesNamed` visits before it stops and says it did not finish. */
 const NAMED_ENTRY_WALK_LIMIT = 500_000;
 
@@ -436,40 +423,60 @@ interface NamedEntryWalk {
   found: string[];
   /** False when the walk stopped before it had met every entry: `found` may then be missing some. */
   complete: boolean;
-  /** Why the walk stopped, naming a target-relative folder. */
-  stopped?: string;
+  /** Why the walk stopped: a target-relative place (raw, for the caller to encode) and the cause. */
+  stopped?: { where: string; why: string };
 }
 
 /**
- * Every entry called `name` at or below `root`, found without following a link (a link to a folder is not entered). A folder the
- * process is refused a listing of, a folder wider than the per-directory bound or a tree past `limit` entries ends the walk as incomplete
- * instead of being skipped, so "none found" is only read from a walk that finished.
+ * Every entry called one of `names` at or below `root`, of any kind and found without following a link (a link to a folder is not
+ * entered). A name counts when it matches in any letter case, and again when lstat of the name in the folder finds an entry: the volume
+ * decides which spellings are one name, and a spelling git reads as the repository on that volume (`.GIT` on a case-insensitive one) must
+ * not read as absent. A case variant counts as present on a case-sensitive volume too, the safe direction. Limit: the other spellings git
+ * recognises on NTFS and HFS+ (short names, ignorable characters) are not modelled beyond what the volume's own lstat answers.
+ * A folder the process is refused a listing of, a folder wider than the per-directory bound or a tree past `limit` entries ends the walk as
+ * incomplete instead of being skipped, so "none found" is only read from a walk that finished. A folder called one of `skipFolders` is
+ * not entered (its own name still matches when it is one of `names`).
  */
-export function findEntriesNamed(root: string, name: string, limit = NAMED_ENTRY_WALK_LIMIT): NamedEntryWalk {
+export function findEntriesNamed(root: string, names: readonly string[], options: { limit?: number; skipFolders?: readonly string[] } = {}): NamedEntryWalk {
+  const limit = options.limit ?? NAMED_ENTRY_WALK_LIMIT;
+  const skip = new Set(options.skipFolders ?? []);
   const found: string[] = [];
+  const wanted = new Set(names.map((name) => name.toLowerCase()));
   let visited = 0;
   const pending: string[] = [""];
   while (pending.length > 0) {
     const prefix = pending.pop()!;
     const dir = prefix === "" ? root : join(root, prefix);
+    const where = prefix === "" ? "." : prefix;
     let entries: Dirent[];
     try {
       entries = readdirSync(dir, { withFileTypes: true });
     } catch (error) {
-      return { found, complete: false, stopped: `${prefix === "" ? "." : prefix}: ${(error as NodeJS.ErrnoException).code ?? (error as Error).message}` };
+      return { found, complete: false, stopped: { where, why: (error as NodeJS.ErrnoException).code ?? "unreadable" } };
     }
-    if (entries.length > DIRECTORY_ENTRY_LIMIT) return { found, complete: false, stopped: `${prefix === "" ? "." : prefix}: wider than ${DIRECTORY_ENTRY_LIMIT} entries` };
+    if (entries.length > DIRECTORY_ENTRY_LIMIT) return { found, complete: false, stopped: { where, why: `wider than ${DIRECTORY_ENTRY_LIMIT} entries` } };
+    const listed = new Set<string>();
     for (const entry of entries) {
       visited += 1;
-      if (visited > limit) return { found, complete: false, stopped: `more than ${limit} entries` };
+      if (visited > limit) return { found, complete: false, stopped: { where, why: `more than ${limit} entries` } };
       const path = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
-      if (entry.name === name) {
+      const lower = entry.name.toLowerCase();
+      if (wanted.has(lower)) {
         // Its inside is the entry's own business: a match is not entered.
         found.push(path);
+        listed.add(lower);
         continue;
       }
       // A link is not entered, whether or not it resolves: the type comes from the entry itself, not from following it.
-      if (entry.isDirectory()) pending.push(path);
+      if (entry.isDirectory() && !skip.has(entry.name)) pending.push(path);
+    }
+    for (const name of names) {
+      if (listed.has(name.toLowerCase())) continue;
+      try {
+        if (lstatSync(join(dir, name), { throwIfNoEntry: false }) !== undefined) found.push(prefix === "" ? name : `${prefix}/${name}`);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return { found, complete: false, stopped: { where, why: (error as NodeJS.ErrnoException).code ?? "unreadable" } };
+      }
     }
   }
   return { found, complete: true };

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -9,6 +9,7 @@ import type { Finding, ReportMeta } from "../findings.js";
 import { GIT_HISTORY_UNUSABLE_PREFIX, gitHistoryInput, gitRefusalOf } from "./git-probe.js";
 import { resolveScanScope } from "./scan-scope.js";
 import { gitHistoryRootDisclosure } from "./secrets.js";
+import { toSarif } from "../sarif.js";
 
 // GitLab#3216 (operator ruling 2026-12-20): the git-history decision of the secrets phase, as scanSecrets takes it from git's own answers, on a folder that holds no git history
 // (an archive export, or a folder inside a repository) and on a repository git refuses to read. The first is an input the run was
@@ -91,6 +92,8 @@ describe("history that is in the tree is never read as 'no history was supplied'
     else if (shape === "missing objects directory") { commit(dir); rmSync(join(dir, ".git", "objects"), { recursive: true, force: true }); }
     else if (shape === "empty .git folder") mkdirSync(join(dir, ".git"));
     else if (shape === "nested repository") { mkdirSync(join(dir, "nested", "inner"), { recursive: true }); commit(join(dir, "nested", "inner")); }
+    else if (shape === "damaged .GIT at the root") { commit(dir); renameSync(join(dir, ".git"), join(dir, ".GIT")); writeFileSync(join(dir, ".GIT", "HEAD"), "garbage\n"); }
+    else if (shape === "nested .GIT") { mkdirSync(join(dir, "nested", "inner"), { recursive: true }); commit(join(dir, "nested", "inner")); renameSync(join(dir, "nested", "inner", ".git"), join(dir, "nested", "inner", ".GIT")); }
     else if (shape === "dangling .git link") symlinkSync(join(dir, "no-such-place"), join(dir, ".git"));
     else if (shape === "gitfile to a missing folder") writeFileSync(join(dir, ".git"), `gitdir: ${join(dir, "no-such-gitdir")}\n`);
     return dir;
@@ -100,6 +103,7 @@ describe("history that is in the tree is never read as 'no history was supplied'
   const shapes: [string, string | undefined][] = [
     ["damaged HEAD", ".git"], ["missing objects directory", ".git"], ["empty .git folder", ".git"], ["nested repository", "nested/inner/.git"],
     ["dangling .git link", ".git"], ["gitfile to a missing folder", ".git"],
+    ["damaged .GIT at the root", ".GIT"], ["nested .GIT", "nested/inner/.GIT"],
   ];
   it.each(shapes)("%s stays a step that did not run, naming the entry", (shape, entry) => {
     const row = rowOf(build(shape));
@@ -147,5 +151,38 @@ describe("history that is in the tree is never read as 'no history was supplied'
     } finally {
       process.env.PATH = path;
     }
+  });
+
+  // 203-S2-2: a client folder name is printed percent-encoded and cut to a fixed length, so no control, escape or bidi character reaches the
+  // row, the SARIF or the findings export raw.
+  it("prints a hostile folder name encoded and bounded, never raw", () => {
+    const dir = build("archive");
+    const hostile = "ev\u001b[31mil\u202etxt.\nline";
+    mkdirSync(join(dir, hostile, ".git"), { recursive: true });
+    mkdirSync(join(dir, "x".repeat(100), "y".repeat(100), "z".repeat(100), ".git"), { recursive: true });
+    const row = rowOf(dir)!;
+    expect(row.coverageClass).toBe("core-not-run");
+    for (const text of [row.evidence, JSON.stringify(row), JSON.stringify(toSarif([row], { coverageAbsent: "test" }))]) {
+      expect(text).not.toContain("\u001b");
+      expect(text).not.toContain("\u202e");
+      expect(text).not.toContain("\nline");
+    }
+    expect(row.evidence).toContain("%E2%80%AE");
+    expect(row.evidence).toContain("%1B");
+    expect(row.evidence).not.toContain("z".repeat(10));
+    expect(row.evidence).toContain("...");
+  });
+
+  it("counts entries past the five it names", () => {
+    const dir = build("archive");
+    for (let i = 0; i < 7; i += 1) mkdirSync(join(dir, `d${i}`, ".git"), { recursive: true });
+    expect(rowOf(dir)!.evidence).toContain("and 2 more");
+  });
+
+  // The volume decides which spellings are one name: on a case-insensitive one an lstat of `.git` finds a `.GIT`, and the name comparison finds it on any volume.
+  it("reads a case variant as present on this volume, whatever its letter case", () => {
+    const dir = build("archive");
+    mkdirSync(join(dir, ".Git"));
+    expect(rowOf(dir)).toMatchObject({ coverageClass: "core-not-run" });
   });
 });

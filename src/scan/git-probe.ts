@@ -1,5 +1,6 @@
 import { runClientGit } from "../client-git.js";
 import { findEntriesNamed, statSafe } from "../fs-walk.js";
+import { encodedTargetPath } from "./target-path-identity.js";
 import { gitRefusalSummary } from "./git-refusal.js";
 
 // A probe that asks git "is this a repository?" expects exactly one failure: git's own
@@ -38,14 +39,22 @@ export const GIT_HISTORY_UNUSABLE_PREFIX = "git history is in the target and was
  */
 export type GitHistoryInput = Exclude<GitRepoRootStatus, { state: "not-root" }> | { state: "absent" } | { state: "unusable"; reason: string };
 
+/** A client path as printed in a row: percent-encoded (controls, bidi and other format characters stay unambiguous) and cut to a fixed length. */
+const PRINTED_PATH_LIMIT = 120;
+function printedPath(path: string): string {
+  const encoded = encodedTargetPath(path);
+  return JSON.stringify(encoded.length > PRINTED_PATH_LIMIT ? `${encoded.slice(0, PRINTED_PATH_LIMIT - 3)}...` : encoded);
+}
+
 export function gitHistoryInput(dir: string): GitHistoryInput {
   const status = gitRepoRootStatus(dir);
   if (status.state !== "not-root") return status;
-  const walk = findEntriesNamed(dir, ".git");
-  if (!walk.complete) return { state: "unusable", reason: `whether the tree holds a \`.git\` entry could not be established (the search stopped at ${JSON.stringify(walk.stopped ?? "an unknown place")}), so history may be there` };
+  const walk = findEntriesNamed(dir, [".git"]);
+  if (!walk.complete) return { state: "unusable", reason: `whether the tree holds a \`.git\` entry could not be established (the search stopped at ${printedPath(walk.stopped?.where ?? "an unknown place")}: ${walk.stopped?.why.replace(/[^\w .-]/g, "?") ?? "unknown"}), so history may be there` };
   if (walk.found.length === 0) return { state: "absent" };
-  const named = walk.found.slice(0, 5).map((path) => JSON.stringify(path)).join(", ");
-  return { state: "unusable", reason: `the tree holds ${walk.found.length} \`.git\` entr${walk.found.length === 1 ? "y" : "ies"} (${named}${walk.found.length > 5 ? ", and more" : ""}) that git does not accept as the repository root of this target, so that history was not scanned` };
+  const shown = walk.found.slice(0, 5).map(printedPath).join(", ");
+  const more = walk.found.length > 5 ? `, and ${walk.found.length - 5} more` : "";
+  return { state: "unusable", reason: `the tree holds ${walk.found.length} \`.git\` entr${walk.found.length === 1 ? "y" : "ies"} (${shown}${more}) that git does not accept as the repository root of this target, so that history was not scanned` };
 }
 
 export type GitRepoRootStatus = { state: "root" } | { state: "not-root" } | { state: "refused"; reason: string };

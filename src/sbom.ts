@@ -35,7 +35,7 @@ import { join, posix } from "node:path";
 import { parse as parseYaml } from "yaml";
 import parseSpdxExpression from "spdx-expression-parse";
 import { errorCause, renderClientText, reportFrame } from "./client-path-text.js";
-import { entryExistsLstat, readFileInside, RefusedTargetFileError } from "./fs-walk.js";
+import { findEntriesNamed, readFileInside, RefusedTargetFileError } from "./fs-walk.js";
 import { stripTrailingComment } from "./line-rest.js";
 import { redactSecrets } from "./secret-redact.js";
 import { collectWorkspaceManifests } from "./workspaces.js";
@@ -1541,12 +1541,17 @@ function manifestComponents(dir: string): { components: SbomComponent[]; unreada
 const LOCKFILE_NAMES: readonly string[] = ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "npm-shrinkwrap.json", "bun.lockb", "bun.lock"];
 
 /**
- * GitLab#3216 (fail-safe first): "none" only when lstat finds no entry under any lockfile name in `targetDir`, the folder that was
- * delivered, not Harvey's scratch copy of it (which leaves out what the OS refused to let Harvey read and what a Git scope does not
- * track). A link counts whether or not it resolves, an unreadable file counts, and so does any lstat answer but "no such entry".
+ * GitLab#3216 (fail-safe first): "none" only when a finished no-follow walk of `targetDir`, the folder that was delivered and not Harvey's
+ * scratch copy of it (which leaves out what the OS refused to let Harvey read and what a Git scope does not track), meets no entry under
+ * any lockfile name at the root or in any folder below it, in any letter case. A workspace's or a nested project's lockfile counts: a
+ * lockfile that is there and was not read for the manifest being assessed is present but unread. A link counts whether or not it
+ * resolves, an unreadable file counts, and a walk that stops early is "present" (unknown). A folder called `node_modules` is not
+ * entered: what a package manager installed there carries its own lockfiles, which belong to those packages and not to this project, and
+ * every scan of the project skips it.
  */
 export function targetLockfileEntries(targetDir: string): "none" | "present" {
-  return LOCKFILE_NAMES.some((file) => entryExistsLstat(join(targetDir, file))) ? "present" : "none";
+  const walk = findEntriesNamed(targetDir, LOCKFILE_NAMES, { skipFolders: ["node_modules"] });
+  return walk.complete && walk.found.length === 0 ? "none" : "present";
 }
 
 export function collectDependencies(dir: string, only?: string): DependencySource {
