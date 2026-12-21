@@ -10,7 +10,7 @@ import { runAudit, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { type ReportMeta, validateFindings } from "./findings.js";
 import { probeExec } from "./probe-exec.js";
-import { killIfStillOwned, ownedNow, type OwnedPid } from "./process-start-test-support.js";
+import { killIfStillOwned, ownedNow, type OwnedPid } from "./cli/process-start-test-support.js";
 import { QUALITY_SCAN_STEP_SECONDS, qualityScanDeadlineMs, qualityScanScopeCount } from "./quality-scan-deadline.js";
 
 const meta: ReportMeta = {

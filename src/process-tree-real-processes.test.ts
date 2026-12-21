@@ -12,7 +12,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { probeExec } from "./probe-exec.js";
-import { killIfStillOwned, ownedNow, type OwnedPid } from "./process-start-test-support.js";
+import { killIfStillOwned, ownedNow, type OwnedPid } from "./cli/process-start-test-support.js";
 import { DescendantTree } from "./process-tree.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
