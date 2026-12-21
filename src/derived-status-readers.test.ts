@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import { buildHtml } from "../report-template/render.mjs";
+import { mechanicalFinding } from "./scan/common.js";
 import { AUDIT_MODULES, type AuditModule, type ModuleCoverage } from "./audit-coverage.js";
 import { diffAgainstBaseline } from "./audit-diff.js";
 import { assembleEngagementDocument, deriveCoverage, modulesRanInReport, scopeFollowingReport, TENANT_ISOLATION_GAPS_FOUND, TENANT_ISOLATION_NOT_VERIFIED, TENANT_ISOLATION_POSSIBLE_GAPS, tenantIsolationFor } from "./audit-report.js";
@@ -38,6 +39,18 @@ const UNRELATED: [string, Finding][] = [
   ["a Compose row", defect("M1", { id: "COMPOSE-1", category: "Container orchestration (Compose)", taxonomy: "Compose hardening" })],
   ["an RLS performance advisory", defect("M1", { id: "SB-RLS-INITPLAN-x", category: "Performance", taxonomy: "RLS policy re-evaluated per row (performance)" })],
 ];
+// M2 rows built through the real mechanicalFinding with the field sets their emitters use (src/pentest/data-residue.ts,
+// src/dynamic-validate.ts, src/pentest/app-hang.ts, src/pentest/client-surface.ts, and the cross-tenant app-route probe).
+type M2Input = Partial<Parameters<typeof mechanicalFinding>[0]> & { id: string; title: string; taxonomy: string };
+const m2Row = (over: M2Input): Finding => mechanicalFinding({ severity: "Medium", category: "Dynamic pen-test (M2)", location: "http://127.0.0.1:54321", evidence: "e", impact: "i", fix: "f", precisionTier: "high", ...over });
+const M2_NOT_ISOLATION: [string, Finding][] = [
+  ["a data-residue scope disclosure", m2Row({ id: "M2-DATA-RESIDUE-SCOPE", title: "Data residue after deletion: what the dynamic probe covered", severity: "Info", taxonomy: "M2 — Scope disclosure", coverageClass: "core-not-run" })],
+  ["a provisioning failure", m2Row({ id: "M2-PROVISION-MIGRATE", title: "Client migrations do not apply cleanly to a fresh local stack", taxonomy: "M2 — Provisioning / reproducibility" })],
+  ["a route hang", m2Row({ id: "M2-APP-ROUTE-HANG-1a2b3c4d", title: "Availability: GET /x did not send a response", confidence: "Confirmed", taxonomy: "M2 — App-route / availability (route sends no response)" })],
+  ["an embedded client key", m2Row({ id: "M2-SURFACE-web-1", title: "Privileged key embedded in client-only app", severity: "Critical", category: "Dynamic pen-test (M2)", taxonomy: "Client-only surface / embedded secret" })],
+  ["a data-residue finding", m2Row({ id: "M2-RESIDUE-SOFTDELETE-t", title: "Soft-deleted rows still served", taxonomy: "M2 — Data residue / soft delete" })],
+];
+const m2CrossTenant = (over: Partial<M2Input> = {}): Finding => m2Row({ id: "M2-APP-XTENANT-BOLA", title: "Tenant A reads tenant B", severity: "High", taxonomy: "M2 — App-route / cross-tenant (BOLA)", ...over });
 const withM2 = (status: "partial" | "requires-live-run"): ModuleCoverage[] => allRan().map((row) => (row.module === "M2" ? { ...row, status, reason: "no stack" } : row));
 const GAPS = TENANT_ISOLATION_GAPS_FOUND;
 // What the operator might write, as the sample report does ("GAPS FOUND ...") or as a plain verdict.
@@ -79,6 +92,28 @@ describe("the tenant-isolation sentence follows the derived M2 row and the findi
         expect(cover).not.toContain("Gaps found");
         expect(cover).not.toContain("Possible gaps");
       }
+    }
+  });
+
+  it.each(M2_NOT_ISOLATION)("does not read %s as a tenant-isolation gap, with M2 short, on the cover too (214-R3-1)", (_label, row) => {
+    for (const recorded of [withM2("partial"), withM2("requires-live-run")]) {
+      for (const written of [stated, "GAPS FOUND"]) {
+        const doc = assembleEngagementDocument(recorded, env, [row], { ...meta, tenantIsolation: written });
+        expect(doc.meta.tenantIsolation).toBe(TENANT_ISOLATION_NOT_VERIFIED);
+        const cover = buildHtml(doc);
+        expect(cover).toContain(`${TENANT_ISOLATION_NOT_VERIFIED} <span class="pill pill-unverified">`);
+        expect(cover).not.toMatch(/Gaps found|Possible gaps/);
+      }
+    }
+  });
+
+  it("grades an M2 cross-tenant row: Confirmed by the probe reads gaps found, a lesser grade reads possible gaps, a scope row beside it changes nothing", () => {
+    for (const recorded of [withM2("partial"), withM2("requires-live-run")]) {
+      const scope = M2_NOT_ISOLATION[0]![1];
+      expect(assembleEngagementDocument(recorded, env, [m2CrossTenant(), scope], meta).meta.tenantIsolation).toBe(GAPS);
+      const review = assembleEngagementDocument(recorded, env, [m2CrossTenant({ confidence: "Review" }), scope], meta);
+      expect(review.meta.tenantIsolation).toBe(TENANT_ISOLATION_POSSIBLE_GAPS);
+      expect(buildHtml(review)).toContain(`${TENANT_ISOLATION_POSSIBLE_GAPS} <span class="pill pill-unverified">`);
     }
   });
 
