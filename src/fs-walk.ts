@@ -416,10 +416,6 @@ export function readNamesVolatile(dir: string, limit: number, exceeded: () => Er
   return all.map((name) => ({ name, key: Buffer.from(name) })).sort((a, b) => Buffer.compare(a.key, b.key)).map(({ name }) => name);
 }
 
-function stopWhy(where: string, why: string): string {
-  return `${encodedTargetPath(where)}: ${why.replace(/[^\w .-]/g, "?")}`;
-}
-
 /** The most entries `findEntriesNamed` visits before it stops and says it did not finish. */
 const NAMED_ENTRY_WALK_LIMIT = 500_000;
 
@@ -457,13 +453,13 @@ export function findEntriesNamed(root: string, names: readonly string[], options
     try {
       entries = readdirSync(dir, { withFileTypes: true });
     } catch (error) {
-      return { found, complete: false, stopped: stopWhy(where, (error as NodeJS.ErrnoException).code ?? "unreadable") };
+      return { found, complete: false, stopped: `${encodedTargetPath(where)}: ${(error as NodeJS.ErrnoException).code ?? "unreadable"}` };
     }
-    if (entries.length > DIRECTORY_ENTRY_LIMIT) return { found, complete: false, stopped: stopWhy(where, `wider than ${DIRECTORY_ENTRY_LIMIT} entries`) };
+    if (entries.length > DIRECTORY_ENTRY_LIMIT) return { found, complete: false, stopped: `${encodedTargetPath(where)}: wider than ${DIRECTORY_ENTRY_LIMIT} entries` };
     const listed = new Set<string>();
     for (const entry of entries) {
       visited += 1;
-      if (visited > limit) return { found, complete: false, stopped: stopWhy(where, `more than ${limit} entries`) };
+      if (visited > limit) return { found, complete: false, stopped: `${encodedTargetPath(where)}: more than ${limit} entries` };
       const path = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
       const lower = entry.name.toLowerCase();
       if (wanted.has(lower)) {
@@ -480,7 +476,7 @@ export function findEntriesNamed(root: string, names: readonly string[], options
       try {
         if (lstatSync(join(dir, name), { throwIfNoEntry: false }) !== undefined) found.push(prefix === "" ? name : `${prefix}/${name}`);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return { found, complete: false, stopped: stopWhy(where, (error as NodeJS.ErrnoException).code ?? "unreadable") };
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return { found, complete: false, stopped: `${encodedTargetPath(where)}: ${(error as NodeJS.ErrnoException).code ?? "unreadable"}` };
       }
     }
   }
