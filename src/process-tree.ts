@@ -21,6 +21,10 @@
 // was not a subset of the recorded descendants, so it is not trusted). A fault in how the set is built then ends in
 // no signal, never in a signal to a process that is not the child's.
 //
+// The child's pid is a root only while the child is unreaped, which the caller states (`rootAlive`, no default). A
+// reaped child's pid may belong to any process by now, and trusting it would make that process's descendants the set
+// to end, which the ancestry check could not refuse because it is made against the same root.
+//
 // Residual limits: a descendant that double-forks and is re-parented to init BEFORE the first snapshot is not
 // found, as a child that calls setsid escaped the group kill this replaces. A descendant that starts a new child
 // between two snapshots and exits before the next is missed unless that child is still alive at the next one. If
@@ -110,15 +114,34 @@ export class DescendantTree {
   readonly enumerated: boolean;
   private readonly ours = new Map<number, string>();
   private refusedPids = 0;
+  private rootListed = false;
+  private finalClear = false;
 
-  constructor(private readonly root: number, private readonly read: ProcessTableReader = readProcessTable) {
+  /**
+   * `rootAlive` has no default: the caller says whether the child is still unreaped. A child that has been reaped
+   * leaves its pid free for any process, so then nothing is trusted from the root and nothing is signalled.
+   */
+  constructor(private readonly root: number, rootAlive: boolean, private readonly read: ProcessTableReader = readProcessTable) {
     let rows: ProcessRow[] | undefined;
     try { rows = this.read(); } catch { rows = undefined; }
     this.enumerated = rows !== undefined;
-    if (rows) this.absorb(rows, true);
+    if (rows) {
+      this.rootListed = rootAlive && rows.some((row) => row.pid === root);
+      this.absorb(rows, true, rootAlive);
+    }
   }
 
-  private absorb(rows: readonly ProcessRow[], first: boolean, rootAlive = true): ProcessRow[] {
+  /**
+   * What the stop measured, for the report: "complete" only when the child was alive and listed at the first snapshot,
+   * nothing was refused, and the last snapshot listed no descendant; "not-enumerated" when the table could not be read;
+   * otherwise "partial" (the processes that could be found were ended and others may still run).
+   */
+  get end(): "complete" | "partial" | "not-enumerated" {
+    if (!this.enumerated) return "not-enumerated";
+    return this.rootListed && this.refusedPids === 0 && this.finalClear ? "complete" : "partial";
+  }
+
+  private absorb(rows: readonly ProcessRow[], first: boolean, rootAlive: boolean): ProcessRow[] {
     const protectedSet = protectedPids(rows);
     const byPid = new Map(rows.map((row) => [row.pid, row]));
     // Roots of this reading: the child if it is listed, and every recorded pid still alive with its recorded start time.
@@ -141,7 +164,7 @@ export class DescendantTree {
   /** How many pids were refused because their ancestry did not reach the child; nothing is signalled once it is above 0. */
   get refused(): number { return this.refusedPids; }
 
-  private end(pid: number, signal: NodeJS.Signals): void {
+  private ends(pid: number, signal: NodeJS.Signals): void {
     if (this.refusedPids > 0) return;
     if (!this.ours.has(pid)) { this.refusedPids++; return; }
     send(pid, signal);
@@ -149,16 +172,18 @@ export class DescendantTree {
 
   /** SIGTERM (or any signal) to every descendant recorded by the first snapshot. */
   signalRecorded(signal: NodeJS.Signals): void {
-    for (const pid of this.ours.keys()) this.end(pid, signal);
+    for (const pid of this.ours.keys()) this.ends(pid, signal);
   }
 
   /** Kill every recorded descendant still alive, and whatever it has started; returns how many were found. */
   killRemaining(rootAlive: boolean): number {
+    this.finalClear = false;
     if (!this.enumerated || this.refusedPids > 0) return 0;
     let rows: ProcessRow[];
     try { rows = this.read(); } catch { return 0; }
     const found = this.absorb(rows, false, rootAlive);
-    for (const row of found) this.end(row.pid, "SIGKILL");
+    for (const row of found) this.ends(row.pid, "SIGKILL");
+    this.finalClear = found.length === 0 && this.refusedPids === 0;
     return found.length;
   }
 }

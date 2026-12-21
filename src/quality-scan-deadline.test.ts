@@ -10,6 +10,7 @@ import { runAudit, type RunContext } from "./audit-runner.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { type ReportMeta, validateFindings } from "./findings.js";
 import { probeExec } from "./probe-exec.js";
+import { killIfStillOwned, ownedNow, type OwnedPid } from "./process-start-test-support.js";
 import { QUALITY_SCAN_STEP_SECONDS, qualityScanDeadlineMs, qualityScanScopeCount } from "./quality-scan-deadline.js";
 
 const meta: ReportMeta = {
@@ -48,7 +49,7 @@ const gone = async (pids: number[]): Promise<boolean> => {
 let root = "";
 let target = "";
 let standIn = "";
-const started: number[] = [];
+const started: OwnedPid[] = [];
 
 beforeAll(() => {
   root = mkdtempSync(join(tmpdir(), "harvey-2604-"));
@@ -58,8 +59,8 @@ beforeAll(() => {
   writeFileSync(standIn, STAND_IN);
 });
 afterAll(() => {
-  // Only the pids this test's own stand-ins recorded.
-  for (const pid of started) { try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ } }
+  // Only the pids this test's own stand-ins recorded, and only while they still have the start time read for them.
+  for (const owned of started) killIfStillOwned(owned);
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -104,29 +105,45 @@ describe("the quality-scan deadline is derived, not a literal", () => {
   });
 });
 
-describe("the rendered row says whether the pass's descendants were ended", () => {
-  // A real timed-out receipt, with or without the flag probeExec sets when the process table is not readable.
-  const rendered = async (flag: boolean): Promise<string> => {
+describe("the rendered row says what the stop measured", () => {
+  // A real timed-out receipt, and what probeExec measured of its descendants; `override` stands in for the other outcomes.
+  const rendered = async (override?: "complete" | "partial" | "not-enumerated"): Promise<{ html: string; measured: string | undefined }> => {
     const stopped = await probeExec(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { timeoutMs: 400 });
     expect(stopped.receipt?.outcome.state).toBe("timed-out");
-    const exec: RunContext["exec"] = async (_command, argv) => (argv.includes("quality-scan") ? { ...stopped, ...(flag ? { descendantsNotEnumerated: true } : {}) } : { ok: true, output: "" });
+    const result = override ? { ...stopped, descendantEnd: override } : stopped;
+    const exec: RunContext["exec"] = async (_command, argv) => (argv.includes("quality-scan") ? result : { ok: true, output: "" });
     const { recorded, findings, hotspots, dataMap, testQuality, journeyCoverage } = await runAudit(AUDIT_RUNNERS, baseCtx(exec));
     const doc = assembleEngagementDocument(recorded, { connected: false, dynamic: false, llm: false }, findings, meta, hotspots, dataMap, testQuality, undefined, undefined, undefined, journeyCoverage);
     expect(validateFindings(doc).ok).toBe(true);
-    return buildHtml(doc);
+    return { html: buildHtml(doc), measured: stopped.descendantEnd };
   };
+  const EVERY = "The pass was stopped, with every process it started";
+  const SOME = "the processes the audit could find were ended, but some may still be running";
+  const NOT_LISTED = "its descendant processes could not be enumerated, so only the process the audit started was ended";
 
   it("names a pass whose descendants could not be enumerated", async () => {
-    const html = await rendered(true);
+    const { html } = await rendered("not-enumerated");
     expect(html).toContain("M4 duplication pass did not complete");
-    expect(html).toContain("its descendant processes could not be enumerated, so only the process the audit started was ended");
-    expect(html).not.toContain("The pass was stopped, with every process it started");
+    expect(html).toContain(NOT_LISTED);
+    expect(html).not.toContain(EVERY);
+    expect(html).not.toContain(SOME);
   });
 
-  it("says every process the pass started was stopped when they were enumerated", async () => {
-    const html = await rendered(false);
-    expect(html).toContain("The pass was stopped, with every process it started");
-    expect(html).not.toContain("could not be enumerated");
+  it("says some processes may still be running when the stop did not reach every one it measured", async () => {
+    const { html } = await rendered("partial");
+    expect(html).toContain("M4 duplication pass did not complete");
+    expect(html).toContain("M5 dead-code pass did not complete");
+    expect(html).toContain(SOME);
+    expect(html).not.toContain(EVERY);
+    expect(html).not.toContain(NOT_LISTED);
+  });
+
+  it("says every process was stopped only when probeExec measured a complete stop (a real stopped child)", async () => {
+    const { html, measured } = await rendered();
+    expect(measured, "a live child found at the first snapshot, with none left at the last").toBe("complete");
+    expect(html).toContain(EVERY);
+    expect(html).not.toContain(SOME);
+    expect(html).not.toContain(NOT_LISTED);
   });
 });
 
@@ -164,7 +181,7 @@ describe("a quality-scan that never exits", () => {
       const record = JSON.parse(readFileSync(file, "utf8")) as { leader: number; grandchild: number };
       return [record.leader, record.grandchild];
     });
-    started.push(...pids);
+    for (const pid of pids) { const owned = ownedNow(pid); if (owned) started.push(owned); }
     expect(new Set(pids).size).toBe(4);
     expect(await gone(pids), `still alive: ${pids.filter(alive).join(",")}`).toBe(true);
   });

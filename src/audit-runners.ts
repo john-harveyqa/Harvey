@@ -1579,18 +1579,25 @@ const checkoutRootArgs = (ctx: RunContext): string[] => ctx.checkoutRoot && ctx.
 // The `--timeout` operand is the literal "120" so the audited spawn row sees it; src/quality-scan-deadline.test.ts holds it equal to QUALITY_SCAN_STEP_SECONDS.
 const qualityScanDeadline = (ctx: RunContext): { timeoutMs: number } => ({ timeoutMs: qualityScanDeadlineMs(qualityScanScopeCount(ctx.targetDir)) });
 
+// What the stop measured, said plainly: "every process" only when the child was found and the last look found none left.
+const QUALITY_SCAN_STOP_SENTENCE = {
+  complete: "The pass was stopped, with every process it started",
+  partial: "The pass was stopped and the processes the audit could find were ended, but some may still be running",
+  "not-enumerated": "The pass was stopped but its descendant processes could not be enumerated, so only the process the audit started was ended",
+} as const;
+
 /** The not-assessed reason of a failed quality-scan start. A deadline names the module and says the pass did not complete. */
-const qualityScanReason = (module: "M4" | "M5", pass: string, failure: string, receipt: CommandExecutionReceipt | undefined, descendantsNotEnumerated?: boolean): string =>
+const qualityScanReason = (module: "M4" | "M5", pass: string, failure: string, receipt: CommandExecutionReceipt | undefined, descendantEnd?: "complete" | "partial" | "not-enumerated"): string =>
   receipt?.outcome.state === "timed-out"
-    ? `${module} ${pass} did not complete: ${failure}. ${descendantsNotEnumerated ? "The pass was stopped but its descendant processes could not be enumerated, so only the process the audit started was ended" : "The pass was stopped, with every process it started"}, so nothing was measured; this is not a result of zero findings`
+    ? `${module} ${pass} did not complete: ${failure}. ${QUALITY_SCAN_STOP_SENTENCE[descendantEnd ?? "partial"]}, so nothing was measured; this is not a result of zero findings`
     : failure;
 
 const m4Run = async (ctx: RunContext): Promise<ProbeResult> => {
   const outPath = captureOut(ctx, "M4");
   const command = `pnpm quality-scan ${ctx.targetDir}`;
   // The literal "quality-scan" operand stays in this call: the effectiveness inventory reads the command edge from it.
-  const { ok, output, stderr, receipt, descendantsNotEnumerated } = await ctx.exec("pnpm", ["quality-scan", ctx.targetDir, "--timeout", "120", ...knipVouch(ctx.targetDir), ...checkoutRootArgs(ctx), ...(outPath ? ["--out", outPath] : [])], qualityScanDeadline(ctx));
-  if (!ok) return { kind: "not-assessed", reason: qualityScanReason("M4", "duplication pass", `${command} ${childFailure(ctx, output, receipt)}`, receipt, descendantsNotEnumerated), provenance: "MEASURED", falsifier: command };
+  const { ok, output, stderr, receipt, descendantEnd } = await ctx.exec("pnpm", ["quality-scan", ctx.targetDir, "--timeout", "120", ...knipVouch(ctx.targetDir), ...checkoutRootArgs(ctx), ...(outPath ? ["--out", outPath] : [])], qualityScanDeadline(ctx));
+  if (!ok) return { kind: "not-assessed", reason: qualityScanReason("M4", "duplication pass", `${command} ${childFailure(ctx, output, receipt)}`, receipt, descendantEnd), provenance: "MEASURED", falsifier: command };
   const findings = outPath && ctx.readFindings ? ctx.readFindings(outPath) : parseFindings(output);
   if (!findings) return { kind: "not-assessed", reason: `could not read quality-scan output to confirm jscpd ran: ${trimOut(ctx, output)}`, provenance: "MEASURED", falsifier: command };
   const lines = linesCompared(stderr);
@@ -1706,8 +1713,8 @@ const m5Run = async (ctx: RunContext): Promise<ProbeResult> => {
   const outPath = captureOut(ctx, "M5");
   const command = `pnpm quality-scan ${ctx.targetDir}`;
   // The literal "quality-scan" operand stays in this call: the effectiveness inventory reads the command edge from it.
-  const { ok, output, stderr, receipt, descendantsNotEnumerated } = await ctx.exec("pnpm", ["quality-scan", ctx.targetDir, "--timeout", "120", ...knipVouch(ctx.targetDir), ...checkoutRootArgs(ctx), ...(outPath ? ["--out", outPath] : [])], qualityScanDeadline(ctx));
-  if (!ok) return withSourceTier({ kind: "not-assessed", reason: qualityScanReason("M5", "dead-code pass", `${command} ${childFailure(ctx, output, receipt)}`, receipt, descendantsNotEnumerated), provenance: "MEASURED", falsifier: command });
+  const { ok, output, stderr, receipt, descendantEnd } = await ctx.exec("pnpm", ["quality-scan", ctx.targetDir, "--timeout", "120", ...knipVouch(ctx.targetDir), ...checkoutRootArgs(ctx), ...(outPath ? ["--out", outPath] : [])], qualityScanDeadline(ctx));
+  if (!ok) return withSourceTier({ kind: "not-assessed", reason: qualityScanReason("M5", "dead-code pass", `${command} ${childFailure(ctx, output, receipt)}`, receipt, descendantEnd), provenance: "MEASURED", falsifier: command });
   // The verdict array is read from the captured --out file when capturing (quality-scan writes a
   // bare Finding[] there and stays silent on stdout), else parsed from stdout (#312/#419).
   const findings = outPath && ctx.readFindings ? ctx.readFindings(outPath) : parseFindings(output);

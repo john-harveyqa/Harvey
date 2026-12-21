@@ -45,8 +45,8 @@ interface ChildResult {
   signal: NodeJS.Signals | null;
   error?: NodeJS.ErrnoException;
   completeness: OutputCompleteness;
-  /** The child was stopped but the process table could not be read, so its descendants were not ended (src/process-tree.ts). */
-  descendantsNotEnumerated?: boolean;
+  /** How far the stop of the child's descendants was measured to reach (DescendantTree.end, src/process-tree.ts). */
+  descendantEnd?: "complete" | "partial" | "not-enumerated";
 }
 
 function terminalState(result: ChildResult): CommandTerminalState {
@@ -87,7 +87,12 @@ function executeChild(command: string, argv: string[], options: ProbeExecOptions
     let tree: DescendantTree | undefined;
     const terminate = () => {
       if (escalation) return;
-      if (child.pid !== undefined) tree = new DescendantTree(child.pid);
+      // A child that has already exited has been reaped and its pid may be reused, so it is not a root (the tree
+      // then finds nothing and signals nothing). Node sets exitCode or signalCode in the same synchronous step in which
+      // libuv reaps the child, and the table read and the first signals below run synchronously in this callback with no
+      // return to the event loop, so a child still reported unexited here is not reaped before they are done.
+      const unreaped = child.exitCode === null && child.signalCode === null;
+      if (child.pid !== undefined) tree = new DescendantTree(child.pid, unreaped);
       child.kill("SIGTERM");
       tree?.signalRecorded("SIGTERM");
       // A handler may ignore SIGTERM or exit zero. Keep the interruption as the outcome and
@@ -151,7 +156,7 @@ function executeChild(command: string, argv: string[], options: ProbeExecOptions
         status,
         signal,
         completeness,
-        ...(tree && !tree.enumerated ? { descendantsNotEnumerated: true } : {}),
+        ...(tree ? { descendantEnd: tree.end } : {}),
         ...(timedOut
           ? { error: Object.assign(new Error(`command timed out after ${options.timeoutMs}ms`), { code: "ETIMEDOUT" }) }
           : outputLimited
@@ -275,7 +280,7 @@ export const probeExec: RunContext["exec"] = async (command, argv, opts) => {
   // orchestrator crash — hand it back and let the module's probe describe it.
   if (!commandReceiptSucceeded(receipt)) {
     const artifactError = receipt.artifactFailures.map((artifact) => `declared ${artifact.role} artifact ${artifact.reason}: ${artifact.path}`).join("; ");
-    return { ok: false, output: [stderr || stdout || r.error?.message || "", artifactError].filter(Boolean).join("\n"), stderr, receipt, ...(r.descendantsNotEnumerated ? { descendantsNotEnumerated: true } : {}) };
+    return { ok: false, output: [stderr || stdout || r.error?.message || "", artifactError].filter(Boolean).join("\n"), stderr, receipt, ...(r.descendantEnd ? { descendantEnd: r.descendantEnd } : {}) };
   }
-  return { ok: true, output: stdout, stderr, receipt, ...(r.descendantsNotEnumerated ? { descendantsNotEnumerated: true } : {}) };
+  return { ok: true, output: stdout, stderr, receipt, ...(r.descendantEnd ? { descendantEnd: r.descendantEnd } : {}) };
 };

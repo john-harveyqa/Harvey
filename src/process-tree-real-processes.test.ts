@@ -4,7 +4,7 @@
 // These rows start real processes and signal real pids. What they signal is limited twice over: DescendantTree refuses
 // any pid whose ancestry does not reach the child (src/process-tree.test.ts shows that with a spied process.kill and
 // no process started), and the test's own signals below go only to pids it recorded from processes it started, and
-// never to pid 0, 1, a negative pid or an undefined one (`ownPid`, `killOwn`, `killOwnGroup`).
+// never to pid 0, 1, a negative pid or an undefined one (`ownPid`, `killOwnGroup`, and the start-time check of src/process-start-test-support.ts).
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,6 +12,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { probeExec } from "./probe-exec.js";
+import { killIfStillOwned, ownedNow, type OwnedPid } from "./process-start-test-support.js";
 import { DescendantTree } from "./process-tree.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -19,10 +20,6 @@ const REAP_BOUND_MS = 10_000;
 const READY_BOUND_MS = 20_000;
 
 const ownPid = (pid: number | undefined): pid is number => Number.isSafeInteger(pid) && pid! > 1 && pid !== process.pid;
-const killOwn = (pid: number | undefined, signal: NodeJS.Signals): void => {
-  if (!ownPid(pid)) return;
-  try { process.kill(pid, signal); } catch { /* already gone */ }
-};
 // Only a child this test spawned with `detached: true`, which leads a group of its own.
 const killOwnGroup = (leader: ChildProcess, signal: NodeJS.Signals): void => {
   if (!ownPid(leader.pid)) throw new Error("the detached parent has no pid, so its group is not signalled");
@@ -74,7 +71,9 @@ const poll = setInterval(() => {
 let root = "";
 let standIn = "";
 let parentScript = "";
-const recorded: number[] = [];
+const recorded: OwnedPid[] = [];
+// Each pid is recorded with the start time of the process it names now, so cleanup can tell that process from a later one.
+const record = (...pids: number[]): void => { for (const pid of pids) { const owned = ownedNow(pid); if (owned) recorded.push(owned); } };
 const sentinels: ChildProcess[] = [];
 
 beforeAll(() => {
@@ -86,7 +85,7 @@ beforeAll(() => {
   writeFileSync(parentScript, PARENT(join(REPO_ROOT, "src", "probe-exec.ts")));
 });
 afterAll(() => {
-  for (const pid of recorded) killOwn(pid, "SIGKILL");
+  for (const owned of recorded) killIfStillOwned(owned);
   for (const sentinel of sentinels) sentinel.kill("SIGKILL");
   rmSync(root, { recursive: true, force: true });
 });
@@ -95,13 +94,13 @@ afterAll(() => {
 function startSentinel(): ChildProcess {
   const sentinel = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
   sentinels.push(sentinel);
-  recorded.push(sentinel.pid!);
+  record(sentinel.pid!);
   return sentinel;
 }
 
 const readPids = (file: string): { leader: number; grandchild: number } => {
   const pids = JSON.parse(readFileSync(file, "utf8")) as { leader: number; grandchild: number };
-  recorded.push(pids.leader, pids.grandchild);
+  record(pids.leader, pids.grandchild);
   return pids;
 };
 
@@ -111,7 +110,7 @@ describe("the deadline ends the child's descendants by ancestry", () => {
     const pidFile = join(root, "pids", "hold.json");
     const result = await probeExec(process.execPath, [standIn, pidFile, "hold"], { timeoutMs: 3_000 });
     expect(result.receipt?.outcome.state).toBe("timed-out");
-    expect(result.descendantsNotEnumerated).toBeUndefined();
+    expect(result.descendantEnd, "a live child, its descendants found and none left at the last look").toBe("complete");
     const pids = readPids(pidFile);
     expect(await gone([pids.leader, pids.grandchild]), `still alive: ${[pids.leader, pids.grandchild].filter(alive).join(",")}`).toBe(true);
     expect(alive(sentinel.pid!), "a process of the same group that is not a descendant is left alone").toBe(true);
@@ -129,7 +128,7 @@ describe("the deadline ends the child's descendants by ancestry", () => {
     const pidFile = join(root, "pids", "group.json");
     // The parent leads its own group, as a shell's foreground job does, so a signal to -parent.pid is a Ctrl-C.
     const parent = spawn(process.execPath, ["--import", "tsx", parentScript, pidFile, standIn], { cwd: REPO_ROOT, detached: true, stdio: ["ignore", "pipe", "inherit"] });
-    recorded.push(parent.pid!);
+    record(parent.pid!);
     const ended = new Promise<NodeJS.Signals | null>((done) => parent.once("close", (_code, signal) => done(signal)));
     await new Promise<void>((ready, fail) => {
       const limit = setTimeout(() => fail(new Error("the parent never printed its ready byte")), READY_BOUND_MS);
@@ -143,18 +142,46 @@ describe("the deadline ends the child's descendants by ancestry", () => {
   });
 });
 
+describe("a child that has already exited when the deadline fires", () => {
+  it("is not a root: nothing is signalled, and the stop is measured as partial", async () => {
+    // The child exits 0 at once; a holder it started keeps the inherited pipes open, so probeExec's deadline fires
+    // after the child has been reaped. The holder was re-parented before the first snapshot and is, by design, left
+    // running (the header of src/process-tree.ts); the test ends it itself, by recorded pid and start time.
+    const pidFile = join(root, "pids", "holder.json");
+    const child = `
+      const { spawn } = require("node:child_process");
+      const { writeFileSync } = require("node:fs");
+      const holder = spawn(process.execPath, ["-e", "setTimeout(() => process.exit(0), 40000); setInterval(() => {}, 1000)"], { stdio: ["ignore", "inherit", "inherit"], detached: true });
+      holder.unref();
+      writeFileSync(${JSON.stringify(pidFile)}, String(holder.pid));
+      process.exit(0);
+    `;
+    let owned: OwnedPid | undefined;
+    try {
+      const result = await probeExec(process.execPath, ["-e", child], { timeoutMs: 1_500 });
+      owned = ownedNow(Number(readFileSync(pidFile, "utf8")));
+      expect(result.receipt?.outcome.state).toBe("timed-out");
+      expect(result.receipt?.outcome.observedExitCode).toBe(0);
+      expect(result.descendantEnd).toBe("partial");
+      expect(owned, "the holder is still running: a reaped child's pid is not trusted as a root").toBeDefined();
+    } finally {
+      if (owned) killIfStillOwned(owned);
+    }
+  });
+});
+
 describe("DescendantTree over the real process table", () => {
   it("reads the real process table of this platform and ends a real grandchild with it", async () => {
     const pidFile = join(root, "pids", "real.json");
     const leader = spawn(process.execPath, [standIn, pidFile, "reparent"], { stdio: "ignore" });
-    recorded.push(leader.pid!);
+    record(leader.pid!);
     const limit = performance.now() + READY_BOUND_MS;
     while (!existsSync(pidFile)) {
       if (performance.now() > limit) throw new Error("the stand-in never published its pids");
       await new Promise((done) => setTimeout(done, 25));
     }
     const pids = readPids(pidFile);
-    const tree = new DescendantTree(leader.pid!);
+    const tree = new DescendantTree(leader.pid!, true);
     expect(tree.enumerated, "ps output was read and listed this process").toBe(true);
     leader.kill("SIGKILL");
     await new Promise((done) => leader.once("close", done));

@@ -219,7 +219,7 @@ export interface RunContext {
       policyReason?: string;
       now?: () => string;
     };
-  }) => Promise<{ ok: boolean; output: string; stderr?: string; receipt?: CommandExecutionReceipt; /** The child was stopped at its deadline but its descendants could not be enumerated and were not ended (src/process-tree.ts). */ descendantsNotEnumerated?: boolean }>;
+  }) => Promise<{ ok: boolean; output: string; stderr?: string; receipt?: CommandExecutionReceipt; /** How far the stop of the child's descendants was measured to reach: every one ended ("complete"), those that could be found ended ("partial"), or the process table was unreadable (src/process-tree.ts). */ descendantEnd?: "complete" | "partial" | "not-enumerated" }>;
   // Prereq probing (target node_modules, a test suite, migrations). Injected for the same reason.
   exists: (path: string) => boolean;
   // #312 findings assembly. When both are set, an emitter probe writes its Finding[] to a file in

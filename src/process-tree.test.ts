@@ -21,7 +21,7 @@ describe("DescendantTree over a recorded process table", () => {
   it("signals the child's descendants and nothing else", () => {
     const calls = signalled();
     const table = [row(1, 0), row(100, 1), row(101, 100), row(102, 101), row(200, 1), row(201, 200), row(process.pid, 1)];
-    const tree = new DescendantTree(100, () => table);
+    const tree = new DescendantTree(100, true, () => table);
     expect(tree.enumerated).toBe(true);
     tree.signalRecorded("SIGTERM");
     expect(calls.sort()).toEqual([[101, "SIGTERM"], [102, "SIGTERM"]]);
@@ -30,7 +30,7 @@ describe("DescendantTree over a recorded process table", () => {
   it("finds a grandchild whose parent has left and been re-parented, from the first snapshot", () => {
     const calls = signalled();
     let table = [row(1, 0), row(100, 1), row(101, 100), row(102, 101), row(process.pid, 1)];
-    const tree = new DescendantTree(100, () => table);
+    const tree = new DescendantTree(100, true, () => table);
     // 101 has gone; 102 is now a child of init and still has its recorded start time.
     table = [row(1, 0), row(102, 1), row(process.pid, 1)];
     expect(tree.killRemaining(false)).toBe(1);
@@ -40,7 +40,7 @@ describe("DescendantTree over a recorded process table", () => {
   it("skips a pid the system has reused (its start time is not the recorded one) and kills what the live one started", () => {
     const calls = signalled();
     let table = [row(1, 0), row(100, 1), row(101, 100), row(102, 101), row(process.pid, 1)];
-    const tree = new DescendantTree(100, () => table);
+    const tree = new DescendantTree(100, true, () => table);
     table = [row(1, 0), row(101, 1, "a later start"), row(102, 101, "start-102"), row(103, 102), row(process.pid, 1)];
     tree.killRemaining(false);
     expect(calls.map(([pid]) => pid).sort()).toEqual([102, 103]);
@@ -49,7 +49,7 @@ describe("DescendantTree over a recorded process table", () => {
   it("never signals this process, an ancestor of it, or pid 0 or 1", () => {
     const calls = signalled();
     const table = [row(1, 0), row(100, 1), row(50, 100), row(process.pid, 50), row(0, 100), row(1, 100), row(300, 100)];
-    const tree = new DescendantTree(100, () => table);
+    const tree = new DescendantTree(100, true, () => table);
     tree.signalRecorded("SIGTERM");
     tree.killRemaining(true);
     expect([...new Set(calls.map(([pid]) => pid))]).toEqual([300]);
@@ -58,15 +58,62 @@ describe("DescendantTree over a recorded process table", () => {
   it("does not treat the child's pid as a root once the child is gone, however the system has reused it", () => {
     const calls = signalled();
     let table = [row(1, 0), row(100, 1), row(101, 100), row(process.pid, 1)];
-    const tree = new DescendantTree(100, () => table);
+    const tree = new DescendantTree(100, true, () => table);
     table = [row(1, 0), row(100, 1, "an unrelated process"), row(500, 100), row(process.pid, 1)];
     tree.killRemaining(false);
     expect(calls.map(([pid]) => pid)).not.toContain(500);
   });
 
+  it("trusts nothing from a root that is reported dead, however the system has reused its pid: the constructor signals nothing", () => {
+    // The first table lists pid 100, the child's, as an unrelated process that has children of its own.
+    const calls = signalled();
+    const table = [row(1, 0), row(100, 1, "an unrelated process"), row(500, 100), row(501, 500), row(process.pid, 1)];
+    const tree = new DescendantTree(100, false, () => table);
+    tree.signalRecorded("SIGTERM");
+    expect(calls, "no SIGTERM to the unrelated process's children").toEqual([]);
+    expect(tree.killRemaining(false)).toBe(0);
+    expect(calls, "no SIGKILL either").toEqual([]);
+    expect(tree.refused).toBe(0);
+    expect(tree.end).toBe("partial");
+  });
+
+  it("measures the stop: complete only when the child was listed alive and the last snapshot lists no descendant", () => {
+    signalled();
+    const base = [row(1, 0), row(100, 1), row(101, 100), row(process.pid, 1)];
+    let table = base;
+    const complete = new DescendantTree(100, true, () => table);
+    table = [row(1, 0), row(process.pid, 1)];
+    expect(complete.killRemaining(false)).toBe(0);
+    expect(complete.end).toBe("complete");
+
+    // A descendant still listed at the last snapshot: not complete.
+    table = base;
+    const lingering = new DescendantTree(100, true, () => table);
+    table = [row(1, 0), row(101, 1), row(process.pid, 1)];
+    expect(lingering.killRemaining(false)).toBe(1);
+    expect(lingering.end).toBe("partial");
+
+    // The child was not listed at the first snapshot: not complete even though the last snapshot is empty.
+    table = [row(1, 0), row(process.pid, 1)];
+    const unlisted = new DescendantTree(100, true, () => table);
+    expect(unlisted.killRemaining(false)).toBe(0);
+    expect(unlisted.end).toBe("partial");
+
+    // A last snapshot that fails to read says nothing.
+    table = base;
+    let broken = false;
+    const unread = new DescendantTree(100, true, () => { if (broken) throw new Error("ps failed"); return table; });
+    broken = true;
+    unread.killRemaining(false);
+    expect(unread.end).toBe("partial");
+
+    const none = new DescendantTree(100, true, () => { throw new Error("ps failed"); });
+    expect(none.end).toBe("not-enumerated");
+  });
+
   it("falls back to the child alone, and says so, when the process table is not readable", () => {
     const calls = signalled();
-    const tree = new DescendantTree(100, () => { throw new Error("ps failed"); });
+    const tree = new DescendantTree(100, true, () => { throw new Error("ps failed"); });
     expect(tree.enumerated).toBe(false);
     tree.signalRecorded("SIGTERM");
     expect(tree.killRemaining(true)).toBe(0);
@@ -84,7 +131,7 @@ describe("DescendantTree over a recorded process table", () => {
     for (const [one, two] of orders) {
       const calls = signalled();
       let table = one!;
-      const tree = new DescendantTree(100, () => table);
+      const tree = new DescendantTree(100, true, () => table);
       tree.signalRecorded("SIGTERM");
       table = two!;
       tree.killRemaining(false);
@@ -105,7 +152,7 @@ describe("DescendantTree over a recorded process table", () => {
     const unstable = { pid: 101, started: "start-101", get ppid() { return reads++ < 2 ? 100 : 1; } } as ProcessRow;
     const calls = signalled();
     const table = [row(1, 0), row(100, 1), unstable, row(102, 100), row(200, 1), row(process.pid, 1)];
-    const tree = new DescendantTree(100, () => table);
+    const tree = new DescendantTree(100, true, () => table);
     expect(tree.refused).toBe(1);
     tree.signalRecorded("SIGTERM");
     expect(tree.killRemaining(true)).toBe(0);

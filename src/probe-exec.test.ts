@@ -135,7 +135,11 @@ describe("probeExec command execution receipts", () => {
       const deadline = performance.now() + 5000;
       while (!existsSync(stopped) && performance.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 10));
       if (!existsSync(stopped) && existsSync(started)) {
-        try { process.kill(Number(readFileSync(started, "utf8")), "SIGKILL"); } catch { /* The fixture may already have exited. */ }
+        // An empty or partial file is no pid: Number("") is 0, which would signal this process's own group.
+        const holderPid = Number(readFileSync(started, "utf8"));
+        if (Number.isSafeInteger(holderPid) && holderPid > 1 && holderPid !== process.pid) {
+          try { process.kill(holderPid, "SIGKILL"); } catch { /* The fixture may already have exited. */ }
+        }
       }
       expect(existsSync(stopped), "the fixture descriptor holder must settle during cleanup").toBe(true);
     }
