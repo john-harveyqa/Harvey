@@ -32,7 +32,7 @@ import { createReadinessDisclosureV1, validateReadinessDeliveryV1, type Readines
 import { assembleReadinessBuiltBundleDocumentV1, assertReadinessBuiltBundlePreservedV1, reconcileReadinessBuiltBundleFindingsV1, resolveReadinessBuiltBundleSourceV1, validateReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evidence.js";
 import type { ReadinessBuiltBundleDeliveryV1 } from "./audit-built-bundle-delivery.js";
 import { parseReadinessBuiltBundleAssessmentV1 } from "./audit-readiness-bundles.js";
-import { readinessDependencyPrefetchSummary, readinessOutputNote } from "./audit-readiness-receipts.js";
+import { readinessDependencyPrefetchSummary, readinessStageOutputNote } from "./audit-readiness-receipts.js";
 import { BUILT_BUNDLE_SCAN_LIMITS } from "./scan/built-bundle-secrets.js";
 import { semanticFindingIdentity, validateReadinessDiffV1, type FindingIdentityOptions } from "./audit-diff.js";
 import type { AuditContext, BaselineSummary, CoverageRow, Finding, FindingsDocument, FindingsValidationContext, Severity } from "./findings.js";
@@ -253,7 +253,7 @@ function readinessNotifications(delivery: ReadinessDeliveryV1): SarifNotificatio
       : receipt.execution.kind === "process" ? `Recorded exit code ${receipt.execution.process.exit?.code}; close code ${receipt.execution.process.close?.code}.`
         : "reason" in planned ? planned.reason : `Install lifecycle fulfilled by ${receipt.execution.fulfilledByStageId}.`;
     // GitLab#3218: a stage whose output was kept in part says so beside its result, as the report does.
-    const outputNote = receipt.execution.kind === "process" ? readinessOutputNote(receipt.execution.process) : null;
+    const outputNote = readinessStageOutputNote(receipt);
     return {
       descriptor: { id: "harvey/readiness/stage" }, level: receipt.status === "passed" ? "note" : "warning",
       message: { text: `Readiness stage ${receipt.stageId}: ${receipt.status}. ${explanation}${outputNote ? ` ${outputNote}` : ""}` },

@@ -14,7 +14,7 @@ import { toSarif } from "./sarif.js";
 import { readinessSection, reconcileReadinessHtml } from "../report-template/sections.mjs";
 import {
   closeReadinessExecutionV1, createReadinessFailureReceipt, createReadinessImplicitReceipt, createReadinessNotAssessedReceipt,
-  createReadinessProcessReceipt, createReadinessReceiptContext, prepareReadinessSpawn, readinessOutputNote,
+  createReadinessProcessReceipt, createReadinessReceiptContext, prepareReadinessSpawn, readinessStageOutputNote,
   serializeReadinessExecutionV1, validateReadinessExecutionV1,
   type ReadinessProcessEvidenceV1, type ReadinessProcessLimitsV1, type ReadinessReceiptContext, type StageReceiptV1,
 } from "./audit-readiness-receipts.js";
@@ -875,7 +875,9 @@ describe("a contained stage failure at Harvey's memory or process limit", () => 
   // (src/audit-readiness-clock.test.ts runs that through the plan); a stage that failed with it all but full may have been stopped by
   // the cap, read from the free space Harvey measured once the container ended and never from the output.
   const FULL = 64 * 1024 * 1024;
-  const disk = (availableBytes: number, capacityBytes = 10_000_000_000) => ({ capacityBytes, availableBytes });
+  // The size APFS gave a volume made with `-quota 10g` (MEASURED 2026-12-20): 10 GB rounded up to whole 4,096-byte blocks.
+  const QUOTA_10G = 10_000_003_072;
+  const disk = (availableBytes: number, capacityBytes = QUOTA_10G, blockBytes = 4_096) => ({ capacityBytes, availableBytes, blockBytes });
 
   it.each([
     ["nothing free", 0],
@@ -883,9 +885,10 @@ describe("a contained stage failure at Harvey's memory or process limit", () => 
   ])("says the failure may come from Harvey's disk cap when the stage left %s on the capped filesystem", async (_label, free) => {
     const diagnostic = diagnosticOf(await limited(recorded({ disk: disk(free) }), { code: 1 }, "npm error code ENOSPC"));
     expect(diagnostic.reasonCode).toBe("process-failed-disk-limit");
-    expect(diagnostic.reason).toContain(`ended with exit code 1 with ${free} bytes left free on the 10000000000-byte filesystem that holds the run's disposable copy, which Harvey caps at 10 GB`);
-    expect(diagnostic.reason).toContain("this failure may come from Harvey's disk limit rather than from the target's own code");
-    expect(diagnostic.provenance).toContain(`Harvey's reading of that filesystem (statfs) once the stage's container ended: ${free} of 10000000000 bytes free, below the ${FULL} bytes Harvey reads as full`);
+    expect(diagnostic.reason).toContain(`ended with exit code 1 with ${free} bytes left free on the 10000003072-byte filesystem that holds the run's disposable copy, which Harvey requires to be at most 10 GB so that the stages' writes there are held to its size`);
+    expect(diagnostic.reason).toContain("this failure may come from the space Harvey's disk limit left, which the host's own free space can lower further, rather than from the target's own code");
+    expect(diagnostic.reason).not.toContain("machine's disk");
+    expect(diagnostic.provenance).toContain(`Harvey's reading of that filesystem (statfs) once the stage's container ended: ${free} of 10000003072 bytes free, below the ${FULL} bytes Harvey reads as full`);
   });
 
   it("keeps the target's own process-failed when the capped filesystem had room left, whatever the output says", async () => {
@@ -896,6 +899,8 @@ describe("a contained stage failure at Harvey's memory or process limit", () => 
 
   it("names no disk cap for a full filesystem larger than the cap, which only a run that skipped the cap's check could record", async () => {
     expect(diagnosticOf(await limited(recorded({ disk: disk(0, 500_000_000_000) }), { code: 1 })).reasonCode).toBe("process-failed");
+    // One 4,096-byte block past the cap rounded up to the block is past the cap.
+    expect(diagnosticOf(await limited(recorded({ disk: disk(0, QUOTA_10G + 4_096) }), { code: 1 })).reasonCode).toBe("process-failed");
   });
 
   it("passes a stage that exited 0 on a full filesystem, and names the memory and process limits before the disk, and the disk before a withheld network", async () => {
@@ -909,6 +914,8 @@ describe("a contained stage failure at Harvey's memory or process limit", () => 
     ["more free than its size", (p: ReadinessProcessEvidenceV1) => { docker(p).stageLimits!.disk = disk(11, 10); }],
     ["a negative free space", (p: ReadinessProcessEvidenceV1) => { docker(p).stageLimits!.disk = disk(-1); }],
     ["no size", (p: ReadinessProcessEvidenceV1) => { docker(p).stageLimits!.disk = disk(0, 0); }],
+    ["no block size", (p: ReadinessProcessEvidenceV1) => { docker(p).stageLimits!.disk = disk(0, QUOTA_10G, 0); }],
+    ["no block size field", (p: ReadinessProcessEvidenceV1) => { const two: Partial<ReturnType<typeof disk>> = disk(0); delete two.blockBytes; docker(p).stageLimits!.disk = two as never; }],
     ["an unknown field", (p: ReadinessProcessEvidenceV1) => { Object.assign(docker(p).stageLimits!.disk!, { quotaBytes: 1 }); }],
   ])("refuses a disk reading with %s", async (_label, edit) => {
     await expect(limited(recorded({ disk: disk(0) }), { code: 1 }, "", edit)).rejects.toThrow(/stage disk observation|integer|object fields/);
@@ -931,7 +938,7 @@ describe("a contained stage failure at Harvey's memory or process limit", () => 
     const receipt = await limited(recorded(), { code: 0 }, "", chatty());
     if (receipt.execution.kind !== "process") throw new Error("expected a process receipt");
     expect({ status: receipt.status, succeeded: receipt.execution.process.succeeded, stdout: receipt.execution.process.stdout.truncated }).toEqual({ status: "passed", succeeded: true, stdout: true });
-    expect(readinessOutputNote(receipt.execution.process)).toBe(NOTE);
+    expect(readinessStageOutputNote(receipt)).toBe(NOTE);
   });
 
   it.each([
@@ -968,6 +975,15 @@ describe("a contained stage failure at Harvey's memory or process limit", () => 
     Object.assign(old, { status: "failed", diagnostic: { reasonCode: "output-truncated", reason: "The stage did not produce complete successful process evidence (output-truncated).", provenance: [`bounded process observation for ${old.stageId}`], falsifier: "Rerun the authorized stage." } });
     Object.assign(legacy, { status: "failed" });
     expect(importChanged(f, execution, legacy).execution).toEqual(legacy);
+    // Its report and SARIF give the stage's old reason, without the note that says shortening changes no result.
+    const delivery = deliver(f, legacy);
+    const html = readinessSection(delivery);
+    expect(reconcileReadinessHtml(delivery, html)).toMatchObject({ ok: true, errors: [] });
+    expect(html).toContain("output-truncated");
+    expect(html).not.toContain("shortening it does not change the stage's result");
+    const sarif = JSON.stringify(toSarif([], { coverage: [] }, { readiness: delivery }));
+    expect(sarif).toContain("output-truncated");
+    expect(sarif).not.toContain("shortening it does not change the stage's result");
     // That record may not claim to have passed.
     const claimed = structuredClone(legacy);
     const passed = claimed.stages.find((row) => row.kind === "test")!;

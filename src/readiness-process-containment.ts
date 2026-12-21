@@ -8,7 +8,7 @@ import type { ReadinessSpawnRequest } from "./audit-readiness-authority.js";
 import { daemonClockEvidence, daemonInstant, observerTimes, type DaemonClockSample } from "./audit-readiness-clock.js";
 import { BoundedOutputCapture, configureBoundedProcess, validateBoundedProcessRequest, type BoundedProcessOptions, type BoundedProcessResult, type ReadinessProcessContainment } from "./bounded-process.js";
 import { verifyRunRoot, type DisposableTarget } from "./disposable-target.js";
-import { readReadinessDisk } from "./readiness-disk-limit.js";
+import { readReadinessDisk, readinessDiskReadingProblem } from "./readiness-disk-limit.js";
 
 export interface ReadinessContainmentConfig {
   kind: "docker-local";
@@ -593,8 +593,9 @@ async function executeContained(config: Required<ReadinessContainmentConfig>, re
           const oomKilled = record(view.State).OOMKilled;
           const limits: NonNullable<ContainerEvidence["stageLimits"]> = { memoryBytes: STAGE_MEMORY_BYTES, pidsLimit: STAGE_PIDS_LIMIT, oomKilled: typeof oomKilled === "boolean" ? oomKilled : null, pidsLimitHits: null };
           // GitLab#3205: what the stage left free on the capped filesystem it wrote to, read before the next stage can write there.
+          // A reading that shows no size is left out: the receipt refuses one, and the stage is then judged without it.
           const disk = await readReadinessDisk(root.root);
-          if (disk) limits.disk = disk;
+          if (disk && readinessDiskReadingProblem(disk) === null) limits.disk = disk;
           evidence.stageLimits = limits;
           try {
             const archived = await client.bytes("GET", `/v${API}/containers/${evidence.containerId}/archive?path=${encodeURIComponent(`/.harvey-readiness-${nonce}/result.json`)}`, undefined, 64 * 1024);

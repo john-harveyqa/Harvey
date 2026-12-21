@@ -20,7 +20,7 @@ import { captureSourceSentinel } from "./disposable-target.js";
 // this stand-in reading of an 8 GB filesystem replaces statfs, so the rows reach the prefetch (src/audit-readiness-clock.test.ts reads the cap).
 vi.mock("./readiness-disk-limit.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("./readiness-disk-limit.js")>(),
-  readReadinessDisk: async () => ({ capacityBytes: 8_000_000_000, availableBytes: 6_000_000_000 }),
+  readReadinessDisk: async () => ({ capacityBytes: 8_000_000_000, availableBytes: 6_000_000_000, blockBytes: 4_096 }),
 }));
 
 const IMAGE = `sha256:${"c".repeat(64)}`;

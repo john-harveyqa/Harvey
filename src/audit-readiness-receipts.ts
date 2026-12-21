@@ -7,7 +7,7 @@ import { type DisposableCleanupReceipt, type SourceSentinelV1 } from "./disposab
 import { SecretRegistry, type SecretExcerptContext } from "./secret-argv.js";
 import type { ReadinessProcessContainment } from "./bounded-process.js";
 import { DAEMON_CLOCK_OFFSET_BOUND_MS, daemonClockEvidence, observerTimes, type DaemonClockEvidence } from "./audit-readiness-clock.js";
-import { READINESS_DISK_FULL_BYTES, READINESS_DISK_LIMIT_BYTES } from "./readiness-disk-limit.js";
+import { READINESS_DISK_FULL_BYTES, READINESS_DISK_LIMIT_BYTES, readinessDiskCapBytes, readinessDiskReadingProblem, type ReadinessDiskReading } from "./readiness-disk-limit.js";
 
 type StageId = ReadinessStageV1["id"];
 type Admitted = Extract<ReadinessStageAdmission, { status: "admitted" }>;
@@ -500,9 +500,9 @@ function stageLimitStop(process: ReadinessProcessEvidenceV1, provenance: readonl
   };
   // GitLab#3205: the run's disposable copy sits on a filesystem Harvey required to be within its disk cap, so a stage that leaves it
   // all but full when it fails may have been stopped by that cap, read from the filesystem's free space and never from the output.
-  if (limits.disk && limits.disk.capacityBytes <= READINESS_DISK_LIMIT_BYTES && limits.disk.availableBytes < READINESS_DISK_FULL_BYTES) return {
+  if (limits.disk && limits.disk.capacityBytes <= readinessDiskCapBytes(limits.disk.blockBytes) && limits.disk.availableBytes < READINESS_DISK_FULL_BYTES) return {
     reasonCode: "process-failed-disk-limit",
-    reason: `The stage's command ended ${ended(process)} with ${limits.disk.availableBytes} bytes left free on the ${limits.disk.capacityBytes}-byte filesystem that holds the run's disposable copy, which Harvey caps at ${READINESS_DISK_LIMIT_BYTES / 1e9} GB so that a stage cannot fill the machine's disk. A write fails once that space runs out, so this failure may come from Harvey's disk limit rather than from the target's own code.`,
+    reason: `The stage's command ended ${ended(process)} with ${limits.disk.availableBytes} bytes left free on the ${limits.disk.capacityBytes}-byte filesystem that holds the run's disposable copy, which Harvey requires to be at most ${READINESS_DISK_LIMIT_BYTES / 1e9} GB so that the stages' writes there are held to its size. A write fails once that space runs out, so this failure may come from the space Harvey's disk limit left, which the host's own free space can lower further, rather than from the target's own code.`,
     provenance: [...provenance, `Harvey's reading of that filesystem (statfs) once the stage's container ended: ${limits.disk.availableBytes} of ${limits.disk.capacityBytes} bytes free, below the ${READINESS_DISK_FULL_BYTES} bytes Harvey reads as full`],
     falsifier: "Rerun the stage's command with more free disk space than Harvey's cap leaves, outside Harvey's containment or on a larger filesystem; a pass shows the cap stopped it, and the same failure shows it did not.",
   };
@@ -756,9 +756,10 @@ function validateContainment(process: ReadinessProcessEvidenceV1): void {
     const limits = object(row.stageLimits, ["memoryBytes", "pidsLimit", "oomKilled", "pidsLimitHits"], ["disk"]);
     integer(limits.memoryBytes, 1); integer(limits.pidsLimit, 1);
     if (Object.hasOwn(limits, "disk")) {
-      const disk = object(limits.disk, ["capacityBytes", "availableBytes"]);
-      integer(disk.capacityBytes, 1); integer(disk.availableBytes);
-      if (disk.availableBytes > disk.capacityBytes) invalid("stage disk observation");
+      const disk = object(limits.disk, ["capacityBytes", "availableBytes", "blockBytes"]);
+      // GitLab#3205: the rule the run applies before any stage, so a record is only ever a reading that shows a size. It reads each
+      // field with Number.isSafeInteger, so a value of another type is refused, not trusted.
+      if (readinessDiskReadingProblem(disk as unknown as ReadinessDiskReading) !== null) invalid("stage disk observation");
     }
     if (limits.oomKilled !== null && typeof limits.oomKilled !== "boolean") invalid("stage limit observation");
     if (limits.pidsLimitHits !== null) integer(limits.pidsLimitHits);
@@ -814,9 +815,15 @@ function shortenedOutputBeforeGitLab3218(process: ReadinessProcessEvidenceV1): b
 
 /**
  * GitLab#3218: each stream keeps a bounded head and tail, and its byte count and SHA-256 cover every byte it carried. A stream kept
- * in part changes no stage result; the report says it was shortened, beside the stage's result. Null when nothing was cut.
+ * in part changes no stage result; the report and SARIF say it was shortened, beside the stage's result. Null when nothing was cut,
+ * and for a delivery made before then that failed the stage as "output-truncated", which the note would contradict.
  */
-export function readinessOutputNote(process: Pick<ReadinessProcessEvidenceV1, "stdout" | "stderr">): string | null {
+export function readinessStageOutputNote(receipt: StageReceiptV1): string | null {
+  if (receipt.execution.kind !== "process" || ("diagnostic" in receipt && receipt.diagnostic.reasonCode === "output-truncated")) return null;
+  return readinessOutputNote(receipt.execution.process);
+}
+
+function readinessOutputNote(process: Pick<ReadinessProcessEvidenceV1, "stdout" | "stderr">): string | null {
   const cut = (["stdout", "stderr"] as const).filter((name) => process[name].truncated || process[name].redactionTruncated);
   if (cut.length === 0) return null;
   const parts = cut.map((name) => {

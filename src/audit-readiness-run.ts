@@ -199,7 +199,7 @@ export async function executeBoundReadinessPlan(options: BoundReadinessOptions):
       });
       const available = await runner.probe();
       // GitLab#3205: every stage, and the install's prefetch, writes to the disposable root; none runs unless its filesystem is
-      // within the operator's size cap, which then bounds them all.
+      // within the operator's size cap, which then bounds what they all write there (not a container's own writable layer: GitLab#3244).
       const disk = available.status === "ready" ? readinessDiskRefusal(await readReadinessDisk(target.root)) : null;
       if (available.status !== "ready") {
         receipts = options.plan.stages.map((stage) => createReadinessNotAssessedReceipt(evidence, stage.id, {

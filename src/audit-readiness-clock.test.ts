@@ -12,7 +12,7 @@ import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises
 import { createServer, type Server } from "node:http";
 import type { Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readinessSection, reconcileReadinessHtml } from "../report-template/sections.mjs";
 import { discoverReadinessPlan } from "./audit-readiness.js";
@@ -25,17 +25,21 @@ import { executeBoundReadinessPlan } from "./audit-readiness-run.js";
 import { captureSourceSentinel, cleanupDisposableTarget, createDisposableTarget, type DisposableTarget } from "./disposable-target.js";
 import { createReadinessContainedProcessRunner } from "./readiness-process-containment.js";
 import { toSarif } from "./sarif.js";
-import { READINESS_DISK_LIMIT_BYTES, type ReadinessDiskReading } from "./readiness-disk-limit.js";
+import type { ReadinessDiskReading } from "./readiness-disk-limit.js";
 
-/** The stand-in filesystem: by default 8 GB with 6 GB free, inside the cap. `read` answers each statfs, numbered in the order the run asks. */
+/**
+ * The stand-in filesystem: by default 8 GB with 6 GB free in 4,096-byte blocks, inside the cap. `read` answers each statfs, numbered
+ * in the order the run asks; `paths` keeps the path each one named.
+ */
 const disk = vi.hoisted(() => ({
-  within: { capacityBytes: 8_000_000_000, availableBytes: 6_000_000_000 },
-  read: null as null | ((call: number) => { capacityBytes: number; availableBytes: number } | null),
+  within: { capacityBytes: 8_000_000_000, availableBytes: 6_000_000_000, blockBytes: 4_096 },
+  read: null as null | ((call: number) => { capacityBytes: number; availableBytes: number; blockBytes: number } | null),
   calls: 0,
+  paths: [] as string[],
 }));
 vi.mock("./readiness-disk-limit.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("./readiness-disk-limit.js")>(),
-  readReadinessDisk: async () => { disk.calls++; return disk.read ? disk.read(disk.calls) : disk.within; },
+  readReadinessDisk: async (path: string) => { disk.paths.push(path); disk.calls++; return disk.read ? disk.read(disk.calls) : disk.within; },
 }));
 const WITHIN_CAP: ReadinessDiskReading = disk.within;
 
@@ -48,7 +52,7 @@ afterEach(async () => {
   for (const target of targets.splice(0)) await cleanupDisposableTarget(target);
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
   vi.restoreAllMocks();
-  disk.read = null; disk.calls = 0;
+  disk.read = null; disk.calls = 0; disk.paths = [];
 });
 
 /** A time as Docker writes it: nine fractional digits, in UTC (container state) or with a UTC offset (Colima's SystemTime). */
@@ -335,7 +339,7 @@ async function planRun(clocks: Clocks, outcome?: Outcome) {
     artifacts: { descriptorJson: result.descriptorJson, executionJson: result.json },
     bindings: { descriptorSha256: digest(result.descriptorJson), executionSha256: digest(result.json), originalPlanSha256: binding.planSha256, sourceContentSha256: binding.source.contentSha256 },
   });
-  return { result, delivery, plan };
+  return { result, delivery, plan, root };
 }
 
 function stage(execution: ReadinessExecutionV1, kind: StageReceiptV1["kind"]): StageReceiptV1 {
@@ -550,10 +554,16 @@ describe("a readiness plan whose stages print past the kept head and tail (GitLa
   });
 });
 
+// The size APFS gave a volume made with `-quota 10g` (MEASURED 2026-12-20): 10 GB rounded up to whole 4,096-byte blocks.
+const QUOTA_10G = 10_000_003_072;
+
 describe("the disk cap of a readiness run (GitLab#3205)", () => {
   it.each([
-    ["one byte larger than the cap", { capacityBytes: READINESS_DISK_LIMIT_BYTES + 1, availableBytes: 9_000_000_000 }, "readiness-disk-unbounded", "the filesystem that holds this run's disposable copy is 10.0 GB (10000000001 bytes)"],
-    ["of 500 GB, a machine's own disk", { capacityBytes: 500_000_000_000, availableBytes: 40_000_000_000 }, "readiness-disk-unbounded", "is 500.0 GB (500000000000 bytes)"],
+    ["one block larger than the cap", { capacityBytes: QUOTA_10G + 4_096, availableBytes: 9_000_000_000, blockBytes: 4_096 }, "readiness-disk-unbounded", "the filesystem that holds this run's disposable copy is 10.0 GB (10000007168 bytes)"],
+    ["of 500 GB, a machine's own disk", { capacityBytes: 500_000_000_000, availableBytes: 40_000_000_000, blockBytes: 4_096 }, "readiness-disk-unbounded", "is 500.0 GB (500000000000 bytes)"],
+    ["that reports no blocks", { capacityBytes: 0, availableBytes: 0, blockBytes: 4_096 }, "readiness-disk-unproven", "reported a size of 0 bytes, less than one block, which shows no size limit"],
+    ["that reports more free than its size", { capacityBytes: 5_000_000_000, availableBytes: 6_000_000_000, blockBytes: 4_096 }, "readiness-disk-unproven", "reported 6000000000 bytes free on a size of 5000000000 bytes, which shows no size limit"],
+    ["smaller than the mark Harvey reads as full", { capacityBytes: 40_960_000, availableBytes: 40_000_000, blockBytes: 4_096 }, "readiness-disk-too-small", "is 40960000 bytes, less than the 67108864 bytes below which Harvey reads it as full"],
     ["whose size Harvey could not read", null, "readiness-disk-unread", "it could not read the size of the filesystem that holds this run's disposable copy"],
   ] as const)("runs no stage on a filesystem %s, and carries the reason to every receipt and to the report", async (_label, reading, reasonCode, text) => {
     disk.read = () => reading;
@@ -568,12 +578,17 @@ describe("the disk cap of a readiness run (GitLab#3205)", () => {
     const html = readinessSection(delivery);
     expect(reconcileReadinessHtml(delivery, html)).toMatchObject({ ok: true, errors: [] });
     expect(html).toContain(text);
+    expect(html).toContain("are not yet bounded (GitLab #3244)");
   });
 
-  it("runs every stage on a filesystem exactly at the cap, and records what each stage left free", async () => {
+  it("runs every stage on a -quota 10g APFS volume, the cap rounded up to its block, reads only the run's disposable root, and records what each stage left free", async () => {
     let free = 5_000_000_000;
-    disk.read = (call) => call === 1 ? { capacityBytes: READINESS_DISK_LIMIT_BYTES, availableBytes: free } : { capacityBytes: READINESS_DISK_LIMIT_BYTES, availableBytes: free -= 1_000_000 };
-    const { result } = await planRun({ skewMs: () => 0 });
+    disk.read = (call) => ({ capacityBytes: QUOTA_10G, availableBytes: call === 1 ? free : free -= 1_000_000, blockBytes: 4_096 });
+    const { result, root } = await planRun({ skewMs: () => 0 });
+    // Every read names the one disposable root the run made under disposableTempParent, never the source or the parent itself.
+    expect(new Set(disk.paths).size).toBe(1);
+    expect(dirname(disk.paths[0]!)).toBe(await realpath(root));
+    expect(basename(disk.paths[0]!)).toMatch(/^harvey-readiness-/);
     const ran = result.execution.stages.filter((row) => row.execution.kind === "process");
     expect(ran.map((row) => row.status)).toEqual(ran.map(() => "passed"));
     expect(ran).toHaveLength(4);
@@ -581,14 +596,14 @@ describe("the disk cap of a readiness run (GitLab#3205)", () => {
     for (const row of ran) {
       if (row.execution.kind !== "process" || row.execution.process.containment.kind !== "docker-pid-namespace") throw new Error("expected a contained stage");
       const container = Number.parseInt(row.execution.process.containment.containerId!, 16);
-      expect(row.execution.process.containment.stageLimits?.disk, row.kind).toEqual({ capacityBytes: READINESS_DISK_LIMIT_BYTES, availableBytes: 5_000_000_000 - container * 1_000_000 });
+      expect(row.execution.process.containment.stageLimits?.disk, row.kind).toEqual({ capacityBytes: QUOTA_10G, availableBytes: 5_000_000_000 - container * 1_000_000, blockBytes: 4_096 });
     }
   });
 
   // Several stages share one run and one capped filesystem: the stage that leaves it all but full and fails reads the cap, the stages
   // before it pass, and what depends on it is withheld. The full stage moves between containers, so each order is read on its own.
   it.each([1, 2, 3, 4])("reads the stage in container %i, which failed with the capped filesystem all but full, as stopped by Harvey's disk limit", async (full) => {
-    disk.read = (call) => call === full + 1 ? { capacityBytes: READINESS_DISK_LIMIT_BYTES, availableBytes: 4_096 } : WITHIN_CAP;
+    disk.read = (call) => call === full + 1 ? { capacityBytes: QUOTA_10G, availableBytes: 4_096, blockBytes: 4_096 } : WITHIN_CAP;
     const { result, delivery } = await planRun({ skewMs: () => 0 }, { exit: (container) => ({ code: container === full ? 1 : 0, signal: null }) });
     const ran = result.execution.stages.filter((row) => row.execution.kind === "process");
     expect(ran.length).toBeGreaterThanOrEqual(full);
@@ -606,6 +621,6 @@ describe("the disk cap of a readiness run (GitLab#3205)", () => {
     expect(parseReadinessArtifactsV1({ descriptorJson: result.descriptorJson, executionJson: result.json }).execution).toEqual(result.execution);
     const html = readinessSection(delivery);
     expect(reconcileReadinessHtml(delivery, html)).toMatchObject({ ok: true, errors: [] });
-    expect(html).toContain("ended with exit code 1 with 4096 bytes left free on the 10000000000-byte filesystem that holds the run's disposable copy, which Harvey caps at 10 GB");
+    expect(html).toContain("ended with exit code 1 with 4096 bytes left free on the 10000003072-byte filesystem that holds the run's disposable copy, which Harvey requires to be at most 10 GB");
   });
 });
