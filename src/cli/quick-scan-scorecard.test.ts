@@ -125,3 +125,124 @@ describe("quick-scan scorecard consumer", () => {
     expect(text).toMatch(/M5 +Dead code & slop — A \(100\/100\)/);
   });
 });
+
+// GitLab#3200 (operator ruling 2026-12-20): M4 grades when the duplication engine compared code in any language it reads, and
+// reads not assessed when it compared none, whatever the count of JavaScript and TypeScript files.
+describe("M4 in the free scorecard reads what the duplication engine compared (GitLab#3200)", () => {
+  const NO_JS = "No JS/TS product source was available for this scan.";
+  const m4Of = (extra: Partial<Parameters<typeof buildHealthScorecard>[0]>): HealthDimension => buildHealthScorecard({
+    m1: { grade: "B", score: 80, gradedCount: 1, indicatorCount: 0 },
+    sources: [], kloc: 0, handrolledClasses: 0, handrolledTotal: 0,
+    duplication: { percentage: 12, duplicatedLines: 24, totalLines: 200 },
+    ...extra,
+  }).dimensions.find((d) => d.module === "M4")!;
+  // The same formats in two key orders: a verdict kept from the first format read would give different rows.
+  const orders = (formats: Record<string, number>): Record<string, number>[] => [formats, Object.fromEntries(Object.entries(formats).reverse())];
+
+  it.each([["python", { python: 2 }], ["go", { go: 2 }], ["a language beside configuration", { json: 1, yaml: 2, python: 1 }], ["javascript", { javascript: 2 }], ["SQL only (operator ruling: SQL counts as code)", { sql: 2 }], ["shell only (operator ruling: shell counts as code)", { bash: 2 }]] as const)("grades M4 on %s files with no JS/TS product source", (_label, formats) => {
+    for (const comparedFormats of orders(formats)) {
+      const m4 = m4Of({ sourcePopulationGap: NO_JS, duplicationComparedFormats: comparedFormats });
+      expect(m4).toMatchObject({ status: "graded", grade: "D", score: 68, count: 24 });
+      expect(m4.reason).toBeUndefined();
+    }
+  });
+
+  it.each([["configuration and data only", { json: 1, yaml: 2, markdown: 3 }], ["a lockfile and a manifest", { json: 2 }]] as const)("reads M4 not assessed, saying no code was compared, for %s", (_label, formats) => {
+    for (const comparedFormats of orders(formats)) {
+      const m4 = m4Of({ sourcePopulationGap: NO_JS, duplicationComparedFormats: comparedFormats });
+      expect(m4.status).toBe("not-assessed");
+      expect(m4.grade).toBeUndefined();
+      expect(m4.reason).toContain("compared no code in a programming language");
+      for (const format of Object.keys(formats)) expect(m4.reason).toContain(format);
+      expect(m4.reason).toContain(NO_JS);
+      expect(m4.reason).toContain("manifest, lockfile, configuration, data, markup, template, style or prose formats");
+      expect(m4.reason).not.toMatch(/shell or SQL/);
+      expect(m4.scope).toContain("The duplication engine ran on this tree and compared no code");
+      expect(m4.scope).not.toContain("Not attempted");
+    }
+  });
+
+  it("keeps the clones found in a no-code tree on the not-assessed row, with the reason saying they are not a code measure", () => {
+    const clone = (location: string): Finding => ({
+      id: `M4-${location}`, title: "Duplicate block", severity: "Low", confidence: "Confirmed", category: "Maintainability", taxonomy: "M4 — Duplication", location,
+      status: "Open", evidence: "e", impact: "i", fix: "f", value: 1, ease: 3, safety: 5, mechanical: true,
+    });
+    for (const comparedFormats of orders({ yaml: 2, json: 1 })) {
+      const m4 = m4Of({ sourcePopulationGap: NO_JS, duplicationComparedFormats: comparedFormats, duplicationFindings: [clone("a.yml:1"), clone("b.yml:1")] });
+      expect(m4.status).toBe("not-assessed");
+      expect(m4.evidence).toMatchObject({ totalFindings: 2 });
+      expect(m4.reason).toContain("The 2 duplicate blocks it found in those files are listed below; they are not a measure of the duplication of code.");
+      expect(m4.reason).toContain("manifest, lockfile, configuration, data, markup, template, style or prose formats");
+      expect(renderScorecard(buildHealthScorecard({
+        m1: { grade: "B", score: 80, gradedCount: 1, indicatorCount: 0 }, sources: [], kloc: 0, handrolledClasses: 0, handrolledTotal: 0,
+        duplication: { percentage: 12, duplicatedLines: 24, totalLines: 200 }, duplicationComparedFormats: comparedFormats, duplicationFindings: [clone("a.yml:1"), clone("b.yml:1")],
+      })).join("\n")).toContain("a.yml:1");
+    }
+    expect(m4Of({ sourcePopulationGap: NO_JS, duplicationComparedFormats: { yaml: 2 } }).evidence).toBeUndefined();
+  });
+
+  it("reads M4 not assessed when the engine compared no line, and says so", () => {
+    const m4 = m4Of({ sourcePopulationGap: NO_JS, duplication: { percentage: 0, duplicatedLines: 0, totalLines: 0 }, duplicationComparedFormats: {} });
+    expect(m4).toMatchObject({ status: "not-assessed" });
+    expect(m4.reason).toContain("compared no code in a programming language: it compared no file");
+  });
+
+  it("keeps the engine's own failure as the reason when it did not run, with or without JS/TS source", () => {
+    for (const sourcePopulationGap of [undefined, NO_JS]) {
+      const m4 = m4Of({ duplication: undefined, duplicationGap: "jscpd timed out", ...(sourcePopulationGap ? { sourcePopulationGap } : {}) });
+      expect(m4.status).toBe("not-assessed");
+      expect(m4.reason).toContain("jscpd timed out");
+    }
+  });
+
+  it("renders the graded row beside the not-assessed M5, with the headline naming no partial module", () => {
+    const card = buildHealthScorecard({
+      m1: { grade: "B", score: 80, gradedCount: 1, indicatorCount: 0 }, sources: [], kloc: 0, handrolledClasses: 0, handrolledTotal: 0,
+      sourcePopulationGap: NO_JS, duplication: { percentage: 0, duplicatedLines: 0, totalLines: 90 }, duplicationComparedFormats: { python: 2 },
+    });
+    expect(card.gradedModules).toContain("M4");
+    const text = renderScorecard(card).join("\n");
+    expect(text).toMatch(/M4 +Duplication — A \(100\/100\)/);
+    expect(text).toMatch(/M5 +Dead code & slop — NOT ASSESSED/);
+  });
+});
+
+// GitLab#3216 (operator ruling 2026-12-20): M1's graded row reads its coverage rows through the same split as M5, M7 and M9, so a
+// core step that did not run marks it partial and no other class does.
+describe("M1 in the free scorecard is marked partial by its own core-not-run rows alone (GitLab#3216)", () => {
+  const m1Row = (id: string, coverageClass: CoverageClass | undefined): Finding => ({
+    id, title: `${id} title`, severity: "Info", confidence: "N/A", category: "Coverage", taxonomy: "Committed credential — coverage not assessed", location: "(repo-wide)", status: "Open",
+    evidence: `${id} evidence`, impact: `${id} impact`, fix: `${id} fix`, value: 1, ease: 5, safety: 5, mechanical: true, ...(coverageClass ? { coverageClass } : {}),
+  });
+  const ROWS = [m1Row("M1-METHOD", "method-limit"), m1Row("M1-OPTIONAL", "optional-scope"), m1Row("M1-CORE", "core-not-run"), m1Row("M1-NA", "not-applicable"), m1Row("M1-NONE", undefined)];
+  const cardOf = (coverageRows: Finding[]) => buildHealthScorecard({
+    m1: { grade: "A", score: 100, gradedCount: 0, indicatorCount: 0, coverageRows },
+    sources: [{ path: "src/main.ts", text: "export const value = 1;\n" }], kloc: 1, handrolledClasses: 0, handrolledTotal: 0,
+  });
+
+  it.each([[ROWS], [[...ROWS].reverse()]])("marks M1 partial for its core-not-run row and for no other class, whatever the order", (rows) => {
+    const card = cardOf(rows);
+    const m1 = card.dimensions.find((d) => d.module === "M1")!;
+    expect(m1).toMatchObject({ status: "graded", grade: "A", score: 100, partial: true, notAssessedRows: 2 });
+    expect(m1.partialReasons).toEqual([expect.stringContaining("M1-CORE title")]);
+    expect(JSON.stringify(m1.partialReasons)).not.toMatch(/M1-(OPTIONAL|METHOD|NA|NONE)/);
+    expect(card.partialModules).toEqual(["M1"]);
+    const text = renderScorecard(card).join("\n").replace(/\s+/g, " ");
+    expect(text).toMatch(/Codebase Health [A-F] \(partial: M1\) \(\d+\/100\)/);
+    expect(text).toMatch(/M1 +Security & multi-tenant isolation — A \(partial, 100\/100 on the part read\)/);
+  });
+
+  it.each([["optional-scope"], ["method-limit"], ["not-applicable"], [undefined]] as const)("leaves M1 unmarked for a %s row, and still lists it", (coverageClass) => {
+    const card = cardOf([m1Row("M1-X", coverageClass)]);
+    const m1 = card.dimensions.find((d) => d.module === "M1")!;
+    expect(m1.partial).toBeUndefined();
+    expect(card.partialModules).toEqual([]);
+    expect(renderScorecard(card).join("\n")).toMatch(/M1 +Security & multi-tenant isolation — A \(100\/100\)/);
+    expect(JSON.stringify(m1)).toContain("M1-X");
+  });
+
+  it("counts a row declared once per instance once", () => {
+    const m1 = cardOf([m1Row("M1-CORE", "core-not-run"), m1Row("M1-CORE", "core-not-run")]).dimensions.find((d) => d.module === "M1")!;
+    expect(m1.notAssessedRows).toBe(1);
+  });
+});

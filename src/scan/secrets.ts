@@ -38,7 +38,7 @@ import { isTestSourcePath } from "../detectors/load-sources.js";
 import { readEntriesSafe, statSafe } from "../fs-walk.js";
 import type { Finding } from "../findings.js";
 import { auditedFolderPlace, auditedFolderSpellings, mechanicalFinding } from "./common.js";
-import { gitRepoRootStatus } from "./git-probe.js";
+import { gitHistoryInput, gitRepoRootStatus, type GitHistoryInput } from "./git-probe.js";
 import { gitRefusalSummary } from "./git-refusal.js";
 import { relativizeScanScope } from "./scan-scope.js";
 import { scannerChildEnv } from "./scanner-root.js";
@@ -1061,7 +1061,7 @@ export function gitHistorySecretsUnavailableFinding(reason: string, fix = "Deliv
     confidence: "N/A",
     category: "Secret exposure",
     taxonomy: "Committed credential — coverage not assessed",
-    // Emitted only when the git-history pass was not started or failed (GitLab#3042).
+    // Emitted only for a repository git refused to read, or a git that would lazy-fetch: a step that did not run on the history it was given (GitLab#3042). A target with no history is gitHistoryNotSuppliedFinding (GitLab#3216).
     coverageClass: "core-not-run",
     location: "(repo-wide)",
     status: "Open",
@@ -1072,6 +1072,47 @@ export function gitHistorySecretsUnavailableFinding(reason: string, fix = "Deliv
     ease: 3,
     safety: 5,
   };
+}
+
+// GitLab#3216 (operator ruling 2026-12-20): a target that is not a git repository root (an archive export, or a folder inside a
+// repository) was given no history to scan, which is an input the run was never given, so the row reads not assessed in this run
+// and M1 stays assessed on it. Git refusing to read a repository that is there, or a git that would lazy-fetch, are steps that
+// did not run on an input the run was given, and keep gitHistorySecretsUnavailableFinding's class.
+export function gitHistoryNotSuppliedFinding(): Finding {
+  return {
+    id: "SEC-TH-GH-00",
+    title: "Git-history secret scan not assessed in this run: no git history was supplied",
+    severity: "Info",
+    confidence: "N/A",
+    category: "Secret exposure",
+    taxonomy: "Committed credential — coverage not assessed",
+    coverageClass: "optional-scope",
+    location: "(repo-wide)",
+    status: "Open",
+    evidence: "The target directory is not a git repository root (an archive export, or a folder inside a repository), so no git history was supplied and the TruffleHog git-history pass was not started. The git-history tier is not assessed in this run, and M1's other secret passes ran as reported.",
+    impact: "A secret that was committed and later removed from the files stays in history, and this run does not cover it: a disclosed coverage gap, not a finding of zero secrets committed to history.",
+    fix: "To scan git history, run the audit on a full git checkout (the folder that holds `.git`, not an archive export or a subdirectory), which adds the commits' earlier versions of every file to what is checked, or run `trufflehog git` directly against the client's repository.",
+    value: 1,
+    ease: 3,
+    safety: 5,
+  };
+}
+
+/**
+ * The row for a history pass that is not started because of what git answered about the target (GitLab#3216): a repository git refused
+ * to read is a step that did not run (#1663), a target that is not a repository root was given no history (not assessed in this run),
+ * and a repository root has no row here. Undefined when the pass may start.
+ */
+export function gitHistoryRootDisclosure(historyRoot: GitHistoryInput | undefined, scopeGitRefusal: string | undefined, historyDir: string): Finding | undefined {
+  if (scopeGitRefusal !== undefined || historyRoot?.state === "refused") {
+    // Git refused to answer (dubious ownership, a corrupt .git), which is not "not a repository":
+    // the scope fell back to the working tree and the history pass could not run (#1663).
+    const refusal = scopeGitRefusal ?? (historyRoot?.state === "refused" ? gitRefusalSummary(historyRoot.reason, historyDir) : "");
+    return gitHistorySecretsUnavailableFinding(`git refused to read the repository (${refusal})${scopeGitRefusal !== undefined ? "; the scan scope fell back from tracked files to the working tree, so untracked files may be included, and" : ", so"} git history was not scanned`);
+  }
+  // History that is in the tree and was not scanned (a damaged .git, a nested repository, a search that could not finish) is not an input the run was never given.
+  if (historyRoot?.state === "unusable") return gitHistorySecretsUnavailableFinding(`${historyRoot.reason}`, "Deliver the engagement as a full git checkout that git reads (run `git status` in it), or run `trufflehog git` directly against the client's repository.");
+  return historyRoot?.state === "absent" ? gitHistoryNotSuppliedFinding() : undefined;
 }
 
 // #588 — the built bundle is where a client-inlined secret (Vite VITE_*, CRA REACT_APP_*, Next
@@ -1357,14 +1398,10 @@ export function scanSecrets(
   // target root (no signal beyond what location "(repo-wide)" already says), and on the
   // deterministic dry-run harness (src/cli/dry-run.ts) historyDir is a freshly minted scratch
   // path — embedding it would make the committed findings.json non-reproducible across runs.
-  const historyRoot = liveProviderVerification ? gitRepoRootStatus(historyDir) : undefined;
-  if (options.scopeGitRefusal !== undefined || historyRoot?.state === "refused") {
-    // Git refused to answer (dubious ownership, a corrupt .git), which is not "not a repository":
-    // the scope fell back to the working tree and the history pass could not run (#1663).
-    const refusal = options.scopeGitRefusal ?? (historyRoot?.state === "refused" ? gitRefusalSummary(historyRoot.reason, historyDir) : "");
-    findings.push(gitHistorySecretsUnavailableFinding(`git refused to read the repository (${refusal})${options.scopeGitRefusal !== undefined ? "; the scan scope fell back from tracked files to the working tree, so untracked files may be included, and" : ", so"} git history was not scanned`));
-  } else if (historyRoot !== undefined && historyRoot.state !== "root") {
-    findings.push(gitHistorySecretsUnavailableFinding("target directory is not a git repository root (an archive export or a subdirectory of a repo, not a full checkout)"));
+  const historyRoot = liveProviderVerification ? gitHistoryInput(historyDir) : undefined;
+  const rootRow = gitHistoryRootDisclosure(historyRoot, options.scopeGitRefusal, historyDir);
+  if (rootRow) {
+    findings.push(rootRow);
   } else if (liveProviderVerification && !truffleHogFailure) {
     const lazyFetch = historyLazyFetchRefusal(historyDir);
     // Running `trufflehog git` by hand on the same git would run the client's program, so the row says what to change.

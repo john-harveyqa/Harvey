@@ -17,17 +17,17 @@
   "findings": [
     {
       "id": "SEC-TH-GH-00",
-      "title": "Git-history secret scan (TruffleHog) did not run",
+      "title": "Git-history secret scan not assessed in this run: no git history was supplied",
       "severity": "Info",
       "confidence": "N/A",
       "category": "Secret exposure",
       "taxonomy": "Committed credential — coverage not assessed",
-      "coverageClass": "core-not-run",
+      "coverageClass": "optional-scope",
       "location": "(repo-wide)",
       "status": "Open",
-      "evidence": "TruffleHog git-history pass did not run: target directory is not a git repository root (an archive export or a subdirectory of a repo, not a full checkout)",
-      "impact": "Git-history secret coverage for this engagement is incomplete for this pass — a disclosed coverage gap, not a finding of zero secrets committed to history.",
-      "fix": "Deliver the engagement as a full git checkout (not an archive/subdirectory export) and re-run the scan, or run `trufflehog git` directly against the client's repository.",
+      "evidence": "The target directory is not a git repository root (an archive export, or a folder inside a repository), so no git history was supplied and the TruffleHog git-history pass was not started. The git-history tier is not assessed in this run, and M1's other secret passes ran as reported.",
+      "impact": "A secret that was committed and later removed from the files stays in history, and this run does not cover it: a disclosed coverage gap, not a finding of zero secrets committed to history.",
+      "fix": "To scan git history, run the audit on a full git checkout (the folder that holds `.git`, not an archive export or a subdirectory), which adds the commits' earlier versions of every file to what is checked, or run `trufflehog git` directly against the client's repository.",
       "value": 1,
       "ease": 3,
       "safety": 5
@@ -152393,7 +152393,7 @@
   ],
   "artifactLinkage": {
     "schemaVersion": 1,
-    "rawSha256": "e48ba6baf5d9b229791359929b80bc99857c16b3a258af9397888bcf175fd176",
+    "rawSha256": "a89393f2b508151b05a353811d603a3fe096b1f7fdf4599e8d7fda207d8e1770",
     "targetTree": "943410074f2d7065d93adc6aa4d755ab5ed67dbb",
     "dynamicSha256": "c3d0ebf9a25a35dd8be1071bfb1c591f6034fc603da3bec48d19c4f83fd26b32",
     "semgrepRegistryIdentity": "3f8e0777b76ae28a0d1673cbd54cac3f828e94041cecb5e7c438012eca70a647"

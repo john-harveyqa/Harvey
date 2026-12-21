@@ -46,6 +46,7 @@ import { CONFIG_FILE, NON_PRODUCT, SOURCE_FILE } from "./detectors/load-sources.
 import { coverageNoticeLine, coveragePresentation } from "./coverage-presentation.mjs";
 import { gradeOf, type Grade } from "./quick-scan.js";
 import { jscpdSettingsNotAppliedSentence } from "./quality-scan.js";
+import { comparedProgrammingLanguage } from "./diverged-clones.js";
 
 type DimensionStatus =
   | "graded" // a number this tier stands behind, composed into the health grade
@@ -454,7 +455,11 @@ export interface SourceDimensionAssessment {
 export interface ScorecardInput {
   // M1's hygiene grade, computed by src/quick-scan.ts on its own severity-weighted curve and passed
   // in verbatim — this module never re-grades M1, so the #244/#996 pinned promises stay pinned.
-  m1: { grade?: Grade; score?: number; gradedCount: number; indicatorCount: number; findings?: Finding[] };
+  m1: {
+    grade?: Grade; score?: number; gradedCount: number; indicatorCount: number; findings?: Finding[];
+    /** M1's own coverage rows (GitLab#3216), read through the same split as M5, M7 and M9: a core step that did not run marks M1 partial. */
+    coverageRows?: readonly Finding[];
+  };
   // The target's FULL source set, exactly as loadSources returns it — test files included. This
   // module splits it itself rather than taking a pre-filtered list: M5/M7/M9 must see PRODUCT code
   // only (a perf finding in a test file is not an audit finding — the rule every other consumer of
@@ -473,6 +478,11 @@ export interface ScorecardInput {
   duplicationFindings?: Finding[]; // jscpdToFindings' output, for M4's capped example rollup
   /** The client's jscpd settings the duplication run did not apply, named in M4's row (GitLab #2316). */
   duplicationSettingsNotApplied?: readonly string[];
+  /**
+   * How many files jscpd compared in each format, from its own report (GitLab#3200). M4 grades when it compared code in any
+   * language it reads and reads not assessed when it compared none, whatever the JS/TS count; absent when the report does not say.
+   */
+  duplicationComparedFormats?: Readonly<Record<string, number>>;
   // M6: the hand-rolled indicator rollup the free report already carries (#267).
   handrolledClasses: number;
   handrolledTotal: number;
@@ -544,6 +554,9 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
       ...(input.m1.findings ? { evidence: rollupExamples(input.m1.findings) } : {}),
     });
   } else {
+    // A row the producer declared twice (one per instance) is one row here, as the report's own derivation counts it.
+    const m1Rows = [...new Map((input.m1.coverageRows ?? []).filter(isDisclosureRow).map((f) => [`${f.id}\u0000${f.title}`, f] as const)).values()];
+    const m1Parts = coverageParts(m1Rows, locationTitleImpact);
     dimensions.push({
       ...spec("M1"),
       status: "graded",
@@ -556,6 +569,8 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
         "Tenant isolation and authorization are NOT graded from source; they ride as indicators below " +
         `(${input.m1.indicatorCount}) and are confirmed or cleared only by the deep scan. Severity-weighted, not density: one verified Critical is an F.`,
       ...(input.m1.findings ? { evidence: rollupExamples(input.m1.findings) } : {}),
+      ...coverageFields(m1Parts),
+      ...partialFields(m1Parts.core),
     });
   }
 
@@ -576,8 +591,26 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
   );
 
   // M4 — the operator's first-named source-gradable dimension.
-  if (input.sourcePopulationGap) {
-    dimensions.push(notAssessedRow(spec("M4"), input.sourcePopulationGap, SOURCE_POPULATION_NEXT_STEP));
+  // GitLab#3200 (operator ruling 2026-12-20): the duplication engine reads many languages, so the JS/TS count does not decide
+  // this row. It grades when the engine compared code in a language it reads, and reads not assessed when it compared none.
+  const comparedNoCode = input.duplication !== undefined
+    && (input.duplication.totalLines === 0 || (input.duplicationComparedFormats !== undefined && !comparedProgrammingLanguage(input.duplicationComparedFormats)));
+  if (input.duplication && comparedNoCode) {
+    const listed = Object.entries(input.duplicationComparedFormats ?? {}).filter(([, count]) => count > 0).map(([format, count]) => `${format} (${count} file${count === 1 ? "" : "s"})`).join(", ");
+    // A clone the engine found in those files is still a finding of this module: it stays on the row as examples, so the
+    // not-assessed status never drops what the scan produced (GitLab#3200; the paid M4-99 row lists them the same way).
+    const clones = input.duplicationFindings ?? [];
+    const cloneSentence = clones.length > 0
+      ? `The ${clones.length} duplicate block${clones.length === 1 ? "" : "s"} it found in those files ${clones.length === 1 ? "is" : "are"} listed below; ${clones.length === 1 ? "it is" : "they are"} not a measure of the duplication of code.`
+      : "";
+    const row = notAssessedRow(
+      spec("M4"),
+      `The duplication engine compared no code in a programming language: ${listed ? `it compared only ${listed}, which are manifest, lockfile, configuration, data, markup, template, style or prose formats, so no duplication of code was measured` : "it compared no file"}. ${cloneSentence} ${input.sourcePopulationGap ?? ""}`.replace(/\s+/g, " ").trim(),
+      SOURCE_POPULATION_NEXT_STEP,
+    );
+    // The engine ran on this tree, so the row does not say "Not attempted by the free scan".
+    const ran = { ...row, scope: "The duplication engine ran on this tree and compared no code, so no duplication grade is given. Absence of a result here is not evidence of absence of a problem." };
+    dimensions.push(clones.length > 0 ? { ...ran, evidence: rollupExamples(clones) } : ran);
   } else if (input.duplication) {
     const score = duplicationScore(input.duplication.percentage);
     const settingsNote = jscpdSettingsNotAppliedSentence(input.duplicationSettingsNotApplied ?? []);
@@ -595,7 +628,7 @@ export function buildHealthScorecard(input: ScorecardInput): HealthScorecard {
     dimensions.push(
       notAssessedRow(
         spec("M4"),
-        input.duplicationGap ?? "The duplication pass was not run for this scan.",
+        input.duplicationGap ?? input.sourcePopulationGap ?? "The duplication pass was not run for this scan.",
         "re-run once the duplication engine is available",
       ),
     );

@@ -17,7 +17,7 @@ import { pathScopeNotAssessedRows } from "./scan/path-scope.js";
 import { checkRuntimeVersions } from "./scan/runtime-version.js";
 import { checkUnadmittedTargetPaths, checkUnassessedAliases, checkUnreadablePaths, checkWideDirectories } from "./scan/path-identity-coverage.js";
 import { detectM5PolyglotQualityAndCoverageFindings, detectM6PolyglotCoverageFindings } from "./scan/polyglot-quality.js";
-import { deterministicSecretCandidateScopeFinding, gitHistorySecretsUnavailableFinding, gitleaksAllowlistDisclosure, gitleaksUnavailableFinding, secretScanScopeFinding, truffleHogUnavailableFinding } from "./scan/secrets.js";
+import { deterministicSecretCandidateScopeFinding, gitHistoryNotSuppliedFinding, gitHistorySecretsUnavailableFinding, gitleaksAllowlistDisclosure, gitleaksUnavailableFinding, secretScanScopeFinding, truffleHogUnavailableFinding } from "./scan/secrets.js";
 import { mergeSemgrepFamilyOutputs } from "./scan/semgrep-family-cache.js";
 import { crossFileGuardListUnreadFinding, crossFilePathBuilderUncheckedFinding, semgrepErrorFinding, semgrepPinnedRuleExclusionFindings, semgrepScopeFinding, semgrepSuppressionFinding, semgrepUnavailableFinding } from "./scan/semgrep.js";
 import { checkColumnDrift } from "./scan/supabase-column-drift.js";
@@ -25,6 +25,7 @@ import { checkMigrationDrift } from "./scan/supabase-drift.js";
 import { gateOnAuthMethod } from "./scan/supabase-config.js";
 import { checkUnreadSqlSurfaces } from "./scan/supabase-static.js";
 import { licenseCoverageFinding, slopsquatCoverageFinding, supplyChainScopeFinding } from "./scan/supply-chain.js";
+import { licenseScope } from "./sbom.js";
 import { detectUnwalkableSourceFindings } from "./scan/walk-depth.js";
 
 // GitLab#3042, #3043, #3044: every M1 coverage notice declares its class from what the producer measured on that run.
@@ -428,5 +429,70 @@ describe("SEM-SCOPE-00 and SEM-ERR-00: files semgrep did not scan or errored on 
 
   it("SEM-00, the pass that did not run, is core-not-run whatever the counts", () => {
     expect(semgrepUnavailableFinding("missing").coverageClass).toBe("core-not-run");
+  });
+});
+
+// GitLab#3216 (operator ruling 2026-12-20): a row about an input the run was never given reads "not assessed in this run" and keeps M1
+// Assessed; the same row about an input the run was given and could not use is a step that did not run, and M1 reads Partial.
+describe("SEC-TH-GH-00: no git history supplied is optional scope, a repository git would not read is a step that did not run", () => {
+  const rows: [string, Finding, CoverageClass][] = [
+    ["a target that is not a repository root", gitHistoryNotSuppliedFinding(), "optional-scope"],
+    ["a repository git refused to read", gitHistorySecretsUnavailableFinding("git refused to read the repository (dubious ownership), so git history was not scanned"), "core-not-run"],
+    ["a git that would lazy-fetch the client's source", gitHistorySecretsUnavailableFinding("the installed git lazy-fetches; TruffleHog's clone was not started", "Re-run on a newer git."), "core-not-run"],
+  ];
+  it.each([rows, [...rows].reverse()])("reads each cause's class, whatever the order", (...order) => {
+    expect(order.map(([label, finding]) => [label, finding.id, finding.coverageClass])).toEqual(order.map(([label, , expected]) => [label, "SEC-TH-GH-00", expected]));
+  });
+  it("lists the optional row on a document whose M1 stays Assessed, and the core rows on one that reads Partial", () => {
+    const status = (finding: Finding) => {
+      const doc = document([finding]);
+      const m1 = doc.coverage!.find((row) => row.module === "M1")!;
+      expect(validateFindings(doc).ok).toBe(true);
+      return [m1.status, m1.notices?.map((notice) => notice.class)];
+    };
+    expect(status(rows[0]![1])).toEqual(["ran", ["optional-scope"]]);
+    expect(status(rows[1]![1])).toEqual(["partial", ["core-not-run"]]);
+    expect(status(rows[2]![1])).toEqual(["partial", ["core-not-run"]]);
+  });
+  it("says in the optional row what supplying the history would add", () => {
+    const row = gitHistoryNotSuppliedFinding();
+    expect(row.title).toContain("not assessed in this run");
+    expect(row.fix).toContain("full git checkout");
+    expect(row.fix).toContain("earlier versions of every file");
+  });
+});
+
+describe("SUP-LICENSE-00 and SUP-SCOPE-00: no lockfile is optional scope, a lockfile that was not read in full is a step that did not run", () => {
+  const manifest = JSON.stringify({ name: "x", version: "1.0.0", dependencies: { "left-pad": "1.3.0" } });
+  const covered = { denied: 0, misses: 0, unresolved: 0, population: 1, requests: 1 };
+  const situations: [string, Record<string, string>][] = [
+    ["a manifest and no lockfile", { "package.json": manifest }],
+    ["a manifest and a lockfile that does not parse", { "package.json": manifest, "package-lock.json": "{ not json" }],
+    ["a manifest and a lockfile of a manager Harvey has no parser for", { "package.json": manifest, "bun.lockb": "binary" }],
+  ];
+  const classes = (files: Record<string, string>, outcomes = covered) => {
+    const scope = licenseScope(scratch(files));
+    return { absent: scope.lockfileAbsent === true, license: licenseCoverageFinding([], "no verdict", scope, outcomes).coverageClass, scope: supplyChainScopeFinding({ license: scope, treeNames: 1, declaredNames: 1, workspaceInternalNames: [] }).coverageClass };
+  };
+  it.each([situations, [...situations].reverse()])("reads each situation's class from whether a lockfile is there, whatever the order", (...order) => {
+    expect(order.map(([label, files]) => [label, classes(files)])).toEqual(order.map(([label]) => [label, label === situations[0]![0]
+      ? { absent: true, license: "optional-scope", scope: "optional-scope" }
+      : { absent: false, license: "core-not-run", scope: "core-not-run" }]));
+  });
+  it("keeps a lookup the run skipped or refused, and a share of misses over the bound, as a step that did not run even with no lockfile", () => {
+    const files = situations[0]![1];
+    expect(classes(files, { ...covered, denied: 1 }).license).toBe("core-not-run");
+    expect(classes(files, { denied: 0, misses: 9, unresolved: 0, population: 10, requests: 10 }).license).toBe("core-not-run");
+    expect(classes(files, { denied: 0, misses: 0, unresolved: 0, population: 10, requests: 10 }).license).toBe("optional-scope");
+  });
+  it("lists the optional rows on a document whose M1 stays Assessed, with the words that say what a lockfile would add", () => {
+    const scope = licenseScope(scratch(situations[0]![1]));
+    const rowsOf = [licenseCoverageFinding([], "no verdict", scope, covered), supplyChainScopeFinding({ license: scope, treeNames: 1, declaredNames: 1, workspaceInternalNames: [] })];
+    const doc = document(rowsOf);
+    expect(doc.coverage!.find((row) => row.module === "M1")).toMatchObject({ status: "ran", notices: [expect.objectContaining({ class: "optional-scope" }), expect.objectContaining({ class: "optional-scope" })] });
+    expect(validateFindings(doc).ok).toBe(true);
+    expect(rowsOf[0]!.title).toContain("no lockfile was supplied");
+    expect(rowsOf[0]!.evidence).toContain("a lockfile would add every package reached through them");
+    expect(rowsOf[1]!.evidence).toContain("a committed lockfile would add every package reached through the declared ones");
   });
 });

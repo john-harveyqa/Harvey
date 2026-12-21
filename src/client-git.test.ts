@@ -537,9 +537,9 @@ else {
     await expect(run).rejects.toMatchObject({ code: 3 });
   });
 
-  // No git at all is an answer ("not a repository" to the scan), not a refusal: the launcher throws ENOENT as git's own
-  // execFileSync does, so no git-refusal disclosure claims that a missing git refused the checkout.
-  it("throws ENOENT when no git is on PATH, which the scan reads as no repository rather than a refusal", () => {
+  // The launcher throws ENOENT as git's own execFileSync does. GitLab#3216: the history probe reads that as git failing to answer, never as
+  // "not a repository", so a checkout scanned without git is not reported as a delivery that held no history.
+  it("throws ENOENT when no git is on PATH, which the history probe reads as no answer rather than as no repository", () => {
     const root = scratch();
     const empty = join(root, "no-git");
     mkdirSync(empty);
@@ -552,7 +552,7 @@ else {
       return undefined;
     });
     expect(caught?.code).toBe("ENOENT");
-    expect(withEnv({ PATH: empty }, () => gitRefusalOf(root))).toBeUndefined();
+    expect(withEnv({ PATH: empty }, () => gitRefusalOf(root))).toMatch(/git could not be started/);
   });
 
   // GitLab #2439: the launcher's own mkdtemp fails with ENOENT when TMPDIR names a missing folder; read as "no git", it

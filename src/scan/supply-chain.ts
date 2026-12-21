@@ -158,13 +158,22 @@ export function licenseCoverageFinding(names: readonly string[], reason: string,
       (scope.completeness === "complete" ? "" : ` The dependency inventory itself is ${scope.completeness}: ${scope.note}`)
     : undefined;
   const treeIncomplete = scope !== undefined && scope.completeness !== "complete";
-  const coverage = outcomes === undefined || treeIncomplete || outcomes.denied > 0
+  // GitLab#3216: a target with no lockfile at all was given no resolved tree to read, so the transitive half is an input the run was
+  // never given. A lockfile that is there but could not be read or resolved is a step that did not run.
+  const noLockfile = treeIncomplete && scope.lockfileAbsent === true;
+  const proportion = outcomes !== undefined && outcomes.denied === 0
+    ? proportionateGap(outcomes.misses, outcomes.population, "third-party packages", (shown) => `${outcomes.misses} of the ${outcomes.population} third-party packages the license check covered have no usable license record (${shown}%${outcomes.unresolved > 0 ? `; ${outcomes.unresolved} not resolved to a published version, so no request was made for ${outcomes.unresolved === 1 ? "it" : "them"}` : ""}; ${outcomes.requests} registry request${outcomes.requests === 1 ? "" : "s"} made)`)
+    : undefined;
+  const coverage = outcomes === undefined || (treeIncomplete && !noLockfile) || outcomes.denied > 0
     ? { coverageClass: "core-not-run" as const, sentence: outcomes === undefined ? "" : treeIncomplete ? "The dependency tree is not complete, so the license check did not cover it." : `${outcomes.denied} lookup${outcomes.denied === 1 ? " was" : "s were"} skipped by this run's registry policy or refused by the registry, so the license check did not run for ${outcomes.denied === 1 ? "it" : "them"}.` }
-    : proportionateGap(outcomes.misses, outcomes.population, "third-party packages", (shown) => `${outcomes.misses} of the ${outcomes.population} third-party packages the license check covered have no usable license record (${shown}%${outcomes.unresolved > 0 ? `; ${outcomes.unresolved} not resolved to a published version, so no request was made for ${outcomes.unresolved === 1 ? "it" : "them"}` : ""}; ${outcomes.requests} registry request${outcomes.requests === 1 ? "" : "s"} made)`);
+    : noLockfile && proportion!.coverageClass === "method-limit"
+      ? { coverageClass: "optional-scope" as const, sentence: "No lockfile was supplied, so the transitive tree is not assessed in this run: the license check covered the declared packages only, and a lockfile would add every package reached through them." }
+      : proportion!;
   const aliasUnresolved = scope?.candidates.some((candidate) => candidate.unresolvedAlias !== undefined);
   const aliasFix = "Verify the alias installation, target name, selected version, and declared range in a supported npm lockfile, then re-run the license check.";
   // GitLab#3165: within the bounds the check ran over the whole tree and the row states a limit of its method, so it says so.
   const method = coverage.coverageClass === "method-limit";
+  const notSupplied = coverage.coverageClass === "optional-scope";
   // GitLab#3165 (181-R1-1): the title's two numbers are the evidence's own: the third-party packages covered and the misses among
   // them. The client's private workspace packages that declare no license are outside that population, so they get their own count.
   const privateUnlicensed = outcomes?.privateUnlicensed ?? 0;
@@ -173,6 +182,8 @@ export function licenseCoverageFinding(names: readonly string[], reason: string,
     id: "SUP-LICENSE-00",
     title: method
       ? `Dependency license-compliance check ran over ${outcomes!.population} third-party package${outcomes!.population === 1 ? "" : "s"}; ${outcomes!.misses} without a usable license record${privateClause}`
+      : notSupplied
+        ? "Dependency license-compliance check not assessed in this run for the transitive tree: no lockfile was supplied"
       : names.length === 0
         ? "Dependency license-compliance check could not see the whole dependency tree"
         : `Dependency license-compliance check did not run for ${names.length} package${names.length === 1 ? "" : "s"}`,
@@ -261,7 +272,10 @@ export function supplyChainScopeFinding(s: {
     title: `Supply-chain scope: ${treeWide.length} resolved-tree check families; declaration ranges assessed separately`,
     taxonomy: "Coverage — supply-chain check scope",
     // An inventory that is not complete, or range sources left unread or unsupported, mean part of the population was not assessed; otherwise the row states what the method reads.
-    coverageClass: s.license.completeness !== "complete" || s.license.rangeScopes.some((scope) => scope.unread > 0 || scope.unsupported > 0) ? "core-not-run" : "method-limit",
+    // GitLab#3216: no lockfile at all is an input the run was never given (optional scope); a lockfile that is there and was not read in full is a step that did not run.
+    coverageClass: s.license.rangeScopes.some((scope) => scope.unread > 0 || scope.unsupported > 0) ? "core-not-run"
+      : s.license.completeness === "complete" ? "method-limit"
+      : s.license.lockfileAbsent ? "optional-scope" : "core-not-run",
     // Not "package.json": this row is a statement about every manifest AND the lockfile, and a
     // package.json location makes it substring-match the corpus entries keyed to that file — it
     // tripped P-UNPINNED-DEP's `match: ["unpinned"]` on its own "SUP-UNPINNED" mention.
@@ -276,6 +290,7 @@ export function supplyChainScopeFinding(s: {
       `Resolved tree: ${s.treeNames} package name${s.treeNames === 1 ? "" : "s"} from ${s.license.source}. ` +
       `Read the whole resolved tree: ${treeWide.join("; ")}. ` +
       `Limited to the declared manifests: ${manifestOnly.join("; ")}.` +
+      (s.license.lockfileAbsent && s.license.completeness !== "complete" ? " No lockfile was supplied, so the resolved-tree check families read the declared manifests only and are not assessed in this run; a committed lockfile would add every package reached through the declared ones." : "") +
       ` SUP-UNPINNED and SUP-NON-REGISTRY examine ${s.manifestDeclarations === undefined ? "root/workspace manifest" : s.manifestDeclarations + " manifest"} declarations plus admitted npm v2/v3 transitive edges and validated pnpm importer declarations. ${rangeDescription} ` +
       "Falsifier for an unread-format limit: a parser/registry replay of the named file that emits validated owner-path declaration edges and reports zero unread/unsupported units. Peer ranges are intentionally excluded compatibility constraints; the peer-only control in src/scan/mechanical.test.ts guards that boundary." +
       (s.workspaceInternalNames.length > 0

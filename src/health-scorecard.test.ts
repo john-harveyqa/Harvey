@@ -201,12 +201,17 @@ describe("health scorecard — the #1305 per-dimension decomposition", () => {
       duplication: { percentage: 0, duplicatedLines: 0, totalLines: 0 },
       sourcePopulationGap: reason,
     }));
-    for (const module of ["M1", "M4", "M5", "M6", "M7", "M8", "M9"]) {
+    for (const module of ["M1", "M5", "M6", "M7", "M8", "M9"]) {
       expect(scorecard.dimensions.find((row) => row.module === module)).toMatchObject({
         status: "not-assessed",
         reason,
       });
     }
+    // GitLab#3200: M4 reads what the duplication engine compared (here no line), and keeps the exclusion in its reason.
+    const m4 = scorecard.dimensions.find((row) => row.module === "M4")!;
+    expect(m4.status).toBe("not-assessed");
+    expect(m4.reason).toContain("compared no code in a programming language");
+    expect(m4.reason).toContain(reason);
     expect(scorecard.grade).toBeUndefined();
     expect(scorecard.score).toBeUndefined();
     expect(scorecard.composition).toContain("there is no health grade");

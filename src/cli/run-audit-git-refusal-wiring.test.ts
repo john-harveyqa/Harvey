@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import ts from "typescript";
@@ -38,9 +38,15 @@ describe("run-audit supplies the git refusal to the M1 probe (#1663)", () => {
     expect(imported).toBe(true);
   });
 
-  it("gitRefusalOf is the real function, answering undefined for a directory git can read as a non-repository", () => {
+  it("gitRefusalOf is the real function, answering undefined for a directory git can read as a non-repository and that holds no `.git` entry", () => {
     expect(typeof gitRefusalOf).toBe("function");
-    expect(gitRefusalOf("/")).toBeUndefined();
+    // Not "/": the walk for a `.git` entry reads the whole tree below the folder, and a runner's root holds its own checkout's.
+    const empty = mkdtempSync(join(tmpdir(), "harvey-no-history-"));
+    try {
+      expect(gitRefusalOf(empty)).toBeUndefined();
+    } finally {
+      rmSync(empty, { recursive: true, force: true });
+    }
   });
 });
 

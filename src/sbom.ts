@@ -35,7 +35,7 @@ import { join, posix } from "node:path";
 import { parse as parseYaml } from "yaml";
 import parseSpdxExpression from "spdx-expression-parse";
 import { errorCause, renderClientText, reportFrame } from "./client-path-text.js";
-import { readFileInside, RefusedTargetFileError } from "./fs-walk.js";
+import { findEntriesNamed, readFileInside, RefusedTargetFileError } from "./fs-walk.js";
 import { stripTrailingComment } from "./line-rest.js";
 import { redactSecrets } from "./secret-redact.js";
 import { collectWorkspaceManifests } from "./workspaces.js";
@@ -712,6 +712,8 @@ interface DependencySource {
   completeness: SbomCompleteness;
   note: string;
   rangeScopes: DependencyRangeScope[];
+  /** Measured: no lockfile of any kind sits in the target, so the inventory is the manifests alone (GitLab#3216). */
+  lockfileAbsent?: true;
 }
 
 export type DependencyRangeSection = "dependencies" | "devDependencies" | "optionalDependencies";
@@ -1535,6 +1537,23 @@ function manifestComponents(dir: string): { components: SbomComponent[]; unreada
   };
 }
 
+/** Every filename a lockfile of a package manager Harvey reads, or knows and does not read (bun), can have at a project root. */
+const LOCKFILE_NAMES: readonly string[] = ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "npm-shrinkwrap.json", "bun.lockb", "bun.lock"];
+
+/**
+ * GitLab#3216 (fail-safe first): "none" only when a finished no-follow walk of `targetDir`, the folder that was delivered and not Harvey's
+ * scratch copy of it (which leaves out what the OS refused to let Harvey read and what a Git scope does not track), meets no entry under
+ * any lockfile name at the root or in any folder below it, in any letter case. A workspace's or a nested project's lockfile counts: a
+ * lockfile that is there and was not read for the manifest being assessed is present but unread. A link counts whether or not it
+ * resolves, an unreadable file counts, and a walk that stops early is "present" (unknown). A folder called `node_modules` is not
+ * entered: what a package manager installed there carries its own lockfiles, which belong to those packages and not to this project, and
+ * every scan of the project skips it.
+ */
+export function targetLockfileEntries(targetDir: string): "none" | "present" {
+  const walk = findEntriesNamed(targetDir, LOCKFILE_NAMES, { skipFolders: ["node_modules"] });
+  return walk.complete && walk.found.length === 0 ? "none" : "present";
+}
+
 export function collectDependencies(dir: string, only?: string): DependencySource {
   for (const { file, parse } of PARSERS) {
     // `only` names the one lockfile to read (GitLab#2776): a caller that already chose it does not let this ranking choose again.
@@ -1623,6 +1642,8 @@ export function collectDependencies(dir: string, only?: string): DependencySourc
     unresolvedLockAliases: [],
     source: "package.json",
     completeness: "incomplete",
+    // Only a whole-directory read can say no lockfile exists, and a lockfile of a package manager Harvey has no parser for (bun's) is one.
+    ...(unsupportedLockfiles === undefined && only === undefined && !["bun.lockb", "bun.lock"].some((file) => existsSync(join(dir, file))) ? { lockfileAbsent: true as const } : {}),
     note: `${unsupportedLockfiles ?? "No lockfile was found."}${unreadable ? ` ${unreadable}.` : ""} This BOM lists the manifest's DIRECT dependencies at their declared version RANGES only — the transitive tree is NOT included and the versions are not resolved.`,
     rangeScopes,
   };
@@ -1688,6 +1709,8 @@ export interface LicenseScope {
   direct: number;
   transitive: number;
   rangeScopes: DependencyRangeScope[];
+  /** Measured: the target holds no lockfile at all (GitLab#3216); absent when one is there, whether or not it was read. */
+  lockfileAbsent?: true;
   /** #1232 — how the DECLARED half of the scope was resolved, so a monorepo can say so. */
   declaredFrom: { manifests: number; source: string; unresolvedGlobs: string[]; unreadable: string[] };
 }
@@ -1890,6 +1913,7 @@ export function licenseScope(dir: string): LicenseScope {
     candidates,
     source: deps.source,
     completeness: deps.completeness,
+    ...(deps.lockfileAbsent ? { lockfileAbsent: true as const } : {}),
     note: deps.note,
     direct: candidates.filter((c) => c.direct).length,
     transitive: candidates.filter((c) => !c.direct).length,

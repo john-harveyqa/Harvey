@@ -52,6 +52,8 @@ interface DependencyInput {
    *  OSV rows to reach high — live in an engagement, a committed snapshot for deterministic callers,
    *  absent when the run makes no network requests (every lockfile OSV row then stays review). */
   registryIntegrity?: RegistryIntegritySource;
+  /** GitLab#3216: what lstat finds under every lockfile name in the DELIVERED target (`targetLockfileEntries`). Only "none" lets a manifest-only license scope read "no lockfile was supplied"; absent, it never does. */
+  targetLockfiles?: "none" | "present";
   /** Rows the "early" stage emitted, for "supply" producers that must not repeat them. */
   priorFindings?: Readonly<Record<string, Finding[]>>;
 }
@@ -367,6 +369,7 @@ function buildNestedSupply(input: DependencyInput, roots: readonly CuratedRoot[]
     const manifests = nestedManifestsAt(nestedManifests, dir).map((manifest) => ({ ...manifest, label: at(manifest.label) })).filter((manifest) => !claimed.has(manifest.label));
     for (const manifest of manifests) claimed.add(manifest.label);
     const scope = licenseScope(dir);
+    delete scope.lockfileAbsent; // a nested root's lockfile is not read from the delivered target: main's class
     const relabel = (edge: DependencyRangeEdge): DependencyRangeEdge => dependencyRangeEdge({
       source: at(edge.source), format: edge.format, sourceVersion: edge.sourceVersion, ownerPath: edge.direct ? at(edge.ownerPath) : edge.ownerPath,
       ownerName: edge.ownerName, ...(edge.ownerVersion === undefined ? {} : { ownerVersion: edge.ownerVersion }), name: edge.name, range: edge.range, section: edge.section, direct: edge.direct,
@@ -381,6 +384,7 @@ function buildNestedSupply(input: DependencyInput, roots: readonly CuratedRoot[]
 function dependencyState(input: DependencyInput, stage: DependencyDetectorDefinition["stage"]): DependencyState {
   const workspace = input.context.workspace;
   const license = licenseScope(input.context.legacyAdapterRoot());
+  if (input.targetLockfiles !== "none") delete license.lockfileAbsent;
   const { declared, workspaceInternalNames, declaredNames, rangeDeclarations, allNames } = supplyPopulation(workspace.manifests, license, Boolean(input.pkg));
   const inventory = input.osv.assessment?.inventory ?? inventoryOsvInputs(input.context.legacyAdapterRoot(), input.context.paths);
   const lockfileLess = lockfileLessManifests(input.context.legacyAdapterRoot(), inventory);

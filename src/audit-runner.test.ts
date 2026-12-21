@@ -5,6 +5,8 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { gitRefusalOf } from "./scan/git-probe.js";
+import { isGitRepoRoot } from "./scan/secrets.js";
 import { assertAuditComplete, AUDIT_MODULES, buildAuditCoverage, type AuditModule } from "./audit-coverage.js";
 import { assertRegistryComplete, formatFailures, formatIdCollisions, type ModuleRunner, type ProbeOutcome, type RunContext } from "./audit-runner.js";
 import { buildProvisioningPlan, discoverSchemaFiles, readRepoLayout, runDynamicValidation, runMultiProjectDynamicValidation } from "./dynamic-validate.js";
@@ -3711,6 +3713,33 @@ describe("M1 surfaces the git-history secrets coverage gap (#528/#537)", () => {
     expect(m1?.reason).toMatch(/git refused to read this target's repository \(fatal: detected dubious ownership/);
     expect(m1?.reason).toMatch(/untracked files/);
     expect(m1?.reason).not.toMatch(/not a git repository root/);
+  });
+
+  // GitLab#3216 round 1 (203-S1-1): history that is in the tree and that git does not read (an empty `.git`, a nested repository) is the same step
+  // that did not run as in the free scan, decided by the same function, and an archive with no `.git` anywhere still reads "not assessed in this run".
+  it("reads a `.git` the target holds and git does not accept as a step that did not run, and an archive as not assessed in this run", async () => {
+    const make = (entry: string | undefined): string => {
+      const dir = mkdtempSync(join(tmpdir(), "harvey-paid-history-"));
+      writeFileSync(join(dir, "app.js"), "export const a = 1;\n");
+      if (entry) mkdirSync(join(dir, entry), { recursive: true });
+      return dir;
+    };
+    const dirs = [make(undefined), make(".git"), make("nested/inner/.git")];
+    try {
+      const reasons: (string | undefined)[] = [];
+      for (const targetDir of [...dirs, ...[...dirs].reverse()]) {
+        const m1 = (await runAudit(AUDIT_RUNNERS, ctx({ targetDir, isGitRepoRoot, gitRefusal: gitRefusalOf }))).recorded.find((r) => r.module === "M1");
+        reasons.push(m1?.reason);
+      }
+      const [archive, empty, nested] = reasons;
+      expect(archive).toMatch(/not assessed in this run — no git history was supplied/);
+      expect(empty).toMatch(/did not run — the tree holds 1 `\.git` entry \("\.git"\)/);
+      expect(nested).toMatch(/did not run — the tree holds 1 `\.git` entry \("nested\/inner\/\.git"\)/);
+      expect(reasons.slice(3)).toEqual([nested, empty, archive]);
+      expect(`${empty}${nested}`).not.toMatch(/no git history was supplied/);
+    } finally {
+      for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("a git-repo-root target's M1 reason carries no git-history note", async () => {
