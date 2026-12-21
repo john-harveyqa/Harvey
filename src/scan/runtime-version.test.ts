@@ -44,7 +44,7 @@ describe("committed runtime fixtures (#1498)", () => {
     expect(ids(findings)).toEqual(["RUNTIME-PHP-CVE"]);
     const row = findings[0]!;
     expect(row.location).toBe(".php-version");
-    expect(row.evidence).toContain(".php-version pins PHP 8.4.20 (PHP 8.4 line, fixed in 8.4.28)");
+    expect(row.evidence).toContain(".php-version pins PHP 8.4.20 (PHP 8.4 line, fixed in 8.4.29)");
     for (const id of ["CVE-2026-109618", "CVE-2026-109619"]) expect(row.evidence).toContain(id);
     expect(row.evidence).toContain("https://github.com/php/php-src/security/advisories/GHSA-w8hw-w9fx-j79w");
     expect(row.evidence).toContain(`dated ${RUNTIME_TABLE_AS_OF}`);
@@ -89,12 +89,12 @@ describe("table boundaries, exact pins (#1498)", () => {
 
   it.each([
     ["8.1.99", "RUNTIME-PHP-EOL"], ["7.4.33", "RUNTIME-PHP-EOL"],
-    ["8.2.0", "RUNTIME-PHP-CVE"], ["8.2.34", "RUNTIME-PHP-CVE"], ["8.2.35", "RUNTIME-PHP-CVE"], ["8.2.36", "none"],
-    ["8.3.35", "RUNTIME-PHP-CVE"], ["8.3.36", "RUNTIME-PHP-CVE"], ["8.3.37", "none"],
-    ["8.4.26", "RUNTIME-PHP-CVE"], ["8.4.27", "RUNTIME-PHP-CVE"], ["8.4.28", "none"],
-    ["8.5.11", "RUNTIME-PHP-CVE"], ["8.5.12", "RUNTIME-PHP-CVE"], ["8.5.13", "none"],
-    // 8.6 launched 2026-11-19 with no security release: its first release is the fixed one (GitLab #2032).
-    ["8.6.0", "none"], ["8.6.3", "none"],
+    ["8.2.0", "RUNTIME-PHP-CVE"], ["8.2.34", "RUNTIME-PHP-CVE"], ["8.2.35", "RUNTIME-PHP-CVE"], ["8.2.36", "RUNTIME-PHP-CVE"], ["8.2.37", "none"],
+    ["8.3.35", "RUNTIME-PHP-CVE"], ["8.3.36", "RUNTIME-PHP-CVE"], ["8.3.37", "RUNTIME-PHP-CVE"], ["8.3.38", "none"],
+    ["8.4.26", "RUNTIME-PHP-CVE"], ["8.4.27", "RUNTIME-PHP-CVE"], ["8.4.28", "RUNTIME-PHP-CVE"], ["8.4.29", "none"],
+    ["8.5.11", "RUNTIME-PHP-CVE"], ["8.5.12", "RUNTIME-PHP-CVE"], ["8.5.13", "RUNTIME-PHP-CVE"], ["8.5.14", "none"],
+    // 8.6 launched 2026-11-19 with no security release (GitLab #2032); its first one, 8.6.1 of 2026-12-17, is now the fix.
+    ["8.6.0", "RUNTIME-PHP-CVE"], ["8.6.1", "none"], ["8.6.3", "none"],
     ["8.7.0", "RUNTIME-VERSION-00"],
   ])("PHP %s → %s", (version, expected) => {
     expect(verdict(".php-version", version)).toBe(expected);
@@ -174,7 +174,7 @@ describe("table boundaries, exact pins (#1498)", () => {
     expect(on82).not.toContain("CVE-2026-129481"); // 8.3 to 8.5
     expect(on82).not.toContain("CVE-2026-129501"); // 8.4 and 8.5
     expect(on82).not.toContain("CVE-2026-129182"); // 8.5 only
-    expect(on82).toContain("fixed in 8.2.36");
+    expect(on82).toContain("fixed in 8.2.37");
     const on83 = evidence("8.3.36");
     expect(on83).toContain("CVE-2026-129481");
     expect(on83).not.toContain("CVE-2026-129501");
@@ -189,6 +189,26 @@ describe("table boundaries, exact pins (#1498)", () => {
     const below = evidence("8.5.11");
     expect(below).toContain("CVE-2026-109618");
     expect(below).toContain("CVE-2026-129474");
+  });
+
+  // The December releases (php.net/ChangeLog-8.php, counted per section 2026-12-20) list fifteen CVE ids in each of the
+  // five sections, each record affecting every release of its line below the fix, so a pin on the November release
+  // hears exactly these and no other.
+  const DECEMBER_IDS = [
+    "CVE-2026-151070", "CVE-2026-151113", "CVE-2026-150630", "CVE-2026-128988", "CVE-2026-150691", "CVE-2024-8928",
+    "CVE-2026-150185", "CVE-2026-150739", "CVE-2026-151055", "CVE-2026-151056", "CVE-2026-151083", "CVE-2026-151112",
+    "CVE-2026-150690", "CVE-2026-150728", "CVE-2026-150387",
+  ];
+  it("a pin on the November release hears exactly the fifteen December CVEs, on every line including 8.6", () => {
+    const cited = (version: string): string[] => [...new Set(byId(scanFiles({ ".php-version": `${version}\n` }), "RUNTIME-PHP-CVE")!.evidence.match(/CVE-\d{4}-\d+/g) ?? [])].sort();
+    const fixes: Record<string, string> = { "8.2.36": "8.2.37", "8.3.37": "8.3.38", "8.4.28": "8.4.29", "8.5.13": "8.5.14", "8.6.0": "8.6.1" };
+    expect(DECEMBER_IDS).toHaveLength(15);
+    for (const [pin, fix] of Object.entries(fixes)) {
+      expect(byId(scanFiles({ ".php-version": `${pin}\n` }), "RUNTIME-PHP-CVE")!.evidence).toContain(`fixed in ${fix}`);
+      expect(cited(pin)).toEqual([...DECEMBER_IDS].sort());
+    }
+    expect(cited("8.6.0")).not.toContain("CVE-2026-109618"); // October, and 8.6 launched after it
+    expect(cited("8.5.12")).toContain("CVE-2026-129496"); // an older pin still hears November too
   });
 });
 
@@ -252,7 +272,7 @@ describe("impact text states no count the evidence list could contradict (GitLab
   const COUNT = /\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\b/i;
   const prose = (impact: string): string => impact.replace(/CVE-\d{4}-\d+|CVSS v4 \d+\.\d+|HTTP\/2|TLS 1\.2|\d{4}(-\d{2}-\d{2})?|PHP2Shell/g, "");
   it.each([
-    [".php-version", "8.2.35", "RUNTIME-PHP-CVE"], [".php-version", "8.3.36", "RUNTIME-PHP-CVE"], [".php-version", "8.4.27", "RUNTIME-PHP-CVE"], [".php-version", "8.5.12", "RUNTIME-PHP-CVE"],
+    [".php-version", "8.2.35", "RUNTIME-PHP-CVE"], [".php-version", "8.3.36", "RUNTIME-PHP-CVE"], [".php-version", "8.4.27", "RUNTIME-PHP-CVE"], [".php-version", "8.5.12", "RUNTIME-PHP-CVE"], [".php-version", "8.6.0", "RUNTIME-PHP-CVE"],
     [".node-version", "22.23.4", "RUNTIME-NODE-CVE"], [".node-version", "24.22.1", "RUNTIME-NODE-CVE"], [".node-version", "26.12.1", "RUNTIME-NODE-CVE"],
   ])("%s %s: impact carries no number, and the evidence still lists its own CVEs", (file, version, id) => {
     const finding = byId(scanFiles({ [file]: `${version}\n` }), id)!;
@@ -267,27 +287,34 @@ describe("impact text states no count the evidence list could contradict (GitLab
 
 describe("runtime table tiling when a line has no advisory yet (GitLab #2032)", () => {
   const php = RUNTIME_TABLE.php;
-  it("the shipped tables pass, and PHP 8.6 carries its first release", () => {
+  // The table as it stood before 8.6.1: the 8.6 line named by no advisory, so it carries its first release.
+  const before86Fix = {
+    ...php,
+    supported: php.supported.map((l) => (l.line === "8.6" ? { ...l, fixed: "8.6.0" } : l)),
+    advisories: php.advisories.map((a) => ({ ...a, lines: a.lines.filter((line) => line !== "8.6") })).filter((a) => a.lines.length > 0),
+  };
+  it("the shipped tables pass, and PHP 8.6 carries the 8.6.1 fix its December advisories name", () => {
     expect(() => assertTableTiles("php", php)).not.toThrow();
     expect(() => assertTableTiles("node", RUNTIME_TABLE.node)).not.toThrow();
-    expect(php.supported.find((l) => l.line === "8.6")).toMatchObject({ floor: "8.6.0", fixed: "8.6.0", supportEnds: "2030-12-31" });
+    expect(php.supported.find((l) => l.line === "8.6")).toMatchObject({ floor: "8.6.0", fixed: "8.6.1", supportEnds: "2030-12-31" });
     expect(php.ceiling).toBe("8.7.0");
   });
 
   it("a line with no advisory may carry only its first release as fixed", () => {
-    const withFix = (fixed: string) => ({ ...php, supported: php.supported.map((l) => (l.line === "8.6" ? { ...l, fixed } : l)) });
+    expect(() => assertTableTiles("php", before86Fix)).not.toThrow();
+    const withFix = (fixed: string) => ({ ...before86Fix, supported: before86Fix.supported.map((l) => (l.line === "8.6" ? { ...l, fixed } : l)) });
     expect(() => assertTableTiles("php", withFix("8.6.1"))).toThrow(/8\.6 fix 8\.6\.1 is not the newest fix its advisories name \(none\)/);
   });
 
   it("a line whose advisories name a newer fix still throws, and a first-release fix does not pass for it", () => {
     const withFix = (fixed: string) => ({ ...php, supported: php.supported.map((l) => (l.line === "8.5" ? { ...l, fixed } : l)) });
-    expect(() => assertTableTiles("php", withFix("8.5.12"))).toThrow(/8\.5 fix 8\.5\.12 is not the newest fix its advisories name \(8\.5\.13\)/);
+    expect(() => assertTableTiles("php", withFix("8.5.13"))).toThrow(/8\.5 fix 8\.5\.13 is not the newest fix its advisories name \(8\.5\.14\)/);
     expect(() => assertTableTiles("php", withFix("8.5.0"))).toThrow(/not the newest fix/);
   });
 
-  it("an advisory that names a fix on 8.6 makes 8.6.0 stale", () => {
+  it("an advisory that names a fix on 8.6 makes 8.6.1 stale", () => {
     const advisory = { id: "CVE-TEST", severity: "high", url: "https://example.test", lines: ["8.6"], fixedIn: { "8.6": "8.6.2" } };
-    expect(() => assertTableTiles("php", { ...php, advisories: [...php.advisories, advisory] })).toThrow(/8\.6 fix 8\.6\.0 is not the newest fix its advisories name \(8\.6\.2\)/);
+    expect(() => assertTableTiles("php", { ...php, advisories: [...php.advisories, advisory] })).toThrow(/8\.6 fix 8\.6\.1 is not the newest fix its advisories name \(8\.6\.2\)/);
   });
 });
 
@@ -310,12 +337,15 @@ describe("pin sources and range honesty (#1498)", () => {
   });
 
   it.each([
-    [">=8.2.36", "none"],
-    ["~8.4.28", "none"],
+    [">=8.2.37", "none"],
+    [">=8.2.36", "RUNTIME-PHP-CVE"],
+    ["~8.4.29", "none"],
+    ["~8.4.28", "RUNTIME-PHP-CVE"],
     ["~8.4", "RUNTIME-PHP-CVE"], // Composer tilde: >=8.4 <9.0, so 8.5.0 is admitted
-    ["^8.2.36", "RUNTIME-PHP-CVE"], // bounded: names 8.3–8.5, whose first releases are unpatched
+    ["^8.2.37", "RUNTIME-PHP-CVE"], // bounded: names 8.3–8.6, whose first releases are unpatched
     ["^7.4|^8.0", "RUNTIME-PHP-CVE,RUNTIME-PHP-EOL"],
-    [">=8.5.13 <8.6", "none"],
+    [">=8.5.14 <8.6", "none"],
+    [">=8.5.13 <8.6", "RUNTIME-PHP-CVE"],
     ["8.4.*", "RUNTIME-PHP-CVE"],
     ["dev-master", "RUNTIME-VERSION-00"],
     ["!=8.0.0", "RUNTIME-VERSION-00"],
