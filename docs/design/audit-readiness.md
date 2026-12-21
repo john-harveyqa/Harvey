@@ -20,7 +20,7 @@ immutable `imageId` (`sha256:` plus 64 hexadecimal characters). Optional
 top-level `toolchainPath`, when supplied, must match the selected image path.
 `disposableTempParent` selects a directory outside the original source that is
 visible at the same path to the daemon; VM-backed runtimes may need an explicitly
-shared parent. No image is pulled and no host tool directory is mounted.
+shared parent. It must lie on a filesystem of at most 10 GB (10,000,000,000 bytes, rounded up to the filesystem's own block, so an APFS volume made with `diskutil apfs addVolume ... -quota 10g` fits) and of at least 64 MiB; Harvey reads that filesystem's size before any stage and runs none when it is larger, smaller, unread, or gives a reading that shows no size (`readiness-disk-unbounded`, `readiness-disk-too-small`, `readiness-disk-unread`, `readiness-disk-unproven`). The cap bounds what the stages write there, not a container's own writable layer (GitLab #3244). No image is pulled and no host tool directory is mounted.
 `timeoutMs` sets the stage
 deadline, up to one hour. Environment values come from the operator process,
 through the approved name list. Values are excluded from the authorization file.
@@ -48,15 +48,13 @@ names such as `NODE_OPTIONS` and `NODE_V8_COVERAGE` are refused as operator inpu
 The runner uses tokenized `spawn` with `shell: false`, drains both streams through
 close, retains byte counts and SHA-256 digests, and bounds redacted head/tail
 excerpts. Its default deadline is 120 seconds, followed by 250 ms termination
-grace and one second close grace. Timeout, process errors, incomplete drainage,
-output truncation and unconfirmed termination produce failed stage evidence.
+grace and one second close grace. Timeout, process errors, incomplete drainage and unconfirmed termination produce failed stage evidence. Output past the kept excerpts is shortened in the receipt, and the report says so; it does not change the stage's result (GitLab #3218).
 The readiness runner uses a private Linux PID namespace in the selected local
 container. It binds only the verified disposable root, disables network access,
 drops target capabilities and enables no-new-privileges. The target runs with
 nonzero UID/GID. A trusted namespace-init observer retains only SETUID/SETGID;
 metadata and observer signal ownership belong to root, distinct from the target UID. A private writable
-image overlay holds that metadata and is recorded explicitly. Fixed limits are
-64 PIDs, 512 MiB and two CPUs per container. Linux and macOS controllers require
+image overlay holds that metadata and is recorded explicitly. Fixed limits are 512 PIDs, 2 GiB of memory with no swap, and two CPUs per container. Linux and macOS controllers require
 an owned local Unix socket and a Linux daemon; unsupported configurations are
 disclosed before target work. The target runs as the controller's own user, so
 a controller running as root is refused before a container starts
