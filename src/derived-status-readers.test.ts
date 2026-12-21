@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { AUDIT_MODULES, type AuditModule, type ModuleCoverage } from "./audit-coverage.js";
 import { diffAgainstBaseline } from "./audit-diff.js";
-import { assembleEngagementDocument, deriveCoverage, modulesRanInReport, scopeFollowingReport, TENANT_ISOLATION_NOT_VERIFIED, tenantIsolationFor } from "./audit-report.js";
+import { assembleEngagementDocument, deriveCoverage, modulesRanInReport, scopeFollowingReport, TENANT_ISOLATION_GAPS_FOUND, TENANT_ISOLATION_NOT_VERIFIED, tenantIsolationFor } from "./audit-report.js";
 import { validateFindings, type AuditContext, type CoverageRow, type Finding, type ReportMeta } from "./findings.js";
 
 const env = { connected: false, dynamic: false, llm: false };
@@ -28,7 +28,7 @@ const defect = (module: AuditModule, over: Partial<Finding> = {}): Finding => ({
   location: "db/schema.sql:1", status: "Open", evidence: "e", impact: "i", fix: "f", value: 4, ease: 3, safety: 4, ...over,
 });
 const withM2 = (status: "partial" | "requires-live-run"): ModuleCoverage[] => allRan().map((row) => (row.module === "M2" ? { ...row, status, reason: "no stack" } : row));
-const GAPS = "Gaps found — not fully verified (see M2 scope)";
+const GAPS = TENANT_ISOLATION_GAPS_FOUND;
 // What the operator might write, as the sample report does ("GAPS FOUND ...") or as a plain verdict.
 const NEGATIVE = ["GAPS FOUND IN SOURCE AND IN LIVE PROBES", "Isolation broken: cross-tenant read confirmed (M1-RLS-01)"];
 
@@ -52,6 +52,10 @@ describe("the tenant-isolation sentence follows the derived M2 row and the findi
     }
     const viaNotice = assembleEngagementDocument(allRan(), env, [notice("M2"), defect("M1")], { ...meta, tenantIsolation: negative });
     expect(viaNotice.meta.tenantIsolation).toBe(GAPS);
+  });
+
+  it("words the two derived sentences as the report states them", () => {
+    expect([TENANT_ISOLATION_GAPS_FOUND, TENANT_ISOLATION_NOT_VERIFIED]).toEqual(["Gaps found — not fully verified (see M2 scope)", "Not fully verified — see M2 scope"]);
   });
 
   it("lets no 'Verified' claim stand while M2 is short: gaps lead with an open finding, not fully verified without one", () => {
