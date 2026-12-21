@@ -19,16 +19,20 @@
 // has no static recomputation.
 //
 // Fail-safe is the rule, not the exception: the selector returns the FULL suite whenever the
-// manifest is missing or stale, a changed path is covered by no measured edge and no reviewed
-// policy, the change touches the toolchain or CI (src/test-selection-policy.ts), the pipeline is
-// on the default branch or a schedule, or there is no base to diff against.
+// manifest is missing, damaged, stale in a way the diff does not explain, or traced at a commit HEAD
+// does not descend from, a path of the change's own is covered by no measured edge and no reviewed
+// policy, the toolchain or CI changed (src/test-selection-policy.ts), the pipeline is on the default
+// branch or a schedule, or there is no base to diff against.
 //
 // The manifest is not committed (GitLab #1688). The full run on main traces the suite and publishes
 // the manifest (GitLab: the project's package registry; GitHub, GitLab #2722: an artifact of the main
 // run, uploaded by the workflow); a selecting run fetches main's latest one, checks
 // its receipts against the tree it is about to test, and diffs against the commit the manifest was
-// traced at when that commit is an ancestor of HEAD. A committed manifest was a merge input that
-// conflicted between unrelated merge requests on nearly every merge.
+// traced at. A committed manifest was a merge input that conflicted between unrelated merge requests
+// on nearly every merge. Main's manifest lags main whenever main's newest push run has not finished
+// green, so that diff also holds what main merged after the trace (GitLab #3224): the rows those
+// paths moved are selected, since their edges are not known on this tree, but the uncovered-path
+// rule applies to the change's own paths only.
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readlinkSync } from "node:fs";
 import { join } from "node:path";
@@ -412,21 +416,29 @@ interface ManifestCheck {
   moved: { paths: Set<string>; listings: Set<string>; contents: Set<string> };
   /** Problems that are not a moved receipt: missing or extra rows, digests, dangling references. */
   structural: string[];
+  /** Light-suite tests with no row. */
+  unrowed: Set<string>;
+  /** The structural problems other than a test with no row and a row for a test the suite no longer collects: a damaged manifest. */
+  integrity: string[];
 }
 
 /**
- * Whether every stale receipt is accounted for by the change set being selected against. A row is
- * stale only through its own dependencies, and a dependency in the change set selects every row
- * that names it, so staleness explained this way leaves no stale-but-unselected row. Anything
- * structural, or a receipt that moved for a path outside the change set, is not explained.
+ * The first staleness that `changed`, the diff against the manifest's own commit, does not account for, or null when it
+ * accounts for all of it. A row is stale only through its own dependencies, and a dependency in that diff selects every row
+ * that names it, so staleness explained this way leaves no stale row unselected, whoever moved the receipt: this change, or
+ * main after the trace (GitLab #3224). A test with no row is explained when the diff adds its file, because the selection
+ * runs it; a row for a test the suite no longer collects is explained when the diff removes its file. A damaged row, or a
+ * receipt that moved for a path outside the diff, is a manifest this run has no account of.
  */
-export function staleExplained(check: ManifestCheck, changed: readonly ChangedPath[]): boolean {
-  if (check.structural.length > 0) return false;
-  const paths = new Set(changed.map((c) => c.path));
-  for (const path of check.moved.paths) if (!paths.has(path)) return false;
-  for (const prefix of check.moved.listings) if (!changed.some((c) => c.status !== "M" && isUnder(c.path, prefix))) return false;
-  for (const prefix of check.moved.contents) if (!changed.some((c) => isUnder(c.path, prefix))) return false;
-  return true;
+export function unexplainedStaleness(check: ManifestCheck, changed: readonly ChangedPath[]): string | null {
+  if (check.integrity.length > 0) return check.integrity[0]!;
+  const status = new Map(changed.map((c) => [c.path, c.status]));
+  for (const test of check.unrowed) if (status.get(test) !== "A") return `test without a manifest row: ${test}, which the diff does not add`;
+  for (const test of check.removed) if (status.get(test) !== "D") return `manifest row for a test the suite does not collect: ${test}, which the diff does not remove`;
+  for (const path of check.moved.paths) if (!status.has(path)) return `dependency moved: ${path}, which the diff does not name`;
+  for (const prefix of check.moved.listings) if (!changed.some((c) => c.status !== "M" && isUnder(c.path, prefix))) return `listing changed: ${prefix === "" ? "<repo root>" : prefix}/, under which the diff adds or removes nothing`;
+  for (const prefix of check.moved.contents) if (!changed.some((c) => isUnder(c.path, prefix))) return `contents changed: ${prefix === "" ? "<repo root>" : prefix}/, under which the diff names nothing`;
+  return null;
 }
 
 /**
@@ -437,9 +449,11 @@ export function staleExplained(check: ManifestCheck, changed: readonly ChangedPa
 export function checkManifest(manifest: Manifest, root: string, universe: ReadonlySet<string>, suite: readonly string[]): ManifestCheck {
   const problems: string[] = [];
   const structural: string[] = [];
-  const flag = (problem: string): void => { structural.push(problem); problems.push(problem); };
+  const integrity: string[] = [];
+  const flag = (problem: string, damage = true): void => { structural.push(problem); problems.push(problem); if (damage) integrity.push(problem); };
   const stale = new Set<string>();
   const removed = new Set<string>();
+  const unrowed = new Set<string>();
   const movedPaths = new Set<string>();
   const movedListings = new Set<string>();
   for (const [path, recorded] of Object.entries(manifest.paths)) {
@@ -463,13 +477,14 @@ export function checkManifest(manifest: Manifest, root: string, universe: Readon
   for (const test of suite) {
     if (!manifest.tests[test]) {
       stale.add(test);
-      flag(`test without a manifest row: ${test}`);
+      unrowed.add(test);
+      flag(`test without a manifest row: ${test}`, false);
     }
   }
   for (const [test, row] of Object.entries(manifest.tests)) {
     if (!suiteSet.has(test)) {
       removed.add(test);
-      flag(`manifest row for a test the suite does not collect: ${test}`);
+      flag(`manifest row for a test the suite does not collect: ${test}`, false);
       continue;
     }
     const { digest, ...edges } = row;
@@ -495,7 +510,7 @@ export function checkManifest(manifest: Manifest, root: string, universe: Readon
   const referenced = new Set<string>();
   for (const row of Object.values(manifest.tests)) for (const kind of FILE_EDGE_KINDS) for (const path of row[kind]) referenced.add(path);
   for (const path of Object.keys(manifest.paths)) if (!referenced.has(path)) flag(`hash recorded for a path no row depends on: ${path}`);
-  return { ok: problems.length === 0, problems, stale, removed, moved: { paths: movedPaths, listings: movedListings, contents: movedContents }, structural };
+  return { ok: problems.length === 0, problems, stale, removed, moved: { paths: movedPaths, listings: movedListings, contents: movedContents }, structural, unrowed, integrity };
 }
 
 export interface ChangedPath {
@@ -511,11 +526,33 @@ interface SelectionReason {
 
 type Selection =
   | { kind: "full"; reason: string }
-  | { kind: "selected"; total: number; files: Map<string, SelectionReason[]>; uncoveredAllowed: Array<{ path: string; reason: string }> };
+  | {
+    kind: "selected"; total: number; files: Map<string, SelectionReason[]>; uncoveredAllowed: Array<{ path: string; reason: string }>;
+    /** GitLab #3224: what only paths outside this change's own set brought in, when that set was given. */
+    notOwn: { tests: string[]; uncovered: string[] };
+    /** Light-suite test files this diff removes; no test runs for them. */
+    removedTests: string[];
+    /** Why nothing runs, when `files` is empty: only a change with no paths of its own, or whose own paths are all on the reviewed affects-nothing list, selects nothing. */
+    empty: string | null;
+  };
+
+const NEW_TEST = "a light-suite test with no manifest row: it runs";
 
 /**
  * The selection proper. Pure: every input is explicit so each fail-safe branch is testable.
- * `isSuiteTest` says whether a changed path is itself a light-suite test file. `affectsNothing`
+ * `changed` is everything the tree differs in from the manifest's commit; every row that depends on
+ * any of it is selected, because a row whose inputs moved has edges the manifest may no longer
+ * describe, and whatever its new edges reach, running it covers. `own` is this change's own paths
+ * (GitLab #3224; every changed path when absent): those, and every path added since the manifest's
+ * commit, are held to the uncovered-path rule. A path main modified or deleted after the trace that
+ * no test depends on forces nothing: it existed at the trace, so any test that read, probed or
+ * listed it holds an edge to it, and the change under test leaves it as main has it. An added path
+ * is different: the tracer records no edge for a probe of a path that is absent at the trace
+ * (classifyTrace drops it), so a test that looked for the file and now finds it is known only
+ * through a listing of its directory, as the change's own added paths always were. A toolchain path
+ * is FULL whoever changed it, because it invalidates the edges themselves. Only rows of tests the
+ * suite still collects select or cover anything (212-R1-1): a path read only by a deleted test is
+ * uncovered. `isSuiteTest` says whether a path is a light-suite test file. `affectsNothing`
  * defaults to the reviewed list and is overridable only so the branch stays testable.
  */
 export function selectTests(
@@ -523,26 +560,52 @@ export function selectTests(
   changed: readonly ChangedPath[],
   isSuiteTest: (path: string) => boolean,
   affectsNothing?: readonly PathPolicy[],
+  own?: ReadonlySet<string>,
 ): Selection {
   if (changed.length === 0) return { kind: "full", reason: "no changed paths against the base" };
+  const isOwn = (path: string): boolean => !own || own.has(path);
   for (const change of changed) {
     const reason = alwaysFullReason(change.path);
-    if (reason) return { kind: "full", reason: `${change.path} changed (${reason})` };
+    if (reason) return { kind: "full", reason: `${change.path} changed${isOwn(change.path) ? "" : " since the manifest's commit, though not in this change"} (${reason})` };
   }
-  const { files, covered } = dependents(manifest, changed);
+  const { files, covered } = dependents(manifest, changed, isSuiteTest);
   const uncoveredAllowed: Array<{ path: string; reason: string }> = [];
+  const uncoveredNotOwn: string[] = [];
+  const removedTests: string[] = [];
   for (const change of changed) {
+    // The test is gone and runs nowhere; any other test that read its file holds an edge to it from the trace.
+    if (change.status === "D" && manifest.tests[change.path] && !isSuiteTest(change.path)) { removedTests.push(change.path); continue; }
     if (change.status !== "D" && isSuiteTest(change.path)) {
-      if (!manifest.tests[change.path]) return { kind: "full", reason: `${change.path} is a light-suite test with no manifest row (manifest stale)` };
+      if (!manifest.tests[change.path]) {
+        // Its edges are unknown, and nothing needs them: the file itself runs.
+        if (change.status !== "A") return { kind: "full", reason: `${change.path} is a light-suite test with no manifest row that this diff does not add (manifest stale)` };
+        files.set(change.path, [...(files.get(change.path) ?? []), { path: change.path, why: NEW_TEST }]);
+      }
       covered.add(change.path);
       continue;
     }
     if (covered.has(change.path)) continue;
     const allowed = affectsNothingReason(change.path, affectsNothing);
     if (allowed) { uncoveredAllowed.push({ path: change.path, reason: allowed }); continue; }
+    if (!isOwn(change.path)) {
+      if (change.status !== "A") { uncoveredNotOwn.push(change.path); continue; }
+      return { kind: "full", reason: `${change.path} was added since the manifest's commit, though not in this change, and no light-suite test depends on it or lists its directory: a test that probed for it while it was absent recorded no edge` };
+    }
     return { kind: "full", reason: `${change.path} ${change.status === "D" ? "was removed and" : "changed and"} no light-suite test depends on it (not on the reviewed affects-nothing list)` };
   }
-  return { kind: "selected", total: Object.keys(manifest.tests).length, files, uncoveredAllowed };
+  let empty: string | null = null;
+  if (files.size === 0) {
+    // 212-R1-1's class: a selection of nothing exits green, so it must rest on something positive, never on a path merely counted as covered.
+    const ownChanged = changed.filter((c) => isOwn(c.path));
+    const unaccounted = ownChanged.find((c) => !uncoveredAllowed.some((a) => a.path === c.path));
+    if (unaccounted) return { kind: "full", reason: `nothing selected, and ${unaccounted.path} of this change is not on the reviewed affects-nothing list, so nothing shows that no test depends on it` };
+    empty = ownChanged.length === 0
+      ? "this change has no path of its own that differs from the manifest's commit; what differs, main changed after the trace, and no light-suite test depends on it"
+      : "every path of this change is on the reviewed affects-nothing list";
+  }
+  const notOwnTests = own ? [...files].filter(([, reasons]) => reasons.every((r) => r.path !== "*" && !own.has(r.path))).map(([test]) => test).sort() : [];
+  const total = Object.keys(manifest.tests).filter(isSuiteTest).length + [...files.keys()].filter((test) => !manifest.tests[test]).length;
+  return { kind: "selected", total, files, uncoveredAllowed, notOwn: { tests: notOwnTests, uncovered: uncoveredNotOwn }, removedTests, empty };
 }
 
 /**
@@ -562,7 +625,8 @@ export function testReaders(manifest: Manifest, path: string, everyChange = true
   return out;
 }
 
-function dependents(manifest: Manifest, changed: readonly ChangedPath[]): { files: Map<string, SelectionReason[]>; covered: Set<string> } {
+/** `collected` keeps only the rows that may select or cover: the selection passes the suite's own test, so a deleted test's row does neither. */
+function dependents(manifest: Manifest, changed: readonly ChangedPath[], collected: (test: string) => boolean = () => true): { files: Map<string, SelectionReason[]>; covered: Set<string> } {
   const files = new Map<string, SelectionReason[]>();
   const covered = new Set<string>();
   const add = (test: string, path: string, why: string): void => {
@@ -571,6 +635,7 @@ function dependents(manifest: Manifest, changed: readonly ChangedPath[]): { file
     files.set(test, reasons);
   };
   for (const [test, row] of Object.entries(manifest.tests)) {
+    if (!collected(test)) continue;
     for (const kind of FILE_EDGE_KINDS) {
       const edges = new Set(row[kind]);
       for (const change of changed) {
@@ -805,5 +870,10 @@ export function formatSelection(selection: Selection, base: string, changedCount
     lines.push(`  ${test} <- ${shown.join("; ")}`);
   }
   for (const { path, reason } of selection.uncoveredAllowed) lines.push(`  (no test depends on ${path}: ${reason})`);
+  if (selection.removedTests.length > 0) lines.push(`test selection: ${selection.removedTests.length} light-suite test file(s) this diff removes do not run: ${selection.removedTests.join(", ")}`);
+  if (selection.empty) lines.push(`test selection: nothing selected: ${selection.empty}`);
+  const { tests, uncovered } = selection.notOwn;
+  if (tests.length > 0) lines.push(`test selection: ${tests.length} of these only through paths changed since the manifest's commit but not in this change: their rows' inputs moved, so their edges are not known on this tree and they run`);
+  if (uncovered.length > 0) lines.push(`test selection: no test depends on ${uncovered.length} path(s) changed since the manifest's commit but not in this change, which therefore force nothing: ${uncovered.slice(0, 5).join(", ")}${uncovered.length > 5 ? `, +${uncovered.length - 5} more` : ""}`);
   return lines.join("\n");
 }

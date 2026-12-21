@@ -367,7 +367,7 @@ describe("test-deps CLI (GitLab #1603)", () => {
         rmSync(u.manifest, { force: true });
         const run = await githubThrough({ ...u.fake, artifacts }, u.root, u.manifest, ["select"], u.pr);
         expect(run.stdout, run.stderr).toContain(`uploaded by run 20 of .github/workflows/ci.yml on main at ${u.commit}`);
-        expect(run.stdout).toContain(`manifest traced at ${u.commit}; an ancestor of HEAD, so selecting against it`);
+        expect(run.stdout).toContain(`manifest traced at ${u.commit}, an ancestor of HEAD; this tree differs from it in 1 path(s), 1 of them in this change against ${u.commit}`);
         expect(run.stdout).toContain("a.test.ts <- data.txt (read at runtime)");
         expect(run.requests).toEqual(["/repos/o/r", "/repos/o/r/actions/artifacts", "/repos/o/r/actions/artifacts/2/zip", "/repos/o/r/actions/runs/20", `/repos/o/r/compare/${u.commit}...main`]);
         expect(readFileSync(u.manifest)).toEqual(gunzipSync(u.honest));
@@ -540,10 +540,10 @@ describe("test-deps CLI (GitLab #1603)", () => {
     const args = ["select", "--base", "HEAD", "--root", root, "--manifest", manifest];
     const unchanged = cli(args);
     expect(unchanged.code).toBe(0);
-    expect(unchanged.stdout).toMatch(new RegExp(`^test selection: .*manifest\\.json was already on disk and is not re-verified in this run: no fetch or trace record matches its bytes .*\\ntest selection: manifest traced at ${commit}; selecting against --base HEAD\\ntest selection: FULL: no changed paths against the base\\n$`));
+    expect(unchanged.stdout).toMatch(new RegExp(`^test selection: .*manifest\\.json was already on disk and is not re-verified in this run: no fetch or trace record matches its bytes .*\\ntest selection: manifest traced at ${commit}, an ancestor of HEAD; this tree differs from it in 0 path\\(s\\), 0 of them in this change against --base HEAD\\ntest selection: FULL: no changed paths against the base\\n$`));
     appendFileSync(join(root, "data.txt"), "two\n");
     const edited = cli(args).stdout;
-    expect(edited).toContain("test selection: 1 of 1 light-suite files (base HEAD, 1 changed paths)");
+    expect(edited).toContain(`test selection: 1 of 1 light-suite files (base ${commit}, 1 changed paths)`);
     expect(edited).toContain("a.test.ts <- data.txt (read at runtime)");
     writeFileSync(join(root, "extra.txt"), "");
     expect(cli(args).stdout).toContain("test selection: FULL: extra.txt changed and no light-suite test depends on it");
@@ -551,25 +551,112 @@ describe("test-deps CLI (GitLab #1603)", () => {
 
   // GitLab #1688: the manifest names the commit it was traced at. When HEAD descends from it the
   // selection diffs against that commit, so everything that landed since the trace is selected too;
-  // when HEAD does not, the given base is used and the receipts decide (stale through a path the
-  // diff does not name is FULL).
-  it("selects against the manifest's own commit when it is an ancestor of HEAD, and against the base otherwise", () => {
+  // when HEAD does not, the receipts describe a tree this one did not grow from, and the run is FULL.
+  it("selects against the manifest's own commit when it is an ancestor of HEAD, and is FULL otherwise", () => {
     const { root, manifest, commit } = fixtureRepo();
     const git = (args: string[]) => spawnSync("git", ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", ...args], { cwd: root, encoding: "utf8" });
     appendFileSync(join(root, "data.txt"), "two\n");
     git(["commit", "-qam", "data"]);
     const descendant = cli(["select", "--root", root, "--manifest", manifest], { HARVEY_TEST_SELECTION_BASE: "HEAD" });
-    expect(descendant.stdout).toContain(`manifest traced at ${commit}; an ancestor of HEAD, so selecting against it`);
-    expect(descendant.stdout).toContain("manifest is stale for 1 row(s), all through paths in this change; they are selected");
+    expect(descendant.stdout).toContain(`manifest traced at ${commit}, an ancestor of HEAD; this tree differs from it in 1 path(s), 0 of them in this change against HEAD`);
+    expect(descendant.stdout).toContain("manifest is stale for 1 row(s), all through paths that differ from its commit; they are selected");
     expect(descendant.stdout).toContain(`1 of 1 light-suite files (base ${commit}, 1 changed paths)`);
-    // Rewrite history so HEAD no longer descends from the manifest's commit: the given base is used,
-    // and the receipt for data.txt (now "two", not the traced "one") is stale through a path the
-    // diff does not name, so the run is FULL.
+    // Rewrite history so HEAD no longer descends from the manifest's commit: FULL, whatever the base.
     git(["checkout", "-q", "--orphan", "rewritten"]);
     git(["commit", "-qam", "rewritten root"]);
     const unrelated = cli(["select", "--root", root, "--manifest", manifest], { HARVEY_TEST_SELECTION_BASE: "HEAD" });
-    expect(unrelated.stdout).toContain(`manifest traced at ${commit}; not an ancestor of HEAD, so selecting against HEAD`);
-    expect(unrelated.stdout).toContain("test selection: FULL: manifest is stale (dependency changed: data.txt)");
+    expect(unrelated.stdout).toContain(`test selection: FULL: manifest traced at ${commit}, which is not an ancestor of HEAD, so its receipts describe a tree this one did not grow from`);
+    expect(unrelated.stdout).not.toContain("light-suite files");
+  });
+
+  /**
+   * GitLab #3224: a manifest traced at `traced`, then main moving on without publishing a newer one (it changes data.txt,
+   * which a.test.ts reads, adds the test c.test.ts, and changes notes.txt, which no test reads), and a pull request branched
+   * from `traced` on branch `pr` that changes handoff.md, which b.test.ts reads. d.test.ts reads other.txt.
+   */
+  function laggingRepo(): { root: string; manifest: string; traced: string; main: string; git: (args: string[]) => string } {
+    const root = mkdtempSync(join(tmpdir(), "harvey-test-deps-lag-"));
+    created.push(root);
+    symlinkSync(join(ROOT, "node_modules"), join(root, "node_modules"));
+    const git = (args: string[]): string => {
+      const result = spawnSync("git", ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", ...args], { cwd: root, encoding: "utf8" });
+      if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr}`);
+      return result.stdout.trim();
+    };
+    const test = 'import { it } from "vitest";\nit("passes", () => {});\n';
+    const files: Record<string, string> = { ".gitignore": "node_modules\nmanifest.json\nmanifest.json.provenance.json\n", "data.txt": "one\n", "handoff.md": "handoff\n", "other.txt": "other\n", "notes.txt": "read by no test\n", "a.test.ts": test, "b.test.ts": test, "d.test.ts": test };
+    for (const [path, body] of Object.entries(files)) writeFileSync(join(root, path), body);
+    git(["init", "-q", "-b", "main"]);
+    git(["add", "-A"]);
+    git(["commit", "-qm", "traced"]);
+    const traced = git(["rev-parse", "HEAD"]);
+    const reads: Record<string, string> = { "a.test.ts": "data.txt", "b.test.ts": "handoff.md", "d.test.ts": "other.txt" };
+    const rows = Object.fromEntries(Object.entries(reads).map(([test, read]) => [test, { ...emptyEdges(), imports: [test], reads: [read], digest: "" }]));
+    const manifest = join(root, "manifest.json");
+    writeFileSync(manifest, manifestJson(buildManifest(rows, root, new Set(Object.keys(files)), "fixture", traced)));
+    git(["checkout", "-qb", "pr"]);
+    appendFileSync(join(root, "handoff.md"), "next session\n");
+    git(["commit", "-qam", "handoff"]);
+    git(["checkout", "-q", "main"]);
+    appendFileSync(join(root, "data.txt"), "two\n");
+    writeFileSync(join(root, "c.test.ts"), test);
+    appendFileSync(join(root, "notes.txt"), "still read by no test\n");
+    git(["add", "-A"]);
+    git(["commit", "-qm", "main moves on"]);
+    return { root, manifest, traced, main: git(["rev-parse", "HEAD"]), git };
+  }
+
+  /** The selection lines of a `select` on HEAD, the pull request's base being main's tip. */
+  function selectOnHead(r: ReturnType<typeof laggingRepo>): string {
+    const run = cli(["select", "--root", r.root, "--manifest", r.manifest], { HARVEY_TEST_SELECTION_BASE: r.main });
+    expect(run.code, run.stderr).toBe(0);
+    return run.stdout.split("\n").filter((line) => !line.includes("was already on disk")).join("\n");
+  }
+
+  it("a handoff-only pull request on a merge ref and the same change rebased both select its reader and what main moved, not FULL (GitLab #3224)", () => {
+    const r = laggingRepo();
+    r.git(["checkout", "-q", "--detach", "main"]);
+    r.git(["merge", "-q", "--no-ff", "pr", "-m", "Merge pr into main"]);
+    const merged = selectOnHead(r);
+    expect(merged).toContain(`test selection: manifest traced at ${r.traced}, an ancestor of HEAD; this tree differs from it in 4 path(s), 1 of them in this change against ${r.main}`);
+    expect(merged).toContain(`test selection: 3 of 4 light-suite files (base ${r.traced}, 4 changed paths)`);
+    expect(merged).toContain("  a.test.ts <- data.txt (read at runtime)");
+    expect(merged).toContain("  b.test.ts <- handoff.md (read at runtime)");
+    expect(merged).toContain("  c.test.ts <- c.test.ts (a light-suite test with no manifest row: it runs)");
+    expect(merged).not.toContain("d.test.ts");
+    expect(merged).toContain("test selection: 2 of these only through paths changed since the manifest's commit but not in this change");
+    expect(merged).toContain("test selection: no test depends on 1 path(s) changed since the manifest's commit but not in this change, which therefore force nothing: notes.txt");
+    expect(merged).not.toContain("FULL");
+    r.git(["checkout", "-q", "pr"]);
+    r.git(["rebase", "-q", "main"]);
+    expect(selectOnHead(r)).toBe(merged);
+  });
+
+  it("a force-pushed pull request is selected from what its new head changes, not from a commit it dropped (GitLab #3224)", () => {
+    const r = laggingRepo();
+    r.git(["checkout", "-q", "pr"]);
+    appendFileSync(join(r.root, "other.txt"), "dropped by the force push\n");
+    r.git(["commit", "-qam", "other"]);
+    r.git(["checkout", "-q", "--detach", "main"]);
+    r.git(["merge", "-q", "--no-ff", "pr", "-m", "Merge pr into main"]);
+    expect(selectOnHead(r)).toContain("  d.test.ts <- other.txt (read at runtime)");
+    r.git(["checkout", "-q", "pr"]);
+    r.git(["reset", "-q", "--hard", "HEAD~1"]);
+    r.git(["checkout", "-q", "--detach", "main"]);
+    r.git(["merge", "-q", "--no-ff", "pr", "-m", "Merge pr into main"]);
+    const after = selectOnHead(r);
+    expect(after).toContain(`test selection: 3 of 4 light-suite files (base ${r.traced}, 4 changed paths)`);
+    expect(after).not.toContain("d.test.ts");
+  });
+
+  // 212-S1-1: the base is a revision, never an option, whatever the environment or the flag hands in.
+  it("a base that begins with a dash is not read as a git option: the run is FULL", () => {
+    const r = laggingRepo();
+    r.git(["checkout", "-q", "--detach", "main"]);
+    r.git(["merge", "-q", "--no-ff", "pr", "-m", "Merge pr into main"]);
+    const run = cli(["select", "--base", "-Sone", "--root", r.root, "--manifest", r.manifest]);
+    expect(run.code, run.stderr).toBe(0);
+    expect(run.stdout).toContain("test selection: FULL: could not diff against -Sone");
   });
 
   it("refuses contradictory arguments", () => {
