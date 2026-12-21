@@ -97,7 +97,7 @@ describe("probeExec tells DescendantTree whether the child is unreaped", () => {
   });
 
   it("the child is alive at the deadline: the root is reported alive and its descendants are signalled", async () => {
-    seen.table = (child) => [row(1, 0, "init"), row(child, 1, "the child"), row(FAKE_DESCENDANT, child, "d"), row(process.pid, 1, "self")];
+    seen.table = (child) => [row(1, 0, "init"), row(child, process.pid, "the child"), row(FAKE_DESCENDANT, child, "d"), row(process.pid, 1, "self")];
     const result = await probeExec(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { timeoutMs: 800 });
     expect(result.receipt?.outcome.state).toBe("timed-out");
     expect(seen.constructed).toHaveLength(1);
@@ -107,7 +107,7 @@ describe("probeExec tells DescendantTree whether the child is unreaped", () => {
 
   it("the child leaves between the first signal and the escalation: the escalation re-reads liveness and reports the root dead", async () => {
     // The child exits 100 ms after SIGTERM, well before the 500 ms escalation, while a holder keeps the pipes open.
-    seen.table = (child) => [row(1, 0, "init"), row(child, 1, "the child"), row(FAKE_DESCENDANT, child, "d"), row(process.pid, 1, "self")];
+    seen.table = (child) => [row(1, 0, "init"), row(child, process.pid, "the child"), row(FAKE_DESCENDANT, child, "d"), row(process.pid, 1, "self")];
     const pidFile = join(root, "pids", "leaves.json");
     const result = await probeExec(process.execPath, ["-e", childScript(pidFile, 'process.on("SIGTERM", () => setTimeout(() => process.exit(0), 100)); setInterval(() => {}, 1000);')], { timeoutMs: 1_500 });
     recordHolder(pidFile);

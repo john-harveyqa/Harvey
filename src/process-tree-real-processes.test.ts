@@ -1,30 +1,32 @@
 // GitLab#2604: a stopped child's descendants are ended by ancestry (src/process-tree.ts), and the child stays in its
 // caller's process group (no `detached`), so a group-wide signal reaches it with no code of ours.
 //
-// These rows start real processes and signal real pids. What they signal is limited twice over: DescendantTree refuses
-// any pid whose ancestry does not reach the child (src/process-tree.test.ts shows that with a spied process.kill and
-// no process started), and the test's own signals below go only to pids it recorded from processes it started, and
-// never to pid 0, 1, a negative pid or an undefined one (`ownPid`, `killOwnGroup`, and the start-time check of src/process-start-test-support.ts).
+// These rows start real processes and signal real pids. process.kill is wrapped by the guard of
+// src/cli/signal-guard-test-support.ts, which shares no code with src/process-tree.ts: a signal goes only to a
+// descendant of this test process or to a pid registered below, whatever the code under test asks for. The one group
+// signal goes through `guard.signalGroup`, for a group led by a child this file spawned. The interrupt row's parent
+// script is another Node process and installs the same guard itself, before it imports probeExec.
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { probeExec } from "./probe-exec.js";
 import { killIfStillOwned, ownedNow, type OwnedPid } from "./cli/process-start-test-support.js";
+import { installSignalGuard, registerWhenPublished } from "./cli/signal-guard-test-support.js";
 import { DescendantTree } from "./process-tree.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const REAP_BOUND_MS = 10_000;
 const READY_BOUND_MS = 20_000;
 
-const ownPid = (pid: number | undefined): pid is number => Number.isSafeInteger(pid) && pid! > 1 && pid !== process.pid;
-// Only a child this test spawned with `detached: true`, which leads a group of its own.
-const killOwnGroup = (leader: ChildProcess, signal: NodeJS.Signals): void => {
-  if (!ownPid(leader.pid)) throw new Error("the detached parent has no pid, so its group is not signalled");
-  process.kill(-leader.pid, signal);
-};
+// Installed before any code under test runs: the real DescendantTree signals through this (GitLab#2604).
+const guard = installSignalGuard();
+// Registered first, so it runs after every other cleanup in this file.
+afterAll(() => guard.restore());
+beforeEach(() => { expect(guard.installed(), "the signal guard must wrap process.kill").toBe(true); });
+afterEach(() => { expect(guard.takeRefused(), "a signal outside this test's own processes was attempted").toEqual([]); });
 
 const alive = (pid: number): boolean => {
   try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
@@ -56,9 +58,11 @@ setInterval(() => {}, 1000);
 `;
 
 // The parent: holds a deadline-bound probeExec child and prints "ready" once that child's pids are published.
-const PARENT = (probeExecPath: string) => `
+const PARENT = (guardPath: string, probeExecPath: string) => `
 import { existsSync } from "node:fs";
-import { probeExec } from ${JSON.stringify(probeExecPath)};
+import { installSignalGuard } from ${JSON.stringify(guardPath)};
+installSignalGuard();
+const { probeExec } = await import(${JSON.stringify(probeExecPath)});
 const [pidFile, standIn] = process.argv.slice(2);
 void probeExec(process.execPath, [standIn, pidFile, "hold"], { timeoutMs: 120000 });
 const poll = setInterval(() => {
@@ -73,7 +77,7 @@ let standIn = "";
 let parentScript = "";
 const recorded: OwnedPid[] = [];
 // Each pid is recorded with the start time of the process it names now, so cleanup can tell that process from a later one.
-const record = (...pids: number[]): void => { for (const pid of pids) { const owned = ownedNow(pid); if (owned) recorded.push(owned); } };
+const record = (...pids: number[]): void => { for (const pid of pids) { guard.register(pid); const owned = ownedNow(pid); if (owned) recorded.push(owned); } };
 const sentinels: ChildProcess[] = [];
 
 beforeAll(() => {
@@ -82,7 +86,7 @@ beforeAll(() => {
   standIn = join(root, "stand-in.cjs");
   writeFileSync(standIn, STAND_IN);
   parentScript = join(root, "parent.mts");
-  writeFileSync(parentScript, PARENT(join(REPO_ROOT, "src", "probe-exec.ts")));
+  writeFileSync(parentScript, PARENT(join(REPO_ROOT, "src", "cli", "signal-guard-test-support.ts"), join(REPO_ROOT, "src", "probe-exec.ts")));
 });
 afterAll(() => {
   for (const owned of recorded) killIfStillOwned(owned);
@@ -108,7 +112,9 @@ describe("the deadline ends the child's descendants by ancestry", () => {
   it("ends a leader and a SIGTERM-ignoring grandchild that holds the pipes, and leaves a same-group process that is no descendant", async () => {
     const sentinel = startSentinel();
     const pidFile = join(root, "pids", "hold.json");
+    const stop = registerWhenPublished(guard, pidFile);
     const result = await probeExec(process.execPath, [standIn, pidFile, "hold"], { timeoutMs: 3_000 });
+    stop();
     expect(result.receipt?.outcome.state).toBe("timed-out");
     expect(result.descendantEnd, "a live child, its descendants found and none left at the last look").toBe("complete");
     const pids = readPids(pidFile);
@@ -118,7 +124,9 @@ describe("the deadline ends the child's descendants by ancestry", () => {
 
   it("ends a grandchild that is re-parented when its parent leaves on SIGTERM, after the child has closed", async () => {
     const pidFile = join(root, "pids", "reparent.json");
+    const stop = registerWhenPublished(guard, pidFile);
     const result = await probeExec(process.execPath, [standIn, pidFile, "reparent"], { timeoutMs: 3_000 });
+    stop();
     expect(result.receipt?.outcome.state).toBe("timed-out");
     const pids = readPids(pidFile);
     expect(await gone([pids.leader, pids.grandchild]), `still alive: ${[pids.leader, pids.grandchild].filter(alive).join(",")}`).toBe(true);
@@ -136,7 +144,7 @@ describe("the deadline ends the child's descendants by ancestry", () => {
       parent.once("close", () => { clearTimeout(limit); fail(new Error("the parent ended before it was ready")); });
     });
     const pids = readPids(pidFile);
-    killOwnGroup(parent, "SIGINT");
+    guard.signalGroup(parent.pid, "SIGINT");
     expect(await ended).toBe("SIGINT");
     expect(await gone([pids.leader, pids.grandchild]), `still alive: ${[pids.leader, pids.grandchild].filter(alive).join(",")}`).toBe(true);
   });
@@ -165,7 +173,8 @@ describe("a child that has already exited when the deadline fires", () => {
       expect(result.descendantEnd).toBe("partial");
       expect(owned, "the holder is still running: a reaped child's pid is not trusted as a root").toBeDefined();
     } finally {
-      if (owned) killIfStillOwned(owned);
+      // Registered only now, after the run: the holder is re-parented, and the code under test must not reach it.
+      if (owned) { guard.register(owned.pid); killIfStillOwned(owned); }
     }
   });
 });

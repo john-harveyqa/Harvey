@@ -3,14 +3,22 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { probeExec } from "./probe-exec.js";
+import { installSignalGuard } from "./cli/signal-guard-test-support.js";
 import {
   assertCommandExecutionReceipt,
   commandReceiptSucceeded,
   createCommandExecutionReceipt,
   verifyCommandExecutionReceiptArtifacts,
 } from "./producer-execution-receipt.js";
+
+// Installed before any code under test runs: the real DescendantTree signals through this (GitLab#2604).
+const guard = installSignalGuard();
+// Registered first, so it runs after every other cleanup in this file.
+afterAll(() => guard.restore());
+beforeEach(() => { expect(guard.installed(), "the signal guard must wrap process.kill").toBe(true); });
+afterEach(() => { expect(guard.takeRefused(), "a signal outside this test's own processes was attempted").toEqual([]); });
 
 // GitLab #1828: a probe is a tsx child; under a long TMPDIR tsx's launcher socket overflows the
 // Unix path limit and the child dies with `listen EINVAL`, which the row reports as not run.
@@ -119,8 +127,8 @@ describe("probeExec command execution receipts", () => {
     `;
     try {
       const result = await probeExec(process.execPath, ["-e", `
-        // detached: the holder leaves the child's process group (GitLab#2604: the deadline ends the group, so a
-        // holder inside it would be killed), as an external process that keeps the descriptor would.
+        // detached, as an external process that keeps the descriptor would be. The child exits before the deadline, so
+        // probeExec trusts nothing from its pid and signals nothing (GitLab#2604); the test ends the holder.
         require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(holder)}], { stdio: ['ignore', 1, 2], detached: true }).unref();
         process.exit(0);
       `], { timeoutMs: 600 });
@@ -138,6 +146,7 @@ describe("probeExec command execution receipts", () => {
         // An empty or partial file is no pid: Number("") is 0, which would signal this process's own group.
         const holderPid = Number(readFileSync(started, "utf8"));
         if (Number.isSafeInteger(holderPid) && holderPid > 1 && holderPid !== process.pid) {
+          guard.register(holderPid); // re-parented once its parent left, so the signal guard is told of it
           try { process.kill(holderPid, "SIGKILL"); } catch { /* The fixture may already have exited. */ }
         }
       }

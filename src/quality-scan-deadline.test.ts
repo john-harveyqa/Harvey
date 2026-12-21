@@ -1,9 +1,10 @@
-// GitLab#2604: the M4 and M5 runners start quality-scan under an outer deadline, and the deadline ends
-// the whole process group the stand-in started, not only the direct child.
+// GitLab#2604: the M4 and M5 runners start quality-scan under an outer deadline, and at the deadline the child and
+// the descendants found by ancestry are ended (src/process-tree.ts), not only the direct child. process.kill is
+// wrapped by the guard of src/cli/signal-guard-test-support.ts, which shares no code with the code under test.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { buildHtml } from "../report-template/render.mjs";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { runAudit, type RunContext } from "./audit-runner.js";
@@ -11,7 +12,15 @@ import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { type ReportMeta, validateFindings } from "./findings.js";
 import { probeExec } from "./probe-exec.js";
 import { killIfStillOwned, ownedNow, type OwnedPid } from "./cli/process-start-test-support.js";
+import { installSignalGuard, registerWhenPublished } from "./cli/signal-guard-test-support.js";
 import { QUALITY_SCAN_STEP_SECONDS, qualityScanDeadlineMs, qualityScanScopeCount } from "./quality-scan-deadline.js";
+
+// Installed before any code under test runs: the real DescendantTree signals through this (GitLab#2604).
+const guard = installSignalGuard();
+// Registered first, so it runs after every other cleanup in this file.
+afterAll(() => guard.restore());
+beforeEach(() => { expect(guard.installed(), "the signal guard must wrap process.kill").toBe(true); });
+afterEach(() => { expect(guard.takeRefused(), "a signal outside this test's own processes was attempted").toEqual([]); });
 
 const meta: ReportMeta = {
   client: "C", subtitle: "s", date: "2026-12-14", commit: "x", auditor: "a", confidential: true,
@@ -156,7 +165,8 @@ describe("a quality-scan that never exits", () => {
       expect(opts?.timeoutMs).toBe(qualityScanDeadlineMs(qualityScanScopeCount(target)));
       const pidFile = join(root, `pids-${pidFiles.length}.json`);
       pidFiles.push(pidFile);
-      return probeExec(process.execPath, [standIn, pidFile], { ...opts, timeoutMs: INJECTED_DEADLINE_MS });
+      const stop = registerWhenPublished(guard, pidFile);
+      return probeExec(process.execPath, [standIn, pidFile], { ...opts, timeoutMs: INJECTED_DEADLINE_MS }).finally(stop);
     };
     const { recorded, findings, hotspots, dataMap, testQuality, journeyCoverage } = await runAudit(AUDIT_RUNNERS, baseCtx(exec));
     expect(pidFiles).toHaveLength(2);

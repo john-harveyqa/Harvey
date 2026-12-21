@@ -15,11 +15,13 @@
 // or an ancestor of this process. A pid is trusted only while its start time is the one recorded, so a pid the
 // system reused for something else is skipped.
 //
-// A hard invariant stands apart from how the set is built: a pid is signalled only if, in the snapshot it was found
-// in, its chain of parents reaches the child or a descendant recorded earlier with the same start time. Any other
-// pid is refused and counted, and once one has been refused nothing more is signalled by that tree (the set to signal
-// was not a subset of the recorded descendants, so it is not trusted). A fault in how the set is built then ends in
-// no signal, never in a signal to a process that is not the child's.
+// A second check follows the building of the set: a pid is signalled only if, in the snapshot it was found in, its
+// chain of parents reaches the child or a descendant recorded earlier with the same start time. Any other pid is
+// refused and counted, and once one has been refused nothing more is signalled by that tree. It checks against the
+// same roots the set was walked from, so it catches a fault in how candidates are collected and not a fault in the
+// roots. The child itself must also be this process's own child in the first snapshot, or the tree signals nothing:
+// that catches a wrong pid handed in. Neither covers every fault in this file, so the tests that run the real tree
+// wrap process.kill in a guard of their own (src/cli/signal-guard-test-support.ts).
 //
 // The child's pid is a root only while the child is unreaped, which the caller states (`rootAlive`, no default). A
 // reaped child's pid may belong to any process by now, and trusting it would make that process's descendants the set
@@ -126,8 +128,11 @@ export class DescendantTree {
     try { rows = this.read(); } catch { rows = undefined; }
     this.enumerated = rows !== undefined;
     if (rows) {
-      this.rootListed = rootAlive && rows.some((row) => row.pid === root);
-      this.absorb(rows, true, rootAlive);
+      const listed = rootAlive ? rows.find((row) => row.pid === root) : undefined;
+      this.rootListed = listed !== undefined;
+      // The child probeExec hands in was spawned by this process. A root with another parent is the wrong pid.
+      if (listed && listed.ppid !== process.pid) this.refusedPids++;
+      else this.absorb(rows, true, rootAlive);
     }
   }
 
@@ -161,7 +166,7 @@ export class DescendantTree {
     return safe;
   }
 
-  /** How many pids were refused because their ancestry did not reach the child; nothing is signalled once it is above 0. */
+  /** How many pids were refused (a wrong root, or ancestry that did not reach it); nothing is signalled once above 0. */
   get refused(): number { return this.refusedPids; }
 
   private ends(pid: number, signal: NodeJS.Signals): void {
