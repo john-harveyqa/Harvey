@@ -33,6 +33,7 @@
 
 import { closeSync, constants, type Dirent, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readFileSync, readSync, realpathSync, statSync, type Stats } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { encodedTargetPath } from "./scan/target-path-identity.js";
 
 export interface SafeDirEntry {
   name: string;
@@ -415,6 +416,10 @@ export function readNamesVolatile(dir: string, limit: number, exceeded: () => Er
   return all.map((name) => ({ name, key: Buffer.from(name) })).sort((a, b) => Buffer.compare(a.key, b.key)).map(({ name }) => name);
 }
 
+function stopWhy(where: string, why: string): string {
+  return `${encodedTargetPath(where)}: ${why.replace(/[^\w .-]/g, "?")}`;
+}
+
 /** The most entries `findEntriesNamed` visits before it stops and says it did not finish. */
 const NAMED_ENTRY_WALK_LIMIT = 500_000;
 
@@ -423,8 +428,8 @@ interface NamedEntryWalk {
   found: string[];
   /** False when the walk stopped before it had met every entry: `found` may then be missing some. */
   complete: boolean;
-  /** Why the walk stopped: a target-relative place (raw, for the caller to encode) and the cause. */
-  stopped?: { where: string; why: string };
+  /** Why the walk stopped, naming a target-relative folder percent-encoded, so it is safe to print. */
+  stopped?: string;
 }
 
 /**
@@ -452,13 +457,13 @@ export function findEntriesNamed(root: string, names: readonly string[], options
     try {
       entries = readdirSync(dir, { withFileTypes: true });
     } catch (error) {
-      return { found, complete: false, stopped: { where, why: (error as NodeJS.ErrnoException).code ?? "unreadable" } };
+      return { found, complete: false, stopped: stopWhy(where, (error as NodeJS.ErrnoException).code ?? "unreadable") };
     }
-    if (entries.length > DIRECTORY_ENTRY_LIMIT) return { found, complete: false, stopped: { where, why: `wider than ${DIRECTORY_ENTRY_LIMIT} entries` } };
+    if (entries.length > DIRECTORY_ENTRY_LIMIT) return { found, complete: false, stopped: stopWhy(where, `wider than ${DIRECTORY_ENTRY_LIMIT} entries`) };
     const listed = new Set<string>();
     for (const entry of entries) {
       visited += 1;
-      if (visited > limit) return { found, complete: false, stopped: { where, why: `more than ${limit} entries` } };
+      if (visited > limit) return { found, complete: false, stopped: stopWhy(where, `more than ${limit} entries`) };
       const path = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
       const lower = entry.name.toLowerCase();
       if (wanted.has(lower)) {
@@ -475,7 +480,7 @@ export function findEntriesNamed(root: string, names: readonly string[], options
       try {
         if (lstatSync(join(dir, name), { throwIfNoEntry: false }) !== undefined) found.push(prefix === "" ? name : `${prefix}/${name}`);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return { found, complete: false, stopped: { where, why: (error as NodeJS.ErrnoException).code ?? "unreadable" } };
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return { found, complete: false, stopped: stopWhy(where, (error as NodeJS.ErrnoException).code ?? "unreadable") };
       }
     }
   }
