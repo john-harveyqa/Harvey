@@ -35,7 +35,7 @@ export interface ProcessRow {
   readonly started: string;
 }
 
-export type ProcessTableReader = () => ProcessRow[];
+type ProcessTableReader = () => ProcessRow[];
 
 const PS = "/bin/ps";
 const PS_TIMEOUT_MS = 2_000;
@@ -47,7 +47,7 @@ const PS_MAX_BUFFER = 16 * 1024 * 1024;
  * image) need not print it alike. This blocks the event loop for as long as `ps` runs (typically tens of
  * milliseconds, at most PS_TIMEOUT_MS) and runs only when a deadline or the output cap has stopped a child.
  */
-export function readProcessTable(): ProcessRow[] {
+function readProcessTable(): ProcessRow[] {
   const env: Record<string, string> = { PATH: "/usr/bin:/bin", LC_ALL: "C" };
   if (process.env.TZ !== undefined) env.TZ = process.env.TZ;
   const text = execFileSync(PS, ["-axo", "pid=,ppid=,lstart="], {
