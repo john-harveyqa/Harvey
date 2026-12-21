@@ -57,7 +57,7 @@ interface UnbannedToken {
 // TOUCHES: src/disposable-target.ts src/audit-readiness-bundles.ts src/audit-readiness-authority.ts src/guard-mutation-shards.ts src/readiness-process-containment.ts
 export const UNBANNED: readonly UnbannedToken[] = [
   { token: "statfsSync", population: "zero", why: "filesystem-level stat, not a walk primitive; absent, so a ban would be a rule with no population (#1345) — the zero is re-derived, not recalled" },
-  { token: "statfs", population: "zero", why: "promise form of statfsSync; same reason" },
+  { token: "statfs", population: "nonzero", why: "promise form of statfsSync, a filesystem-level stat and not a walk primitive: it reads the one filesystem a path is on and descends nothing; src/readiness-disk-limit.ts reads the readiness disk cap with it (GitLab#3205)" },
   { token: "realpathSync", population: "nonzero", why: "confinement canonicalisation; see the REASON block above UNBANNED" },
   { token: "realpath", population: "nonzero", why: "readiness confinement boundaries; see the REASON block above UNBANNED" },
 ];

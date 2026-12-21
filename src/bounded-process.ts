@@ -65,8 +65,11 @@ export type ReadinessProcessContainment =
      * recorded against them once it ended: the daemon's out-of-memory flag for the container, and the kernel's count of process
      * creations the limit refused (`max` of the container's own pids.events, read by the observer). Null where it was not observed;
      * absent where the target was never started and from deliveries made before it.
+     * GitLab#3205: `disk`, the size and free space of the filesystem holding the disposable root and the block they count in, which
+     * the run required to be within Harvey's disk cap, read by the controller once the container ended; absent where it was not read or
+     * showed no size, and from deliveries before it.
      */
-    stageLimits?: { memoryBytes: number; pidsLimit: number; oomKilled: boolean | null; pidsLimitHits: number | null };
+    stageLimits?: { memoryBytes: number; pidsLimit: number; oomKilled: boolean | null; pidsLimitHits: number | null; disk?: { capacityBytes: number; availableBytes: number; blockBytes: number } };
   };
 
 export interface BoundedProcessOutput {

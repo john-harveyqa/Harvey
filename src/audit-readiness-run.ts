@@ -32,6 +32,7 @@ import type { BoundedProcessResult } from "./bounded-process.js";
 import { createReadinessContainedProcessRunner, type ReadinessContainmentConfig } from "./readiness-process-containment.js";
 import { cleanupDisposableTarget, createDisposableTarget, retainDisposableTarget, type DisposableCleanupReceipt } from "./disposable-target.js";
 import { prefetchReadinessDependencies } from "./readiness-dependency-prefetch.js";
+import { readReadinessDisk, readinessDiskRefusal } from "./readiness-disk-limit.js";
 
 const DEFAULT_LIMITS: ReadinessProcessLimitsV1 = {
   timeoutMs: 120_000,
@@ -197,9 +198,16 @@ export async function executeBoundReadinessPlan(options: BoundReadinessOptions):
         },
       });
       const available = await runner.probe();
+      // GitLab#3205: every stage, and the install's prefetch, writes to the disposable root; none runs unless its filesystem is
+      // within the operator's size cap, which then bounds what they all write there (not a container's own writable layer: GitLab#3244).
+      const disk = available.status === "ready" ? readinessDiskRefusal(await readReadinessDisk(target.root)) : null;
       if (available.status !== "ready") {
         receipts = options.plan.stages.map((stage) => createReadinessNotAssessedReceipt(evidence, stage.id, {
           ...available, provenance: ["local containment runtime preflight"],
+        }));
+      } else if (disk) {
+        receipts = options.plan.stages.map((stage) => createReadinessNotAssessedReceipt(evidence, stage.id, {
+          ...disk, provenance: ["the filesystem holding the disposable copy, read with statfs before any stage"],
         }));
       } else {
         if (options.toolchainPath !== undefined && options.toolchainPath !== available.toolchainPath) throw new Error("The requested toolchain path differs from the selected image.");

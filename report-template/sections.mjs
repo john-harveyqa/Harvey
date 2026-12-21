@@ -18,7 +18,7 @@ import { COVERAGE_PRESENTATIONS, coveragePresentation } from "../src/coverage-pr
 // installed public loader API instead of maintaining another readiness validator.
 const { createReadinessDisclosureV1, validateReadinessDeliveryV1 } = await loadTs("../src/audit-readiness-delivery.ts", import.meta.url);
 const { READINESS_POPULATIONS, readinessConservationLedger } = await loadTs("../src/readiness-conservation.ts", import.meta.url);
-const { readinessDependencyPrefetchSummary } = await loadTs("../src/audit-readiness-receipts.ts", import.meta.url);
+const { readinessDependencyPrefetchSummary, readinessStageOutputNote } = await loadTs("../src/audit-readiness-receipts.ts", import.meta.url);
 const { validateReadinessDiffV1 } = await loadTs("../src/audit-diff.ts", import.meta.url);
 const { BUILT_BUNDLE_POPULATION_NAMES, validateReadinessBuiltBundleDeliveryV1 } = await loadTs("../src/audit-built-bundle-delivery.ts", import.meta.url);
 const { assembleReadinessBuiltBundleDocumentV1, resolveReadinessBuiltBundleSourceV1, validateReadinessBuiltBundleDocumentV1 } = await loadTs("../src/audit-built-bundle-evidence.ts", import.meta.url);
@@ -75,10 +75,14 @@ function readinessMetadata(delivery) {
   return metadata;
 }
 
-/** GitLab#3155: an install's summary says where its packages came from, and that it ran offline only when its receipt shows it ran. */
+/**
+ * GitLab#3155: an install's summary says where its packages came from, and that it ran offline only when its receipt shows it ran.
+ * GitLab#3218: a stage whose output was kept in part says so beside its result.
+ */
 function readinessEdgeSummary(stage, receipt, deliveryExecution) {
   const prefetch = deliveryExecution ? readinessDependencyPrefetchSummary(deliveryExecution, receipt.stageId) : null;
   const execution = receipt.execution;
+  const outputNote = readinessStageOutputNote(receipt);
   const reason = receipt.status !== "passed" ? receipt.diagnostic.reason
     : execution.kind === "install-lifecycle" ? stage.reason
       : `Recorded process state ${execution.process.state}; exit code ${execution.process.exit.code}, close code ${execution.process.close.code}. This is a process outcome; target test assertions were not measured.`;
@@ -88,6 +92,7 @@ function readinessEdgeSummary(stage, receipt, deliveryExecution) {
     ...(receipt.status === "not-assessed" ? { blockedByStageIds: receipt.blockedByStageIds } : {}),
     ...(execution.kind === "install-lifecycle" ? { fulfilledByStageId: execution.fulfilledByStageId, falsifier: stage.falsifier } : {}),
     ...(prefetch ? { dependencyPrefetch: prefetch } : {}),
+    ...(outputNote ? { outputNote } : {}),
     receiptReference: `receipt:${receipt.stageId}:1`,
   };
 }

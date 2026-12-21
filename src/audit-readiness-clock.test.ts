@@ -4,12 +4,15 @@
 // skew, and stamps on it what the real daemon and observer stamp: its `GET /info` SystemTime (with a UTC offset, as Colima reports it),
 // the container's StartedAt and FinishedAt, and the observer's spawn, exit and close. Rows run the stage through the runner, and through
 // the whole readiness plan to its receipts, artifacts and report section.
+// The same stand-in serves two neighbours of the clock record on that path. GitLab#3218: a stage that prints past the kept head and tail
+// keeps its own result and reason. GitLab#3205: the run reads the size of the filesystem holding the disposable copy before any stage,
+// and its free space after each; a stand-in reading replaces statfs here (src/readiness-disk-limit.test.ts reads the real one).
 import { createHash } from "node:crypto";
 import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readinessSection, reconcileReadinessHtml } from "../report-template/sections.mjs";
 import { discoverReadinessPlan } from "./audit-readiness.js";
@@ -21,6 +24,24 @@ import type { ReadinessExecutionV1, StageReceiptV1 } from "./audit-readiness-rec
 import { executeBoundReadinessPlan } from "./audit-readiness-run.js";
 import { captureSourceSentinel, cleanupDisposableTarget, createDisposableTarget, type DisposableTarget } from "./disposable-target.js";
 import { createReadinessContainedProcessRunner } from "./readiness-process-containment.js";
+import { toSarif } from "./sarif.js";
+import type { ReadinessDiskReading } from "./readiness-disk-limit.js";
+
+/**
+ * The stand-in filesystem: by default 8 GB with 6 GB free in 4,096-byte blocks, inside the cap. `read` answers each statfs, numbered
+ * in the order the run asks; `paths` keeps the path each one named.
+ */
+const disk = vi.hoisted(() => ({
+  within: { capacityBytes: 8_000_000_000, availableBytes: 6_000_000_000, blockBytes: 4_096 },
+  read: null as null | ((call: number) => { capacityBytes: number; availableBytes: number; blockBytes: number } | null),
+  calls: 0,
+  paths: [] as string[],
+}));
+vi.mock("./readiness-disk-limit.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("./readiness-disk-limit.js")>(),
+  readReadinessDisk: async (path: string) => { disk.paths.push(path); disk.calls++; return disk.read ? disk.read(disk.calls) : disk.within; },
+}));
+const WITHIN_CAP: ReadinessDiskReading = disk.within;
 
 const IMAGE = `sha256:${"c".repeat(64)}`;
 const roots: string[] = [];
@@ -31,6 +52,7 @@ afterEach(async () => {
   for (const target of targets.splice(0)) await cleanupDisposableTarget(target);
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
   vi.restoreAllMocks();
+  disk.read = null; disk.calls = 0; disk.paths = [];
 });
 
 /** A time as Docker writes it: nine fractional digits, in UTC (container state) or with a UTC offset (Colima's SystemTime). */
@@ -54,10 +76,12 @@ interface Clocks {
 
 /** How the stand-in's command ends, and what Harvey's limits recorded: by default it exits 0 within them and prints nothing. */
 interface Outcome {
-  exit?: { code: number | null; signal: string | null };
+  /** One ending for every stage container, or one per container (IDs count from 1). */
+  exit?: { code: number | null; signal: string | null } | ((container: number) => { code: number | null; signal: string | null });
   oomKilled?: boolean;
   pidsLimitHits?: number;
   stderr?: string;
+  stdout?: string;
 }
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -123,13 +147,14 @@ async function standInDaemon(root: string, clocks: Clocks, outcome: Outcome = {}
       const owned = container!;
       const observed = () => new Date(daemonNow() + (clocks.observerSkewMs ?? 0)).toISOString();
       const spawnedAt = observed();
-      if (outcome.stderr) {
-        const bytes = Buffer.from(outcome.stderr);
-        const header = Buffer.alloc(8); header[0] = 2; header.writeUInt32BE(bytes.length, 4);
+      for (const [stream, text] of [[1, outcome.stdout], [2, outcome.stderr]] as const) {
+        if (!text) continue;
+        const bytes = Buffer.from(text);
+        const header = Buffer.alloc(8); header[0] = stream; header.writeUInt32BE(bytes.length, 4);
         socket.write(Buffer.concat([header, bytes]));
       }
       await delay(3);
-      const ending = outcome.exit ?? { code: 0, signal: null };
+      const ending = typeof outcome.exit === "function" ? outcome.exit(serial) : outcome.exit ?? { code: 0, signal: null };
       const exit = { at: observed(), ...ending }; await delay(1);
       const close = { at: observed(), ...ending }; await delay(2);
       owned.record = { version: 1, requestSha256: createHash("sha256").update(Buffer.concat(stdin)).digest("hex"), pid: 7, spawnedAt, exit, close, state: "exited", errors: [], reason: null,
@@ -314,7 +339,7 @@ async function planRun(clocks: Clocks, outcome?: Outcome) {
     artifacts: { descriptorJson: result.descriptorJson, executionJson: result.json },
     bindings: { descriptorSha256: digest(result.descriptorJson), executionSha256: digest(result.json), originalPlanSha256: binding.planSha256, sourceContentSha256: binding.source.contentSha256 },
   });
-  return { result, delivery, plan };
+  return { result, delivery, plan, root };
 }
 
 function stage(execution: ReadinessExecutionV1, kind: StageReceiptV1["kind"]): StageReceiptV1 {
@@ -323,13 +348,16 @@ function stage(execution: ReadinessExecutionV1, kind: StageReceiptV1["kind"]): S
   return found;
 }
 
+// The stages the package runs; it has no typecheck or test script.
+const RUN_STAGES = ["install", "codegen", "build", "lint"] as const;
+
 describe("a readiness plan on a daemon whose clock is not the controller's (GitLab#3215)", () => {
   it.each([
     ["250 ms ahead", 250],
     ["250 ms behind", -250],
   ])("passes every stage on a daemon %s, with receipts that validate and reach the report", async (_label, skew) => {
     const { result, delivery } = await planRun({ skewMs: () => skew });
-    for (const kind of ["install", "codegen", "build", "lint"] as const) {
+    for (const kind of RUN_STAGES) {
       expect(stage(result.execution, kind), kind).toMatchObject({ status: "passed", execution: { kind: "process", process: { succeeded: true,
         containment: { namespace: "terminated", metadata: "verified", cleanup: "removed", daemonClock: { status: "verified" } } } } });
     }
@@ -482,5 +510,117 @@ describe("a failed stage's reason beside its daemon clock record (GitLab#3215 wi
       expect({ skew, clock, status: row.status, reasonCode: row.status === "passed" ? null : row.diagnostic.reasonCode })
         .toEqual({ skew, clock: beyond ? "offset-beyond-bound" : "verified", status: beyond ? "failed" : within, reasonCode: beyond ? "containment-clock-unverified" : reasonCode });
     }
+  });
+});
+
+/** The output note the report carries beside a stage whose streams each printed 20000 bytes, kept as 2048 from the start and 512 from the end. */
+const OUTPUT_NOTE = "The stage's output is shortened in this receipt (standard output: the first 2048 and the last 512 of its 20000 bytes are kept; standard error: the first 2048 and the last 512 of its 20000 bytes are kept). Each stream's byte count and SHA-256 cover all of it, and shortening it does not change the stage's result.";
+const CHATTY = { stdout: "o".repeat(20_000), stderr: "e".repeat(20_000) };
+const sarifStageMessages = (delivery: ReturnType<typeof assembleReadinessDelivery>): string[] => {
+  const log = toSarif([], { coverage: [{ module: "M1", name: "Multi-tenant security", status: "ran" }] }, { readiness: delivery }) as { runs: { invocations: { toolExecutionNotifications: { descriptor: { id: string }; message: { text: string } }[] }[] }[] };
+  return log.runs[0]!.invocations[0]!.toolExecutionNotifications.filter((row) => row.descriptor.id === "harvey/readiness/stage").map((row) => row.message.text);
+};
+
+describe("a readiness plan whose stages print past the kept head and tail (GitLab#3218)", () => {
+  it("passes every stage that exits 0, keeps each stream's count and digest, and notes each shortened output in the report", async () => {
+    const { result, delivery } = await planRun({ skewMs: () => 0 }, CHATTY);
+    for (const kind of RUN_STAGES) {
+      expect(stage(result.execution, kind), kind).toMatchObject({ status: "passed", execution: { process: { succeeded: true,
+        stdout: { bytes: 20_000, truncated: true, complete: true, omittedBytes: 20_000 - 2_048 - 512 }, stderr: { bytes: 20_000, truncated: true, complete: true } } } });
+    }
+    expect(parseReadinessArtifactsV1({ descriptorJson: result.descriptorJson, executionJson: result.json }).execution).toEqual(result.execution);
+    const html = readinessSection(delivery);
+    expect(reconcileReadinessHtml(delivery, html)).toMatchObject({ ok: true, errors: [] });
+    expect(html.split(OUTPUT_NOTE).length - 1).toBe(4);
+    expect(html).not.toContain("output-truncated");
+    const notes = sarifStageMessages(delivery);
+    expect(RUN_STAGES.map((kind) => notes.find((text) => text.startsWith(`Readiness stage ${stage(result.execution, kind).stageId}: passed.`))?.endsWith(OUTPUT_NOTE))).toEqual(RUN_STAGES.map(() => true));
+  });
+
+  it.each([
+    ["ended on a SIGKILL Harvey did not send after an out-of-memory kill", 0, { ...CHATTY, oomKilled: true, exit: { code: null, signal: "SIGKILL" } }, "process-failed-memory-limit-likely"],
+    ["exited 1 after refused process creations", 0, { ...CHATTY, pidsLimitHits: 2, exit: { code: 1, signal: null } }, "process-failed-process-limit"],
+    ["exited 1 after a lookup the stage's network withheld, printed last", 0, { ...CHATTY, stderr: `${CHATTY.stderr}\nnpm error getaddrinfo EAI_AGAIN registry.npmjs.org\n`, exit: { code: 1, signal: null } }, "process-failed-network-withheld"],
+    ["exited 0 on a daemon 2.5 s ahead", 2_500, CHATTY, "containment-clock-unverified"],
+  ] as const)("gives an install that %s and printed past the kept output its own reason, with the note beside it in the report", async (_label, skew, outcome, reasonCode) => {
+    const { result, delivery } = await planRun({ skewMs: () => skew }, outcome);
+    expect(stage(result.execution, "install")).toMatchObject({ status: "failed", diagnostic: { reasonCode }, execution: { process: { stderr: { truncated: true } } } });
+    const html = readinessSection(delivery);
+    expect(reconcileReadinessHtml(delivery, html)).toMatchObject({ ok: true, errors: [] });
+    expect(html).toContain(reasonCode);
+    expect(html).toContain("The stage's output is shortened in this receipt");
+    const install = sarifStageMessages(delivery).find((text) => text.startsWith(`Readiness stage ${stage(result.execution, "install").stageId}: failed.`));
+    expect(install).toContain("The stage's output is shortened in this receipt");
+  });
+});
+
+// The size APFS gave a volume made with `-quota 10g` (MEASURED 2026-12-20): 10 GB rounded up to whole 4,096-byte blocks.
+const QUOTA_10G = 10_000_003_072;
+
+describe("the disk cap of a readiness run (GitLab#3205)", () => {
+  it.each([
+    ["one block larger than the cap", { capacityBytes: QUOTA_10G + 4_096, availableBytes: 9_000_000_000, blockBytes: 4_096 }, "readiness-disk-unbounded", "the filesystem that holds this run's disposable copy is 10.0 GB (10000007168 bytes)"],
+    ["of 500 GB, a machine's own disk", { capacityBytes: 500_000_000_000, availableBytes: 40_000_000_000, blockBytes: 4_096 }, "readiness-disk-unbounded", "is 500.0 GB (500000000000 bytes)"],
+    ["that reports no blocks", { capacityBytes: 0, availableBytes: 0, blockBytes: 4_096 }, "readiness-disk-unproven", "reported a size of 0 bytes, less than one block, which shows no size limit"],
+    ["that reports more free than its size", { capacityBytes: 5_000_000_000, availableBytes: 6_000_000_000, blockBytes: 4_096 }, "readiness-disk-unproven", "reported 6000000000 bytes free on a size of 5000000000 bytes, which shows no size limit"],
+    ["smaller than the mark Harvey reads as full", { capacityBytes: 40_960_000, availableBytes: 40_000_000, blockBytes: 4_096 }, "readiness-disk-too-small", "is 40960000 bytes, less than the 67108864 bytes below which Harvey reads it as full"],
+    ["whose size Harvey could not read", null, "readiness-disk-unread", "it could not read the size of the filesystem that holds this run's disposable copy"],
+  ] as const)("runs no stage on a filesystem %s, and carries the reason to every receipt and to the report", async (_label, reading, reasonCode, text) => {
+    disk.read = () => reading;
+    const { result, delivery, plan } = await planRun({ skewMs: () => 0 });
+    // One read, before any stage: no container was created and nothing was fetched.
+    expect(disk.calls).toBe(1);
+    expect(result.execution.dependencyPrefetch).toBeUndefined();
+    expect(result.execution.stages).toHaveLength(plan.stages.length);
+    expect(result.execution.stages.map((row) => [row.kind, row.execution.kind, row.status === "passed" ? null : row.diagnostic.reasonCode]))
+      .toEqual(result.execution.stages.map((row) => [row.kind, "not-run", reasonCode]));
+    expect(result.execution.cleanup).toMatchObject({ status: "passed", removal: { status: "removed" } });
+    const html = readinessSection(delivery);
+    expect(reconcileReadinessHtml(delivery, html)).toMatchObject({ ok: true, errors: [] });
+    expect(html).toContain(text);
+    expect(html).toContain("are not yet bounded (GitLab #3244)");
+  });
+
+  it("runs every stage on a -quota 10g APFS volume, the cap rounded up to its block, reads only the run's disposable root, and records what each stage left free", async () => {
+    let free = 5_000_000_000;
+    disk.read = (call) => ({ capacityBytes: QUOTA_10G, availableBytes: call === 1 ? free : free -= 1_000_000, blockBytes: 4_096 });
+    const { result, root } = await planRun({ skewMs: () => 0 });
+    // Every read names the one disposable root the run made under disposableTempParent, never the source or the parent itself.
+    expect(new Set(disk.paths).size).toBe(1);
+    expect(dirname(disk.paths[0]!)).toBe(await realpath(root));
+    expect(basename(disk.paths[0]!)).toMatch(/^harvey-readiness-/);
+    const ran = result.execution.stages.filter((row) => row.execution.kind === "process");
+    expect(ran.map((row) => row.status)).toEqual(ran.map(() => "passed"));
+    expect(ran).toHaveLength(4);
+    expect(disk.calls).toBe(1 + ran.length);
+    for (const row of ran) {
+      if (row.execution.kind !== "process" || row.execution.process.containment.kind !== "docker-pid-namespace") throw new Error("expected a contained stage");
+      const container = Number.parseInt(row.execution.process.containment.containerId!, 16);
+      expect(row.execution.process.containment.stageLimits?.disk, row.kind).toEqual({ capacityBytes: QUOTA_10G, availableBytes: 5_000_000_000 - container * 1_000_000, blockBytes: 4_096 });
+    }
+  });
+
+  // Several stages share one run and one capped filesystem: the stage that leaves it all but full and fails reads the cap, the stages
+  // before it pass, and what depends on it is withheld. The full stage moves between containers, so each order is read on its own.
+  it.each([1, 2, 3, 4])("reads the stage in container %i, which failed with the capped filesystem all but full, as stopped by Harvey's disk limit", async (full) => {
+    disk.read = (call) => call === full + 1 ? { capacityBytes: QUOTA_10G, availableBytes: 4_096, blockBytes: 4_096 } : WITHIN_CAP;
+    const { result, delivery } = await planRun({ skewMs: () => 0 }, { exit: (container) => ({ code: container === full ? 1 : 0, signal: null }) });
+    const ran = result.execution.stages.filter((row) => row.execution.kind === "process");
+    expect(ran.length).toBeGreaterThanOrEqual(full);
+    for (const row of ran) {
+      if (row.execution.kind !== "process" || row.execution.process.containment.kind !== "docker-pid-namespace") throw new Error("expected a contained stage");
+      const container = Number.parseInt(row.execution.process.containment.containerId!, 16);
+      expect({ container, status: row.status, reasonCode: row.status === "passed" ? null : row.diagnostic.reasonCode })
+        .toEqual({ container, status: container === full ? "failed" : "passed", reasonCode: container === full ? "process-failed-disk-limit" : null });
+    }
+    const failed = ran.find((row) => row.status === "failed")!;
+    for (const row of result.execution.stages.filter((candidate) => candidate.status === "not-assessed" && candidate.diagnostic.reasonCode === "prerequisite-not-passed")) {
+      if (row.status !== "not-assessed") throw new Error("expected a withheld stage");
+      expect(row.blockedByStageIds).toContain(failed.stageId);
+    }
+    expect(parseReadinessArtifactsV1({ descriptorJson: result.descriptorJson, executionJson: result.json }).execution).toEqual(result.execution);
+    const html = readinessSection(delivery);
+    expect(reconcileReadinessHtml(delivery, html)).toMatchObject({ ok: true, errors: [] });
+    expect(html).toContain("ended with exit code 1 with 4096 bytes left free on the 10000003072-byte filesystem that holds the run's disposable copy, which Harvey requires to be at most 10 GB");
   });
 });
