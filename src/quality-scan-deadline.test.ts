@@ -1,0 +1,171 @@
+// GitLab#2604: the M4 and M5 runners start quality-scan under an outer deadline, and the deadline ends
+// the whole process group the stand-in started, not only the direct child.
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { buildHtml } from "../report-template/render.mjs";
+import { assembleEngagementDocument } from "./audit-report.js";
+import { runAudit, type RunContext } from "./audit-runner.js";
+import { AUDIT_RUNNERS } from "./audit-runners.js";
+import { type ReportMeta, validateFindings } from "./findings.js";
+import { probeExec } from "./probe-exec.js";
+import { QUALITY_SCAN_STEP_SECONDS, qualityScanDeadlineMs, qualityScanScopeCount } from "./quality-scan-deadline.js";
+
+const meta: ReportMeta = {
+  client: "C", subtitle: "s", date: "2026-12-14", commit: "x", auditor: "a", confidential: true,
+  overallHealth: 7, tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc",
+  methodology: "m", outOfScope: "none",
+};
+
+// The injected deadline: long enough for a loaded host to start the stand-in's two processes, short enough to be a test.
+const INJECTED_DEADLINE_MS = 4_000;
+const REAP_BOUND_MS = 10_000;
+
+// A stand-in quality-scan: never exits, ignores SIGTERM, and starts a grandchild that does the same
+// and holds the inherited stdout and stderr. It records both pids in the file named by argv[2].
+const STAND_IN = `
+const { spawn } = require("node:child_process");
+const { writeFileSync } = require("node:fs");
+process.on("SIGTERM", () => {});
+const grandchild = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)"], { stdio: ["ignore", "inherit", "inherit"] });
+grandchild.once("spawn", () => { writeFileSync(process.argv[2], JSON.stringify({ leader: process.pid, grandchild: grandchild.pid })); });
+setInterval(() => {}, 1000);
+`;
+
+const alive = (pid: number): boolean => {
+  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+};
+const gone = async (pids: number[]): Promise<boolean> => {
+  const limit = performance.now() + REAP_BOUND_MS;
+  while (pids.some(alive)) {
+    if (performance.now() > limit) return false;
+    await new Promise((done) => setTimeout(done, 50));
+  }
+  return true;
+};
+
+let root = "";
+let target = "";
+let standIn = "";
+const started: number[] = [];
+
+beforeAll(() => {
+  root = mkdtempSync(join(tmpdir(), "harvey-2604-"));
+  target = join(root, "target");
+  mkdirSync(target);
+  standIn = join(root, "stand-in.cjs");
+  writeFileSync(standIn, STAND_IN);
+});
+afterAll(() => {
+  // Only the pids this test's own stand-ins recorded.
+  for (const pid of started) { try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ } }
+  rmSync(root, { recursive: true, force: true });
+});
+
+const baseCtx = (exec: RunContext["exec"]): RunContext => ({
+  targetDir: target,
+  env: { connected: false, dynamic: false, llm: false },
+  exec,
+  exists: (path) => path === target,
+  detectOrm: () => "unknown",
+});
+
+describe("the quality-scan deadline is derived, not a literal", () => {
+  it("grows with the scope count from the per-step limit the runners pass as --timeout", () => {
+    const step = QUALITY_SCAN_STEP_SECONDS * 1000;
+    expect(qualityScanDeadlineMs(1)).toBe(4 * step);
+    expect(qualityScanDeadlineMs(2) - qualityScanDeadlineMs(1)).toBe(2 * step);
+    expect(() => qualityScanDeadlineMs(0)).toThrow(RangeError);
+  });
+
+  it("counts the root and the declared workspaces as scopes", () => {
+    const bare = mkdtempSync(join(root, "bare-"));
+    expect(qualityScanScopeCount(bare)).toBe(2);
+    const mono = mkdtempSync(join(root, "mono-"));
+    writeFileSync(join(mono, "package.json"), JSON.stringify({ name: "m", private: true, workspaces: ["apps/*"] }));
+    for (const app of ["a", "b", "c"]) {
+      mkdirSync(join(mono, "apps", app), { recursive: true });
+      writeFileSync(join(mono, "apps", app, "package.json"), JSON.stringify({ name: app }));
+    }
+    expect(qualityScanScopeCount(mono)).toBeGreaterThanOrEqual(4);
+  });
+
+  it.each(["M4", "M5"] as const)("%s starts quality-scan with --timeout and the derived deadline", async (module) => {
+    const seen: { argv: string[]; timeoutMs: number | undefined }[] = [];
+    const runner = AUDIT_RUNNERS.find((candidate) => candidate.module === module)!;
+    await runner.run(baseCtx(async (_command, argv, opts) => {
+      if (argv.includes("quality-scan")) seen.push({ argv, timeoutMs: opts?.timeoutMs });
+      return { ok: false, output: "stopped", stderr: "" };
+    }));
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.argv.slice(seen[0]!.argv.indexOf("--timeout"), seen[0]!.argv.indexOf("--timeout") + 2)).toEqual(["--timeout", String(QUALITY_SCAN_STEP_SECONDS)]);
+    expect(seen[0]!.timeoutMs).toBe(qualityScanDeadlineMs(qualityScanScopeCount(target)));
+  });
+});
+
+describe("the rendered row says whether the pass's descendants were ended", () => {
+  // A real timed-out receipt, with or without the flag probeExec sets when the process table is not readable.
+  const rendered = async (flag: boolean): Promise<string> => {
+    const stopped = await probeExec(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { timeoutMs: 400 });
+    expect(stopped.receipt?.outcome.state).toBe("timed-out");
+    const exec: RunContext["exec"] = async (_command, argv) => (argv.includes("quality-scan") ? { ...stopped, ...(flag ? { descendantsNotEnumerated: true } : {}) } : { ok: true, output: "" });
+    const { recorded, findings, hotspots, dataMap, testQuality, journeyCoverage } = await runAudit(AUDIT_RUNNERS, baseCtx(exec));
+    const doc = assembleEngagementDocument(recorded, { connected: false, dynamic: false, llm: false }, findings, meta, hotspots, dataMap, testQuality, undefined, undefined, undefined, journeyCoverage);
+    expect(validateFindings(doc).ok).toBe(true);
+    return buildHtml(doc);
+  };
+
+  it("names a pass whose descendants could not be enumerated", async () => {
+    const html = await rendered(true);
+    expect(html).toContain("M4 duplication pass did not complete");
+    expect(html).toContain("its descendant processes could not be enumerated, so only the process the audit started was ended");
+    expect(html).not.toContain("The pass was stopped, with every process it started");
+  });
+
+  it("says every process the pass started was stopped when they were enumerated", async () => {
+    const html = await rendered(false);
+    expect(html).toContain("The pass was stopped, with every process it started");
+    expect(html).not.toContain("could not be enumerated");
+  });
+});
+
+describe("a quality-scan that never exits", () => {
+  it("is ended with every process it started, and the pass is disclosed as not assessed in the rendered report", async () => {
+    const pidFiles: string[] = [];
+    const exec: RunContext["exec"] = async (_command, argv, opts) => {
+      if (!argv.includes("quality-scan")) return { ok: true, output: "" };
+      // The runner's own request must carry a deadline; the stand-in runs under a short injected one.
+      expect(opts?.timeoutMs).toBe(qualityScanDeadlineMs(qualityScanScopeCount(target)));
+      const pidFile = join(root, `pids-${pidFiles.length}.json`);
+      pidFiles.push(pidFile);
+      return probeExec(process.execPath, [standIn, pidFile], { ...opts, timeoutMs: INJECTED_DEADLINE_MS });
+    };
+    const { recorded, findings, hotspots, dataMap, testQuality, journeyCoverage } = await runAudit(AUDIT_RUNNERS, baseCtx(exec));
+    expect(pidFiles).toHaveLength(2);
+
+    for (const module of ["M4", "M5"]) {
+      const row = recorded.find((entry) => entry.module === module)!;
+      expect(row.status, module).toBe("requires-live-run");
+    }
+    const doc = assembleEngagementDocument(recorded, { connected: false, dynamic: false, llm: false }, findings, meta, hotspots, dataMap, testQuality, undefined, undefined, undefined, journeyCoverage);
+    expect(validateFindings(doc).ok).toBe(true);
+    const html = buildHtml(doc);
+    const rowFor = (module: string) => doc.coverage?.find((entry) => entry.module === module);
+    expect(rowFor("M4")?.reason).toContain("M4 duplication pass did not complete");
+    expect(rowFor("M5")?.reason).toContain("M5 dead-code pass did not complete");
+    expect(rowFor("M4")?.reason).toContain("timed-out");
+    expect(html).toContain("M4 duplication pass did not complete");
+    expect(html).toContain("M5 dead-code pass did not complete");
+
+    // By pid, after the run: neither the stand-in nor its grandchild is left.
+    const pids = pidFiles.flatMap((file) => {
+      expect(existsSync(file), `the stand-in must have started its grandchild before the deadline: ${file}`).toBe(true);
+      const record = JSON.parse(readFileSync(file, "utf8")) as { leader: number; grandchild: number };
+      return [record.leader, record.grandchild];
+    });
+    started.push(...pids);
+    expect(new Set(pids).size).toBe(4);
+    expect(await gone(pids), `still alive: ${pids.filter(alive).join(",")}`).toBe(true);
+  });
+});

@@ -219,7 +219,7 @@ export interface RunContext {
       policyReason?: string;
       now?: () => string;
     };
-  }) => Promise<{ ok: boolean; output: string; stderr?: string; receipt?: CommandExecutionReceipt }>;
+  }) => Promise<{ ok: boolean; output: string; stderr?: string; receipt?: CommandExecutionReceipt; /** The child was stopped at its deadline but its descendants could not be enumerated and were not ended (src/process-tree.ts). */ descendantsNotEnumerated?: boolean }>;
   // Prereq probing (target node_modules, a test suite, migrations). Injected for the same reason.
   exists: (path: string) => boolean;
   // #312 findings assembly. When both are set, an emitter probe writes its Finding[] to a file in
