@@ -117,7 +117,7 @@ describe("the rendered row says what the stop measured", () => {
     expect(validateFindings(doc).ok).toBe(true);
     return { html: buildHtml(doc), measured: stopped.descendantEnd };
   };
-  const EVERY = "The pass was stopped, with every process it started";
+  const EVERY = "The pass was stopped, with every process the audit found it had started";
   const SOME = "the processes the audit could find were ended, but some may still be running";
   const NOT_LISTED = "its descendant processes could not be enumerated, so only the process the audit started was ended";
 
@@ -138,7 +138,7 @@ describe("the rendered row says what the stop measured", () => {
     expect(html).not.toContain(NOT_LISTED);
   });
 
-  it("says every process was stopped only when probeExec measured a complete stop (a real stopped child)", async () => {
+  it("says every process found was stopped only when probeExec measured a complete stop (a real stopped child)", async () => {
     const { html, measured } = await rendered();
     expect(measured, "a live child found at the first snapshot, with none left at the last").toBe("complete");
     expect(html).toContain(EVERY);
@@ -148,7 +148,7 @@ describe("the rendered row says what the stop measured", () => {
 });
 
 describe("a quality-scan that never exits", () => {
-  it("is ended with every process it started, and the pass is disclosed as not assessed in the rendered report", async () => {
+  it("is ended with every process the audit found it had started, and the pass is disclosed as not assessed in the rendered report", async () => {
     const pidFiles: string[] = [];
     const exec: RunContext["exec"] = async (_command, argv, opts) => {
       if (!argv.includes("quality-scan")) return { ok: true, output: "" };

@@ -1579,9 +1579,9 @@ const checkoutRootArgs = (ctx: RunContext): string[] => ctx.checkoutRoot && ctx.
 // The `--timeout` operand is the literal "120" so the audited spawn row sees it; src/quality-scan-deadline.test.ts holds it equal to QUALITY_SCAN_STEP_SECONDS.
 const qualityScanDeadline = (ctx: RunContext): { timeoutMs: number } => ({ timeoutMs: qualityScanDeadlineMs(qualityScanScopeCount(ctx.targetDir)) });
 
-// What the stop measured, said plainly: "every process" only when the child was found and the last look found none left.
+// What the stop measured, said plainly: "every process the audit found" only when the child was found and the last look found none left; a descendant re-parented before the first look is neither found nor reported.
 const QUALITY_SCAN_STOP_SENTENCE = {
-  complete: "The pass was stopped, with every process it started",
+  complete: "The pass was stopped, with every process the audit found it had started",
   partial: "The pass was stopped and the processes the audit could find were ended, but some may still be running",
   "not-enumerated": "The pass was stopped but its descendant processes could not be enumerated, so only the process the audit started was ended",
 } as const;
