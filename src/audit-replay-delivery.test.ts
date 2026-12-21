@@ -495,19 +495,21 @@ describe("source-bound built-bundle retention and actual replay delivery", () =>
 
   // GitLab #3222: the replay assembly wrote its --out ledger, and chose the M2 tenant-isolation wording, from the raw
   // recorded statuses while its own document carried the derived ones.
-  it.each([["M5", "an M5 notice", false], ["M2", "an M2 notice", true]] as const)("reads %s as Partial in --out and the metadata when %s is core-not-run", async (module, _label, wording) => {
+  // GitLab #3238: with M2 short the cover is derived from the document (the fixture's M2 finding is an open tenant-isolation
+  // finding), whatever the operator wrote; with M2 fully run the operator's own sentence stands.
+  it.each([["M5", "an M5 notice", false, "Verified — tenants isolated"], ["M2", "an M2 notice", true, "Verified — tenants isolated"], ["M2", "an M2 notice", true, "GAPS FOUND IN SOURCE AND IN LIVE PROBES"], ["M5", "an M5 notice", false, "GAPS FOUND IN SOURCE AND IN LIVE PROBES"]] as const)("reads %s as Partial in --out and the metadata when %s is core-not-run (M2 wording rule %s, operator wrote %j)", async (module, _label, wording, written) => {
     const planted = { [module]: { coverageClass: "core-not-run" as const } };
     const f = retention(state, planted); f.write();
     const findingsOut = join(f.root, "findings.json"), coverageOut = join(f.root, "ledger.json"), metaPath = join(f.root, "verified-meta.json");
     // GitLab #3238: the operator's own sentence claims verification; the assembler keeps it unless M2 reads short.
-    writeFileSync(metaPath, JSON.stringify({ ...meta, tenantIsolation: "Verified — tenants isolated" }));
+    writeFileSync(metaPath, JSON.stringify({ ...meta, tenantIsolation: written }));
     await deliverAuditReplay({ target: f.target, bundle: f.bundle, findingsOut, coverageOut, metaPath });
     const doc = JSON.parse(readFileSync(findingsOut, "utf8")) as FindingsDocument;
     const ledger = JSON.parse(readFileSync(coverageOut, "utf8")) as { module: string; status: string }[];
     expect(doc.coverage!.find((row) => row.module === module)!.status).toBe("partial");
     expect(ledger.find((row) => row.module === module)!.status).toBe("partial");
     for (const row of doc.coverage!) expect(ledger.find((entry) => entry.module === row.module)!.status).toBe(row.status);
-    expect(doc.meta.tenantIsolation).toBe(wording ? "Not fully verified — see M2 scope" : "Verified — tenants isolated");
+    expect(doc.meta.tenantIsolation).toBe(wording ? "Gaps found — not fully verified (see M2 scope)" : written);
   });
 
   it.each(["all-gap", "failed-cleanup"])("preserves available %s evidence without inventing full M1 credit", async (kind) => {

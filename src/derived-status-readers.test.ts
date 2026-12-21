@@ -23,25 +23,66 @@ const context = (over: Partial<AuditContext> = {}): AuditContext => ({
   schemaVersion: "finding-dispositions/1", assessedScope: ["M1"], scopeComplete: true, ...over,
 });
 
-describe("the tenant-isolation sentence follows the derived M2 row (GitLab #3238)", () => {
-  it("keeps the operator's words while M2 ran, and replaces them when a notice or the run leaves M2 short", () => {
+const defect = (module: AuditModule, over: Partial<Finding> = {}): Finding => ({
+  id: `${module}-RLS-01`, title: "A table has no row-level security", severity: "High", confidence: "Confirmed", category: "Security", taxonomy: `${module} — tenant isolation`,
+  location: "db/schema.sql:1", status: "Open", evidence: "e", impact: "i", fix: "f", value: 4, ease: 3, safety: 4, ...over,
+});
+const withM2 = (status: "partial" | "requires-live-run"): ModuleCoverage[] => allRan().map((row) => (row.module === "M2" ? { ...row, status, reason: "no stack" } : row));
+const GAPS = "Gaps found — not fully verified (see M2 scope)";
+// What the operator might write, as the sample report does ("GAPS FOUND ...") or as a plain verdict.
+const NEGATIVE = ["GAPS FOUND IN SOURCE AND IN LIVE PROBES", "Isolation broken: cross-tenant read confirmed (M1-RLS-01)"];
+
+describe("the tenant-isolation sentence follows the derived M2 row and the findings (GitLab #3238)", () => {
+  it("keeps the operator's words while M2 ran, and says not fully verified when a notice or the run leaves M2 short", () => {
     expect(assembleEngagementDocument(allRan(), env, [], meta).meta.tenantIsolation).toBe(stated);
     // M2 reads "ran" from its runner and a core-not-run notice demotes it: the fresh-run seam, no replay involved.
     const demoted = assembleEngagementDocument(allRan(), env, [notice("M2")], meta);
     expect(demoted.coverage!.find((row) => row.module === "M2")!.status).toBe("partial");
     expect(demoted.meta.tenantIsolation).toBe(TENANT_ISOLATION_NOT_VERIFIED);
-    const unrun = allRan().map((row) => (row.module === "M2" ? { ...row, status: "requires-live-run" as const, reason: "no stack" } : row));
-    expect(assembleEngagementDocument(unrun, env, [], meta).meta.tenantIsolation).toBe(TENANT_ISOLATION_NOT_VERIFIED);
+    expect(assembleEngagementDocument(withM2("requires-live-run"), env, [], meta).meta.tenantIsolation).toBe(TENANT_ISOLATION_NOT_VERIFIED);
     expect(validateFindings(demoted).ok).toBe(true);
   });
 
-  it("only moves toward the weaker claim: a notice on another module, or a weaker stated sentence, is left alone", () => {
-    expect(assembleEngagementDocument(allRan(), env, [notice("M5")], meta).meta.tenantIsolation).toBe(stated);
-    expect(assembleEngagementDocument(allRan(), env, [], { ...meta, tenantIsolation: "Not assessed" }).meta.tenantIsolation).toBe("Not assessed");
+  it.each(NEGATIVE)("states the gaps, not the operator's sentence, when %s is written, M2 is short and a tenant-isolation finding is open", (negative) => {
+    for (const recorded of [withM2("partial"), withM2("requires-live-run")]) {
+      for (const module of ["M1", "M2"] as const) {
+        const doc = assembleEngagementDocument(recorded, env, [defect(module)], { ...meta, tenantIsolation: negative });
+        expect(doc.meta.tenantIsolation).toBe(GAPS);
+      }
+    }
+    const viaNotice = assembleEngagementDocument(allRan(), env, [notice("M2"), defect("M1")], { ...meta, tenantIsolation: negative });
+    expect(viaNotice.meta.tenantIsolation).toBe(GAPS);
+  });
+
+  it("lets no 'Verified' claim stand while M2 is short: gaps lead with an open finding, not fully verified without one", () => {
+    for (const recorded of [withM2("partial"), withM2("requires-live-run")]) {
+      const withFinding = assembleEngagementDocument(recorded, env, [defect("M1")], meta).meta.tenantIsolation;
+      expect(withFinding).toBe(GAPS);
+      expect(withFinding).not.toMatch(/verified —|Operator/i);
+      expect(assembleEngagementDocument(recorded, env, [], meta).meta.tenantIsolation).toBe(TENANT_ISOLATION_NOT_VERIFIED);
+    }
+  });
+
+  it("counts only open M1 and M2 defects: a coverage row, a false positive, inventory or another module's finding does not", () => {
+    const quiet = (findings: Finding[]) => assembleEngagementDocument(withM2("partial"), env, findings, meta).meta.tenantIsolation;
+    expect(quiet([notice("M1")])).toBe(TENANT_ISOLATION_NOT_VERIFIED);
+    expect(quiet([defect("M5", { category: "Quality", taxonomy: "M5 — dead code" })])).toBe(TENANT_ISOLATION_NOT_VERIFIED);
+    const reviewed = (disposition: "false-positive" | "superseded" | "confirmed") => defect("M1", { assessment: { disposition, evidenceKind: "source-review", reviewStatus: "reviewed", sourceScope: disposition === "superseded" ? "historical" : "current", reason: "reviewed by the auditor", review: { reviewer: "auditor", evidence: ["db/schema.sql:1"] }, ...(disposition === "superseded" ? { supersededBy: { artifact: "later-run.json", reason: "a later run replaced it" } } : {}) } as Finding["assessment"] });
+    expect(quiet([reviewed("false-positive")])).toBe(TENANT_ISOLATION_NOT_VERIFIED);
+    expect(quiet([reviewed("superseded")])).toBe(TENANT_ISOLATION_NOT_VERIFIED);
+    expect(quiet([reviewed("confirmed")])).toBe(GAPS);
+    // quick-scan's unprefixed Supabase row roll up to M1 by the ledger's own rule.
+    expect(quiet([defect("M1", { id: "SB-RLS-STATIC-invoices", category: "Supabase config", taxonomy: "Migration table without RLS (static)" })])).toBe(GAPS);
+  });
+
+  it("is idempotent, and a sentence that was not rewritten is the operator's own", () => {
+    const first = assembleEngagementDocument(withM2("partial"), env, [defect("M1")], meta);
+    const again = assembleEngagementDocument(withM2("partial"), env, [defect("M1")], first.meta);
+    expect(again.meta.tenantIsolation).toBe(first.meta.tenantIsolation);
+    expect(assembleEngagementDocument(allRan(), env, [defect("M1")], { ...meta, tenantIsolation: "GAPS FOUND" }).meta.tenantIsolation).toBe("GAPS FOUND");
     const row = (status: CoverageRow["status"]): CoverageRow => ({ module: "M2", status } as CoverageRow);
-    for (const status of ["partial", "requires-live-run"] as const) expect(tenantIsolationFor(stated, [row(status)])).toBe(TENANT_ISOLATION_NOT_VERIFIED);
-    expect(tenantIsolationFor(stated, [])).toBe(TENANT_ISOLATION_NOT_VERIFIED);
-    expect(tenantIsolationFor(stated, [row("ran")])).toBe(stated);
+    expect(tenantIsolationFor(stated, [row("ran")], [])).toBe(stated);
+    expect(tenantIsolationFor(stated, [], [])).toBe(TENANT_ISOLATION_NOT_VERIFIED);
   });
 });
 

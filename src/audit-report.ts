@@ -13,8 +13,8 @@ import { AUDIT_MODULES, buildAuditCoverage, type AuditModule, type EngagementEnv
 import { type DataClassMap, dataClassJoinNotAssessed, escalateFindingsByDataClass } from "./data-class-escalation.js";
 import type { AuditContext, CoverageRow, Finding, FindingsDocument, ReportMeta, TestQuality } from "./findings.js";
 import { enrichFindingsWithHotspots } from "./hotspot-scan.js";
-import { populationSummary, prepareFindings } from "../report-template/dispositions.mjs";
-import { applyCoverageClasses, NOTICE_FALLBACK_ID, noticeFallbackDisclosure, unmatchedCoverageNotices } from "./coverage-notices.js";
+import { assessmentFor, populationSummary, prepareFindings } from "../report-template/dispositions.mjs";
+import { applyCoverageClasses, moduleOf, NOTICE_FALLBACK_ID, noticeFallbackDisclosure, unmatchedCoverageNotices } from "./coverage-notices.js";
 import { conservationLedger } from "./conservation-ledger.js";
 import { validateReadinessDeliveryV1, type ReadinessDeliveryV1 } from "./audit-readiness-delivery.js";
 import { stripTerminalControls } from "./terminal-text.js";
@@ -78,7 +78,7 @@ export function assembleEngagementDocument(recorded: ModuleCoverage[], env: Enga
   const { prepared, coverage } = deriveCoverage(recorded, env, findings, hotspots, dataMap);
   if (member !== undefined) reconcileReadinessBuiltBundleFindingsV1(member, prepared, readiness);
   // Operator metadata supplies presentation, while only the execution owner supplies context.
-  const presentation = { ...meta, tenantIsolation: tenantIsolationFor(meta.tenantIsolation, coverage) };
+  const presentation = { ...meta, tenantIsolation: tenantIsolationFor(meta.tenantIsolation, coverage, prepared) };
   delete presentation.auditContext;
   // GitLab #3232: the scope flag reads the ledger the client reads, here, so a fresh run and an assembled one agree.
   const held = auditContext ? scopeFollowingReport(auditContext, coverage) : undefined;
@@ -107,16 +107,33 @@ export function deriveCoverage(recorded: ModuleCoverage[], env: EngagementEnv, f
 }
 
 export const TENANT_ISOLATION_NOT_VERIFIED = "Not fully verified — see M2 scope";
+export const TENANT_ISOLATION_GAPS_FOUND = "Gaps found — not fully verified (see M2 scope)";
 
 /**
- * The cover's tenant-isolation sentence for a derived ledger (GitLab #3238): the operator's own words while every M2 row
- * ran, and a fixed weaker one otherwise (also when the ledger holds no M2 row, as the cover's pill reads it). It is applied
- * where the document is assembled, so a fresh run and an assembly of its saved evidence print the same sentence, and it
- * never replaces a sentence with a stronger one.
+ * Whether the delivered findings hold an open tenant-isolation finding (GitLab #3238). The field is the module a finding
+ * rolls up to, by the rule the coverage ledger uses to attach a notice to a row (`moduleOf`, src/coverage-notices.ts: its
+ * `module`, then its taxonomy or id prefix, then M1 for an unprefixed quick-scan or Supabase row): M1, multi-tenant
+ * security, or M2, the live cross-tenant pen-test. It is open when its assessment disposition (`assessmentFor`) is
+ * confirmed, actionable or pending review, which leaves out coverage rows (not-applicable), data inventory, false
+ * positives and superseded evidence. Every M1 defect counts, not only RLS ones: the cover is a headline claim, so the
+ * test errs toward the weaker sentence.
  */
-export function tenantIsolationFor(stated: string, coverage: readonly CoverageRow[]): string {
+function holdsOpenTenantIsolationFinding(findings: readonly Finding[]): boolean {
+  return findings.some((finding) => ["M1", "M2"].includes(moduleOf(finding)) && ["confirmed", "actionable", "pending-review"].includes(assessmentFor(finding).disposition));
+}
+
+/**
+ * The cover's tenant-isolation sentence for a derived ledger (GitLab #3238). While every M2 row ran it is the operator's
+ * own text. Otherwise it is derived from the document alone: "gaps found" when it holds an open tenant-isolation finding,
+ * else "not fully verified". The operator's words are not kept beside it: free text cannot be sorted into assurance and
+ * warning, and "Verified" next to a gaps-found lead would read as assurance. The result depends on the ledger and the
+ * findings only, so assembling twice, or a fresh run and an assembly of its evidence, give the same sentence; it holds
+ * no "verified" claim while M2 did not fully run (also when the ledger holds no M2 row, as the cover's pill reads it).
+ */
+export function tenantIsolationFor(stated: string, coverage: readonly CoverageRow[], findings: readonly Finding[]): string {
   const m2 = coverage.filter((row) => row.module === "M2");
-  return m2.length > 0 && m2.every((row) => row.status === "ran") ? stated : TENANT_ISOLATION_NOT_VERIFIED;
+  if (m2.length > 0 && m2.every((row) => row.status === "ran")) return stated;
+  return holdsOpenTenantIsolationFinding(findings) ? TENANT_ISOLATION_GAPS_FOUND : TENANT_ISOLATION_NOT_VERIFIED;
 }
 
 /**
