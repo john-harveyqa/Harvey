@@ -122,7 +122,20 @@ export type CuratedKeptReason = "osv-missing" | "severity-divergence";
 
 function curatedRangeContains(range: CuratedAffectedRange, version: string): boolean {
   const opened = range.introduced === "0" || (range.introducedExclusive ? cmp(version, range.introduced) > 0 : gte(version, range.introduced));
-  return opened && (range.lastAffected === undefined || cmp(version, range.lastAffected) <= 0) && lt(version, range.fixed);
+  // GitLab #3261: `fixed` is the first release that patches the advisory, so every release from `introduced` up to it
+  // is unpatched, including one the vendor's inclusive `lastAffected` bound leaves out (axios 0.35.0 and 1.21.1 were
+  // published after the advisory's last listed release and before its fix). `lastAffected` stays the recorded vendor
+  // bound that osv-staleness compares and the wording names.
+  return opened && lt(version, range.fixed);
+}
+
+// A release above the vendor's stated `lastAffected` but below `fixed` is matched on purpose; the row says so rather
+// than call it inside a range that, as written, ends lower.
+function describeCuratedHit(range: CuratedAffectedRange, version: string): string {
+  const base = describeCuratedRange(range);
+  return range.lastAffected !== undefined && cmp(version, range.lastAffected) > 0
+    ? `${base}; the vendor's advisory lists up to ${range.lastAffected}, but ${version} is published before the fix, is not patched and still carries the affected code`
+    : base;
 }
 
 function describeCuratedRange(range: CuratedAffectedRange): string {
@@ -734,7 +747,7 @@ const CURATED_DEP_CVES: CuratedDepCve[] = [
   // answered 404 for GHSA-vwp8-gcp6-rrjw on 2026-12-21). Ranges are the repository advisory's own
   // `vulnerable_version_range` and patched versions (MEASURED 2026-12-21, api.github.com/repos/axios/axios/
   // security-advisories/GHSA-vwp8-gcp6-rrjw); the inclusive upper bounds (`<= 0.34.0`, `<= 1.21.0`) are kept as
-  // `lastAffected` beside the patched version. Retire it once OSV serves it; osv-staleness fails the entry that day.
+  // `lastAffected` beside the patched version; a release between the two (axios 0.35.0 and 1.21.1, MEASURED 2026-12-21, `npm view axios versions` and a diff of the tarballs: the plain `process.env` reader goes only in 0.36.0 and 1.22.0) is unpatched and matches. Retire it once OSV serves it; osv-staleness fails the entry that day.
   {
     name: "axios",
     ranges: [{ introduced: "0.14.0", lastAffected: "0.34.0", fixed: "0.36.0" }, { introduced: "1.0.0", lastAffected: "1.21.0", fixed: "1.22.0" }],
@@ -742,7 +755,7 @@ const CURATED_DEP_CVES: CuratedDepCve[] = [
     severity: "High",
     tier: "high",
     kept: "osv-missing",
-    summary: "Proxy environment variables read from a polluted Object.prototype (GHSA-vwp8-gcp6-rrjw): the Node HTTP adapter falls back to `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` (and `NO_PROXY`) read with plain lookups on `process.env`, so a value planted on `Object.prototype` by a separate prototype-pollution bug in the same process is taken as a real proxy setting and the application's outbound requests, with their `Authorization` and `Cookie` headers and bodies, go to the attacker's proxy. Exploitable only when another bug can already pollute `Object.prototype` and the request sets no `proxy` option; browser and fetch adapters are not affected. Affects axios 0.14.0 through 0.34.0 and 1.0.0 through 1.21.0.",
+    summary: "Proxy environment variables read from a polluted Object.prototype (GHSA-vwp8-gcp6-rrjw): the Node HTTP adapter falls back to `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` (and `NO_PROXY`) read with plain lookups on `process.env`, so a value planted on `Object.prototype` by a separate prototype-pollution bug in the same process is taken as a real proxy setting and the application's outbound requests, with their `Authorization` and `Cookie` headers and bodies, go to the attacker's proxy. Exploitable only when another bug can already pollute `Object.prototype` and the request sets no `proxy` option; browser and fetch adapters are not affected. The vendor lists axios 0.14.0 through 0.34.0 and 1.0.0 through 1.21.0; the releases published between that bound and the fix, 0.35.0 and 1.21.1, carry the same code and are affected too. The fix first ships in 0.36.0 and 1.22.0.",
     fix: "Upgrade axios to >= 1.22.0 (or >= 0.36.0 on the 0.x line). Until then set `proxy: false` (for example `axios.defaults.proxy = false`) on requests that need no environment proxy, or define every proxy variable spelling (`HTTP_PROXY`, `http_proxy`, `HTTPS_PROXY`, `https_proxy`, `ALL_PROXY`, `all_proxy`, `NO_PROXY`, `no_proxy`) as an own value of `process.env` at startup, and fix the prototype-pollution bug.",
     source: "https://github.com/axios/axios/security/advisories/GHSA-vwp8-gcp6-rrjw",
     repoAdvisory: "https://github.com/axios/axios/security/advisories/GHSA-vwp8-gcp6-rrjw",
@@ -841,7 +854,7 @@ export function checkKnownDependencyCVEs(deps: Record<string, string>, manifestP
           location: `${manifestPath} (${cve.name})`,
           dependency: cve.name,
           fixedBoundaries: cve.ranges.map((range) => ({ package: cve.name, version: range.fixed })),
-          evidence: evidenceFor(claim, cve.name, `falls in the ${cve.id} affected range (${describeCuratedRange(hit)}), per ${cve.source}.${disclosure}`),
+          evidence: evidenceFor(claim, cve.name, `falls in the ${cve.id} affected range (${describeCuratedHit(hit, version)}), per ${cve.source}.${disclosure}`),
           impact: cve.summary,
           fix: `${cve.fix}${unresolved(claim) ? UNRESOLVED_FIX : ""}`,
           precisionTier: tierFor(claim, cve.tier),

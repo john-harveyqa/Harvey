@@ -380,17 +380,32 @@ describe("axios repository advisories, curated while OSV carries no record", () 
     ["0.28.0", [noProxy, native, redirect, formData, multipart, pollution]],
     ["0.31.0", [npm, noProxy, native, redirect, formData, multipart, pollution]],
     ["0.34.0", [npm, noProxy, native, redirect, formData, multipart, pollution]],
-    ["0.35.0", []],
+    ["0.35.0", [pollution]],
     ["0.36.0", []],
     ["1.0.0", line1],
     ["1.7.5", line1],
     ["1.7.6", [...line1, unsub]],
     ["1.20.9", [...line1, unsub]],
     ["1.21.0", [pollution]],
-    ["1.21.1", []],
+    ["1.21.1", [pollution]],
     ["1.22.0", []],
   ])("axios@%s draws %j", async (version, expected) => {
     expect(ids(version)).toEqual(want(...expected));
+  });
+
+  // GitLab #3261 (218-R1-1): a release published after the vendor's inclusive `lastAffected` and before `fixed` is
+  // unpatched, so a range with a fixed bound matches introduced <= version < fixed; a version the vendor's own bound
+  // covers keeps the plain wording, and the row for a gap release says why it is named.
+  it("matches a release between the vendor's last listed version and the fix, and says why", () => {
+    for (const gap of ["0.35.0", "1.21.1"]) {
+      const row = checkKnownDependencyCVEs({ axios: gap }).find((f) => f.id === `DEP-${pollution}`);
+      expect(row, gap).toBeDefined();
+      expect(row?.evidence, gap).toContain("the vendor's advisory lists up to");
+      expect(row?.evidence, gap).toContain(`${gap} is published before the fix, is not patched`);
+    }
+    const listed = checkKnownDependencyCVEs({ axios: "1.21.0" }).find((f) => f.id === `DEP-${pollution}`);
+    expect(listed?.evidence).toContain("(>= 1.0.0 <= 1.21.0, fixed in 1.22.0)");
+    expect(listed?.evidence).not.toContain("the vendor's advisory lists up to");
   });
 
   it("reaches the report at high tier with the advisory's own fix text for GHSA-vwp8-gcp6-rrjw", () => {
