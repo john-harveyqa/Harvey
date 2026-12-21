@@ -115,7 +115,7 @@ describe("idConventionDrift (#1527)", () => {
   // osv-staleness failed it (keptReasonDrift) and the rows were retired, so no claim of it remains.
   it("reads the production claims' id, which is CVE-keyed today except osv-missing advisories with no CVE yet", () => {
     const ghsaKeyed = CURATED_CLAIMS.filter((c) => c.id?.startsWith("GHSA-"));
-    expect([...new Set(ghsaKeyed.map((c) => c.id))].sort()).toEqual(["GHSA-2m9r-3c99-8x45", "GHSA-37m8-qm4g-gxcg", "GHSA-6746-99mh-37fc", "GHSA-96x6-9jq2-jqcp", "GHSA-g987-ghpm-49w8", "GHSA-hxh7-q3v4-r388", "GHSA-r7r7-378m-mqq3", "GHSA-rx28-c24h-x234", "GHSA-w7p6-25gg-jppr", "GHSA-wwgw-vggh-5g74"]);
+    expect([...new Set(ghsaKeyed.map((c) => c.id))].sort()).toEqual(["GHSA-25qv-j4h4-x525", "GHSA-2m9r-3c99-8x45", "GHSA-37m8-qm4g-gxcg", "GHSA-6746-99mh-37fc", "GHSA-8862-65x6-997w", "GHSA-96x6-9jq2-jqcp", "GHSA-g987-ghpm-49w8", "GHSA-hxh7-q3v4-r388", "GHSA-r7r7-378m-mqq3", "GHSA-rx28-c24h-x234", "GHSA-w7p6-25gg-jppr", "GHSA-wwgw-vggh-5g74"]);
     expect(ghsaKeyed.every((c) => c.kept === "osv-missing")).toBe(true);
     expect(CURATED_CLAIMS.every((c) => c.id !== undefined)).toBe(true);
   });
