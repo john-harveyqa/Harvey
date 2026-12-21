@@ -2987,13 +2987,13 @@ Each pin fixture root holds one inert pin file and nothing else.
 
 | id | location | detection | tier |
 |---|---|---|---|
-| P-RUNTIME-PHP-VULN-PIN | `.php-version` — fires only in `fixtures/b28-php-vulnerable-pin/` (`8.4.20`) | `RUNTIME-PHP-CVE` — below 8.4.28, the 8.4 fix for the fourteen November CVEs (PHP CNA, up to CVSS v4 9.2), and below 8.4.27, the fix for CVE-2026-109618/109619 | high |
+| P-RUNTIME-PHP-VULN-PIN | `.php-version` — fires only in `fixtures/b28-php-vulnerable-pin/` (`8.4.20`) | `RUNTIME-PHP-CVE` — below 8.4.29, the 8.4 fix for the fourteen December CVEs (PHP CNA, up to CVSS v4 9.3), below 8.4.28, the fix for the fourteen November CVEs, and below 8.4.27, the fix for CVE-2026-109618/109619 | high |
 | P-RUNTIME-NODE-EOL-PIN | `.nvmrc` — fires only in `fixtures/b28-node-eol-pin/` (`20.11.1`) | `RUNTIME-NODE-EOL` — Node.js 20 ended 2026-04-30; no fix in the 2026-10-21 release | high |
 | P-RUNTIME-UNRESOLVED-PIN | `(repo-wide)`, evidence names `fixtures/b28-runtime-unresolved-pin/.nvmrc` (`lts/*`) | `RUNTIME-VERSION-00` — a moving alias is found-but-unassessed, not "no pin" | high (coverage fact) |
 
 | id | location | why benign |
 |---|---|---|
-| N-RUNTIME-PHP-PATCHED-PIN | `fixtures/b28-php-patched-pin/.php-version` (`8.4.28`) | The fixed 8.4 release (8.4.27 until the 2026-11-19 security release, GitLab #2019): no CVE row, no EOL row. |
+| N-RUNTIME-PHP-PATCHED-PIN | `fixtures/b28-php-patched-pin/.php-version` (`8.4.29`) | The fixed 8.4 release (8.4.27 until the 2026-11-19 security release, GitLab #2019, and 8.4.28 until the 2026-12-17 one, GitLab #3226): no CVE row, no EOL row. |
 | N-RUNTIME-NODE-SUPPORTED-PIN | `fixtures/b28-node-supported-pin/.nvmrc` (`24.24.0`) | The fixed 24.x LTS release (24.22.1 until the 2026-11-10 security release, GitLab #1944, and 24.22.3 until the 2026-12-07 one, GitLab #2836): no CVE row, no EOL row. |
 
 The positives use the pin FILE NAME as their location (`.php-version`, `.nvmrc`) because the

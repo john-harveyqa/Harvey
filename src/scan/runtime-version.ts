@@ -30,7 +30,7 @@ type Version = readonly [number, number, number];
 // older than that or drifts from the vendors' release feeds; and the merge-request-only
 // light:runtime-freshness job blocks only a merge request that touches this table or its check.
 // Refreshing it means re-reading the primary sources below, not bumping the date.
-export const RUNTIME_TABLE_AS_OF = "2026-12-12";
+export const RUNTIME_TABLE_AS_OF = "2026-12-20";
 
 interface SupportedLine {
   line: string;
@@ -95,6 +95,13 @@ export interface RuntimeTable {
 //          which the freshness check asks the registry about (GitLab #2036). Security-support end dates for 8.2 to 8.6 from
 //          php.net/supported-versions.php and https://www.php.net/releases/branches.php (8.6: initial
 //          release 2026-11-19, active support 2028-12-31, security support 2030-12-31).
+//          2026-12-20: php.net/ChangeLog-8.php, the 17 Dec 2026 entries for 8.6.1, 8.5.14, 8.4.29, 8.3.38 and
+//          8.2.37 (the same fourteen GHSA/CVE ids in each, listed once per line), and for each of the fourteen
+//          cveawg.mitre.org/api/cve/CVE-<id> (CNA: PHP Group), whose affected ranges open at 0 (8.2) or at the
+//          line's first release (8.3 to 8.6) and end below the five fixed releases, so none needs `introducedIn`,
+//          and whose CVSS v4 scores give the severities. 8.6.1 is the first fix on the 8.6 line, so the 8.6 row
+//          moves from its first release to 8.6.1. php.net/releases/index.php?json&version=8 tags all five security.
+//          CVE-2026-48841 (PENDING_ADVISORIES) still answered 404 on 2026-12-20.
 //   Node — 2026-10-22: nodejs.org/en/blog/vulnerability/october-2026-security-releases (fixed 22.23.4,
 //          24.22.1, 26.12.1; per-CVE affected lines and severities as listed there).
 //          2026-11-18: nodejs.org/en/blog/vulnerability/november-2026-security-releases (fixed 22.23.5,
@@ -117,6 +124,8 @@ const NODE_DECEMBER_FIXED = { "22": "22.24.0", "24": "24.24.0", "26": "26.15.0" 
 const NODE_NOVEMBER_FIXED = { "22": "22.23.5", "24": "24.22.3", "26": "26.13.1" } as const;
 const PHP_OCTOBER_FIXED = { "8.2": "8.2.35", "8.3": "8.3.36", "8.4": "8.4.27", "8.5": "8.5.12" } as const;
 const PHP_NOVEMBER_FIXED = { "8.2": "8.2.36", "8.3": "8.3.37", "8.4": "8.4.28", "8.5": "8.5.13" } as const;
+const PHP_DECEMBER_FIXED = { "8.2": "8.2.37", "8.3": "8.3.38", "8.4": "8.4.29", "8.5": "8.5.14", "8.6": "8.6.1" } as const;
+const PHP_DECEMBER_LINES = ["8.2", "8.3", "8.4", "8.5", "8.6"] as const;
 const GHSA = "https://github.com/php/php-src/security/advisories/";
 
 // A CVE that a release's notes name but whose public record is not published yet (GitLab #2036). It is not a table row,
@@ -138,16 +147,16 @@ export const PENDING_ADVISORIES: readonly PendingAdvisory[] = [
 export const RUNTIME_TABLE: Readonly<Record<Runtime, RuntimeTable>> = {
   php: {
     label: "PHP",
-    // PHP 8.6 (released 2026-11-19, no security release yet) carries its first release, 8.6.0, as `fixed`: no advisory
-    // affects it, so none can name a newer fix (GitLab #2032). The tiling check below and compare() in
-    // runtime-feeds.ts accept that shape only for a line's first release.
+    // PHP 8.6 (released 2026-11-19) carried its first release, 8.6.0, as `fixed` until its first security release, 8.6.1
+    // (2026-12-17): a line no advisory affects has no newer fix to name (GitLab #2032). The tiling check below and
+    // compare() in runtime-feeds.ts accept that shape only for a line's first release.
     ceiling: "8.7.0",
     supported: [
-      { line: "8.2", floor: "8.2.0", ceiling: "8.3.0", fixed: "8.2.36", supportEnds: "2026-12-31" },
-      { line: "8.3", floor: "8.3.0", ceiling: "8.4.0", fixed: "8.3.37", supportEnds: "2027-12-31" },
-      { line: "8.4", floor: "8.4.0", ceiling: "8.5.0", fixed: "8.4.28", supportEnds: "2028-12-31" },
-      { line: "8.5", floor: "8.5.0", ceiling: "8.6.0", fixed: "8.5.13", supportEnds: "2029-12-31" },
-      { line: "8.6", floor: "8.6.0", ceiling: "8.7.0", fixed: "8.6.0", supportEnds: "2030-12-31" },
+      { line: "8.2", floor: "8.2.0", ceiling: "8.3.0", fixed: "8.2.37", supportEnds: "2026-12-31" },
+      { line: "8.3", floor: "8.3.0", ceiling: "8.4.0", fixed: "8.3.38", supportEnds: "2027-12-31" },
+      { line: "8.4", floor: "8.4.0", ceiling: "8.5.0", fixed: "8.4.29", supportEnds: "2028-12-31" },
+      { line: "8.5", floor: "8.5.0", ceiling: "8.6.0", fixed: "8.5.14", supportEnds: "2029-12-31" },
+      { line: "8.6", floor: "8.6.0", ceiling: "8.7.0", fixed: "8.6.1", supportEnds: "2030-12-31" },
     ],
     eol: [{ label: "PHP 8.1 and older", floor: "0.0.0", ceiling: "8.2.0" }],
     advisories: [
@@ -170,12 +179,26 @@ export const RUNTIME_TABLE: Readonly<Record<Runtime, RuntimeTable>> = {
       { id: "CVE-2026-129501", severity: "medium, CVSS v4 6.3", url: `${GHSA}GHSA-x8r7-mg3g-74hg`, lines: ["8.4", "8.5"], fixedIn: { "8.4": "8.4.28", "8.5": "8.5.13" } },
       { id: "CVE-2026-129506", severity: "medium, CVSS v4 6.3", url: `${GHSA}GHSA-4646-p932-gw34`, lines: ["8.2", "8.3", "8.4", "8.5"], fixedIn: PHP_NOVEMBER_FIXED },
       { id: "CVE-2026-129292", severity: "medium, CVSS v4 5.3", url: `${GHSA}GHSA-3mg3-cr28-46gc`, lines: ["8.2", "8.3", "8.4", "8.5"], fixedIn: PHP_NOVEMBER_FIXED },
+      { id: "CVE-2026-151070", severity: "critical, CVSS v4 9.3", url: `${GHSA}GHSA-2pc2-jj6q-5rph`, lines: PHP_DECEMBER_LINES, fixedIn: PHP_DECEMBER_FIXED },
+      { id: "CVE-2026-151113", severity: "critical, CVSS v4 9.2", url: `${GHSA}GHSA-6mvj-rw88-vq2q`, lines: PHP_DECEMBER_LINES, fixedIn: PHP_DECEMBER_FIXED },
+      { id: "CVE-2026-150630", severity: "critical, CVSS v4 9.2", url: `${GHSA}GHSA-q3c8-9r63-7m6r`, lines: PHP_DECEMBER_LINES, fixedIn: PHP_DECEMBER_FIXED },
+      { id: "CVE-2026-128988", severity: "critical, CVSS v4 9.2", url: `${GHSA}GHSA-8w5p-3fr7-83xp`, lines: PHP_DECEMBER_LINES, fixedIn: PHP_DECEMBER_FIXED },
+      { id: "CVE-2026-150691", severity: "critical, CVSS v4 9.2", url: `${GHSA}GHSA-72xx-jh52-448m`, lines: PHP_DECEMBER_LINES, fixedIn: PHP_DECEMBER_FIXED },
+      { id: "CVE-2024-8928", severity: "high, CVSS v4 8.7", url: `${GHSA}GHSA-626f-5vcj-8h2p`, lines: PHP_DECEMBER_LINES, fixedIn: PHP_DECEMBER_FIXED },
+      { id: "CVE-2026-150185", severity: "high, CVSS v4 8.7", url: `${GHSA}GHSA-m3cg-vcm6-v2vc`, lines: PHP_DECEMBER_LINES, fixedIn: PHP_DECEMBER_FIXED },
+      { id: "CVE-2026-151055", severity: "medium, CVSS v4 6.9", url: `${GHSA}GHSA-m3cq-rxj5-32q9`, lines: PHP_DECEMBER_LINES, fixedIn: PHP_DECEMBER_FIXED },
+      { id: "CVE-2026-151056", severity: "medium, CVSS v4 6.9", url: `${GHSA}GHSA-2j6r-mvv5-p6pf`, lines: PHP_DECEMBER_LINES, fixedIn: PHP_DECEMBER_FIXED },
+      { id: "CVE-2026-151083", severity: "medium, CVSS v4 6.9", url: `${GHSA}GHSA-588p-2r25-9crr`, lines: PHP_DECEMBER_LINES, fixedIn: PHP_DECEMBER_FIXED },
+      { id: "CVE-2026-151112", severity: "medium, CVSS v4 6.9", url: `${GHSA}GHSA-jh9v-8282-q3w8`, lines: PHP_DECEMBER_LINES, fixedIn: PHP_DECEMBER_FIXED },
+      { id: "CVE-2026-150690", severity: "medium, CVSS v4 6.3", url: `${GHSA}GHSA-846w-7xwm-8x7c`, lines: PHP_DECEMBER_LINES, fixedIn: PHP_DECEMBER_FIXED },
+      { id: "CVE-2026-150728", severity: "medium, CVSS v4 6.3", url: `${GHSA}GHSA-8mvj-9vcm-2r68`, lines: PHP_DECEMBER_LINES, fixedIn: PHP_DECEMBER_FIXED },
+      { id: "CVE-2026-150387", severity: "medium, CVSS v4 5.3", url: `${GHSA}GHSA-q8fm-p8fx-h6r6`, lines: PHP_DECEMBER_LINES, fixedIn: PHP_DECEMBER_FIXED },
     ],
-    release: "the PHP 8.5.13 / 8.4.28 / 8.3.37 / 8.2.36 security releases of 2026-11-19 (which include the 8.5.12 / 8.4.27 / 8.3.36 / 8.2.35 security releases of 2026-10-21)",
+    release: "the PHP 8.6.1 / 8.5.14 / 8.4.29 / 8.3.38 / 8.2.37 security releases of 2026-12-17 (which include the 8.5.13 / 8.4.28 / 8.3.37 / 8.2.36 security releases of 2026-11-19 and the 8.5.12 / 8.4.27 / 8.3.36 / 8.2.35 security releases of 2026-10-21)",
     supportSource: "https://www.php.net/supported-versions.php",
     cveSeverity: "Critical",
     eolSeverity: "High",
-    impact: "Unauthenticated remote-code-execution flaws in the PHP interpreter itself (\"PHP2Shell\"): CVE-2026-109618 corrupts request memory through out-of-memory handling, and CVE-2026-109619 reuses stale per-worker global state across requests. Both are rated critical (CVSS v4 9.2) by the PHP CNA, and no lockfile scan can see them. The 2026-11-19 releases fix further flaws in the interpreter and its bundled extensions, some rated critical (CVSS v4 9.2), among them use-after-free flaws in the timezone cache, in magic-method backtraces and in session shutdown, session flaws that can lead to remote code execution, and PHP-FPM request smuggling.",
+    impact: "Unauthenticated remote-code-execution flaws in the PHP interpreter itself (\"PHP2Shell\"): CVE-2026-109618 corrupts request memory through out-of-memory handling, and CVE-2026-109619 reuses stale per-worker global state across requests. Both are rated critical (CVSS v4 9.2) by the PHP CNA, and no lockfile scan can see them. The 2026-11-19 releases fix further flaws in the interpreter and its bundled extensions, some rated critical (CVSS v4 9.2), among them use-after-free flaws in the timezone cache, in magic-method backtraces and in session shutdown, session flaws that can lead to remote code execution, and PHP-FPM request smuggling. The 2026-12-17 releases fix more, among them SQL injection and command injection through string escaping, and memory corruption in the Apache module and the JIT.",
     fixNote: "Rebuild and redeploy any image built from a floating tag (php:8.x) so it picks up the fixed release.",
   },
   node: {
