@@ -20,7 +20,7 @@ import type { ProcessRow } from "./process-tree.js";
 const seen = vi.hoisted(() => ({
   constructed: [] as { root: number; rootAlive: boolean }[],
   killRemainingArgs: [] as boolean[],
-  table: (_root: number): unknown[] => [],
+  table: (() => []) as (root: number) => unknown[],
 }));
 
 vi.mock("./process-tree.js", async (importOriginal) => {
