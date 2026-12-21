@@ -96,7 +96,7 @@ export interface RuntimeTable {
 //          php.net/supported-versions.php and https://www.php.net/releases/branches.php (8.6: initial
 //          release 2026-11-19, active support 2028-12-31, security support 2030-12-31).
 //          2026-12-20: php.net/ChangeLog-8.php, the 17 Dec 2026 entries for 8.6.1, 8.5.14, 8.4.29, 8.3.38 and
-//          8.2.37 (the same fourteen GHSA/CVE ids in each, listed once per line), and for each of the fourteen
+//          8.2.37 (the same fifteen CVE ids in each, counted per section on 2026-12-20), and for each of the fifteen
 //          cveawg.mitre.org/api/cve/CVE-<id> (CNA: PHP Group), whose affected ranges open at 0 (8.2) or at the
 //          line's first release (8.3 to 8.6) and end below the five fixed releases, so none needs `introducedIn`,
 //          and whose CVSS v4 scores give the severities. 8.6.1 is the first fix on the 8.6 line, so the 8.6 row
@@ -184,6 +184,7 @@ export const RUNTIME_TABLE: Readonly<Record<Runtime, RuntimeTable>> = {
       { id: "CVE-2026-150630", severity: "critical, CVSS v4 9.2", url: `${GHSA}GHSA-q3c8-9r63-7m6r`, lines: PHP_DECEMBER_LINES, fixedIn: PHP_DECEMBER_FIXED },
       { id: "CVE-2026-128988", severity: "critical, CVSS v4 9.2", url: `${GHSA}GHSA-8w5p-3fr7-83xp`, lines: PHP_DECEMBER_LINES, fixedIn: PHP_DECEMBER_FIXED },
       { id: "CVE-2026-150691", severity: "critical, CVSS v4 9.2", url: `${GHSA}GHSA-72xx-jh52-448m`, lines: PHP_DECEMBER_LINES, fixedIn: PHP_DECEMBER_FIXED },
+      { id: "CVE-2026-150739", severity: "high, CVSS v4 8.2", url: `${GHSA}GHSA-2cjx-4p9f-p5vq`, lines: PHP_DECEMBER_LINES, fixedIn: PHP_DECEMBER_FIXED },
       { id: "CVE-2024-8928", severity: "high, CVSS v4 8.7", url: `${GHSA}GHSA-626f-5vcj-8h2p`, lines: PHP_DECEMBER_LINES, fixedIn: PHP_DECEMBER_FIXED },
       { id: "CVE-2026-150185", severity: "high, CVSS v4 8.7", url: `${GHSA}GHSA-m3cg-vcm6-v2vc`, lines: PHP_DECEMBER_LINES, fixedIn: PHP_DECEMBER_FIXED },
       { id: "CVE-2026-151055", severity: "medium, CVSS v4 6.9", url: `${GHSA}GHSA-m3cq-rxj5-32q9`, lines: PHP_DECEMBER_LINES, fixedIn: PHP_DECEMBER_FIXED },

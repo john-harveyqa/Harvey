@@ -2987,7 +2987,7 @@ Each pin fixture root holds one inert pin file and nothing else.
 
 | id | location | detection | tier |
 |---|---|---|---|
-| P-RUNTIME-PHP-VULN-PIN | `.php-version` — fires only in `fixtures/b28-php-vulnerable-pin/` (`8.4.20`) | `RUNTIME-PHP-CVE` — below 8.4.29, the 8.4 fix for the fourteen December CVEs (PHP CNA, up to CVSS v4 9.3), below 8.4.28, the fix for the fourteen November CVEs, and below 8.4.27, the fix for CVE-2026-109618/109619 | high |
+| P-RUNTIME-PHP-VULN-PIN | `.php-version` — fires only in `fixtures/b28-php-vulnerable-pin/` (`8.4.20`) | `RUNTIME-PHP-CVE` — below 8.4.29, the 8.4 fix for the fifteen December CVEs (PHP CNA, up to CVSS v4 9.3), below 8.4.28, the fix for the fourteen November CVEs, and below 8.4.27, the fix for CVE-2026-109618/109619 | high |
 | P-RUNTIME-NODE-EOL-PIN | `.nvmrc` — fires only in `fixtures/b28-node-eol-pin/` (`20.11.1`) | `RUNTIME-NODE-EOL` — Node.js 20 ended 2026-04-30; no fix in the 2026-10-21 release | high |
 | P-RUNTIME-UNRESOLVED-PIN | `(repo-wide)`, evidence names `fixtures/b28-runtime-unresolved-pin/.nvmrc` (`lts/*`) | `RUNTIME-VERSION-00` — a moving alias is found-but-unassessed, not "no pin" | high (coverage fact) |
 

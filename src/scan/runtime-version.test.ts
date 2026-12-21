@@ -191,20 +191,24 @@ describe("table boundaries, exact pins (#1498)", () => {
     expect(below).toContain("CVE-2026-129474");
   });
 
-  // The December releases (php.net/ChangeLog-8.php, read 2026-12-20) list fourteen CVEs on all five lines, each record
-  // affecting every release of its line below the fix, so a pin on the November release hears only these.
-  it("a pin on the November release hears only the December CVEs, on every line including 8.6", () => {
-    const evidence = (version: string) => byId(scanFiles({ ".php-version": `${version}\n` }), "RUNTIME-PHP-CVE")!.evidence;
+  // The December releases (php.net/ChangeLog-8.php, counted per section 2026-12-20) list fifteen CVE ids in each of the
+  // five sections, each record affecting every release of its line below the fix, so a pin on the November release
+  // hears exactly these and no other.
+  const DECEMBER_IDS = [
+    "CVE-2026-151070", "CVE-2026-151113", "CVE-2026-150630", "CVE-2026-128988", "CVE-2026-150691", "CVE-2024-8928",
+    "CVE-2026-150185", "CVE-2026-150739", "CVE-2026-151055", "CVE-2026-151056", "CVE-2026-151083", "CVE-2026-151112",
+    "CVE-2026-150690", "CVE-2026-150728", "CVE-2026-150387",
+  ];
+  it("a pin on the November release hears exactly the fifteen December CVEs, on every line including 8.6", () => {
+    const cited = (version: string): string[] => [...new Set(byId(scanFiles({ ".php-version": `${version}\n` }), "RUNTIME-PHP-CVE")!.evidence.match(/CVE-\d{4}-\d+/g) ?? [])].sort();
     const fixes: Record<string, string> = { "8.2.36": "8.2.37", "8.3.37": "8.3.38", "8.4.28": "8.4.29", "8.5.13": "8.5.14", "8.6.0": "8.6.1" };
+    expect(DECEMBER_IDS).toHaveLength(15);
     for (const [pin, fix] of Object.entries(fixes)) {
-      const text = evidence(pin);
-      expect(text).toContain(`fixed in ${fix}`);
-      expect(text).toContain("CVE-2026-151070"); // MySQL string escaping bypass, critical, CVSS v4 9.3
-      expect(text).toContain("CVE-2024-8928");
-      expect(text).not.toContain("CVE-2026-129496"); // November, fixed by the pin
+      expect(byId(scanFiles({ ".php-version": `${pin}\n` }), "RUNTIME-PHP-CVE")!.evidence).toContain(`fixed in ${fix}`);
+      expect(cited(pin)).toEqual([...DECEMBER_IDS].sort());
     }
-    expect(evidence("8.6.0")).not.toContain("CVE-2026-109618"); // October, and 8.6 launched after it
-    expect(evidence("8.5.12")).toContain("CVE-2026-129496"); // an older pin still hears November too
+    expect(cited("8.6.0")).not.toContain("CVE-2026-109618"); // October, and 8.6 launched after it
+    expect(cited("8.5.12")).toContain("CVE-2026-129496"); // an older pin still hears November too
   });
 });
 
