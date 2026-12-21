@@ -112,16 +112,12 @@ export async function deliverAuditReplay(options: {
   })();
   const validationContext = { expectedBuiltBundle: replay.builtBundle };
   let doc: FindingsDocument & { auditEvidence: AuditEvidenceReconciliation & { retentionIntegrity: typeof replay.retentionIntegrity; builtBundleRetention?: typeof replay.builtBundleRetention }; conservation: ReturnType<typeof conservationLedger> } = {
-    ...assembleEngagementDocument(forClient(result.recorded), env, result.findings, meta, result.hotspots, result.dataMap, forClient(result.testQuality), undefined, replay.readiness, replay.builtBundle, forClient(result.journeyCoverage)),
+    ...assembleEngagementDocument(forClient(result.recorded), env, result.findings, meta, result.hotspots, result.dataMap, forClient(result.testQuality), auditContext, replay.readiness, replay.builtBundle, forClient(result.journeyCoverage)),
     // GitLab #2538: the receipts keep the target's absolute path (the binding, each probe's re-run command); the
     // document the client reads writes it `<target>`.
     auditEvidence: forClient({ ...evidence, binding: { ...evidence.binding, effectiveConfig: Object.fromEntries(Object.entries(evidence.binding.effectiveConfig).filter(([key]) => key !== "clientPaths")) }, retentionIntegrity: replay.retentionIntegrity, ...(replay.builtBundleRetention ? { builtBundleRetention: replay.builtBundleRetention } : {}) }),
     conservation: conservationLedger([], []),
-    auditContext,
   };
-  doc.meta = { ...doc.meta, auditContext };
-  // GitLab #3222: the M2 wording follows the row the report shows, so a notice that makes M2 partial reads as partial here too.
-  if (doc.coverage!.some((row) => row.module === "M2" && row.status !== "ran")) doc.meta = { ...doc.meta, tenantIsolation: "Not fully verified — see M2 scope" };
   doc.conservation = conservationLedger(result.findings, doc.findings, result.findingsByModule);
   if (!doc.conservation.ok) throw new Error(`Replay conservation failed: ${formatLedger(doc.conservation)}`);
   if (baseline) {

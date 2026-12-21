@@ -6,7 +6,7 @@ import { buildHtml } from "../report-template/render.mjs";
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { auditContextDigest, beginFreshAuditContext } from "./audit-context.js";
 import { diffAgainstBaseline } from "./audit-diff.js";
-import { assembleEngagementDocument } from "./audit-report.js";
+import { assembleEngagementDocument, scopeFollowingReport } from "./audit-report.js";
 import { validateFindings, type AuditContext, type ReportMeta } from "./findings.js";
 import { createProducerExecutionReceipt } from "./producer-execution-receipt.js";
 import { redactHeldKeepingNames } from "./audit-runners.js";
@@ -128,8 +128,11 @@ describe("fresh audit execution context", () => {
     expect(unbound.auditContext).toBeUndefined();
     expect(unbound.meta.auditContext).toBeUndefined();
     const bound = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, [], meta, undefined, undefined, undefined, observed);
-    expect(bound.auditContext).toEqual(observed);
-    expect(bound.meta.auditContext).toEqual(observed);
+    // GitLab #3232: the empty recording leaves every module unrun, so the flag follows that ledger and nothing else changes.
+    const held = scopeFollowingReport(observed, bound.coverage!);
+    expect(held).toEqual({ ...observed, scopeComplete: false, limitations: expect.arrayContaining(observed.limitations ?? []) });
+    expect(bound.auditContext).toEqual(held);
+    expect(bound.meta.auditContext).toEqual(held);
   });
 
   // GitLab #2233: an inventory gap reason reaches the client as a Scope limitation row of the rendered report. A file
