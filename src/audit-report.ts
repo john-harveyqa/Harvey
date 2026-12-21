@@ -125,7 +125,7 @@ function holdsOpenTenantIsolationFinding(findings: readonly Finding[]): boolean 
 /**
  * The cover's tenant-isolation sentence for a derived ledger (GitLab #3238). While every M2 row ran it is the operator's
  * own text. Otherwise it is derived from the document alone: "gaps found" when it holds an open tenant-isolation finding,
- * else "not fully verified". The operator's words are not kept beside it: free text cannot be sorted into assurance and
+ * else "not fully verified". The operator's words are not kept beside it: free text is not reliably sorted into assurance and
  * warning, and "Verified" next to a gaps-found lead would read as assurance. The result depends on the ledger and the
  * findings only, so assembling twice, or a fresh run and an assembly of its evidence, give the same sentence; it holds
  * no "verified" claim while M2 did not fully run (also when the ledger holds no M2 row, as the cover's pill reads it).
