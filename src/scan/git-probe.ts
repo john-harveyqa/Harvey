@@ -46,11 +46,17 @@ function printedPath(path: string): string {
   return JSON.stringify(encoded.length > PRINTED_PATH_LIMIT ? `${encoded.slice(0, PRINTED_PATH_LIMIT - 3)}...` : encoded);
 }
 
+function stoppedAt(stopped: string | undefined): string {
+  if (stopped === undefined) return JSON.stringify("an unknown place");
+  const at = stopped.lastIndexOf(": ");
+  return `${printedPath(stopped.slice(0, at))} (${stopped.slice(at + 2)})`;
+}
+
 export function gitHistoryInput(dir: string): GitHistoryInput {
   const status = gitRepoRootStatus(dir);
   if (status.state !== "not-root") return status;
   const walk = findEntriesNamed(dir, [".git"]);
-  if (!walk.complete) return { state: "unusable", reason: `whether the tree holds a \`.git\` entry could not be established (the search stopped at ${JSON.stringify(walk.stopped ?? "an unknown place")}), so history may be there` };
+  if (!walk.complete) return { state: "unusable", reason: `whether the tree holds a \`.git\` entry could not be established (the search stopped at ${stoppedAt(walk.stopped)}), so history may be there` };
   if (walk.found.length === 0) return { state: "absent" };
   const shown = walk.found.slice(0, 5).map(printedPath).join(", ");
   const more = walk.found.length > 5 ? `, and ${walk.found.length - 5} more` : "";

@@ -33,7 +33,6 @@
 
 import { closeSync, constants, type Dirent, fstatSync, lstatSync, openSync, opendirSync, readdirSync, readFileSync, readSync, realpathSync, statSync, type Stats } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { encodedTargetPath } from "./scan/target-path-identity.js";
 
 export interface SafeDirEntry {
   name: string;
@@ -424,7 +423,7 @@ interface NamedEntryWalk {
   found: string[];
   /** False when the walk stopped before it had met every entry: `found` may then be missing some. */
   complete: boolean;
-  /** Why the walk stopped, naming a target-relative folder percent-encoded, so it is safe to print. */
+  /** Why the walk stopped: a raw target-relative folder, then ": " and the cause (a caller prints the folder encoded). */
   stopped?: string;
 }
 
@@ -453,13 +452,13 @@ export function findEntriesNamed(root: string, names: readonly string[], options
     try {
       entries = readdirSync(dir, { withFileTypes: true });
     } catch (error) {
-      return { found, complete: false, stopped: `${encodedTargetPath(where)}: ${(error as NodeJS.ErrnoException).code ?? "unreadable"}` };
+      return { found, complete: false, stopped: `${where}: ${(error as NodeJS.ErrnoException).code ?? "unreadable"}` };
     }
-    if (entries.length > DIRECTORY_ENTRY_LIMIT) return { found, complete: false, stopped: `${encodedTargetPath(where)}: wider than ${DIRECTORY_ENTRY_LIMIT} entries` };
+    if (entries.length > DIRECTORY_ENTRY_LIMIT) return { found, complete: false, stopped: `${where}: wider than ${DIRECTORY_ENTRY_LIMIT} entries` };
     const listed = new Set<string>();
     for (const entry of entries) {
       visited += 1;
-      if (visited > limit) return { found, complete: false, stopped: `${encodedTargetPath(where)}: more than ${limit} entries` };
+      if (visited > limit) return { found, complete: false, stopped: `${where}: more than ${limit} entries` };
       const path = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
       const lower = entry.name.toLowerCase();
       if (wanted.has(lower)) {
@@ -476,7 +475,7 @@ export function findEntriesNamed(root: string, names: readonly string[], options
       try {
         if (lstatSync(join(dir, name), { throwIfNoEntry: false }) !== undefined) found.push(prefix === "" ? name : `${prefix}/${name}`);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return { found, complete: false, stopped: `${encodedTargetPath(where)}: ${(error as NodeJS.ErrnoException).code ?? "unreadable"}` };
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") return { found, complete: false, stopped: `${where}: ${(error as NodeJS.ErrnoException).code ?? "unreadable"}` };
       }
     }
   }
