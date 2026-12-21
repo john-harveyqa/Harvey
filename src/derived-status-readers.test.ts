@@ -2,9 +2,10 @@
 // Each case runs the document assembler, which both `run-audit` (a fresh run) and the replay delivery (`--assemble`) call.
 
 import { describe, expect, it } from "vitest";
+import { buildHtml } from "../report-template/render.mjs";
 import { AUDIT_MODULES, type AuditModule, type ModuleCoverage } from "./audit-coverage.js";
 import { diffAgainstBaseline } from "./audit-diff.js";
-import { assembleEngagementDocument, deriveCoverage, modulesRanInReport, scopeFollowingReport, TENANT_ISOLATION_GAPS_FOUND, TENANT_ISOLATION_NOT_VERIFIED, tenantIsolationFor } from "./audit-report.js";
+import { assembleEngagementDocument, deriveCoverage, modulesRanInReport, scopeFollowingReport, TENANT_ISOLATION_GAPS_FOUND, TENANT_ISOLATION_NOT_VERIFIED, TENANT_ISOLATION_POSSIBLE_GAPS, tenantIsolationFor } from "./audit-report.js";
 import { validateFindings, type AuditContext, type CoverageRow, type Finding, type ReportMeta } from "./findings.js";
 
 const env = { connected: false, dynamic: false, llm: false };
@@ -27,6 +28,16 @@ const defect = (module: AuditModule, over: Partial<Finding> = {}): Finding => ({
   id: `${module}-RLS-01`, title: "A table has no row-level security", severity: "High", confidence: "Confirmed", category: "Security", taxonomy: `${module} — tenant isolation`,
   location: "db/schema.sql:1", status: "Open", evidence: "e", impact: "i", fix: "f", value: 4, ease: 3, safety: 4, ...over,
 });
+// An M1 row filed under the multi-tenant category by its producer: unreviewed, so it reads pending-review.
+const isolation = (over: Partial<Finding> = {}): Finding => defect("M1", { category: "Multi-tenant security", taxonomy: "M1 — Multi-tenant security", ...over });
+const confirmedIsolation = (): Finding => isolation({ assessment: { disposition: "confirmed", evidenceKind: "source-review", reviewStatus: "reviewed", sourceScope: "current", reason: "reviewed by the auditor", review: { reviewer: "auditor", evidence: ["db/schema.sql:1"] } } });
+// Rows that roll up to M1 by the ledger's fallback for unprefixed rows and say nothing about tenant isolation.
+const UNRELATED: [string, Finding][] = [
+  ["a dependency CVE", defect("M1", { id: "DEP-GHSA-axios", category: "Dependency CVE", taxonomy: "Dependency CVE" })],
+  ["a committed credential", defect("M1", { id: "SEC-gitleaks-1", category: "Secret exposure", taxonomy: "Secret exposure" })],
+  ["a Compose row", defect("M1", { id: "COMPOSE-1", category: "Container orchestration (Compose)", taxonomy: "Compose hardening" })],
+  ["an RLS performance advisory", defect("M1", { id: "SB-RLS-INITPLAN-x", category: "Performance", taxonomy: "RLS policy re-evaluated per row (performance)" })],
+];
 const withM2 = (status: "partial" | "requires-live-run"): ModuleCoverage[] => allRan().map((row) => (row.module === "M2" ? { ...row, status, reason: "no stack" } : row));
 const GAPS = TENANT_ISOLATION_GAPS_FOUND;
 // What the operator might write, as the sample report does ("GAPS FOUND ...") or as a plain verdict.
@@ -43,47 +54,72 @@ describe("the tenant-isolation sentence follows the derived M2 row and the findi
     expect(validateFindings(demoted).ok).toBe(true);
   });
 
-  it.each(NEGATIVE)("states the gaps, not the operator's sentence, when %s is written, M2 is short and a tenant-isolation finding is open", (negative) => {
+  it.each(NEGATIVE)("states the gaps, not the operator's sentence, when %s is written, M2 is short and an M2 or confirmed isolation finding is open", (negative) => {
     for (const recorded of [withM2("partial"), withM2("requires-live-run")]) {
-      for (const module of ["M1", "M2"] as const) {
-        const doc = assembleEngagementDocument(recorded, env, [defect(module)], { ...meta, tenantIsolation: negative });
+      for (const finding of [defect("M2"), confirmedIsolation()]) {
+        const doc = assembleEngagementDocument(recorded, env, [finding], { ...meta, tenantIsolation: negative });
         expect(doc.meta.tenantIsolation).toBe(GAPS);
       }
     }
-    const viaNotice = assembleEngagementDocument(allRan(), env, [notice("M2"), defect("M1")], { ...meta, tenantIsolation: negative });
+    const viaNotice = assembleEngagementDocument(allRan(), env, [notice("M2"), defect("M2")], { ...meta, tenantIsolation: negative });
     expect(viaNotice.meta.tenantIsolation).toBe(GAPS);
   });
 
-  it("words the two derived sentences as the report states them", () => {
-    expect([TENANT_ISOLATION_GAPS_FOUND, TENANT_ISOLATION_NOT_VERIFIED]).toEqual(["Gaps found — not fully verified (see M2 scope)", "Not fully verified — see M2 scope"]);
+  it("words the three derived sentences as the report states them", () => {
+    expect([TENANT_ISOLATION_GAPS_FOUND, TENANT_ISOLATION_POSSIBLE_GAPS, TENANT_ISOLATION_NOT_VERIFIED]).toEqual(["Gaps found — not fully verified (see M2 scope)", "Possible gaps pending review — not fully verified (see M2 scope)", "Not fully verified — see M2 scope"]);
+  });
+
+  it.each(UNRELATED)("does not read %s as a tenant-isolation gap: not fully verified, whatever the operator wrote, on the cover too (214-R2-1)", (_label, finding) => {
+    for (const recorded of [withM2("partial"), withM2("requires-live-run")]) {
+      for (const written of ["HOLDS", stated, "GAPS FOUND"]) {
+        const doc = assembleEngagementDocument(recorded, env, [finding], { ...meta, tenantIsolation: written });
+        expect(doc.meta.tenantIsolation).toBe(TENANT_ISOLATION_NOT_VERIFIED);
+        const cover = buildHtml(doc);
+        expect(cover).toContain(`${TENANT_ISOLATION_NOT_VERIFIED} <span class="pill pill-unverified">`);
+        expect(cover).not.toContain("Gaps found");
+        expect(cover).not.toContain("Possible gaps");
+      }
+    }
+  });
+
+  it("says possible gaps for an unreviewed isolation finding and gaps found for a confirmed one, on the cover too", () => {
+    for (const recorded of [withM2("partial"), withM2("requires-live-run")]) {
+      const unreviewed = assembleEngagementDocument(recorded, env, [isolation({ id: "SB-RLS-STATIC-invoices", category: "Supabase config", taxonomy: "Migration table without RLS (static)" })], meta);
+      expect(unreviewed.meta.tenantIsolation).toBe(TENANT_ISOLATION_POSSIBLE_GAPS);
+      expect(buildHtml(unreviewed)).toContain(`${TENANT_ISOLATION_POSSIBLE_GAPS} <span class="pill pill-unverified">`);
+      const confirmed = assembleEngagementDocument(recorded, env, [confirmedIsolation(), isolation({ id: "M1-RLS-02" })], meta);
+      expect(confirmed.meta.tenantIsolation).toBe(GAPS);
+      expect(buildHtml(confirmed)).toContain(`${GAPS} <span class="pill pill-unverified">`);
+    }
   });
 
   it("lets no 'Verified' claim stand while M2 is short: gaps lead with an open finding, not fully verified without one", () => {
     for (const recorded of [withM2("partial"), withM2("requires-live-run")]) {
-      const withFinding = assembleEngagementDocument(recorded, env, [defect("M1")], meta).meta.tenantIsolation;
+      const withFinding = assembleEngagementDocument(recorded, env, [defect("M2")], meta).meta.tenantIsolation;
       expect(withFinding).toBe(GAPS);
       expect(withFinding).not.toMatch(/verified —|Operator/i);
       expect(assembleEngagementDocument(recorded, env, [], meta).meta.tenantIsolation).toBe(TENANT_ISOLATION_NOT_VERIFIED);
     }
   });
 
-  it("counts only open M1 and M2 defects: a coverage row, a false positive, inventory or another module's finding does not", () => {
+  it("counts only open isolation findings: a coverage row, a false positive, superseded evidence or another module's finding does not", () => {
     const quiet = (findings: Finding[]) => assembleEngagementDocument(withM2("partial"), env, findings, meta).meta.tenantIsolation;
     expect(quiet([notice("M1")])).toBe(TENANT_ISOLATION_NOT_VERIFIED);
     expect(quiet([defect("M5", { category: "Quality", taxonomy: "M5 — dead code" })])).toBe(TENANT_ISOLATION_NOT_VERIFIED);
-    const reviewed = (disposition: "false-positive" | "superseded" | "confirmed") => defect("M1", { assessment: { disposition, evidenceKind: "source-review", reviewStatus: "reviewed", sourceScope: disposition === "superseded" ? "historical" : "current", reason: "reviewed by the auditor", review: { reviewer: "auditor", evidence: ["db/schema.sql:1"] }, ...(disposition === "superseded" ? { supersededBy: { artifact: "later-run.json", reason: "a later run replaced it" } } : {}) } as Finding["assessment"] });
+    const reviewed = (disposition: "false-positive" | "superseded" | "confirmed") => isolation({ assessment: { disposition, evidenceKind: "source-review", reviewStatus: "reviewed", sourceScope: disposition === "superseded" ? "historical" : "current", reason: "reviewed by the auditor", review: { reviewer: "auditor", evidence: ["db/schema.sql:1"] }, ...(disposition === "superseded" ? { supersededBy: { artifact: "later-run.json", reason: "a later run replaced it" } } : {}) } as Finding["assessment"] });
     expect(quiet([reviewed("false-positive")])).toBe(TENANT_ISOLATION_NOT_VERIFIED);
     expect(quiet([reviewed("superseded")])).toBe(TENANT_ISOLATION_NOT_VERIFIED);
     expect(quiet([reviewed("confirmed")])).toBe(GAPS);
-    // quick-scan's unprefixed Supabase row roll up to M1 by the ledger's own rule.
-    expect(quiet([defect("M1", { id: "SB-RLS-STATIC-invoices", category: "Supabase config", taxonomy: "Migration table without RLS (static)" })])).toBe(GAPS);
+    // An unprefixed Supabase RLS row is isolation evidence by its category and taxonomy; other Supabase settings are not.
+    expect(quiet([defect("M1", { id: "SB-RLS-STATIC-invoices", category: "Supabase config", taxonomy: "Migration table without RLS (static)" })])).toBe(TENANT_ISOLATION_POSSIBLE_GAPS);
+    expect(quiet([defect("M1", { id: "SB-SIGNUP", category: "Supabase config", taxonomy: "Open signup enabled" })])).toBe(TENANT_ISOLATION_NOT_VERIFIED);
   });
 
   it("is idempotent, and a sentence that was not rewritten is the operator's own", () => {
-    const first = assembleEngagementDocument(withM2("partial"), env, [defect("M1")], meta);
-    const again = assembleEngagementDocument(withM2("partial"), env, [defect("M1")], first.meta);
+    const first = assembleEngagementDocument(withM2("partial"), env, [defect("M2")], meta);
+    const again = assembleEngagementDocument(withM2("partial"), env, [defect("M2")], first.meta);
     expect(again.meta.tenantIsolation).toBe(first.meta.tenantIsolation);
-    expect(assembleEngagementDocument(allRan(), env, [defect("M1")], { ...meta, tenantIsolation: "GAPS FOUND" }).meta.tenantIsolation).toBe("GAPS FOUND");
+    expect(assembleEngagementDocument(allRan(), env, [defect("M2")], { ...meta, tenantIsolation: "GAPS FOUND" }).meta.tenantIsolation).toBe("GAPS FOUND");
     const row = (status: CoverageRow["status"]): CoverageRow => ({ module: "M2", status } as CoverageRow);
     expect(tenantIsolationFor(stated, [row("ran")], [])).toBe(stated);
     expect(tenantIsolationFor(stated, [], [])).toBe(TENANT_ISOLATION_NOT_VERIFIED);

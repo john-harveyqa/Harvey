@@ -13,8 +13,8 @@ import { AUDIT_MODULES, buildAuditCoverage, type AuditModule, type EngagementEnv
 import { type DataClassMap, dataClassJoinNotAssessed, escalateFindingsByDataClass } from "./data-class-escalation.js";
 import type { AuditContext, CoverageRow, Finding, FindingsDocument, ReportMeta, TestQuality } from "./findings.js";
 import { enrichFindingsWithHotspots } from "./hotspot-scan.js";
-import { assessmentFor, populationSummary, prepareFindings } from "../report-template/dispositions.mjs";
-import { applyCoverageClasses, moduleOf, NOTICE_FALLBACK_ID, noticeFallbackDisclosure, unmatchedCoverageNotices } from "./coverage-notices.js";
+import { assessmentFor, findingModule, populationSummary, prepareFindings } from "../report-template/dispositions.mjs";
+import { applyCoverageClasses, NOTICE_FALLBACK_ID, noticeFallbackDisclosure, unmatchedCoverageNotices } from "./coverage-notices.js";
 import { conservationLedger } from "./conservation-ledger.js";
 import { validateReadinessDeliveryV1, type ReadinessDeliveryV1 } from "./audit-readiness-delivery.js";
 import { stripTerminalControls } from "./terminal-text.js";
@@ -108,32 +108,45 @@ export function deriveCoverage(recorded: ModuleCoverage[], env: EngagementEnv, f
 
 export const TENANT_ISOLATION_NOT_VERIFIED = "Not fully verified — see M2 scope";
 export const TENANT_ISOLATION_GAPS_FOUND = "Gaps found — not fully verified (see M2 scope)";
+export const TENANT_ISOLATION_POSSIBLE_GAPS = "Possible gaps pending review — not fully verified (see M2 scope)";
+
+// The categories a producer files tenant-isolation defects under (the finding's own `category`, not a module fallback).
+const ISOLATION_CATEGORIES: ReadonlySet<string> = new Set(["Multi-tenant security", "Multi-tenant isolation", "Broken access control"]);
 
 /**
- * Whether the delivered findings hold an open tenant-isolation finding (GitLab #3238). The field is the module a finding
- * rolls up to, by the rule the coverage ledger uses to attach a notice to a row (`moduleOf`, src/coverage-notices.ts: its
- * `module`, then its taxonomy or id prefix, then M1 for an unprefixed quick-scan or Supabase row): M1, multi-tenant
- * security, or M2, the live cross-tenant pen-test. It is open when its assessment disposition (`assessmentFor`) is
- * confirmed, actionable or pending review, which leaves out coverage rows (not-applicable), data inventory, false
- * positives and superseded evidence. Every M1 defect counts, not only RLS ones: the cover is a headline claim, so the
- * test errs toward the weaker sentence.
+ * Whether a finding is positively about tenant isolation (GitLab #3238). No registry of that family exists, so it is read
+ * from what the producer declared and never from the ledger's M1 fallback for unprefixed rows (a dependency CVE, a
+ * committed credential or a Compose row rolls up to M1 there and says nothing about isolation): an M2 finding by its own
+ * module, taxonomy prefix or id; a finding filed under one of the isolation categories above; or a Supabase configuration
+ * finding whose taxonomy names RLS. A row that matches none of these, a performance advisory about RLS included (its
+ * category is Performance), is not counted.
  */
-function holdsOpenTenantIsolationFinding(findings: readonly Finding[]): boolean {
-  return findings.some((finding) => ["M1", "M2"].includes(moduleOf(finding)) && ["confirmed", "actionable", "pending-review"].includes(assessmentFor(finding).disposition));
+function isTenantIsolationFinding(finding: Finding): boolean {
+  if (findingModule(finding) === "M2" || /^M2-/.test(finding.id)) return true;
+  return ISOLATION_CATEGORIES.has(finding.category) || (finding.category === "Supabase config" && /RLS|row-level security/i.test(finding.taxonomy));
+}
+
+/** The cover state the findings support: confirmed or actionable isolation findings, only unreviewed ones, or none. */
+function isolationEvidence(findings: readonly Finding[]): "gaps" | "possible" | "none" {
+  const open = findings.filter((finding) => isTenantIsolationFinding(finding) && ["confirmed", "actionable", "pending-review"].includes(assessmentFor(finding).disposition));
+  if (open.some((finding) => assessmentFor(finding).disposition !== "pending-review")) return "gaps";
+  return open.length > 0 ? "possible" : "none";
 }
 
 /**
  * The cover's tenant-isolation sentence for a derived ledger (GitLab #3238). While every M2 row ran it is the operator's
- * own text. Otherwise it is derived from the document alone: "gaps found" when it holds an open tenant-isolation finding,
- * else "not fully verified". The operator's words are not kept beside it: free text is not reliably sorted into assurance and
- * warning, and "Verified" next to a gaps-found lead would read as assurance. The result depends on the ledger and the
- * findings only, so assembling twice, or a fresh run and an assembly of its evidence, give the same sentence; it holds
- * no "verified" claim while M2 did not fully run (also when the ledger holds no M2 row, as the cover's pill reads it).
+ * own text. Otherwise it is derived from the document alone: "gaps found" for a confirmed or actionable isolation finding,
+ * "possible gaps pending review" when the only ones are unreviewed, else "not fully verified". The operator's words are not
+ * kept beside it: free text is not reliably sorted into assurance and warning, and "Verified" next to a gaps lead would
+ * read as assurance. The result depends on the ledger and the findings only, so assembling twice, or a fresh run and an
+ * assembly of its evidence, give the same sentence; it holds no "verified" claim while M2 did not fully run (also when the
+ * ledger holds no M2 row, as the cover's pill reads it).
  */
 export function tenantIsolationFor(stated: string, coverage: readonly CoverageRow[], findings: readonly Finding[]): string {
   const m2 = coverage.filter((row) => row.module === "M2");
   if (m2.length > 0 && m2.every((row) => row.status === "ran")) return stated;
-  return holdsOpenTenantIsolationFinding(findings) ? TENANT_ISOLATION_GAPS_FOUND : TENANT_ISOLATION_NOT_VERIFIED;
+  const evidence = isolationEvidence(findings);
+  return evidence === "gaps" ? TENANT_ISOLATION_GAPS_FOUND : evidence === "possible" ? TENANT_ISOLATION_POSSIBLE_GAPS : TENANT_ISOLATION_NOT_VERIFIED;
 }
 
 /**
