@@ -651,6 +651,8 @@ describe("Batch B10 dependency-CVE corpus (recorded osv-scanner output + real cu
     // GitLab #3255: next@16.4.1 is inside the 16.x range of five next advisories published 2026-12-15 (fixed 16.5.2,
     // curated because OSV had no record), and ws@7.4.6 inside the 7.x range of two ws advisories published 2026-12-18
     // (fixed 7.5.16, likewise): later advisories again.
+    // GitLab #3261: axios@1.8.2 is also inside the 1.x range of GHSA-vwp8-gcp6-rrjw (CVE-2026-144328, published 2026-12-21,
+    // fixed 1.22.0, curated because OSV had no record): a later advisory again.
     // GitLab #2646: undici@6.29.1 clears the two 2026-10 undici clusters but sits inside the 6.x ranges of three advisories
     // published 2026-12-04 (fixed 6.29.2, curated because OSV had no record): EnvHttpProxyAgent TLS options (6.14.0),
     // servername on redirects (6.8.0) and the HTTP/1.1 parser assertion (6.26.0).
@@ -658,6 +660,7 @@ describe("Batch B10 dependency-CVE corpus (recorded osv-scanner output + real cu
       "DEP-CVE-2026-139849#fixtures/b10-patched-deps/package.json",
       "DEP-CVE-2026-141996#fixtures/b10-patched-deps/package.json",
       "DEP-CVE-2026-141997#fixtures/b10-patched-deps/package.json",
+      "DEP-CVE-2026-144328#fixtures/b10-patched-deps/package.json",
       "DEP-CVE-2026-154798#fixtures/b10-patched-deps/package.json",
       "DEP-CVE-2026-154799#fixtures/b10-patched-deps/package.json",
       "DEP-CVE-2026-154800#fixtures/b10-patched-deps/package.json",

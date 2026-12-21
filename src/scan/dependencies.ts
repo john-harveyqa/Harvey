@@ -730,6 +730,23 @@ const CURATED_DEP_CVES: CuratedDepCve[] = [
     source: "https://github.com/websockets/ws/security/advisories/GHSA-8862-65x6-997w",
     repoAdvisory: "https://github.com/websockets/ws/security/advisories/GHSA-8862-65x6-997w",
   },
+  // GitLab #3261: one High axios advisory published by axios/axios on 2026-12-21 that OSV did not carry (api.osv.dev
+  // answered 404 for GHSA-vwp8-gcp6-rrjw on 2026-12-21). Ranges are the repository advisory's own
+  // `vulnerable_version_range` and patched versions (MEASURED 2026-12-21, api.github.com/repos/axios/axios/
+  // security-advisories/GHSA-vwp8-gcp6-rrjw); the inclusive upper bounds (`<= 0.34.0`, `<= 1.21.0`) are kept as
+  // `lastAffected` beside the patched version. Retire it once OSV serves it; osv-staleness fails the entry that day.
+  {
+    name: "axios",
+    ranges: [{ introduced: "0.14.0", lastAffected: "0.34.0", fixed: "0.36.0" }, { introduced: "1.0.0", lastAffected: "1.21.0", fixed: "1.22.0" }],
+    id: "CVE-2026-144328",
+    severity: "High",
+    tier: "high",
+    kept: "osv-missing",
+    summary: "Proxy environment variables read from a polluted Object.prototype (GHSA-vwp8-gcp6-rrjw): the Node HTTP adapter falls back to `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` (and `NO_PROXY`) read with plain lookups on `process.env`, so a value planted on `Object.prototype` by a separate prototype-pollution bug in the same process is taken as a real proxy setting and the application's outbound requests, with their `Authorization` and `Cookie` headers and bodies, go to the attacker's proxy. Exploitable only when another bug can already pollute `Object.prototype` and the request sets no `proxy` option; browser and fetch adapters are not affected. Affects axios 0.14.0 through 0.34.0 and 1.0.0 through 1.21.0.",
+    fix: "Upgrade axios to >= 1.22.0 (or >= 0.36.0 on the 0.x line). Until then set `proxy: false` (for example `axios.defaults.proxy = false`) on requests that need no environment proxy, or define every proxy variable spelling (`HTTP_PROXY`, `http_proxy`, `HTTPS_PROXY`, `https_proxy`, `ALL_PROXY`, `all_proxy`, `NO_PROXY`, `no_proxy`) as an own value of `process.env` at startup, and fix the prototype-pollution bug.",
+    source: "https://github.com/axios/axios/security/advisories/GHSA-vwp8-gcp6-rrjw",
+    repoAdvisory: "https://github.com/axios/axios/security/advisories/GHSA-vwp8-gcp6-rrjw",
+  },
   // GitLab #1553 retired the five High undici advisories GitLab #1503 added here as `osv-missing`
   // (CVE-2026-109383, -109829, -109855, -87018, -109869; fixed in 6.29.1, 7.30.1 and 8.12.2). OSV
   // ingested every one on 2026-10-23/27 with the same SEMVER ranges and a HIGH rating (MEASURED

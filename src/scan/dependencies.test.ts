@@ -362,28 +362,44 @@ describe("curated axios and undici interim workarounds carry their advisory's co
 // Without these entries no target's OSV pass reports them and a client on an old axios is told nothing.
 describe("axios repository advisories, curated while OSV carries no record", () => {
   const ids = (v: string) => checkKnownDependencyCVEs({ axios: v }).map((f) => f.id).sort();
-  const want = (...ghsas: string[]) => ghsas.map((g) => `DEP-GHSA-${g}`).sort();
+  // GitLab #3261: GHSA-vwp8-gcp6-rrjw is curated under its CVE id, so it is named by that id, not by `DEP-GHSA-`.
+  const pollution = "CVE-2026-144328";
+  const want = (...ghsas: string[]) => ghsas.map((g) => (g.startsWith("CVE-") ? `DEP-${g}` : `DEP-GHSA-${g}`)).sort();
   const npm = "37m8-qm4g-gxcg", noProxy = "g987-ghpm-49w8", native = "wwgw-vggh-5g74";
   const redirect = "96x6-9jq2-jqcp", unsub = "6746-99mh-37fc", formData = "2m9r-3c99-8x45", multipart = "hxh7-q3v4-r388", rate = "r7r7-378m-mqq3";
-  const line1 = [noProxy, native, redirect, formData, multipart, rate];
+  const line1 = [noProxy, native, redirect, formData, multipart, rate, pollution];
 
   it.each([
-    ["0.16.2", []],
-    ["0.17.0", [native]],
-    ["0.19.0", [noProxy, native]],
-    ["0.25.0", [noProxy, native, redirect]],
-    ["0.27.0", [noProxy, native, redirect, multipart]],
-    ["0.28.0", [noProxy, native, redirect, formData, multipart]],
-    ["0.31.0", [npm, noProxy, native, redirect, formData, multipart]],
-    ["0.34.0", [npm, noProxy, native, redirect, formData, multipart]],
+    ["0.13.1", []],
+    ["0.14.0", [pollution]],
+    ["0.16.2", [pollution]],
+    ["0.17.0", [native, pollution]],
+    ["0.19.0", [noProxy, native, pollution]],
+    ["0.25.0", [noProxy, native, redirect, pollution]],
+    ["0.27.0", [noProxy, native, redirect, multipart, pollution]],
+    ["0.28.0", [noProxy, native, redirect, formData, multipart, pollution]],
+    ["0.31.0", [npm, noProxy, native, redirect, formData, multipart, pollution]],
+    ["0.34.0", [npm, noProxy, native, redirect, formData, multipart, pollution]],
     ["0.35.0", []],
+    ["0.36.0", []],
     ["1.0.0", line1],
     ["1.7.5", line1],
     ["1.7.6", [...line1, unsub]],
     ["1.20.9", [...line1, unsub]],
-    ["1.21.0", []],
+    ["1.21.0", [pollution]],
+    ["1.21.1", []],
+    ["1.22.0", []],
   ])("axios@%s draws %j", async (version, expected) => {
     expect(ids(version)).toEqual(want(...expected));
+  });
+
+  it("reaches the report at high tier with the advisory's own fix text for GHSA-vwp8-gcp6-rrjw", () => {
+    const row = checkKnownDependencyCVEs({ axios: "1.21.0" }).find((f) => f.id === `DEP-${pollution}`);
+    expect(row?.precisionTier).toBe("high");
+    expect(row?.severity).toBe("High");
+    expect(row?.fix).toContain("1.22.0");
+    expect(row?.fix).toContain("0.36.0");
+    expect(row?.fix).toContain("proxy: false");
   });
 
   it("reaches the report at high tier with the advisory's own fix text", () => {
@@ -405,6 +421,7 @@ describe("axios repository advisories, curated while OSV carries no record", () 
     expect(lines(`GHSA-${formData}`)).toEqual([["0.28.0", "0.35.0"], ["1.0.0", "1.21.0"]]);
     expect(lines(`GHSA-${multipart}`)).toEqual([["0.27.0", "0.35.0"], ["1.0.0", "1.21.0"]]);
     expect(lines(`GHSA-${rate}`)).toEqual([["1.0.0", "1.21.0"]]);
+    expect(CURATED_CLAIMS.filter((claim) => claim.id === pollution).map((c) => [c.advisory, c.introduced, c.fixed])).toEqual([["GHSA-vwp8-gcp6-rrjw", "0.14.0", "0.36.0"], ["GHSA-vwp8-gcp6-rrjw", "1.0.0", "1.22.0"]]);
     const all = CURATED_CLAIMS.filter((claim) => claim.pkg === "axios");
     expect(all.every((claim) => claim.kept === "osv-missing" && claim.repoAdvisory?.endsWith(`/${claim.advisory}`))).toBe(true);
   });
