@@ -54,9 +54,13 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
       expect(report.scorecard.dimensions.find((row) => row.module === "M1")).toMatchObject({
         status: "not-assessed", reason: expect.stringContaining("Discovery measured 1 JS/TS file(s) for pricing"),
       });
-      for (const module of ["M4", "M5", "M7", "M8"]) {
+      for (const module of ["M5", "M7", "M8"]) {
         expect(report.scorecard.dimensions.find((row) => row.module === module)?.status).toBe("graded");
       }
+      // GitLab#3200: the one-line source file is below the duplication engine's minimum, so it compared nothing.
+      expect(report.scorecard.dimensions.find((row) => row.module === "M4")).toMatchObject({
+        status: "not-assessed", reason: expect.stringContaining("it compared no file"),
+      });
     } else {
       expect(output).toContain("lines of application code across 1 file(s)");
       expect(output).toContain("M1 security & multi-tenant isolation — NOT ASSESSED");

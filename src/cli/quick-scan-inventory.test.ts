@@ -423,9 +423,13 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
         count: 1,
         scope: expect.stringMatching(/examined 1 authored product source file.*No JS\/TS product source was inspected/),
       });
-      for (const module of ["M4", "M6", "M7", "M8", "M9"]) {
+      for (const module of ["M6", "M7", "M8", "M9"]) {
         expect(report.scorecard.dimensions.find((row) => row.module === module)?.status).toBe("not-assessed");
       }
+      // GitLab#3200: the duplication engine reads Python, so M4 is graded on worker.py's lines, without the excluded output.
+      expect(report.scorecard.dimensions.find((row) => row.module === "M4")).toMatchObject({
+        status: "graded", grade: "A", measure: expect.stringContaining("0 of 5 comparable lines"),
+      });
       const sarif = JSON.parse(readFileSync(sarifOut, "utf8")) as {
         runs: Array<{ properties: { harveyCoverageAbsent: string }; results: Array<{ ruleId: string; message: { text: string } }> }>;
       };
@@ -440,7 +444,8 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan CLI — unresolved pro
       expect(exported.results.find((result) => result.ruleId === "M5 — Source coverage partial: python")?.message.text).toContain("All 1 python file(s) were examined");
       expect(scope).toContain("also includes raw mechanical findings for M5, M6");
       expect(scope).toContain("including any partial or not-assessed coverage disclosures emitted with those findings");
-      expect(scope).toContain("No assessed scorecard dimension is absent from this SARIF's module findings");
+      // M4 is graded with no clone found, so no M4 row is in this SARIF and the notice names it as scorecard-only.
+      expect(scope).toContain("The scorecard also graded M4; those dimensions are scorecard-only because this SARIF contains no matching module finding");
       expect(scope).not.toContain("M1 mechanical results only");
       expect(scope).not.toContain("graded M5; produced a High data-exposure rating for M10; those results are in the report");
 

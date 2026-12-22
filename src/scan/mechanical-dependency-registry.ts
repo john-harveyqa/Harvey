@@ -55,6 +55,8 @@ interface DependencyInput {
   registryIntegrity?: RegistryIntegritySource;
   /** GitLab#3216: what lstat finds under every lockfile name in the DELIVERED target (`targetLockfileEntries`). Only "none" lets a manifest-only license scope read "no lockfile was supplied"; absent, it never does. */
   targetLockfiles?: "none" | "present";
+  /** GitLab#3278: `lonePackageTree` of the DELIVERED target. A manifest that declares no dependency reads "no lockfile was supplied" only when true. */
+  targetLonePackage?: boolean;
   /** Rows the "early" stage emitted, for "supply" producers that must not repeat them. */
   priorFindings?: Readonly<Record<string, Finding[]>>;
 }
@@ -444,7 +446,8 @@ const unreadableNestedManifests = (nested: readonly NestedSupply[]): string[] =>
 function dependencyState(input: DependencyInput, stage: DependencyDetectorDefinition["stage"]): DependencyState {
   const workspace = input.context.workspace;
   const license = licenseScope(input.context.legacyAdapterRoot());
-  if (input.targetLockfiles !== "none") delete license.lockfileAbsent;
+  // "(none)" is the empty inventory: its flag rests on the whole tree, and the scratch copy leaves parts of the target out.
+  if (input.targetLockfiles !== "none" || (license.source === "(none)" && input.targetLonePackage !== true)) delete license.lockfileAbsent;
   const { declared, workspaceInternalNames, declaredNames, rangeDeclarations, allNames, curatedClaims } = supplyPopulation(workspace.manifests, license, Boolean(input.pkg));
   const inventory = input.osv.assessment?.inventory ?? inventoryOsvInputs(input.context.legacyAdapterRoot(), input.context.paths);
   const lockfileLess = lockfileLessManifests(input.context.legacyAdapterRoot(), inventory);

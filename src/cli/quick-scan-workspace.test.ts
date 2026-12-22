@@ -56,10 +56,11 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("M9 workspace assessment at quick-
     } else {
       const m9Line = output.stdout.split("\n").find((line) => line.includes("M9") && line.includes("Framework-boundary correctness"))!;
       if (shape.startsWith("mixed")) {
-        expect(m9Line).toMatch(/[A-F] \(\d+\/100\)/);
+        // GitLab#3206: the unanalysed Astro workspace makes the grade a partial one, and the line says so.
+        expect(m9Line).toMatch(/[A-F] \(partial, \d+\/100 on the part read\)/);
       } else {
         expect(m9Line).toContain("NOT ASSESSED");
-        expect(m9Line).not.toMatch(/[A-F] \(\d+\/100\)/);
+        expect(m9Line).not.toMatch(/\d+\/100/);
       }
     }
   }, QUICK_SCAN_TEST_TIMEOUT_MS);

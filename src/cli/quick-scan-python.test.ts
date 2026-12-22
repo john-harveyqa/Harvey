@@ -104,11 +104,14 @@ describe.skipIf(!MECHANICAL_BINARIES_PRESENT)("quick-scan M5 Python evidence (#2
     const m5 = scorecard.dimensions.find((row) => row.module === "M5")!;
     expect(m5).toMatchObject({ status: "graded", grade: "A", score: 100 });
     expect(m5.partial === true).toBe(partial);
-    expect(scorecard.partialModules).toEqual(partial ? ["M5"] : []);
+    // GitLab#3216: C# also leaves M1's tenant-isolation step unrun, so M1 reads partial beside M5.
+    expect(scorecard.partialModules).toEqual(partial ? ["M1", "M5"] : []);
+    const m1Reasons = JSON.stringify(scorecard.dimensions.find((row) => row.module === "M1")!.partialReasons ?? []);
+    expect(m1Reasons.includes("Tenant isolation not assessed in C#")).toBe(partial);
     const { stdout } = await run([CLI, "--dir", target]);
     const text = stdout.replace(/\s+/g, " ");
     expect(/M5 +Dead code & slop — A \(partial, 100\/100 on the part read\)/.test(text)).toBe(partial);
-    expect(text.includes("(partial: M5)")).toBe(partial);
+    expect(text.includes("(partial: M1, M5)")).toBe(partial);
   }, QUICK_SCAN_TEST_TIMEOUT_MS);
 });
 

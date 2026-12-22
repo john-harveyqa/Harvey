@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { Ajv } from "ajv";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildSbom, collectDependencies, licenseCandidateIdentity, licenseScope, parsePackageLock, parsePnpmLock, parseYarnLock } from "./sbom.js";
-import { checkLicenseCompliance } from "./scan/supply-chain.js";
+import { checkLicenseCompliance, supplyChainScopeFinding } from "./scan/supply-chain.js";
 import { buildHtml } from "../report-template/render.mjs";
 
 const schemaRoot = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__", "schemas");
@@ -1299,6 +1299,99 @@ describe("completeness is always stated", () => {
     const src = collectDependencies(dir);
     expect(src.completeness).toBe("unknown");
     expect(src.note).toContain("not a dependency-free project");
+  });
+
+  // GitLab#3278: with no lockfile, a manifest that declares nothing is missing the same input as one that declares
+  // something, so it must not read as a step that did not run (which marks M1 partial on the free scorecard).
+  it("a package.json with no dependencies and no lockfile is a lockfile never supplied", async () => {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "no-deps" }));
+    const src = collectDependencies(dir);
+    expect(src.lockfileAbsent).toBe(true);
+    expect(src.note).not.toContain("no package.json");
+    expect(src.note).not.toContain("not listed");
+    const license = await checkLicenseCompliance(licenseScope(dir), { fetchImpl: vi.fn() });
+    expect(license.map((finding) => finding.coverageClass)).toEqual(["optional-scope"]);
+  });
+
+  const coverageRows = async (root = dir): Promise<(string | undefined)[]> => {
+    const license = licenseScope(root);
+    const findings = await checkLicenseCompliance(license, { fetchImpl: vi.fn(async () => new Response('{"license":"MIT","version":"1.0.0"}')) });
+    const scope = supplyChainScopeFinding({ license, treeNames: 0, declaredNames: 0, workspaceInternalNames: [] });
+    return [...findings, scope].map((finding) => `${finding.id} ${finding.coverageClass}`);
+  };
+
+  // The one case that differs from before GitLab#3278 is a single-package manifest, read in full, declaring nothing under
+  // dependencies or devDependencies, with no lockfile. `rows` is the class of both coverage rows; every row marked
+  // unchanged was read off src/sbom.ts as it was before the change.
+  const dependencyFree = '{"name":"root"}';
+  const withOne = '"dependencies":{"a":"1.0.0"}';
+  const refusedMember = { "packages/a/package.json": '{"name":"a","dependencies":{"lodash":1}}' };
+  it.each<{ shape: string; files: Record<string, string>; links?: Record<string, string>; rows: [string, string] }>([
+    { shape: "changed: {name} alone", files: { "package.json": dependencyFree }, rows: ["optional-scope", "optional-scope"] },
+    { shape: "changed: optionalDependencies only", files: { "package.json": '{"name":"lib","optionalDependencies":{"a":"1.0.0"}}' }, rows: ["optional-scope", "optional-scope"] },
+    { shape: "changed: peerDependencies only", files: { "package.json": '{"name":"lib","peerDependencies":{"a":"1.0.0"}}' }, rows: ["optional-scope", "optional-scope"] },
+    { shape: "unchanged: a settings-only pnpm-workspace.yaml and one dependency", files: { "package.json": `{${withOne}}`, "pnpm-workspace.yaml": "onlyBuiltDependencies:\n  - esbuild\n" }, rows: ["optional-scope", "optional-scope"] },
+    { shape: 'unchanged: "workspaces":{} and one dependency', files: { "package.json": `{"workspaces":{},${withOne}}` }, rows: ["optional-scope", "optional-scope"] },
+    { shape: "unchanged: one valid and one non-string dependency", files: { "package.json": '{"dependencies":{"a":1,"b":"1.0.0"}}' }, rows: ["optional-scope", "optional-scope"] },
+    { shape: "unchanged: a non-string range alone", files: { "package.json": '{"dependencies":{"a":1}}' }, rows: ["core-not-run", "core-not-run"] },
+    { shape: "unchanged: optionalDependencies that is an array", files: { "package.json": '{"optionalDependencies":["a"]}' }, rows: ["core-not-run", "core-not-run"] },
+    { shape: "unchanged: peerDependencies that is a string", files: { "package.json": '{"peerDependencies":"a"}' }, rows: ["core-not-run", "core-not-run"] },
+    { shape: "unchanged: a dependency-free root and a refused member", files: { "package.json": '{"workspaces":["packages/*"]}', ...refusedMember }, rows: ["core-not-run", "core-not-run"] },
+    { shape: "unchanged: a dependency-free root and an invalid-JSON member", files: { "package.json": '{"workspaces":["packages/*"]}', "packages/a/package.json": "{ not json" }, rows: ["core-not-run", "core-not-run"] },
+    { shape: "unchanged: a dependency-free root and an escaping member glob", files: { "package.json": '{"workspaces":["../outside-pkgs/*"]}' }, rows: ["core-not-run", "core-not-run"] },
+    { shape: 'unchanged: a dependency-free root with "workspaces":5', files: { "package.json": '{"workspaces":5}' }, rows: ["core-not-run", "core-not-run"] },
+    { shape: "unchanged: a dependency-free pnpm workspace", files: { "package.json": dependencyFree, "pnpm-workspace.yaml": "packages:\n  - packages/*\n", "packages/a/package.json": '{"name":"a"}' }, rows: ["core-not-run", "core-not-run"] },
+    { shape: "unchanged: a dependency-free workspace, all valid", files: { "package.json": '{"workspaces":["packages/*"]}', "packages/a/package.json": '{"name":"a"}' }, rows: ["core-not-run", "core-not-run"] },
+    { shape: "unchanged: a member an extglob names", files: { "package.json": '{"workspaces":["p/@(x|y)"]}', "p/x/package.json": '{"name":"x","dependencies":{"a":"1.0.0"}}' }, rows: ["core-not-run", "core-not-run"] },
+    { shape: "unchanged: a member folder called build", files: { "package.json": '{"workspaces":["p/*"]}', "p/build/package.json": '{"name":"b","dependencies":{"a":"1.0.0"}}' }, rows: ["core-not-run", "core-not-run"] },
+    { shape: "unchanged: a member folder called build beside a read one", files: { "package.json": '{"workspaces":["p/*"]}', "p/a/package.json": '{"name":"a"}', "p/build/package.json": '{"name":"b","dependencies":{"a":"1.0.0"}}' }, rows: ["core-not-run", "core-not-run"] },
+    { shape: "unchanged: a member that is a link leaving the audited folder", files: { "package.json": '{"workspaces":["p/*"]}', "../outside/package.json": '{"name":"o","dependencies":{"a":"1.0.0"}}' }, links: { "p/o": "../outside" }, rows: ["core-not-run", "core-not-run"] },
+    { shape: "unchanged: an undeclared nested package", files: { "package.json": dependencyFree, "p/x/package.json": '{"name":"x","dependencies":{"a":"1.0.0"}}' }, rows: ["core-not-run", "core-not-run"] },
+    { shape: "unchanged: an undeclared nested package with a numeric range", files: { "package.json": dependencyFree, "p/x/package.json": '{"name":"x","dependencies":{"a":1}}' }, rows: ["core-not-run", "core-not-run"] },
+    { shape: "unchanged: a lerna.json repository", files: { "package.json": dependencyFree, "lerna.json": '{"packages":["packages/*"]}', "packages/a/package.json": '{"name":"a"}' }, rows: ["core-not-run", "core-not-run"] },
+    { shape: "unchanged: frontend and backend beside a scripts-only root", files: { "package.json": '{"scripts":{"build":"x"}}', "frontend/package.json": '{"name":"f"}', "backend/package.json": '{"name":"b"}' }, rows: ["core-not-run", "core-not-run"] },
+    { shape: "unchanged: deno.lock", files: { "package.json": dependencyFree, "deno.lock": "{}" }, rows: ["core-not-run", "core-not-run"] },
+    { shape: "unchanged: shrinkwrap.yaml", files: { "package.json": dependencyFree, "shrinkwrap.yaml": "" }, rows: ["core-not-run", "core-not-run"] },
+    { shape: "unchanged: a root file named like a lockfile", files: { "package.json": dependencyFree, "My.Lock": "" }, rows: ["core-not-run", "core-not-run"] },
+    { shape: "changed: a nested folder with no package.json", files: { "package.json": dependencyFree, "p/x/index.ts": "", "locks/a.ts": "" }, rows: ["optional-scope", "optional-scope"] },
+    { shape: "changed: a package.json inside node_modules only", files: { "package.json": dependencyFree, "node_modules/a/package.json": '{"name":"a"}' }, rows: ["optional-scope", "optional-scope"] },
+  ])("both coverage rows for $shape", async ({ files, links, rows }) => {
+    const root = join(dir, "audited");
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(root, file)), { recursive: true });
+      writeFileSync(join(root, file), text);
+    }
+    for (const [link, target] of Object.entries(links ?? {})) {
+      mkdirSync(dirname(join(root, link)), { recursive: true });
+      symlinkSync(join(root, target), join(root, link), "dir");
+    }
+    expect(await coverageRows(root)).toEqual([`SUP-LICENSE-00 ${rows[0]}`, `SUP-SCOPE-00 ${rows[1]}`]);
+  });
+
+  // 225-R1-1: only dependencies and devDependencies are listed, so the note may not say the manifest declares nothing.
+  it.each([
+    { shape: "optional only", manifest: { optionalDependencies: { a: "^1.0.0" } }, named: "optionalDependencies (1 entry)" },
+    { shape: "peer only", manifest: { peerDependencies: { a: "^1.0.0", b: "^2.0.0" } }, named: "peerDependencies (2 entries)" },
+  ])("an empty inventory names what package.json holds and it did not list: $shape", async ({ manifest, named }) => {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "lib", ...manifest }));
+    const { note } = collectDependencies(dir);
+    expect(note).toContain("lists nothing under dependencies or devDependencies that this inventory reads");
+    expect(note).toContain(`Present in package.json and not listed: ${named}.`);
+    const [license] = await checkLicenseCompliance(licenseScope(dir), { fetchImpl: vi.fn(async () => new Response("{}", { status: 404 })) });
+    expect(license?.evidence).toContain(named);
+    expect(license?.evidence).not.toContain("lists no direct dependency");
+    expect(collectDependencies(dir).lockfileAbsent).toBe(true);
+  });
+
+  it.each(["bun.lock", "bun.lockb"])("a package.json with no dependencies beside %s has a lockfile that was not read", (lockfile) => {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "no-deps" }));
+    writeFileSync(join(dir, lockfile), "");
+    expect(collectDependencies(dir).lockfileAbsent).toBeUndefined();
+  });
+
+  it("an unreadable package.json is not reported as a lockfile never supplied", () => {
+    writeFileSync(join(dir, "package.json"), "{ not json");
+    expect(collectDependencies(dir).lockfileAbsent).toBeUndefined();
   });
 });
 

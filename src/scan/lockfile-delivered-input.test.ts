@@ -1,9 +1,10 @@
+import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Finding } from "../findings.js";
-import { targetLockfileEntries } from "../sbom.js";
+import { lonePackageTree, targetLockfileEntries } from "../sbom.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
 import { runRegisteredDependencyDetectors } from "./mechanical-dependency-registry.js";
 import { resolveScanScope } from "./scan-scope.js";
@@ -62,7 +63,7 @@ async function scopeRow(target: string, told: "from the target" | "nothing"): Pr
   try {
     const { findingsByDetector } = await runRegisteredDependencyDetectors({
       context, pkg: { dependencies: { "left-pad": "1.3.0" } }, osv: { failure: "not run" }, skipNetworkChecks: true,
-      ...(told === "from the target" ? { targetLockfiles: targetLockfileEntries(target) } : {}),
+      ...(told === "from the target" ? { targetLockfiles: targetLockfileEntries(target), targetLonePackage: lonePackageTree(target) } : {}),
     }, "supply");
     return (findingsByDetector["supply-chain-scope"] ?? []).find((finding) => finding.id === "SUP-SCOPE-00")!;
   } finally {
@@ -89,6 +90,25 @@ describe("a lockfile that is in the target reads as a step that did not run (203
       for (const shape of order) read[shape] = (await scopeRow(deliver(shape), "from the target")).coverageClass;
       expect(read).toEqual({ "no lockfile": "optional-scope", ...Object.fromEntries(present.map((shape) => [shape, "core-not-run"])) });
     }
+  });
+
+  // GitLab#3278: the scratch copy of a Git target leaves an untracked nested package out, so whether the package is alone
+  // is read from the delivered target.
+  it("reads a dependency-free package as no lockfile supplied only when the delivered tree holds it alone", async () => {
+    const read: (string | undefined)[] = [];
+    for (const nested of [false, true]) {
+      const target = mkdtempSync(join(tmpdir(), "harvey-lone-input-"));
+      dirs.push(target);
+      writeFileSync(join(target, "package.json"), JSON.stringify({ name: "x" }));
+      execFileSync("git", ["init", "--quiet", target]);
+      execFileSync("git", ["-C", target, "add", "package.json"]);
+      if (nested) {
+        mkdirSync(join(target, "p", "x"), { recursive: true });
+        writeFileSync(join(target, "p", "x", "package.json"), JSON.stringify({ name: "x", dependencies: { "left-pad": "1.3.0" } }));
+      }
+      read.push((await scopeRow(target, "from the target")).coverageClass);
+    }
+    expect(read).toEqual(["optional-scope", "core-not-run"]);
   });
 
   it("a run that was told nothing about the target never reads 'no lockfile was supplied'", async () => {

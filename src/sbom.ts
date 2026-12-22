@@ -35,7 +35,7 @@ import { join, posix } from "node:path";
 import { parse as parseYaml } from "yaml";
 import parseSpdxExpression from "spdx-expression-parse";
 import { errorCause, renderClientText, reportFrame } from "./client-path-text.js";
-import { findEntriesNamed, readFileInside, RefusedTargetFileError } from "./fs-walk.js";
+import { findEntriesNamed, readEntriesSafe, readFileInside, RefusedTargetFileError } from "./fs-walk.js";
 import { stripTrailingComment } from "./line-rest.js";
 import { redactSecrets } from "./secret-redact.js";
 import { collectWorkspaceManifests } from "./workspaces.js";
@@ -1504,7 +1504,7 @@ function unselectedRangeSources(dir: string, selected?: string): DependencyRange
 // version — a real but plainly-labelled degradation, never presented as the resolved tree.
 // A manifest that is present but not valid JSON (a merge conflict, a trailing comma, a template
 // placeholder) is a target-input defect to disclose, never a reason to abort the scan (#1681).
-function manifestComponents(dir: string): { components: SbomComponent[]; unreadable?: string } {
+function manifestComponents(dir: string): { components: SbomComponent[]; unreadable?: string; declaresNothing?: { notListed: string } } {
   const path = join(dir, "package.json");
   if (!existsSync(path)) return { components: [] };
   let pkg: Record<string, unknown>;
@@ -1528,7 +1528,19 @@ function manifestComponents(dir: string): { components: SbomComponent[]; unreada
   const declared = (section: unknown): [string, string][] =>
     isRecord(section) ? Object.entries(section).filter((entry): entry is [string, string] => typeof entry[1] === "string") : [];
   const malformed = ["dependencies", "devDependencies"].filter((section) => pkg[section] !== undefined && !isRecord(pkg[section]));
+  // GitLab#3278: a single-package manifest (no `workspaces` key of any value) whose dependency sections are each absent
+  // or an object of string ranges, so what it declares is known. Only such a manifest can be read as declaring nothing.
+  const sections = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
+  const singlePackageReadInFull = !Object.hasOwn(pkg, "workspaces") && sections.every((section) => {
+    const value = pkg[section];
+    return value === undefined || (isRecord(value) && Object.values(value).every((range) => typeof range === "string"));
+  });
+  const notListed = ["optionalDependencies", "peerDependencies"].flatMap((section) => {
+    const count = declared(pkg[section]).length;
+    return count ? [`${section} (${count} entr${count === 1 ? "y" : "ies"})`] : [];
+  }).join(", ");
   return {
+    ...(singlePackageReadInFull ? { declaresNothing: { notListed } } : {}),
     components: [
       ...declared(pkg.dependencies).map(([name, version]) => ({ name, version })),
       ...declared(pkg.devDependencies).map(([name, version]) => ({ name, version, dev: true })),
@@ -1552,6 +1564,24 @@ const LOCKFILE_NAMES: readonly string[] = ["package-lock.json", "pnpm-lock.yaml"
 export function targetLockfileEntries(targetDir: string): "none" | "present" {
   const walk = findEntriesNamed(targetDir, LOCKFILE_NAMES, { skipFolders: ["node_modules"] });
   return walk.complete && walk.found.length === 0 ? "none" : "present";
+}
+
+/**
+ * GitLab#3278: whether `root` is a lone package: no pnpm-workspace.yaml, no root entry that may be a lockfile (of any
+ * package manager, so any non-folder named like one), and no package.json below it outside node_modules. A listing or
+ * a walk that does not finish answers no.
+ */
+export function lonePackageTree(root: string): boolean {
+  if (existsSync(join(root, "pnpm-workspace.yaml"))) return false;
+  try {
+    const { entries, dangling } = readEntriesSafe(root);
+    const names = [...entries.filter((entry) => !entry.isDirectory).map((entry) => entry.name), ...dangling];
+    if (names.some((name) => /lock|shrinkwrap/i.test(name))) return false;
+  } catch {
+    return false;
+  }
+  const walk = findEntriesNamed(root, ["package.json"], { skipFolders: ["node_modules"] });
+  return walk.complete && walk.found.every((path) => path === "package.json");
 }
 
 export function collectDependencies(dir: string, only?: string): DependencySource {
@@ -1623,17 +1653,25 @@ export function collectDependencies(dir: string, only?: string): DependencySourc
     };
   }
 
-  const { components: fallback, unreadable } = manifestComponents(dir);
+  const { components: fallback, unreadable, declaresNothing } = manifestComponents(dir);
   const rangeScopes = unselectedRangeSources(dir);
   const unsupportedLockfiles = rangeScopes.length > 0
     ? `Lockfile source(s) ${rangeScopes.map((scope) => scope.source).join(", ")} are present, but no supported resolved-tree parser selected them.`
     : undefined;
+  // Only a whole-directory read can say no lockfile exists, and a lockfile of a package manager Harvey has no parser for (bun's) is one.
+  const lockfileAbsent = unsupportedLockfiles === undefined && only === undefined && !["bun.lockb", "bun.lock"].some((file) => existsSync(join(dir, file)));
   if (fallback.length === 0) {
+    // GitLab#3278: with no lockfile, a lone package whose manifest declares no dependency is missing the same input as
+    // one that declares some. Every other shape keeps its earlier answer; the others are GitLab#3288.
+    const nothingDeclared = lockfileAbsent && !unreadable && declaresNothing && lonePackageTree(dir) ? declaresNothing : undefined;
     return { components: [], installations: [], licenseOrigins: [], unresolvedLockAliases: [], source: "(none)", completeness: "unknown", note: unreadable
       ? `${unsupportedLockfiles ? `${unsupportedLockfiles} ` : ""}${unreadable}, so no dependency inventory could be built. This is an empty BOM, not a dependency-free project.`
       : unsupportedLockfiles
       ? `${unsupportedLockfiles} No manifest dependency inventory was available. This is an empty BOM, not a dependency-free project.`
-      : "No lockfile and no package.json were found, so no dependency inventory could be built. This is an empty BOM, not a dependency-free project.", rangeScopes };
+      : nothingDeclared
+      ? `package.json lists nothing under dependencies or devDependencies that this inventory reads, and no supported lockfile was read, so the dependency inventory is empty.${nothingDeclared.notListed ? ` Present in package.json and not listed: ${nothingDeclared.notListed}.` : ""} This is an empty BOM, not proof of a dependency-free project.`
+      : "No lockfile and no package.json were found, so no dependency inventory could be built. This is an empty BOM, not a dependency-free project.", rangeScopes,
+      ...(nothingDeclared ? { lockfileAbsent: true as const } : {}) };
   }
   return {
     components: fallback,
@@ -1642,8 +1680,7 @@ export function collectDependencies(dir: string, only?: string): DependencySourc
     unresolvedLockAliases: [],
     source: "package.json",
     completeness: "incomplete",
-    // Only a whole-directory read can say no lockfile exists, and a lockfile of a package manager Harvey has no parser for (bun's) is one.
-    ...(unsupportedLockfiles === undefined && only === undefined && !["bun.lockb", "bun.lock"].some((file) => existsSync(join(dir, file))) ? { lockfileAbsent: true as const } : {}),
+    ...(lockfileAbsent ? { lockfileAbsent: true as const } : {}),
     note: `${unsupportedLockfiles ?? "No lockfile was found."}${unreadable ? ` ${unreadable}.` : ""} This BOM lists the manifest's DIRECT dependencies at their declared version RANGES only — the transitive tree is NOT included and the versions are not resolved.`,
     rangeScopes,
   };
