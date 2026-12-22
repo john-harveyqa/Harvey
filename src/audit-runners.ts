@@ -41,6 +41,7 @@ import { GIT_HISTORY_UNUSABLE_PREFIX } from "./scan/git-probe.js";
 import { detectOrm, ORM_LABELS, type TargetOrm } from "./scan/framework-detect.js";
 import { isBoundedRuleSetRow, parseSourcePopulationReceipt, type SourcePopulationReceipt, unexaminedLanguageGap } from "./scan/polyglot-quality.js";
 import { checkUnreadablePaths } from "./scan/path-identity-coverage.js";
+import { qualityScanDeadlineMs, qualityScanScopeCount } from "./quality-scan-deadline.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
 import { notRegularFileFinding, outsideTargetLinkFinding, parseUnreadableSidecar, unresolvedLinkFinding } from "./simplify-scan.js";
 import { unreadableClause } from "./scan/unreadable-read.js";
@@ -1572,11 +1573,31 @@ const knipVouch = (target: string): string[] => isHarveyCalibrationTarget(target
 // named to run-audit with --checkout-root, else (perApp) the target the apps were enumerated from.
 const checkoutRootArgs = (ctx: RunContext): string[] => ctx.checkoutRoot && ctx.checkoutRoot !== ctx.targetDir ? ["--checkout-root", ctx.checkoutRoot] : [];
 
+// GitLab#2604: the M4 and M5 runners start quality-scan under an outer deadline. The per-step limit is passed as
+// `--timeout` and the whole-run deadline is derived from that same number (src/quality-scan-deadline.ts), so a tree that
+// stalls the CLI outside its own per-call limits ends as a not-assessed row instead of holding the audit for ever.
+// The `--timeout` operand is the literal "120" so the audited spawn row sees it; src/quality-scan-deadline.test.ts holds it equal to QUALITY_SCAN_STEP_SECONDS.
+const qualityScanDeadline = (ctx: RunContext): { timeoutMs: number } => ({ timeoutMs: qualityScanDeadlineMs(qualityScanScopeCount(ctx.targetDir)) });
+
+// What the stop measured, said plainly: "every process the audit found" only when the child was found and the last look found none left; a descendant re-parented before the first look is neither found nor reported.
+const QUALITY_SCAN_STOP_SENTENCE = {
+  complete: "The pass was stopped, with every process the audit found it had started",
+  partial: "The pass was stopped and the processes the audit could find were ended, but some may still be running",
+  "not-enumerated": "The pass was stopped but its descendant processes could not be enumerated, so only the process the audit started was ended",
+} as const;
+
+/** The not-assessed reason of a failed quality-scan start. A deadline names the module and says the pass did not complete. */
+const qualityScanReason = (module: "M4" | "M5", pass: string, failure: string, receipt: CommandExecutionReceipt | undefined, descendantEnd?: "complete" | "partial" | "not-enumerated"): string =>
+  receipt?.outcome.state === "timed-out"
+    ? `${module} ${pass} did not complete: ${failure}. ${QUALITY_SCAN_STOP_SENTENCE[descendantEnd ?? "partial"]}, so nothing was measured; this is not a result of zero findings`
+    : failure;
+
 const m4Run = async (ctx: RunContext): Promise<ProbeResult> => {
   const outPath = captureOut(ctx, "M4");
   const command = `pnpm quality-scan ${ctx.targetDir}`;
-  const { ok, output, stderr, receipt } = await ctx.exec("pnpm", ["quality-scan", ctx.targetDir, ...knipVouch(ctx.targetDir), ...checkoutRootArgs(ctx), ...(outPath ? ["--out", outPath] : [])]);
-  if (!ok) return { kind: "not-assessed", reason: `${command} ${childFailure(ctx, output, receipt)}`, provenance: "MEASURED", falsifier: command };
+  // The literal "quality-scan" operand stays in this call: the effectiveness inventory reads the command edge from it.
+  const { ok, output, stderr, receipt, descendantEnd } = await ctx.exec("pnpm", ["quality-scan", ctx.targetDir, "--timeout", "120", ...knipVouch(ctx.targetDir), ...checkoutRootArgs(ctx), ...(outPath ? ["--out", outPath] : [])], qualityScanDeadline(ctx));
+  if (!ok) return { kind: "not-assessed", reason: qualityScanReason("M4", "duplication pass", `${command} ${childFailure(ctx, output, receipt)}`, receipt, descendantEnd), provenance: "MEASURED", falsifier: command };
   const findings = outPath && ctx.readFindings ? ctx.readFindings(outPath) : parseFindings(output);
   if (!findings) return { kind: "not-assessed", reason: `could not read quality-scan output to confirm jscpd ran: ${trimOut(ctx, output)}`, provenance: "MEASURED", falsifier: command };
   const lines = linesCompared(stderr);
@@ -1691,8 +1712,9 @@ const m5Run = async (ctx: RunContext): Promise<ProbeResult> => {
   const depsInstalled = hasNodeModules(ctx);
   const outPath = captureOut(ctx, "M5");
   const command = `pnpm quality-scan ${ctx.targetDir}`;
-  const { ok, output, stderr, receipt } = await ctx.exec("pnpm", ["quality-scan", ctx.targetDir, ...knipVouch(ctx.targetDir), ...checkoutRootArgs(ctx), ...(outPath ? ["--out", outPath] : [])]);
-  if (!ok) return withSourceTier({ kind: "not-assessed", reason: `${command} ${childFailure(ctx, output, receipt)}`, provenance: "MEASURED", falsifier: command });
+  // The literal "quality-scan" operand stays in this call: the effectiveness inventory reads the command edge from it.
+  const { ok, output, stderr, receipt, descendantEnd } = await ctx.exec("pnpm", ["quality-scan", ctx.targetDir, "--timeout", "120", ...knipVouch(ctx.targetDir), ...checkoutRootArgs(ctx), ...(outPath ? ["--out", outPath] : [])], qualityScanDeadline(ctx));
+  if (!ok) return withSourceTier({ kind: "not-assessed", reason: qualityScanReason("M5", "dead-code pass", `${command} ${childFailure(ctx, output, receipt)}`, receipt, descendantEnd), provenance: "MEASURED", falsifier: command });
   // The verdict array is read from the captured --out file when capturing (quality-scan writes a
   // bare Finding[] there and stays silent on stdout), else parsed from stdout (#312/#419).
   const findings = outPath && ctx.readFindings ? ctx.readFindings(outPath) : parseFindings(output);

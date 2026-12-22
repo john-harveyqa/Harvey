@@ -21,6 +21,7 @@ import {
   type CommandExecutionReceipt,
   type CommandTerminalState,
 } from "./producer-execution-receipt.js";
+import { DescendantTree } from "./process-tree.js";
 import { socketSafeTmpdir } from "./socket-safe-tmpdir.js";
 
 type ProbeExecOptions = NonNullable<Parameters<RunContext["exec"]>[2]>;
@@ -31,6 +32,9 @@ type ProbeExecOptions = NonNullable<Parameters<RunContext["exec"]>[2]>;
 export const MAX_OUTPUT_BYTES = 1024 * 1024;
 const KILL_GRACE_MS = 500;
 const STREAM_CLOSE_GRACE_MS = 500;
+// After a stop, the child's descendants are killed again, by fresh snapshot, until none is left, for at most this long.
+const TREE_REAP_BOUND_MS = 2_000;
+const TREE_REAP_STEP_MS = 25;
 
 type OutputCompleteness = { stdout: "complete" | "truncated" | "unknown"; stderr: "complete" | "truncated" | "unknown" };
 
@@ -41,6 +45,8 @@ interface ChildResult {
   signal: NodeJS.Signals | null;
   error?: NodeJS.ErrnoException;
   completeness: OutputCompleteness;
+  /** How far the stop of the child's descendants was measured to reach (DescendantTree.end, src/process-tree.ts). */
+  descendantEnd?: "complete" | "partial" | "not-enumerated";
 }
 
 function terminalState(result: ChildResult): CommandTerminalState {
@@ -75,13 +81,25 @@ function executeChild(command: string, argv: string[], options: ProbeExecOptions
     let escalation: NodeJS.Timeout | undefined;
     let streamDeadline: NodeJS.Timeout | undefined;
 
+    // GitLab#2604: the child stays in its caller's process group, so a terminal interrupt, a hang-up or a kill of the
+    // group reaches it with no code of ours. When a deadline or the output cap stops it, its descendants are ended by
+    // ancestry (src/process-tree.ts), from a snapshot taken before anything is signalled.
+    let tree: DescendantTree | undefined;
     const terminate = () => {
       if (escalation) return;
+      // A child that has already exited has been reaped and its pid may be reused, so it is not a root (the tree
+      // then finds nothing and signals nothing). Node sets exitCode or signalCode in the same synchronous step in which
+      // libuv reaps the child, and the table read and the first signals below run synchronously in this callback with no
+      // return to the event loop, so a child still reported unexited here is not reaped before they are done.
+      const unreaped = child.exitCode === null && child.signalCode === null;
+      if (child.pid !== undefined) tree = new DescendantTree(child.pid, unreaped);
       child.kill("SIGTERM");
+      tree?.signalRecorded("SIGTERM");
       // A handler may ignore SIGTERM or exit zero. Keep the interruption as the outcome and
       // wait for actual process termination; never finalize from the deadline callback alone.
       escalation = setTimeout(() => {
         if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+        tree?.killRemaining(child.exitCode === null && child.signalCode === null);
         streamDeadline = setTimeout(() => {
           // Descendants can inherit these descriptors after the owned child exits. Closing our
           // read ends bounds cleanup without claiming that an incomplete stream was complete.
@@ -116,10 +134,16 @@ function executeChild(command: string, argv: string[], options: ProbeExecOptions
       });
     }
     child.on("error", (cause: NodeJS.ErrnoException) => { error = cause; });
-    child.once("close", (status, signal) => {
+    child.once("close", (status, signal) => { void settle(status, signal); });
+    const settle = async (status: number | null, signal: NodeJS.Signals | null) => {
       clearTimeout(deadline);
       clearTimeout(escalation);
       clearTimeout(streamDeadline);
+      // The child's close can precede a descendant's exit: kill again, by fresh snapshot, until none is left.
+      if (tree?.enumerated) {
+        const limit = performance.now() + TREE_REAP_BOUND_MS;
+        while (tree.killRemaining(false) > 0 && performance.now() < limit) await new Promise((done) => setTimeout(done, TREE_REAP_STEP_MS));
+      }
       if (outputLimited) {
         for (const name of ["stdout", "stderr"] as const) {
           if (completeness[name] === "complete") completeness[name] = "unknown";
@@ -132,13 +156,14 @@ function executeChild(command: string, argv: string[], options: ProbeExecOptions
         status,
         signal,
         completeness,
+        ...(tree ? { descendantEnd: tree.end } : {}),
         ...(timedOut
           ? { error: Object.assign(new Error(`command timed out after ${options.timeoutMs}ms`), { code: "ETIMEDOUT" }) }
           : outputLimited
             ? { error: Object.assign(new Error("command exceeded the output buffer limit"), { code: "ENOBUFS" }) }
             : error ? { error } : {}),
       });
-    });
+    };
     const timeoutMs = options.timeoutMs;
     if (timeoutMs !== undefined) {
       const checkDeadline = () => {
@@ -255,7 +280,7 @@ export const probeExec: RunContext["exec"] = async (command, argv, opts) => {
   // orchestrator crash — hand it back and let the module's probe describe it.
   if (!commandReceiptSucceeded(receipt)) {
     const artifactError = receipt.artifactFailures.map((artifact) => `declared ${artifact.role} artifact ${artifact.reason}: ${artifact.path}`).join("; ");
-    return { ok: false, output: [stderr || stdout || r.error?.message || "", artifactError].filter(Boolean).join("\n"), stderr, receipt };
+    return { ok: false, output: [stderr || stdout || r.error?.message || "", artifactError].filter(Boolean).join("\n"), stderr, receipt, ...(r.descendantEnd ? { descendantEnd: r.descendantEnd } : {}) };
   }
-  return { ok: true, output: stdout, stderr, receipt };
+  return { ok: true, output: stdout, stderr, receipt, ...(r.descendantEnd ? { descendantEnd: r.descendantEnd } : {}) };
 };

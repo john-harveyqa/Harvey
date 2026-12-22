@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { gitRefusalOf } from "./scan/git-probe.js";
 import { isGitRepoRoot } from "./scan/secrets.js";
 import { assertAuditComplete, AUDIT_MODULES, buildAuditCoverage, type AuditModule } from "./audit-coverage.js";
@@ -16,6 +16,7 @@ import { conservationLedger } from "./conservation-ledger.js";
 import type { TargetOrm } from "./scan/framework-detect.js";
 import { runAudit } from "./audit-runner.js";
 import { probeExec } from "./probe-exec.js";
+import { installSignalGuard } from "./cli/signal-guard-test-support.js";
 import { piiProtectionScope } from "./pii-protection-review.js";
 import { AUDIT_RUNNERS, setDeclaredCredentials } from "./audit-runners.js";
 import { checkConservation, STOPPED_CHILD_REASON } from "./audit-conservation.js";
@@ -40,6 +41,13 @@ import { unresolvableReferences } from "../tools/issue-reference-census.mjs";
 
 // #1137: placeholder meta so a probe outcome can be assembled into a deliverable and its delivery
 // asserted end to end.
+// Rows here run the real probeExec, whose output cap ends a child through the real DescendantTree (GitLab#2604).
+const guard = installSignalGuard();
+// Registered first, so it runs after every other cleanup in this file.
+afterAll(() => guard.restore());
+beforeEach(() => { expect(guard.installed(), "the signal guard must wrap process.kill").toBe(true); });
+afterEach(() => { expect(guard.takeRefused(), "a signal outside this test's own processes was attempted").toEqual([]); });
+
 const m5137Meta: ReportMeta = {
   client: "C", subtitle: "s", date: "2026-07-26", commit: "abc", auditor: "a", confidential: true,
   overallHealth: 7, tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc",
