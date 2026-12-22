@@ -19,6 +19,16 @@ import { probeExec } from "./probe-exec.js";
 import { installSignalGuard } from "./cli/signal-guard-test-support.js";
 import { piiProtectionScope } from "./pii-protection-review.js";
 import { AUDIT_RUNNERS, setDeclaredCredentials } from "./audit-runners.js";
+import { isTenantScopingNotice, TENANT_SCOPING_STEPS } from "../report-template/tenant-scoping.mjs";
+import { runDetectDeeper } from "./cli/detect-deeper.js";
+import { detectAppRouterFindings } from "./detectors/app-router.js";
+import { checkUnreadSourceExtensions } from "./scan/ext-coverage.js";
+import { importGraphNotAssessedRows } from "./scan/import-graph-scope.js";
+import { checkUnanalysedLanguages } from "./scan/language-coverage.js";
+import { checkUnreadablePaths } from "./scan/path-identity-coverage.js";
+import { semgrepUnavailableFinding } from "./scan/semgrep.js";
+import { checkUnassessedSfcFiles } from "./scan/sfc-coverage.js";
+import { detectUnwalkableSourceFindings } from "./scan/walk-depth.js";
 import { checkConservation, STOPPED_CHILD_REASON } from "./audit-conservation.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { M5_HARDCODED_SOURCE_COVERAGE_ID } from "./detectors/m5-hardcoded-deployment.js";
@@ -181,6 +191,8 @@ const ctx = (over: Partial<RunContext> = {}): RunContext => quickScanWritesRepor
   // not exist. "unknown" is the shape that changes nothing: no data layer recognised, so every M1
   // tier stays applicable and the pre-#1556 expectations in this file hold unchanged.
   detectOrm: () => "unknown",
+  // GitLab#3249: likewise, no Supabase project anywhere unless a test says so, since "/target" holds no tree to walk.
+  mayHoldSupabase: () => false,
   ...over,
 });
 
@@ -2623,32 +2635,121 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
     expect(allThree?.detail).toMatch(/connected pass.*semantic pass.*live pass/);
   });
 
-  // ---- GitLab#3249: the live checks' absence is a row, so the cover's tenant-isolation claim drops ----
-  const liveNotice = async (over: Partial<RunContext>) => (await runAudit(AUDIT_RUNNERS, ctx({ artifactsDir: "/artifacts", now: NOW, ...over }))).findings.filter((f) => f.id === "M1-LIVE-00");
-  const recordedM1 = (pass: string, ...prior: string[]): Partial<RunContext> => ({ readArtifact: (p: string) => (p.endsWith("M1.pass.json") ? { module: "M1", target: "/target", pass, generatedAt: iso(DAY), priorPasses: prior.map((name) => ({ module: "M1", target: "/target", pass: name, generatedAt: iso(DAY) })) } : undefined) });
+  // ---- GitLab#3249: a database tier's absence is a row, so the cover's tenant-isolation claim drops ----
+  const onlyM1 = (): ModuleRunner[] => AUDIT_MODULES.map((module) => (module === "M1" ? AUDIT_RUNNERS.find((runner) => runner.module === "M1")! : probe(module, { status: "ran", detail: `ran ${module}` })));
+  const recordedM1 = (passes: Record<string, Finding[]>): Partial<RunContext> => {
+    const slots = Object.entries(passes).map(([pass, findings]) => ({ module: "M1", target: "/target", pass, generatedAt: iso(DAY), findings }));
+    return { readArtifact: (p: string) => (p.endsWith("M1.pass.json") && slots.length ? { ...slots[0], priorPasses: slots.slice(1) } : undefined) };
+  };
+  const allPasses = { semantic: [], live: [], connected: [] };
+  /** The M1 row and the rendered cover of a run whose other modules ran. */
+  const deliver = async (over: Partial<RunContext>, mechanical: Finding[] = []) => {
+    const context = ctx({ artifactsDir: "/artifacts", now: NOW, captureDir: "/capture", readFindings: () => structuredClone(mechanical), ...over });
+    const result = await runAudit(onlyM1(), context);
+    const document = assembleEngagementDocument(result.recorded, context.env, result.findings, { ...m5137Meta, tenantIsolation: "Verified — tenants isolated" });
+    const html = buildHtml(document);
+    const at = html.indexOf(">Tenant isolation</div>") + ">Tenant isolation</div>".length;
+    const card = html.slice(at, html.indexOf("Confirmed M1 defects only", at)).replace(/<\/div>/g, "\n").replace(/<[^>]+>/g, "").split("\n").map((line) => line.trim()).filter(Boolean);
+    return { row: document.coverage!.find((entry) => entry.module === "M1")!, ids: (document.coverage!.find((entry) => entry.module === "M1")!.notices ?? []).map((n) => n.id), cover: card[0]!, html };
+  };
+  const tierRows = async (over: Partial<RunContext>) => (await deliver(over)).ids.filter((id) => id === "M1-LIVE-00" || id === "M1-CONNECTED-00").sort();
 
-  it("M1 writes the live-checks-not-run row where the deployed database surface applies and no live pass is recorded", async () => {
-    for (const over of [{}, recordedM1("semantic"), recordedM1("connected", "semantic"), { detectOrm: () => "supabase" as const }]) {
-      expect((await liveNotice(over)).map((f) => f.coverageClass)).toEqual(["core-not-run"]);
+  it("keeps the cover verified only when every applicable database tier is recorded and nothing did not run", async () => {
+    const { ids, cover } = await deliver(recordedM1(allPasses));
+    expect([ids.filter((id) => isTenantScopingNotice(id!)), cover]).toEqual([[], "Verified — tenants isolated verified"]);
+  });
+
+  it("writes the live row on every data layer the live tier applies to, and only without a recorded live pass (220-R2-1)", async () => {
+    for (const orm of ["supabase", "unknown", "prisma", "drizzle", "raw-sql", "mongoose"] as const) {
+      const without = await deliver({ detectOrm: () => orm, ...recordedM1({ semantic: [], connected: [] }) });
+      expect([orm, without.ids.includes("M1-LIVE-00"), without.cover.startsWith("Not fully verified — see M1 scope")]).toEqual([orm, true, true]);
+      expect(without.row.reason).toMatch(/live \(`pnpm detect-deeper`\)/);
+      expect(await tierRows({ detectOrm: () => orm, ...recordedM1(allPasses) })).toEqual([]);
     }
   });
 
-  it("M1 writes no live-checks row when a live pass is recorded, or the data layer has no Supabase project", async () => {
-    expect(await liveNotice(recordedM1("live"))).toEqual([]);
-    expect(await liveNotice(recordedM1("semantic", "live"))).toEqual([]);
-    for (const orm of ["prisma", "drizzle", "raw-sql"] as const) expect(await liveNotice({ detectOrm: () => orm })).toEqual([]);
+  it("writes the connected row where the connected tier applies and no connected pass is recorded (220-R2-2)", async () => {
+    const { ids, cover, html } = await deliver({ detectOrm: () => "supabase", ...recordedM1({ semantic: [], live: [] }) });
+    expect([ids.includes("M1-CONNECTED-00"), ids.includes("M1-LIVE-00")]).toEqual([true, false]);
+    expect(cover).toContain("Not fully verified — see M1 scope NOT verified this engagement — M1 tenant-scoping step not run (M1-CONNECTED-00)");
+    expect(html).toContain("Connected database checks not run: effective authorization, Advisor row-level security lints, drift from the committed migrations");
+    expect(await tierRows({ detectOrm: () => "prisma", ...recordedM1({ semantic: [], live: [] }) })).toEqual([]);
+    expect(await tierRows({ detectOrm: () => "prisma", mayHoldSupabase: () => true, ...recordedM1({ semantic: [], live: [] }) })).toEqual(["M1-CONNECTED-00"]);
+    expect(await tierRows({ detectOrm: () => "supabase" })).toEqual(["M1-CONNECTED-00", "M1-LIVE-00"]);
   });
 
-  it("carries the live-checks row to the M1 row, the rendered scope rows and the cover", async () => {
-    const context = ctx({ artifactsDir: "/artifacts", now: NOW, captureDir: "/capture", readFindings: () => [], ...recordedM1("semantic", "connected") });
-    const result = await runAudit(AUDIT_RUNNERS, context);
-    const document = assembleEngagementDocument(result.recorded, context.env, result.findings, { ...m5137Meta, tenantIsolation: "Verified — tenants isolated" });
-    expect(document.coverage!.find((row) => row.module === "M1")!.notices!.map((n) => n.id)).toContain("M1-LIVE-00");
-    expect(document.meta.tenantIsolation).toMatch(/^Not fully verified — see M1/);
-    const html = buildHtml(document);
-    expect(html).toContain("Live database checks not run: SECURITY DEFINER functions and their review, table grants, row-level security policies");
-    expect(html).toContain("M1 tenant-scoping step not run (M1-LIVE-00)");
-    expect(html).not.toContain('<span class="pill">verified</span>');
+  const emptyDatabase = { unsafe: async () => [] };
+
+  it("lowers the cover for a recorded live pass that had no tenancy model, and not for one that had (220-R2-2)", async () => {
+    const without = (await runDetectDeeper(emptyDatabase as never)).findings;
+    const lowered = await deliver(recordedM1({ ...allPasses, live: without }));
+    expect(lowered.cover).toContain("M1 tenant-scoping step not run (M1-LIVE-POLICY-00)");
+    expect(lowered.html).toContain("Deployed row-level security policy review not run: no tenancy model was given");
+    for (const model of [{ tenantKey: "tenant_id" }, { tenantKey: "", mode: "per-user" as const }]) {
+      const reviewed = (await runDetectDeeper(emptyDatabase as never, new Set(), model)).findings;
+      expect((await deliver(recordedM1({ ...allPasses, live: reviewed }))).cover).toBe("Verified — tenants isolated verified");
+    }
+  });
+
+  it("finds a Supabase project below the root with the real detectors, through to the rendered cover (220-S2-1)", async () => {
+    const tree = (rootManifest: object, app: (dir: string) => void): string => {
+      const dir = mkdtempSync(join(tmpdir(), "m1-monorepo-"));
+      writeFileSync(join(dir, "package.json"), JSON.stringify(rootManifest));
+      mkdirSync(join(dir, "apps", "web"), { recursive: true });
+      app(join(dir, "apps", "web"));
+      return dir;
+    };
+    const prisma = { private: true, devDependencies: { prisma: "6.0.0" } };
+    const nested = tree(prisma, (app) => { mkdirSync(join(app, "supabase", "migrations"), { recursive: true }); });
+    const declared = tree(prisma, (app) => writeFileSync(join(app, "package.json"), JSON.stringify({ dependencies: { "@supabase/supabase-js": "2.0.0" } })));
+    const unreadable = tree(prisma, (app) => writeFileSync(join(app, "package.json"), "{ not json"));
+    const linked = tree(prisma, (app) => symlinkSync(tmpdir(), join(app, "supabase")));
+    const none = tree(prisma, (app) => writeFileSync(join(app, "package.json"), JSON.stringify({ dependencies: { next: "15.0.0" } })));
+    try {
+      for (const dir of [nested, declared, unreadable, linked, none]) {
+        const found = await deliver({ targetDir: dir, detectOrm: undefined, mayHoldSupabase: undefined, readArtifact: (p: string) => (p.endsWith("M1.pass.json") ? { module: "M1", target: dir, pass: "semantic", generatedAt: iso(DAY), priorPasses: [{ module: "M1", target: dir, pass: "live", generatedAt: iso(DAY) }] } : undefined) });
+        expect([dir === none, found.ids.includes("M1-CONNECTED-00")]).toEqual([dir === none, dir !== none]);
+        expect(found.cover.startsWith(dir === none ? "Verified — tenants isolated" : "Not fully verified — see M1 scope")).toBe(true);
+        expect((found.row.detail ?? "").includes("no Supabase project")).toBe(dir === none);
+      }
+    } finally {
+      for (const dir of [nested, declared, unreadable, linked, none]) rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // GitLab#3249 (220-S1-2, 220-R2-2): a listed id that no producer writes when its step did not run lowers nothing.
+  it("lowers the cover, through the M1 runner, with the row each listed step's producer writes when it did not run", async () => {
+    const overflow = (id: string) => detectUnwalkableSourceFindings([], undefined, [{ detector: id, selectedFiles: 1 }]);
+    const sources = mkdtempSync(join(tmpdir(), "m1-not-read-"));
+    mkdirSync(join(sources, "api"));
+    writeFileSync(join(sources, "api", "main.py"), "x = 1\n");
+    writeFileSync(join(sources, "page.svelte"), "<p>a</p>\n");
+    writeFileSync(join(sources, "unread.ts"), "export const a = 1;\n");
+    const mechanical: Record<string, () => Finding[]> = {
+      "semgrep:semgrep-and-companion-config": () => [semgrepUnavailableFinding("not installed")],
+      "detector:app-router": () => detectAppRouterFindings([{ path: "app/actions.ts", text: '"use server";\nimport { createClient } from "@/lib/supabase";\nexport async function u(input: { user_id: string }) {\n  const supabase = createClient();\n  await supabase.from("profiles").update({ a: 1 }).eq("user_id", input.user_id);\n}\n' }]),
+      "configuration:language-coverage": () => checkUnanalysedLanguages(sources),
+      "configuration:sfc-coverage": () => checkUnassessedSfcFiles(sources),
+      "configuration:path-identity-coverage": () => checkUnreadablePaths(["db"]),
+      "structural-ast:unwalkable-source-disclosure": () => detectUnwalkableSourceFindings([{ path: "a.ts", text: "", reason: "nested too deeply" }]),
+      "disclosure:source-extension": () => checkUnreadSourceExtensions(sources, []),
+      "disclosure:import-graph": () => importGraphNotAssessedRows([{ path: "a.ts", text: 'import "./gone";\n' }]),
+    };
+    // Not shown here: two rows that declare no coverage class yet (GitLab#3048), so their producers lower nothing today, and
+    // M1-LOOP-00, whose producer is private to a full mechanical scan (src/cli/quick-scan-link-loop.test.ts runs it).
+    const notShown = ["configuration:architecture-router", "configuration:unread-sql-surfaces", "scope:mechanical-scan"];
+    const tiers = { live: recordedM1({ semantic: [], connected: [] }), connected: recordedM1({ semantic: [], live: [] }), policy: recordedM1({ ...allPasses, live: (await runDetectDeeper(emptyDatabase as never)).findings }) };
+    for (const entry of TENANT_SCOPING_STEPS) {
+      if (notShown.includes(entry.step)) continue;
+      const listed = [...entry.notices, ...entry.reportedBy];
+      const tier = listed.includes("M1-LIVE-POLICY-00") && !entry.step.startsWith("detector:deeper") ? tiers.policy : listed.includes("M1-LIVE-00") ? tiers.live : listed.includes("M1-CONNECTED-00") ? tiers.connected : undefined;
+      const structural = entry.step.startsWith("structural-ast:") ? entry.step.slice("structural-ast:".length) : undefined;
+      const produced = mechanical[entry.step]?.() ?? (structural ? overflow(structural) : entry.step.startsWith("configuration:migration-") ? checkUnreadablePaths(["supabase/migrations/1.sql"]) : []);
+      const found = await deliver(tier ?? recordedM1(allPasses), produced);
+      const lowering = found.ids.filter((id) => listed.some((pattern) => (pattern.endsWith("*") ? id!.startsWith(pattern.slice(0, -1)) : id === pattern)));
+      expect([entry.step, lowering.length > 0, found.cover.startsWith("Not fully verified — see M1 scope")]).toEqual([entry.step, true, true]);
+    }
+    rmSync(sources, { recursive: true, force: true });
   });
 
   // ---- #1556: a tier that is N/A BY ARCHITECTURE is not a tier that failed to run ----

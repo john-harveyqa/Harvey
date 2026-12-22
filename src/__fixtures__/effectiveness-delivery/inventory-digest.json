@@ -1,6 +1,6 @@
 {
- "sha256": "5f6bf64b8b9959ca3b6725c8c499696b193156ef6b37eb0295c34f3921e62663",
- "registryProjectionSha256": "9724a5fcdca4201e820350eced6a935faaf5fef13a4e94c81b72a92a5172191d",
- "seal": "41f9553cff280c74fa7a99c0229ba6604be24f7ad96f988279f2bb5b4c4d4148",
- "movedBy": "GitLab#3249 (branch feature/sweep-3249-cover-tenant-isolation-evidence on origin/main 5a16726ff): MEASURED 2026-12-21. Row-level diff (jq -S line diff of `tools/harvey-tsx src/cli/detector-census.ts --effectiveness-json`, run in one worktree with src/audit-runners.ts restored to 5a16726ff for the before side): 76 lines added, 4 changed. Cause: one new disclosure-only producer, disclosure:m1-live-checks-not-run (family M1-LIVE-00, not-assessed), with its consumer, call route and exempt family binding; auditRunnerBindings 89 to 90, disclosureOnly 25 to 26, notAssessedFamilies 28 to 29, producers 318 to 319. No scored binding or corpus id moved."
+ "sha256": "99ef9eb78f84ba5bc611364c167a5e6b8facdf5200975b18763f9e1bd56ed404",
+ "registryProjectionSha256": "2916067fc466d47203c2bd4c11eb8f5560a55c09a9d8af32de3686ac2b95400f",
+ "seal": "7f93ce28365a870e122697d8e8de9a9a7fbaeb0fdda73cd640131eb62d3f507a",
+ "movedBy": "GitLab#3249 (branch feature/sweep-3249-cover-tenant-isolation-evidence on origin/main 5a16726ff): MEASURED 2026-12-21 and 2026-12-22. Row-level diffs (jq -S line diffs of `tools/harvey-tsx src/cli/detector-census.ts --effectiveness-json` between successive trees of the branch). First: one disclosure-only producer, disclosure:m1-live-checks-not-run (76 lines added, 4 changed). Second: two more, disclosure:m1-connected-checks-not-run and disclosure:m1-policy-review-not-run (auditRunnerBindings 90 to 92, disclosureOnly 26 to 28, notAssessedFamilies 29 to 31, producers 319 to 321), and detector:deeper-policy-review gains the coverage-disclosure family of the taxonomy now written in src/rls-policy-review.ts (disclosureFamilies 70 to 71, findingFamilies 438 unchanged). No scored binding or corpus id moved."
 }

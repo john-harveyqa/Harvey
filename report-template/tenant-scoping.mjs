@@ -37,8 +37,10 @@ export const TENANT_SCOPING_STEPS = Object.freeze([
   step("structural-ast:job-tenant-scope", "checks background-job queries for a tenant predicate", ["M1-JOBPATH-00"]),
   step("structural-ast:m1-hardcoded-tenant", "checks for a tenant identity fixed in the code"),
   step("structural-ast:unwalkable-source-disclosure", "names source the tenant-scoping detectors did not walk", ["MECH-DEEP-NESTING-00", "MECH-DEEP-NESTING-STATIC-00"]),
-  step("semgrep:semgrep-and-companion-config", "holds harvey-idor-param, the rule for a query with no owner or tenant predicate", [
+  // local-auth holds harvey-idor-param; local-injection holds harvey-path-traversal, whose storage object keys cross tenants.
+  step("semgrep:semgrep-and-companion-config", "holds the rules for a missing owner or tenant predicate and for a storage key that leaves its tenant", [
     "SEM-00", "SEM-SCOPE-00", "SEM-ERR-00", "SEM-TAINT-NA-local-auth", "SEM-APPLICABILITY-UNRESOLVED-LOCAL-AUTH-*",
+    "SEM-TAINT-NA-local-injection", "SEM-APPLICABILITY-UNRESOLVED-LOCAL-INJECTION-*",
   ]),
   step("detector:app-router", "names the client-supplied owner id writes it set aside without judging them", ["M1-OWNERID-SCOPE-*"]),
   step("configuration:architecture-router", "names data layers whose tenant-scope checks did not run", [
@@ -60,14 +62,16 @@ export const TENANT_SCOPING_STEPS = Object.freeze([
   step("detector:deeper-definer", "checks deployed SECURITY DEFINER functions", ["M1-LIVE-00"]),
   step("detector:deeper-definer-review", "reviews deployed SECURITY DEFINER functions", ["M1-LIVE-00"]),
   step("detector:deeper-grants", "checks which deployed roles can reach tenant data", ["M1-LIVE-00"]),
-  step("detector:deeper-policy-review", "reviews deployed row-level security policies", ["M1-LIVE-00"]),
+  step("detector:deeper-policy-review", "reviews deployed row-level security policies", ["M1-LIVE-00", "M1-LIVE-POLICY-00"]),
   step("disclosure:m1-live-checks-not-run", "says the four live database checks above did not run", ["M1-LIVE-00"]),
+  step("disclosure:m1-connected-checks-not-run", "says the connected database checks below did not run", ["M1-CONNECTED-00"]),
+  step("disclosure:m1-policy-review-not-run", "says the deployed policy review was skipped", ["M1-LIVE-POLICY-00"]),
   step("scope:mechanical-scan", "the whole mechanical scan did not run", ["M1-LOOP-00"]),
-  step("scope:effective-authorization", "reads the authorization the deployed database enforces", ["SB-AUTHZ-00"]),
-  step("scope:supabase-advisor", "runs the Advisor lints, row-level security among them", ["SB-SPLINTER-00", "SB-SPLINTER-FAIL-00"]),
-  step("scope:supabase-connection", "reads the local database for every database check", ["SB-SESSION-TLS-00"]),
-  step("scope:supabase-filtered-reads", "names tables the connected scan read through row-level security", ["SB-RLS-READ-00"]),
-  step("scope:supabase-drift", "compares deployed tables and policies with the committed migrations", ["SB-DRIFT-00"]),
+  step("scope:effective-authorization", "reads the authorization the deployed database enforces", ["SB-AUTHZ-00", "M1-CONNECTED-00"]),
+  step("scope:supabase-advisor", "runs the Advisor lints, row-level security among them", ["SB-SPLINTER-00", "SB-SPLINTER-FAIL-00", "M1-CONNECTED-00"]),
+  step("scope:supabase-connection", "reads the local database for every database check", ["SB-SESSION-TLS-00", "M1-CONNECTED-00"]),
+  step("scope:supabase-filtered-reads", "names tables the connected scan read through row-level security", ["SB-RLS-READ-00", "M1-CONNECTED-00"]),
+  step("scope:supabase-drift", "compares deployed tables and policies with the committed migrations", ["SB-DRIFT-00", "M1-CONNECTED-00"]),
 ]);
 
 const matches = (pattern, id) => (pattern.endsWith("*") ? id.startsWith(pattern.slice(0, -1)) : id === pattern);

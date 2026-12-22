@@ -131,6 +131,8 @@ type Producer = { listed: string[] } | { sample: string; not: string };
 /** Every discovered producer: the ids of its rows when they are tenant-scoping, else why not, with one id it writes. */
 const PRODUCERS: Record<string, Producer> = {
   "src/ai-authorship-history.ts | (no id) | (no taxonomy)": { sample: "M3-AI-AUTHORSHIP-00", not: "spreads an M3 base row" },
+  "src/audit-runners.ts | M1-CONNECTED-00 | Coverage — connected database checks not run": { listed: ["M1-CONNECTED-00"] },
+  "src/rls-policy-review.ts | M1-LIVE-POLICY-00 | Coverage — deployed policy review not run": { listed: ["M1-LIVE-POLICY-00"] },
   "src/audit-runners.ts | M1-LIVE-00 | Coverage — live database checks not run": { listed: ["M1-LIVE-00"] },
   "src/audit-runners.ts | M1-BRIEF-00 | Coverage — M1 semantic brief provenance": { sample: "M1-BRIEF-00", not: "what the semantic brief was derived from" },
   "src/detectors/app-router.ts | nextId() | <*> — not assessed": { sample: "M9-01", not: "its taxonomy is built from an M9 check name, so it lands on M9" },
@@ -160,12 +162,12 @@ const PRODUCERS: Record<string, Producer> = {
   "src/scan/secrets.ts | SEC-TH-00 | Committed credential — coverage not assessed": { sample: "SEC-TH-00", not: SECRET },
   "src/scan/secrets.ts | SEC-TH-GH-00 | Committed credential — coverage not assessed": { sample: "SEC-TH-GH-00", not: SECRET },
   "src/scan/semgrep.ts | SEM-00 | Next.js/web footgun — coverage not assessed": { listed: ["SEM-00"] },
-  "src/scan/semgrep.ts | SEM-APPLICABILITY-UNRESOLVED-<*> | Next.js/web footgun — coverage not assessed": { listed: ["SEM-APPLICABILITY-UNRESOLVED-LOCAL-AUTH-0A1B2C3D"] },
+  "src/scan/semgrep.ts | SEM-APPLICABILITY-UNRESOLVED-<*> | Next.js/web footgun — coverage not assessed": { listed: ["SEM-APPLICABILITY-UNRESOLVED-LOCAL-AUTH-0A1B2C3D", "SEM-APPLICABILITY-UNRESOLVED-LOCAL-INJECTION-0A1B2C3D"] },
   "src/scan/semgrep.ts | SEM-ERR-00 | Coverage — files semgrep errored on or skipped": { listed: ["SEM-ERR-00"] },
   "src/scan/semgrep.ts | SEM-PIN-00 | Next.js/web footgun — coverage not assessed": { sample: "SEM-PIN-00", not: "the only rule a pin can exclude is the Express response-write XSS rule" },
   "src/scan/semgrep.ts | SEM-SCOPE-00 | Coverage — source files semgrep did not scan": { listed: ["SEM-SCOPE-00"] },
   "src/scan/semgrep.ts | SEM-SCOPE-01 | Coverage — source files semgrep did not scan": { sample: "SEM-SCOPE-01", not: "prop allow-list guards on form inputs" },
-  "src/scan/semgrep.ts | SEM-TAINT-NA-<*> | Next.js/web footgun — coverage not assessed": { listed: ["SEM-TAINT-NA-local-auth"] },
+  "src/scan/semgrep.ts | SEM-TAINT-NA-<*> | Next.js/web footgun — coverage not assessed": { listed: ["SEM-TAINT-NA-local-auth", "SEM-TAINT-NA-local-injection"] },
   "src/scan/sfc-coverage.ts | M1-SFC-00 | Coverage — single-file-component (.svelte/.vue/.astro) source not analysed": { listed: ["M1-SFC-00"] },
   "src/scan/ssr-sanitizer.ts | M1-SSR-SANITIZER-00 | Coverage — browser-only sanitizer check not assessed (file too deeply nested for the shared parse)": { sample: "M1-SSR-SANITIZER-00", not: "the browser-sanitizer check" },
   "src/scan/supabase-authorization.ts | SB-AUTHZ-00 | Coverage — effective database authorization": { listed: ["SB-AUTHZ-00"] },
@@ -223,7 +225,7 @@ describe("every M1 step is classified as tenant-scoping or not (GitLab#3249)", (
 
   it("lists no row by a whole id family, and every listed row has a producer that can declare it not run", () => {
     const patterns = TENANT_SCOPING_STEPS.flatMap((entry) => entry.notices);
-    expect(patterns.filter((pattern) => pattern.endsWith("*")).sort()).toEqual(["M1-OWNERID-SCOPE-*", "SEM-APPLICABILITY-UNRESOLVED-LOCAL-AUTH-*"]);
+    expect(patterns.filter((pattern) => pattern.endsWith("*")).sort()).toEqual(["M1-OWNERID-SCOPE-*", "SEM-APPLICABILITY-UNRESOLVED-LOCAL-AUTH-*", "SEM-APPLICABILITY-UNRESOLVED-LOCAL-INJECTION-*"]);
     const produced = Object.values(PRODUCERS).flatMap((producer) => ("listed" in producer ? producer.listed : []));
     const overflow = /^MECH-DEEP-NESTING-[a-z0-9-]+-00$/;
     expect(patterns.filter((pattern) => !overflow.test(pattern) && !NO_CLASS_YET(pattern) && !produced.some((id) => (pattern.endsWith("*") ? id.startsWith(pattern.slice(0, -1)) : id === pattern)))).toEqual([]);
@@ -234,10 +236,10 @@ describe("every M1 step is classified as tenant-scoping or not (GitLab#3249)", (
     expect(TENANT_SCOPING_STEPS.flatMap((entry) => entry.reportedBy).filter((id) => !isTenantScopingNotice(id))).toEqual([]);
   });
 
-  it("counts the Semgrep family rows of the one local family that holds the owner-scoping rule", () => {
-    const holders = discoverLocalSemgrepFamilies(join(root, "src/scan/rules/semgrep")).filter((family) => /^\s*- id: harvey-idor-param$/m.test(readFileSync(family.configPath, "utf8")));
-    expect(holders.map((family) => family.id)).toEqual(["local-auth"]);
-    expect(isTenantScopingNotice("SEM-TAINT-NA-local-auth")).toBe(true);
+  it("counts the Semgrep family rows of the local families that hold a tenant-boundary rule, and of no other", () => {
+    const holders = discoverLocalSemgrepFamilies(join(root, "src/scan/rules/semgrep")).filter((family) => /^\s*- id: harvey-(idor-param|path-traversal)$/m.test(readFileSync(family.configPath, "utf8")));
+    expect(holders.map((family) => family.id)).toEqual(["local-auth", "local-injection"]);
+    for (const family of holders) expect(isTenantScopingNotice(`SEM-TAINT-NA-${family.id}`)).toBe(true);
     expect(isTenantScopingNotice("SEM-TAINT-NA-local-xss")).toBe(false);
     expect(isTenantScopingNotice("SEM-APPLICABILITY-UNRESOLVED-LOCAL-XSS-0A1B2C3D")).toBe(false);
   });
@@ -331,7 +333,7 @@ describe("an open M9 cross-user cache bleed is tenant-isolation evidence (GitLab
 
 describe("the operator's own sentence is kept beside the derived one (operator ruling on GitLab#3249)", () => {
   const LABEL = "Auditor's own statement, not verified by this report:";
-  const line = (written: string) => `<div class="operator-statement" style="font-size:12px;color:var(--muted);margin:-4px 0 10px">${LABEL} “${written}”</div>`;
+  const line = (written: string) => `<div class="operator-statement" style="font-size:12px;color:var(--muted);margin:-4px 0 10px">${LABEL} “<bdi>${written}</bdi>”</div>`;
   /** The card's two lines as rendered: the leading sentence with its pill, and the operator line when there is one. */
   const card = (doc: ReturnType<typeof assemble>): { lead: string; own: string | undefined } => {
     const html = buildHtml(doc);
@@ -380,6 +382,17 @@ describe("the operator's own sentence is kept beside the derived one (operator r
     expect(stored.meta.tenantIsolation).toBe(stated);
     expect(card(stored).lead).toContain("Not fully verified — see M1 scope <span class=\"pill pill-unverified\">");
     expect(card(stored).own).toBe(line(stated));
+  });
+
+  it.each([["short", () => withStatus("M2", "partial")], ["complete", allRan]] as const)("takes the sentence now in a reused meta over the one set aside earlier, with scope %s (220-R2-3)", (scope, recorded) => {
+    const delivered = assemble(withStatus("M2", "partial"), []).meta;
+    expect(delivered.tenantIsolationStatement).toBe(stated);
+    const edited = "Isolation broken: cross-tenant read confirmed";
+    const doc = assembleEngagementDocument(recorded(), env, [], { ...delivered, tenantIsolation: edited });
+    const { lead, own } = card(doc);
+    if (scope === "short") expect([lead.startsWith("Not fully verified — see M2 scope"), own]).toEqual([true, line(edited)]);
+    else expect([lead.startsWith(`${edited} <span class="pill">verified</span>`), own]).toEqual([true, undefined]);
+    expect(buildHtml(doc)).not.toContain(stated);
   });
 
   it("does not weaken a derived sentence a document already states", () => {
