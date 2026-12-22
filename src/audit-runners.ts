@@ -1151,14 +1151,15 @@ const rankedFiles = (output: string): number | undefined => {
 // app has no Supabase project to connect to, and the same routing already gates the Supabase RLS
 // detectors off and emits an `M1-ARCH-<LAYER>` not-assessed row (#757/#869/#901). Naming it as
 // un-run made M1 read `partial` PERMANENTLY on that whole class of target, over a tier that could
-// never become `ran` there — a status carrying no information. `unknown` is deliberately NOT N/A:
-// detectOrm returns it when no data layer is recognised at all, and the RLS detectors still run.
-// GitLab#3249: the root's data layer does not rule a Supabase project out deeper in the tree (`supabase`, from
-// `mayHoldSupabase`), so the tier stays applicable, and its absence a row, wherever one may be.
-const connectedTierNotApplicable = (orm: TargetOrm, supabase: boolean): string | undefined =>
-  supabase || orm === "supabase" || orm === "unknown"
-    ? undefined
-    : `this target's data layer is ${ORM_LABELS[orm]} with no Supabase project, so there is no PostgREST/RLS surface to connect to — N/A by architecture, disclosed as the M1-ARCH-${orm.toUpperCase()} row (GitLab #419, GitLab #492, GitLab #519)`;
+// never become `ran` there — a status carrying no information.
+// GitLab#3249: the root's data layer does not rule a Supabase project out, or in, deeper in the tree (`supabase`, from
+// `mayHoldSupabase`). The tier applies where the root is Supabase or one may be anywhere; `unknown` at the root is left
+// to that walk (review 220-R3-1), so an app with none is not lowered by a check it has nothing to run against.
+const connectedTierNotApplicable = (orm: TargetOrm, supabase: boolean): string | undefined => {
+  if (supabase || orm === "supabase") return undefined;
+  if (orm === "unknown") return "no data layer is recognised at this target's root and no Supabase signature was found anywhere in its tree, so there is no PostgREST/RLS surface to connect to";
+  return `this target's data layer is ${ORM_LABELS[orm]} with no Supabase project, so there is no PostgREST/RLS surface to connect to — N/A by architecture, disclosed as the M1-ARCH-${orm.toUpperCase()} row (GitLab #419, GitLab #492, GitLab #519)`;
+};
 
 const M1_PASS_TIERS: { pass: string; label: string; notApplicable?: (orm: TargetOrm, supabase: boolean) => string | undefined }[] = [
   { pass: "semantic", label: "semantic (LLM `/vuln-scan` → `/triage`)" },

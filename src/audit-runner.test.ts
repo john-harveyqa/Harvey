@@ -191,8 +191,9 @@ const ctx = (over: Partial<RunContext> = {}): RunContext => quickScanWritesRepor
   // not exist. "unknown" is the shape that changes nothing: no data layer recognised, so every M1
   // tier stays applicable and the pre-#1556 expectations in this file hold unchanged.
   detectOrm: () => "unknown",
-  // GitLab#3249: likewise, no Supabase project anywhere unless a test says so, since "/target" holds no tree to walk.
-  mayHoldSupabase: () => false,
+  // GitLab#3249: likewise for the walk of "/target", which holds no tree: a Supabase project may be there while the data
+  // layer is unrecognised, and none is where a test names another one.
+  mayHoldSupabase: () => (over.detectOrm?.("/target") ?? "unknown") === "unknown",
   ...over,
 });
 
@@ -2717,6 +2718,39 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
     }
   });
 
+  /** The M1 delivery of a real tree, read by the real detectors, with the semantic and live passes recorded. */
+  const deliverTree = async (rootManifest: object, members: Record<string, string>) => {
+    const dir = mkdtempSync(join(tmpdir(), "m1-tree-"));
+    try {
+      for (const [path, text] of Object.entries({ "package.json": JSON.stringify(rootManifest), ...members })) {
+        mkdirSync(dirname(join(dir, path)), { recursive: true });
+        writeFileSync(join(dir, path), text);
+      }
+      return await deliver({ targetDir: dir, detectOrm: undefined, mayHoldSupabase: undefined, readArtifact: (p: string) => (p.endsWith("M1.pass.json") ? { module: "M1", target: dir, pass: "semantic", generatedAt: iso(DAY), priorPasses: [{ module: "M1", target: dir, pass: "live", generatedAt: iso(DAY) }] } : undefined) });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const manifest = (dependencies: Record<string, string>): string => JSON.stringify({ dependencies });
+
+  it("does not lower the cover for a tree with no Supabase anywhere and no data layer at the root (220-R3-1)", async () => {
+    const found = await deliverTree({ private: true }, { "packages/db/package.json": manifest({ "@prisma/client": "6.0.0" }) });
+    expect([found.ids.includes("M1-CONNECTED-00"), found.cover]).toEqual([false, "Verified — tenants isolated verified"]);
+    expect(found.row.detail).toMatch(/no Supabase signature was found anywhere in its tree/);
+  });
+
+  it.each([
+    ["a config file", { "apps/web/supabase/config.toml": "" }],
+    ["an aliased client package", { "apps/web/package.json": manifest({ sb: "npm:@supabase/supabase-js@2" }) }],
+    ["the CLI package", { "apps/web/package.json": manifest({ supabase: "2.0.0" }) }],
+    ["a folder of schemas and functions", { "apps/web/supabase/schemas/a.sql": "", "apps/web/supabase/functions/a/index.ts": "" }],
+  ])("lowers the cover for a nested Supabase project shown only by %s (220-S3-1)", async (_label, members) => {
+    for (const root of [{ private: true }, { private: true, devDependencies: { prisma: "6.0.0" } }]) {
+      const found = await deliverTree(root, members);
+      expect([found.ids.includes("M1-CONNECTED-00"), found.cover.startsWith("Not fully verified — see M1 scope")]).toEqual([true, true]);
+    }
+  });
+
   // GitLab#3249 (220-S1-2, 220-R2-2): a listed id that no producer writes when its step did not run lowers nothing.
   it("lowers the cover, through the M1 runner, with the row each listed step's producer writes when it did not run", async () => {
     const overflow = (id: string) => detectUnwalkableSourceFindings([], undefined, [{ detector: id, selectedFiles: 1 }]);
@@ -2798,12 +2832,14 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
       expect(m1?.detail).toMatch(/M1-ARCH-DRIZZLE/);
     });
 
-    // detectOrm returns "unknown" when NO data layer is recognised. The Supabase RLS detectors still
-    // run on such a target, so the connected tier is genuinely un-run there, not N/A.
-    it("an unrecognised data layer keeps the connected tier applicable", async () => {
+    // detectOrm returns "unknown" when NO data layer is recognised at the root, so the tree walk decides (220-R3-1).
+    it("an unrecognised data layer keeps the connected tier applicable only where the tree may hold Supabase", async () => {
       const m1 = await status(AUDIT_RUNNERS, withOrm("unknown", "live", "semantic"), "M1");
       expect(m1?.status).toBe("partial");
       expect(m1?.reason).toMatch(/connected Supabase/);
+      const none = await status(AUDIT_RUNNERS, { ...withOrm("unknown", "live", "semantic"), mayHoldSupabase: () => false }, "M1");
+      expect(none?.status).toBe("ran");
+      expect(none?.detail).toMatch(/no Supabase signature was found anywhere in its tree/);
     });
 
     // The no-pass-at-all branch takes the same split, and it is the one a real Prisma engagement hits.
@@ -2823,8 +2859,8 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
       const dir = mkdtempSync(join(tmpdir(), "harvey-m1-orm-"));
       tmpDirs.push(dir);
       writeFileSync(join(dir, "schema.prisma"), "datasource db { provider = \"postgresql\" }\n");
-      // detectOrm: undefined DROPS the helper's double, so the probe takes its real-function branch.
-      const m1 = await status(AUDIT_RUNNERS, { targetDir: dir, detectOrm: undefined }, "M1");
+      // undefined DROPS the helper's doubles, so the probe takes its real-function branches.
+      const m1 = await status(AUDIT_RUNNERS, { targetDir: dir, detectOrm: undefined, mayHoldSupabase: undefined }, "M1");
       expect(m1?.detail).toMatch(/M1-ARCH-PRISMA/);
       expect(m1?.reason).not.toMatch(/connected Supabase/);
     });

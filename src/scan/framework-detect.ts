@@ -214,9 +214,9 @@ export function detectOrm(dir: string, scope?: SourceInventoryScope): TargetOrm 
 
 /**
  * Whether a Supabase project may sit anywhere in the audited tree (GitLab#3249, review 220-S2-1). `detectOrm` reads the root
- * alone, so a root `prisma` or `pg` dependency would hide a project under `apps/`. True when a `supabase/config.toml` or
- * `supabase/migrations` is found at any depth, when a `package.json` declares an `@supabase/` package, and also whenever
- * the answer is left open, so the caller writes its row: a walk that stopped early, a `supabase` entry that is a link, or a
+ * alone, so a root `prisma` or `pg` dependency would hide a project under `apps/`. True when a `supabase` folder is found at
+ * any depth, when a `package.json` declares the `supabase` CLI or an `@supabase/` package (by name, or as an alias's
+ * target), and also whenever the answer is left open, so the caller writes its row: a walk that stopped early, a `supabase` entry that is a link, or a
  * manifest that did not read or parse inside the tree. `node_modules` is not entered.
  */
 export function mayHoldSupabase(dir: string): boolean {
@@ -228,10 +228,10 @@ export function mayHoldSupabase(dir: string): boolean {
       if (path.toLowerCase().endsWith("supabase")) {
         const entry = lstatSync(full);
         if (entry.isSymbolicLink()) return true;
-        return entry.isDirectory() && ["config.toml", "migrations"].some((name) => lstatSync(join(full, name), { throwIfNoEntry: false }) !== undefined);
+        return entry.isDirectory();
       }
       const manifest = JSON.parse(readFileInside(dir, full)) as Record<string, unknown>;
-      return ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"].some((field) => Object.keys((manifest[field] ?? {}) as object).some((name) => name.startsWith("@supabase/")));
+      return ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"].some((field) => Object.entries((manifest[field] ?? {}) as object).some(([name, version]) => name === "supabase" || name.startsWith("@supabase/") || String(version).includes("@supabase/")));
     } catch {
       return true;
     }
