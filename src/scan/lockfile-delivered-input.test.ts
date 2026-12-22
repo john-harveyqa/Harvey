@@ -92,8 +92,8 @@ describe("a lockfile that is in the target reads as a step that did not run (203
     }
   });
 
-  // GitLab#3278: an untracked nested package is left out of the scratch copy of a Git target, so the copy cannot say the
-  // package is alone.
+  // GitLab#3278: the scratch copy of a Git target leaves an untracked nested package out, so whether the package is alone
+  // is read from the delivered target.
   it("reads a dependency-free package as no lockfile supplied only when the delivered tree holds it alone", async () => {
     const read: (string | undefined)[] = [];
     for (const nested of [false, true]) {
