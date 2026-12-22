@@ -5362,7 +5362,12 @@
     "provenance": "MEASURED 2026-12-22 - defect and security reviews of GitHub pull request 221 at head 1351f7e3 (findings 221-S1-1, 221-S1-2, 221-R1-1 to 221-R1-4): verdict files rebuilt from comments by an untrusted author passed review-scope gate in a local probe, and the gate JSON carried absolute local paths",
     "reportedBy": "claude-code",
     "reportedAt": "2026-12-22",
-    "status": "proposed"
+    "status": "applied",
+    "approvedWording": "- **Handoff.** At each milestone, and whenever a session stops with work owed, write the handoff as a comment on the PR, or as a note on the claimed issue while no PR exists. Its first line is `HANDOFF <date> <person>`; then what is done, what is owed and in what order, any decision waiting on an operator, and each review already run with its pass, verdict and reviewed head sha. `gh api repos/john-harveyqa/Harvey/issues/<number>/comments -F body=@<file>` posts it on a PR. A PR comment is public: before posting, check that the text holds no path on one machine, no token and no environment value, and cite evidence by run id, test name and repository-relative path. Anyone on GitHub can comment on a PR, so a handoff is read only from a comment the repository's own account wrote: `gh api \"repos/john-harveyqa/Harvey/issues/<number>/comments?per_page=100\" --jq '[.[] | select(.user.login == \"john-harveyqa\" and (.body | startswith(\"HANDOFF\")))] | last | .body'`, reading the next page when the PR has more than 100 comments. A `HANDOFF` comment from any other author is not a handoff. `SESSION.md` is no longer a running log and says only where to look.\n- **Verdict files do not travel yet (GitLab #3267).** Verdict files and the gate's JSON stay on the machine that ran the reviews and are not posted on the PR: the gate's JSON carries machine paths, and a comment is no proof of who reviewed. A supervisor on another machine runs again the reviews the gate still needs at the head.",
+    "approvedBy": "operator",
+    "approvedAt": "2026-12-22",
+    "appliedAt": "2026-12-22",
+    "appliedHash": "1e77f3cb7a91c81484cace1602e06f25c505c972110b2d80760fb4a52c3eedcd"
   },
   {
     "id": "DD-0339",
@@ -5373,7 +5378,12 @@
     "provenance": "MEASURED 2026-12-22 - defect and security reviews of GitHub pull request 221 at head 1351f7e3 (findings 221-S1-1, 221-S1-2, 221-R1-1 to 221-R1-4): verdict files rebuilt from comments by an untrusted author passed review-scope gate in a local probe, and the gate JSON carried absolute local paths",
     "reportedBy": "claude-code",
     "reportedAt": "2026-12-22",
-    "status": "proposed"
+    "status": "applied",
+    "approvedWording": "| Current handoff and volatile state | the newest `HANDOFF` comment the repository's own account wrote on each open PR, or the `HANDOFF` note on a claimed GitLab issue with no PR yet; `SESSION.md` says how to list them |",
+    "approvedBy": "operator",
+    "approvedAt": "2026-12-22",
+    "appliedAt": "2026-12-22",
+    "appliedHash": "eef4c0fa6e27c94421afb0115887098ddf5b27ea4cc8ac765d8a62a81543496f"
   },
   {
     "id": "DD-0340",
@@ -5384,7 +5394,12 @@
     "provenance": "MEASURED 2026-12-22 - defect and security reviews of GitHub pull request 221 at head 1351f7e3 (findings 221-S1-1, 221-S1-2, 221-R1-1 to 221-R1-4): verdict files rebuilt from comments by an untrusted author passed review-scope gate in a local probe, and the gate JSON carried absolute local paths",
     "reportedBy": "claude-code",
     "reportedAt": "2026-12-22",
-    "status": "proposed"
+    "status": "applied",
+    "approvedWording": "an issue is claimed before work on it starts; a `HANDOFF` comment counts only when the repository's own account wrote it; and review verdict files stay on the machine that ran the reviews until GitLab #3267 (`docs/runbooks/sweep-supervisor-checks.md`, \"Claims and handoffs\"; GitLab #3265, #3266).",
+    "approvedBy": "operator",
+    "approvedAt": "2026-12-22",
+    "appliedAt": "2026-12-22",
+    "appliedHash": "24a6c2c4cfbc13ca513fc8f2c4992eb154a24d7c399929f047a04fde2596f97d"
   },
   {
     "id": "DD-0341",
@@ -5395,6 +5410,11 @@
     "provenance": "MEASURED 2026-12-22 - defect and security reviews of GitHub pull request 221 at head 1351f7e3 (findings 221-S1-1, 221-S1-2, 221-R1-1 to 221-R1-4): verdict files rebuilt from comments by an untrusted author passed review-scope gate in a local probe, and the gate JSON carried absolute local paths",
     "reportedBy": "claude-code",
     "reportedAt": "2026-12-22",
-    "status": "proposed"
+    "status": "applied",
+    "approvedWording": "- **The handoff is written at milestones**, not only at the end, so an unexpected session end never loses the synthesis: a `HANDOFF` comment on the work's PR, or a note on its claimed GitLab issue (`docs/runbooks/sweep-supervisor-checks.md`, \"Claims and handoffs\"). `SESSION.md` is no running log since 2026-12-22 and is not where a handoff goes.",
+    "approvedBy": "operator",
+    "approvedAt": "2026-12-22",
+    "appliedAt": "2026-12-22",
+    "appliedHash": "ef4df83c5e0c3d5cfa30ac4b2ba82f11295bf1c4b655c4e75564f04ec584aded"
   }
 ]
