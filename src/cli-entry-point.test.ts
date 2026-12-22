@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { cleanCiEnv } from "./cli/ci-context-test-support.js";
 import { isCliEntryPoint } from "./cli-entry-point.js";
 import { readRecursiveSafe } from "./fs-walk.js";
 
@@ -54,11 +55,18 @@ describe("isCliEntryPoint", () => {
     expect(isCliEntryPoint(pathToFileURL(join(root, "a.ts")).href, "")).toBe(false);
   });
 
+  // review-scope loads its base's rule code from paths that hold no file; importing such a module must not throw.
+  it("answers no for a module with no file whose name is not the started file's", () => {
+    const root = scratch();
+    writeFileSync(join(root, "a.ts"), "");
+    expect(isCliEntryPoint(pathToFileURL(join(root, "virtual", "local-verify.ts")).href, join(root, "a.ts"))).toBe(false);
+  });
+
   it("fails loud when a path cannot be resolved, instead of answering no", () => {
     const root = scratch();
     writeFileSync(join(root, "a.ts"), "");
     expect(() => isCliEntryPoint(pathToFileURL(join(root, "a.ts")).href, join(root, "missing.ts"))).toThrow(/Cannot tell whether .* was started as the program: its start path .*missing\.ts/);
-    expect(() => isCliEntryPoint(pathToFileURL(join(root, "gone.ts")).href, join(root, "a.ts"))).toThrow(/its module path .*gone\.ts/);
+    expect(() => isCliEntryPoint(pathToFileURL(join(root, "absent", "a.ts")).href, join(root, "a.ts"))).toThrow(/its module path .*absent.a\.ts/);
   });
 });
 
@@ -76,7 +84,7 @@ describe("a CLI started through a path that contains a link", () => {
       `if (isCliEntryPoint(import.meta.url)) writeFileSync(${JSON.stringify(out)}, "ran");`,
     ].join("\n"));
     symlinkSync(join(root, "real"), join(root, "linked"));
-    const result = spawnSync(join(ROOT, "tools", "harvey-tsx"), [join(root, "linked", "probe.ts")], { encoding: "utf8" });
+    const result = spawnSync(join(ROOT, "tools", "harvey-tsx"), [join(root, "linked", "probe.ts")], { encoding: "utf8", env: cleanCiEnv() });
     expect(result.status, result.stderr).toBe(0);
     expect(readFileSync(out, "utf8")).toBe("ran");
   });
@@ -84,7 +92,7 @@ describe("a CLI started through a path that contains a link", () => {
   it("quick-scan started through a linked checkout runs its body and refuses an unknown flag with exit 2", () => {
     const root = scratch();
     symlinkSync(ROOT, join(root, "checkout"));
-    const result = spawnSync(join(root, "checkout", "tools", "harvey-tsx"), [join(root, "checkout", "src", "cli", "quick-scan.ts"), "--dir", root, "--no-such-flag"], { encoding: "utf8" });
+    const result = spawnSync(join(root, "checkout", "tools", "harvey-tsx"), [join(root, "checkout", "src", "cli", "quick-scan.ts"), "--dir", root, "--no-such-flag"], { encoding: "utf8", env: cleanCiEnv() });
     expect(result.stderr).toContain("Unrecognized flag: --no-such-flag");
     expect(result.status).toBe(2);
   });
@@ -185,6 +193,13 @@ function hasBareEntryComparison(source: string, stem = "", allowed: readonly str
 // CLIs that read their start arguments and also use the module URL, and run unconditionally rather than behind an entry
 // check, plus the one file that keeps its own real-path comparison. Keyed by repository path; `lines` are the exact remaining uses, so a comparison added to the file is flagged again.
 const OWN_PATH_USES: Record<string, { note: string; lines: string[] }> = {
+  "src/environment-dependency-census-source.ts": {
+    note: "holds the two guard spellings its registry grammar admits, as strings it compares other files' conditions with",
+    lines: [
+      'const entryGuard = sourcePath !== path && (condition === "isCliEntryPoint(import.meta.url)" && importsEntryHelper(file)',
+      "|| condition === 'import.meta.url===`file://${process.argv[1]}`' && !shadows(\"process\", file));",
+    ],
+  },
   "src/scan/jscpd-primed.mjs": {
     note: "resolves both sides to real paths itself and answers false under `node -e`; a child process that loads only node: modules and jscpd",
     lines: [
@@ -265,7 +280,7 @@ describe("hasBareEntryComparison", () => {
 
 // A second entry helper takes the module URL as a parameter, so it need not mention `import.meta` itself; it does have
 // to read the start path. The listed files read it for something else.
-const START_PATH_READERS = ["src/cli-entry-point.ts", "src/corpus-package-manager.ts", "src/scan/jscpd-primed.mjs"];
+const START_PATH_READERS = ["src/cli-entry-point.ts", "src/corpus-package-manager.ts", "src/environment-dependency-census-source.ts", "src/scan/jscpd-primed.mjs"];
 const readsStartPath = (source: string): boolean => /process\.argv(?:\?\.)?(?:\[1\]|\.at\(1\))/.test(withoutCommentLines(source));
 
 describe("entry checks in src, tools and site/*.mjs", () => {
@@ -298,6 +313,6 @@ describe("entry checks in src, tools and site/*.mjs", () => {
       for (const line of lines) expect(source(file).split("\n").map((text) => text.trim()), `${file}: ${line}`).toContain(line);
       expect(note.length, `${file} has a note`).toBeGreaterThan(20);
     }
-    expect(Object.keys(OWN_PATH_USES).length).toBeLessThanOrEqual(6);
+    expect(Object.keys(OWN_PATH_USES).length).toBeLessThanOrEqual(7);
   });
 });
