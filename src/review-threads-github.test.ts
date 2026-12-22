@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { collectRowsGithub, createGhApi, parseRepo, postFindingsGithub, prsUpdatedSince, resolveFindingGithub, type GhApi } from "./review-threads-github.js";
+import { publishable, collectRowsGithub, createGhApi, parseRepo, postFindingsGithub, prsUpdatedSince, resolveFindingGithub, type GhApi } from "./review-threads-github.js";
 import { countAnswers, parseVerdict, threadBody } from "./review-threads.js";
 
 const REPO = { owner: "john-harveyqa", name: "Harvey" };
@@ -930,5 +930,88 @@ describe("an invisible character inside a credential assignment (GitLab#3038)", 
     const g = fakeGh({ files: ["a.ts"] });
     postFindingsGithub(g.api, REPO, 9, parseVerdict({ mr: 9, pass: "defect", findings: [{ id: "9-R1-1", class: "c", severity: "important", why }] }), false, NO_SECRETS);
     expect(g.calls.some((c) => c.document === "addThread")).toBe(true);
+  });
+});
+
+// GitLab #3271: quoted JSON and test assertions inside a finding carry a value's escaped form and written-out line breaks.
+describe("text quoted in escaped form (GitLab #3271)", () => {
+  it.each([["a quote", 'va"lue'], ["a backslash", "va\\lue"], ["a newline", "va\nlue"], ["a tab", "va\tlue"]])("refuses the JSON-escaped form of a held value containing %s, and hides it in the refusal", (_name, odd) => {
+    const held = ["held", odd, "long", "enough"].join("-");
+    const escaped = JSON.stringify(held).slice(1, -1);
+    let message = "";
+    try { publishable([{ id: "9-R1-1", body: `the assertion printed {"out":"${escaped}"} and stopped` }], [held]); } catch (e) { message = (e as Error).message; }
+    expect(message).toMatch(/refusing to publish/);
+    expect(message).toContain("this environment's credential value");
+    expect(message).not.toContain(escaped);
+  });
+
+  it.each(["n", "r", "t", "b", "f", "u000a", "u001B"])("replaces a user-directory path that follows a written-out backslash-%s", (letter) => {
+    const r = publishable([{ id: "9-R1-1", body: `expected "first line\\${letter}/Users/` + `someone/work/x.log" to equal` }], []);
+    expect(r.sent[0]).toBe(`expected "first line\\${letter}[local path]" to equal`);
+    expect(r.rewritten).toHaveLength(1);
+  });
+
+  // 226-S1-3: the path replacement cut the held value before it was looked for, and the rest of it was sent.
+  it.each([["a path-shaped piece", "abcdef:/tmp/" + "zzzz9999"], ["a written-out line break before a path", "abcdef\\n/tmp/" + "zzzz9999"]])("refuses a held value containing %s, where the path rule would cut it", (_name, held) => {
+    expect(() => publishable([{ id: "9-R1-1", body: `the probe printed ${held} once` }], [held])).toThrow(/this environment's credential value/);
+  });
+
+  // 226-S2-1: the refusal for such a value printed the text around it, where only some rules had been applied.
+  it.each([["a 64-character hex value", "ab12".repeat(16)], ["a credential-named assignment", "DB_AUTH=" + "hunter2xyz"]])("does not print %s that sits next to a held value cut by the path rule", (_name, other) => {
+    const held = "abcdef:/tmp/" + "zzzz9999";
+    for (const body of [`${held} ${other}`, `${other} ${held}`, `x ${other} ${held} y`]) {
+      let message = "";
+      try { publishable([{ id: "9-R1-1", body }], [held]); } catch (e) { message = String(e); }
+      expect(message).toContain("this environment's credential value");
+      expect(message).not.toContain(other.slice(-10));
+      expect(message).not.toContain("zzzz9999");
+    }
+  });
+
+  // 226-S3-1: a path recognised after a written-out escape ran on through the credential name, and the value was sent.
+  it.each([
+    ["a name after a file and line", `"\\n/home/bob/app/config.yml:12:api_key: ${"Zx98Yw76" + "Vu54"}"`],
+    ["a name straight after a file", `the test printed "\\n/home/bob/app/config.yml:${["pass", "word"].join("")}: ${"Zx98Yw76" + "Vu54"}"`],
+    ["a name as the last path piece", `"\\t/tmp/app/${["pass", "word"].join("")}: ${"Zx98Yw76" + "Vu54"}"`],
+  ])("refuses %s when the path follows a written-out escape", (_name, body) => {
+    let message = "";
+    try { publishable([{ id: "9-R1-1", body }], []); } catch (e) { message = String(e); }
+    expect(message).toContain("refusing to publish");
+    expect(message).not.toContain("Vu54");
+  });
+
+  // 226-S4-1: the reading with invisible characters taken out was built from text whose path had already taken the name.
+  it.each(["\u200b", "\u00ad", "\u2060"])("refuses a name that ends a path after a written-out escape and is split from its colon by an invisible character: %#", (invisible) => {
+    for (const name of ["DB_AUTH", "SMTP_AUTH", "SIGNING_KEY"]) {
+      let message = "";
+      try { publishable([{ id: "9-R1-1", body: `"\\n/home/bob/app/${name}${invisible}: ${"Zx98Yw76" + "Vu54"}"` }], []); } catch (e) { message = String(e); }
+      expect(message, name).toContain("refusing to publish");
+      expect(message, name).not.toContain("Vu54");
+    }
+  });
+
+  // 226-S4-2: an excerpt cut from the text as sent showed the value whose name the path had taken.
+  it("does not print a value behind a path-taken name when a second credential follows on the line", () => {
+    const first = "Zx98Yw76" + "Vu54";
+    let message = "";
+    try { publishable([{ id: "9-R1-1", body: `"\\n/home/bob/app/config.yml:api_key: ${first} DB_AUTH=${"hunter2" + "xyz"}"` }], []); } catch (e) { message = String(e); }
+    expect(message).toContain("refusing to publish");
+    expect(message).not.toContain(first);
+    expect(message).not.toContain("hunter2" + "xyz");
+  });
+
+  // 226-S3-2: a quoted key and colon used up the start of the assignment inside its value.
+  it.each([`the probe printed {"line": "DB_AUTH=${"Zx98Yw76" + "Vu54"}"}`, `{"stdout":"stripe_key: ${"Zx98Yw76" + "Vu54"}"}`, `note: see: DB_AUTH=${"Zx98Yw76" + "Vu54"}`])("refuses a credential-named assignment inside the value of an ordinary key: %#", (body) => {
+    expect(() => publishable([{ id: "9-R1-1", body }], [])).toThrow(/credential-named value/);
+  });
+
+  // 226-S2-2: a pattern covering exactly the held value's span relabelled the hit, and the cut value was sent.
+  it("refuses a held value cut by the path rule when a credential pattern covers the same span", () => {
+    const held = "abcdef:/tmp/" + "zzzz9999";
+    expect(() => publishable([{ id: "9-R1-1", body: `passphrase: ${held}` }], [held])).toThrow(/refusing to publish/);
+  });
+
+  it("still leaves a word that merely ends in n, r or t before a slash alone", () => {
+    for (const body of ["run/tmp/x is a relative path", "the amount/home figure", "a\\x/tmp/y"]) expect(publishable([{ id: "9-R1-1", body }], []).sent[0], body).toBe(body);
   });
 });

@@ -154,6 +154,41 @@ describe("what reaches a public pull request", () => {
     expect(() => postGate(memory().api, REPO, 7, { head_sha: HEAD, reviews: [{ pass: "not a name" }] }, [])).toThrow(/not a review name/);
   });
 
+  // GitLab #3273: the check of the serialised block refused these three; the plain-text check sends each of them.
+  it.each([["a commit sha right after a newline", `fixed in\n${HEAD}`], ["a commit sha right after a tab", `fixed in\t${HEAD}`], ["an empty quoted value on a credential-named variable", "the " + ["pass", "word"].join("") + ': "" case'], ["a sentence ending in a credential word, a colon and a newline", "the form asks for a " + ["pass", "word"].join("") + ":\n"]])("posts a verdict whose text holds %s", (_name, summary) => {
+    const { api } = memory();
+    postVerdict(api, REPO, 7, verdict({ summary }), []);
+    expect(JSON.parse(fetchVerdict(api, REPO, 7, { pass: "defect", head: HEAD }).json)).toMatchObject({ summary });
+  });
+
+  it.each([["a string", "abcd1234"], ["a number", 12345678], ["a boolean", true], ["a list", ["abcd1234"]], ["an object", { value: "abcd1234" }]])("refuses a credential-named key whose value is %s, at the top and nested", (_name, value) => {
+    const key = ["api", "token"].join("_");
+    expect(() => postVerdict(memory().api, REPO, 7, verdict({ [key]: value }), []), "top").toThrow(/refusing to publish/);
+    expect(() => postVerdict(memory().api, REPO, 7, verdict({ findings: [{ detail: { [key]: value } }] }), []), "nested").toThrow(/refusing to publish/);
+    expect(() => postGate(memory().api, REPO, 7, { head_sha: HEAD, reviews: [], [key]: value, closes: { [key]: value } }, []), "gate").toThrow(/refusing to publish/);
+  });
+
+  // 226-S1-1, 226-R1-1: written without its quotes, the value under these keys got past rules that want a quoted value.
+  it.each(["passphrase", "PASSPHRASE", "db_pass", "DB_PASS", "smtp_pass", "signingKey", "pass", "pwd", "bearer", "my " + ["pass", "word"].join("")])("refuses the key %s whatever its value is, at the top and nested", (key) => {
+    for (const value of ["abcd1234", "correct horse battery", "\nabcd1234", '"abcd1234"', ",x", 7]) {
+      expect(() => postVerdict(memory().api, REPO, 7, verdict({ extra: { [key]: value } }), []), `top ${String(value)}`).toThrow(/refusing to publish/);
+      expect(() => postVerdict(memory().api, REPO, 7, verdict({ findings: [{ detail: { [key]: value } }] }), []), `nested ${String(value)}`).toThrow(/refusing to publish/);
+    }
+  });
+
+  // 226-S3-2: main refused this only because the serialised quotes broke the outer key's match.
+  it.each([`the probe printed {"line": "DB_AUTH=${"Zx98Yw76" + "Vu54"}"}`, `{"stdout":"stripe_key: ${"Zx98Yw76" + "Vu54"}"}`])("refuses a verdict quoting JSON whose value holds a credential-named assignment: %#", (summary) => {
+    expect(() => postVerdict(memory().api, REPO, 7, verdict({ summary }), [])).toThrow(/refusing to publish/);
+  });
+
+  // 226-S1-2, 226-R1-2: nothing looked at a number in a list, or at two neighbouring strings together.
+  it("refuses a held value written as a number in a list, and a flag next to its value in neighbouring strings", () => {
+    const held = "4815162342";
+    for (const extra of [[4815162342], [[1, 4815162342]], { b: [2, { c: [4815162342] }] }]) expect(() => postVerdict(memory().api, REPO, 7, verdict({ extra }), [held]), JSON.stringify(extra)).toThrow(/refusing to publish/);
+    const flag = "--" + ["pass", "word"].join("") + "=";
+    expect(() => postVerdict(memory().api, REPO, 7, verdict({ argv: [flag, "hunter2x"] }), [])).toThrow(/refusing to publish/);
+  });
+
   it("posts the gate's result without the fields that name the checkout and the verdict files", () => {
     const gate = { head_sha: HEAD, closes: [1], tier: "high", reviews_required: ["defect"], operatorSignoff: "not-required", missing: [], ok: true, ruleData: { readFrom: ["the head (read from the repository at /Users/someone/Harvey)"] }, reviews: [{ pass: "defect", file: "/Users/someone/verdicts/defect.json", reviewed_head_sha: HEAD, binding: "exact", verdict: "clean" }] };
     const body = JSON.stringify(gateSummary(gate).summary);

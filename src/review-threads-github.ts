@@ -117,15 +117,19 @@ const LOCAL_PATH = "[local path]";
 const PATH_STOP = "<>()\\[\\]{},;|`'\"\\s";
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-function localPathRe(): RegExp {
+function localPathRe(afterEscape: boolean): RegExp {
   const own = [homedir(), tmpdir()].filter((root) => root.length > 1).map(escapeRe);
   const roots = [...own, `/(?:Users|home|Volumes)/[^/${PATH_STOP}]+`, "/root", "/private/(?:tmp|var)", "/tmp", "/var/(?:folders|tmp)", "~(?=/)"];
-  return new RegExp(`(?<![\\w.~-])(?:${roots.join("|")})(?=[/${PATH_STOP}]|$)[^${PATH_STOP}]*`, "g");
+  // A path may also open right after a written-out escape (a backslash and n, r, t, b or f, or a
+  // \\uXXXX): quoted JSON and test assertions carry line breaks that way, and the escape's letters are
+  // not part of a word (GitLab #3271, 226-R1-3).
+  const open = afterEscape ? "(?:(?<![\\w.~-])|(?<=\\\\(?:[nrtbf]|u[0-9a-fA-F]{4})))" : "(?<![\\w.~-])";
+  return new RegExp(`${open}(?:${roots.join("|")})(?=[/${PATH_STOP}]|$)[^${PATH_STOP}]*`, "g");
 }
 
-function replaceLocalPaths(text: string): { text: string; count: number } {
+function replaceLocalPaths(text: string, afterEscape = true): { text: string; count: number } {
   let count = 0;
-  const out = text.replace(localPathRe(), (path) => {
+  const out = text.replace(localPathRe(afterEscape), (path) => {
     count++;
     return LOCAL_PATH + (/[.,:;!?]+$/.exec(path)?.[0] ?? "");
   });
@@ -133,6 +137,7 @@ function replaceLocalPaths(text: string): { text: string; count: number } {
 }
 
 interface Hit { from: number; to: number; rule: string }
+const HELD_VALUE = "this environment's credential value";
 
 // An environment read whose own name is a credential name (`process.env.API_KEY`, `os.getenv("API_KEY")`),
 // in any case. The match ends at the name; whatever follows on the line (a default argument, a fallback
@@ -240,11 +245,15 @@ function strippedView(text: string): { text: string; clean: (from: number, to: n
 
 function credentialHits(text: string, secrets: readonly string[], clean: (from: number, to: number) => boolean = ALWAYS_CLEAN): { hits: Hit[]; shown: { from: number; to: number }[] | undefined } {
   const hits: Hit[] = [];
-  for (const re of [LEGACY_ASSIGNMENT, ASSIGNMENT]) {
-    for (const m of text.matchAll(re)) {
+  for (const source of [LEGACY_ASSIGNMENT, ASSIGNMENT]) {
+    const re = new RegExp(source.source, source.flags);
+    for (let m = re.exec(text); m !== null; m = re.exec(text)) {
       const [from, to] = m.indices![3]!;
+      // A name that is not a credential name does not use up its value: in `"line": "DB_AUTH=x"` the
+      // value opens an assignment of its own, so the search goes on from the value's start (226-S3-2).
+      if (!credentialName(m[2]!)) { re.lastIndex = Math.max(from, m.index + 1); continue; }
       if (isFileLineReference(text, m, clean)) continue;
-      if (credentialName(m[2]!)) hits.push({ from, to: Math.max(to, lineEnd(text, to)), rule: "credential-named value" });
+      hits.push({ from, to: Math.max(to, lineEnd(text, to)), rule: "credential-named value" });
     }
   }
   for (const m of text.matchAll(ENV_NAMED)) {
@@ -264,7 +273,7 @@ function credentialHits(text: string, secrets: readonly string[], clean: (from: 
   const patterns = replacedSpans(text, redactSecrets(text, []));
   if (!withHeld || !patterns) return { hits: [...hits, { from: 0, to: text.length, rule: "redaction that could not be located" }], shown: undefined };
   for (const s of withHeld) {
-    if (!patterns.some((p) => p.from === s.from && p.to === s.to)) hits.push({ ...s, rule: "this environment's credential value" });
+    if (!patterns.some((p) => p.from === s.from && p.to === s.to)) hits.push({ ...s, rule: HELD_VALUE });
     else hits.push({ from: s.from, to: Math.max(s.to, lineEnd(text, s.to)), rule: "credential pattern" });
   }
   return { hits, shown: withHeld };
@@ -299,19 +308,42 @@ function excerpts(text: string, hits: Hit[], shown: { from: number; to: number }
 }
 
 // Every body made publishable or the whole run refused: paths replaced, credential shapes refused.
-export function publishable(bodies: { id: string; body: string }[], secrets: readonly string[]): { sent: string[]; rewritten: string[] } {
+// A held value that holds a quote, a backslash or a line break is written differently inside quoted
+// JSON, so its escaped form is held as well (GitLab #3271).
+function withEscapedForms(secrets: readonly string[]): string[] {
+  return [...new Set(secrets.flatMap((s) => [s, JSON.stringify(s).slice(1, -1)]))];
+}
+
+export function publishable(bodies: { id: string; body: string }[], held: readonly string[]): { sent: string[]; rewritten: string[] } {
+  const secrets = withEscapedForms(held);
   const refused: string[] = [];
   const rewritten: string[] = [];
   const sent = bodies.map(({ id, body }) => {
     const { text, count } = replaceLocalPaths(body);
     if (count) rewritten.push(`${id}: ${count} local path${count === 1 ? "" : "s"} replaced with ${LOCAL_PATH}`);
-    const { hits, shown } = credentialHits(text, secrets);
-    if (hits.length) refused.push(...excerpts(text, hits, shown).map((line) => `  ${id}: ${line}`));
-    const seen = strippedView(text);
+    // The rules read the body with only the paths that open at a word boundary replaced, as written
+    // and with invisible characters taken out. A path runs on through `:name:` to the next space, so
+    // one recognised after a written-out escape takes a credential name with it, and the value behind
+    // it then reads as plain text (226-S3-1, 226-S4-1). Excerpts are cut from these readings alone.
+    const read = replaceLocalPaths(body, false).text;
+    const { hits, shown } = credentialHits(read, secrets);
+    if (hits.length) refused.push(...excerpts(read, hits, shown).map((line) => `  ${id}: ${line}`));
+    const seen = strippedView(read);
     if (seen) {
       const again = credentialHits(seen.text, withStrippedHeld(secrets, true), seen.clean);
       if (again.hits.length) refused.push(...excerpts(seen.text, again.hits, again.shown).map((line) => `  ${id}: (invisible characters taken out) ${line}`));
     }
+    // What is sent has more replaced than what was read. A hit that shows only there is named by
+    // its rule, with no excerpt: around it, a name the replacement took no longer hides its value (226-S4-2).
+    if (text !== read) {
+      const sentView = strippedView(text);
+      const late = [...credentialHits(text, secrets).hits, ...(sentView ? credentialHits(sentView.text, withStrippedHeld(secrets, true), sentView.clean).hits : [])];
+      if (late.length && !hits.length) refused.push(`  ${id}: ${[...new Set(late.map((h) => h.rule))].join(", ")}, in the text as it would be sent; no excerpt is shown`);
+    }
+    // A held value with a path-shaped piece is cut by the path replacement and no longer matches
+    // above (226-S1-3). Found by plain containment in the body as written, whatever pattern also
+    // covers it (226-S2-2), and reported without an excerpt (226-S2-1).
+    if (secrets.some((s) => s !== "" && body.includes(s) && !read.includes(s))) refused.push(`  ${id}: ${HELD_VALUE}, in text a local-path replacement had cut; no excerpt is shown`);
     return text;
   });
   if (refused.length) throw new Error(`refusing to publish to GitHub; nothing was sent. Each line names a finding, the rule that fired and the text around the match with the match hidden; reword those findings and run again:\n${refused.join("\n")}`);
