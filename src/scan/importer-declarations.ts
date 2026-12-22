@@ -16,7 +16,7 @@ export type ImporterRecord =
   | { state: "unrecorded" }
   /** An override or a hook may account for the difference, and whether it does is not established here. */
   | { state: "uncertain" }
-  /** The lockfile keeps no record per importer that Harvey reads (yarn.lock, package-lock v1, unparseable text). */
+  /** No record of the declaration that Harvey reads (Yarn Berry, package-lock v1, a specifier yarn.lock has no key for, unparseable text). */
   | { state: "unknown" };
 
 /** One manifest's declaration of one package, as the lockfile is asked about it. */
@@ -125,6 +125,15 @@ export function lockfileImporters(lockfile: string, text: string | undefined): L
       const took = listed && applicable.some((entry) => entry.value === locked && (entry.range === undefined || specifiers.some((specifier) => rangeTakes(entry.range!, specifier))));
       return took ? recorded() : { state: "uncertain" };
     } };
+  }
+
+  if (file === "yarn.lock") {
+    if (/^__metadata:\s*$/m.test(text)) return unknown;
+    // Yarn v1 keys each entry by every `name@specifier` it answers, a specifier a resolution replaced among them, so a
+    // key is a record of the declaration. No copy is returned: the key names no importer to credit one to.
+    const keys = new Set(text.split("\n").filter((line) => /^\S.*:\s*$/.test(line))
+      .flatMap((line) => line.trim().replace(/:$/, "").split(/,\s*/).map((selector) => selector.replace(/^"|"$/g, ""))));
+    return { recordFor: ({ name, specifiers }) => ({ state: specifiers.some((specifier) => keys.has(`${name}@${specifier}`)) ? "recorded" : "unknown" }) };
   }
 
   if (file !== "package-lock.json" && file !== "npm-shrinkwrap.json") return unknown;

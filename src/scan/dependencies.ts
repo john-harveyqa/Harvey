@@ -939,6 +939,8 @@ interface UnjudgedDeclaration {
   name: string;
   specifier: string;
   why: string;
+  /** The change that makes the lockfile answer this declaration, which differs by why it does not. */
+  remedy: string;
 }
 
 /**
@@ -948,36 +950,36 @@ interface UnjudgedDeclaration {
  * is neither, so it is named. A name the lockfile records for this manifest is left to the copies' own rows.
  */
 export function sortByImporter(declarations: Readonly<Record<string, string>>, resolved: ResolvedTree | undefined, manifest: string, recordOf: (name: string) => ImporterRecord | undefined, copiesDrawnHere = false): { judge: Record<string, string>; declared: Record<string, string>; unjudged: UnjudgedDeclaration[] } {
-  const sorted = Object.entries(declarations).map((entry) => {
+  const verdicts = Object.entries(declarations).map((entry) => {
     const [name, specifier] = entry;
     const copies = resolved?.candidates.get(name);
     // A peer installs nothing of its own, so no lockfile record is asked for: it is judged as it was before.
     const record = resolved ? recordOf(name) : undefined;
     const comparable = declaredFloor(specifier) !== undefined;
-    const unjudged = (why: string) => ({ entry, into: "unjudged", why });
+    const unjudged = (why: string, remedy: string) => ({ entry, into: "unjudged", why, remedy });
+    const sorted = (into: string) => ({ entry, into, why: "", remedy: "" });
     // Where this manifest already draws the copies' own rows and one of them answers the declaration, a second row would repeat it.
     const answered = copies?.some((copy) => admits(specifier, copy)) === true;
-    if (record?.state === "unrecorded" && !(copiesDrawnHere && answered)) return comparable ? { entry, into: "declared", why: "" } : unjudged("does not record this declaration for this manifest");
-    if (copies === undefined) return { entry, into: "judge", why: "" };
-    if (record?.state === "uncertain") return unjudged("records a different specifier for it, or none, and whether an override accounts for that was not established");
-    if (record?.state === "unknown" && comparable && !answered) return unjudged("records no installed version that answers it");
-    return { entry, into: "covered", why: "" };
+    if (record?.state === "unrecorded" && !(copiesDrawnHere && answered)) return comparable ? sorted("declared") : unjudged("does not record this declaration for this manifest", "update the lockfile so it records the declaration");
+    if (copies === undefined) return sorted("judge");
+    if (record?.state === "uncertain") return unjudged("records a different specifier for it, or none, and whether an override accounts for that was not established", "change the declaration to the specifier the lockfile records for this manifest");
+    if (record?.state === "unknown" && comparable && !answered) return unjudged("holds no record of that declaration that Harvey reads, and no version it records falls in the declared range", "align the declaration with the resolution or override that replaces it, or update the lockfile so it records the declaration");
+    return sorted("covered");
   });
-  const those = (into: string): [string, string][] => sorted.filter((item) => item.into === into).map((item) => item.entry);
-  const whyOf = (name: string): string => sorted.find((item) => item.entry[0] === name)!.why;
+  const those = (into: string): [string, string][] => verdicts.filter((item) => item.into === into).map((item) => item.entry);
   return {
     judge: Object.fromEntries(those("judge")),
     declared: Object.fromEntries(those("declared")),
-    unjudged: those("unjudged").map(([name, specifier]) => ({ manifest, lockfile: resolved!.source, name, specifier, why: whyOf(name) })),
+    unjudged: verdicts.filter((item) => item.into === "unjudged").map(({ entry: [name, specifier], why, remedy }) => ({ manifest, lockfile: resolved!.source, name, specifier, why, remedy })),
   };
 }
 
 /** The curated declarations no row could be drawn for, named with the reason (GitLab #3268). */
 export function curatedDeclarationDisclosure(unjudged: readonly UnjudgedDeclaration[]): Finding[] {
   if (unjudged.length === 0) return [];
-  const items = unjudged.map((gap) => `${gap.manifest} declares ${gap.name} as "${declaredSpecForReport(gap.specifier)}", and ${gap.lockfile} ${gap.why}`);
+  const items = unjudged.map((gap) => `${gap.manifest} declares ${gap.name} as "${declaredSpecForReport(gap.specifier)}", and ${gap.lockfile} ${gap.why} (to settle it, ${gap.remedy})`);
   const many = items.length === 1 ? "" : "s";
-  const fix = "Change each named declaration to the specifier its lockfile records for that manifest, or update the lockfile so it records the declaration.";
+  const fix = "Apply the change stated beside each named declaration.";
   return [{
     id: "DEP-CURATED-01",
     title: `curated dependency-advisory check did not assess ${items.length} declaration${many}: the installed version could not be determined`,
@@ -989,7 +991,7 @@ export function curatedDeclarationDisclosure(unjudged: readonly UnjudgedDeclarat
     coverageClass: "core-not-run",
     location: "(repo-wide)",
     status: "Open",
-    evidence: `Not assessed: the curated dependency-advisory check could not tell which version ${items.length} declaration${many} install${items.length === 1 ? "s" : ""}. ${items.join("; ")}. MEASURED by reading each named package.json and its lockfile when this scan ran. Falsifier: change each named declaration to the specifier its lockfile records, or update the lockfile so it records the declaration, and re-run this scan; this row disappears when the lockfile answers every named declaration.`,
+    evidence: `Not assessed: the curated dependency-advisory check could not tell which version ${items.length} declaration${many} install${items.length === 1 ? "s" : ""}. ${items.join("; ")}. MEASURED by reading each named package.json and its lockfile when this scan ran. Falsifier: apply the change stated beside each named declaration and re-run this scan; this row disappears when the lockfile answers every named declaration.`,
     impact: "A declaration listed here was not compared with any curated advisory as written, so the absence of an advisory row for it is not a finding that it is unaffected.",
     fix,
     value: 1,

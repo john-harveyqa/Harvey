@@ -504,7 +504,7 @@ describe("importer records elsewhere (GitLab #3268)", () => {
     expect(ids.filter((id, i) => ids.indexOf(id) !== i)).toEqual([]);
   });
 
-  it.each([["0.21.1", ["DEP-CURATED-01"]], ["^1.7.0", []]] as const)("yarn.lock keeps no record per importer: %s is named only when no recorded copy answers it", async (specifier, expected) => {
+  it.each([["0.21.1", ["DEP-CURATED-01"]], ["^1.7.0", []]] as const)("yarn.lock with no key for the specifier: %s is named only when no recorded copy answers it", async (specifier, expected) => {
     put("package.json", { name: "root", private: true, workspaces: ["apps/*"] });
     put("apps/a/package.json", { name: "a", dependencies: { axios: specifier } });
     put("yarn.lock", '# yarn lockfile v1\n\n"axios@^1.7.0":\n  version "1.22.0"\n');
@@ -648,7 +648,16 @@ const nestedPnpm = (rootPackage: Record<string, unknown>, at: string): Files => 
   [`${at}pnpm-lock.yaml`]: pnpm({ importers: { ".": {}, "apps/b": depsOf({ next: ["16.5.2", "16.5.2"] }) }, packages: ["next@16.5.2"] }),
 });
 
+// Yarn v1 under `resolutions`: one entry keyed by every specifier it answers, the replaced one among them (224-R2-1).
+const resolvedYarn = 'axios@^0.27.0, "axios@file:./x":\n  version "1.22.0"\n';
+const yarnMember = (axios: string): Files => ({ "package.json": { ...workspaces, resolutions: { axios: "file:./x" } }, "apps/a/package.json": app({ axios }), "yarn.lock": `# yarn lockfile v1\n\n${resolvedYarn}` });
+
 const LAYOUTS_224: Layout[] = [
+  { id: "Y1 a yarn v1 member whose specifier a resolution replaced", files: yarnMember("^0.27.0"), rows: [] },
+  { id: "Y2 the same, declared to match the resolution", files: yarnMember("1.22.0"), rows: [] },
+  { id: "Y3 a single-package yarn v1 root", files: { "package.json": { ...app({ axios: "^0.27.0" }), resolutions: { axios: "file:./x" } }, "yarn.lock": `# yarn lockfile v1\n\n${resolvedYarn}` }, rows: [] },
+  { id: "Y4 a yarn.lock with no key for the specifier", files: yarnMember("0.21.1"), rows: ["DEP-CURATED-01 Info"], status: "partial", says: ["holds no record of that declaration", "align the declaration with the resolution or override that replaces it"],
+    remedy: { files: yarnMember("1.22.0"), rows: [] } },
   { id: "A1 yarn never records a peer", files: peerLib("axios", "^0.27.0", "^1.7.0", { "package.json": workspaces, "yarn.lock": yarn({ "axios@^1.7.0": "1.22.0" }) }), rows: [] },
   { id: "A2 pnpm without auto-installed peers", files: peerLib("axios", "^0.27.0", "^1.22.0", { ...pnpmWorkspace, "pnpm-lock.yaml": pnpm({ importers: { ".": {}, "apps/lib": {}, "apps/b": depsOf({ axios: ["^1.22.0", "1.22.0"] }) }, packages: ["axios@1.22.0"] }) }), rows: [] },
   { id: "A3 a supported peer", files: peerLib("next", "^15.0.0", "16.5.2", { ...pnpmWorkspace, "pnpm-lock.yaml": pnpm({ importers: { ".": {}, "apps/lib": {}, "apps/b": depsOf({ next: ["16.5.2", "16.5.2"] }) }, packages: ["next@16.5.2"] }) }), rows: [] },
