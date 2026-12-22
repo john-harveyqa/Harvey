@@ -2855,14 +2855,26 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
     }
   });
 
-  it.each<[TargetOrm, string]>([["unknown", "connected"], ["prisma", "connected"]])("lowers the cover on a %s root for a %s pass recorded with no findings list, where none recorded would not (GitLab #3284)", async (orm) => {
+  it("lowers the cover on an unrecognised root for a connected pass recorded with no findings list, where none recorded would not (GitLab #3284)", async () => {
+    const root = { detectOrm: () => "unknown" as const, mayHoldSupabase: () => false };
     const base: [string, Finding[]][] = [["semantic", []], ["live", []]];
-    const root = { detectOrm: () => orm, mayHoldSupabase: () => false };
     const none = await deliver({ ...root, ...written(base) });
     expect(none.cover).toBe("Verified — tenants isolated verified");
     const found = await deliver({ ...root, ...written([...base, ["connected", undefined]]) });
     expect([found.ids.includes("M1-CONNECTED-00"), found.cover.startsWith("Not fully verified — see M1 scope")]).toEqual([true, true]);
     expect(found.row.detail).not.toContain(FOUND_NONE);
+  });
+
+  it("reads a connected record with no findings list as main does where the connected tier is not applicable (233-R1-2)", async () => {
+    const root = { detectOrm: () => "prisma" as const, mayHoldSupabase: () => false };
+    const base: [string, Finding[]][] = [["semantic", []], ["live", []]];
+    const listed = await deliver({ ...root, ...written([...base, ["connected", []]]) });
+    const bare = await deliver({ ...root, ...written([...base, ["connected", undefined]]) });
+    expect([bare.ids.includes("M1-CONNECTED-00"), bare.cover, bare.row.status]).toEqual([false, "Verified — tenants isolated verified", "ran"]);
+    expect(bare.row.detail).toContain("Not applicable to this target's architecture");
+    expect(bare.row.detail).toContain("connected pass (");
+    expect(bare.row.detail).not.toContain("not counted as run");
+    expect([bare.row, bare.cover]).toEqual([listed.row, listed.cover]);
   });
 
   it("gives the whole record command in each database row's fix (GitLab #3284)", async () => {
@@ -2872,8 +2884,26 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
     for (const [id, pass] of [["M1-LIVE-00", "live"], ["M1-LIVE-POLICY-00", "live"], ["M1-CONNECTED-00", "connected"]] as const) {
       const fix = rows.find((row) => row.id === id)!.fix;
       expect(fix).toContain(`\`pnpm record-pass --module M1 --pass ${pass} --target <dir> --findings ${pass}.json --out <artifacts-dir>\``);
-      expect(fix).toMatch(pass === "live" ? /pnpm detect-deeper --findings-out live\.json/ : /pnpm scan --supabase <ref\|local> --migrations <dir> --out connected\.json/);
+      expect(fix).toMatch(pass === "live" ? /tools\/harvey-tsx src\/cli\/detect-deeper\.ts --findings-out live\.json/ : /tools\/harvey-tsx src\/cli\/scan\.ts --supabase <ref\|local> --migrations <dir> --out connected\.json/);
     }
+  });
+
+  it("names only commands that exist in the database-tier text (233-R1-1)", async () => {
+    const base: [string, Finding[]][] = [["semantic", []]];
+    const runs = [
+      await deliver(recordedM1({})),
+      await deliver({ detectOrm: () => "supabase", ...written(base) }),
+      await deliver({ detectOrm: () => "supabase", ...written([...base, ["live", undefined], ["connected", undefined]]) }),
+    ];
+    const rows = [...runs.flatMap((run) => run.findings.filter((row) => /^M1-(LIVE|CONNECTED)/.test(row.id))), ...(await runDetectDeeper(emptyDatabase as never)).findings];
+    const text = [...rows.flatMap((row) => [row.evidence, row.impact, row.fix]), ...runs.flatMap((run) => [run.row.detail ?? "", run.row.reason ?? ""])].join("\n");
+    const scripts = Object.keys((JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { scripts: Record<string, string> }).scripts);
+    const named = [...text.matchAll(/\bpnpm ([a-z][\w:-]*)/g)].map((match) => match[1]!);
+    const files = [...text.matchAll(/\bsrc\/cli\/[\w-]+\.ts\b/g)].map((match) => match[0]);
+    expect(named).toContain("record-pass");
+    expect(files).toEqual(expect.arrayContaining(["src/cli/scan.ts", "src/cli/detect-deeper.ts"]));
+    expect(named.filter((name) => !scripts.includes(name))).toEqual([]);
+    expect(files.filter((file) => !existsSync(new URL(`../${file}`, import.meta.url)))).toEqual([]);
   });
 
   // ---- #1556: a tier that is N/A BY ARCHITECTURE is not a tier that failed to run ----

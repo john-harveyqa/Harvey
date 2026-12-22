@@ -1163,7 +1163,7 @@ const connectedTierNotApplicable = (orm: TargetOrm, supabase: boolean): string |
 const M1_PASS_TIERS: { pass: string; label: string; notApplicable?: (orm: TargetOrm, supabase: boolean) => string | undefined }[] = [
   { pass: "semantic", label: "semantic (LLM `/vuln-scan` → `/triage`)" },
   { pass: "live", label: "live (`pnpm detect-deeper`)" },
-  { pass: "connected", label: "connected Supabase (`pnpm scan --supabase <ref|local> --migrations <dir>`)", notApplicable: connectedTierNotApplicable },
+  { pass: "connected", label: "connected Supabase (`tools/harvey-tsx src/cli/scan.ts --supabase <ref|local> --migrations <dir>`)", notApplicable: connectedTierNotApplicable },
 ];
 
 // GitLab #3284: a live or connected pass is proven by the findings list it carries. Recorded without one, its results never
@@ -1272,10 +1272,12 @@ const m1: ModuleRunner = {
     const pass = findFreshPass(ctx, "M1");
     if (pass.fresh) {
       const now = ctx.now ?? Date.now();
-      const ran = ranFromPass(pass.artifact, "pnpm quick-scan (mechanical tier)", now, (p) => !lacksFindings(p));
+      // Only for a tier that applies here: one that is N/A by architecture reads as it does with a list (review 233-R1-2).
+      const notProven = (p: RecordedPass): boolean => lacksFindings(p) && tierScope.applicable.some((tier) => tier.pass === p.pass);
+      const ran = ranFromPass(pass.artifact, "pnpm quick-scan (mechanical tier)", now, (p) => !notProven(p));
       const fresh = passSlotCensus(pass.artifact, now).fresh;
-      const recorded = fresh.filter((p) => !lacksFindings(p));
-      const unproven = fresh.filter(lacksFindings).map((p) => p.pass);
+      const recorded = fresh.filter((p) => !notProven(p));
+      const unproven = fresh.filter(notProven).map((p) => p.pass);
       const findings = [...mechanical, ...(ran.findings ?? []), ...tierChecksNotRun(tierScope.applicable, recorded, unfound, unproven)];
       // #502: the M3→M1 hotspot focus is a designed dependency; an un-focused semantic pass silently
       // degrades the flagship review to un-prioritized. Surface it in the ledger detail either way so
@@ -1319,14 +1321,13 @@ const m1: ModuleRunner = {
 // GitLab#3249 (operator ruling 2026-12-21): a tier that reads the database reports its own absence with a row, so the
 // cover's tenant-isolation claim drops with it (report-template/tenant-scoping.mjs lists both ids). Which tier applies is
 // `m1TierScope`'s answer, the one the M1 row's own words use; a tier with no fresh recorded pass did not run.
-// GitLab #3284: an `unproven` record (no findings list) writes its row even where the tier would not otherwise be asked for,
+// GitLab #3284: an `unproven` connected record (no findings list) writes its row even where no Supabase project was found,
 // because someone ran that pass and its results are missing.
 function tierChecksNotRun(applicable: typeof M1_PASS_TIERS, recorded: readonly { pass: string }[], noSupabaseFound: boolean, unproven: readonly string[] = []): Finding[] {
-  const didNotRun = (pass: string, asked: boolean): boolean =>
-    !recorded.some((entry) => entry.pass === pass) && (unproven.includes(pass) || (asked && applicable.some((tier) => tier.pass === pass)));
+  const didNotRun = (pass: string): boolean => applicable.some((tier) => tier.pass === pass) && !recorded.some((entry) => entry.pass === pass);
   return [
-    ...(didNotRun("live", true) ? [liveChecksNotRunFinding(unproven.includes("live"))] : []),
-    ...(didNotRun("connected", !noSupabaseFound) ? [connectedChecksNotRunFinding(unproven.includes("connected"))] : []),
+    ...(didNotRun("live") ? [liveChecksNotRunFinding(unproven.includes("live"))] : []),
+    ...(didNotRun("connected") && (!noSupabaseFound || unproven.includes("connected")) ? [connectedChecksNotRunFinding(unproven.includes("connected"))] : []),
   ];
 }
 
@@ -1344,7 +1345,7 @@ function liveChecksNotRunFinding(unproven: boolean): Finding {
       ? "A live database pass (`pnpm detect-deeper`) is recorded for this engagement without a findings list, so it is not accepted as run and none of its results are in this report. Four tenant-isolation checks are therefore treated as not run against the deployed database"
       : "No live database pass (`pnpm detect-deeper`) is recorded for this engagement, so four tenant-isolation checks did not run against the deployed database"}: SECURITY DEFINER functions, the review of those functions, grants on tables without a policy, and the review of row-level security policies.`,
     impact: "What the deployed database allows one tenant to read or change was not checked. Committed migrations can differ from the deployed database.",
-    fix: "Run `SUPABASE_DB_URL=<connection string> pnpm detect-deeper --findings-out live.json` against the deployed database with `--tenant-key <column>` (or `--tenant-mode per-user`), record it with `pnpm record-pass --module M1 --pass live --target <dir> --findings live.json --out <artifacts-dir>`, and assemble the report again.",
+    fix: "With `SUPABASE_DB_URL` set in the environment, run `tools/harvey-tsx src/cli/detect-deeper.ts --findings-out live.json` against the deployed database with `--tenant-key <column>` (or `--tenant-mode per-user`), record it with `pnpm record-pass --module M1 --pass live --target <dir> --findings live.json --out <artifacts-dir>`, and assemble the report again.",
   };
 }
 
@@ -1357,10 +1358,10 @@ function connectedChecksNotRunFinding(unproven: boolean): Finding {
     title: "Connected database checks not run: effective authorization, Advisor row-level security lints, drift from the committed migrations",
     taxonomy: "Coverage — connected database checks not run",
     evidence: unproven
-      ? "A connected pass (`pnpm scan --supabase <ref|local> --migrations <dir>`) is recorded for this engagement without a findings list, so it is not accepted as run and none of its results are in this report. The checks that read the database's own authorization, Advisor lints and schema are therefore treated as not run."
-      : "No connected pass (`pnpm scan --supabase <ref|local> --migrations <dir>`) is recorded for this engagement, so the checks that read the database's own authorization, Advisor lints and schema did not run.",
+      ? "A connected pass (`tools/harvey-tsx src/cli/scan.ts --supabase <ref|local> --migrations <dir>`) is recorded for this engagement without a findings list, so it is not accepted as run and none of its results are in this report. The checks that read the database's own authorization, Advisor lints and schema are therefore treated as not run."
+      : "No connected pass (`tools/harvey-tsx src/cli/scan.ts --supabase <ref|local> --migrations <dir>`) is recorded for this engagement, so the checks that read the database's own authorization, Advisor lints and schema did not run.",
     impact: "The authorization the database enforces was not read, so a tenant boundary that differs from what the committed migrations say was not checked.",
-    fix: "Run `pnpm scan --supabase <ref|local> --migrations <dir> --out connected.json`, record it with `pnpm record-pass --module M1 --pass connected --target <dir> --findings connected.json --out <artifacts-dir>`, and assemble the report again.",
+    fix: "Run `tools/harvey-tsx src/cli/scan.ts --supabase <ref|local> --migrations <dir> --out connected.json`, record it with `pnpm record-pass --module M1 --pass connected --target <dir> --findings connected.json --out <artifacts-dir>`, and assemble the report again.",
   };
 }
 
