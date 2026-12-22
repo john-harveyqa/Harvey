@@ -1308,8 +1308,24 @@ describe("completeness is always stated", () => {
     const src = collectDependencies(dir);
     expect(src.lockfileAbsent).toBe(true);
     expect(src.note).not.toContain("no package.json");
+    expect(src.note).not.toContain("not listed");
     const license = await checkLicenseCompliance(licenseScope(dir), { fetchImpl: vi.fn() });
     expect(license.map((finding) => finding.coverageClass)).toEqual(["optional-scope"]);
+  });
+
+  // 225-R1-1: only dependencies and devDependencies are listed, so the note may not say the manifest declares nothing.
+  it.each([
+    { shape: "optional only", manifest: { optionalDependencies: { a: "^1.0.0" } }, named: "optionalDependencies (1 entry)" },
+    { shape: "peer only", manifest: { peerDependencies: { a: "^1.0.0", b: "^2.0.0" } }, named: "peerDependencies (2 entries)" },
+    { shape: "a range that is not a string", manifest: { dependencies: { a: 1 } }, named: "dependencies with a range that is not a string (1 entry)" },
+  ])("an empty inventory names what package.json holds and it did not list: $shape", async ({ manifest, named }) => {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "lib", ...manifest }));
+    const { note } = collectDependencies(dir);
+    expect(note).toContain("lists nothing under dependencies or devDependencies that this inventory reads");
+    expect(note).toContain(`Present in package.json and not listed: ${named}.`);
+    const [license] = await checkLicenseCompliance(licenseScope(dir), { fetchImpl: vi.fn(async () => new Response("{}", { status: 404 })) });
+    expect(license?.evidence).toContain(named);
+    expect(license?.evidence).not.toContain("lists no direct dependency");
   });
 
   it.each(["bun.lock", "bun.lockb"])("a package.json with no dependencies beside %s has a lockfile that was not read", (lockfile) => {

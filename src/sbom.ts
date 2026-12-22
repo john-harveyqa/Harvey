@@ -1504,7 +1504,7 @@ function unselectedRangeSources(dir: string, selected?: string): DependencyRange
 // version — a real but plainly-labelled degradation, never presented as the resolved tree.
 // A manifest that is present but not valid JSON (a merge conflict, a trailing comma, a template
 // placeholder) is a target-input defect to disclose, never a reason to abort the scan (#1681).
-function manifestComponents(dir: string): { components: SbomComponent[]; unreadable?: string } {
+function manifestComponents(dir: string): { components: SbomComponent[]; unreadable?: string; notListed?: string } {
   const path = join(dir, "package.json");
   if (!existsSync(path)) return { components: [] };
   let pkg: Record<string, unknown>;
@@ -1528,7 +1528,15 @@ function manifestComponents(dir: string): { components: SbomComponent[]; unreada
   const declared = (section: unknown): [string, string][] =>
     isRecord(section) ? Object.entries(section).filter((entry): entry is [string, string] => typeof entry[1] === "string") : [];
   const malformed = ["dependencies", "devDependencies"].filter((section) => pkg[section] !== undefined && !isRecord(pkg[section]));
+  // What the manifest holds that the two reads above leave out, so an empty inventory is not worded as a manifest declaring nothing.
+  const entries = (section: string): unknown[] => (isRecord(pkg[section]) ? Object.values(pkg[section]) : []);
+  const counted = (count: number, what: string): string[] => (count ? [`${what} (${count} entr${count === 1 ? "y" : "ies"})`] : []);
+  const notListed = [
+    ...["dependencies", "devDependencies"].flatMap((section) => counted(entries(section).filter((range) => typeof range !== "string").length, `${section} with a range that is not a string`)),
+    ...["optionalDependencies", "peerDependencies"].flatMap((section) => counted(entries(section).length, section)),
+  ].join(", ");
   return {
+    ...(notListed ? { notListed } : {}),
     components: [
       ...declared(pkg.dependencies).map(([name, version]) => ({ name, version })),
       ...declared(pkg.devDependencies).map(([name, version]) => ({ name, version, dev: true })),
@@ -1623,7 +1631,7 @@ export function collectDependencies(dir: string, only?: string): DependencySourc
     };
   }
 
-  const { components: fallback, unreadable } = manifestComponents(dir);
+  const { components: fallback, unreadable, notListed } = manifestComponents(dir);
   const rangeScopes = unselectedRangeSources(dir);
   const unsupportedLockfiles = rangeScopes.length > 0
     ? `Lockfile source(s) ${rangeScopes.map((scope) => scope.source).join(", ")} are present, but no supported resolved-tree parser selected them.`
@@ -1637,7 +1645,7 @@ export function collectDependencies(dir: string, only?: string): DependencySourc
       : unsupportedLockfiles
       ? `${unsupportedLockfiles} No manifest dependency inventory was available. This is an empty BOM, not a dependency-free project.`
       : manifestRead
-      ? "package.json lists no direct dependency and no supported lockfile was read, so the dependency inventory is empty. This is an empty BOM, not proof of a dependency-free project."
+      ? `package.json lists nothing under dependencies or devDependencies that this inventory reads, and no supported lockfile was read, so the dependency inventory is empty.${notListed ? ` Present in package.json and not listed: ${notListed}.` : ""} This is an empty BOM, not proof of a dependency-free project.`
       : "No lockfile and no package.json were found, so no dependency inventory could be built. This is an empty BOM, not a dependency-free project.", rangeScopes,
       // GitLab#3278: a missing lockfile is the same missing input whether the manifest declares dependencies or none.
       ...(lockfileAbsent && manifestRead ? { lockfileAbsent: true as const } : {}) };
