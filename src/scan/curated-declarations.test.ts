@@ -1,0 +1,156 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { assembleEngagementDocument } from "../audit-report.js";
+import { conservationLedger } from "../conservation-ledger.js";
+import { renderFidelityBreaches } from "../render-fidelity.js";
+import { buildHtml } from "../../report-template/render.mjs";
+import { esc } from "../../report-template/sections.mjs";
+import { checkKnownDependencyCVEs, inventoryOsvInputs, runOsvScanner } from "./dependencies.js";
+import { MechanicalScanContext } from "./mechanical-context.js";
+import { runRegisteredDependencyDetectors } from "./mechanical-dependency-registry.js";
+
+// A stand-in osv-scanner that reports every package the lockfile it is given resolves, so nested lockfiles are assessed.
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  const fs = await import("node:fs");
+  const sbom = await import("../sbom.js");
+  return { ...actual, execFileSync: vi.fn((bin: string, args: string[], opts: unknown) => {
+    if (bin !== "osv-scanner") return actual.execFileSync(bin as never, args as never, opts as never);
+    const lockfile = args[args.length - 1]!;
+    const parsed = sbom.parsePackageLock(fs.readFileSync(lockfile, "utf8"));
+    return JSON.stringify({ results: [{ source: { path: lockfile }, packages: parsed.components.map((c) => ({ package: { name: c.name, version: c.version, ecosystem: "npm" } })) }] });
+  }) };
+});
+
+// GitLab #3259: the curated dependency check merged every workspace manifest's declarations into one map, so the last
+// manifest won per name, and gave a nested lockfile root no declared fallback for a name its lockfile does not record.
+let dir: string;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "harvey-curated-decl-"));
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+const put = (path: string, value: unknown): void => {
+  mkdirSync(dirname(join(dir, path)), { recursive: true });
+  writeFileSync(join(dir, path), typeof value === "string" ? value : JSON.stringify(value));
+};
+const reset = (): void => {
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir);
+};
+const npmLock = (copies: Record<string, string>): string => JSON.stringify({
+  name: "root", lockfileVersion: 3,
+  packages: { "": { name: "root" }, ...Object.fromEntries(Object.entries(copies).map(([path, version]) => [path, { version }])) },
+});
+
+async function earlyRun(withOsv = false): Promise<Awaited<ReturnType<typeof runRegisteredDependencyDetectors>>> {
+  const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+  const context = new MechanicalScanContext(dir);
+  const run = withOsv ? runOsvScanner(dir, inventoryOsvInputs(dir, context.paths)) : undefined;
+  return runRegisteredDependencyDetectors({ context, pkg, osv: run ? { result: run.result, assessment: run.assessment } : { failure: "offline fixture" }, skipNetworkChecks: true }, "early");
+}
+const curatedIds = (all: Awaited<ReturnType<typeof earlyRun>>): string[] => (all.findingsByDetector["curated-dependency-cves"] ?? []).map((f) => f.id).sort();
+/** The rows one manifest's own pin draws, with the id the run gives a row at that manifest. */
+const rowsFor = (manifest: string, name: string, version: string): string[] => checkKnownDependencyCVEs({ [name]: version }, manifest).map((f) => f.id);
+
+// Each package the curated check covers: a pin inside an advisory, and a release outside the ones that pin is in.
+const PACKAGES = [
+  ["next", "15.5.28", "16.5.2"],
+  ["ws", "7.4.6", "8.23.4"],
+  ["axios", "1.7.9", "1.22.0"],
+  ["undici", "7.0.0", "8.14.1"],
+  ["jsonwebtoken", "8.5.1", "9.0.2"],
+] as const;
+
+describe.each(PACKAGES)("curated advisories judge every manifest's own %s declaration (GitLab #3259)", (name, old, current) => {
+  const member = (version: string, section = "dependencies") => ({ name: "member", [section]: { [name]: version } });
+
+  it("in a workspace with no lockfile, the root's pin survives a member's newer one", async () => {
+    put("package.json", { name: "root", private: true, workspaces: ["apps/*"], dependencies: { [name]: old } });
+    put("apps/b/package.json", member(current));
+    const expected = [...rowsFor("package.json", name, old), ...rowsFor("apps/b/package.json", name, current)].sort();
+    expect(rowsFor("package.json", name, old).length).toBeGreaterThan(0);
+    expect(curatedIds(await earlyRun())).toEqual(expected);
+  });
+
+  it("in a workspace with no lockfile, one member's pin survives another's, in either order", async () => {
+    for (const [first, second] of [["a", "b"], ["b", "a"]] as const) {
+      reset();
+      put("package.json", { name: "root", private: true, workspaces: ["apps/*"] });
+      put(`apps/${first}/package.json`, member(old));
+      put(`apps/${second}/package.json`, member(current));
+      const expected = [...rowsFor(`apps/${first}/package.json`, name, old), ...rowsFor(`apps/${second}/package.json`, name, current)].sort();
+      const all = await earlyRun();
+      expect(curatedIds(all), `vulnerable member is apps/${first}`).toEqual(expected);
+      expect(all.findingsByDetector["curated-dependency-cves"]!.filter((f) => f.id.includes("apps/")).every((f) => f.location.startsWith("apps/"))).toBe(true);
+    }
+  });
+
+  it.each([false, true])("a nested lockfile that does not record it is judged from the manifest beside it (OSV assessed: %s)", async (withOsv) => {
+    put("package.json", { name: "root", private: true });
+    put("sub/package.json", member(old));
+    put("sub/package-lock.json", npmLock({ "node_modules/left-pad": "1.3.0" }));
+    expect(curatedIds(await earlyRun(withOsv))).toEqual(rowsFor("sub/package.json", name, old).sort());
+  });
+
+  it("a nested lockfile's recorded copy governs over the manifest's declaration", async () => {
+    put("package.json", { name: "root", private: true });
+    put("sub/package.json", member(old));
+    put("sub/package-lock.json", npmLock({ [`node_modules/${name}`]: current }));
+    expect(curatedIds(await earlyRun(true))).toEqual(rowsFor("sub/package.json", name, current).sort());
+  });
+
+  it("a member the root lockfile does not record is judged at the member; a recorded one is judged once", async () => {
+    put("package.json", { name: "root", private: true, workspaces: ["apps/*"] });
+    put("apps/a/package.json", member(old));
+    put("package-lock.json", npmLock({ "node_modules/left-pad": "1.3.0" }));
+    expect(curatedIds(await earlyRun(true))).toEqual(rowsFor("apps/a/package.json", name, old).sort());
+    put("package-lock.json", npmLock({ [`apps/a/node_modules/${name}`]: old }));
+    expect(curatedIds(await earlyRun(true))).toEqual(rowsFor("package.json", name, old).sort());
+  });
+
+  it("a peer-only declaration is judged, as the end-of-life check judges it", async () => {
+    put("package.json", { name: "root", private: true, workspaces: ["apps/*"] });
+    put("apps/a/package.json", member(old, "peerDependencies"));
+    const all = await earlyRun();
+    expect(curatedIds(all)).toEqual(rowsFor("apps/a/package.json", name, old).sort());
+    expect(JSON.stringify(all.records.find((r) => r.detector === "curated-dependency-cves")!.examinedUnitIdentities)).toContain(`apps/a/package.json#${name}`);
+  });
+});
+
+describe("several packages and manifests in one run (GitLab #3259)", () => {
+  it("delivers every manifest's rows to the document and the rendered page, with no duplicate id or unit", async () => {
+    put("package.json", { name: "root", private: true, workspaces: ["apps/*"], dependencies: { next: "15.5.28", ws: "8.23.4" } });
+    put("apps/a/package.json", { name: "a", dependencies: { next: "16.5.2", ws: "7.4.6", axios: "1.7.9" } });
+    put("apps/b/package.json", { name: "b", devDependencies: { axios: "1.22.0", jsonwebtoken: "8.5.1" } });
+    put("sub/package.json", { name: "sub", dependencies: { undici: "7.0.0", next: "15.5.28" } });
+    put("sub/package-lock.json", npmLock({ "node_modules/left-pad": "1.3.0" }));
+    const all = await earlyRun(true);
+    const expected = [["package.json", "next", "15.5.28"], ["apps/a/package.json", "ws", "7.4.6"], ["apps/a/package.json", "axios", "1.7.9"], ["apps/b/package.json", "jsonwebtoken", "8.5.1"], ["sub/package.json", "undici", "7.0.0"], ["sub/package.json", "next", "15.5.28"]]
+      .flatMap(([manifest, name, version]) => rowsFor(manifest!, name!, version!)).sort();
+    expect(curatedIds(all)).toEqual(expected);
+    const ids = all.findings.map((f) => f.id);
+    expect(ids.filter((id, i) => ids.indexOf(id) !== i)).toEqual([]);
+    for (const record of all.records) {
+      const units = record.examinedUnitIdentities.map((unit) => JSON.stringify(unit));
+      expect(units.filter((unit, i) => units.indexOf(unit) !== i), record.detector).toEqual([]);
+      expect(record.status, record.detector).not.toBe("not-assessed");
+    }
+    const document = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, all.findings, {
+      client: "Fixture", subtitle: "Audit", date: "2026-12-21", commit: "fixture", auditor: "Harvey", confidential: true,
+      overallHealth: 5, tenantIsolation: "Unmeasured", authModel: "Unmeasured", headline: "Curated advisories", scope: "Fixture", methodology: "Mechanical", outOfScope: "Live application",
+    });
+    const html = buildHtml(document);
+    expect(conservationLedger(all.findings, document.findings).ok).toBe(true);
+    expect(renderFidelityBreaches(document, html)).toEqual([]);
+    for (const id of expected) {
+      const row = all.findings.find((f) => f.id === id)!;
+      expect(document.findings.some((f) => f.id === id), `${id} delivered`).toBe(true);
+      // Rows past the rollup threshold are listed on the page by id and location.
+      expect(html, `${id} on the page`).toContain(esc(row.id));
+      expect(html, `${id} located on the page`).toContain(esc(row.location));
+    }
+  });
+});

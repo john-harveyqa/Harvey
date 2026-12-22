@@ -882,6 +882,22 @@ export function curatedRowVersion(finding: Finding): string | undefined {
 // it is a statement about coverage and not an advisory against a package.
 const CURATED_PACKAGES: ReadonlySet<string> = new Set(CURATED_DEP_CVES.map((cve) => cve.name));
 
+type DeclaringSections = Partial<Record<(typeof NEXT_SECTIONS)[number], Readonly<Record<string, string>>>>;
+
+/**
+ * GitLab #3259: one manifest's declarations of curated packages, peers included as the end-of-life check includes them.
+ * Each manifest is its own claim set: merged into one map, the last manifest won for every name.
+ */
+export function curatedDeclarations(manifest: DeclaringSections): Record<string, string> {
+  const merged = { ...manifest.peerDependencies, ...manifest.dependencies, ...manifest.devDependencies, ...manifest.optionalDependencies };
+  return Object.fromEntries(Object.entries(merged).filter(([name, specifier]) => CURATED_PACKAGES.has(name) && typeof specifier === "string"));
+}
+
+/** The declarations no lockfile copy stands for, attributed by major as the end-of-life check attributes next (memberCopies). */
+export function unrecordedDeclarations(declarations: Readonly<Record<string, string>>, resolved: ResolvedTree | undefined): Record<string, string> {
+  return Object.fromEntries(Object.entries(declarations).filter(([name, specifier]) => memberCopies(specifier, resolved?.candidates.get(name) ?? []).length === 0));
+}
+
 /**
  * The copies of a curated package, and of next, that these lockfiles record without a comparable version, and
  * the lockfiles that were read to find them. `readText` is the scan context's `readAdmittedText`: it answers
