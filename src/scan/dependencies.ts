@@ -1016,6 +1016,7 @@ export function checkWorkspaceNextEol(members: readonly WorkspaceNextDeclaration
   const copies = resolved?.candidates.get("next") ?? [];
   const findings: Finding[] = [];
   const unassessed: string[] = [];
+  const unsettled: string[] = [];
   const claimed = new Set<string>();
   let unmatched = false;
   for (const member of members) {
@@ -1039,25 +1040,32 @@ export function checkWorkspaceNextEol(members: readonly WorkspaceNextDeclaration
       // DEP-NEXT-EOL-00 names sources.
       unmatched = true;
       const recorded = available.map((copy) => isComparableVersion(copy) ? copy : "(a source that is not a release version)").join(", ");
-      unassessed.push(`${declares}, and the lockfile records next ${recorded}, none of that major, so which copy it installs could not be determined`);
-      // A pin is the version the manifest asks for, so an end-of-life one keeps its row, worded as declared.
-      if (EXACT_VERSION.test(member.specifier.trim())) findings.push(...checkNextVersionCVEs(member.specifier, member.manifest).map((row) => {
-        const pin = member.specifier.trim().replace(/^v/, "");
-        const major = parseVersion(pin)[0];
-        return {
+      const major = parseVersion(floor)[0];
+      const endOfLife = major > 0 && major < EOL_BELOW_MAJOR;
+      // A pin is the version the manifest asks for, so an end-of-life one keeps its row, worded as declared; that row
+      // assesses the manifest, so it is not also listed as unsettled (219-R3-1).
+      if (endOfLife && EXACT_VERSION.test(member.specifier.trim())) {
+        findings.push(...checkNextVersionCVEs(member.specifier, member.manifest).map((row) => ({
           ...row,
-          title: `${member.manifest} declares next@${pin}, on an end-of-life major version line`,
-          evidence: `${member.manifest} declares next@${pin}, on major ${major}, below the ${EOL_BELOW_MAJOR}.x line still receiving security patches. ${resolved!.source} records next ${recorded} and no ${major}.x, so this is the declared version and not a measured installed one; an override or resolution can replace it.`,
-        };
-      }));
+          title: `${member.manifest} declares next@${floor}, on an end-of-life major version line`,
+          evidence: `${member.manifest} declares next@${floor}, on major ${major}, below the ${EOL_BELOW_MAJOR}.x line still receiving security patches. ${resolved!.source} records next ${recorded} and no ${major}.x, so this is the declared version and not a measured installed one; an override or resolution can replace it.`,
+        })));
+        continue;
+      }
+      // 219-R3-1: with the declared major and every recorded copy supported, no possible install is end-of-life.
+      const supported = (version: string): boolean => isComparableVersion(version) && parseVersion(version)[0] >= EOL_BELOW_MAJOR;
+      if (supported(floor) && available.every(supported)) continue;
+      unsettled.push(`${declares}, and the lockfile records next ${recorded}, none of that major, so which copy it installs could not be determined${endOfLife ? `; ${major}.x is itself below the ${EOL_BELOW_MAJOR}.x line, so the range is end-of-life if that major is what gets installed` : ""}`);
     }
   }
   // A recorded copy no member's major claims, and the root did not judge, is installed all the same: its row is located
   // at the lockfile, never at a member.
   const orphans = unmatched && !rootJudgedCopies ? copies.filter((copy) => !claimed.has(copy)) : [];
   if (orphans.length > 0) findings.push(...checkNextVersionCVEs("", resolved!.source, { ...resolved!, candidates: new Map([["next", orphans]]) }));
-  if (unassessed.length === 0) return findings;
-  return [...findings, {
+  // Two rows, so that one title and one falsifier are each true of its own population (219-R3-1). Both hold manifests whose
+  // installed next is unknown and could be end-of-life: a population not assessed (GitLab#3043).
+  const compares = `the Next.js end-of-life check compares each installed next major with the ${EOL_BELOW_MAJOR}.x line still receiving security patches`;
+  if (unassessed.length > 0) findings.push({
     id: "DEP-NEXT-EOL-01",
     title: `Next.js end-of-life check did not assess ${unassessed.length} manifest${unassessed.length === 1 ? "" : "s"} declaring next: no version can be determined`,
     severity: "Info",
@@ -1065,17 +1073,35 @@ export function checkWorkspaceNextEol(members: readonly WorkspaceNextDeclaration
     confidence: "N/A",
     category: "Dependency CVE",
     taxonomy: "Known-vulnerable dependency — coverage not assessed",
-    // Emitted only for manifests declaring next with no determinable version, a population not assessed (GitLab#3043).
     coverageClass: "core-not-run",
     location: "(repo-wide)",
     status: "Open",
-    evidence: `Not assessed: the Next.js end-of-life check compares each installed next major with the ${EOL_BELOW_MAJOR}.x line still receiving security patches, and ${unassessed.join("; ")}. MEASURED by reading each named package.json when this scan ran. Falsifier: declare a caret, tilde or exact next version in each named manifest, or commit a lockfile that records one copy per manifest, and re-run this scan; this row disappears when every named manifest's next version can be determined.`,
+    evidence: `Not assessed: ${compares}, and ${unassessed.join("; ")}. MEASURED by reading each named package.json when this scan ran. Falsifier: declare a caret, tilde or exact next version in each named manifest, or commit a lockfile that records one copy per manifest, and re-run this scan; this row disappears when every named manifest's next version can be determined.`,
     impact: "A manifest whose next version is unknown was not compared with the end-of-life line, so the absence of an end-of-life row for it is not a finding that it is supported.",
     fix: `Declare an exact or caret next version in each named manifest, or confirm by hand that each is on major ${EOL_BELOW_MAJOR} or later.`,
     value: 1,
     ease: 3,
     safety: 5,
-  }];
+  });
+  if (unsettled.length > 0) findings.push({
+    id: "DEP-NEXT-EOL-02",
+    title: `Next.js end-of-life check could not match the installed copy to the next declaration of ${unsettled.length} manifest${unsettled.length === 1 ? "" : "s"}`,
+    severity: "Info",
+    precisionTier: "high",
+    confidence: "N/A",
+    category: "Dependency CVE",
+    taxonomy: "Known-vulnerable dependency — coverage not assessed",
+    coverageClass: "core-not-run",
+    location: "(repo-wide)",
+    status: "Open",
+    evidence: `Not assessed: ${compares}, and ${unsettled.join("; ")}. MEASURED by reading each named package.json and ${resolved!.source} when this scan ran. Falsifier: update the lockfile so it records a copy of next of each named manifest's declared major, or align the declaration with the override or resolution that replaces it, and re-run this scan; this row disappears when every named declaration matches a recorded copy.`,
+    impact: "A manifest whose installed next could not be determined was not settled against the end-of-life line, so the absence of an end-of-life row for it is not a finding that it is supported.",
+    fix: "Update the lockfile so it records a copy of next of each named manifest's declared major, or align the declaration with the override or resolution that replaces it.",
+    value: 1,
+    ease: 3,
+    safety: 5,
+  });
+  return findings;
 }
 
 // OSV-Scanner --format json shape (subset used here). Verified against a captured

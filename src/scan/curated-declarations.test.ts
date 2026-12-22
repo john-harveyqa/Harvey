@@ -187,8 +187,8 @@ describe.each(LOCK_SHAPES)("a member dependency moved across a major by $shape (
     write("next", "^12.3.4", "15.5.28");
     put("apps/a/package.json", { name: "a", dependencies: { next: "^12.3.4" } });
     const rows = eolRows(await earlyRun());
-    expect(rows.map((f) => f.id)).toEqual(["DEP-NEXT-EOL-01"]);
-    expect(rows[0]!.evidence).toContain('apps/a/package.json declares next in dependencies as "^12.3.4", and the lockfile records next 15.5.28, none of that major');
+    expect(rows.map((f) => f.id)).toEqual(["DEP-NEXT-EOL-02"]);
+    expect(rows[0]!.evidence).toContain('apps/a/package.json declares next in dependencies as "^12.3.4", and the lockfile records next 15.5.28, none of that major, so which copy it installs could not be determined; 12.x is itself below the 14.x line, so the range is end-of-life if that major is what gets installed');
   });
 
   // A pin under an override and a pin not yet in the lockfile are the same lockfile shape here, so the pin keeps its row,
@@ -197,8 +197,8 @@ describe.each(LOCK_SHAPES)("a member dependency moved across a major by $shape (
     write("next", "12.3.4", "15.5.28");
     put("apps/a/package.json", { name: "a", dependencies: { next: "12.3.4" } });
     const rows = eolRows(await earlyRun());
-    expect(rows.map((f) => f.id).sort()).toEqual(["DEP-NEXT-EOL#apps/a/package.json", "DEP-NEXT-EOL-01"]);
-    expect(rows.find((f) => f.id !== "DEP-NEXT-EOL-01")!.evidence).not.toContain("Installed next@");
+    expect(rows.map((f) => f.id)).toEqual(["DEP-NEXT-EOL#apps/a/package.json"]);
+    expect(rows[0]!.evidence).not.toContain("Installed next@");
   });
 });
 
@@ -211,12 +211,11 @@ describe("end-of-life next when no recorded copy has the member's major (219-R2-
   };
   const declaredRow = async (): Promise<void> => {
     const rows = eolRows(await earlyRun());
-    expect(rows.map((f) => f.id).sort()).toEqual(["DEP-NEXT-EOL#apps/a/package.json", "DEP-NEXT-EOL-01"]);
-    const row = rows.find((f) => f.id === "DEP-NEXT-EOL#apps/a/package.json")!;
+    expect(rows.map((f) => f.id)).toEqual(["DEP-NEXT-EOL#apps/a/package.json"]);
+    const row = rows[0]!;
     expect(row.evidence).toContain("apps/a/package.json declares next@12.3.4");
     expect(row.evidence).toContain("records next 16.5.2 and no 12.x");
     expect(row.evidence).not.toContain("Installed next@");
-    expect(rows.find((f) => f.id === "DEP-NEXT-EOL-01")!.evidence).toContain('apps/a/package.json declares next in dependencies as "12.3.4", and the lockfile records next 16.5.2');
   };
 
   it("e1: a pinned end-of-life member keeps its row when the one recorded copy is another member's", async () => {
@@ -232,22 +231,22 @@ describe("end-of-life next when no recorded copy has the member's major (219-R2-
   it("e3: a supported member draws no row for another member's end-of-life copy, and is named", async () => {
     monorepo({}, { a: "16.5.2", b: "12.3.4" }, "12.3.4");
     const rows = eolRows(await earlyRun());
-    expect(rows.map((f) => f.id).sort()).toEqual(["DEP-NEXT-EOL#apps/b/package.json", "DEP-NEXT-EOL-01"]);
-    expect(rows.find((f) => f.id === "DEP-NEXT-EOL-01")!.evidence).toContain('apps/a/package.json declares next in dependencies as "16.5.2", and the lockfile records next 12.3.4');
+    expect(rows.map((f) => f.id).sort()).toEqual(["DEP-NEXT-EOL#apps/b/package.json", "DEP-NEXT-EOL-02"]);
+    expect(rows.find((f) => f.id === "DEP-NEXT-EOL-02")!.evidence).toContain('apps/a/package.json declares next in dependencies as "16.5.2", and the lockfile records next 12.3.4');
   });
 
   it("an end-of-life copy no call judges draws its row at the lockfile, not at the member", async () => {
     monorepo({}, { a: "16.5.2" }, "12.3.4");
     const rows = eolRows(await earlyRun());
-    expect(rows.map((f) => [f.id, f.location]).sort()).toEqual([["DEP-NEXT-EOL#package-lock.json", "package-lock.json (next)"], ["DEP-NEXT-EOL-01", "(repo-wide)"]]);
+    expect(rows.map((f) => [f.id, f.location]).sort()).toEqual([["DEP-NEXT-EOL#package-lock.json", "package-lock.json (next)"], ["DEP-NEXT-EOL-02", "(repo-wide)"]]);
   });
 
   it("a recorded source that is not a release version is described, not listed as a version", async () => {
-    monorepo({}, { a: "12.3.4" }, "16.5.2");
+    monorepo({}, { a: "^12.3.4" }, "16.5.2");
     // A v1 package-lock holds a git source in the version slot.
     put("package-lock.json", { name: "root", lockfileVersion: 1, dependencies: { next: { version: "git+https://deploy:hunter2pw@host.example.com/org/next.git" } } });
     const all = await earlyRun();
-    expect(eolRows(all).find((f) => f.id === "DEP-NEXT-EOL-01")!.evidence).toContain("records next (a source that is not a release version)");
+    expect(eolRows(all).find((f) => f.id === "DEP-NEXT-EOL-02")!.evidence).toContain("records next (a source that is not a release version)");
     expect(JSON.stringify(all.findings)).not.toContain("hunter2pw");
   });
 });
@@ -262,16 +261,62 @@ describe("end-of-life next with a recorded copy of another major (219-R2-1)", ()
   it("another end-of-life major: the declared pin keeps its row and the recorded copy draws one at the lockfile", async () => {
     members({ "node_modules/next": "13.5.0" });
     const rows = eolRows(await earlyRun());
-    expect(rows.map((f) => f.id).sort()).toEqual(["DEP-NEXT-EOL#apps/a/package.json", "DEP-NEXT-EOL#package-lock.json", "DEP-NEXT-EOL-01"]);
+    expect(rows.map((f) => f.id).sort()).toEqual(["DEP-NEXT-EOL#apps/a/package.json", "DEP-NEXT-EOL#package-lock.json"]);
     expect(rows.find((f) => f.id === "DEP-NEXT-EOL#package-lock.json")!.evidence).toContain("Installed next@13.5.0 (resolved from package-lock.json)");
   });
 
   it("several recorded copies, none of the member's major: named with every copy", async () => {
     members({ "node_modules/next": "15.5.28", "apps/b/node_modules/next": "16.5.2" });
+    put("apps/a/package.json", { name: "a", dependencies: { next: "^12.3.4" } });
     const rows = eolRows(await earlyRun());
-    expect(rows.map((f) => f.id).sort()).toEqual(["DEP-NEXT-EOL#apps/a/package.json", "DEP-NEXT-EOL-01"]);
-    expect(rows.find((f) => f.id === "DEP-NEXT-EOL-01")!.evidence).toContain('apps/a/package.json declares next in dependencies as "12.3.4", and the lockfile records next 15.5.28, 16.5.2');
+    expect(rows.map((f) => f.id)).toEqual(["DEP-NEXT-EOL-02"]);
+    expect(rows[0]!.evidence).toContain('apps/a/package.json declares next in dependencies as "^12.3.4", and the lockfile records next 15.5.28, 16.5.2');
     expect(JSON.stringify(rows)).not.toContain("Installed next@12.3.4");
+  });
+});
+
+// 219-R3-1: the disclosure for an unmatched declaration says what is unknown and how to settle it.
+describe("what the end-of-life disclosure says (219-R3-1)", () => {
+  const monorepo = (root: Record<string, string>, members: Record<string, string>, recorded: string): void => {
+    put("package.json", { name: "root", private: true, workspaces: ["apps/*"], dependencies: root, overrides: { next: recorded } });
+    for (const [name, next] of Object.entries(members)) put(`apps/${name}/package.json`, { name, dependencies: { next } });
+    put("package-lock.json", npmLock({ "node_modules/next": recorded }));
+  };
+  const assembled = async (): Promise<{ status: string; ids: string[] }> => {
+    const rows = eolRows(await earlyRun());
+    const document = assembleEngagementDocument([{ module: "M1", status: "ran" }], { connected: true, dynamic: true, llm: true }, rows, {
+      client: "Fixture", subtitle: "Audit", date: "2026-12-21", commit: "fixture", auditor: "Harvey", confidential: true,
+      overallHealth: 5, tenantIsolation: "Unmeasured", authModel: "Unmeasured", headline: "Next end of life", scope: "Fixture", methodology: "Mechanical", outOfScope: "Live application",
+    });
+    return { status: document.coverage!.find((row) => row.module === "M1")!.status, ids: rows.map((f) => f.id) };
+  };
+
+  it.each([["^15.0.0", {}], ["16.5.2", {}], ["^15.5.28", { next: "16.0.1" }]] as const)("a supported %s overridden to a supported major draws no row and leaves M1 ran", async (declared, root) => {
+    monorepo(root, { a: declared }, "16.0.1");
+    expect(await assembled()).toEqual({ status: "ran", ids: [] });
+  });
+
+  it("an unmatched end-of-life range is a real gap, and its text says how to settle it", async () => {
+    monorepo({}, { a: "^12.3.4" }, "16.5.2");
+    const row = eolRows(await earlyRun())[0]!;
+    expect(row.title).toBe("Next.js end-of-life check could not match the installed copy to the next declaration of 1 manifest");
+    expect(row.evidence).toContain("Falsifier: update the lockfile so it records a copy of next of each named manifest's declared major, or align the declaration with the override or resolution that replaces it, and re-run this scan");
+    expect(row.fix).toBe("Update the lockfile so it records a copy of next of each named manifest's declared major, or align the declaration with the override or resolution that replaces it.");
+    expect(`${row.title} ${row.evidence} ${row.fix}`).not.toMatch(/no version can be determined|[Dd]eclare an? (caret|exact)/);
+    expect((await assembled()).status).toBe("partial");
+  });
+
+  it("a specifier naming no version and an unmatched range in one run draw one row each, neither naming the other", async () => {
+    monorepo({}, { a: "^12.3.4", b: "latest" }, "16.5.2");
+    put("package-lock.json", npmLock({ "node_modules/next": "16.5.2", "apps/c/node_modules/next": "15.5.28" }));
+    const rows = eolRows(await earlyRun());
+    expect(rows.map((f) => f.id).sort()).toEqual(["DEP-NEXT-EOL-01", "DEP-NEXT-EOL-02"]);
+    const versionless = rows.find((f) => f.id === "DEP-NEXT-EOL-01")!;
+    const unmatched = rows.find((f) => f.id === "DEP-NEXT-EOL-02")!;
+    expect(versionless.evidence).toContain("apps/b/package.json");
+    expect(versionless.evidence).not.toContain("apps/a/package.json");
+    expect(unmatched.evidence).toContain("apps/a/package.json");
+    expect(unmatched.evidence).not.toContain("apps/b/package.json");
   });
 });
 

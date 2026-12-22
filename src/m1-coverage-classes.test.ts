@@ -70,6 +70,7 @@ describe("a producer that is called once for one situation declares that situati
     ["SEM-PIN-00", only(semgrepPinnedRuleExclusionFindings([{ ruleId: "r", family: "f", packs: ["p"], admittedSemanticSha256: ["a"], observedSemanticSha256: "b" }]), "SEM-PIN-00"), "core-not-run"],
     ["SEM-00", semgrepUnavailableFinding("missing"), "core-not-run"],
     ["DEP-NEXT-EOL-01", only(checkWorkspaceNextEol([{ manifest: "apps/a/package.json", specifier: "latest" }], undefined, false), "DEP-NEXT-EOL-01"), "core-not-run"],
+    ["DEP-NEXT-EOL-02", only(checkWorkspaceNextEol([{ manifest: "apps/a/package.json", specifier: "^12.3.4" }], { versions: new Map([["next", "16.5.2"]]), candidates: new Map([["next", ["16.5.2"]]]), source: "package-lock.json" }, false), "DEP-NEXT-EOL-02"), "core-not-run"],
     ["DEP-REACH-00", unrankedCveDisclosure(2), "method-limit"],
     ["SUP-SLOPSQUAT-00", slopsquatCoverageFinding(["x"], "registry returned HTTP 503"), "core-not-run"],
     ["SUP-LICENSE-00", licenseCoverageFinding(["x"], "no verdict"), "core-not-run"],
