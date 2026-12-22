@@ -275,6 +275,18 @@ describe("end-of-life next with a recorded copy of another major (219-R2-1)", ()
   });
 });
 
+// 219-S2-1: the curated producer was enabled only with a root manifest, a member or a nested root.
+describe.each(PACKAGES)("a single-package project with a root lockfile and no readable root manifest: %s (219-S2-1)", (name, old) => {
+  it.each([["missing", undefined], ["unparseable", "{"]])("is judged from the lockfile when package.json is %s", async (_label, text) => {
+    if (text !== undefined) put("package.json", text);
+    put("package-lock.json", npmLock({ [`node_modules/${name}`]: old }));
+    const all = await runRegisteredDependencyDetectors({ context: new MechanicalScanContext(dir), pkg: null, osv: { failure: "offline fixture" }, skipNetworkChecks: true }, "early");
+    expect(all.records.find((r) => r.detector === "curated-dependency-cves")!.status).toBe("ran");
+    expect(curatedIds(all).length).toBeGreaterThan(0);
+    expect(curatedIds(all).every((id) => id.endsWith("#package-lock.json"))).toBe(true);
+  });
+});
+
 // 219-R1-2: three layouts that reached no curated call.
 describe.each(PACKAGES)("every manifest declaring %s reaches a curated call (219-R1-2)", (name, old) => {
   it.each([false, true])("a member of a nested lockfile root whose lockfile covers it but does not record it (OSV assessed: %s)", async (withOsv) => {

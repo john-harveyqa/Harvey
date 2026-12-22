@@ -531,7 +531,7 @@ export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Obj
     ...state.curatedRoots.flatMap((root) => root.units),
     ...lockfileUnits(state.sourceLockfiles),
   ]), examinedUnitIdentities: (_state, selected) => selected.flatMap((value) => value && typeof value === "object" && "producer" in value ? [value as MechanicalExaminedUnitIdentity] : dependencyExaminedUnits("curated-dependency-cves", [value])),
-  enabled: ({ pkg, curatedRoots, sourceGaps, context }) => Boolean(pkg) || context.workspace.manifests.length > 0 || curatedRoots.length > 0 || sourceGaps.length > 0, invoke: (state) => {
+  enabled: ({ pkg, curatedRoots, sourceGaps, context }) => Boolean(pkg) || context.workspace.manifests.length > 0 || context.dependencyTree !== undefined || curatedRoots.length > 0 || sourceGaps.length > 0, invoke: (state) => {
     const { osv, license, context, pkg, curatedRoots, curatedTrees, sourceGaps } = state;
     const findings: Finding[] = [];
     const judge = (dependencies: Readonly<Record<string, string>>, manifest: string, tree: ResolvedTree | undefined): void => {
