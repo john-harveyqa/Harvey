@@ -245,6 +245,8 @@ const LEDGER_CTX: RunContext = {
   // #1556: "/target" is not a real directory, so the architecture probe is doubled like `exists` is.
   // "unknown" keeps every M1 tier applicable, which is the row shape the assertions below rely on.
   detectOrm: () => "unknown",
+  // GitLab#3249: and no Supabase project deeper in it, which a walk of a missing folder would leave open.
+  mayHoldSupabase: () => false,
   artifactsDir: "/artifacts",
   now: NOW,
   readArtifact: (p) =>
