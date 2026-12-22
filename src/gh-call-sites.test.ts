@@ -59,6 +59,10 @@ const SITES: Readonly<Record<string, readonly Site[]>> = {
     shape: 4,
     reads: "createGhApi: `gh api --hostname github.com --method POST graphql --input <file>` under `review-threads.ts --forge github`, against john-harveyqa/Harvey unless `--repo` names another, sending only the module's allowlisted GraphQL documents: a pull request's review threads, changed files and pending-review count, the repository's pull requests by update time, and the review, thread, reply and resolve mutations that post and answer reviewer findings. The GitLab path stays on `glab` in src/review-threads.ts.",
   }],
+  "src/review-threads-cloud.ts": [{
+    shape: 4,
+    reads: "ghRest: `gh api --hostname github.com --method GET|POST <endpoint>` under `review-threads.ts --forge github --api rest`, against john-harveyqa/Harvey unless `--repo` names another (GitLab #3269). It is the route for a cloud session, which is refused GraphQL: it reads a pull request's review comments, reviews, files and threads, posts one file-level review comment per finding, replies and resolves; a run that fails part-way names the threads it left. Bodies travel in an `--input` file after the public-egress check of src/review-threads-github.ts. Nothing to port back: pull requests live on GitHub.",
+  }],
   "src/review-verdicts.ts": [{
     shape: 4,
     reads: "createCommentsApi: `gh api --hostname github.com --method GET|POST repos/<owner>/<name>/issues/<pr>/comments` under `review-verdicts.ts`, against john-harveyqa/Harvey unless `--repo` names another (GitLab #3267). It lists a pull request's comments, page by page, to read a review verdict or a handoff back from a trusted author, and posts a verdict, the gate's summary or a handoff as one comment whose body travels in an `--input` file after the public-egress check. Nothing to port back: pull requests live on GitHub.",
@@ -126,8 +130,8 @@ describe("#1423 — every production gh call site is classified by what a GitLab
     expect(problems(discovered, SITES), JSON.stringify(discovered)).toEqual([]);
     // The population is the issue's: 11 lines across 8 files on 2026-10-17. A port SHRINKS it; a live
     // GitHub call (shape 4) adds one: 12 with src/review-threads-github.ts (GitLab #2723), 14 with src/github-read.ts and the replay's detector (GitLab #2726),
-    // 15 with src/review-verdicts.ts (GitLab #3267).
-    expect(Object.values(discovered).reduce((a, b) => a + b, 0)).toBe(15);
+    // 15 with src/review-verdicts.ts (GitLab #3267), 16 with src/review-threads-cloud.ts (GitLab #3269).
+    expect(Object.values(discovered).reduce((a, b) => a + b, 0)).toBe(16);
     expect(Object.values(SITES).flat().filter((s) => s.shape !== 4)).toHaveLength(11);
   });
 

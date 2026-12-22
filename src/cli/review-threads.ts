@@ -15,6 +15,11 @@ import "./sync-stdio.js";
 // hidden, a security-pass finding included, and marker threads or Resolution replies from other authors are
 // printed as `foreign:` and not used (src/review-threads-github.ts).
 //
+// `--api rest` is for a cloud session, which is refused GraphQL (GitLab #3269): the same commands run
+// over REST and the session proxy's two thread routes (src/review-threads-cloud.ts). There a thread is
+// public as soon as it is created; a run that fails part-way names the ones it left, and running post
+// again skips them and posts the rest.
+//
 // post: one resolvable thread per blocking finding; a finding already carrying a thread (its id
 // is in a hidden marker) is skipped, so re-posting a later round never duplicates.
 // count: threads opened in the range, by how they were answered.
@@ -23,8 +28,9 @@ import { readFileSync } from "node:fs";
 import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 import { RESOLUTIONS, collectRows, countAnswers, createGlabApi, formatCounts, mrsUpdatedSince, parseVerdict, postFindings, resolveFinding, type Resolution } from "../review-threads.js";
 import { collectRowsGithub, createGhApi, parseRepo, postFindingsGithub, prsUpdatedSince, resolveFindingGithub } from "../review-threads-github.js";
+import { createGhRestApi } from "../review-threads-cloud.js";
 
-const FLAGS = ["--mr", "--pr", "--forge", "--repo", "--verdict", "--id", "--reason", "--text", "--days", "--since", "--until", "--json"] as const;
+const FLAGS = ["--mr", "--pr", "--forge", "--repo", "--api", "--verdict", "--id", "--reason", "--text", "--days", "--since", "--until", "--json"] as const;
 assertKnownFlags(FLAGS, process.argv.slice(2), { positionals: 1 });
 const bad = (msg: string): never => { console.error(`review-threads: ${msg}`); process.exit(2); };
 const [cmd] = positionalArgs(FLAGS);
@@ -32,7 +38,10 @@ const forge = arg("--forge") ?? "github";
 if (forge !== "gitlab" && forge !== "github") bad("--forge must be gitlab or github");
 const github = forge === "github";
 if (github && arg("--mr") !== undefined) bad("--mr names a GitLab merge request; add --forge gitlab, or name the GitHub pull request with --pr");
-if (!github && (arg("--pr") !== undefined || arg("--repo") !== undefined)) bad("--pr and --repo name a GitHub pull request; drop --forge gitlab");
+if (!github && (arg("--pr") !== undefined || arg("--repo") !== undefined || arg("--api") !== undefined)) bad("--pr, --repo and --api name a GitHub pull request; drop --forge gitlab");
+const via = arg("--api") ?? "graphql";
+if (via !== "graphql" && via !== "rest") bad("--api must be graphql or rest");
+const ghApi = (): ReturnType<typeof createGhApi> => (via === "rest" ? createGhRestApi() : createGhApi());
 const positive = (flag: string, what: string): number => { const n = Number(arg(flag)); return Number.isInteger(n) && n > 0 ? n : bad(`${flag} must be a ${what}`); };
 const mrNumber = (): number => positive("--mr", "merge request iid");
 const prNumber = (): number => positive("--pr", "pull request number");
@@ -45,7 +54,7 @@ try {
     let findings: ReturnType<typeof parseVerdict> = [];
     try { findings = parseVerdict(JSON.parse(readFileSync(file, "utf8"))); } catch (e) { bad(`${file}: ${e instanceof Error ? e.message : String(e)}`); }
     const dry = cmd === "plan";
-    const r = github ? postFindingsGithub(createGhApi(), repo, prNumber(), findings, dry) : { ...postFindings(createGlabApi(), mrNumber(), findings, dry), foreign: [], rewritten: [] };
+    const r = github ? postFindingsGithub(ghApi(), repo, prNumber(), findings, dry) : { ...postFindings(createGlabApi(), mrNumber(), findings, dry), foreign: [], rewritten: [] };
     console.log(`${dry ? "would post" : "posted"} ${r.posted.length}: ${r.posted.join(", ") || "-"}; already threaded ${r.skipped.length}: ${r.skipped.join(", ") || "-"}`);
     for (const line of r.foreign) console.log(`foreign: ${line}`);
     for (const line of r.rewritten) console.log(`rewritten: ${line}`);
@@ -53,7 +62,7 @@ try {
     const reason = arg("--reason");
     if (!reason || !(RESOLUTIONS as readonly string[]).includes(reason)) bad(`--reason must be one of ${RESOLUTIONS.join("|")}`);
     const id = arg("--id") ?? bad("--id is required");
-    if (github) for (const line of resolveFindingGithub(createGhApi(), repo, prNumber(), id, reason as Resolution, arg("--text") ?? "").rewritten) console.log(`rewritten: ${line}`);
+    if (github) for (const line of resolveFindingGithub(ghApi(), repo, prNumber(), id, reason as Resolution, arg("--text") ?? "").rewritten) console.log(`rewritten: ${line}`);
     else resolveFinding(createGlabApi(), mrNumber(), id, reason as Resolution, arg("--text") ?? "");
     console.log(`resolved ${id}: ${reason}`);
   } else if (cmd === "count") {
@@ -61,7 +70,7 @@ try {
     const days = Number(arg("--days") ?? 30);
     const since = arg("--since") ? new Date(arg("--since")!) : new Date(until.getTime() - days * 86_400_000);
     if (Number.isNaN(since.getTime()) || Number.isNaN(until.getTime()) || !(days > 0)) bad("--days, --since and --until must be a positive number or valid dates");
-    const { rows, foreign } = github ? collectRowsGithub(createGhApi(), repo, prsUpdatedSince(createGhApi(), repo, since)) : { rows: collectRows(createGlabApi(), mrsUpdatedSince(createGlabApi(), since)), foreign: [] };
+    const { rows, foreign } = github ? collectRowsGithub(ghApi(), repo, prsUpdatedSince(ghApi(), repo, since)) : { rows: collectRows(createGlabApi(), mrsUpdatedSince(createGlabApi(), since)), foreign: [] };
     const c = countAnswers(rows, since, until);
     const scope = github
       ? `scope: GitHub pull requests of ${repo.owner}/${repo.name} only; GitLab merge-request threads are not included (run count --forge gitlab for those)`
