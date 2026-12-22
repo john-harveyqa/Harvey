@@ -221,6 +221,7 @@ const NOT_CLIENT_CODE: Record<string, string> = {
   "src/python-child.ts#runIsolatedPythonAsync.<callback:Promise:0>": "python3 -I running Harvey's own program text",
   "src/review-threads-github.ts#createGhApi.graphql": FORGE,
   "src/review-threads.ts#createGlabApi.run": FORGE,
+  "src/review-verdicts.ts#createCommentsApi.run": FORGE,
   // GitLab #2454: the system's own log tool and sandbox-exec with fixed argv; the client's check they watch is classified at src/fix/verify.ts.
   "src/sandbox-denials.ts#watchSandboxDenials.<callback:Promise:0>": "/usr/bin/log stream reading the sandbox's denial reports, with a fixed predicate, PATH and LC_ALL only",
   "src/sandbox-denials.ts#watchSandboxDenials.<callback:Promise:0>.delivered": "/bin/cat under sandbox-exec with Harvey's own fixed profile, denied one read as the report stream's marker; env {}",
