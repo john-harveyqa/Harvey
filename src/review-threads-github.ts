@@ -117,18 +117,19 @@ const LOCAL_PATH = "[local path]";
 const PATH_STOP = "<>()\\[\\]{},;|`'\"\\s";
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-function localPathRe(): RegExp {
+function localPathRe(afterEscape: boolean): RegExp {
   const own = [homedir(), tmpdir()].filter((root) => root.length > 1).map(escapeRe);
   const roots = [...own, `/(?:Users|home|Volumes)/[^/${PATH_STOP}]+`, "/root", "/private/(?:tmp|var)", "/tmp", "/var/(?:folders|tmp)", "~(?=/)"];
   // A path may also open right after a written-out escape (a backslash and n, r, t, b or f, or a
   // \\uXXXX): quoted JSON and test assertions carry line breaks that way, and the escape's letters are
   // not part of a word (GitLab #3271, 226-R1-3).
-  return new RegExp(`(?:(?<![\\w.~-])|(?<=\\\\(?:[nrtbf]|u[0-9a-fA-F]{4})))(?:${roots.join("|")})(?=[/${PATH_STOP}]|$)[^${PATH_STOP}]*`, "g");
+  const open = afterEscape ? "(?:(?<![\\w.~-])|(?<=\\\\(?:[nrtbf]|u[0-9a-fA-F]{4})))" : "(?<![\\w.~-])";
+  return new RegExp(`${open}(?:${roots.join("|")})(?=[/${PATH_STOP}]|$)[^${PATH_STOP}]*`, "g");
 }
 
-function replaceLocalPaths(text: string): { text: string; count: number } {
+function replaceLocalPaths(text: string, afterEscape = true): { text: string; count: number } {
   let count = 0;
-  const out = text.replace(localPathRe(), (path) => {
+  const out = text.replace(localPathRe(afterEscape), (path) => {
     count++;
     return LOCAL_PATH + (/[.,:;!?]+$/.exec(path)?.[0] ?? "");
   });
@@ -244,11 +245,15 @@ function strippedView(text: string): { text: string; clean: (from: number, to: n
 
 function credentialHits(text: string, secrets: readonly string[], clean: (from: number, to: number) => boolean = ALWAYS_CLEAN): { hits: Hit[]; shown: { from: number; to: number }[] | undefined } {
   const hits: Hit[] = [];
-  for (const re of [LEGACY_ASSIGNMENT, ASSIGNMENT]) {
-    for (const m of text.matchAll(re)) {
+  for (const source of [LEGACY_ASSIGNMENT, ASSIGNMENT]) {
+    const re = new RegExp(source.source, source.flags);
+    for (let m = re.exec(text); m !== null; m = re.exec(text)) {
       const [from, to] = m.indices![3]!;
+      // A name that is not a credential name does not use up its value: in `"line": "DB_AUTH=x"` the
+      // value opens an assignment of its own, so the search goes on from the value's start (226-S3-2).
+      if (!credentialName(m[2]!)) { re.lastIndex = Math.max(from, m.index + 1); continue; }
       if (isFileLineReference(text, m, clean)) continue;
-      if (credentialName(m[2]!)) hits.push({ from, to: Math.max(to, lineEnd(text, to)), rule: "credential-named value" });
+      hits.push({ from, to: Math.max(to, lineEnd(text, to)), rule: "credential-named value" });
     }
   }
   for (const m of text.matchAll(ENV_NAMED)) {
@@ -318,6 +323,15 @@ export function publishable(bodies: { id: string; body: string }[], held: readon
     if (count) rewritten.push(`${id}: ${count} local path${count === 1 ? "" : "s"} replaced with ${LOCAL_PATH}`);
     const { hits, shown } = credentialHits(text, secrets);
     if (hits.length) refused.push(...excerpts(text, hits, shown).map((line) => `  ${id}: ${line}`));
+    // A path runs on through `:name:` to the next space, so a path recognised after a written-out
+    // escape takes a credential name with it and the value behind it reads as plain text (226-S3-1).
+    // The rules therefore also read the body with only the paths that open at a word boundary
+    // replaced, and a hit there refuses. That reading is never what is sent.
+    const narrow = replaceLocalPaths(body, false).text;
+    if (narrow !== text) {
+      const before = credentialHits(narrow, secrets);
+      if (before.hits.length) refused.push(...excerpts(narrow, before.hits, before.shown).map((line) => `  ${id}: (before paths after a written-out escape were replaced) ${line}`));
+    }
     // A held value with a path-shaped piece is cut by the path replacement and no longer matches
     // above (226-S1-3). Found by plain containment in the body as written, whatever pattern also
     // covers it (226-S2-2), and reported without an excerpt: the text around it was not checked as

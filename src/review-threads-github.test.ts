@@ -968,6 +968,23 @@ describe("text quoted in escaped form (GitLab #3271)", () => {
     }
   });
 
+  // 226-S3-1: a path recognised after a written-out escape ran on through the credential name, and the value was sent.
+  it.each([
+    ["a name after a file and line", `"\\n/home/bob/app/config.yml:12:api_key: ${"Zx98Yw76" + "Vu54"}"`],
+    ["a name straight after a file", `the test printed "\\n/home/bob/app/config.yml:${["pass", "word"].join("")}: ${"Zx98Yw76" + "Vu54"}"`],
+    ["a name as the last path piece", `"\\t/tmp/app/${["pass", "word"].join("")}: ${"Zx98Yw76" + "Vu54"}"`],
+  ])("refuses %s when the path follows a written-out escape", (_name, body) => {
+    let message = "";
+    try { publishable([{ id: "9-R1-1", body }], []); } catch (e) { message = String(e); }
+    expect(message).toContain("refusing to publish");
+    expect(message).not.toContain("Vu54");
+  });
+
+  // 226-S3-2: a quoted key and colon used up the start of the assignment inside its value.
+  it.each([`the probe printed {"line": "DB_AUTH=${"Zx98Yw76" + "Vu54"}"}`, `{"stdout":"stripe_key: ${"Zx98Yw76" + "Vu54"}"}`, `note: see: DB_AUTH=${"Zx98Yw76" + "Vu54"}`])("refuses a credential-named assignment inside the value of an ordinary key: %#", (body) => {
+    expect(() => publishable([{ id: "9-R1-1", body }], [])).toThrow(/credential-named value/);
+  });
+
   // 226-S2-2: a pattern covering exactly the held value's span relabelled the hit, and the cut value was sent.
   it("refuses a held value cut by the path rule when a credential pattern covers the same span", () => {
     const held = "abcdef:/tmp/" + "zzzz9999";

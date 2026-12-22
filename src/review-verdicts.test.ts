@@ -176,6 +176,11 @@ describe("what reaches a public pull request", () => {
     }
   });
 
+  // 226-S3-2: main refused this only because the serialised quotes broke the outer key's match.
+  it.each([`the probe printed {"line": "DB_AUTH=${"Zx98Yw76" + "Vu54"}"}`, `{"stdout":"stripe_key: ${"Zx98Yw76" + "Vu54"}"}`])("refuses a verdict quoting JSON whose value holds a credential-named assignment: %#", (summary) => {
+    expect(() => postVerdict(memory().api, REPO, 7, verdict({ summary }), [])).toThrow(/refusing to publish/);
+  });
+
   // 226-S1-2, 226-R1-2: nothing looked at a number in a list, or at two neighbouring strings together.
   it("refuses a held value written as a number in a list, and a flag next to its value in neighbouring strings", () => {
     const held = "4815162342";
