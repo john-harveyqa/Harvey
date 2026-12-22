@@ -9,10 +9,11 @@
 //
 // So three rules hold here and nowhere else:
 //   - every body goes through the same public-egress check as review threads (`publishable`): local
-//     paths replaced, a credential shape refuses the whole post;
+//     paths replaced, a credential shape refuses the whole post. A verdict is checked string by string
+//     before it is serialised (sendJson says why);
 //   - the gate's result is posted as a summary that never held a path (no `ruleData`, no `file`);
 //   - a verdict is read back only from a comment whose author GitHub calls OWNER (the repository's
-//     own account), and only when exactly one such comment answers the pass, head and mode asked for.
+//     own account) and that was never edited, and only when exactly one such comment answers the pass, head and mode asked for.
 //     None is an error and several is an error: a reader must never have to guess which one counts.
 
 import { execFileSync } from "node:child_process";
@@ -22,7 +23,7 @@ import { join } from "node:path";
 import { environmentCredentialValues } from "./secret-redact.js";
 import { publishable, type GhRepo } from "./review-threads-github.js";
 
-export interface PrComment { body: string; authorAssociation: string; login: string }
+export interface PrComment { body: string; authorAssociation: string; login: string; edited: boolean }
 export interface CommentsApi { list(repo: GhRepo, pr: number): PrComment[]; post(repo: GhRepo, pr: number, body: string): void }
 
 const PAGE = 100;
@@ -45,8 +46,8 @@ export function createCommentsApi(bin = "gh"): CommentsApi {
     list(repo, pr) {
       const out: PrComment[] = [];
       for (let page = 1; ; page++) {
-        const rows = JSON.parse(run(["--method", "GET", endpoint(repo, pr, `?per_page=${PAGE}&page=${page}`)])) as { body?: string | null; author_association?: string; user?: { login?: string } | null }[];
-        for (const r of rows) out.push({ body: r.body ?? "", authorAssociation: r.author_association ?? "NONE", login: r.user?.login ?? "" });
+        const rows = JSON.parse(run(["--method", "GET", endpoint(repo, pr, `?per_page=${PAGE}&page=${page}`)])) as { body?: string | null; author_association?: string; user?: { login?: string } | null; created_at?: string; updated_at?: string }[];
+        for (const r of rows) out.push({ body: r.body ?? "", authorAssociation: r.author_association ?? "NONE", login: r.user?.login ?? "", edited: r.created_at === undefined || r.created_at !== r.updated_at });
         if (rows.length < PAGE) return out;
       }
     },
@@ -88,7 +89,9 @@ function rekey(value: unknown, from: string, to: string): unknown {
 const header = (k: VerdictKey): string => `REVIEW VERDICT ${k.pass} ${k.head} ${k.mode}`;
 // OWNER is the account that owns the repository, the one account every operator works through. A
 // member or an invited collaborator is a different account, so it is not enough here.
-const trusted = (c: PrComment): boolean => c.authorAssociation === "OWNER";
+// An edited comment is not trusted either: GitHub lets anyone with write access edit another account's
+// comment, the comment keeps its author, and the API does not say who edited it.
+const trusted = (c: PrComment): boolean => c.authorAssociation === "OWNER" && !c.edited;
 const firstLine = (body: string): string => body.split("\n", 1)[0]!.trimEnd();
 
 function send(api: CommentsApi, repo: GhRepo, pr: number, id: string, body: string, secrets: readonly string[]): string[] {
@@ -97,14 +100,45 @@ function send(api: CommentsApi, repo: GhRepo, pr: number, id: string, body: stri
   return rewritten;
 }
 
+// The egress check's rules are written for plain text (222-S1-1, 222-R1-1). Run on serialised JSON
+// they miss a path after an escaped newline or tab and a held value that holds a quote, and a
+// replacement inside an escaped string breaks the JSON. So every string and every key is checked
+// decoded, one at a time, and the replaced text is what gets serialised. The serialised block is then
+// checked once more, only to refuse: that pass sees a credential-named key next to its value, which
+// no single string shows, and anything it would still rewrite is a gap in the first pass.
+// Every line of pretty-printed JSON opens with a space, a bracket or a brace, so a tilde fence in a
+// verdict's own text does not end the block early (the test with fences and tildes holds this).
+function sendJson(api: CommentsApi, repo: GhRepo, pr: number, head: string, value: unknown, secrets: readonly string[]): string[] {
+  const refused: string[] = [];
+  let replaced = 0;
+  const text = (s: string): string => {
+    try {
+      const { sent: [out], rewritten } = publishable([{ id: head, body: s }], secrets);
+      replaced += rewritten.length;
+      return out!;
+    } catch (e) { refused.push(e instanceof Error ? e.message.split("\n").slice(1).join("\n") : String(e)); return s; }
+  };
+  const walk = (v: unknown): unknown => {
+    if (typeof v === "string") return text(v);
+    if (Array.isArray(v)) return v.map(walk);
+    if (typeof v === "object" && v !== null) return Object.fromEntries(Object.entries(v).map(([k, child]) => [text(k), walk(child)]));
+    return v;
+  };
+  const clean = walk(value);
+  const block = JSON.stringify(clean, null, 2);
+  try {
+    if (publishable([{ id: head, body: block }], secrets).rewritten.length) refused.push(`  ${head}: a local path is still in the block after each field was checked; nothing was sent`);
+  } catch (e) { refused.push(e instanceof Error ? e.message.split("\n").slice(1).join("\n") : String(e)); }
+  if (refused.length) throw new Error(`refusing to publish to GitHub; nothing was sent. Each line names the rule that fired and the text around the match with the match hidden; reword the verdict and run again:\n${[...new Set(refused)].join("\n")}`);
+  api.post(repo, pr, [head, "", FENCE_OPEN, block, FENCE_CLOSE].join("\n"));
+  return replaced ? [`${head}: local paths replaced in ${replaced} field${replaced === 1 ? "" : "s"}`] : [];
+}
+
 /** Posts one verdict. Refuses when a trusted comment already answers the same pass, head and mode. */
 export function postVerdict(api: CommentsApi, repo: GhRepo, pr: number, verdict: unknown, secrets: readonly string[] = environmentCredentialValues(process.env)): { header: string; rewritten: string[] } {
   const head = header(keyOf(verdict));
   if (api.list(repo, pr).some((c) => trusted(c) && firstLine(c.body) === head)) throw new Error(`a verdict comment "${head}" is already on pull request #${pr}; a second one would make the read-back refuse`);
-  // Every line of pretty-printed JSON opens with a space, a bracket or a brace, so a tilde fence in a
-  // verdict's own text does not end the block early (the test with fences and tildes holds this).
-  const body = [head, "", FENCE_OPEN, JSON.stringify(rekey(verdict, "pass", POSTED_PASS), null, 2), FENCE_CLOSE].join("\n");
-  return { header: head, rewritten: send(api, repo, pr, head, body, secrets) };
+  return { header: head, rewritten: sendJson(api, repo, pr, head, rekey(verdict, "pass", POSTED_PASS), secrets) };
 }
 
 /** Reads one verdict back, from a trusted author only, and returns the JSON text for a verdict file. */
@@ -131,21 +165,22 @@ export function fetchVerdict(api: CommentsApi, repo: GhRepo, pr: number, want: {
 }
 
 /** The gate's result without the two fields that hold machine paths (`ruleData`, each review's `file`). */
-export function gateSummary(gate: unknown): { head: string; body: string } {
+export function gateSummary(gate: unknown): { head: string; summary: Record<string, unknown> } {
   const g = (typeof gate === "object" && gate !== null ? gate : {}) as Record<string, unknown>;
   const head = typeof g.head_sha === "string" ? g.head_sha : "";
   if (!SHA_RE.test(head)) throw new Error(`the gate result's "head_sha" is ${JSON.stringify(g.head_sha)}, not a 40-character commit sha`);
   const reviews = (Array.isArray(g.reviews) ? g.reviews : []).map((r) => {
     const { pass, reviewed_head_sha, binding, verdict } = r as Record<string, unknown>;
+    if (typeof pass !== "string" || !WORD_RE.test(pass)) throw new Error(`a review in the gate result has "pass" ${JSON.stringify(pass)}, not a review name`);
     return { [POSTED_PASS]: pass, reviewed_head_sha, binding, verdict };
   });
   const summary = { head_sha: head, closes: g.closes, tier: g.tier, reviews_required: g.reviews_required, operatorSignoff: g.operatorSignoff, missing: g.missing, ok: g.ok, reviews };
-  return { head, body: [`REVIEW GATE ${head}`, "", FENCE_OPEN, JSON.stringify(summary, null, 2), FENCE_CLOSE].join("\n") };
+  return { head, summary };
 }
 
 export function postGate(api: CommentsApi, repo: GhRepo, pr: number, gate: unknown, secrets: readonly string[] = environmentCredentialValues(process.env)): { header: string; rewritten: string[] } {
-  const { head, body } = gateSummary(gate);
-  return { header: `REVIEW GATE ${head}`, rewritten: send(api, repo, pr, `REVIEW GATE ${head}`, body, secrets) };
+  const { head, summary } = gateSummary(gate);
+  return { header: `REVIEW GATE ${head}`, rewritten: sendJson(api, repo, pr, `REVIEW GATE ${head}`, summary, secrets) };
 }
 
 export function postHandoff(api: CommentsApi, repo: GhRepo, pr: number, text: string, secrets: readonly string[] = environmentCredentialValues(process.env)): { rewritten: string[] } {

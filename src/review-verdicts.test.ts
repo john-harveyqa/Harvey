@@ -14,9 +14,9 @@ const verdict = (over: Record<string, unknown> = {}): Record<string, unknown> =>
 
 function memory(seed: PrComment[] = []): { api: CommentsApi; comments: PrComment[] } {
   const comments = [...seed];
-  return { comments, api: { list: () => comments, post: (_repo, _pr, body) => { comments.push({ body, authorAssociation: "OWNER", login: "john-harveyqa" }); } } };
+  return { comments, api: { list: () => comments, post: (_repo, _pr, body) => { comments.push({ body, authorAssociation: "OWNER", login: "john-harveyqa", edited: false }); } } };
 }
-const stranger = (body: string): PrComment => ({ body, authorAssociation: "NONE", login: "stranger" });
+const stranger = (body: string): PrComment => ({ body, authorAssociation: "NONE", login: "stranger", edited: false });
 
 describe("a verdict posted on a pull request and read back on another machine", () => {
   it("comes back as the same verdict, under a first line naming pass, head and mode", () => {
@@ -54,6 +54,15 @@ describe("a verdict posted on a pull request and read back on another machine", 
     }
   });
 
+  it("does not accept a verdict or a handoff comment that was edited after it was posted", () => {
+    const { api } = memory();
+    postVerdict(api, REPO, 7, verdict(), []);
+    postHandoff(api, REPO, 7, "HANDOFF 2026-12-22 A\nfirst", []);
+    for (const c of api.list(REPO, 7)) c.edited = true;
+    expect(() => fetchVerdict(api, REPO, 7, { pass: "defect", head: HEAD })).toThrow(/no trusted comment/);
+    expect(readHandoff(api, REPO, 7)).toBeUndefined();
+  });
+
   it("refuses to guess between a review and its confirm pass on one head, and reads the one --mode names", () => {
     const { api } = memory();
     postVerdict(api, REPO, 7, verdict({ verdict: "block" }), []);
@@ -70,7 +79,7 @@ describe("a verdict posted on a pull request and read back on another machine", 
   });
 
   it("refuses a comment whose first line and verdict disagree, and a verdict without a pass or a full sha", () => {
-    const mismatched: PrComment = { authorAssociation: "OWNER", login: "john-harveyqa", body: [`REVIEW VERDICT security ${HEAD} review`, "", "~~~~json", JSON.stringify({ ...verdict(), pass: undefined, review_kind: "defect" }, null, 2), "~~~~"].join("\n") };
+    const mismatched: PrComment = { authorAssociation: "OWNER", login: "john-harveyqa", edited: false, body: [`REVIEW VERDICT security ${HEAD} review`, "", "~~~~json", JSON.stringify({ ...verdict(), pass: undefined, review_kind: "defect" }, null, 2), "~~~~"].join("\n") };
     expect(() => fetchVerdict(memory([mismatched]).api, REPO, 7, { pass: "security", head: HEAD })).toThrow(/first line says.*but its verdict says/);
     expect(() => postVerdict(memory().api, REPO, 7, verdict({ pass: "" }), [])).toThrow(/"pass"/);
     expect(() => postVerdict(memory().api, REPO, 7, verdict({ reviewed_head_sha: "e49634d6" }), [])).toThrow(/40-character/);
@@ -93,9 +102,34 @@ describe("what reaches a public pull request", () => {
     expect(comments).toHaveLength(0);
   });
 
+  // 222-S1-1, 222-R1-1: the check ran on serialised JSON, where an escaped newline put the letter n in front of the path.
+  it.each([["a newline", "output:\n/Users/someone/work/x.log"], ["a tab", "at\t/Users/someone/work/x.log"], ["double quotes", 'ran "/Users/someone/work/x.log" ok'], ["a path before a newline", "/Users/someone/work/x.log\nnext line"]])("replaces a machine path that follows %s, and the verdict still reads back", (_name, summary) => {
+    const { api, comments } = memory();
+    expect(postVerdict(api, REPO, 7, verdict({ summary }), []).rewritten).toHaveLength(1);
+    expect(comments[0]!.body).not.toContain("someone");
+    expect(JSON.parse(fetchVerdict(api, REPO, 7, { pass: "defect", head: HEAD }).json)).toMatchObject({ summary: summary.replace("/Users/someone/work/x.log", "[local path]") });
+  });
+
+  it.each([["a quote and a backslash", ["held", 'va"l\\ue', "long", "enough"].join("-")], ["a newline", ["held", "value\nsecond", "long", "enough"].join("-")]])("refuses a held credential value that contains %s", (_name, held) => {
+    const { api, comments } = memory();
+    expect(() => postVerdict(api, REPO, 7, verdict({ summary: `the probe printed ${held}` }), [held])).toThrow(/refusing to publish/);
+    expect(comments).toHaveLength(0);
+  });
+
+  it("refuses quoted JSON with a credential-named key inside a verdict string, in a nested field, and in the gate's result", () => {
+    const quoted = `the config was {"auth": "${["x", "y", "z"].join("")}-value-1234"}`;
+    expect(() => postVerdict(memory().api, REPO, 7, verdict({ summary: quoted }), [])).toThrow(/refusing to publish/);
+    expect(() => postVerdict(memory().api, REPO, 7, verdict({ findings: [{ why: quoted }] }), [])).toThrow(/refusing to publish/);
+    const gate = { head_sha: HEAD, reviews: [{ pass: "defect", verdict: "block\n/Users/someone/x", reviewed_head_sha: HEAD, binding: "exact" }] };
+    const { api, comments } = memory();
+    postGate(api, REPO, 7, gate, []);
+    expect(comments[0]!.body).not.toContain("someone");
+    expect(() => postGate(memory().api, REPO, 7, { head_sha: HEAD, reviews: [{ pass: "not a name" }] }, [])).toThrow(/not a review name/);
+  });
+
   it("posts the gate's result without the fields that name the checkout and the verdict files", () => {
     const gate = { head_sha: HEAD, closes: [1], tier: "high", reviews_required: ["defect"], operatorSignoff: "not-required", missing: [], ok: true, ruleData: { readFrom: ["the head (read from the repository at /Users/someone/Harvey)"] }, reviews: [{ pass: "defect", file: "/Users/someone/verdicts/defect.json", reviewed_head_sha: HEAD, binding: "exact", verdict: "clean" }] };
-    const { body } = gateSummary(gate);
+    const body = JSON.stringify(gateSummary(gate).summary);
     expect(body).not.toContain("/Users/someone");
     expect(body).not.toContain("ruleData");
     const { api, comments } = memory();
@@ -147,11 +181,12 @@ describe("the gh call", () => {
   });
 
   it("reads every page of comments and keeps each author's association", () => {
-    const full = JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ body: `c${i}`, author_association: i === 0 ? "OWNER" : "NONE", user: { login: "u" } })));
+    const full = JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ body: `c${i}`, author_association: i === 0 ? "OWNER" : "NONE", user: { login: "u" }, created_at: "2026-12-22T00:00:00Z", updated_at: i === 1 ? "2026-12-22T00:05:00Z" : "2026-12-22T00:00:00Z" })));
     const { bin, calls } = fake(full);
     const got = createCommentsApi(bin).list(REPO, 7);
     expect(got).toHaveLength(100);
-    expect(got[0]).toEqual({ body: "c0", authorAssociation: "OWNER", login: "u" });
+    expect(got[0]).toEqual({ body: "c0", authorAssociation: "OWNER", login: "u", edited: false });
+    expect(got[1]!.edited).toBe(true);
     expect(calls().map((c) => c.argv.at(-1))).toEqual(["repos/john-harveyqa/Harvey/issues/7/comments?per_page=100&page=1", "repos/john-harveyqa/Harvey/issues/7/comments?per_page=100&page=2"]);
   });
 
