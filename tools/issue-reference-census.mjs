@@ -31,9 +31,10 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
-import { pathToFileURL, URL } from "node:url";
+import { join } from "node:path";
+import { URL } from "node:url";
 import { parse as parseYaml } from "yaml";
+import { isCliEntryPoint } from "../src/cli-entry-point.ts";
 
 const require = createRequire(import.meta.url);
 const ts = require("typescript");
@@ -293,4 +294,4 @@ function main() {
   if (out) writeFileSync(out, `${JSON.stringify({ cutover: new Date(CUTOVER).toISOString(), source, ruleMessages: messages, delivered }, null, 1)}\n`);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) main();
+if (isCliEntryPoint(import.meta.url)) main();

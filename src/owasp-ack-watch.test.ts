@@ -79,6 +79,7 @@ describe("OWASP acknowledgement actionability", () => {
       );
       expect(reverted).not.toBe(source);
       writeFileSync(copied, reverted);
+      writeFileSync(join(realpathSync(directory), "cli-entry-point.ts"), readFileSync(resolve(import.meta.dirname, "cli-entry-point.ts")));
       const revertedRun = runShippingWatch(copied, reopened, previous);
       expect(revertedRun.status, revertedRun.stderr).toBe(0);
       expect(revertedRun.outputs).toContain("notify=false");

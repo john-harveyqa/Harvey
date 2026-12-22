@@ -19,7 +19,6 @@ import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { recordMeasured } from "../ci-liveness.js";
 import { committedDryRunAdvisorySnapshotPath, describeDryRunAdvisoryDrift, loadDryRunAdvisorySnapshot, type DryRunAdvisoryObservation, type LoadedDryRunAdvisorySnapshot } from "../dry-run-advisory-snapshot.js";
 import type { CorpusAdvisoryComparisonReceipt } from "../corpus-advisory-snapshot.js";
@@ -39,6 +38,7 @@ import { relativizeScanScope } from "../scan/scan-scope.js";
 import { buildDryRunFamily, publishDryRunFamily } from "../dry-run-artifacts.js";
 import { loadValidatedSemgrepRegistryInput, loadValidatedSemgrepRegistryReceipt, semgrepRegistryProvenance } from "../semgrep-registry-input.js";
 import type { DynamicScorecard } from "../pentest/scorecard.js";
+import { isCliEntryPoint } from "../cli-entry-point.js";
 
 interface PhaseResult {
   phase: string;
@@ -355,7 +355,7 @@ async function main(): Promise<void> {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main().catch((err: unknown) => {
+if (isCliEntryPoint(import.meta.url)) main().catch((err: unknown) => {
   console.error(err instanceof Error ? err.message : String(err));
   process.exit(1);
 });

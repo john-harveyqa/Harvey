@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import { resolve } from "node:path";
+// The `.ts` specifier so plain `node` (type stripping) can load this script as well as tsx.
+import { isCliEntryPoint } from "./cli-entry-point.ts";
 
 export interface WorkflowRunIdentity {
   event: string;
@@ -94,7 +94,7 @@ function main(): void {
   output("kind", message.kind);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isCliEntryPoint(import.meta.url)) {
   try { main(); }
   catch (error) {
     console.error(error instanceof Error ? error.message : String(error));

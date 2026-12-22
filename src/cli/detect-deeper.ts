@@ -46,6 +46,7 @@ import { policyReviewFindings, type LivePolicy, type TenancyModel } from "../rls
 import { redactConnectionText } from "../scan/pg-connection-display.js";
 import { endSession, openTlsSession, SessionTlsRefused, tlsRefusal } from "../scan/session-tls.js";
 import { readOnlyLocalConnection } from "../scan/supabase.js";
+import { isCliEntryPoint } from "../cli-entry-point.js";
 
 // GitLab #2263 — every function, operator, type and relation below is named in pg_catalog, as the scan's own SQL is
 // since GitLab #2229 (src/scan/supabase.ts): the client's database sets the session's search_path (a role or database
@@ -269,7 +270,7 @@ async function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === `file://${process.argv[1]}`) {
+if (isCliEntryPoint(import.meta.url)) {
   // GitLab #2262: never Node's rendering of the error object, which carries the whole SUPABASE_DB_URL for an
   // "Invalid URL" (`input`); its class, SQLSTATE or system code and message, with the connection's password hidden.
   main().catch((err: unknown) => {

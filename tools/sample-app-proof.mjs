@@ -17,8 +17,9 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { trackedSampleFiles } from "./sample-app-history.mjs";
+import { isCliEntryPoint } from "../src/cli-entry-point.ts";
 
 const SOURCE = resolve(dirname(fileURLToPath(import.meta.url)), "..", "targets", "sample-app");
 
@@ -93,7 +94,7 @@ export function proveSampleApp({ source = SOURCE, log = () => undefined } = {}) 
   }
 }
 
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (isCliEntryPoint(import.meta.url)) {
   try {
     const results = proveSampleApp({ log: (line) => process.stdout.write(`${line}\n`) });
     for (const { step, ok } of results) process.stdout.write(`${step}: ${ok ? "ok" : "FAILED"}\n`);

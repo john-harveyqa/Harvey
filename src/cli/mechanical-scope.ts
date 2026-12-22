@@ -1,6 +1,7 @@
 import "./sync-stdio.js";
 import { writeFileSync } from "node:fs";
 import { operatorMechanicalScopeRows, validateMechanicalEngineRegistry } from "../scan/mechanical-engine-registry.js";
+import { isCliEntryPoint } from "../cli-entry-point.js";
 
 const repoRoot = new URL("../..", import.meta.url).pathname;
 
@@ -39,4 +40,4 @@ function main(): void {
   process.stdout.write(renderMechanicalScope());
 }
 
-if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href) main();
+if (isCliEntryPoint(import.meta.url)) main();

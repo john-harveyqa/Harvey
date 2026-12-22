@@ -116,7 +116,7 @@ function sourceRecords(ctx: AdapterContext, file: CensusFile, symbol: string) {
       consumer: consumer(evidence, `Value-import initialization is reachable from ${link}, including unused bindings. Every committed relative source dependency passes the finite initializer admission check.`),
       owner: "#1906 registry import admission; #1909 runtime and package initialization", links: [link, "#1909"],
       reason: dependency === "standalone-entry-point"
-        ? "This exact import.meta.url/process.argv main-entry guard is inactive when the dependency is imported. Standalone execution and its environment are outside the registry import context; its body is not an assertion or an observed run."
+        ? "This exact isCliEntryPoint(import.meta.url) main-entry guard is inactive when the dependency is imported. Standalone execution and its environment are outside the registry import context; its body is not an assertion or an observed run."
         : "Native/package module initialization is outside the committed relative source graph and remains unresolved. No package code executes in the census. Known inert metadata operations cannot determine registry membership; opaque values cannot control admission. This declaration is not an observed package identity or an environment assertion.",
     });
   });

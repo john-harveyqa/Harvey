@@ -33,7 +33,8 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
+import { isCliEntryPoint } from "../src/cli-entry-point.ts";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const IMAGE = "harvey-sample-neutral";
@@ -157,7 +158,7 @@ async function main([command, ...args]) {
   throw new Error("usage: node tools/sample-neutral-root.mjs image | sync | put <host path> <name> | run [--build-environment] -- <command> [args] | get <path under work> <host directory> | authorize <audited dir> <out.json>");
 }
 
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (isCliEntryPoint(import.meta.url)) {
   main(process.argv.slice(2)).catch((error) => {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     process.exit(1);

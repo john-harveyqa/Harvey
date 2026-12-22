@@ -12,11 +12,11 @@ import "./sync-stdio.js";
 // --run-out, exactly as `--run` would.
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { JOURNEY_GRADE_STATUSES } from "../journey-grade-schema.js";
 import { JourneyGradeInputError, gradeJourneys, serializeJourneyGradeV1 } from "../journey-grade.js";
 import { arg, assertKnownFlags } from "./args.js";
 import { main as runJourneys } from "./run-journeys.js";
+import { isCliEntryPoint } from "../cli-entry-point.js";
 
 const RUN_FLAGS = ["--authorization", "--repeat-each", "--shuffle-seed", "--timeout-ms"] as const;
 
@@ -63,7 +63,7 @@ export async function main(argv: string[] = process.argv, environment: Readonly<
   if (out !== undefined) console.error(`Grade: ${resolve(out)}`);
 }
 
-if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+if (isCliEntryPoint(import.meta.url)) {
   main().catch((error: unknown) => {
     console.error(`Journey grading failed: ${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 1;

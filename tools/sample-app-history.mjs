@@ -46,7 +46,8 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
+import { isCliEntryPoint } from "../src/cli-entry-point.ts";
 
 const DEFAULT_SOURCE = resolve(dirname(fileURLToPath(import.meta.url)), "..", "targets", "sample-app");
 const COMMITS = 13;
@@ -266,7 +267,7 @@ export function materializeSampleHistory({ source = DEFAULT_SOURCE, out, end }) 
   }
 }
 
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (isCliEntryPoint(import.meta.url)) {
   const endFlag = process.argv.indexOf("--end");
   const end = endFlag === -1 ? new Date().toISOString().slice(0, 10) : process.argv[endFlag + 1];
   const out = process.argv[2] && !process.argv[2].startsWith("--") ? process.argv[2] : undefined;
