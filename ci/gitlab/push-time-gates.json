@@ -17,7 +17,9 @@
     { "path": "src/review-replay.test.ts", "guards": "the review-replay case file and its pins (GitLab #1941 Workspace pin) against the tree" },
     { "path": "src/effectiveness-pin.test.ts", "guards": "the cheap projection and seal of the effectiveness inventory pin" },
     { "path": "src/instruction-mirror-drift.test.ts", "guards": "the instruction files and their mirrors agree" },
-    { "path": "src/evidence-source-text.test.ts", "guards": "the source-quote discovery test: every quoted source text matches the file it cites (heavy-registered, so the job runs it alone with HARVEY_HEAVY_CLI_TESTS=1)" }
+    { "path": "src/evidence-source-text.test.ts", "guards": "the source-quote discovery test: every quoted source text matches the file it cites (heavy-registered, so the job runs it alone with HARVEY_HEAVY_CLI_TESTS=1)" },
+    { "path": "src/cli/ci-context-test-support.test.ts", "guards": "a test under src/ or tools/ that starts a run-context CLI with an environment inherited from the runner (GitLab #3275)" },
+    { "path": "src/coverage-notices.test.ts", "guards": "a coverage disclosure row under src/, tools/ or report-template/ that declares no coverage class is counted per file against a reviewed list (GitLab #3275)" }
   ],
   "optionalTestFiles": [],
   "effectivenessDigest": {

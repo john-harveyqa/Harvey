@@ -49,6 +49,15 @@ describe("the committed list", () => {
     ]) expect(paths, `${bitten} left the whole-tree list`).toContain(bitten);
   });
 
+  // GitLab #3275: each reads the tree and failed only in hosted verify. This pins the files known by name; no check
+  // finds a whole-tree test nobody has named yet.
+  it("keeps the whole-tree tests that failed only in the hosted verify job", () => {
+    const paths = gates.wholeTreeTestFiles.map((file) => file.path);
+    for (const bitten of ["src/cli/ci-context-test-support.test.ts", "src/coverage-notices.test.ts"]) {
+      expect(paths, `${bitten} left the whole-tree list`).toContain(bitten);
+    }
+  });
+
   it("lists the source-quote discovery test as required once it exists, never both required and optional", () => {
     const required = gates.wholeTreeTestFiles.map((file) => file.path);
     const optional = gates.optionalTestFiles.map((file) => file.path);
