@@ -2901,8 +2901,8 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
     const named = [...text.matchAll(/\bpnpm ([a-z][\w:-]*)/g)].map((match) => match[1]!);
     const files = [...text.matchAll(/\bsrc\/cli\/[\w-]+\.ts\b/g)].map((match) => match[0]);
     expect(named).toContain("record-pass");
-    expect(files).toEqual(expect.arrayContaining(["src/cli/scan.ts", "src/cli/detect-deeper.ts"]));
     expect(named.filter((name) => !scripts.includes(name))).toEqual([]);
+    expect(files).toEqual(expect.arrayContaining(["src/cli/scan.ts", "src/cli/detect-deeper.ts"]));
     expect(files.filter((file) => !existsSync(new URL(`../${file}`, import.meta.url)))).toEqual([]);
   });
 
