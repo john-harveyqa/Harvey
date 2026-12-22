@@ -2733,10 +2733,19 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
   };
   const manifest = (dependencies: Record<string, string>): string => JSON.stringify({ dependencies });
 
-  it("does not lower the cover for a tree with no Supabase anywhere and no data layer at the root (220-R3-1)", async () => {
-    const found = await deliverTree({ private: true }, { "packages/db/package.json": manifest({ "@prisma/client": "6.0.0" }) });
+  const FOUND_NONE = "No supabase folder or package declaration was found in the manifests read.";
+
+  it.each([
+    ["a nested Prisma package (220-R3-1)", { "packages/db/package.json": manifest({ "@prisma/client": "6.0.0" }) }],
+    ["a Deno app naming Supabase in its import map (220-R4-1)", { "apps/api/deno.json": JSON.stringify({ imports: { "@supabase/supabase-js": "npm:@supabase/supabase-js@2" } }) }],
+  ])("keeps the cover and discloses the unrecorded connected pass at an unrecognised root with %s", async (_label, members) => {
+    const found = await deliverTree({ private: true }, members);
     expect([found.ids.includes("M1-CONNECTED-00"), found.cover]).toEqual([false, "Verified — tenants isolated verified"]);
-    expect(found.row.detail).toMatch(/no Supabase signature was found anywhere in its tree/);
+    expect(found.row.status).toBe("partial");
+    expect(found.row.reason).toMatch(/connected Supabase/);
+    expect(found.row.detail).toContain(FOUND_NONE);
+    expect(found.html).toContain(FOUND_NONE);
+    expect(found.html).not.toMatch(/anywhere in its tree|there is no PostgREST\/RLS surface/);
   });
 
   it.each([
@@ -2832,14 +2841,15 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
       expect(m1?.detail).toMatch(/M1-ARCH-DRIZZLE/);
     });
 
-    // detectOrm returns "unknown" when NO data layer is recognised at the root, so the tree walk decides (220-R3-1).
-    it("an unrecognised data layer keeps the connected tier applicable only where the tree may hold Supabase", async () => {
-      const m1 = await status(AUDIT_RUNNERS, withOrm("unknown", "live", "semantic"), "M1");
-      expect(m1?.status).toBe("partial");
-      expect(m1?.reason).toMatch(/connected Supabase/);
-      const none = await status(AUDIT_RUNNERS, { ...withOrm("unknown", "live", "semantic"), mayHoldSupabase: () => false }, "M1");
-      expect(none?.status).toBe("ran");
-      expect(none?.detail).toMatch(/no Supabase signature was found anywhere in its tree/);
+    // detectOrm returns "unknown" when NO data layer is recognised at the root, and a walk that found nothing does not
+    // show there is no Supabase (220-R4-1), so the row keeps naming the tier.
+    it("an unrecognised data layer keeps the connected tier applicable, whatever the walk found", async () => {
+      for (const supabase of [true, false]) {
+        const m1 = await status(AUDIT_RUNNERS, { ...withOrm("unknown", "live", "semantic"), mayHoldSupabase: () => supabase }, "M1");
+        expect(m1?.status).toBe("partial");
+        expect(m1?.reason).toMatch(/connected Supabase/);
+        expect((m1?.detail ?? "").includes("No supabase folder or package declaration was found in the manifests read.")).toBe(!supabase);
+      }
     });
 
     // The no-pass-at-all branch takes the same split, and it is the one a real Prisma engagement hits.
