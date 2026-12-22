@@ -210,3 +210,43 @@ describe("a next major several recorded copies cannot account for (219-R1-1)", (
     expect(rows[0]!.evidence).not.toContain("Installed next@12.3.4");
   });
 });
+
+// 219-R1-2: three layouts that reached no curated call.
+describe.each(PACKAGES)("every manifest declaring %s reaches a curated call (219-R1-2)", (name, old) => {
+  it.each([false, true])("a member of a nested lockfile root whose lockfile covers it but does not record it (OSV assessed: %s)", async (withOsv) => {
+    put("package.json", { name: "root", private: true });
+    put("sub/package.json", { name: "sub", private: true, workspaces: ["packages/*"] });
+    put("sub/packages/x/package.json", { name: "x", dependencies: { [name]: old } });
+    put("sub/package-lock.json", npmLock({ "node_modules/left-pad": "1.3.0", "packages/x": "1.0.0" }));
+    expect(curatedIds(await earlyRun(withOsv))).toEqual(rowsFor("sub/packages/x/package.json", name, old).sort());
+  });
+
+  it.each([{}, { "left-pad": "1.3.0" }])("a nested lockfile-less manifest declaring it only as a peer, beside dependencies %j", async (dependencies) => {
+    put("package.json", { name: "root", private: true });
+    put("lib/package.json", { name: "lib", dependencies, peerDependencies: { [name]: old } });
+    const all = await earlyRun();
+    expect(curatedIds(all)).toEqual(rowsFor("lib/package.json", name, old).sort());
+    expect(JSON.stringify(all.records.find((r) => r.detector === "curated-dependency-cves")!.examinedUnitIdentities)).toContain(`lib/package.json#${name}`);
+  });
+
+  it.each([["missing", undefined], ["unparseable", "{"]])("a workspace with a root lockfile and a %s root package.json", async (_label, text) => {
+    if (text !== undefined) put("package.json", text);
+    put("pnpm-workspace.yaml", "packages:\n  - apps/*\n");
+    put("apps/a/package.json", { name: "a", dependencies: { [name]: old } });
+    put("pnpm-lock.yaml", pnpmLock("apps/a", name, old, old));
+    const context = new MechanicalScanContext(dir);
+    const all = await runRegisteredDependencyDetectors({ context, pkg: null, osv: { failure: "offline fixture" }, skipNetworkChecks: true }, "early");
+    expect(curatedIds(all)).toEqual(checkKnownDependencyCVEs({}, "pnpm-lock.yaml", { source: "pnpm-lock.yaml", versions: new Map([[name, old]]), candidates: new Map([[name, [old]]]) }).map((f) => f.id).sort());
+    expect(all.findings.filter((f) => f.id.startsWith("DEP-NEXT-EOL"))).toEqual([]);
+  });
+});
+
+describe("end-of-life next with no root manifest (219-R1-2)", () => {
+  it("is judged from the root lockfile", async () => {
+    put("pnpm-workspace.yaml", "packages:\n  - apps/*\n");
+    put("apps/a/package.json", { name: "a", dependencies: { next: "12.3.4" } });
+    put("pnpm-lock.yaml", pnpmLock("apps/a", "next", "12.3.4", "12.3.4"));
+    const all = await runRegisteredDependencyDetectors({ context: new MechanicalScanContext(dir), pkg: null, osv: { failure: "offline fixture" }, skipNetworkChecks: true }, "early");
+    expect(all.findings.filter((f) => f.id.startsWith("DEP-NEXT-EOL")).map((f) => f.id)).toEqual(["DEP-NEXT-EOL#pnpm-lock.yaml"]);
+  });
+});
