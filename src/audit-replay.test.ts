@@ -599,4 +599,23 @@ describe("client paths in an assembled document (GitLab #2538)", () => {
     // The fallback engagement id names the bundle by a digest, never by its path.
     expect((JSON.parse(document) as FindingsDocument).auditContext?.engagementId).toMatch(/^retained:[0-9a-f]{16}$/);
   });
+
+  // GitLab#3249, GitLab#3254: the replay (`run-audit --assemble`) reads the same M1 notice list and M9 evidence as a fresh run.
+  it.each([["a listed M1 notice", false, "Not fully verified — see M1 scope"], ["a listed M1 notice beside an M9 cache bleed", true, "Gaps found — not fully verified (see M1 scope)"]])("lowers the replayed cover for %s", async (_label, withBleed, sentence) => {
+    const f = fixture();
+    const planted = (module: AuditModule, over: Partial<Finding>) => {
+      const pass = f.passes.find((entry) => entry.scope.module === module)!;
+      (pass.result as Examined).findings!.push({ ...finding(over.id!, module), ...over });
+    };
+    planted("M1", { id: "SEM-00", title: "Semgrep did not run", severity: "Info", confidence: "N/A", category: "Coverage", taxonomy: "Coverage — not assessed", coverageClass: "core-not-run" });
+    if (withBleed) planted("M9", { id: "M9-01", category: "Security", confidence: "Likely", taxonomy: "M9 — Cross-user cache bleed" });
+    writeAuditReplayBundle(f.bundle, { binding: f.binding, scopes: f.scopes, passes: f.passes, meta: { ...meta, tenantIsolation: "Verified — tenants isolated" }, now: f.now });
+    const findingsOut = join(f.root, "isolation.json"), htmlOut = join(f.root, "isolation.html");
+    await deliverAuditReplay({ target: f.target, bundle: f.bundle, findingsOut, htmlOut });
+    expect((JSON.parse(readFileSync(findingsOut, "utf8")) as FindingsDocument).meta.tenantIsolation).toBe(sentence);
+    const html = readFileSync(htmlOut, "utf8");
+    expect(html).toContain(`${sentence} <span class="pill pill-unverified">`);
+    expect(html).toContain("M1 tenant-scoping step not run (SEM-00)");
+    expect(html).not.toContain("Verified — tenants isolated");
+  });
 });

@@ -12,6 +12,7 @@
 import { createHash } from "node:crypto";
 import { loadTs } from "./load-ts.mjs";
 import { findingAnchor, findingIdAttribute } from "./navigation.mjs";
+import { shortTenantScope } from "./tenant-scoping.mjs";
 import { COVERAGE_PRESENTATIONS, coveragePresentation } from "../src/coverage-presentation.mjs";
 
 // The shipping renderer is plain Node. Load the owning TS contracts through the
@@ -415,10 +416,9 @@ export function reconcileReadinessDiffHtml(input, current, html) {
 // to completenessBanner: the claim is DERIVED from the ledger, never asserted. No ledger at all
 // (a hand-authored legacy doc) means no basis for the claim, so it is not made.
 export function tenantIsolationPill(coverage) {
-  const m2 = (coverage ?? []).find((r) => r.module === "M2");
-  if (m2?.status === "ran") return '<span class="pill">verified</span>';
-  const why = m2 ? `M2 ${m2.status}` : "M2 absent from the coverage ledger";
-  return `<span class="pill pill-unverified">NOT verified this engagement — ${esc(why)}; see Module coverage</span>`;
+  const short = shortTenantScope(coverage);
+  if (short.length === 0) return '<span class="pill">verified</span>';
+  return `<span class="pill pill-unverified">NOT verified this engagement — ${esc(short.map((entry) => entry.why).join("; "))}; see Module coverage</span>`;
 }
 
 // ---------------------------------------------------------------------------

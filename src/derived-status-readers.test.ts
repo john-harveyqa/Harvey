@@ -156,8 +156,8 @@ describe("the tenant-isolation sentence follows the derived M2 row and the findi
     expect(again.meta.tenantIsolation).toBe(first.meta.tenantIsolation);
     expect(assembleEngagementDocument(allRan(), env, [defect("M2")], { ...meta, tenantIsolation: "GAPS FOUND" }).meta.tenantIsolation).toBe("GAPS FOUND");
     const row = (status: CoverageRow["status"]): CoverageRow => ({ module: "M2", status } as CoverageRow);
-    expect(tenantIsolationFor(stated, [row("ran")], [])).toBe(stated);
-    expect(tenantIsolationFor(stated, [], [])).toBe(TENANT_ISOLATION_NOT_VERIFIED);
+    expect(tenantIsolationFor(stated, [row("ran"), { module: "M1", status: "ran" } as CoverageRow], [])).toBe(stated);
+    expect(tenantIsolationFor(stated, [], [])).toBe("Not fully verified — see M1 and M2 scope");
   });
 });
 

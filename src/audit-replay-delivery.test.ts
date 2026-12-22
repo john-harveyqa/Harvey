@@ -496,7 +496,8 @@ describe("source-bound built-bundle retention and actual replay delivery", () =>
   // GitLab #3222: the replay assembly wrote its --out ledger, and chose the M2 tenant-isolation wording, from the raw
   // recorded statuses while its own document carried the derived ones.
   // GitLab #3238: with M2 short the cover is derived from the document (an M2 cross-tenant row the probe graded Confirmed is
-  // added beside the notice), whatever the operator wrote; with M2 fully run the operator's own sentence stands.
+  // added beside the notice), whatever the operator wrote.
+  // GitLab#3249: this retention's M1 did not run, so no listed tenant-scoping step did and the cover is derived either way.
   it.each([["M5", "an M5 notice", false, "Verified — tenants isolated"], ["M2", "an M2 notice", true, "Verified — tenants isolated"], ["M2", "an M2 notice", true, "GAPS FOUND IN SOURCE AND IN LIVE PROBES"], ["M5", "an M5 notice", false, "GAPS FOUND IN SOURCE AND IN LIVE PROBES"]] as const)("reads %s as Partial in --out and the metadata when %s is core-not-run (M2 wording rule %s, operator wrote %j)", async (module, _label, wording, written) => {
     const notice = { coverageClass: "core-not-run" as const };
     const crossTenant = { id: "M2-APP-XTENANT-BOLA", title: "Tenant A reads tenant B", category: "Dynamic pen-test (M2)", taxonomy: "M2 — App-route / cross-tenant (BOLA)", confidence: "Confirmed" as const, severity: "High" as const };
@@ -511,7 +512,7 @@ describe("source-bound built-bundle retention and actual replay delivery", () =>
     expect(doc.coverage!.find((row) => row.module === module)!.status).toBe("partial");
     expect(ledger.find((row) => row.module === module)!.status).toBe("partial");
     for (const row of doc.coverage!) expect(ledger.find((entry) => entry.module === row.module)!.status).toBe(row.status);
-    expect(doc.meta.tenantIsolation).toBe(wording ? "Gaps found — not fully verified (see M2 scope)" : written);
+    expect(doc.meta.tenantIsolation).toBe(wording ? "Gaps found — not fully verified (see M1 and M2 scope)" : "Not fully verified — see M1 scope");
   });
 
   // GitLab #3238 (214-R3-1): an M2 notice with no cross-tenant row beside it is not an isolation gap, whatever the operator wrote.
@@ -522,7 +523,7 @@ describe("source-bound built-bundle retention and actual replay delivery", () =>
     await deliverAuditReplay({ target: f.target, bundle: f.bundle, findingsOut, metaPath });
     const doc = JSON.parse(readFileSync(findingsOut, "utf8")) as FindingsDocument;
     expect(doc.coverage!.find((row) => row.module === "M2")!.status).toBe("partial");
-    expect(doc.meta.tenantIsolation).toBe("Not fully verified — see M2 scope");
+    expect(doc.meta.tenantIsolation).toBe("Not fully verified — see M1 and M2 scope");
   });
 
   it.each(["all-gap", "failed-cleanup"])("preserves available %s evidence without inventing full M1 credit", async (kind) => {

@@ -14,6 +14,7 @@ import { type DataClassMap, dataClassJoinNotAssessed, escalateFindingsByDataClas
 import type { AuditContext, CoverageRow, Finding, FindingsDocument, ReportMeta, TestQuality } from "./findings.js";
 import { enrichFindingsWithHotspots } from "./hotspot-scan.js";
 import { assessmentFor, findingModule, populationSummary, prepareFindings } from "../report-template/dispositions.mjs";
+import { shortTenantScope } from "../report-template/tenant-scoping.mjs";
 import { applyCoverageClasses, NOTICE_FALLBACK_ID, noticeFallbackDisclosure, unmatchedCoverageNotices } from "./coverage-notices.js";
 import { conservationLedger } from "./conservation-ledger.js";
 import { validateReadinessDeliveryV1, type ReadinessDeliveryV1 } from "./audit-readiness-delivery.js";
@@ -106,9 +107,13 @@ export function deriveCoverage(recorded: ModuleCoverage[], env: EngagementEnv, f
   return { prepared, coverage: applyCoverageClasses(ledger, prepared) };
 }
 
-export const TENANT_ISOLATION_NOT_VERIFIED = "Not fully verified — see M2 scope";
-export const TENANT_ISOLATION_GAPS_FOUND = "Gaps found — not fully verified (see M2 scope)";
-export const TENANT_ISOLATION_POSSIBLE_GAPS = "Possible gaps pending review — not fully verified (see M2 scope)";
+/** The derived sentence names the scope rows to read: each module `shortTenantScope` found short. */
+const derivedSentences = (modules: readonly string[]): Record<"gaps" | "possible" | "none", string> => {
+  const scope = `see ${modules.join(" and ")} scope`;
+  return { gaps: `Gaps found — not fully verified (${scope})`, possible: `Possible gaps pending review — not fully verified (${scope})`, none: `Not fully verified — ${scope}` };
+};
+
+export const { gaps: TENANT_ISOLATION_GAPS_FOUND, possible: TENANT_ISOLATION_POSSIBLE_GAPS, none: TENANT_ISOLATION_NOT_VERIFIED } = derivedSentences(["M2"]);
 
 // The categories a producer files tenant-isolation defects under (the finding's own `category`, not a module fallback).
 const ISOLATION_CATEGORIES: ReadonlySet<string> = new Set(["Multi-tenant security", "Multi-tenant isolation", "Broken access control"]);
@@ -117,6 +122,9 @@ const ISOLATION_CATEGORIES: ReadonlySet<string> = new Set(["Multi-tenant securit
 // read here; GitLab#3257 moves this decision to the producer. A family not named here, such as provisioning, availability,
 // client-surface, data-residue or any scope disclosure, reads as not about isolation.
 const M2_ISOLATION_TAXONOMY = /cross-tenant|^(?:M2 — Tenant isolation|Tenant isolation \/ RLS(?: \(write\))?)$/i;
+
+// The one M9 class that is a cross-tenant exposure (GitLab#3254, operator ruling 2026-12-21); other M9 findings are not.
+const isCrossUserCacheBleed = (finding: Finding): boolean => finding.taxonomy === "M9 — Cross-user cache bleed";
 
 const isM2 = (finding: Finding): boolean => findingModule(finding) === "M2" || /^M2-/.test(finding.id);
 
@@ -131,16 +139,20 @@ const isM2 = (finding: Finding): boolean => findingModule(finding) === "M2" || /
 function isTenantIsolationFinding(finding: Finding): boolean {
   if (finding.coverageClass !== undefined || finding.confidence === "N/A") return false;
   if (isM2(finding)) return M2_ISOLATION_TAXONOMY.test(finding.taxonomy);
+  if (isCrossUserCacheBleed(finding)) return true;
   return ISOLATION_CATEGORIES.has(finding.category) || (finding.category === "Supabase config" && /RLS|row-level security/i.test(finding.taxonomy));
 }
 
 /**
- * Whether a counted finding is confirmed: a reviewed one (assessment disposition confirmed), or an M2 cross-tenant result
- * the producer graded Confirmed. M2 emits that family only from the seeded two-tenant probe, so its Confirmed is the probe
- * having observed the cross-tenant result; a scanner row (M1) is confirmed only through review.
+ * Whether a counted finding states a gap rather than a possible one: a reviewed one (assessment disposition confirmed), an
+ * M2 cross-tenant result the producer graded Confirmed, or an M9 cross-user cache bleed the report holds as actionable,
+ * which is how it grades an M9 finding nobody has reviewed (GitLab#3254). M2 emits its family only from the seeded
+ * two-tenant probe, so its Confirmed is the probe having observed the cross-tenant result; a scanner row from M1 is
+ * confirmed only through review.
  */
 function isConfirmedIsolation(finding: Finding): boolean {
-  return assessmentFor(finding).disposition === "confirmed" || (isM2(finding) && finding.confidence === "Confirmed");
+  const { disposition } = assessmentFor(finding);
+  return disposition === "confirmed" || (isM2(finding) && finding.confidence === "Confirmed") || (isCrossUserCacheBleed(finding) && disposition === "actionable");
 }
 
 /** The cover state the findings support: confirmed isolation findings, only unreviewed ones, or none. */
@@ -151,19 +163,18 @@ function isolationEvidence(findings: readonly Finding[]): "gaps" | "possible" | 
 }
 
 /**
- * The cover's tenant-isolation sentence for a derived ledger (GitLab #3238). While every M2 row ran it is the operator's
- * own text. Otherwise it is derived from the document alone: "gaps found" for a confirmed isolation finding,
- * "possible gaps pending review" when the only ones are unreviewed, else "not fully verified". The operator's words are not
- * kept beside it: free text is not reliably sorted into assurance and warning, and "Verified" next to a gaps lead would
- * read as assurance. The result depends on the ledger and the findings only, so assembling twice, or a fresh run and an
- * assembly of its evidence, give the same sentence; it holds no "verified" claim while M2 did not fully run (also when the
- * ledger holds no M2 row, as the cover's pill reads it).
+ * The cover's tenant-isolation sentence for a derived ledger (GitLab #3238). While every M2 row ran and no listed M1
+ * tenant-scoping step was left out (`shortTenantScope`, GitLab#3249) it is the operator's own text. Otherwise it is derived
+ * from the document alone: "gaps found" for a confirmed isolation finding, "possible gaps pending review" when the only ones
+ * are unreviewed, else "not fully verified", each naming the scope that is short. The operator's words are not kept beside
+ * it: free text is not reliably sorted into assurance and warning, and "Verified" next to a gaps lead would read as
+ * assurance. The result depends on the ledger and the findings only, so assembling twice, or a fresh run and an assembly of
+ * its evidence, give the same sentence.
  */
 export function tenantIsolationFor(stated: string, coverage: readonly CoverageRow[], findings: readonly Finding[]): string {
-  const m2 = coverage.filter((row) => row.module === "M2");
-  if (m2.length > 0 && m2.every((row) => row.status === "ran")) return stated;
-  const evidence = isolationEvidence(findings);
-  return evidence === "gaps" ? TENANT_ISOLATION_GAPS_FOUND : evidence === "possible" ? TENANT_ISOLATION_POSSIBLE_GAPS : TENANT_ISOLATION_NOT_VERIFIED;
+  const short = shortTenantScope(coverage);
+  if (short.length === 0) return stated;
+  return derivedSentences(short.map((entry) => entry.module))[isolationEvidence(findings)];
 }
 
 /**
