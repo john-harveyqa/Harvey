@@ -13,7 +13,11 @@ const COMPONENT = `import { useState } from "react";
 export function C() { const [a] = useState(0); return <div>{a}</div>; }
 `;
 
-describe.each(["null", "[]", '{ "name": ', '{"dependencies":"s","devDependencies":[1],"scripts":3,"main":5,"exports":7}'])("detectors over a manifest holding %s", (manifest) => {
+describe.each([
+  "null", "[]", '{ "name": ', '{"dependencies":"s","devDependencies":[1],"scripts":3,"main":5,"exports":7}',
+  // GitLab#3281, #3282: a readable object whose entries are not strings.
+  '{"scripts":{"dev":1,"seed":null},"bin":{"x":{"a":1}}}', '{"dependencies":{"next":12}}', '{"dependencies":{"react":{"toString":1}}}',
+])("detectors over a manifest holding %s", (manifest) => {
   const files = [
     { path: "package.json", text: manifest },
     { path: "apps/web/package.json", text: manifest },

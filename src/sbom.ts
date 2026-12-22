@@ -1902,8 +1902,11 @@ export function licenseScope(dir: string): LicenseScope {
   }
   for (const alias of deps.unresolvedLockAliases) {
     if (alias.path === `node_modules/${alias.name}` && workspace.manifests.some((manifest) =>
-      manifest.label === "package.json" && ([...RANGE_SECTIONS, "peerDependencies"] as const).some((section) =>
-        manifest[section]?.[alias.name]?.startsWith("npm:")))) continue;
+      manifest.label === "package.json" && ([...RANGE_SECTIONS, "peerDependencies"] as const).some((section) => {
+        // peerDependencies values are not checked when the manifest is read, so this can be any JSON value.
+        const declared: unknown = manifest[section]?.[alias.name];
+        return typeof declared === "string" && declared.startsWith("npm:");
+      }))) continue;
     if (![...unresolved.values()].some((candidate) => candidate.name === alias.name && candidate.unresolvedAlias?.declared === alias.declared)) {
       unresolved.set(`lock\u0000${alias.path}\u0000${alias.declared}`, aliasCandidate(alias.name, alias.declared, false, alias.path));
     }

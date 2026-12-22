@@ -370,7 +370,8 @@ function supplyPopulation(manifests: WorkspaceManifests, license: LicenseScope, 
     (["dependencies", "devDependencies", "optionalDependencies"] as const).flatMap((section) => Object.entries(manifest[section] ?? {}).map(([name, range]) => ({
       manifest: manifest.label, name, range,
       edge: dependencyRangeEdge({ source: manifest.label, format: "package-json", sourceVersion: "unversioned",
-        ownerPath: manifest.label, ownerName: manifest.name ?? manifest.label, name, range, section, direct: true }),
+        // A manifest's name is the client's JSON and may be any value (GitLab#3282); a non-string one is treated as absent.
+        ownerPath: manifest.label, ownerName: typeof manifest.name === "string" ? manifest.name : manifest.label, name, range, section, direct: true }),
     })))) : [];
   const workspaceOwnNames = new Set(manifests.map((manifest) => manifest.name).filter((name): name is string => typeof name === "string"));
   const isWorkspaceInternal = (dependency: { name: string; range: string }): boolean =>
@@ -503,7 +504,12 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
   const root = input.pkg ? rootManifest?.dependencies?.next ?? rootManifest?.devDependencies?.next : undefined;
   const rootCopies = tree?.candidates.get("next") ?? [];
   const rootNextUnrecorded = root !== undefined && tree !== undefined && recordOf(tree, "package.json", workspace.manifests, "package.json", "next")?.state === "unrecorded";
+  // GitLab#3281: the root's next can be any JSON value. With no copy in the lockfile there is no version to judge, so
+  // the member check names the manifest as not assessed.
+  const declaredRootNext: unknown = input.pkg?.dependencies?.next ?? input.pkg?.devDependencies?.next;
+  const rootNextNotAString = Boolean(declaredRootNext) && typeof declaredRootNext !== "string" && rootCopies.length === 0;
   const nextMembers: WorkspaceNextDeclaration[] = [
+    ...(rootNextNotAString ? [{ manifest: "package.json", specifier: "a value that is not a string" }] : []),
     ...workspaceNextDeclarations(workspace.manifests).filter(notOwnedByCuratedRoot(curatedRoots)).map((member) => nextMember(workspace.manifests, member, tree)),
     ...(rootNextUnrecorded ? [{ manifest: "package.json", specifier: root, importer: { state: "unrecorded" as const }, ...(rootCopies.length > 0 ? { idSuffix: "#declared" } : {}) }] : []),
     ...unrooted.flatMap(({ manifests, tree: nestedTree }) => workspaceNextDeclarations(manifests).map((member) => nestedTree
@@ -588,7 +594,7 @@ export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Obj
     const root = pkg?.dependencies?.next ?? pkg?.devDependencies?.next;
     const unmanifested = unmanifestedNext({ pkg, context });
     // With no copy to judge, an unrecorded root declaration has only the declared row the member check draws.
-    const judgeRoot = root && !(rootNextUnrecorded && !context.dependencyTree?.candidates.has("next"));
+    const judgeRoot = root && (context.dependencyTree?.candidates.has("next") || (typeof root === "string" && !rootNextUnrecorded));
     return [
       ...(judgeRoot ? checkNextVersionCVEs(root, "package.json", context.dependencyTree) : []),
       ...(unmanifested ? checkNextVersionCVEs("", unmanifested.source, unmanifested) : []),
