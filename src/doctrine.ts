@@ -50,9 +50,9 @@ const BASELINE_PATH = "doctrine/baseline.json";
  * defect — editing the prose without the registry, or the registry without the prose, fails loud
  * rather than leaving the gate quietly scoped to something other than what the file promises.
  *
- * `SESSION.md` is NOT here and that is deliberate: it is supervisor-written but ungated, because it
- * is last-write-wins handoff state refreshed at every milestone and an approval round-trip per
- * refresh buys nothing. Its protection from delegated writers comes from the sole-writer sentence,
+ * `SESSION.md` is NOT here and that is deliberate: it is supervisor-written but ungated. It was
+ * last-write-wins handoff state refreshed at every milestone, where an approval round-trip per
+ * refresh bought nothing; since 2026-12-22 it only says where each piece of work keeps its handoff. Its protection from delegated writers comes from the sole-writer sentence,
  * which this parser no longer reads.
  */
 export const DECLARED_SUPERVISED = [

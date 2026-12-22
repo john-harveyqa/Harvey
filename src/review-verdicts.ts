@@ -1,0 +1,205 @@
+// Review verdicts, the gate's result and handoffs as pull-request comments another machine can read
+// back (GitLab #3267).
+//
+// WHY. A verdict lives in a file on the machine that ran the review, so a supervisor elsewhere had to
+// run the review again before `review-scope.ts gate` would pass. Posting the files as plain comments
+// was tried on pull request 221 and blocked twice over: the repository is public, so a comment proves
+// nothing about who reviewed (a stranger's comments passed the gate in a probe), and the gate's own
+// JSON names the checkout and each verdict file by absolute path.
+//
+// So three rules hold here and nowhere else:
+//   - every body goes through the same public-egress check as review threads (`publishable`): local
+//     paths replaced, a credential shape refuses the whole post. A verdict is checked string by string
+//     before it is serialised (sendJson says why);
+//   - the gate's result is posted as a summary that never held a path (no `ruleData`, no `file`);
+//   - a verdict is read back only from a comment whose author GitHub calls OWNER (the repository's
+//     own account) and that was never edited, and only when exactly one such comment answers the pass, head and mode asked for.
+//     None is an error and several is an error: a reader must never have to guess which one counts.
+
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { environmentCredentialValues } from "./secret-redact.js";
+import { publishable, type GhRepo } from "./review-threads-github.js";
+
+export interface PrComment { body: string; authorAssociation: string; login: string; edited: boolean }
+export interface CommentsApi { list(repo: GhRepo, pr: number): PrComment[]; post(repo: GhRepo, pr: number, body: string): void }
+
+const PAGE = 100;
+const SHA_RE = /^[0-9a-f]{40}$/;
+const WORD_RE = /^[a-z][a-z-]*$/;
+const FENCE_OPEN = "~~~~json";
+const FENCE_CLOSE = "~~~~";
+
+function endpoint(repo: GhRepo, pr: number, query = ""): string {
+  if (!Number.isInteger(pr) || pr <= 0) throw new Error(`refusing pull request number ${String(pr)}`);
+  return `repos/${repo.owner}/${repo.name}/issues/${pr}/comments${query}`;
+}
+
+// `--hostname github.com` is fixed so a GH_HOST in the environment does not send the call elsewhere.
+// The endpoint is built from a validated owner/name and an integer; a comment body travels only in a
+// JSON `--input` file, never in argv.
+export function createCommentsApi(bin = "gh"): CommentsApi {
+  const run = (args: string[]): string => execFileSync(bin, ["api", "--hostname", "github.com", ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  return {
+    list(repo, pr) {
+      const out: PrComment[] = [];
+      for (let page = 1; ; page++) {
+        const rows = JSON.parse(run(["--method", "GET", endpoint(repo, pr, `?per_page=${PAGE}&page=${page}`)])) as { body?: string | null; author_association?: string; user?: { login?: string } | null; created_at?: string; updated_at?: string }[];
+        for (const r of rows) out.push({ body: r.body ?? "", authorAssociation: r.author_association ?? "NONE", login: r.user?.login ?? "", edited: r.created_at === undefined || r.created_at !== r.updated_at });
+        if (rows.length < PAGE) return out;
+      }
+    },
+    post(repo, pr, body) {
+      const dir = mkdtempSync(join(tmpdir(), "review-verdicts-gh-"));
+      try {
+        const file = join(dir, "body.json");
+        writeFileSync(file, JSON.stringify({ body }));
+        run(["--method", "POST", endpoint(repo, pr), "--input", file]);
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    },
+  };
+}
+
+interface VerdictKey { pass: string; head: string; mode: string }
+
+// A defect or security verdict carries `mode` (review or confirm); an acceptance verdict and a sign-off
+// carry none, and are keyed as `review` so every header has the same three words after the tag.
+function keyOf(verdict: unknown): VerdictKey {
+  const v = (typeof verdict === "object" && verdict !== null ? verdict : {}) as { pass?: unknown; reviewed_head_sha?: unknown; mode?: unknown };
+  const pass = typeof v.pass === "string" ? v.pass : "";
+  const head = typeof v.reviewed_head_sha === "string" ? v.reviewed_head_sha : "";
+  const mode = v.mode === undefined ? "review" : typeof v.mode === "string" ? v.mode : "";
+  if (!WORD_RE.test(pass)) throw new Error(`the verdict's "pass" is ${JSON.stringify(v.pass)}, not a review name`);
+  if (!SHA_RE.test(head)) throw new Error(`the verdict's "reviewed_head_sha" is ${JSON.stringify(v.reviewed_head_sha)}, not a 40-character commit sha`);
+  if (!WORD_RE.test(mode)) throw new Error(`the verdict's "mode" is ${JSON.stringify(v.mode)}, not a word`);
+  return { pass, head, mode };
+}
+
+// The egress check reads `"pass": "<word>"` as a credential-named key and its value, and it is right
+// to: nothing here may teach it an exception. So a posted verdict spells the key `review_kind`, and
+// the read-back restores `pass`, the name the gate reads.
+const POSTED_PASS = "review_kind";
+function rekey(value: unknown, from: string, to: string): unknown {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
+  return Object.fromEntries(Object.entries(value).map(([k, v]) => [k === from ? to : k, v]));
+}
+
+const header = (k: VerdictKey): string => `REVIEW VERDICT ${k.pass} ${k.head} ${k.mode}`;
+// OWNER is the account that owns the repository, the one account every operator works through. A
+// member or an invited collaborator is a different account, so it is not enough here.
+// An edited comment is not trusted either: GitHub lets anyone with write access edit another account's
+// comment, the comment keeps its author, and the API does not say who edited it.
+const trusted = (c: PrComment): boolean => c.authorAssociation === "OWNER" && !c.edited;
+const firstLine = (body: string): string => body.split("\n", 1)[0]!.trimEnd();
+
+function send(api: CommentsApi, repo: GhRepo, pr: number, id: string, body: string, secrets: readonly string[]): string[] {
+  const { sent: [text], rewritten } = publishable([{ id, body }], secrets);
+  api.post(repo, pr, text!);
+  return rewritten;
+}
+
+// The egress check's rules are written for plain text (222-S1-1, 222-R1-1). Run on serialised JSON
+// they miss a path after an escaped newline or tab and a held value that holds a quote, and a
+// replacement inside an escaped string breaks the JSON. So every string and every key is checked
+// decoded, one at a time, and the replaced text is what gets serialised. The serialised block is then
+// checked once more, only to refuse: that pass sees a credential-named key next to its value, which
+// no single string shows, and anything it would still rewrite is a gap in the first pass.
+// Every line of pretty-printed JSON opens with a space, a bracket or a brace, so a tilde fence in a
+// verdict's own text does not end the block early (the test with fences and tildes holds this).
+function sendJson(api: CommentsApi, repo: GhRepo, pr: number, head: string, value: unknown, secrets: readonly string[]): string[] {
+  const refused: string[] = [];
+  let replaced = 0;
+  const text = (s: string): string => {
+    try {
+      const { sent: [out], rewritten } = publishable([{ id: head, body: s }], secrets);
+      replaced += rewritten.length;
+      return out!;
+    } catch (e) { refused.push(e instanceof Error ? e.message.split("\n").slice(1).join("\n") : String(e)); return s; }
+  };
+  const walk = (v: unknown): unknown => {
+    if (typeof v === "string") return text(v);
+    if (Array.isArray(v)) return v.map(walk);
+    if (typeof v === "object" && v !== null) return Object.fromEntries(Object.entries(v).map(([k, child]) => [text(k), walk(child)]));
+    return v;
+  };
+  const clean = walk(value);
+  const block = JSON.stringify(clean, null, 2);
+  // Only when every string passed (222-S2-1): a refusal prints the text around a match with held values
+  // masked, and in serialised text a held value that holds a quote or a newline is not recognised,
+  // so the block's excerpt would print the value the string's own refusal had just hidden.
+  if (!refused.length) {
+    try {
+      if (publishable([{ id: head, body: block }], secrets).rewritten.length) refused.push(`  ${head}: a local path is still in the block after each field was checked; nothing was sent`);
+    } catch (e) { refused.push(e instanceof Error ? e.message.split("\n").slice(1).join("\n") : String(e)); }
+  }
+  if (refused.length) throw new Error(`refusing to publish to GitHub; nothing was sent. Each line names the rule that fired and the text around the match with the match hidden; reword the verdict and run again:\n${[...new Set(refused)].join("\n")}`);
+  api.post(repo, pr, [head, "", FENCE_OPEN, block, FENCE_CLOSE].join("\n"));
+  return replaced ? [`${head}: local paths replaced in ${replaced} field${replaced === 1 ? "" : "s"}`] : [];
+}
+
+/** Posts one verdict. Refuses when a trusted comment already answers the same pass, head and mode. */
+export function postVerdict(api: CommentsApi, repo: GhRepo, pr: number, verdict: unknown, secrets: readonly string[] = environmentCredentialValues(process.env)): { header: string; rewritten: string[] } {
+  const head = header(keyOf(verdict));
+  if (api.list(repo, pr).some((c) => trusted(c) && firstLine(c.body) === head)) throw new Error(`a verdict comment "${head}" is already on pull request #${pr}; a second one would make the read-back refuse`);
+  return { header: head, rewritten: sendJson(api, repo, pr, head, rekey(verdict, "pass", POSTED_PASS), secrets) };
+}
+
+/** Reads one verdict back, from a trusted author only, and returns the JSON text for a verdict file. */
+export function fetchVerdict(api: CommentsApi, repo: GhRepo, pr: number, want: { pass: string; head: string; mode?: string }): { json: string; ignored: string[] } {
+  const prefix = `REVIEW VERDICT ${want.pass} ${want.head}`;
+  const matching = api.list(repo, pr).filter((c) => {
+    const line = firstLine(c.body);
+    return want.mode === undefined ? line.startsWith(`${prefix} `) : line === `${prefix} ${want.mode}`;
+  });
+  const owned = (c: PrComment): boolean => c.authorAssociation === "OWNER";
+  const ignored = matching.filter((c) => !trusted(c)).map((c) => `${c.login || "an unknown author"} (${owned(c) ? "OWNER, edited after it was posted" : c.authorAssociation}): "${firstLine(c.body)}"`);
+  const edited = matching.filter((c) => owned(c) && c.edited).length;
+  const ours = matching.filter(trusted);
+  const asked = `${prefix}${want.mode === undefined ? "" : ` ${want.mode}`}`;
+  if (ours.length === 0 && edited) throw new Error(`the comment "${asked}" on pull request #${pr} was edited after it was posted, so it is not read; post the verdict again`);
+  if (ours.length === 0) throw new Error(`no trusted comment "${asked}" on pull request #${pr}${ignored.length ? `; ${ignored.length} from untrusted authors ignored` : ""}`);
+  if (ours.length > 1) throw new Error(`${ours.length} trusted comments answer "${asked}" on pull request #${pr} (${ours.map((c) => firstLine(c.body).slice(prefix.length + 1)).join(", ")}); name one with --mode`);
+  const lines = ours[0]!.body.split("\n").map((l) => l.trimEnd());
+  const open = lines.indexOf(FENCE_OPEN);
+  const close = open < 0 ? -1 : lines.indexOf(FENCE_CLOSE, open + 1);
+  if (close < 0) throw new Error(`the comment "${firstLine(ours[0]!.body)}" holds no verdict block`);
+  const verdict = rekey(JSON.parse(lines.slice(open + 1, close).join("\n")), POSTED_PASS, "pass");
+  const json = JSON.stringify(verdict, null, 2);
+  const key = keyOf(verdict);
+  if (firstLine(ours[0]!.body) !== header(key)) throw new Error(`the comment's first line says "${firstLine(ours[0]!.body)}" but its verdict says "${header(key)}"`);
+  return { json: `${json}\n`, ignored };
+}
+
+/** The gate's result without the two fields that hold machine paths (`ruleData`, each review's `file`). */
+export function gateSummary(gate: unknown): { head: string; summary: Record<string, unknown> } {
+  const g = (typeof gate === "object" && gate !== null ? gate : {}) as Record<string, unknown>;
+  const head = typeof g.head_sha === "string" ? g.head_sha : "";
+  if (!SHA_RE.test(head)) throw new Error(`the gate result's "head_sha" is ${JSON.stringify(g.head_sha)}, not a 40-character commit sha`);
+  const reviews = (Array.isArray(g.reviews) ? g.reviews : []).map((r) => {
+    const { pass, reviewed_head_sha, binding, verdict } = r as Record<string, unknown>;
+    if (typeof pass !== "string" || !WORD_RE.test(pass)) throw new Error(`a review in the gate result has "pass" ${JSON.stringify(pass)}, not a review name`);
+    return { [POSTED_PASS]: pass, reviewed_head_sha, binding, verdict };
+  });
+  const summary = { head_sha: head, closes: g.closes, tier: g.tier, reviews_required: g.reviews_required, operatorSignoff: g.operatorSignoff, missing: g.missing, ok: g.ok, reviews };
+  return { head, summary };
+}
+
+export function postGate(api: CommentsApi, repo: GhRepo, pr: number, gate: unknown, secrets: readonly string[] = environmentCredentialValues(process.env)): { header: string; rewritten: string[] } {
+  const { head, summary } = gateSummary(gate);
+  return { header: `REVIEW GATE ${head}`, rewritten: sendJson(api, repo, pr, `REVIEW GATE ${head}`, summary, secrets) };
+}
+
+export function postHandoff(api: CommentsApi, repo: GhRepo, pr: number, text: string, secrets: readonly string[] = environmentCredentialValues(process.env)): { rewritten: string[] } {
+  if (!/^HANDOFF \d{4}-\d{2}-\d{2} \S/.test(firstLine(text))) throw new Error("a handoff's first line is `HANDOFF <date> <person>`");
+  return { rewritten: send(api, repo, pr, "handoff", text.trimEnd(), secrets) };
+}
+
+/** The newest handoff the repository's own account wrote, or undefined; refuses when that one was edited. */
+export function readHandoff(api: CommentsApi, repo: GhRepo, pr: number): string | undefined {
+  const newest = api.list(repo, pr).filter((c) => c.authorAssociation === "OWNER" && firstLine(c.body).startsWith("HANDOFF ")).at(-1);
+  // 222-R2-1: an older handoff must not stand in for an edited newest one; the next session would work from superseded state.
+  if (newest?.edited) throw new Error(`the newest handoff on pull request #${pr} was edited after it was posted, so it is not read; post it again as a new comment`);
+  return newest?.body;
+}

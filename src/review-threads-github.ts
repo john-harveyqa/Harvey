@@ -31,7 +31,7 @@ import { join } from "node:path";
 import { classifyThread, findingIdOf, planPosts, threadBody, type Discussion, type Resolution, type ReviewFinding } from "./review-threads.js";
 import { environmentCredentialValues, redactSecrets, replacedSpans, withStrippedHeld, withoutInvisible } from "./secret-redact.js";
 
-interface GhRepo { owner: string; name: string }
+export interface GhRepo { owner: string; name: string }
 
 // The allowlist: the only GraphQL documents this module sends. Every variable travels in the request
 // body file, never in argv.
@@ -299,7 +299,7 @@ function excerpts(text: string, hits: Hit[], shown: { from: number; to: number }
 }
 
 // Every body made publishable or the whole run refused: paths replaced, credential shapes refused.
-function publishable(bodies: { id: string; body: string }[], secrets: readonly string[]): { sent: string[]; rewritten: string[] } {
+export function publishable(bodies: { id: string; body: string }[], secrets: readonly string[]): { sent: string[]; rewritten: string[] } {
   const refused: string[] = [];
   const rewritten: string[] = [];
   const sent = bodies.map(({ id, body }) => {
