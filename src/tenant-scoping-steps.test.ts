@@ -5,8 +5,8 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildHtml } from "../report-template/render.mjs";
-import { isTenantScopingNotice, NOT_TENANT_SCOPING_NOTICES, NOT_TENANT_SCOPING_STEPS, TENANT_SCOPING_STEPS } from "../report-template/tenant-scoping.mjs";
-import { assembleEngagementDocument, TENANT_ISOLATION_GAPS_FOUND } from "./audit-report.js";
+import { isTenantScopingNotice, TENANT_SCOPING_STEPS } from "../report-template/tenant-scoping.mjs";
+import { assembleEngagementDocument } from "./audit-report.js";
 import { AUDIT_MODULES, type EngagementEnv, type ModuleCoverage } from "./audit-coverage.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import type { Finding, ReportMeta } from "./findings.js";
@@ -25,6 +25,52 @@ const cacheBleed = (over: Partial<Finding> = {}): Finding => row({ id: "M9-01", 
 const assemble = (recorded: ModuleCoverage[], findings: Finding[], written = stated) => assembleEngagementDocument(recorded, env, findings, { ...meta, tenantIsolation: written });
 /** The cover as a reader sees it: the sentence followed by its pill. */
 const cover = (doc: ReturnType<typeof assemble>): string => /Tenant isolation[\s\S]{0,400}?<\/div>\s*<div[^>]*>([\s\S]*?)<\/div>/.exec(buildHtml(doc))?.[1]?.trim() ?? buildHtml(doc);
+
+/** Registered M1 steps that do not check tenant scoping, with why. */
+const NOT_TENANT_SCOPING_STEPS = {
+  "a dependency or supply-chain check": [
+    "dependency-advisory:next-curated-cves", "dependency-advisory:curated-dependency-cves", "dependency-advisory:osv-advisories",
+    "dependency-advisory:dependency-typosquat", "dependency-advisory:dependency-ioc", "dependency-advisory:manifest-osv-advisories",
+    "dependency-advisory:dependency-pinning", "dependency-advisory:non-registry-dependency", "dependency-advisory:manifest-install-scripts",
+    "dependency-advisory:resolved-install-scripts", "dependency-advisory:dependency-slopsquat", "dependency-advisory:dependency-license",
+    "dependency-advisory:supply-chain-scope", "dependency-advisory:lockfile-sync", "dependency-advisory:lockfile-presence",
+    "normalization:dependency-reachability-and-cwe",
+  ],
+  "looks for exposed secrets, not for which tenant a query is limited to": [
+    "secrets-history:secrets-history-bundle", "structural-ast:service-role-literal", "structural-ast:secret-rotation",
+  ],
+  "checks whether a caller is signed in or what a route accepts, not which tenant's data it reaches": [
+    "structural-ast:leftover-auth", "structural-ast:mw-sole-authz", "structural-ast:webhook-signature",
+    "configuration:edge-function-jwt", "configuration:open-signup-config",
+  ],
+  "a web, runtime or infrastructure hardening check": [
+    "structural-ast:ssrf-wrapper", "structural-ast:pg-response-exposure", "structural-ast:emitter-error",
+    "structural-ast:express-powered-by", "structural-ast:express-security-headers", "structural-ast:raw-body-limit",
+    "structural-ast:ssr-sanitizer", "structural-ast:prop-overshare", "structural-ast:env-schema", "structural-ast:m1-exception-flow",
+    "configuration:migration-dynamic-sql", "configuration:web-extension-manifest", "configuration:infrastructure-scope",
+    "configuration:compose-misconfiguration", "configuration:workflow-permissions", "configuration:runtime-interpreter-version",
+  ],
+  "a data-consistency or performance check": [
+    "structural-ast:counter-race", "structural-ast:migration-column-drift", "structural-ast:idempotency",
+    "structural-ast:stale-quota-read", "structural-ast:dedup-unique", "configuration:migration-rls-initplan",
+  ],
+  "routes the target or records a pass, and checks no code itself": [
+    "configuration:architecture-router", "disclosure:m1-brief-provenance", "synthesizer:m1-recorded-pass-ingest",
+  ],
+  "its rows are numbered as M9 rows, which the M1 row does not carry": ["detector:app-router"],
+  "read from the M1 row's own status, not from a notice": ["audit:not-assessed:M1"],
+  "per-detector path populations, none of which declares a coverage class": ["structural-ast:path-scope-disclosure"],
+};
+
+/** Coverage-row ids found in the source that no tenant-scoping step carries, with why. */
+const NOT_TENANT_SCOPING_NOTICES = {
+  "sole-middleware authorization: whether a caller is signed in": ["M1-MWSOLE-*"],
+  "a path population that declares no coverage class": ["M1-PATHSCOPE-*"],
+  "what the semantic brief was derived from": ["M1-BRIEF-00"],
+  "the browser-sanitizer check": ["M1-SSR-SANITIZER-00"],
+  "Supabase auth-server settings": ["SB-GOTRUE-00", "SB-SCOPE-00"],
+  "column drift, not who can read a row": ["SB-DRIFT-COLUMNS-00"],
+};
 
 const registeredSteps = [...new Set([
   ...MECHANICAL_REGISTRY.filter((entry) => entry.module === "M1").map((entry) => `${entry.phase}:${entry.id}`),
@@ -108,6 +154,6 @@ describe("an open M9 cross-user cache bleed is tenant-isolation evidence (GitLab
 
   it("keeps the operator's sentence while M2 and the listed M1 steps ran", () => {
     expect(assemble(allRan(), [cacheBleed()]).meta.tenantIsolation).toBe(stated);
-    expect(assemble(withStatus("M2", "partial"), [cacheBleed()]).meta.tenantIsolation).toBe(TENANT_ISOLATION_GAPS_FOUND);
+    expect(assemble(withStatus("M2", "partial"), [cacheBleed()]).meta.tenantIsolation).toBe("Gaps found — not fully verified (see M2 scope)");
   });
 });

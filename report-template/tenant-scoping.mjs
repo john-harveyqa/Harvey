@@ -4,7 +4,7 @@
 // read `shortTenantScope`, so they cannot disagree.
 //
 // No registry says which step checks tenant scoping, so the list is kept by hand. src/tenant-scoping-steps.test.ts fails
-// when a registered M1 step, or a coverage-row id in the source, is on neither side of it.
+// when a registered M1 step, or a coverage-row id in the source, is neither listed here nor excluded there with a reason.
 //
 // A step is named `<phase>:<id>` (src/scan/mechanical-engine-registry.ts), by its producer id (src/audit-runners.ts), or
 // `scope:<name>` for a scope row no registry lists. `notices` are the ids its notices carry; a trailing `*` is a prefix.
@@ -52,52 +52,6 @@ export const TENANT_SCOPING_STEPS = Object.freeze([
   step("scope:supabase-filtered-reads", "names tables the connected scan read through row-level security", ["SB-RLS-READ-00"]),
   step("scope:supabase-drift", "compares deployed tables and policies with the committed migrations", ["SB-DRIFT-00"]),
 ]);
-
-/** Registered M1 steps that do not check tenant scoping, with why. */
-export const NOT_TENANT_SCOPING_STEPS = Object.freeze({
-  "a dependency or supply-chain check": [
-    "dependency-advisory:next-curated-cves", "dependency-advisory:curated-dependency-cves", "dependency-advisory:osv-advisories",
-    "dependency-advisory:dependency-typosquat", "dependency-advisory:dependency-ioc", "dependency-advisory:manifest-osv-advisories",
-    "dependency-advisory:dependency-pinning", "dependency-advisory:non-registry-dependency", "dependency-advisory:manifest-install-scripts",
-    "dependency-advisory:resolved-install-scripts", "dependency-advisory:dependency-slopsquat", "dependency-advisory:dependency-license",
-    "dependency-advisory:supply-chain-scope", "dependency-advisory:lockfile-sync", "dependency-advisory:lockfile-presence",
-    "normalization:dependency-reachability-and-cwe",
-  ],
-  "looks for exposed secrets, not for which tenant a query is limited to": [
-    "secrets-history:secrets-history-bundle", "structural-ast:service-role-literal", "structural-ast:secret-rotation",
-  ],
-  "checks whether a caller is signed in or what a route accepts, not which tenant's data it reaches": [
-    "structural-ast:leftover-auth", "structural-ast:mw-sole-authz", "structural-ast:webhook-signature",
-    "configuration:edge-function-jwt", "configuration:open-signup-config",
-  ],
-  "a web, runtime or infrastructure hardening check": [
-    "structural-ast:ssrf-wrapper", "structural-ast:pg-response-exposure", "structural-ast:emitter-error",
-    "structural-ast:express-powered-by", "structural-ast:express-security-headers", "structural-ast:raw-body-limit",
-    "structural-ast:ssr-sanitizer", "structural-ast:prop-overshare", "structural-ast:env-schema", "structural-ast:m1-exception-flow",
-    "configuration:migration-dynamic-sql", "configuration:web-extension-manifest", "configuration:infrastructure-scope",
-    "configuration:compose-misconfiguration", "configuration:workflow-permissions", "configuration:runtime-interpreter-version",
-  ],
-  "a data-consistency or performance check": [
-    "structural-ast:counter-race", "structural-ast:migration-column-drift", "structural-ast:idempotency",
-    "structural-ast:stale-quota-read", "structural-ast:dedup-unique", "configuration:migration-rls-initplan",
-  ],
-  "routes the target or records a pass, and checks no code itself": [
-    "configuration:architecture-router", "disclosure:m1-brief-provenance", "synthesizer:m1-recorded-pass-ingest",
-  ],
-  "its rows are numbered as M9 rows, which the M1 row does not carry": ["detector:app-router"],
-  "read from the M1 row's own status, not from a notice": ["audit:not-assessed:M1"],
-  "per-detector path populations, none of which declares a coverage class": ["structural-ast:path-scope-disclosure"],
-});
-
-/** Coverage-row ids found in the source that no tenant-scoping step carries, with why. */
-export const NOT_TENANT_SCOPING_NOTICES = Object.freeze({
-  "sole-middleware authorization: whether a caller is signed in": ["M1-MWSOLE-*"],
-  "a path population that declares no coverage class": ["M1-PATHSCOPE-*"],
-  "what the semantic brief was derived from": ["M1-BRIEF-00"],
-  "the browser-sanitizer check": ["M1-SSR-SANITIZER-00"],
-  "Supabase auth-server settings": ["SB-GOTRUE-00", "SB-SCOPE-00"],
-  "column drift, not who can read a row": ["SB-DRIFT-COLUMNS-00"],
-});
 
 const matches = (pattern, id) => (pattern.endsWith("*") ? id.startsWith(pattern.slice(0, -1)) : id === pattern);
 

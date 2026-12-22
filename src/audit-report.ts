@@ -113,8 +113,6 @@ const derivedSentences = (modules: readonly string[]): Record<"gaps" | "possible
   return { gaps: `Gaps found — not fully verified (${scope})`, possible: `Possible gaps pending review — not fully verified (${scope})`, none: `Not fully verified — ${scope}` };
 };
 
-export const { gaps: TENANT_ISOLATION_GAPS_FOUND, possible: TENANT_ISOLATION_POSSIBLE_GAPS, none: TENANT_ISOLATION_NOT_VERIFIED } = derivedSentences(["M2"]);
-
 // The categories a producer files tenant-isolation defects under (the finding's own `category`, not a module fallback).
 const ISOLATION_CATEGORIES: ReadonlySet<string> = new Set(["Multi-tenant security", "Multi-tenant isolation", "Broken access control"]);
 // The M2 taxonomies that are cross-tenant isolation results: every taxonomy that says "cross-tenant" and the three
