@@ -5288,5 +5288,49 @@
     "approvedAt": "2026-12-22",
     "appliedAt": "2026-12-22",
     "appliedHash": "d9cc9a05763a1545441aae2f4091d8c289b817b23e1182993c55612e369b6934"
+  },
+  {
+    "id": "DD-0334",
+    "file": "docs/runbooks/sweep-supervisor-checks.md",
+    "anchor": "## Before a merge\n",
+    "recommended": "### Claims and handoffs\n\nSeveral people supervise at once (operator ruling 2026-12-22; GitLab #3265, #3266), so what is in flight is read from the two hosts, never from a file one person keeps.\n\n- **Claim before work starts.** Before dispatching an executor or starting an issue yourself, read it (`glab issue view <iid> -R harvieux-enterprises-group/Harvey --comments`), then claim it: `glab issue update <iid> -R harvieux-enterprises-group/Harvey --label claimed` and `glab issue note <iid> -R harvieux-enterprises-group/Harvey -m \"CLAIMED <date> by <person>: <branch>\"`. An issue that already carries `claimed` is someone else's: it is taken over only after a note on it says so and why.\n- **What is in flight.** Claimed issues: `glab issue list -R harvieux-enterprises-group/Harvey --label claimed --per-page 100`. Open PRs: `gh api \"repos/john-harveyqa/Harvey/pulls?state=open&per_page=100\" --jq '.[] | \"\\(.number) \\(.head.ref) \\(.title)\"'`. A claim with no open PR and no note for seven days (a chosen number, not a measured one) is stale: ask on the issue before taking it.\n- **Release the claim** (`glab issue update <iid> -R harvieux-enterprises-group/Harvey --unlabel claimed`) when the issue is closed after acceptance verification or the work is abandoned, with a note saying which.\n- **Handoff.** At each milestone, and whenever a session stops with work owed, write the handoff as a comment on the PR, or as a note on the claimed issue while no PR exists. Its first line is `HANDOFF <date> <person>`; then what is done, what is owed and in what order, and any decision waiting on an operator. `gh api repos/john-harveyqa/Harvey/issues/<number>/comments -F body=@<file>` posts it on a PR. A PR comment is public: cite evidence by run id, test name and repository-relative path, never by a path on one machine. `SESSION.md` is no longer a running log and says only where to look.\n- **Verdicts and gate output travel with the PR.** After each review round, post every verdict file, the operator's sign-off included, as a PR comment whose first line is `REVIEW VERDICT <pass> <reviewed head sha>`, followed by the JSON in a fenced `json` block, and post the gate's JSON the same way under `REVIEW GATE <head sha>`. A supervisor on another machine rebuilds a verdict file from its comment before running the gate: `gh api \"repos/john-harveyqa/Harvey/issues/<number>/comments?per_page=100\" --jq '.[] | select(.body | startswith(\"REVIEW VERDICT <pass> <sha>\")) | .body' | sed -n '/^```json$/,/^```$/p' | sed '1d;$d' > <file>`.\n\n## Before a merge\n",
+    "claim": "With several supervisors nothing claims an issue, and handoffs and verdicts live in one file and on one machine",
+    "provenance": "MEASURED 2026-12-22 - SESSION.md on main is 352 KB with 65 dated blocks and 51 references to a raw-log folder under one home directory; a search of the sweep runbook and executor profile for a claim step found none",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-22",
+    "status": "proposed"
+  },
+  {
+    "id": "DD-0335",
+    "file": "CLAUDE.md",
+    "anchor": "| Current handoff and volatile state | `SESSION.md` |",
+    "recommended": "| Current handoff and volatile state | the newest `HANDOFF` comment on each open PR, or the `HANDOFF` note on a claimed GitLab issue with no PR yet; `SESSION.md` says how to list them |",
+    "claim": "The handoff is no longer one file; the source-of-truth table must say where it lives",
+    "provenance": "MEASURED 2026-12-22 - SESSION.md on main is 352 KB with 65 dated blocks and 51 references to a raw-log folder under one home directory; a search of the sweep runbook and executor profile for a claim step found none",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-22",
+    "status": "proposed"
+  },
+  {
+    "id": "DD-0336",
+    "file": "CLAUDE.md",
+    "anchor": "`MEMORY.md`; then transient `SESSION.md`.",
+    "recommended": "`MEMORY.md`; then the transient handoff (`SESSION.md` and the `HANDOFF` comments it points to).",
+    "claim": "The context order names SESSION.md as the handoff, which is now a pointer",
+    "provenance": "MEASURED 2026-12-22 - SESSION.md on main is 352 KB with 65 dated blocks and 51 references to a raw-log folder under one home directory; a search of the sweep runbook and executor profile for a claim step found none",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-22",
+    "status": "proposed"
+  },
+  {
+    "id": "DD-0337",
+    "file": "CLAUDE.md",
+    "anchor": "it is last-write-wins handoff state, refreshed at milestones, and it never authorizes work or overrides the user's current request.",
+    "recommended": "since 2026-12-22 it is no running log and says only where to look. Each piece of work carries its own handoff, a `HANDOFF` comment on its PR or a note on its claimed GitLab issue, written at milestones and naming the person; an issue is claimed before work on it starts; and review verdicts are posted on the PR, so a session on either host can read them (`docs/runbooks/sweep-supervisor-checks.md`, \"Claims and handoffs\"; GitLab #3265, #3266). A handoff never authorizes work or overrides the user's current request.",
+    "claim": "SESSION.md as a last-write-wins log cannot be shared by several people",
+    "provenance": "MEASURED 2026-12-22 - SESSION.md on main is 352 KB with 65 dated blocks and 51 references to a raw-log folder under one home directory; a search of the sweep runbook and executor profile for a claim step found none",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-22",
+    "status": "proposed"
   }
 ]
