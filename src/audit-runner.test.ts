@@ -2623,6 +2623,34 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
     expect(allThree?.detail).toMatch(/connected pass.*semantic pass.*live pass/);
   });
 
+  // ---- GitLab#3249: the live checks' absence is a row, so the cover's tenant-isolation claim drops ----
+  const liveNotice = async (over: Partial<RunContext>) => (await runAudit(AUDIT_RUNNERS, ctx({ artifactsDir: "/artifacts", now: NOW, ...over }))).findings.filter((f) => f.id === "M1-LIVE-00");
+  const recordedM1 = (pass: string, ...prior: string[]): Partial<RunContext> => ({ readArtifact: (p: string) => (p.endsWith("M1.pass.json") ? { module: "M1", target: "/target", pass, generatedAt: iso(DAY), priorPasses: prior.map((name) => ({ module: "M1", target: "/target", pass: name, generatedAt: iso(DAY) })) } : undefined) });
+
+  it("M1 writes the live-checks-not-run row where the deployed database surface applies and no live pass is recorded", async () => {
+    for (const over of [{}, recordedM1("semantic"), recordedM1("connected", "semantic"), { detectOrm: () => "supabase" as const }]) {
+      expect((await liveNotice(over)).map((f) => f.coverageClass)).toEqual(["core-not-run"]);
+    }
+  });
+
+  it("M1 writes no live-checks row when a live pass is recorded, or the data layer has no Supabase project", async () => {
+    expect(await liveNotice(recordedM1("live"))).toEqual([]);
+    expect(await liveNotice(recordedM1("semantic", "live"))).toEqual([]);
+    for (const orm of ["prisma", "drizzle", "raw-sql"] as const) expect(await liveNotice({ detectOrm: () => orm })).toEqual([]);
+  });
+
+  it("carries the live-checks row to the M1 row, the rendered scope rows and the cover", async () => {
+    const context = ctx({ artifactsDir: "/artifacts", now: NOW, captureDir: "/capture", readFindings: () => [], ...recordedM1("semantic", "connected") });
+    const result = await runAudit(AUDIT_RUNNERS, context);
+    const document = assembleEngagementDocument(result.recorded, context.env, result.findings, { ...m5137Meta, tenantIsolation: "Verified — tenants isolated" });
+    expect(document.coverage!.find((row) => row.module === "M1")!.notices!.map((n) => n.id)).toContain("M1-LIVE-00");
+    expect(document.meta.tenantIsolation).toMatch(/^Not fully verified — see M1/);
+    const html = buildHtml(document);
+    expect(html).toContain("Live database checks not run: SECURITY DEFINER functions and their review, table grants, row-level security policies");
+    expect(html).toContain("M1 tenant-scoping step not run (M1-LIVE-00)");
+    expect(html).not.toContain('<span class="pill">verified</span>');
+  });
+
   // ---- #1556: a tier that is N/A BY ARCHITECTURE is not a tier that failed to run ----
   //
   // `detectOrm` already routes a Prisma/Drizzle/… target to the app-layer M1 tier, gates the

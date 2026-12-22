@@ -130,6 +130,7 @@ type Producer = { listed: string[] } | { sample: string; not: string };
 /** Every discovered producer: the ids of its rows when they are tenant-scoping, else why not, with one id it writes. */
 const PRODUCERS: Record<string, Producer> = {
   "src/ai-authorship-history.ts | (no id) | (no taxonomy)": { sample: "M3-AI-AUTHORSHIP-00", not: "spreads an M3 base row" },
+  "src/audit-runners.ts | M1-LIVE-00 | Coverage — live database checks not run": { listed: ["M1-LIVE-00"] },
   "src/audit-runners.ts | M1-BRIEF-00 | Coverage — M1 semantic brief provenance": { sample: "M1-BRIEF-00", not: "what the semantic brief was derived from" },
   "src/detectors/app-router.ts | nextId() | <*> — not assessed": { sample: "M9-01", not: "its taxonomy is built from an M9 check name, so it lands on M9" },
   "src/detectors/app-router.ts | M1-OWNERID-SCOPE-<*> | M1 — Client-supplied owner id — scope": { listed: ["M1-OWNERID-SCOPE-07"] },
@@ -182,13 +183,6 @@ const PRODUCERS: Record<string, Producer> = {
   "src/scan/walk-depth.ts | id | Coverage — in-process detectors not assessed (file too deeply nested)": { listed: ["MECH-DEEP-NESTING-00", "MECH-DEEP-NESTING-STATIC-00"] },
 };
 
-/**
- * Steps with no row that could lower the claim. AWAITING THE OPERATOR (GitLab#3249, review finding 220-S1-2): the four
- * `pnpm detect-deeper` steps are listed, and a run with no recorded live pass says so only in the M1 row's reason, so the
- * cover does not move. Either the M1 runner gets a listed row for it, or the four leave the list.
- */
-const AWAITING_RULING_3249 = ["detector:deeper-definer", "detector:deeper-definer-review", "detector:deeper-grants", "detector:deeper-policy-review"];
-
 /** Listed ids whose producer declares no coverage class yet, so their row lowers nothing until it does (GitLab#3048). */
 const NO_CLASS_YET = (id: string): boolean => id === "M1-SQL-SCOPE-00" || id.startsWith("M1-ARCH-");
 
@@ -234,8 +228,8 @@ describe("every M1 step is classified as tenant-scoping or not (GitLab#3249)", (
     expect(patterns.filter((pattern) => !overflow.test(pattern) && !NO_CLASS_YET(pattern) && !produced.some((id) => (pattern.endsWith("*") ? id.startsWith(pattern.slice(0, -1)) : id === pattern)))).toEqual([]);
   });
 
-  it("gives every listed step a row that says it did not run, or names the listed rows that do, except the four awaiting the GitLab#3249 ruling", () => {
-    expect(TENANT_SCOPING_STEPS.filter((entry) => entry.notices.length === 0 && entry.reportedBy.length === 0).map((entry) => entry.step)).toEqual(AWAITING_RULING_3249);
+  it("gives every listed step a row that says it did not run, or names the listed rows that do (220-S1-2)", () => {
+    expect(TENANT_SCOPING_STEPS.filter((entry) => entry.notices.length === 0 && entry.reportedBy.length === 0).map((entry) => entry.step)).toEqual([]);
     expect(TENANT_SCOPING_STEPS.flatMap((entry) => entry.reportedBy).filter((id) => !isTenantScopingNotice(id))).toEqual([]);
   });
 

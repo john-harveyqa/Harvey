@@ -362,6 +362,11 @@ const M1_AUDIT_PRODUCERS: readonly ProductionProducerBinding[] = Object.freeze([
     findingFamilies: [family("M1", "@runtime-id", "@literal-taxonomies")],
   }),
   binding({
+    id: "disclosure:m1-live-checks-not-run", modules: ["M1"], tiers: ["free", "paid"], populationClass: "disclosure-only",
+    implementations: [impl("src/audit-runners.ts", "liveChecksNotRunFinding")],
+    findingFamilies: [family("M1", "M1-LIVE-00", "Coverage — live database checks not run", "not-assessed")],
+  }),
+  binding({
     id: "disclosure:m1-brief-provenance", modules: ["M1"], tiers: ["free", "paid"], populationClass: "disclosure-only",
     implementations: [impl("src/audit-runners.ts", "briefProvenanceFinding")],
     findingFamilies: [family("M1", "M1-BRIEF-00", "Coverage — M1 semantic brief provenance", "coverage-disclosure")],
@@ -1237,7 +1242,8 @@ const m1: ModuleRunner = {
       };
     }
     // #1556: which of M1's out-of-orchestrator tiers this target's ARCHITECTURE can run at all.
-    const tierScope = m1TierScope((ctx.detectOrm ?? detectOrm)(ctx.targetDir));
+    const orm = (ctx.detectOrm ?? detectOrm)(ctx.targetDir);
+    const tierScope = m1TierScope(orm);
     // #416: a fresh semantic/live pass artifact is the evidence #311 said `ran` needs. With it, the
     // flagship LLM/live work is proven (and its triage findings flow into the deliverable); without
     // it, M1 stays honestly partial on the mechanical tier alone.
@@ -1245,8 +1251,8 @@ const m1: ModuleRunner = {
     if (pass.fresh) {
       const now = ctx.now ?? Date.now();
       const ran = ranFromPass(pass.artifact, "pnpm quick-scan (mechanical tier)", now);
-      const findings = [...mechanical, ...(ran.findings ?? [])];
       const recorded = passSlotCensus(pass.artifact, now).fresh;
+      const findings = [...mechanical, ...(ran.findings ?? []), ...liveChecksNotRunFinding(orm, recorded)];
       // #502: the M3→M1 hotspot focus is a designed dependency; an un-focused semantic pass silently
       // degrades the flagship review to un-prioritized. Surface it in the ledger detail either way so
       // a missing focus is visible rather than assumed. Read off the SEMANTIC pass wherever it sits in
@@ -1273,7 +1279,7 @@ const m1: ModuleRunner = {
       detail: `pnpm quick-scan (mechanical tier)${tierScope.naNote}`,
       unitsExamined: filesMeasured,
       scope: "application source files",
-      findings: mechanical,
+      findings: [...mechanical, ...liveChecksNotRunFinding(orm, [])],
       reason:
         withRejectedPass(
           `mechanical tier only — none of M1's applicable out-of-orchestrator tiers (${tierScope.applicable.map((t) => t.label).join("; ")}) left an artifact proving it ran, so the orchestrator will not assert \`ran\` from the tier flags (GitLab #173; artifact path GitLab #250). The MECHANICAL tier's findings ARE collected into this deliverable (GitLab #600); what is missing is those tiers' output, so absence of THOSE is not-collected, not clean (GitLab #251)`,
@@ -1284,6 +1290,34 @@ const m1: ModuleRunner = {
     };
   },
 };
+
+// GitLab#3249 (operator ruling 2026-12-21): the four `pnpm detect-deeper` checks report their own absence with a row, so
+// the cover's tenant-isolation claim drops with it (report-template/tenant-scoping.mjs lists the id). Emitted where the
+// deployed-database surface they read can exist, which is the rule that makes the connected tier applicable, and no fresh
+// live pass is recorded.
+function liveChecksNotRunFinding(orm: TargetOrm, recorded: readonly { pass: string }[]): Finding[] {
+  if (connectedTierNotApplicable(orm) !== undefined || recorded.some((pass) => pass.pass === "live")) return [];
+  return [
+    {
+      id: "M1-LIVE-00",
+      coverageClass: "core-not-run",
+      title: "Live database checks not run: SECURITY DEFINER functions and their review, table grants, row-level security policies",
+      severity: "Info",
+      confidence: "N/A",
+      category: "Coverage",
+      taxonomy: "Coverage — live database checks not run",
+      location: "(deployed database)",
+      status: "Open",
+      evidence: "No live database pass (`pnpm detect-deeper`) is recorded for this engagement, so four tenant-isolation checks did not run against the deployed database: SECURITY DEFINER functions, the review of those functions, grants on tables without a policy, and the review of row-level security policies.",
+      impact: "What the deployed database allows one tenant to read or change was not checked. Committed migrations can differ from the deployed database.",
+      fix: "Run `pnpm detect-deeper` against the deployed database, record it with `pnpm record-pass --module M1 --pass live`, and assemble the report again.",
+      value: 1,
+      ease: 4,
+      safety: 5,
+      mechanical: true,
+    },
+  ];
+}
 
 // #678 criterion 2 — the deliverable records WHICH D-091 catalog version the M1 semantic brief was
 // derived from. The engagement banner prints it, but a banner is not a deliverable: the client's
