@@ -5416,5 +5416,38 @@
     "approvedAt": "2026-12-22",
     "appliedAt": "2026-12-22",
     "appliedHash": "ef4df83c5e0c3d5cfa30ac4b2ba82f11295bf1c4b655c4e75564f04ec584aded"
+  },
+  {
+    "id": "DD-0342",
+    "file": "docs/runbooks/sweep-supervisor-checks.md",
+    "anchor": "`gh api repos/john-harveyqa/Harvey/issues/<number>/comments -F body=@<file>` posts it on a PR. A PR comment is public: before posting, check that the text holds no path on one machine, no token and no environment value, and cite evidence by run id, test name and repository-relative path. Anyone on GitHub can comment on a PR, so a handoff is read only from a comment the repository's own account wrote: `gh api \"repos/john-harveyqa/Harvey/issues/<number>/comments?per_page=100\" --jq '[.[] | select(.user.login == \"john-harveyqa\" and (.body | startswith(\"HANDOFF\")))] | last | .body'`, reading the next page when the PR has more than 100 comments. A `HANDOFF` comment from any other author is not a handoff.",
+    "recommended": "`tools/harvey-tsx src/cli/review-verdicts.ts handoff --pr <number> --file <file>` posts it on a PR. A PR comment is public: the command replaces a path on one machine and refuses a credential shape, and prints what it rewrote; still cite evidence by run id, test name and repository-relative path. Anyone on GitHub can comment on a PR, so a handoff is read only from a comment the repository's own account wrote: `tools/harvey-tsx src/cli/review-verdicts.ts read-handoff --pr <number>` prints the newest one and exits 1 when there is none. A `HANDOFF` comment from any other author is not a handoff.",
+    "claim": "A handoff is posted and read with the guarded command instead of a hand-built gh call",
+    "provenance": "GitLab #3267; src/review-verdicts.ts postHandoff and readHandoff; src/review-verdicts.test.ts 'a handoff comment'",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-22",
+    "status": "proposed"
+  },
+  {
+    "id": "DD-0343",
+    "file": "docs/runbooks/sweep-supervisor-checks.md",
+    "anchor": "- **Verdict files do not travel yet (GitLab #3267).** Verdict files and the gate's JSON stay on the machine that ran the reviews and are not posted on the PR: the gate's JSON carries machine paths, and a comment is no proof of who reviewed. A supervisor on another machine runs again the reviews the gate still needs at the head.",
+    "recommended": "- **Verdicts travel as PR comments (GitLab #3267).** After each review, post its verdict file: `tools/harvey-tsx src/cli/review-verdicts.ts post --pr <number> --verdict <file>`; after the gate, post its result: `review-verdicts.ts post-gate --pr <number> --gate <the gate's JSON output>`, which keeps the verdicts' bindings and leaves out the fields that hold machine paths. A supervisor on another machine fetches each verdict the gate needs, `review-verdicts.ts fetch --pr <number> --pass <defect|security|acceptance|operator> --head <full reviewed sha> --out <file>` (add `--mode confirm` for a confirm pass), and runs the gate on the fetched files. `fetch` reads only a comment the repository's own account wrote and refuses unless exactly one answers; a verdict comment from any other author is printed as `ignored:` and proves nothing. Never paste a verdict file or the gate's JSON into a comment by hand: the gate's JSON names the checkout and each verdict file by path. The account is shared, so a fetched verdict shows that an operator's session posted it, not which person: the handoff names the person.",
+    "claim": "Review verdicts and the gate's result travel between machines as guarded, author-checked PR comments",
+    "provenance": "GitLab #3267; src/review-verdicts.ts; src/review-verdicts.test.ts",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-22",
+    "status": "proposed"
+  },
+  {
+    "id": "DD-0344",
+    "file": "CLAUDE.md",
+    "anchor": "and review verdict files stay on the machine that ran the reviews until GitLab #3267 (",
+    "recommended": "and review verdicts and handoffs are posted and read back with `tools/harvey-tsx src/cli/review-verdicts.ts` (GitLab #3267), never pasted by hand (",
+    "claim": "Verdicts and handoffs go through review-verdicts.ts",
+    "provenance": "GitLab #3267; mirrors the runbook's Claims and handoffs section",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-22",
+    "status": "proposed"
   }
 ]
