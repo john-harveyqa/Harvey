@@ -13,7 +13,7 @@ import { AUDIT_MODULES, buildAuditCoverage, type AuditModule, type EngagementEnv
 import { type DataClassMap, dataClassJoinNotAssessed, escalateFindingsByDataClass } from "./data-class-escalation.js";
 import type { AuditContext, CoverageRow, Finding, FindingsDocument, ReportMeta, TestQuality } from "./findings.js";
 import { enrichFindingsWithHotspots } from "./hotspot-scan.js";
-import { assessmentFor, findingModule, populationSummary, prepareFindings } from "../report-template/dispositions.mjs";
+import { populationSummary, prepareFindings } from "../report-template/dispositions.mjs";
 import { tenantIsolationCover } from "../report-template/tenant-isolation.mjs";
 import { applyCoverageClasses, NOTICE_FALLBACK_ID, noticeFallbackDisclosure, unmatchedCoverageNotices } from "./coverage-notices.js";
 import { conservationLedger } from "./conservation-ledger.js";
