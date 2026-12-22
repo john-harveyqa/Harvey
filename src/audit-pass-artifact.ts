@@ -202,10 +202,12 @@ export const rejectedPassLabel = (pass: RecordedPass, now: number): string => {
 // happened. Carries the findings of EVERY fresh pass in the slot (#1522 — before the slot
 // accumulated, a second recorded tier deleted the first one's findings on its way in) and names any
 // stale tier it holds rather than passing over it.
-export function ranFromPass(artifact: PassArtifact, mechanicalDetail: string, now = Date.now()): { status: "ran"; detail: string; findings?: Finding[] } {
-  const { fresh, stale } = passSlotCensus(artifact, now);
+export function ranFromPass(artifact: PassArtifact, mechanicalDetail: string, now = Date.now(), counts: (pass: RecordedPass) => boolean = () => true): { status: "ran"; detail: string; findings?: Finding[] } {
+  const census = passSlotCensus(artifact, now);
+  const fresh = census.fresh.filter(counts);
+  const { stale } = census;
   const staleNote = stale.length ? ` [also recorded, but stale and therefore NOT collected: ${stale.map((pass) => rejectedPassLabel(pass, now)).join(", ")}]` : "";
-  const detail = `${mechanicalDetail} + ${fresh.map(passLabel).join(" + ")}${staleNote}`;
+  const detail = `${[mechanicalDetail, ...fresh.map(passLabel)].join(" + ")}${staleNote}`;
   const findings = fresh.flatMap((p) => p.findings ?? []);
   return findings.length ? { status: "ran", detail, findings } : { status: "ran", detail };
 }
@@ -246,7 +248,8 @@ export function buildPassArtifact(parts: {
     pass: parts.pass,
     generatedAt: parts.generatedAt,
     ...(parts.summary ? { summary: parts.summary } : {}),
-    ...(parts.findings?.length ? { findings: parts.findings } : {}),
+    // GitLab #3284: an M1 pass keeps an empty list, which is a clean result; no list at all means no results were attached.
+    ...(parts.findings && (parts.findings.length || parts.module === "M1") ? { findings: parts.findings } : {}),
     ...(parts.hotspotFocus !== undefined ? { hotspotFocus: parts.hotspotFocus } : {}),
     ...(parts.hotspots?.length ? { hotspots: parts.hotspots } : {}),
     ...(parts.rankedCount !== undefined ? { rankedCount: parts.rankedCount } : {}),
