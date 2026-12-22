@@ -8,7 +8,7 @@ description: Record a significant, user-approved Harvey project decision in the 
 `MEMORY.md` is immutable history, not a work log. Record only a settled decision whose
 rationale will matter in future tasks. A feature completion, status update, tentative
 idea, scanner result, or executor conclusion belongs in its ordinary artifact or
-`SESSION.md`, not here. Never infer approval to record a decision from implementation
+in the work's `HANDOFF` comment (`SESSION.md` says where those are), not here. Never infer approval to record a decision from implementation
 work alone.
 
 Only the primary supervisor writes `MEMORY.md` or either index. A delegated executor
