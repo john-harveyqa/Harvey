@@ -1628,12 +1628,19 @@ export function collectDependencies(dir: string, only?: string): DependencySourc
   const unsupportedLockfiles = rangeScopes.length > 0
     ? `Lockfile source(s) ${rangeScopes.map((scope) => scope.source).join(", ")} are present, but no supported resolved-tree parser selected them.`
     : undefined;
+  // Only a whole-directory read can say no lockfile exists, and a lockfile of a package manager Harvey has no parser for (bun's) is one.
+  const lockfileAbsent = unsupportedLockfiles === undefined && only === undefined && !["bun.lockb", "bun.lock"].some((file) => existsSync(join(dir, file)));
   if (fallback.length === 0) {
+    const manifestRead = !unreadable && existsSync(join(dir, "package.json"));
     return { components: [], installations: [], licenseOrigins: [], unresolvedLockAliases: [], source: "(none)", completeness: "unknown", note: unreadable
       ? `${unsupportedLockfiles ? `${unsupportedLockfiles} ` : ""}${unreadable}, so no dependency inventory could be built. This is an empty BOM, not a dependency-free project.`
       : unsupportedLockfiles
       ? `${unsupportedLockfiles} No manifest dependency inventory was available. This is an empty BOM, not a dependency-free project.`
-      : "No lockfile and no package.json were found, so no dependency inventory could be built. This is an empty BOM, not a dependency-free project.", rangeScopes };
+      : manifestRead
+      ? "package.json lists no direct dependency and no supported lockfile was read, so the dependency inventory is empty. This is an empty BOM, not proof of a dependency-free project."
+      : "No lockfile and no package.json were found, so no dependency inventory could be built. This is an empty BOM, not a dependency-free project.", rangeScopes,
+      // GitLab#3278: a missing lockfile is the same missing input whether the manifest declares dependencies or none.
+      ...(lockfileAbsent && manifestRead ? { lockfileAbsent: true as const } : {}) };
   }
   return {
     components: fallback,
@@ -1642,8 +1649,7 @@ export function collectDependencies(dir: string, only?: string): DependencySourc
     unresolvedLockAliases: [],
     source: "package.json",
     completeness: "incomplete",
-    // Only a whole-directory read can say no lockfile exists, and a lockfile of a package manager Harvey has no parser for (bun's) is one.
-    ...(unsupportedLockfiles === undefined && only === undefined && !["bun.lockb", "bun.lock"].some((file) => existsSync(join(dir, file))) ? { lockfileAbsent: true as const } : {}),
+    ...(lockfileAbsent ? { lockfileAbsent: true as const } : {}),
     note: `${unsupportedLockfiles ?? "No lockfile was found."}${unreadable ? ` ${unreadable}.` : ""} This BOM lists the manifest's DIRECT dependencies at their declared version RANGES only — the transitive tree is NOT included and the versions are not resolved.`,
     rangeScopes,
   };

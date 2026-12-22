@@ -338,9 +338,11 @@ describe("corpus scanner execution across processes and checkout paths (#1871/#1
         expect(cold.findings.find((finding) => finding.id === "M4-99")?.evidence).toContain(gapReason);
         expect(cold.findings.find((finding) => finding.id === "M5-00")?.evidence).toContain(gapReason);
       } else {
-        // GitLab#3179: jscpd compared the manifest and lockfile, so M4 ran; knip had no JavaScript or TypeScript to
-        // read, which M5-00 says as a method note. The receipt's zero-source disposition below is unchanged.
-        expect(cold.findings.some((finding) => finding.id === "M4-99")).toBe(false);
+        // GitLab#3199: jscpd compared only the manifest and lockfile, no code, so M4-99 says so; knip had no JavaScript
+        // or TypeScript to read, which M5-00 says as a method note (GitLab#3179).
+        expect(cold.findings.find((finding) => finding.id === "M4-99")).toMatchObject({
+          coverageClass: "core-not-run", title: expect.stringContaining("compared no file in a programming language"),
+        });
         expect(cold.findings.find((finding) => finding.id === "M5-00")).toMatchObject({
           coverageClass: "method-limit", evidence: expect.stringContaining("holds no JavaScript or TypeScript file"),
         });

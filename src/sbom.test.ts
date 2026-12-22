@@ -1300,6 +1300,28 @@ describe("completeness is always stated", () => {
     expect(src.completeness).toBe("unknown");
     expect(src.note).toContain("not a dependency-free project");
   });
+
+  // GitLab#3278: with no lockfile, a manifest that declares nothing is missing the same input as one that declares
+  // something, so it must not read as a step that did not run (which marks M1 partial on the free scorecard).
+  it("a package.json with no dependencies and no lockfile is a lockfile never supplied", async () => {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "no-deps" }));
+    const src = collectDependencies(dir);
+    expect(src.lockfileAbsent).toBe(true);
+    expect(src.note).not.toContain("no package.json");
+    const license = await checkLicenseCompliance(licenseScope(dir), { fetchImpl: vi.fn() });
+    expect(license.map((finding) => finding.coverageClass)).toEqual(["optional-scope"]);
+  });
+
+  it.each(["bun.lock", "bun.lockb"])("a package.json with no dependencies beside %s has a lockfile that was not read", (lockfile) => {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "no-deps" }));
+    writeFileSync(join(dir, lockfile), "");
+    expect(collectDependencies(dir).lockfileAbsent).toBeUndefined();
+  });
+
+  it("an unreadable package.json is not reported as a lockfile never supplied", () => {
+    writeFileSync(join(dir, "package.json"), "{ not json");
+    expect(collectDependencies(dir).lockfileAbsent).toBeUndefined();
+  });
 });
 
 describe("CycloneDX independent export contract (#2059, #2078)", () => {
