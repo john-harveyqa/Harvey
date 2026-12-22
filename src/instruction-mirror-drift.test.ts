@@ -31,8 +31,12 @@ const CLAUDE_ONLY: ReadonlyArray<readonly [string, string]> = [
     "Claude maps tier labels natively; Codex maps them by responsibility",
   ],
   [
-    "- Branches: `feature/sweep-<issue>-<slug>` for issue-sweep executors (sweep tooling depends on that shape), `feature/<short-name>` or `docs/<short-name>` otherwise. Claude work should not use the `codex/` prefix.",
-    "Claude work avoids the codex/ prefix",
+    "- Branches: on the Mac, `feature/sweep-<issue>-<slug>` for issue-sweep executors (the user-level issue-sweep skill names its branches that way; no code in this repository reads a branch name), `feature/<short-name>` or `docs/<short-name>` otherwise. A cloud session works on the `claude/<name>` branch it is assigned and pushes to no other; its PR body carries the issue (`refs GitLab#N`), which is what the acceptance gate reads. Claude work should not use the `codex/` prefix.",
+    "Claude work avoids the codex/ prefix; cloud sessions are assigned claude/ branches",
+  ],
+  [
+    "- Pull requests (PRs), Actions runs and review threads use `gh` with `-R john-harveyqa/Harvey`; issues use `glab` with `-R harvieux-enterprises-group/Harvey`. Open no GitLab merge request. A cloud session reaches GitLab only on the `harvey` cloud environment, whose setup installs `glab` and whose network secret carries the token: start `glab` there as `GITLAB_TOKEN=proxy-injected glab \u2026` (the placeholder is replaced on the way out; no session can read the token), and a session on another environment has no GitLab access. Text written before the move says merge request (MR) where it now means a GitHub PR, unless it names GitLab; a bug trace is the exception (`Introduced-by`, under \"Verification\").",
+    "cloud sessions are Claude Code's; the GitLab access note is theirs",
   ],
 ];
 const AGENTS_ONLY: ReadonlyArray<readonly [string, string]> = [
@@ -91,6 +95,10 @@ const AGENTS_ONLY: ReadonlyArray<readonly [string, string]> = [
   [
     "- Branches: `feature/sweep-<issue>-<slug>` for issue-sweep executors (sweep tooling depends on that shape), `feature/<short-name>` or `docs/<short-name>` otherwise. Primary Codex branches use `codex/<short-name>`.",
     "Codex primary branches use the codex/ prefix",
+  ],
+  [
+    "- Pull requests (PRs), Actions runs and review threads use `gh` with `-R john-harveyqa/Harvey`; issues use `glab` with `-R harvieux-enterprises-group/Harvey`. Open no GitLab merge request. Text written before the move says merge request (MR) where it now means a GitHub PR, unless it names GitLab; a bug trace is the exception (`Introduced-by`, under \"Verification\").",
+    "the Codex side carries no cloud-session GitLab note",
   ],
 ];
 
