@@ -59,8 +59,24 @@ describe("a verdict posted on a pull request and read back on another machine", 
     postVerdict(api, REPO, 7, verdict(), []);
     postHandoff(api, REPO, 7, "HANDOFF 2026-12-22 A\nfirst", []);
     for (const c of api.list(REPO, 7)) c.edited = true;
-    expect(() => fetchVerdict(api, REPO, 7, { pass: "defect", head: HEAD })).toThrow(/no trusted comment/);
-    expect(readHandoff(api, REPO, 7)).toBeUndefined();
+    expect(() => fetchVerdict(api, REPO, 7, { pass: "defect", head: HEAD })).toThrow(/was edited after it was posted.*post the verdict again/);
+    expect(() => readHandoff(api, REPO, 7)).toThrow(/newest handoff.*was edited/);
+    // Posting again is the way out, and the fresh comment is then the one read.
+    postVerdict(api, REPO, 7, verdict(), []);
+    const read = fetchVerdict(api, REPO, 7, { pass: "defect", head: HEAD });
+    expect(JSON.parse(read.json)).toEqual(verdict());
+    expect(read.ignored).toEqual([`john-harveyqa (OWNER, edited after it was posted): "REVIEW VERDICT defect ${HEAD} review"`]);
+  });
+
+  // 222-R2-1: the older handoff was returned with exit 0 when the newest had been edited.
+  it("refuses, and does not fall back to an older handoff, when the newest one was edited", () => {
+    const { api } = memory();
+    postHandoff(api, REPO, 7, "HANDOFF 2026-12-22 A\nolder", []);
+    postHandoff(api, REPO, 7, "HANDOFF 2026-12-23 B\nnewer", []);
+    api.list(REPO, 7)[1]!.edited = true;
+    expect(() => readHandoff(api, REPO, 7)).toThrow(/newest handoff.*was edited/);
+    postHandoff(api, REPO, 7, "HANDOFF 2026-12-23 B\nnewer, reposted", []);
+    expect(readHandoff(api, REPO, 7)).toBe("HANDOFF 2026-12-23 B\nnewer, reposted");
   });
 
   it("refuses to guess between a review and its confirm pass on one head, and reads the one --mode names", () => {
@@ -114,6 +130,17 @@ describe("what reaches a public pull request", () => {
     const { api, comments } = memory();
     expect(() => postVerdict(api, REPO, 7, verdict({ summary: `the probe printed ${held}` }), [held])).toThrow(/refusing to publish/);
     expect(comments).toHaveLength(0);
+  });
+
+  // 222-S2-1: the refusal went to stderr with the held value in it, escaped, when a second hit followed close behind.
+  it.each([["a quote", 'va"lue'], ["a newline", "va\nlue"], ["a tab", "va\tlue"], ["a backslash", "va\\lue"]])("does not print a held value containing %s in the refusal, raw or escaped", (_name, odd) => {
+    const held = ["held", odd, "long", "enough"].join("-");
+    const second = ["pass", "word"].join("") + "=" + ["x", "1", "y", "2", "z", "3", "w", "4"].join("");
+    let message = "";
+    try { postVerdict(memory().api, REPO, 7, verdict({ summary: `printed ${held} ${second}` }), [held]); } catch (e) { message = (e as Error).message; }
+    expect(message).toMatch(/refusing to publish/);
+    expect(message).not.toContain(held);
+    expect(message).not.toContain(JSON.stringify(held).slice(1, -1));
   });
 
   it("refuses quoted JSON with a credential-named key inside a verdict string, in a nested field, and in the gate's result", () => {

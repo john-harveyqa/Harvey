@@ -126,9 +126,14 @@ function sendJson(api: CommentsApi, repo: GhRepo, pr: number, head: string, valu
   };
   const clean = walk(value);
   const block = JSON.stringify(clean, null, 2);
-  try {
-    if (publishable([{ id: head, body: block }], secrets).rewritten.length) refused.push(`  ${head}: a local path is still in the block after each field was checked; nothing was sent`);
-  } catch (e) { refused.push(e instanceof Error ? e.message.split("\n").slice(1).join("\n") : String(e)); }
+  // Only when every string passed (222-S2-1): a refusal prints the text around a match with held values
+  // masked, and in serialised text a held value that holds a quote or a newline is not recognised,
+  // so the block's excerpt would print the value the string's own refusal had just hidden.
+  if (!refused.length) {
+    try {
+      if (publishable([{ id: head, body: block }], secrets).rewritten.length) refused.push(`  ${head}: a local path is still in the block after each field was checked; nothing was sent`);
+    } catch (e) { refused.push(e instanceof Error ? e.message.split("\n").slice(1).join("\n") : String(e)); }
+  }
   if (refused.length) throw new Error(`refusing to publish to GitHub; nothing was sent. Each line names the rule that fired and the text around the match with the match hidden; reword the verdict and run again:\n${[...new Set(refused)].join("\n")}`);
   api.post(repo, pr, [head, "", FENCE_OPEN, block, FENCE_CLOSE].join("\n"));
   return replaced ? [`${head}: local paths replaced in ${replaced} field${replaced === 1 ? "" : "s"}`] : [];
@@ -148,9 +153,12 @@ export function fetchVerdict(api: CommentsApi, repo: GhRepo, pr: number, want: {
     const line = firstLine(c.body);
     return want.mode === undefined ? line.startsWith(`${prefix} `) : line === `${prefix} ${want.mode}`;
   });
-  const ignored = matching.filter((c) => !trusted(c)).map((c) => `${c.login || "an unknown author"} (${c.authorAssociation}): "${firstLine(c.body)}"`);
+  const owned = (c: PrComment): boolean => c.authorAssociation === "OWNER";
+  const ignored = matching.filter((c) => !trusted(c)).map((c) => `${c.login || "an unknown author"} (${owned(c) ? "OWNER, edited after it was posted" : c.authorAssociation}): "${firstLine(c.body)}"`);
+  const edited = matching.filter((c) => owned(c) && c.edited).length;
   const ours = matching.filter(trusted);
   const asked = `${prefix}${want.mode === undefined ? "" : ` ${want.mode}`}`;
+  if (ours.length === 0 && edited) throw new Error(`the comment "${asked}" on pull request #${pr} was edited after it was posted, so it is not read; post the verdict again`);
   if (ours.length === 0) throw new Error(`no trusted comment "${asked}" on pull request #${pr}${ignored.length ? `; ${ignored.length} from untrusted authors ignored` : ""}`);
   if (ours.length > 1) throw new Error(`${ours.length} trusted comments answer "${asked}" on pull request #${pr} (${ours.map((c) => firstLine(c.body).slice(prefix.length + 1)).join(", ")}); name one with --mode`);
   const lines = ours[0]!.body.split("\n").map((l) => l.trimEnd());
@@ -188,7 +196,10 @@ export function postHandoff(api: CommentsApi, repo: GhRepo, pr: number, text: st
   return { rewritten: send(api, repo, pr, "handoff", text.trimEnd(), secrets) };
 }
 
-/** The newest handoff a trusted author wrote, or undefined. */
+/** The newest handoff the repository's own account wrote, or undefined; refuses when that one was edited. */
 export function readHandoff(api: CommentsApi, repo: GhRepo, pr: number): string | undefined {
-  return api.list(repo, pr).filter((c) => trusted(c) && firstLine(c.body).startsWith("HANDOFF ")).at(-1)?.body;
+  const newest = api.list(repo, pr).filter((c) => c.authorAssociation === "OWNER" && firstLine(c.body).startsWith("HANDOFF ")).at(-1);
+  // 222-R2-1: an older handoff must not stand in for an edited newest one; the next session would work from superseded state.
+  if (newest?.edited) throw new Error(`the newest handoff on pull request #${pr} was edited after it was posted, so it is not read; post it again as a new comment`);
+  return newest?.body;
 }
