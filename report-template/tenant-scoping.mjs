@@ -9,6 +9,8 @@
 // A step is named `<phase>:<id>` (src/scan/mechanical-engine-registry.ts), by its producer id (src/audit-runners.ts), or
 // `scope:<name>` for a scope row no registry lists. `notices` are the ids its notices carry; a trailing `*` is a prefix.
 
+import { coveragePresentation } from "../src/coverage-presentation.mjs";
+
 const step = (name, reason, notices = []) => Object.freeze({ step: name, reason, notices: Object.freeze(notices) });
 
 export const TENANT_SCOPING_STEPS = Object.freeze([
@@ -113,7 +115,7 @@ export function shortTenantScope(coverage) {
   const short = [];
   const rows = (module) => (coverage ?? []).filter((row) => row.module === module);
   const m1 = rows("M1");
-  const ids = [...new Set(m1.flatMap((row) => row.notices ?? []).filter((notice) => notice.class === "core-not-run" && notice.id && isTenantScopingNotice(notice.id)).map((notice) => producerId(notice.id)))].sort();
+  const ids = [...new Set(m1.flatMap((row) => row.notices ?? []).filter((notice) => coveragePresentation(notice.class) === coveragePresentation("core-not-run") && notice.id && isTenantScopingNotice(notice.id)).map((notice) => producerId(notice.id)))].sort();
   const notRun = m1.find((row) => row.status === "requires-live-run");
   if (m1.length === 0) short.push({ module: "M1", why: "M1 absent from the coverage ledger" });
   else if (notRun) short.push({ module: "M1", why: `M1 ${notRun.status}` });
