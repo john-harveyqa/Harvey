@@ -61,7 +61,7 @@ const SITES: Readonly<Record<string, readonly Site[]>> = {
   }],
   "src/review-threads-cloud.ts": [{
     shape: 4,
-    reads: "ghRest: `gh api --hostname github.com --method GET|POST|DELETE <endpoint>` under `review-threads.ts --forge github --api rest`, against john-harveyqa/Harvey unless `--repo` names another (GitLab #3269). It is the route for a cloud session, which is refused GraphQL: it reads a pull request's review comments, reviews, files and threads, posts one file-level review comment per finding, replies, resolves, and deletes the comments of a run that failed part-way. Bodies travel in an `--input` file after the public-egress check of src/review-threads-github.ts. Nothing to port back: pull requests live on GitHub.",
+    reads: "ghRest: `gh api --hostname github.com --method GET|POST <endpoint>` under `review-threads.ts --forge github --api rest`, against john-harveyqa/Harvey unless `--repo` names another (GitLab #3269). It is the route for a cloud session, which is refused GraphQL: it reads a pull request's review comments, reviews, files and threads, posts one file-level review comment per finding, replies and resolves; a run that fails part-way names the threads it left. Bodies travel in an `--input` file after the public-egress check of src/review-threads-github.ts. Nothing to port back: pull requests live on GitHub.",
   }],
   "src/review-verdicts.ts": [{
     shape: 4,

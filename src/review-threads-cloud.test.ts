@@ -20,7 +20,7 @@ const findings = parseVerdict({ mr: 9, pass: "defect", findings: [
 
 interface Comment { id: number; body: string; created_at: string; author_association: string; user: { login: string }; pull_request_review_id: number | null; path: string; in_reply_to?: number }
 
-function github(opts: { failPostAt?: number; failDelete?: boolean; viewer?: string; pendingReview?: boolean } = {}): { rest: Rest; calls: string[]; comments: Comment[]; resolved: Set<number> } {
+function github(opts: { failPostAt?: number; storeThenFail?: boolean; viewer?: string; pendingReview?: boolean } = {}): { rest: Rest; calls: string[]; comments: Comment[]; resolved: Set<number> } {
   const comments: Comment[] = [];
   const resolved = new Set<number>();
   const calls: string[] = [];
@@ -39,10 +39,12 @@ function github(opts: { failPostAt?: number; failDelete?: boolean; viewer?: stri
     if (method === "GET" && path === `${BASE}/pulls/9/ccr/review_threads`) return comments.filter((c) => c.in_reply_to === undefined).map((head) => ({ resolved: resolved.has(head.id), comment_ids: [head.id, ...comments.filter((c) => c.in_reply_to === head.id).map((c) => c.id)] }));
     if (method === "GET" && path === `${BASE}/pulls`) return paged([{ number: 9, updated_at: "2026-12-22T00:00:00Z" }, { number: 8, updated_at: "2026-12-01T00:00:00Z" }]);
     if (method === "POST" && path === `${BASE}/pulls/9/comments`) {
-      if (++posts === opts.failPostAt) throw new Error("HTTP 422");
+      const failing = ++posts === opts.failPostAt;
+      if (failing && !opts.storeThenFail) throw new Error("HTTP 422");
       const b = body as { body: string; commit_id: string; path: string; subject_type: string };
       if (b.commit_id !== SHA || b.subject_type !== "file") throw new Error(`unexpected thread body ${JSON.stringify(b)}`);
       comments.push({ id: ++next, body: b.body, created_at: "2026-12-22T01:00:00Z", author_association: "OWNER", user: { login: "john-harveyqa" }, pull_request_review_id: 1, path: b.path });
+      if (failing) throw new Error("HTTP 502");
       return { id: next };
     }
     const reply = /\/pulls\/9\/comments\/(\d+)\/replies$/.exec(path!);
@@ -52,12 +54,6 @@ function github(opts: { failPostAt?: number; failDelete?: boolean; viewer?: stri
     }
     const resolve = /\/pulls\/9\/ccr\/comments\/(\d+)\/resolve$/.exec(path!);
     if (method === "POST" && resolve) { resolved.add(Number(resolve[1])); return undefined; }
-    const del = /\/pulls\/comments\/(\d+)$/.exec(path!);
-    if (method === "DELETE" && del) {
-      if (opts.failDelete) throw new Error("HTTP 403");
-      comments.splice(comments.findIndex((c) => c.id === Number(del[1])), 1);
-      return undefined;
-    }
     throw new Error(`the fake GitHub has no route ${method} ${endpoint}`);
   };
   return { rest, calls, comments, resolved };
@@ -92,13 +88,25 @@ describe("review threads over REST (GitLab #3269)", () => {
     expect(rows.map((r) => [r.id, r.answer])).toEqual([["9-R1-1", "fixed"], ["9-R1-2", "open"]]);
   });
 
-  it("takes back the threads of a run that failed part-way, and says so when it could not", () => {
+  // 232-R1-2: REST has no pending review to discard, so a failed run says exactly what it left public.
+  it("names the threads a failed run left public, deletes nothing, and a second run posts only the rest", () => {
     const gh = github({ failPostAt: 2 });
-    expect(() => postFindingsGithub(createGhRestApi(gh.rest), REPO, 9, findings, false, [])).toThrow(/HTTP 422/);
-    expect(gh.comments).toEqual([]);
-    const stuck = github({ failPostAt: 2, failDelete: true });
-    expect(() => postFindingsGithub(createGhRestApi(stuck.rest), REPO, 9, findings, false, [])).toThrow(/could not be deleted and are still public/);
-    expect(stuck.comments).toHaveLength(1);
+    const api = createGhRestApi(gh.rest);
+    let message = "";
+    try { postFindingsGithub(api, REPO, 9, findings, false, []); } catch (e) { message = String(e); }
+    expect(message).toBe("Error: HTTP 422; over REST a thread is public once created and is not taken back: review comment 101 of this run stays on #9, and the thread whose call failed may have been created too. Run post again: it skips the threads that exist and posts the rest");
+    expect(gh.comments.map((c) => c.id)).toEqual([101]);
+    expect(gh.calls.filter((c) => !c.startsWith("GET ") && !c.startsWith("POST "))).toEqual([]);
+    expect(postFindingsGithub(api, REPO, 9, findings, false, [])).toMatchObject({ posted: ["9-R1-2"], skipped: ["9-R1-1"] });
+    expect(gh.comments).toHaveLength(2);
+  });
+
+  it("says a thread may exist when GitHub stored it and the reply was lost, and the second run skips it", () => {
+    const gh = github({ failPostAt: 1, storeThenFail: true });
+    const api = createGhRestApi(gh.rest);
+    expect(() => postFindingsGithub(api, REPO, 9, findings, false, [])).toThrow(/^HTTP 502; .*no earlier thread of this run stays on #9, and the thread whose call failed may have been created too\. Run post again/);
+    expect(gh.comments).toHaveLength(1);
+    expect(postFindingsGithub(api, REPO, 9, findings, false, [])).toMatchObject({ posted: ["9-R1-2"], skipped: ["9-R1-1"] });
   });
 
   it("does not use a marker thread another account wrote, and refuses to post over a pending review", () => {
@@ -141,7 +149,7 @@ describe("the gh call for REST", () => {
     const rec = JSON.parse(readFileSync(log, "utf8")) as { argv: string[]; input: string };
     expect(rec.argv.slice(0, -1)).toEqual(["api", "--hostname", "github.com", "--method", "POST", `${BASE}/pulls/9/comments/7/replies`, "--input"]);
     expect(JSON.parse(rec.input)).toEqual({ body: "the :id route and {owner}/{repo}" });
-    ghRest(bin)("DELETE", `${BASE}/pulls/comments/7`);
-    expect((JSON.parse(readFileSync(log, "utf8")) as { argv: string[] }).argv).toEqual(["api", "--hostname", "github.com", "--method", "DELETE", `${BASE}/pulls/comments/7`]);
+    ghRest(bin)("GET", "user");
+    expect((JSON.parse(readFileSync(log, "utf8")) as { argv: string[] }).argv).toEqual(["api", "--hostname", "github.com", "--method", "GET", "user"]);
   });
 });

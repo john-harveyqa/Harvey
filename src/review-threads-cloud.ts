@@ -12,9 +12,10 @@
 // check, the marker and trust rules and the counting stay in one place.
 //
 // One behaviour differs, and callers see it. GraphQL collects a run's threads in a pending review and
-// publishes them together; REST publishes each thread as it is created. When a run fails part-way, the
-// threads it had created are deleted again, so they were public for a moment where GraphQL would have
-// shown nothing.
+// publishes them together; REST publishes each thread as it is created, and nothing takes one back.
+// A run that fails part-way therefore leaves its earlier threads public, and possibly the one whose
+// call failed (GitHub may have stored it before the reply was lost). The error says so. Each thread
+// carries its finding's marker, so running `post` again skips those and posts the rest.
 
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -22,7 +23,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { GhApi } from "./review-threads-github.js";
 
-export type Rest = (method: "GET" | "POST" | "DELETE", endpoint: string, body?: Record<string, unknown>) => unknown;
+export type Rest = (method: "GET" | "POST", endpoint: string, body?: Record<string, unknown>) => unknown;
 
 const PAGE = 100;
 const REPO_RE = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/;
@@ -79,8 +80,8 @@ export function createGhRestApi(rest: Rest = ghRest()): GhApi {
   };
   let viewer: string | undefined;
   const me = (): string => (viewer ??= (rest("GET", "user") as { login: string }).login);
-  // Threads created by a run that has not finished, per review id, so a failed run can take them back.
-  const created = new Map<string, { repo: string; ids: number[] }>();
+  // Comment ids of the threads each unfinished run has created, to name them if the run fails.
+  const created = new Map<string, number[]>();
 
   const threads = (repo: string, pr: number): unknown => {
     const base = `${repoPath(repo)}/pulls/${pr}`;
@@ -131,30 +132,28 @@ export function createGhRestApi(rest: Rest = ghRest()): GhApi {
           return { repository: { pullRequests: { pageInfo: { hasNextPage: rows.length === PAGE, endCursor: String(page + 1) }, nodes: rows.map((r) => ({ number: r.number, updatedAt: r.updated_at })) } } };
         }
         case "openReview": {
-          const [id, repo] = match(REVIEW_ID, v.pr, "pull request id");
-          created.set(id, { repo: repo!, ids: [] });
+          const [id] = match(REVIEW_ID, v.pr, "pull request id");
+          created.set(id, []);
           return { addPullRequestReview: { pullRequestReview: { id } } };
         }
         case "addThread": {
           const [id, repo, pr, sha] = match(REVIEW_ID, v.review, "review id");
-          const made = rest("POST", `${repoPath(repo)}/pulls/${pr}/comments`, { body: v.body, commit_id: sha, path: v.path, subject_type: "file" }) as { id: number };
-          created.get(id)?.ids.push(positive(made.id, "comment id"));
+          const before = created.get(id) ?? [];
+          let made: { id: number };
+          try {
+            made = rest("POST", `${repoPath(repo)}/pulls/${pr}/comments`, { body: v.body, commit_id: sha, path: v.path, subject_type: "file" }) as { id: number };
+          } catch (e) {
+            throw new Error(`${e instanceof Error ? e.message : String(e)}; over REST a thread is public once created and is not taken back: ${before.length ? `review comment${before.length === 1 ? "" : "s"} ${before.join(", ")} of this run` : "no earlier thread of this run"} stay${before.length > 1 ? "" : "s"} on #${pr}, and the thread whose call failed may have been created too. Run post again: it skips the threads that exist and posts the rest`);
+          }
+          before.push(positive(made.id, "comment id"));
           return { addPullRequestReviewThread: { thread: { id: `${repo}#${pr}:${made.id}` } } };
         }
+        // Nothing is pending over REST, so there is nothing to submit and nothing to discard; a failed
+        // run has already said, in addThread's error, what it left public.
         case "submitReview":
+        case "discardReview":
           created.delete(match(REVIEW_ID, v.review, "review id")[0]);
           return {};
-        case "discardReview": {
-          const [id] = match(REVIEW_ID, v.review, "review id");
-          const run = created.get(id);
-          const left: number[] = [];
-          for (const comment of run?.ids ?? []) {
-            try { rest("DELETE", `${repoPath(run!.repo)}/pulls/comments/${comment}`); } catch { left.push(comment); }
-          }
-          created.delete(id);
-          if (left.length) throw new Error(`review comment${left.length === 1 ? "" : "s"} ${left.join(", ")} of the failed run could not be deleted and are still public`);
-          return {};
-        }
         case "reply": {
           const [, repo, pr, comment] = match(THREAD_ID, v.thread, "thread id");
           rest("POST", `${repoPath(repo)}/pulls/${pr}/comments/${comment}/replies`, { body: v.body });

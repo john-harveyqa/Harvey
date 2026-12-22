@@ -17,7 +17,8 @@ import "./sync-stdio.js";
 //
 // `--api rest` is for a cloud session, which is refused GraphQL (GitLab #3269): the same commands run
 // over REST and the session proxy's two thread routes (src/review-threads-cloud.ts). There a thread is
-// public as soon as it is created; a run that fails part-way deletes the ones it made.
+// public as soon as it is created; a run that fails part-way names the ones it left, and running post
+// again skips them and posts the rest.
 //
 // post: one resolvable thread per blocking finding; a finding already carrying a thread (its id
 // is in a hidden marker) is skipped, so re-posting a later round never duplicates.
