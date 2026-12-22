@@ -956,6 +956,24 @@ describe("text quoted in escaped form (GitLab #3271)", () => {
     expect(() => publishable([{ id: "9-R1-1", body: `the probe printed ${held} once` }], [held])).toThrow(/this environment's credential value/);
   });
 
+  // 226-S2-1: the refusal for such a value printed the text around it, where only some rules had been applied.
+  it.each([["a 64-character hex value", "ab12".repeat(16)], ["a credential-named assignment", "DB_AUTH=" + "hunter2xyz"]])("does not print %s that sits next to a held value cut by the path rule", (_name, other) => {
+    const held = "abcdef:/tmp/" + "zzzz9999";
+    for (const body of [`${held} ${other}`, `${other} ${held}`, `x ${other} ${held} y`]) {
+      let message = "";
+      try { publishable([{ id: "9-R1-1", body }], [held]); } catch (e) { message = String(e); }
+      expect(message).toContain("this environment's credential value");
+      expect(message).not.toContain(other.slice(-10));
+      expect(message).not.toContain("zzzz9999");
+    }
+  });
+
+  // 226-S2-2: a pattern covering exactly the held value's span relabelled the hit, and the cut value was sent.
+  it("refuses a held value cut by the path rule when a credential pattern covers the same span", () => {
+    const held = "abcdef:/tmp/" + "zzzz9999";
+    expect(() => publishable([{ id: "9-R1-1", body: `passphrase: ${held}` }], [held])).toThrow(/refusing to publish/);
+  });
+
   it("still leaves a word that merely ends in n, r or t before a slash alone", () => {
     for (const body of ["run/tmp/x is a relative path", "the amount/home figure", "a\\x/tmp/y"]) expect(publishable([{ id: "9-R1-1", body }], []).sent[0], body).toBe(body);
   });

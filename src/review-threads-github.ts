@@ -314,15 +314,15 @@ export function publishable(bodies: { id: string; body: string }[], held: readon
   const refused: string[] = [];
   const rewritten: string[] = [];
   const sent = bodies.map(({ id, body }) => {
-    // A held value that holds a path-shaped piece is cut by the replacement below and no longer
-    // matches, so held values are looked for in the body as written first (226-S1-3).
-    const asWritten = credentialHits(body, secrets);
-    const heldAsWritten = asWritten.hits.filter((h) => h.rule === HELD_VALUE);
-    if (heldAsWritten.length) refused.push(...excerpts(body, heldAsWritten, asWritten.shown).map((line) => `  ${id}: ${line}`));
     const { text, count } = replaceLocalPaths(body);
     if (count) rewritten.push(`${id}: ${count} local path${count === 1 ? "" : "s"} replaced with ${LOCAL_PATH}`);
     const { hits, shown } = credentialHits(text, secrets);
     if (hits.length) refused.push(...excerpts(text, hits, shown).map((line) => `  ${id}: ${line}`));
+    // A held value with a path-shaped piece is cut by the path replacement and no longer matches
+    // above (226-S1-3). Found by plain containment in the body as written, whatever pattern also
+    // covers it (226-S2-2), and reported without an excerpt: the text around it was not checked as
+    // written, so printing it could show a second credential (226-S2-1).
+    if (secrets.some((s) => s !== "" && body.includes(s) && !text.includes(s))) refused.push(`  ${id}: ${HELD_VALUE}, in text a local-path replacement had cut; no excerpt is shown`);
     const seen = strippedView(text);
     if (seen) {
       const again = credentialHits(seen.text, withStrippedHeld(secrets, true), seen.clean);
