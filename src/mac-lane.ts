@@ -3,8 +3,8 @@
 // WHY. Several people now work at once, some in cloud sessions (Linux containers) and some on the
 // shared Mac, which a different person may use each day. The work below needs that one machine: its
 // GitLab runners, its launchd mirror, its Seatbelt sandbox. A session that guesses wrong either
-// starts work it cannot finish or hands off work it could have done, so the answer is computed, not
-// remembered, and it follows the machine, never the person.
+// starts a step that needs the Mac or hands off one it was placed to do, so the answer is computed
+// here on every run and follows the machine, never the person.
 //
 // TWO PARTS, BOTH REQUIRED.
 //   1. What the machine is: macOS on ARM64 with /usr/bin/sandbox-exec, the same three facts
