@@ -190,21 +190,21 @@ describe.each(LOCK_SHAPES)("a member dependency moved across a major by $shape (
     expect(all.findingsByDetector["curated-dependency-cves"]!.filter((f) => f.location.startsWith("apps/a")).map((f) => f.evidence)).toEqual([]);
   });
 
-  it("next declared ^12.3.4 and resolved to 15.5.28 for that member: no end-of-life row, and the member is named with the resolution", async () => {
+  it("next declared ^12.3.4 and resolved to 15.5.28 for that member: no end-of-life finding, and the stale declaration is named", async () => {
     write("next", "^12.3.4", "15.5.28");
     put("apps/a/package.json", { name: "a", dependencies: { next: "^12.3.4" } });
     const rows = eolRows(await earlyRun());
-    expect(rows.map((f) => f.id)).toEqual(["DEP-NEXT-EOL-02"]);
+    expect(rows.map((f) => f.id)).toEqual(["DEP-NEXT-EOL-03"]);
     expect(rows[0]!.evidence).toContain('apps/a/package.json declares next in dependencies as "^12.3.4", and ');
-    expect(rows[0]!.evidence).toContain("resolves next 15.5.28 for this manifest, so it installs no 12.x from this lockfile");
+    expect(rows[0]!.evidence).toContain("resolves next 15.5.28 for this manifest");
   });
 
   // The importer's own resolution tells an override from a pin not yet in the lockfile (GitLab #3268).
-  it("next pinned 12.3.4 and resolved to 15.5.28 for that member: nothing installs 12, so it is named, not rowed", async () => {
+  it("next pinned 12.3.4 and resolved to 15.5.28 for that member: nothing installs 12, so only the declaration is stale", async () => {
     write("next", "12.3.4", "15.5.28");
     put("apps/a/package.json", { name: "a", dependencies: { next: "12.3.4" } });
     const rows = eolRows(await earlyRun());
-    expect(rows.map((f) => f.id)).toEqual(["DEP-NEXT-EOL-02"]);
+    expect(rows.map((f) => f.id)).toEqual(["DEP-NEXT-EOL-03"]);
     expect(rows[0]!.evidence).not.toContain("Installed next@");
   });
 });
@@ -305,6 +305,8 @@ describe("what the end-of-life disclosure says (219-R3-1)", () => {
 
   it("an unmatched end-of-life range is a real gap, and its text says how to settle it", async () => {
     monorepo({}, { a: "^12.3.4" }, "16.5.2");
+    // With no per-importer record, which copy the member installs is not established.
+    put("package-lock.json", npmLock({ "node_modules/next": "16.5.2" }));
     const row = eolRows(await earlyRun())[0]!;
     expect(row.title).toBe("Next.js end-of-life check could not match the installed copy to the next declaration of 1 manifest");
     expect(row.evidence).toContain("Falsifier: update the lockfile so it records a copy of next of each named manifest's declared major, or align the declaration with the override or resolution that replaces it, and re-run this scan");
@@ -316,7 +318,8 @@ describe("what the end-of-life disclosure says (219-R3-1)", () => {
   it("a specifier naming no version and an unmatched range in one run draw one row each, neither naming the other", async () => {
     monorepo({}, { a: "^12.3.4", b: "latest" }, "16.5.2");
     // apps/b is not in the lockfile at all.
-    put("package-lock.json", npmLock({ "node_modules/next": "16.5.2", "apps/c/node_modules/next": "15.5.28" }, { "apps/a": { next: "^12.3.4" } }));
+    // apps/a is recorded at another major's copy by no one: neither member has a record to resolve.
+    put("package-lock.json", npmLock({ "node_modules/next": "16.5.2", "apps/c/node_modules/next": "15.5.28" }));
     const rows = eolRows(await earlyRun());
     expect(rows.map((f) => f.id).sort()).toEqual(["DEP-NEXT-EOL-01", "DEP-NEXT-EOL-02"]);
     const versionless = rows.find((f) => f.id === "DEP-NEXT-EOL-01")!;
@@ -446,7 +449,7 @@ describe.each(TWO_IMPORTERS)("a declaration the $shape lockfile records for anot
     expect(mine.map((f) => f.id).sort()).toEqual(declaredIds("axios", "0.21.1"));
     for (const row of mine) {
       expect(row.evidence).toContain("apps/a/package.json declares axios@0.21.1, which");
-      expect(row.evidence).toContain("records no install of for this manifest");
+      expect(row.evidence).toContain("does not record for this manifest");
       expect(row.evidence).not.toContain("Installed axios@0.21.1");
     }
     delivered(all, mine.map((f) => f.id));
@@ -457,7 +460,7 @@ describe.each(TWO_IMPORTERS)("a declaration the $shape lockfile records for anot
     manifests("next", "^12.3.4", "16.5.2");
     const all = await earlyRun();
     expect(eolRows(all).map((f) => [f.id, f.severity])).toEqual([["DEP-NEXT-EOL#apps/a/package.json", "Medium"]]);
-    expect(eolRows(all)[0]!.evidence).toContain("records no install of next for this manifest");
+    expect(eolRows(all)[0]!.evidence).toContain("does not record this declaration for this manifest");
     delivered(all, ["DEP-NEXT-EOL#apps/a/package.json"]);
   });
 
@@ -518,7 +521,7 @@ describe("end-of-life next below a nested root (GitLab #3268)", () => {
     put("sub/package-lock.json", npmLock({ "node_modules/left-pad": "1.3.0" }, { "packages/x": { "left-pad": "1.3.0" } }));
     const all = await earlyRun();
     expect(eolRows(all).map((f) => f.id)).toEqual(["DEP-NEXT-EOL#sub/packages/x/package.json"]);
-    expect(eolRows(all)[0]!.evidence).toContain("sub/package-lock.json records no install of next for this manifest");
+    expect(eolRows(all)[0]!.evidence).toContain("sub/package-lock.json does not record this declaration for this manifest");
     expect(eolRows(all)[0]!.evidence).not.toContain("Installed next@");
     delivered(all, ["DEP-NEXT-EOL#sub/packages/x/package.json"]);
   });
@@ -561,5 +564,151 @@ describe("an unrecorded root declaration a recorded copy already answers (GitLab
     const all = await earlyRun();
     expect(curatedIds(all)).toEqual(rowsFor("package.json", "axios", "0.21.1").sort());
     expect(eolRows(all).map((f) => f.id)).toEqual(["DEP-NEXT-EOL"]);
+  });
+});
+
+// GitHub PR 224 round 1: one row per layout the reviewers probed, by their letters. A summary line is a row id and
+// severity; the advisory rows of one package at one manifest are one line, since which advisories they are is the
+// curated table's business.
+type Files = Record<string, unknown>;
+type Lock = { overrides?: Record<string, string>; importers: Record<string, Record<string, Record<string, [string, string]>>>; packages: string[] };
+const pnpm = ({ overrides = {}, importers, packages }: Lock): string => [
+  "lockfileVersion: '9.0'", "", "overrides:", ...Object.entries(overrides).map(([key, value]) => `  ${JSON.stringify(key)}: ${JSON.stringify(value)}`), "", "importers:",
+  ...Object.entries(importers).flatMap(([dir, sections]) => [`  ${dir}:${Object.keys(sections).length ? "" : " {}"}`, ...Object.entries(sections).flatMap(([section, entries]) => [`    ${section}:`, ...Object.entries(entries).flatMap(([name, [specifier, version]]) => [`      ${name}:`, `        specifier: ${JSON.stringify(specifier)}`, `        version: ${version}`])])]),
+  "", "packages:", ...packages.flatMap((id) => [`  ${id}:`, "    resolution: {integrity: sha512-AAAA}"]), "", "snapshots:", ...packages.map((id) => `  ${id}: {}`), "",
+].join("\n");
+const app = (dependencies: Record<string, string>, extra: Record<string, unknown> = {}) => ({ name: "a", dependencies, ...extra });
+const workspaces = { name: "root", private: true, workspaces: ["apps/*"] };
+const single = { name: "root", private: true };
+const pnpmWorkspace = { "package.json": single, "pnpm-workspace.yaml": "packages:\n  - apps/*\n" };
+const depsOf = (entries: Record<string, [string, string]>) => ({ dependencies: entries });
+
+async function summary(files: Files): Promise<{ rows: string[]; status: string; text: string }> {
+  reset();
+  for (const [path, value] of Object.entries(files)) put(path, value);
+  let pkg: unknown = null;
+  try { pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")); } catch { pkg = null; }
+  const all = await runRegisteredDependencyDetectors({ context: new MechanicalScanContext(dir), pkg: pkg as never, osv: { failure: "offline fixture" }, skipNetworkChecks: true }, "early");
+  const mine = all.findings.filter((f) => /^DEP-(CVE|GHSA|NEXT|CURATED)/.test(f.id));
+  const lines = mine.map((f) => f.id.startsWith("DEP-NEXT") || f.id.startsWith("DEP-CURATED") ? `${f.id} ${f.severity}` : `${f.dependency} advisories at ${f.location.split(" (")[0]}${f.id.endsWith("#declared") ? " as declared" : ""}`);
+  const document = assembleEngagementDocument([{ module: "M1", status: "ran" }], { connected: true, dynamic: true, llm: true }, mine, {
+    client: "Fixture", subtitle: "Audit", date: "2026-12-22", commit: "fixture", auditor: "Harvey", confidential: true,
+    overallHealth: 5, tenantIsolation: "Unmeasured", authModel: "Unmeasured", headline: "Layouts", scope: "Fixture", methodology: "Mechanical", outOfScope: "Live application",
+  });
+  expect(conservationLedger(mine, document.findings).ok).toBe(true);
+  expect(renderFidelityBreaches(document, buildHtml(document) as string)).toEqual([]);
+  expect(new Set(mine.map((f) => f.id)).size).toBe(mine.length);
+  return { rows: [...new Set(lines)].sort(), status: document.coverage!.find((row) => row.module === "M1")!.status, text: mine.map((f) => `${f.title} ${f.evidence}`).join("\n") };
+}
+
+interface Layout {
+  id: string;
+  files: Files;
+  rows: string[];
+  status?: "partial";
+  says?: string[];
+  never?: string[];
+  /** The files the rows' stated remedy changes, and the rows left after it. */
+  remedy?: { files: Files; rows: string[] };
+}
+
+const NO_RECORD = "does not record";
+const yarn = (selectors: Record<string, string>): string => ["# yarn lockfile v1", "", ...Object.entries(selectors).flatMap(([selector, version]) => [`"${selector}":`, `  version "${version}"`, ""])].join("\n");
+const nextPnpm = (specifier: string, version: string, overrides: Record<string, string>): Files => ({ ...pnpmWorkspace, "apps/a/package.json": app({ next: specifier }), "pnpm-lock.yaml": pnpm({ overrides, importers: { ".": {}, "apps/a": depsOf({ next: [specifier, version] }) }, packages: [`next@${version}`] }) });
+// A patched axios under a range-keyed override, the shape `pnpm audit --fix` writes.
+const patched = (key: string, declared: string): Files => ({ ...pnpmWorkspace, "apps/a/package.json": app({ axios: declared }), "pnpm-lock.yaml": pnpm({ overrides: { [key]: ">=1.22.0" }, importers: { ".": {}, "apps/a": depsOf({ axios: [">=1.22.0", "1.22.0"] }) }, packages: ["axios@1.22.0"] }) });
+const orphaned = (declared: string, copies: Record<string, string>, extra: Files = {}): Files => ({
+  "package.json": { ...workspaces, overrides: { "next@^12.3.4": "15.5.31" } }, "apps/a/package.json": app({ next: declared }),
+  "package-lock.json": npmLock(copies, { "apps/a": { next: declared } }), ...extra,
+});
+const scopedOrphanNpm = (declared: string, legacy: boolean): Files => ({
+  "package.json": { ...workspaces, overrides: { a: { next: "16.5.2" } } }, "apps/a/package.json": app({ next: declared }),
+  "package-lock.json": npmLock(legacy ? { "node_modules/next": "12.3.4", "apps/a/node_modules/next": "16.5.2" } : { "apps/a/node_modules/next": "16.5.2" }, { "apps/a": { next: declared } }),
+});
+const scopedOrphanPnpm = (declared: string, legacy: boolean): Files => ({
+  ...pnpmWorkspace, "apps/a/package.json": app({ next: declared }),
+  "pnpm-lock.yaml": pnpm({ overrides: { "a>next": "16.5.2" }, importers: { ".": {}, "apps/a": depsOf({ next: [declared === "^16.0.0" ? declared : "16.5.2", "16.5.2"] }) }, packages: legacy ? ["next@12.3.4", "next@16.5.2"] : ["next@16.5.2"] }),
+});
+// A member that drifted to a vulnerable pin, beside an override scoped to another parent.
+const scopedDriftNpm = (a: Record<string, string>): Files => ({
+  "package.json": { ...workspaces, overrides: { foo: { axios: "1.22.0" } } }, "apps/a/package.json": app(a), "apps/b/package.json": app({ axios: "1.22.0" }),
+  "package-lock.json": npmLock({ "node_modules/axios": "1.22.0" }, { "apps/a": { axios: "1.22.0" }, "apps/b": { axios: "1.22.0" } }),
+});
+const scopedDriftPnpm = (axios: string): Files => ({
+  "package.json": { ...single, pnpm: { overrides: { "foo>axios": "1.22.0" } } }, "pnpm-workspace.yaml": "packages:\n  - apps/*\n", "apps/a/package.json": app({ axios }),
+  "pnpm-lock.yaml": pnpm({ overrides: { "foo>axios": "1.22.0" }, importers: { ".": {}, "apps/a": depsOf({ axios: ["1.22.0", "1.22.0"] }) }, packages: ["axios@1.22.0"] }),
+});
+const rangedOverride = (next: string, axios: string): Files => ({
+  ...pnpmWorkspace, "apps/a/package.json": app({ next, axios }),
+  "pnpm-lock.yaml": pnpm({ overrides: { "next@>=15.0.0 <15.5.31": ">=15.5.31" }, importers: { ".": {}, "apps/a": depsOf({ axios: ["1.22.0", "1.22.0"], next: ["16.5.2", "16.5.2"] }) }, packages: ["axios@1.22.0", "next@16.5.2"] }),
+});
+const peerLib = (name: string, range: string, other: string, extra: Files): Files => ({ "apps/lib/package.json": { name: "lib", peerDependencies: { [name]: range } }, "apps/b/package.json": app({ [name]: other }), ...extra });
+const nestedPnpm = (rootPackage: Record<string, unknown>, at: string): Files => ({
+  ...(at ? { "package.json": single } : {}), [`${at}package.json`]: rootPackage, [`${at}pnpm-workspace.yaml`]: "packages:\n  - apps/*\n", [`${at}apps/b/package.json`]: app({ next: "16.5.2" }),
+  [`${at}pnpm-lock.yaml`]: pnpm({ importers: { ".": {}, "apps/b": depsOf({ next: ["16.5.2", "16.5.2"] }) }, packages: ["next@16.5.2"] }),
+});
+
+const LAYOUTS_224: Layout[] = [
+  { id: "A1 yarn never records a peer", files: peerLib("axios", "^0.27.0", "^1.7.0", { "package.json": workspaces, "yarn.lock": yarn({ "axios@^1.7.0": "1.22.0" }) }), rows: [] },
+  { id: "A2 pnpm without auto-installed peers", files: peerLib("axios", "^0.27.0", "^1.22.0", { ...pnpmWorkspace, "pnpm-lock.yaml": pnpm({ importers: { ".": {}, "apps/lib": {}, "apps/b": depsOf({ axios: ["^1.22.0", "1.22.0"] }) }, packages: ["axios@1.22.0"] }) }), rows: [] },
+  { id: "A3 a supported peer", files: peerLib("next", "^15.0.0", "16.5.2", { ...pnpmWorkspace, "pnpm-lock.yaml": pnpm({ importers: { ".": {}, "apps/lib": {}, "apps/b": depsOf({ next: ["16.5.2", "16.5.2"] }) }, packages: ["next@16.5.2"] }) }), rows: [] },
+  { id: "J1 a yarn library root's own peer", files: { "package.json": { ...workspaces, peerDependencies: { ws: "^7.0.0" } }, "apps/b/package.json": app({ ws: "^8.0.0" }), "yarn.lock": yarn({ "ws@^8.0.0": "8.23.4" }) }, rows: [] },
+  { id: "E1 a nested pnpm root's peer-only next", files: nestedPnpm({ name: "sub", peerDependencies: { next: ">=13" } }, "sub/"), rows: [] },
+  { id: "E2 the same at the scanned root", files: nestedPnpm({ ...single, peerDependencies: { next: ">=13" } }, ""), rows: [] },
+  { id: "M1 a range-keyed override already applied, caret", files: patched("axios@>=1.0.0 <1.22.0", "^1.7.9"), rows: [] },
+  { id: "M2 the same, exact pin", files: patched("axios@>=1.0.0 <1.22.0", "1.7.9"), rows: [] },
+  { id: "M3 a key with an upper bound only", files: patched("axios@<1.22.0", "1.7.9"), rows: [] },
+  { id: "M4 a bare key", files: patched("axios", "1.7.9"), rows: [] },
+  { id: "M6 a single-package root", files: { "package.json": app({ axios: "1.7.9" }), "pnpm-lock.yaml": pnpm({ overrides: { "axios@>=1.0.0 <1.22.0": ">=1.22.0" }, importers: { ".": depsOf({ axios: [">=1.22.0", "1.22.0"] }) }, packages: ["axios@1.22.0"] }) }, rows: [] },
+  { id: "M5 next under a range-keyed override", files: nextPnpm("^12.3.4", "15.5.31", { "next@>=12.0.0 <15.5.31": "15.5.31" }), rows: ["DEP-NEXT-EOL-03 Info"], never: [NO_RECORD, "Not assessed"], remedy: { files: nextPnpm("^15.5.31", "15.5.31", {}), rows: [] } },
+  { id: "C1 a pin an override moved to a supported major", files: { "package.json": { ...workspaces, overrides: { next: "15.5.31" } }, "apps/a/package.json": app({ next: "12.3.4" }), "package-lock.json": npmLock({ "node_modules/next": "15.5.31" }, { "apps/a": { next: "12.3.4" } }) }, rows: ["DEP-NEXT-EOL-03 Info"], says: ["resolves next 15.5.31 for this manifest"], never: ["Not assessed", "could not", "override"],
+    remedy: { files: { "apps/a/package.json": app({ next: "15.5.31" }), "package-lock.json": npmLock({ "node_modules/next": "15.5.31" }, { "apps/a": { next: "15.5.31" } }) }, rows: [] } },
+  // main's own reading of a peer whose major nothing records.
+  { id: "C2 a peer range of another major, no override anywhere", files: { "package.json": workspaces, "apps/a/package.json": { name: "a", peerDependencies: { next: "^12.3.4" } }, "apps/b/package.json": app({ next: "15.5.31" }), "package-lock.json": npmLock({ "node_modules/next": "15.5.31" }, { "apps/b": { next: "15.5.31" } }) }, rows: ["DEP-NEXT-EOL-02 Info"], status: "partial", never: ["override or resolution replaces", "resolves next"],
+    remedy: { files: { "apps/a/package.json": { name: "a", peerDependencies: { next: "^15.0.0" } } }, rows: [] } },
+  { id: "B1 an unclaimed 13.5.0 beside an overridden member", files: orphaned("^12.3.4", { "node_modules/next": "15.5.31", "node_modules/foo/node_modules/next": "13.5.0" }), rows: ["DEP-NEXT-EOL#package-lock.json Medium", "DEP-NEXT-EOL-03 Info", "next advisories at package.json"], never: [NO_RECORD], says: ["Installed next@13.5.0"],
+    remedy: { files: orphaned("^15.5.31", { "node_modules/next": "15.5.31" }), rows: [] } },
+  { id: "B2 the unclaimed copy is 12.0.7", files: orphaned("^12.3.4", { "node_modules/next": "15.5.31", "node_modules/foo/node_modules/next": "12.0.7" }), rows: ["DEP-NEXT-EOL#package-lock.json Medium", "DEP-NEXT-EOL-03 Info"], never: [NO_RECORD], says: ["Installed next@12.0.7"],
+    remedy: { files: orphaned("^15.5.31", { "node_modules/next": "15.5.31" }), rows: [] } },
+  { id: "K2 the same under a nested root, which judges every copy", files: { "package.json": single, "sub/package.json": { ...workspaces, overrides: { "next@^12.3.4": "15.5.31" } }, "sub/apps/a/package.json": app({ next: "^12.3.4" }), "sub/package-lock.json": npmLock({ "node_modules/next": "15.5.31", "node_modules/foo/node_modules/next": "13.5.0" }, { "apps/a": { next: "^12.3.4" } }) }, rows: ["DEP-NEXT-EOL#sub/package.json#next@13.5.0 Medium", "DEP-NEXT-EOL-03 Info", "next advisories at sub/package.json"], never: [NO_RECORD] },
+  { id: "orph-npm an override scoped to the member, 12.3.4 still recorded", files: scopedOrphanNpm("^12.3.4", true), rows: ["DEP-NEXT-EOL#package-lock.json Medium", "DEP-NEXT-EOL-03 Info"], says: ["Installed next@12.3.4"], never: [NO_RECORD],
+    remedy: { files: scopedOrphanNpm("^16.0.0", false), rows: [] } },
+  { id: "orph-pnpm the same in pnpm", files: scopedOrphanPnpm("^12.3.4", true), rows: ["DEP-NEXT-EOL#pnpm-lock.yaml Medium", "DEP-NEXT-EOL-03 Info"], says: ["Installed next@12.3.4"],
+    remedy: { files: scopedOrphanPnpm("^16.0.0", false), rows: [] } },
+  { id: "sup-unscoped-latest a tag beside an unclaimed 12.3.4", files: { "package.json": workspaces, "apps/a/package.json": app({ next: "latest" }), "package-lock.json": npmLock({ "node_modules/next": "12.3.4", "apps/a/node_modules/next": "16.5.2" }, { "apps/a": { next: "latest" } }) }, rows: ["DEP-NEXT-EOL#package-lock.json Medium"], says: ["Installed next@12.3.4"],
+    remedy: { files: { "package-lock.json": npmLock({ "apps/a/node_modules/next": "16.5.2" }, { "apps/a": { next: "latest" } }) }, rows: [] } },
+  { id: "D1 npm: an override scoped to another parent hides no drift", files: scopedDriftNpm({ axios: "0.21.1", next: "12.3.4" }), rows: ["DEP-NEXT-EOL#apps/a/package.json Medium", "axios advisories at apps/a/package.json as declared"], says: [NO_RECORD], never: ["Installed axios@0.21.1", "Installed next@12.3.4"],
+    remedy: { files: scopedDriftNpm({ axios: "1.22.0" }), rows: [] } },
+  { id: "D2 pnpm: foo>axios does not reach a's own axios", files: scopedDriftPnpm("0.21.1"), rows: ["axios advisories at apps/a/package.json as declared"], says: [NO_RECORD], remedy: { files: scopedDriftPnpm("1.22.0"), rows: [] } },
+  { id: "D3 pnpm: a ranged override that did not take the drifted next", files: rangedOverride("12.3.4", "0.21.1"), rows: ["DEP-CURATED-01 Info", "DEP-NEXT-EOL#apps/a/package.json Medium", "axios advisories at apps/a/package.json as declared"], status: "partial", says: ["whether an override accounts for that was not established"],
+    remedy: { files: rangedOverride("16.5.2", "1.22.0"), rows: [] } },
+  { id: "G1 a name in two sections, pnpm records the dependencies one", files: { "package.json": { ...single, dependencies: { axios: "1.22.0" }, devDependencies: { axios: "1.7.9" } }, "pnpm-lock.yaml": pnpm({ importers: { ".": depsOf({ axios: ["1.22.0", "1.22.0"] }) }, packages: ["axios@1.22.0"] }) }, rows: [] },
+  { id: "G2 an unrecorded range another importer's copy satisfies", files: { "package.json": workspaces, "apps/a/package.json": app({ axios: "^1.7.0" }), "apps/b/package.json": app({ axios: "1.22.0" }), "package-lock.json": npmLock({ "node_modules/axios": "1.22.0" }, { "apps/b": { axios: "1.22.0" } }) }, rows: ["axios advisories at apps/a/package.json as declared"], says: ["claim about the DECLARED RANGE"],
+    remedy: { files: { "package-lock.json": npmLock({ "node_modules/axios": "1.22.0" }, { "apps/a": { axios: "^1.7.0" }, "apps/b": { axios: "1.22.0" } }) }, rows: [] } },
+];
+
+describe("the layouts the reviews of GitHub PR 224 probed (GitLab #3268)", () => {
+  it.each(LAYOUTS_224)("$id", async ({ files, rows, status, says = [], never = [], remedy }) => {
+    const before = await summary(files);
+    expect(before.rows).toEqual([...rows].sort());
+    expect(before.status).toBe(status ?? "ran");
+    for (const needle of says) expect(before.text).toContain(needle);
+    for (const needle of never) expect(before.text).not.toContain(needle);
+    if (!remedy) return;
+    const after = await summary({ ...files, ...remedy.files });
+    expect(after.rows).toEqual([...remedy.rows].sort());
+    expect(after.status).toBe("ran");
+  });
+
+  // 224-S1-1: a crafted overrides map must not end the scan. The rows are the ones the declaration draws without it.
+  const pinned = (manifestExtra: string): Files => ({
+    "package.json": `{"name":"root","private":true,"workspaces":["apps/*"]${manifestExtra}}`, "apps/a/package.json": app({ next: "12.3.4" }),
+    "package-lock.json": npmLock({ "node_modules/next": "16.5.2" }, { "apps/a": { next: "^12.0.0" } }),
+  });
+  const deep = `${'{"x":'.repeat(20000)}"1"${"}".repeat(20000)}`;
+  const cyclic: Files = { ...pnpmWorkspace, "apps/a/package.json": app({ next: "12.3.4" }), "pnpm-lock.yaml": pnpm({ importers: { ".": {}, "apps/a": depsOf({ next: ["^12.0.0", "16.5.2"] }) }, packages: ["next@16.5.2"] }).replace("overrides:\n", "overrides: &a\n  x: *a\n") };
+  it.each([["yaml-cycle", cyclic], ["deep-overrides", pinned(`,"overrides":${deep}`)], ["deep-resolutions", pinned(`,"resolutions":${deep}`)]] as const)("%s completes with the declaration's rows", async (_id, files) => {
+    const got = await summary(files);
+    expect(got.rows).toEqual(["DEP-NEXT-EOL#apps/a/package.json Medium"]);
   });
 });

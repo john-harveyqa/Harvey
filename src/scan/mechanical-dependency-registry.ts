@@ -31,7 +31,7 @@ import {
 } from "./mechanical-phase-cache.js";
 import { assertProducerTaxonomyOwnership } from "./mechanical-registry-contract.js";
 import { LEGACY_ROOT_PRODUCERS } from "./mechanical-root-grants.js";
-import { type ImporterRecord, type LockfileImporters } from "./importer-declarations.js";
+import { type ImporterDeclaration, type ImporterRecord, type LockfileImporters } from "./importer-declarations.js";
 import type { CuratedSourceGap } from "./curated-source-gaps.js";
 import { checkManifestOsvAdvisories, lockfileLessManifests, type DeclaredManifest, type ManifestAdvisorySource } from "./manifest-osv.js";
 import type { RegistryIntegritySource } from "./registry-integrity.js";
@@ -468,15 +468,18 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
   const owned = new Set(curatedRoots.map((root) => root.manifest));
   const importers = lockfileRecords(input.context.legacyAdapterRoot());
   const tree = input.context.dependencyTree;
-  const peerOnly = (manifests: WorkspaceManifests, label: string, name: string): boolean => {
-    const manifest = manifests.find((candidate) => candidate.label === label);
-    return manifest?.peerDependencies?.[name] !== undefined && [manifest.dependencies, manifest.devDependencies, manifest.optionalDependencies].every((section) => section?.[name] === undefined);
+  // What the lockfile records for `name` as `label` declares it; nothing for a declaration only a peer section holds.
+  const recordOf = (lock: ResolvedTree, manifest: string, manifests: WorkspaceManifests, label: string, name: string): ImporterRecord | undefined => {
+    const own = manifests.find((candidate) => candidate.label === label);
+    const specifiers = [own?.dependencies, own?.devDependencies, own?.optionalDependencies].flatMap((section) => (typeof section?.[name] === "string" ? [section[name]] : []));
+    if (specifiers.length === 0 && own?.peerDependencies?.[name] !== undefined) return undefined;
+    return importers(lock, manifest, { name, specifiers, ...(own?.name === undefined ? {} : { importerName: own.name }) });
   };
   const plan = (manifests: WorkspaceManifests, manifest: string, declarations: Record<string, string>, lock: ResolvedTree | undefined, label = manifest, copiesDrawnHere = false): CuratedPlan => ({
     manifest,
     claimed: declarations,
     ...(lock ? { tree: lock } : {}),
-    ...sortByImporter(declarations, lock, manifest, (name, specifier) => importers(lock!, manifest, name, specifier, peerOnly(manifests, label, name)), copiesDrawnHere),
+    ...sortByImporter(declarations, lock, manifest, (name) => recordOf(lock!, manifest, manifests, label, name), copiesDrawnHere),
   });
   const curatedPlans = [
     // The scanned root is judged against its own lockfile's copies; a member only for what that lockfile does not record for it.
@@ -488,15 +491,15 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
   }));
 
   // GitLab #3268: the end-of-life declarations, each with what the lockfile covering it records for that manifest.
-  const nextMember = (manifests: WorkspaceManifests, member: ReturnType<typeof workspaceNextDeclarations>[number], lock: ResolvedTree | undefined) => ({
-    ...member,
-    ...(lock ? { importer: importers(lock, member.manifest, "next", member.specifier, peerOnly(manifests, member.manifest, "next")) } : {}),
-  });
+  const nextMember = (manifests: WorkspaceManifests, member: ReturnType<typeof workspaceNextDeclarations>[number], lock: ResolvedTree | undefined): WorkspaceNextDeclaration => {
+    const importer = lock ? recordOf(lock, member.manifest, manifests, member.manifest, "next") : undefined;
+    return { ...member, ...(importer ? { importer } : {}) };
+  };
   // Read from the workspace's own copy of the root manifest, the one every other declaration here comes from.
   const rootManifest = workspace.manifests.find((manifest) => manifest.label === "package.json");
   const root = input.pkg ? rootManifest?.dependencies?.next ?? rootManifest?.devDependencies?.next : undefined;
   const rootCopies = tree?.candidates.get("next") ?? [];
-  const rootNextUnrecorded = root !== undefined && tree !== undefined && importers(tree, "package.json", "next", root, false).state === "unrecorded";
+  const rootNextUnrecorded = root !== undefined && tree !== undefined && recordOf(tree, "package.json", workspace.manifests, "package.json", "next")?.state === "unrecorded";
   const nextMembers: WorkspaceNextDeclaration[] = [
     ...workspaceNextDeclarations(workspace.manifests).filter(notOwnedByCuratedRoot(curatedRoots)).map((member) => nextMember(workspace.manifests, member, tree)),
     ...(rootNextUnrecorded ? [{ manifest: "package.json", specifier: root, importer: { state: "unrecorded" as const }, ...(rootCopies.length > 0 ? { idSuffix: "#declared" } : {}) }] : []),
@@ -508,10 +511,10 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
       if (specifier === undefined) return [];
       const locked = lockedNext(nested) !== undefined;
       if (!nested.tree) return [{ manifest: nested.manifest, specifier, unlocked: true as const }];
-      const importer = importers(nested.tree, nested.manifest, "next", specifier, false);
+      const importer = recordOf(nested.tree, nested.manifest, nested.ownManifests ?? [], "package.json", "next");
       // A root whose lockfile records a copy is judged from the copies; its declaration adds a row only when unrecorded.
-      if (locked && importer.state !== "unrecorded") return [];
-      return [{ manifest: nested.manifest, specifier, importer, lock: { tree: nested.tree, rootJudgedCopies: locked }, ...(locked ? { idSuffix: "#declared" } : {}) }];
+      if (locked && importer?.state !== "unrecorded") return [];
+      return [{ manifest: nested.manifest, specifier, ...(importer ? { importer } : {}), lock: { tree: nested.tree, rootJudgedCopies: locked }, ...(locked ? { idSuffix: "#declared" } : {}) }];
     }),
   ];
   return { ...input, emittedFindings: {}, curatedRoots, curatedPlans, rootPlans, nextMembers, rootNextUnrecorded, curatedTrees: new Map(), declared, rangeDeclarations, declaredNames, workspaceInternalNames, allNames, license, lockfileLess, lockfileSync,
@@ -520,16 +523,21 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
 
 // GitLab #3268: what each lockfile records per importer, read once per lockfile. `lock.source` is the lockfile's path
 // from the scanned root, and a manifest's importer is its directory relative to the lockfile's.
-function lockfileRecords(scanRoot: string): (lock: ResolvedTree, manifest: string, name: string, specifier: string, peerOnly: boolean) => ImporterRecord {
+function lockfileRecords(scanRoot: string): (lock: ResolvedTree, manifest: string, declaration: Omit<ImporterDeclaration, "dir">) => ImporterRecord {
   const read = new Map<string, LockfileImporters>();
-  return (lock, manifest, name, specifier, peerOnly) => {
-    let records = read.get(lock.source);
-    if (!records) {
-      records = readLockfileImporters(scanRoot, lock.source);
-      read.set(lock.source, records);
+  return (lock, manifest, declaration) => {
+    // Reading a client's lockfile must never end the scan: a failure leaves the declaration named, not judged.
+    try {
+      let records = read.get(lock.source);
+      if (!records) {
+        records = readLockfileImporters(scanRoot, lock.source);
+        read.set(lock.source, records);
+      }
+      const dir = posix.relative(posix.dirname(lock.source), posix.dirname(manifest));
+      return records.recordFor({ ...declaration, dir: dir === "." ? "" : dir }, lock.candidates.get(declaration.name) ?? []);
+    } catch {
+      return { state: "uncertain" };
     }
-    const dir = posix.relative(posix.dirname(lock.source), posix.dirname(manifest));
-    return records.record(dir === "." ? "" : dir, name, specifier, peerOnly, lock.candidates.get(name) ?? []);
   };
 }
 

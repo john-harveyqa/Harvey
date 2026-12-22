@@ -137,7 +137,8 @@ describe("next declared only by a workspace member (GitLab #2689)", () => {
     put("apps/api/package.json", section("peerDependencies", ">=12"));
     put("package-lock.json", npmLock({ "apps/web/node_modules/next": "12.3.4", "apps/api/node_modules/next": "15.0.1" }));
     const { rows, all, record } = await earlyRun();
-    expect(rows.map((row) => row.id)).toEqual(["DEP-NEXT-EOL-01"]);
+    // Neither declaration claims a copy, so the end-of-life one is drawn at the lockfile (GitHub PR 224, 224-R1-3).
+    expect(rows.map((row) => row.id)).toEqual(["DEP-NEXT-EOL#package-lock.json#next@12.3.4", "DEP-NEXT-EOL-01"]);
     expect(record.status).toBe("ran");
     const evidence = all.findings.find((f) => f.id === "DEP-NEXT-EOL-01")!.evidence;
     for (const needle of ["apps/web/package.json declares next in dependencies as \"latest\"", "apps/api/package.json declares next in peerDependencies as \">=12\"", "records 2 copies of next"]) expect(evidence).toContain(needle);

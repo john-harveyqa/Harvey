@@ -3,6 +3,7 @@
 // package is installed by nobody's record, and was judged by nothing.
 
 import { basename } from "node:path";
+import { isComparableVersion } from "../sbom.js";
 import { parse as parseYaml } from "yaml";
 
 export type ImporterRecord =
@@ -11,29 +12,66 @@ export type ImporterRecord =
    * the lockfile says. It is the caller's string, so no text read here reaches a report.
    */
   | { state: "recorded"; copy?: string }
-  /** The lockfile keeps a record per importer and holds none for this declaration. */
+  /** The lockfile keeps a record per importer, holds none for this declaration, and nothing it records explains that. */
   | { state: "unrecorded" }
+  /** An override or a hook may account for the difference, and whether it does is not established here. */
+  | { state: "uncertain" }
   /** The lockfile keeps no record per importer that Harvey reads (yarn.lock, package-lock v1, unparseable text). */
   | { state: "unknown" };
 
+/** One manifest's declaration of one package, as the lockfile is asked about it. */
+export interface ImporterDeclaration {
+  /** The declaring manifest's directory relative to the lockfile's ("" for its own). */
+  dir: string;
+  name: string;
+  /** The specifier of every section that declares it: a package manager records one of them. */
+  specifiers: readonly string[];
+  /** The declaring package's own name, which a pnpm `parent>name` override is keyed by. */
+  importerName?: string;
+}
+
 export interface LockfileImporters {
-  /** `dir` is the declaring manifest's directory relative to the lockfile's ("" for its own). */
-  record(dir: string, name: string, specifier: string, peerOnly: boolean, copies: readonly string[]): ImporterRecord;
+  recordFor(declaration: ImporterDeclaration, copies: readonly string[]): ImporterRecord;
 }
 
 const SECTIONS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const;
 
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 
-// An override or resolution key names the package it replaces as `name`, `name@range`, `parent>name` or `**/name`, and
-// npm nests them under a parent's key.
-function overrides(value: unknown, name: string): boolean {
-  if (!isRecord(value)) return false;
-  return Object.entries(value).some(([key, inner]) => {
-    const target = key.slice(key.lastIndexOf(">") + 1);
-    const at = target.indexOf("@", 1);
-    const bare = at > 0 ? target.slice(0, at) : target;
-    return bare === name || bare.endsWith(`/${name}`) && !name.startsWith("@") && !bare.startsWith("@") || overrides(inner, name);
+interface Override {
+  parent?: string;
+  range?: string;
+  value: unknown;
+}
+
+// pnpm's own reading of an override key: `>` separates a parent only where the character before it is not a space,
+// `|` or `@`, which is where it is a version comparator instead (`axios@>=1.0.0 <1.22.0`).
+function overridesOf(map: unknown, name: string): Override[] {
+  if (!isRecord(map)) return [];
+  const bare = (selector: string): { name: string; range?: string } => {
+    const at = selector.indexOf("@", 1);
+    return at > 0 ? { name: selector.slice(0, at), range: selector.slice(at + 1) } : { name: selector };
+  };
+  return Object.entries(map).flatMap(([key, value]) => {
+    const delimiter = key.search(/[^ |@]>/);
+    const child = bare(delimiter === -1 ? key : key.slice(delimiter + 2));
+    if (child.name !== name) return [];
+    return [{ ...(delimiter === -1 ? {} : { parent: bare(key.slice(0, delimiter + 1)).name }), ...(child.range === undefined ? {} : { range: child.range }), value }];
+  });
+}
+
+// Whether the version a specifier starts at satisfies an override key's range. Only the plain comparator forms are read;
+// anything else answers no, which leaves the override's effect unestablished.
+function rangeTakes(range: string, specifier: string): boolean {
+  const release = /^[\^~]?v?(\d+)\.(\d+)\.(\d+)$/;
+  const floor = release.exec(specifier.trim())?.slice(1).map(Number);
+  if (!floor) return false;
+  const order = (other: number[]): number => Math.sign(floor[0]! - other[0]! || floor[1]! - other[1]! || floor[2]! - other[2]!);
+  const comparators = range.trim().split(/\s+/).map((part) => /^(<=|>=|<|>|=)?(\d+)\.(\d+)\.(\d+)$/.exec(part));
+  return comparators.every((found) => {
+    if (!found) return false;
+    const sign = order(found.slice(2).map(Number));
+    return { "<": sign < 0, "<=": sign <= 0, ">": sign > 0, ">=": sign >= 0, "=": sign === 0 }[found[1] ?? "="];
   });
 }
 
@@ -44,20 +82,10 @@ function pnpmSelection(selected: string, name: string): string {
   return unprefixed.split("_")[0]!;
 }
 
-/**
- * The per-importer records of the lockfile at `lockfile`, whose text is `text`; `manifestText` is the package.json
- * beside it, read for the overrides that make a lockfile record a specifier other than the manifest's.
- */
-export function lockfileImporters(lockfile: string, text: string | undefined, manifestText: string | undefined): LockfileImporters {
-  const unknown: LockfileImporters = { record: () => ({ state: "unknown" }) };
+/** The per-importer records of the lockfile at `lockfile`, whose text is `text`. */
+export function lockfileImporters(lockfile: string, text: string | undefined): LockfileImporters {
+  const unknown: LockfileImporters = { recordFor: () => ({ state: "unknown" }) };
   if (text === undefined) return unknown;
-  let manifest: unknown;
-  try {
-    manifest = JSON.parse(manifestText ?? "{}");
-  } catch {
-    manifest = undefined;
-  }
-  const declaredOverrides = isRecord(manifest) ? [manifest.overrides, manifest.resolutions, isRecord(manifest.pnpm) ? manifest.pnpm.overrides : undefined] : [];
   const file = basename(lockfile);
 
   if (file === "pnpm-lock.yaml") {
@@ -69,20 +97,33 @@ export function lockfileImporters(lockfile: string, text: string | undefined, ma
     }
     if (!isRecord(lock)) return unknown;
     const importers = isRecord(lock.importers) ? lock.importers : { ".": lock };
-    return { record: (dir, name, specifier, peerOnly, copies) => {
+    return { recordFor: ({ dir, name, specifiers, importerName }, copies) => {
       const importer = importers[dir === "" ? "." : dir] ?? importers[`./${dir}`];
+      let locked: unknown;
+      let selected: unknown;
+      let listed = false;
       for (const section of SECTIONS) {
         const entries = isRecord(importer) ? importer[section] : undefined;
         if (!isRecord(entries) || !Object.hasOwn(entries, name)) continue;
         const entry = entries[name];
-        const locked = isRecord(entry) ? entry.specifier : isRecord(importer) && isRecord(importer.specifiers) ? importer.specifiers[name] : undefined;
-        if (typeof locked === "string" && locked !== specifier && ![lock.overrides, ...declaredOverrides].some((map) => overrides(map, name))) return { state: "unrecorded" };
-        const selected = isRecord(entry) ? entry.version : entry;
-        const version = typeof selected === "string" ? pnpmSelection(selected, name) : undefined;
-        return { state: "recorded", copy: copies.find((copy) => copy === version) };
+        locked = isRecord(entry) ? entry.specifier : isRecord(importer) && isRecord(importer.specifiers) ? importer.specifiers[name] : undefined;
+        selected = isRecord(entry) ? entry.version : entry;
+        listed = true;
+        break;
       }
-      // pnpm records a peer only when it installs it, so a peer it does not list says nothing.
-      return { state: peerOnly ? "unknown" : "unrecorded" };
+      const recorded = (): ImporterRecord => {
+        const version = typeof selected === "string" ? pnpmSelection(selected, name) : undefined;
+        return { state: "recorded", copy: copies.find((copy) => copy === version && isComparableVersion(copy)) };
+      };
+      if (listed && (typeof locked !== "string" || specifiers.includes(locked))) return recorded();
+      // A .pnpmfile hook rewrites specifiers in ways the lockfile does not record.
+      if (lock.pnpmfileChecksum !== undefined) return { state: "uncertain" };
+      // A `parent>name` override reaches a direct dependency only of the package named `parent`.
+      const applicable = overridesOf(lock.overrides, name).filter((entry) => entry.parent === undefined || entry.parent === importerName);
+      if (applicable.length === 0) return { state: "unrecorded" };
+      // pnpm writes the override's value as the specifier it records for a direct dependency the override took.
+      const took = listed && applicable.some((entry) => entry.value === locked && (entry.range === undefined || specifiers.some((specifier) => rangeTakes(entry.range!, specifier))));
+      return took ? recorded() : { state: "uncertain" };
     } };
   }
 
@@ -99,20 +140,20 @@ export function lockfileImporters(lockfile: string, text: string | undefined, ma
   const keepsRecords = Object.entries(packages).some(([key, entry]) => !key.includes("node_modules/") && isRecord(entry)
     && SECTIONS.some((section) => isRecord(entry[section]) && Object.keys(entry[section] as object).length > 0));
   if (!keepsRecords) return unknown;
-  return { record: (dir, name, specifier, peerOnly, copies) => {
+  return { recordFor: ({ dir, name, specifiers }, copies) => {
     const importer = packages[dir];
-    const locked = isRecord(importer) ? SECTIONS.flatMap((section) => {
+    // npm records the manifest's own specifier, override or not (it refuses one that changes a direct dependency).
+    const listed = isRecord(importer) && SECTIONS.some((section) => {
       const entries = importer[section];
-      return isRecord(entries) && typeof entries[name] === "string" ? [entries[name] as string] : [];
-    }) : [];
-    if (locked.length === 0) return { state: peerOnly ? "unknown" : "unrecorded" };
-    if (!locked.includes(specifier) && !declaredOverrides.some((map) => overrides(map, name))) return { state: "unrecorded" };
+      return isRecord(entries) && specifiers.includes(entries[name] as string);
+    });
+    if (!listed) return { state: "unrecorded" };
     // Node resolution: the importer's own node_modules, then each directory above it.
     const parts = dir === "" ? [] : dir.split("/");
     for (let depth = parts.length; depth >= 0; depth--) {
       const installed = packages[[...parts.slice(0, depth), "node_modules", name].join("/")];
       if (installed === undefined) continue;
-      return { state: "recorded", copy: copies.find((copy) => isRecord(installed) && copy === installed.version) };
+      return { state: "recorded", copy: copies.find((copy) => isRecord(installed) && copy === installed.version && isComparableVersion(copy)) };
     }
     return { state: "recorded" };
   } };
