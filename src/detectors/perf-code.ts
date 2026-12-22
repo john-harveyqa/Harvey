@@ -346,7 +346,9 @@ function reactMajorVersion(files: SourceInput[]): number | undefined {
     const range = pkg.dependencies?.react ?? pkg.devDependencies?.react ?? pkg.peerDependencies?.react;
     // `^18.3.1`, `~19.0.0`, `>=18`, `18.x`. A tag (`latest`, `canary`, a workspace/catalog ref)
     // yields no major and is left undefined rather than guessed at.
-    const m = range === undefined ? null : /(\d+)/.exec(range);
+    let m: RegExpExecArray | null = null;
+    // The range is the client's JSON: an object can have no string form at all, and then it names no major.
+    try { m = range === undefined ? null : /(\d+)/.exec(range); } catch { continue; }
     if (!m) continue;
     const major = Number(m[1]);
     if (best === undefined || major < best) best = major; // a monorepo's OLDEST react is the binding one
@@ -436,6 +438,7 @@ function scriptReferencedFiles(files: SourceInput[]): Set<string> {
       [toolCommands, false],
     ] as const) {
       for (const cmd of commands) {
+        if (typeof cmd !== "string") continue; // a scripts, bin or prisma.seed value can be any JSON value
         for (const m of cmd.matchAll(SCRIPT_FILE_TOKEN)) {
           const rel = m[1]!.replace(/^\.\//, "");
           if (rel.startsWith("../") || rel.includes("node_modules")) continue;
@@ -1667,7 +1670,7 @@ function lowestNextVersion(files: SourceInput[]): [number, number] | undefined {
     } catch {
       continue;
     }
-    const raw = deps.next?.replace(/^[\^~>=\s]+/, "");
+    const raw = typeof deps.next !== "string" ? undefined : deps.next.replace(/^[\^~>=\s]+/, "");
     const m = raw?.match(/^(\d+)\.(\d+)/);
     if (!m) continue;
     const v: [number, number] = [Number(m[1]), Number(m[2])];

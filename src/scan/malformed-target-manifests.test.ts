@@ -2,10 +2,15 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { buildHtml } from "../../report-template/render.mjs";
+import { assembleEngagementDocument } from "../audit-report.js";
+import { conservationLedger } from "../conservation-ledger.js";
+import type { Finding } from "../findings.js";
+import { renderFidelityBreaches } from "../render-fidelity.js";
 import { buildSbom, collectDependencies, licenseScope } from "../sbom.js";
 import { inventoryOsvInputs, osvUnavailableFinding } from "./dependencies.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
-import { observeOsvInputs } from "./mechanical-dependency-registry.js";
+import { observeOsvInputs, runRegisteredDependencyDetectors } from "./mechanical-dependency-registry.js";
 
 // GitLab #1681: a target's manifest is untrusted input. Whatever shape it takes, constructing the
 // scan context and every dependency consumer built on it must complete and disclose, never throw.
@@ -123,5 +128,67 @@ describe("malformed target manifests (#1681)", () => {
       expect(inventoryOsvInputs(empty, ["package.json"]).inputs[0]).toMatchObject({ disposition: "not-applicable" });
       expect(inventoryOsvInputs(declared, ["package.json"]).inputs[0]).toMatchObject({ disposition: "missing-input", reason: expect.stringContaining("no selected supported lockfile") });
     } finally { rmSync(empty, { recursive: true, force: true }); rmSync(declared, { recursive: true, force: true }); }
+  });
+});
+
+// GitLab#3281, #3282: a field of a readable JSON object can hold any value, and the dependency checks hashed or
+// trimmed some of them as strings, which ended the whole scan.
+describe("a manifest field holding a value that is not a string", () => {
+  const lock = (packages: Record<string, unknown>): string => JSON.stringify({ lockfileVersion: 3, packages: { "": { name: "r" }, ...packages } });
+
+  async function dependencyFindings(files: Record<string, unknown>): Promise<Finding[]> {
+    const dir = fixture(Object.fromEntries(Object.entries(files).map(([path, value]) => [path, typeof value === "string" ? value : JSON.stringify(value)])));
+    try {
+      const context = new MechanicalScanContext(dir);
+      try {
+        const input = { context, pkg: files["package.json"] as never, osv: { failure: "offline fixture" }, skipNetworkChecks: true };
+        const early = await runRegisteredDependencyDetectors(input, "early");
+        const supply = await runRegisteredDependencyDetectors({ ...input, priorFindings: early.findingsByDetector }, "supply");
+        return [...early.findings, ...supply.findings];
+      } finally { context.dispose(); }
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+
+  const NOT_NAMES: [string, unknown][] = [["an object", { a: 1 }], ["an array", ["m"]], ["a number", 12], ["zero", 0], ["a boolean", false]];
+  const LAYOUTS_WITH_NAME: [string, (name: unknown) => Record<string, unknown>, string][] = [
+    ["the root manifest", (name) => ({ "package.json": { name, dependencies: { a: "^1.0.0" } } }), "package.json"],
+    ["a workspace member", (name) => ({ "package.json": { name: "r", workspaces: ["packages/*"] }, "packages/m/package.json": { name, dependencies: { a: "^1.0.0" } } }), "packages/m/package.json"],
+    ["a nested lockfile root", (name) => ({ "package.json": { name: "r" }, "apps/n/package.json": { name, dependencies: { a: "^1.0.0" } }, "apps/n/package-lock.json": lock({ "node_modules/a": { version: "1.0.0" } }) }), "apps/n/package.json"],
+  ];
+  describe.each(LAYOUTS_WITH_NAME)("as the name of %s", (_layout, files, manifest) => {
+    it.each(NOT_NAMES)("%s is treated as absent and the manifest's dependencies are still read", async (_shape, name) => {
+      const findings = await dependencyFindings(files(name));
+      expect(findings.filter((f) => f.taxonomy === "Unpinned dependency").map((f) => f.location)).toEqual([expect.stringContaining(manifest)]);
+    });
+  });
+
+  const NOT_VERSIONS: [string, unknown][] = [["a number", 12], ["an object", { a: 1 }], ["an array", ["12.0.0"]], ["a boolean", true]];
+  describe.each(["dependencies", "devDependencies"])("as next in the root's %s", (section) => {
+    it.each(NOT_VERSIONS)("%s names package.json as not assessed, in the assembled document too", async (_shape, next) => {
+      const findings = await dependencyFindings({ "package.json": { name: "r", [section]: { next } }, "package-lock.json": lock({ "node_modules/a": { version: "1.0.0" } }) });
+      const notAssessed = findings.find((f) => f.id === "DEP-NEXT-EOL-01")!;
+      expect(notAssessed.coverageClass).toBe("core-not-run");
+      expect(notAssessed.evidence).toContain('package.json declares next as "a value that is not a string"');
+      const scope = findings.find((f) => f.id === "SUP-SCOPE-00")!;
+      expect(scope.evidence).toContain("could not be parsed and contributed nothing: package.json");
+
+      const rows = [notAssessed, scope];
+      const document = assembleEngagementDocument([{ module: "M1", status: "ran" }], { connected: true, dynamic: true, llm: true }, rows, {
+        client: "Fixture", subtitle: "Audit", date: "2026-12-22", commit: "fixture", auditor: "Harvey", confidential: true,
+        overallHealth: 5, tenantIsolation: "Unmeasured", authModel: "Unmeasured", headline: "Manifests", scope: "Fixture", methodology: "Mechanical", outOfScope: "Live application",
+      });
+      expect(conservationLedger(rows, document.findings).ok).toBe(true);
+      expect(renderFidelityBreaches(document, buildHtml(document) as string)).toEqual([]);
+    });
+  });
+
+  it("still judges the copy of next a lockfile records when the root's next is not a string", async () => {
+    const findings = await dependencyFindings({ "package.json": { name: "r", dependencies: { next: 12 } }, "package-lock.json": lock({ "node_modules/next": { version: "12.3.4" } }) });
+    expect(findings.filter((f) => f.id.startsWith("DEP-NEXT-EOL")).map((f) => f.id)).toEqual(["DEP-NEXT-EOL"]);
+  });
+
+  it.each([["a number", 5], ["an object", { a: 1 }]] as [string, unknown][])("%s in peerDependencies beside an aliased lockfile entry leaves the alias disclosed", async (_shape, range) => {
+    const findings = await dependencyFindings({ "package.json": { name: "r", peerDependencies: { aliased: range } }, "package-lock.json": lock({ "node_modules/aliased": { version: "npm:other@1.0.0" } }) });
+    expect(findings.find((f) => f.id === "SUP-LICENSE-00")?.evidence).toContain("aliased");
   });
 });
