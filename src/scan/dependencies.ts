@@ -27,6 +27,7 @@
 // independently confirms exploitability in the scanned codebase (not just a version overlap), set
 // exploitabilityVerified: true on that finding so it grades correctly.
 
+import type { ImporterRecord } from "./importer-declarations.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -159,7 +160,9 @@ const EOL_BELOW_MAJOR = 14;
 type VersionProvenance =
   | { kind: "resolved"; source: string }
   | { kind: "pinned" }
-  | { kind: "range"; declared: string };
+  | { kind: "range"; declared: string }
+  // GitLab #3268: the lockfile that covers the manifest records no install of this declaration for it.
+  | { kind: "declared"; declared: string; manifest: string; lockfile: string };
 
 interface VersionClaim {
   version: string;
@@ -196,10 +199,14 @@ function declaredFloor(declared: string): string | undefined {
 // GitLab #2664: one claim per version the lockfile records for the package, so a vulnerable copy
 // behind a safe first one is judged. The declared or pinned claim is only for a package the
 // lockfile does not list at all. `installed` is how many versions the lockfile records.
-function versionClaims(declared: string | undefined, resolved: ResolvedTree | undefined, name: string): { claims: VersionClaim[]; installed: number } {
+function versionClaims(declared: string | undefined, resolved: ResolvedTree | undefined, name: string, unrecorded?: UnrecordedDeclaration): { claims: VersionClaim[]; installed: number } {
   const fromLock = resolved?.candidates.get(name) ?? [];
   if (fromLock.length > 0) return { claims: fromLock.map((version) => ({ version, provenance: { kind: "resolved", source: resolved!.source } })), installed: fromLock.length };
   if (declared === undefined) return { claims: [], installed: 0 };
+  if (unrecorded) {
+    const floor = declaredFloor(declared);
+    return { claims: floor ? [{ version: floor, provenance: { kind: "declared", declared: declared.trim(), manifest: unrecorded.manifest, lockfile: unrecorded.lockfile } }] : [], installed: 0 };
+  }
   if (EXACT_VERSION.test(declared.trim())) return { claims: [{ version: declared.trim().replace(/^v/, ""), provenance: { kind: "pinned" } }], installed: 0 };
   const floor = declaredFloor(declared);
   return { claims: floor ? [{ version: floor, provenance: { kind: "range", declared: declared.trim() } }] : [], installed: 0 };
@@ -216,19 +223,23 @@ function subject(claim: VersionClaim, pkg: string): string {
       return `Installed ${pkg}@${claim.version}`;
     case "range":
       return `package.json declares ${pkg}@${claim.provenance.declared}, whose range floor ${claim.version}`;
+    case "declared":
+      return `${claim.provenance.manifest} declares ${pkg}@${claim.provenance.declared}, which ${claim.provenance.lockfile} records no install of for this manifest; ${EXACT_VERSION.test(claim.provenance.declared) ? "the declared" : "its range floor"} ${claim.version}`;
   }
 }
 
 const UNRESOLVED_CAVEAT =
   " No lockfile in this repo resolves it, so an install can land on either side of the fix — this is a claim about the DECLARED RANGE, not a measured installed version.";
 const UNRESOLVED_FIX = " Commit a lockfile as well, so the version that actually resolves is auditable.";
+const UNRECORDED_CAVEAT = " An install can land on either side of the fix, so this is a claim about the DECLARED RANGE, not a measured installed version.";
+const UNRECORDED_FIX = " Update the lockfile as well, so it records the version this manifest installs.";
 
 function unresolved(claim: VersionClaim): boolean {
-  return claim.provenance.kind === "range";
+  return claim.provenance.kind === "range" || (claim.provenance.kind === "declared" && !EXACT_VERSION.test(claim.provenance.declared));
 }
 
 function evidenceFor(claim: VersionClaim, pkg: string, body: string): string {
-  return `${subject(claim, pkg)} ${body}${unresolved(claim) ? UNRESOLVED_CAVEAT : ""}`;
+  return `${subject(claim, pkg)} ${body}${unresolved(claim) ? claim.provenance.kind === "declared" ? UNRECORDED_CAVEAT : UNRESOLVED_CAVEAT : ""}`;
 }
 
 // A vulnerable range FLOOR is not a version match, and `precisionTier` on this whole family is
@@ -240,7 +251,7 @@ function tierFor(claim: VersionClaim, matchedTier: PrecisionTier): PrecisionTier
 
 function titleFor(claim: VersionClaim, pkg: string, rest: string): string {
   return unresolved(claim)
-    ? `${pkg}@${(claim.provenance as { declared: string }).declared} (declared range, unresolved) may be vulnerable to ${rest}`
+    ? `${pkg}@${(claim.provenance as { declared: string }).declared} (declared range, ${claim.provenance.kind === "declared" ? "not in the lockfile" : "unresolved"}) may be vulnerable to ${rest}`
     : `${pkg}@${claim.version} vulnerable to ${rest}`;
 }
 
@@ -282,8 +293,16 @@ export function rootIdSuffix(manifestPath: string): string {
   return manifestPath === "package.json" ? "" : `#${manifestPath}`;
 }
 
-export function checkNextVersionCVEs(declared: string, manifestPath = "package.json", resolved?: ResolvedTree): Finding[] {
-  const { claims, installed } = versionClaims(declared, resolved, "next");
+/** A declaration judged as written, because `lockfile` records no install of it for `manifest` (GitLab #3268). */
+export interface UnrecordedDeclaration {
+  manifest: string;
+  lockfile: string;
+  /** Appended to the row id where the same manifest also draws rows for the lockfile's installed copies. */
+  idSuffix?: string;
+}
+
+export function checkNextVersionCVEs(declared: string, manifestPath = "package.json", resolved?: ResolvedTree, unrecorded?: UnrecordedDeclaration): Finding[] {
+  const { claims, installed } = versionClaims(declared, resolved, "next", unrecorded);
   const findings: Finding[] = [];
   const nextLocation = `${manifestPath} (next)`;
 
@@ -294,7 +313,7 @@ export function checkNextVersionCVEs(declared: string, manifestPath = "package.j
     if (major > 0 && major < EOL_BELOW_MAJOR) {
       findings.push(
         mechanicalFinding({
-          id: `DEP-NEXT-EOL${rootIdSuffix(manifestPath)}${installed > 1 ? `#next@${installedVersion}` : ""}`,
+          id: `DEP-NEXT-EOL${rootIdSuffix(manifestPath)}${installed > 1 ? `#next@${installedVersion}` : ""}${unrecorded?.idSuffix ?? ""}`,
           title: `next@${unresolved(claim) ? (claim.provenance as { declared: string }).declared : installedVersion} is on an end-of-life major version line`,
           severity: "Medium",
           category: "Dependency CVE",
@@ -823,13 +842,13 @@ export function curatedAdvisoryIds(findingId: string): ReadonlySet<string> {
 // over the declared specifier (the caller used to prefer the DECLARED range, so a manifest
 // declaring ^1.7.2 against a lockfile resolving a patched 1.8.2 drew a High "vulnerable" row for a
 // version nothing installs), and a range floor with no lockfile drops to review tier.
-export function checkKnownDependencyCVEs(deps: Record<string, string>, manifestPath = "package.json", resolved?: ResolvedTree): Finding[] {
+export function checkKnownDependencyCVEs(deps: Record<string, string>, manifestPath = "package.json", resolved?: ResolvedTree, unrecorded?: UnrecordedDeclaration): Finding[] {
   const findings: Finding[] = [];
   for (const cve of CURATED_DEP_CVES) {
     // GitLab #2664: a lockfile may record one package at several versions, and the first found is
     // not necessarily the vulnerable one. Judge every installed version; the declared or pinned
     // claim is only the fallback for a name the tree does not list.
-    const { claims, installed } = versionClaims(deps[cve.name], resolved, cve.name);
+    const { claims, installed } = versionClaims(deps[cve.name], resolved, cve.name, unrecorded);
     for (const claim of claims) {
       const version = claim.version;
       // A lockfile can record a git, file or URL source in the version slot (package-lock v1), or Yarn
@@ -846,7 +865,7 @@ export function checkKnownDependencyCVEs(deps: Record<string, string>, manifestP
       const row = mechanicalFinding({
           // Each installed version draws its own row, so when the package is listed more than once the
           // id names the version the way an OSV row does (`name@version`); a single version keeps its id.
-          id: `DEP-${cve.id}${rootIdSuffix(manifestPath)}${installed > 1 ? `#${cve.name}@${version}` : ""}`,
+          id: `DEP-${cve.id}${rootIdSuffix(manifestPath)}${installed > 1 ? `#${cve.name}@${version}` : ""}${unrecorded?.idSuffix ?? ""}`,
           title: titleFor(claim, cve.name, cve.id),
           severity: cve.severity,
           category: "Dependency CVE",
@@ -856,7 +875,7 @@ export function checkKnownDependencyCVEs(deps: Record<string, string>, manifestP
           fixedBoundaries: cve.ranges.map((range) => ({ package: cve.name, version: range.fixed })),
           evidence: evidenceFor(claim, cve.name, `falls in the ${cve.id} affected range (${describeCuratedHit(hit, version)}), per ${cve.source}.${disclosure}`),
           impact: cve.summary,
-          fix: `${cve.fix}${unresolved(claim) ? UNRESOLVED_FIX : ""}`,
+          fix: `${cve.fix}${claim.provenance.kind === "declared" ? UNRECORDED_FIX : unresolved(claim) ? UNRESOLVED_FIX : ""}`,
           precisionTier: tierFor(claim, cve.tier),
         });
       if (claim.provenance.kind === "resolved") CURATED_ROW_VERSIONS.set(row, version);
@@ -893,13 +912,70 @@ export function curatedDeclarations(manifest: DeclaringSections): Record<string,
   return Object.fromEntries(Object.entries(merged).filter(([name, specifier]) => CURATED_PACKAGES.has(name) && typeof specifier === "string"));
 }
 
+/** Whether an installed `version` is one the exact, caret or tilde `specifier` admits. */
+function admits(specifier: string, version: string): boolean {
+  const floor = declaredFloor(specifier);
+  if (floor === undefined || !isComparableVersion(version)) return false;
+  if (EXACT_VERSION.test(specifier.trim())) return cmp(version, floor) === 0;
+  const [major, minor] = parseVersion(floor);
+  const [vMajor, vMinor] = parseVersion(version);
+  return vMajor === major && (specifier.trim().startsWith("~") || major === 0 ? vMinor === minor : true) && gte(version, floor);
+}
+
+interface UnjudgedDeclaration {
+  manifest: string;
+  lockfile: string;
+  name: string;
+  specifier: string;
+}
+
 /**
- * The declarations of names the lockfile records no copy of, the rule the root and nested roots use (versionClaims). A
- * recorded name is judged from its recorded copies only: `overrides` or `resolutions` can move a declaration to another
- * major, and the declared version is then installed nowhere (219-R1-1).
+ * GitLab #3268: one manifest's curated declarations, sorted by what the lockfile covering it records for that
+ * manifest. `judge` is judged as before (against the lockfile's copies, or as declared where it records none),
+ * `declared` is judged as written because the lockfile records no install of it for this manifest, and `unjudged`
+ * is neither, so it is named. A name the lockfile records for this manifest is left to the copies' own rows.
  */
-export function unrecordedDeclarations(declarations: Readonly<Record<string, string>>, resolved: ResolvedTree | undefined): Record<string, string> {
-  return Object.fromEntries(Object.entries(declarations).filter(([name]) => !resolved?.candidates.has(name)));
+export function sortByImporter(declarations: Readonly<Record<string, string>>, resolved: ResolvedTree | undefined, manifest: string, recordOf: (name: string, specifier: string) => ImporterRecord): { judge: Record<string, string>; declared: Record<string, string>; unjudged: UnjudgedDeclaration[] } {
+  const judge: Record<string, string> = {};
+  const declared: Record<string, string> = {};
+  const unjudged: UnjudgedDeclaration[] = [];
+  for (const [name, specifier] of Object.entries(declarations)) {
+    const copies = resolved?.candidates.get(name);
+    const state = resolved ? recordOf(name, specifier).state : "unknown";
+    const named = (): number => unjudged.push({ manifest, lockfile: resolved!.source, name, specifier });
+    if (state === "unrecorded") {
+      if (declaredFloor(specifier) === undefined) named();
+      else declared[name] = specifier;
+    } else if (copies === undefined) judge[name] = specifier;
+    else if (state === "unknown" && resolved && declaredFloor(specifier) !== undefined && !copies.some((copy) => admits(specifier, copy))) named();
+  }
+  return { judge, declared, unjudged };
+}
+
+/** The curated declarations no row could be drawn for, named with the reason (GitLab #3268). */
+export function curatedDeclarationDisclosure(unjudged: readonly UnjudgedDeclaration[]): Finding[] {
+  if (unjudged.length === 0) return [];
+  const items = unjudged.map((gap) => `${gap.manifest} declares ${gap.name} as "${declaredSpecForReport(gap.specifier)}", and ${gap.lockfile} records no install that answers it for this manifest`);
+  const many = items.length === 1 ? "" : "s";
+  const fix = "Update the lockfile so it records each named declaration for its manifest, or align the declaration with the override or resolution that replaces it.";
+  return [{
+    id: "DEP-CURATED-01",
+    title: `curated dependency-advisory check did not assess ${items.length} declaration${many} the lockfile does not record`,
+    severity: "Info",
+    precisionTier: "high",
+    confidence: "N/A",
+    category: "Dependency CVE",
+    taxonomy: "Known-vulnerable dependency — coverage not assessed",
+    coverageClass: "core-not-run",
+    location: "(repo-wide)",
+    status: "Open",
+    evidence: `Not assessed: the curated dependency-advisory check could not tell which version ${items.length} declaration${many} install${items.length === 1 ? "s" : ""}. ${items.join("; ")}. MEASURED by reading each named package.json and its lockfile when this scan ran. Falsifier: update the lockfile so it records each named declaration, or align the declaration with the override or resolution that replaces it, and re-run this scan; this row disappears when every named declaration matches what the lockfile records.`,
+    impact: "A declaration listed here was not compared with any curated advisory, so the absence of an advisory row for it is not a finding that it is unaffected.",
+    fix,
+    value: 1,
+    ease: 3,
+    safety: 5,
+  }];
 }
 
 /**
@@ -982,6 +1058,11 @@ interface WorkspaceNextDeclaration {
   specifier: string;
   section?: "dependencies" | "devDependencies" | "optionalDependencies" | "peerDependencies";
   unlocked?: true;
+  /** GitLab #3268: what the lockfile covering this manifest records for this declaration. */
+  importer?: ImporterRecord;
+  /** The lockfile covering this manifest, where it is not the one the call was given (a nested lockfile root). */
+  lock?: { tree: ResolvedTree; rootJudgedCopies: boolean };
+  idSuffix?: string;
 }
 
 const NEXT_SECTIONS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const;
@@ -1013,55 +1094,90 @@ function memberCopies(specifier: string, copies: readonly string[]): string[] {
  * never dropped. `rootJudgedCopies` is true when the root's own declaration already judged every lockfile copy.
  */
 export function checkWorkspaceNextEol(members: readonly WorkspaceNextDeclaration[], resolved: ResolvedTree | undefined, rootJudgedCopies: boolean): Finding[] {
-  const copies = resolved?.candidates.get("next") ?? [];
   const findings: Finding[] = [];
   const unassessed: string[] = [];
   const unsettled: string[] = [];
-  const claimed = new Set<string>();
-  let unmatched = false;
+  const read = new Set<string>();
+  // Per lockfile: the copies some manifest's declaration accounts for, and whether any declaration matched none.
+  const locks = new Map<string, { tree: ResolvedTree; rootJudged: boolean; claimed: Set<string>; unmatched: boolean }>();
   for (const member of members) {
-    const available = member.unlocked ? [] : copies;
-    const mine = memberCopies(member.specifier, available);
+    const tree = member.unlocked ? undefined : member.lock?.tree ?? resolved;
+    const rootJudged = member.lock?.rootJudgedCopies ?? rootJudgedCopies;
+    const copies = tree?.candidates.get("next") ?? [];
+    const lock = tree ? locks.get(tree.source) ?? { tree, rootJudged, claimed: new Set<string>(), unmatched: false } : undefined;
+    if (lock) locks.set(tree!.source, lock);
+    if (tree) read.add(tree.source);
     const floor = declaredFloor(member.specifier);
-    for (const copy of mine) claimed.add(copy);
+    const major = floor === undefined ? undefined : parseVersion(floor)[0];
+    const endOfLife = major !== undefined && major > 0 && major < EOL_BELOW_MAJOR;
+    const declares = `${member.manifest} declares next${member.section ? ` in ${member.section}` : ""} as "${declaredSpecForReport(member.specifier)}"`;
+    const records = (): string => copies.map((copy) => isComparableVersion(copy) ? copy : "(a source that is not a release version)").join(", ");
+    const noneOfMajor = (): string => copies.some((copy) => isComparableVersion(copy) && parseVersion(copy)[0] === major) ? "" : ` and no ${major}.x`;
+
+    if (tree && member.importer?.state === "unrecorded") {
+      lock!.unmatched = true;
+      if (floor === undefined) {
+        unassessed.push(`${declares}, which names no version, and ${tree.source} records no install of next for this manifest`);
+      } else if (endOfLife) {
+        findings.push(...checkNextVersionCVEs(member.specifier, member.manifest, undefined, { manifest: member.manifest, lockfile: tree.source, ...(member.idSuffix ? { idSuffix: member.idSuffix } : {}) }).map((row) => ({
+          ...row,
+          title: `${member.manifest} declares next@${declaredSpecForReport(member.specifier)}, on an end-of-life major version line`,
+          evidence: `${member.manifest} declares next@${declaredSpecForReport(member.specifier)}, on major ${major}, below the ${EOL_BELOW_MAJOR}.x line still receiving security patches. ${tree.source} records no install of next for this manifest${copies.length > 0 ? `; it records next ${records()}${noneOfMajor()}` : ""}, so this is the declared version and not a measured installed one.`,
+        })));
+      }
+      continue;
+    }
+
+    // The importer's own resolution settles which copy is its, whatever major its declaration names.
+    const own = member.importer?.state === "recorded" ? member.importer.version : undefined;
+    if (own !== undefined && copies.includes(own) && isComparableVersion(own)) {
+      lock!.claimed.add(own);
+      if (parseVersion(own)[0] < EOL_BELOW_MAJOR) {
+        if (!rootJudged) findings.push(...checkNextVersionCVEs(member.specifier, member.manifest, { ...tree!, candidates: new Map([["next", [own]]]) }));
+      } else if (endOfLife) {
+        unsettled.push(`${declares}, and ${tree!.source} resolves next ${own} for this manifest, so it installs no ${major}.x from this lockfile; the declaration itself still names a line below ${EOL_BELOW_MAJOR}.x, which an override or resolution replaces`);
+      }
+      continue;
+    }
+
+    const mine = memberCopies(member.specifier, copies);
+    for (const copy of mine) lock!.claimed.add(copy);
     if (mine.length > 0) {
-      if (rootJudgedCopies) continue;
-      findings.push(...checkNextVersionCVEs(member.specifier, member.manifest, { ...resolved!, candidates: new Map([["next", mine]]) }));
-    } else if (floor !== undefined && available.length === 0) {
+      if (rootJudged) continue;
+      findings.push(...checkNextVersionCVEs(member.specifier, member.manifest, { ...tree!, candidates: new Map([["next", mine]]) }));
+    } else if (floor !== undefined && copies.length === 0) {
       findings.push(...checkNextVersionCVEs(member.specifier, member.manifest));
     } else {
-      const declares = `${member.manifest} declares next${member.section ? ` in ${member.section}` : ""} as "${declaredSpecForReport(member.specifier)}"`;
       if (floor === undefined) {
-        unassessed.push(`${declares}, which names no version${available.length > 0 ? `, and the lockfile records ${available.length} copies of next that cannot be attributed to it` : " and no lockfile records a copy"}`);
+        unassessed.push(`${declares}, which names no version${copies.length > 0 ? `, and the lockfile records ${copies.length} copies of next that cannot be attributed to it` : " and no lockfile records a copy"}`);
         continue;
       }
       // 219-R2-1: no recorded copy has this major, so none is credited to the member: an override and a lockfile
       // behind its manifest look alike here. A version slot can hold a source (package-lock v1); this row names versions, and
       // DEP-NEXT-EOL-00 names sources.
-      unmatched = true;
-      const recorded = available.map((copy) => isComparableVersion(copy) ? copy : "(a source that is not a release version)").join(", ");
-      const major = parseVersion(floor)[0];
-      const endOfLife = major > 0 && major < EOL_BELOW_MAJOR;
+      lock!.unmatched = true;
       // A pin is the version the manifest asks for, so an end-of-life one keeps its row, worded as declared; that row
       // assesses the manifest, so it is not also listed as unsettled (219-R3-1).
       if (endOfLife && EXACT_VERSION.test(member.specifier.trim())) {
         findings.push(...checkNextVersionCVEs(member.specifier, member.manifest).map((row) => ({
           ...row,
           title: `${member.manifest} declares next@${floor}, on an end-of-life major version line`,
-          evidence: `${member.manifest} declares next@${floor}, on major ${major}, below the ${EOL_BELOW_MAJOR}.x line still receiving security patches. ${resolved!.source} records next ${recorded} and no ${major}.x, so this is the declared version and not a measured installed one; an override or resolution can replace it.`,
+          evidence: `${member.manifest} declares next@${floor}, on major ${major}, below the ${EOL_BELOW_MAJOR}.x line still receiving security patches. ${tree!.source} records next ${records()} and no ${major}.x, so this is the declared version and not a measured installed one; an override or resolution can replace it.`,
         })));
         continue;
       }
       // 219-R3-1: with the declared major and every recorded copy supported, no possible install is end-of-life.
       const supported = (version: string): boolean => isComparableVersion(version) && parseVersion(version)[0] >= EOL_BELOW_MAJOR;
-      if (supported(floor) && available.every(supported)) continue;
-      unsettled.push(`${declares}, and the lockfile records next ${recorded}, none of that major, so which copy it installs could not be determined${endOfLife ? `; ${major}.x is itself below the ${EOL_BELOW_MAJOR}.x line, so the range is end-of-life if that major is what gets installed` : ""}`);
+      if (supported(floor) && copies.every(supported)) continue;
+      unsettled.push(`${declares}, and the lockfile records next ${records()}, none of that major, so which copy it installs could not be determined${endOfLife ? `; ${major}.x is itself below the ${EOL_BELOW_MAJOR}.x line, so the range is end-of-life if that major is what gets installed` : ""}`);
     }
   }
-  // A recorded copy no member's major claims, and the root did not judge, is installed all the same: its row is located
-  // at the lockfile, never at a member.
-  const orphans = unmatched && !rootJudgedCopies ? copies.filter((copy) => !claimed.has(copy)) : [];
-  if (orphans.length > 0) findings.push(...checkNextVersionCVEs("", resolved!.source, { ...resolved!, candidates: new Map([["next", orphans]]) }));
+  // A recorded copy no member's declaration accounts for, and the root did not judge, is installed all the same: its row
+  // is located at the lockfile, never at a member.
+  for (const { tree, rootJudged, claimed, unmatched } of locks.values()) {
+    const orphans = unmatched && !rootJudged ? (tree.candidates.get("next") ?? []).filter((copy) => !claimed.has(copy)) : [];
+    if (orphans.length > 0) findings.push(...checkNextVersionCVEs("", tree.source, { ...tree, candidates: new Map([["next", orphans]]) }));
+  }
   // Two rows, so that one title and one falsifier are each true of its own population (219-R3-1). Both hold manifests whose
   // installed next is unknown and could be end-of-life: a population not assessed (GitLab#3043).
   const compares = `the Next.js end-of-life check compares each installed next major with the ${EOL_BELOW_MAJOR}.x line still receiving security patches`;
@@ -1094,8 +1210,8 @@ export function checkWorkspaceNextEol(members: readonly WorkspaceNextDeclaration
     coverageClass: "core-not-run",
     location: "(repo-wide)",
     status: "Open",
-    evidence: `Not assessed: ${compares}, and ${unsettled.join("; ")}. MEASURED by reading each named package.json and ${resolved!.source} when this scan ran. Falsifier: update the lockfile so it records a copy of next of each named manifest's declared major, or align the declaration with the override or resolution that replaces it, and re-run this scan; this row disappears when every named declaration matches a recorded copy.`,
-    impact: "A manifest whose installed next could not be determined was not settled against the end-of-life line, so the absence of an end-of-life row for it is not a finding that it is supported.",
+    evidence: `Not assessed: ${compares}, and ${unsettled.join("; ")}. MEASURED by reading each named package.json and ${[...read].sort().join(", ")} when this scan ran. Falsifier: update the lockfile so it records a copy of next of each named manifest's declared major, or align the declaration with the override or resolution that replaces it, and re-run this scan; this row disappears when every named declaration matches a recorded copy.`,
+    impact: "A manifest listed here was not settled against the end-of-life line from its own declaration, so the absence of an end-of-life row for it is not a finding that what it declares is supported.",
     fix: "Update the lockfile so it records a copy of next of each named manifest's declared major, or align the declaration with the override or resolution that replaces it.",
     value: 1,
     ease: 3,
