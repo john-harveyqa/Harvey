@@ -70,12 +70,14 @@ function derivedEvidence(text) {
 
 /**
  * What the cover says: `sentence` leads, and `statement`, when present, is the operator's own words to show under it. The
- * operator's words are `tenantIsolationStatement` where an assembly already set them aside, else the sentence itself unless
- * this file wrote it. A derived sentence already stored is never weakened.
+ * operator's words are `tenantIsolation` unless it is empty or a sentence this file wrote, and then the ones an earlier
+ * assembly set aside in `tenantIsolationStatement`. A derived sentence already stored is never weakened.
  */
 export function tenantIsolationCover(meta, coverage, findings) {
   const stored = derivedEvidence(meta.tenantIsolation);
-  const written = meta.tenantIsolationStatement ?? (stored === undefined ? (meta.tenantIsolation ?? "") : "");
+  // A sentence this file did not write is the operator's current one and wins over a set-aside one (a reused, edited meta).
+  const current = stored === undefined ? (meta.tenantIsolation ?? "") : "";
+  const written = current.trim() ? current : (meta.tenantIsolationStatement ?? "");
   const short = shortTenantScope(coverage);
   if (short.length === 0) return { sentence: written || meta.tenantIsolation };
   const evidence = EVIDENCE[Math.max(EVIDENCE.indexOf(isolationEvidence(findings ?? [])), EVIDENCE.indexOf(stored ?? "none"))];

@@ -429,7 +429,7 @@ export function tenantIsolationPill(coverage) {
 export function tenantIsolationLines(data) {
   const { sentence, statement } = tenantIsolationCover(data.meta, data.coverage, data.findings);
   const own = statement === undefined ? "" : `
-        <div class="operator-statement" style="font-size:12px;color:var(--muted);margin:-4px 0 10px">Auditor's own statement, not verified by this report: “${esc(statement)}”</div>`;
+        <div class="operator-statement" style="font-size:12px;color:var(--muted);margin:-4px 0 10px">Auditor's own statement, not verified by this report: “<bdi>${esc(statement)}</bdi>”</div>`;
   return `<div style="font-size:22px;font-weight:800;margin:4px 0 10px">${esc(sentence)} ${tenantIsolationPill(data.coverage)}</div>${own}`;
 }
 

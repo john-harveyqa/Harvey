@@ -616,7 +616,7 @@ describe("client paths in an assembled document (GitLab #2538)", () => {
     const html = readFileSync(htmlOut, "utf8");
     expect(html).toContain(`${sentence} <span class="pill pill-unverified">`);
     expect(html).toContain("M1 tenant-scoping step not run (SEM-00)");
-    expect(html).toContain("Auditor's own statement, not verified by this report: “Verified — tenants isolated”");
+    expect(html).toContain("Auditor's own statement, not verified by this report: “<bdi>Verified — tenants isolated</bdi>”");
     expect(html.indexOf(sentence)).toBeLessThan(html.indexOf("Auditor's own statement"));
   });
 });
