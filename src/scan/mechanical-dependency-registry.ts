@@ -164,6 +164,9 @@ function nestedCuratedRoots(input: DependencyInput, inventory: OsvInputInventory
 interface DependencyState extends DependencyInput {
   emittedFindings: Record<string, Finding[]>;
   curatedRoots: CuratedRoot[];
+  /** GitLab #3259: the curated-package declarations of the scanned root's manifest, and of each workspace member. */
+  rootDeclarations: Record<string, string>;
+  memberDeclarations: { manifest: string; declarations: Record<string, string> }[];
   /** The resolved tree each curated row was matched against, for the OSV representative match. */
   curatedTrees: Map<Finding, ResolvedTree | undefined>;
   declared: DeclaredDependency[];
@@ -335,7 +338,9 @@ function supplyPopulation(manifests: WorkspaceManifests, license: LicenseScope, 
     .filter((edge) => !edge.direct || !manifestKeys.has(`${edge.ownerPath}\0${edge.section}\0${edge.name}`))
     .map((edge) => ({ manifest: edge.source, name: edge.name, range: edge.range, edge })))];
   const allNames = [...new Set([...declaredNames, ...license.candidates.map((candidate) => candidate.name)])];
-  return { declared, workspaceInternalNames, declaredNames, rangeDeclarations, allNames };
+  // GitLab #3259: each manifest is its own claim set for the curated check, peers included, with or without a root manifest.
+  const curatedClaims = manifests.map((manifest) => ({ manifest: manifest.label, declarations: curatedDeclarations(manifest) }));
+  return { declared, workspaceInternalNames, declaredNames, rangeDeclarations, allNames, curatedClaims };
 }
 
 // GitLab #1625: the supply-chain producers' view of one nested dependency root, read from that root's
@@ -393,7 +398,7 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
   const workspace = input.context.workspace;
   const license = licenseScope(input.context.legacyAdapterRoot());
   if (input.targetLockfiles !== "none") delete license.lockfileAbsent;
-  const { declared, workspaceInternalNames, declaredNames, rangeDeclarations, allNames } = supplyPopulation(workspace.manifests, license, Boolean(input.pkg));
+  const { declared, workspaceInternalNames, declaredNames, rangeDeclarations, allNames, curatedClaims } = supplyPopulation(workspace.manifests, license, Boolean(input.pkg));
   const inventory = input.osv.assessment?.inventory ?? inventoryOsvInputs(input.context.legacyAdapterRoot(), input.context.paths);
   const lockfileLess = lockfileLessManifests(input.context.legacyAdapterRoot(), inventory);
   const lockfileSync = lockfileSyncUnits(input.context.legacyAdapterRoot(), inventory);
@@ -411,23 +416,24 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
     ...(rootLockfile ? [rootLockfile] : []),
     ...inventory.inputs.filter((entry) => entry.kind === "lockfile" && entry.disposition === "selected" && dirname(entry.path) !== ".").map((entry) => entry.path),
   ]) : { gaps: [], read: [] };
-  return { ...input, emittedFindings: {}, curatedRoots, curatedTrees: new Map(), declared, rangeDeclarations, declaredNames, workspaceInternalNames, allNames, license, lockfileLess, lockfileSync,
+  // A member that is also a lockfile root is judged by that root's call, from its own lockfile.
+  const owned = new Set(curatedRoots.map((root) => root.manifest));
+  const rootDeclarations = curatedClaims.find((claim) => claim.manifest === "package.json")?.declarations ?? {};
+  const memberDeclarations = curatedClaims.filter((claim) => claim.manifest !== "package.json" && !owned.has(claim.manifest));
+  return { ...input, emittedFindings: {}, curatedRoots, rootDeclarations, memberDeclarations, curatedTrees: new Map(), declared, rangeDeclarations, declaredNames, workspaceInternalNames, allNames, license, lockfileLess, lockfileSync,
     nestedSupply: nested, sourceGaps, sourceLockfiles };
 }
 
-// GitLab #3259: the workspace members the curated check judges from their own declarations: a name the scanned root's
-// lockfile records is judged by the root's call, and a member that is also a lockfile root by that root's.
-function memberClaims({ context, curatedRoots }: Pick<DependencyState, "context" | "curatedRoots">): { manifest: string; declarations: Record<string, string> }[] {
-  const owned = new Set(curatedRoots.map((root) => root.manifest));
-  return context.workspace.manifests.filter((manifest) => manifest.label !== "package.json" && !owned.has(manifest.label))
-    .map((manifest) => ({ manifest: manifest.label, declarations: unrecordedDeclarations(curatedDeclarations(manifest), context.dependencyTree) }));
+// GitLab #3259: each workspace member is judged from its own declarations for a name no copy in the scanned root's
+// lockfile stands for; a recorded copy is judged by the root's call.
+function memberClaims({ context, memberDeclarations }: Pick<DependencyState, "context" | "memberDeclarations">): DependencyState["memberDeclarations"] {
+  return memberDeclarations.map(({ manifest, declarations }) => ({ manifest, declarations: unrecordedDeclarations(declarations, context.dependencyTree) }));
 }
 
 // The declared claims `supplyPopulation` does not list (it reads no peerDependencies, and nothing without a root manifest).
 function unlistedDeclarationUnits(state: DependencyState): MechanicalExaminedUnitIdentity[] {
   const listed = new Set(state.declared.map(({ manifest, name }) => `${manifest}#${name}`));
-  const root = state.context.workspace.manifests.find((manifest) => manifest.label === "package.json");
-  const claims = [{ manifest: "package.json", declarations: unrecordedDeclarations(curatedDeclarations(root ?? {}), state.context.dependencyTree) }, ...memberClaims(state)];
+  const claims = [{ manifest: "package.json", declarations: unrecordedDeclarations(state.rootDeclarations, state.context.dependencyTree) }, ...memberClaims(state)];
   return claims.flatMap(({ manifest, declarations }) => Object.keys(declarations).map((name) => `${manifest}#${name}`))
     .filter((identity) => !listed.has(identity))
     .map((identity) => ({ producer: "curated-dependency-cves", kind: "declared-dependency", identity }));
@@ -489,7 +495,7 @@ export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Obj
     if (pkg) {
       const dependencies: DependencyMap = {};
       if (!osv.assessment?.invocations.some((input) => input.status !== "not-assessed")) for (const candidate of license.candidates) if (candidate.version) dependencies[candidate.name] ??= candidate.version;
-      Object.assign(dependencies, curatedDeclarations(context.workspace.manifests.find((manifest) => manifest.label === "package.json") ?? pkg));
+      for (const [name, range] of Object.entries(state.rootDeclarations)) dependencies[name] = range;
       judge(dependencies, "package.json", context.dependencyTree);
     }
     for (const member of memberClaims(state)) judge(member.declarations, member.manifest, undefined);
