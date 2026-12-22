@@ -6,12 +6,13 @@ import { join, resolve } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { buildHtml } from "../report-template/render.mjs";
+import { tenantIsolationCover } from "../report-template/tenant-isolation.mjs";
 import { isTenantScopingNotice, TENANT_SCOPING_STEPS } from "../report-template/tenant-scoping.mjs";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { AUDIT_MODULES, type EngagementEnv, type ModuleCoverage } from "./audit-coverage.js";
 import { AUDIT_RUNNERS } from "./audit-runners.js";
 import { detectAppRouterFindings } from "./detectors/app-router.js";
-import type { Finding, ReportMeta } from "./findings.js";
+import { validateFindings, type Finding, type ReportMeta } from "./findings.js";
 import { readRecursiveSafe } from "./fs-walk.js";
 import { architectureFindings } from "./scan/mechanical-architecture.js";
 import { MECHANICAL_REGISTRY } from "./scan/mechanical-engine-registry.js";
@@ -325,5 +326,64 @@ describe("an open M9 cross-user cache bleed is tenant-isolation evidence (GitLab
   it("keeps the operator's sentence while M2 and the listed M1 steps ran", () => {
     expect(assemble(allRan(), [cacheBleed()]).meta.tenantIsolation).toBe(stated);
     expect(assemble(withStatus("M2", "partial"), [cacheBleed()]).meta.tenantIsolation).toBe("Gaps found — not fully verified (see M2 scope)");
+  });
+});
+
+describe("the operator's own sentence is kept beside the derived one (operator ruling on GitLab#3249)", () => {
+  const LABEL = "Auditor's own statement, not verified by this report:";
+  const line = (written: string) => `<div class="operator-statement" style="font-size:12px;color:var(--muted);margin:-4px 0 10px">${LABEL} “${written}”</div>`;
+  /** The card's two lines as rendered: the leading sentence with its pill, and the operator line when there is one. */
+  const card = (doc: ReturnType<typeof assemble>): { lead: string; own: string | undefined } => {
+    const html = buildHtml(doc);
+    const lead = /Tenant isolation<\/div>\s*<div[^>]*>([\s\S]*?)<\/div>/.exec(html)![1]!;
+    return { lead, own: /<div class="operator-statement"[\s\S]*?<\/div>/.exec(html)?.[0] };
+  };
+  const short = [["M2", () => [withStatus("M2", "requires-live-run"), [] as Finding[]] as const], ["M1", () => [allRan(), [notice("SEM-00")]] as const]] as const;
+
+  it.each(short)("keeps a negative sentence and a written 'Verified' under the caveat when %s is short", (scope, inputs) => {
+    for (const written of ["Isolation broken: cross-tenant read confirmed", stated]) {
+      const [recorded, findings] = inputs();
+      const doc = assemble(recorded, [...findings], written);
+      expect(card(doc).lead).toContain(`Not fully verified — see ${scope} scope <span class="pill pill-unverified">NOT verified this engagement`);
+      expect(card(doc).lead).not.toContain(written);
+      expect(card(doc).own).toBe(line(written));
+      expect(buildHtml(doc)).not.toContain('<span class="pill">verified</span>');
+      // A second assembly of the delivered metadata says the same, and a later complete run gets the operator's words back.
+      expect(assembleEngagementDocument(recorded, env, [...findings], doc.meta).meta).toEqual(doc.meta);
+      const complete = assembleEngagementDocument(allRan(), env, [], doc.meta).meta;
+      expect([complete.tenantIsolation, complete.tenantIsolationStatement]).toEqual([written, undefined]);
+      expect(validateFindings(doc).errors).toEqual([]);
+    }
+  });
+
+  it.each(short)("shows the derived sentence alone when the operator wrote none and %s is short", (scope, inputs) => {
+    for (const written of ["", "  "]) {
+      const [recorded, findings] = inputs();
+      const doc = assemble(recorded, [...findings], written);
+      expect(card(doc).lead).toContain(`Not fully verified — see ${scope} scope`);
+      expect(card(doc).own).toBeUndefined();
+      expect(assembleEngagementDocument(recorded, env, [...findings], doc.meta).meta.tenantIsolationStatement).toBeUndefined();
+    }
+  });
+
+  it("escapes the operator's text, and shows one line only while the claim is short", () => {
+    const doc = assemble(withStatus("M2", "partial"), [], '<img src=x onerror="a()">');
+    expect(card(doc).own).toContain("&lt;img src=x onerror=");
+    expect(buildHtml(doc)).not.toContain("<img src=x");
+    expect(card(assemble(allRan(), [])).own).toBeUndefined();
+    expect(card(assemble(allRan(), [])).lead).toContain(`${stated} <span class="pill">verified</span>`);
+  });
+
+  it("puts the caveat over a 'Verified' in a document assembled before this rule and rendered again", () => {
+    const before = assemble(allRan(), []);
+    const stored = { ...before, coverage: assemble(allRan(), [notice("SEM-00")]).coverage };
+    expect(stored.meta.tenantIsolation).toBe(stated);
+    expect(card(stored).lead).toContain("Not fully verified — see M1 scope <span class=\"pill pill-unverified\">");
+    expect(card(stored).own).toBe(line(stated));
+  });
+
+  it("does not weaken a derived sentence a document already states", () => {
+    const gaps = assemble(withStatus("M2", "partial"), [cacheBleed()], "");
+    expect(tenantIsolationCover(gaps.meta, gaps.coverage, [])).toEqual({ sentence: "Gaps found — not fully verified (see M2 scope)" });
   });
 });

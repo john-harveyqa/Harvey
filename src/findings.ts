@@ -591,6 +591,8 @@ export interface ReportMeta {
   confidential: boolean;
   overallHealth: number;
   tenantIsolation: string;
+  /** The operator's own tenant-isolation sentence, set aside by the assembler when the derived one leads (GitLab#3249). */
+  tenantIsolationStatement?: string;
   authModel: string;
   headline: string;
   scope: string;
@@ -1462,6 +1464,7 @@ export function validateFindings(data: unknown, context: FindingsValidationConte
     for (const k of META_STRING_FIELDS) {
       if (typeof data.meta[k] !== "string") errors.push(`meta.${k}: expected string`);
     }
+    if (data.meta.tenantIsolationStatement !== undefined && typeof data.meta.tenantIsolationStatement !== "string") errors.push("meta.tenantIsolationStatement: expected string");
     if (typeof data.meta.confidential !== "boolean") errors.push("meta.confidential: expected boolean");
     const h = data.meta.overallHealth;
     if (typeof h !== "number" || h < 0 || h > 10) errors.push("meta.overallHealth: expected number 0–10");

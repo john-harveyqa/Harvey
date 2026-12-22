@@ -6,7 +6,8 @@ import { buildHtml } from "../report-template/render.mjs";
 import { mechanicalFinding } from "./scan/common.js";
 import { AUDIT_MODULES, type AuditModule, type ModuleCoverage } from "./audit-coverage.js";
 import { diffAgainstBaseline } from "./audit-diff.js";
-import { assembleEngagementDocument, deriveCoverage, modulesRanInReport, scopeFollowingReport, tenantIsolationFor } from "./audit-report.js";
+import { tenantIsolationCover } from "../report-template/tenant-isolation.mjs";
+import { assembleEngagementDocument, deriveCoverage, modulesRanInReport, scopeFollowingReport } from "./audit-report.js";
 import { validateFindings, type AuditContext, type CoverageRow, type Finding, type ReportMeta } from "./findings.js";
 
 const env = { connected: false, dynamic: false, llm: false };
@@ -159,8 +160,8 @@ describe("the tenant-isolation sentence follows the derived M2 row and the findi
     expect(again.meta.tenantIsolation).toBe(first.meta.tenantIsolation);
     expect(assembleEngagementDocument(allRan(), env, [defect("M2")], { ...meta, tenantIsolation: "GAPS FOUND" }).meta.tenantIsolation).toBe("GAPS FOUND");
     const row = (status: CoverageRow["status"]): CoverageRow => ({ module: "M2", status } as CoverageRow);
-    expect(tenantIsolationFor(stated, [row("ran"), { module: "M1", status: "ran" } as CoverageRow], [])).toBe(stated);
-    expect(tenantIsolationFor(stated, [], [])).toBe("Not fully verified — see M1 and M2 scope");
+    expect(tenantIsolationCover({ tenantIsolation: stated }, [row("ran"), { module: "M1", status: "ran" } as CoverageRow], [])).toEqual({ sentence: stated });
+    expect(tenantIsolationCover({ tenantIsolation: stated }, [], [])).toEqual({ sentence: "Not fully verified — see M1 and M2 scope", statement: stated });
   });
 });
 

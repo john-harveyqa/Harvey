@@ -14,7 +14,7 @@ import { type DataClassMap, dataClassJoinNotAssessed, escalateFindingsByDataClas
 import type { AuditContext, CoverageRow, Finding, FindingsDocument, ReportMeta, TestQuality } from "./findings.js";
 import { enrichFindingsWithHotspots } from "./hotspot-scan.js";
 import { assessmentFor, findingModule, populationSummary, prepareFindings } from "../report-template/dispositions.mjs";
-import { shortTenantScope } from "../report-template/tenant-scoping.mjs";
+import { tenantIsolationCover } from "../report-template/tenant-isolation.mjs";
 import { applyCoverageClasses, NOTICE_FALLBACK_ID, noticeFallbackDisclosure, unmatchedCoverageNotices } from "./coverage-notices.js";
 import { conservationLedger } from "./conservation-ledger.js";
 import { validateReadinessDeliveryV1, type ReadinessDeliveryV1 } from "./audit-readiness-delivery.js";
@@ -79,7 +79,10 @@ export function assembleEngagementDocument(recorded: ModuleCoverage[], env: Enga
   const { prepared, coverage } = deriveCoverage(recorded, env, findings, hotspots, dataMap);
   if (member !== undefined) reconcileReadinessBuiltBundleFindingsV1(member, prepared, readiness);
   // Operator metadata supplies presentation, while only the execution owner supplies context.
-  const presentation = { ...meta, tenantIsolation: tenantIsolationFor(meta.tenantIsolation, coverage, prepared) };
+  // The cover's derived sentence leads; the operator's own words travel beside it (report-template/tenant-isolation.mjs).
+  const { sentence, statement } = tenantIsolationCover(meta, coverage, prepared);
+  const presentation = { ...meta, tenantIsolation: sentence, tenantIsolationStatement: statement };
+  if (statement === undefined) delete presentation.tenantIsolationStatement;
   delete presentation.auditContext;
   // GitLab #3232: the scope flag reads the ledger the client reads, here, so a fresh run and an assembled one agree.
   const held = auditContext ? scopeFollowingReport(auditContext, coverage) : undefined;
@@ -105,74 +108,6 @@ export function deriveCoverage(recorded: ModuleCoverage[], env: EngagementEnv, f
   const unmatched = unmatchedCoverageNotices(ledger, weighted);
   const prepared = prepareFindings(unmatched.length === 0 || weighted.some((finding) => finding.id === NOTICE_FALLBACK_ID) ? weighted : [...weighted, noticeFallbackDisclosure(unmatched)]);
   return { prepared, coverage: applyCoverageClasses(ledger, prepared) };
-}
-
-/** The derived sentence names the scope rows to read: each module `shortTenantScope` found short. */
-const derivedSentences = (modules: readonly string[]): Record<"gaps" | "possible" | "none", string> => {
-  const scope = `see ${modules.join(" and ")} scope`;
-  return { gaps: `Gaps found — not fully verified (${scope})`, possible: `Possible gaps pending review — not fully verified (${scope})`, none: `Not fully verified — ${scope}` };
-};
-
-// The categories a producer files tenant-isolation defects under (the finding's own `category`, not a module fallback).
-const ISOLATION_CATEGORIES: ReadonlySet<string> = new Set(["Multi-tenant security", "Multi-tenant isolation", "Broken access control"]);
-// The M2 taxonomies that are cross-tenant isolation results: every taxonomy that says "cross-tenant" and the three
-// "Tenant isolation" ones. The producers' registry (`findingFamilies`, src/audit-runners.ts) holds the full list, but it is not
-// read here; GitLab#3257 moves this decision to the producer. A family not named here, such as provisioning, availability,
-// client-surface, data-residue or any scope disclosure, reads as not about isolation.
-const M2_ISOLATION_TAXONOMY = /cross-tenant|^(?:M2 — Tenant isolation|Tenant isolation \/ RLS(?: \(write\))?)$/i;
-
-// The one M9 class that is a cross-tenant exposure (GitLab#3254, operator ruling 2026-12-21); other M9 findings are not.
-const isCrossUserCacheBleed = (finding: Finding): boolean => finding.taxonomy === "M9 — Cross-user cache bleed";
-
-const isM2 = (finding: Finding): boolean => findingModule(finding) === "M2" || /^M2-/.test(finding.id);
-
-/**
- * Whether a finding is positively about tenant isolation (GitLab #3238). No registry of that family is read, so it is
- * decided from what the producer declared and never from the ledger's M1 fallback for unprefixed rows. A coverage row (one
- * carrying a coverage class, or with confidence N/A) never counts. An M2 finding counts only when its taxonomy is a
- * cross-tenant isolation one (above). Any other finding counts when it is filed under an isolation category, or is a
- * Supabase configuration finding whose taxonomy names RLS. A row that matches none of these, a performance advisory about
- * RLS included (its category is Performance), is not counted.
- */
-function isTenantIsolationFinding(finding: Finding): boolean {
-  if (finding.coverageClass !== undefined || finding.confidence === "N/A") return false;
-  if (isM2(finding)) return M2_ISOLATION_TAXONOMY.test(finding.taxonomy);
-  if (isCrossUserCacheBleed(finding)) return true;
-  return ISOLATION_CATEGORIES.has(finding.category) || (finding.category === "Supabase config" && /RLS|row-level security/i.test(finding.taxonomy));
-}
-
-/**
- * Whether a counted finding states a gap rather than a possible one: a reviewed one (assessment disposition confirmed), an
- * M2 cross-tenant result the producer graded Confirmed, or an M9 cross-user cache bleed the report holds as actionable,
- * which is how it grades an M9 finding nobody has reviewed (GitLab#3254). M2 emits its family only from the seeded
- * two-tenant probe, so its Confirmed is the probe having observed the cross-tenant result; a scanner row from M1 is
- * confirmed only through review.
- */
-function isConfirmedIsolation(finding: Finding): boolean {
-  const { disposition } = assessmentFor(finding);
-  return disposition === "confirmed" || (isM2(finding) && finding.confidence === "Confirmed") || (isCrossUserCacheBleed(finding) && disposition === "actionable");
-}
-
-/** The cover state the findings support: confirmed isolation findings, only unreviewed ones, or none. */
-function isolationEvidence(findings: readonly Finding[]): "gaps" | "possible" | "none" {
-  const open = findings.filter((finding) => isTenantIsolationFinding(finding) && ["confirmed", "actionable", "pending-review"].includes(assessmentFor(finding).disposition));
-  if (open.some(isConfirmedIsolation)) return "gaps";
-  return open.length > 0 ? "possible" : "none";
-}
-
-/**
- * The cover's tenant-isolation sentence for a derived ledger (GitLab #3238). While every M2 row ran and no listed M1
- * tenant-scoping step was left out (`shortTenantScope`, GitLab#3249) it is the operator's own text. Otherwise it is derived
- * from the document alone: "gaps found" for a confirmed isolation finding, "possible gaps pending review" when the only ones
- * are unreviewed, else "not fully verified", each naming the scope that is short. The operator's words are not kept beside
- * it: free text is not reliably sorted into assurance and warning, and "Verified" next to a gaps lead would read as
- * assurance. The result depends on the ledger and the findings only, so assembling twice, or a fresh run and an assembly of
- * its evidence, give the same sentence.
- */
-export function tenantIsolationFor(stated: string, coverage: readonly CoverageRow[], findings: readonly Finding[]): string {
-  const short = shortTenantScope(coverage);
-  if (short.length === 0) return stated;
-  return derivedSentences(short.map((entry) => entry.module))[isolationEvidence(findings)];
 }
 
 /**
