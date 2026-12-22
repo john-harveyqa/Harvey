@@ -980,6 +980,26 @@ describe("text quoted in escaped form (GitLab #3271)", () => {
     expect(message).not.toContain("Vu54");
   });
 
+  // 226-S4-1: the reading with invisible characters taken out was built from text whose path had already taken the name.
+  it.each(["\u200b", "\u00ad", "\u2060"])("refuses a name that ends a path after a written-out escape and is split from its colon by an invisible character: %#", (invisible) => {
+    for (const name of ["DB_AUTH", "SMTP_AUTH", "SIGNING_KEY"]) {
+      let message = "";
+      try { publishable([{ id: "9-R1-1", body: `"\\n/home/bob/app/${name}${invisible}: ${"Zx98Yw76" + "Vu54"}"` }], []); } catch (e) { message = String(e); }
+      expect(message, name).toContain("refusing to publish");
+      expect(message, name).not.toContain("Vu54");
+    }
+  });
+
+  // 226-S4-2: an excerpt cut from the text as sent showed the value whose name the path had taken.
+  it("does not print a value behind a path-taken name when a second credential follows on the line", () => {
+    const first = "Zx98Yw76" + "Vu54";
+    let message = "";
+    try { publishable([{ id: "9-R1-1", body: `"\\n/home/bob/app/config.yml:api_key: ${first} DB_AUTH=${"hunter2" + "xyz"}"` }], []); } catch (e) { message = String(e); }
+    expect(message).toContain("refusing to publish");
+    expect(message).not.toContain(first);
+    expect(message).not.toContain("hunter2" + "xyz");
+  });
+
   // 226-S3-2: a quoted key and colon used up the start of the assignment inside its value.
   it.each([`the probe printed {"line": "DB_AUTH=${"Zx98Yw76" + "Vu54"}"}`, `{"stdout":"stripe_key: ${"Zx98Yw76" + "Vu54"}"}`, `note: see: DB_AUTH=${"Zx98Yw76" + "Vu54"}`])("refuses a credential-named assignment inside the value of an ordinary key: %#", (body) => {
     expect(() => publishable([{ id: "9-R1-1", body }], [])).toThrow(/credential-named value/);

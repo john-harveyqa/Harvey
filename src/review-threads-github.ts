@@ -321,27 +321,29 @@ export function publishable(bodies: { id: string; body: string }[], held: readon
   const sent = bodies.map(({ id, body }) => {
     const { text, count } = replaceLocalPaths(body);
     if (count) rewritten.push(`${id}: ${count} local path${count === 1 ? "" : "s"} replaced with ${LOCAL_PATH}`);
-    const { hits, shown } = credentialHits(text, secrets);
-    if (hits.length) refused.push(...excerpts(text, hits, shown).map((line) => `  ${id}: ${line}`));
-    // A path runs on through `:name:` to the next space, so a path recognised after a written-out
-    // escape takes a credential name with it and the value behind it reads as plain text (226-S3-1).
-    // The rules therefore also read the body with only the paths that open at a word boundary
-    // replaced, and a hit there refuses. That reading is never what is sent.
-    const narrow = replaceLocalPaths(body, false).text;
-    if (narrow !== text) {
-      const before = credentialHits(narrow, secrets);
-      if (before.hits.length) refused.push(...excerpts(narrow, before.hits, before.shown).map((line) => `  ${id}: (before paths after a written-out escape were replaced) ${line}`));
-    }
-    // A held value with a path-shaped piece is cut by the path replacement and no longer matches
-    // above (226-S1-3). Found by plain containment in the body as written, whatever pattern also
-    // covers it (226-S2-2), and reported without an excerpt: the text around it was not checked as
-    // written, so printing it could show a second credential (226-S2-1).
-    if (secrets.some((s) => s !== "" && body.includes(s) && !text.includes(s))) refused.push(`  ${id}: ${HELD_VALUE}, in text a local-path replacement had cut; no excerpt is shown`);
-    const seen = strippedView(text);
+    // The rules read the body with only the paths that open at a word boundary replaced, as written
+    // and with invisible characters taken out. A path runs on through `:name:` to the next space, so
+    // one recognised after a written-out escape takes a credential name with it, and the value behind
+    // it then reads as plain text (226-S3-1, 226-S4-1). Excerpts are cut from these readings alone.
+    const read = replaceLocalPaths(body, false).text;
+    const { hits, shown } = credentialHits(read, secrets);
+    if (hits.length) refused.push(...excerpts(read, hits, shown).map((line) => `  ${id}: ${line}`));
+    const seen = strippedView(read);
     if (seen) {
       const again = credentialHits(seen.text, withStrippedHeld(secrets, true), seen.clean);
       if (again.hits.length) refused.push(...excerpts(seen.text, again.hits, again.shown).map((line) => `  ${id}: (invisible characters taken out) ${line}`));
     }
+    // What is sent has more replaced than what was read. A hit that shows only there is named by
+    // its rule, with no excerpt: around it, a name the replacement took no longer hides its value (226-S4-2).
+    if (text !== read) {
+      const sentView = strippedView(text);
+      const late = [...credentialHits(text, secrets).hits, ...(sentView ? credentialHits(sentView.text, withStrippedHeld(secrets, true), sentView.clean).hits : [])];
+      if (late.length && !hits.length) refused.push(`  ${id}: ${[...new Set(late.map((h) => h.rule))].join(", ")}, in the text as it would be sent; no excerpt is shown`);
+    }
+    // A held value with a path-shaped piece is cut by the path replacement and no longer matches
+    // above (226-S1-3). Found by plain containment in the body as written, whatever pattern also
+    // covers it (226-S2-2), and reported without an excerpt (226-S2-1).
+    if (secrets.some((s) => s !== "" && body.includes(s) && !read.includes(s))) refused.push(`  ${id}: ${HELD_VALUE}, in text a local-path replacement had cut; no excerpt is shown`);
     return text;
   });
   if (refused.length) throw new Error(`refusing to publish to GitHub; nothing was sent. Each line names a finding, the rule that fired and the text around the match with the match hidden; reword those findings and run again:\n${refused.join("\n")}`);
