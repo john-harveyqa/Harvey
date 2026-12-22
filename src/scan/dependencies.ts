@@ -1240,13 +1240,13 @@ export function checkWorkspaceNextEol(members: readonly WorkspaceNextDeclaration
     ease: 3,
     safety: 5,
   });
-  // The installed next was compared and is supported, so this is no coverage gap: only the declaration is behind.
+  // The installed next was compared and is supported, so this is a finding about the declaration and no coverage notice.
   if (stale.length > 0) findings.push({
     id: "DEP-NEXT-EOL-03",
     title: `${stale.length} manifest${stale.length === 1 ? " declares" : "s declare"} an end-of-life next that the lockfile resolves to a supported version`,
     severity: "Info",
     precisionTier: "high",
-    confidence: "N/A",
+    confidence: "Confirmed",
     category: "Dependency CVE",
     taxonomy: "EOL framework version",
     location: "(repo-wide)",
