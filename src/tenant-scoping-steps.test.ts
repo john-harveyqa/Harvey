@@ -141,6 +141,7 @@ const PRODUCERS: Record<string, Producer> = {
   "src/scan/common.ts | input.id | input.taxonomy": { sample: "SHARED-ROW", not: "the shared row constructor: its callers are the producers" },
   "src/scan/compose-config.ts | COMPOSE-PARSE-00 | Coverage — Compose file not parsed": { sample: "COMPOSE-PARSE-00", not: "container configuration" },
   "src/scan/compose-config.ts | COMPOSE-UNREAD-00 | Coverage — Compose include or extends inside the project not read": { sample: "COMPOSE-UNREAD-00", not: "container configuration" },
+  "src/scan/dependencies.ts | DEP-CURATED-01 | Known-vulnerable dependency — coverage not assessed": { sample: "DEP-CURATED-01", not: DEPENDENCY },
   "src/scan/dependencies.ts | DEP-NEXT-EOL-01 | Known-vulnerable dependency — coverage not assessed": { sample: "DEP-NEXT-EOL-01", not: DEPENDENCY },
   "src/scan/dependencies.ts | DEP-NEXT-EOL-02 | Known-vulnerable dependency — coverage not assessed": { sample: "DEP-NEXT-EOL-02", not: DEPENDENCY },
   "src/scan/dependencies.ts | args.id | Known-vulnerable dependency — coverage not assessed": { sample: "DEP-CVE-SOURCE-00", not: DEPENDENCY },
