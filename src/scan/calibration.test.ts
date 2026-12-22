@@ -424,11 +424,9 @@ describe("Batch B2 deferred corpus (secondary manifest fixtures → real check o
   const supportedLabel = "fixtures/supported-app/package.json";
   const supportedDeps = { next: "15.5.28", react: "18.3.1", "react-dom": "18.3.1", esbuild: "0.21.5" };
 
-  // GitLab #3255: next@15.5.28 is inside five advisories published 2026-12-15 (each ends `<= 15.5.29`, fixed 15.5.31) that
-  // OSV did not carry. The live dry-run draws no curated row from supported-app (its planted empty lockfile is an
-  // input gap, recorded identically on both sides), so this reconstruction leaves those five out and the next test
-  // pins that they are the only rows left out. Moving the pin to 15.5.31 changes the OSV inputs of the committed
-  // capture, which is not refreshed as a side effect of curating the advisories.
+  // GitLab #3255: next@15.5.28 is inside five advisories published 2026-12-15 (each ends `<= 15.5.29`, fixed 15.5.31).
+  // supported-app's planted lockfile resolves no packages, so since GitLab #3259 the live scan judges the pin its manifest
+  // declares and delivers those five. GitLab#3258 moves the pin past them.
   const SUPPORTED_APP_LATER_NEXT_ADVISORIES = ["CVE-2026-154798", "CVE-2026-154799", "CVE-2026-154800", "CVE-2026-154801", "CVE-2026-154808"];
 
   const findings: Finding[] = [
@@ -436,9 +434,9 @@ describe("Batch B2 deferred corpus (secondary manifest fixtures → real check o
     ...checkNextVersionCVEs("12.3.5", legacyLabel),
     ...checkKnownDependencyCVEs(legacyDeps, legacyLabel),
     ...checkLockfilePresence(emptyDir, "fixtures/legacy-app"),
-    // supported-app: everything clean; a real lockfile means checkLockfilePresence stays silent.
+    // supported-app: supported next, patched react-dom; a real lockfile means checkLockfilePresence stays silent.
     ...checkNextVersionCVEs("15.5.28", supportedLabel),
-    ...checkKnownDependencyCVEs(supportedDeps, supportedLabel).filter((f) => !SUPPORTED_APP_LATER_NEXT_ADVISORIES.includes(f.id.replace(/^DEP-/, "").replace(/#.*/, ""))),
+    ...checkKnownDependencyCVEs(supportedDeps, supportedLabel),
   ];
   // GitLab #1503: legacy-app ships no lockfile, so the root scan also runs the declared-range OSV
   // query on it (replaying the committed snapshot, as the dry-run and validate-calibration do).
@@ -479,13 +477,9 @@ describe("Batch B2 deferred corpus (secondary manifest fixtures → real check o
     expect(high).toContain("SUP-NO-LOCKFILE");
   });
 
-  it("leaves out of supported-app only the five December 2026 next advisories its pin is inside", () => {
-    const drawn = checkKnownDependencyCVEs(supportedDeps, supportedLabel).map((f) => f.id.replace(/^DEP-/, "").replace(/#.*/, "")).sort();
+  it("draws from the supported-app fixture only the five December 2026 next advisories its pin is inside", () => {
+    const drawn = findings.filter((f) => f.location.includes("supported-app")).map((f) => f.id.replace(/^DEP-/, "").replace(/#.*/, "")).sort();
     expect(drawn).toEqual(SUPPORTED_APP_LATER_NEXT_ADVISORIES);
-  });
-
-  it("draws nothing at all from the supported-app fixture", () => {
-    expect(findings.filter((f) => f.location.includes("supported-app"))).toEqual([]);
   });
 });
 

@@ -1,0 +1,388 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { assembleEngagementDocument } from "../audit-report.js";
+import { conservationLedger } from "../conservation-ledger.js";
+import { renderFidelityBreaches } from "../render-fidelity.js";
+import { buildHtml } from "../../report-template/render.mjs";
+import { esc } from "../../report-template/sections.mjs";
+import { checkKnownDependencyCVEs, inventoryOsvInputs, runOsvScanner } from "./dependencies.js";
+import { MechanicalScanContext } from "./mechanical-context.js";
+import { runRegisteredDependencyDetectors } from "./mechanical-dependency-registry.js";
+
+// A stand-in osv-scanner that reports every package the lockfile it is given resolves, so nested lockfiles are assessed.
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  const fs = await import("node:fs");
+  const sbom = await import("../sbom.js");
+  return { ...actual, execFileSync: vi.fn((bin: string, args: string[], opts: unknown) => {
+    if (bin !== "osv-scanner") return actual.execFileSync(bin as never, args as never, opts as never);
+    const lockfile = args[args.length - 1]!;
+    const parsed = sbom.parsePackageLock(fs.readFileSync(lockfile, "utf8"));
+    return JSON.stringify({ results: [{ source: { path: lockfile }, packages: parsed.components.map((c) => ({ package: { name: c.name, version: c.version, ecosystem: "npm" } })) }] });
+  }) };
+});
+
+// GitLab #3259: the curated dependency check merged every workspace manifest's declarations into one map, so the last
+// manifest won per name, and gave a nested lockfile root no declared fallback for a name its lockfile does not record.
+let dir: string;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), "harvey-curated-decl-"));
+});
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+const put = (path: string, value: unknown): void => {
+  mkdirSync(dirname(join(dir, path)), { recursive: true });
+  writeFileSync(join(dir, path), typeof value === "string" ? value : JSON.stringify(value));
+};
+const reset = (): void => {
+  rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dir);
+};
+const npmLock = (copies: Record<string, string>): string => JSON.stringify({
+  name: "root", lockfileVersion: 3,
+  packages: { "": { name: "root" }, ...Object.fromEntries(Object.entries(copies).map(([path, version]) => [path, { version }])) },
+});
+
+async function earlyRun(withOsv = false): Promise<Awaited<ReturnType<typeof runRegisteredDependencyDetectors>>> {
+  const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8"));
+  const context = new MechanicalScanContext(dir);
+  const run = withOsv ? runOsvScanner(dir, inventoryOsvInputs(dir, context.paths)) : undefined;
+  return runRegisteredDependencyDetectors({ context, pkg, osv: run ? { result: run.result, assessment: run.assessment } : { failure: "offline fixture" }, skipNetworkChecks: true }, "early");
+}
+const eolRows = (all: Awaited<ReturnType<typeof earlyRun>>) => all.findings.filter((f) => f.id.startsWith("DEP-NEXT-EOL"));
+const curatedIds = (all: Awaited<ReturnType<typeof earlyRun>>): string[] => (all.findingsByDetector["curated-dependency-cves"] ?? []).map((f) => f.id).sort();
+/** The rows one manifest's own pin draws, with the id the run gives a row at that manifest. */
+const rowsFor = (manifest: string, name: string, version: string): string[] => checkKnownDependencyCVEs({ [name]: version }, manifest).map((f) => f.id);
+
+// Each package the curated check covers: a pin inside an advisory, and a release outside the ones that pin is in.
+const PACKAGES = [
+  ["next", "15.5.28", "16.5.2"],
+  ["ws", "7.4.6", "8.23.4"],
+  ["axios", "1.7.9", "1.22.0"],
+  ["undici", "7.0.0", "8.14.1"],
+  ["jsonwebtoken", "8.5.1", "9.0.2"],
+] as const;
+
+describe.each(PACKAGES)("curated advisories judge every manifest's own %s declaration (GitLab #3259)", (name, old, current) => {
+  const member = (version: string, section = "dependencies") => ({ name: "member", [section]: { [name]: version } });
+
+  it("in a workspace with no lockfile, the root's pin survives a member's newer one", async () => {
+    put("package.json", { name: "root", private: true, workspaces: ["apps/*"], dependencies: { [name]: old } });
+    put("apps/b/package.json", member(current));
+    const expected = [...rowsFor("package.json", name, old), ...rowsFor("apps/b/package.json", name, current)].sort();
+    expect(rowsFor("package.json", name, old).length).toBeGreaterThan(0);
+    expect(curatedIds(await earlyRun())).toEqual(expected);
+  });
+
+  it("in a workspace with no lockfile, one member's pin survives another's, in either order", async () => {
+    for (const [first, second] of [["a", "b"], ["b", "a"]] as const) {
+      reset();
+      put("package.json", { name: "root", private: true, workspaces: ["apps/*"] });
+      put(`apps/${first}/package.json`, member(old));
+      put(`apps/${second}/package.json`, member(current));
+      const expected = [...rowsFor(`apps/${first}/package.json`, name, old), ...rowsFor(`apps/${second}/package.json`, name, current)].sort();
+      const all = await earlyRun();
+      expect(curatedIds(all), `vulnerable member is apps/${first}`).toEqual(expected);
+      expect(all.findingsByDetector["curated-dependency-cves"]!.filter((f) => f.id.includes("apps/")).every((f) => f.location.startsWith("apps/"))).toBe(true);
+    }
+  });
+
+  it.each([false, true])("a nested lockfile that does not record it is judged from the manifest beside it (OSV assessed: %s)", async (withOsv) => {
+    put("package.json", { name: "root", private: true });
+    put("sub/package.json", member(old));
+    put("sub/package-lock.json", npmLock({ "node_modules/left-pad": "1.3.0" }));
+    expect(curatedIds(await earlyRun(withOsv))).toEqual(rowsFor("sub/package.json", name, old).sort());
+  });
+
+  it("a nested lockfile's recorded copy governs over the manifest's declaration", async () => {
+    put("package.json", { name: "root", private: true });
+    put("sub/package.json", member(old));
+    put("sub/package-lock.json", npmLock({ [`node_modules/${name}`]: current }));
+    expect(curatedIds(await earlyRun(true))).toEqual(rowsFor("sub/package.json", name, current).sort());
+  });
+
+  it("a member the root lockfile does not record is judged at the member; a recorded one is judged once", async () => {
+    put("package.json", { name: "root", private: true, workspaces: ["apps/*"] });
+    put("apps/a/package.json", member(old));
+    put("package-lock.json", npmLock({ "node_modules/left-pad": "1.3.0" }));
+    expect(curatedIds(await earlyRun(true))).toEqual(rowsFor("apps/a/package.json", name, old).sort());
+    put("package-lock.json", npmLock({ [`apps/a/node_modules/${name}`]: old }));
+    expect(curatedIds(await earlyRun(true))).toEqual(rowsFor("package.json", name, old).sort());
+  });
+
+  it("a peer-only declaration is judged, as the end-of-life check judges it", async () => {
+    put("package.json", { name: "root", private: true, workspaces: ["apps/*"] });
+    put("apps/a/package.json", member(old, "peerDependencies"));
+    const all = await earlyRun();
+    expect(curatedIds(all)).toEqual(rowsFor("apps/a/package.json", name, old).sort());
+    expect(JSON.stringify(all.records.find((r) => r.detector === "curated-dependency-cves")!.examinedUnitIdentities)).toContain(`apps/a/package.json#${name}`);
+  });
+});
+
+describe("several packages and manifests in one run (GitLab #3259)", () => {
+  it("delivers every manifest's rows to the document and the rendered page, with no duplicate id or unit", async () => {
+    put("package.json", { name: "root", private: true, workspaces: ["apps/*"], dependencies: { next: "15.5.28", ws: "8.23.4" } });
+    put("apps/a/package.json", { name: "a", dependencies: { next: "16.5.2", ws: "7.4.6", axios: "1.7.9" } });
+    put("apps/b/package.json", { name: "b", devDependencies: { axios: "1.22.0", jsonwebtoken: "8.5.1" } });
+    put("sub/package.json", { name: "sub", dependencies: { undici: "7.0.0", next: "15.5.28" } });
+    put("sub/package-lock.json", npmLock({ "node_modules/left-pad": "1.3.0" }));
+    const all = await earlyRun(true);
+    const expected = [["package.json", "next", "15.5.28"], ["apps/a/package.json", "ws", "7.4.6"], ["apps/a/package.json", "axios", "1.7.9"], ["apps/b/package.json", "jsonwebtoken", "8.5.1"], ["sub/package.json", "undici", "7.0.0"], ["sub/package.json", "next", "15.5.28"]]
+      .flatMap(([manifest, name, version]) => rowsFor(manifest!, name!, version!)).sort();
+    expect(curatedIds(all)).toEqual(expected);
+    const ids = all.findings.map((f) => f.id);
+    expect(ids.filter((id, i) => ids.indexOf(id) !== i)).toEqual([]);
+    for (const record of all.records) {
+      const units = record.examinedUnitIdentities.map((unit) => JSON.stringify(unit));
+      expect(units.filter((unit, i) => units.indexOf(unit) !== i), record.detector).toEqual([]);
+      expect(record.status, record.detector).not.toBe("not-assessed");
+    }
+    const document = assembleEngagementDocument([], { connected: false, dynamic: false, llm: false }, all.findings, {
+      client: "Fixture", subtitle: "Audit", date: "2026-12-21", commit: "fixture", auditor: "Harvey", confidential: true,
+      overallHealth: 5, tenantIsolation: "Unmeasured", authModel: "Unmeasured", headline: "Curated advisories", scope: "Fixture", methodology: "Mechanical", outOfScope: "Live application",
+    });
+    const html = buildHtml(document);
+    expect(conservationLedger(all.findings, document.findings).ok).toBe(true);
+    expect(renderFidelityBreaches(document, html)).toEqual([]);
+    for (const id of expected) {
+      const row = all.findings.find((f) => f.id === id)!;
+      expect(document.findings.some((f) => f.id === id), `${id} delivered`).toBe(true);
+      // Rows past the rollup threshold are listed on the page by id and location.
+      expect(html, `${id} on the page`).toContain(esc(row.id));
+      expect(html, `${id} located on the page`).toContain(esc(row.location));
+    }
+  });
+});
+
+// 219-R1-1: `overrides` (pnpm, npm) or `resolutions` move a member's dependency across a major, so the lockfile records
+// only the replacement. The member's declaration names a version nothing installs.
+const pnpmLock = (importer: string, name: string, specifier: string, version: string): string =>
+  ["lockfileVersion: '9.0'", "", "overrides:", `  ${name}: ${version}`, "", "importers:", "", "  .: {}", "", `  ${importer}:`, "    dependencies:", `      ${name}:`, `        specifier: ${specifier}`, `        version: ${version}`, "", "packages:", "", `  ${name}@${version}:`, "    resolution: {integrity: sha512-AAAA}", "", "snapshots:", "", `  ${name}@${version}: {}`, ""].join("\n");
+const LOCK_SHAPES: { shape: string; write: (name: string, specifier: string, installed: string) => void }[] = [
+  { shape: "pnpm overrides", write: (name, specifier, installed) => {
+    put("package.json", { name: "root", private: true, pnpm: { overrides: { [name]: installed } } });
+    put("pnpm-workspace.yaml", "packages:\n  - apps/*\n");
+    put("pnpm-lock.yaml", pnpmLock("apps/a", name, specifier, installed));
+  } },
+  { shape: "npm overrides", write: (name, _specifier, installed) => {
+    put("package.json", { name: "root", private: true, workspaces: ["apps/*"], overrides: { [name]: installed } });
+    put("package-lock.json", npmLock({ [`node_modules/${name}`]: installed }));
+  } },
+];
+
+describe.each(LOCK_SHAPES)("a member dependency moved across a major by $shape (219-R1-1)", ({ write }) => {
+  it.each([
+    ["axios", "0.21.1", "1.22.0"], ["axios", "^0.21.1", "1.22.0"], ["axios", "0.21.1", "1.7.9"], ["ws", "^7.4.6", "8.18.0"],
+  ])("%s declared %s: only the recorded %s is judged, once", async (name, specifier, installed) => {
+    write(name, specifier, installed);
+    put("apps/a/package.json", { name: "a", dependencies: { [name]: specifier } });
+    const all = await earlyRun();
+    expect(curatedIds(all)).toEqual(rowsFor("package.json", name, installed).sort());
+    expect(all.findingsByDetector["curated-dependency-cves"]!.filter((f) => f.location.startsWith("apps/a")).map((f) => f.evidence)).toEqual([]);
+  });
+
+  it("next declared ^12.3.4 with only 15.5.28 recorded: no end-of-life row, and the member is named with the recorded copy", async () => {
+    write("next", "^12.3.4", "15.5.28");
+    put("apps/a/package.json", { name: "a", dependencies: { next: "^12.3.4" } });
+    const rows = eolRows(await earlyRun());
+    expect(rows.map((f) => f.id)).toEqual(["DEP-NEXT-EOL-02"]);
+    expect(rows[0]!.evidence).toContain('apps/a/package.json declares next in dependencies as "^12.3.4", and the lockfile records next 15.5.28, none of that major, so which copy it installs could not be determined; 12.x is itself below the 14.x line, so the range is end-of-life if that major is what gets installed');
+  });
+
+  // A pin under an override and a pin not yet in the lockfile are the same lockfile shape here, so the pin keeps its row,
+  // worded as declared.
+  it("next pinned 12.3.4 with only 15.5.28 recorded: a row for the declared version, never called installed", async () => {
+    write("next", "12.3.4", "15.5.28");
+    put("apps/a/package.json", { name: "a", dependencies: { next: "12.3.4" } });
+    const rows = eolRows(await earlyRun());
+    expect(rows.map((f) => f.id)).toEqual(["DEP-NEXT-EOL#apps/a/package.json"]);
+    expect(rows[0]!.evidence).not.toContain("Installed next@");
+  });
+});
+
+// 219-R2-1: a member whose major no recorded copy has is not credited with another importer's copy.
+describe("end-of-life next when no recorded copy has the member's major (219-R2-1)", () => {
+  const monorepo = (root: Record<string, string>, members: Record<string, string>, recorded: string): void => {
+    put("package.json", { name: "root", private: true, workspaces: ["apps/*"], dependencies: root });
+    for (const [name, next] of Object.entries(members)) put(`apps/${name}/package.json`, { name, dependencies: { next } });
+    put("package-lock.json", npmLock({ "node_modules/next": recorded }));
+  };
+  const declaredRow = async (): Promise<void> => {
+    const rows = eolRows(await earlyRun());
+    expect(rows.map((f) => f.id)).toEqual(["DEP-NEXT-EOL#apps/a/package.json"]);
+    const row = rows[0]!;
+    expect(row.evidence).toContain("apps/a/package.json declares next@12.3.4");
+    expect(row.evidence).toContain("records next 16.5.2 and no 12.x");
+    expect(row.evidence).not.toContain("Installed next@");
+  };
+
+  it("e1: a pinned end-of-life member keeps its row when the one recorded copy is another member's", async () => {
+    monorepo({}, { a: "12.3.4", b: "16.5.2" }, "16.5.2");
+    await declaredRow();
+  });
+
+  it("e2: the same when the one recorded copy is the root's", async () => {
+    monorepo({ next: "16.5.2" }, { a: "12.3.4" }, "16.5.2");
+    await declaredRow();
+  });
+
+  it("e3: a supported member draws no row for another member's end-of-life copy, and is named", async () => {
+    monorepo({}, { a: "16.5.2", b: "12.3.4" }, "12.3.4");
+    const rows = eolRows(await earlyRun());
+    expect(rows.map((f) => f.id).sort()).toEqual(["DEP-NEXT-EOL#apps/b/package.json", "DEP-NEXT-EOL-02"]);
+    expect(rows.find((f) => f.id === "DEP-NEXT-EOL-02")!.evidence).toContain('apps/a/package.json declares next in dependencies as "16.5.2", and the lockfile records next 12.3.4');
+  });
+
+  it("an end-of-life copy no call judges draws its row at the lockfile, not at the member", async () => {
+    monorepo({}, { a: "16.5.2" }, "12.3.4");
+    const rows = eolRows(await earlyRun());
+    expect(rows.map((f) => [f.id, f.location]).sort()).toEqual([["DEP-NEXT-EOL#package-lock.json", "package-lock.json (next)"], ["DEP-NEXT-EOL-02", "(repo-wide)"]]);
+  });
+
+  it("a recorded source that is not a release version is described, not listed as a version", async () => {
+    monorepo({}, { a: "^12.3.4" }, "16.5.2");
+    // A v1 package-lock holds a git source in the version slot.
+    put("package-lock.json", { name: "root", lockfileVersion: 1, dependencies: { next: { version: "git+https://deploy:hunter2pw@host.example.com/org/next.git" } } });
+    const all = await earlyRun();
+    expect(eolRows(all).find((f) => f.id === "DEP-NEXT-EOL-02")!.evidence).toContain("records next (a source that is not a release version)");
+    expect(JSON.stringify(all.findings)).not.toContain("hunter2pw");
+  });
+});
+
+describe("end-of-life next with a recorded copy of another major (219-R2-1)", () => {
+  const members = (copies: Record<string, string>): void => {
+    put("package.json", { name: "root", private: true, workspaces: ["apps/*"] });
+    put("apps/a/package.json", { name: "a", dependencies: { next: "12.3.4" } });
+    put("package-lock.json", npmLock(copies));
+  };
+
+  it("another end-of-life major: the declared pin keeps its row and the recorded copy draws one at the lockfile", async () => {
+    members({ "node_modules/next": "13.5.0" });
+    const rows = eolRows(await earlyRun());
+    expect(rows.map((f) => f.id).sort()).toEqual(["DEP-NEXT-EOL#apps/a/package.json", "DEP-NEXT-EOL#package-lock.json"]);
+    expect(rows.find((f) => f.id === "DEP-NEXT-EOL#package-lock.json")!.evidence).toContain("Installed next@13.5.0 (resolved from package-lock.json)");
+  });
+
+  it("several recorded copies, none of the member's major: named with every copy", async () => {
+    members({ "node_modules/next": "15.5.28", "apps/b/node_modules/next": "16.5.2" });
+    put("apps/a/package.json", { name: "a", dependencies: { next: "^12.3.4" } });
+    const rows = eolRows(await earlyRun());
+    expect(rows.map((f) => f.id)).toEqual(["DEP-NEXT-EOL-02"]);
+    expect(rows[0]!.evidence).toContain('apps/a/package.json declares next in dependencies as "^12.3.4", and the lockfile records next 15.5.28, 16.5.2');
+    expect(JSON.stringify(rows)).not.toContain("Installed next@12.3.4");
+  });
+});
+
+// 219-R3-1: the disclosure for an unmatched declaration says what is unknown and how to settle it.
+describe("what the end-of-life disclosure says (219-R3-1)", () => {
+  const monorepo = (root: Record<string, string>, members: Record<string, string>, recorded: string): void => {
+    put("package.json", { name: "root", private: true, workspaces: ["apps/*"], dependencies: root, overrides: { next: recorded } });
+    for (const [name, next] of Object.entries(members)) put(`apps/${name}/package.json`, { name, dependencies: { next } });
+    put("package-lock.json", npmLock({ "node_modules/next": recorded }));
+  };
+  const assembled = async (): Promise<{ status: string; ids: string[] }> => {
+    const rows = eolRows(await earlyRun());
+    const document = assembleEngagementDocument([{ module: "M1", status: "ran" }], { connected: true, dynamic: true, llm: true }, rows, {
+      client: "Fixture", subtitle: "Audit", date: "2026-12-21", commit: "fixture", auditor: "Harvey", confidential: true,
+      overallHealth: 5, tenantIsolation: "Unmeasured", authModel: "Unmeasured", headline: "Next end of life", scope: "Fixture", methodology: "Mechanical", outOfScope: "Live application",
+    });
+    return { status: document.coverage!.find((row) => row.module === "M1")!.status, ids: rows.map((f) => f.id) };
+  };
+
+  it.each([["^15.0.0", {}], ["16.5.2", {}], ["^15.5.28", { next: "16.0.1" }]] as const)("a supported %s overridden to a supported major draws no row and leaves M1 ran", async (declared, root) => {
+    monorepo(root, { a: declared }, "16.0.1");
+    expect(await assembled()).toEqual({ status: "ran", ids: [] });
+  });
+
+  it("an unmatched end-of-life range is a real gap, and its text says how to settle it", async () => {
+    monorepo({}, { a: "^12.3.4" }, "16.5.2");
+    const row = eolRows(await earlyRun())[0]!;
+    expect(row.title).toBe("Next.js end-of-life check could not match the installed copy to the next declaration of 1 manifest");
+    expect(row.evidence).toContain("Falsifier: update the lockfile so it records a copy of next of each named manifest's declared major, or align the declaration with the override or resolution that replaces it, and re-run this scan");
+    expect(row.fix).toBe("Update the lockfile so it records a copy of next of each named manifest's declared major, or align the declaration with the override or resolution that replaces it.");
+    expect(`${row.title} ${row.evidence} ${row.fix}`).not.toMatch(/no version can be determined|[Dd]eclare an? (caret|exact)/);
+    expect((await assembled()).status).toBe("partial");
+  });
+
+  it("a specifier naming no version and an unmatched range in one run draw one row each, neither naming the other", async () => {
+    monorepo({}, { a: "^12.3.4", b: "latest" }, "16.5.2");
+    put("package-lock.json", npmLock({ "node_modules/next": "16.5.2", "apps/c/node_modules/next": "15.5.28" }));
+    const rows = eolRows(await earlyRun());
+    expect(rows.map((f) => f.id).sort()).toEqual(["DEP-NEXT-EOL-01", "DEP-NEXT-EOL-02"]);
+    const versionless = rows.find((f) => f.id === "DEP-NEXT-EOL-01")!;
+    const unmatched = rows.find((f) => f.id === "DEP-NEXT-EOL-02")!;
+    expect(versionless.evidence).toContain("apps/b/package.json");
+    expect(versionless.evidence).not.toContain("apps/a/package.json");
+    expect(unmatched.evidence).toContain("apps/a/package.json");
+    expect(unmatched.evidence).not.toContain("apps/b/package.json");
+  });
+});
+
+// 219-S2-1: the curated producer was enabled only with a root manifest, a member or a nested root.
+describe.each(PACKAGES)("a single-package project with a root lockfile and no readable root manifest: %s (219-S2-1)", (name, old) => {
+  it.each([["missing", undefined], ["unparseable", "{"]])("is judged from the lockfile when package.json is %s", async (_label, text) => {
+    if (text !== undefined) put("package.json", text);
+    put("package-lock.json", npmLock({ [`node_modules/${name}`]: old }));
+    const all = await runRegisteredDependencyDetectors({ context: new MechanicalScanContext(dir), pkg: null, osv: { failure: "offline fixture" }, skipNetworkChecks: true }, "early");
+    expect(all.records.find((r) => r.detector === "curated-dependency-cves")!.status).toBe("ran");
+    expect(curatedIds(all).length).toBeGreaterThan(0);
+    expect(curatedIds(all).every((id) => id.endsWith("#package-lock.json"))).toBe(true);
+  });
+});
+
+// 219-R1-2: three layouts that reached no curated call.
+describe.each(PACKAGES)("every manifest declaring %s reaches a curated call (219-R1-2)", (name, old) => {
+  it.each([false, true])("a member of a nested lockfile root whose lockfile covers it but does not record it (OSV assessed: %s)", async (withOsv) => {
+    put("package.json", { name: "root", private: true });
+    put("sub/package.json", { name: "sub", private: true, workspaces: ["packages/*"] });
+    put("sub/packages/x/package.json", { name: "x", dependencies: { [name]: old } });
+    put("sub/package-lock.json", npmLock({ "node_modules/left-pad": "1.3.0", "packages/x": "1.0.0" }));
+    expect(curatedIds(await earlyRun(withOsv))).toEqual(rowsFor("sub/packages/x/package.json", name, old).sort());
+  });
+
+  it.each([{}, { "left-pad": "1.3.0" }])("a nested lockfile-less manifest declaring it only as a peer, beside dependencies %j", async (dependencies) => {
+    put("package.json", { name: "root", private: true });
+    put("lib/package.json", { name: "lib", dependencies, peerDependencies: { [name]: old } });
+    const all = await earlyRun();
+    expect(curatedIds(all)).toEqual(rowsFor("lib/package.json", name, old).sort());
+    expect(JSON.stringify(all.records.find((r) => r.detector === "curated-dependency-cves")!.examinedUnitIdentities)).toContain(`lib/package.json#${name}`);
+  });
+
+  it.each([["missing", undefined], ["unparseable", "{"]])("a workspace with a root lockfile and a %s root package.json", async (_label, text) => {
+    if (text !== undefined) put("package.json", text);
+    put("pnpm-workspace.yaml", "packages:\n  - apps/*\n");
+    put("apps/a/package.json", { name: "a", dependencies: { [name]: old } });
+    put("pnpm-lock.yaml", pnpmLock("apps/a", name, old, old));
+    const context = new MechanicalScanContext(dir);
+    const all = await runRegisteredDependencyDetectors({ context, pkg: null, osv: { failure: "offline fixture" }, skipNetworkChecks: true }, "early");
+    expect(curatedIds(all)).toEqual(checkKnownDependencyCVEs({}, "pnpm-lock.yaml", { source: "pnpm-lock.yaml", versions: new Map([[name, old]]), candidates: new Map([[name, [old]]]) }).map((f) => f.id).sort());
+    expect(all.findings.filter((f) => f.id.startsWith("DEP-NEXT-EOL"))).toEqual([]);
+  });
+});
+
+describe("end-of-life next with no root manifest (219-R1-2)", () => {
+  it("is judged from the root lockfile", async () => {
+    put("pnpm-workspace.yaml", "packages:\n  - apps/*\n");
+    put("apps/a/package.json", { name: "a", dependencies: { next: "12.3.4" } });
+    put("pnpm-lock.yaml", pnpmLock("apps/a", "next", "12.3.4", "12.3.4"));
+    const all = await runRegisteredDependencyDetectors({ context: new MechanicalScanContext(dir), pkg: null, osv: { failure: "offline fixture" }, skipNetworkChecks: true }, "early");
+    expect(all.findings.filter((f) => f.id.startsWith("DEP-NEXT-EOL")).map((f) => f.id)).toEqual(["DEP-NEXT-EOL#pnpm-lock.yaml"]);
+  });
+});
+
+// 219-S1-1: the report names a nested root's package.json when it does not parse as a manifest.
+describe("an unreadable package.json beside a nested lockfile (219-S1-1)", () => {
+  it.each([
+    ["malformed JSON", (): void => put("sub/package.json", "{")],
+    ["a directory", (): void => { mkdirSync(join(dir, "sub/package.json"), { recursive: true }); }],
+  ])("is named in the supply-chain scope row when it is %s", async (_label, write) => {
+    put("package.json", { name: "root", private: true });
+    write();
+    put("sub/package-lock.json", npmLock({ "node_modules/left-pad": "1.3.0" }));
+    const context = new MechanicalScanContext(dir);
+    const all = await runRegisteredDependencyDetectors({ context, pkg: { }, osv: { failure: "offline fixture" }, skipNetworkChecks: true }, "supply");
+    expect(all.findings.find((f) => f.id === "SUP-SCOPE-00")!.evidence).toContain("could not be parsed and contributed nothing: sub/package.json");
+  });
+});

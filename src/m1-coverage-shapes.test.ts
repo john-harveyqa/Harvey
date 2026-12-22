@@ -79,6 +79,7 @@ gitleaksAllowlistDisclosure([{ file: "a.ts", rule: "r", reason: "sample-path" }]
     only(semgrepPinnedRuleExclusionFindings([{ ruleId: "r", family: "f", packs: ["p"], admittedSemanticSha256: ["a"], observedSemanticSha256: "b" }]), "SEM-PIN-00"),
     semgrepUnavailableFinding("missing"),
     only(checkWorkspaceNextEol([{ manifest: "apps/a/package.json", specifier: "latest" }], undefined, false), "DEP-NEXT-EOL-01"),
+    only(checkWorkspaceNextEol([{ manifest: "apps/a/package.json", specifier: "^12.3.4" }], { versions: new Map([["next", "16.5.2"]]), candidates: new Map([["next", ["16.5.2"]]]), source: "package-lock.json" }, false), "DEP-NEXT-EOL-02"),
     unrankedCveDisclosure(2),
     slopsquatCoverageFinding(["x"], "registry returned HTTP 503"),
     licenseCoverageFinding(["x"], "no verdict"),
