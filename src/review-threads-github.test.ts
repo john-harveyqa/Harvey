@@ -2,7 +2,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { collectRowsGithub, createGhApi, parseRepo, postFindingsGithub, prsUpdatedSince, resolveFindingGithub, type GhApi } from "./review-threads-github.js";
+import { publishable, collectRowsGithub, createGhApi, parseRepo, postFindingsGithub, prsUpdatedSince, resolveFindingGithub, type GhApi } from "./review-threads-github.js";
 import { countAnswers, parseVerdict, threadBody } from "./review-threads.js";
 
 const REPO = { owner: "john-harveyqa", name: "Harvey" };
@@ -930,5 +930,28 @@ describe("an invisible character inside a credential assignment (GitLab#3038)", 
     const g = fakeGh({ files: ["a.ts"] });
     postFindingsGithub(g.api, REPO, 9, parseVerdict({ mr: 9, pass: "defect", findings: [{ id: "9-R1-1", class: "c", severity: "important", why }] }), false, NO_SECRETS);
     expect(g.calls.some((c) => c.document === "addThread")).toBe(true);
+  });
+});
+
+// GitLab #3271: quoted JSON and test assertions inside a finding carry a value's escaped form and written-out line breaks.
+describe("text quoted in escaped form (GitLab #3271)", () => {
+  it.each([["a quote", 'va"lue'], ["a backslash", "va\\lue"], ["a newline", "va\nlue"], ["a tab", "va\tlue"]])("refuses the JSON-escaped form of a held value containing %s, and hides it in the refusal", (_name, odd) => {
+    const held = ["held", odd, "long", "enough"].join("-");
+    const escaped = JSON.stringify(held).slice(1, -1);
+    let message = "";
+    try { publishable([{ id: "9-R1-1", body: `the assertion printed {"out":"${escaped}"} and stopped` }], [held]); } catch (e) { message = (e as Error).message; }
+    expect(message).toMatch(/refusing to publish/);
+    expect(message).toContain("this environment's credential value");
+    expect(message).not.toContain(escaped);
+  });
+
+  it.each(["n", "r", "t"])("replaces a user-directory path that follows a written-out backslash-%s", (letter) => {
+    const r = publishable([{ id: "9-R1-1", body: `expected "first line\\${letter}/Users/` + `someone/work/x.log" to equal` }], []);
+    expect(r.sent[0]).toBe(`expected "first line\\${letter}[local path]" to equal`);
+    expect(r.rewritten).toHaveLength(1);
+  });
+
+  it("still leaves a word that merely ends in n, r or t before a slash alone", () => {
+    for (const body of ["run/tmp/x is a relative path", "the amount/home figure", "a\\x/tmp/y"]) expect(publishable([{ id: "9-R1-1", body }], []).sent[0], body).toBe(body);
   });
 });

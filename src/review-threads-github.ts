@@ -120,7 +120,9 @@ const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 function localPathRe(): RegExp {
   const own = [homedir(), tmpdir()].filter((root) => root.length > 1).map(escapeRe);
   const roots = [...own, `/(?:Users|home|Volumes)/[^/${PATH_STOP}]+`, "/root", "/private/(?:tmp|var)", "/tmp", "/var/(?:folders|tmp)", "~(?=/)"];
-  return new RegExp(`(?<![\\w.~-])(?:${roots.join("|")})(?=[/${PATH_STOP}]|$)[^${PATH_STOP}]*`, "g");
+  // A path may also open right after a written-out escape (a backslash and n, r or t): quoted JSON and
+  // test assertions carry line breaks that way, and the escape's letter is not part of a word (GitLab #3271).
+  return new RegExp(`(?:(?<![\\w.~-])|(?<=\\\\[nrt]))(?:${roots.join("|")})(?=[/${PATH_STOP}]|$)[^${PATH_STOP}]*`, "g");
 }
 
 function replaceLocalPaths(text: string): { text: string; count: number } {
@@ -299,7 +301,14 @@ function excerpts(text: string, hits: Hit[], shown: { from: number; to: number }
 }
 
 // Every body made publishable or the whole run refused: paths replaced, credential shapes refused.
-export function publishable(bodies: { id: string; body: string }[], secrets: readonly string[]): { sent: string[]; rewritten: string[] } {
+// A held value that holds a quote, a backslash or a line break is written differently inside quoted
+// JSON, so its escaped form is held as well (GitLab #3271).
+function withEscapedForms(secrets: readonly string[]): string[] {
+  return [...new Set(secrets.flatMap((s) => [s, JSON.stringify(s).slice(1, -1)]))];
+}
+
+export function publishable(bodies: { id: string; body: string }[], held: readonly string[]): { sent: string[]; rewritten: string[] } {
+  const secrets = withEscapedForms(held);
   const refused: string[] = [];
   const rewritten: string[] = [];
   const sent = bodies.map(({ id, body }) => {

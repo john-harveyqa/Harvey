@@ -103,9 +103,8 @@ function send(api: CommentsApi, repo: GhRepo, pr: number, id: string, body: stri
 // The egress check's rules are written for plain text (222-S1-1, 222-R1-1). Run on serialised JSON
 // they miss a path after an escaped newline or tab and a held value that holds a quote, and a
 // replacement inside an escaped string breaks the JSON. So every string and every key is checked
-// decoded, one at a time, and the replaced text is what gets serialised. The serialised block is then
-// checked once more, only to refuse: that pass sees a credential-named key next to its value, which
-// no single string shows, and anything it would still rewrite is a gap in the first pass.
+// decoded, one at a time, and the replaced text is what gets serialised. Each key is then checked
+// next to its value, only to refuse, and never in serialised form.
 // Every line of pretty-printed JSON opens with a space, a bracket or a brace, so a tilde fence in a
 // verdict's own text does not end the block early (the test with fences and tildes holds this).
 function sendJson(api: CommentsApi, repo: GhRepo, pr: number, head: string, value: unknown, secrets: readonly string[]): string[] {
@@ -125,15 +124,26 @@ function sendJson(api: CommentsApi, repo: GhRepo, pr: number, head: string, valu
     return v;
   };
   const clean = walk(value);
-  const block = JSON.stringify(clean, null, 2);
-  // Only when every string passed (222-S2-1): a refusal prints the text around a match with held values
-  // masked, and in serialised text a held value that holds a quote or a newline is not recognised,
-  // so the block's excerpt would print the value the string's own refusal had just hidden.
+  // Each key next to its own value, as plain text. This is what no single string shows: a
+  // credential-named key and the value under it. The value is written decoded, because the rules read
+  // plain text and an escape's letter in front of a commit sha made a harmless verdict look like a key
+  // (GitLab #3273). A list or an object under the key is written as its opening bracket only: its own
+  // strings and pairs are checked where they sit.
+  const pairs = (v: unknown): string[] => {
+    if (Array.isArray(v)) return v.flatMap(pairs);
+    if (typeof v !== "object" || v === null) return [];
+    return Object.entries(v).flatMap(([k, child]) => [`${JSON.stringify(k)}: ${typeof child === "string" ? child : Array.isArray(child) ? "[" : typeof child === "object" && child !== null ? "{" : String(child)}`, ...pairs(child)]);
+  };
+  // Only when every string passed (222-S2-1): a refusal prints the text around a match, and the
+  // string's own refusal has already said what to reword.
   if (!refused.length) {
-    try {
-      if (publishable([{ id: head, body: block }], secrets).rewritten.length) refused.push(`  ${head}: a local path is still in the block after each field was checked; nothing was sent`);
-    } catch (e) { refused.push(e instanceof Error ? e.message.split("\n").slice(1).join("\n") : String(e)); }
+    for (const pair of pairs(clean)) {
+      try {
+        if (publishable([{ id: head, body: pair }], secrets).rewritten.length) refused.push(`  ${head}: a local path is still in a field after each string was checked; nothing was sent`);
+      } catch (e) { refused.push(e instanceof Error ? e.message.split("\n").slice(1).join("\n") : String(e)); }
+    }
   }
+  const block = JSON.stringify(clean, null, 2);
   if (refused.length) throw new Error(`refusing to publish to GitHub; nothing was sent. Each line names the rule that fired and the text around the match with the match hidden; reword the verdict and run again:\n${[...new Set(refused)].join("\n")}`);
   api.post(repo, pr, [head, "", FENCE_OPEN, block, FENCE_CLOSE].join("\n"));
   return replaced ? [`${head}: local paths replaced in ${replaced} field${replaced === 1 ? "" : "s"}`] : [];
