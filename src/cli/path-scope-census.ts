@@ -28,6 +28,7 @@ import {
   type PathScopeCensusRow,
 } from "../scan/path-scope.js";
 import { arg, assertKnownFlags } from "./args.js";
+import { isCliEntryPoint } from "../cli-entry-point.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -244,4 +245,4 @@ export function main(argv: string[] = process.argv): void {
   }
 }
 
-if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === resolve(process.argv[1])) main();
+if (isCliEntryPoint(import.meta.url)) main();

@@ -1,9 +1,9 @@
 import "./sync-stdio.js";
 import { readFileSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { join, relative } from "node:path";
 import ts from "typescript";
 import { readEntriesLstatSafe } from "../fs-walk.js";
+import { isCliEntryPoint } from "../cli-entry-point.js";
 
 export const SYNC_STDIO_IMPORT = "./sync-stdio.js";
 
@@ -98,5 +98,4 @@ export function main(argv = process.argv.slice(2)): void {
   }
 }
 
-const invokedPath = process.argv[1] ? pathToFileURL(resolve(process.argv[1])).href : null;
-if (invokedPath === import.meta.url) main();
+if (isCliEntryPoint(import.meta.url)) main();

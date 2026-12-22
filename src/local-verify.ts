@@ -1,9 +1,9 @@
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 import { runIsolatedPython } from "./python-child.js";
 import { TEST_DEPS_MANIFEST_PATH } from "./verify-artifacts.js";
+import { isCliEntryPoint } from "./cli-entry-point.js";
 
 export type LocalVerificationTier = "focused" | "full";
 
@@ -92,5 +92,4 @@ export function main(): void {
   ]);
 }
 
-const invokedPath = process.argv[1] ? pathToFileURL(resolve(process.argv[1])).href : null;
-if (invokedPath === import.meta.url) main();
+if (isCliEntryPoint(import.meta.url)) main();

@@ -259,6 +259,18 @@ describe("environment census discovery and typed completeness (#1906)", () => {
     expect(members(p.current())).toEqual(members(before));
   });
 
+  // GitLab #2975: a registry dependency may be a CLI too. Its entry check is admitted only as the shared helper's.
+  it("admits an imported module's isCliEntryPoint guard, and only the shared helper's", () => {
+    const files = (binding: string) => ({
+      "src/scan/calibration/registry.ts": "import { entries } from '../inputs.js'; export const CORPUS = [...entries];",
+      "src/scan/inputs.ts": `${binding}\nexport const entries = [{ id: 'ONE', kind: 'negative', location: 'one' }];\nif (isCliEntryPoint(import.meta.url)) { process.exit(1); }\n`,
+      "src/cli-entry-point.ts": "export function isCliEntryPoint(moduleUrl: string): boolean { return false; }\n",
+      "src/cli/validate-calibration.ts": "import { CORPUS } from '../scan/calibration.js';",
+    });
+    expect(() => repository(files("import { isCliEntryPoint } from '../cli-entry-point.js';")).current()).not.toThrow();
+    expect(() => repository(files("function isCliEntryPoint(moduleUrl: string): boolean { return true; }")).current()).toThrow("top-level effects");
+  });
+
   it("records declarations and pending decisions without fabricating observation or acceptance", () => {
     const p = repository({
       "workflow": "jobs:\n  evidence:\n    runs-on: macos-15\n    steps:\n      - uses: vendor/action@v1\n      - run: echo proof\n        shell: bash\n        env:\n          TZ: UTC\n",

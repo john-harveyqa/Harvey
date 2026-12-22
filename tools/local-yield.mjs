@@ -70,9 +70,8 @@
 
 import { spawn } from "node:child_process";
 import os from "node:os";
-import { pathToFileURL } from "node:url";
-import { resolve as resolvePath } from "node:path";
 import { clearTimeout, setTimeout } from "node:timers";
+import { isCliEntryPoint } from "../src/cli-entry-point.ts";
 
 const PROJECT_ID = "87481294";
 /** Statuses in which a job holds, or is about to take, a runner slot. `created` is resolved per pipeline. */
@@ -420,5 +419,4 @@ export async function run(
   return exec(command, childEnv);
 }
 
-const invoked = process.argv[1] ? pathToFileURL(resolvePath(process.argv[1])).href : null;
-if (invoked === import.meta.url) process.exit(await run(process.argv.slice(2)));
+if (isCliEntryPoint(import.meta.url)) process.exit(await run(process.argv.slice(2)));

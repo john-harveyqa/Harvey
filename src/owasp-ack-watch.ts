@@ -1,6 +1,6 @@
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import { resolve } from "node:path";
+// The `.ts` specifier so plain `node` (type stripping) can load this script as well as tsx.
+import { isCliEntryPoint } from "./cli-entry-point.ts";
 
 export interface OwaspProposalSnapshot {
   number: number;
@@ -128,7 +128,7 @@ function main(): void {
   console.log(decision.notify ? decision.headline : "State is baseline or already has a matching receipt; no alert will be recreated.");
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isCliEntryPoint(import.meta.url)) {
   try { main(); }
   catch (error) {
     console.error(error instanceof Error ? error.message : String(error));

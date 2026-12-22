@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { fileURLToPath, URL } from "node:url";
+import { isCliEntryPoint } from "./cli-entry-point.ts";
 
 const DEFAULT_REGISTRY = fileURLToPath(new URL("./heavy-test-workloads.json", import.meta.url));
 const SAFE_TEST_FILE = /^src\/(?:[a-z0-9_.-]+\/)*[a-z0-9_.-]+\.test\.ts$/;
@@ -263,4 +264,4 @@ function main() {
   }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) main();
+if (isCliEntryPoint(import.meta.url)) main();

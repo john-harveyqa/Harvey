@@ -22,11 +22,11 @@
 import "./sync-stdio.js";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { type BugDetection, type CoverageSummary, type GroundTruthBug, type ScoredBug, scoreCoverage, statusFromDynamicProbe, summarizeCoverage } from "../coverage-scorecard.js";
 import type { Finding } from "../findings.js";
 import type { DynamicScorecard } from "../pentest/scorecard.js";
 import { CORPUS, scoreEntry } from "../scan/calibration.js";
+import { isCliEntryPoint } from "../cli-entry-point.js";
 
 // The engagement-rehearsal record for one GROUND-TRUTH.md planted bug. DETECTION is not decided
 // here: exactly one of corpusId (static — the gated corpus entry that answers detection) or
@@ -207,4 +207,4 @@ function main(): void {
 }
 
 // Guarded so dry-run-scorecard.test.ts can import GROUND_TRUTH_BUGS without writing scorecard.json.
-if (process.argv[1] === fileURLToPath(import.meta.url)) main();
+if (isCliEntryPoint(import.meta.url)) main();

@@ -3,6 +3,8 @@
 // argv[1] keeps the spelling it was started with, so a start through a linked folder (macOS reaches its temporary folder
 // through one) never matched and the CLI exited 0 having run nothing. Both sides are resolved to real paths here. A path
 // that does not resolve throws: a CLI with no answer to "was I started?" says so instead of exiting 0 having done nothing.
+// The .mjs tools and the scripts started with plain `node` import this file by its .ts name (Node strips the types), so
+// there is one copy of the rule. Keep it to erasable TypeScript and node: imports.
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 

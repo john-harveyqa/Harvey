@@ -63,6 +63,7 @@ import { loadProtectionCatalog, protectionScopeClass, reviewSourceEncryptionBoun
 import { loadProtectionEvidence } from "../src/pii-protection-review-evidence.js";
 import { parsePrismaSchema } from "../src/prisma-schema-parse.js";
 import { environmentCredentialValues, redactSecrets } from "../src/secret-redact.js";
+import { isCliEntryPoint } from "../src/cli-entry-point.js";
 
 const RULES = [
   // --- HIPAA PHI identifiers / GDPR contact & identity PII ---
@@ -1490,7 +1491,7 @@ function assessmentFailureLines(error) {
   ];
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (isCliEntryPoint(import.meta.url)) {
   if (process.argv.includes("--selftest")) selftest();
   else {
     const run = process.argv.includes("--schema") ? classifyFromSchema : inventory;

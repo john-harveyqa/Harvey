@@ -10,7 +10,6 @@ import "./sync-stdio.js";
 // plan-only run prints that digest so the operator can author the grant.
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { captureReadinessAuthorization, installCliConsoleRedaction } from "../audit-readiness-cli-boundary.js";
 import { discoverJourneyInventoryFromCliTarget } from "../journey-discovery.js";
 import { executeJourneyRun } from "../journey-run.js";
@@ -18,6 +17,7 @@ import type { JourneyAuthorizationInput } from "../journey-run-admission.js";
 import { JOURNEY_HEALTH_STATES, parseJourneyRunAuthorizationV1, sha256Text } from "../journey-run-schema.js";
 import { parseJourneyInventoryV1, serializeJourneyInventoryV1 } from "../journey-schema.js";
 import { arg, assertKnownFlags, targetDir } from "./args.js";
+import { isCliEntryPoint } from "../cli-entry-point.js";
 
 const DEFAULT_TIMEOUT_MS = 600_000;
 
@@ -69,7 +69,7 @@ export async function main(argv: string[] = process.argv, environment: Readonly<
   console.error(`Artifact: ${result.artifactPath}`);
 }
 
-if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+if (isCliEntryPoint(import.meta.url)) {
   main().catch((error: unknown) => {
     console.error(`Journey run failed: ${error instanceof Error ? error.message : String(error)}`);
     process.exitCode = 1;

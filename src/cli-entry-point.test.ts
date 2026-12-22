@@ -2,14 +2,14 @@
 // different, and exited 0 having run nothing. The helper compares real paths and throws when one does not resolve.
 // Failing direction: with the helper's comparison reverted to `resolve(argv1) === fileURLToPath(moduleUrl)`, the
 // "linked prefix" rows and the real-CLI row fail (the CLI exits 0 with empty stderr instead of 2 with the flag error).
-import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { isCliEntryPoint } from "./cli-entry-point.js";
-import { readEntriesSafe } from "./fs-walk.js";
+import { readRecursiveSafe } from "./fs-walk.js";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const roots: string[] = [];
@@ -90,51 +90,128 @@ describe("a CLI started through a path that contains a link", () => {
   });
 });
 
-// Discovery ratchet (GitLab #2948): an entry check in src/cli that compares argv[1] with import.meta.url by hand
-// repeats the defect. New CLIs use isCliEntryPoint. These entries still carry the bare comparison and are listed
-// rather than fixed in the same change; the list may only shrink: a file fixed but still listed fails too.
-const BARE_COMPARISON_STILL_TO_FIX = [
-  "detect-deeper.ts", "discover-journeys.ts", "dry-run-scorecard.ts", "dry-run.ts", "fix-verify.ts", "grade-journeys.ts",
-  "mechanical-scope.ts", "path-scope-census.ts", "pentest.ts", "run-journeys.ts", "scan.ts", "validate-alert-paths.ts", "verify-sync-stdio.ts",
+// GitLab #2975: every entry that compared the two spellings by hand, started by its own path and through a linked
+// checkout. Each gets only an argument (or an environment) that makes it refuse or print usage, and the programs it could
+// start (git, npm, pnpm, docker, gh, glab) are stand-ins that exit 97. `says` is output only the tool's own body writes,
+// so a tool that exits without running it fails the row. `node` rows are the ones started without tsx.
+type Row = { file: string; node?: true; args: (scratchDir: string) => string[]; status: number; says: RegExp };
+const argv = (...args: string[]) => (): string[] => args;
+const TOOLS: Row[] = [
+  { file: "src/cli/detect-deeper.ts", args: argv(), status: 2, says: /usage: SUPABASE_DB_URL/ },
+  { file: "src/cli/discover-journeys.ts", args: argv("--no-such-flag"), status: 2, says: /Unrecognized flag: --no-such-flag/ },
+  { file: "src/cli/dry-run-scorecard.ts", args: (dir) => (writeFileSync(join(dir, "findings-report.json"), "{}"), ["--out", dir]), status: 1, says: /atomic artifact family/ },
+  { file: "src/cli/dry-run.ts", args: (dir) => ["--dynamic-scorecard", join(dir, "absent.json")], status: 1, says: /--dynamic-scorecard .*absent\.json does not exist/ },
+  { file: "src/cli/fix-verify.ts", args: argv(), status: 1, says: /usage: fix-verify/ },
+  { file: "src/cli/grade-journeys.ts", args: argv("--no-such-flag"), status: 2, says: /Unrecognized flag: --no-such-flag/ },
+  { file: "src/cli/mechanical-scope.ts", args: argv("--json-out"), status: 1, says: /--json-out requires a path/ },
+  { file: "src/cli/path-scope-census.ts", args: argv("--no-such-flag"), status: 2, says: /Unrecognized flag: --no-such-flag/ },
+  { file: "src/cli/pentest.ts", args: argv("--mode=no-such-mode"), status: 1, says: /missing required env/ },
+  { file: "src/cli/run-journeys.ts", args: argv("--no-such-flag"), status: 2, says: /Unrecognized flag: --no-such-flag/ },
+  { file: "src/cli/scan.ts", args: argv(), status: 2, says: /usage: scan --mechanical/ },
+  { file: "src/cli/test-deps.ts", args: argv("--no-such-flag"), status: 1, says: /unknown argument --no-such-flag/ },
+  { file: "src/cli/validate-alert-paths.ts", args: argv("--no-such-flag"), status: 2, says: /Unrecognized flag: --no-such-flag/ },
+  { file: "src/cli/verify-sync-stdio.ts", args: (dir) => (writeFileSync(join(dir, "unguarded.ts"), "process.exit(1);\n"), [dir]), status: 1, says: /sync-stdio missing or late in: .*unguarded\.ts/ },
+  { file: "src/local-verify.ts", args: argv(), status: 97, says: /local verify: full gate/ },
+  { file: "src/heavy-test-plan.mjs", node: true, args: argv("--no-such-flag"), status: 1, says: /unknown or incomplete argument: --no-such-flag/ },
+  { file: "src/owasp-ack-watch.ts", node: true, args: argv(), status: 1, says: /Usage: owasp-ack-watch\.ts/ },
+  { file: "src/workflow-alert.ts", node: true, args: argv(), status: 1, says: /--scope must be heavy or aggregate/ },
+  { file: "tools/issue-reference-census.mjs", node: true, args: argv(), status: 1, says: /Command failed: git ls-files/ },
+  { file: "tools/local-yield.mjs", node: true, args: argv(), status: 2, says: /usage: node tools\/local-yield\.mjs/ },
+  { file: "tools/pii-classify.mjs", args: (dir) => ["--schema", join(dir, "absent")], status: 1, says: /Usage: pii-classify --schema/ },
+  { file: "tools/sample-app-history.mjs", node: true, args: argv(), status: 2, says: /usage: node tools\/sample-app-history\.mjs/ },
+  { file: "tools/sample-app-proof.mjs", node: true, args: argv(), status: 1, says: /Command failed: git / },
+  { file: "tools/sample-neutral-root.mjs", node: true, args: argv("no-such-command"), status: 1, says: /usage: node tools\/sample-neutral-root\.mjs/ },
+  { file: "site/assert-sample-pdf-bundle.mjs", node: true, args: argv("--vercel-output"), status: 2, says: /usage: node assert-sample-pdf-bundle\.mjs/ },
 ];
 
-// The one reviewed hand-written form: the test-deps entry resolves both sides itself (GitLab #2695). Named by file and text,
-// not by a substring anywhere in a file.
-const SANCTIONED_REALPATH_FORM = { stem: "test-deps", condition: "process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))" };
+describe("each tool runs its body however its path is spelled", () => {
+  it.each(TOOLS)("$file, by its own path and through a linked checkout", async ({ file, node, args, status, says }) => {
+    const root = scratch();
+    symlinkSync(ROOT, join(root, "checkout"));
+    const bin = join(root, "bin");
+    mkdirSync(bin);
+    for (const name of ["git", "npm", "pnpm", "docker", "gh", "glab"]) {
+      writeFileSync(join(bin, name), "#!/bin/sh\nexit 97\n");
+      chmodSync(join(bin, name), 0o755);
+    }
+    const env = { PATH: [bin, dirname(process.execPath), "/usr/bin", "/bin"].join(":"), HOME: root, TMPDIR: root };
+    // Both spellings at once: a tool that validates its registry before refusing takes most of the test budget alone.
+    await Promise.all(([["own path", realpathSync(ROOT)], ["linked checkout", join(root, "checkout")]] as const).map(async ([spelling, checkout]) => {
+      const work = mkdtempSync(join(root, "work-"));
+      const script = join(checkout, file);
+      const [program, lead] = node ? [process.execPath, [script]] : [join(checkout, "tools", "harvey-tsx"), [script]];
+      const result = await new Promise<{ status: number | null; output: string }>((done, failed) => {
+        const child = spawn(program, [...lead, ...args(work)], { cwd: ROOT, env });
+        let output = "";
+        child.stdout.on("data", (chunk: Buffer) => { output += chunk; });
+        child.stderr.on("data", (chunk: Buffer) => { output += chunk; });
+        child.on("error", failed);
+        child.on("close", (code) => done({ status: code, output }));
+      });
+      expect(result.output, spelling).toMatch(says);
+      expect(result.status, `${spelling}: ${result.output}`).toBe(status);
+    }));
+  });
+});
 
-// Fail safe at file level. A file is clean when it does not mention `import.meta`, or does not read the start arguments
-// in any spelling (`process.argv`, `process["argv"]`, an `argv` import, a destructure: each holds the word `argv` or
-// indexes `process` by a computed key), or when every use of `import.meta` is one of these, read as a folder or a
+// Discovery ratchet (GitLab #2948, #2975): an entry check that compares argv[1] with import.meta.url by hand repeats
+// the defect, anywhere in src, tools or site/*.mjs. New CLIs use isCliEntryPoint.
+
+const withoutCommentLines = (source: string): string => source.split("\n").filter((line) => !/^\s*(?:\/\/|\/\*|\*)/.test(line)).join("\n");
+// `process.argv`, a computed key on `process`, an `argv` import from `node:process` or a destructure of it.
+const READS_START_ARGUMENTS = /\bprocess\s*(?:\?\.|\.)\s*argv\b|\bprocess\s*\[|\bimport\s*\{[^}]*\bargv\b[^}]*\}\s*from\s*["'](?:node:)?process["']|\{[^}]*\bargv\b[^}]*\}\s*=\s*process\b/;
+
+// Fail safe at file level. Comment lines aside, a file is clean when it does not mention `import.meta`, or does not read
+// the start arguments, or when every use of `import.meta` is one of these, read as a folder or a
 // resource rather than an entry check: `if (isCliEntryPoint(import.meta.url))` as the whole condition;
-// `import.meta.dirname` or `dirname(fileURLToPath(import.meta.url))`; `new URL("<literal path>", import.meta.url)` whose
+// `import.meta.dirname` or `dirname(fileURLToPath(import.meta.url))`; `createRequire(import.meta.url)`; `import.meta.resolve(`; `new URL("<literal path>", import.meta.url)` whose
 // literal is a path that does not name the file itself. Any other use (`import.meta.filename`, a destructure, a held
 // variable, the helper inside `||`, `&&` or a ternary, a comparison) flags the file, unless `allowed` holds that exact
 // line, which OWN_PATH_USES supplies for a reviewed stem.
 function hasBareEntryComparison(source: string, stem = "", allowed: readonly string[] = []): boolean {
-  if (!source.includes("import.meta")) return false;
-  if (!/\bargv\b/.test(source) && !/\bprocess\s*\[/.test(source)) return false;
-  if (stem === SANCTIONED_REALPATH_FORM.stem && source.replace(/\s+/g, " ").includes(SANCTIONED_REALPATH_FORM.condition)) return false;
-  const remaining = source
+  const text = withoutCommentLines(source);
+  if (!text.includes("import.meta") || !READS_START_ARGUMENTS.test(text)) return false;
+  const remaining = text
     .replace(/\bif\s*\(\s*isCliEntryPoint\(\s*import\.meta\.url\s*\)\s*\)/g, "")
     .replace(/\bdirname\(\s*fileURLToPath\(\s*import\.meta\.url\s*\)\s*\)/g, "")
     .replace(/\bimport\.meta\.dirname\b/g, "")
+    .replace(/\bcreateRequire\(\s*import\.meta\.url\s*\)/g, "")
+    .replace(/\bimport\.meta\.resolve\(/g, "(")
     .replace(/new URL\(\s*(["'`])((?:(?!\1).)*)\1\s*,\s*import\.meta\.url\s*\)/g, (whole: string, _quote: string, literal: string) =>
       /^(?:[?#]|$)/.test(literal) || literal.includes("${") || (stem !== "" && literal.includes(stem)) ? whole : "");
   return remaining.split("\n").some((line) => line.includes("import.meta") && !allowed.includes(line.trim()));
 }
 
 // CLIs that read their start arguments and also use the module URL, and run unconditionally rather than behind an entry
-// check. Keyed by stem; `lines` are the exact remaining uses, so a comparison added to the file is flagged again.
+// check, plus the one file that keeps its own real-path comparison. Keyed by repository path; `lines` are the exact remaining uses, so a comparison added to the file is flagged again.
 const OWN_PATH_USES: Record<string, { note: string; lines: string[] }> = {
-  "reader-report": {
+  "src/scan/jscpd-primed.mjs": {
+    note: "resolves both sides to real paths itself and answers false under `node -e`; a child process that loads only node: modules and jscpd",
+    lines: [
+      "return process.argv[1] !== undefined && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));",
+    ],
+  },
+  "tools/pii-classify.mjs": {
+    note: "takes its own file name to keep itself out of its self-test fixtures; the entry check beside it uses the helper",
+    lines: ["const ownFile = basename(fileURLToPath(import.meta.url));"],
+  },
+  "tools/report-pdf-acceptance.mjs": {
+    note: "resolves helper modules against its own URL and rewrites the specifiers of code it generates; runs unconditionally",
+    lines: [
+      'const { GroupCpuMeter, createCpuBoundJudge } = await loadTs("../src/process-group-cpu.ts", import.meta.url);',
+      'const { readNamesVolatile } = await loadTs("../src/fs-walk.ts", import.meta.url);',
+      "(_match, call, specifier) => `${call}(${JSON.stringify(pathToFileURL(resolve(root, \"report-template\", specifier)).href)}, import.meta.url)`)",
+    ],
+  },
+  "src/cli/reader-report.ts": {
     note: "names its own path relative to the repository root for the reader lookup; runs unconditionally",
     lines: ["const ENTRY = relative(ROOT, fileURLToPath(import.meta.url));"],
   },
-  "mutation-scan": {
+  "src/cli/mutation-scan.ts": {
     note: "hands its own path to the child it starts for each workspace; runs unconditionally",
     lines: ['const output = runMutationWorkspaces(plan, { storage, cliPath: fileURLToPath(import.meta.url), flags: forwarded, planOnly: args.includes("--plan") });'],
   },
-  "review-scope": {
+  "src/cli/review-scope.ts": {
     note: "names its own path relative to the repository root and sets the parent URL of a loader hook; runs unconditionally",
     lines: [
       "const ENTRY = relative(ROOT, fileURLToPath(import.meta.url));",
@@ -177,12 +254,6 @@ describe("hasBareEntryComparison", () => {
     expect(hasBareEntryComparison(source, "tool")).toBe(false);
   });
 
-  it("passes the real-path form only in the test-deps entry", () => {
-    const form = `if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(${U}))) {\n  main();\n}`;
-    expect(hasBareEntryComparison(form, "test-deps")).toBe(false);
-    expect(hasBareEntryComparison(form, "other")).toBe(true);
-  });
-
   it("passes a file whose own-path use is listed, and flags the same file once a comparison is added", () => {
     const line = "const ENTRY = relative(ROOT, fileURLToPath(import.meta.url));";
     const source = `const a = process.argv.slice(2);\n  ${line}\n`;
@@ -192,27 +263,41 @@ describe("hasBareEntryComparison", () => {
   });
 });
 
-describe("src/cli entry checks", () => {
-  const files = readEntriesSafe(join(ROOT, "src", "cli")).entries.filter((entry) => entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts"));
-  const stemOf = (name: string): string => name.replace(/\.ts$/, "");
+// A second entry helper takes the module URL as a parameter, so it need not mention `import.meta` itself; it does have
+// to read the start path. The listed files read it for something else.
+const START_PATH_READERS = ["src/cli-entry-point.ts", "src/corpus-package-manager.ts", "src/scan/jscpd-primed.mjs"];
+const readsStartPath = (source: string): boolean => /process\.argv(?:\?\.)?(?:\[1\]|\.at\(1\))/.test(withoutCommentLines(source));
 
-  it("the flagged entries are exactly the known list: a new bare comparison fails, and so does a fixed file left on it", () => {
-    const bare = files
-      .filter((entry) => hasBareEntryComparison(readFileSync(entry.path, "utf8"), stemOf(entry.name), OWN_PATH_USES[stemOf(entry.name)]?.lines))
-      .map((entry) => entry.name)
-      .sort();
-    expect(bare).toEqual([...BARE_COMPARISON_STILL_TO_FIX].sort());
+describe("entry checks in src, tools and site/*.mjs", () => {
+  const code = /\.(?:ts|mjs|cjs|js)$/;
+  const files = ["src", "tools", "site"].flatMap((top) => readRecursiveSafe(join(ROOT, top))
+    .filter((path) => code.test(path) && !/\.test\.[a-z]+$/.test(path) && !/(?:^|\/)(?:__fixtures__|node_modules|\.next)\//.test(path))
+    .filter((path) => top !== "site" || (!path.includes("/") && path.endsWith(".mjs")))
+    .map((path) => `${top}/${path}`));
+  const source = (file: string): string => readFileSync(join(ROOT, file), "utf8");
+  const stemOf = (file: string): string => file.slice(file.lastIndexOf("/") + 1).replace(code, "");
+
+  it("walks all three roots", () => {
+    expect(files).toEqual(expect.arrayContaining(["src/cli/scan.ts", "src/heavy-test-plan.mjs", "tools/local-yield.mjs", "site/assert-sample-pdf-bundle.mjs"]));
+    expect(TOOLS.map((row) => row.file).filter((file) => !files.includes(file))).toEqual([]);
+  });
+
+  it("no file compares its own path with the start path by hand", () => {
+    expect(files.filter((file) => hasBareEntryComparison(source(file), stemOf(file), OWN_PATH_USES[file]?.lines))).toEqual([]);
+  });
+
+  it("only the helper and the listed files read the start path, so there is no second entry helper", () => {
+    expect(readsStartPath("export const isMain = (url, entry = process.argv[1]) => url.endsWith(entry);")).toBe(true);
+    expect(files.filter((file) => readsStartPath(source(file))).sort()).toEqual(START_PATH_READERS);
   });
 
   it("each listed own-path use is still needed: the file is flagged without it, and every listed line is in the file", () => {
-    for (const [stem, { lines, note }] of Object.entries(OWN_PATH_USES)) {
-      const entry = files.find((candidate) => stemOf(candidate.name) === stem);
-      expect(entry, `${stem} is a src/cli file`).toBeDefined();
-      const source = readFileSync(entry!.path, "utf8");
-      expect(hasBareEntryComparison(source, stem), `${stem} is flagged without its listing`).toBe(true);
-      for (const line of lines) expect(source.split("\n").map((text) => text.trim()), `${stem}: ${line}`).toContain(line);
-      expect(note.length, `${stem} has a note`).toBeGreaterThan(20);
+    for (const [file, { lines, note }] of Object.entries(OWN_PATH_USES)) {
+      expect(files, `${file} is walked`).toContain(file);
+      expect(hasBareEntryComparison(source(file), stemOf(file)), `${file} is flagged without its listing`).toBe(true);
+      for (const line of lines) expect(source(file).split("\n").map((text) => text.trim()), `${file}: ${line}`).toContain(line);
+      expect(note.length, `${file} has a note`).toBeGreaterThan(20);
     }
-    expect(Object.keys(OWN_PATH_USES).length).toBeLessThanOrEqual(5);
+    expect(Object.keys(OWN_PATH_USES).length).toBeLessThanOrEqual(6);
   });
 });

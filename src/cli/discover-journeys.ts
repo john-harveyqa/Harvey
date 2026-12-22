@@ -1,10 +1,10 @@
 import "./sync-stdio.js";
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { discoverJourneyInventoryFromCliTarget } from "../journey-discovery.js";
 import { serializeJourneyInventoryV1 } from "../journey-schema.js";
 import { arg, assertKnownFlags, targetDir } from "./args.js";
+import { isCliEntryPoint } from "../cli-entry-point.js";
 
 function positionalTarget(argv: string[]): string | undefined {
   for (let index = 2; index < argv.length; index++) {
@@ -27,7 +27,7 @@ export function main(argv: string[] = process.argv): void {
   else writeFileSync(resolve(output), serialized, "utf8");
 }
 
-if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+if (isCliEntryPoint(import.meta.url)) {
   try { main(); }
   catch (error) {
     console.error(`Journey discovery failed: ${error instanceof Error ? error.message : String(error)}`);

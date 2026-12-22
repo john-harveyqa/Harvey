@@ -61,6 +61,7 @@ import {
 } from "../test-deps.js";
 import { runInOwnGroup } from "../grouped-spawn.js";
 import { ciDiffBase, githubRun, VERIFY_ARTIFACT_DIR } from "../verify-artifacts.js";
+import { isCliEntryPoint } from "../cli-entry-point.js";
 
 const GENERATOR = "tools/harvey-tsx src/cli/test-deps.ts";
 const TRACE_CONFIG = "tools/test-deps.vitest.config.ts";
@@ -752,7 +753,7 @@ async function main(argv: string[]): Promise<number> {
 }
 
 // GitLab #2695: src/cli/reader-report.ts imports fetchManifest, so the command runs only when this file is the entry point.
-if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+if (isCliEntryPoint(import.meta.url)) {
   try {
     process.exitCode = await main(process.argv.slice(2));
   } catch (error) {

@@ -16,6 +16,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isCliEntryPoint } from "../src/cli-entry-point.ts";
 
 const ASSET = "public/harvey-sample-report.pdf";
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -50,7 +51,7 @@ export function vercelOutputProblems(outputDir, expectedSha256) {
   return [`the api/scan function holds no ${bundled}: the deployed route would fail to read the file it attaches`];
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isCliEntryPoint(import.meta.url)) {
   const site = dirname(fileURLToPath(import.meta.url));
   const { pdfSha256 } = JSON.parse(readFileSync(join(site, "app/sample-report/sample-pdf.receipt.json"), "utf8"));
   const at = process.argv.indexOf("--vercel-output");
