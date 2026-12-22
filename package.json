@@ -47,6 +47,7 @@
     "semgrep-live-controls": "HARVEY_SEMGREP_LIVE_TESTS=1 vitest run src/scan/csp-nonce-route-revalidate-rules.test.ts src/scan/next-dev-production-rules.test.ts src/scan/rules/semgrep/callee-member-regex.test.ts src/scan/semgrep.test.ts",
     "gitleaks-fixture-drift": "tools/harvey-tsx src/cli/fixture-drift.ts --tool gitleaks",
     "osv-staleness": "tools/harvey-tsx src/cli/osv-staleness.ts",
+    "capture-curated-releases": "tools/harvey-tsx src/cli/capture-curated-releases.ts",
     "quality-scan": "tools/harvey-tsx src/cli/quality-scan.ts",
     "detect-deeper": "tools/harvey-tsx src/cli/detect-deeper.ts",
     "mutation-scan": "tools/harvey-tsx src/cli/mutation-scan.ts",
