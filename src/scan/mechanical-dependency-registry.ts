@@ -469,11 +469,11 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
     const manifest = manifests.find((candidate) => candidate.label === label);
     return manifest?.peerDependencies?.[name] !== undefined && [manifest.dependencies, manifest.devDependencies, manifest.optionalDependencies].every((section) => section?.[name] === undefined);
   };
-  const plan = (manifests: WorkspaceManifests, manifest: string, declarations: Record<string, string>, lock: ResolvedTree | undefined): CuratedPlan => ({
+  const plan = (manifests: WorkspaceManifests, manifest: string, declarations: Record<string, string>, lock: ResolvedTree | undefined, label = manifest): CuratedPlan => ({
     manifest,
     claimed: declarations,
     ...(lock ? { tree: lock } : {}),
-    ...sortByImporter(declarations, lock, manifest, (name, specifier) => importers(lock!, manifest, name, specifier, peerOnly(manifests, manifest, name))),
+    ...sortByImporter(declarations, lock, manifest, (name, specifier) => importers(lock!, manifest, name, specifier, peerOnly(manifests, label, name))),
   });
   const curatedPlans = [
     // The scanned root is judged against its own lockfile's copies; a member only for what that lockfile does not record for it.
@@ -481,8 +481,8 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
     ...unrooted.flatMap(({ manifests, tree: nestedTree }) => supplyPopulation(manifests, license, false).curatedClaims.map((claim) => plan(manifests, claim.manifest, claim.declarations, nestedTree))),
   ];
   const rootPlans = new Map(curatedRoots.map((root) => {
-    const own = root.tree ? nestedManifestsAt(nestedManifests, join(input.context.legacyAdapterRoot(), dirname(root.tree.source))).map((manifest) => (manifest.label === "package.json" ? { ...manifest, label: root.manifest } : manifest)) : [];
-    return [root, plan(own, root.manifest, { ...(root.declaredCurated ?? root.dependencies) }, root.tree)] as const;
+    const own = root.tree ? nestedManifestsAt(nestedManifests, join(input.context.legacyAdapterRoot(), dirname(root.tree.source))) : [];
+    return [root, plan(own, root.manifest, { ...(root.declaredCurated ?? root.dependencies) }, root.tree, "package.json")] as const;
   }));
 
   // GitLab #3268: the end-of-life declarations, each with what the lockfile covering it records for that manifest.
@@ -600,8 +600,8 @@ export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Obj
     // GitLab #3268: a declaration the lockfile does not record for its manifest is judged as written, beside whatever
     // copies of that name the lockfile records for others.
     const judgeDeclared = ({ manifest, declared, tree }: CuratedPlan): void => {
-      for (const [name, specifier] of Object.entries(declared)) {
-        judge({ [name]: specifier }, manifest, undefined, { manifest, lockfile: tree!.source, ...(tree!.candidates.has(name) ? { idSuffix: "#declared" } : {}) });
+      for (const entry of Object.entries(declared)) {
+        judge(Object.fromEntries([entry]), manifest, undefined, { manifest, lockfile: tree!.source, ...(tree!.candidates.has(entry[0]) ? { idSuffix: "#declared" } : {}) });
       }
     };
     const rootPlan = curatedPlans.find((plan) => plan.manifest === "package.json");

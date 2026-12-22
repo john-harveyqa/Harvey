@@ -936,20 +936,22 @@ interface UnjudgedDeclaration {
  * is neither, so it is named. A name the lockfile records for this manifest is left to the copies' own rows.
  */
 export function sortByImporter(declarations: Readonly<Record<string, string>>, resolved: ResolvedTree | undefined, manifest: string, recordOf: (name: string, specifier: string) => ImporterRecord): { judge: Record<string, string>; declared: Record<string, string>; unjudged: UnjudgedDeclaration[] } {
-  const judge: Record<string, string> = {};
-  const declared: Record<string, string> = {};
-  const unjudged: UnjudgedDeclaration[] = [];
-  for (const [name, specifier] of Object.entries(declarations)) {
+  const sorted = Object.entries(declarations).map((entry) => {
+    const [name, specifier] = entry;
     const copies = resolved?.candidates.get(name);
     const state = resolved ? recordOf(name, specifier).state : "unknown";
-    const named = (): number => unjudged.push({ manifest, lockfile: resolved!.source, name, specifier });
-    if (state === "unrecorded") {
-      if (declaredFloor(specifier) === undefined) named();
-      else declared[name] = specifier;
-    } else if (copies === undefined) judge[name] = specifier;
-    else if (state === "unknown" && resolved && declaredFloor(specifier) !== undefined && !copies.some((copy) => admits(specifier, copy))) named();
-  }
-  return { judge, declared, unjudged };
+    const comparable = declaredFloor(specifier) !== undefined;
+    if (state === "unrecorded") return { entry, into: comparable ? "declared" : "unjudged" };
+    if (copies === undefined) return { entry, into: "judge" };
+    const unanswered = resolved !== undefined && state === "unknown" && comparable && !copies.some((copy) => admits(specifier, copy));
+    return { entry, into: unanswered ? "unjudged" : "covered" };
+  });
+  const those = (into: string): [string, string][] => sorted.filter((item) => item.into === into).map((item) => item.entry);
+  return {
+    judge: Object.fromEntries(those("judge")),
+    declared: Object.fromEntries(those("declared")),
+    unjudged: those("unjudged").map(([name, specifier]) => ({ manifest, lockfile: resolved!.source, name, specifier })),
+  };
 }
 
 /** The curated declarations no row could be drawn for, named with the reason (GitLab #3268). */
@@ -1129,8 +1131,10 @@ export function checkWorkspaceNextEol(members: readonly WorkspaceNextDeclaration
     }
 
     // The importer's own resolution settles which copy is its, whatever major its declaration names.
-    const own = member.importer?.state === "recorded" ? member.importer.version : undefined;
-    if (own !== undefined && copies.includes(own) && isComparableVersion(own)) {
+    // The copy is taken from the tree's own list, so nothing is printed that the tree does not already hold.
+    const resolvedByImporter = member.importer?.state === "recorded" ? member.importer.version : undefined;
+    const own = copies.find((copy) => copy === resolvedByImporter && isComparableVersion(copy));
+    if (own !== undefined) {
       lock!.claimed.add(own);
       if (parseVersion(own)[0] < EOL_BELOW_MAJOR) {
         if (!rootJudged) findings.push(...checkNextVersionCVEs(member.specifier, member.manifest, { ...tree!, candidates: new Map([["next", [own]]]) }));
