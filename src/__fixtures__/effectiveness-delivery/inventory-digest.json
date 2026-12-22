@@ -1,6 +1,6 @@
 {
- "sha256": "cbf9968a0f740f4eceb6a2013afeaf544c8e76681435decdae342fcd53f0ec57",
+ "sha256": "ea6806171c81b4ac6847d08e381742b2cb63be947cfbf76d2c4cb459e24f487f",
  "registryProjectionSha256": "2fcc93433247493f2df6530dffb93f585bd8ea78a2b19d9dce61015ef419203b",
- "seal": "9ccdcff92449163fd94ace2b2420fa70efac16810589f7ce7298958e5621d045",
+ "seal": "7ac881407de2f29f6e9e6745d1584db386e4fb3fa3084c448a0c5db30849a700",
  "movedBy": "GitLab#3259 (branch feature/sweep-3259-curated-next-declarations on origin/main 5a16726ff): MEASURED 2026-12-21. Row-level diff (jq -S line diff of `tools/harvey-tsx src/cli/detector-census.ts --effectiveness-json`, run in one worktree with src/scan/mechanical-dependency-registry.ts restored to 5a16726ff for the before side): 263 lines added, 1 removed. Cause: the curated-dependency-cves producer lists two more implementations, curatedDeclarations and unrecordedDeclarations (src/scan/dependencies.ts). Rows moved: that producer's implementations (+2) and routeIds (+2); receipt calls, routes and consumers (+2 calls, +2 consumers); the scoredBindings of 96 family-coverage rows and the callReceiptIds of 3 venues, which now name the two new call edges. No producer, family, corpus id or venue is added or removed."
 }

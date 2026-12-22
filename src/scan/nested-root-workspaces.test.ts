@@ -56,9 +56,10 @@ const put = (path: string, value: unknown): void => {
   writeFileSync(join(dir, path), typeof value === "string" ? value : JSON.stringify(value));
 };
 
-const npmLock = (name: string, copies: Record<string, string> = { "node_modules/next": "12.3.4" }): string => JSON.stringify({
+// `declared` is the root's own record in the lockfile: npm copies the manifest's declarations there.
+const npmLock = (name: string, copies: Record<string, string> = { "node_modules/next": "12.3.4" }, declared?: Record<string, string>): string => JSON.stringify({
   name, lockfileVersion: 3, requires: true,
-  packages: { "": { name }, ...Object.fromEntries(Object.entries(copies).map(([path, version]) => [path, { version }])) },
+  packages: { "": { name, ...(declared ? { dependencies: declared } : {}) }, ...Object.fromEntries(Object.entries(copies).map(([path, version]) => [path, { version }])) },
 });
 const yarnLock = "# yarn lockfile v1\n\n\nnext@12.3.4:\n  version \"12.3.4\"\n  resolved \"https://registry.yarnpkg.com/next/-/next-12.3.4.tgz#abc\"\n";
 const pnpmLock = ["lockfileVersion: '9.0'", "", "importers:", "  .:", "    dependencies:", "      next:", "        specifier: 12.3.4", "        version: 12.3.4", "", "packages:", "", "  next@12.3.4:", "    resolution: {integrity: sha512-AAAA}", "", "snapshots:", "", "  next@12.3.4: {}", ""].join("\n");
@@ -368,7 +369,7 @@ describe("a nested lockfile root declaring next as a tag (GitLab #2777)", () => 
       it(`lookup ${withOsv ? "available" : "unavailable"}, lockfile ${records ? "records" : "does not record"} next: judged by its copy or disclosed by name`, async () => {
         put("package.json", { name: "outer", private: true });
         put("sub/package.json", { name: "sub", dependencies: { next: "latest" } });
-        put("sub/package-lock.json", npmLock("sub", records ? { "node_modules/next": "12.3.4" } : { "node_modules/lodash": "4.17.21" }));
+        put("sub/package-lock.json", npmLock("sub", records ? { "node_modules/next": "12.3.4" } : { "node_modules/lodash": "4.17.21" }, { next: "latest" }));
         const { all, records: receipts } = await fullRun(withOsv);
         const disclosure = all.findings.find((finding) => finding.id === "DEP-NEXT-EOL-01");
         if (records) {
@@ -394,11 +395,11 @@ describe("a nested lockfile root declaring next as a tag (GitLab #2777)", () => 
   it("three nested lockfile roots, a tag with no recorded copy, a floor and a tag with a recorded copy, each get their own row or disclosure in one run", async () => {
     put("package.json", { name: "outer", private: true });
     put("a/package.json", { name: "a", dependencies: { next: "latest" } });
-    put("a/package-lock.json", npmLock("a", { "node_modules/lodash": "4.17.21" }));
+    put("a/package-lock.json", npmLock("a", { "node_modules/lodash": "4.17.21" }, { next: "latest" }));
     put("b/package.json", { name: "b", dependencies: { next: "^12.3.4" } });
-    put("b/package-lock.json", npmLock("b", { "node_modules/lodash": "4.17.21" }));
+    put("b/package-lock.json", npmLock("b", { "node_modules/lodash": "4.17.21" }, { next: "^12.3.4" }));
     put("c/package.json", { name: "c", dependencies: { next: "latest" } });
-    put("c/package-lock.json", npmLock("c", { "node_modules/next": "12.3.4" }));
+    put("c/package-lock.json", npmLock("c", { "node_modules/next": "12.3.4" }, { next: "latest" }));
     for (const withOsv of [true, false]) {
       const { all } = await fullRun(withOsv);
       const ids = all.findings.map((finding) => finding.id).filter((id) => id.startsWith("DEP-NEXT-EOL")).sort();
