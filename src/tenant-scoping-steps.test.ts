@@ -291,7 +291,7 @@ describe("a listed M1 tenant-scoping step that did not run lowers the cover sent
   });
 
   it("reads a per-app or repeated notice id as the producer's own", () => {
-    for (const id of ["M1-EXT-00@apps/web", `M1-EXT-00~${"a".repeat(64)}-2`]) expect(isTenantScopingNotice(id)).toBe(true);
+    for (const id of ["M1-EXT-00@apps/web", "M1-UNREAD-STATIC-00@we\nb", `M1-EXT-00~${"a".repeat(64)}-2`]) expect(isTenantScopingNotice(id)).toBe(true);
   });
 
   it("leaves the operator's sentence and the pill alone for an unlisted M1 notice, a listed one that is not core-not-run, and an M1 row partial for another reason", () => {

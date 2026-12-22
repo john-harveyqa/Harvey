@@ -72,7 +72,7 @@ export const TENANT_SCOPING_STEPS = Object.freeze([
 const matches = (pattern, id) => (pattern.endsWith("*") ? id.startsWith(pattern.slice(0, -1)) : id === pattern);
 
 /** A notice's id as its producer wrote it: without the repeated-id suffix (dispositions.mjs) and the `@instance` tag. */
-const producerId = (id) => id.replace(/~[0-9a-f]{64}-\d+(?:~\d+)?$/, "").replace(/@.*$/, "");
+const producerId = (id) => id.replace(/~[0-9a-f]{64}-\d+(?:~\d+)?$/, "").replace(/@[\s\S]*$/, "");
 
 export const isTenantScopingNotice = (id) => TENANT_SCOPING_STEPS.some((entry) => entry.notices.some((pattern) => matches(pattern, producerId(id))));
 
