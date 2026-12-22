@@ -6,7 +6,8 @@ import { buildHtml } from "../report-template/render.mjs";
 import { mechanicalFinding } from "./scan/common.js";
 import { AUDIT_MODULES, type AuditModule, type ModuleCoverage } from "./audit-coverage.js";
 import { diffAgainstBaseline } from "./audit-diff.js";
-import { assembleEngagementDocument, deriveCoverage, modulesRanInReport, scopeFollowingReport, TENANT_ISOLATION_GAPS_FOUND, TENANT_ISOLATION_NOT_VERIFIED, TENANT_ISOLATION_POSSIBLE_GAPS, tenantIsolationFor } from "./audit-report.js";
+import { tenantIsolationCover } from "../report-template/tenant-isolation.mjs";
+import { assembleEngagementDocument, deriveCoverage, modulesRanInReport, scopeFollowingReport } from "./audit-report.js";
 import { validateFindings, type AuditContext, type CoverageRow, type Finding, type ReportMeta } from "./findings.js";
 
 const env = { connected: false, dynamic: false, llm: false };
@@ -52,7 +53,9 @@ const M2_NOT_ISOLATION: [string, Finding][] = [
 ];
 const m2CrossTenant = (over: Partial<M2Input> = {}): Finding => m2Row({ id: "M2-APP-XTENANT-BOLA", title: "Tenant A reads tenant B", severity: "High", taxonomy: "M2 — App-route / cross-tenant (BOLA)", ...over });
 const withM2 = (status: "partial" | "requires-live-run"): ModuleCoverage[] => allRan().map((row) => (row.module === "M2" ? { ...row, status, reason: "no stack" } : row));
-const GAPS = TENANT_ISOLATION_GAPS_FOUND;
+const GAPS = "Gaps found — not fully verified (see M2 scope)";
+const TENANT_ISOLATION_POSSIBLE_GAPS = "Possible gaps pending review — not fully verified (see M2 scope)";
+const TENANT_ISOLATION_NOT_VERIFIED = "Not fully verified — see M2 scope";
 // What the operator might write, as the sample report does ("GAPS FOUND ...") or as a plain verdict.
 const NEGATIVE = ["GAPS FOUND IN SOURCE AND IN LIVE PROBES", "Isolation broken: cross-tenant read confirmed (M1-RLS-01)"];
 
@@ -79,7 +82,8 @@ describe("the tenant-isolation sentence follows the derived M2 row and the findi
   });
 
   it("words the three derived sentences as the report states them", () => {
-    expect([TENANT_ISOLATION_GAPS_FOUND, TENANT_ISOLATION_POSSIBLE_GAPS, TENANT_ISOLATION_NOT_VERIFIED]).toEqual(["Gaps found — not fully verified (see M2 scope)", "Possible gaps pending review — not fully verified (see M2 scope)", "Not fully verified — see M2 scope"]);
+    const words = (findings: Finding[]) => assembleEngagementDocument(withM2("partial"), env, findings, meta).meta.tenantIsolation;
+    expect([words([defect("M2")]), words([m2CrossTenant({ confidence: "Review" })]), words([])]).toEqual(["Gaps found — not fully verified (see M2 scope)", "Possible gaps pending review — not fully verified (see M2 scope)", "Not fully verified — see M2 scope"]);
   });
 
   it.each(UNRELATED)("does not read %s as a tenant-isolation gap: not fully verified, whatever the operator wrote, on the cover too (214-R2-1)", (_label, finding) => {
@@ -156,8 +160,8 @@ describe("the tenant-isolation sentence follows the derived M2 row and the findi
     expect(again.meta.tenantIsolation).toBe(first.meta.tenantIsolation);
     expect(assembleEngagementDocument(allRan(), env, [defect("M2")], { ...meta, tenantIsolation: "GAPS FOUND" }).meta.tenantIsolation).toBe("GAPS FOUND");
     const row = (status: CoverageRow["status"]): CoverageRow => ({ module: "M2", status } as CoverageRow);
-    expect(tenantIsolationFor(stated, [row("ran")], [])).toBe(stated);
-    expect(tenantIsolationFor(stated, [], [])).toBe(TENANT_ISOLATION_NOT_VERIFIED);
+    expect(tenantIsolationCover({ tenantIsolation: stated }, [row("ran"), { module: "M1", status: "ran" } as CoverageRow], [])).toEqual({ sentence: stated });
+    expect(tenantIsolationCover({ tenantIsolation: stated }, [], [])).toEqual({ sentence: "Not fully verified — see M1 and M2 scope", statement: stated });
   });
 });
 

@@ -12,6 +12,8 @@
 import { createHash } from "node:crypto";
 import { loadTs } from "./load-ts.mjs";
 import { findingAnchor, findingIdAttribute } from "./navigation.mjs";
+import { tenantIsolationCover } from "./tenant-isolation.mjs";
+import { shortTenantScope } from "./tenant-scoping.mjs";
 import { COVERAGE_PRESENTATIONS, coveragePresentation } from "../src/coverage-presentation.mjs";
 
 // The shipping renderer is plain Node. Load the owning TS contracts through the
@@ -415,10 +417,20 @@ export function reconcileReadinessDiffHtml(input, current, html) {
 // to completenessBanner: the claim is DERIVED from the ledger, never asserted. No ledger at all
 // (a hand-authored legacy doc) means no basis for the claim, so it is not made.
 export function tenantIsolationPill(coverage) {
-  const m2 = (coverage ?? []).find((r) => r.module === "M2");
-  if (m2?.status === "ran") return '<span class="pill">verified</span>';
-  const why = m2 ? `M2 ${m2.status}` : "M2 absent from the coverage ledger";
-  return `<span class="pill pill-unverified">NOT verified this engagement — ${esc(why)}; see Module coverage</span>`;
+  const short = shortTenantScope(coverage);
+  if (short.length === 0) return '<span class="pill">verified</span>';
+  return `<span class="pill pill-unverified">NOT verified this engagement — ${esc(short.map((entry) => entry.why).join("; "))}; see Module coverage</span>`;
+}
+
+/**
+ * The cover card's tenant-isolation lines: the sentence and its pill, then, while the run is short of the claim, the
+ * operator's own sentence as a labelled smaller line under them (operator ruling 2026-12-21 on GitLab#3249).
+ */
+export function tenantIsolationLines(data) {
+  const { sentence, statement } = tenantIsolationCover(data.meta, data.coverage, data.findings);
+  const own = statement === undefined ? "" : `
+        <div class="operator-statement" style="font-size:12px;color:var(--muted);margin:-4px 0 10px">Auditor's own statement, not verified by this report: “<bdi>${esc(statement)}</bdi>”</div>`;
+  return `<div style="font-size:22px;font-weight:800;margin:4px 0 10px">${esc(sentence)} ${tenantIsolationPill(data.coverage)}</div>${own}`;
 }
 
 // ---------------------------------------------------------------------------

@@ -38,7 +38,7 @@ import { journeyTierVerdict, linkTestIntentFindings } from "./journey-grade.js";
 import { M3_EXPORT_NOT_PRODUCED_EXIT, parseM3DisclosureLines } from "./hotspot-scan.js";
 import { mutationExecutionFailureReason, mutationRunnerValidityReason, testQualityFromArtifact } from "./mutation-scan.js";
 import { GIT_HISTORY_UNUSABLE_PREFIX } from "./scan/git-probe.js";
-import { detectOrm, ORM_LABELS, type TargetOrm } from "./scan/framework-detect.js";
+import { detectOrm, mayHoldSupabase, ORM_LABELS, type TargetOrm } from "./scan/framework-detect.js";
 import { isBoundedRuleSetRow, parseSourcePopulationReceipt, type SourcePopulationReceipt, unexaminedLanguageGap } from "./scan/polyglot-quality.js";
 import { checkUnreadablePaths } from "./scan/path-identity-coverage.js";
 import { qualityScanDeadlineMs, qualityScanScopeCount } from "./quality-scan-deadline.js";
@@ -360,6 +360,21 @@ const M1_AUDIT_PRODUCERS: readonly ProductionProducerBinding[] = Object.freeze([
     id: "detector:deeper-policy-review", modules: ["M1"], tiers: ["connected"], populationClass: "true-finding-producer",
     implementations: [impl("src/rls-policy-review.ts", "policyReviewFindings")],
     findingFamilies: [family("M1", "@runtime-id", "@literal-taxonomies")],
+  }),
+  binding({
+    id: "disclosure:m1-live-checks-not-run", modules: ["M1"], tiers: ["free", "paid"], populationClass: "disclosure-only",
+    implementations: [impl("src/audit-runners.ts", "liveChecksNotRunFinding")],
+    findingFamilies: [family("M1", "M1-LIVE-00", "Coverage — live database checks not run", "not-assessed")],
+  }),
+  binding({
+    id: "disclosure:m1-connected-checks-not-run", modules: ["M1"], tiers: ["free", "paid"], populationClass: "disclosure-only",
+    implementations: [impl("src/audit-runners.ts", "connectedChecksNotRunFinding")],
+    findingFamilies: [family("M1", "M1-CONNECTED-00", "Coverage — connected database checks not run", "not-assessed")],
+  }),
+  binding({
+    id: "disclosure:m1-policy-review-not-run", modules: ["M1"], tiers: ["connected"], populationClass: "disclosure-only",
+    implementations: [impl("src/rls-policy-review.ts", "policyReviewNotRunFinding")],
+    findingFamilies: [family("M1", "M1-LIVE-POLICY-00", "Coverage — deployed policy review not run", "not-assessed")],
   }),
   binding({
     id: "disclosure:m1-brief-provenance", modules: ["M1"], tiers: ["free", "paid"], populationClass: "disclosure-only",
@@ -1136,14 +1151,16 @@ const rankedFiles = (output: string): number | undefined => {
 // app has no Supabase project to connect to, and the same routing already gates the Supabase RLS
 // detectors off and emits an `M1-ARCH-<LAYER>` not-assessed row (#757/#869/#901). Naming it as
 // un-run made M1 read `partial` PERMANENTLY on that whole class of target, over a tier that could
-// never become `ran` there — a status carrying no information. `unknown` is deliberately NOT N/A:
-// detectOrm returns it when no data layer is recognised at all, and the RLS detectors still run.
-const connectedTierNotApplicable = (orm: TargetOrm): string | undefined =>
-  orm === "supabase" || orm === "unknown"
+// never become `ran` there — a status carrying no information.
+// GitLab#3249: the root's data layer does not rule a Supabase project out deeper in the tree (`supabase`, from
+// `mayHoldSupabase`), so the tier stays applicable wherever one may be. `unknown` stays applicable whatever that walk says
+// (review 220-R4-1): it reads folder names and package.json files alone, so finding nothing does not show there is none.
+const connectedTierNotApplicable = (orm: TargetOrm, supabase: boolean): string | undefined =>
+  supabase || orm === "supabase" || orm === "unknown"
     ? undefined
     : `this target's data layer is ${ORM_LABELS[orm]} with no Supabase project, so there is no PostgREST/RLS surface to connect to — N/A by architecture, disclosed as the M1-ARCH-${orm.toUpperCase()} row (GitLab #419, GitLab #492, GitLab #519)`;
 
-const M1_PASS_TIERS: { pass: string; label: string; notApplicable?: (orm: TargetOrm) => string | undefined }[] = [
+const M1_PASS_TIERS: { pass: string; label: string; notApplicable?: (orm: TargetOrm, supabase: boolean) => string | undefined }[] = [
   { pass: "semantic", label: "semantic (LLM `/vuln-scan` → `/triage`)" },
   { pass: "live", label: "live (`pnpm detect-deeper`)" },
   { pass: "connected", label: "connected Supabase (`pnpm scan --supabase <ref|local> --migrations <dir>`)", notApplicable: connectedTierNotApplicable },
@@ -1155,8 +1172,8 @@ const M1_PASS_TIERS: { pass: string; label: string; notApplicable?: (orm: Target
 // because "we did not run this" and "this does not exist here" are different claims and dropping the
 // second is #345's shape one level down. `detail` is rendered next to `reason` on every row since
 // #1555, so the sentence reaches the client report on a `ran` row and on a `partial` one alike.
-function m1TierScope(orm: TargetOrm): { applicable: typeof M1_PASS_TIERS; naNote: string } {
-  const scoped = M1_PASS_TIERS.map((tier) => ({ tier, why: tier.notApplicable?.(orm) }));
+function m1TierScope(orm: TargetOrm, supabase: boolean): { applicable: typeof M1_PASS_TIERS; naNote: string } {
+  const scoped = M1_PASS_TIERS.map((tier) => ({ tier, why: tier.notApplicable?.(orm, supabase) }));
   const na = scoped.filter((s) => s.why !== undefined);
   return {
     applicable: scoped.filter((s) => s.why === undefined).map((s) => s.tier),
@@ -1237,7 +1254,14 @@ const m1: ModuleRunner = {
       };
     }
     // #1556: which of M1's out-of-orchestrator tiers this target's ARCHITECTURE can run at all.
-    const tierScope = m1TierScope((ctx.detectOrm ?? detectOrm)(ctx.targetDir));
+    const orm = (ctx.detectOrm ?? detectOrm)(ctx.targetDir);
+    const supabase = (ctx.mayHoldSupabase ?? mayHoldSupabase)(ctx.targetDir);
+    const tierScope = m1TierScope(orm, supabase);
+    // At an unrecognised root where the walk found nothing, a missing connected pass is stated on the row and does not
+    // lower the cover (operator ruling on GitLab#3249, 2026-12-22; review 220-R3-1).
+    const unfound = orm === "unknown" && !supabase;
+    const unfoundNote = (recorded: readonly { pass: string }[]): string =>
+      unfound && !recorded.some((entry) => entry.pass === "connected") ? " No supabase folder or package declaration was found in the manifests read." : "";
     // #416: a fresh semantic/live pass artifact is the evidence #311 said `ran` needs. With it, the
     // flagship LLM/live work is proven (and its triage findings flow into the deliverable); without
     // it, M1 stays honestly partial on the mechanical tier alone.
@@ -1245,8 +1269,8 @@ const m1: ModuleRunner = {
     if (pass.fresh) {
       const now = ctx.now ?? Date.now();
       const ran = ranFromPass(pass.artifact, "pnpm quick-scan (mechanical tier)", now);
-      const findings = [...mechanical, ...(ran.findings ?? [])];
       const recorded = passSlotCensus(pass.artifact, now).fresh;
+      const findings = [...mechanical, ...(ran.findings ?? []), ...tierChecksNotRun(tierScope.applicable, recorded, unfound)];
       // #502: the M3→M1 hotspot focus is a designed dependency; an un-focused semantic pass silently
       // degrades the flagship review to un-prioritized. Surface it in the ledger detail either way so
       // a missing focus is visible rather than assumed. Read off the SEMANTIC pass wherever it sits in
@@ -1266,14 +1290,14 @@ const m1: ModuleRunner = {
       const reason = missing.length
         ? `${missing.length} of M1's ${tierScope.applicable.length} applicable out-of-orchestrator tiers has no artifact proving it ran on this engagement: ${missing.map((t) => t.label).join("; ")}. Recorded here: ${recorded.map((p) => p.pass).join(", ")}. Absence of an un-run tier's findings is not-collected, not clean (GitLab #251) — record one with \`pnpm record-pass --module M1 --pass <tier> --target <dir> --out <artifacts-dir>\` (GitLab #173, GitLab #250, GitLab #908).${gitHistoryGapNote(ctx)}`
         : undefined;
-      return { kind: "examined", detail: `${ran.detail}${focusNote}${tierScope.naNote}`, unitsExamined: filesMeasured, scope: "application source files", findings, ...(reason ? { reason } : {}) };
+      return { kind: "examined", detail: `${ran.detail}${focusNote}${tierScope.naNote}${unfoundNote(recorded)}`, unitsExamined: filesMeasured, scope: "application source files", findings, ...(reason ? { reason } : {}) };
     }
     return {
       kind: "examined",
-      detail: `pnpm quick-scan (mechanical tier)${tierScope.naNote}`,
+      detail: `pnpm quick-scan (mechanical tier)${tierScope.naNote}${unfoundNote([])}`,
       unitsExamined: filesMeasured,
       scope: "application source files",
-      findings: mechanical,
+      findings: [...mechanical, ...tierChecksNotRun(tierScope.applicable, [], unfound)],
       reason:
         withRejectedPass(
           `mechanical tier only — none of M1's applicable out-of-orchestrator tiers (${tierScope.applicable.map((t) => t.label).join("; ")}) left an artifact proving it ran, so the orchestrator will not assert \`ran\` from the tier flags (GitLab #173; artifact path GitLab #250). The MECHANICAL tier's findings ARE collected into this deliverable (GitLab #600); what is missing is those tiers' output, so absence of THOSE is not-collected, not clean (GitLab #251)`,
@@ -1284,6 +1308,44 @@ const m1: ModuleRunner = {
     };
   },
 };
+
+// GitLab#3249 (operator ruling 2026-12-21): a tier that reads the database reports its own absence with a row, so the
+// cover's tenant-isolation claim drops with it (report-template/tenant-scoping.mjs lists both ids). Which tier applies is
+// `m1TierScope`'s answer, the one the M1 row's own words use; a tier with no fresh recorded pass did not run.
+function tierChecksNotRun(applicable: typeof M1_PASS_TIERS, recorded: readonly { pass: string }[], noSupabaseFound: boolean): Finding[] {
+  const didNotRun = (pass: string): boolean => applicable.some((tier) => tier.pass === pass) && !recorded.some((entry) => entry.pass === pass);
+  return [...(didNotRun("live") ? [liveChecksNotRunFinding()] : []), ...(didNotRun("connected") && !noSupabaseFound ? [connectedChecksNotRunFinding()] : [])];
+}
+
+const DATABASE_TIER_ROW = { severity: "Info", category: "Coverage", location: "(deployed database)", status: "Open", value: 1, ease: 4, safety: 5, mechanical: true } as const;
+
+function liveChecksNotRunFinding(): Finding {
+  return {
+    ...DATABASE_TIER_ROW,
+    id: "M1-LIVE-00",
+    coverageClass: "core-not-run",
+    confidence: "N/A",
+    title: "Live database checks not run: SECURITY DEFINER functions and their review, table grants, row-level security policies",
+    taxonomy: "Coverage — live database checks not run",
+    evidence: "No live database pass (`pnpm detect-deeper`) is recorded for this engagement, so four tenant-isolation checks did not run against the deployed database: SECURITY DEFINER functions, the review of those functions, grants on tables without a policy, and the review of row-level security policies.",
+    impact: "What the deployed database allows one tenant to read or change was not checked. Committed migrations can differ from the deployed database.",
+    fix: "Run `pnpm detect-deeper` against the deployed database with `--tenant-key <column>` (or `--tenant-mode per-user`), record it with `pnpm record-pass --module M1 --pass live`, and assemble the report again.",
+  };
+}
+
+function connectedChecksNotRunFinding(): Finding {
+  return {
+    ...DATABASE_TIER_ROW,
+    id: "M1-CONNECTED-00",
+    coverageClass: "core-not-run",
+    confidence: "N/A",
+    title: "Connected database checks not run: effective authorization, Advisor row-level security lints, drift from the committed migrations",
+    taxonomy: "Coverage — connected database checks not run",
+    evidence: "No connected pass (`pnpm scan --supabase <ref|local> --migrations <dir>`) is recorded for this engagement, so the checks that read the database's own authorization, Advisor lints and schema did not run.",
+    impact: "The authorization the database enforces was not read, so a tenant boundary that differs from what the committed migrations say was not checked.",
+    fix: "Run `pnpm scan --supabase <ref|local> --migrations <dir>`, record it with `pnpm record-pass --module M1 --pass connected`, and assemble the report again.",
+  };
+}
 
 // #678 criterion 2 — the deliverable records WHICH D-091 catalog version the M1 semantic brief was
 // derived from. The engagement banner prints it, but a banner is not a deliverable: the client's

@@ -8,9 +8,10 @@
 // (vite.config, index.html). Next wins over Vite when both signals appear — never wrongly suppress
 // a real Next app's SSR checks.
 
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { loadSources, type SourceInventoryScope } from "../detectors/load-sources.js";
+import { findEntriesNamed, readFileInside } from "../fs-walk.js";
 import { discoverTargets } from "../pentest/targets.js";
 import { productSourceInventoryForScope } from "../source-inventory.js";
 
@@ -209,6 +210,32 @@ export function detectOrm(dir: string, scope?: SourceInventoryScope): TargetOrm 
   const byDep = recogniseDataLayer(pkgText);
   if (byDep !== "unknown") return byDep;
   return PRISMA_SCHEMA_PATHS.some((p) => existsSync(join(dir, p))) ? "prisma" : "unknown";
+}
+
+/**
+ * Whether a Supabase project may sit anywhere in the audited tree (GitLab#3249, review 220-S2-1). `detectOrm` reads the root
+ * alone, so a root `prisma` or `pg` dependency would hide a project under `apps/`. True when a `supabase` folder is found at
+ * any depth, when a `package.json` declares the `supabase` CLI or an `@supabase/` package (by name, or as an alias's
+ * target), and also whenever the answer is left open, so the caller writes its row: a walk that stopped early, a `supabase` entry that is a link, or a
+ * manifest that did not read or parse inside the tree. `node_modules` is not entered.
+ */
+export function mayHoldSupabase(dir: string): boolean {
+  const walk = findEntriesNamed(dir, ["package.json", "supabase"], { skipFolders: ["node_modules", ".git"] });
+  if (!walk.complete) return true;
+  return walk.found.some((path) => {
+    try {
+      const full = join(dir, path);
+      if (path.toLowerCase().endsWith("supabase")) {
+        const entry = lstatSync(full);
+        if (entry.isSymbolicLink()) return true;
+        return entry.isDirectory();
+      }
+      const manifest = JSON.parse(readFileInside(dir, full)) as Record<string, unknown>;
+      return ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"].some((field) => Object.entries((manifest[field] ?? {}) as object).some(([name, version]) => name === "supabase" || name.startsWith("@supabase/") || String(version).includes("@supabase/")));
+    } catch {
+      return true;
+    }
+  });
 }
 
 // #696: a third-party scan target usually ships NO knip config, so knip can't infer non-app entry

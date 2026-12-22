@@ -301,6 +301,9 @@ export interface RunContext {
   // all. Absent ⇒ the probe calls the real `detectOrm` on ctx.targetDir; injected so a probe test
   // can pin an architecture without standing up a target tree.
   detectOrm?: (dir: string) => TargetOrm;
+  // GitLab#3249: whether a Supabase project may sit anywhere in the tree, which `detectOrm` (the root alone) does not say.
+  // Absent ⇒ the probe calls the real `mayHoldSupabase` on ctx.targetDir; injected as `detectOrm` is.
+  mayHoldSupabase?: (dir: string) => boolean;
   // GitLab #1160: inputs to M8's journey tier. `runDir` names a directory run-journeys already wrote,
   // to grade as-is. Without it the tier plans a run over ctx.targetDir itself, and starts a target
   // process only when `authorizationPath` names an operator grant bound to that run's inventory.

@@ -270,7 +270,8 @@ describe("detect-deeper --findings-out → record-pass → M1 live (#1407, CLI v
     // A bare Finding[] is the shape `record-pass --findings` reads; the combined
     // { definer, grants, findings } blob on stdout is not, which is why this flag exists.
     expect(Array.isArray(findings)).toBe(true);
-    expect(findings.map((f: { id: string }) => f.id)).toEqual(["M1-GRANT-01"]);
+    // No --tenant-key here, so the file also says the policy review did not run (GitLab#3272).
+    expect(findings.map((f: { id: string }) => f.id)).toEqual(["M1-GRANT-01", "M1-LIVE-POLICY-00"]);
 
     await runCli("src/cli/record-pass.ts", [
       "--module", "M1",
@@ -299,7 +300,7 @@ describe("detect-deeper --findings-out → record-pass → M1 live (#1407, CLI v
 
     await runCli("src/cli/detect-deeper.ts", ["--findings-out", control], stubEnv(oneGrantFinding), stubHook);
     expect(existsSync(control)).toBe(true);
-    expect(JSON.parse(readFileSync(control, "utf8")).map((f: { id: string }) => f.id)).toEqual(["M1-GRANT-01"]);
+    expect(JSON.parse(readFileSync(control, "utf8")).map((f: { id: string }) => f.id)).toEqual(["M1-GRANT-01", "M1-LIVE-POLICY-00"]);
   });
 });
 

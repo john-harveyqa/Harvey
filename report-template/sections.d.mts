@@ -48,3 +48,4 @@ export declare function reconcileReadinessDiffHtml(diff: FindingsDocument["readi
   counts: Record<"workspaces" | "stages", { produced: number; delivered: number }> | null;
   errors: string[];
 };
+export declare function tenantIsolationLines(data: import("../src/findings.js").FindingsDocument): string;

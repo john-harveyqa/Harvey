@@ -2950,7 +2950,8 @@ function ownerIdScopeNote(nextId: NextId, noun: string, sitesExamined: number, a
   ];
   return [
     {
-      id: nextId(),
+      // The id names the row, so the cover's tenant-scoping list can (report-template/tenant-scoping.mjs); the number keeps the run's sequence.
+      id: `M1-OWNERID-SCOPE-${nextId().slice("M9-".length)}`,
       // Emitted only when a site was set aside whole, so a population of this target was not assessed (GitLab #3046). Unlike the M9
       // waterfall row, a site here is undecided, not judged: whether the client-supplied id is authorized depends on code this pass does
       // not read, so the module stays partial (GitLab #3096).

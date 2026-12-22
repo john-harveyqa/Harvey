@@ -42,7 +42,7 @@ import {
   type TableVerdict,
 } from "../grant-classifier.js";
 import { definerReviewFindings } from "../definer-review.js";
-import { policyReviewFindings, type LivePolicy, type TenancyModel } from "../rls-policy-review.js";
+import { policyReviewFindings, policyReviewNotRunFinding, type LivePolicy, type TenancyModel } from "../rls-policy-review.js";
 import { redactConnectionText } from "../scan/pg-connection-display.js";
 import { endSession, openTlsSession, SessionTlsRefused, tlsRefusal } from "../scan/session-tls.js";
 import { readOnlyLocalConnection } from "../scan/supabase.js";
@@ -189,6 +189,7 @@ export async function runDetectDeeper(
   const reviewable = functions.filter((_, i) => definer[i]!.verdict !== "ok");
   const findings = [...definerFindings(definer), ...grantFindings(grants), ...definerReviewFindings(reviewable)];
   if (tenancyModel) findings.push(...policyReviewFindings(await fetchPolicies(sql), tenancyModel));
+  else findings.push(policyReviewNotRunFinding());
   return { definer, grants, findings };
 }
 

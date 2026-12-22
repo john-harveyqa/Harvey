@@ -229,3 +229,28 @@ export function policyReviewFindings(policies: LivePolicy[], model: TenancyModel
       }),
     );
 }
+
+/**
+ * GitLab#3249: a live pass taken without a tenancy model reviews no deployed policy, and the recorded pass would still count
+ * as the live pass. This row travels in its findings, so M1 reads partial and the cover's tenant-isolation claim drops.
+ */
+export function policyReviewNotRunFinding(): Finding {
+  return {
+    id: "M1-LIVE-POLICY-00",
+    coverageClass: "core-not-run",
+    title: "Deployed row-level security policy review not run: no tenancy model was given",
+    severity: "Info",
+    confidence: "N/A",
+    category: "Coverage",
+    taxonomy: "Coverage — deployed policy review not run",
+    location: "(deployed database)",
+    status: "Open",
+    evidence: "The live database pass ran without `--tenant-key <column>` or `--tenant-mode per-user`, so no deployed row-level security policy was reviewed against a tenancy model.",
+    impact: "A policy that lets one tenant read or change another's rows was not looked for in the deployed database.",
+    fix: "Re-run `pnpm detect-deeper` with `--tenant-key <column>` (or `--tenant-mode per-user`), record it again as the live pass, and assemble the report again.",
+    value: 1,
+    ease: 5,
+    safety: 5,
+    mechanical: true,
+  };
+}

@@ -245,6 +245,8 @@ const LEDGER_CTX: RunContext = {
   // #1556: "/target" is not a real directory, so the architecture probe is doubled like `exists` is.
   // "unknown" keeps every M1 tier applicable, which is the row shape the assertions below rely on.
   detectOrm: () => "unknown",
+  // GitLab#3249: and, for the same reason, a Supabase project may be in it.
+  mayHoldSupabase: () => true,
   artifactsDir: "/artifacts",
   now: NOW,
   readArtifact: (p) =>
@@ -866,7 +868,7 @@ describe("#1435 a finding's own words survive the render seam", () => {
   // path as everything else in this file.
   it("a Prisma target's N/A-by-architecture tier reaches the rendered report (#1556)", async () => {
     const prismaDoc = assembleEngagementDocument(
-      (await runAudit(AUDIT_RUNNERS, { ...LEDGER_CTX, detectOrm: () => "prisma" })).recorded,
+      (await runAudit(AUDIT_RUNNERS, { ...LEDGER_CTX, detectOrm: () => "prisma", mayHoldSupabase: () => false })).recorded,
       ENV,
       [finding({ id: "M1-03" })],
       META,

@@ -1,6 +1,8 @@
 {
   "purpose": "The single list of whole-tree gate tests and the effectiveness digest check that light:push-gates runs on every merge-request push (GitLab #2595). A whole-tree test reads the entire source tree, so a changed-file run misses it and only the hosted light:verify used to catch it, a review round late. Read by src/cli/push-time-gates.ts (the job) and checked by src/push-time-gates.test.ts. The sweep executor profile names these files too; keep them in step by reading this file, never by copying it.",
   "wholeTreeTestFiles": [
+    { "path": "src/tenant-scoping-steps.test.ts", "guards": "a new M1 step, or a new M1/SB/SEM coverage-row id in src/, must be classified as tenant-scoping or not in report-template/tenant-scoping.mjs" },
+    { "path": "src/coverage-presentation.test.ts", "guards": "a report-template, site or report-pipeline module that compares a coverage row's class with a class name instead of asking src/coverage-presentation.mjs" },
     { "path": "src/fs-walk.test.ts", "guards": "a raw readdirSync or stat walk outside src/fs-walk.ts" },
     { "path": "src/heavy-test-plan.test.ts", "guards": "a new module reachable from the inventory import closure or a new quick-scan heavy test file needs an owner in src/heavy-test-workloads.json" },
     { "path": "src/heavy-test-workload-imports.test.ts", "guards": "a new import in a heavy test file needs an owner in src/heavy-test-workloads.json" },
