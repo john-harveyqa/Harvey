@@ -32,6 +32,8 @@ export const LEGACY_ROOT_GRANTS: readonly LegacyRootGrant[] = Object.freeze([
   dependency("fn:dependencyState", "inventoryOsvInputs"),
   dependency("fn:dependencyState", "lockfileLessManifests"),
   dependency("fn:dependencyState", "lockfileSyncUnits"),
+  // GitLab #3268: reads each selected lockfile and the package.json beside it, as lockfileSyncUnits does.
+  dependency("fn:dependencyState", "lockfileRecords"),
   dependency("osv-advisories", "osvLockfileReader"),
   dependency("lockfile-presence", "checkLockfilePresence"),
   dependency("lockfile-presence", "inventoryOsvInputs"),

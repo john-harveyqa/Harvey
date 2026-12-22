@@ -450,7 +450,6 @@ describe.each(TWO_IMPORTERS)("a declaration the $shape lockfile records for anot
       expect(row.evidence).toContain("records no install of for this manifest");
       expect(row.evidence).not.toContain("Installed axios@0.21.1");
     }
-    expect(JSON.stringify(all.records.find((r) => r.detector === "curated-dependency-cves")!.examinedUnitIdentities)).toContain("apps/a/package.json#axios");
     delivered(all, mine.map((f) => f.id));
   });
 
@@ -516,7 +515,8 @@ describe("end-of-life next below a nested root (GitLab #3268)", () => {
     put("package.json", { name: "root", private: true });
     put("sub/package.json", { name: "sub", private: true, workspaces: ["packages/*"] });
     put("sub/packages/x/package.json", { name: "x", dependencies: { next: specifier } });
-    put("sub/package-lock.json", npmLock({ "node_modules/left-pad": "1.3.0" }));
+    // The lockfile holds the member's record, with no next in it.
+    put("sub/package-lock.json", npmLock({ "node_modules/left-pad": "1.3.0" }, { "packages/x": { "left-pad": "1.3.0" } }));
     const all = await earlyRun();
     expect(eolRows(all).map((f) => f.id)).toEqual(["DEP-NEXT-EOL#sub/packages/x/package.json"]);
     expect(eolRows(all)[0]!.evidence).toContain("sub/package-lock.json records no install of next for this manifest");

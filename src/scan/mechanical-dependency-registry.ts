@@ -5,7 +5,7 @@ import { basename, dirname, join, posix, sep } from "node:path";
 import { dependencyRangeEdge, licenseCandidateIdentity, licenseScope, type DependencyRangeEdge, type LicenseScope } from "../sbom.js";
 import { collectWorkspaceManifests } from "../workspaces.js";
 import type { MechanicalScanContext } from "./mechanical-context.js";
-import { rootIdSuffix, checkKnownDependencyCVEs, curatedDeclarations, curatedDeclarationDisclosure, sortByImporter, type UnrecordedDeclaration, curatedRowVersion, checkNextVersionCVEs, checkWorkspaceNextEol, workspaceNextDeclarations, curatedSourceDisclosure, nextEolSourceDisclosure, readCuratedSourceGaps, osvLockfileReader, osvUnavailableFinding, parseOsvFindings, resolvedTree, runOsvScanner, type OsvScanResult, type OsvAssessment, type OsvExecutionReceipt, type OsvInputInventory, type ResolvedTree, inventoryOsvInputs, lockfileSyncUnits, validateOsvAssessment, type LockfileSyncUnit } from "./dependencies.js";
+import { rootIdSuffix, checkKnownDependencyCVEs, curatedDeclarations, curatedDeclarationDisclosure, sortByImporter, readLockfileImporters, type UnrecordedDeclaration, curatedRowVersion, checkNextVersionCVEs, checkWorkspaceNextEol, workspaceNextDeclarations, curatedSourceDisclosure, nextEolSourceDisclosure, readCuratedSourceGaps, osvLockfileReader, osvUnavailableFinding, parseOsvFindings, resolvedTree, runOsvScanner, type OsvScanResult, type OsvAssessment, type OsvExecutionReceipt, type OsvInputInventory, type ResolvedTree, inventoryOsvInputs, lockfileSyncUnits, validateOsvAssessment, type LockfileSyncUnit } from "./dependencies.js";
 import {
   checkDependencyInstallScripts,
   checkInstallScripts,
@@ -31,7 +31,7 @@ import {
 } from "./mechanical-phase-cache.js";
 import { assertProducerTaxonomyOwnership } from "./mechanical-registry-contract.js";
 import { LEGACY_ROOT_PRODUCERS } from "./mechanical-root-grants.js";
-import { lockfileImporters, type ImporterRecord, type LockfileImporters } from "./importer-declarations.js";
+import { type ImporterRecord, type LockfileImporters } from "./importer-declarations.js";
 import type { CuratedSourceGap } from "./curated-source-gaps.js";
 import { checkManifestOsvAdvisories, lockfileLessManifests, type DeclaredManifest, type ManifestAdvisorySource } from "./manifest-osv.js";
 import type { RegistryIntegritySource } from "./registry-integrity.js";
@@ -81,6 +81,8 @@ interface CuratedRoot {
   declaredNext?: string;
   /** A lockfile root's own curated-package declarations (GitLab #3259): judged for a name its lockfile does not record. */
   declaredCurated?: Readonly<Record<string, string>>;
+  /** A lockfile root's manifests, its own among them: which section declares a name decides how its lockfile is read. */
+  ownManifests?: WorkspaceManifests;
   units: readonly MechanicalExaminedUnitIdentity[];
 }
 
@@ -150,6 +152,7 @@ function nestedCuratedRoots(input: DependencyInput, inventory: OsvInputInventory
       dependencies: {},
       declaredNext: declaredNextOf(own, manifest),
       declaredCurated,
+      ownManifests: own,
       tree: { versions, candidates, source: entry.path },
       units: [
         ...packages.map((identity) => ({ producer: "curated-dependency-cves", kind: "resolved-dependency", identity: `${entry.path}#${identity}` })),
@@ -463,7 +466,7 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
   for (const manifest of unreadableNestedManifests(nested)) if (!license.declaredFrom.unreadable.includes(manifest)) license.declaredFrom.unreadable.push(manifest);
   // A member that is also a lockfile root is judged by that root's call, from its own lockfile.
   const owned = new Set(curatedRoots.map((root) => root.manifest));
-  const importers = lockfileRecords(input.context);
+  const importers = lockfileRecords(input.context.legacyAdapterRoot());
   const tree = input.context.dependencyTree;
   const peerOnly = (manifests: WorkspaceManifests, label: string, name: string): boolean => {
     const manifest = manifests.find((candidate) => candidate.label === label);
@@ -481,8 +484,7 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
     ...unrooted.flatMap(({ manifests, tree: nestedTree }) => supplyPopulation(manifests, license, false).curatedClaims.map((claim) => plan(manifests, claim.manifest, claim.declarations, nestedTree))),
   ];
   const rootPlans = new Map(curatedRoots.map((root) => {
-    const own = root.tree ? nestedManifestsAt(nestedManifests, join(input.context.legacyAdapterRoot(), dirname(root.tree.source))) : [];
-    return [root, plan(own, root.manifest, { ...(root.declaredCurated ?? root.dependencies) }, root.tree, "package.json")] as const;
+    return [root, plan(root.ownManifests ?? [], root.manifest, { ...(root.declaredCurated ?? root.dependencies) }, root.tree, "package.json")] as const;
   }));
 
   // GitLab #3268: the end-of-life declarations, each with what the lockfile covering it records for that manifest.
@@ -518,12 +520,12 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
 
 // GitLab #3268: what each lockfile records per importer, read once per lockfile. `lock.source` is the lockfile's path
 // from the scanned root, and a manifest's importer is its directory relative to the lockfile's.
-function lockfileRecords(context: MechanicalScanContext): (lock: ResolvedTree, manifest: string, name: string, specifier: string, peerOnly: boolean) => ImporterRecord {
+function lockfileRecords(scanRoot: string): (lock: ResolvedTree, manifest: string, name: string, specifier: string, peerOnly: boolean) => ImporterRecord {
   const read = new Map<string, LockfileImporters>();
   return (lock, manifest, name, specifier, peerOnly) => {
     let records = read.get(lock.source);
     if (!records) {
-      records = lockfileImporters(lock.source, context.readAdmittedText(lock.source), context.readAdmittedText(posix.join(posix.dirname(lock.source), "package.json")));
+      records = readLockfileImporters(scanRoot, lock.source);
       read.set(lock.source, records);
     }
     const dir = posix.relative(posix.dirname(lock.source), posix.dirname(manifest));

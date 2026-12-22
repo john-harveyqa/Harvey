@@ -25,14 +25,6 @@ const SECTIONS = ["dependencies", "devDependencies", "optionalDependencies", "pe
 
 const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 
-const parsed = (parse: () => unknown): unknown => {
-  try {
-    return parse();
-  } catch {
-    return undefined;
-  }
-};
-
 // An override or resolution key names the package it replaces as `name`, `name@range`, `parent>name` or `**/name`, and
 // npm nests them under a parent's key.
 function overrides(value: unknown, name: string): boolean {
@@ -59,12 +51,22 @@ function pnpmSelection(selected: string, name: string): string {
 export function lockfileImporters(lockfile: string, text: string | undefined, manifestText: string | undefined): LockfileImporters {
   const unknown: LockfileImporters = { record: () => ({ state: "unknown" }) };
   if (text === undefined) return unknown;
-  const manifest = parsed(() => JSON.parse(manifestText ?? "{}"));
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(manifestText ?? "{}");
+  } catch {
+    manifest = undefined;
+  }
   const declaredOverrides = isRecord(manifest) ? [manifest.overrides, manifest.resolutions, isRecord(manifest.pnpm) ? manifest.pnpm.overrides : undefined] : [];
   const file = basename(lockfile);
 
   if (file === "pnpm-lock.yaml") {
-    const lock = parsed(() => parseYaml(text));
+    let lock: unknown;
+    try {
+      lock = parseYaml(text);
+    } catch {
+      return unknown;
+    }
     if (!isRecord(lock)) return unknown;
     const importers = isRecord(lock.importers) ? lock.importers : { ".": lock };
     return { record: (dir, name, specifier, peerOnly, copies) => {
@@ -85,7 +87,12 @@ export function lockfileImporters(lockfile: string, text: string | undefined, ma
   }
 
   if (file !== "package-lock.json" && file !== "npm-shrinkwrap.json") return unknown;
-  const lock = parsed(() => JSON.parse(text));
+  let lock: unknown;
+  try {
+    lock = JSON.parse(text);
+  } catch {
+    return unknown;
+  }
   if (!isRecord(lock) || !isRecord(lock.packages)) return unknown;
   const packages = lock.packages;
   return { record: (dir, name, specifier, peerOnly, copies) => {

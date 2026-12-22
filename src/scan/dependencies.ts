@@ -27,7 +27,7 @@
 // independently confirms exploitability in the scanned codebase (not just a version overlap), set
 // exploitabilityVerified: true on that finding so it grades correctly.
 
-import type { ImporterRecord } from "./importer-declarations.js";
+import { lockfileImporters, type ImporterRecord, type LockfileImporters } from "./importer-declarations.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -920,6 +920,18 @@ function admits(specifier: string, version: string): boolean {
   const [major, minor] = parseVersion(floor);
   const [vMajor, vMinor] = parseVersion(version);
   return vMajor === major && (specifier.trim().startsWith("~") || major === 0 ? vMinor === minor : true) && gte(version, floor);
+}
+
+/** The per-importer records of the lockfile at `lockfile`, a path from `dir`, with the overrides beside it. */
+export function readLockfileImporters(dir: string, lockfile: string): LockfileImporters {
+  const read = (path: string): string | undefined => {
+    try {
+      return readFileInside(dir, join(dir, path));
+    } catch {
+      return undefined;
+    }
+  };
+  return lockfileImporters(lockfile, read(lockfile), read(join(dirname(lockfile), "package.json")));
 }
 
 interface UnjudgedDeclaration {
