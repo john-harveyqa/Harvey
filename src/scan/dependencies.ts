@@ -1132,9 +1132,8 @@ export function checkWorkspaceNextEol(members: readonly WorkspaceNextDeclaration
 
     // The importer's own resolution settles which copy is its, whatever major its declaration names.
     // The copy is taken from the tree's own list, so nothing is printed that the tree does not already hold.
-    const resolvedByImporter = member.importer?.state === "recorded" ? member.importer.version : undefined;
-    const own = copies.find((copy) => copy === resolvedByImporter && isComparableVersion(copy));
-    if (own !== undefined) {
+    const own = member.importer?.state === "recorded" ? member.importer.copy : undefined;
+    if (own !== undefined && isComparableVersion(own)) {
       lock!.claimed.add(own);
       if (parseVersion(own)[0] < EOL_BELOW_MAJOR) {
         if (!rootJudged) findings.push(...checkNextVersionCVEs(member.specifier, member.manifest, { ...tree!, candidates: new Map([["next", [own]]]) }));

@@ -6,8 +6,11 @@ import { basename } from "node:path";
 import { parse as parseYaml } from "yaml";
 
 export type ImporterRecord =
-  /** The importer declares it in the lockfile. `version` is what that importer resolves, where the lockfile says. */
-  | { state: "recorded"; version?: string }
+  /**
+   * The importer declares it in the lockfile. `copy` is the one of the caller's copies that importer resolves, where
+   * the lockfile says. It is the caller's string, so no text read here reaches a report.
+   */
+  | { state: "recorded"; copy?: string }
   /** The lockfile keeps a record per importer and holds none for this declaration. */
   | { state: "unrecorded" }
   /** The lockfile keeps no record per importer that Harvey reads (yarn.lock, package-lock v1, unparseable text). */
@@ -15,7 +18,7 @@ export type ImporterRecord =
 
 export interface LockfileImporters {
   /** `dir` is the declaring manifest's directory relative to the lockfile's ("" for its own). */
-  record(dir: string, name: string, specifier: string, peerOnly: boolean): ImporterRecord;
+  record(dir: string, name: string, specifier: string, peerOnly: boolean, copies: readonly string[]): ImporterRecord;
 }
 
 const SECTIONS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"] as const;
@@ -64,7 +67,7 @@ export function lockfileImporters(lockfile: string, text: string | undefined, ma
     const lock = parsed(() => parseYaml(text));
     if (!isRecord(lock)) return unknown;
     const importers = isRecord(lock.importers) ? lock.importers : { ".": lock };
-    return { record: (dir, name, specifier, peerOnly) => {
+    return { record: (dir, name, specifier, peerOnly, copies) => {
       const importer = importers[dir === "" ? "." : dir] ?? importers[`./${dir}`];
       for (const section of SECTIONS) {
         const entries = isRecord(importer) ? importer[section] : undefined;
@@ -73,7 +76,8 @@ export function lockfileImporters(lockfile: string, text: string | undefined, ma
         const locked = isRecord(entry) ? entry.specifier : isRecord(importer) && isRecord(importer.specifiers) ? importer.specifiers[name] : undefined;
         if (typeof locked === "string" && locked !== specifier && ![lock.overrides, ...declaredOverrides].some((map) => overrides(map, name))) return { state: "unrecorded" };
         const selected = isRecord(entry) ? entry.version : entry;
-        return { state: "recorded", ...(typeof selected === "string" ? { version: pnpmSelection(selected, name) } : {}) };
+        const version = typeof selected === "string" ? pnpmSelection(selected, name) : undefined;
+        return { state: "recorded", copy: copies.find((copy) => copy === version) };
       }
       // pnpm records a peer only when it installs it, so a peer it does not list says nothing.
       return { state: peerOnly ? "unknown" : "unrecorded" };
@@ -84,7 +88,7 @@ export function lockfileImporters(lockfile: string, text: string | undefined, ma
   const lock = parsed(() => JSON.parse(text));
   if (!isRecord(lock) || !isRecord(lock.packages)) return unknown;
   const packages = lock.packages;
-  return { record: (dir, name, specifier, peerOnly) => {
+  return { record: (dir, name, specifier, peerOnly, copies) => {
     const importer = packages[dir];
     const locked = isRecord(importer) ? SECTIONS.flatMap((section) => {
       const entries = importer[section];
@@ -95,9 +99,9 @@ export function lockfileImporters(lockfile: string, text: string | undefined, ma
     // Node resolution: the importer's own node_modules, then each directory above it.
     const parts = dir === "" ? [] : dir.split("/");
     for (let depth = parts.length; depth >= 0; depth--) {
-      const copy = packages[[...parts.slice(0, depth), "node_modules", name].join("/")];
-      if (copy === undefined) continue;
-      return { state: "recorded", ...(isRecord(copy) && typeof copy.version === "string" ? { version: copy.version } : {}) };
+      const installed = packages[[...parts.slice(0, depth), "node_modules", name].join("/")];
+      if (installed === undefined) continue;
+      return { state: "recorded", copy: copies.find((copy) => isRecord(installed) && copy === installed.version) };
     }
     return { state: "recorded" };
   } };

@@ -527,7 +527,7 @@ function lockfileRecords(context: MechanicalScanContext): (lock: ResolvedTree, m
       read.set(lock.source, records);
     }
     const dir = posix.relative(posix.dirname(lock.source), posix.dirname(manifest));
-    return records.record(dir === "." ? "" : dir, name, specifier, peerOnly);
+    return records.record(dir === "." ? "" : dir, name, specifier, peerOnly, lock.candidates.get(name) ?? []);
   };
 }
 
