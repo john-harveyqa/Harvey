@@ -120,9 +120,10 @@ const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 function localPathRe(): RegExp {
   const own = [homedir(), tmpdir()].filter((root) => root.length > 1).map(escapeRe);
   const roots = [...own, `/(?:Users|home|Volumes)/[^/${PATH_STOP}]+`, "/root", "/private/(?:tmp|var)", "/tmp", "/var/(?:folders|tmp)", "~(?=/)"];
-  // A path may also open right after a written-out escape (a backslash and n, r or t): quoted JSON and
-  // test assertions carry line breaks that way, and the escape's letter is not part of a word (GitLab #3271).
-  return new RegExp(`(?:(?<![\\w.~-])|(?<=\\\\[nrt]))(?:${roots.join("|")})(?=[/${PATH_STOP}]|$)[^${PATH_STOP}]*`, "g");
+  // A path may also open right after a written-out escape (a backslash and n, r, t, b or f, or a
+  // \\uXXXX): quoted JSON and test assertions carry line breaks that way, and the escape's letters are
+  // not part of a word (GitLab #3271, 226-R1-3).
+  return new RegExp(`(?:(?<![\\w.~-])|(?<=\\\\(?:[nrtbf]|u[0-9a-fA-F]{4})))(?:${roots.join("|")})(?=[/${PATH_STOP}]|$)[^${PATH_STOP}]*`, "g");
 }
 
 function replaceLocalPaths(text: string): { text: string; count: number } {
@@ -135,6 +136,7 @@ function replaceLocalPaths(text: string): { text: string; count: number } {
 }
 
 interface Hit { from: number; to: number; rule: string }
+const HELD_VALUE = "this environment's credential value";
 
 // An environment read whose own name is a credential name (`process.env.API_KEY`, `os.getenv("API_KEY")`),
 // in any case. The match ends at the name; whatever follows on the line (a default argument, a fallback
@@ -266,7 +268,7 @@ function credentialHits(text: string, secrets: readonly string[], clean: (from: 
   const patterns = replacedSpans(text, redactSecrets(text, []));
   if (!withHeld || !patterns) return { hits: [...hits, { from: 0, to: text.length, rule: "redaction that could not be located" }], shown: undefined };
   for (const s of withHeld) {
-    if (!patterns.some((p) => p.from === s.from && p.to === s.to)) hits.push({ ...s, rule: "this environment's credential value" });
+    if (!patterns.some((p) => p.from === s.from && p.to === s.to)) hits.push({ ...s, rule: HELD_VALUE });
     else hits.push({ from: s.from, to: Math.max(s.to, lineEnd(text, s.to)), rule: "credential pattern" });
   }
   return { hits, shown: withHeld };
@@ -312,6 +314,11 @@ export function publishable(bodies: { id: string; body: string }[], held: readon
   const refused: string[] = [];
   const rewritten: string[] = [];
   const sent = bodies.map(({ id, body }) => {
+    // A held value that holds a path-shaped piece is cut by the replacement below and no longer
+    // matches, so held values are looked for in the body as written first (226-S1-3).
+    const asWritten = credentialHits(body, secrets);
+    const heldAsWritten = asWritten.hits.filter((h) => h.rule === HELD_VALUE);
+    if (heldAsWritten.length) refused.push(...excerpts(body, heldAsWritten, asWritten.shown).map((line) => `  ${id}: ${line}`));
     const { text, count } = replaceLocalPaths(body);
     if (count) rewritten.push(`${id}: ${count} local path${count === 1 ? "" : "s"} replaced with ${LOCAL_PATH}`);
     const { hits, shown } = credentialHits(text, secrets);

@@ -945,10 +945,15 @@ describe("text quoted in escaped form (GitLab #3271)", () => {
     expect(message).not.toContain(escaped);
   });
 
-  it.each(["n", "r", "t"])("replaces a user-directory path that follows a written-out backslash-%s", (letter) => {
+  it.each(["n", "r", "t", "b", "f", "u000a", "u001B"])("replaces a user-directory path that follows a written-out backslash-%s", (letter) => {
     const r = publishable([{ id: "9-R1-1", body: `expected "first line\\${letter}/Users/` + `someone/work/x.log" to equal` }], []);
     expect(r.sent[0]).toBe(`expected "first line\\${letter}[local path]" to equal`);
     expect(r.rewritten).toHaveLength(1);
+  });
+
+  // 226-S1-3: the path replacement cut the held value before it was looked for, and the rest of it was sent.
+  it.each([["a path-shaped piece", "abcdef:/tmp/" + "zzzz9999"], ["a written-out line break before a path", "abcdef\\n/tmp/" + "zzzz9999"]])("refuses a held value containing %s, where the path rule would cut it", (_name, held) => {
+    expect(() => publishable([{ id: "9-R1-1", body: `the probe printed ${held} once` }], [held])).toThrow(/this environment's credential value/);
   });
 
   it("still leaves a word that merely ends in n, r or t before a slash alone", () => {
