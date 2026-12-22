@@ -2718,15 +2718,16 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
     }
   });
 
-  /** The M1 delivery of a real tree, read by the real detectors, with the semantic and live passes recorded. */
-  const deliverTree = async (rootManifest: object, members: Record<string, string>) => {
+  /** The M1 delivery of a real tree, read by the real detectors, with `passes` recorded. */
+  const deliverTree = async (rootManifest: object, members: Record<string, string>, passes = ["semantic", "live"]) => {
     const dir = mkdtempSync(join(tmpdir(), "m1-tree-"));
     try {
       for (const [path, text] of Object.entries({ "package.json": JSON.stringify(rootManifest), ...members })) {
         mkdirSync(dirname(join(dir, path)), { recursive: true });
         writeFileSync(join(dir, path), text);
       }
-      return await deliver({ targetDir: dir, detectOrm: undefined, mayHoldSupabase: undefined, readArtifact: (p: string) => (p.endsWith("M1.pass.json") ? { module: "M1", target: dir, pass: "semantic", generatedAt: iso(DAY), priorPasses: [{ module: "M1", target: dir, pass: "live", generatedAt: iso(DAY) }] } : undefined) });
+      const slots = passes.map((pass) => ({ module: "M1", target: dir, pass, generatedAt: iso(DAY) }));
+      return await deliver({ targetDir: dir, detectOrm: undefined, mayHoldSupabase: undefined, readArtifact: (p: string) => (p.endsWith("M1.pass.json") ? { ...slots[0], priorPasses: slots.slice(1) } : undefined) });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -2758,6 +2759,34 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
       const found = await deliverTree(root, members);
       expect([found.ids.includes("M1-CONNECTED-00"), found.cover.startsWith("Not fully verified — see M1 scope")]).toEqual([true, true]);
     }
+  });
+
+  // GitLab#3277 (operator ruling 2026-12-22): the live tier applies to a non-Postgres store too, so a live pass that did
+  // not run there lowers the cover as it does on every other data layer. Each tree is routed by the real detectors.
+  const only = (name: string) => ({ "package.json": manifest({ [name]: "1.0.0" }) });
+  const prismaMongo = { ...only("@prisma/client"), "prisma/schema.prisma": 'datasource db {\n  provider = "mongodb"\n  url = env("DATABASE_URL")\n}\n' };
+  it.each<[string, Record<string, string>, string[]]>([
+    ["MongoDB through Mongoose", only("mongoose"), ["M1-LIVE-00"]],
+    ["MongoDB through its own driver", only("mongodb"), ["M1-LIVE-00"]],
+    ["MongoDB through Mongoose in a workspace package", { "package.json": '{"private":true}', "apps/api/package.json": manifest({ mongoose: "1.0.0" }) }, ["M1-LIVE-00"]],
+    ["MongoDB through Prisma", prismaMongo, ["M1-LIVE-00"]],
+    ["Supabase", only("@supabase/supabase-js"), ["M1-CONNECTED-00", "M1-LIVE-00"]],
+    ["Prisma", only("@prisma/client"), ["M1-LIVE-00"]],
+    ["Drizzle", only("drizzle-orm"), ["M1-LIVE-00"]],
+    ["Kysely", only("kysely"), ["M1-LIVE-00"]],
+    ["TypeORM", only("typeorm"), ["M1-LIVE-00"]],
+    ["Sequelize", only("sequelize"), ["M1-LIVE-00"]],
+    ["Knex", only("knex"), ["M1-LIVE-00"]],
+    ["a bare Postgres driver", only("pg"), ["M1-LIVE-00"]],
+    ["no recognised data layer", only("next"), ["M1-LIVE-00"]],
+  ])("lowers the cover for %s until the live pass is recorded (GitLab#3277)", async (_label, files, rows) => {
+    const tiers = (ids: (string | undefined)[]) => ids.filter((id) => id === "M1-LIVE-00" || id === "M1-CONNECTED-00").sort();
+    const without = await deliverTree({}, files, ["semantic"]);
+    expect([tiers(without.ids), without.cover]).toEqual([rows, `Not fully verified — see M1 scope NOT verified this engagement — M1 tenant-scoping step not run (${rows.join(", ")}); see Module coverage`]);
+    expect(without.row.reason).toMatch(/live \(`pnpm detect-deeper`\)/);
+    expect(without.html).toContain("Live database checks not run: SECURITY DEFINER functions and their review, table grants, row-level security policies");
+    const recorded = await deliverTree({}, files, ["semantic", "live", "connected"]);
+    expect([tiers(recorded.ids), recorded.cover]).toEqual([[], "Verified — tenants isolated verified"]);
   });
 
   // GitLab#3249 (220-S1-2, 220-R2-2): a listed id that no producer writes when its step did not run lowers nothing.
