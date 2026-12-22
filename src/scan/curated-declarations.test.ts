@@ -51,6 +51,7 @@ async function earlyRun(withOsv = false): Promise<Awaited<ReturnType<typeof runR
   const run = withOsv ? runOsvScanner(dir, inventoryOsvInputs(dir, context.paths)) : undefined;
   return runRegisteredDependencyDetectors({ context, pkg, osv: run ? { result: run.result, assessment: run.assessment } : { failure: "offline fixture" }, skipNetworkChecks: true }, "early");
 }
+const eolRows = (all: Awaited<ReturnType<typeof earlyRun>>) => all.findings.filter((f) => f.id.startsWith("DEP-NEXT-EOL"));
 const curatedIds = (all: Awaited<ReturnType<typeof earlyRun>>): string[] => (all.findingsByDetector["curated-dependency-cves"] ?? []).map((f) => f.id).sort();
 /** The rows one manifest's own pin draws, with the id the run gives a row at that manifest. */
 const rowsFor = (manifest: string, name: string, version: string): string[] => checkKnownDependencyCVEs({ [name]: version }, manifest).map((f) => f.id);
@@ -182,32 +183,95 @@ describe.each(LOCK_SHAPES)("a member dependency moved across a major by $shape (
     expect(all.findingsByDetector["curated-dependency-cves"]!.filter((f) => f.location.startsWith("apps/a")).map((f) => f.evidence)).toEqual([]);
   });
 
-  it.each([
-    ["12.3.4", "15.5.28"], ["^12.3.4", "15.5.28"],
-  ])("next declared %s: no end-of-life row for a major nothing installs", async (specifier, installed) => {
-    write("next", specifier, installed);
-    put("apps/a/package.json", { name: "a", dependencies: { next: specifier } });
-    expect((await earlyRun()).findings.filter((f) => f.id.startsWith("DEP-NEXT-EOL")).map((f) => f.id)).toEqual([]);
+  it("next declared ^12.3.4 with only 15.5.28 recorded: no end-of-life row, and the member is named with the recorded copy", async () => {
+    write("next", "^12.3.4", "15.5.28");
+    put("apps/a/package.json", { name: "a", dependencies: { next: "^12.3.4" } });
+    const rows = eolRows(await earlyRun());
+    expect(rows.map((f) => f.id)).toEqual(["DEP-NEXT-EOL-01"]);
+    expect(rows[0]!.evidence).toContain('apps/a/package.json declares next in dependencies as "^12.3.4", and the lockfile records next 15.5.28, none of that major');
   });
 
-  it("next moved to another end-of-life major is judged at the recorded version", async () => {
-    write("next", "12.3.4", "13.5.0");
+  // A pin under an override and a pin not yet in the lockfile are the same lockfile shape here, so the pin keeps its row,
+  // worded as declared.
+  it("next pinned 12.3.4 with only 15.5.28 recorded: a row for the declared version, never called installed", async () => {
+    write("next", "12.3.4", "15.5.28");
     put("apps/a/package.json", { name: "a", dependencies: { next: "12.3.4" } });
-    const rows = (await earlyRun()).findings.filter((f) => f.id.startsWith("DEP-NEXT-EOL"));
-    expect(rows.map((f) => f.id)).toEqual(["DEP-NEXT-EOL#apps/a/package.json"]);
-    expect(rows[0]!.evidence).toContain("next@13.5.0 (resolved from");
+    const rows = eolRows(await earlyRun());
+    expect(rows.map((f) => f.id).sort()).toEqual(["DEP-NEXT-EOL#apps/a/package.json", "DEP-NEXT-EOL-01"]);
+    expect(rows.find((f) => f.id !== "DEP-NEXT-EOL-01")!.evidence).not.toContain("Installed next@");
   });
 });
 
-describe("a next major several recorded copies cannot account for (219-R1-1)", () => {
-  it("is disclosed with the recorded copies, never called installed or unresolved", async () => {
+// 219-R2-1: a member whose major no recorded copy has is not credited with another importer's copy.
+describe("end-of-life next when no recorded copy has the member's major (219-R2-1)", () => {
+  const monorepo = (root: Record<string, string>, members: Record<string, string>, recorded: string): void => {
+    put("package.json", { name: "root", private: true, workspaces: ["apps/*"], dependencies: root });
+    for (const [name, next] of Object.entries(members)) put(`apps/${name}/package.json`, { name, dependencies: { next } });
+    put("package-lock.json", npmLock({ "node_modules/next": recorded }));
+  };
+  const declaredRow = async (): Promise<void> => {
+    const rows = eolRows(await earlyRun());
+    expect(rows.map((f) => f.id).sort()).toEqual(["DEP-NEXT-EOL#apps/a/package.json", "DEP-NEXT-EOL-01"]);
+    const row = rows.find((f) => f.id === "DEP-NEXT-EOL#apps/a/package.json")!;
+    expect(row.evidence).toContain("apps/a/package.json declares next@12.3.4");
+    expect(row.evidence).toContain("records next 16.5.2 and no 12.x");
+    expect(row.evidence).not.toContain("Installed next@");
+    expect(rows.find((f) => f.id === "DEP-NEXT-EOL-01")!.evidence).toContain('apps/a/package.json declares next in dependencies as "12.3.4", and the lockfile records next 16.5.2');
+  };
+
+  it("e1: a pinned end-of-life member keeps its row when the one recorded copy is another member's", async () => {
+    monorepo({}, { a: "12.3.4", b: "16.5.2" }, "16.5.2");
+    await declaredRow();
+  });
+
+  it("e2: the same when the one recorded copy is the root's", async () => {
+    monorepo({ next: "16.5.2" }, { a: "12.3.4" }, "16.5.2");
+    await declaredRow();
+  });
+
+  it("e3: a supported member draws no row for another member's end-of-life copy, and is named", async () => {
+    monorepo({}, { a: "16.5.2", b: "12.3.4" }, "12.3.4");
+    const rows = eolRows(await earlyRun());
+    expect(rows.map((f) => f.id).sort()).toEqual(["DEP-NEXT-EOL#apps/b/package.json", "DEP-NEXT-EOL-01"]);
+    expect(rows.find((f) => f.id === "DEP-NEXT-EOL-01")!.evidence).toContain('apps/a/package.json declares next in dependencies as "16.5.2", and the lockfile records next 12.3.4');
+  });
+
+  it("an end-of-life copy no call judges draws its row at the lockfile, not at the member", async () => {
+    monorepo({}, { a: "16.5.2" }, "12.3.4");
+    const rows = eolRows(await earlyRun());
+    expect(rows.map((f) => [f.id, f.location]).sort()).toEqual([["DEP-NEXT-EOL#package-lock.json", "package-lock.json (next)"], ["DEP-NEXT-EOL-01", "(repo-wide)"]]);
+  });
+
+  it("a recorded source that is not a release version is described, not listed as a version", async () => {
+    monorepo({}, { a: "12.3.4" }, "16.5.2");
+    // A v1 package-lock holds a git source in the version slot.
+    put("package-lock.json", { name: "root", lockfileVersion: 1, dependencies: { next: { version: "git+https://deploy:hunter2pw@host.example.com/org/next.git" } } });
+    const all = await earlyRun();
+    expect(eolRows(all).find((f) => f.id === "DEP-NEXT-EOL-01")!.evidence).toContain("records next (a source that is not a release version)");
+    expect(JSON.stringify(all.findings)).not.toContain("hunter2pw");
+  });
+});
+
+describe("end-of-life next with a recorded copy of another major (219-R2-1)", () => {
+  const members = (copies: Record<string, string>): void => {
     put("package.json", { name: "root", private: true, workspaces: ["apps/*"] });
     put("apps/a/package.json", { name: "a", dependencies: { next: "12.3.4" } });
-    put("package-lock.json", npmLock({ "node_modules/next": "15.5.28", "apps/b/node_modules/next": "16.5.2" }));
-    const rows = (await earlyRun()).findings.filter((f) => f.id.startsWith("DEP-NEXT-EOL"));
-    expect(rows.map((f) => f.id)).toEqual(["DEP-NEXT-EOL-01"]);
-    expect(rows[0]!.evidence).toContain('apps/a/package.json declares next in dependencies as "12.3.4", and the lockfile records next 15.5.28, 16.5.2');
-    expect(rows[0]!.evidence).not.toContain("Installed next@12.3.4");
+    put("package-lock.json", npmLock(copies));
+  };
+
+  it("another end-of-life major: the declared pin keeps its row and the recorded copy draws one at the lockfile", async () => {
+    members({ "node_modules/next": "13.5.0" });
+    const rows = eolRows(await earlyRun());
+    expect(rows.map((f) => f.id).sort()).toEqual(["DEP-NEXT-EOL#apps/a/package.json", "DEP-NEXT-EOL#package-lock.json", "DEP-NEXT-EOL-01"]);
+    expect(rows.find((f) => f.id === "DEP-NEXT-EOL#package-lock.json")!.evidence).toContain("Installed next@13.5.0 (resolved from package-lock.json)");
+  });
+
+  it("several recorded copies, none of the member's major: named with every copy", async () => {
+    members({ "node_modules/next": "15.5.28", "apps/b/node_modules/next": "16.5.2" });
+    const rows = eolRows(await earlyRun());
+    expect(rows.map((f) => f.id).sort()).toEqual(["DEP-NEXT-EOL#apps/a/package.json", "DEP-NEXT-EOL-01"]);
+    expect(rows.find((f) => f.id === "DEP-NEXT-EOL-01")!.evidence).toContain('apps/a/package.json declares next in dependencies as "12.3.4", and the lockfile records next 15.5.28, 16.5.2');
+    expect(JSON.stringify(rows)).not.toContain("Installed next@12.3.4");
   });
 });
 

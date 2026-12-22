@@ -1006,13 +1006,6 @@ function memberCopies(specifier: string, copies: readonly string[]): string[] {
   return copies.filter((copy) => parseVersion(copy)[0] === parseVersion(floor)[0]);
 }
 
-// The copy a member's declaration stands for: one of its major, else the only copy the lockfile records, which an
-// override can have moved to another major (219-R1-1).
-function recordedCopies(specifier: string, copies: readonly string[]): string[] {
-  const mine = memberCopies(specifier, copies);
-  return mine.length > 0 || copies.length !== 1 ? mine : [...copies];
-}
-
 /**
  * GitLab #2689: the end-of-life check for next declared by a workspace member rather than the scanned root.
  * A row is located at the member's manifest; a member whose version no row can be drawn for (its specifier
@@ -1023,21 +1016,46 @@ export function checkWorkspaceNextEol(members: readonly WorkspaceNextDeclaration
   const copies = resolved?.candidates.get("next") ?? [];
   const findings: Finding[] = [];
   const unassessed: string[] = [];
+  const claimed = new Set<string>();
+  let unmatched = false;
   for (const member of members) {
     const available = member.unlocked ? [] : copies;
-    const mine = recordedCopies(member.specifier, available);
+    const mine = memberCopies(member.specifier, available);
+    const floor = declaredFloor(member.specifier);
+    for (const copy of mine) claimed.add(copy);
     if (mine.length > 0) {
       if (rootJudgedCopies) continue;
       findings.push(...checkNextVersionCVEs(member.specifier, member.manifest, { ...resolved!, candidates: new Map([["next", mine]]) }));
-    } else if (declaredFloor(member.specifier) !== undefined && available.length === 0) {
+    } else if (floor !== undefined && available.length === 0) {
       findings.push(...checkNextVersionCVEs(member.specifier, member.manifest));
-    } else if (declaredFloor(member.specifier) === undefined || !rootJudgedCopies) {
+    } else {
       const declares = `${member.manifest} declares next${member.section ? ` in ${member.section}` : ""} as "${declaredSpecForReport(member.specifier)}"`;
-      unassessed.push(declaredFloor(member.specifier) !== undefined
-        ? `${declares}, and the lockfile records next ${available.join(", ")}, none of that major, so which copy it installs could not be determined`
-        : `${declares}, which names no version${available.length > 0 ? `, and the lockfile records ${available.length} copies of next that cannot be attributed to it` : " and no lockfile records a copy"}`);
+      if (floor === undefined) {
+        unassessed.push(`${declares}, which names no version${available.length > 0 ? `, and the lockfile records ${available.length} copies of next that cannot be attributed to it` : " and no lockfile records a copy"}`);
+        continue;
+      }
+      // 219-R2-1: no recorded copy has this major, so none is credited to the member: an override and a lockfile
+      // behind its manifest look alike here. A version slot can hold a source (package-lock v1); this row names versions, and
+      // DEP-NEXT-EOL-00 names sources.
+      unmatched = true;
+      const recorded = available.map((copy) => isComparableVersion(copy) ? copy : "(a source that is not a release version)").join(", ");
+      unassessed.push(`${declares}, and the lockfile records next ${recorded}, none of that major, so which copy it installs could not be determined`);
+      // A pin is the version the manifest asks for, so an end-of-life one keeps its row, worded as declared.
+      if (EXACT_VERSION.test(member.specifier.trim())) findings.push(...checkNextVersionCVEs(member.specifier, member.manifest).map((row) => {
+        const pin = member.specifier.trim().replace(/^v/, "");
+        const major = parseVersion(pin)[0];
+        return {
+          ...row,
+          title: `${member.manifest} declares next@${pin}, on an end-of-life major version line`,
+          evidence: `${member.manifest} declares next@${pin}, on major ${major}, below the ${EOL_BELOW_MAJOR}.x line still receiving security patches. ${resolved!.source} records next ${recorded} and no ${major}.x, so this is the declared version and not a measured installed one; an override or resolution can replace it.`,
+        };
+      }));
     }
   }
+  // A recorded copy no member's major claims, and the root did not judge, is installed all the same: its row is located
+  // at the lockfile, never at a member.
+  const orphans = unmatched && !rootJudgedCopies ? copies.filter((copy) => !claimed.has(copy)) : [];
+  if (orphans.length > 0) findings.push(...checkNextVersionCVEs("", resolved!.source, { ...resolved!, candidates: new Map([["next", orphans]]) }));
   if (unassessed.length === 0) return findings;
   return [...findings, {
     id: "DEP-NEXT-EOL-01",
