@@ -38,7 +38,7 @@ import { errorCause, renderClientText, reportFrame } from "./client-path-text.js
 import { findEntriesNamed, readFileInside, RefusedTargetFileError } from "./fs-walk.js";
 import { stripTrailingComment } from "./line-rest.js";
 import { redactSecrets } from "./secret-redact.js";
-import { collectWorkspaceManifests, parseJsonObject } from "./workspaces.js";
+import { collectWorkspaceManifests } from "./workspaces.js";
 
 const SPEC_VERSION = "1.5";
 
@@ -1502,32 +1502,9 @@ function unselectedRangeSources(dir: string, selected?: string): DependencyRange
 
 // The manifest fallback. Direct dependencies only and the declared RANGE rather than a resolved
 // version — a real but plainly-labelled degradation, never presented as the resolved tree.
-/** Whether every dependency section a manifest has is an object of string ranges, so reading it leaves nothing out unsaid. */
-const sectionsInFull = (manifest: object): boolean =>
-  ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"].every((section) => {
-    const value = (manifest as Record<string, unknown>)[section];
-    return value === undefined || (isRecord(value) && Object.values(value).every((range) => typeof range === "string"));
-  });
-
-/**
- * False when the root `workspaces` field declares members in a form the workspace reader passes over as a single package
- * ({"workspaces":5}). A pnpm-workspace.yaml replaces the field, and the reader reports that file's own errors.
- */
-function workspacesFieldRead(dir: string): boolean {
-  if (existsSync(join(dir, "pnpm-workspace.yaml")) || !existsSync(join(dir, "package.json"))) return true;
-  let field: unknown;
-  try {
-    field = parseJsonObject(readFileInside(dir, join(dir, "package.json")))?.workspaces;
-  } catch {
-    return false;
-  }
-  const globs = isRecord(field) ? field.packages : field;
-  return field === undefined || (Array.isArray(globs) && globs.every((glob) => typeof glob === "string"));
-}
-
 // A manifest that is present but not valid JSON (a merge conflict, a trailing comma, a template
 // placeholder) is a target-input defect to disclose, never a reason to abort the scan (#1681).
-function manifestComponents(dir: string): { components: SbomComponent[]; unreadable?: string; notListed?: string; refused?: true } {
+function manifestComponents(dir: string): { components: SbomComponent[]; unreadable?: string; declaresNothing?: { notListed: string } } {
   const path = join(dir, "package.json");
   if (!existsSync(path)) return { components: [] };
   let pkg: Record<string, unknown>;
@@ -1551,20 +1528,19 @@ function manifestComponents(dir: string): { components: SbomComponent[]; unreada
   const declared = (section: unknown): [string, string][] =>
     isRecord(section) ? Object.entries(section).filter((entry): entry is [string, string] => typeof entry[1] === "string") : [];
   const malformed = ["dependencies", "devDependencies"].filter((section) => pkg[section] !== undefined && !isRecord(pkg[section]));
-  // What the manifest holds that the two reads above leave out, so an empty inventory is not worded as a manifest declaring nothing.
-  const entries = (section: string): unknown[] => (isRecord(pkg[section]) ? Object.values(pkg[section]) : []);
-  const counted = (count: number, what: string): string[] => (count ? [`${what} (${count} entr${count === 1 ? "y" : "ies"})`] : []);
-  // 225-S1-1: a section holding anything but string ranges is not accepted in full. The components above drop it without
-  // saying so, and the workspace reader refuses such a manifest, so it may not stand for one that declares nothing.
-  const refused = !sectionsInFull(pkg);
-  const notListed = [
-    ...["dependencies", "devDependencies"].flatMap((section) => counted(entries(section).filter((range) => typeof range !== "string").length, `${section} with a range that is not a string`)),
-    ...["optionalDependencies", "peerDependencies"].flatMap((section) =>
-      pkg[section] !== undefined && !isRecord(pkg[section]) ? [`${section} (not an object of version ranges)`] : counted(entries(section).length, section)),
-  ].join(", ");
+  // GitLab#3278: a single-package manifest (no `workspaces` key of any value) whose dependency sections are each absent
+  // or an object of string ranges, so what it declares is known. Only such a manifest can be read as declaring nothing.
+  const sections = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
+  const singlePackageReadInFull = !Object.hasOwn(pkg, "workspaces") && sections.every((section) => {
+    const value = pkg[section];
+    return value === undefined || (isRecord(value) && Object.values(value).every((range) => typeof range === "string"));
+  });
+  const notListed = ["optionalDependencies", "peerDependencies"].flatMap((section) => {
+    const count = declared(pkg[section]).length;
+    return count ? [`${section} (${count} entr${count === 1 ? "y" : "ies"})`] : [];
+  }).join(", ");
   return {
-    ...(notListed ? { notListed } : {}),
-    ...(refused ? { refused } : {}),
+    ...(singlePackageReadInFull ? { declaresNothing: { notListed } } : {}),
     components: [
       ...declared(pkg.dependencies).map(([name, version]) => ({ name, version })),
       ...declared(pkg.devDependencies).map(([name, version]) => ({ name, version, dev: true })),
@@ -1659,7 +1635,7 @@ export function collectDependencies(dir: string, only?: string): DependencySourc
     };
   }
 
-  const { components: fallback, unreadable, notListed, refused } = manifestComponents(dir);
+  const { components: fallback, unreadable, declaresNothing } = manifestComponents(dir);
   const rangeScopes = unselectedRangeSources(dir);
   const unsupportedLockfiles = rangeScopes.length > 0
     ? `Lockfile source(s) ${rangeScopes.map((scope) => scope.source).join(", ")} are present, but no supported resolved-tree parser selected them.`
@@ -1667,16 +1643,17 @@ export function collectDependencies(dir: string, only?: string): DependencySourc
   // Only a whole-directory read can say no lockfile exists, and a lockfile of a package manager Harvey has no parser for (bun's) is one.
   const lockfileAbsent = unsupportedLockfiles === undefined && only === undefined && !["bun.lockb", "bun.lock"].some((file) => existsSync(join(dir, file)));
   if (fallback.length === 0) {
-    const manifestRead = !unreadable && existsSync(join(dir, "package.json"));
+    // GitLab#3278: with no lockfile and no workspace, a manifest that declares no dependency is missing the same input as
+    // one that declares some. Every other shape keeps its earlier answer; the workspace ones are GitLab#3288.
+    const nothingDeclared = lockfileAbsent && !unreadable && !existsSync(join(dir, "pnpm-workspace.yaml")) ? declaresNothing : undefined;
     return { components: [], installations: [], licenseOrigins: [], unresolvedLockAliases: [], source: "(none)", completeness: "unknown", note: unreadable
       ? `${unsupportedLockfiles ? `${unsupportedLockfiles} ` : ""}${unreadable}, so no dependency inventory could be built. This is an empty BOM, not a dependency-free project.`
       : unsupportedLockfiles
       ? `${unsupportedLockfiles} No manifest dependency inventory was available. This is an empty BOM, not a dependency-free project.`
-      : manifestRead
-      ? `package.json lists nothing under dependencies or devDependencies that this inventory reads, and no supported lockfile was read, so the dependency inventory is empty.${notListed ? ` Present in package.json and not listed: ${notListed}.` : ""} This is an empty BOM, not proof of a dependency-free project.`
+      : nothingDeclared
+      ? `package.json lists nothing under dependencies or devDependencies that this inventory reads, and no supported lockfile was read, so the dependency inventory is empty.${nothingDeclared.notListed ? ` Present in package.json and not listed: ${nothingDeclared.notListed}.` : ""} This is an empty BOM, not proof of a dependency-free project.`
       : "No lockfile and no package.json were found, so no dependency inventory could be built. This is an empty BOM, not a dependency-free project.", rangeScopes,
-      // GitLab#3278: a missing lockfile is the same missing input whether the manifest declares dependencies or none.
-      ...(lockfileAbsent && manifestRead && !refused ? { lockfileAbsent: true as const } : {}) };
+      ...(nothingDeclared ? { lockfileAbsent: true as const } : {}) };
   }
   return {
     components: fallback,
@@ -1779,10 +1756,6 @@ export interface LicenseScope {
 export function licenseScope(dir: string): LicenseScope {
   const deps = collectDependencies(dir);
   const workspace = collectWorkspaceManifests(dir);
-  // 225-R2-1, 225-S2-1: "no lockfile was supplied" stands only when every manifest of the workspace was read in full:
-  // none refused or unparsed, and the declaration that names the members read too.
-  const manifestsInFull = workspace.unreadable.length === 0 && workspace.manifests.every(sectionsInFull)
-    && !workspace.unresolvedGlobs.includes("pnpm-workspace.yaml#packages") && workspacesFieldRead(dir);
   const installations = new Map(deps.installations.map((installation) => [installation.path, installation]));
   const componentsByName = new Map<string, SbomComponent[]>();
   for (const component of deps.components) {
@@ -1959,7 +1932,7 @@ export function licenseScope(dir: string): LicenseScope {
     candidates,
     source: deps.source,
     completeness: deps.completeness,
-    ...(deps.lockfileAbsent && manifestsInFull ? { lockfileAbsent: true as const } : {}),
+    ...(deps.lockfileAbsent ? { lockfileAbsent: true as const } : {}),
     note: deps.note,
     direct: candidates.filter((c) => c.direct).length,
     transitive: candidates.filter((c) => !c.direct).length,
