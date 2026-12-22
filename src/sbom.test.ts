@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { Ajv } from "ajv";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildSbom, collectDependencies, licenseCandidateIdentity, licenseScope, parsePackageLock, parsePnpmLock, parseYarnLock } from "./sbom.js";
-import { checkLicenseCompliance } from "./scan/supply-chain.js";
+import { checkLicenseCompliance, supplyChainScopeFinding } from "./scan/supply-chain.js";
 import { buildHtml } from "../report-template/render.mjs";
 
 const schemaRoot = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__", "schemas");
@@ -1313,11 +1313,34 @@ describe("completeness is always stated", () => {
     expect(license.map((finding) => finding.coverageClass)).toEqual(["optional-scope"]);
   });
 
+  const coverageRows = async (): Promise<(string | undefined)[]> => {
+    const license = licenseScope(dir);
+    const findings = await checkLicenseCompliance(license, { fetchImpl: vi.fn(async () => new Response("{}", { status: 404 })) });
+    const scope = supplyChainScopeFinding({ license, treeNames: 0, declaredNames: 0, workspaceInternalNames: [] });
+    return [...findings, scope].map((finding) => `${finding.id} ${finding.coverageClass}`);
+  };
+
+  it.each([
+    { shape: "a range that is not a string", manifest: { dependencies: { a: 1 } } },
+    { shape: "optionalDependencies that is an array", manifest: { optionalDependencies: ["a"] } },
+    { shape: "peerDependencies that is a string", manifest: { peerDependencies: "a" } },
+  ])("225-S1-1: a manifest not accepted in full keeps both rows a step that did not run: $shape", async ({ manifest }) => {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "refused", ...manifest }));
+    expect(collectDependencies(dir).lockfileAbsent).toBeUndefined();
+    expect(await coverageRows()).toEqual(["SUP-LICENSE-00 core-not-run", "SUP-SCOPE-00 core-not-run"]);
+  });
+
+  it("225-S1-1: a manifest accepted in full that declares nothing is a lockfile never supplied on both rows", async () => {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "no-deps" }));
+    expect(await coverageRows()).toEqual(["SUP-LICENSE-00 optional-scope", "SUP-SCOPE-00 optional-scope"]);
+  });
+
   // 225-R1-1: only dependencies and devDependencies are listed, so the note may not say the manifest declares nothing.
   it.each([
     { shape: "optional only", manifest: { optionalDependencies: { a: "^1.0.0" } }, named: "optionalDependencies (1 entry)" },
     { shape: "peer only", manifest: { peerDependencies: { a: "^1.0.0", b: "^2.0.0" } }, named: "peerDependencies (2 entries)" },
     { shape: "a range that is not a string", manifest: { dependencies: { a: 1 } }, named: "dependencies with a range that is not a string (1 entry)" },
+    { shape: "optional that is not an object", manifest: { optionalDependencies: ["a"] }, named: "optionalDependencies (not an object of version ranges)" },
   ])("an empty inventory names what package.json holds and it did not list: $shape", async ({ manifest, named }) => {
     writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "lib", ...manifest }));
     const { note } = collectDependencies(dir);
@@ -1326,6 +1349,8 @@ describe("completeness is always stated", () => {
     const [license] = await checkLicenseCompliance(licenseScope(dir), { fetchImpl: vi.fn(async () => new Response("{}", { status: 404 })) });
     expect(license?.evidence).toContain(named);
     expect(license?.evidence).not.toContain("lists no direct dependency");
+    const wellFormed = Object.values(manifest).every((section) => !Array.isArray(section) && Object.values(section).every((range) => typeof range === "string"));
+    expect(collectDependencies(dir).lockfileAbsent).toBe(wellFormed ? true : undefined);
   });
 
   it.each(["bun.lock", "bun.lockb"])("a package.json with no dependencies beside %s has a lockfile that was not read", (lockfile) => {

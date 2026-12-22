@@ -1504,7 +1504,7 @@ function unselectedRangeSources(dir: string, selected?: string): DependencyRange
 // version — a real but plainly-labelled degradation, never presented as the resolved tree.
 // A manifest that is present but not valid JSON (a merge conflict, a trailing comma, a template
 // placeholder) is a target-input defect to disclose, never a reason to abort the scan (#1681).
-function manifestComponents(dir: string): { components: SbomComponent[]; unreadable?: string; notListed?: string } {
+function manifestComponents(dir: string): { components: SbomComponent[]; unreadable?: string; notListed?: string; refused?: true } {
   const path = join(dir, "package.json");
   if (!existsSync(path)) return { components: [] };
   let pkg: Record<string, unknown>;
@@ -1531,12 +1531,18 @@ function manifestComponents(dir: string): { components: SbomComponent[]; unreada
   // What the manifest holds that the two reads above leave out, so an empty inventory is not worded as a manifest declaring nothing.
   const entries = (section: string): unknown[] => (isRecord(pkg[section]) ? Object.values(pkg[section]) : []);
   const counted = (count: number, what: string): string[] => (count ? [`${what} (${count} entr${count === 1 ? "y" : "ies"})`] : []);
+  // 225-S1-1: a section holding anything but string ranges is not accepted in full. The components above drop it without
+  // saying so, and the workspace reader refuses such a manifest, so it may not stand for one that declares nothing.
+  const sections = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
+  const refused = sections.some((section) => pkg[section] !== undefined && (!isRecord(pkg[section]) || entries(section).some((range) => typeof range !== "string")));
   const notListed = [
     ...["dependencies", "devDependencies"].flatMap((section) => counted(entries(section).filter((range) => typeof range !== "string").length, `${section} with a range that is not a string`)),
-    ...["optionalDependencies", "peerDependencies"].flatMap((section) => counted(entries(section).length, section)),
+    ...["optionalDependencies", "peerDependencies"].flatMap((section) =>
+      pkg[section] !== undefined && !isRecord(pkg[section]) ? [`${section} (not an object of version ranges)`] : counted(entries(section).length, section)),
   ].join(", ");
   return {
     ...(notListed ? { notListed } : {}),
+    ...(refused ? { refused } : {}),
     components: [
       ...declared(pkg.dependencies).map(([name, version]) => ({ name, version })),
       ...declared(pkg.devDependencies).map(([name, version]) => ({ name, version, dev: true })),
@@ -1631,7 +1637,7 @@ export function collectDependencies(dir: string, only?: string): DependencySourc
     };
   }
 
-  const { components: fallback, unreadable, notListed } = manifestComponents(dir);
+  const { components: fallback, unreadable, notListed, refused } = manifestComponents(dir);
   const rangeScopes = unselectedRangeSources(dir);
   const unsupportedLockfiles = rangeScopes.length > 0
     ? `Lockfile source(s) ${rangeScopes.map((scope) => scope.source).join(", ")} are present, but no supported resolved-tree parser selected them.`
@@ -1648,7 +1654,7 @@ export function collectDependencies(dir: string, only?: string): DependencySourc
       ? `package.json lists nothing under dependencies or devDependencies that this inventory reads, and no supported lockfile was read, so the dependency inventory is empty.${notListed ? ` Present in package.json and not listed: ${notListed}.` : ""} This is an empty BOM, not proof of a dependency-free project.`
       : "No lockfile and no package.json were found, so no dependency inventory could be built. This is an empty BOM, not a dependency-free project.", rangeScopes,
       // GitLab#3278: a missing lockfile is the same missing input whether the manifest declares dependencies or none.
-      ...(lockfileAbsent && manifestRead ? { lockfileAbsent: true as const } : {}) };
+      ...(lockfileAbsent && manifestRead && !refused ? { lockfileAbsent: true as const } : {}) };
   }
   return {
     components: fallback,
