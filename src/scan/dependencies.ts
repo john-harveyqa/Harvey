@@ -947,12 +947,14 @@ interface UnjudgedDeclaration {
  * `declared` is judged as written because the lockfile records no install of it for this manifest, and `unjudged`
  * is neither, so it is named. A name the lockfile records for this manifest is left to the copies' own rows.
  */
-export function sortByImporter(declarations: Readonly<Record<string, string>>, resolved: ResolvedTree | undefined, manifest: string, recordOf: (name: string, specifier: string) => ImporterRecord): { judge: Record<string, string>; declared: Record<string, string>; unjudged: UnjudgedDeclaration[] } {
+export function sortByImporter(declarations: Readonly<Record<string, string>>, resolved: ResolvedTree | undefined, manifest: string, recordOf: (name: string, specifier: string) => ImporterRecord, copiesDrawnHere = false): { judge: Record<string, string>; declared: Record<string, string>; unjudged: UnjudgedDeclaration[] } {
   const sorted = Object.entries(declarations).map((entry) => {
     const [name, specifier] = entry;
     const copies = resolved?.candidates.get(name);
     const state = resolved ? recordOf(name, specifier).state : "unknown";
     const comparable = declaredFloor(specifier) !== undefined;
+    // Where this manifest already draws the copies' own rows and one of them answers the declaration, a second row would repeat it.
+    if (state === "unrecorded" && copiesDrawnHere && copies?.some((copy) => admits(specifier, copy))) return { entry, into: "covered" };
     if (state === "unrecorded") return { entry, into: comparable ? "declared" : "unjudged" };
     if (copies === undefined) return { entry, into: "judge" };
     const unanswered = resolved !== undefined && state === "unknown" && comparable && !copies.some((copy) => admits(specifier, copy));
@@ -1067,7 +1069,7 @@ export function nextEolSourceDisclosure(gaps: readonly CuratedSourceGap[]): Find
  * GitLab #2771: also a nested lockfile-less manifest, whose `section` is not known (the manifest read merges its sections)
  * and which `unlocked` marks: no lockfile applies to it, so the scanned root's copies are not attributed to it.
  */
-interface WorkspaceNextDeclaration {
+export interface WorkspaceNextDeclaration {
   manifest: string;
   specifier: string;
   section?: "dependencies" | "devDependencies" | "optionalDependencies" | "peerDependencies";
@@ -1127,6 +1129,9 @@ export function checkWorkspaceNextEol(members: readonly WorkspaceNextDeclaration
     const declares = `${member.manifest} declares next${member.section ? ` in ${member.section}` : ""} as "${declaredSpecForReport(member.specifier)}"`;
     const records = (): string => copies.map((copy) => isComparableVersion(copy) ? copy : "(a source that is not a release version)").join(", ");
     const noneOfMajor = (): string => copies.some((copy) => isComparableVersion(copy) && parseVersion(copy)[0] === major) ? "" : ` and no ${major}.x`;
+
+    // `idSuffix` marks a lockfile root's own declaration, whose manifest already draws the copies' rows.
+    if (tree && member.importer?.state === "unrecorded" && member.idSuffix && copies.some((copy) => admits(member.specifier, copy))) continue;
 
     if (tree && member.importer?.state === "unrecorded") {
       lock!.unmatched = true;

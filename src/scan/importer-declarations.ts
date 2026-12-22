@@ -95,6 +95,10 @@ export function lockfileImporters(lockfile: string, text: string | undefined, ma
   }
   if (!isRecord(lock) || !isRecord(lock.packages)) return unknown;
   const packages = lock.packages;
+  // npm copies each importer's declarations into its entry. A lockfile with none anywhere keeps no record to compare.
+  const keepsRecords = Object.entries(packages).some(([key, entry]) => !key.includes("node_modules/") && isRecord(entry)
+    && SECTIONS.some((section) => isRecord(entry[section]) && Object.keys(entry[section] as object).length > 0));
+  if (!keepsRecords) return unknown;
   return { record: (dir, name, specifier, peerOnly, copies) => {
     const importer = packages[dir];
     const locked = isRecord(importer) ? SECTIONS.flatMap((section) => {

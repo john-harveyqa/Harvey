@@ -245,7 +245,7 @@ describe("end-of-life next when no recorded copy has the member's major (219-R2-
   it("an end-of-life copy no call judges draws its row at the lockfile, not at the member", async () => {
     monorepo({}, { a: "16.5.2" }, "12.3.4");
     const rows = eolRows(await earlyRun());
-    expect(rows.map((f) => [f.id, f.location]).sort()).toEqual([["DEP-NEXT-EOL#package-lock.json", "package-lock.json (next)"]]);
+    expect(rows.map((f) => [f.id, f.location]).sort()).toEqual([["DEP-NEXT-EOL#package-lock.json", "package-lock.json (next)"], ["DEP-NEXT-EOL-02", "(repo-wide)"]]);
   });
 
   it("a recorded source that is not a release version is described, not listed as a version", async () => {
@@ -272,13 +272,12 @@ describe("end-of-life next with a recorded copy of another major (219-R2-1)", ()
     expect(rows.find((f) => f.id === "DEP-NEXT-EOL#package-lock.json")!.evidence).toContain("Installed next@13.5.0 (resolved from package-lock.json)");
   });
 
-  it("an unrecorded end-of-life range beside copies of other majors: a row for the declaration, listing every copy", async () => {
+  it("several recorded copies, none of the member's major: named with every copy", async () => {
     members({ "node_modules/next": "15.5.28", "apps/b/node_modules/next": "16.5.2" });
     put("apps/a/package.json", { name: "a", dependencies: { next: "^12.3.4" } });
     const rows = eolRows(await earlyRun());
-    expect(rows.map((f) => f.id)).toEqual(["DEP-NEXT-EOL#apps/a/package.json"]);
-    expect(rows[0]!.evidence).toContain("apps/a/package.json declares next@^12.3.4");
-    expect(rows[0]!.evidence).toContain("records next 15.5.28, 16.5.2 and no 12.x");
+    expect(rows.map((f) => f.id)).toEqual(["DEP-NEXT-EOL-02"]);
+    expect(rows[0]!.evidence).toContain('apps/a/package.json declares next in dependencies as "^12.3.4", and the lockfile records next 15.5.28, 16.5.2');
     expect(JSON.stringify(rows)).not.toContain("Installed next@12.3.4");
   });
 });
@@ -552,5 +551,15 @@ describe("an unreadable member manifest below a nested lockfile root (GitLab #32
     const row = all.findings.find((f) => f.id === "SUP-SCOPE-00")!;
     expect(row.evidence).toContain("could not be parsed and contributed nothing: sub/packages/x/package.json");
     delivered(all, ["SUP-SCOPE-00"]);
+  });
+});
+
+describe("an unrecorded root declaration a recorded copy already answers (GitLab #3268)", () => {
+  it("draws the copy's rows once, with no second row for the declaration", async () => {
+    put("package.json", { name: "root", private: true, dependencies: { axios: "0.21.1", next: "12.3.4" } });
+    put("package-lock.json", npmLock({ "node_modules/axios": "0.21.1", "node_modules/next": "12.3.4" }, { "": { "left-pad": "1.3.0" } }));
+    const all = await earlyRun();
+    expect(curatedIds(all)).toEqual(rowsFor("package.json", "axios", "0.21.1").sort());
+    expect(eolRows(all).map((f) => f.id)).toEqual(["DEP-NEXT-EOL"]);
   });
 });
