@@ -102,74 +102,117 @@ const BARE_COMPARISON_STILL_TO_FIX = [
 // not by a substring anywhere in a file.
 const SANCTIONED_REALPATH_FORM = { stem: "test-deps", condition: "process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))" };
 
-// The text of each `if (...)` condition in `source`, found by counting parentheses; one that never closes runs to the end.
-function ifConditions(source: string): string[] {
-  const found: string[] = [];
-  for (const match of source.matchAll(/\bif\s*\(/g)) {
-    let depth = 1;
-    let end = (match.index ?? 0) + match[0].length;
-    while (end < source.length && depth > 0) {
-      const char = source[end];
-      if (char === "(") depth += 1;
-      else if (char === ")") depth -= 1;
-      end += 1;
-    }
-    found.push(source.slice((match.index ?? 0) + match[0].length, end));
-  }
-  return found;
+// Fail safe at file level. A file is clean when it does not mention `import.meta`, or does not read the start arguments
+// in any spelling (`process.argv`, `process["argv"]`, an `argv` import, a destructure: each holds the word `argv` or
+// indexes `process` by a computed key), or when every use of `import.meta` is one of these, read as a folder or a
+// resource rather than an entry check: `if (isCliEntryPoint(import.meta.url))` as the whole condition;
+// `import.meta.dirname` or `dirname(fileURLToPath(import.meta.url))`; `new URL("<literal path>", import.meta.url)` whose
+// literal is a path that does not name the file itself. Any other use (`import.meta.filename`, a destructure, a held
+// variable, the helper inside `||`, `&&` or a ternary, a comparison) flags the file, unless `allowed` holds that exact
+// line, which OWN_PATH_USES supplies for a reviewed stem.
+function hasBareEntryComparison(source: string, stem = "", allowed: readonly string[] = []): boolean {
+  if (!source.includes("import.meta")) return false;
+  if (!/\bargv\b/.test(source) && !/\bprocess\s*\[/.test(source)) return false;
+  if (stem === SANCTIONED_REALPATH_FORM.stem && source.replace(/\s+/g, " ").includes(SANCTIONED_REALPATH_FORM.condition)) return false;
+  const remaining = source
+    .replace(/\bif\s*\(\s*isCliEntryPoint\(\s*import\.meta\.url\s*\)\s*\)/g, "")
+    .replace(/\bdirname\(\s*fileURLToPath\(\s*import\.meta\.url\s*\)\s*\)/g, "")
+    .replace(/\bimport\.meta\.dirname\b/g, "")
+    .replace(/new URL\(\s*(["'`])((?:(?!\1).)*)\1\s*,\s*import\.meta\.url\s*\)/g, (whole: string, _quote: string, literal: string) =>
+      /^(?:[?#]|$)/.test(literal) || literal.includes("${") || (stem !== "" && literal.includes(stem)) ? whole : "");
+  return remaining.split("\n").some((line) => line.includes("import.meta") && !allowed.includes(line.trim()));
 }
 
-// Judges each place that compares or tests the module URL, not the file as a whole: an `if` condition that holds
-// `import.meta.url`, or a line that puts it beside `==`/`===`/`!=`/`!==`. A place passes only through isCliEntryPoint( or
-// the reviewed form above. Fail safe: a place that is not through the helper and sits in a file that uses `process.argv`
-// in any spelling (`.at(1)`, `?.[1]`, a destructured entry, a variable holding it) is flagged, since the two kinds look alike to this scan.
-function hasBareEntryComparison(source: string, file = ""): boolean {
-  const places = [
-    ...ifConditions(source).filter((condition) => condition.includes("import.meta.url")),
-    ...source.split("\n").filter((line) => line.includes("import.meta.url") && /[!=]==?/.test(line) && !line.includes("=>")),
-  ];
-  const usesArgv = /\bprocess\s*(\??\.)\s*argv\b|\bprocess\s*\[\s*["']argv["']\s*\]/.test(source);
-  return places.some((place) => {
-    if (place.includes("isCliEntryPoint(")) return false;
-    if (file === SANCTIONED_REALPATH_FORM.stem && place.replace(/\s+/g, " ").includes(SANCTIONED_REALPATH_FORM.condition)) return false;
-    return usesArgv;
-  });
-}
+// CLIs that read their start arguments and also use the module URL, and run unconditionally rather than behind an entry
+// check. Keyed by stem; `lines` are the exact remaining uses, so a comparison added to the file is flagged again.
+const OWN_PATH_USES: Record<string, { note: string; lines: string[] }> = {
+  "reader-report": {
+    note: "names its own path relative to the repository root for the reader lookup; runs unconditionally",
+    lines: ["const ENTRY = relative(ROOT, fileURLToPath(import.meta.url));"],
+  },
+  "mutation-scan": {
+    note: "hands its own path to the child it starts for each workspace; runs unconditionally",
+    lines: ['const output = runMutationWorkspaces(plan, { storage, cliPath: fileURLToPath(import.meta.url), flags: forwarded, planOnly: args.includes("--plan") });'],
+  },
+  "review-scope": {
+    note: "names its own path relative to the repository root and sets the parent URL of a loader hook; runs unconditionally",
+    lines: [
+      "const ENTRY = relative(ROOT, fileURLToPath(import.meta.url));",
+      'if (!specifier.startsWith("./") && !specifier.startsWith("../")) return next(specifier, { ...context, parentURL: import.meta.url });',
+    ],
+  },
+};
 
 describe("hasBareEntryComparison", () => {
-  const URL_TEXT = "import.meta.url";
-  const bad: Array<[string, string]> = [
-    ["process.argv[1]", `if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(${URL_TEXT})) main();`],
-    ["process.argv.at(1)", `if (resolve(process.argv.at(1) ?? "") === fileURLToPath(${URL_TEXT})) main();`],
-    ["process.argv?.[1]", `if (process.argv?.[1] && fileURLToPath(${URL_TEXT}) === resolve(process.argv?.[1])) main();`],
-    ["a destructured entry", `const [, entry] = process.argv;\nif (entry && resolve(entry) === fileURLToPath(${URL_TEXT})) main();`],
-    ["a file URL template", `if (${URL_TEXT} === \`file://\${process.argv[1]}\`) main();`],
-    ["the helper for one check and a bare comparison for another", `if (isCliEntryPoint(${URL_TEXT})) main();\nif (process.argv[1] === fileURLToPath(${URL_TEXT})) other();`],
-    ["a comparison held in a variable, argv read elsewhere", `const entry = process.argv[1];\nconst invoked = entry === ${URL_TEXT};\nif (invoked) main();`],
+  const U = "import.meta.url";
+  const flagged: Array<[string, string]> = [
+    ["process.argv[1]", `if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(${U})) main();`],
+    ["process.argv.at(1)", `if (resolve(process.argv.at(1) ?? "") === fileURLToPath(${U})) main();`],
+    ["process.argv?.[1]", `if (process.argv?.[1] && fileURLToPath(${U}) === resolve(process.argv?.[1])) main();`],
+    ["a destructured entry", `const [, entry] = process.argv;\nif (entry && resolve(entry) === fileURLToPath(${U})) main();`],
+    ["a file URL template", `if (${U} === \`file://\${process.argv[1]}\`) main();`],
+    ["the helper for one check and a bare comparison for another", `if (isCliEntryPoint(${U})) main();\nif (process.argv[1] === fileURLToPath(${U})) other();`],
+    ["a comparison held in a variable", `const entry = process.argv[1];\nconst invoked = entry === ${U};\nif (invoked) main();`],
+    ["an argv import from node:process", `import { argv } from "node:process";\nif (resolve(argv[1] ?? "") === fileURLToPath(${U})) main();`],
+    ["a held module path compared later", `const me = fileURLToPath(${U});\nif (resolve(process.argv[1] ?? "") === me) main();`],
+    ["the helper inside an ||", `if (isCliEntryPoint(${U}) || process.argv[1] === fileURLToPath(${U})) main();`],
+    ["the helper inside an &&", `if (isCliEntryPoint(${U}) && process.argv.length > 1) main();`],
+    ["a computed process key", `const a = process["argv"];\nif (a[1] === fileURLToPath(${U})) main();`],
+    ["a resource URL that names the file itself", `const x = process.argv;\nif (new URL("./tool.ts", ${U}).pathname === x[1]) main();`],
+    ["an empty resource URL, which is the file itself", `if (new URL("", ${U}).pathname === process.argv[1]) main();`],
+    ["import.meta.filename", "if (process.argv[1] === import.meta.filename) main();"],
+    ["a destructured import.meta", "const { filename } = import.meta;\nif (process.argv[1] === filename) main();"],
   ];
-  it.each(bad)("flags %s", (_name, source) => {
-    expect(hasBareEntryComparison(source)).toBe(true);
+  it.each(flagged)("flags %s", (_name, source) => {
+    expect(hasBareEntryComparison(source, "tool")).toBe(true);
   });
 
-  it("passes the helper alone, with or without other uses of the module URL", () => {
-    expect(hasBareEntryComparison(`import { isCliEntryPoint } from "../cli-entry-point.js";\nif (isCliEntryPoint(${URL_TEXT})) main();`)).toBe(false);
-    expect(hasBareEntryComparison(`const root = fileURLToPath(new URL("../..", ${URL_TEXT}));\nconst x = process.argv.slice(2);`)).toBe(false);
+  const clean: Array<[string, string]> = [
+    ["the helper as the whole condition", `import { isCliEntryPoint } from "../cli-entry-point.js";\nconst a = process.argv.slice(2);\nif (isCliEntryPoint(${U})) {\n  main();\n}`],
+    ["argument parsing beside a resource path and a folder", `const a = process.argv.slice(2);\nconst r = new URL("../data/x.json", ${U});\nconst d = resolve(dirname(fileURLToPath(${U})), "..");`],
+    ["argument parsing beside import.meta.dirname", `const a = process.argv.slice(2);\nconst d = resolve(import.meta.dirname, "../..");`],
+    ["no start arguments at all", `const me = fileURLToPath(${U});`],
+  ];
+  it.each(clean)("passes %s", (_name, source) => {
+    expect(hasBareEntryComparison(source, "tool")).toBe(false);
   });
 
-  it("passes the reviewed realpath form only in the test-deps entry", () => {
-    const reviewed = `if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(${URL_TEXT}))) {\n  main();\n}`;
-    expect(hasBareEntryComparison(reviewed, "test-deps")).toBe(false);
-    expect(hasBareEntryComparison(reviewed, "other")).toBe(true);
+  it("passes the real-path form only in the test-deps entry", () => {
+    const form = `if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(${U}))) {\n  main();\n}`;
+    expect(hasBareEntryComparison(form, "test-deps")).toBe(false);
+    expect(hasBareEntryComparison(form, "other")).toBe(true);
+  });
+
+  it("passes a file whose own-path use is listed, and flags the same file once a comparison is added", () => {
+    const line = "const ENTRY = relative(ROOT, fileURLToPath(import.meta.url));";
+    const source = `const a = process.argv.slice(2);\n  ${line}\n`;
+    expect(hasBareEntryComparison(source, "tool", [line])).toBe(false);
+    expect(hasBareEntryComparison(`${source}if (process.argv[1] === fileURLToPath(${U})) main();\n`, "tool", [line])).toBe(true);
+    expect(hasBareEntryComparison(source, "tool")).toBe(true);
   });
 });
 
 describe("src/cli entry checks", () => {
+  const files = readEntriesSafe(join(ROOT, "src", "cli")).entries.filter((entry) => entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts"));
+  const stemOf = (name: string): string => name.replace(/\.ts$/, "");
+
   it("the flagged entries are exactly the known list: a new bare comparison fails, and so does a fixed file left on it", () => {
-    const bare = readEntriesSafe(join(ROOT, "src", "cli")).entries
-      .filter((entry) => entry.name.endsWith(".ts") && !entry.name.endsWith(".test.ts"))
-      .filter((entry) => hasBareEntryComparison(readFileSync(entry.path, "utf8"), entry.name.replace(/\.ts$/, "")))
+    const bare = files
+      .filter((entry) => hasBareEntryComparison(readFileSync(entry.path, "utf8"), stemOf(entry.name), OWN_PATH_USES[stemOf(entry.name)]?.lines))
       .map((entry) => entry.name)
       .sort();
     expect(bare).toEqual([...BARE_COMPARISON_STILL_TO_FIX].sort());
+  });
+
+  it("each listed own-path use is still needed: the file is flagged without it, and every listed line is in the file", () => {
+    for (const [stem, { lines, note }] of Object.entries(OWN_PATH_USES)) {
+      const entry = files.find((candidate) => stemOf(candidate.name) === stem);
+      expect(entry, `${stem} is a src/cli file`).toBeDefined();
+      const source = readFileSync(entry!.path, "utf8");
+      expect(hasBareEntryComparison(source, stem), `${stem} is flagged without its listing`).toBe(true);
+      for (const line of lines) expect(source.split("\n").map((text) => text.trim()), `${stem}: ${line}`).toContain(line);
+      expect(note.length, `${stem} has a note`).toBeGreaterThan(20);
+    }
+    expect(Object.keys(OWN_PATH_USES).length).toBeLessThanOrEqual(5);
   });
 });
