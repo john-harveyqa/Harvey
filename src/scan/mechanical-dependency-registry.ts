@@ -490,7 +490,9 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
     ...member,
     ...(lock ? { importer: importers(lock, member.manifest, "next", member.specifier, peerOnly(manifests, member.manifest, "next")) } : {}),
   });
-  const root = input.pkg?.dependencies?.next ?? input.pkg?.devDependencies?.next;
+  // Read from the workspace's own copy of the root manifest, the one every other declaration here comes from.
+  const rootManifest = workspace.manifests.find((manifest) => manifest.label === "package.json");
+  const root = input.pkg ? rootManifest?.dependencies?.next ?? rootManifest?.devDependencies?.next : undefined;
   const rootCopies = tree?.candidates.get("next") ?? [];
   const rootNextUnrecorded = root !== undefined && tree !== undefined && importers(tree, "package.json", "next", root, false).state === "unrecorded";
   const nextMembers: Parameters<typeof checkWorkspaceNextEol>[0][number][] = [
