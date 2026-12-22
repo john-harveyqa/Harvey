@@ -5464,5 +5464,21 @@
     "approvedAt": "2026-12-22",
     "appliedAt": "2026-12-22",
     "appliedHash": "ff2211deb85dc72912d16ede9390d4ad983203004c3b36c90d34920fc1600ba0"
+  },
+  {
+    "id": "DD-0345",
+    "file": "CLAUDE.md",
+    "anchor": "GitHub main's protection requires conversations resolved, so GitHub refuses a merge while any thread is open.",
+    "recommended": "A cloud session is refused the default route: add `--api rest` to each of these commands there. Over that route a thread is public as soon as it is created, and a run that fails part-way names the threads it left; run `post` again and it skips them and posts the rest (GitLab #3269). GitHub main's protection requires conversations resolved, so GitHub refuses a merge while any thread is open.",
+    "claim": "The review-thread commands do not say how a cloud session runs them",
+    "provenance": "MEASURED 2026-12-22: gh api graphql answers 403 in a cloud session; review-threads.ts --api rest posted and resolved two threads on GitHub PR 232",
+    "reportedBy": "claude-code",
+    "reportedAt": "2026-12-22",
+    "status": "applied",
+    "approvedWording": "A cloud session is refused the default route: add `--api rest` to each of these commands there. Over that route a thread is public as soon as it is created, and a run that fails part-way names the threads it left; run `post` again and it skips them and posts the rest (GitLab #3269). GitHub main's protection requires conversations resolved, so GitHub refuses a merge while any thread is open.",
+    "approvedBy": "operator",
+    "approvedAt": "2026-12-22",
+    "appliedAt": "2026-12-22",
+    "appliedHash": "51bf37bc64c253c5ffd9cef11c4ed4bd6010f6fb7d3fb6b8f6e5d5d9d969b9ba"
   }
 ]
