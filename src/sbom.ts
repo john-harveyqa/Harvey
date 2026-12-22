@@ -38,7 +38,7 @@ import { errorCause, renderClientText, reportFrame } from "./client-path-text.js
 import { findEntriesNamed, readFileInside, RefusedTargetFileError } from "./fs-walk.js";
 import { stripTrailingComment } from "./line-rest.js";
 import { redactSecrets } from "./secret-redact.js";
-import { collectWorkspaceManifests } from "./workspaces.js";
+import { collectWorkspaceManifests, parseJsonObject } from "./workspaces.js";
 
 const SPEC_VERSION = "1.5";
 
@@ -1509,6 +1509,22 @@ const sectionsInFull = (manifest: object): boolean =>
     return value === undefined || (isRecord(value) && Object.values(value).every((range) => typeof range === "string"));
   });
 
+/**
+ * False when the root `workspaces` field declares members in a form the workspace reader passes over as a single package
+ * ({"workspaces":5}). A pnpm-workspace.yaml replaces the field, and the reader reports that file's own errors.
+ */
+function workspacesFieldRead(dir: string): boolean {
+  if (existsSync(join(dir, "pnpm-workspace.yaml")) || !existsSync(join(dir, "package.json"))) return true;
+  let field: unknown;
+  try {
+    field = parseJsonObject(readFileInside(dir, join(dir, "package.json")))?.workspaces;
+  } catch {
+    return false;
+  }
+  const globs = isRecord(field) ? field.packages : field;
+  return field === undefined || (Array.isArray(globs) && globs.every((glob) => typeof glob === "string"));
+}
+
 // A manifest that is present but not valid JSON (a merge conflict, a trailing comma, a template
 // placeholder) is a target-input defect to disclose, never a reason to abort the scan (#1681).
 function manifestComponents(dir: string): { components: SbomComponent[]; unreadable?: string; notListed?: string; refused?: true } {
@@ -1763,10 +1779,10 @@ export interface LicenseScope {
 export function licenseScope(dir: string): LicenseScope {
   const deps = collectDependencies(dir);
   const workspace = collectWorkspaceManifests(dir);
-  // 225-R2-1: "no lockfile was supplied" stands only when every manifest of the workspace was read in full: none refused
-  // or unparsed, and no unparsed workspace declaration leaving members unread (listed as `<file>#<field>`).
+  // 225-R2-1, 225-S2-1: "no lockfile was supplied" stands only when every manifest of the workspace was read in full:
+  // none refused or unparsed, and the declaration that names the members read too.
   const manifestsInFull = workspace.unreadable.length === 0 && workspace.manifests.every(sectionsInFull)
-    && !workspace.unresolvedGlobs.some((glob) => glob === "pnpm-workspace.yaml#packages" || glob === "package.json#workspaces");
+    && !workspace.unresolvedGlobs.includes("pnpm-workspace.yaml#packages") && workspacesFieldRead(dir);
   const installations = new Map(deps.installations.map((installation) => [installation.path, installation]));
   const componentsByName = new Map<string, SbomComponent[]>();
   for (const component of deps.components) {

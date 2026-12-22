@@ -1346,12 +1346,24 @@ describe("completeness is always stated", () => {
     { shape: "invalid JSON", root: {}, member: "{ not json" },
     { shape: "peerDependencies that is a string", root: {}, member: '{"name":"a","peerDependencies":"lodash"}' },
     { shape: "a root that lists a dependency beside it", root: { dependencies: { lodash: "1.0.0" } }, member: "{ not json" },
+    { shape: "a numeric peerDependencies range", root: {}, member: '{"name":"a","peerDependencies":{"lodash":1}}' },
+    { shape: "a root with one refused and one valid dependency", root: { dependencies: { a: 1, b: "1.0.0" } }, member: "{}" },
   ])("225-R2-1: a workspace member not read in full keeps both rows a step that did not run: $shape", async ({ root, member }) => {
     workspaceWith(root, member);
     expect(licenseScope(dir).lockfileAbsent).toBeUndefined();
     const rows = await coverageRows();
     expect(rows).toContain("SUP-SCOPE-00 core-not-run");
     expect(rows).toContain("SUP-LICENSE-00 core-not-run");
+  });
+
+  it.each(['5', '"packages/*"', '{"packages":5}', '["packages/*",5]', '{}'])("225-S2-1: a workspaces field of the wrong type leaves members unread: %s", async (field) => {
+    writeFileSync(join(dir, "package.json"), `{"name":"root","workspaces":${field}}`);
+    expect(await coverageRows()).toEqual(["SUP-LICENSE-00 core-not-run", "SUP-SCOPE-00 core-not-run"]);
+  });
+
+  it("225-S2-1: a workspace glob that matches no folder leaves no manifest unread", async () => {
+    workspaceWith({ workspaces: ["packages/*", "apps/*"] }, "{}");
+    expect(await coverageRows()).toEqual(["SUP-LICENSE-00 optional-scope", "SUP-SCOPE-00 optional-scope"]);
   });
 
   it.each(["packages: nope\n", "packages: [\n"])("225-R2-1: an unparsed workspace declaration leaves members unread: %j", (declaration) => {
