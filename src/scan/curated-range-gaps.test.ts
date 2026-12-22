@@ -74,7 +74,7 @@ describe("curated ranges: the releases between lastAffected and fixed", () => {
   it("matches every recorded one, or names it in a reviewed exception", () => {
     const { examined, problems } = judgeGaps(CURATED_CLAIMS, captured.packages, production, REVIEWED_EXCEPTIONS);
     expect(problems).toEqual([]);
-    // The two releases that were missed, so an empty or truncated list cannot pass by examining nothing.
+    // The two releases that were missed: an empty or truncated list examines neither and fails here.
     expect(examined).toEqual(expect.arrayContaining(["CVE-2026-144328 axios@0.35.0", "CVE-2026-144328 axios@1.21.1"]));
   });
 
