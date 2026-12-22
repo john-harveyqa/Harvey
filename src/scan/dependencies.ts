@@ -893,9 +893,13 @@ export function curatedDeclarations(manifest: DeclaringSections): Record<string,
   return Object.fromEntries(Object.entries(merged).filter(([name, specifier]) => CURATED_PACKAGES.has(name) && typeof specifier === "string"));
 }
 
-/** The declarations no lockfile copy stands for, attributed by major as the end-of-life check attributes next (memberCopies). */
+/**
+ * The declarations of names the lockfile records no copy of, the rule the root and nested roots use (versionClaims). A
+ * recorded name is judged from its recorded copies only: `overrides` or `resolutions` can move a declaration to another
+ * major, and the declared version is then installed nowhere (219-R1-1).
+ */
 export function unrecordedDeclarations(declarations: Readonly<Record<string, string>>, resolved: ResolvedTree | undefined): Record<string, string> {
-  return Object.fromEntries(Object.entries(declarations).filter(([name, specifier]) => memberCopies(specifier, resolved?.candidates.get(name) ?? []).length === 0));
+  return Object.fromEntries(Object.entries(declarations).filter(([name]) => !resolved?.candidates.has(name)));
 }
 
 /**
@@ -1002,6 +1006,13 @@ function memberCopies(specifier: string, copies: readonly string[]): string[] {
   return copies.filter((copy) => parseVersion(copy)[0] === parseVersion(floor)[0]);
 }
 
+// The copy a member's declaration stands for: one of its major, else the only copy the lockfile records, which an
+// override can have moved to another major (219-R1-1).
+function recordedCopies(specifier: string, copies: readonly string[]): string[] {
+  const mine = memberCopies(specifier, copies);
+  return mine.length > 0 || copies.length !== 1 ? mine : [...copies];
+}
+
 /**
  * GitLab #2689: the end-of-life check for next declared by a workspace member rather than the scanned root.
  * A row is located at the member's manifest; a member whose version no row can be drawn for (its specifier
@@ -1014,14 +1025,17 @@ export function checkWorkspaceNextEol(members: readonly WorkspaceNextDeclaration
   const unassessed: string[] = [];
   for (const member of members) {
     const available = member.unlocked ? [] : copies;
-    const mine = memberCopies(member.specifier, available);
+    const mine = recordedCopies(member.specifier, available);
     if (mine.length > 0) {
       if (rootJudgedCopies) continue;
       findings.push(...checkNextVersionCVEs(member.specifier, member.manifest, { ...resolved!, candidates: new Map([["next", mine]]) }));
-    } else if (declaredFloor(member.specifier) !== undefined) {
+    } else if (declaredFloor(member.specifier) !== undefined && available.length === 0) {
       findings.push(...checkNextVersionCVEs(member.specifier, member.manifest));
-    } else {
-      unassessed.push(`${member.manifest} declares next${member.section ? ` in ${member.section}` : ""} as "${declaredSpecForReport(member.specifier)}", which names no version${available.length > 0 ? `, and the lockfile records ${available.length} copies of next that cannot be attributed to it` : " and no lockfile records a copy"}`);
+    } else if (declaredFloor(member.specifier) === undefined || !rootJudgedCopies) {
+      const declares = `${member.manifest} declares next${member.section ? ` in ${member.section}` : ""} as "${declaredSpecForReport(member.specifier)}"`;
+      unassessed.push(declaredFloor(member.specifier) !== undefined
+        ? `${declares}, and the lockfile records next ${available.join(", ")}, none of that major, so which copy it installs could not be determined`
+        : `${declares}, which names no version${available.length > 0 ? `, and the lockfile records ${available.length} copies of next that cannot be attributed to it` : " and no lockfile records a copy"}`);
     }
   }
   if (unassessed.length === 0) return findings;

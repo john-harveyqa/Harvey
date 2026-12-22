@@ -154,3 +154,59 @@ describe("several packages and manifests in one run (GitLab #3259)", () => {
     }
   });
 });
+
+// 219-R1-1: `overrides` (pnpm, npm) or `resolutions` move a member's dependency across a major, so the lockfile records
+// only the replacement. The member's declaration names a version nothing installs.
+const pnpmLock = (importer: string, name: string, specifier: string, version: string): string =>
+  ["lockfileVersion: '9.0'", "", "overrides:", `  ${name}: ${version}`, "", "importers:", "", "  .: {}", "", `  ${importer}:`, "    dependencies:", `      ${name}:`, `        specifier: ${specifier}`, `        version: ${version}`, "", "packages:", "", `  ${name}@${version}:`, "    resolution: {integrity: sha512-AAAA}", "", "snapshots:", "", `  ${name}@${version}: {}`, ""].join("\n");
+const LOCK_SHAPES: { shape: string; write: (name: string, specifier: string, installed: string) => void }[] = [
+  { shape: "pnpm overrides", write: (name, specifier, installed) => {
+    put("package.json", { name: "root", private: true, pnpm: { overrides: { [name]: installed } } });
+    put("pnpm-workspace.yaml", "packages:\n  - apps/*\n");
+    put("pnpm-lock.yaml", pnpmLock("apps/a", name, specifier, installed));
+  } },
+  { shape: "npm overrides", write: (name, _specifier, installed) => {
+    put("package.json", { name: "root", private: true, workspaces: ["apps/*"], overrides: { [name]: installed } });
+    put("package-lock.json", npmLock({ [`node_modules/${name}`]: installed }));
+  } },
+];
+
+describe.each(LOCK_SHAPES)("a member dependency moved across a major by $shape (219-R1-1)", ({ write }) => {
+  it.each([
+    ["axios", "0.21.1", "1.22.0"], ["axios", "^0.21.1", "1.22.0"], ["axios", "0.21.1", "1.7.9"], ["ws", "^7.4.6", "8.18.0"],
+  ])("%s declared %s: only the recorded %s is judged, once", async (name, specifier, installed) => {
+    write(name, specifier, installed);
+    put("apps/a/package.json", { name: "a", dependencies: { [name]: specifier } });
+    const all = await earlyRun();
+    expect(curatedIds(all)).toEqual(rowsFor("package.json", name, installed).sort());
+    expect(all.findingsByDetector["curated-dependency-cves"]!.filter((f) => f.location.startsWith("apps/a")).map((f) => f.evidence)).toEqual([]);
+  });
+
+  it.each([
+    ["12.3.4", "15.5.28"], ["^12.3.4", "15.5.28"],
+  ])("next declared %s: no end-of-life row for a major nothing installs", async (specifier, installed) => {
+    write("next", specifier, installed);
+    put("apps/a/package.json", { name: "a", dependencies: { next: specifier } });
+    expect((await earlyRun()).findings.filter((f) => f.id.startsWith("DEP-NEXT-EOL")).map((f) => f.id)).toEqual([]);
+  });
+
+  it("next moved to another end-of-life major is judged at the recorded version", async () => {
+    write("next", "12.3.4", "13.5.0");
+    put("apps/a/package.json", { name: "a", dependencies: { next: "12.3.4" } });
+    const rows = (await earlyRun()).findings.filter((f) => f.id.startsWith("DEP-NEXT-EOL"));
+    expect(rows.map((f) => f.id)).toEqual(["DEP-NEXT-EOL#apps/a/package.json"]);
+    expect(rows[0]!.evidence).toContain("next@13.5.0 (resolved from");
+  });
+});
+
+describe("a next major several recorded copies cannot account for (219-R1-1)", () => {
+  it("is disclosed with the recorded copies, never called installed or unresolved", async () => {
+    put("package.json", { name: "root", private: true, workspaces: ["apps/*"] });
+    put("apps/a/package.json", { name: "a", dependencies: { next: "12.3.4" } });
+    put("package-lock.json", npmLock({ "node_modules/next": "15.5.28", "apps/b/node_modules/next": "16.5.2" }));
+    const rows = (await earlyRun()).findings.filter((f) => f.id.startsWith("DEP-NEXT-EOL"));
+    expect(rows.map((f) => f.id)).toEqual(["DEP-NEXT-EOL-01"]);
+    expect(rows[0]!.evidence).toContain('apps/a/package.json declares next in dependencies as "12.3.4", and the lockfile records next 15.5.28, 16.5.2');
+    expect(rows[0]!.evidence).not.toContain("Installed next@12.3.4");
+  });
+});
