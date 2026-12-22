@@ -4,14 +4,24 @@
 // read `shortTenantScope`, so they cannot disagree.
 //
 // No registry says which step checks tenant scoping, so the list is kept by hand. src/tenant-scoping-steps.test.ts fails
-// when a registered M1 step, or a coverage-row id in the source, is neither listed here nor excluded there with a reason.
+// when a registered M1 step, or a producer of a core-not-run row that lands on M1, is neither listed here nor excluded there with
+// a reason.
 //
 // A step is named `<phase>:<id>` (src/scan/mechanical-engine-registry.ts), by its producer id (src/audit-runners.ts), or
-// `scope:<name>` for a scope row no registry lists. `notices` are the ids its notices carry; a trailing `*` is a prefix.
+// `scope:<name>` for a scope row no registry lists. `notices` are the ids of the rows that say the step did not run, each
+// named: no family of ids is taken by prefix. A trailing `*` stands only for the generated end of one row's id.
+// `reportedBy` is for a step with no row of its own: the listed rows that say it did not run.
 
 import { coveragePresentation } from "../src/coverage-presentation.mjs";
 
-const step = (name, reason, notices = []) => Object.freeze({ step: name, reason, notices: Object.freeze(notices) });
+const step = (name, reason, notices = [], reportedBy = []) => {
+  // A structural detector that overflows on a deeply nested file writes a row under its own id (src/scan/walk-depth.ts).
+  const overflow = name.startsWith("structural-ast:") ? [`MECH-DEEP-NESTING-${name.slice("structural-ast:".length)}-00`] : [];
+  return Object.freeze({ step: name, reason, notices: Object.freeze([...notices, ...overflow]), reportedBy: Object.freeze([...reportedBy]) });
+};
+
+// A migration check reads SQL the scan admitted: a scan that did not run, or a file it could not read, is its not-run row.
+const migration = (name, reason) => step(`configuration:${name}`, reason, [], ["M1-LOOP-00", "M1-UNREAD-00"]);
 
 export const TENANT_SCOPING_STEPS = Object.freeze([
   step("structural-ast:bola-owner", "checks whether a client-supplied owner id scopes a query"),
@@ -20,21 +30,27 @@ export const TENANT_SCOPING_STEPS = Object.freeze([
   step("structural-ast:drizzle-tenant-scope", "checks Drizzle queries for a tenant predicate"),
   step("structural-ast:client-supplied-tenant", "checks whether the tenant predicate is taken from the request"),
   step("structural-ast:tenant-guc-scope", "checks whether the tenant database setting leaks across pooled connections"),
-  step("structural-ast:cache-tenant-scope", "checks cache keys for a tenant discriminator", ["CACHE-SCOPE-00"]),
+  step("structural-ast:cache-tenant-scope", "checks cache keys for a tenant discriminator"),
   step("structural-ast:storage-tenant-scope", "checks storage object paths for a tenant prefix"),
   step("structural-ast:audit-log-tenant", "checks audit log entries for a tenant discriminator"),
   step("structural-ast:bola-cross-file", "checks object ownership across a module boundary"),
   step("structural-ast:job-tenant-scope", "checks background-job queries for a tenant predicate", ["M1-JOBPATH-00"]),
   step("structural-ast:m1-hardcoded-tenant", "checks for a tenant identity fixed in the code"),
-  step("structural-ast:unwalkable-source-disclosure", "names source the tenant-scoping detectors did not walk", ["MECH-DEEP-NESTING-*"]),
-  step("semgrep:semgrep-and-companion-config", "runs the rules for queries with no owner or tenant predicate", ["SEM-*"]),
-  step("configuration:migration-rls-static", "checks migration tables for row-level security"),
-  step("configuration:migration-rls-bypass", "checks for roles and owners that row-level security does not bind"),
-  step("configuration:migration-rls-command", "checks the row-level security policies per command"),
-  step("configuration:migration-policy-semantics", "checks what the row-level security policies admit"),
-  step("configuration:migration-definer-authz", "checks SECURITY DEFINER functions, which read past row-level security"),
-  step("configuration:migration-definer-anon", "checks SECURITY DEFINER functions granted to anonymous callers"),
-  step("configuration:migration-storage-buckets", "checks who can read stored objects"),
+  step("structural-ast:unwalkable-source-disclosure", "names source the tenant-scoping detectors did not walk", ["MECH-DEEP-NESTING-00", "MECH-DEEP-NESTING-STATIC-00"]),
+  step("semgrep:semgrep-and-companion-config", "holds harvey-idor-param, the rule for a query with no owner or tenant predicate", [
+    "SEM-00", "SEM-SCOPE-00", "SEM-ERR-00", "SEM-TAINT-NA-local-auth", "SEM-APPLICABILITY-UNRESOLVED-LOCAL-AUTH-*",
+  ]),
+  step("detector:app-router", "names the client-supplied owner id writes it set aside without judging them", ["M1-OWNERID-SCOPE-*"]),
+  step("configuration:architecture-router", "names data layers whose tenant-scope checks did not run", [
+    "M1-ARCH-DRIZZLE", "M1-ARCH-KNEX", "M1-ARCH-KYSELY", "M1-ARCH-TYPEORM", "M1-ARCH-SEQUELIZE", "M1-ARCH-MONGOOSE", "M1-ARCH-RAW-SQL",
+  ]),
+  migration("migration-rls-static", "checks migration tables for row-level security"),
+  migration("migration-rls-bypass", "checks for roles and owners that row-level security does not bind"),
+  migration("migration-rls-command", "checks the row-level security policies per command"),
+  migration("migration-policy-semantics", "checks what the row-level security policies admit"),
+  migration("migration-definer-authz", "checks SECURITY DEFINER functions, which read past row-level security"),
+  migration("migration-definer-anon", "checks SECURITY DEFINER functions granted to anonymous callers"),
+  migration("migration-storage-buckets", "checks who can read stored objects"),
   step("configuration:unread-sql-surfaces", "names SQL the row-level security checks did not read", ["M1-SQL-SCOPE-00"]),
   step("configuration:language-coverage", "names source not analysed for tenant isolation", ["M1-LANG-00"]),
   step("configuration:sfc-coverage", "names component source the tenant-scoping detectors did not read", ["M1-SFC-00"]),
