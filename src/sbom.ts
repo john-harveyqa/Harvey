@@ -1502,6 +1502,13 @@ function unselectedRangeSources(dir: string, selected?: string): DependencyRange
 
 // The manifest fallback. Direct dependencies only and the declared RANGE rather than a resolved
 // version — a real but plainly-labelled degradation, never presented as the resolved tree.
+/** Whether every dependency section a manifest has is an object of string ranges, so reading it leaves nothing out unsaid. */
+const sectionsInFull = (manifest: object): boolean =>
+  ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"].every((section) => {
+    const value = (manifest as Record<string, unknown>)[section];
+    return value === undefined || (isRecord(value) && Object.values(value).every((range) => typeof range === "string"));
+  });
+
 // A manifest that is present but not valid JSON (a merge conflict, a trailing comma, a template
 // placeholder) is a target-input defect to disclose, never a reason to abort the scan (#1681).
 function manifestComponents(dir: string): { components: SbomComponent[]; unreadable?: string; notListed?: string; refused?: true } {
@@ -1533,8 +1540,7 @@ function manifestComponents(dir: string): { components: SbomComponent[]; unreada
   const counted = (count: number, what: string): string[] => (count ? [`${what} (${count} entr${count === 1 ? "y" : "ies"})`] : []);
   // 225-S1-1: a section holding anything but string ranges is not accepted in full. The components above drop it without
   // saying so, and the workspace reader refuses such a manifest, so it may not stand for one that declares nothing.
-  const sections = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
-  const refused = sections.some((section) => pkg[section] !== undefined && (!isRecord(pkg[section]) || entries(section).some((range) => typeof range !== "string")));
+  const refused = !sectionsInFull(pkg);
   const notListed = [
     ...["dependencies", "devDependencies"].flatMap((section) => counted(entries(section).filter((range) => typeof range !== "string").length, `${section} with a range that is not a string`)),
     ...["optionalDependencies", "peerDependencies"].flatMap((section) =>
@@ -1757,6 +1763,10 @@ export interface LicenseScope {
 export function licenseScope(dir: string): LicenseScope {
   const deps = collectDependencies(dir);
   const workspace = collectWorkspaceManifests(dir);
+  // 225-R2-1: "no lockfile was supplied" stands only when every manifest of the workspace was read in full: none refused
+  // or unparsed, and no unparsed workspace declaration leaving members unread (listed as `<file>#<field>`).
+  const manifestsInFull = workspace.unreadable.length === 0 && workspace.manifests.every(sectionsInFull)
+    && !workspace.unresolvedGlobs.some((glob) => glob === "pnpm-workspace.yaml#packages" || glob === "package.json#workspaces");
   const installations = new Map(deps.installations.map((installation) => [installation.path, installation]));
   const componentsByName = new Map<string, SbomComponent[]>();
   for (const component of deps.components) {
@@ -1933,7 +1943,7 @@ export function licenseScope(dir: string): LicenseScope {
     candidates,
     source: deps.source,
     completeness: deps.completeness,
-    ...(deps.lockfileAbsent ? { lockfileAbsent: true as const } : {}),
+    ...(deps.lockfileAbsent && manifestsInFull ? { lockfileAbsent: true as const } : {}),
     note: deps.note,
     direct: candidates.filter((c) => c.direct).length,
     transitive: candidates.filter((c) => !c.direct).length,

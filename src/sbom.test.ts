@@ -1315,7 +1315,7 @@ describe("completeness is always stated", () => {
 
   const coverageRows = async (): Promise<(string | undefined)[]> => {
     const license = licenseScope(dir);
-    const findings = await checkLicenseCompliance(license, { fetchImpl: vi.fn(async () => new Response("{}", { status: 404 })) });
+    const findings = await checkLicenseCompliance(license, { fetchImpl: vi.fn(async () => new Response('{"license":"MIT","version":"1.0.0"}')) });
     const scope = supplyChainScopeFinding({ license, treeNames: 0, declaredNames: 0, workspaceInternalNames: [] });
     return [...findings, scope].map((finding) => `${finding.id} ${finding.coverageClass}`);
   };
@@ -1332,6 +1332,36 @@ describe("completeness is always stated", () => {
 
   it("225-S1-1: a manifest accepted in full that declares nothing is a lockfile never supplied on both rows", async () => {
     writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "no-deps" }));
+    expect(await coverageRows()).toEqual(["SUP-LICENSE-00 optional-scope", "SUP-SCOPE-00 optional-scope"]);
+  });
+
+  const workspaceWith = (rootManifest: object, member: string): void => {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "root", private: true, workspaces: ["packages/*"], ...rootManifest }));
+    mkdirSync(join(dir, "packages", "a"), { recursive: true });
+    writeFileSync(join(dir, "packages", "a", "package.json"), member);
+  };
+
+  it.each([
+    { shape: "a range that is not a string", root: {}, member: '{"name":"a","dependencies":{"lodash":1}}' },
+    { shape: "invalid JSON", root: {}, member: "{ not json" },
+    { shape: "peerDependencies that is a string", root: {}, member: '{"name":"a","peerDependencies":"lodash"}' },
+    { shape: "a root that lists a dependency beside it", root: { dependencies: { lodash: "1.0.0" } }, member: "{ not json" },
+  ])("225-R2-1: a workspace member not read in full keeps both rows a step that did not run: $shape", async ({ root, member }) => {
+    workspaceWith(root, member);
+    expect(licenseScope(dir).lockfileAbsent).toBeUndefined();
+    const rows = await coverageRows();
+    expect(rows).toContain("SUP-SCOPE-00 core-not-run");
+    expect(rows).toContain("SUP-LICENSE-00 core-not-run");
+  });
+
+  it.each(["packages: nope\n", "packages: [\n"])("225-R2-1: an unparsed workspace declaration leaves members unread: %j", (declaration) => {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "root" }));
+    writeFileSync(join(dir, "pnpm-workspace.yaml"), declaration);
+    expect(licenseScope(dir).lockfileAbsent).toBeUndefined();
+  });
+
+  it("225-R2-1: a dependency-free workspace read in full is a lockfile never supplied on both rows", async () => {
+    workspaceWith({}, '{"name":"a"}');
     expect(await coverageRows()).toEqual(["SUP-LICENSE-00 optional-scope", "SUP-SCOPE-00 optional-scope"]);
   });
 
