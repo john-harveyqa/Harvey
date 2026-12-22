@@ -14,8 +14,11 @@ export type ImporterRecord =
   | { state: "recorded"; copy?: string }
   /** The lockfile keeps a record per importer, holds none for this declaration, and nothing it records explains that. */
   | { state: "unrecorded" }
-  /** An override or a hook may account for the difference, and whether it does is not established here. */
-  | { state: "uncertain" }
+  /**
+   * An override or a hook may account for the difference, and whether it does is not established here. `unlisted` when
+   * the lockfile holds no specifier at all for the declaration.
+   */
+  | { state: "uncertain"; unlisted?: true }
   /** No record of the declaration that Harvey reads (Yarn Berry, package-lock v1, a specifier yarn.lock has no key for, unparseable text). */
   | { state: "unknown" };
 
@@ -117,13 +120,14 @@ export function lockfileImporters(lockfile: string, text: string | undefined): L
       };
       if (listed && (typeof locked !== "string" || specifiers.includes(locked))) return recorded();
       // A .pnpmfile hook rewrites specifiers in ways the lockfile does not record.
-      if (lock.pnpmfileChecksum !== undefined) return { state: "uncertain" };
+      const uncertain: ImporterRecord = { state: "uncertain", ...(listed ? {} : { unlisted: true as const }) };
+      if (lock.pnpmfileChecksum !== undefined) return uncertain;
       // A `parent>name` override reaches a direct dependency only of the package named `parent`.
       const applicable = overridesOf(lock.overrides, name).filter((entry) => entry.parent === undefined || entry.parent === importerName);
       if (applicable.length === 0) return { state: "unrecorded" };
       // pnpm writes the override's value as the specifier it records for a direct dependency the override took.
       const took = listed && applicable.some((entry) => entry.value === locked && (entry.range === undefined || specifiers.some((specifier) => rangeTakes(entry.range!, specifier))));
-      return took ? recorded() : { state: "uncertain" };
+      return took ? recorded() : uncertain;
     } };
   }
 

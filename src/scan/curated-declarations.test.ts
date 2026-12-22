@@ -652,7 +652,15 @@ const nestedPnpm = (rootPackage: Record<string, unknown>, at: string): Files => 
 const resolvedYarn = 'axios@^0.27.0, "axios@file:./x":\n  version "1.22.0"\n';
 const yarnMember = (axios: string): Files => ({ "package.json": { ...workspaces, resolutions: { axios: "file:./x" } }, "apps/a/package.json": app({ axios }), "yarn.lock": `# yarn lockfile v1\n\n${resolvedYarn}` });
 
+// A dependency newly added to a member beside an override that names the package: the lockfile lists no specifier for it.
+const unlisted = (listed: boolean): Files => ({
+  ...pnpmWorkspace, "apps/a/package.json": app({ axios: "0.21.1" }), "apps/b/package.json": app({ axios: "1.22.0" }),
+  "pnpm-lock.yaml": pnpm({ overrides: { "axios@>=2.0.0": "1.22.0" }, importers: { ".": {}, "apps/a": listed ? depsOf({ axios: ["0.21.1", "1.22.0"] }) : {}, "apps/b": depsOf({ axios: ["1.22.0", "1.22.0"] }) }, packages: ["axios@1.22.0"] }),
+});
+
 const LAYOUTS_224: Layout[] = [
+  { id: "U1 a declaration the lockfile lists nowhere, beside an override naming the package", files: unlisted(false), rows: ["DEP-CURATED-01 Info"], status: "partial", says: ["does not record this declaration for this manifest", "update the lockfile so it records the declaration"], never: ["records a different specifier"],
+    remedy: { files: unlisted(true), rows: [] } },
   { id: "Y1 a yarn v1 member whose specifier a resolution replaced", files: yarnMember("^0.27.0"), rows: [] },
   { id: "Y2 the same, declared to match the resolution", files: yarnMember("1.22.0"), rows: [] },
   { id: "Y3 a single-package yarn v1 root", files: { "package.json": { ...app({ axios: "^0.27.0" }), resolutions: { axios: "file:./x" } }, "yarn.lock": `# yarn lockfile v1\n\n${resolvedYarn}` }, rows: [] },

@@ -962,7 +962,8 @@ export function sortByImporter(declarations: Readonly<Record<string, string>>, r
     const answered = copies?.some((copy) => admits(specifier, copy)) === true;
     if (record?.state === "unrecorded" && !(copiesDrawnHere && answered)) return comparable ? sorted("declared") : unjudged("does not record this declaration for this manifest", "update the lockfile so it records the declaration");
     if (copies === undefined) return sorted("judge");
-    if (record?.state === "uncertain") return unjudged("records a different specifier for it, or none, and whether an override accounts for that was not established", "change the declaration to the specifier the lockfile records for this manifest");
+    if (record?.state === "uncertain" && record.unlisted) return unjudged("does not record this declaration for this manifest, and whether an override accounts for that was not established", "update the lockfile so it records the declaration, or remove the declaration if an override removes the package");
+    if (record?.state === "uncertain") return unjudged("records a different specifier for it, and whether an override accounts for that was not established", "change the declaration to the specifier the lockfile records for this manifest");
     if (record?.state === "unknown" && comparable && !answered) return unjudged("holds no record of that declaration that Harvey reads, and no version it records falls in the declared range", "align the declaration with the resolution or override that replaces it, or update the lockfile so it records the declaration");
     return sorted("covered");
   });
