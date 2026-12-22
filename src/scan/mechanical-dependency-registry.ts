@@ -425,6 +425,12 @@ function buildNestedSupply(input: DependencyInput, roots: readonly CuratedRoot[]
   return reachable.map((root) => supplies.get(root)!);
 }
 
+// 219-S1-1: a nested root's own package.json that could not be read is judged by nothing, so SUP-SCOPE-00 names it
+// beside the scanned root's unreadable manifests.
+const unreadableRootManifests = (nested: readonly NestedSupply[]): string[] => nested
+  .filter((root) => root.license.declaredFrom.unreadable.includes("package.json"))
+  .map((root) => posix.join(dirname(root.manifest), "package.json"));
+
 function dependencyState(input: DependencyInput, stage: DependencyDetectorDefinition["stage"]): DependencyState {
   const workspace = input.context.workspace;
   const license = licenseScope(input.context.legacyAdapterRoot());
@@ -447,6 +453,7 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
     ...(rootLockfile ? [rootLockfile] : []),
     ...inventory.inputs.filter((entry) => entry.kind === "lockfile" && entry.disposition === "selected" && dirname(entry.path) !== ".").map((entry) => entry.path),
   ]) : { gaps: [], read: [] };
+  for (const manifest of unreadableRootManifests(nested)) if (!license.declaredFrom.unreadable.includes(manifest)) license.declaredFrom.unreadable.push(manifest);
   // A member that is also a lockfile root is judged by that root's call, from its own lockfile.
   const owned = new Set(curatedRoots.map((root) => root.manifest));
   const rootDeclarations = curatedClaims.find((claim) => claim.manifest === "package.json")?.declarations ?? {};

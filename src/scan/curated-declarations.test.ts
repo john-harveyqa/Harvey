@@ -250,3 +250,18 @@ describe("end-of-life next with no root manifest (219-R1-2)", () => {
     expect(all.findings.filter((f) => f.id.startsWith("DEP-NEXT-EOL")).map((f) => f.id)).toEqual(["DEP-NEXT-EOL#pnpm-lock.yaml"]);
   });
 });
+
+// 219-S1-1: the report names a nested root's package.json when it does not parse as a manifest.
+describe("an unreadable package.json beside a nested lockfile (219-S1-1)", () => {
+  it.each([
+    ["malformed JSON", (): void => put("sub/package.json", "{")],
+    ["a directory", (): void => { mkdirSync(join(dir, "sub/package.json"), { recursive: true }); }],
+  ])("is named in the supply-chain scope row when it is %s", async (_label, write) => {
+    put("package.json", { name: "root", private: true });
+    write();
+    put("sub/package-lock.json", npmLock({ "node_modules/left-pad": "1.3.0" }));
+    const context = new MechanicalScanContext(dir);
+    const all = await runRegisteredDependencyDetectors({ context, pkg: { }, osv: { failure: "offline fixture" }, skipNetworkChecks: true }, "supply");
+    expect(all.findings.find((f) => f.id === "SUP-SCOPE-00")!.evidence).toContain("could not be parsed and contributed nothing: sub/package.json");
+  });
+});
