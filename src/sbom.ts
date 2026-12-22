@@ -35,7 +35,7 @@ import { join, posix } from "node:path";
 import { parse as parseYaml } from "yaml";
 import parseSpdxExpression from "spdx-expression-parse";
 import { errorCause, renderClientText, reportFrame } from "./client-path-text.js";
-import { findEntriesNamed, readFileInside, RefusedTargetFileError } from "./fs-walk.js";
+import { findEntriesNamed, readEntriesSafe, readFileInside, RefusedTargetFileError } from "./fs-walk.js";
 import { stripTrailingComment } from "./line-rest.js";
 import { redactSecrets } from "./secret-redact.js";
 import { collectWorkspaceManifests } from "./workspaces.js";
@@ -1566,6 +1566,24 @@ export function targetLockfileEntries(targetDir: string): "none" | "present" {
   return walk.complete && walk.found.length === 0 ? "none" : "present";
 }
 
+/**
+ * GitLab#3278: whether `root` is a lone package: no pnpm-workspace.yaml, no root entry that may be a lockfile (of any
+ * package manager, so any non-folder named like one), and no package.json below it outside node_modules. A listing or
+ * a walk that does not finish answers no.
+ */
+export function lonePackageTree(root: string): boolean {
+  if (existsSync(join(root, "pnpm-workspace.yaml"))) return false;
+  try {
+    const { entries, dangling } = readEntriesSafe(root);
+    const names = [...entries.filter((entry) => !entry.isDirectory).map((entry) => entry.name), ...dangling];
+    if (names.some((name) => /lock|shrinkwrap/i.test(name))) return false;
+  } catch {
+    return false;
+  }
+  const walk = findEntriesNamed(root, ["package.json"], { skipFolders: ["node_modules"] });
+  return walk.complete && walk.found.every((path) => path === "package.json");
+}
+
 export function collectDependencies(dir: string, only?: string): DependencySource {
   for (const { file, parse } of PARSERS) {
     // `only` names the one lockfile to read (GitLab#2776): a caller that already chose it does not let this ranking choose again.
@@ -1643,9 +1661,9 @@ export function collectDependencies(dir: string, only?: string): DependencySourc
   // Only a whole-directory read can say no lockfile exists, and a lockfile of a package manager Harvey has no parser for (bun's) is one.
   const lockfileAbsent = unsupportedLockfiles === undefined && only === undefined && !["bun.lockb", "bun.lock"].some((file) => existsSync(join(dir, file)));
   if (fallback.length === 0) {
-    // GitLab#3278: with no lockfile and no workspace, a manifest that declares no dependency is missing the same input as
-    // one that declares some. Every other shape keeps its earlier answer; the workspace ones are GitLab#3288.
-    const nothingDeclared = lockfileAbsent && !unreadable && !existsSync(join(dir, "pnpm-workspace.yaml")) ? declaresNothing : undefined;
+    // GitLab#3278: with no lockfile, a lone package whose manifest declares no dependency is missing the same input as
+    // one that declares some. Every other shape keeps its earlier answer; the others are GitLab#3288.
+    const nothingDeclared = lockfileAbsent && !unreadable && declaresNothing && lonePackageTree(dir) ? declaresNothing : undefined;
     return { components: [], installations: [], licenseOrigins: [], unresolvedLockAliases: [], source: "(none)", completeness: "unknown", note: unreadable
       ? `${unsupportedLockfiles ? `${unsupportedLockfiles} ` : ""}${unreadable}, so no dependency inventory could be built. This is an empty BOM, not a dependency-free project.`
       : unsupportedLockfiles

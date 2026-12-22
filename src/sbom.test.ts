@@ -1346,6 +1346,15 @@ describe("completeness is always stated", () => {
     { shape: "unchanged: a member folder called build", files: { "package.json": '{"workspaces":["p/*"]}', "p/build/package.json": '{"name":"b","dependencies":{"a":"1.0.0"}}' }, rows: ["core-not-run", "core-not-run"] },
     { shape: "unchanged: a member folder called build beside a read one", files: { "package.json": '{"workspaces":["p/*"]}', "p/a/package.json": '{"name":"a"}', "p/build/package.json": '{"name":"b","dependencies":{"a":"1.0.0"}}' }, rows: ["core-not-run", "core-not-run"] },
     { shape: "unchanged: a member that is a link leaving the audited folder", files: { "package.json": '{"workspaces":["p/*"]}', "../outside/package.json": '{"name":"o","dependencies":{"a":"1.0.0"}}' }, links: { "p/o": "../outside" }, rows: ["core-not-run", "core-not-run"] },
+    { shape: "unchanged: an undeclared nested package", files: { "package.json": dependencyFree, "p/x/package.json": '{"name":"x","dependencies":{"a":"1.0.0"}}' }, rows: ["core-not-run", "core-not-run"] },
+    { shape: "unchanged: an undeclared nested package with a numeric range", files: { "package.json": dependencyFree, "p/x/package.json": '{"name":"x","dependencies":{"a":1}}' }, rows: ["core-not-run", "core-not-run"] },
+    { shape: "unchanged: a lerna.json repository", files: { "package.json": dependencyFree, "lerna.json": '{"packages":["packages/*"]}', "packages/a/package.json": '{"name":"a"}' }, rows: ["core-not-run", "core-not-run"] },
+    { shape: "unchanged: frontend and backend beside a scripts-only root", files: { "package.json": '{"scripts":{"build":"x"}}', "frontend/package.json": '{"name":"f"}', "backend/package.json": '{"name":"b"}' }, rows: ["core-not-run", "core-not-run"] },
+    { shape: "unchanged: deno.lock", files: { "package.json": dependencyFree, "deno.lock": "{}" }, rows: ["core-not-run", "core-not-run"] },
+    { shape: "unchanged: shrinkwrap.yaml", files: { "package.json": dependencyFree, "shrinkwrap.yaml": "" }, rows: ["core-not-run", "core-not-run"] },
+    { shape: "unchanged: a root file named like a lockfile", files: { "package.json": dependencyFree, "My.Lock": "" }, rows: ["core-not-run", "core-not-run"] },
+    { shape: "changed: a nested folder with no package.json", files: { "package.json": dependencyFree, "p/x/index.ts": "", "locks/a.ts": "" }, rows: ["optional-scope", "optional-scope"] },
+    { shape: "changed: a package.json inside node_modules only", files: { "package.json": dependencyFree, "node_modules/a/package.json": '{"name":"a"}' }, rows: ["optional-scope", "optional-scope"] },
   ])("both coverage rows for $shape", async ({ files, links, rows }) => {
     const root = join(dir, "audited");
     for (const [file, text] of Object.entries(files)) {
