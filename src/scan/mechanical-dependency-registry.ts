@@ -5,7 +5,7 @@ import { basename, dirname, join, posix, sep } from "node:path";
 import { dependencyRangeEdge, licenseCandidateIdentity, licenseScope, type DependencyRangeEdge, type LicenseScope } from "../sbom.js";
 import { collectWorkspaceManifests } from "../workspaces.js";
 import type { MechanicalScanContext } from "./mechanical-context.js";
-import { rootIdSuffix, checkKnownDependencyCVEs, curatedDeclarations, unrecordedDeclarations, curatedRowVersion, checkNextVersionCVEs, checkWorkspaceNextEol, workspaceNextDeclarations, curatedSourceDisclosure, nextEolSourceDisclosure, readCuratedSourceGaps, osvLockfileReader, osvUnavailableFinding, parseOsvFindings, resolvedTree, runOsvScanner, type OsvScanResult, type OsvAssessment, type OsvExecutionReceipt, type OsvInputInventory, type ResolvedTree, inventoryOsvInputs, lockfileSyncUnits, validateOsvAssessment, type LockfileSyncUnit } from "./dependencies.js";
+import { rootIdSuffix, checkKnownDependencyCVEs, curatedDeclarations, curatedDeclarationDisclosure, sortByImporter, readLockfileImporters, type UnrecordedDeclaration, type WorkspaceNextDeclaration, curatedRowVersion, checkNextVersionCVEs, checkWorkspaceNextEol, workspaceNextDeclarations, curatedSourceDisclosure, nextEolSourceDisclosure, readCuratedSourceGaps, osvLockfileReader, osvUnavailableFinding, parseOsvFindings, resolvedTree, runOsvScanner, type OsvScanResult, type OsvAssessment, type OsvExecutionReceipt, type OsvInputInventory, type ResolvedTree, inventoryOsvInputs, lockfileSyncUnits, validateOsvAssessment, type LockfileSyncUnit } from "./dependencies.js";
 import {
   checkDependencyInstallScripts,
   checkInstallScripts,
@@ -31,6 +31,7 @@ import {
 } from "./mechanical-phase-cache.js";
 import { assertProducerTaxonomyOwnership } from "./mechanical-registry-contract.js";
 import { LEGACY_ROOT_PRODUCERS } from "./mechanical-root-grants.js";
+import { type ImporterDeclaration, type ImporterRecord, type LockfileImporters } from "./importer-declarations.js";
 import type { CuratedSourceGap } from "./curated-source-gaps.js";
 import { checkManifestOsvAdvisories, lockfileLessManifests, type DeclaredManifest, type ManifestAdvisorySource } from "./manifest-osv.js";
 import type { RegistryIntegritySource } from "./registry-integrity.js";
@@ -80,6 +81,8 @@ interface CuratedRoot {
   declaredNext?: string;
   /** A lockfile root's own curated-package declarations (GitLab #3259): judged for a name its lockfile does not record. */
   declaredCurated?: Readonly<Record<string, string>>;
+  /** A lockfile root's manifests, its own among them: which section declares a name decides how its lockfile is read. */
+  ownManifests?: WorkspaceManifests;
   units: readonly MechanicalExaminedUnitIdentity[];
 }
 
@@ -149,6 +152,7 @@ function nestedCuratedRoots(input: DependencyInput, inventory: OsvInputInventory
       dependencies: {},
       declaredNext: declaredNextOf(own, manifest),
       declaredCurated,
+      ownManifests: own,
       tree: { versions, candidates, source: entry.path },
       units: [
         ...packages.map((identity) => ({ producer: "curated-dependency-cves", kind: "resolved-dependency", identity: `${entry.path}#${identity}` })),
@@ -164,6 +168,7 @@ function nestedCuratedRoots(input: DependencyInput, inventory: OsvInputInventory
     return {
       manifest: manifest.path,
       dependencies: manifest.dependencies,
+      declaredNext: own ? declaredNextOf([own], manifest.path) : undefined,
       declaredCurated,
       units: [...names].map((name) => ({ producer: "curated-dependency-cves", kind: "declared-dependency", identity: `${manifest.path}#${name}` })),
     };
@@ -185,19 +190,25 @@ function nestedCuratedRoots(input: DependencyInput, inventory: OsvInputInventory
   return { roots, unrooted: [...members, ...peerOnly] };
 }
 
-interface DeclarationClaim {
+/** GitLab #3268: one manifest's curated declarations, sorted by what the lockfile covering it records for that manifest. */
+interface CuratedPlan extends ReturnType<typeof sortByImporter> {
   manifest: string;
-  declarations: Record<string, string>;
+  tree?: ResolvedTree;
+  /** Every curated declaration of the manifest, whatever it sorts into. */
+  claimed: Readonly<Record<string, string>>;
 }
 
 interface DependencyState extends DependencyInput {
   emittedFindings: Record<string, Finding[]>;
   curatedRoots: CuratedRoot[];
-  /** GitLab #3259: the curated-package declarations of the scanned root's manifest, and of each workspace member. */
-  rootDeclarations: Record<string, string>;
-  memberDeclarations: DeclarationClaim[];
-  /** 219-R1-2: the claims of manifests below the scanned root that no curated root stands for. */
-  nestedDeclarations: DeclarationClaim[];
+  /** GitLab #3259: the curated-package declarations of the scanned root's manifest, of each workspace member, and of
+   * manifests below the scanned root that no curated root stands for (219-R1-2); then those of each nested root. */
+  curatedPlans: CuratedPlan[];
+  rootPlans: ReadonlyMap<CuratedRoot, CuratedPlan>;
+  /** GitLab #3268: every declaration of next the end-of-life member check judges. */
+  nextMembers: WorkspaceNextDeclaration[];
+  /** The scanned root's own next is one its lockfile records copies of next for, but none for the root. */
+  rootNextUnrecorded: boolean;
   /** The resolved tree each curated row was matched against, for the OSV representative match. */
   curatedTrees: Map<Finding, ResolvedTree | undefined>;
   declared: DeclaredDependency[];
@@ -425,11 +436,10 @@ function buildNestedSupply(input: DependencyInput, roots: readonly CuratedRoot[]
   return reachable.map((root) => supplies.get(root)!);
 }
 
-// 219-S1-1: a nested root's own package.json that could not be read is judged by nothing, so SUP-SCOPE-00 names it
+// 219-S1-1, GitLab #3268: a nested root's own package.json, or a member's, that could not be read is judged by nothing, so SUP-SCOPE-00 names it
 // beside the scanned root's unreadable manifests.
-const unreadableRootManifests = (nested: readonly NestedSupply[]): string[] => nested
-  .filter((root) => root.license.declaredFrom.unreadable.includes("package.json"))
-  .map((root) => posix.join(dirname(root.manifest), "package.json"));
+const unreadableNestedManifests = (nested: readonly NestedSupply[]): string[] => nested
+  .flatMap((root) => root.license.declaredFrom.unreadable.map((manifest) => posix.join(dirname(root.manifest), manifest)));
 
 function dependencyState(input: DependencyInput, stage: DependencyDetectorDefinition["stage"]): DependencyState {
   const workspace = input.context.workspace;
@@ -453,30 +463,90 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
     ...(rootLockfile ? [rootLockfile] : []),
     ...inventory.inputs.filter((entry) => entry.kind === "lockfile" && entry.disposition === "selected" && dirname(entry.path) !== ".").map((entry) => entry.path),
   ]) : { gaps: [], read: [] };
-  for (const manifest of unreadableRootManifests(nested)) if (!license.declaredFrom.unreadable.includes(manifest)) license.declaredFrom.unreadable.push(manifest);
+  for (const manifest of unreadableNestedManifests(nested)) if (!license.declaredFrom.unreadable.includes(manifest)) license.declaredFrom.unreadable.push(manifest);
   // A member that is also a lockfile root is judged by that root's call, from its own lockfile.
   const owned = new Set(curatedRoots.map((root) => root.manifest));
-  const rootDeclarations = curatedClaims.find((claim) => claim.manifest === "package.json")?.declarations ?? {};
-  const memberDeclarations = curatedClaims.filter((claim) => claim.manifest !== "package.json" && !owned.has(claim.manifest));
-  // A nested lockfile root's member is judged for a name that root's lockfile records no copy of.
-  const nestedDeclarations = unrooted.flatMap(({ manifests, tree }) => supplyPopulation(manifests, license, false).curatedClaims
-    .map(({ manifest, declarations }) => ({ manifest, declarations: unrecordedDeclarations(declarations, tree) })));
-  return { ...input, emittedFindings: {}, curatedRoots, rootDeclarations, memberDeclarations, nestedDeclarations, curatedTrees: new Map(), declared, rangeDeclarations, declaredNames, workspaceInternalNames, allNames, license, lockfileLess, lockfileSync,
+  const importers = lockfileRecords(input.context.legacyAdapterRoot());
+  const tree = input.context.dependencyTree;
+  // What the lockfile records for `name` as `label` declares it; nothing for a declaration only a peer section holds.
+  const recordOf = (lock: ResolvedTree, manifest: string, manifests: WorkspaceManifests, label: string, name: string): ImporterRecord | undefined => {
+    const own = manifests.find((candidate) => candidate.label === label);
+    const specifiers = [own?.dependencies, own?.devDependencies, own?.optionalDependencies].flatMap((section) => (typeof section?.[name] === "string" ? [section[name]] : []));
+    if (specifiers.length === 0 && own?.peerDependencies?.[name] !== undefined) return undefined;
+    return importers(lock, manifest, { name, specifiers, ...(own?.name === undefined ? {} : { importerName: own.name }) });
+  };
+  const plan = (manifests: WorkspaceManifests, manifest: string, declarations: Record<string, string>, lock: ResolvedTree | undefined, label = manifest, copiesDrawnHere = false): CuratedPlan => ({
+    manifest,
+    claimed: declarations,
+    ...(lock ? { tree: lock } : {}),
+    ...sortByImporter(declarations, lock, manifest, (name) => recordOf(lock!, manifest, manifests, label, name), copiesDrawnHere),
+  });
+  const curatedPlans = [
+    // The scanned root is judged against its own lockfile's copies; a member only for what that lockfile does not record for it.
+    ...curatedClaims.filter((claim) => claim.manifest === "package.json" || !owned.has(claim.manifest)).map((claim) => plan(workspace.manifests, claim.manifest, claim.declarations, tree, claim.manifest, claim.manifest === "package.json")),
+    ...unrooted.flatMap(({ manifests, tree: nestedTree }) => supplyPopulation(manifests, license, false).curatedClaims.map((claim) => plan(manifests, claim.manifest, claim.declarations, nestedTree))),
+  ];
+  const rootPlans = new Map(curatedRoots.map((root) => {
+    return [root, plan(root.ownManifests ?? [], root.manifest, { ...(root.declaredCurated ?? root.dependencies) }, root.tree, "package.json", true)] as const;
+  }));
+
+  // GitLab #3268: the end-of-life declarations, each with what the lockfile covering it records for that manifest.
+  const nextMember = (manifests: WorkspaceManifests, member: ReturnType<typeof workspaceNextDeclarations>[number], lock: ResolvedTree | undefined): WorkspaceNextDeclaration => {
+    const importer = lock ? recordOf(lock, member.manifest, manifests, member.manifest, "next") : undefined;
+    return { ...member, ...(importer ? { importer } : {}) };
+  };
+  // Read from the workspace's own copy of the root manifest, the one every other declaration here comes from.
+  const rootManifest = workspace.manifests.find((manifest) => manifest.label === "package.json");
+  const root = input.pkg ? rootManifest?.dependencies?.next ?? rootManifest?.devDependencies?.next : undefined;
+  const rootCopies = tree?.candidates.get("next") ?? [];
+  const rootNextUnrecorded = root !== undefined && tree !== undefined && recordOf(tree, "package.json", workspace.manifests, "package.json", "next")?.state === "unrecorded";
+  const nextMembers: WorkspaceNextDeclaration[] = [
+    ...workspaceNextDeclarations(workspace.manifests).filter(notOwnedByCuratedRoot(curatedRoots)).map((member) => nextMember(workspace.manifests, member, tree)),
+    ...(rootNextUnrecorded ? [{ manifest: "package.json", specifier: root, importer: { state: "unrecorded" as const }, ...(rootCopies.length > 0 ? { idSuffix: "#declared" } : {}) }] : []),
+    ...unrooted.flatMap(({ manifests, tree: nestedTree }) => workspaceNextDeclarations(manifests).map((member) => nestedTree
+      ? { ...nextMember(manifests, member, nestedTree), lock: { tree: nestedTree, rootJudgedCopies: nestedTree.candidates.has("next") } }
+      : { ...member, unlocked: true as const })),
+    ...curatedRoots.flatMap((nested): WorkspaceNextDeclaration[] => {
+      const specifier = nested.dependencies.next ?? nested.declaredNext;
+      if (specifier === undefined) return [];
+      const locked = lockedNext(nested) !== undefined;
+      if (!nested.tree) return [{ manifest: nested.manifest, specifier, unlocked: true as const }];
+      const importer = recordOf(nested.tree, nested.manifest, nested.ownManifests ?? [], "package.json", "next");
+      // A root whose lockfile records a copy is judged from the copies; its declaration adds a row only when unrecorded.
+      if (locked && importer?.state !== "unrecorded") return [];
+      return [{ manifest: nested.manifest, specifier, ...(importer ? { importer } : {}), lock: { tree: nested.tree, rootJudgedCopies: locked }, ...(locked ? { idSuffix: "#declared" } : {}) }];
+    }),
+  ];
+  return { ...input, emittedFindings: {}, curatedRoots, curatedPlans, rootPlans, nextMembers, rootNextUnrecorded, curatedTrees: new Map(), declared, rangeDeclarations, declaredNames, workspaceInternalNames, allNames, license, lockfileLess, lockfileSync,
     nestedSupply: nested, sourceGaps, sourceLockfiles };
 }
 
-// GitLab #3259: each workspace member is judged from its own declarations for a name the scanned root's lockfile
-// records no copy of; a recorded name is judged by the root's call.
-function memberClaims({ context, memberDeclarations }: Pick<DependencyState, "context" | "memberDeclarations">): DeclarationClaim[] {
-  return memberDeclarations.map(({ manifest, declarations }) => ({ manifest, declarations: unrecordedDeclarations(declarations, context.dependencyTree) }));
+// GitLab #3268: what each lockfile records per importer, read once per lockfile. `lock.source` is the lockfile's path
+// from the scanned root, and a manifest's importer is its directory relative to the lockfile's.
+function lockfileRecords(scanRoot: string): (lock: ResolvedTree, manifest: string, declaration: Omit<ImporterDeclaration, "dir">) => ImporterRecord {
+  const read = new Map<string, LockfileImporters>();
+  return (lock, manifest, declaration) => {
+    // Reading a client's lockfile must never end the scan: a failure leaves the declaration named, not judged.
+    try {
+      let records = read.get(lock.source);
+      if (!records) {
+        records = readLockfileImporters(scanRoot, lock.source);
+        read.set(lock.source, records);
+      }
+      const dir = posix.relative(posix.dirname(lock.source), posix.dirname(manifest));
+      return records.recordFor({ ...declaration, dir: dir === "." ? "" : dir }, lock.candidates.get(declaration.name) ?? []);
+    } catch {
+      return { state: "uncertain" };
+    }
+  };
 }
 
 // The declared claims `supplyPopulation` does not list (it reads no peerDependencies, and nothing without a root manifest).
 function unlistedDeclarationUnits(state: DependencyState): MechanicalExaminedUnitIdentity[] {
-  const listed = new Set(state.declared.map(({ manifest, name }) => `${manifest}#${name}`));
-  const claims = [{ manifest: "package.json", declarations: unrecordedDeclarations(state.rootDeclarations, state.context.dependencyTree) }, ...memberClaims(state), ...state.nestedDeclarations];
-  return claims.flatMap(({ manifest, declarations }) => Object.keys(declarations).map((name) => `${manifest}#${name}`))
-    .filter((identity) => !listed.has(identity))
+  const listed = new Set([...state.declared.map(({ manifest, name }) => `${manifest}#${name}`), ...state.curatedRoots.flatMap((root) => root.units.filter((unit) => unit.kind === "declared-dependency").map((unit) => unit.identity))]);
+  const claims = [...state.curatedPlans, ...state.rootPlans.values()].flatMap(({ manifest, judge, declared, unjudged }) => [...Object.keys(judge), ...Object.keys(declared), ...unjudged.map((gap) => gap.name)].map((name) => `${manifest}#${name}`));
+  // A nested root's `judge` names are its own units already.
+  return [...new Set(claims)].filter((identity) => !listed.has(identity))
     .map((identity) => ({ producer: "curated-dependency-cves", kind: "declared-dependency", identity }));
 }
 
@@ -492,13 +562,8 @@ const CURATED_PRODUCERS = ["next-curated-cves", "curated-dependency-cves"] as co
 const lockedNext = (root: CuratedRoot): string | undefined => root.tree?.versions.get("next");
 const nextOf = (root: CuratedRoot): string | undefined => root.dependencies.next ?? lockedNext(root) ?? root.declaredNext;
 
-// GitLab #2771: a nested manifest whose next no lockfile records a copy of (a lockfile-less manifest, or a lockfile root
-// whose lockfile holds none, GitLab #2777) goes through the member check, so a specifier naming no version is disclosed by
-// name there instead of drawing no row; no lockfile copy applies to it, which `unlocked` records.
-const unlockedNext = (roots: readonly CuratedRoot[]) => roots.filter((root) => lockedNext(root) === undefined).flatMap((root) => {
-  const specifier = root.dependencies.next ?? root.declaredNext;
-  return specifier === undefined ? [] : [{ manifest: root.manifest, specifier, unlocked: true as const }];
-});
+// GitLab #2771, #2777: a nested manifest whose next no lockfile records a copy of goes through the member check, so a
+// specifier naming no version is disclosed by name there instead of drawing no row (`nextMembers`).
 
 // GitLab #2689: a workspace member that is also a nested lockfile root is judged once, by the curated-root path,
 // which reads the member's own lockfile (the install that applies); the member path judges the rest.
@@ -508,48 +573,69 @@ export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Obj
   // GitLab #1542: both curated producers run on the scanned root AND on every nested dependency root
   // (nestedCuratedRoots), each row located at its own root. Before, a nested root got the OSV pass only,
   // so a nested jsonwebtoken drew OSV's Medium instead of Harvey's disclosed High re-rating.
-  definition({ id: "next-curated-cves", order: 5, stage: "early", implementation: { file: "src/scan/dependencies.ts", exportName: "checkNextVersionCVEs" }, additionalImplementations: [{ file: "src/scan/dependencies.ts", exportName: "nextEolSourceDisclosure" }, { file: "src/scan/dependencies.ts", exportName: "checkWorkspaceNextEol" }, { file: "src/scan/dependencies.ts", exportName: "workspaceNextDeclarations" }], taxonomies: ["Known-vulnerable dependency", "EOL framework version", "Known-vulnerable dependency — coverage not assessed"], applicableFiles: population("the declared Next.js dependency and resolved version, per dependency root, and each lockfile read for a copy it records without a version", ({ pkg, curatedRoots, sourceLockfiles, context }) => [
-    ...(pkg?.dependencies?.next ?? pkg?.devDependencies?.next ? ["next"] : []),
-    ...(unmanifestedNext({ pkg, context }) ? [`${context.dependencyTree!.source}#next`] : []),
-    ...workspaceNextDeclarations(context.workspace.manifests).filter(notOwnedByCuratedRoot(curatedRoots)).map((member) => `${member.manifest}#next`),
-    ...curatedRoots.filter((root) => nextOf(root) !== undefined).map((root) => `${root.manifest}#next`),
+  definition({ id: "next-curated-cves", order: 5, stage: "early", implementation: { file: "src/scan/dependencies.ts", exportName: "checkNextVersionCVEs" }, additionalImplementations: [{ file: "src/scan/dependencies.ts", exportName: "nextEolSourceDisclosure" }, { file: "src/scan/dependencies.ts", exportName: "checkWorkspaceNextEol" }, { file: "src/scan/dependencies.ts", exportName: "workspaceNextDeclarations" }], taxonomies: ["Known-vulnerable dependency", "EOL framework version", "Known-vulnerable dependency — coverage not assessed"], applicableFiles: population("the declared Next.js dependency and resolved version, per dependency root and per manifest declaring next, and each lockfile read for a copy it records without a version", ({ pkg, curatedRoots, sourceLockfiles, nextMembers, context }) => [
+    ...new Set([
+      ...(pkg?.dependencies?.next ?? pkg?.devDependencies?.next ? ["next"] : []),
+      ...(unmanifestedNext({ pkg, context }) ? [`${context.dependencyTree!.source}#next`] : []),
+      ...nextMembers.filter((member) => !(member.manifest === "package.json" && member.section === undefined)).map((member) => `${member.manifest}#next`),
+      ...curatedRoots.filter((root) => nextOf(root) !== undefined).map((root) => `${root.manifest}#next`),
+    ]),
     ...lockfileUnits(sourceLockfiles),
-  ]), enabled: ({ pkg, curatedRoots, sourceGaps, context }) => Boolean(pkg?.dependencies?.next ?? pkg?.devDependencies?.next) || workspaceNextDeclarations(context.workspace.manifests).filter(notOwnedByCuratedRoot(curatedRoots)).length > 0 || curatedRoots.some((root) => nextOf(root) !== undefined) || sourceGaps.some((gap) => gap.name === "next") || unmanifestedNext({ pkg, context }) !== undefined, invoke: ({ pkg, context, curatedRoots, sourceGaps }) => {
+  ]), enabled: ({ pkg, curatedRoots, sourceGaps, nextMembers, context }) => Boolean(pkg?.dependencies?.next ?? pkg?.devDependencies?.next) || nextMembers.length > 0 || curatedRoots.some((root) => nextOf(root) !== undefined) || sourceGaps.some((gap) => gap.name === "next") || unmanifestedNext({ pkg, context }) !== undefined, invoke: ({ pkg, context, curatedRoots, sourceGaps, nextMembers, rootNextUnrecorded }) => {
     const root = pkg?.dependencies?.next ?? pkg?.devDependencies?.next;
     const unmanifested = unmanifestedNext({ pkg, context });
+    // With no copy to judge, an unrecorded root declaration has only the declared row the member check draws.
+    const judgeRoot = root && !(rootNextUnrecorded && !context.dependencyTree?.candidates.has("next"));
     return [
-      ...(root ? checkNextVersionCVEs(root, "package.json", context.dependencyTree) : []),
+      ...(judgeRoot ? checkNextVersionCVEs(root, "package.json", context.dependencyTree) : []),
       ...(unmanifested ? checkNextVersionCVEs("", unmanifested.source, unmanifested) : []),
-      ...checkWorkspaceNextEol([...workspaceNextDeclarations(context.workspace.manifests).filter(notOwnedByCuratedRoot(curatedRoots)), ...unlockedNext(curatedRoots)], context.dependencyTree, Boolean(root) || unmanifested !== undefined),
+      ...checkWorkspaceNextEol(nextMembers, context.dependencyTree, Boolean(root) || unmanifested !== undefined),
       ...curatedRoots.flatMap((nested) => { const locked = lockedNext(nested); return locked === undefined ? [] : checkNextVersionCVEs(locked, nested.manifest, nested.tree); }),
       ...nextEolSourceDisclosure(sourceGaps),
     ];
   } }),
-  definition({ id: "curated-dependency-cves", order: 7, stage: "early", implementation: { file: "src/scan/dependencies.ts", exportName: "checkKnownDependencyCVEs" }, additionalImplementations: [{ file: "src/scan/dependencies.ts", exportName: "curatedSourceDisclosure" }, { file: "src/scan/dependencies.ts", exportName: "readCuratedSourceGaps" }, { file: "src/scan/dependencies.ts", exportName: "resolvedTree" }, { file: "src/scan/dependencies.ts", exportName: "curatedDeclarations" }, { file: "src/scan/dependencies.ts", exportName: "unrecordedDeclarations" }], taxonomies: ["Known-vulnerable dependency", "Known-vulnerable dependency — coverage not assessed"], applicableFiles: population("declared dependencies, each workspace manifest's own, plus resolved candidates used when OSV is unavailable, every nested dependency root's population, and each lockfile read for a copy it records without a version", (state) => [
+  definition({ id: "curated-dependency-cves", order: 7, stage: "early", implementation: { file: "src/scan/dependencies.ts", exportName: "checkKnownDependencyCVEs" }, additionalImplementations: [{ file: "src/scan/dependencies.ts", exportName: "curatedSourceDisclosure" }, { file: "src/scan/dependencies.ts", exportName: "curatedDeclarationDisclosure" }, { file: "src/scan/dependencies.ts", exportName: "sortByImporter" }, { file: "src/scan/dependencies.ts", exportName: "readLockfileImporters" }, { file: "src/scan/dependencies.ts", exportName: "readCuratedSourceGaps" }, { file: "src/scan/dependencies.ts", exportName: "resolvedTree" }, { file: "src/scan/dependencies.ts", exportName: "curatedDeclarations" }], taxonomies: ["Known-vulnerable dependency", "Known-vulnerable dependency — coverage not assessed"], applicableFiles: population("declared dependencies, each workspace manifest's own, plus resolved candidates used when OSV is unavailable, every nested dependency root's population, and each lockfile read for a copy it records without a version", (state) => [
     ...(state.pkg ? state.osv.assessment?.invocations.some((input) => input.status !== "not-assessed") ? state.declared : [...state.declared, ...state.license.candidates] : state.context.dependencyTree ? state.license.candidates : []),
     ...unlistedDeclarationUnits(state),
     ...state.curatedRoots.flatMap((root) => root.units),
     ...lockfileUnits(state.sourceLockfiles),
   ]), examinedUnitIdentities: (_state, selected) => selected.flatMap((value) => value && typeof value === "object" && "producer" in value ? [value as MechanicalExaminedUnitIdentity] : dependencyExaminedUnits("curated-dependency-cves", [value])),
   enabled: ({ pkg, curatedRoots, sourceGaps, context }) => Boolean(pkg) || context.workspace.manifests.length > 0 || context.dependencyTree !== undefined || curatedRoots.length > 0 || sourceGaps.length > 0, invoke: (state) => {
-    const { osv, license, context, pkg, curatedRoots, curatedTrees, sourceGaps } = state;
+    const { osv, license, context, pkg, curatedRoots, curatedPlans, rootPlans, curatedTrees, sourceGaps } = state;
     const findings: Finding[] = [];
-    const judge = (dependencies: Readonly<Record<string, string>>, manifest: string, tree: ResolvedTree | undefined): void => {
-      for (const finding of checkKnownDependencyCVEs(dependencies, manifest, tree)) {
+    const judge = (dependencies: Readonly<Record<string, string>>, manifest: string, tree: ResolvedTree | undefined, unrecorded?: UnrecordedDeclaration): void => {
+      for (const finding of checkKnownDependencyCVEs(dependencies, manifest, tree, unrecorded)) {
         curatedTrees.set(finding, tree);
         findings.push(finding);
       }
     };
+    // GitLab #3268: a declaration the lockfile does not record for its manifest is judged as written, beside whatever
+    // copies of that name the lockfile records for others.
+    const judgeDeclared = ({ manifest, declared, tree }: CuratedPlan): void => {
+      for (const entry of Object.entries(declared)) {
+        judge(Object.fromEntries([entry]), manifest, undefined, { manifest, lockfile: tree!.source, ...(tree!.candidates.has(entry[0]) ? { idSuffix: "#declared" } : {}) });
+      }
+    };
+    const rootPlan = curatedPlans.find((plan) => plan.manifest === "package.json");
     if (pkg || context.dependencyTree) {
       const dependencies: DependencyMap = {};
       if (!osv.assessment?.invocations.some((input) => input.status !== "not-assessed")) for (const candidate of license.candidates) if (candidate.version) dependencies[candidate.name] ??= candidate.version;
-      for (const [name, range] of Object.entries(state.rootDeclarations)) dependencies[name] = range;
+      for (const [name, range] of Object.entries(rootPlan?.claimed ?? {})) dependencies[name] = range;
+      for (const name of Object.keys(rootPlan?.declared ?? {})) if (!context.dependencyTree?.candidates.has(name)) delete dependencies[name];
       // With no readable root manifest the rows are located at the lockfile they were read from (219-R1-2).
       judge(dependencies, pkg ? "package.json" : context.dependencyTree!.source, context.dependencyTree);
     }
-    for (const claim of [...memberClaims(state), ...state.nestedDeclarations]) judge(claim.declarations, claim.manifest, undefined);
-    for (const root of curatedRoots) judge(root.declaredCurated ?? root.dependencies, root.manifest, root.tree);
-    return [...findings, ...curatedSourceDisclosure(sourceGaps)];
+    for (const plan of curatedPlans) {
+      if (plan !== rootPlan) judge(plan.judge, plan.manifest, undefined);
+      judgeDeclared(plan);
+    }
+    for (const root of curatedRoots) {
+      const plan = rootPlans.get(root)!;
+      const dependencies = Object.fromEntries(Object.entries(root.declaredCurated ?? root.dependencies).filter(([name]) => root.tree?.candidates.has(name) || !(name in plan.declared)));
+      judge(dependencies, root.manifest, root.tree);
+      judgeDeclared(plan);
+    }
+    return [...findings, ...curatedDeclarationDisclosure([...curatedPlans, ...rootPlans.values()].flatMap((plan) => plan.unjudged)), ...curatedSourceDisclosure(sourceGaps)];
   } }),
   definition({ id: "osv-advisories", order: 10, stage: "early", implementation: { file: "src/scan/dependencies.ts", exportName: "parseOsvFindings" }, additionalImplementations: [{ file: "src/scan/dependencies.ts", exportName: "osvUnavailableFinding" }, { file: "src/scan/dependencies.ts", exportName: "inventoryOsvInputs" }, { file: "src/scan/dependencies.ts", exportName: "validateOsvAssessment" }, { file: "src/scan/dependencies.ts", exportName: "runOsvScanner" }, { file: "src/scan/dependencies.ts", exportName: "osvLockfileReader" }, { file: "src/scan/dependencies.ts", exportName: "curatedRowVersion" }], taxonomies: ["Known-vulnerable dependency", "Known-vulnerable dependency — coverage not assessed"],
     applicableFiles: population("OSV-selected source/package identities from validated --all-packages output", ({ osv }) => (osv.assessment?.invocations ?? []).flatMap((input) => input.examinedPackages.map((identity) => `${input.path}#${identity}`))),
@@ -623,7 +709,7 @@ export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Obj
   ] }),
   definition({ id: "dependency-slopsquat", order: 100, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkSlopsquat" }, additionalImplementations: [{ file: "src/scan/supply-chain.ts", exportName: "slopsquatCoverageFinding" }], taxonomies: ["Slopsquatted/hallucinated dependency", "Coverage — npm-registry existence check not assessed"], applicableFiles: population("declared external registry package names", ({ declaredNames }) => declaredNames), enabled: ({ pkg }) => Boolean(pkg), invoke: ({ declaredNames, skipNetworkChecks }) => skipNetworkChecks ? [slopsquatCoverageFinding(declaredNames, NETWORK_SKIPPED_REASON)] : checkSlopsquat(declaredNames) }),
   definition({ id: "dependency-license", order: 110, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkLicenseCompliance" }, taxonomies: ["Unknown/missing dependency license", "Copyleft license conflict", "Install lifecycle script (dependency)", "Coverage — dependency metadata assessment", "Coverage — dependency license not assessed"], applicableFiles: resolvedDependencies, enabled: ({ pkg }) => Boolean(pkg), invoke: ({ license, skipNetworkChecks }) => checkLicenseCompliance(license, { skipRegistry: skipNetworkChecks, cacheDir: join(tmpdir(), "harvey-dependency-metadata-v1"), emitAssessment: true }) }),
-  definition({ id: "supply-chain-scope", order: 120, implementation: { file: "src/scan/supply-chain.ts", exportName: "supplyChainScopeFinding" }, taxonomies: ["Coverage — supply-chain check scope"], applicableFiles: population("declared, workspace-internal, and resolved dependency populations", ({ declaredNames, workspaceInternalNames, license }) => [...declaredNames, ...workspaceInternalNames, ...license.candidates]), enabled: ({ pkg, license }) => Boolean(pkg) || license.rangeScopes.length > 0, invoke: ({ license, declared, declaredNames, workspaceInternalNames, osv, emittedFindings }) => [supplyChainScopeFinding({ license, treeNames: new Set(license.candidates.map((candidate) => candidate.name)).size, declaredNames: declaredNames.length, manifestDeclarations: declared.length, workspaceInternalNames, osvAssessment: osv.assessment, dependencyMetadataEvidence: emittedFindings["dependency-license"]?.find((finding) => finding.id === "SUP-METADATA-00")?.dependencyMetadataEvidence })] }),
+  definition({ id: "supply-chain-scope", order: 120, implementation: { file: "src/scan/supply-chain.ts", exportName: "supplyChainScopeFinding" }, taxonomies: ["Coverage — supply-chain check scope"], applicableFiles: population("declared, workspace-internal, and resolved dependency populations", ({ declaredNames, workspaceInternalNames, license }) => [...declaredNames, ...workspaceInternalNames, ...license.candidates]), enabled: ({ pkg, license }) => Boolean(pkg) || license.rangeScopes.length > 0 || license.declaredFrom.unreadable.length > 0, invoke: ({ license, declared, declaredNames, workspaceInternalNames, osv, emittedFindings }) => [supplyChainScopeFinding({ license, treeNames: new Set(license.candidates.map((candidate) => candidate.name)).size, declaredNames: declaredNames.length, manifestDeclarations: declared.length, workspaceInternalNames, osvAssessment: osv.assessment, dependencyMetadataEvidence: emittedFindings["dependency-license"]?.find((finding) => finding.id === "SUP-METADATA-00")?.dependencyMetadataEvidence })] }),
   definition({ id: "lockfile-sync", order: 125, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkLockfileSync" }, additionalImplementations: [{ file: "src/scan/dependencies.ts", exportName: "lockfileSyncUnits" }], taxonomies: ["Lockfile out of sync with manifest"],
     applicableFiles: population("direct dependencies of manifests a selected lockfile covers (peerDependencies only for npm lockfile v2+ without legacy-peer-deps; pnpm and Yarn peers are not checked)", ({ lockfileSync }) => [...new Map(lockfileSync.map((unit) => [`${unit.manifest}#${unit.name}`, { manifest: unit.manifest, name: unit.name }])).values()]),
     enabled: ({ lockfileSync }) => lockfileSync.length > 0,
