@@ -43,7 +43,7 @@
 import "./sync-stdio.js";
 import { accessSync, constants as fsConstants, existsSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { isCliEntryPoint } from "../cli-entry-point.js";
 import { arg, assertKnownFlags, targetDir } from "./args.js";
 import { classifyMigrationSql, classifyPrismaSchema } from "../../tools/pii-classify.mjs";
 import { folderLinkLeavesTarget, pathLeavesTarget } from "../scan/folder-link-outside-target.js";
@@ -196,14 +196,18 @@ const JSCPD_TIMEOUT_MS = 60_000;
 // discarding a completed pass, which is the crash shape that guard exists to stop.
 // `refused` names each migration path the audit did not follow because it leaves the scanned tree (the folder, `supabase`
 // itself, a folder link below it, or a `.sql` link), so classifySchema can say why no SQL was read (GitLab #2618, 120-R2-1).
-function readSchemaSql(dir: string, disclosed: Disclosed): { sql: string; refused: string[] } {
+// `unreadable` names each migration path the audit was not permitted to read and skipped because the scan disclosed it
+// (M1-UNREAD-00): the folder with a trailing `/`, or the disclosed files beneath it when the scan named those instead
+// (a Git target's scope copy names tracked files), so the sentence names what the row names (GitLab #2961).
+function readSchemaSql(dir: string, disclosed: Disclosed): { sql: string; refused: string[]; unreadable: string[] } {
   const migrations = join(dir, "supabase", "migrations");
   const refused: string[] = [];
-  if (!existsSync(migrations)) return { sql: "", refused };
+  const unreadable: string[] = [];
+  if (!existsSync(migrations)) return { sql: "", refused, unreadable };
   // GitLab #2618: `supabase/migrations` (or `supabase`) itself a link out of the scanned tree: nothing is listed; the inventory names it.
   if (pathLeavesTarget(dir, migrations)) {
     refused.push(pathLeavesTarget(dir, join(dir, "supabase")) ? "supabase" : "supabase/migrations");
-    return { sql: "", refused };
+    return { sql: "", refused, unreadable };
   }
   const prefix = "supabase/migrations/";
   // GitLab #2618: readRecursiveSafe's walk, with one more check: a folder link out of the scanned tree is not descended
@@ -216,7 +220,10 @@ function readSchemaSql(dir: string, disclosed: Disclosed): { sql: string; refuse
       listing = readEntriesSafe(current);
     } catch (error) {
       if (!isPermissionError(error)) throw error;
-      if (!disclosed.has(`${prefix}${rel}/`)) throw new Error(`EACCES: the audit was not permitted to list ${prefix}${rel}/`);
+      const folder = rel ? `${prefix}${rel}/` : prefix;
+      if (!disclosed.has(folder)) throw new Error(`EACCES: the audit was not permitted to list ${folder}`);
+      const named = [...disclosed].filter((path) => path.startsWith(folder) && !path.endsWith("/"));
+      unreadable.push(...(named.length > 0 ? named : [folder]));
       return;
     }
     for (const entry of listing.entries) {
@@ -232,11 +239,12 @@ function readSchemaSql(dir: string, disclosed: Disclosed): { sql: string; refuse
     .sort()
     .flatMap((f) => {
       const text = readTargetText(dir, `${prefix}${f}`, disclosed);
-      if (text === undefined && !disclosed.has(`${prefix}${f}`) && pathLeavesTarget(dir, join(dir, `${prefix}${f}`))) refused.push(`${prefix}${f}`);
+      if (text === undefined && disclosed.has(`${prefix}${f}`)) unreadable.push(`${prefix}${f}`);
+      else if (text === undefined && pathLeavesTarget(dir, join(dir, `${prefix}${f}`))) refused.push(`${prefix}${f}`);
       return text ?? [];
     })
     .join("\n\n");
-  return { sql, refused };
+  return { sql, refused, unreadable: [...new Set(unreadable)].sort() };
 }
 
 // GitLab #2218: the report passes below read the original target, not the scope copy the mechanical scan used, so a
@@ -294,7 +302,7 @@ function tableBands(dataMap: PiiDataMap): PiiTableBand[] {
 }
 
 export function classifySchema(dir: string, disclosed: Disclosed): { tables: number; columns: number; tableBands: PiiTableBand[] } | { gap: string } {
-  const { sql, refused } = readSchemaSql(dir, disclosed);
+  const { sql, refused, unreadable } = readSchemaSql(dir, disclosed);
   if (sql.trim()) {
     const { dataMap } = classifyMigrationSql(sql);
     const bands = tableBands(dataMap as PiiDataMap);
@@ -308,9 +316,17 @@ export function classifySchema(dir: string, disclosed: Disclosed): { tables: num
     return { tables: bands.length, columns: bands.reduce((total, band) => total + band.columns, 0), tableBands: bands };
   }
   if (prismaPresent) return { gap: "prisma/schema.prisma is present but the audit could not read it (the scan names it in M1-UNREAD-00 or M1-ALIAS-00), and no readable SQL migration was found under supabase/migrations, so there was no schema to classify." };
-  if (refused.length > 0) {
-    const one = refused.length === 1;
-    return { gap: `${refused.map(encodedTargetPath).join(", ")} ${one ? "is a link" : "are links"} that ${one ? "leaves" : "leave"} the scanned tree, so the audit did not follow ${one ? "it" : "them"} (M1-ALIAS-00 names ${one ? "it" : "them"}), and no other readable SQL migration under supabase/migrations or prisma/schema.prisma was found, so there was no schema to classify.` };
+  if (refused.length > 0 || unreadable.length > 0) {
+    // Each cause keeps its own words and its own row: a link out is M1-ALIAS-00's, an unreadable path M1-UNREAD-00's (GitLab #2961).
+    const clause = (paths: string[], single: string, plural: string, row: string): string => {
+      const one = paths.length === 1;
+      return `${paths.map(encodedTargetPath).join(", ")} ${one ? single : plural} (${row} names ${one ? "it" : "them"})`;
+    };
+    const causes = [
+      ...(refused.length > 0 ? [clause(refused, "is a link that leaves the scanned tree, so the audit did not follow it", "are links that leave the scanned tree, so the audit did not follow them", "M1-ALIAS-00")] : []),
+      ...(unreadable.length > 0 ? [clause(unreadable, "is present but the audit was not permitted to read it", "are present but the audit was not permitted to read them", "M1-UNREAD-00")] : []),
+    ];
+    return { gap: `${causes.join("; ")}, and no other readable SQL migration under supabase/migrations or prisma/schema.prisma was found, so there was no schema to classify.` };
   }
   return { gap: "No SQL migrations under supabase/migrations and no prisma/schema.prisma were found, so there was no schema to classify." };
 }
@@ -897,7 +913,7 @@ async function main(): Promise<void> {
   writeOutputs(dir, rawFindings, report, scorecard, m1SourcePopulation, m1AssessmentGap);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (isCliEntryPoint(import.meta.url)) {
   main().catch((err: unknown) => {
     console.error(err instanceof Error ? err.message : String(err));
     process.exit(1);

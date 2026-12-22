@@ -24,6 +24,7 @@
         "src/cli/run-audit.test.ts",
         "src/audit-runners.ts",
         "src/cli/quick-scan.ts",
+        "src/cli-entry-point.ts",
         "src/cli/quick-scan.test.ts",
         "src/quick-scan-dependency-rollup.ts",
         "src/quick-scan.ts",
@@ -90,6 +91,7 @@
         "src/findings.ts",
         "src/sarif.ts",
         "src/cli/quick-scan.ts",
+        "src/cli-entry-point.ts",
         "src/cli/quick-scan.test.ts",
         "src/quick-scan-dependency-rollup.ts",
         "src/quick-scan.ts",
@@ -119,6 +121,7 @@
       "weightSeconds": 633,
       "paths": [
         "src/cli/quick-scan.ts",
+        "src/cli-entry-point.ts",
         "src/cli/quick-scan.test.ts",
         "src/quick-scan-dependency-rollup.ts",
         "src/quick-scan.ts",
@@ -165,6 +168,7 @@
       "weightSeconds": 640,
       "paths": [
         "src/cli/quick-scan.ts",
+        "src/cli-entry-point.ts",
         "src/cli/quick-scan.test.ts",
         "src/quick-scan-dependency-rollup.ts",
         "src/quick-scan.ts",
@@ -207,6 +211,7 @@
       "weightSeconds": 235,
       "paths": [
         "src/cli/quick-scan.ts",
+        "src/cli-entry-point.ts",
         "src/cli/quick-scan.test.ts",
         "src/quick-scan-dependency-rollup.ts",
         "src/quick-scan.ts",
@@ -236,6 +241,7 @@
       "weightSeconds": 161,
       "paths": [
         "src/cli/quick-scan.ts",
+        "src/cli-entry-point.ts",
         "src/cli/quick-scan.test.ts",
         "src/quick-scan-dependency-rollup.ts",
         "src/quick-scan.ts",
@@ -265,6 +271,7 @@
       "weightSeconds": 118,
       "paths": [
         "src/cli/quick-scan.ts",
+        "src/cli-entry-point.ts",
         "src/cli/quick-scan.test.ts",
         "src/quick-scan-dependency-rollup.ts",
         "src/quick-scan.ts",
@@ -559,6 +566,7 @@
         "src/quality-scan.ts",
         "src/clone-evidence.ts",
         "src/clone-severity.ts",
+        "src/cli-entry-point.ts",
         "src/quick-scan-dependency-rollup.ts",
         "src/quick-scan.ts",
         "src/recorded-reasons.ts",
@@ -694,6 +702,7 @@
         "src/quality-scan.ts",
         "src/clone-evidence.ts",
         "src/clone-severity.ts",
+        "src/cli-entry-point.ts",
         "src/quick-scan-dependency-rollup.ts",
         "src/quick-scan.ts",
         "src/recorded-reasons.ts",

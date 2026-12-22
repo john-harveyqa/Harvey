@@ -187,6 +187,71 @@ describe.skipIf(IS_ROOT)("free-scan walks past a link out of the target (#2618)"
       expect(gapOf(f.target)).toBe("No SQL migrations under supabase/migrations and no prisma/schema.prisma were found, so there was no schema to classify.");
     });
 
+    // GitLab #2961: a migration folder the audit may not read is neither a link out nor absent. The paths passed as
+    // `disclosed` are the spellings the scan's M1-UNREAD-00 row carries (a folder with a trailing `/`, or the files a Git
+    // target's scope copy named beneath it); the sentence must name those and point at that row.
+    describe.skipIf(IS_ROOT)("an unreadable migration folder (GitLab #2961)", () => {
+      const lock = (path: string) => {
+        chmodSync(path, 0);
+        cleanups.unshift(() => chmodSync(path, 0o755));
+      };
+      const gapWith = (target: string, disclosed: string[]) => {
+        const result = classifySchema(target, new Set(disclosed));
+        return "gap" in result ? result.gap : undefined;
+      };
+      const TAIL = ", and no other readable SQL migration under supabase/migrations or prisma/schema.prisma was found, so there was no schema to classify.";
+
+      it("says the migrations are present but not readable, naming the folder and M1-UNREAD-00, not 'none found'", () => {
+        const f = fixture();
+        put(join(f.target, "supabase", "migrations", "locked", "001.sql"), sql("users"));
+        lock(join(f.target, "supabase", "migrations", "locked"));
+        expect(gapWith(f.target, ["supabase/migrations/locked/"])).toBe(`supabase/migrations/locked/ is present but the audit was not permitted to read it (M1-UNREAD-00 names it)${TAIL}`);
+      });
+
+      it("names the files the scan disclosed beneath the folder when it named those (a Git target), the same paths its row lists", () => {
+        const f = fixture();
+        put(join(f.target, "supabase", "migrations", "locked", "001.sql"), sql("users"));
+        put(join(f.target, "supabase", "migrations", "locked", "002.sql"), sql("orders"));
+        lock(join(f.target, "supabase", "migrations", "locked"));
+        const disclosed = ["supabase/migrations/locked/001.sql", "supabase/migrations/locked/002.sql", "supabase/", "supabase/migrations/", "supabase/migrations/locked/"];
+        expect(gapWith(f.target, disclosed)).toBe(`supabase/migrations/locked/001.sql, supabase/migrations/locked/002.sql are present but the audit was not permitted to read them (M1-UNREAD-00 names them)${TAIL}`);
+      });
+
+      it("names an unreadable .sql file the same way", () => {
+        const f = fixture();
+        put(join(f.target, "supabase", "migrations", "001.sql"), sql("users"));
+        lock(join(f.target, "supabase", "migrations", "001.sql"));
+        expect(gapWith(f.target, ["supabase/migrations/001.sql"])).toBe(`supabase/migrations/001.sql is present but the audit was not permitted to read it (M1-UNREAD-00 names it)${TAIL}`);
+      });
+
+      it("names supabase/migrations itself when that folder is the unreadable one", () => {
+        const f = fixture();
+        put(join(f.target, "supabase", "migrations", "001.sql"), sql("users"));
+        lock(join(f.target, "supabase", "migrations"));
+        expect(gapWith(f.target, ["supabase/migrations/"])).toBe(`supabase/migrations/ is present but the audit was not permitted to read it (M1-UNREAD-00 names it)${TAIL}`);
+      });
+
+      it("gives each cause its own words and row when a link out and an unreadable folder are both present", () => {
+        const f = fixture();
+        put(join(f.parent, "outside", "sql", "o.sql"), sql("accounts"));
+        put(join(f.target, "supabase", "migrations", "locked", "001.sql"), sql("users"));
+        symlinkSync(join(f.parent, "outside", "sql"), join(f.target, "supabase", "migrations", "linked"));
+        lock(join(f.target, "supabase", "migrations", "locked"));
+        expect(gapWith(f.target, ["supabase/migrations/locked/"])).toBe(
+          `supabase/migrations/linked is a link that leaves the scanned tree, so the audit did not follow it (M1-ALIAS-00 names it); supabase/migrations/locked/ is present but the audit was not permitted to read it (M1-UNREAD-00 names it)${TAIL}`,
+        );
+      });
+
+      it("still reads the readable migrations beside an unreadable folder, with no gap", () => {
+        const f = fixture();
+        put(join(f.target, "supabase", "migrations", "001.sql"), sql("users"));
+        put(join(f.target, "supabase", "migrations", "locked", "002.sql"), sql("orders"));
+        lock(join(f.target, "supabase", "migrations", "locked"));
+        const result = classifySchema(f.target, new Set(["supabase/migrations/locked/"]));
+        expect("tables" in result && result.tableBands.map((band) => band.table)).toEqual(["users"]);
+      });
+    });
+
     it("reads a link that stays inside the target once, under its own path", () => {
       const f = fixture();
       put(join(f.target, "supabase", "migrations", "001.sql"), sql("users"));
