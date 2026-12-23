@@ -413,18 +413,27 @@ export function mirrorEveryNodeModules(source: string, copy: string, mirrored: s
       return [];
     }
   };
+  let trees: string[] | undefined;
+  const opened = (): string[] => (trees ??= suiteReadAccess([source]).readTrees);
   const walk = (rel: string): void => {
     for (const entry of list(join(source, rel))) {
       // 239-R1-3, 239-R2-2: with `also.linked`, a node_modules that is a link to a folder, the root's or a member's, is
       // mirrored like a real one (mirrorNodeModules reads through it); it is never descended into.
       let linkedModules = also.linked === true && entry.name === "node_modules" && entry.isLink === true;
-      // 239-S3-1: a member's link that leads outside `source` is never listed: this process is not sandboxed, and its
-      // mirror would show the sandboxed suite the names in a folder the sandbox does not open. It is handed to
-      // `also.outside` and left out. The root's link is mirrored wherever it leads, as before this walk existed; the
+      // 239-S3-1, 239-R4-1: with `also.outside` (the caller's suite runs sandboxed), a member's link whose real path
+      // the suite's sandbox does not open is never listed: this process is not sandboxed, and its mirror would show the
+      // suite the names in a folder closed to it. It is handed to `also.outside` and left out. A link into what the
+      // sandbox opens (the target, or the node_modules of a folder above it) is mirrored, and so is every link when the
+      // caller passes no `outside`. The root's link is mirrored wherever it leads, as before this walk existed; the
       // sandboxed run refuses one that leads outside before any suite starts (packagesOutsideAccess).
-      if (linkedModules && rel !== "" && !within(realOrSelf(source), realOrSelf(entry.path))) {
-        also.outside?.(entry.path);
-        linkedModules = false;
+      // 239-S4-1: `entry.path` is itself a link, so a real path equal to it is one that did not resolve (a chain through
+      // a path longer than the system allows still lists). Such a link is judged outside, never inside.
+      if (linkedModules && rel !== "" && also.outside !== undefined) {
+        const real = realOrSelf(entry.path);
+        if (real === entry.path || !opened().some((tree) => within(tree, real))) {
+          also.outside(entry.path);
+          linkedModules = false;
+        }
       }
       if (entry.name === ".git" || (kindOf(entry.path) !== "folder" && !linkedModules)) continue;
       if (entry.name === "node_modules") {

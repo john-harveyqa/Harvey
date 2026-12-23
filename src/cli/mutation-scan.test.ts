@@ -1024,6 +1024,43 @@ describe("mutation-scan --stub-check crash safety (#600)", () => {
     expect(parsed.nodeModulesLinksNotMirrored).toEqual(["packages/foo/node_modules"]);
   });
 
+  // 239-R4-1: with the sandbox off there is no read boundary to keep, so a member link outside the target is mirrored
+  // and the suite finds its packages, as on main.
+  it("mirrors a member's node_modules link that leads outside the target when the suite is not sandboxed", async () => {
+    sandboxOff();
+    const outsideDir = mkdtempSync(join(tmpdir(), "harvey-m8-outside-"));
+    dirs.push(outsideDir);
+    mkdirSync(join(outsideDir, "outside-dep"));
+    writeFileSync(join(outsideDir, "outside-dep", "index.js"), "module.exports = 1;\n");
+    const repo = fixtureRepo({ "src/add.ts": SUBJECT, "src/add.test.ts": COVERING_TEST, "packages/foo/suite.cjs": "require('outside-dep');\n" });
+    symlinkSync(outsideDir, join(repo, "packages", "foo", "node_modules"));
+    const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", "node packages/foo/suite.cjs"]);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as { baselineFailed: boolean; nodeModulesLinksNotMirrored?: string[] };
+    expect(parsed.baselineFailed).toBe(false);
+    expect(parsed.nodeModulesLinksNotMirrored).toBeUndefined();
+  });
+
+  // 239-R4-1: a target inside a larger workspace, whose member links to that workspace's node_modules, which the
+  // sandbox opens to the suite.
+  it("mirrors a member link to the node_modules of a folder above the target, sandboxed", async () => {
+    const workspace = mkdtempSync(join(tmpdir(), "harvey-m8-workspace-"));
+    dirs.push(workspace);
+    mkdirSync(join(workspace, "node_modules", "hoisted-dep"), { recursive: true });
+    writeFileSync(join(workspace, "node_modules", "hoisted-dep", "index.js"), "module.exports = 1;\n");
+    const repo = join(workspace, "app");
+    mkdirSync(join(repo, "src"), { recursive: true });
+    mkdirSync(join(repo, "packages", "foo"), { recursive: true });
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "fixture", scripts: { test: "vitest run" } }));
+    writeFileSync(join(repo, "src", "add.ts"), SUBJECT);
+    writeFileSync(join(repo, "src", "add.test.ts"), COVERING_TEST);
+    writeFileSync(join(repo, "packages", "foo", "suite.cjs"), "require('hoisted-dep');\n");
+    symlinkSync("../../../node_modules", join(repo, "packages", "foo", "node_modules"));
+    const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", "node packages/foo/suite.cjs"]);
+    expect(status).toBe(0);
+    expect((JSON.parse(out) as { baselineFailed: boolean }).baselineFailed).toBe(false);
+  });
+
   // 239-R3-1: an unreadable scope folder in a member's node_modules must not cost the member its other packages.
   it("keeps a member's packages when one scope folder beside them may not be listed", async () => {
     const repo = fixtureRepo({ "src/add.ts": SUBJECT, "src/add.test.ts": COVERING_TEST, "packages/foo/node_modules/dep/index.js": "module.exports = 1;\n", "packages/foo/node_modules/@locked/pkg/index.js": "", "packages/foo/suite.cjs": "require('dep');\n" });

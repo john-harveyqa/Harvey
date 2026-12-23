@@ -1455,13 +1455,14 @@ if (stubCheck) {
     // copy and never reached through a link into the client's own folder.
     // 239-R1-3, 239-R2-2: a node_modules that is a link to a folder is mirrored too, as the root-only call did for the
     // root's. 239-R2-3: one the auditor may not list is recorded as unread and left out.
-    // 239-S3-1: a member's link that leads outside the target is not mirrored and is named in the artifact.
+    // 239-S3-1: a member's link that leads outside what the suite's sandbox opens is not mirrored and is named in the artifact.
     const unresolved = mirrorEveryNodeModules(targetDir, copyDir, [], true, {
       linked: true,
       unreadable: (folder) => { recordUnreadable(targetDir, folder, true); },
-      outside: (folder) => { linksNotMirrored.push(relative(targetDir, folder).split(sep).join("/")); },
+      // 239-R4-1: only a sandboxed suite has a read boundary to keep; with the sandbox off every link is mirrored, as on main.
+      ...(clientSandbox().kind === "seatbelt" ? { outside: (folder: string) => { linksNotMirrored.push(relative(targetDir, folder).split(sep).join("/")); } } : {}),
     });
-    if (linksNotMirrored.length) console.error(`M8 stub-check: ${linksNotMirrored.length} node_modules link(s) lead outside the target and were not mirrored into the copy: ${linksNotMirrored.join(", ")}`);
+    if (linksNotMirrored.length) console.error(`M8 stub-check: ${linksNotMirrored.length} node_modules link(s) lead outside what the client-code sandbox opens and were not mirrored into the copy: ${linksNotMirrored.join(", ")}`);
     if (unresolved.length) throw new SourceCopyError(`Cannot stage workspace package aliases whose source is absent from the filtered copy: ${unresolved.join(", ")}`);
     console.error(`M8 stub-check: mutating a disposable copy at ${copyDir} — ${targetDir} is never opened for writing (#600)`);
 
@@ -1539,7 +1540,9 @@ if (stubCheck) {
       stubOutput = { runs: [], findings: [], baselineFailed: true, baselineReceipt: baseline, moduleRecord };
     } else if (baselineVerdict === "caught") {
       const failure = baseline.stderrTail ?? (baseline.stdoutTail ? `exit ${baseline.exitCode}, stdout: ${baseline.stdoutTail}` : `exit ${baseline.exitCode}, no output`);
-      const detail = sandbox.kind === "seatbelt" ? `${failure}. ${SANDBOXED_SUITE_NOTE}` : failure;
+      // 239-R4-1: a link left out of the copy can be why the suite failed, so the client-facing note names it.
+      const leftOut = linksNotMirrored.length ? ` Not mirrored into the copy, because they lead outside what the sandbox opens: ${linksNotMirrored.join(", ")}.` : "";
+      const detail = sandbox.kind === "seatbelt" ? `${failure}. ${SANDBOXED_SUITE_NOTE}${leftOut}` : failure;
       console.error(`✗ M8 stub-check: the target suite FAILED its own UNMUTATED run under \`${testCmd}\` — nothing was measured. ${detail}`);
       stubOutput = { runs: [], findings: [], baselineFailed: true, baselineReceipt: baseline, moduleRecord: stubCheckBaselineModuleRecord(testCmd, detail) };
     } else {

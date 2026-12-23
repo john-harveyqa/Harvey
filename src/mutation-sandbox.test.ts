@@ -542,6 +542,48 @@ describe("mirrorEveryNodeModules (431-R1-1)", () => {
     expect(lstatSync(join(copy, "node_modules", "root-dep")).isSymbolicLink()).toBe(true);
   });
 
+  // 239-R4-1: the rule is the sandbox's own read boundary, not "inside the target". A target inside a larger workspace
+  // may read the node_modules of the folders above it, and a caller whose suite is not sandboxed has no boundary to keep.
+  it("mirrors a member link into what the sandbox opens, and every member link when the caller passes no boundary", () => {
+    const { base } = fresh();
+    const source = join(base, "workspace", "app");
+    for (const dir of ["workspace/node_modules/hoisted-dep", "workspace/app/packages/foo", "workspace/app/packages/bar", "elsewhere/other-dep"]) mkdirSync(join(base, dir), { recursive: true });
+    symlinkSync("../../../node_modules", join(source, "packages", "foo", "node_modules"));
+    symlinkSync(join(base, "elsewhere"), join(source, "packages", "bar", "node_modules"));
+    const outside: string[] = [];
+    const sandboxed = join(base, "sandboxed");
+    mirrorEveryNodeModules(source, sandboxed, [], true, { linked: true, outside: (folder) => outside.push(folder) });
+    expect(lstatSync(join(sandboxed, "packages", "foo", "node_modules", "hoisted-dep")).isSymbolicLink()).toBe(true);
+    expect(outside).toEqual([join(source, "packages", "bar", "node_modules")]);
+    const open = join(base, "open");
+    mirrorEveryNodeModules(source, open, [], true, { linked: true });
+    expect(lstatSync(join(open, "packages", "bar", "node_modules", "other-dep")).isSymbolicLink()).toBe(true);
+  });
+
+  // 239-S4-1: a link whose chain passes through a folder with an absolute path over the system's limit still lists,
+  // but its real path does not resolve. Judging it by its own path, which is inside the source, would mirror it.
+  it("treats a member's node_modules link whose real path does not resolve as outside", () => {
+    const { base } = fresh();
+    const source = join(base, "source");
+    mkdirSync(join(source, "packages", "foo"), { recursive: true });
+    mkdirSync(join(base, "elsewhere", "private-name"), { recursive: true });
+    const deep = Array.from({ length: 5 }, () => "d".repeat(190)).join("/");
+    const made = spawnSync("/bin/sh", ["-c", 'mkdir -p "$1" && ln -s "$2" "$1/out"', "sh", deep, join(base, "elsewhere")], { cwd: source });
+    try {
+      expect(made.status).toBe(0);
+      symlinkSync(`../../${deep}/out`, join(source, "packages", "foo", "node_modules"));
+      expect(() => realpathSync(join(source, "packages", "foo", "node_modules"))).toThrow(/ENAMETOOLONG/);
+      const outside: string[] = [];
+      const copy = join(base, "copy");
+      mirrorEveryNodeModules(source, copy, [], true, { linked: true, outside: (folder) => outside.push(folder) });
+      expect(outside).toEqual([join(source, "packages", "foo", "node_modules")]);
+      expect(existsSync(join(copy, "packages", "foo", "node_modules"))).toBe(false);
+    } finally {
+      // The deep folder's absolute path is too long for a plain recursive remove.
+      spawnSync("/bin/rm", ["-rf", "dddddddddd".repeat(19)], { cwd: source });
+    }
+  });
+
   // 239-R1-4: one folder the auditor may not list used to end the walk with EACCES and the stub check with no artifact.
   it("skips a folder it may not list", () => {
     const { base } = fresh();
