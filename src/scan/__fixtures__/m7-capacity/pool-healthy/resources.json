@@ -1,0 +1,96 @@
+{
+  "runner": {
+    "sampleIntervalMs": 100,
+    "samples": [
+      {
+        "atOffsetMs": 0.0440840000001117,
+        "cpuUserMicros": 583326,
+        "cpuSystemMicros": 104818,
+        "rssBytes": 158679040,
+        "eventLoopDelayMaxMs": 0
+      },
+      {
+        "atOffsetMs": 72.04516700000022,
+        "cpuUserMicros": 591713,
+        "cpuSystemMicros": 106055,
+        "rssBytes": 160530432,
+        "eventLoopDelayMaxMs": 20.332543
+      }
+    ]
+  },
+  "targetResources": {
+    "adapter": "http-json",
+    "url": "http://127.0.0.1:56901/__harvey/process",
+    "sampleIntervalMs": 10,
+    "maxSamples": 2000,
+    "requests": 8,
+    "stoppedBy": "run-end",
+    "readings": [
+      {
+        "atOffsetMs": 0.06204200000001947,
+        "value": {
+          "cpuUserMicros": 584825,
+          "cpuSystemMicros": 105051,
+          "rssBytes": 158957568
+        }
+      },
+      {
+        "atOffsetMs": 12.672084000000268,
+        "value": {
+          "cpuUserMicros": 588398,
+          "cpuSystemMicros": 105293,
+          "rssBytes": 159350784
+        }
+      },
+      {
+        "atOffsetMs": 24.933042000000114,
+        "value": {
+          "cpuUserMicros": 588899,
+          "cpuSystemMicros": 105444,
+          "rssBytes": 159629312
+        }
+      },
+      {
+        "atOffsetMs": 36.935459000000264,
+        "value": {
+          "cpuUserMicros": 589578,
+          "cpuSystemMicros": 105595,
+          "rssBytes": 159907840
+        }
+      },
+      {
+        "atOffsetMs": 47.752500000000055,
+        "value": {
+          "cpuUserMicros": 590223,
+          "cpuSystemMicros": 105755,
+          "rssBytes": 160104448
+        }
+      },
+      {
+        "atOffsetMs": 59.88604200000009,
+        "value": {
+          "cpuUserMicros": 591301,
+          "cpuSystemMicros": 105945,
+          "rssBytes": 160366592
+        }
+      },
+      {
+        "atOffsetMs": 71.8781670000003,
+        "value": {
+          "cpuUserMicros": 591803,
+          "cpuSystemMicros": 106088,
+          "rssBytes": 160546816
+        }
+      },
+      {
+        "atOffsetMs": 74.5796250000003,
+        "value": {
+          "cpuUserMicros": 595830,
+          "cpuSystemMicros": 106427,
+          "rssBytes": 161775616
+        }
+      }
+    ],
+    "failures": []
+  }
+}

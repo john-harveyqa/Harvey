@@ -1,0 +1,109 @@
+{
+  "pool": {
+    "adapter": "http-json",
+    "url": "http://127.0.0.1:56877/__harvey/pool",
+    "sampleIntervalMs": 10,
+    "maxSamples": 2000,
+    "requests": 12,
+    "stoppedBy": "run-end",
+    "readings": [
+      {
+        "atOffsetMs": 7.8417089999999945,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 26.307125,
+        "value": {
+          "size": 10,
+          "inUse": 1,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 37.175124999999994,
+        "value": {
+          "size": 10,
+          "inUse": 1,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 48.16891699999999,
+        "value": {
+          "size": 10,
+          "inUse": 1,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 59.177042,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 70.169542,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 82.01624999999999,
+        "value": {
+          "size": 10,
+          "inUse": 1,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 93.12504200000001,
+        "value": {
+          "size": 10,
+          "inUse": 1,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 105.164084,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 117.27962499999998,
+        "value": {
+          "size": 10,
+          "inUse": 1,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 129.5505,
+        "value": {
+          "size": 10,
+          "inUse": 1,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 139.01512499999998,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      }
+    ],
+    "failures": []
+  }
+}

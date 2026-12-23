@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse } from "yaml";
 import { beforeEach, describe, expect, it } from "vitest";
-import { NOT_SCORED, SCORED_GATES, checkScoredGates, discoverValidateClis, jobExecutedLines, jobStartProblem, loadGateInputs, seedDeadVenue, startsOnDemand, type GateInputs, type ScoredGate, verifyChain } from "./scored-gates.js";
+import { NOT_SCORED, SCORED_GATES, admittedScheduleKinds, checkScoredGates, discoverValidateClis, jobExecutedLines, jobStartProblem, loadGateInputs, seedDeadVenue, startsOnDemand, type GateInputs, type ScoredGate, verifyChain } from "./scored-gates.js";
 import { topLevelCommands } from "./shell-top-level.js";
 
 // Read in a hook, not at module load: a change that makes the real repo unreadable must fail the
@@ -380,7 +380,11 @@ describe("#1420 — a declared venue must start the way its row says", () => {
     const run = (args: string[]) => spawnSync(process.execPath, ["--import", "tsx", "src/cli/validate-scored-gates.ts", ...args], { encoding: "utf8" });
     const green = run([]);
     expect(green.status, green.stdout + green.stderr).toBe(0);
-    expect(green.stdout).toContain("ON DEMAND ONLY — 4 of 7 scored gates");
+    expect(green.stdout).toContain("ON DEMAND ONLY — 2 of 7 scored gates");
+    // GitLab #1592: a job a pipeline schedule also starts is not printed as started only by a person.
+    expect(green.stdout).toContain("ON DEMAND, AND ON A PIPELINE SCHEDULE — 3 of 7 scored gates");
+    expect(green.stdout).toContain("validate-connected (heavy:connected, HARVEY_SCHEDULE_KIND=connected)");
+    expect(green.stdout).toContain("DISCLOSED GAP — 1 of 7 scored gates run on no cadence: validate-semantic (#1457)");
     const red = run(["--seed-dead-venue"]);
     expect(red.status).toBe(1);
     expect(red.stdout).toContain("validate-calibration: .gitlab-ci.yml job heavy:calibration-and-recall has rules that admit no pipeline");
@@ -429,6 +433,27 @@ describe("#1510 — a schedule-only job is dead unless the workflow admits its s
     const both = `  rules:\n    - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "x"'\n${scheduledOn("freshness").split("\n").slice(1).join("\n")}`;
     expect(startsOnDemand(venue(both).workflows, manual)).toBe(true);
     expect(checkScoredGates(venue(both), gate({ cadence: manual }), [], [])).toEqual([]);
+  });
+
+  // GitLab #1592: the CLI names the schedule beside such a job, from the rules and not from the row.
+  it("names the schedule kinds a job's rules admit, and none for a job only a person starts or a schedule the workflow refuses", () => {
+    const both = `  rules:\n    - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "x"'\n${scheduledOn("freshness").split("\n").slice(1).join("\n")}`;
+    expect(admittedScheduleKinds(venue(both).workflows, manual)).toEqual(["freshness"]);
+    expect(admittedScheduleKinds(venue(`  rules:\n    - if: '($CI_PIPELINE_SOURCE == "web" || $CI_PIPELINE_SOURCE == "api") && $HARVEY_RUN_JOB == "x"'\n`).workflows, manual)).toEqual([]);
+    expect(admittedScheduleKinds(venue(scheduledOn("nightly")).workflows, manual)).toEqual([]);
+    expect(admittedScheduleKinds(venue(both).workflows, { ...manual, job: "ghost" })).toEqual([]);
+  });
+
+  it("registers validate-connected on the real heavy:connected job, which its daily schedule kind and its selector both start (GitLab #1592)", () => {
+    const connected = SCORED_GATES.find((g) => g.id === "validate-connected")!;
+    expect(connected.cadence).toMatchObject({ kind: "workflow", file: ".gitlab-ci.yml", job: "heavy:connected" });
+    if (connected.cadence.kind !== "workflow") throw new Error("unreachable");
+    expect(admittedScheduleKinds(REAL.workflows, connected.cadence)).toEqual(["connected"]);
+    expect(startsOnDemand(REAL.workflows, connected.cadence)).toBe(true);
+    expect(checkScoredGates(REAL, [connected], [], []).filter((v) => v.includes("heavy:connected"))).toEqual([]);
+    // A row that names a selector the job's rules do not read is refused.
+    const wrongSelector = { ...connected, cadence: { ...connected.cadence, when: "daily schedule; on demand with HARVEY_RUN_JOB=calibration-recall" } };
+    expect(checkScoredGates(REAL, [wrongSelector], [], []).join("\n")).toContain("but its row tells a Maintainer HARVEY_RUN_JOB=calibration-recall");
   });
 
   it("reads the real hosted semantic-freshness workflow as on demand, and refuses a row that says it is scheduled (GitLab #2852)", () => {

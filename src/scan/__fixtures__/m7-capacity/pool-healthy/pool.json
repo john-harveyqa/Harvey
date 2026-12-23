@@ -1,0 +1,69 @@
+{
+  "pool": {
+    "adapter": "http-json",
+    "url": "http://127.0.0.1:56901/__harvey/pool",
+    "sampleIntervalMs": 10,
+    "maxSamples": 2000,
+    "requests": 7,
+    "stoppedBy": "run-end",
+    "readings": [
+      {
+        "atOffsetMs": 0.16475000000036744,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 12.703250000000025,
+        "value": {
+          "size": 10,
+          "inUse": 1,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 24.953500000000076,
+        "value": {
+          "size": 10,
+          "inUse": 1,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 36.97645899999998,
+        "value": {
+          "size": 10,
+          "inUse": 1,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 49.22425000000021,
+        "value": {
+          "size": 10,
+          "inUse": 1,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 61.374874999999975,
+        "value": {
+          "size": 10,
+          "inUse": 1,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 72.06083400000034,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      }
+    ],
+    "failures": []
+  }
+}

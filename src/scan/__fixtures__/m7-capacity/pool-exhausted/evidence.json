@@ -1,0 +1,439 @@
+{
+  "schema": "harvey-capacity-evidence/1",
+  "generatedAt": "2026-12-23T05:18:03.066Z",
+  "contract": {
+    "version": 2,
+    "target": {
+      "origin": "http://127.0.0.1:56908",
+      "environment": "local"
+    },
+    "authorization": {
+      "dynamicOptIn": true,
+      "connectedOptIn": false,
+      "writtenAuthorizationRecorded": false
+    },
+    "routes": [
+      {
+        "path": "/orders",
+        "method": "GET"
+      }
+    ],
+    "testData": {
+      "owner": "capacity-fixture",
+      "disposable": true
+    },
+    "budget": {
+      "concurrency": 3,
+      "maxRequests": 16,
+      "maxDurationMs": 20000,
+      "requestTimeoutMs": 3000
+    },
+    "warmup": {
+      "requests": 0,
+      "countTowardBudget": true,
+      "applyAbortThresholds": true
+    },
+    "abort": {
+      "maxErrors": 1000,
+      "maxTimeouts": 1000,
+      "maxLatencyMs": 2900
+    },
+    "evidence": {
+      "budgets": [
+        {
+          "path": "/orders",
+          "method": "GET",
+          "phase": "measure",
+          "latencyMs": {
+            "p50": null,
+            "p95": 2000,
+            "p99": null
+          },
+          "minThroughputPerSecond": 1,
+          "maxErrorRate": 0,
+          "maxTimeouts": 0,
+          "maxAborted": 0
+        }
+      ],
+      "targetResources": {
+        "adapter": "http-json",
+        "path": "/__harvey/process",
+        "sampleIntervalMs": 10,
+        "maxSamples": 2000,
+        "budget": {
+          "maxRssBytes": 68719476736,
+          "maxCpuUtilization": null
+        }
+      },
+      "pool": {
+        "adapter": "http-json",
+        "path": "/__harvey/pool",
+        "sampleIntervalMs": 10,
+        "maxSamples": 2000,
+        "budget": {
+          "maxSaturation": 0.5,
+          "maxWaiting": 0
+        }
+      },
+      "queryCounts": {
+        "trace": {
+          "adapter": "http-json",
+          "path": "/__harvey/query-trace"
+        },
+        "goldenPaths": [
+          {
+            "path": "/orders",
+            "method": "GET",
+            "maxQueriesPerRequest": 3
+          }
+        ]
+      },
+      "plans": null
+    }
+  },
+  "admission": {
+    "origin": "http://127.0.0.1:56908",
+    "environment": "local",
+    "loopback": true,
+    "dynamic": "accepted",
+    "connected": "local-not-required",
+    "writtenAuthorization": "local-not-required",
+    "budget": {
+      "concurrency": 3,
+      "maxRequests": 16,
+      "maxDurationMs": 20000,
+      "requestTimeoutMs": 3000
+    }
+  },
+  "scheduler": {
+    "concurrencyLimit": 3,
+    "requestLimit": 16,
+    "durationLimitMs": 20000,
+    "requestTimeoutMs": 3000,
+    "attempted": 16,
+    "maxInFlight": 3,
+    "elapsedMs": 176,
+    "stopReason": "request-cap",
+    "threshold": null,
+    "outcomes": {
+      "success": 16,
+      "httpError": 0,
+      "transportError": 0,
+      "timeout": 0,
+      "aborted": 0
+    }
+  },
+  "conservation": {
+    "attempted": 16,
+    "samples": 16,
+    "inRows": 16
+  },
+  "phaseWindows": [
+    {
+      "phase": "measure",
+      "startOffsetMs": 0.28945800000019517,
+      "endOffsetMs": 176.0954999999999
+    }
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/orders",
+      "phase": "measure",
+      "attempts": 16,
+      "outcomes": {
+        "success": 16,
+        "httpError": 0,
+        "transportError": 0,
+        "timeout": 0,
+        "aborted": 0
+      },
+      "latency": {
+        "samples": 16,
+        "boundedSamples": 0,
+        "minMs": 21,
+        "p50Ms": 33,
+        "p95Ms": 35,
+        "p99Ms": 35,
+        "maxMs": 35
+      },
+      "windowMs": 176,
+      "throughputPerSecond": 90.90909090909092,
+      "errorRate": 0
+    }
+  ],
+  "runner": [
+    {
+      "phase": "measure",
+      "samples": 1,
+      "maxRssBytes": 161955840,
+      "cpuUtilization": null,
+      "peakCpuUtilization": null,
+      "cpuUnreadable": "CPU use needs two readings inside the phase, and only one fell inside it.",
+      "maxEventLoopDelayMs": 21.266431
+    }
+  ],
+  "targetResources": [
+    {
+      "phase": "measure",
+      "samples": 14,
+      "maxRssBytes": 162152448,
+      "cpuUtilization": 0.12288240374506705,
+      "peakCpuUtilization": 0.39453155496903375,
+      "cpuUnreadable": null,
+      "gap": null
+    }
+  ],
+  "pool": [
+    {
+      "phase": "measure",
+      "samples": 14,
+      "maxSaturation": 1,
+      "maxWaiting": 2,
+      "gap": null
+    }
+  ],
+  "queries": [
+    {
+      "method": "GET",
+      "path": "/orders",
+      "phase": "measure",
+      "completedRequests": 16,
+      "attributed": [],
+      "unattributed": [
+        {
+          "attempt": 1,
+          "reason": "overlapping-request"
+        },
+        {
+          "attempt": 2,
+          "reason": "overlapping-request"
+        },
+        {
+          "attempt": 3,
+          "reason": "overlapping-request"
+        },
+        {
+          "attempt": 4,
+          "reason": "overlapping-request"
+        },
+        {
+          "attempt": 5,
+          "reason": "overlapping-request"
+        },
+        {
+          "attempt": 6,
+          "reason": "overlapping-request"
+        },
+        {
+          "attempt": 7,
+          "reason": "overlapping-request"
+        },
+        {
+          "attempt": 8,
+          "reason": "overlapping-request"
+        },
+        {
+          "attempt": 9,
+          "reason": "overlapping-request"
+        },
+        {
+          "attempt": 10,
+          "reason": "overlapping-request"
+        },
+        {
+          "attempt": 11,
+          "reason": "overlapping-request"
+        },
+        {
+          "attempt": 12,
+          "reason": "overlapping-request"
+        },
+        {
+          "attempt": 13,
+          "reason": "overlapping-request"
+        },
+        {
+          "attempt": 14,
+          "reason": "overlapping-request"
+        },
+        {
+          "attempt": 15,
+          "reason": "overlapping-request"
+        },
+        {
+          "attempt": 16,
+          "reason": "overlapping-request"
+        }
+      ]
+    }
+  ],
+  "plans": {
+    "status": "not-assessed",
+    "reason": "The contract allowlists no hot query.",
+    "provenance": "MEASURED: contract.evidence.plans is null, or the contract is version 1 and states no evidence terms.",
+    "falsifier": "State contract.evidence.plans (the database, a statement timeout and the allowlisted statements) in a version 2 contract and rerun.",
+    "cause": "contract-left-out"
+  },
+  "verdicts": [
+    {
+      "subject": "GET /orders (measure)",
+      "metric": "latency.p50Ms",
+      "observed": 33,
+      "budget": null,
+      "budgetSource": null,
+      "verdict": "not-assessed",
+      "reason": "The contract states no budget for this metric."
+    },
+    {
+      "subject": "GET /orders (measure)",
+      "metric": "latency.p95Ms",
+      "observed": 35,
+      "budget": 2000,
+      "budgetSource": "contract.evidence.budgets[0].latencyMs.p95",
+      "verdict": "within-budget",
+      "reason": null
+    },
+    {
+      "subject": "GET /orders (measure)",
+      "metric": "latency.p99Ms",
+      "observed": 35,
+      "budget": null,
+      "budgetSource": null,
+      "verdict": "not-assessed",
+      "reason": "The contract states no budget for this metric."
+    },
+    {
+      "subject": "GET /orders (measure)",
+      "metric": "throughputPerSecond",
+      "observed": 90.90909090909092,
+      "budget": 1,
+      "budgetSource": "contract.evidence.budgets[0].minThroughputPerSecond",
+      "verdict": "within-budget",
+      "reason": null
+    },
+    {
+      "subject": "GET /orders (measure)",
+      "metric": "errorRate",
+      "observed": 0,
+      "budget": 0,
+      "budgetSource": "contract.evidence.budgets[0].maxErrorRate",
+      "verdict": "within-budget",
+      "reason": null
+    },
+    {
+      "subject": "GET /orders (measure)",
+      "metric": "timeouts",
+      "observed": 0,
+      "budget": 0,
+      "budgetSource": "contract.evidence.budgets[0].maxTimeouts",
+      "verdict": "within-budget",
+      "reason": null
+    },
+    {
+      "subject": "GET /orders (measure)",
+      "metric": "aborted",
+      "observed": 0,
+      "budget": 0,
+      "budgetSource": "contract.evidence.budgets[0].maxAborted",
+      "verdict": "within-budget",
+      "reason": null
+    },
+    {
+      "subject": "target resources (measure)",
+      "metric": "targetResources.maxRssBytes",
+      "observed": 162152448,
+      "budget": 68719476736,
+      "budgetSource": "contract.evidence.targetResources.budget.maxRssBytes",
+      "verdict": "within-budget",
+      "reason": null
+    },
+    {
+      "subject": "target resources (measure)",
+      "metric": "targetResources.cpuUtilization",
+      "observed": 0.39453155496903375,
+      "budget": null,
+      "budgetSource": null,
+      "verdict": "not-assessed",
+      "reason": "The contract states no budget for this metric."
+    },
+    {
+      "subject": "connection pool (measure)",
+      "metric": "pool.saturation",
+      "observed": 1,
+      "budget": 0.5,
+      "budgetSource": "contract.evidence.pool.budget.maxSaturation",
+      "verdict": "over-budget",
+      "reason": null
+    },
+    {
+      "subject": "connection pool (measure)",
+      "metric": "pool.waiting",
+      "observed": 2,
+      "budget": 0,
+      "budgetSource": "contract.evidence.pool.budget.maxWaiting",
+      "verdict": "over-budget",
+      "reason": null
+    },
+    {
+      "subject": "GET /orders (measure)",
+      "metric": "queries.maxPerRequest",
+      "observed": null,
+      "budget": 3,
+      "budgetSource": "contract.evidence.queryCounts.goldenPaths[0].maxQueriesPerRequest",
+      "verdict": "not-assessed",
+      "reason": "None of the 16 completed request(s) could be attributed (16 overlapping-request), so no query count is proven. Golden paths are attributed when requests do not overlap: use budget.concurrency 1."
+    },
+    {
+      "subject": "hot queries",
+      "metric": "plan.totalCost",
+      "observed": null,
+      "budget": null,
+      "budgetSource": null,
+      "verdict": "not-assessed",
+      "reason": "The contract allowlists no hot query."
+    }
+  ],
+  "counts": {
+    "withinBudget": 6,
+    "overBudget": 2,
+    "notAssessed": 5
+  },
+  "notAssessed": [
+    {
+      "subject": "query plans",
+      "status": "not-assessed",
+      "reason": "The contract allowlists no hot query.",
+      "provenance": "MEASURED: contract.evidence.plans is null, or the contract is version 1 and states no evidence terms.",
+      "falsifier": "State contract.evidence.plans (the database, a statement timeout and the allowlisted statements) in a version 2 contract and rerun.",
+      "cause": "contract-left-out"
+    }
+  ],
+  "artifacts": [
+    {
+      "name": "samples.json",
+      "bytes": 7377,
+      "sha256": "2850405176fc538bfd873aa05b556c218ee85b2845145de61c7c4b198d7b7eec"
+    },
+    {
+      "name": "resources.json",
+      "bytes": 3975,
+      "sha256": "62a0fb4baf0ac906d48ceb8c3791a6d0bd67a09bdf4676d835f7dbb904f54597"
+    },
+    {
+      "name": "pool.json",
+      "bytes": 2701,
+      "sha256": "d3aae447a06cece431ed3326117aa0e6beaa492937fe620b9027cfdd5f501669"
+    },
+    {
+      "name": "queries.json",
+      "bytes": 10889,
+      "sha256": "071d627fccfdf375b5700e3973ec3b5f00fecdb45a4e9f331c02fcb7bf7f83cc"
+    },
+    {
+      "name": "plans.json",
+      "bytes": 414,
+      "sha256": "8f34aa715a504f78abe5b6ae7e50fa995eba78ea133e1b99c367a1b76aa25b7a"
+    }
+  ]
+}

@@ -1,0 +1,360 @@
+{
+  "queries": {
+    "requestHeader": "x-harvey-capacity-request",
+    "issued": [
+      {
+        "attempt": 1,
+        "token": "21d8da841dcfcccc.1",
+        "method": "GET",
+        "path": "/fast",
+        "phase": "measure",
+        "completed": true,
+        "dispatchedAtMs": 0,
+        "settledAtMs": 252
+      },
+      {
+        "attempt": 2,
+        "token": "21d8da841dcfcccc.2",
+        "method": "GET",
+        "path": "/orders",
+        "phase": "measure",
+        "completed": true,
+        "dispatchedAtMs": 252,
+        "settledAtMs": 265
+      },
+      {
+        "attempt": 3,
+        "token": "21d8da841dcfcccc.3",
+        "method": "GET",
+        "path": "/fast",
+        "phase": "measure",
+        "completed": true,
+        "dispatchedAtMs": 265,
+        "settledAtMs": 518
+      },
+      {
+        "attempt": 4,
+        "token": "21d8da841dcfcccc.4",
+        "method": "GET",
+        "path": "/orders",
+        "phase": "measure",
+        "completed": true,
+        "dispatchedAtMs": 518,
+        "settledAtMs": 531
+      },
+      {
+        "attempt": 5,
+        "token": "21d8da841dcfcccc.5",
+        "method": "GET",
+        "path": "/fast",
+        "phase": "measure",
+        "completed": true,
+        "dispatchedAtMs": 531,
+        "settledAtMs": 783
+      },
+      {
+        "attempt": 6,
+        "token": "21d8da841dcfcccc.6",
+        "method": "GET",
+        "path": "/orders",
+        "phase": "measure",
+        "completed": true,
+        "dispatchedAtMs": 783,
+        "settledAtMs": 795
+      },
+      {
+        "attempt": 7,
+        "token": "21d8da841dcfcccc.7",
+        "method": "GET",
+        "path": "/fast",
+        "phase": "measure",
+        "completed": true,
+        "dispatchedAtMs": 795,
+        "settledAtMs": 1049
+      },
+      {
+        "attempt": 8,
+        "token": "21d8da841dcfcccc.8",
+        "method": "GET",
+        "path": "/orders",
+        "phase": "measure",
+        "completed": true,
+        "dispatchedAtMs": 1049,
+        "settledAtMs": 1063
+      },
+      {
+        "attempt": 9,
+        "token": "21d8da841dcfcccc.9",
+        "method": "GET",
+        "path": "/fast",
+        "phase": "measure",
+        "completed": true,
+        "dispatchedAtMs": 1063,
+        "settledAtMs": 1315
+      },
+      {
+        "attempt": 10,
+        "token": "21d8da841dcfcccc.10",
+        "method": "GET",
+        "path": "/orders",
+        "phase": "measure",
+        "completed": true,
+        "dispatchedAtMs": 1315,
+        "settledAtMs": 1327
+      },
+      {
+        "attempt": 11,
+        "token": "21d8da841dcfcccc.11",
+        "method": "GET",
+        "path": "/fast",
+        "phase": "measure",
+        "completed": true,
+        "dispatchedAtMs": 1328,
+        "settledAtMs": 1580
+      },
+      {
+        "attempt": 12,
+        "token": "21d8da841dcfcccc.12",
+        "method": "GET",
+        "path": "/orders",
+        "phase": "measure",
+        "completed": true,
+        "dispatchedAtMs": 1580,
+        "settledAtMs": 1593
+      },
+      {
+        "attempt": 13,
+        "token": "21d8da841dcfcccc.13",
+        "method": "GET",
+        "path": "/fast",
+        "phase": "measure",
+        "completed": true,
+        "dispatchedAtMs": 1593,
+        "settledAtMs": 1845
+      },
+      {
+        "attempt": 14,
+        "token": "21d8da841dcfcccc.14",
+        "method": "GET",
+        "path": "/orders",
+        "phase": "measure",
+        "completed": true,
+        "dispatchedAtMs": 1845,
+        "settledAtMs": 1857
+      },
+      {
+        "attempt": 15,
+        "token": "21d8da841dcfcccc.15",
+        "method": "GET",
+        "path": "/fast",
+        "phase": "measure",
+        "completed": true,
+        "dispatchedAtMs": 1857,
+        "settledAtMs": 2110
+      },
+      {
+        "attempt": 16,
+        "token": "21d8da841dcfcccc.16",
+        "method": "GET",
+        "path": "/orders",
+        "phase": "measure",
+        "completed": true,
+        "dispatchedAtMs": 2110,
+        "settledAtMs": 2124
+      }
+    ],
+    "trace": {
+      "requests": [
+        {
+          "token": "21d8da841dcfcccc.1",
+          "startedAtMs": 848.452125,
+          "endedAtMs": 1098.76725
+        },
+        {
+          "token": "21d8da841dcfcccc.2",
+          "startedAtMs": 1100.609,
+          "endedAtMs": 1111.805125
+        },
+        {
+          "token": "21d8da841dcfcccc.3",
+          "startedAtMs": 1113.61625,
+          "endedAtMs": 1364.914083
+        },
+        {
+          "token": "21d8da841dcfcccc.4",
+          "startedAtMs": 1366.476375,
+          "endedAtMs": 1378.252375
+        },
+        {
+          "token": "21d8da841dcfcccc.5",
+          "startedAtMs": 1379.863667,
+          "endedAtMs": 1629.873167
+        },
+        {
+          "token": "21d8da841dcfcccc.6",
+          "startedAtMs": 1631.761333,
+          "endedAtMs": 1641.393167
+        },
+        {
+          "token": "21d8da841dcfcccc.7",
+          "startedAtMs": 1643.620083,
+          "endedAtMs": 1895.517
+        },
+        {
+          "token": "21d8da841dcfcccc.8",
+          "startedAtMs": 1897.338708,
+          "endedAtMs": 1909.367458
+        },
+        {
+          "token": "21d8da841dcfcccc.9",
+          "startedAtMs": 1911.091083,
+          "endedAtMs": 2162.167125
+        },
+        {
+          "token": "21d8da841dcfcccc.10",
+          "startedAtMs": 2163.077833,
+          "endedAtMs": 2174.755333
+        },
+        {
+          "token": "21d8da841dcfcccc.11",
+          "startedAtMs": 2176.786208,
+          "endedAtMs": 2426.951875
+        },
+        {
+          "token": "21d8da841dcfcccc.12",
+          "startedAtMs": 2428.956833,
+          "endedAtMs": 2439.95675
+        },
+        {
+          "token": "21d8da841dcfcccc.13",
+          "startedAtMs": 2441.792625,
+          "endedAtMs": 2692.158125
+        },
+        {
+          "token": "21d8da841dcfcccc.14",
+          "startedAtMs": 2693.686708,
+          "endedAtMs": 2704.282292
+        },
+        {
+          "token": "21d8da841dcfcccc.15",
+          "startedAtMs": 2705.834917,
+          "endedAtMs": 2957.253708
+        },
+        {
+          "token": "21d8da841dcfcccc.16",
+          "startedAtMs": 2959.265,
+          "endedAtMs": 2971.150708
+        }
+      ],
+      "queries": [
+        {
+          "token": "21d8da841dcfcccc.2",
+          "atMs": 1100.619958
+        },
+        {
+          "token": "21d8da841dcfcccc.2",
+          "atMs": 1106.673458
+        },
+        {
+          "token": "21d8da841dcfcccc.4",
+          "atMs": 1366.485
+        },
+        {
+          "token": "21d8da841dcfcccc.4",
+          "atMs": 1371.951833
+        },
+        {
+          "token": "21d8da841dcfcccc.6",
+          "atMs": 1631.782958
+        },
+        {
+          "token": "21d8da841dcfcccc.6",
+          "atMs": 1636.055917
+        },
+        {
+          "token": "21d8da841dcfcccc.8",
+          "atMs": 1897.364792
+        },
+        {
+          "token": "21d8da841dcfcccc.8",
+          "atMs": 1903.997875
+        },
+        {
+          "token": "21d8da841dcfcccc.10",
+          "atMs": 2163.087958
+        },
+        {
+          "token": "21d8da841dcfcccc.10",
+          "atMs": 2168.274708
+        },
+        {
+          "token": "21d8da841dcfcccc.12",
+          "atMs": 2428.979708
+        },
+        {
+          "token": "21d8da841dcfcccc.12",
+          "atMs": 2434.87525
+        },
+        {
+          "token": "21d8da841dcfcccc.14",
+          "atMs": 2693.693125
+        },
+        {
+          "token": "21d8da841dcfcccc.14",
+          "atMs": 2697.905708
+        },
+        {
+          "token": "21d8da841dcfcccc.16",
+          "atMs": 2959.274083
+        },
+        {
+          "token": "21d8da841dcfcccc.16",
+          "atMs": 2964.601875
+        }
+      ]
+    },
+    "attribution": [
+      {
+        "method": "GET",
+        "path": "/orders",
+        "phase": "measure",
+        "completedRequests": 8,
+        "attributed": [
+          {
+            "attempt": 2,
+            "queries": 2
+          },
+          {
+            "attempt": 4,
+            "queries": 2
+          },
+          {
+            "attempt": 6,
+            "queries": 2
+          },
+          {
+            "attempt": 8,
+            "queries": 2
+          },
+          {
+            "attempt": 10,
+            "queries": 2
+          },
+          {
+            "attempt": 12,
+            "queries": 2
+          },
+          {
+            "attempt": 14,
+            "queries": 2
+          },
+          {
+            "attempt": 16,
+            "queries": 2
+          }
+        ],
+        "unattributed": []
+      }
+    ]
+  }
+}

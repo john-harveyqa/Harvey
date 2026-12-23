@@ -1,0 +1,1317 @@
+{
+  "pool": {
+    "adapter": "http-json",
+    "url": "http://127.0.0.1:56887/__harvey/pool",
+    "sampleIntervalMs": 10,
+    "maxSamples": 2000,
+    "requests": 163,
+    "stoppedBy": "run-end",
+    "readings": [
+      {
+        "atOffsetMs": 0.31141700000000583,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 13.681958000000009,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 26.6528330000001,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 40.35104200000001,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 53.6076250000001,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 66.799083,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 80.70779200000004,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 92.5177920000001,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 104.70670800000005,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 118.79195800000002,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 132.7493750000001,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 145.28037500000005,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 158.97629200000006,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 172.1293750000001,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 184.82537500000012,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 197.84558300000003,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 210.87400000000002,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 225.5238750000001,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 239.91554199999996,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 252.05254200000013,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 264.890625,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 276.8827920000001,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 290.696958,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 302.42879200000016,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 315.209292,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 327.06491700000015,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 340.04370800000015,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 353.82475,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 366.10075000000006,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 377.7040830000001,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 391.44670799999994,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 403.607833,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 417.3035420000001,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 430.977042,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 442.72725000000014,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 456.52654200000006,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 470.300667,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 482.03649999999993,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 495.7386670000001,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 508.89770799999997,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 520.907792,
+        "value": {
+          "size": 10,
+          "inUse": 1,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 532.8848330000001,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 544.9782500000001,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 557.851958,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 571.626458,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 586.164583,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 599.4062920000001,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 613.0542500000001,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 626.767625,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 641.971792,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 655.069583,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 668.084292,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 682.817458,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 696.924917,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 709.6513750000001,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 721.085458,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 733.628125,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 747.2744170000001,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 760.4072080000001,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 773.6473330000001,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 787.611208,
+        "value": {
+          "size": 10,
+          "inUse": 1,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 800.7226250000001,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 814.137,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 828.2191250000001,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 840.058667,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 853.9612079999999,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 865.955042,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 879.7242920000001,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 893.4835,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 906.5108749999999,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 918.5244170000001,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 931.91725,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 943.90725,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 956.7228750000002,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 969.5259169999999,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 983.9449999999999,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 996.9307080000001,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1009.518,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1022.077542,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1034.3405,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1048.993292,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1061.086167,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1074.456708,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1089.092958,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1103.892417,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1115.3785420000002,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1130.18325,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1144.790167,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1158.6228330000001,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1172.347833,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1186.861833,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1199.500958,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1212.019833,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1225.592542,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1238.054417,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1251.1845420000002,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1265.251458,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1277.915917,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1290.899208,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1303.0092080000002,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1315.3688330000002,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1327.8212500000002,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1341.0568329999999,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1355.3865830000002,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1368.503125,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1382.210042,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1395.882375,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1408.8193330000001,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1422.4398330000001,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1436.0544579999998,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1448.6031249999999,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1462.317542,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1475.2488329999999,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1487.947875,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1501.617583,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1513.8345000000002,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1528.52175,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1542.6001250000002,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1556.043167,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1571.0626250000003,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1583.5049580000002,
+        "value": {
+          "size": 10,
+          "inUse": 1,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1596.315167,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1609.1364999999998,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1622.320125,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1634.21275,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1647.9159579999998,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1660.726708,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1674.303792,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1685.9495,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1697.348792,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1710.7883749999999,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1723.7431250000002,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1736.2673750000001,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1749.709583,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1761.4886669999999,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1774.1222920000002,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1787.090292,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1800.698208,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1812.2941670000002,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1823.8709999999999,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1837.455917,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1849.39225,
+        "value": {
+          "size": 10,
+          "inUse": 1,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1861.5395,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1875.7075419999999,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1887.3669579999998,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1900.9957080000001,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1912.7562920000003,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1926.706875,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1940.4441250000002,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1953.880167,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1968.0293330000002,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1982.1634999999999,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 1996.2296250000002,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 2011.155583,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 2026.048,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 2040.1490420000002,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 2055.0381669999997,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 2069.8296250000003,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 2083.7490829999997,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 2096.9352500000005,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 2110.524958,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 2124.1633330000004,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      },
+      {
+        "atOffsetMs": 2127.36525,
+        "value": {
+          "size": 10,
+          "inUse": 0,
+          "waiting": 0
+        }
+      }
+    ],
+    "failures": []
+  }
+}

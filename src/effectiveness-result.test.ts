@@ -6,7 +6,11 @@
 // implementation the clean run uses, so a ratchet softened in production turns a control red.
 
 import { createHash } from "node:crypto";
-import { beforeEach, describe, expect, it } from "vitest";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AUDIT_MODULES } from "./audit-coverage.js";
 import { effectivenessProducerBindings } from "./effectiveness-registry.js";
 import { PRODUCER_TIERS } from "./effectiveness-schema.js";
@@ -17,10 +21,12 @@ import {
   validateEffectivenessResult,
   type EffectivenessResult,
   type NotAssessedObservation,
+  type ScoredByVenueObservation,
   type ScoredObservation,
 } from "./effectiveness-result.js";
 import type { Finding } from "./findings.js";
 import { CORPUS, mechanicalCorpus, type CorpusEntry } from "./scan/calibration.js";
+import { M7_CAPACITY_CAPTURES, M7_CAPACITY_CORPUS, scoreM7CapacityCorpus } from "./scan/m7-capacity-corpus.js";
 import { SCORED_GATES } from "./scored-gates.js";
 import { committedScanFindings } from "./scan/rule-corpus-pairing.js";
 
@@ -44,6 +50,11 @@ beforeEach(() => {
 const scored = (r: EffectivenessResult, id: string): ScoredObservation => {
   const o = r.observations.find((x) => x.id === id);
   if (!o || o.state !== "scored") throw new Error(`${id} is not a scored observation (${o?.state ?? "absent"})`);
+  return o;
+};
+const byVenue = (r: EffectivenessResult, id: string): ScoredByVenueObservation => {
+  const o = r.observations.find((x) => x.id === id);
+  if (!o || o.state !== "scored-by-venue") throw new Error(`${id} is not a scored-by-venue observation (${o?.state ?? "absent"})`);
   return o;
 };
 const notAssessed = (r: EffectivenessResult, id: string): NotAssessedObservation => {
@@ -150,10 +161,10 @@ describe("effectiveness result — the clean build (#1167)", () => {
     expect(cadenceOf(wrong)).toContain("[GitLab: .gitlab-ci.yml job heavy:calibration-and-recall runs only on demand (HARVEY_RUN_JOB=calibration-recall)");
   });
 
-  it("keeps tiers apart: no observation pools rows from two tiers, and connected/paid rows carry their own reasons", () => {
-    const connected = notAssessed(clean, "M1/connected/live-tier-corpus");
+  it("keeps tiers apart: no observation pools rows from two tiers, and connected/paid rows carry their own venue or reason", () => {
+    const connected = byVenue(clean, "M1/connected/live-tier-corpus");
     expect(connected.population.positives).toBeGreaterThan(0);
-    expect(connected.reason.falsifier).toContain("validate-connected");
+    expect(connected.venue.invokes).toBe("src/cli/validate-connected.ts");
     const paid = notAssessed(clean, "M1/paid/semantic-recorded-pass");
     expect(paid.population.positives).toBeGreaterThan(0);
     expect(paid.reason.claim).toContain("validate-semantic");
@@ -192,6 +203,39 @@ describe("effectiveness result — the clean build (#1167)", () => {
       "M5/free/static-detectors-committed-artifact", "M6/free/source-coverage-disclosure-committed-artifact", "M7/free/m7-owasp-blocking-loop",
       "M8/connected/m8-stryker-captures", "M8/free/vacuous-assertion-committed-artifact", "M9/free/app-router-corpus", "M10/free/m10-column-classifier",
     ].sort());
+  });
+
+  // GitLab #1592: validate-connected runs daily in heavy:connected, so the cells it scores name that venue.
+  it("hands the connected M1 and M7 cells to validate-connected's registered job, and does not credit it with the M10 cell it holds no row of", () => {
+    for (const id of ["M1/connected/live-tier-corpus", "M7/connected/live-advisor-corpus"]) {
+      const cell = byVenue(clean, id);
+      expect(cell.venue.cadence, id).toContain(".gitlab-ci.yml job heavy:connected (daily on main from the HARVEY_SCHEDULE_KIND=connected pipeline schedule");
+      expect(cell.venue.cadence, id).not.toContain("[GitLab");
+      expect(cell.population.positives, id).toBeGreaterThan(0);
+      expect(cell.population.negatives, id).toBeGreaterThan(0);
+    }
+    const m10 = notAssessed(clean, "M10/connected/live-data-map");
+    expect(m10.reason.kind).toBe("structural");
+    expect(m10.reason.claim).toContain("scores no M10 row");
+    expect(m10.reason.claim).not.toContain("no CI cadence");
+    expect(m10.reason.falsifier).toContain("exit 127");
+    expect(m10.population).toMatchObject({ positives: 0, negatives: 0 });
+    expect(clean.cells.find((c) => c.module === "M10" && c.tier === "connected")?.state).toBe("not-assessed");
+    // With the cadence taken away again, all three read as before: the gate's own no-cadence reason.
+    const unregistered = SCORED_GATES.map((g) => (g.id === "validate-connected" ? { ...g, cadence: { kind: "none", issue: 887 } as const } : g));
+    const before = buildEffectivenessResult({ bindings, committedFindings: committed, now: NOW, scoredGates: unregistered });
+    for (const id of ["M1/connected/live-tier-corpus", "M7/connected/live-advisor-corpus", "M10/connected/live-data-map"]) {
+      expect(notAssessed(before, id).reason.claim, id).toContain("runs on no CI cadence (#887)");
+    }
+  });
+
+  it("gives the paid M10 tier a tested reason instead of the generic no-scorer row (GitLab #1118)", () => {
+    const paid = notAssessed(clean, "M10/paid/semantic-classifier-no-recorded-response");
+    expect(paid.reason.kind).toBe("empirical");
+    expect(paid.reason.provenance).toMatch(/^MEASURED \d{4}-\d{2}-\d{2}/);
+    expect(paid.reason.falsifier).toBe("test -f tools/pii-classify.mjs || exit 127; test -f src/scan/__fixtures__/m10-semantic/response.json && exit 0; exit 1");
+    expect(paid.producerIds).toEqual(["m10:data-map"]);
+    expect(clean.observations.some((o) => o.id.endsWith("/no-scorer")), "no populated cell is left on the generic no-scorer row").toBe(false);
   });
 
   it("serializes deterministically for the same inputs", () => {
@@ -282,22 +326,30 @@ describe("effectiveness result — every ratchet has a failing direction", () =>
     expect(drifted.some((p) => p.includes("do not match the live producer bindings"))).toBe(true);
   });
 
-  it("fails on a stale substitute: a not-assessed row whose rows a scored observation now covers", () => {
-    const connected = notAssessed(clean, "M1/connected/live-tier-corpus");
+  it("fails on a stale substitute: a not-assessed row, or a venue's row, that a scored observation now covers", () => {
     const m1 = scored(clean, "M1/free/mechanical-corpus-committed-artifact");
+    const paid = notAssessed(clean, "M1/paid/semantic-recorded-pass");
     const promoted: EffectivenessResult = {
+      ...clean,
+      observations: clean.observations.map((o) => (o.id === m1.id ? { ...m1, rows: [...m1.rows, ...paid.rowIds.map((id) => ({ id, kind: "positive" as const, pass: true, detail: "faked as scored" }))] } : o)),
+    };
+    const problems = validateEffectivenessResult(promoted, { bindings });
+    expect(problems.some((p) => p.startsWith(`${paid.id}: stale`)), problems.join("\n")).toBe(true);
+    // The connected rows sit in the free row as listed-not-scored; scoring them there too gives a row two dispositions.
+    const connected = byVenue(clean, "M1/connected/live-tier-corpus");
+    const doubled: EffectivenessResult = {
       ...clean,
       observations: clean.observations.map((o) => (o.id === m1.id ? { ...m1, rows: m1.rows.map((r) => (connected.rowIds.includes(r.id) ? { id: r.id, kind: r.kind, pass: true, detail: "faked as scored" } : r)) } : o)),
     };
-    const problems = validateEffectivenessResult(promoted, { bindings });
-    expect(problems.some((p) => p.startsWith(`${connected.id}: stale`)), problems.join("\n")).toBe(true);
+    const twice = validateEffectivenessResult(doubled, { bindings });
+    expect(twice.some((p) => p.startsWith(`${connected.id}:`) && p.includes("exactly one disposition")), twice.join("\n")).toBe(true);
   });
 
   it("fails on a vanished venue and on a not-assessed reason that lost its falsifier", () => {
     const venue = clean.observations.find((o) => o.state === "scored-by-venue")!;
     const gone = validateEffectivenessResult({ ...clean, observations: clean.observations.map((o) => (o.id === venue.id && o.state === "scored-by-venue" ? { ...o, venue: { ...o.venue, invokes: "src/does-not-exist.test.ts" } } : o)) }, { bindings });
     expect(gone.some((p) => p.includes("does not exist in this checkout"))).toBe(true);
-    const open = notAssessed(clean, "M1/connected/live-tier-corpus");
+    const open = notAssessed(clean, "M1/paid/semantic-recorded-pass");
     const unfalsifiable = validateEffectivenessResult({ ...clean, observations: clean.observations.map((o) => (o.id === open.id ? { ...open, reason: { kind: "empirical", claim: open.reason.claim, provenance: open.reason.provenance } } : o)) }, { bindings });
     expect(unfalsifiable.some((p) => p.startsWith(`${open.id}:`) && p.includes("FALSIFIER"))).toBe(true);
   });
@@ -398,5 +450,132 @@ describe("effectiveness result — every ratchet has a failing direction", () =>
     const row = empty.observations.find((o) => o.id === m3.id);
     expect(row?.state).toBe("scored");
     expect(empty.problems.some((p) => p.startsWith(`${m3.id}:`) && p.includes("population of zero")), empty.problems.join("\n")).toBe(true);
+  });
+});
+
+// GitLab #1118: the M7/dynamic cell. The captures are recordings; what is scored is this revision's
+// verdict rule and finding converter over them, so each control below changes what that code is given
+// and reads the direction it fails in.
+describe("effectiveness result — M7 dynamic, the capacity tier over recorded captures (GitLab #1118)", () => {
+  const CAPTURES = fileURLToPath(new URL(`../${M7_CAPACITY_CAPTURES}`, import.meta.url));
+  const scratch: string[] = [];
+  afterEach(() => {
+    for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** A copy of the captures with one capture's files rewritten; evidence.json's digest of a rewritten raw file is restamped, as a new recording would. */
+  function editedCaptures(capture: string, edit: (file: (name: string) => Record<string, unknown>) => void): string {
+    const dir = mkdtempSync(join(tmpdir(), "harvey-m7-capacity-"));
+    scratch.push(dir);
+    cpSync(CAPTURES, dir, { recursive: true });
+    const touched = new Map<string, Record<string, unknown>>();
+    edit((name) => {
+      if (!touched.has(name)) touched.set(name, JSON.parse(readFileSync(join(dir, capture, name), "utf8")) as Record<string, unknown>);
+      return touched.get(name)!;
+    });
+    const texts = new Map([...touched].filter(([name]) => name !== "evidence.json").map(([name, value]) => [name, `${JSON.stringify(value, null, 2)}\n`]));
+    const evidence = touched.get("evidence.json") ?? (JSON.parse(readFileSync(join(dir, capture, "evidence.json"), "utf8")) as Record<string, unknown>);
+    for (const artifact of evidence.artifacts as { name: string; bytes: number; sha256: string }[]) {
+      const text = texts.get(artifact.name);
+      if (text === undefined) continue;
+      artifact.bytes = Buffer.byteLength(text);
+      artifact.sha256 = createHash("sha256").update(text).digest("hex");
+    }
+    texts.set("evidence.json", `${JSON.stringify(evidence, null, 2)}\n`);
+    for (const [name, text] of texts) writeFileSync(join(dir, capture, name), text);
+    return dir;
+  }
+  const dynamic = (r: EffectivenessResult): ScoredObservation => scored(r, "M7/dynamic/capacity-recorded-captures");
+  const withCaptures = (capacityCapturesDir: string): EffectivenessResult => buildEffectivenessResult({ bindings, committedFindings: committed, now: NOW, capacityCapturesDir });
+  type Attributed = { queries: { attribution: { attributed: { queries: number }[] }[] } };
+
+  it("scores the cell: every planted over-budget measurement delivered, every twin within budget, and the population paired", () => {
+    const o = dynamic(clean);
+    expect(o.problems).toEqual([]);
+    expect(o.metric).toBe("precision-recall-f1");
+    expect(o.population).toEqual({ positives: 7, negatives: 7, liveNotScored: 0, noRuleGaps: 0 });
+    expect(o.confusion).toMatchObject({ tp: 7, fn: 0, fp: 0, tn: 7 });
+    expect(o.rows.filter((r) => !r.pass)).toEqual([]);
+    expect(clean.cells.find((c) => c.module === "M7" && c.tier === "dynamic")).toMatchObject({ state: "scored", producerIds: ["m7:capacity-budget-verdicts"] });
+    // Every twin names a positive of the same metric, and every positive has one.
+    for (const row of M7_CAPACITY_CORPUS.filter((r) => r.kind === "negative")) {
+      expect(M7_CAPACITY_CORPUS.find((p) => p.id === row.twinOf), row.id).toMatchObject({ kind: "positive", metric: row.metric });
+    }
+    for (const row of M7_CAPACITY_CORPUS.filter((r) => r.kind === "positive")) expect(M7_CAPACITY_CORPUS.some((n) => n.twinOf === row.id), row.id).toBe(true);
+    // Rows share runs: three positives in one capture, a positive and its twin in another, four twins in a third.
+    const perCapture = (name: string) => M7_CAPACITY_CORPUS.filter((r) => r.capture === name).map((r) => r.kind).sort().join(",");
+    expect(perCapture("slow-route")).toBe("positive,positive,positive");
+    expect(perCapture("failing-route")).toBe("negative,positive");
+    expect(perCapture("healthy")).toBe("negative,negative,negative,negative");
+    expect(o.doesNotEstablish.join(" ")).toContain("aborted, targetResources.maxRssBytes, timeouts");
+  });
+
+  it("fails on a dark positive: the N+1 capture's contract allows the query count, so no finding is delivered", () => {
+    const dir = editedCaptures("n-plus-one", (file) => {
+      (file("contract.json") as { evidence: { queryCounts: { goldenPaths: { maxQueriesPerRequest: number }[] } } }).evidence.queryCounts.goldenPaths[0]!.maxQueriesPerRequest = 20;
+    });
+    const result = withCaptures(dir);
+    expect(result.ok).toBe(false);
+    const row = dynamic(result).rows.find((r) => r.id === "M7CAP-P-N-PLUS-ONE")!;
+    expect(row).toMatchObject({ pass: false });
+    expect(row.detail).toContain("no over-budget finding delivered (verdict within-budget, observed 12 against 20)");
+    expect(result.problems.some((p) => p.startsWith("M7/dynamic/capacity-recorded-captures: dark positive(s): M7CAP-P-N-PLUS-ONE")), result.problems.join("\n")).toBe(true);
+    expect(dynamic(result).confusion).toMatchObject({ tp: 6, fn: 1 });
+    // The edited contract is not the one the run's receipt records, and the verdict moved under the recording: both are said.
+    expect(result.problems.some((p) => p.includes("capture n-plus-one: contract.json is not the contract its own receipt records"))).toBe(true);
+    expect(result.problems.some((p) => p.includes("capture n-plus-one: 1 verdict row(s) no longer come out as recorded (GET /orders (measure) queries.maxPerRequest)"))).toBe(true);
+    // Only that row moved: the other captures' rows are untouched.
+    expect(dynamic(result).rows.filter((r) => !r.pass).map((r) => r.id)).toEqual(["M7CAP-P-N-PLUS-ONE"]);
+  });
+
+  it("fails on a noisy benign twin: the healthy capture's raw trace holds one request with too many queries", () => {
+    const dir = editedCaptures("healthy", (file) => {
+      (file("queries.json") as Attributed).queries.attribution[0]!.attributed[0]!.queries = 9;
+    });
+    const result = withCaptures(dir);
+    expect(result.ok).toBe(false);
+    const row = dynamic(result).rows.find((r) => r.id === "M7CAP-N-QUERY-COUNT")!;
+    expect(row.pass).toBe(false);
+    expect(row.detail).toContain("M7CAP-01 raised on the benign twin (observed 9 against 3)");
+    expect(result.problems.some((p) => p.startsWith("M7/dynamic/capacity-recorded-captures: noisy benign twin(s): M7CAP-N-QUERY-COUNT")), result.problems.join("\n")).toBe(true);
+    expect(dynamic(result).confusion).toMatchObject({ fp: 1, tn: 6 });
+    // The three other twins scored in the same healthy run still hold.
+    expect(dynamic(result).rows.filter((r) => !r.pass).map((r) => r.id)).toEqual(["M7CAP-N-QUERY-COUNT"]);
+  });
+
+  it("fails a twin that was not judged, a twin under another budget, an unlabelled finding, and a positive with no twin", () => {
+    // Not judged: the pool observer's readings are gone, so the twin has no verdict and its silence proves nothing.
+    const unread = editedCaptures("pool-healthy", (file) => {
+      const pool = (file("pool.json") as { pool: { readings: unknown[] } }).pool;
+      pool.readings = [];
+    });
+    const dark = scoreM7CapacityCorpus({ capturesDir: unread });
+    expect(dark.rows.find((r) => r.id === "M7CAP-N-POOL-WAITING")).toMatchObject({ pass: false });
+    expect(dark.rows.find((r) => r.id === "M7CAP-N-POOL-WAITING")!.detail).toContain("not judged (verdict not-assessed)");
+
+    // Another budget: the twin's ceiling is not the positive's, so it does not discriminate.
+    const looser = editedCaptures("healthy", (file) => {
+      (file("contract.json") as { evidence: { budgets: { latencyMs: { p95: number } }[] } }).evidence.budgets[0]!.latencyMs.p95 = 5_000;
+    });
+    expect(scoreM7CapacityCorpus({ capturesDir: looser }).problems.join("\n")).toContain("M7CAP-N-ROUTE-P95: is not a discriminating twin of M7CAP-P-SLOW-ROUTE-P95");
+
+    // An over-budget finding no row claims is named, and a positive whose twin is dropped is recall only.
+    const unlabelled = scoreM7CapacityCorpus({ corpus: M7_CAPACITY_CORPUS.filter((r) => r.id !== "M7CAP-P-STARVED-ROUTE-THROUGHPUT" && r.twinOf !== "M7CAP-P-STARVED-ROUTE-THROUGHPUT") });
+    expect(unlabelled.problems.join("\n")).toContain("capture slow-route: 1 over-budget finding(s) no row labels (GET /orders (measure): throughput over the contract's budget)");
+    const untwinned = scoreM7CapacityCorpus({ corpus: M7_CAPACITY_CORPUS.filter((r) => r.id !== "M7CAP-N-ERROR-RATE") });
+    expect(untwinned.problems).toContain("M7CAP-P-FAILING-ROUTE: no benign twin — a positive with no twin contributes to recall only");
+  });
+
+  it("scores a capture that does not read as failing rows, never as a smaller population", () => {
+    const dir = editedCaptures("pool-exhausted", (file) => {
+      file("evidence.json").schema = "harvey-capacity-evidence/0";
+    });
+    const result = withCaptures(dir);
+    const o = dynamic(result);
+    expect(o.population).toEqual({ positives: 7, negatives: 7, liveNotScored: 0, noRuleGaps: 0 });
+    expect(o.rows.filter((r) => !r.pass).map((r) => r.id).sort()).toEqual(["M7CAP-P-POOL-SATURATED", "M7CAP-P-POOL-WAITING"]);
+    // Their twins are in another capture and still read within budget, but with no positive verdict beside them they pair with nothing.
+    expect(result.problems.some((p) => p.includes("M7CAP-N-POOL-WAITING: is not a discriminating twin of M7CAP-P-POOL-WAITING"))).toBe(true);
+    expect(result.problems.some((p) => p.includes("capture pool-exhausted: not readable as capacity evidence at this revision"))).toBe(true);
   });
 });

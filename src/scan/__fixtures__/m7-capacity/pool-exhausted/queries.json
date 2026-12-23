@@ -1,0 +1,456 @@
+{
+  "queries": {
+    "requestHeader": "x-harvey-capacity-request",
+    "issued": [
+      {
+        "attempt": 1,
+        "token": "e4b7325cbc9e4b8c.1",
+        "method": "GET",
+        "path": "/orders",
+        "phase": "measure",
+        "completed": true,
+        "dispatchedAtMs": 0,
+        "settledAtMs": 23
+      },
+      {
+        "attempt": 2,
+        "token": "e4b7325cbc9e4b8c.2",
+        "method": "GET",
+        "path": "/orders",
+        "phase": "measure",
+        "completed": true,
+        "dispatchedAtMs": 0,
+        "settledAtMs": 30
+      },
+      {
+        "attempt": 3,
+        "token": "e4b7325cbc9e4b8c.3",
+        "method": "GET",
+        "path": "/orders",
+        "phase": "measure",
+        "completed": true,
+        "dispatchedAtMs": 0,
+        "settledAtMs": 35
+      },
+      {
+        "attempt": 4,
+        "token": "e4b7325cbc9e4b8c.4",
+        "method": "GET",
+        "path": "/orders",
+        "phase": "measure",
+        "completed": true,
+        "dispatchedAtMs": 23,
+        "settledAtMs": 56
+      },
+      {
+        "attempt": 5,
+        "token": "e4b7325cbc9e4b8c.5",
+        "method": "GET",
+        "path": "/orders",
+        "phase": "measure",
+        "completed": true,
+        "dispatchedAtMs": 30,
+        "settledAtMs": 62
+      },
+      {
+        "attempt": 6,
+        "token": "e4b7325cbc9e4b8c.6",
+        "method": "GET",
+        "path": "/orders",
+        "phase": "measure",
+        "completed": true,
+        "dispatchedAtMs": 35,
+        "settledAtMs": 67
+      },
+      {
+        "attempt": 7,
+        "token": "e4b7325cbc9e4b8c.7",
+        "method": "GET",
+        "path": "/orders",
+        "phase": "measure",
+        "completed": true,
+        "dispatchedAtMs": 56,
+        "settledAtMs": 90
+      },
+      {
+        "attempt": 8,
+        "token": "e4b7325cbc9e4b8c.8",
+        "method": "GET",
+        "path": "/orders",
+        "phase": "measure",
+        "completed": true,
+        "dispatchedAtMs": 62,
+        "settledAtMs": 95
+      },
+      {
+        "attempt": 9,
+        "token": "e4b7325cbc9e4b8c.9",
+        "method": "GET",
+        "path": "/orders",
+        "phase": "measure",
+        "completed": true,
+        "dispatchedAtMs": 67,
+        "settledAtMs": 100
+      },
+      {
+        "attempt": 10,
+        "token": "e4b7325cbc9e4b8c.10",
+        "method": "GET",
+        "path": "/orders",
+        "phase": "measure",
+        "completed": true,
+        "dispatchedAtMs": 90,
+        "settledAtMs": 121
+      },
+      {
+        "attempt": 11,
+        "token": "e4b7325cbc9e4b8c.11",
+        "method": "GET",
+        "path": "/orders",
+        "phase": "measure",
+        "completed": true,
+        "dispatchedAtMs": 94,
+        "settledAtMs": 128
+      },
+      {
+        "attempt": 12,
+        "token": "e4b7325cbc9e4b8c.12",
+        "method": "GET",
+        "path": "/orders",
+        "phase": "measure",
+        "completed": true,
+        "dispatchedAtMs": 100,
+        "settledAtMs": 132
+      },
+      {
+        "attempt": 13,
+        "token": "e4b7325cbc9e4b8c.13",
+        "method": "GET",
+        "path": "/orders",
+        "phase": "measure",
+        "completed": true,
+        "dispatchedAtMs": 122,
+        "settledAtMs": 155
+      },
+      {
+        "attempt": 14,
+        "token": "e4b7325cbc9e4b8c.14",
+        "method": "GET",
+        "path": "/orders",
+        "phase": "measure",
+        "completed": true,
+        "dispatchedAtMs": 128,
+        "settledAtMs": 161
+      },
+      {
+        "attempt": 15,
+        "token": "e4b7325cbc9e4b8c.15",
+        "method": "GET",
+        "path": "/orders",
+        "phase": "measure",
+        "completed": true,
+        "dispatchedAtMs": 132,
+        "settledAtMs": 165
+      },
+      {
+        "attempt": 16,
+        "token": "e4b7325cbc9e4b8c.16",
+        "method": "GET",
+        "path": "/orders",
+        "phase": "measure",
+        "completed": true,
+        "dispatchedAtMs": 155,
+        "settledAtMs": 176
+      }
+    ],
+    "trace": {
+      "requests": [
+        {
+          "token": "e4b7325cbc9e4b8c.1",
+          "startedAtMs": 3174.8835,
+          "endedAtMs": 3196.893708
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.2",
+          "startedAtMs": 3174.918792,
+          "endedAtMs": 3203.523792
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.3",
+          "startedAtMs": 3174.951833,
+          "endedAtMs": 3208.880083
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.4",
+          "startedAtMs": 3198.48575,
+          "endedAtMs": 3229.955
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.5",
+          "startedAtMs": 3205.034,
+          "endedAtMs": 3235.55125
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.6",
+          "startedAtMs": 3210.557583,
+          "endedAtMs": 3240.881
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.7",
+          "startedAtMs": 3231.474917,
+          "endedAtMs": 3263.695625
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.8",
+          "startedAtMs": 3237.021292,
+          "endedAtMs": 3268.0365
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.9",
+          "startedAtMs": 3242.920667,
+          "endedAtMs": 3273.884375
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.10",
+          "startedAtMs": 3265.380125,
+          "endedAtMs": 3295.026958
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.11",
+          "startedAtMs": 3269.765417,
+          "endedAtMs": 3301.810875
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.12",
+          "startedAtMs": 3275.504167,
+          "endedAtMs": 3306.177292
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.13",
+          "startedAtMs": 3296.766125,
+          "endedAtMs": 3328.438417
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.14",
+          "startedAtMs": 3303.44425,
+          "endedAtMs": 3334.357792
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.15",
+          "startedAtMs": 3307.869333,
+          "endedAtMs": 3339.659458
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.16",
+          "startedAtMs": 3330.147958,
+          "endedAtMs": 3349.648917
+        }
+      ],
+      "queries": [
+        {
+          "token": "e4b7325cbc9e4b8c.1",
+          "atMs": 3174.889
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.2",
+          "atMs": 3180.051083
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.3",
+          "atMs": 3185.187292
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.1",
+          "atMs": 3191.748917
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.2",
+          "atMs": 3196.905875
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.3",
+          "atMs": 3203.539875
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.4",
+          "atMs": 3208.8985
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.5",
+          "atMs": 3214.354625
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.6",
+          "atMs": 3219.513375
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.4",
+          "atMs": 3224.804875
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.5",
+          "atMs": 3229.966667
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.6",
+          "atMs": 3235.566042
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.7",
+          "atMs": 3240.957
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.8",
+          "atMs": 3246.429875
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.9",
+          "atMs": 3252.741667
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.7",
+          "atMs": 3256.980083
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.8",
+          "atMs": 3263.733792
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.9",
+          "atMs": 3268.062333
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.10",
+          "atMs": 3273.915708
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.11",
+          "atMs": 3280.717167
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.12",
+          "atMs": 3285.640708
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.10",
+          "atMs": 3290.721917
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.11",
+          "atMs": 3295.0415
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.12",
+          "atMs": 3301.844
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.13",
+          "atMs": 3306.217042
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.14",
+          "atMs": 3311.86225
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.15",
+          "atMs": 3316.324417
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.13",
+          "atMs": 3322.143125
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.14",
+          "atMs": 3328.474958
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.15",
+          "atMs": 3334.39825
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.16",
+          "atMs": 3339.695583
+        },
+        {
+          "token": "e4b7325cbc9e4b8c.16",
+          "atMs": 3344.062292
+        }
+      ]
+    },
+    "attribution": [
+      {
+        "method": "GET",
+        "path": "/orders",
+        "phase": "measure",
+        "completedRequests": 16,
+        "attributed": [],
+        "unattributed": [
+          {
+            "attempt": 1,
+            "reason": "overlapping-request"
+          },
+          {
+            "attempt": 2,
+            "reason": "overlapping-request"
+          },
+          {
+            "attempt": 3,
+            "reason": "overlapping-request"
+          },
+          {
+            "attempt": 4,
+            "reason": "overlapping-request"
+          },
+          {
+            "attempt": 5,
+            "reason": "overlapping-request"
+          },
+          {
+            "attempt": 6,
+            "reason": "overlapping-request"
+          },
+          {
+            "attempt": 7,
+            "reason": "overlapping-request"
+          },
+          {
+            "attempt": 8,
+            "reason": "overlapping-request"
+          },
+          {
+            "attempt": 9,
+            "reason": "overlapping-request"
+          },
+          {
+            "attempt": 10,
+            "reason": "overlapping-request"
+          },
+          {
+            "attempt": 11,
+            "reason": "overlapping-request"
+          },
+          {
+            "attempt": 12,
+            "reason": "overlapping-request"
+          },
+          {
+            "attempt": 13,
+            "reason": "overlapping-request"
+          },
+          {
+            "attempt": 14,
+            "reason": "overlapping-request"
+          },
+          {
+            "attempt": 15,
+            "reason": "overlapping-request"
+          },
+          {
+            "attempt": 16,
+            "reason": "overlapping-request"
+          }
+        ]
+      }
+    ]
+  }
+}

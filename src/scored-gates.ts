@@ -50,40 +50,16 @@
 // registry's definition of STALE. A reason kept past the day its blocker dissolved is the decay this
 // repo names as its signature defect, so the row is gone rather than reworded.
 //
-// validate-connected still has no cadence, and its reason has CHANGED KIND — which is the whole
-// point of re-testing one rather than carrying it forward. It used to be decisional: the gate ran
-// fine (measured 2026-07-28 against a live `supabase start` stack: 16 of 20 live rows scored, all
-// held, each of its three B24 detectors gutted in turn exiting it 1), and the only missing piece was
-// a CI venue behind the supervised `.github/workflows/` path, tracked on #1491.
-//
-// The operator granted workflow edits on 2026-07-31, the decision was TAKEN, and the step landed in
-// ci.yml's heavy-cli shard 2 — where it immediately found a SECOND, empirical blocker nobody had
-// hit, because nothing had ever tried to stand this fixture's stack up in CI. The decisional reason
-// is therefore discharged and the empirical one below replaces it. Both the step and the
-// `workflow` cadence row are gone again: a registry asserting a venue that has never once executed
-// is worse than the gap it papers over, because `validate-scored-gates` then prints GATE PASS over
-// it. #1491 stays open, now with a measured cause rather than a supervised-path deferral.
-
-// REASON: validate-connected's cadence is not registered because its GitLab job heavy:connected has not yet executed and scored on the forge; registering a venue that has never run would print GATE PASS over an untested stand-up, the inversion #887 recorded on 2026-07-31
-// KIND: empirical
-// PROVENANCE: TRIED 2026-10-28 — heavy:connected landed on feature/sweep-1105-ci-workflow with ci/gitlab/run-connected-gate.sh standing the fixture up without edge-runtime, the step every CLI since 2026-07-31 aborts on (`failed to read file: open targets/calibration/supabase/functions/admin-refund/index.ts`, re-measured on 2.122.0 on 2026-10-27 with `supabase functions serve`), under a CLI pinned to 2.102.0 because 2.122.0's Postgres image 17.11.0.006 fails migration 20260728000001 with `must be owner of table messages (SQLSTATE 42501)` (MEASURED 2026-10-28, isolated copy of the fixture). Under that pin the exact stand-up exits 0 and the gate scores 20 of 24 live rows, all held; the stack-down control exits 2 through pnpm; the helper's shape passes validate-migration.mjs's modelled controls. No GitLab pipeline had run the job to completion when this was written.
-// FALSIFIER: test -f .gitlab-ci.yml && grep -q '^heavy:connected:' .gitlab-ci.yml || exit 127; command -v glab >/dev/null && command -v jq >/dev/null || exit 127; jobs=$(glab api 'projects/87481294/jobs?scope[]=success&per_page=100' 2>/dev/null) || exit 127; printf '%s' "$jobs" | jq -e '[.[] | select(.name == "heavy:connected")] | length > 0' >/dev/null && exit 0 || exit 1
-// TOUCHES: src/cli/validate-connected.ts ci/gitlab/run-connected-gate.sh .gitlab-ci.yml ci/gitlab
-
-// The falsifier watches EXECUTION on the forge, not the file: the job and its helper already name
-// the gate, so a file grep would call this blocker gone while no pipeline had run it, which is the
-// exact inversion the reason exists to stop. It exits 0 once a successful heavy:connected job is in
-// the project's last hundred successful jobs; 127 in a checkout that does not define the job (there
-// is nothing to ask about there, #1426) and without glab, jq or the API. The earlier
-// blocker here, `supabase start` aborting on the fixture's declared-but-absent Edge Functions, was
-// MEASURED 2026-07-31 and again 2026-10-27 and is cleared by not starting edge-runtime, which the
-// gate never scored (run-connected-gate.sh says why).
-//
-// #1420 moved every falsifier in this header from `.github/workflows/` to `.gitlab-ci.yml` and the
-// `ci/gitlab/*.sh` helpers its jobs call. The GitHub tree is frozen: a falsifier watching it could
-// only ever be answered by an edit to a file that no longer runs. Blocker re-tested 2026-10-21:
-// config.toml lines 418 and 423 still declare both functions, and `git ls-files` still lists only
-// the four send-* directories.
+// validate-connected's "no cadence" reason block used to live here too. It was RETIRED on 2026-12-22,
+// not edited (GitLab #1592, remainder of #887). The reason said the GitLab job heavy:connected had
+// not yet executed and scored on the forge, and its falsifier asked the forge for a successful
+// heavy:connected job. That falsifier now exits 0: the daily HARVEY_SCHEDULE_KIND=connected schedule
+// (4520443) ran job 19210721165 in pipeline 3232345461 on main on 2026-12-22, whose log prints
+// `GATE connected-gate: PASS (exit 0)` (20 of 24 live rows scored, 0 failing, the four hosted-venue
+// rows listed as not scored) and `GATE connected-stack-down: PASS (exit 0)`. The cadence row below was
+// registered only after that run, in the order #887 requires. The job stands the fixture up under a
+// Supabase CLI pinned to 2.102.0 (ci/gitlab/install-supabase-cli.sh); whether to keep that pin or adapt
+// the P-REALTIME-NO-AUTHZ plant to a newer image is an operator ruling recorded on GitLab #1592.
 
 // REASON: validate-semantic scores the paid LLM pass against recorded M1.pass.json artifacts, so no cadence can produce its input — the pass itself is an interactive skill run, and the gate exits 1 when nothing is scored
 // KIND: empirical
@@ -201,11 +177,10 @@ export const SCORED_GATES: readonly ScoredGate[] = [
     id: "validate-connected",
     script: "validate:connected",
     measures: "live-tier corpus recall against a running Supabase stack (local / connected / hosted venues)",
-    // GitLab #887 (GitHub #1491), still open. Its reason is a REASON block in this file's header,
-    // carrying the falsifier that retires it; that block changed KIND on 2026-07-31, so read it
-    // rather than this line. Issue numbers here are GitLab iids: a GitHub number printed on GitLab
-    // names an unrelated issue.
-    cadence: { kind: "none", issue: 887 },
+    // Registered 2026-12-22 (GitLab #1592) after the first green scheduled run on the forge; this
+    // file's header names the job and what its log shows. The job needs Docker, so it stays on the
+    // local GitLab runner and runs against GitLab's copy of main.
+    cadence: { kind: "workflow", file: ".gitlab-ci.yml", job: "heavy:connected", when: "daily on main from the HARVEY_SCHEDULE_KIND=connected pipeline schedule; on demand with HARVEY_RUN_JOB=connected" },
   },
   {
     id: "validate-semantic",
@@ -924,6 +899,16 @@ export function seedDeadVenue(text: string, job: string): string | undefined {
 export function startsOnDemand(venues: Readonly<Record<string, string>>, venue: JobVenue): boolean {
   const start = jobStart(venues, venue.file, venue.job);
   return typeof start !== "string" && start.startsWithoutSchedule && !start.automatic;
+}
+
+/**
+ * The HARVEY_SCHEDULE_KIND values of the pipeline schedules a venue's rules admit ("" for a schedule of
+ * any kind). A schedule is a project setting, not a file in the tree: this says a schedule of that kind
+ * would start the job, not that one exists or is active.
+ */
+export function admittedScheduleKinds(venues: Readonly<Record<string, string>>, venue: JobVenue): readonly string[] {
+  const start = jobStart(venues, venue.file, venue.job);
+  return typeof start === "string" ? [] : start.schedules;
 }
 
 interface ShellCommand {

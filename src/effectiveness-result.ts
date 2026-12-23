@@ -51,6 +51,7 @@ import { m8VacuousPolyglotEntries } from "./scan/calibration/m8-vacuous-polyglot
 import { detectionMetrics, type DetectionMetrics } from "./scan/detection-metrics.js";
 import { HEURISTIC_CORPUS, measureHeuristicPrecision } from "./scan/heuristic-precision.js";
 import { scoreM6IndicatorCorpus } from "./scan/m6-indicator-corpus.js";
+import { M7_CAPACITY_CAPTURES, scoreM7CapacityCorpus } from "./scan/m7-capacity-corpus.js";
 import { scoreM9Corpus } from "./scan/m9-corpus.js";
 import { digestFile, digestTree, m4JscpdRows, m7LiveAdvisorRows, m8StubCheckRows, scoreM3FactCorpus, scoreM4DivergedCorpus, scoreM7OwaspCorpus, scoreM8CaptureCorpus, scoreM10ColumnCorpus, type InputDigest, type ModuleCorpusScore } from "./scan/module-corpora.js";
 import { committedScanFindings } from "./scan/rule-corpus-pairing.js";
@@ -206,6 +207,8 @@ interface EffectivenessResultInputs {
   readonly corpus?: readonly CorpusEntry[];
   /** The committed offline scan, or a substitute (the controls darken and plant into it). */
   readonly committedFindings?: readonly Finding[];
+  /** The recorded capacity captures, or a substitute directory (the controls edit a copy). */
+  readonly capacityCapturesDir?: string;
   readonly bindings?: readonly ProductionProducerBinding[];
   readonly scoredGates?: readonly ScoredGate[];
   readonly now?: Date;
@@ -607,10 +610,39 @@ function noCadenceFalsifier(gateId: string): string {
   return `test -f src/scored-gates.ts || exit 127; grep -A12 'id: "${gateId}"' src/scored-gates.ts | grep -q 'kind: "none"' && exit 1; exit 0`;
 }
 
-/** A cell scored by a registered gate: scored-by-venue when the gate runs on a cadence, not-assessed with the gate's own reason when it does not. */
-function gateBoundObservation(root: string, gate: ScoredGate | undefined, gateId: string, spec: { module: AuditModule; tier: ProducerTier; id: string; producerIds: readonly string[]; rows: readonly CorpusEntry[]; what: string; issue: string; measuredAt: string }): EffectivenessObservation {
+/**
+ * A cell scored by a registered gate: scored-by-venue when the gate runs on a cadence and has rows
+ * of this cell to score, not-assessed with the gate's own reason when it runs on none.
+ *
+ * A gate on a cadence that holds no row of the cell scores nothing for it (GitLab #1592: M10/connected
+ * read "no cadence" until validate-connected got one, and the answer key had no live-tier M10 row all
+ * along). That is a not-assessed row saying so, with `noRows` naming the command that retires it; a
+ * venue credited with an empty population would read as coverage.
+ */
+function gateBoundObservation(root: string, gate: ScoredGate | undefined, gateId: string, spec: { module: AuditModule; tier: ProducerTier; id: string; producerIds: readonly string[]; rows: readonly CorpusEntry[]; what: string; issue: string; measuredAt: string; noRows?: { readonly provenance: string; readonly falsifier: string; readonly issue?: string } }): EffectivenessObservation {
   const positives = spec.rows.filter((e) => e.kind === "positive");
   const negatives = spec.rows.filter((e) => e.kind === "negative");
+  if (gate && gate.cadence.kind !== "none" && spec.rows.length === 0 && spec.noRows) {
+    return {
+      state: "not-assessed",
+      id: spec.id,
+      module: spec.module,
+      tier: spec.tier,
+      observation: `${spec.what}; ${gateId} runs on a cadence and the answer key gives it no row of this cell to score`,
+      population: { producers: spec.producerIds.length, positives: 0, negatives: 0 },
+      producerIds: spec.producerIds,
+      rowIds: [],
+      reason: {
+        kind: "structural",
+        claim: `${gateId} is the scorer for this tier and scores no ${spec.module} row: the answer key carries no live-tier ${spec.module} positive and no benign twin, so its verdict says nothing about the ${spec.producerIds.length} ${spec.module}/${spec.tier} producer(s) and no rate is quoted${spec.noRows.issue ? ` (${spec.noRows.issue})` : ""}`,
+        provenance: `MEASURED ${spec.measuredAt} — ${spec.noRows.provenance}`,
+        falsifier: spec.noRows.falsifier,
+      },
+      substituteGates: [],
+      doesNotEstablish: ["any rate — the venue ran and held no row of this cell", NOT_OTHER_TIERS],
+      problems: [],
+    };
+  }
   if (gate && gate.cadence.kind !== "none") {
     return {
       state: "scored-by-venue",
@@ -660,6 +692,86 @@ function parityExemptionObservation(exemption: ParityExemption, producerIds: rea
     reason: { kind: r.kind, claim: r.claim, provenance: r.provenance, ...(r.falsifier ? { falsifier: r.falsifier } : {}), ...(r.owner ? { owner: r.owner } : {}), ...(r.decision ? { decision: r.decision } : {}) },
     substituteGates: exemption.substituteGates.map((g) => ({ what: g.what, cadence: describeCadence(g.cadence) })),
     doesNotEstablish: ["any rate — the substitute gates prove the probes run and the plant is conserved, not how often a live defect is caught", NOT_OTHER_TIERS, NOT_UNLISTED_PRODUCERS],
+    problems: [],
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// M7 dynamic — the capacity tier, scored over recorded evidence runs (GitLab #1118)
+// ---------------------------------------------------------------------------------------------
+
+function m7CapacityObservation(capturesDir: string | undefined): ScoredObservation {
+  const score = scoreM7CapacityCorpus(capturesDir === undefined ? {} : { capturesDir });
+  const positives = score.rows.filter((r) => r.kind === "positive");
+  const negatives = score.rows.filter((r) => r.kind === "negative");
+  const caught = positives.filter((r) => r.pass).length;
+  const cleared = negatives.filter((r) => r.pass).length;
+  const named = (rows: readonly { id: string; detail: string }[]): string => rows.map((r) => `${r.id} (${r.detail})`).join("; ");
+  const dark = positives.filter((r) => !r.pass);
+  const noisy = negatives.filter((r) => !r.pass);
+  const problems = [...score.problems];
+  if (dark.length) problems.push(`dark positive(s): ${named(dark)}`);
+  if (noisy.length) problems.push(`noisy benign twin(s): ${named(noisy)}`);
+  if (score.rows.length === 0) problems.push("population of zero — nothing was scored, so no rate may be read off this row");
+  return {
+    state: "scored",
+    id: "M7/dynamic/capacity-recorded-captures",
+    module: "M7",
+    tier: "dynamic",
+    observation: `${positives.length} planted over-budget measurements and ${negatives.length} benign twins (the same metric under the same contract budget on a healthy run) across ${score.captures.length} recorded capacity-scan evidence directories (${score.captures.join(", ")}); the verdict table is recomputed from each capture's raw files at this revision and converted by the product's own capacityEvidenceFindings`,
+    metric: negatives.length === 0 ? "recall-only" : positives.length === 0 ? "specificity-only" : "precision-recall-f1",
+    population: { positives: positives.length, negatives: negatives.length, liveNotScored: 0, noRuleGaps: 0 },
+    confusion: detectionMetrics({ tp: caught, fn: positives.length - caught, fp: negatives.length - cleared, tn: cleared }),
+    rows: score.rows.map((r) => ({ id: r.id, kind: r.kind, pass: r.pass, detail: r.detail })),
+    pairing: { masking: { state: "excluded", reason: "each row is scored on one measurement of one capture: a finding counts for a row only when its location is that row's subject and its evidence cites the place the contract states that metric's budget (src/scan/m7-capacity-corpus.ts#overBudgetFinding), so no finding is relevant to two rows, and an over-budget finding no row claims is reported as a problem" } },
+    provenance: {
+      producer: "src/capacity-findings.ts#capacityEvidenceFindings over src/capacity-artifact.ts#normalizeCapacityEvidence, via src/scan/m7-capacity-corpus.ts#scoreM7CapacityCorpus",
+      tool: "Harvey's capacity collectors against the loopback fixture (recorded captures, src/scan/__fixtures__/m7-capacity/PROVENANCE.md); verdict rule and finding converter at this revision",
+      inputs: [digestTree(M7_CAPACITY_CAPTURES), digestFile("src/capacity-artifact.ts"), digestFile("src/capacity-findings.ts")],
+      command: "tools/harvey-tsx src/cli/effectiveness-result.ts --json",
+      cadence: VERIFY_CADENCE,
+    },
+    doesNotEstablish: [
+      "that a live load run measures a real application correctly — the captures are recordings of the loopback fixture, re-made only by recording them again; the collectors are held to the fixture's own oracle by src/capacity-evidence.test.ts",
+      "how often a real capacity defect is over a real contract's budget: a verdict compares a measurement with the number the engagement contract states, so these rates are properties of the planted defects and the fixture contract",
+      `anything about the metrics the captures judged and no row labels (${score.unlabelledMetrics.join(", ") || "none"}), or the metrics no capture judged at all (${score.unjudgedMetrics.join(", ") || "none"}; query plans need a database)`,
+      "the same producer at the connected tier, where the contract authorizes a connected target — reported under M7/connected and not scored here",
+      NOT_OTHER_TIERS,
+    ],
+    problems,
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// M10 paid — the opt-in semantic classifier (GitLab #1118)
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * What separates m10:data-map at the paid tier from the free one is the semantic pass (#855): a
+ * model reads the names and types of the columns the dictionary left unclassified. Its answers are
+ * the model's, so a score needs a recorded response of the real classifier over a labelled set of
+ * columns, replayed through classifyWithFallback and dataMapToFindings the way the Stryker and
+ * capacity captures are. No such recording exists, and none is written by hand here: a response
+ * authored by the person who wrote the answer key would score the key against itself.
+ */
+function m10PaidObservation(producerIds: readonly string[], measuredAt: string): NotAssessedObservation {
+  return {
+    state: "not-assessed",
+    id: "M10/paid/semantic-classifier-no-recorded-response",
+    module: "M10",
+    tier: "paid",
+    observation: "the paid M10 tier is the opt-in semantic classifier (tools/pii-classify.mjs, --semantic with ANTHROPIC_API_KEY): a model classifies the columns the name dictionary left unresolved, and dataMapToFindings delivers them marked semantic",
+    population: { producers: producerIds.length, positives: 0, negatives: 0 },
+    producerIds,
+    rowIds: [],
+    reason: {
+      kind: "empirical",
+      claim: "no recorded response of the semantic classifier is committed, so there is no labelled set of dictionary-unresolved columns (regulated data under a non-obvious name, and benign twins) that it was scored on, and no rate is quoted. Recording one calls the paid Anthropic API under the operator's key (GitLab #3326)",
+      provenance: `MEASURED ${measuredAt} — src/scan/__fixtures__/m10-semantic/response.json does not exist; TRIED 2026-12-22: ANTHROPIC_API_KEY was unset in the recording session, so createAnthropicSemanticClassifier refuses to build`,
+      falsifier: "test -f tools/pii-classify.mjs || exit 127; test -f src/scan/__fixtures__/m10-semantic/response.json && exit 0; exit 1",
+    },
+    substituteGates: [{ what: "tools/pii-classify.test.ts — the response parser, the confidence clamp and the dictionary-first merge, against scripted responses; it says nothing about what the model answers", cadence: "pnpm verify (light vitest suite, every PR + every local push)" }],
+    doesNotEstablish: ["any rate — nothing the model answered was scored", "the free tier's name and type classifier, which is scored under M10/free", NOT_OTHER_TIERS],
     problems: [],
   };
 }
@@ -785,6 +897,8 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
     what: "Splinter performance-advisor rows (unindexed FK, auth_rls_initplan, unused index) fire only against a live Postgres; src/perf-scan.test.ts proves the modelled report maps but marks every positive NOT SCORED", issue: "#887", measuredAt,
   }));
 
+  observations.push(m7CapacityObservation(inputs.capacityCapturesDir));
+
   // --- M8 ---
   const vacuousIds = new Set(m8VacuousPolyglotEntries.map((e) => e.id));
   observations.push(artifactRow("M8/free/vacuous-assertion-committed-artifact", "M8", rowsOf("M8", (e) => vacuousIds.has(e.id)), "src/detectors/m8-vacuous-assertion.ts#detectM8VacuousAssertionFindings via the committed dry-run", "the source-level vacuous-assertion rows (JS/TS and Python) scored against the committed offline scan", ["test-intent precision — see M8/free/heuristic-corpus"]));
@@ -820,8 +934,14 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
   observations.push(fromModuleScore(scoreM10ColumnCorpus(corpus), "M10", "free", "every column of the committed PII calibration migration classified by the name/type classifier and scored column-by-column", `${VERIFY_CADENCE} (tools/pii-classify.test.ts is the classifier's unit gate)`, [CORPUS_NOT_FIELD, "the engagement path's own output — this row runs the production classifier (tools/pii-classify.mjs#classifyColumn) through a column-level scoring adapter (src/scan/module-corpora.ts#m10ColumnFindings), not the table-level adapter the product ships (src/scan/external-corpus.ts#m10FindingsFromSchema)", "value-level classification or protection state — those are connected-tier producers (M10/connected)", NOT_OTHER_TIERS]));
   observations.push(gateBoundObservation(root, gates.find((g) => g.id === "validate-connected"), "validate-connected", {
     module: "M10", tier: "connected", id: "M10/connected/live-data-map", producerIds: producersAt("M10", "connected"), rows: liveRows(corpus, "M10"),
-    what: "connected-tier M10 (value sampling, protection review, live data map) reads a running database; the answer key has no live-tier M10 rows yet", issue: "#887", measuredAt,
+    what: "connected-tier M10 (value sampling, protection review, live data map) reads a running database", issue: "#887", measuredAt,
+    noRows: {
+      issue: "GitLab #3327",
+      provenance: "every M10 answer-key row is in src/scan/calibration/m10.entries.ts and none declares expectedTier local, connected or hosted; the heavy:connected job log lists M1 and M7 rows only",
+      falsifier: `test -f src/scan/calibration/m10.entries.ts || exit 127; grep -Eq 'expectedTier: "(local|connected|hosted)"' src/scan/calibration/m10.entries.ts && exit 0; exit 1`,
+    },
   }));
+  if (producersAt("M10", "paid").length > 0) observations.push(m10PaidObservation(producersAt("M10", "paid"), measuredAt));
 
   // --- every remaining populated cell gets a structural disclosure, never silence ---
   for (const module of AUDIT_MODULES) {
