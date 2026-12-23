@@ -24,6 +24,7 @@
 //                            every row it reaches says so: the ruling's "disclosed, not silently
 //                            treated as matching".
 import { parse as parseYaml } from "yaml";
+import { pnpmLockfileDocuments } from "../sbom.js";
 import { RegistryIntegrityAbort, type RegistryIntegrityInput } from "./registry-integrity.js";
 
 /** One lockfile entry's evidence of what it installs. */
@@ -122,10 +123,13 @@ function packageLockSources(text: string): Map<string, ArtifactEvidence[]> {
 }
 
 function pnpmSources(text: string): Map<string, ArtifactEvidence[]> {
-  const raw: unknown = parseYaml(text);
-  if (!record(raw)) throw new Error("pnpm-lock.yaml is not a mapping");
+  const { project, env } = pnpmLockfileDocuments(text);
+  const documents: unknown[] = [project, ...(env === undefined ? [] : [env])].map((document) => parseYaml(document));
   const entries = new Entries();
-  for (const [key, meta] of Object.entries(record(raw.packages) ? raw.packages : {})) {
+  for (const [key, meta] of documents.flatMap((raw) => {
+    if (!record(raw)) throw new Error("pnpm-lock.yaml is not a mapping");
+    return Object.entries(record(raw.packages) ? raw.packages : {});
+  })) {
     if (!record(meta)) continue;
     // The same key shapes src/sbom.ts parsePnpmLock reads: v5 /name/1.0.0, v6 /name@1.0.0(peer), v9 name@1.0.0.
     const keyed = /^\/?(@?[^@\s/]+(?:\/[^@\s/]+)?)[@/]([0-9][^(:\s]*)/.exec(key);

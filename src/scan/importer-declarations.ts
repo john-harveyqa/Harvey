@@ -3,7 +3,7 @@
 // package is installed by nobody's record, and was judged by nothing.
 
 import { basename, posix } from "node:path";
-import { isComparableVersion } from "../sbom.js";
+import { isComparableVersion, pnpmLockfileDocuments } from "../sbom.js";
 import { parse as parseYaml } from "yaml";
 
 export type ImporterRecord =
@@ -164,7 +164,7 @@ export function lockfileImporters(lockfile: string, text: string | undefined): L
   if (file === "pnpm-lock.yaml") {
     let lock: unknown;
     try {
-      lock = parseYaml(text);
+      lock = parseYaml(pnpmLockfileDocuments(text).project);
     } catch {
       return unknown;
     }

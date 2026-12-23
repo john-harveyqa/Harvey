@@ -32,7 +32,7 @@
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, posix } from "node:path";
-import { parse as parseYaml } from "yaml";
+import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
 import parseSpdxExpression from "spdx-expression-parse";
 import { errorCause, renderClientText, reportFrame } from "./client-path-text.js";
 import { DIRECTORY_ENTRY_LIMIT, findEntriesNamed, readBytesInside, readEntriesLstatSafe, readEntriesSafe, readFileInside, RefusedTargetFileError, statSafe } from "./fs-walk.js";
@@ -1224,12 +1224,92 @@ export function pnpmRegistryKey(line: string, lockfileVersion: number | undefine
   return { name: name!, version: version! };
 }
 
-// pnpm-lock.yaml, `packages:` section only. Three key shapes across lockfile versions:
+// The importer sections pnpm 11 writes only in its own document (MEASURED 2026-12-23, pnpm 11.1.3 and 11.18.0).
+const PNPM_ENV_SECTIONS: ReadonlySet<string> = new Set(["configDependencies", "packageManagerDependencies"]);
+
+function isPnpmEnvDocument(lock: unknown): boolean {
+  if (!isRecord(lock) || !isRecord(lock.importers) || Object.keys(lock.importers).join() !== ".") return false;
+  const sections = isRecord(lock.importers["."]) ? Object.keys(lock.importers["."]) : [];
+  return sections.length > 0 && sections.every((section) => PNPM_ENV_SECTIONS.has(section));
+}
+
+/**
+ * GitLab#3367: the documents of a pnpm-lock.yaml. pnpm 11 writes two when the project has `configDependencies` or a
+ * `devEngines.packageManager` pin: `env`, the packages pnpm installs for itself, then `project`, the only one that
+ * records what a manifest declares. They are cut where pnpm cuts them (its extractMainDocument). `project` is empty
+ * text when the file does not show for certain which document is the project's (another count or order, a document that
+ * does not parse), so every reader finds nothing in it and says so instead of answering from the wrong document. Blank
+ * lines stand in for the text before each document, so a line number still names the client's line.
+ */
+export function pnpmLockfileDocuments(text: string): { project: string; env?: string } {
+  const plain = text.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+  const starts = plain.match(/^---(?=\s|$)/gm)?.length ?? 0;
+  if (starts === 0) return { project: text };
+  const cut = plain.startsWith("---\n") ? plain.indexOf("\n---\n", 4) : -1;
+  if (starts === 1 && plain.startsWith("---")) {
+    // One document behind a start marker. pnpm 11 takes it for its own; older versions read it as the project's.
+    try {
+      return { project: isPnpmEnvDocument(parseYaml(plain)) ? "" : text };
+    } catch {
+      return { project: text };
+    }
+  }
+  if (starts !== 2 || cut === -1) return { project: "" };
+  const env = `\n${plain.slice(4, cut)}\n`;
+  const project = `${"\n".repeat(plain.slice(0, cut + 5).split("\n").length - 1)}${plain.slice(cut + 5)}`;
+  try {
+    const [own, lock]: unknown[] = [parseYaml(env), parseYaml(project)];
+    const identified = isRecord(own) && isPnpmEnvDocument(own) && isRecord(lock) && isRecord(lock.importers) && !isPnpmEnvDocument(lock)
+      && own.lockfileVersion === lock.lockfileVersion && (pnpmLockfileVersion(lock, "") ?? 0) >= 9;
+    return identified ? { project, env } : { project: "" };
+  } catch {
+    return { project: "" };
+  }
+}
+
+/** A two-document lockfile's packages as one document, for a reader that stops at the first; undefined for any other file. */
+export function pnpmLockfileAsOneDocument(text: string): { text: string; entries: number } | undefined {
+  const { project, env } = pnpmLockfileDocuments(text);
+  if (env === undefined) return undefined;
+  const [own, lock] = [parseYaml(env), parseYaml(project)] as Record<string, unknown>[];
+  const packages = { ...(isRecord(own!.packages) ? own!.packages : {}), ...(isRecord(lock!.packages) ? lock!.packages : {}) };
+  return { text: stringifyYaml({ ...lock, packages }), entries: Object.keys(packages).length };
+}
+
+const componentIdentity = (component: SbomComponent): string => `${component.name}@${component.version}`;
+
+/** The `name@version` of each package only pnpm's own document records: no importer's dependency graph holds it. */
+export function pnpmOwnPackages(text: string): Set<string> {
+  const { project, env } = pnpmLockfileDocuments(text);
+  if (env === undefined) return new Set();
+  const held = new Set(parsePnpmDocument(project).components.map(componentIdentity));
+  return new Set(parsePnpmDocument(env).components.map(componentIdentity).filter((identity) => !held.has(identity)));
+}
+
+/** Every package the lockfile records, pnpm's own included; importers, links and declared ranges come from the project's document alone. */
+export function parsePnpmLock(text: string): ParsedLock {
+  const { project, env } = pnpmLockfileDocuments(text);
+  const lock = parsePnpmDocument(project);
+  if (env === undefined) return lock;
+  const own = parsePnpmDocument(env);
+  const held = new Set(lock.components.map(componentIdentity));
+  const added = own.components.filter((component) => !held.has(componentIdentity(component)));
+  return {
+    ...lock,
+    components: [...lock.components, ...added],
+    licenseOrigins: [...lock.licenseOrigins, ...added.map((component) => ({ component, explicitName: true }))],
+    unmatched: lock.unmatched + own.unmatched,
+    uncomparable: [...lock.uncomparable, ...own.uncomparable],
+    sourceComponents: lock.sourceComponents + own.sourceComponents,
+  };
+}
+
+// One document of a pnpm-lock.yaml, `packages:` section only. Three key shapes across lockfile versions:
 //   v5: /braces/2.3.2:      v6: /braces@2.3.2:      v9: 'braces@2.3.2':
 // Parsed by line rather than with a YAML dependency (adding one is an operator decision, and the
 // section's grammar is this narrow). pnpm carries no license field, but every entry's
 // `resolution: {integrity: …}` is the same SRI hash package-lock records (#1079).
-export function parsePnpmLock(text: string): ParsedLock {
+function parsePnpmDocument(text: string): ParsedLock {
   const out = new Map<string, SbomComponent>();
   const installations = new Map<string, DependencyInstallation>();
   const selectedPackages = new Map<string, { name: string; selected: string; declaredAliasName?: string; malformedAlias: boolean }>();
