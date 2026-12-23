@@ -32,6 +32,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { UNNAMED_STAND_IN } from "./effectiveness-schema.js";
 import type { EffectivenessObservation, EffectivenessRow, NotAssessedObservation, NotAssessedReason, ScoredObservation } from "./effectiveness-result.js";
 import type { Finding } from "./findings.js";
 import { detectionMetrics } from "./scan/detection-metrics.js";
@@ -346,8 +347,8 @@ export function scoreM2Dynamic(input: { capture: M2DynamicCapture; captureSha256
         "It is not a rate for a client application: one planted route and one twin per kind of defect is how the answer key is built.",
         "It does not show that the probes still reach a verdict against a running application, because the recording is replayed.",
         "Which version of the web framework answered the recorded run was not recorded.",
-        "It says nothing about the pen-test checks that have no planted example; a separate row lists them.",
-        ...(unscoredParts.length ? ["It says nothing about the parts of the scored checks that no planted example exercises; a separate row covers them."] : []),
+        "It says nothing about the pen-test checks that have no planted defect paired with a harmless lookalike; a separate row lists them.",
+        ...(unscoredParts.length ? ["It says nothing about the parts of the scored checks that no scored example exercises; a separate row covers them."] : []),
         "It says nothing about this module at another tier, or about another module.",
       ],
     },
@@ -395,10 +396,10 @@ function unscoredPartsObservation(unscored: readonly M2ProducerCoverage[], input
     substituteGates: inputs.substituteGates.map(({ what, cadence }) => ({ what, cadence })),
     doesNotEstablish: ["any rate — nothing here was scored", "anything about M2 at another tier, or about another module"],
     plain: {
-      measured: `${parts.length} parts of the ${unscored.length} pen-test checks behind the scored row that no planted example exercises.`,
-      source: "Found by comparing the parts each check registers with the parts the planted examples exercise.",
-      change: "Planting a defect and a harmless twin for each of these parts would let them be scored.",
-      why: "No planted defect exercises these parts, so the score of the other row is not a rate for them.",
+      measured: `${parts.length} parts of the ${unscored.length} pen-test checks behind the scored row that no scored example exercises.`,
+      source: "Found by comparing the parts each check registers with the parts the scored examples exercise.",
+      change: "Scoring each of these parts against a planted defect and a harmless lookalike, adding them where they are missing, would let them be scored.",
+      why: "No scored example exercises these parts, so the score of the other row is not a rate for them.",
       standIns: standInWords(inputs.substituteGates),
       limits: ["No rate: nothing here was scored.", "It says nothing about this module at another tier, or about another module."],
     },
@@ -413,7 +414,7 @@ interface StandIn {
   readonly plain?: string;
 }
 
-const standInWords = (gates: readonly StandIn[]): string[] => gates.map((gate) => gate.plain ?? "Another check stands in for a score; it is named in the machine-readable engagement document.");
+const standInWords = (gates: readonly StandIn[]): string[] => gates.map((gate) => gate.plain ?? UNNAMED_STAND_IN);
 
 interface M2DynamicInputs {
   readonly root?: string;
@@ -498,10 +499,10 @@ export function m2DynamicObservations(inputs: M2DynamicInputs): EffectivenessObs
       substituteGates: inputs.substituteGates.map(({ what, cadence }) => ({ what, cadence })),
       doesNotEstablish: ["any rate — the substitute gates show the probes run and the plant is conserved, not how often a live defect is caught", "anything about M2 at another tier, or about another module"],
       plain: {
-        measured: `${rest.length} of the ${inputs.producerIds.length} pen-test checks have no planted example and are not scored.`,
-        source: "Found by comparing the registered checks with the checks the planted examples exercise.",
-        change: "Planting a defect and a harmless twin for each of these checks would let them be scored.",
-        why: "The practice application plants its defects in web routes only, so these checks have nothing planted to be scored against.",
+        measured: `${rest.length} of the ${inputs.producerIds.length} pen-test checks have no planted defect paired with a harmless lookalike, so they are not scored.`,
+        source: "Found by comparing the registered checks with the checks the scored examples exercise.",
+        change: "Planting a defect and a harmless lookalike for each of these checks, wherever one is missing, would let them be scored.",
+        why: "The practice application plants its scored defects in web routes only. At least one of these checks, the one for live messaging channels, has a planted example but no harmless lookalike, and a score needs both.",
         standIns: standInWords(inputs.substituteGates),
         limits: ["No rate: the stand-in checks show the probes run and a planted defect is not lost, not how often a live defect is caught.", "It says nothing about this module at another tier, or about another module."],
       },

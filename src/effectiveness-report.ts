@@ -17,7 +17,7 @@
 
 import { createHash } from "node:crypto";
 import type { AuditModule } from "./audit-coverage.js";
-import { PRODUCER_TIERS, type PlainWords, type ProducerTier } from "./effectiveness-schema.js";
+import { PRODUCER_TIERS, UNNAMED_STAND_IN, UNRECORDED_SCHEDULE, type PlainWords, type ProducerTier } from "./effectiveness-schema.js";
 
 // The ten modules in report order, with the names of the coverage ledger (MODULES in
 // src/audit-coverage.ts). They are repeated here because src/findings.ts admits this section, and
@@ -194,12 +194,27 @@ const outsideRateLimitations = (population: { recordedGaps: number; listedNotSco
 const wordedList = (value: unknown): string[] => (Array.isArray(value) ? value.map(worded) : []);
 
 /** The producer's client words, or nothing: a partly formed block is not completed by guessing. */
-function plainOf(value: unknown): PlainWords | undefined {
-  if (!isObject(value)) return undefined;
-  const list = (entries: unknown): entries is string[] => Array.isArray(entries) && entries.every(isText);
-  if (!isText(value.measured) || !isText(value.source) || !isText(value.change) || !list(value.standIns) || !list(value.limits)) return undefined;
-  return { measured: value.measured, source: value.source, change: value.change, ...(isText(value.why) ? { why: value.why } : {}), standIns: value.standIns, limits: value.limits };
+const PLAIN_LIST_MAX = 32;
+const PLAIN_SENTENCES = ["measured", "source", "change", "why"] as const;
+const PLAIN_LISTS = ["standIns", "limits"] as const;
+
+/** The one shape a plain block may have, for reading a result and for admitting a stored document. */
+function plainProblems(value: unknown, at: string): string[] {
+  if (!isObject(value)) return [`${at}: expected an object`];
+  const sentence = (entry: unknown): boolean => isText(entry) && entry.length <= SENTENCE_MAX;
+  const expected = `expected text of at most ${SENTENCE_MAX} characters`;
+  const known: readonly string[] = [...PLAIN_SENTENCES, ...PLAIN_LISTS];
+  const out = Object.keys(value).some((key) => !known.includes(key)) ? [`${at}: only ${known.join(", ")} are known`] : [];
+  for (const key of PLAIN_SENTENCES) if (!(key === "why" && value[key] === undefined) && !sentence(value[key])) out.push(`${at}.${key}: ${expected}`);
+  for (const key of PLAIN_LISTS) {
+    const list = value[key];
+    if (!Array.isArray(list) || list.length > PLAIN_LIST_MAX) out.push(`${at}.${key}: expected a list of at most ${PLAIN_LIST_MAX} sentences`);
+    else if (!list.every(sentence)) out.push(`${at}.${key}: ${expected} in every entry`);
+  }
+  return out;
 }
+
+const plainOf = (value: unknown): PlainWords | undefined => (plainProblems(value, "plain").length ? undefined : (value as PlainWords));
 
 function reasonOf(value: unknown, fallbackKind: string): EffectivenessReasonV1 | null {
   if (typeof value === "string") return { kind: fallbackKind, claim: worded(value), provenance: null, falsifier: null, owner: null, decision: null };
@@ -410,6 +425,7 @@ function rowProblems(row: unknown, index: number): string[] {
   if (!isModule(row.module)) out.push(`${at}.module: expected M1-M10`);
   if (!isTier(row.tier)) out.push(`${at}.tier: expected one of ${PRODUCER_TIERS.join(", ")}`);
   if (!(ROW_STATES as readonly unknown[]).includes(row.state)) out.push(`${at}.state: expected one of ${ROW_STATES.join(", ")}`);
+  if (row.plain !== undefined) out.push(...plainProblems(row.plain, `${at}.plain`));
   for (const key of ["metric", "observation"]) if (!isText(row[key])) out.push(`${at}.${key}: expected a non-empty string`);
   if (!Array.isArray(row.limitations) || !row.limitations.every(isText)) out.push(`${at}.limitations: expected an array of strings`);
   const population = isObject(row.population) ? row.population : {};
@@ -579,7 +595,7 @@ export function effectivenessHeadline(row: EffectivenessRowV1): string {
  */
 export function formatEffectivenessSummary(section: EffectivenessSectionV1): string[] {
   if (section.state === "not-assessed") return [...EFFECTIVENESS_MODULES.map((module) => `${effectivenessModuleTitle(module)}: not assessed (${section.reasonCode})`), `The client report says: ${effectivenessWithheldText(section.reasonCode)}`];
-  const unworded = section.rows.filter((row) => Object.values(EFFECTIVENESS_FALLBACK).some((sentence) => JSON.stringify(effectivenessClientRow(row)).includes(sentence))).length;
+  const unworded = section.rows.filter((row) => effectivenessClientView(row).fixedSentence).length;
   const { measuredOn, harveyRevision } = effectivenessClientSource(section);
   const modules = EFFECTIVENESS_MODULES.flatMap((module) => {
     const tiers = EFFECTIVENESS_TIERS.map((tier) => {
@@ -596,20 +612,27 @@ export function formatEffectivenessSummary(section: EffectivenessSectionV1): str
 // report prints only counts, this file's own sentences and the producer's plain words.
 // ---------------------------------------------------------------------------------------------
 
-// A producer's sentence is printed only when nothing in it looks like a file, a command, a CI job or
-// a run number. A sentence that does is replaced whole by a fixed one: rewriting it would mean
-// guessing which part is safe.
-const INTERNAL_TEXT: readonly RegExp[] = [
-  /[`$\\/_#<>{}=|@*~^[\]]/,
-  /\d{6,}/,
-  /(?:^|\s)--?[A-Za-z]/,
-  /\b(?:pnpm|npm|npx|node|tsx|git|glab|gh|curl|grep|sudo|bash|docker|jq|vitest|exit \d)\b|\btest -/,
-  /\b(?:job|pipeline|workflow|runner)s?\b|\brun[- ]?(?:id|number)\b/i,
-  /\w:\w/,
-  /\.(?:ts|tsx|mjs|cjs|js|json|ya?ml|sh|md|sql)\b/i,
-  /\b(?:validate-[a-z]+|dry-run|run-audit)\b/,
-];
-export const isPlainClientText = (value: unknown): value is string => isText(value) && !INTERNAL_TEXT.some((pattern) => pattern.test(value));
+// A producer's sentence is printed only when every word of it has a shape plain English has. Anything
+// else (a path, a command, an identifier, a long number) replaces the whole sentence with a fixed one:
+// rewriting it would mean guessing which part is safe. A new compound or name is refused until it is
+// added to the reviewed words.
+const SENTENCE_MAX = 500;
+const PLAIN_CHARACTERS = /^[A-Za-z0-9 ,.;:'()?-]+$/;
+const PLAIN_WORD = /^(?:M(?:10|[1-9])|[A-Za-z][a-z]*(?:'[a-z]+)?|\d{1,4}|\d{4}-\d{2}-\d{2})$/;
+const REVIEWED_WORDS: ReadonlySet<string> = new Set(["AI", "AI-assisted", "JavaScript", "TypeScript", "blocking-call", "dead-code", "false-alarm", "hand-written", "machine-readable", "mutation-testing", "near-copies", "over-budget", "page-boundary", "pen-test", "recall-only", "sign-in", "specificity-only", "stand-in", "tenant-scope", "test-quality", "unused-code", "yes-or-no"]);
+// Commands, tools and CI words that are shaped like English. "Python" is also a language name, so only
+// its command spelling is here.
+const COMMAND_WORD = /^(?:apt|awk|bash|brew|bun|cargo|cat|cd|chmod|curl|deno|docker|dockerfile|env|eslint|exit|gh|git|glab|gradle|grep|heavy|helm|jest|job|jobs|jq|jscpd|knip|kubectl|make|makefile|mvn|node|npm|npx|pip|pipeline|pipelines|playwright|pnpm|psql|pytest|rm|runner|runners|sed|semgrep|sh|stryker|sudo|supabase|terraform|tsc|tsx|vitest|wget|workflow|workflows|yarn|zsh)$/i;
+const NUMBERED_RUN = /\b(?:run|build|id|number)s?\b[ :;,.'()?-]*\d/i;
+
+export function isPlainClientText(value: unknown): value is string {
+  if (!isText(value) || value.length > SENTENCE_MAX || !PLAIN_CHARACTERS.test(value) || NUMBERED_RUN.test(value)) return false;
+  return value.split(" ").filter(Boolean).every((token) => {
+    const word = token.replace(/^['(]+/, "").replace(/[)',.;:?]+$/, "");
+    if (REVIEWED_WORDS.has(word) || REVIEWED_WORDS.has(word.charAt(0).toLowerCase() + word.slice(1))) return true;
+    return PLAIN_WORD.test(word) && !COMMAND_WORD.test(word) && word !== "python";
+  });
+}
 const plainOr = (value: unknown, fallback: string): string => (isPlainClientText(value) ? value : fallback);
 
 const KEPT_INTERNALLY = "is kept in the machine-readable engagement document; this report has no plain-language wording for it.";
@@ -651,6 +674,16 @@ export interface EffectivenessClientRow {
 }
 
 const NO_LIMIT_RECORDED = "No further limit is recorded for this row.";
+
+// Every sentence that stands where the producer's own words should: this file's and the producers'.
+const FIXED_SENTENCE_MARKS: readonly string[] = ["this report has no plain-language wording", UNNAMED_STAND_IN, UNRECORDED_SCHEDULE, UNRECOGNISED_WORDS.measured];
+
+/** The client view of one row, and whether any of it is a fixed sentence for want of plain words. */
+export function effectivenessClientView(row: EffectivenessRowV1): { client: EffectivenessClientRow; fixedSentence: boolean } {
+  const client = effectivenessClientRow(row);
+  const printed = [client.whatWasMeasured, client.whyNoScore, client.whereItCameFrom, client.whatWouldChangeIt, ...(client.checksThatStandIn ?? []), ...client.limitations, ...(client.notMeasured ?? []).map((entry) => entry.reason)];
+  return { client, fixedSentence: printed.some((sentence) => FIXED_SENTENCE_MARKS.some((mark) => sentence?.includes(mark))) };
+}
 
 export function effectivenessClientRow(row: EffectivenessRowV1): EffectivenessClientRow {
   const outside = outsideRateLimitations(row.population);

@@ -76,6 +76,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse, parseDocument } from "yaml";
+import { UNRECORDED_SCHEDULE } from "./effectiveness-schema.js";
 import { githubRunScripts, githubWorkflowFiles } from "./github-workflow-scripts.js";
 import { HEAVY_CLI_TESTS } from "./heavy-cli-tests.js";
 import { readNamesSafe, readRecursiveSafe, statSafe } from "./fs-walk.js";
@@ -1260,7 +1261,7 @@ export function plainCadence(cadence: Cadence): string {
     case "verify":
       return "It is recalculated every time a change to Harvey is tested.";
     case "workflow":
-      return cadence.plainWhen ?? "When it runs is recorded in the machine-readable engagement document.";
+      return cadence.plainWhen ?? UNRECORDED_SCHEDULE;
     case "none":
       return "It runs on no schedule, only when someone starts it by hand.";
   }

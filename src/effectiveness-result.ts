@@ -966,8 +966,8 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
   if (m1Tagged.length) observations.push(artifactRow("M1/free/module-tagged-rows-committed-artifact", "M1", m1Tagged, "src/detectors/m5-exception-flow.ts (M1EXC-* auth-boundary family) via the committed dry-run", `${m1Tagged.length} explicitly M1-tagged answer-key rows, scored against the committed offline scan (validate-calibration scores the same rows live in its own M1-tagged block, #1447)`, ["the live gate's verdict — this row reads the committed artifact; the live scan of these rows is validate-calibration's M1-tagged block (#1447), whose result this row does not carry", "precision of the auth-boundary family — see the unpaired reason on this row"], {
     measured: `${m1Tagged.length} planted items for the security checks around error handling, scored against a saved scan.`,
     limits: ["It is not the verdict of a live scan; this row reads a saved scan.", "The share of flagged items that were real is not measured; the reason is stated with this row."],
-    why: "The answer key has planted defects for this family and no harmless lookalike, so only the share caught is measured.",
-    change: "Adding a harmless lookalike to the answer key would let the share of flagged items that were real be measured.",
+    why: "The answer key has planted defects for this family and no harmless lookalike counted under this module, so only the share caught is measured.",
+    change: "Counting a harmless lookalike under this module would let the share of flagged items that were real be measured.",
   }, { side: "negatives", reason: M1_TAGGED_UNPAIRED }));
   observations.push(...heuristicObservations(root, gates));
   observations.push(gateBoundObservation(root, gates.find((g) => g.id === "validate-connected"), "validate-connected", {
@@ -1097,7 +1097,7 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
     measured: "One planted blocking-call defect in server code, run through the performance detector.",
     source: `Calculated by running the detector over a fixed code example. ${plainCadence({ kind: "verify" })}`,
     change: "Adding a harmless lookalike to the answer key would let the share of flagged items that were real be measured.",
-    why: "The answer key has one planted defect for this check and no harmless lookalike, so only the share caught is measured.",
+    why: "No harmless lookalike is scored for this check: its harmless shapes are tried only by a separate test. So only the share caught is measured.",
     standIns: [],
     limits: [CORPUS_NOT_FIELD_PLAIN, "It does not measure how often this check is right about what it flags; the reason is stated with this row.", NOT_OTHER_TIERS_PLAIN],
   }, undefined, { side: "negatives", reason: M7_OWASP_UNPAIRED }));
@@ -1141,7 +1141,7 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
     source: `Recalculated from a recorded run. ${plainCadence({ kind: "verify" })}`,
     change: "A new recording or a change to the conversion would change these figures.",
     standIns: [],
-    limits: ["It is a recording of a mutation-testing run, not a live run on your code.", "The confidence level of each of these findings was assigned from the finding itself so it could be scored.", "It does not measure whether deleting code goes unnoticed; that has its own row.", NOT_OTHER_TIERS_PLAIN],
+    limits: ["It is a recording of a mutation-testing run, not a live run on your code.", "These findings carry no precision level of their own, so one was assigned from the confidence of each so it could be scored.", "It does not measure whether deleting code goes unnoticed; that has its own row.", NOT_OTHER_TIERS_PLAIN],
   }));
   const stubRows = m8StubCheckRows(corpus);
   observations.push({

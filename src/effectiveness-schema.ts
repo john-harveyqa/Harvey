@@ -217,3 +217,7 @@ export interface PlainWords {
   /** One per `doesNotEstablish` entry of the row, in order. */
   readonly limits: readonly string[];
 }
+
+// A producer's own fixed sentences for want of words; the report counts the rows that print one.
+export const UNNAMED_STAND_IN = "Another check stands in for a score; it is named in the machine-readable engagement document.";
+export const UNRECORDED_SCHEDULE = "When it runs is recorded in the machine-readable engagement document.";
