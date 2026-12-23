@@ -296,7 +296,7 @@ describe("a listed M1 tenant-scoping step that did not run lowers the cover sent
   it("leaves the operator's sentence and the pill alone for an unlisted M1 notice, a listed one that is not core-not-run, and an M1 row partial for another reason", () => {
     for (const doc of [assemble(allRan(), [notice("M1-BRIEF-00")]), assemble(allRan(), [notice("M1-EXT-00", "optional-scope")]), assemble(withStatus("M1", "partial"), [])]) {
       expect(doc.meta.tenantIsolation).toBe(stated);
-      expect(cover(doc)).toContain(`${stated} <span class="pill">verified</span>`);
+      expect(cover(doc)).toContain(`${stated} <span class="pill">tenant-isolation checks ran in full</span>`);
     }
   });
 
@@ -351,7 +351,7 @@ describe("the operator's own sentence is kept beside the derived one (operator r
       expect(card(doc).lead).toContain(`Not fully verified — see ${scope} scope <span class="pill pill-unverified">NOT verified this engagement`);
       expect(card(doc).lead).not.toContain(written);
       expect(card(doc).own).toBe(line(written));
-      expect(buildHtml(doc)).not.toContain('<span class="pill">verified</span>');
+      expect(buildHtml(doc)).not.toContain('<span class="pill">tenant-isolation checks ran in full</span>');
       // A second assembly of the delivered metadata says the same, and a later complete run gets the operator's words back.
       expect(assembleEngagementDocument(recorded, env, [...findings], doc.meta).meta).toEqual(doc.meta);
       const complete = assembleEngagementDocument(allRan(), env, [], doc.meta).meta;
@@ -375,7 +375,14 @@ describe("the operator's own sentence is kept beside the derived one (operator r
     expect(card(doc).own).toContain("&lt;img src=x onerror=");
     expect(buildHtml(doc)).not.toContain("<img src=x");
     expect(card(assemble(allRan(), [])).own).toBeUndefined();
-    expect(card(assemble(allRan(), [])).lead).toContain(`${stated} <span class="pill">verified</span>`);
+    expect(card(assemble(allRan(), [])).lead).toContain(`${stated} <span class="pill">tenant-isolation checks ran in full</span>`);
+  });
+
+  it("says the checks ran in full, never verified, beside a negative operator sentence when the run is complete", () => {
+    const negative = "Isolation broken: cross-tenant read confirmed";
+    const { lead, own } = card(assemble(allRan(), [], negative));
+    expect([lead, own]).toEqual([`${negative} <span class="pill">tenant-isolation checks ran in full</span>`, undefined]);
+    expect(lead).not.toContain(">verified<");
   });
 
   it("puts the caveat over a 'Verified' in a document assembled before this rule and rendered again", () => {
@@ -393,7 +400,7 @@ describe("the operator's own sentence is kept beside the derived one (operator r
     const doc = assembleEngagementDocument(recorded(), env, [], { ...delivered, tenantIsolation: edited });
     const { lead, own } = card(doc);
     if (scope === "short") expect([lead.startsWith("Not fully verified — see M2 scope"), own]).toEqual([true, line(edited)]);
-    else expect([lead.startsWith(`${edited} <span class="pill">verified</span>`), own]).toEqual([true, undefined]);
+    else expect([lead.startsWith(`${edited} <span class="pill">tenant-isolation checks ran in full</span>`), own]).toEqual([true, undefined]);
     expect(buildHtml(doc)).not.toContain(stated);
   });
 
