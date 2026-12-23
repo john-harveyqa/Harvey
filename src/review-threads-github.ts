@@ -257,9 +257,9 @@ function strippedView(text: string): { text: string; clean: (from: number, to: n
   return { text: view.text, clean: (from, to) => view.kept[to - 1]! - view.kept[from]! === to - 1 - from };
 }
 
-function credentialHits(asWritten: string, secrets: readonly string[], clean: (from: number, to: number) => boolean = ALWAYS_CLEAN): { hits: Hit[]; shown: { from: number; to: number }[] | undefined } {
+function credentialHits(asWritten: string, secrets: readonly string[], clean: (from: number, to: number) => boolean = ALWAYS_CLEAN, below = true): { hits: Hit[]; shown: { from: number; to: number }[] | undefined } {
   // A body that holds a held value is read whole: blanking must never stand between a value and its match.
-  const text = secrets.some((s) => s !== "" && asWritten.includes(s)) ? asWritten : blankProse(asWritten);
+  const text = secrets.some((s) => s !== "" && asWritten.includes(s)) ? asWritten : blankProse(asWritten, below);
   const hits: Hit[] = [];
   for (const source of [LEGACY_ASSIGNMENT, ASSIGNMENT]) {
     const re = new RegExp(source.source, source.flags);
@@ -370,8 +370,8 @@ function checkOverride({ by, phrases }: EgressOverride): void {
   }
 }
 
-/** `lifted[i]` holds the phrases the override released in body i; the caller records them in what it posts. */
-export function publishable(bodies: { id: string; body: string }[], held: readonly string[], override?: EgressOverride): { sent: string[]; rewritten: string[]; lifted?: string[][] } {
+/** `lifted[i]` holds the phrases the override released in body i; the caller records them in what it posts. `laidOut` says each body is a verdict whose strings were already checked one by one. */
+export function publishable(bodies: { id: string; body: string }[], held: readonly string[], override?: EgressOverride, laidOut = false): { sent: string[]; rewritten: string[]; lifted?: string[][] } {
   if (override) {
     checkOverride(override);
     // The name is posted too, so it passes the same check as any other text.
@@ -408,10 +408,10 @@ export function publishable(bodies: { id: string; body: string }[], held: readon
       lifted.push([]);
       return text;
     }
-    const raw = credentialHits(read, secrets);
+    const raw = credentialHits(read, secrets, ALWAYS_CLEAN, !laidOut);
     const { shown } = raw;
     const hits = afterOverride(read, raw.hits, phrases, released, denied);
-    const again = seen ? credentialHits(seen.text, withStrippedHeld(secrets, true), seen.clean) : undefined;
+    const again = seen ? credentialHits(seen.text, withStrippedHeld(secrets, true), seen.clean, !laidOut) : undefined;
     // An as-written excerpt hides only what the as-written reading recognised. When the reading
     // without invisible characters recognises something too, the as-written hits are named by rule
     // alone (226-R5-1).
@@ -419,13 +419,21 @@ export function publishable(bodies: { id: string; body: string }[], held: readon
     if (seen && again?.hits.length) refused.push(...excerpts(seen.text, again.hits, again.shown).map((line) => `  ${id}: (invisible characters taken out) ${line}`));
     // What is sent has more replaced than what was read. A hit that shows only there is named by
     // its rule, with no excerpt: around it, a name the replacement took no longer hides its value (226-S4-2).
+    const releasedAsSent = new Map<number, string>();
     if (text !== read) {
       const sentView = strippedView(text);
-      const late = [...afterOverride(text, credentialHits(text, secrets).hits, phrases, new Map(), denied), ...(sentView ? credentialHits(sentView.text, withStrippedHeld(secrets, true), sentView.clean).hits : [])];
+      const late = [...afterOverride(text, credentialHits(text, secrets, ALWAYS_CLEAN, !laidOut).hits, phrases, releasedAsSent, denied), ...(sentView ? credentialHits(sentView.text, withStrippedHeld(secrets, true), sentView.clean, !laidOut).hits : [])];
       if (late.length && !hits.length) refused.push(`  ${id}: ${[...new Set(late.map((h) => h.rule))].join(", ")}, in the text as it would be sent; no excerpt is shown`);
     }
     if (refused.some((line) => line.startsWith(`  ${id}: `))) for (const reason of denied) refused.push(`  ${id}: an allowed phrase covers a match but was not applied: ${reason}`);
-    lifted.push([...released.values()]);
+    // The two readings hold the same words at different offsets, so a phrase is recorded as often as the
+    // reading that released it most often did.
+    const recorded = [...released.values()];
+    for (const phrase of new Set(releasedAsSent.values())) {
+      const more = [...releasedAsSent.values()].filter((p) => p === phrase).length - recorded.filter((p) => p === phrase).length;
+      for (let i = 0; i < more; i++) recorded.push(phrase);
+    }
+    lifted.push(recorded);
     return text;
   });
   if (refused.length) throw new Error(`refusing to publish to GitHub; nothing was sent. Each line names a finding, the rule that fired and the text around the match with the match hidden; reword those findings and run again, or, where a named phrase is only prose, pass --allow-phrase with --allowed-by:\n${refused.join("\n")}`);

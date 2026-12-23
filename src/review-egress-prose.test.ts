@@ -314,3 +314,81 @@ describe("an override releases what it names and no more", () => {
     expect(record(r.body)).toEqual([line(named), line(named)]);
   });
 });
+
+// 253-S2-1: a line holding one word and nothing else is where a wrapped value lands.
+const PARAM = "GET /reset?token=";
+const HEADER = `${AUTH}: Bearer <token>`;
+const LONE: [string, string][] = [
+  ["one lower-case word", `${PARAM}\nswordfish`],
+  ["one lower-case word after CRLF", `${PARAM}\r\nswordfish`],
+  ["one lower-case word after a blank line", `${PARAM}\n\nswordfish`],
+  ["words joined by hyphens", `${PARAM}\ncorrect-horse-battery`],
+  ["a word and a number joined by a slash", `${PARAM}\nswordfish/1987`],
+  ["a word and a number joined by a hash sign", `${PARAM}\nswordfish#1987`],
+  ["one word under a header placeholder", `${HEADER}\nswordfish`],
+  ["a token below a rule line under a header", `${HEADER}\n---\n${TOKEN}`],
+  ["a token below a closing fence", `\`\`\`\n${HEADER}\n\`\`\`\n${TOKEN}`],
+  ["a token below a rule line under a parameter", `${PARAM}\n=====\n${TOKEN}`],
+  // the value opens a longer line
+  ["a token opening the next line", `${PARAM}\n${TOKEN} was printed`],
+  // the window: the fourth word after a construct is still read
+  ["a mixed token as the fourth word after a placeholder", `\`${HEADER}\` and then use ${TOKEN}`],
+  ["a mixed token as the fourth word after a handling word", `secret redaction missed this one ${TOKEN}`],
+  ["a camel-case name inside the window", `${PARAM}\nsee readSourceRevision for that`],
+  // only `secret` is excused before a handling word
+  ["a handling word after another credential word", "token rotation is documented"],
+];
+
+// Review vocabulary that mixes case or digits, each read inside the window.
+const VOCABULARY = ["GitHub", "GitLab#3355", "TypeScript", "JavaScript", "macOS", "253-S1-1", "226-R4-12", "2026-12-23", "M1", "M10", "P2", "30s", "250ms", "64KB", "3x", "base64", "base64url", "sha256", "sha512", "M1-M10", "CLIs", "PRs"];
+
+describe("the look-ahead is bounded to where a value would stand", () => {
+  it.each(LONE)("refuses %s", (_name, summary) => {
+    const { api, comments } = memory();
+    expect(() => postVerdict(api, REPO, 7, verdict(summary), [])).toThrow(/refusing to publish/);
+    expect(comments).toHaveLength(0);
+  });
+
+  it.each(VOCABULARY)("reads %s as prose after a construct on its line and on the next", (word) => {
+    for (const summary of [`\`${HEADER}\` on ${word} only`, `\`${HEADER}\`\nchecked on ${word} only`, `no secret redaction rule, ${word}`]) {
+      expect(post(summary)).toEqual({ readBack: summary, rewritten: [] });
+    }
+  });
+
+  it("reads a finding id straight after a handling word", () => {
+    const summary = "secret redaction 237-R1-1 is fixed";
+    expect(post(summary)).toEqual({ readBack: summary, rewritten: [] });
+  });
+
+  it("passes a following line that is a sentence", () => {
+    const summary = `${HEADER}\nthat is the whole example`;
+    expect(post(summary)).toEqual({ readBack: summary, rewritten: [] });
+  });
+
+  it("stops reading the construct's line after four words", () => {
+    const summary = `\`${HEADER}\` is only an example: readSourceRevision and r6-vialink are unchanged`;
+    expect(post(summary)).toEqual({ readBack: summary, rewritten: [] });
+  });
+
+  it("does not take the next field of a verdict for the construct's next line", () => {
+    const value = { ...verdict(`the probe sent ${HEADER}`), not_examined: ["readSourceRevision"] };
+    const { api } = memory();
+    postVerdict(api, REPO, 7, value, []);
+    expect(JSON.parse(fetchVerdict(api, REPO, 7, { pass: "defect", head: HEAD }).json)).toEqual(value);
+  });
+});
+
+describe("a release seen only in the text as sent", () => {
+  // The path after a written-out line break is replaced only in what is sent, and the longer
+  // replacement turns a short value into one the rule hides.
+  const body = `pa${"ss"}word \\n/tmp`;
+  const sentAs = `pa${"ss"}word \\n[local path]`;
+
+  it("is refused without an override", () => {
+    expect(() => publishable([{ id: "x", body }], [])).toThrow(/in the text as it would be sent/);
+  });
+
+  it("is recorded like any other", () => {
+    expect(publishable([{ id: "x", body }], [], { by: "A. Operator", phrases: [sentAs] })).toMatchObject({ sent: [sentAs], lifted: [[sentAs]] });
+  });
+});

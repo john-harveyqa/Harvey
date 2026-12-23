@@ -30,9 +30,8 @@ const PROSE: readonly RegExp[] = [
   new RegExp(`(?<=[?&])${NAME}(=)(?=$|\\r?\\n(?![ \\t])|&${NAME}=|${CLOSER})`, "dg"),
   // `access_token= parameter`: the word after the equals sign says what the thing is.
   new RegExp(`(?<![\\w.-])${NAME}(=)(?=[ \\t]+(?:query[ \\t]+)?(?:parameters?|params?)(?![\\w-]))`, "dg"),
-  // `secret redaction`, `secret: prefixes, JWT, PEM`: a credential word followed by a word about handling
-  // one. Only `secret` takes the colon: `password: management` is how a password is written.
-  /(?<![A-Za-z])(?:secrets?(?=[: \t])|(?:tokens?|passwords?|bearer|api[_-]?keys?)(?=[ \t]))((?::[ \t]+|[ \t]+)(?:redaction|detection|scanning|scrubbing|rotation|handling|prefixes|patterns|exposure|disclosure|comparison|validation|management|material))(?![\w-])(?![ \t]*[:=])(?=$|[\r\n.,;:)\]`"']|[ \t]+[A-Za-z(])/dgi,
+  // `secret redaction`, `secret: prefixes, JWT, PEM`: the word `secret` followed by a word about handling one.
+  /(?<![A-Za-z])secrets?((?::[ \t]+|[ \t]+)(?:redaction|detection|scanning|scrubbing|rotation|handling|prefixes|patterns|exposure|disclosure|comparison|validation|management|material))(?![\w-])(?![ \t]*[:=])(?=$|[\r\n.,;:)\]`"']|[ \t]+(?:[A-Za-z(]|\d{1,5}-[RS]\d{1,2}-\d))/dgi,
 ];
 
 // `the first pass: "every criterion is met"`: a named review pass and a quoted sentence of plain words,
@@ -41,46 +40,70 @@ const PROSE: readonly RegExp[] = [
 const REVIEW_PASS = /(?<![\w-])(?:defect|security|acceptance|confirm|confirmation|review|first|second|third)[ \t]+pass(:[ \t]*(["'`])((?:[A-Za-z]{1,24}(?:[-'][A-Za-z]{1,24}){0,3}[,;]?[ \t]+){3,60}[A-Za-z]{1,24}(?:[-'][A-Za-z]{1,24}){0,3}[.!?]?)\2)(?![\w+])/dgi;
 const FUNCTION_WORD = /(?:^|\s)(?:is|are|was|were|the|of|to|and|not|no|every|all|with|that|when)(?:\s|$)/i;
 
-// What may follow an excused construct (253-S1-1). Blanking takes away the name that made a value
-// beside it refusable, so the rest of the construct's line and the next line that is not blank may hold
-// only plain words, numbers, row ids and git shas. A token is read between the marks that separate
-// words, and a sha standing where the value would, first after the construct, is not taken as one.
+// What may follow an excused construct (253-S1-1, 253-S2-1). Blanking takes away the name that made a
+// value beside it refusable, so the place where that value would stand is still read: the first four
+// words after the construct on its line, and, when the line ends there, the next line that holds a letter
+// or digit. Four because `= query params: <value>` puts a value third, and a linking word makes it
+// fourth. A word is a whitespace-free run with a letter or digit in it, so separators cost nothing.
+const WINDOW = 4;
 const TAIL_TOKEN = /[^\s"'`()[\]{}<>,;:+|=&?#\\/]+/g;
 const EDGE_MARKS = /^[.!*_…-]+|[.!*_…-]+$/g;
 const PLAIN_PIECE = /^(?:[a-z]{1,24}|[A-Z][a-z]{1,23}|[A-Z]{1,24})$/;
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{7,12})$/;
 const NUMBER = /^(?:\d{1,12}|\d{1,6}[.,]\d{1,6})%?$/;
+// Words a review uses that mix case or digits: a closed list. Other camelCase names are not on it,
+// because they cannot be told from a mixed-case secret.
+const REVIEW_PIECE = /^(?:GitHub|GitLab|TypeScript|JavaScript|macOS|base64(?:url)?|sha256|sha512|(?:CLI|PR|MR|ID|API|URL|SHA)s|M(?:10|[1-9])|P[0-4]|\d{1,4}(?:ms|s|m|h|x|K|KB|MB|GB)?)$/;
+const REVIEW_TOKEN = /^(?:\d{1,5}-[RS]\d{1,2}-\d{1,3}|20\d\d-[01]\d-[0-3]\d)$/;
 function isPlainToken(raw: string): boolean {
   if (!/[\p{L}\p{N}]/u.test(raw)) return raw.length <= 3 || /^(?:[.*…-])+$/.test(raw);
   const token = raw.replace(EDGE_MARKS, "");
-  return NUMBER.test(token) || SHA.test(token) || isCapitalIdentifier(token) || token.split(/[-_.]/).every((part) => PLAIN_PIECE.test(part));
+  return NUMBER.test(token) || SHA.test(token) || REVIEW_TOKEN.test(token) || isCapitalIdentifier(token)
+    || token.split(/[-_.]/).every((part) => PLAIN_PIECE.test(part) || REVIEW_PIECE.test(part));
 }
 
-// For each construct, whether what follows it holds no value. The tokens are read once; `text` has every
-// candidate construct spaced out, so one construct standing after another is not counted against it.
-function plainAfter(text: string): (end: number) => boolean {
-  const values: number[] = [];
-  for (const m of text.matchAll(TAIL_TOKEN)) if (!isPlainToken(m[0])) values.push(m.index);
-  const lineBreak = /[\n\r\u2028\u2029]/g;
-  const nextLine = /\S[^\n\r\u2028\u2029]*/g;
-  const first = new RegExp(TAIL_TOKEN.source, "g");
-  return (end) => {
-    lineBreak.lastIndex = end;
-    nextLine.lastIndex = lineBreak.exec(text)?.index ?? text.length;
-    const next = nextLine.exec(text);
-    const limit = next ? next.index + next[0].length : text.length;
-    let low = 0;
-    let high = values.length;
-    while (low < high) {
-      const mid = (low + high) >> 1;
-      if (values[mid]! >= end) high = mid;
-      else low = mid + 1;
+const LINE_BREAK = /[\n\r\u2028\u2029]/g;
+const LETTER_OR_DIGIT = /[\p{L}\p{N}]/gu;
+
+// The first `limit` words of text[from, to).
+function words(text: string, from: number, to: number, limit: number): string[] {
+  const found: string[] = [];
+  const re = /\S+/g;
+  re.lastIndex = from;
+  for (let m = re.exec(text); m && m.index < to && found.length < limit; m = re.exec(text)) {
+    const word = m[0].slice(0, to - m.index);
+    if (/[\p{L}\p{N}]/u.test(word)) found.push(word);
+  }
+  return found;
+}
+
+const lineEndAt = (text: string, from: number): number => {
+  LINE_BREAK.lastIndex = from;
+  return LINE_BREAK.exec(text)?.index ?? text.length;
+};
+
+const plainWords = (found: readonly string[]): boolean => found.every((word) => (word.match(TAIL_TOKEN) ?? []).every(isPlainToken));
+
+// Whether what follows a construct that ends at `end` holds no value. `text` has every candidate
+// construct spaced out, so one construct standing after another is not counted against it. A line holding
+// one word and nothing else is where a wrapped value lands, whatever its alphabet, so it is never prose.
+// `below` is off for a laid-out verdict, whose next line is the next field: each string was read alone.
+function plainAfter(text: string, end: number, below: boolean): boolean {
+  const lineEnd = lineEndAt(text, end);
+  let found = words(text, end, lineEnd, WINDOW);
+  if (!found.length && below) {
+    LETTER_OR_DIGIT.lastIndex = lineEnd;
+    const next = LETTER_OR_DIGIT.exec(text);
+    if (next) {
+      let start = next.index;
+      while (start > lineEnd && !/[\n\r\u2028\u2029]/.test(text[start - 1]!)) start--;
+      found = words(text, start, lineEndAt(text, next.index), WINDOW);
+      if (found.length === 1) return false;
     }
-    if (low < values.length && values[low]! < limit) return false;
-    first.lastIndex = end;
-    const value = first.exec(text)?.[0].replace(EDGE_MARKS, "") ?? "";
-    return !(SHA.test(value) && /\d/.test(value));
-  };
+  }
+  // A sha standing where the value would, first after the construct, is not taken as a git sha.
+  const first = found[0]?.match(TAIL_TOKEN)?.[0]?.replace(EDGE_MARKS, "") ?? "";
+  return plainWords(found) && !(SHA.test(first) && /\d/.test(first));
 }
 
 const blank = (text: string, spans: readonly (readonly [number, number])[], filler: string): string =>
@@ -91,13 +114,13 @@ const blank = (text: string, spans: readonly (readonly [number, number])[], fill
  * Only the rules that judge text by the words around it read this; the rules that judge a run by its
  * own shape read the text as written.
  */
-export function blankProse(text: string): string {
+export function blankProse(text: string, below = true): string {
   const spans: [number, number][] = [];
   for (const re of PROSE) for (const m of text.matchAll(re)) spans.push([...m.indices![1]!]);
   for (const m of text.matchAll(REVIEW_PASS)) if (FUNCTION_WORD.test(m[3]!)) spans.push([...m.indices![1]!]);
   if (!spans.length) return text;
-  const plain = plainAfter(blank(text, spans, " "));
-  return blank(text, spans.filter(([, to]) => plain(to)), ".");
+  const spaced = blank(text, spans, " ");
+  return blank(text, spans.filter(([, to]) => plainAfter(spaced, to, below)), ".");
 }
 
 // An answer-key row id (`P-SECRET-ROUTE-CONFIG-NUXT-SERVER-NOCONFIG-LOW`): capitals in words of

@@ -147,7 +147,7 @@ function sendJson(api: CommentsApi, repo: GhRepo, pr: number, head: string, valu
   if (!refused.length) {
     const refuses = (body: string): string | undefined => {
       try {
-        const whole = publishable([{ id: head, body }], secrets, override);
+        const whole = publishable([{ id: head, body }], secrets, override, true);
         // The laid-out text repeats the occurrences already read string by string.
         released.push(...(whole.lifted?.[0] ?? []).filter((phrase) => !released.includes(phrase)));
         return whole.rewritten.length ? `  ${head}: a local path is still in the verdict after each string was checked; nothing was sent` : undefined;
