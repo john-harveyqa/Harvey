@@ -704,6 +704,18 @@ describe("test-deps CLI (GitLab #1603)", () => {
     expect(cli(["readers", "dta.txt", "--root", root, "--manifest", manifest], {}, root)).toMatchObject({ code: 0, stdout: "" });
   });
 
+  it("`readers` names the test that lists the directory of a deleted file, and not of one only edited (GitLab #3330)", () => {
+    const { root, manifest } = fixtureRepo();
+    const parsed = parseManifest(readFileSync(manifest, "utf8"));
+    parsed.tests["a.test.ts"]!.reads = [];
+    parsed.tests["a.test.ts"]!.lists = [""];
+    writeFileSync(manifest, JSON.stringify(parsed));
+    const ask = () => cli(["readers", "data.txt", "--root", root, "--manifest", manifest], {}, root);
+    expect(ask()).toMatchObject({ code: 0, stdout: "" });
+    rmSync(join(root, "data.txt"));
+    expect(ask()).toMatchObject({ code: 0, stdout: "a.test.ts\n" });
+  });
+
   // GitLab #1530: a signalled `test-deps run` left its vitest workers running (PPID 1) for close to an
   // hour, because the blocking spawn it ran vitest under dies on the signal with the child still alive.
   // Only processes THIS test started are ever signalled: each fixture test records its own pids, and

@@ -16,7 +16,8 @@ import { fetchManifest } from "./test-deps.js";
 // `check` reads the report (the executor's JSON, or just its `reader_report` array) and exits 1 when a changed file has no
 // report row, a reader `test-deps readers` lists for it (and, for a changed test file, the test itself) is missing, is `run`
 // without a positive count, or is `NOT RUN` without a reason. Every reader reported NOT RUN is printed for the supervisor.
-// `template` prints the skeleton to fill in. Exit 2: it could not answer (a ref that is not a commit in --repo, a base that
+// `template` prints the skeleton to fill in: every reader `check` requires, the narrow ones under `readers` and the broad
+// ones under `broadReaders`, to be covered by one `broadReason` per file or moved into `readers`. Exit 2: it could not answer (a ref that is not a commit in --repo, a base that
 // is not an ancestor of --main (default origin/main), an empty change list, no verified manifest, an unreadable report).
 //
 // The supervisor runs it from its own clean checkout of main: `--repo <checkout at the MR head> --head <MR head sha> --base

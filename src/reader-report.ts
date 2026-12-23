@@ -31,6 +31,8 @@ export interface FileReaders {
    * every file added there, and only a narrow edge makes it show.
    */
   broadReason?: string;
+  /** Written by `template`: the broad readers it left to `broadReason`. `check` derives its own set and ignores this. */
+  broadReaders?: string[];
 }
 
 export type ReaderReport = FileReaders[];
@@ -60,11 +62,12 @@ function isBroadReason(why: string, row: TestRow | undefined, path: string): boo
 
 /**
  * Every light-suite reader of `path`, from main's manifest; a changed test file that still exists is also its own narrow
- * reader, known to the manifest or not. A deleted path keeps the readers the manifest lists for it and has no self-reader.
+ * reader, known to the manifest or not. A deleted path keeps the readers of its content, gains those that list its
+ * directory, and has no self-reader.
  */
 function expectedReaders(manifest: Manifest, path: string, deleted: boolean): ExpectedReader[] {
   const found = new Map<string, boolean>();
-  for (const [test, why] of testReaders(manifest, path)) found.set(test, why.every((reason) => isBroadReason(reason, manifest.tests[test], path)));
+  for (const [test, why] of testReaders(manifest, path, true, deleted)) found.set(test, why.every((reason) => isBroadReason(reason, manifest.tests[test], path)));
   if (TEST_FILE.test(path) && !deleted) found.set(path, false);
   return [...found].map(([test, broad]) => ({ test, broad })).sort((a, b) => a.test.localeCompare(b.test));
 }
@@ -124,13 +127,21 @@ export function checkReaderReport(manifest: Manifest, changed: readonly string[]
   return verdict;
 }
 
-/** The report skeleton for `changed`: every narrow reader NOT RUN with an empty reason, for the executor to fill in. */
+/**
+ * The report skeleton for `changed`, naming every reader `checkReaderReport` requires: each narrow one as a NOT RUN entry
+ * with an empty reason for the executor to fill in, each broad one under `broadReaders` (GitLab #3330: on PR 241 the
+ * skeleton dropped them without a word, and the check then failed on readers the executor had never seen).
+ */
 export function reportTemplate(manifest: Manifest, changed: readonly string[], deleted: ReadonlySet<string> = new Set()): ReaderReport {
-  return [...new Set(changed)].sort().map((file) => ({
-    file,
-    readers: expectedReaders(manifest, file, deleted.has(file)).filter((r) => !r.broad).map((r): ReaderEntry => ({ test: r.test, status: "NOT RUN", reason: "" })),
-    broadReason: "",
-  }));
+  return [...new Set(changed)].sort().map((file) => {
+    const expected = expectedReaders(manifest, file, deleted.has(file));
+    return {
+      file,
+      readers: expected.filter((r) => !r.broad).map((r): ReaderEntry => ({ test: r.test, status: "NOT RUN", reason: "" })),
+      broadReason: "",
+      broadReaders: expected.filter((r) => r.broad).map((r) => r.test),
+    };
+  });
 }
 
 /** What the run reads and does, injected so a test needs neither the network nor a manifest on disk. */
@@ -190,7 +201,10 @@ export async function runReaderReport(options: ReaderReportOptions, deps: Reader
   const fetched = await deps.manifest();
   if ("reason" in fetched) return refuse(`no manifest: ${fetched.reason}`);
   if (options.mode === "template") {
-    out.stdout.push(JSON.stringify({ reader_report: reportTemplate(fetched.manifest, changed, deleted) }, null, 2));
+    const template = reportTemplate(fetched.manifest, changed, deleted);
+    out.stdout.push(JSON.stringify({ reader_report: template }, null, 2));
+    const count = (pick: (row: FileReaders) => readonly unknown[]): number => template.reduce((sum, row) => sum + pick(row).length, 0);
+    out.stderr.push(`reader-report: ${count((row) => row.readers)} reader(s) to fill in under \`readers\`; ${count((row) => row.broadReaders!)} broad reader(s) left under \`broadReaders\`, which check refuses while that file's \`broadReason\` is empty`);
     return out;
   }
   let parsed: ReaderReport;

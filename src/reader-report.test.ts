@@ -137,7 +137,7 @@ describe("reader report check (GitLab #2695)", () => {
 
   it("the template lists the narrow readers as unfilled NOT RUN rows that fail the check", () => {
     const template = reportTemplate(manifest, [REGISTRY]);
-    expect(template).toEqual([{ file: REGISTRY, readers: [{ test: MEMBRANE, status: "NOT RUN", reason: "" }, { test: OTHER, status: "NOT RUN", reason: "" }], broadReason: "" }]);
+    expect(template).toEqual([{ file: REGISTRY, readers: [{ test: MEMBRANE, status: "NOT RUN", reason: "" }, { test: OTHER, status: "NOT RUN", reason: "" }], broadReason: "", broadReaders: [SPAWNER, WIDE] }]);
     expect(checkReaderReport(manifest, [REGISTRY], template).failures).toHaveLength(4);
   });
 

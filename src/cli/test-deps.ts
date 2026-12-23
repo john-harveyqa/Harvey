@@ -688,7 +688,7 @@ function readers(root: string, manifestPath: string, arg: string): number {
     console.error(`test-deps readers: ${path} is in neither the manifest nor git's tracked and unignored files; check the spelling, or create a new file first and ask again`);
     return 1;
   }
-  const found = testReaders(read.manifest, path);
+  const found = testReaders(read.manifest, path, true, !existsSync(target));
   console.error(`test-deps readers: ${found.size} light-suite file(s) read ${path} (manifest traced at ${read.manifest.commit})`);
   for (const [test, why] of [...found].sort(([a], [b]) => a.localeCompare(b))) {
     console.log(test);
