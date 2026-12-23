@@ -14,7 +14,7 @@
 // disagree about what a workspace member is.
 
 import { existsSync, realpathSync } from "node:fs";
-import { isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { errorCause, renderClientText, reportFrame, type ClientText } from "./client-path-text.js";
 import { findEntriesNamed, readEntriesSafe, readFileInside } from "./fs-walk.js";
@@ -349,9 +349,35 @@ const LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnp
 // GitLab#3308: beside build output, dependencies and the implicit workspace excludes, test and vendored folders.
 const TEST_AND_VENDORED_DIRS = ["test", "tests", "__tests__", "__fixtures__", "vendored", "third_party"];
 
+const STRYKER_CONFIG = /^stryker(?:\.[^.]+)*\.(?:json|jsonc|[cm]?[jt]s)$/;
+const KNIP_CONFIGS = ["knip.json", "knip.jsonc", ".knip.json", ".knip.jsonc", "knip.ts", "knip.js", "knip.config.ts", "knip.config.js"];
+
 interface UndeclaredPackage {
   dir: string;
   lockfile: string;
+  /** A Stryker configuration sits at or below the folder, so the mutation plan may run from it. */
+  ownMutationConfig: boolean;
+}
+
+/**
+ * Whether a knip configuration at one of `dirs`, or above it up to the repository boundary, could list a folder as a knip
+ * workspace that no package manager declares. A configuration that is there counts whatever it says.
+ */
+export function mayConfigureKnip(dirs: readonly string[]): boolean {
+  return dirs.some((start) => {
+    for (let dir = resolve(start); ; dir = dirname(dir)) {
+      if (KNIP_CONFIGS.some((name) => existsSync(join(dir, name)))) return true;
+      const manifest = join(dir, "package.json");
+      if (existsSync(manifest)) {
+        try {
+          if (parseJsonObject(readFileInside(dir, manifest))?.knip !== undefined) return true;
+        } catch {
+          return true;
+        }
+      }
+      if (existsSync(join(dir, ".git")) || dirname(dir) === dir) return false;
+    }
+  });
 }
 
 /**
@@ -360,7 +386,7 @@ interface UndeclaredPackage {
  * folders are not counted. `stopped` says why the search did not finish.
  */
 export function findUndeclaredPackages(repoRoot: string): { packages: UndeclaredPackage[]; stopped?: string } {
-  const walk = findEntriesNamed(repoRoot, ["package.json", ...LOCKFILES], { skipFolders: TEST_AND_VENDORED_DIRS.concat(Array.from(GLOB_SKIP_DIRS), Array.from(IMPLICIT_WORKSPACE_EXCLUDE_DIRS)) });
+  const walk = findEntriesNamed(repoRoot, ["package.json", ...LOCKFILES], { also: STRYKER_CONFIG, skipFolders: TEST_AND_VENDORED_DIRS.concat(Array.from(GLOB_SKIP_DIRS), Array.from(IMPLICIT_WORKSPACE_EXCLUDE_DIRS)) });
   const found = new Set(walk.found);
   const declared = new Set(discoverWorkspaceInventory(repoRoot).packages.map((entry) => entry.dir));
   const packages = walk.found
@@ -369,7 +395,8 @@ export function findUndeclaredPackages(repoRoot: string): { packages: Undeclared
     .filter((dir) => dir !== "." && !declared.has(dir) && !dir.split("/").some((segment) => segment.startsWith(".")))
     .flatMap((dir) => {
       const lockfile = LOCKFILES.find((name) => found.has(`${dir}/${name}`));
-      return lockfile ? [{ dir, lockfile }] : [];
+      const ownMutationConfig = walk.found.some((path) => path.startsWith(`${dir}/`) && STRYKER_CONFIG.test(posix.basename(path)));
+      return lockfile ? [{ dir, lockfile, ownMutationConfig }] : [];
     })
     .sort((a, b) => (a.dir < b.dir ? -1 : 1));
   return { packages, ...(walk.complete || !existsSync(repoRoot) ? {} : { stopped: walk.stopped }) };

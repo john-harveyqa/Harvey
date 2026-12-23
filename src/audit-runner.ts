@@ -22,7 +22,8 @@ import type { ProductionProducerBinding } from "./effectiveness-schema.js";
 import { assertUniqueProducerExecutionReceipts, type CommandExecutionReceipt, type ProducerExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding, TestQuality } from "./findings.js";
 import type { JourneyCoverageV1 } from "./journey-grade-schema.js";
-import { findUndeclaredPackages } from "./workspaces.js";
+import { discoverWorkspaceInventory, findUndeclaredPackages, mayConfigureKnip } from "./workspaces.js";
+import { encodedTargetPath } from "./scan/target-path-identity.js";
 import type { TargetOrm } from "./scan/framework-detect.js";
 import type { ValidatedSemgrepRegistryInput } from "./semgrep-registry-input.js";
 import { heldCredentials, redactSecrets } from "./secret-redact.js";
@@ -174,19 +175,62 @@ export function toOutcome(result: ProbeResult): ProbeOutcome {
     : { status: "ran", detail, ...carried };
 }
 
-// GitLab#3308: what each per-app module does with a package's own manifest, and so did not do for a folded one. A module
-// with `skipped` reads partial; the others read the files anyway and only say no separate run was made.
-const FOLDED_PACKAGE_STEPS: Partial<Record<AuditModule, { skipped?: string }>> = {
-  M4: {},
-  M5: { skipped: "a per-app M5 run, including a knip workspace scope taken from its package.json" },
-  M8: { skipped: "test-runner detection from its package.json, and a mutation run of its own test suite" },
-  M9: {},
-  M10: {},
-};
+// GitLab#3308: the rows that say a folder was not enumerated. M4, M9 and M10 fan out over the enumerated apps, so no
+// pass of theirs had the folder as its target. M2's target list is the same enumeration; what a live probe reached is not
+// known here.
+const FOLDED_PACKAGE_MODULES: readonly AuditModule[] = ["M2", "M4", "M5", "M8", "M9", "M10"];
+const PER_APP_MODULES: readonly AuditModule[] = ["M4", "M9", "M10"];
+const NAMES_LISTED = 5;
 
-function discloseFoldedPackages(module: AuditModule, report: ProbeReport, folded: ReturnType<typeof findUndeclaredPackages>, apps: NonNullable<RunContext["apps"]>, targetDir: string): ProbeReport {
-  const steps = FOLDED_PACKAGE_STEPS[module];
-  if (!steps || !isTyped(report)) return report;
+type FoldedPackages = ReturnType<typeof findUndeclaredPackages> & { knipMayList: boolean };
+
+// A folder name is the audited repository's text: redacted first, then encoded, so it cannot restyle or forge a row.
+function printedDir(dir: string, held: readonly string[]): string {
+  return encodedTargetPath(redactSecrets(dir, held));
+}
+
+function listed(names: readonly string[]): string {
+  return `${names.slice(0, NAMES_LISTED).join(", ")}${names.length > NAMES_LISTED ? `, and ${names.length - NAMES_LISTED} more` : ""}`;
+}
+
+/**
+ * The sentences for one row. A step is named as not run only where this run shows it: M5's knip scopes come from the
+ * declarations unless a knip configuration or an app's own workspace declaration exists, and the mutation plan can run from a folder that holds its own
+ * Stryker configuration. `downgrades` says the row has such a step, or the search did not finish.
+ */
+function foldedPackageText(module: AuditModule, rows: readonly (FoldedPackages["packages"][number] & { parent?: string })[], folded: FoldedPackages, held: readonly string[]): { text: string; downgrades: boolean } {
+  const sentences: string[] = [];
+  let downgrades = false;
+  const name = (dir: string): string => `\`${printedDir(dir, held)}/\``;
+  if (rows.length) {
+    const entries = rows.map((pkg) => {
+      const into = pkg.parent === undefined ? "inside no enumerated package" : `folded into ${pkg.parent === "root" ? "the root package" : `\`${printedDir(pkg.parent, held)}\``}`;
+      return `${name(pkg.dir)} (${pkg.lockfile}, ${into})`;
+    });
+    sentences.push(`Not enumerated as ${rows.length === 1 ? "a target of its own, because it has" : "targets of their own, because each has"} its own package.json and lockfile and no workspace declaration names it: ${listed(entries)}.`);
+    if (PER_APP_MODULES.includes(module)) sentences.push(`No separate ${module} pass was run on ${rows.length === 1 ? "it" : "any of them"}.`);
+    if (module === "M5" && !folded.knipMayList) {
+      sentences.push(`Not run for ${rows.length === 1 ? "it" : "any of them"}: a knip workspace scope taken from its package.json, so its own dependencies and entry points were not assessed.`);
+      downgrades = true;
+    }
+    const unrun = module === "M8" ? rows.filter((pkg) => !pkg.ownMutationConfig) : [];
+    if (unrun.length) {
+      const which = unrun.length === rows.length ? (rows.length === 1 ? "it" : "any of them") : listed(unrun.map((pkg) => name(pkg.dir)));
+      sentences.push(`Not run for ${which}: mutation-testing runner detection from its package.json, and a mutation run started from its folder.`);
+      downgrades = true;
+    }
+  }
+  if (folded.stopped) {
+    // findEntriesNamed stops with `<folder>: <why>`; the folder is the repository's text.
+    const at = folded.stopped.lastIndexOf(": ");
+    sentences.push(`The search for undeclared nested packages did not finish (it stopped at \`${printedDir(folded.stopped.slice(0, at), held)}\`: ${folded.stopped.slice(at + 2)}), so there may be more that were not enumerated.`);
+    downgrades = true;
+  }
+  return { text: sentences.join(" "), downgrades };
+}
+
+function discloseFoldedPackages(module: AuditModule, report: ProbeReport, folded: FoldedPackages, apps: NonNullable<RunContext["apps"]>, targetDir: string): ProbeReport {
+  if (!FOLDED_PACKAGE_MODULES.includes(module) || !isTyped(report)) return report;
   const parentOf = (dir: string): string | undefined => apps
     .map((app) => ({ name: app.name, dir: relative(resolve(targetDir), app.path).split(sep).join("/") }))
     .filter((app) => app.dir === "" || dir.startsWith(`${app.dir}/`))
@@ -194,18 +238,23 @@ function discloseFoldedPackages(module: AuditModule, report: ProbeReport, folded
   const rows = folded.packages
     .map((pkg) => ({ ...pkg, parent: parentOf(pkg.dir) }))
     .filter((pkg) => report.instance === undefined || pkg.parent === undefined || pkg.parent === report.instance);
-  const sentences = rows.map((pkg) => {
-    const into = pkg.parent === undefined ? "no enumerated package contains it" : `it is folded into ${pkg.parent === "root" ? "the root package" : `\`${pkg.parent}\``}`;
-    const effect = steps.skipped ? `Not run for it: ${steps.skipped}.` : `${module} was not run separately for it.`;
-    return `\`${pkg.dir}/\` has its own package.json and ${pkg.lockfile} but is not a declared workspace, so it was not enumerated as a target of its own: ${into}. ${effect}`;
-  });
-  if (folded.stopped) sentences.push(`The search for undeclared nested packages did not finish (${folded.stopped}), so there may be more that were not enumerated.`);
-  if (!sentences.length) return report;
-  const text = sentences.join(" ");
+  const { text, downgrades } = foldedPackageText(module, rows, folded, heldCredentials());
+  if (!text) return report;
   if (report.kind === "not-assessed") return { ...report, reason: `${report.reason} ${text}` };
-  return steps.skipped || folded.stopped
+  return downgrades
     ? { ...report, reason: [report.reason, text].filter(Boolean).join(" ") }
     : { ...report, notes: [...(report.notes ?? []), text] };
+}
+
+// Retained evidence already carries the sentences of the run that recorded it, so a replay adds none.
+function foldedPackagesOf(ctx: RunContext): FoldedPackages {
+  if (ctx.retainedEvidence) return { packages: [], knipMayList: false };
+  const found = findUndeclaredPackages(ctx.targetDir);
+  // An app below the root that declares workspaces of its own has M5 scope them when M5 runs on that app.
+  const apps = (ctx.apps ?? []).map((app) => app.path);
+  const knipMayList = found.packages.length > 0 && (mayConfigureKnip([ctx.targetDir, ...apps])
+    || apps.some((app) => resolve(app) !== resolve(ctx.targetDir) && discoverWorkspaceInventory(app).packages.length > 1));
+  return { ...found, knipMayList };
 }
 
 // The seam that keeps this engine testable and offline: probes reach the outside world only through
@@ -222,6 +271,8 @@ export interface RunContext {
    */
   checkoutRoot?: string;
   env: EngagementEnv;
+  /** Set by replay: the runners return retained assessments, which already hold the disclosures of the run that recorded them. */
+  retainedEvidence?: boolean;
   /** An explicitly admitted registry snapshot for the M1 mechanical child. */
   semgrepRegistry?: ValidatedSemgrepRegistryInput;
   // Runs a module's CLI. `ok` requires exit 0 and all declared artifacts; the engine never parses `output` — a module's
@@ -544,7 +595,7 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
   const targetPaths = [...pathSpellings(ctx.targetDir), ...(ctx.recordedClientPaths?.target ?? [])];
   const checkoutPaths = [...(ctx.checkoutRoot === undefined ? [] : pathSpellings(ctx.checkoutRoot)), ...(ctx.recordedClientPaths?.checkout ?? [])];
   const clientText = (text: string): string => relativizeRunPaths(text, targetPaths, checkoutPaths);
-  const folded = findUndeclaredPackages(ctx.targetDir);
+  const folded = foldedPackagesOf(ctx);
 
   // Iterate AUDIT_MODULES, not `runners`: the ledger's shape is owned by the module enumeration,
   // so a registry can never shorten the audit by reordering or under-listing itself.
