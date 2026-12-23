@@ -2,7 +2,7 @@
 // not "the lockfile records this manifest's declaration": a newly added pin beside another importer's copy of the same
 // package is installed by nobody's record, and was judged by nothing.
 
-import { basename } from "node:path";
+import { basename, posix } from "node:path";
 import { isComparableVersion } from "../sbom.js";
 import { parse as parseYaml } from "yaml";
 
@@ -17,7 +17,7 @@ export type ImporterRecord =
    * `unlisted` when it has an entry for the importer and that entry names the package in no section.
    * `refusesFrozen` when its format is one whose package manager was measured to refuse a frozen install then.
    */
-  | { state: "unrecorded"; unlisted?: true; refusesFrozen?: true }
+  | { state: "unrecorded"; unlisted?: true; refusesFrozen?: true; listed?: true }
   /**
    * An override or a hook may account for the difference, and whether it does is not established here. `unlisted` when
    * the lockfile holds no specifier at all for the declaration.
@@ -108,7 +108,10 @@ function pnpmSelection(selected: string, name: string): string {
 export function pnpmImporterKeys(text: string): string[] {
   try {
     const lock: unknown = parseYaml(text);
-    return isRecord(lock) && isRecord(lock.importers) ? Object.entries(lock.importers).filter(([, entry]) => isRecord(entry)).map(([key]) => key) : [];
+    // Only a key spelled as recordFor looks it up (`dir` or `./dir`): another spelling would cover a manifest whose
+    // entry is then never found.
+    const asLookedUp = (key: string): boolean => { const dir = key.replace(/^\.\//, ""); return posix.normalize(dir) === dir && !dir.endsWith("/"); };
+    return isRecord(lock) && isRecord(lock.importers) ? Object.entries(lock.importers).filter(([key, entry]) => isRecord(entry) && asLookedUp(key)).map(([key]) => key) : [];
   } catch {
     return [];
   }
@@ -162,7 +165,7 @@ export function lockfileImporters(lockfile: string, text: string | undefined): L
       if (applicable.length === 0) {
         // pnpm leaves a name matched by `ignoredOptionalDependencies` out of the importer's entry on purpose.
         const ignored = anyMayBeIgnored || ignoredNames.has(name);
-        return { state: "unrecorded", ...(!listed && !ignored && isRecord(importer) ? { unlisted: true as const, ...(refusesFrozen ? { refusesFrozen: true as const } : {}) } : {}) };
+        return { state: "unrecorded", ...(listed ? { listed: true as const } : {}), ...(!listed && !ignored && isRecord(importer) ? { unlisted: true as const, ...(refusesFrozen ? { refusesFrozen: true as const } : {}) } : {}) };
       }
       // pnpm writes the override's value as the specifier it records for a direct dependency the override took.
       const took = listed && applicable.some((entry) => entry.value === locked && (entry.range === undefined || specifiers.some((specifier) => rangeTakes(entry.range!, specifier))));

@@ -368,6 +368,62 @@ describe("a declaration only another importer records (GitLab #3279)", () => {
     expect(await deliveredIds(written({ a: emptied, b: holder }, "  apps/a:\n  apps/a:"))).not.toContain(missing);
   });
 
+  // 256-R1-1: the entry lists the name and no package records it, so "has no entry" would be false.
+  it("draws no row for a dependency the pnpm entry lists and no package records", async () => {
+    const entry = (specifier: string): string => ["    dependencies:", "      foo:", `        specifier: ${specifier}`, "        version: link:../../foo", ""].join("\n");
+    const linked = (specifier: string, header: string): Record<string, string | object> => ({
+      "package.json": { name: "root", private: true }, "pnpm-workspace.yaml": "packages:\n  - apps/*\n",
+      "apps/a/package.json": { name: "a", dependencies: { foo: "^1.0.0" } },
+      "pnpm-lock.yaml": `lockfileVersion: '9.0'\n\n${header}importers:\n\n  .: {}\n\n  apps/a:\n${entry(specifier)}`,
+    });
+    // An override to a link, the same link with no override, and an entry at another specifier.
+    for (const files of [linked("link:../../foo", "overrides:\n  foo: link:foo\n\n"), linked("^1.0.0", ""), linked("^0.9.0", "")]) {
+      expect(await deliveredIds(files)).toEqual([]);
+    }
+  });
+
+  // 256-R1-2: a lockfile entry for a folder no workspace lists. Its manifest is still read, against that lockfile.
+  const unlistedMember = (section: string, key: string, workspace = "autoInstallPeers: false\n"): Record<string, string | object> => ({
+    "package.json": { name: "root", private: true }, "pnpm-workspace.yaml": workspace,
+    "libs/x/package.json": { name: "x", [section]: { axios: "1.0.0" }, ...(section === "peerDependencies" ? { devDependencies: {} } : {}), optionalDependencies: {} },
+    "pnpm-lock.yaml": `lockfileVersion: '9.0'\n\nimporters:\n\n  .: {}\n\n${key}\n`,
+  });
+  const everyStage = async (files: Record<string, string | object>) => {
+    const dir = target(files);
+    const found = [];
+    for (const stage of ["early", "supply"] as const) {
+      const all = await runRegisteredDependencyDetectors({ context: new MechanicalScanContext(dir), pkg: files["package.json"] as never, osv: { failure: "offline fixture" }, skipNetworkChecks: true }, stage);
+      found.push(...Object.values(all.findingsByDetector).flat());
+    }
+    return found;
+  };
+  const advisoryRows = (found: { id: string }[]): number => found.filter((row) => row.id.startsWith("DEP-CVE-") && row.id.endsWith("#libs/x/package.json")).length;
+
+  it.each([["peerDependencies", "  libs/x: {}"], ["dependencies", "  libs/x: {}"], ["dependencies", "  libs/x:\n    dependencies: {}"], ["peerDependencies", "  libs/x:\n    dependencies: {}"]])(
+    "delivers the advisory rows of an unlisted member declaring axios in %s, written %j", async (section, key) => {
+      const found = await everyStage(unlistedMember(section, key));
+      expect(advisoryRows(found)).toBeGreaterThan(0);
+      const document = assembleEngagementDocument([{ module: "M1", status: "ran" }], { connected: true, dynamic: true, llm: true }, found, {
+        client: "Fixture", subtitle: "Audit", date: "2026-12-23", commit: "fixture", auditor: "Harvey", confidential: true,
+        overallHealth: 5, tenantIsolation: "Unmeasured", authModel: "Unmeasured", headline: "Advisories", scope: "Fixture", methodology: "Mechanical", outOfScope: "Live application",
+      });
+      const html = buildHtml(document) as string;
+      expect(renderFidelityBreaches(document, html)).toEqual([]);
+      expect(html).toContain("libs/x/package.json");
+    });
+
+  it("keeps the supply-chain checks of an unlisted member", async () => {
+    const files = { ...unlistedMember("dependencies", "  libs/x: {}"), "libs/x/package.json": { name: "x", dependencies: { axios: "*" } } };
+    const found = await everyStage(files);
+    expect(found.filter((row) => row.id.startsWith("SUP-UNPINNED")).map((row) => row.location)).toEqual(["libs/x/package.json"]);
+  });
+
+  it("keeps the missing-lockfile row for a key spelled as the per-importer reader does not look it up", async () => {
+    for (const key of ["  libs/x/: {}", "  libs//x: {}", "  libs/../libs/x: {}"]) {
+      expect((await everyStage(unlistedMember("dependencies", key))).map((row) => row.id), key).toContain("SUP-NO-LOCKFILE-libs/x/package.json");
+    }
+  });
+
   it("asks an indexed override map, however many declarations are asked about", () => {
     const overrides = Array.from({ length: 50 }, (_, i) => `  'other>pkg${i}': 1.0.0`);
     const records = lockfileImporters("pnpm-lock.yaml", ["lockfileVersion: '9.0'", "overrides:", ...overrides, "importers:", "  .:", "    dependencies: {}", ""].join("\n"));

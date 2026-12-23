@@ -124,7 +124,7 @@ function unassessedPackages(dir: string, lockfile: string): string[] {
 // 219-R1-2: also returns the manifests below the scanned root that no curated root and no root workspace member stands
 // for: a nested lockfile root's workspace members, and a manifest whose only declarations are peers, which the OSV
 // inventory reads as having no dependencies. Each carries its path from the scanned root as its label.
-function nestedCuratedRoots(input: DependencyInput, inventory: OsvInputInventory, nestedManifests: NestedManifests, lockfileLess: DeclaredManifest[], workspaceLabels: ReadonlySet<string>): { roots: CuratedRoot[]; unrooted: { manifests: WorkspaceManifests; tree?: ResolvedTree }[] } {
+function nestedCuratedRoots(input: DependencyInput, inventory: OsvInputInventory, nestedManifests: NestedManifests, lockfileLess: DeclaredManifest[], workspaceLabels: ReadonlySet<string>): { roots: CuratedRoot[]; unrooted: { manifests: WorkspaceManifests; tree?: ResolvedTree }[]; unlistedMembers: string[] } {
   const manifestAt = (dir: string): string | undefined => {
     const path = dir === "." ? "package.json" : `${dir}/package.json`;
     return inventory.inputs.some((entry) => entry.path === path && entry.kind === "manifest") ? path : undefined;
@@ -192,7 +192,17 @@ function nestedCuratedRoots(input: DependencyInput, inventory: OsvInputInventory
   const members = [...lockRoots].sort((a, b) => depth(b) - depth(a)).map((root) => take(unclaimed(dirname(root.tree!.source)), root.tree));
   const peerOnly = inventory.inputs.filter((entry) => entry.kind === "manifest" && entry.disposition === "not-applicable" && basename(entry.path) === "package.json" && entry.path !== "package.json")
     .map((entry) => take(unclaimed(dirname(entry.path)).filter((manifest) => manifest.label === entry.path)));
-  return { roots, unrooted: [...members, ...peerOnly] };
+  // GitLab #3322: a manifest a lockfile covers that no workspace lists (a `pnpm-workspace.yaml` with no `packages`, a
+  // folder that left the workspace) is judged against that lockfile's tree. Without this nothing reads it.
+  const unlistedMembers: string[] = [];
+  const outside = inventory.inputs.filter((entry) => entry.kind === "manifest" && entry.disposition === "covered" && basename(entry.path) === "package.json" && entry.path !== "package.json")
+    .map((entry) => {
+      const manifests = unclaimed(dirname(entry.path)).filter((manifest) => manifest.label === entry.path);
+      if (!claimed.has(entry.path)) unlistedMembers.push(entry.path);
+      const tree = dirname(entry.selectedBy!) === "." ? input.context.dependencyTree : lockRoots.find((root) => root.tree!.source === entry.selectedBy)?.tree;
+      return take(manifests, tree);
+    });
+  return { roots, unrooted: [...members, ...peerOnly, ...outside], unlistedMembers };
 }
 
 /** GitLab #3268: one manifest's curated declarations, sorted by what the lockfile covering it records for that manifest. */
@@ -463,7 +473,8 @@ function hookMayApply(context: DependencyInput["context"], lockfile: string): bo
 }
 
 // GitLab #3279: lockfileSyncUnits asks whether a lockfile records a name. This asks, of the units it calls recorded,
-// whether the declaring manifest's own entry lists the name at all.
+// whether the declaring manifest's own entry lists the name at all. GitLab #3322: a name no package records can still
+// be in a pnpm importer's entry (a `link:`, an override to one), so it is not drawn as having no entry.
 function judgeByImporter(context: DependencyInput["context"], importers: ReturnType<typeof lockfileRecords>, inventory: OsvInputInventory, units: readonly LockfileSyncUnit[]): JudgedSyncUnit[] {
   const names = new Map(context.workspace.manifests.map((manifest) => [manifest.label, manifest.name]));
   const recorded = new Map(inventory.inputs.map((input) => [input.path, new Set([...(input.resolvedPackages ?? []), ...(input.unresolvedPackages ?? []), ...(input.workspacePackages ?? [])]
@@ -474,15 +485,23 @@ function judgeByImporter(context: DependencyInput["context"], importers: ReturnT
     hooks.set(lockfile, known);
     return known;
   };
-  const elsewhere = (unit: LockfileSyncUnit): JudgedSyncUnit["elsewhere"] => {
-    // A manifest the workspace reader did not list has no name here, so any `parent>name` override may be its own.
+  // A manifest the workspace reader did not list has no name here, so any `parent>name` override may be its own.
+  const ask = (unit: LockfileSyncUnit, name: string): ImporterRecord => {
     const importerName = names.get(unit.manifest);
+    return importers({ source: unit.lockfile, candidates: new Map() }, unit.manifest, { name, specifiers: [unit.range], ...(importerName === undefined ? { anyParent: true as const } : { importerName }) });
+  };
+  const listed = (unit: LockfileSyncUnit): boolean => {
+    if (posix.basename(unit.lockfile) !== "pnpm-lock.yaml") return false;
+    const answer = ask(unit, unit.name);
+    return answer.state === "recorded" || (answer.state === "unrecorded" && answer.listed === true) || (answer.state === "uncertain" && answer.unlisted !== true);
+  };
+  const elsewhere = (unit: LockfileSyncUnit): JudgedSyncUnit["elsewhere"] => {
     const real = /^npm:((?:@[^/@]+\/)?[^@]+)(?:@|$)/.exec(unit.range.trim())?.[1];
     // An importer's entry may list a `jsr:` alias under either name, and a lockfile records it as @jsr/<scope>__<name>.
     const jsr = /^jsr:(@[^/@]+\/[^@/]+)(?:@|$)/.exec(unit.range.trim())?.[1] ?? (/^jsr:/.test(unit.range.trim()) && unit.name.startsWith("@") ? unit.name : undefined);
     let refusesFrozen = false;
     const unlisted = [unit.name, ...(jsr ? [jsr] : [])].every((name) => {
-      const answer = importers({ source: unit.lockfile, candidates: new Map() }, unit.manifest, { name, specifiers: [unit.range], ...(importerName === undefined ? { anyParent: true as const } : { importerName }) });
+      const answer = ask(unit, name);
       if (answer.state !== "unrecorded" || answer.unlisted !== true) return false;
       refusesFrozen = answer.refusesFrozen === true;
       return true;
@@ -492,6 +511,7 @@ function judgeByImporter(context: DependencyInput["context"], importers: ReturnT
     return { recordedAs: held ?? unit.name, refusesFrozen };
   };
   return units.map((unit) => {
+    if (!unit.recorded && listed(unit)) return { ...unit, recorded: true };
     const found = unit.recorded ? elsewhere(unit) : undefined;
     return found ? { ...unit, elsewhere: found } : unit;
   });
@@ -531,8 +551,9 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
   const lockfileSync = judgeByImporter(input.context, importers, inventory, lockfileSyncUnits(input.context.legacyAdapterRoot(), inventory));
   const rootLabels = new Set(workspace.manifests.map((manifest) => manifest.label));
   const nestedManifests: NestedManifests = new Map();
-  const { roots: curatedRoots, unrooted } = nestedCuratedRoots(input, inventory, nestedManifests, lockfileLess.manifests, rootLabels);
-  const nested = stage === "supply" ? buildNestedSupply(input, curatedRoots, rootLabels, nestedManifests) : [];
+  const { roots: curatedRoots, unrooted, unlistedMembers } = nestedCuratedRoots(input, inventory, nestedManifests, lockfileLess.manifests, rootLabels);
+  // The supply-chain checks read each unlisted member as they read a manifest with no lockfile.
+  const nested = stage === "supply" ? buildNestedSupply(input, [...curatedRoots, ...unlistedMembers.map((manifest) => ({ manifest, dependencies: {}, units: [] }))], rootLabels, nestedManifests) : [];
   // The curated checks draw no row for a copy a lockfile records without a version, so each lockfile is read
   // for what it leaves out: the scanned root's (the first of the three kinds collectDependencies tries, whether
   // or not it yielded a component) and the lockfile OSV selected in every other directory. Each one read is an
