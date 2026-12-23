@@ -170,6 +170,10 @@ const PNPM_WORKSPACE = "pnpm-workspace.yaml";
 const PNPMFILES = [".pnpmfile.cjs", ".pnpmfile.mjs"];
 // Signs that another package manager, with its own catalogs, installs this folder.
 const OTHER_LOCKFILES = ["yarn.lock", "bun.lock", "bun.lockb"];
+// pnpm takes these as the root manifest where there is no package.json; this loader does not read them.
+const OTHER_ROOT_MANIFESTS = ["package.json5", "package.yaml"];
+// An .npmrc line that names a pnpmfile. Only this test is made of the file; none of its text is kept.
+const NPMRC_PNPMFILE = /^\s*["']?(?:global-)?pnpmfile/im;
 // A catalog list and a root manifest are a few kilobytes. The bounds keep the parse of a client's files short and the
 // text held for them small, per file and across one load.
 export const PNPM_WORKSPACE_MAX_BYTES = 64 * 1024;
@@ -207,6 +211,8 @@ function loadTree(root: string, include: (entry: string) => boolean, scope?: Sou
       if (PNPMFILES.some(held) || held(".yarnrc.yml") || (OTHER_LOCKFILES.some(held) && !held("pnpm-lock.yaml"))) return undefined;
       try {
         const yaml = bytes(PNPM_WORKSPACE, PNPM_WORKSPACE_MAX_BYTES);
+        if (held(".npmrc") && NPMRC_PNPMFILE.test(bytes(".npmrc", PNPM_WORKSPACE_MAX_BYTES).toString("utf8"))) return undefined;
+        if (!held("package.json") && OTHER_ROOT_MANIFESTS.some(held)) return undefined;
         const manifest = held("package.json") ? bytes("package.json", PNPM_ROOT_MANIFEST_MAX_BYTES) : undefined;
         const size = yaml.length + (manifest?.length ?? 0);
         if (workspaceBytes + size > PNPM_WORKSPACES_MAX_TOTAL_BYTES) return undefined;

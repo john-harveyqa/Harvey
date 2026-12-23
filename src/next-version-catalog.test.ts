@@ -189,6 +189,26 @@ describe("what pnpm applies over a catalog leaves it unresolved", () => {
   });
 });
 
+describe("settings pnpm reads from other root files leave a catalog unresolved", () => {
+  const CATALOG = (next: string) => `catalog:\n  next: ${next}\n`;
+  const member = (files: Record<string, string>, next: string) =>
+    scan(tree({ [WORKSPACE]: CATALOG(next), "apps/a/package.json": pkg("catalog:"), "apps/a/app/page.tsx": PAGE, ...files }));
+
+  it.each([
+    ["pnpm.configDependencies in the root manifest", { "package.json": JSON.stringify({ pnpm: { configDependencies: { "pnpm-plugin-x": "1.0.0" } } }) }],
+    ["a package.yaml root manifest", { "package.yaml": "pnpm:\n  overrides:\n    next: 12.3.4\n" }],
+    ["a package.json5 root manifest", { "package.json5": "{ pnpm: { overrides: { next: '12.3.4' } } }" }],
+    ["a pnpmfile named in .npmrc", { ".npmrc": "registry=https://example.invalid/\npnpmfile=hooks.cjs\n" }],
+    ["a global pnpmfile named in .npmrc", { ".npmrc": "global-pnpmfile = hooks.cjs\n" }],
+  ])("%s", (_name, files) => {
+    for (const next of ["15.0.0", "12.3.4"]) expect(member(files, next)).toEqual(["core-not-run apps/a/package.json"]);
+  });
+
+  it("reads a catalog beside an .npmrc that names no pnpmfile", () => {
+    expect(member({ ".npmrc": "registry=https://example.invalid/\n" }, "12.3.4")).toEqual(["finding 12.3"]);
+  });
+});
+
 describe("a devDependencies value does not hide the version pnpm installs", () => {
   it.each(["^14 || ^15", ">=14 <16", "15.X", "v15.1.0", "catalog:", "^14", "14.0.0"])("devDependencies %j beside dependencies 12.3.4", (dev) => {
     expect(app("12.3.4", "catalog:\n  next: 15.0.0\n", { devDependencies: { next: dev } })).toEqual(["finding 12.3"]);

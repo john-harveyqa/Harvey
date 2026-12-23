@@ -399,6 +399,8 @@ function readWorkspaceSettings({ text, rootManifest }: NonNullable<SourceInput["
     return undefined;
   }
   if (!doc || ["pnpmfile", "globalPnpmfile", "configDependencies"].some((key) => own(doc, key) !== undefined)) return undefined;
+  // pnpm also takes config dependencies, which can carry a pnpmfile, from the root manifest.
+  if (own(asRecord(own(root, "pnpm")), "configDependencies") !== undefined) return undefined;
   // pnpm installs an override over the catalog's version, from the workspace file or from the root manifest.
   const keys = [own(doc, "overrides"), own(asRecord(own(root, "pnpm")), "overrides"), own(root, "resolutions")].flatMap((section) => Object.keys(asRecord(section) ?? {}));
   const names: CatalogPackage[] = ["next", "react"];
