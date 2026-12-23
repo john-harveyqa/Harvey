@@ -15,8 +15,9 @@ export type ImporterRecord =
   /**
    * The lockfile keeps a record per importer, holds none for this declaration, and nothing it records explains that.
    * `unlisted` when it has an entry for the importer and that entry names the package in no section.
+   * `refusesFrozen` when its format is one whose package manager was measured to refuse a frozen install then.
    */
-  | { state: "unrecorded"; unlisted?: true }
+  | { state: "unrecorded"; unlisted?: true; refusesFrozen?: true }
   /**
    * An override or a hook may account for the difference, and whether it does is not established here. `unlisted` when
    * the lockfile holds no specifier at all for the declaration.
@@ -52,20 +53,30 @@ interface Override {
   value: unknown;
 }
 
+// The pnpm lockfile formats whose `install --frozen-lockfile` was measured to refuse an importer entry missing a
+// declared dependency (pnpm 8.6.12, 8.15.9, 9.15.9, 11.18.0). pnpm 7.33.7, which writes 5.4, accepted it.
+const FROZEN_REFUSING_FORMATS: ReadonlySet<unknown> = new Set(["6.0", "9.0"]);
+
 // pnpm's own reading of an override key: `>` separates a parent only where the character before it is not a space,
 // `|` or `@`, which is where it is a version comparator instead (`axios@>=1.0.0 <1.22.0`).
-function overridesOf(map: unknown, name: string): Override[] {
-  if (!isRecord(map)) return [];
+// Indexed by the overridden package once per lockfile: a scan of the whole map for each declaration asked about
+// is work that grows with both (242-S1-1).
+function overridesByName(map: unknown): ReadonlyMap<string, Override[]> {
+  const byName = new Map<string, Override[]>();
+  if (!isRecord(map)) return byName;
   const bare = (selector: string): { name: string; range?: string } => {
     const at = selector.indexOf("@", 1);
     return at > 0 ? { name: selector.slice(0, at), range: selector.slice(at + 1) } : { name: selector };
   };
-  return Object.entries(map).flatMap(([key, value]) => {
+  for (const [key, value] of Object.entries(map)) {
     const delimiter = key.search(/[^ |@]>/);
     const child = bare(delimiter === -1 ? key : key.slice(delimiter + 2));
-    if (child.name !== name) return [];
-    return [{ ...(delimiter === -1 ? {} : { parent: bare(key.slice(0, delimiter + 1)).name }), ...(child.range === undefined ? {} : { range: child.range }), value }];
-  });
+    const entry = { ...(delimiter === -1 ? {} : { parent: bare(key.slice(0, delimiter + 1)).name }), ...(child.range === undefined ? {} : { range: child.range }), value };
+    const found = byName.get(child.name);
+    if (found) found.push(entry);
+    else byName.set(child.name, [entry]);
+  }
+  return byName;
 }
 
 // Whether the version a specifier starts at satisfies an override key's range. Only the plain comparator forms are read;
@@ -105,6 +116,12 @@ export function lockfileImporters(lockfile: string, text: string | undefined): L
     }
     if (!isRecord(lock)) return unknown;
     const importers = isRecord(lock.importers) ? lock.importers : { ".": lock };
+    const overrides = overridesByName(lock.overrides);
+    const refusesFrozen = FROZEN_REFUSING_FORMATS.has(lock.lockfileVersion);
+    // pnpm matches these with `*` wildcards and `!` negations, which are not evaluated here: either may match any name.
+    const patterns: unknown[] = Array.isArray(lock.ignoredOptionalDependencies) ? lock.ignoredOptionalDependencies : [];
+    const anyMayBeIgnored = patterns.some((pattern) => typeof pattern !== "string" || pattern.includes("*") || pattern.startsWith("!"));
+    const ignoredNames = new Set(patterns);
     return { recordFor: ({ dir, name, specifiers, importerName, anyParent }, copies) => {
       const importer = importers[dir === "" ? "." : dir] ?? importers[`./${dir}`];
       let locked: unknown;
@@ -128,11 +145,11 @@ export function lockfileImporters(lockfile: string, text: string | undefined): L
       const uncertain: ImporterRecord = { state: "uncertain", ...(listed ? {} : { unlisted: true as const }) };
       if (lock.pnpmfileChecksum !== undefined) return uncertain;
       // A `parent>name` override reaches a direct dependency only of the package named `parent`.
-      const applicable = overridesOf(lock.overrides, name).filter((entry) => anyParent || entry.parent === undefined || entry.parent === importerName);
+      const applicable = (overrides.get(name) ?? []).filter((entry) => anyParent || entry.parent === undefined || entry.parent === importerName);
       if (applicable.length === 0) {
         // pnpm leaves a name matched by `ignoredOptionalDependencies` out of the importer's entry on purpose.
-        const ignored = Array.isArray(lock.ignoredOptionalDependencies) && lock.ignoredOptionalDependencies.some((pattern) => typeof pattern !== "string" || pattern.includes("*") || pattern === name);
-        return { state: "unrecorded", ...(!listed && !ignored && isRecord(importer) ? { unlisted: true as const } : {}) };
+        const ignored = anyMayBeIgnored || ignoredNames.has(name);
+        return { state: "unrecorded", ...(!listed && !ignored && isRecord(importer) ? { unlisted: true as const, ...(refusesFrozen ? { refusesFrozen: true as const } : {}) } : {}) };
       }
       // pnpm writes the override's value as the specifier it records for a direct dependency the override took.
       const took = listed && applicable.some((entry) => entry.value === locked && (entry.range === undefined || specifiers.some((specifier) => rangeTakes(entry.range!, specifier))));

@@ -447,21 +447,65 @@ function buildNestedSupply(input: DependencyInput, roots: readonly CuratedRoot[]
 const unreadableNestedManifests = (nested: readonly NestedSupply[]): string[] => nested
   .flatMap((root) => root.license.declaredFrom.unreadable.map((manifest) => posix.join(dirname(root.manifest), manifest)));
 
+// Whether a pnpmfile hook may apply at `lockfile` with nothing in the lockfile to say so (pnpm 8 and older record no
+// checksum): a `.pnpmfile*` beside it or at the root, or a setting there that names one. A settings file that is
+// present and left unread counts as naming one.
+function hookMayApply(context: DependencyInput["context"], lockfile: string): boolean {
+  const folders = [...new Set([posix.dirname(lockfile), "."])];
+  const unread = [...context.unadmittedPaths, ...context.unreadablePaths, ...context.unassessedAliases.map((alias) => alias.path)];
+  if ([...context.paths, ...unread].some((path) => posix.basename(path).startsWith(".pnpmfile") && folders.includes(posix.dirname(path)))) return true;
+  return folders.flatMap((folder) => [".npmrc", "pnpm-workspace.yaml"].map((file) => posix.join(folder, file))).some((path) => unread.includes(path)
+    || (context.readAdmittedText(path) ?? "").split("\n").some((line) => !/^\s*[#;]/.test(line) && line.toLowerCase().includes("pnpmfile")));
+}
+
 // GitLab #3279: lockfileSyncUnits asks whether a lockfile records a name. This asks, of the units it calls recorded,
 // whether the declaring manifest's own entry lists the name at all.
-function judgeByImporter(context: DependencyInput["context"], importers: ReturnType<typeof lockfileRecords>, units: readonly LockfileSyncUnit[]): JudgedSyncUnit[] {
+function judgeByImporter(context: DependencyInput["context"], importers: ReturnType<typeof lockfileRecords>, inventory: OsvInputInventory, units: readonly LockfileSyncUnit[]): JudgedSyncUnit[] {
   const names = new Map(context.workspace.manifests.map((manifest) => [manifest.label, manifest.name]));
-  const unlisted = (unit: LockfileSyncUnit): boolean => {
+  const recorded = new Map(inventory.inputs.map((input) => [input.path, new Set([...(input.resolvedPackages ?? []), ...(input.unresolvedPackages ?? []), ...(input.workspacePackages ?? [])]
+    .map((identity) => /^npm:((?:@[^/@]+\/)?[^@]+)@/.exec(identity)?.[1]))]));
+  const hooks = new Map<string, boolean>();
+  const hooked = (lockfile: string): boolean => {
+    const known = hooks.get(lockfile) ?? (posix.basename(lockfile) === "pnpm-lock.yaml" && hookMayApply(context, lockfile));
+    hooks.set(lockfile, known);
+    return known;
+  };
+  const elsewhere = (unit: LockfileSyncUnit): JudgedSyncUnit["elsewhere"] => {
     // A manifest the workspace reader did not list has no name here, so any `parent>name` override may be its own.
     const importerName = names.get(unit.manifest);
-    // An importer's entry may list a `jsr:` alias under either name.
-    const jsrName = /^jsr:(@[^/@]+\/[^@/]+)(?:@|$)/.exec(unit.range.trim())?.[1];
-    return [unit.name, ...(jsrName ? [jsrName] : [])].every((name) => {
+    const real = /^npm:((?:@[^/@]+\/)?[^@]+)(?:@|$)/.exec(unit.range.trim())?.[1];
+    // An importer's entry may list a `jsr:` alias under either name, and a lockfile records it as @jsr/<scope>__<name>.
+    const jsr = /^jsr:(@[^/@]+\/[^@/]+)(?:@|$)/.exec(unit.range.trim())?.[1] ?? (/^jsr:/.test(unit.range.trim()) && unit.name.startsWith("@") ? unit.name : undefined);
+    let refusesFrozen = false;
+    const unlisted = [unit.name, ...(jsr ? [jsr] : [])].every((name) => {
       const answer = importers({ source: unit.lockfile, candidates: new Map() }, unit.manifest, { name, specifiers: [unit.range], ...(importerName === undefined ? { anyParent: true as const } : { importerName }) });
-      return answer.state === "unrecorded" && answer.unlisted === true;
+      if (answer.state !== "unrecorded" || answer.unlisted !== true) return false;
+      refusesFrozen = answer.refusesFrozen === true;
+      return true;
     });
+    if (!unlisted || hooked(unit.lockfile)) return undefined;
+    const held = [real, jsr && `@jsr/${jsr.slice(1).replace("/", "__")}`].find((name) => name !== undefined && recorded.get(unit.lockfile)?.has(name));
+    return { recordedAs: held ?? unit.name, refusesFrozen };
   };
-  return units.map((unit) => (unit.recorded && unlisted(unit) ? { ...unit, elsewhere: true } : unit));
+  return units.map((unit) => {
+    const found = unit.recorded ? elsewhere(unit) : undefined;
+    return found ? { ...unit, elsewhere: found } : unit;
+  });
+}
+
+// A peer range longer than this is not parsed (242-S1-1: semver puts no bound of its own on one).
+const PEER_RANGE_LIMIT = 1_024;
+
+// Parsed once per declaration, then asked of every copy. Over the bound or unreadable admits none, so the declaration
+// is named rather than dropped. A prerelease inside the range is admitted, as pnpm admits it for a peer.
+function peerAdmits(specifier: string): (version: string) => boolean {
+  if (specifier.length > PEER_RANGE_LIMIT) return () => false;
+  try {
+    const range = new semver.Range(specifier, { includePrerelease: true });
+    return (version) => range.test(version);
+  } catch {
+    return () => false;
+  }
 }
 
 // pnpm can be set to record no peer at all, so "update the lockfile" alone may change nothing for one.
@@ -476,7 +520,7 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
   const inventory = input.osv.assessment?.inventory ?? inventoryOsvInputs(input.context.legacyAdapterRoot(), input.context.paths);
   const lockfileLess = lockfileLessManifests(input.context.legacyAdapterRoot(), inventory);
   const importers = lockfileRecords(input.context.legacyAdapterRoot());
-  const lockfileSync = judgeByImporter(input.context, importers, lockfileSyncUnits(input.context.legacyAdapterRoot(), inventory));
+  const lockfileSync = judgeByImporter(input.context, importers, inventory, lockfileSyncUnits(input.context.legacyAdapterRoot(), inventory));
   const rootLabels = new Set(workspace.manifests.map((manifest) => manifest.label));
   const nestedManifests: NestedManifests = new Map();
   const { roots: curatedRoots, unrooted } = nestedCuratedRoots(input, inventory, nestedManifests, lockfileLess.manifests, rootLabels);
@@ -509,7 +553,7 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
       const own = manifests.find((candidate) => candidate.label === label);
       const copies = lock.candidates.get(name);
       // recordOf answers nothing for a peer-only declaration, and only for one.
-      if (!copies || own?.peerDependencies?.[name] === undefined || recordOf(lock, manifest, manifests, label, name) !== undefined || copies.some((copy) => semver.satisfies(copy, specifier))) return [];
+      if (!copies || own?.peerDependencies?.[name] === undefined || recordOf(lock, manifest, manifests, label, name) !== undefined || copies.some(peerAdmits(specifier))) return [];
       const record = importers(lock, manifest, { name, specifiers: [specifier], ...(own.name === undefined ? {} : { importerName: own.name }) });
       if (record.state !== "unrecorded" && record.state !== "uncertain") return [];
       const gap = (why: string, remedy: string): CuratedPlan["unjudged"] => [{ manifest, lockfile: lock.source, name, specifier, why, remedy }];

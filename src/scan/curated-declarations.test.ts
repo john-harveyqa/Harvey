@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import semver from "semver";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { assembleEngagementDocument } from "../audit-report.js";
 import { conservationLedger } from "../conservation-ledger.js";
@@ -778,6 +779,39 @@ describe("a peer-only declaration only another importer records (GitLab #3286)",
       expect(result.text).toContain(`apps/${first}/package.json declares axios as "^0.27.0"`);
       expect(result.text).toContain(`apps/d/package.json declares axios as "0.21.1"`);
       expect(result.text).not.toContain(`apps/${second}/package.json declares`);
+    }
+  });
+
+  // 242-R1-3: a prerelease inside the range satisfies it, as pnpm reads a peer.
+  it.each([["next", ">=14", "15.6.0-canary.3"], ["axios", ">=1", "1.23.0-beta.1"], ["axios", "^1.0.0", "1.23.0-beta.1"]])("draws no row for %s %s beside a recorded %s", async (name, range, copy) => {
+    expect((await summary(peerOutside(name, range, copy, copy))).rows.filter((row) => row.startsWith("DEP-CURATED"))).toEqual([]);
+  });
+
+  // 242-S1-1: the range is client text of any length, and the copies are as many as the lockfile lists.
+  it("parses a peer range once however many copies the lockfile records", async () => {
+    const range = Array.from({ length: 40 }, (_, i) => `0.${i}.0`).join("||");
+    const parses = async (copies: number): Promise<number> => {
+      const spy = vi.spyOn(semver.Range.prototype, "parseRange");
+      const installed = Object.fromEntries(Array.from({ length: copies }, (_, i) => [`node_modules/p${i}/node_modules/axios`, `1.0.${i}`]));
+      const result = await summary(peerLib("axios", range, "1.0.0", { "package.json": workspaces, "package-lock.json": npmLock(installed, { "apps/lib": {}, "apps/b": { axios: "1.0.0" } }) }));
+      expect(result.rows).toContain("DEP-CURATED-01 Info");
+      const calls = spy.mock.calls.filter(([text]) => text === "0.39.0").length;
+      spy.mockRestore();
+      return calls;
+    };
+    const few = await parses(2);
+    expect(few).toBeGreaterThan(0);
+    expect(await parses(20)).toBe(few);
+  });
+
+  it("names a peer declaration whose range is over the bound or unreadable, and parses neither", async () => {
+    for (const range of [`^1.0.0${" || ^1.0.0".repeat(200)}`, "not a range"]) {
+      const spy = vi.spyOn(semver.Range.prototype, "parseRange");
+      const result = await summary(files("npm", range));
+      expect(result.rows, range.slice(0, 20)).toEqual(["DEP-CURATED-01 Info"]);
+      expect(result.text).toContain("does not record this declaration for this manifest");
+      expect(spy.mock.calls.filter(([text]) => text === "^1.0.0")).toEqual([]);
+      spy.mockRestore();
     }
   });
 
