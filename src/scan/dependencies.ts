@@ -27,7 +27,7 @@
 // independently confirms exploitability in the scanned codebase (not just a version overlap), set
 // exploitabilityVerified: true on that finding so it grades correctly.
 
-import { lockfileImporters, type ImporterRecord, type LockfileImporters } from "./importer-declarations.js";
+import { entryAnswer, lockfileImporters, namesPnpmfile, pnpmImporterKeys, type ImporterRecord, type LockfileImporters } from "./importer-declarations.js";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -35,7 +35,6 @@ import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, posix } from "node:path";
 import type { Finding, PrecisionTier, Severity } from "../findings.js";
 import { collectDependencies, declaredSpecForReport, isComparableVersion, parsePackageLock, parsePnpmLock, parseYarnLock, pnpmRegistryKey, reportVersions } from "../sbom.js";
-import { entryAnswer, lockfileImporters, namesPnpmfile, pnpmImporterKeys, type LockfileImporters } from "./importer-declarations.js";
 import { readBytesInside, readFileInside, readRecursiveSafe, RefusedTargetFileError } from "../fs-walk.js";
 import { inGeneratedOnlyTree } from "./build-output.js";
 import { stripTrailingComment } from "../line-rest.js";
