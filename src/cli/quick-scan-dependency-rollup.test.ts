@@ -252,7 +252,7 @@ describe("dependency advisories in the free report (#1543)", () => {
 
   describe("dependency rows that are not per-package advisories", () => {
     it("print their own severity in the informational section, so a runtime-version Critical is not an [Info]", () => {
-      const php = report.informational.find((f) => f.id === "RUNTIME-PHP-CVE")!;
+      const php = report.informational.find((f) => f.id.startsWith("RUNTIME-PHP-CVE#"))!;
       expect(php.severity).toBe("Critical");
       expect(text).toContain(`[Critical] ${php.title}`);
       const disclosure = report.informational.find((f) => f.id === "DEP-OSV-00")!;

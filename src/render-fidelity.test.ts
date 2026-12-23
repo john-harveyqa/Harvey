@@ -407,8 +407,8 @@ describe("runtime interpreter rows reach the rendered report (#1498)", () => {
 
   it.each([
     ["b28-runtime-no-pin", "RUNTIME-VERSION-00", "No PHP or Node.js runtime pin was found"],
-    ["b28-php-vulnerable-pin", "RUNTIME-PHP-CVE", ".php-version pins PHP 8.4.20"],
-    ["b28-node-eol-pin", "RUNTIME-NODE-EOL", ".nvmrc pins Node.js 20.11.1"],
+    ["b28-php-vulnerable-pin", "RUNTIME-PHP-CVE#.php-version", ".php-version pins PHP 8.4.20"],
+    ["b28-node-eol-pin", "RUNTIME-NODE-EOL#.nvmrc", ".nvmrc pins Node.js 20.11.1"],
   ])("%s: %s and its own evidence are in the HTML", (fixture, id, words) => {
     const rows = produce(fixture);
     expect(rows.map((row) => row.id)).toEqual([id]);
