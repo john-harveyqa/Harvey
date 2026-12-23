@@ -1156,7 +1156,7 @@ describe("the remaining quoted path forms (GitLab #3314)", () => {
       const sent = publishable([{ id: "9-R1-1", body: `{"out":"${before}${own}\\/work"} done` }], []).sent[0];
       expect(sent).not.toContain("One");
       expect(sent).not.toContain("work");
-      expect(sent.endsWith('"} done')).toBe(true);
+      expect(sent?.endsWith('"} done')).toBe(true);
     } finally {
       if (home === undefined) delete process.env.HOME;
       else process.env.HOME = home;
