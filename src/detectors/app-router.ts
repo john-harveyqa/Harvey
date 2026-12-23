@@ -6228,6 +6228,14 @@ function runBoundaryPass(adapter: BoundaryAdapter, files: SourceInput[], nextId:
 
 // --- Orchestrator ------------------------------------------------------------
 
+const inWorkspace = (rel: string, path: string): boolean => path === rel || path.startsWith(`${rel}/`);
+
+/** #1682: a file belongs to the DEEPEST workspace containing it. With libs/a (Remix) holding libs/a/b
+ * (RR7), libs/a/b's files went to both adapters and every defect was reported twice. */
+export function owningWorkspace<W extends { rel: string }>(workspaces: readonly W[], path: string): W | undefined {
+  return workspaces.filter((w) => inWorkspace(w.rel, path)).sort((a, b) => b.rel.length - a.rel.length)[0];
+}
+
 /**
  * Runs all M9 App Router checks over the given source set and returns
  * Finding[] (src/findings.ts). `files` should be a project's full set of
@@ -6266,13 +6274,9 @@ export function detectAppRouterFindings(
 ): Finding[] {
   let n = 0;
   const nextId: NextId = () => `M9-${String(++n).padStart(2, "0")}`;
-  const contains = (w: WorkspaceFramework, f: SourceInput) => f.path === w.rel || f.path.startsWith(`${w.rel}/`);
 
-  const active = nonNextWorkspaces.filter((w) => files.some((f) => contains(w, f)));
-  // #1682: a file belongs to the DEEPEST workspace containing it. With libs/a (Remix) holding libs/a/b
-  // (RR7), libs/a/b's files went to both adapters and every defect was reported twice.
-  const owner = (f: SourceInput): WorkspaceFramework | undefined =>
-    active.filter((w) => contains(w, f)).sort((a, b) => b.rel.length - a.rel.length)[0];
+  const active = nonNextWorkspaces.filter((w) => files.some((f) => inWorkspace(w.rel, f.path)));
+  const owner = (f: SourceInput): WorkspaceFramework | undefined => owningWorkspace(active, f.path);
   // #1577: a workspace whose framework has a shipped adapter (Remix / RR7 / TanStack Start) runs that
   // adapter over ITS files only, as a standalone app of that framework would; only a framework with
   // no adapter (Astro, SvelteKit, Nuxt, Vite SPA) gets the not-assessed note.
