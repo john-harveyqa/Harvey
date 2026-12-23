@@ -19,7 +19,9 @@
 import type { Finding } from "../findings.js";
 import type { SourceInput } from "../detectors/common.js";
 import { detectAppRouterFindings } from "../detectors/app-router.js";
-import { detectPerfCodeFindings } from "../detectors/perf-code.js";
+import { detectPerfCodeFindings, reactCompilerEnabled } from "../detectors/perf-code.js";
+import { notAssessedCheckNote, type BoundaryAdapter, type M9Check } from "../detectors/boundary-model.js";
+import { fileOfLocation } from "./produce-plan.js";
 import { detectSlopFindings } from "../detectors/slop.js";
 import { M5_UNUSED_CSS_NOT_ASSESSED_ID, m5UnusedCssUnparseable } from "../detectors/m5-unused-css.js";
 import { detectOrm, detectTargetFramework, nonNextWorkspaces } from "../scan/framework-detect.js";
@@ -34,7 +36,82 @@ interface AstEngine {
   /** Subset of `taxonomies` that state a scope/coverage limit rather than a defect a fix can clear. */
   disclosures: readonly string[];
   run: (sources: SourceInput[], targetDir: string) => Finding[];
+  /** GitLab #3310: why this run did not check `taxonomy` at `file`, so its silence there proves nothing. */
+  unchecked?: (input: UncheckedInput) => readonly string[];
 }
+
+interface UncheckedInput {
+  taxonomy: string;
+  file: string;
+  emitted: readonly Finding[];
+  sources: SourceInput[];
+  targetDir: string;
+  delivered: readonly Pick<Finding, "taxonomy" | "location">[];
+}
+
+// A `method-limit` row states what a check that ran does not reach; every other class, and no class, is a check that did not run.
+const notRunRows = (rows: readonly Finding[]): Finding[] => rows.filter((f) => f.coverageClass !== "method-limit");
+const named = (rows: readonly Finding[]): string[] => rows.map((f) => `${f.id}: ${f.title}`);
+
+// perf-code emits these only with React Compiler confirmed on; a flag turned off, or set from a variable, silences them.
+const COMPILER_GATED: ReadonlySet<string> = new Set(["M7 — Context value recreated every render", "M7 — Inline literal prop", "M7 — Index used as list key"]);
+
+function perfUnchecked({ taxonomy, emitted, sources }: UncheckedInput): readonly string[] {
+  if (COMPILER_GATED.has(taxonomy) && !reactCompilerEnabled(sources)) return ["React Compiler is not confirmed on, and this check reports only when it is"];
+  if (taxonomy !== "M7 — Unoptimized barrel import") return [];
+  return named(notRunRows(emitted.filter((f) => f.taxonomy === "M7 — Barrel-import check next version unread")));
+}
+
+// The engine findings each check of a framework without it would have raised. The two without any are M1-only.
+const M9_CHECK_TAXONOMIES: Record<M9Check, readonly string[]> = {
+  "server-client-leak": ["M9 — Server→client data leak"],
+  "server-mutation-authz": [],
+  "server-mutation-validation": ["M9 — * missing input validation"],
+  "client-owner-id": [],
+  "ssr-browser-api": ["M9 — SSR-only API misuse"],
+  "data-waterfall": ["M9 — Data-fetching waterfall"],
+  "missing-server-only": ["M9 — Missing server-only guard"],
+  "accidental-dynamic": ["M9 — Accidental dynamic rendering"],
+  "cache-config": ["M9 — Unsafe/missing cache config"],
+  "cache-bleed": ["M9 — Cross-user cache bleed"],
+  "route-segment-config": ["M9 — Unsafe route segment config", "M9 — Conflicting route segment config"],
+  "missing-suspense": ["M9 — Missing Suspense boundary"],
+  "unbounded-route": ["M9 — Unbounded/self-calling route or edge fn"],
+  "uncapped-retry": ["M9 — Uncapped retry/fan-out"],
+};
+// A check note's taxonomy ends with the framework's name, so it is matched on the part before it.
+const CHECK_NOTE_PREFIXES = (Object.keys(M9_CHECK_TAXONOMIES) as M9Check[]).map((check) =>
+  [check, notAssessedCheckNote(() => "", { label: "" } as BoundaryAdapter, check, "").taxonomy.replace(/\(\)$/, "")] as const);
+
+function appRouterRowCovers(row: Finding, taxonomy: string): boolean {
+  if (row.taxonomy === "M9 — Not assessed (framework unsupported)") return taxonomy.startsWith("M9 — ");
+  // The single-page-app path still runs its own root error boundary check.
+  if (row.taxonomy === "M9 — Not applicable (non-Next SPA)") return taxonomy.startsWith("M9 — ") && taxonomy !== "M9 — SPA missing root error boundary";
+  const note = CHECK_NOTE_PREFIXES.find(([, prefix]) => row.taxonomy.startsWith(prefix));
+  if (note) return M9_CHECK_TAXONOMIES[note[0]].some((p) => globMatch(p, taxonomy));
+  return row.taxonomy === `${taxonomy} — not assessed` || row.taxonomy === `${taxonomy} — scope`;
+}
+
+function appRouterUnchecked({ taxonomy, file, emitted, sources, targetDir, delivered }: UncheckedInput): readonly string[] {
+  return named(notRunRows(emitted).filter((row) => {
+    if (!appRouterRowCovers(row, taxonomy)) return false;
+    // This row lists the call sites it could not decide. It covers this file, or a file no delivered row of it named.
+    if (row.taxonomy === "M9 — Cross-user cache bleed — not assessed") {
+      const sites = (location: string): string[] => location.split(", ").map(fileOfLocation);
+      const before = new Set(delivered.filter((d) => d.taxonomy === row.taxonomy).flatMap((d) => sites(d.location)));
+      return sites(row.location).some((at) => at === file || !before.has(at));
+    }
+    // This row counts the whole target's handlers, and each is judged from its own file: ask about this one.
+    if (row.taxonomy === "M9 — Uncapped retry/fan-out — scope") {
+      return notRunRows(runAppRouter(sources.filter((s) => s.path === file), targetDir)).some((f) => f.taxonomy === row.taxonomy);
+    }
+    // Next's return-value leak check runs on every data layer, so a finding delivered beside this row did not come from the skipped one.
+    if (row.taxonomy === "M9 — Server→client data leak — not assessed" && delivered.some((d) => d.taxonomy === row.taxonomy && d.location === row.location)) return false;
+    return row.location === "(whole target)" || file.startsWith(`${row.location}/`);
+  }));
+}
+
+const runAppRouter = (sources: SourceInput[], dir: string): Finding[] => detectAppRouterFindings(sources, detectTargetFramework(dir), nonNextWorkspaces(dir), detectOrm(dir));
 
 // REASON: AST_ENGINES stay in-process rather than pretending that an async function makes CPU work concurrent.
 // KIND: empirical
@@ -66,6 +143,7 @@ export const AST_ENGINES: readonly AstEngine[] = [
     ],
     disclosures: ["M7 — Barrel-import check next version unread"],
     run: (s, dir) => detectPerfCodeFindings(s, detectTargetFramework(dir)),
+    unchecked: perfUnchecked,
   },
   {
     id: "app-router",
@@ -78,7 +156,8 @@ export const AST_ENGINES: readonly AstEngine[] = [
       "M9 — * — not assessed", "M9 — * — scope", "M9 — Not applicable (non-Next SPA)", "M9 — Not assessed (framework unsupported)",
     ],
     disclosures: ["M9 — * — not assessed", "M9 — * — scope", "M9 — Not applicable (non-Next SPA)", "M9 — Not assessed (framework unsupported)"],
-    run: (s, dir) => detectAppRouterFindings(s, detectTargetFramework(dir), nonNextWorkspaces(dir), detectOrm(dir)),
+    run: runAppRouter,
+    unchecked: appRouterUnchecked,
   },
 ];
 

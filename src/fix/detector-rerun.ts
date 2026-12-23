@@ -432,6 +432,10 @@ export async function rerunDetector(finding: Finding, targetDir: string, sources
   if (hits.length > 0) return { detectorId: finding.taxonomy, fired: true, output: `still firing at ${hits.map((h) => h.location).join(", ")}` };
   const reason = notExaminedReason(file, targetDir, new Set(srcs.map((f) => f.path)), new Map(), `engine ${owner.engine.id} (${owner.engine.implementation.file})`);
   if (reason !== undefined) return unverifiable(`${finding.taxonomy} cannot be scored fixed: ${reason}`);
+  const unchecked = owner.engine.unchecked?.({ taxonomy: finding.taxonomy, file, emitted, sources: srcs, targetDir, delivered: options.delivered ?? [] }) ?? [];
+  if (unchecked.length > 0) {
+    return unverifiable(`${finding.taxonomy} cannot be scored fixed: engine ${owner.engine.id} did not judge ${file} on this run (${unchecked.join("; ")}); an unexamined file is not a fixed file`);
+  }
   // The AST engines emit M5/M7/M9 rows, so a move is judged on matching evidence (GitLab #1620).
   const moved = possibleMoves(emitted, finding, file, options.delivered ?? [finding], false);
   if (moved.length > 0) return unverifiable(movedReason(finding, file, `engine ${owner.engine.id}`, moved, false));
