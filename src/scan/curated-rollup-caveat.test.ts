@@ -87,18 +87,21 @@ describe("curated advisory rows in the free report's package rollup (#3260)", ()
   // Several manifests in one run, in both orders: what one declares must not reach another's rows.
   for (const [title, rootSection, nestedSection] of [["dev at the root", "devDependencies", "dependencies"], ["dev in the nested manifest", "dependencies", "devDependencies"]] as const) {
     it(`labels only the manifest that declares the package dev-only: ${title}`, async () => {
-      const { report, text } = await scan({ "package.json": { name: "root", [rootSection]: PINS }, "apps/web/package.json": { name: "web", [nestedSection]: PINS } });
-      for (const name of NAMES) for (const [manifest, section] of [["package.json", rootSection], ["apps/web/package.json", nestedSection]] as const) {
-        const rendered = block(text, name, PINS[name]!, manifest);
-        expect(rendered.includes("(dev dependency)"), `${name} ${manifest}`).toBe(section === "devDependencies");
-        const count = report.dependencyRollups.find((r) => r.package === name && r.source === manifest)!.advisoryCount;
-        expect(rendered).toContain(`(${count} of ${count})`);
+      // With no OSV row beside them, the curated rows' own sentences are all the rollup has to go on.
+      for (const advised of [NAMES, []]) {
+        const { report, text } = await scan({ "package.json": { name: "root", [rootSection]: PINS }, "apps/web/package.json": { name: "web", [nestedSection]: PINS } }, advised);
+        for (const name of NAMES) for (const [manifest, section] of [["package.json", rootSection], ["apps/web/package.json", nestedSection]] as const) {
+          const rendered = block(text, name, PINS[name]!, manifest);
+          expect(rendered.includes("(dev dependency)"), `${name} ${manifest}`).toBe(section === "devDependencies");
+          const count = report.dependencyRollups.find((r) => r.package === name && r.source === manifest)!.advisoryCount;
+          expect(rendered).toContain(`(${count} of ${count})`);
+        }
       }
     });
   }
 
   it("calls a package declared in both sections production", async () => {
-    const { report, text } = await scan({ "package.json": { name: "both", dependencies: PINS, devDependencies: PINS } });
+    const { report, text } = await scan({ "package.json": { name: "both", dependencies: PINS, devDependencies: PINS } }, []);
     expect(report.dependencyRollups.some((r) => r.devStatus === "dev-only")).toBe(false);
     expect(text).not.toContain("(dev dependency)");
   });
