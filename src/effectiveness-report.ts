@@ -630,7 +630,7 @@ export function isPlainClientText(value: unknown): value is string {
   return value.split(" ").filter(Boolean).every((token) => {
     const word = token.replace(/^['(]+/, "").replace(/[)',.;:?]+$/, "");
     if (REVIEWED_WORDS.has(word) || REVIEWED_WORDS.has(word.charAt(0).toLowerCase() + word.slice(1))) return true;
-    return PLAIN_WORD.test(word) && !COMMAND_WORD.test(word) && word !== "python";
+    return PLAIN_WORD.test(word) && !COMMAND_WORD.test(word) && !/^python$/.test(word);
   });
 }
 const plainOr = (value: unknown, fallback: string): string => (isPlainClientText(value) ? value : fallback);
