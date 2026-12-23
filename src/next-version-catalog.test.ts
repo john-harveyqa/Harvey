@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { loadSources, loadSourcesScreened, PNPM_ROOT_MANIFEST_MAX_BYTES, PNPM_WORKSPACE_MAX_BYTES, PNPM_WORKSPACES_MAX_TOTAL_BYTES } from "./detectors/load-sources.js";
+import { loadSources, loadSourcesScreened, NPMRC_PNPMFILE, PNPM_ROOT_MANIFEST_MAX_BYTES, PNPM_WORKSPACE_MAX_BYTES, PNPM_WORKSPACES_MAX_TOTAL_BYTES } from "./detectors/load-sources.js";
 import { detectPerfCodeFindings } from "./detectors/perf-code.js";
 import type { Finding } from "./findings.js";
 import { rerunDetector } from "./fix/detector-rerun.js";
@@ -248,6 +248,44 @@ describe("the cost of workspace files is bounded per load", () => {
     const rows = detectPerfCodeFindings(sources, "next").filter((f) => f.id === "M7C-00");
     expect(rows).toHaveLength(1);
     expect(rows[0]!.title).toContain(`${20 - held.length} package.json files`);
+  });
+});
+
+describe("the .npmrc beside a workspace file", () => {
+  const WS = "catalog:\n  next: 12.3.4\n";
+  const withNpmrc = (npmrc: string) => scan(tree({ [WORKSPACE]: WS, ".npmrc": npmrc, "package.json": pkg("catalog:"), "app/page.tsx": PAGE }));
+
+  it("is matched one line at a time", () => {
+    for (const blank of ["\n", "\r\n", "\r", " \n", "\u2028"]) {
+      const text = `${blank.repeat(3)}  pnpmfile=hooks.cjs`;
+      const match = NPMRC_PNPMFILE.exec(text)!;
+      expect(match[0]).toBe("  pnpmfile");
+    }
+  });
+
+  it.each(["\n", "\r\n"])("of 64 KiB of blank lines ending %j is read", (end) => {
+    expect(withNpmrc(end.repeat(PNPM_WORKSPACE_MAX_BYTES / end.length))).toEqual(["finding 12.3"]);
+  });
+
+  it.each(["a=1\r\n \t pnpmfile=hooks.cjs\r\n", "\n\n  global-pnpmfile=hooks.cjs\n"])("withholds on %j", (npmrc) => {
+    expect(withNpmrc(npmrc)).toEqual(WITHHELD);
+  });
+
+  it("reads past a commented line", () => {
+    expect(withNpmrc("# pnpmfile=hooks.cjs\r\n ; global-pnpmfile=hooks.cjs\n")).toEqual(["finding 12.3"]);
+  });
+
+  it.each([["names no pnpmfile", ""], ["names one", "\npnpmfile=hooks.cjs"]])("counts towards the per-load total when it %s", (_name, tail) => {
+    // z is walked last and needs more than is left once the .npmrc files are counted.
+    const files: Record<string, string> = { "z/pnpm-workspace.yaml": `${WS}#${"x".repeat(60_000)}`, "z/package.json": pkg("catalog:") };
+    for (let i = 10; i < 30; i++) {
+      files[`w${i}/pnpm-workspace.yaml`] = WS;
+      files[`w${i}/.npmrc`] = "\n".repeat(60_000) + tail;
+      files[`w${i}/package.json`] = pkg("catalog:");
+    }
+    const read = loadSources(tree(files)).filter((f) => f.pnpmWorkspace).map((f) => f.path);
+    expect(read).toHaveLength(tail ? 0 : Math.floor(PNPM_WORKSPACES_MAX_TOTAL_BYTES / 60_000));
+    expect(read).not.toContain("z/package.json");
   });
 });
 

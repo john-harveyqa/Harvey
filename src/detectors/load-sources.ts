@@ -173,7 +173,8 @@ const OTHER_LOCKFILES = ["yarn.lock", "bun.lock", "bun.lockb"];
 // pnpm takes these as the root manifest where there is no package.json; this loader does not read them.
 const OTHER_ROOT_MANIFESTS = ["package.json5", "package.yaml"];
 // An .npmrc line that names a pnpmfile. Only this test is made of the file; none of its text is kept.
-const NPMRC_PNPMFILE = /^\s*["']?(?:global-)?pnpmfile/im;
+// The leading blanks stay on their line: \s also takes line breaks, which made a file of blank lines quadratic.
+export const NPMRC_PNPMFILE = /^[^\S\r\n\u2028\u2029]*["']?(?:global-)?pnpmfile/im;
 // A catalog list and a root manifest are a few kilobytes. The bounds keep the parse of a client's files short and the
 // text held for them small, per file and across one load.
 export const PNPM_WORKSPACE_MAX_BYTES = 64 * 1024;
@@ -205,7 +206,10 @@ function loadTree(root: string, include: (entry: string) => boolean, scope?: Sou
     const bytes = (name: string, limit: number): Buffer => {
       const entry = listing.entries.find((item) => item.name === name);
       if (!entry || inventory.excludedDirectoryFor(`${prefix}${name}`)) throw new RefusedTargetFileError("not read: not held by this scan");
-      return readBytesInside(root, entry.path, limit);
+      // Every byte read counts towards the per-load total, and a file larger than what is left is not read.
+      const read = readBytesInside(root, entry.path, Math.min(limit, PNPM_WORKSPACES_MAX_TOTAL_BYTES - workspaceBytes));
+      workspaceBytes += read.length;
+      return read;
     };
     const load = (): SourceInput["pnpmWorkspace"] => {
       if (PNPMFILES.some(held) || held(".yarnrc.yml") || (OTHER_LOCKFILES.some(held) && !held("pnpm-lock.yaml"))) return undefined;
@@ -214,9 +218,6 @@ function loadTree(root: string, include: (entry: string) => boolean, scope?: Sou
         if (held(".npmrc") && NPMRC_PNPMFILE.test(bytes(".npmrc", PNPM_WORKSPACE_MAX_BYTES).toString("utf8"))) return undefined;
         if (!held("package.json") && OTHER_ROOT_MANIFESTS.some(held)) return undefined;
         const manifest = held("package.json") ? bytes("package.json", PNPM_ROOT_MANIFEST_MAX_BYTES) : undefined;
-        const size = yaml.length + (manifest?.length ?? 0);
-        if (workspaceBytes + size > PNPM_WORKSPACES_MAX_TOTAL_BYTES) return undefined;
-        workspaceBytes += size;
         return { text: yaml.toString("utf8"), ...(manifest ? { rootManifest: manifest.toString("utf8") } : {}) };
       } catch {
         return undefined;
