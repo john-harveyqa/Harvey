@@ -2,7 +2,7 @@
 // src/cli/mutation-scan.test.ts ("M8's client-code children run in the sandbox").
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync, lstatSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -439,5 +439,48 @@ describe("mirrorEveryNodeModules (431-R1-1)", () => {
     for (const cache of [".vite-temp", ".vite", ".cache"]) expect(() => lstatSync(join(copy, "node_modules", cache))).toThrow();
     expect(lstatSync(join(copy, "packages", "a", "node_modules")).isDirectory()).toBe(true);
     expect(lstatSync(join(copy, "packages", "a", "node_modules", "zod")).isSymbolicLink()).toBe(true);
+  });
+
+  // 239-R1-1, 239-S1-3: judged against the root, a root-linked member with its own node_modules gets a mirror in the
+  // copy; judged per folder, the root mirror linked the member's node_modules to the client's own and the walk wrote there.
+  it("mirrors a root-linked member's own node_modules in the copy, and a member's sibling link into the copy (againstRoot)", () => {
+    const { base } = fresh();
+    const source = join(base, "source");
+    for (const dir of ["node_modules", "packages/foo/node_modules/dep", "packages/core/node_modules/@repo", "packages/kit"]) mkdirSync(join(source, dir), { recursive: true });
+    symlinkSync("../packages/foo", join(source, "node_modules", "foo"));
+    symlinkSync("../../../kit", join(source, "packages", "core", "node_modules", "@repo", "kit"));
+    const copy = join(base, "copy");
+    for (const dir of ["packages/foo", "packages/core", "packages/kit"]) mkdirSync(join(copy, dir), { recursive: true });
+    expect(mirrorEveryNodeModules(source, copy, [], true)).toEqual([]);
+    expect(lstatSync(join(copy, "packages", "foo", "node_modules")).isDirectory()).toBe(true);
+    expect(realpathSync(join(copy, "node_modules", "foo"))).toBe(realpathSync(join(copy, "packages", "foo")));
+    expect(realpathSync(join(copy, "packages", "core", "node_modules", "@repo", "kit"))).toBe(realpathSync(join(copy, "packages", "kit")));
+    expect(readNamesSafe(join(source, "packages", "foo", "node_modules"))).toEqual(["dep"]);
+  });
+
+  // 239-R1-2: a member's link to a sibling the copy left out still leads to the original source, and the caller hears of it.
+  it("returns a member's unresolved workspace link by its path from the root (againstRoot)", () => {
+    const { base } = fresh();
+    const source = join(base, "source");
+    for (const dir of ["packages/core/node_modules/@repo", "packages/kit"]) mkdirSync(join(source, dir), { recursive: true });
+    symlinkSync("../../../kit", join(source, "packages", "core", "node_modules", "@repo", "kit"));
+    const copy = join(base, "copy");
+    mkdirSync(join(copy, "packages", "core"), { recursive: true });
+    expect(mirrorEveryNodeModules(source, copy, [], true)).toEqual([join("packages", "core", "node_modules", "@repo", "kit")]);
+  });
+
+  // 239-R1-4: one folder the auditor may not list used to end the walk with EACCES and the stub check with no artifact.
+  it("skips a folder it may not list", () => {
+    const { base } = fresh();
+    const source = join(base, "source");
+    for (const dir of ["private", "open/node_modules/dep"]) mkdirSync(join(source, dir), { recursive: true });
+    chmodSync(join(source, "private"), 0o000);
+    const copy = join(base, "copy");
+    try {
+      mirrorEveryNodeModules(source, copy);
+    } finally {
+      chmodSync(join(source, "private"), 0o700);
+    }
+    expect(lstatSync(join(copy, "open", "node_modules", "dep")).isSymbolicLink()).toBe(true);
   });
 });

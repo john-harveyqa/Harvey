@@ -16,7 +16,7 @@ import type { Finding } from "./findings.js";
 import type { CommandTerminalState } from "./producer-execution-receipt.js";
 import { parse, type SourceInput } from "./detectors/common.js";
 import { isTestFile, resolveModule } from "./detectors/test-intent.js";
-import { safeNativeDiagnostic } from "./secret-redact.js";
+import { heldCredentials, redactSecretsThen } from "./secret-redact.js";
 
 const PARSEABLE = /\.([cm]?[jt]s|[jt]sx)$/;
 
@@ -110,6 +110,27 @@ export function stubRunVerdict(receipt: StubRunReceipt): StubRunVerdict {
   return receipt.exitCode === 0 ? "survived" : "caught";
 }
 
+export const STDOUT_LINE_TOO_LONG = "(the last line of the suite's stdout is too long to quote)";
+
+/**
+ * 239-S1-1: the text of the window read from the end of a suite's stdout file. `cutAtStart`: the window does not start at
+ * the file's first byte, so its first line is a fragment whose credential label, or the start of a held value, may be
+ * before the cut where no redactor can find it. That fragment is dropped, a window with no line break is replaced by a
+ * fixed sentence, and the lines of a key block whose BEGIN line is before the cut are dropped through its END line.
+ */
+export function stdoutWindowText(window: Buffer, cutAtStart: boolean): string {
+  const text = window.toString("utf8");
+  if (!cutAtStart) return text;
+  const firstBreak = text.indexOf("\n");
+  if (firstBreak < 0) return STDOUT_LINE_TOO_LONG;
+  const rest = text.slice(firstBreak + 1);
+  const end = rest.indexOf("-----END ");
+  const begin = rest.indexOf("-----BEGIN ");
+  if (end < 0 || (begin >= 0 && begin < end)) return rest;
+  const afterEnd = rest.indexOf("\n", end);
+  return afterEnd < 0 ? "" : rest.slice(afterEnd + 1);
+}
+
 // Classifies a spawnSync result the way the Stryker rung classifies its child (src/cli/mutation-scan.ts):
 // an error code names the parent-side interruption; otherwise a numeric status is a completed run
 // and a signal is not.
@@ -118,9 +139,12 @@ export function stubRunReceipt(child: { status: number | null; signal: string | 
   // #1357 review: redacted here, before the tail reaches the receipt, the CLI artifact or the M8
   // note — the same redactor as the Stryker rung's diagnostics. Redacted while still newline-joined
   // so a credential label and its value on adjacent lines are still recognised as a pair.
+  // 239-S1-1: the whole text is redacted first and cut second, so a credential whose label is above the last four lines,
+  // or a key block longer than four lines, is found whole before the cut drops its start.
   const tailOf = (text: string | Buffer | null | undefined): string => {
-    const lines = text?.toString().trim().split("\n").filter(Boolean).slice(-4) ?? [];
-    return lines.length ? safeNativeDiagnostic(lines.join("\n")).split("\n").join(" | ") : "";
+    const raw = text?.toString() ?? "";
+    if (!raw.trim()) return "";
+    return redactSecretsThen(raw, heldCredentials(), (redacted) => redacted.trim().split("\n").filter(Boolean).slice(-4).join("\n").slice(-4_096)).split("\n").join(" | ");
   };
   const tail = tailOf(child.stderr);
   // GitLab #3307: node:test and npm report a failing suite on stdout, so a silent stderr left "no output".

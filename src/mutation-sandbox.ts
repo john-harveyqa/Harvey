@@ -11,7 +11,7 @@ import { createServer, type Server } from "node:net";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, isAbsolute, sep } from "node:path";
 import { ClientSandboxRefusal, realOrSelf } from "./client-sandbox.js";
-import { readBytesInside, readEntriesSafe, RefusedTargetFileError, statSafe } from "./fs-walk.js";
+import { isPermissionError, readBytesInside, readEntriesSafe, RefusedTargetFileError, statSafe } from "./fs-walk.js";
 import { mirrorNodeModules } from "./stub-worktree.js";
 
 function within(parent: string, child: string): boolean {
@@ -396,19 +396,31 @@ export function strykerRulesVersion(): string {
  * link), mirrored into the same place in `copy` by mirrorNodeModules, which leaves tool caches out. A runner that writes a
  * cache or a bundled config next to its packages then writes into the copy's mirror, not through a link into the
  * client's node_modules. Returns the root mirror's workspace-package links whose source is absent from the copy, which
- * still lead to the original source (mirrorNodeModules `unresolvedWorkspacePkgs`), for the caller to disclose. GitLab
+ * still lead to the original source (mirrorNodeModules `unresolvedWorkspacePkgs`), for the caller to disclose. With
+ * `againstRoot` the members' unresolved links are returned as well, each by its path from `source`. GitLab
  * #2450: `mirrored` collects each node_modules folder of `source` it mirrored, the folders the mirror's links lead into;
  * `againstRoot` judges every link against `source` itself (mirrorNodeModules `workspace`, 448-R2-1).
  */
 export function mirrorEveryNodeModules(source: string, copy: string, mirrored: string[] = [], againstRoot = false): string[] {
   const unresolved: string[] = [];
+  // 239-R1-4: a folder the auditor may not list holds nothing to mirror; the copy step has already recorded it as unread.
+  const list = (dir: string): ReturnType<typeof readEntriesSafe>["entries"] => {
+    try {
+      return readEntriesSafe(dir).entries;
+    } catch (error) {
+      if (!isPermissionError(error)) throw error;
+      return [];
+    }
+  };
   const walk = (rel: string): void => {
-    for (const entry of readEntriesSafe(join(source, rel)).entries) {
+    for (const entry of list(join(source, rel))) {
       if (entry.name === ".git" || kindOf(entry.path) !== "folder") continue;
       if (entry.name === "node_modules") {
         mirrored.push(entry.path);
         const mirror = mirrorNodeModules(join(source, rel), join(copy, rel), againstRoot ? { source, copy } : undefined);
         if (rel === "") unresolved.push(...mirror.unresolvedWorkspacePkgs);
+        // 239-S1-3: judged against the root, a member's link can be unresolved too, and the caller must hear of it.
+        else if (againstRoot) unresolved.push(...mirror.unresolvedWorkspacePkgs.map((pkg) => join(rel, "node_modules", pkg)));
       } else walk(rel === "" ? entry.name : join(rel, entry.name));
     }
   };

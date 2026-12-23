@@ -109,7 +109,7 @@
 import "./sync-stdio.js";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -128,7 +128,7 @@ import type { SourceInput } from "../detectors/common.js";
 import { detectPackageManager, installExtraCommand, withRestoredManifest } from "../package-manager.js";
 import { discoverTargets } from "../pentest/targets.js";
 import { digestObservedPaths, writeCorpusScannerScope } from "../corpus-scanner-scope.js";
-import { runStubCheck, stubCheckInterruptedModuleRecord, stubRunReceipt, stubRunVerdict, stubSurvivalFindings, type StubRunReceipt, type StubTestRunner } from "../stub-check.js";
+import { runStubCheck, stdoutWindowText, stubCheckInterruptedModuleRecord, stubRunReceipt, stubRunVerdict, stubSurvivalFindings, type StubRunReceipt, type StubTestRunner } from "../stub-check.js";
 import { mirrorNodeModules } from "../stub-worktree.js";
 import { copyFilteredSourceTree, SourceCopyError } from "../source-copy.js";
 import { heldCredentials, redactConfiguredSecrets, safeNativeDiagnostic } from "../secret-redact.js";
@@ -1450,7 +1450,15 @@ if (stubCheck) {
     // GitLab #3307: every node_modules folder of the target, as Stryker's copy does. A nested package the root
     // manifest does not declare as a workspace keeps its own install, and with only the root's mirrored its tests
     // failed the unmutated run on a missing module.
-    const unresolved = mirrorEveryNodeModules(targetDir, copyDir);
+    // 239-S1-3: judged against the target's root (`againstRoot`), so a workspace package's node_modules is mirrored in the
+    // copy and never reached through a link into the client's own folder.
+    const unresolved = mirrorEveryNodeModules(targetDir, copyDir, [], true);
+    // 239-R1-3: the walk mirrors only a node_modules that is a real folder. A root node_modules that is a link to one
+    // is mirrored here, as it was before the walk replaced the root-only call.
+    const rootModules = join(targetDir, "node_modules");
+    if (lstatSync(rootModules, { throwIfNoEntry: false })?.isSymbolicLink() && existsSync(rootModules)) {
+      unresolved.push(...mirrorNodeModules(targetDir, copyDir, { source: targetDir, copy: copyDir }).unresolvedWorkspacePkgs);
+    }
     if (unresolved.length) throw new SourceCopyError(`Cannot stage workspace package aliases whose source is absent from the filtered copy: ${unresolved.join(", ")}`);
     console.error(`M8 stub-check: mutating a disposable copy at ${copyDir} — ${targetDir} is never opened for writing (#600)`);
 
@@ -1470,23 +1478,30 @@ if (stubCheck) {
     const access = suiteReadAccess([targetDir]);
     const unreachable = sandbox.kind === "seatbelt" ? packagesOutsideAccess(targetDir, access) : undefined;
     if (unreachable) throw new ClientSandboxRefusal(unreachable);
-    // GitLab #3307: the suite's stdout goes to a file Harvey opened outside the copy, never a pipe, so a chatty suite
-    // cannot reach the output limit; only its last lines are read back, for a failure that says nothing on stderr.
-    const suiteStdoutDir = mkdtempSync(temporaryPrefix("harvey-stub-stdout-"));
-    const suiteStdout = openSync(join(suiteStdoutDir, "stdout"), "w+");
-    rmSync(suiteStdoutDir, { recursive: true, force: true });
+    // GitLab #3307: the suite's stdout goes to a file Harvey opens outside the copy, never a pipe, so a chatty suite
+    // cannot reach the output limit; only its end is read back, for a failure that says nothing on stderr. 239-S1-2: a
+    // new file for every run, closed after it, so no run writes at an earlier run's offset or into a later run's tail.
+    const STUB_STDOUT_WINDOW = 1024 * 1024;
     const runSuite = (args: string[]): StubRunReceipt => {
-      const launch = sandboxedClientRun(sandbox, { checkout: checkRunFolder(copyDir), checkoutIsRunCopy: true, network: suiteNetwork(), ...access }, testBin, args);
-      startedSuiteChild(sandbox, suiteNetwork());
+      const holder = mkdtempSync(temporaryPrefix("harvey-stub-stdout-"));
+      let suiteStdout: number;
       try {
+        suiteStdout = openSync(join(holder, "stdout"), "w+");
+      } finally {
+        rmSync(holder, { recursive: true, force: true });
+      }
+      let launch: ReturnType<typeof sandboxedClientRun> | undefined;
+      try {
+        launch = sandboxedClientRun(sandbox, { checkout: checkRunFolder(copyDir), checkoutIsRunCopy: true, network: suiteNetwork(), ...access }, testBin, args);
+        startedSuiteChild(sandbox, suiteNetwork());
         const child = spawnSync(launch.file, launch.args, { cwd: copyDir, stdio: ["ignore", suiteStdout, "pipe"], env: clientChildEnv(process.env, { ...suiteGrants, ...launch.env }), maxBuffer: STUB_CHILD_OUTPUT_LIMIT, encoding: "utf8" });
         const size = fstatSync(suiteStdout).size;
-        const tail = Buffer.alloc(Math.min(size, 8192));
-        readSync(suiteStdout, tail, 0, tail.length, size - tail.length);
-        return stubRunReceipt({ ...child, stdout: tail });
+        const window = Buffer.alloc(Math.min(size, STUB_STDOUT_WINDOW));
+        readSync(suiteStdout, window, 0, window.length, size - window.length);
+        return stubRunReceipt({ ...child, stdout: stdoutWindowText(window, size > window.length) });
       } finally {
-        ftruncateSync(suiteStdout);
-        launch.cleanup();
+        closeSync(suiteStdout);
+        launch?.cleanup();
       }
     };
     const testCmd = [testBin, ...testBaseArgs].join(" ");

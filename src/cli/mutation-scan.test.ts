@@ -12,7 +12,7 @@ import "../__tests__/mutation-runner-validity.js";
 
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -955,6 +955,42 @@ describe("mutation-scan --stub-check crash safety (#600)", () => {
     expect(parsed.baselineReceipt.stdoutTail).toBe("SUITE-SAID missing module");
     expect(parsed.moduleRecord?.note).toContain("SUITE-SAID missing module");
     expect(parsed.moduleRecord?.note).not.toContain("no output");
+  });
+
+  // 239-R1-1, 239-S1-3: an npm-style workspace whose root links a member that has its own node_modules. The first
+  // version of the every-folder mirror tried to write the member's mirror through a link into the target and exited 1.
+  it("measures a workspace whose root-linked member has its own node_modules, writing nothing into it", async () => {
+    const repo = fixtureRepo({ "src/add.ts": SUBJECT, "src/add.test.ts": COVERING_TEST, "packages/foo/index.js": "module.exports = 1;\n", "packages/foo/node_modules/dep/index.js": "module.exports = 1;\n" });
+    mkdirSync(join(repo, "node_modules"));
+    symlinkSync("../packages/foo", join(repo, "node_modules", "foo"));
+    const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", "true"]);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as { runs: unknown[]; baselineFailed: boolean };
+    expect(parsed.baselineFailed).toBe(false);
+    expect(parsed.runs).toHaveLength(1);
+    expect(readdirSync(join(repo, "packages", "foo", "node_modules"))).toEqual(["dep"]);
+  });
+
+  // 239-R1-3: the every-folder walk mirrors only real folders, so a root node_modules that is a link lost its packages.
+  it("still mirrors a root node_modules that is a link to a folder", async () => {
+    const repo = fixtureRepo({ "src/add.ts": SUBJECT, "src/add.test.ts": COVERING_TEST, "installed/root-dep/index.js": "module.exports = 1;\n", "suite.cjs": "require('root-dep');\n" });
+    symlinkSync("installed", join(repo, "node_modules"));
+    const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", "node suite.cjs"]);
+    expect(status).toBe(0);
+    expect((JSON.parse(out) as { baselineFailed: boolean }).baselineFailed).toBe(false);
+  });
+
+  // 239-S1-2, 239-R1-6: one shared stdout file, truncated between runs, left each later run writing after a hole of
+  // NUL bytes. The baseline prints more than the old 8 KB window and passes; the stubbed run prints one line and fails.
+  it("gives each run its own stdout, so a later run's tail is exactly what that run printed", async () => {
+    const suite = `const stubbed = !require("node:fs").readFileSync("src/add.ts", "utf8").includes("return a + b");\nif (!stubbed) { console.log("x".repeat(9000)); process.exit(0); }\nconsole.log("REAL FAILURE");\nprocess.exit(1);\n`;
+    const repo = fixtureRepo({ "src/add.ts": SUBJECT, "src/add.test.ts": COVERING_TEST, "suite.cjs": suite });
+    const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", "node suite.cjs"]);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as { baselineFailed: boolean; runs: { receipt: { stdoutTail?: string } }[] };
+    expect(parsed.baselineFailed).toBe(false);
+    expect(parsed.runs.map((run) => run.receipt.stdoutTail)).toEqual(["REAL FAILURE"]);
+    expect(out).not.toContain("\\u0000");
   });
 
   it("a run killed (SIGTERM) mid-mutation leaves the target checkout byte-identical", async () => {
