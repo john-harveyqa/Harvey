@@ -6,6 +6,7 @@ import { dependencyRangeEdge, licenseCandidateIdentity, licenseScope, type Depen
 import { collectWorkspaceManifests } from "../workspaces.js";
 import type { MechanicalScanContext } from "./mechanical-context.js";
 import { rootIdSuffix, checkKnownDependencyCVEs, curatedDeclarations, curatedDeclarationDisclosure, sortByImporter, readLockfileImporters, type UnrecordedDeclaration, type WorkspaceNextDeclaration, curatedRowVersion, checkNextVersionCVEs, checkWorkspaceNextEol, workspaceNextDeclarations, curatedSourceDisclosure, nextEolSourceDisclosure, readCuratedSourceGaps, osvLockfileReader, osvUnavailableFinding, parseOsvFindings, resolvedTree, runOsvScanner, type OsvScanResult, type OsvAssessment, type OsvExecutionReceipt, type OsvInputInventory, type ResolvedTree, inventoryOsvInputs, lockfileSyncUnits, validateOsvAssessment, type LockfileSyncUnit } from "./dependencies.js";
+import { entryAnswer, namesPnpmfile } from "./importer-declarations.js";
 import {
   checkDependencyInstallScripts,
   checkInstallScripts,
@@ -468,8 +469,7 @@ function hookMayApply(context: DependencyInput["context"], lockfile: string): bo
   if ([...context.paths, ...unread].some((path) => beside(path) && posix.basename(path).startsWith(".pnpmfile")) || unread.some(settings)) return true;
   // The path handed to the reader is the listing's own: one built from the lockfile's path carries what named that path
   // into the reader, which the source-text walk (src/evidence-source-text.test.ts) follows to every other caller of it.
-  return context.paths.filter(settings).some((path) => (context.readAdmittedText(path) ?? "").split("\n")
-    .some((line) => !/^\s*[#;]/.test(line) && line.toLowerCase().includes("pnpmfile")));
+  return context.paths.filter(settings).some((path) => namesPnpmfile(context.readAdmittedText(path) ?? ""));
 }
 
 // GitLab #3279: lockfileSyncUnits asks whether a lockfile records a name. This asks, of the units it calls recorded,
@@ -485,15 +485,19 @@ function judgeByImporter(context: DependencyInput["context"], importers: ReturnT
     hooks.set(lockfile, known);
     return known;
   };
-  // A manifest the workspace reader did not list has no name here, so any `parent>name` override may be its own.
+  // A manifest the workspace reader did not list has no name here, so any `parent>name` override may be its own. A
+  // quiet unit is asked with its own name, as the inventory asked when it counted the importer.
+  const nameOf = (unit: LockfileSyncUnit): string | undefined => unit.quietWhenExplained ? unit.importerName : names.get(unit.manifest);
   const ask = (unit: LockfileSyncUnit, name: string): ImporterRecord => {
-    const importerName = names.get(unit.manifest);
+    const importerName = nameOf(unit);
     return importers({ source: unit.lockfile, candidates: new Map() }, unit.manifest, { name, specifiers: [unit.range], ...(importerName === undefined ? { anyParent: true as const } : { importerName }) });
   };
-  const listed = (unit: LockfileSyncUnit): boolean => {
-    if (posix.basename(unit.lockfile) !== "pnpm-lock.yaml") return false;
-    const answer = ask(unit, unit.name);
-    return answer.state === "recorded" || (answer.state === "unrecorded" && answer.listed === true) || (answer.state === "uncertain" && answer.unlisted !== true);
+  // GitLab #3322: an unrecorded name draws no row where its pnpm entry lists it, and, where no row was drawn for that
+  // lockfile or importer before (a quiet unit), where an override, a hook or an ignored optional dependency may be why.
+  const stands = (unit: LockfileSyncUnit): boolean => {
+    if (posix.basename(unit.lockfile) !== "pnpm-lock.yaml") return true;
+    const answer = entryAnswer({ recordFor: (declaration) => ask(unit, declaration.name) }, { dir: "", name: unit.name, range: unit.range, importerName: nameOf(unit) });
+    return answer !== "listed" && !(unit.quietWhenExplained && (answer === "explained" || hooked(unit.lockfile)));
   };
   const elsewhere = (unit: LockfileSyncUnit): JudgedSyncUnit["elsewhere"] => {
     const real = /^npm:((?:@[^/@]+\/)?[^@]+)(?:@|$)/.exec(unit.range.trim())?.[1];
@@ -511,7 +515,7 @@ function judgeByImporter(context: DependencyInput["context"], importers: ReturnT
     return { recordedAs: held ?? unit.name, refusesFrozen };
   };
   return units.map((unit) => {
-    if (!unit.recorded && listed(unit)) return { ...unit, recorded: true };
+    if (!unit.recorded && !stands(unit)) return { ...unit, recorded: true };
     const found = unit.recorded ? elsewhere(unit) : undefined;
     return found ? { ...unit, elsewhere: found } : unit;
   });

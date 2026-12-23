@@ -17,7 +17,7 @@ export type ImporterRecord =
    * `unlisted` when it has an entry for the importer and that entry names the package in no section.
    * `refusesFrozen` when its format is one whose package manager was measured to refuse a frozen install then.
    */
-  | { state: "unrecorded"; unlisted?: true; refusesFrozen?: true; listed?: true }
+  | { state: "unrecorded"; unlisted?: true; refusesFrozen?: true; listed?: true; ignored?: true }
   /**
    * An override or a hook may account for the difference, and whether it does is not established here. `unlisted` when
    * the lockfile holds no specifier at all for the declaration.
@@ -117,6 +117,22 @@ export function pnpmImporterKeys(text: string): string[] {
   }
 }
 
+/**
+ * GitLab #3322: what a pnpm importer's entry says of one declaration. `explained` when the entry does not list it and
+ * an override, the lockfile's pnpmfile checksum or `ignoredOptionalDependencies` may be why.
+ */
+export function entryAnswer(records: LockfileImporters, declaration: { dir: string; name: string; range: string; importerName?: string }): "listed" | "explained" | "absent" {
+  const { dir, name, range, importerName } = declaration;
+  // An importer's entry may list a `jsr:` alias under either name.
+  const jsr = /^jsr:(@[^/@]+\/[^@/]+)(?:@|$)/.exec(range.trim())?.[1];
+  const answers = [name, ...(jsr ? [jsr] : [])].map((each) => records.recordFor({ dir, name: each, specifiers: [range], ...(importerName === undefined ? { anyParent: true as const } : { importerName }) }, []));
+  if (answers.some((answer) => answer.state === "recorded" || (answer.state === "unrecorded" && answer.listed === true) || (answer.state === "uncertain" && answer.unlisted !== true))) return "listed";
+  return answers.some((answer) => answer.state === "uncertain" || (answer.state === "unrecorded" && answer.ignored === true)) ? "explained" : "absent";
+}
+
+// Whether a line of a pnpm settings file, comments apart, names a pnpmfile.
+export const namesPnpmfile = (text: string): boolean => text.split("\n").some((line) => !/^\s*[#;]/.test(line) && line.toLowerCase().includes("pnpmfile"));
+
 /** The per-importer records of the lockfile at `lockfile`, whose text is `text`. */
 export function lockfileImporters(lockfile: string, text: string | undefined): LockfileImporters {
   const unknown: LockfileImporters = { recordFor: () => ({ state: "unknown" }) };
@@ -165,7 +181,7 @@ export function lockfileImporters(lockfile: string, text: string | undefined): L
       if (applicable.length === 0) {
         // pnpm leaves a name matched by `ignoredOptionalDependencies` out of the importer's entry on purpose.
         const ignored = anyMayBeIgnored || ignoredNames.has(name);
-        return { state: "unrecorded", ...(listed ? { listed: true as const } : {}), ...(!listed && !ignored && isRecord(importer) ? { unlisted: true as const, ...(refusesFrozen ? { refusesFrozen: true as const } : {}) } : {}) };
+        return { state: "unrecorded", ...(listed ? { listed: true as const } : {}), ...(!listed && ignored ? { ignored: true as const } : {}), ...(!listed && !ignored && isRecord(importer) ? { unlisted: true as const, ...(refusesFrozen ? { refusesFrozen: true as const } : {}) } : {}) };
       }
       // pnpm writes the override's value as the specifier it records for a direct dependency the override took.
       const took = listed && applicable.some((entry) => entry.value === locked && (entry.range === undefined || specifiers.some((specifier) => rangeTakes(entry.range!, specifier))));
