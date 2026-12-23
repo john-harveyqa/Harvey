@@ -15,15 +15,14 @@
 //      hand back the exact silent pass the gate exists to prevent. It goes in `failures`, which
 //      fails loud on its own.
 
-import { posix, relative, resolve, sep } from "node:path";
+import { relative, resolve, sep } from "node:path";
 import { AUDIT_MODULES, type AuditModule, type EngagementEnv, type ModuleCoverage, type ModuleSubStatus, MODULES } from "./audit-coverage.js";
 import type { DataClassMap } from "./data-class-escalation.js";
 import type { ProductionProducerBinding } from "./effectiveness-schema.js";
 import { assertUniqueProducerExecutionReceipts, type CommandExecutionReceipt, type ProducerExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding, TestQuality } from "./findings.js";
 import type { JourneyCoverageV1 } from "./journey-grade-schema.js";
-import { declaresWorkspaces, findUndeclaredPackages, knipLists } from "./workspaces.js";
-import { planMutationWorkspaces } from "./mutation-workspace.js";
+import { findUndeclaredPackages } from "./workspaces.js";
 import { encodedTargetPath } from "./scan/target-path-identity.js";
 import type { TargetOrm } from "./scan/framework-detect.js";
 import type { ValidatedSemgrepRegistryInput } from "./semgrep-registry-input.js";
@@ -196,77 +195,26 @@ function listed(names: readonly string[]): string {
   return `${names.slice(0, NAMES_LISTED).join(", ")}${names.length > NAMES_LISTED ? `, and ${names.length - NAMES_LISTED} more` : ""}`;
 }
 
-/**
- * Whether this M5 row's knip step analysed the folder. "not-run" is the default. "covered" needs knip to have run in full
- * and the governing static configuration to name the folder; "unknown" is a configuration or an app declaration that
- * is not read here.
- */
-function knipCoverage(pkg: FoldedRow, report: ProbeResult, apps: NonNullable<RunContext["apps"]>, targetDir: string): "covered" | "not-run" | "unknown" {
-  if (report.kind !== "examined" || report.scope !== "workspace scopes analysed by knip") return "not-run";
-  // With several apps M5 runs once on each, so a folder that no app holds is in no run.
-  const app = apps.find((candidate) => candidate.name === pkg.parent)?.path;
-  if (apps.length > 1 && app === undefined) return "not-run";
-  const from = app ?? targetDir;
-  if (resolve(from) !== resolve(targetDir) && declaresWorkspaces(from)) return "unknown";
-  const listed = knipLists(from, resolve(targetDir, pkg.dir));
-  if (listed === "not-listed") return "not-run";
-  // M5-00 is a scope knip did not complete and M5-98 a run that set the project's configuration aside.
-  return listed === "listed" && !/M5-(?:00|98)/.test(report.reason ?? "") ? "covered" : "unknown";
-}
-
-/**
- * The folders whose Stryker configuration the mutation tier ran from: the run measured mutants, its plan holds more than
- * one workspace (a single one is run from the target root) and it selected a configuration in that folder itself.
- */
-function mutationRunFolders(report: ProbeResult, targetDir: string): ReadonlySet<string> {
-  if (report.kind !== "examined" || report.testQuality === undefined) return new Set();
-  try {
-    const { workspaces } = planMutationWorkspaces(targetDir);
-    if (workspaces.length < 2) return new Set();
-    return new Set(workspaces.flatMap((workspace) => workspace.selectedConfiguration && workspace.selectedSources.length ? [posix.dirname(workspace.selectedConfiguration)] : []));
-  } catch {
-    return new Set();
-  }
-}
-
-// The sentences for one row, and whether it has a step that did not run or may not have. A step is left out only where
-// the run shows the folder had it.
-function foldedPackageText(module: AuditModule, report: ProbeResult, rows: readonly FoldedRow[], folded: FoldedPackages, apps: NonNullable<RunContext["apps"]>, targetDir: string, held: readonly string[]): { text: string; downgrades: boolean } {
+// The sentences for one row, and whether it has a step that did not run or may not have. What knip and the mutation
+// tier were configured to reach is not read here: M5 and M8 say so for every folded package.
+function foldedPackageText(module: AuditModule, rows: readonly FoldedRow[], folded: FoldedPackages, held: readonly string[]): { text: string; downgrades: boolean } {
   const sentences: string[] = [];
   let downgrades = false;
   const name = (dir: string): string => `\`${printedDir(dir, held)}/\``;
-  const which = (some: readonly FoldedRow[]): string => some.length === rows.length ? (rows.length === 1 ? "it" : "any of them") : listed(some.map((pkg) => name(pkg.dir)));
+  const one = rows.length === 1;
   if (rows.length) {
     const entries = rows.map((pkg) => {
       const into = pkg.parent === undefined ? "inside no enumerated package" : `folded into ${pkg.parent === "root" ? "the root package" : `\`${printedDir(pkg.parent, held)}\``}`;
       return `${name(pkg.dir)} (${pkg.lockfile}, ${into})`;
     });
-    sentences.push(`Not enumerated as ${rows.length === 1 ? "a target of its own, because it has" : "targets of their own, because each has"} its own package.json and lockfile and no workspace declaration names it: ${listed(entries)}.`);
-    if (PER_APP_MODULES.includes(module)) sentences.push(`No separate ${module} pass was run on ${rows.length === 1 ? "it" : "any of them"}.`);
+    sentences.push(`Not enumerated as ${one ? "a target of its own, because it has" : "targets of their own, because each has"} its own package.json and lockfile and no workspace declaration names it: ${listed(entries)}.`);
+    if (PER_APP_MODULES.includes(module)) sentences.push(`No separate ${module} pass was run on ${one ? "it" : "any of them"}.`);
     if (module === "M5") {
-      const coverage = rows.map((pkg) => ({ pkg, is: knipCoverage(pkg, report, apps, targetDir) }));
-      const unrun = coverage.filter((row) => row.is === "not-run").map((row) => row.pkg);
-      const unknown = coverage.filter((row) => row.is === "unknown").map((row) => row.pkg);
-      if (unrun.length) sentences.push(`Not run for ${which(unrun)}: a knip workspace scope taken from its package.json, so its own dependencies and entry points were not assessed.`);
-      if (unknown.length) {
-        const lead = rows.length === 1 ? "Unless" : `For ${unknown.length === rows.length ? "each of them" : listed(unknown.map((pkg) => name(pkg.dir)))}: unless`;
-        sentences.push(`${lead} the project's knip configuration or an app's own workspace declaration lists ${rows.length === 1 ? "it" : "that folder"}, no knip workspace scope was taken from it, so its own dependencies and entry points may not have been assessed.`);
-      }
-      downgrades = unrun.length + unknown.length > 0;
+      sentences.push(`${one ? "Unless" : "For each of them: unless"} the project's knip configuration lists it as a workspace, no knip workspace scope was taken from its package.json, so its own dependencies and entry points may not have been assessed.`);
+      downgrades = true;
     }
     if (module === "M8") {
-      const ran = mutationRunFolders(report, targetDir);
-      const unrun = rows.filter((pkg) => !ran.has(pkg.dir));
-      const detection = "mutation-testing runner detection from its package.json";
-      const run = "a mutation run started from its folder";
-      if (unrun.length === rows.length) sentences.push(`Not run for ${which(rows)}: ${detection}, and ${run}.`);
-      else {
-        sentences.push(`Not run for ${which(rows)}: ${detection}.`);
-        if (unrun.length) sentences.push(`Also not run for ${which(unrun)}: ${run}.`);
-        // The plan says which folders a run was to start from, not that each one finished.
-        const planned = rows.filter((pkg) => ran.has(pkg.dir));
-        if (report.kind === "examined" && report.reason) sentences.push(`Because the mutation tier reports a limit, ${run.replace("its folder", which(planned))} may not have completed.`);
-      }
+      sentences.push(`Not run for ${one ? "it" : "any of them"}: mutation-testing runner detection from its package.json. A mutation run started from ${one ? "its folder" : "one of their folders"} only if a multi-workspace mutation plan selected a Stryker configuration there.`);
       downgrades = true;
     }
   }
@@ -292,7 +240,7 @@ function discloseFoldedPackages(module: AuditModule, report: ProbeReport, folded
   const rows = folded.packages
     .map((pkg) => ({ ...pkg, parent: parentOf(pkg.dir) }))
     .filter((pkg) => report.instance === undefined || pkg.parent === undefined || pkg.parent === report.instance);
-  const { text, downgrades } = foldedPackageText(module, report, rows, folded, apps, targetDir, heldCredentials());
+  const { text, downgrades } = foldedPackageText(module, rows, folded, heldCredentials());
   if (!text) return report;
   if (report.kind === "not-assessed") return { ...report, reason: `${report.reason} ${text}` };
   return downgrades

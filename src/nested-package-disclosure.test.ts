@@ -2,7 +2,7 @@
 // target, so the report has to say it was seen, which package it was folded into and what did not run
 // for it. Real discovery, real runAudit, real assembler and renderer; only the ten probes are fakes.
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -14,7 +14,6 @@ import { runAudit, type ModuleRunner, type ProbeResult, type RunContext } from "
 import type { ReportMeta } from "./findings.js";
 import { discoverTargets } from "./pentest/targets.js";
 import { findUndeclaredPackages } from "./workspaces.js";
-import { AUDIT_RUNNERS } from "./audit-runners.js";
 
 // The hosted runner is root, which lists a mode-000 folder anyway, so the walk's answer for a refused folder is given here.
 const refused = vi.hoisted(() => ({ folder: undefined as string | undefined }));
@@ -87,8 +86,8 @@ const audit = (files: Record<string, string>) => auditDir(makeTarget(files));
 const textOf = (row: { reason?: string; notes?: string[] }): string => [row.reason, ...(row.notes ?? [])].filter(Boolean).join(" ");
 
 const ONE = "Not enumerated as a target of its own, because it has its own package.json and lockfile and no workspace declaration names it:";
-const M5_UNRUN = "Not run for it: a knip workspace scope taken from its package.json, so its own dependencies and entry points were not assessed.";
-const M8_UNRUN = "Not run for it: mutation-testing runner detection from its package.json, and a mutation run started from its folder.";
+const M5_UNRUN = "Unless the project's knip configuration lists it as a workspace, no knip workspace scope was taken from its package.json, so its own dependencies and entry points may not have been assessed.";
+const M8_UNRUN = "Not run for it: mutation-testing runner detection from its package.json. A mutation run started from its folder only if a multi-workspace mutation plan selected a Stryker configuration there.";
 
 describe("an undeclared nested package is disclosed, never silently folded (GitLab#3308)", () => {
   it("names the folder, its parent and the steps that did not run, in the coverage rows and the report", async () => {
@@ -104,80 +103,47 @@ describe("an undeclared nested package is disclosed, never silently folded (GitL
   });
 
   const SEEN = `${ONE} \`server/\` (package-lock.json, folded into the root package).`;
-  const M5_UNKNOWN = "Unless the project's knip configuration or an app's own workspace declaration lists it, no knip workspace scope was taken from it, so its own dependencies and entry points may not have been assessed.";
-  const M8_DETECTION = "Not run for it: mutation-testing runner detection from its package.json.";
   const SINGLE = { "package.json": pkg("client"), "package-lock.json": "{}", ...owned("server") };
   const knip = (workspaces: string[]) => JSON.stringify({ workspaces: Object.fromEntries(workspaces.map((key) => [key, {}])) });
-
-  // The real M5 module, so the scope text the decision reads is the one the runner writes.
-  async function auditM5(files: Record<string, string>, stderr = "M5 dead code across 2 scope(s)") {
-    const targetDir = makeTarget(files);
-    const apps = discoverTargets(targetDir).apps.map((a) => ({ name: a.name, path: a.path }));
-    const real = runners.map((runner) => runner.module === "M5" ? AUDIT_RUNNERS.find((r) => r.module === "M5")! : runner);
-    const exec = async (_command: string, args: string[]) => args[0] === "quality-scan" ? { ok: true, output: "[]", stderr } : { ok: false, output: "no source tier" };
-    const { recorded } = await runAudit(real, { targetDir, env: ENV, apps, exec, exists: () => true });
-    return (instance?: string) => recorded.find((r) => r.module === "M5" && r.instance === instance)!;
-  }
-
-  it.each([
-    ["no knip config", {}, M5_UNRUN],
-    ["a knip.json without workspaces", { "knip.json": JSON.stringify({ entry: ["index.ts"] }) }, M5_UNRUN],
-    ["a knip.json listing another folder", { "knip.json": knip(["tools"]) }, M5_UNRUN],
-    ["a knip.json ignoring the folder", { "knip.json": JSON.stringify({ workspaces: { server: {} }, ignoreWorkspaces: ["server"] }) }, M5_UNRUN],
-    ["an executable knip config", { "knip.ts": "export default {};" }, M5_UNKNOWN],
-    ["an unreadable knip.json", { "knip.json": "{" }, M5_UNKNOWN],
-  ])("M5 with %s keeps the gap and reads partial", async (_name, extra, sentence) => {
-    const row = (await auditM5({ ...SINGLE, ...extra }))();
-    expect(row.status).toBe("partial");
-    expect(row.reason).toContain(`${SEEN} ${sentence}`);
-  });
-
-  it.each([
-    ["knip.json", { "knip.json": knip([".", "server"]) }],
-    ["package.json#knip", { "package.json": pkg("client", { knip: { workspaces: { "./server/": {} } } }) }],
-  ])("M5 claims no gap when %s names the folder and knip ran", async (_name, extra) => {
-    const row = (await auditM5({ ...SINGLE, ...extra }))();
-    expect(row.reason ?? "").not.toContain("knip workspace scope");
-    expect(textOf(row)).toContain(SEEN);
-  });
-
-  it("M5 keeps the gap when knip did not run, whatever the configuration names", async () => {
-    const row = (await auditM5({ ...SINGLE, "knip.json": knip(["server"]) }, ""))();
-    expect(row.reason).toContain(M5_UNRUN);
-  });
-
-  it("M5 decides per folder: a sibling app's config proves nothing, and an app's own declaration is unknown", async () => {
-    const mono = { "package.json": pkg("mono", { workspaces: ["apps/*"] }), "apps/web/package.json": pkg("web"), "apps/api/package.json": pkg("api"), ...owned("apps/api/jobs") };
-    const sibling = await auditM5({ ...mono, "apps/web/knip.json": knip(["jobs"]) });
-    expect(sibling("apps/api").reason).toContain("taken from its package.json, so its own dependencies and entry points were not assessed.");
-    const declared = await auditM5({ ...mono, "apps/api/package.json": pkg("api", { workspaces: ["jobs"] }), ...owned("apps/api/other") });
-    expect(declared("apps/api").reason).toContain("For each of them: unless the project's knip configuration or an app's own workspace declaration lists that folder");
-  });
-
+  const stryker = JSON.stringify({ testRunner: "vitest", mutate: ["src/**/*.ts"] });
   const mutated = { mutationScore: 50, mutationScoreBasedOnCoveredCode: 50, coveredScope: [], wholeRepo: false, scopeNote: "", rows: [], lineCoverage: { status: "partial" as const }, survivors: [], survivorTotal: 0 };
-  const stryker = (mutate: string[]) => JSON.stringify({ testRunner: "vitest", mutate });
-  async function auditM8(extra: Record<string, string>, measured = true, reason?: string) {
-    const targetDir = makeTarget({ ...SINGLE, "src/a.ts": "export const a = 1;\n", "server/src/b.ts": "export const b = 1;\n", ...extra });
-    const withRun = runners.map((runner) => runner.module === "M8" && measured ? { ...runner, run: (): ProbeResult => ({ kind: "examined", unitsExamined: 1, scope: "mutants", detail: "probe M8", findings: [], testQuality: mutated, reason }) } : runner);
-    const { recorded } = await runAudit(withRun, { targetDir, env: ENV, apps: [{ name: "root", path: targetDir }], exec: async () => ({ ok: true, output: "" }), exists: () => false });
-    return recorded.find((r) => r.module === "M8")!;
+
+  // M5 and M8 both report a finished step, the answer a configuration lookup would have to talk itself past.
+  async function rows(targetDir: string) {
+    const finished = runners.map((runner) => runner.module === "M5" || runner.module === "M8"
+      ? { ...runner, run: (): ProbeResult => ({ kind: "examined", unitsExamined: 2, scope: "workspace scopes analysed by knip", detail: `probe ${runner.module}`, findings: [], ...(runner.module === "M8" ? { testQuality: mutated } : {}) }) }
+      : runner);
+    const apps = discoverTargets(targetDir).apps.map((a) => ({ name: a.name, path: a.path }));
+    const { recorded } = await runAudit(finished, { targetDir, env: ENV, apps, exec: async () => ({ ok: true, output: "" }), exists: () => false });
+    return { modules: new Set(recorded.map((r) => r.module)).size, m5: recorded.find((r) => r.module === "M5")!, m8: recorded.find((r) => r.module === "M8")! };
   }
-  const BOTH = { "stryker.config.json": stryker(["src/**/*.ts"]), "server/stryker.config.json": stryker(["src/**/*.ts"]) };
+
+  const bothStryker = { "stryker.config.json": stryker, "server/stryker.config.json": stryker, "src/a.ts": "export const a = 1;\n", "server/src/b.ts": "export const b = 1;\n" };
 
   it.each([
-    ["no Stryker config", {}],
-    ["a config only in the folder", { "server/stryker.config.json": stryker(["src/**/*.ts"]) }],
-    ["an empty config in the folder", { "stryker.config.json": stryker(["src/**/*.ts"]), "server/stryker.config.json": "{}" }],
-    ["a config with no mutate list", { "stryker.config.json": stryker(["src/**/*.ts"]), "server/stryker.config.json": JSON.stringify({ testRunner: "vitest" }) }],
-    ["a config deeper inside the folder", { "stryker.config.json": stryker(["src/**/*.ts"]), "server/src/stryker.config.json": stryker(["**/*.ts"]) }],
-  ])("M8 with %s keeps the full statement and reads partial", async (_name, extra) => {
-    expect(await auditM8(extra)).toMatchObject({ status: "partial", reason: `${SEEN} ${M8_UNRUN}` });
+    ["no knip or Stryker config", "server", SINGLE],
+    ["a knip config that names the folder", "server", { ...SINGLE, "knip.json": knip([".", "server"]) }],
+    ["a knip config with a pattern key", "services/api", { "package.json": pkg("client"), "package-lock.json": "{}", ...owned("services/api"), "knip.json": knip(["services/*"]) }],
+    ["a one-app monorepo whose app lists the folder", "apps/api/jobs", { "package.json": pkg("mono", { workspaces: ["apps/*"] }), "apps/api/package.json": pkg("api"), ...owned("apps/api/jobs"), "apps/api/knip.json": knip(["jobs"]) }],
+    ["a Stryker config in the folder", "server", { ...SINGLE, ...bothStryker }],
+  ])("M5 and M8 state the same gap and read partial with %s", async (_name, dir, files) => {
+    const { m5, m8 } = await rows(makeTarget(files));
+    expect(m5).toMatchObject({ status: "partial" });
+    expect(textOf(m5)).toContain(`\`${dir}/\``);
+    expect(m5.reason).toContain(M5_UNRUN);
+    expect(m8).toMatchObject({ status: "partial" });
+    expect(m8.reason).toContain(M8_UNRUN);
   });
 
-  it("M8 drops only the mutation run where the plan ran from the folder", async () => {
-    expect(await auditM8(BOTH)).toMatchObject({ status: "partial", reason: `${SEEN} ${M8_DETECTION}` });
-    expect(await auditM8(BOTH, false)).toMatchObject({ reason: `${SEEN} ${M8_UNRUN}` });
-    expect((await auditM8(BOTH, true, "One workspace was blocked.")).reason).toBe(`One workspace was blocked. ${SEEN} ${M8_DETECTION} Because the mutation tier reports a limit, a mutation run started from it may not have completed.`);
+  it("writes the same text when knip and Stryker configurations are links out of the tree", async () => {
+    const outside = makeTarget({ "knip.json": knip(["server"]), "stryker.config.json": stryker });
+    const linked = makeTarget(SINGLE);
+    symlinkSync(join(outside, "knip.json"), join(linked, "knip.json"));
+    symlinkSync(join(outside, "stryker.config.json"), join(linked, "server", "stryker.config.json"));
+    const [plain, withLinks] = [await rows(makeTarget(SINGLE)), await rows(linked)];
+    expect(withLinks.modules).toBe(10);
+    expect([textOf(withLinks.m5), textOf(withLinks.m8)]).toEqual([textOf(plain.m5), textOf(plain.m8)]);
+    expect(textOf(plain.m5)).toContain(SEEN);
   });
 
   const BAD_GLOB = ["a/[z-a]*"];
