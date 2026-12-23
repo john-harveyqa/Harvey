@@ -1109,3 +1109,34 @@ describe("paths in quoted log lines, and excerpts of a refused body (GitLab #328
     expect(message).not.toContain("hunter2xyz");
   });
 });
+
+// GitLab #3314: forms main missed too, found by the reviews of GitHub PR 238.
+describe("the remaining quoted path forms (GitLab #3314)", () => {
+  const user = "/home/" + "someone";
+  const esc = user.replaceAll("/", "\\/");
+  it.each([["a four-hex-digit escape", "\\u00e9"], ["a two-hex-digit escape", "\\xc3\\xa9"], ["an octal escape", "\\303\\251"]])("replaces an escaped-slash user directory whose name starts with %s", (_name, first) => {
+    expect(publishable([{ id: "9-R1-1", body: `{"cwd":"\\/Users\\/${first}` + `milie\\/work"} done` }], []).sent[0]).toBe('{"cwd":"[local path]"} done');
+  });
+
+  it.each([["a colour with colon separators", "\u001b[38:2:255:0:0m"], ["a written-out colour with colon separators", "\\u001b[38:5:196m"], ["an erase-line sequence", "\u001b[2K"], ["a written-out erase-line sequence", "\\x1b[K"], ["a private-mode sequence", "\u001b[?25l"]])("replaces a user-directory path directly after %s", (_name, control) => {
+    for (const path of [user, esc]) expect(publishable([{ id: "9-R1-1", body: `FAIL ${control}${path}/work/x.test.ts done` }], []).sent[0]).toBe(`FAIL ${control}[local path] done`);
+  });
+
+  it.each(["item[2K/tmp/x stays", "a list[0]/home is not a control sequence", "see [K/root for the key"])("leaves ordinary text alone: %s", (body) => {
+    expect(publishable([{ id: "9-R1-1", body }], [])).toEqual({ sent: [body], rewritten: [] });
+  });
+
+  // From the security review of PR 238, round 3: a run that opened at an earlier root ended at the
+  // space inside this machine's own home directory, and the rest of the account name was sent.
+  it("takes this machine's home directory whole when its name holds a space and a run reaches it after a backslash", () => {
+    const home = process.env.HOME;
+    process.env.HOME = "/Users/" + "Some One";
+    try {
+      const own = process.env.HOME;
+      expect(publishable([{ id: "9-R1-1", body: `saw /tmp\\${own}/work and ${own}/x done` }], []).sent[0]).toBe("saw [local path] and [local path] done");
+    } finally {
+      if (home === undefined) delete process.env.HOME;
+      else process.env.HOME = home;
+    }
+  });
+});
