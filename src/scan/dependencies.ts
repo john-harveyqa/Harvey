@@ -1557,8 +1557,8 @@ function countInlineImporters(dir: string, paths: readonly string[], inputs: Osv
   }
 }
 
-// A `.pnpmfile*` beside the lockfile or at the root, or a setting there that names one. A settings file that cannot
-// be read counts as naming one.
+// A `.pnpmfile*` beside the lockfile or at the root, or a setting there that names one. A settings file left
+// unread counts as naming one.
 function pnpmHookMayApply(dir: string, paths: readonly string[], lockfile: string): boolean {
   const folders = new Set([posix.dirname(lockfile), "."]);
   const beside = paths.filter((path) => folders.has(posix.dirname(path)));
