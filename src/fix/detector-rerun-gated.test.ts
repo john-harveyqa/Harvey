@@ -16,7 +16,7 @@ import type { TargetFramework } from "../scan/framework-detect.js";
 import { MECHANICAL_DETECTORS } from "../scan/mechanical-detector-registry.js";
 import { ProducerReplay } from "./detector-rerun.js";
 import { runGate, type GateStatus } from "./gate.js";
-import { AST_ENGINES, globMatch, PRODUCER_GATES, rerunOwner } from "./rerun-engines.js";
+import { AST_ENGINES, PRODUCER_GATES, rerunOwner } from "./rerun-engines.js";
 
 const created: string[] = [];
 afterEach(() => {
@@ -51,6 +51,11 @@ async function statuses(found: Finding, trees: Files[]): Promise<GateStatus[]> {
   for (const files of trees) out.push((await runGate([found], tree(files))).results[0]!.status);
   return out;
 }
+
+const judged = async (found: Finding, files: Files) => (await runGate([found], tree(files))).results[0]!;
+
+const NOT_THIS_FRAMEWORK = "the detected framework is not one this check reports under";
+const NOT_THIS_FILE = "this file is not among those this check reads on this run";
 
 interface Case {
   name: string;
@@ -141,7 +146,11 @@ describe("a gated check through rerunDetector to the gate status (#3334)", () =>
     expect((await statuses(found, [at(sized)]))[0]).toBe("persistent");
   });
 
-  it("withholds a sole-middleware finding once the middleware is no longer a confirmed gate", async () => {
+  it.each([
+    ["an App Router page", "app/admin/page.tsx", "../../lib/admin", (body: string) => `export default async function Page() {\n${body}\n  return <pre>{JSON.stringify(data)}</pre>;\n}\n`],
+    ["a getServerSideProps page", "pages/admin/index.tsx", "../../lib/admin", (body: string) => `export async function getServerSideProps() {\n${body}\n  return { props: { data } };\n}\nexport default function Page({ data }) { return <pre>{JSON.stringify(data)}</pre>; }\n`],
+    ["a pages/api handler", "pages/api/admin/x.ts", "../../../lib/admin", (body: string) => `export default async function handler(req, res) {\n${body}\n  res.json(data);\n}\n`],
+  ])("withholds a sole-middleware finding on %s once the middleware is no longer a confirmed gate", async (_name, file, lib, shell) => {
     const middleware = `import { NextResponse } from "next/server";
 import { getToken } from "next-auth/jwt";
 export async function middleware(req) {
@@ -149,19 +158,15 @@ export async function middleware(req) {
   if (!token) return NextResponse.redirect(new URL("/login", req.url));
   return NextResponse.next();
 }
-export const config = { matcher: ["/admin/:path*"] };
+export const config = { matcher: ["/admin/:path*", "/api/admin/:path*"] };
 `;
     const client = 'import { createClient } from "@supabase/supabase-js";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);\n';
-    const page = (guard: string) => `import { admin } from "../../lib/admin";
+    const page = (guard: string) => `import { admin } from "${lib}";
 import { getServerSession } from "next-auth";
-export default async function Page() {
-  ${guard}
-  const { data } = await admin.from("admin_metrics").select("metric");
-  return <pre>{JSON.stringify(data)}</pre>;
-}
-`;
+${shell(`  ${guard}
+  const { data } = await admin.from("admin_metrics").select("metric");`)}`;
     const manifest = (extra: object = {}) => pkg({ next: "^16.2.10", "next-auth": "^4.24.11", "@supabase/supabase-js": "^2.0.0" }, extra);
-    const at = (guard: string, json = manifest()) => ({ "package.json": json, "middleware.ts": middleware, "lib/admin.ts": client, "app/admin/page.tsx": page(guard) });
+    const at = (guard: string, json = manifest()) => ({ "package.json": json, "middleware.ts": middleware, "lib/admin.ts": client, [file]: page(guard) });
     const producer = MECHANICAL_DETECTORS.find((p) => p.id === "mw-sole-authz")!;
     const replay = new ProducerReplay(tree(at("")));
     const found = replay.run(producer).findings.find((f) => f.id.startsWith("AUTH-mw-sole-authz-"))!;
@@ -171,25 +176,73 @@ export default async function Page() {
   });
 });
 
+describe("a barrel import is judged by the package.json that owns the file (#3334)", () => {
+  const at = (a: string, code = barrel, root = pkg({})): Files => ({
+    "package.json": root,
+    "apps/a/package.json": a,
+    "apps/b/package.json": pkg({ next: "15.0.0" }),
+    "apps/a/app/page.tsx": code,
+    "apps/b/app/page.tsx": nothing,
+  });
+  const raised = () => perf("next")(sources(at(pkg({ next: "13.4.0" })))).find((f) => f.taxonomy === "M7 — Unoptimized barrel import")!;
+
+  it("withholds when that app no longer declares next, while another app still does", async () => {
+    expect(await statuses(raised(), [at(pkg({ next: "13.4.0" })), at(vite), at(pkg({ react: "18.2.0" }))])).toEqual(["persistent", "unverifiable", "unverifiable"]);
+  });
+
+  it("closes on an upgrade in that app, and on a code fix", async () => {
+    expect(await statuses(raised(), [at(pkg({ next: "14.0.0" })), at(pkg({ next: "13.4.0" }), nothing)])).toEqual(["resolved", "resolved"]);
+  });
+
+  it("reads the root declaration for an app that declares none of its own", async () => {
+    expect(await statuses(raised(), [at(pkg({ react: "18.2.0" }), nothing, next)])).toEqual(["resolved"]);
+  });
+});
+
+describe("the reason names the framework only when the framework is why (#3334)", () => {
+  const twice = 'export default async function P() {\n  const { data: teams } = await supabase.from("teams").select("id");\n  const { data: projects } = await supabase.from("projects").select("id");\n  return <p>{teams?.length} {projects?.length}</p>;\n}\n';
+
+  it("names the file for a Next page that gains 'use client'", async () => {
+    const at = (code: string) => ({ "package.json": next, "app/dashboard/page.tsx": code });
+    const found = detectAppRouterFindings(sources(at(twice)), "next").find((f) => f.taxonomy === "M9 — Data-fetching waterfall")!;
+    expect((await judged(found, at(twice))).status).toBe("persistent");
+    const row = await judged(found, at(`"use client";\n${twice}`));
+    expect(row.status).toBe("unverifiable");
+    expect(row.detail).toContain(NOT_THIS_FILE);
+    expect(row.detail).not.toContain(NOT_THIS_FRAMEWORK);
+  });
+
+  it("names the file for a client check moved from Vite to Next, which reports it on 'use client' files", async () => {
+    const found = perf("vite")(sources({ "package.json": vite, "src/c.tsx": fetching })).find((f) => f.taxonomy === "M7 — Client fetch in useEffect")!;
+    const row = await judged(found, { "package.json": next, "src/c.tsx": fetching });
+    expect(row.detail).toContain(NOT_THIS_FILE);
+    expect(row.detail).not.toContain(NOT_THIS_FRAMEWORK);
+  });
+
+  it("names the framework for a Vite-only check under Next", async () => {
+    const found = perf("vite")(sources({ "package.json": vite, "src/c.tsx": image })).find((f) => f.taxonomy === "M7 — Raw <img> without dimensions or lazy-loading")!;
+    expect((await judged(found, { "package.json": next, "src/c.tsx": image })).detail).toContain(NOT_THIS_FRAMEWORK);
+  });
+});
+
 describe("every engine check carries a gate decision (#3334)", () => {
   it.each(AST_ENGINES.map((engine) => [engine.id, engine] as const))("%s decides each taxonomy that is not a disclosure, and nothing else", (_id, engine) => {
     const decidable = engine.taxonomies.filter((t) => !engine.disclosures.includes(t));
-    const keys = Object.keys(engine.checks);
-    expect(decidable.filter((t) => !keys.some((k) => globMatch(k, t)))).toEqual([]);
-    expect(keys.filter((k) => !decidable.some((t) => globMatch(k, t)))).toEqual([]);
+    // Each taxonomy by its own spelling: a pattern key would decide a check that does not exist yet.
+    expect(Object.keys(engine.checks).sort()).toEqual([...decidable].sort());
   });
 });
 
 // A producer that starts reading a framework or a manifest has to be decided before its silence can close a ticket.
-describe("every replayed producer that reads a framework or a manifest carries a gate decision (#3334)", () => {
+describe("every replayed producer that reads a framework, a manifest or import aliases carries a gate decision (#3334)", () => {
   const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
-  const GATE_INPUT = /package\\?\.json|TargetFramework|next\\?\.config|depGatePresent|dependencyTree/;
+  const GATE_INPUT = /package\\?\.json|TargetFramework|next\\?\.config|depGatePresent|dependencyTree|resolveImport|collectPathAliases|buildImportGraph|pathAliases|tsconfig|jsconfig/;
 
   const reading = MECHANICAL_DETECTORS.filter((p) => p.taxonomies.some((t) => rerunOwner({ taxonomy: t.replaceAll("*", "x"), category: "Performance" }).kind === "producer"))
     .filter((p) => GATE_INPUT.test(readFileSync(join(ROOT, p.implementation.file), "utf8").replace(/^\s*(\/\/|\*|\/\*).*$/gm, "")))
     .map((p) => p.id);
 
-  it("decides each one, and names no producer that reads neither", () => {
+  it("decides each one, and names no producer that reads none", () => {
     expect(reading).toContain("handrolled-indicators");
     expect(Object.keys(PRODUCER_GATES).sort()).toEqual([...reading].sort());
   });

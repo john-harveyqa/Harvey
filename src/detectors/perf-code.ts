@@ -1894,10 +1894,12 @@ function lowestNextVersion(files: SourceInput[]): { lowest?: [number, number]; u
   return { lowest, unread, otherRead, declares, unparsed };
 }
 
-/** False when a package.json does not parse or none declares `next`: the barrel check's silence then says nothing (GitLab #3334). */
-export function nextVersionSettled(files: SourceInput[]): boolean {
-  const { declares, unparsed } = lowestNextVersion(files);
-  return declares && !unparsed;
+/** False when a package.json does not parse, or neither the one owning `file` nor the root one declares `next`: the barrel check's silence then says nothing (GitLab #3334). */
+export function nextVersionSettled(files: SourceInput[], file: string): boolean {
+  const owners = files.filter((f) => /(^|\/)package\.json$/.test(f.path) && file.startsWith(f.path.slice(0, -"package.json".length)))
+    .sort((a, b) => b.path.length - a.path.length);
+  const own = [owners[0], owners.at(-1)?.path === "package.json" ? owners.at(-1) : undefined];
+  return !lowestNextVersion(files).unparsed && own.some((m) => m !== undefined && lowestNextVersion([m]).declares);
 }
 
 // Why a manifest's `next` version was not used: each cause has its own row, with text that is true for it.

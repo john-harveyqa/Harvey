@@ -84,17 +84,36 @@ const inPopulation = (population: typeof perfApplicationCodeFiles): Gate => ({ f
 // wording the check writes under Next; without it the finding was raised under Vite.
 const clientGate = (nextShape: string): Gate => ({ taxonomy, evidence, file, sources, targetDir }) => {
   const own = sources.filter((s) => s.path === file);
-  if (!viteNow(targetDir) && !evidence.includes(nextShape) && !own.some((s) => leadingDirective(parse(s.path, s.text)) === "use client")) return [NOT_THIS_FRAMEWORK];
+  if (!viteNow(targetDir) && !evidence.includes(nextShape) && !own.some((s) => leadingDirective(parse(s.path, s.text)) === "use client")) return [NOT_THIS_FILE];
   return detectPerfCodeFindings(own, "vite").some((f) => f.taxonomy === taxonomy) ? [NOT_THIS_FILE] : [];
 };
 
-const barrelGate: Gate = ({ emitted, sources }) => {
+const barrelGate: Gate = ({ file, emitted, sources }) => {
   const rows = named(notRunRows(emitted.filter((f) => f.taxonomy === "M7 — Barrel-import check next version unread")));
-  return rows.length > 0 || nextVersionSettled(sources) ? rows : [NEXT_UNSETTLED];
+  return rows.length > 0 || nextVersionSettled(sources, file) ? rows : [NEXT_UNSETTLED];
 };
 
 const OWN_SOURCE = "it reads only the source files; no framework, project setting or manifest fact decides whether it reports";
 const WORDING_ONLY = "the framework or react version changes its severity or wording, not whether it reports";
+const FOLLOWS_IMPORTS = "no alias gate: it follows imports through tsconfig/jsconfig paths and workspace package names, so a changed alias is not ruled out as the reason for its silence (GitLab #3389)";
+
+const SLOP_CHECKS: AstEngine["checks"] = {
+  "M5 — Orphan TODO": OWN_SOURCE,
+  "M5 — Narrating comment": OWN_SOURCE,
+  "M5 — Rethrow catch": OWN_SOURCE,
+  "M5 — Single-call wrapper": OWN_SOURCE,
+  "M5 — Placeholder stub": OWN_SOURCE,
+  "M5 — Elision placeholder": OWN_SOURCE,
+  "M5 — AI comment phrasing": OWN_SOURCE,
+  "M5 — Redundant boolean": OWN_SOURCE,
+  "M5 — Else after return": OWN_SOURCE,
+  "M5 — Decorative emoji": OWN_SOURCE,
+  "M5 — Redundant JSDoc": OWN_SOURCE,
+  "M5 — Unused parameter": OWN_SOURCE,
+  "M5 — Unused import": OWN_SOURCE,
+  "M5 — Single-use helper": FOLLOWS_IMPORTS,
+  "M5 — Unreachable branch": OWN_SOURCE,
+};
 
 const PERF_CHECKS: AstEngine["checks"] = {
   "M7 — React Compiler flag unresolvable": "it reads the flag itself, and setting the flag to a literal is the fix",
@@ -176,18 +195,22 @@ const runAppRouter = (sources: SourceInput[], dir: string): Finding[] => detectA
 // Each framework's adapter reads its own markers, so a move to another silences a check with the code unchanged.
 const ADAPTER_FRAMEWORKS: readonly TargetFramework[] = ["next", "remix", "tanstack-start"];
 
-const otherReading: Gate = ({ taxonomy, file, sources, targetDir }) =>
-  ADAPTER_FRAMEWORKS.some((framework) =>
-    detectAppRouterFindings(sources, framework, [], detectOrm(targetDir)).some((f) => globMatch(taxonomy, f.taxonomy) && fileOfLocation(f.location) === file))
-    ? [NOT_THIS_FRAMEWORK] : [];
+const frameworkOf = (targetDir: string, file: string): TargetFramework => owningWorkspace(nonNextWorkspaces(targetDir), file)?.framework ?? detectTargetFramework(targetDir);
+
+const otherReading: Gate = ({ taxonomy, file, sources, targetDir }) => {
+  const elsewhere = ADAPTER_FRAMEWORKS.some((framework) =>
+    detectAppRouterFindings(sources, framework, [], detectOrm(targetDir)).some((f) => globMatch(taxonomy, f.taxonomy) && fileOfLocation(f.location) === file));
+  if (!elsewhere) return [];
+  // Under a framework with an adapter the check itself still reports, so only this file dropped out of its reading.
+  return [ADAPTER_FRAMEWORKS.includes(frameworkOf(targetDir, file)) ? NOT_THIS_FILE : NOT_THIS_FRAMEWORK];
+};
 
 const m9Gate = (own: Gate): Gate => (input) => {
   const rows = appRouterUnchecked(input);
   return rows.length > 0 ? rows : own(input);
 };
 
-const spaBoundaryGate: Gate = ({ file, targetDir }) =>
-  (owningWorkspace(nonNextWorkspaces(targetDir), file)?.framework ?? detectTargetFramework(targetDir)) === "vite" ? [] : [NOT_THIS_FRAMEWORK];
+const spaBoundaryGate: Gate = ({ file, targetDir }) => frameworkOf(targetDir, file) === "vite" ? [] : [NOT_THIS_FRAMEWORK];
 
 const serverOnlyGate: Gate = (input) => {
   const spaces = nonNextWorkspaces(input.targetDir);
@@ -195,6 +218,8 @@ const serverOnlyGate: Gate = (input) => {
   return isPagesRouterOnly(input.sources.filter((s) => owningWorkspace(spaces, s.path)?.rel === scope)) ? [NOT_THIS_FILE] : otherReading(input);
 };
 
+// The leak, input-validation, server-only, waterfall and SSR checks also follow imports through path aliases;
+// their gates here isolate the framework only. GitLab #3389 tracks the alias half.
 const APP_ROUTER_CHECKS: AstEngine["checks"] = {
   "M9 — SPA missing root error boundary": m9Gate(spaBoundaryGate),
   "M9 — Missing server-only guard": m9Gate(serverOnlyGate),
@@ -221,7 +246,7 @@ export const AST_ENGINES: readonly AstEngine[] = [
     ],
     disclosures: [],
     run: (s) => detectSlopFindings(s),
-    checks: { "M5 — *": OWN_SOURCE },
+    checks: SLOP_CHECKS,
   },
   {
     id: "perf-code",
@@ -320,14 +345,16 @@ export const PRODUCER_UNEXAMINED: Readonly<Record<string, Unexamined>> = {
 
 const MIDDLEWARE_UNCONFIRMED = "no middleware is confirmed to gate this route on this run, and this check reports only behind one";
 
-// A privileged read with no caller check, as a page and as a route handler.
+// A privileged read with no caller check, in each shape routeShape takes for a route: App Router page and
+// handler, Pages Router API handler (the default export) and server-rendered page (getServerSideProps).
 const UNGUARDED_ROUTE = `import { createClient } from "@supabase/supabase-js";
 const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
 export default async function Page() { await admin.from("t").select("*"); return null; }
 export async function GET() { const { data } = await admin.from("t").select("*"); return Response.json(data); }
+export async function getServerSideProps() { const { data } = await admin.from("t").select("*"); return { props: { data } }; }
 `;
 
-// GitLab #3334: a replayed producer whose code reads a framework or a manifest carries a decision here, as an
+// GitLab #3334: a replayed producer whose code reads a framework, a manifest or import aliases carries a decision here, as an
 // engine taxonomy does: a gate that reads the producer again with that effect isolated, or why none applies.
 interface ProducerGateInput {
   selected: readonly SourceInput[];
@@ -339,7 +366,11 @@ interface ProducerGateInput {
 type ProducerGate = (input: ProducerGateInput) => readonly string[];
 
 export const PRODUCER_GATES: Readonly<Record<string, ProducerGate | string>> = {
-  "prisma-tenant-scope": "a wrapper dependency withholds its call sites under a disclosure row naming the file, which the re-run already reads",
+  "prisma-tenant-scope": `a wrapper dependency withholds its call sites under a disclosure row naming the file, which the re-run already reads; for imports, ${FOLLOWS_IMPORTS}`,
+  "bola-cross-file": FOLLOWS_IMPORTS,
+  "leftover-auth": FOLLOWS_IMPORTS,
+  "service-role-literal": FOLLOWS_IMPORTS,
+  "ssrf-wrapper": FOLLOWS_IMPORTS,
   "m5-unused-css": "the framework only words the scope row, not which selectors are reported",
   "env-schema": ({ selected, finding, file }) =>
     detectEnvSchemaFindings([...selected], "vite").some((f) => f.taxonomy === finding.taxonomy && f.title === finding.title && fileOfLocation(f.location) === file)
@@ -347,7 +378,8 @@ export const PRODUCER_GATES: Readonly<Record<string, ProducerGate | string>> = {
   "handrolled-indicators": ({ selected, finding, file }) =>
     detectHandrolledFindings([...selected], { librariesAssumed: true }).some((f) => f.taxonomy === finding.taxonomy && fileOfLocation(f.location) === file)
       ? [LIBRARY_UNDECLARED] : [],
-  // The route is replaced by an unguarded one: a gate still confirmed reports it.
+  // The route is replaced by an unguarded one: a gate still confirmed reports it. It also follows imports,
+  // and this gate does not isolate a changed alias (GitLab #3389).
   "mw-sole-authz": ({ selected, finding, file, invoke }) =>
     invoke(selected.map((s) => (s.path === file ? { ...s, text: UNGUARDED_ROUTE } : s))).some((f) => f.taxonomy === finding.taxonomy && fileOfLocation(f.location) === file)
       ? [] : [MIDDLEWARE_UNCONFIRMED],
