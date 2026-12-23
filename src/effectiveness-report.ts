@@ -574,17 +574,21 @@ export function effectivenessHeadline(row: EffectivenessRowV1): string {
 
 /**
  * What run-audit prints beside the ledger: each of the ten modules with the state of its four tiers,
- * then every row that has a population, with the counts behind any rate.
+ * then every row that has a population, with the counts behind any rate, then what the client report
+ * will say where it prints less than the document holds.
  */
 export function formatEffectivenessSummary(section: EffectivenessSectionV1): string[] {
-  if (section.state === "not-assessed") return EFFECTIVENESS_MODULES.map((module) => `${effectivenessModuleTitle(module)}: not assessed (${section.reasonCode})`);
-  return EFFECTIVENESS_MODULES.flatMap((module) => {
+  if (section.state === "not-assessed") return [...EFFECTIVENESS_MODULES.map((module) => `${effectivenessModuleTitle(module)}: not assessed (${section.reasonCode})`), `The client report says: ${effectivenessWithheldText(section.reasonCode)}`];
+  const unworded = section.rows.filter((row) => Object.values(EFFECTIVENESS_FALLBACK).some((sentence) => JSON.stringify(effectivenessClientRow(row)).includes(sentence))).length;
+  const { measuredOn, harveyRevision } = effectivenessClientSource(section);
+  const modules = EFFECTIVENESS_MODULES.flatMap((module) => {
     const tiers = EFFECTIVENESS_TIERS.map((tier) => {
       const cell = section.cells.find((candidate) => candidate.module === module && candidate.tier === tier);
       return `${tier}: ${cell ? EFFECTIVENESS_CELL_LABEL[cell.state] : "missing"}`;
     });
     return [`${effectivenessModuleTitle(module)} | ${tiers.join(" | ")}`, ...section.rows.filter((row) => row.module === module && row.state !== "not-applicable").map((row) => `    ${effectivenessHeadline(row)}`)];
   });
+  return [...modules, `Measured on ${String(measuredOn)} at Harvey revision ${String(harveyRevision)}. Rows the client report describes with a fixed sentence for want of plain words: ${unworded}.`];
 }
 
 // ---------------------------------------------------------------------------------------------

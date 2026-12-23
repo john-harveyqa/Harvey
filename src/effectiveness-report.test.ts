@@ -628,11 +628,14 @@ describe("effectiveness summary printed by the audit run", () => {
   it("names all ten modules with the state of each tier, and every populated row with its counts", () => {
     const section = delivered(sectionOf());
     const lines = formatEffectivenessSummary(section);
-    expect(lines.filter((line) => !line.startsWith(" "))).toEqual(EFFECTIVENESS_MODULES.map((module, index) => `${effectivenessModuleTitle(module)} | free: ${EFFECTIVENESS_CELL_LABEL.scored} | connected: ${EFFECTIVENESS_CELL_LABEL[index % 2 === 0 ? "scored-by-venue" : "not-assessed"]} | dynamic: ${EFFECTIVENESS_CELL_LABEL["not-applicable"]} | paid: ${EFFECTIVENESS_CELL_LABEL["not-applicable"]}`));
+    expect(lines.at(-1)).toBe(`Measured on 2026-12-01 at Harvey revision ${REVISION}. Rows the client report describes with a fixed sentence for want of plain words: 0.`);
+    expect(lines.slice(0, -1).filter((line) => !line.startsWith(" "))).toEqual(EFFECTIVENESS_MODULES.map((module, index) => `${effectivenessModuleTitle(module)} | free: ${EFFECTIVENESS_CELL_LABEL.scored} | connected: ${EFFECTIVENESS_CELL_LABEL[index % 2 === 0 ? "scored-by-venue" : "not-assessed"]} | dynamic: ${EFFECTIVENESS_CELL_LABEL["not-applicable"]} | paid: ${EFFECTIVENESS_CELL_LABEL["not-applicable"]}`));
     expect(EFFECTIVENESS_TIERS).toEqual(PRODUCER_TIERS);
     expect(lines).toContain(`    ${effectivenessHeadline(section.rows.find((row) => row.id === "M6/connected/seeded-gap")!)}`);
     expect(lines.filter((line) => line.startsWith(" "))).toHaveLength(section.rows.filter((row) => row.state !== "not-applicable").length);
-    expect(formatEffectivenessSummary(withheld(sectionOf((a) => { a.schema = 2; })))).toEqual(EFFECTIVENESS_MODULES.map((module) => `${effectivenessModuleTitle(module)}: not assessed (effectiveness-result-schema-unsupported)`));
+    expect(formatEffectivenessSummary(withheld(sectionOf((a) => { a.schema = 2; })))).toEqual([...EFFECTIVENESS_MODULES.map((module) => `${effectivenessModuleTitle(module)}: not assessed (effectiveness-result-schema-unsupported)`), `The client report says: ${effectivenessWithheldText("effectiveness-result-schema-unsupported")}`]);
+    const unworded = delivered(sectionOf((a) => { delete a.observations[0]!.plain; }));
+    expect(formatEffectivenessSummary(unworded).at(-1)).toContain("for want of plain words: 1.");
   });
 
   it("names the ten modules as the coverage ledger does, in its order", () => {
