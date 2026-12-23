@@ -25,7 +25,7 @@ import { fileURLToPath } from "node:url";
 import { loadTs } from "./load-ts.mjs";
 import { capActionPlan, rollupFindings } from "./rollup.mjs";
 import { assertFindingNavigation, findingAnchor, findingIdAttribute } from "./navigation.mjs";
-import { builtBundleSection, draftTermsBadge, effectivenessSection, esc, footerLabel, journeyCoverageSection, legalTermsSection, notApplicableSection, notAssessedCweLine, readinessDiffSection, readinessSection, reconcileBuiltBundleHtml, reconcileEffectivenessHtml, reconcileJourneyCoverageHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml, tenantIsolationLines, testQualityBlock } from "./sections.mjs";
+import { builtBundleSection, draftTermsBadge, effectivenessAppendix, effectivenessSection, esc, footerLabel, journeyCoverageSection, legalTermsSection, notApplicableSection, notAssessedCweLine, readinessDiffSection, readinessSection, reconcileBuiltBundleHtml, reconcileEffectivenessHtml, reconcileJourneyCoverageHtml, reconcileReadinessDiffHtml, reconcileReadinessHtml, tenantIsolationLines, testQualityBlock } from "./sections.mjs";
 import { DISPOSITIONS, DISPOSITION_LABELS, baselineIntegrityErrors, conservationIntegrityErrors, findingModule, ledgerWithinBudget, populationSummary, prepareFindings } from "./dispositions.mjs";
 const { affectedRangeSentence } = await loadTs("../src/affected-range.ts", import.meta.url);
 const { assembleReadinessBuiltBundleDocumentV1, assertReadinessBuiltBundlePreservedV1, reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1 } = await loadTs("../src/audit-built-bundle-evidence.ts", import.meta.url);
@@ -879,6 +879,7 @@ export function buildHtml(data, validationContext = {}, { publicSample = false }
     ${na.filter((finding) => bundleIds.has(finding.id)).map(findingCard).join("")}
     ${dependencyMetadataSection(all)}
     ${legalTermsSection(data)}
+    ${effectivenessAppendix(data.effectiveness, data.coverage)}
   </div>
   <script>
   const revealFinding = () => {

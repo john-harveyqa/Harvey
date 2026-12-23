@@ -94,7 +94,7 @@ export type Cadence =
    * whose whole job is cadences. It must say whether the job starts automatically or on demand,
    * and the check holds that against the job's `rules` (jobStartProblem).
    */
-  | { readonly kind: "workflow"; readonly file: string; readonly job: string; readonly when: string }
+  | { readonly kind: "workflow"; readonly file: string; readonly job: string; readonly when: string; readonly plainWhen?: string }
   /**
    * No cadence. Carries the issue tracking it; the reason lives in this file's header.
    *
@@ -125,6 +125,7 @@ export const SCORED_GATES: readonly ScoredGate[] = [
       file: ".gitlab-ci.yml",
       job: "heavy:calibration-and-recall",
       when: "on demand only — a Maintainer starts a web or API pipeline with HARVEY_RUN_JOB=calibration-recall; no automatic pipeline runs it",
+      plainWhen: "It runs only when a Harvey maintainer starts it by hand; no automatic schedule runs it.",
     },
   },
   {
@@ -145,6 +146,7 @@ export const SCORED_GATES: readonly ScoredGate[] = [
       file: ".gitlab-ci.yml",
       job: "heavy:calibration-and-recall",
       when: "on demand only — a Maintainer starts a web or API pipeline with HARVEY_RUN_JOB=calibration-recall; no automatic pipeline runs it",
+      plainWhen: "It runs only when a Harvey maintainer starts it by hand; no automatic schedule runs it.",
     },
   },
   {
@@ -158,7 +160,7 @@ export const SCORED_GATES: readonly ScoredGate[] = [
     // moves it is OSV's advisory database, which no diff in this repo touches. Its monthly venue was
     // .github/workflows/secbench.yml, which stopped executing with the GitHub suspension; heavy:secbench
     // (GitLab #1455) is the GitLab venue, on demand and on the monthly scored-monthly schedule.
-    cadence: { kind: "workflow", file: ".gitlab-ci.yml", job: "heavy:secbench", when: "on demand — a Maintainer starts a web or API pipeline with HARVEY_RUN_JOB=secbench; the operator-created monthly HARVEY_SCHEDULE_KIND=scored-monthly schedule on main also starts it" },
+    cadence: { kind: "workflow", file: ".gitlab-ci.yml", job: "heavy:secbench", when: "on demand — a Maintainer starts a web or API pipeline with HARVEY_RUN_JOB=secbench; the operator-created monthly HARVEY_SCHEDULE_KIND=scored-monthly schedule on main also starts it", plainWhen: "It runs once a month on a schedule, and when a Harvey maintainer starts it." },
   },
   {
     id: "validate-free-recall",
@@ -171,7 +173,7 @@ export const SCORED_GATES: readonly ScoredGate[] = [
     // answer keys were written by people outside this repo, so a miss here is evidence in a way a
     // miss on our own fixtures is not. Its monthly venue was .github/workflows/free-recall.yml, which
     // stopped executing with the GitHub suspension; heavy:free-recall (GitLab #1455) is the GitLab venue.
-    cadence: { kind: "workflow", file: ".gitlab-ci.yml", job: "heavy:free-recall", when: "on demand — a Maintainer starts a web or API pipeline with HARVEY_RUN_JOB=free-recall; the operator-created monthly HARVEY_SCHEDULE_KIND=scored-monthly schedule on main also starts it" },
+    cadence: { kind: "workflow", file: ".gitlab-ci.yml", job: "heavy:free-recall", when: "on demand — a Maintainer starts a web or API pipeline with HARVEY_RUN_JOB=free-recall; the operator-created monthly HARVEY_SCHEDULE_KIND=scored-monthly schedule on main also starts it", plainWhen: "It runs once a month on a schedule, and when a Harvey maintainer starts it." },
   },
   {
     id: "validate-connected",
@@ -180,7 +182,7 @@ export const SCORED_GATES: readonly ScoredGate[] = [
     // Registered 2026-12-22 (GitLab #1592) after the first green scheduled run on the forge; this
     // file's header names the job and what its log shows. The job needs Docker, so it stays on the
     // local GitLab runner and runs against GitLab's copy of main.
-    cadence: { kind: "workflow", file: ".gitlab-ci.yml", job: "heavy:connected", when: "daily on main from the HARVEY_SCHEDULE_KIND=connected pipeline schedule; on demand with HARVEY_RUN_JOB=connected" },
+    cadence: { kind: "workflow", file: ".gitlab-ci.yml", job: "heavy:connected", when: "daily on main from the HARVEY_SCHEDULE_KIND=connected pipeline schedule; on demand with HARVEY_RUN_JOB=connected", plainWhen: "It runs once a day on a schedule, and when a Harvey maintainer starts it." },
   },
   {
     id: "validate-semantic",
@@ -224,7 +226,7 @@ export const MEASURED_OUTSIDE_DISCOVERY: readonly ScoredGate[] = [
     measures: "POPULATION available to a commit-level self-admitted-GenAI comparison over the pinned corpus (#1600)",
     // Its monthly venue was .github/workflows/genai-census.yml, which stopped executing with the GitHub
     // suspension; heavy:genai-census (GitLab #1455) is the GitLab venue.
-    cadence: { kind: "workflow", file: ".gitlab-ci.yml", job: "heavy:genai-census", when: "on demand — a Maintainer starts a web or API pipeline with HARVEY_RUN_JOB=genai-census; the operator-created monthly HARVEY_SCHEDULE_KIND=scored-monthly schedule on main also starts it" },
+    cadence: { kind: "workflow", file: ".gitlab-ci.yml", job: "heavy:genai-census", when: "on demand — a Maintainer starts a web or API pipeline with HARVEY_RUN_JOB=genai-census; the operator-created monthly HARVEY_SCHEDULE_KIND=scored-monthly schedule on main also starts it", plainWhen: "It runs once a month on a schedule, and when a Harvey maintainer starts it." },
   },
 ];
 
@@ -1250,6 +1252,18 @@ export function loadGateInputs(root = REPO_ROOT): GateInputs {
       .filter((path) => !heavy.has(path))
       .sort(),
   };
+}
+
+/** describeCadence in words a client can read (GitLab #3364): no job, command or file name. */
+export function plainCadence(cadence: Cadence): string {
+  switch (cadence.kind) {
+    case "verify":
+      return "It is recalculated every time a change to Harvey is tested.";
+    case "workflow":
+      return cadence.plainWhen ?? "When it runs is recorded in the machine-readable engagement document.";
+    case "none":
+      return "It runs on no schedule, only when someone starts it by hand.";
+  }
 }
 
 export function describeCadence(cadence: Cadence): string {

@@ -27,7 +27,7 @@ const { assembleReadinessBuiltBundleDocumentV1, resolveReadinessBuiltBundleSourc
 const { parseReadinessBuiltBundleAssessmentV1 } = await loadTs("../src/audit-readiness-bundles.ts", import.meta.url);
 const { BUILT_BUNDLE_SCAN_LIMITS } = await loadTs("../src/scan/built-bundle-secrets.ts", import.meta.url);
 const { JOURNEY_QUALITY_OWNERSHIP, validateJourneyCoverageV1 } = await loadTs("../src/journey-grade-schema.ts", import.meta.url);
-const { EFFECTIVENESS_CELL_LABEL, EFFECTIVENESS_MODULES, EFFECTIVENESS_TIERS, buildEffectivenessSection, effectivenessHeadline, effectivenessJson, effectivenessLedger, effectivenessModuleTitle, validateEffectivenessSectionV1 } = await loadTs("../src/effectiveness-report.ts", import.meta.url);
+const { effectivenessClientRow, effectivenessClientSource, effectivenessWithheldText, EFFECTIVENESS_CELL_LABEL, EFFECTIVENESS_MODULES, EFFECTIVENESS_TIERS, buildEffectivenessSection, effectivenessHeadline, effectivenessJson, effectivenessLedger, effectivenessModuleTitle, validateEffectivenessSectionV1 } = await loadTs("../src/effectiveness-report.ts", import.meta.url);
 const { JOURNEY_CANDIDATE_ROW_CAP, JOURNEY_COVERAGE_POPULATIONS, journeyCoverageJson, journeyCoverageLedger, journeyCoveragePopulations, journeyCoverageUnit, planJourneyCoverageDelivery } = await loadTs("../src/journey-coverage-delivery.ts", import.meta.url);
 
 export const esc = (s) => String(s ?? "").replace(/[&<>]/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[m]);
@@ -695,7 +695,7 @@ export function reconcileJourneyCoverageHtml(input, coverage, html) {
 // readiness section, so reconcileEffectivenessHtml can rebuild each row from what a reader sees and
 // compare it, by identity and content, with what the document carries.
 
-const EFFECTIVENESS_SUBJECT = "This section reports what has been measured about the detectors that produced this report, separately for each of the ten modules and each tier. It describes the audit tool, not the audited application. Every rate is printed with the counts it was computed from, and those counts come from Harvey's calibration answer key of planted defects and benign lookalikes, so a rate here is not a rate for this codebase. The number of detectors, rules or fixtures a module has is an inventory and is never a measure of how well it detects. A module and tier with no measurement is listed as not assessed, with its reason; that is a stated gap and not a clean result.";
+const EFFECTIVENESS_SUBJECT = "This section reports what has been measured about the detectors that produced this report, separately for each of the ten modules and each tier. It describes the audit tool, not the audited application. Every rate is printed with the counts it was computed from, and those counts come from Harvey's calibration answer key of planted defects and benign lookalikes, so a rate here is not a rate for this codebase. The number of detectors, rules or fixtures a module has is an inventory and is never a measure of how well it detects. A module and tier with no measurement is listed as not assessed; that is a stated gap and not a clean result.";
 
 function effectivenessInput(input, coverage) {
   if (input !== undefined) {
@@ -711,6 +711,9 @@ function effectivenessInput(input, coverage) {
 const effectivenessCellText = (cell) => `${EFFECTIVENESS_CELL_LABEL[cell.state]} (${cell.producers} producer${cell.producers === 1 ? "" : "s"})`;
 const effectivenessAccounting = (ledger) => ({ rows: ledger.rows, cells: ledger.cells });
 
+// The labels are for reading; reconciliation reads the values by their field paths.
+const effectivenessFields = (value) => readinessFields(value, "effectiveness").replace(/<dt>([^<]*)<\/dt>/g, (_, label) => `<dt>${label.toLowerCase()}</dt>`);
+
 export function effectivenessSection(input, coverage) {
   const record = effectivenessInput(input, coverage);
   if (record === undefined) return "";
@@ -718,20 +721,34 @@ export function effectivenessSection(input, coverage) {
   if (record.state === "not-assessed") {
     // All ten modules are named, so a withheld result cannot be read as "nothing to report" for any of them.
     const modules = EFFECTIVENESS_MODULES.map((module) => `<li data-effectiveness-module="${module}">${esc(`${effectivenessModuleTitle(module)}: not assessed at any tier in this section.`)}</li>`).join("");
-    return `${open}<p data-effectiveness-not-assessed>${esc(notAssessedText("Detection effectiveness", { reason: `${record.reason} (${record.reasonCode})`, provenance: [record.provenance], falsifier: record.falsifier }))}</p><ul>${modules}</ul><p data-effectiveness-withheld>${esc(`Result rows produced: ${record.accounting.rows.produced}; delivered: 0; withheld for the reason above: ${record.accounting.rows.withheld}.`)}</p></section>`;
+    return `${open}<p data-effectiveness-not-assessed>${esc(effectivenessWithheldText(record.reasonCode))}</p><ul>${modules}</ul><p data-effectiveness-withheld>${esc(`Result rows produced: ${record.accounting.rows.produced}; delivered: 0; withheld for the reason above: ${record.accounting.rows.withheld}.`)}</p></section>`;
   }
   const cell = (module, tier) => {
     const found = record.cells.find((candidate) => candidate.module === module && candidate.tier === tier);
     return `<td data-effectiveness-cell="${module}/${tier}" data-effectiveness-state="${found.state}" data-effectiveness-producers="${found.producers}">${esc(effectivenessCellText(found))}</td>`;
   };
   const summary = `<table class="cov"><tr><th>Module</th>${EFFECTIVENESS_TIERS.map((tier) => `<th>${esc(tier)} tier</th>`).join("")}</tr>${EFFECTIVENESS_MODULES.map((module) => `<tr><td class="b">${esc(effectivenessModuleTitle(module))}</td>${EFFECTIVENESS_TIERS.map((tier) => cell(module, tier)).join("")}</tr>`).join("")}</table>`;
-  const modules = EFFECTIVENESS_MODULES.map((module) => `<h3 data-effectiveness-module="${module}">${esc(effectivenessModuleTitle(module))}</h3>${record.rows.filter((row) => row.module === module).map((row) => `<article data-effectiveness-row="${readinessAttr(row.id)}"><h4>${esc(effectivenessHeadline(row))}</h4><dl data-effectiveness-unit>${readinessFields(row, "effectiveness")}</dl></article>`).join("")}`).join("");
-  const accounting = effectivenessAccounting(effectivenessLedger(record, record));
+  const modules = EFFECTIVENESS_MODULES.map((module) => `<h3 data-effectiveness-module="${module}">${esc(effectivenessModuleTitle(module))}</h3><ul>${record.rows.filter((row) => row.module === module).map((row) => `<li data-effectiveness-headline="${readinessAttr(row.id)}">${esc(effectivenessHeadline(row))}</li>`).join("")}</ul>`).join("");
   return `${open}
-    <article data-effectiveness-source><h3>Where these numbers come from</h3><p>The result below was read as its producer wrote it and is identified by its digest. Counts under "denominator" are the whole measured inventory: registered producers and answer-key rows across all ten modules.</p><dl data-effectiveness-unit>${readinessFields({ source: record.source, denominator: record.denominator }, "effectiveness")}</dl></article>
+    <p>The reason for each row, where its figures came from and what would change them are in the appendix after the findings.</p>
     <h3>State of every module at every tier</h3><p>All ten modules are listed, with equal weight. The producer count beside a state is how many finding producers are registered there; it is not a score.</p>${summary}
     ${modules}
-    <article data-effectiveness-accounting><h3>Effectiveness delivery accounting</h3><p>Produced rows equal delivered rows plus withheld rows, for result rows and for module/tier cells.</p><dl data-effectiveness-unit>${readinessFields(accounting, "effectiveness")}</dl></article>
+  </section>`;
+}
+
+/** The per-row detail, printed after the findings (GitLab #3353). A withheld result has none. */
+export function effectivenessAppendix(input, coverage) {
+  const record = effectivenessInput(input, coverage);
+  if (record === undefined || record.state === "not-assessed") return "";
+  const modules = EFFECTIVENESS_MODULES.map((module) => `<h3 data-effectiveness-appendix-module="${module}">${esc(effectivenessModuleTitle(module))}</h3>${record.rows.filter((row) => row.module === module).map((row) => {
+    const { id, ...fields } = effectivenessClientRow(row);
+    return `<article data-effectiveness-row="${readinessAttr(id)}"><h4>${esc(effectivenessHeadline(row))}</h4><dl data-effectiveness-unit>${effectivenessFields(fields)}</dl></article>`;
+  }).join("")}`).join("");
+  const accounting = effectivenessAccounting(effectivenessLedger(record, record));
+  return `<section class="effectiveness effectiveness-appendix" data-effectiveness-appendix="1"><h2>Appendix: detection effectiveness, row by row</h2>
+    <article data-effectiveness-source><h3>Where these numbers come from</h3><p>The measurement was read as it was written and is identified by its digest. Counts under "denominator" are the whole measured inventory: registered producers and answer-key rows across all ten modules.</p><dl data-effectiveness-unit>${effectivenessFields(effectivenessClientSource(record))}</dl></article>
+    ${modules}
+    <article data-effectiveness-accounting><h3>Effectiveness delivery accounting</h3><p>Produced rows equal delivered rows plus withheld rows, for result rows and for module/tier cells.</p><dl data-effectiveness-unit>${effectivenessFields(accounting)}</dl></article>
   </section>`;
 }
 
@@ -740,25 +757,34 @@ export function reconcileEffectivenessHtml(input, coverage, html) {
   const record = effectivenessInput(input, coverage);
   const errors = [];
   const sections = [...html.matchAll(/<section class="effectiveness" data-effectiveness-version="1">([\s\S]*?)<\/section>/g)];
+  const appendices = [...html.matchAll(/<section class="effectiveness effectiveness-appendix" data-effectiveness-appendix="1">([\s\S]*?)<\/section>/g)];
   if (record === undefined) {
-    if (sections.length) errors.push("effectiveness: a section rendered for a document that makes no per-module claim");
+    if (sections.length || appendices.length) errors.push("effectiveness: a section rendered for a document that makes no per-module claim");
     return { ok: errors.length === 0, ledger: null, errors };
   }
   if (sections.length !== 1) errors.push("effectiveness: missing or duplicated section");
   const body = sections[0]?.[1] ?? "";
   if (!body.includes(`<p data-effectiveness-subject>${esc(EFFECTIVENESS_SUBJECT)}</p>`)) errors.push("effectiveness: the statement that rates are answer-key rates and that a count is not a score did not reach the section");
   if (record.state === "not-assessed") {
-    if (sections[0] && sections[0][0] !== effectivenessSection(record, coverage)) errors.push("effectiveness: the not-assessed reason, provenance, falsifier or the list of ten modules did not reach the section");
-    if (/<[^>]*\bdata-effectiveness-(?:row=|cell=|source\b|accounting\b)/.test(html)) errors.push("effectiveness: a withheld result cannot show rows or scores");
+    if (sections[0] && sections[0][0] !== effectivenessSection(record, coverage)) errors.push("effectiveness: the not-assessed reason or the list of ten modules did not reach the section");
+    if (appendices.length || /<[^>]*\bdata-effectiveness-(?:row=|headline=|cell=|source\b|accounting\b)/.test(html)) errors.push("effectiveness: a withheld result cannot show rows or scores");
     return { ok: errors.length === 0, ledger: effectivenessLedger(record, null), errors };
   }
+  if (appendices.length !== 1) errors.push("effectiveness: missing or duplicated appendix");
+  const appendix = appendices[0]?.[1] ?? "";
+  // Every row has its headline up front, once, beside the module table.
+  const headlines = new Map(record.rows.map((row) => [row.id, effectivenessHeadline(row)]));
+  const fronted = [...body.matchAll(/<li data-effectiveness-headline="([^"]*)">([^<]*)<\/li>/g)].map((match) => [readinessText(match[1]), readinessText(match[2])]);
+  for (const [id, text] of fronted) if (headlines.get(id) !== text) errors.push(`effectiveness row ${id}: the up-front headline differs from the row`);
+  for (const id of headlines.keys()) if (fronted.filter(([shown]) => shown === id).length !== 1) errors.push(`effectiveness row ${id}: the headline is not up front exactly once`);
+  if (fronted.length !== (html.match(/<li\b[^>]*\bdata-effectiveness-headline=/g) ?? []).length) errors.push("effectiveness: malformed or out-of-section headline");
   const rows = [];
   let matched = 0;
-  for (const row of body.matchAll(/<article data-effectiveness-row="([^"]*)"><h4>([^<]*)<\/h4>([\s\S]*?)<\/article>/g)) {
+  for (const row of appendix.matchAll(/<article data-effectiveness-row="([^"]*)"><h4>([^<]*)<\/h4>([\s\S]*?)<\/article>/g)) {
     matched++;
     const id = readinessText(row[1]);
     const value = readinessRegion(row[3], "data-effectiveness-unit", errors, `effectiveness row ${id}`, "effectiveness");
-    rows.push(value ?? { id });
+    rows.push(value ? { id, ...value } : { id });
     // The heading is what a reader scans, so its state and every count in it must be the row's own.
     const produced = record.rows.find((candidate) => candidate.id === id);
     if (produced && readinessText(row[2]) !== effectivenessHeadline(produced)) errors.push(`effectiveness row ${id}: the visible headline differs from the row`);
@@ -776,14 +802,17 @@ export function reconcileEffectivenessHtml(input, coverage, html) {
   // Equal weight: every module has its own heading, once, in module order.
   const headings = [...body.matchAll(/<h3 data-effectiveness-module="([^"]*)">/g)].map((match) => match[1]);
   if (effectivenessJson(headings) !== effectivenessJson(EFFECTIVENESS_MODULES)) errors.push("effectiveness: the ten modules are not each listed once, in order");
-  const ledger = effectivenessLedger(record, { rows, cells });
+  const appendixModules = [...appendix.matchAll(/<h3 data-effectiveness-appendix-module="([^"]*)">/g)].map((match) => match[1]);
+  if (effectivenessJson(appendixModules) !== effectivenessJson(EFFECTIVENESS_MODULES)) errors.push("effectiveness: the appendix does not list each of the ten modules once, in order");
+  // The page prints each row's client view, so that is what it is held to, row by row.
+  const ledger = effectivenessLedger({ ...record, rows: record.rows.map(effectivenessClientRow) }, { rows, cells });
   errors.push(...ledger.errors.map((error) => `effectiveness ${error}`));
   const region = (attribute, label) => {
-    const blocks = [...body.matchAll(new RegExp(`<article ${attribute}>([\\s\\S]*?)<\\/article>`, "g"))];
+    const blocks = [...appendix.matchAll(new RegExp(`<article ${attribute}>([\\s\\S]*?)<\\/article>`, "g"))];
     if (blocks.length !== 1 || (html.match(new RegExp(`<article ${attribute}>`, "g")) ?? []).length !== 1) { errors.push(`${label}: missing or duplicated region`); return undefined; }
     return readinessRegion(blocks[0][1], "data-effectiveness-unit", errors, label, "effectiveness");
   };
-  if (effectivenessJson(region("data-effectiveness-source", "effectiveness source")) !== effectivenessJson({ source: record.source, denominator: record.denominator })) errors.push("effectiveness source: the result's digest, revision, date or denominator changed");
+  if (effectivenessJson(region("data-effectiveness-source", "effectiveness source")) !== effectivenessJson(effectivenessClientSource(record))) errors.push("effectiveness source: the result's digest, revision, date or denominator changed");
   if (effectivenessJson(region("data-effectiveness-accounting", "effectiveness accounting")) !== effectivenessJson(effectivenessAccounting(ledger))) errors.push("effectiveness accounting: declared totals differ from the actual rendered rows");
   return { ok: errors.length === 0, ledger, errors };
 }
