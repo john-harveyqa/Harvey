@@ -2872,6 +2872,21 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
     }
   });
 
+  it("does not count a semantic pass recorded with no findings list, and counts an empty list as a clean run (GitLab #3298)", async () => {
+    const others: [string, Finding[]][] = [["live", []], ["connected", []]];
+    for (const order of [[...others, ["semantic", undefined]], [["semantic", undefined], ...others]] as [string, Finding[] | undefined][][]) {
+      const found = await deliver({ detectOrm: () => "supabase", ...written(order) });
+      expect([found.row.status, found.row.reason?.startsWith("1 of M1's 3 applicable out-of-orchestrator tiers has no artifact proving it ran on this engagement: semantic (LLM")]).toEqual(["partial", true]);
+      expect(found.row.detail).not.toContain("semantic pass (");
+      expect(found.row.detail).not.toContain("hotspot");
+      expect(found.html).toContain("The recorded semantic pass has no findings list, so it is not counted as run.");
+    }
+    const clean = await deliver({ detectOrm: () => "supabase", ...written([...others, ["semantic", []]]) });
+    expect([clean.row.status, clean.cover]).toEqual(["ran", "Verified — tenants isolated tenant-isolation checks ran in full"]);
+    expect(clean.row.detail).toContain("semantic pass (");
+    expect(clean.html).not.toContain("has no findings list");
+  });
+
   it("lowers the cover on an unrecognised root for a connected pass recorded with no findings list, where none recorded would not (GitLab #3284)", async () => {
     const root = { detectOrm: () => "unknown" as const, mayHoldSupabase: () => false };
     const base: [string, Finding[]][] = [["semantic", []], ["live", []]];
@@ -3020,7 +3035,7 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
   it("keeps the un-focused-semantic warning when a connected pass is recorded on top (#1522)", async () => {
     const superseded = withPass("M1", {
       pass: "connected",
-      priorPasses: [{ module: "M1", target: "/target", pass: "semantic", generatedAt: iso(DAY) }],
+      priorPasses: [{ module: "M1", target: "/target", pass: "semantic", generatedAt: iso(DAY), findings: [] }],
     });
     expect((await status(AUDIT_RUNNERS, superseded, "M1"))?.detail).toMatch(/no M3 hotspot focus/i);
   });

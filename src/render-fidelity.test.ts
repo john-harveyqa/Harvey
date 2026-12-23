@@ -251,7 +251,7 @@ const LEDGER_CTX: RunContext = {
   now: NOW,
   readArtifact: (p) =>
     p.endsWith("M1.pass.json")
-      ? { module: "M1", target: "/target", pass: "semantic", generatedAt: new Date(NOW - 3_600_000).toISOString() }
+      ? { module: "M1", target: "/target", pass: "semantic", generatedAt: new Date(NOW - 3_600_000).toISOString(), findings: [] }
       : p.endsWith("M1.quick-scan-report.json") ? JSON.parse(mechanicalFixtureOutput) : undefined,
 };
 const RECORDED: ModuleCoverage[] = (await runAudit(AUDIT_RUNNERS, LEDGER_CTX)).recorded;
