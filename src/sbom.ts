@@ -1592,7 +1592,8 @@ const hasOnlyKeys = (value: Record<string, unknown>, keys: readonly string[]): b
 // so finding no package is no proof. A key that is not listed here keeps the lockfile unproven.
 const EMPTY_LOCKFILE: Record<string, (text: string) => boolean> = {
   "package-lock.json": (text) => {
-    const lock: unknown = JSON.parse(text);
+    let lock: unknown;
+    try { lock = JSON.parse(text); } catch { return false; }
     if (!isRecord(lock) || !hasOnlyKeys(lock, ["name", "version", "lockfileVersion", "requires", "packages"])) return false;
     if (lock.lockfileVersion !== 2 && lock.lockfileVersion !== 3) return false;
     const packages = lock.packages;
