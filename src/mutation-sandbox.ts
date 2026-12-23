@@ -532,6 +532,38 @@ export const STRYKER_LOGGING_PRELOAD = [
 ].join("\n");
 
 /**
+ * GitLab #3312: the program that runs the command of Stryker's command test runner (strykerCommandInGroup), so that a
+ * mutant which loops for ever is ended with everything it started. Stryker ends a timed-out command with tree-kill, which
+ * lists the command's child processes with pgrep. MEASURED 2026-12-22 (Stryker 9.6.1, macOS): the client-code sandbox
+ * refuses that listing, so only the outer shell was killed; the looping `node --test` kept running at full CPU and held
+ * Stryker's output pipe open, and M8 never ended. This program starts the command in a process group of its own, beside a
+ * shell that waits on a pipe from it: when this program ends, by Stryker's SIGKILL too, the pipe closes and the shell
+ * kills the whole group.
+ */
+export const STRYKER_COMMAND_FILE = "harvey-stryker-command.cjs";
+export const STRYKER_COMMAND_PROGRAM = [
+  "\"use strict\";",
+  "// Harvey (GitLab #3312): runs the test command of Stryker's command runner in a process group that ends with it.",
+  "const { spawn } = require(\"node:child_process\");",
+  "delete process.env.HARVEY_STRYKER_COMMAND;",
+  "const suite = spawn(process.argv[2], { shell: true, detached: true, stdio: [\"ignore\", \"inherit\", \"inherit\"] });",
+  "if (suite.pid !== undefined) spawn(\"/bin/sh\", [\"-c\", `read _; kill -s KILL -- -${suite.pid}`], { detached: true, stdio: [\"pipe\", \"ignore\", \"ignore\"] });",
+  "suite.on(\"error\", () => process.exit(1));",
+  "suite.on(\"exit\", (code) => process.exit(code ?? 1));",
+  "",
+].join("\n");
+
+/**
+ * `config` with its command runner's command run through STRYKER_COMMAND_PROGRAM. The program is named by the variable the
+ * Stryker run is given, not by its path, so the configuration two runs are compared by does not change with the run folder.
+ */
+export function strykerCommandInGroup(config: Record<string, unknown>): Record<string, unknown> {
+  const own = (config.commandRunner ?? {}) as { command?: unknown };
+  const command = typeof own.command === "string" ? own.command : "npm test";
+  return { ...config, commandRunner: { ...own, command: `node "$HARVEY_STRYKER_COMMAND" '${command.replaceAll("'", "'\\''")}'` } };
+}
+
+/**
  * The socket Stryker's logging server is held to: listening on 127.0.0.1 at a port the kernel picks, opened here in
  * Harvey's process and passed to the Stryker command as file descriptor 3. Passing the listening socket, not a port number
  * to bind later, leaves no window in which another process could take the port. Kept open (and unreferenced, so it does

@@ -322,6 +322,19 @@ describe("mutation-scan --detect-only (#470/#252, child process, no stryker on P
 // #513: a suite-bearing target with no Stryker config gets the scaffold path, whose every degrade
 // is a loud, machine-readable ladder statement — never a crash, never a silent skip.
 describe("mutation-scan scaffold degradation ladder (#513, child process)", () => {
+  // GitLab #3312: the reason this fixture's row used to give was "no recognized test runner".
+  it("a node:test suite without Stryker: names the runner and asks for Stryker's core alone", async () => {
+    const repo = mkdtempSync(join(tmpdir(), "harvey-m8-cli-"));
+    dirs.push(repo);
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "fixture", scripts: { test: "node --test" } }));
+    writeFileSync(join(repo, "sum.test.js"), `const test = require("node:test");\nconst assert = require("node:assert");\ntest("sums", () => { assert.equal([1, 2].length, 2); });\n`);
+    const { status, out } = await runCli(repo, []);
+    expect(status).toBe(0);
+    const note = (JSON.parse(out) as { moduleRecord?: { note: string } }).moduleRecord?.note;
+    expect(note).toContain("the target has a node:test suite but no Stryker install (@stryker-mutator/core missing)");
+    expect(note).toContain("--install");
+  });
+
   it("no recognized test runner (ava-only harness): degrades naming the detection gap and the ladder", async () => {
     const repo = mkdtempSync(join(tmpdir(), "harvey-m8-cli-"));
     dirs.push(repo);

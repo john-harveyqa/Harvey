@@ -1897,7 +1897,7 @@ describe("embedded launcher templates (GitLab #1360)", () => {
     const readSource = repositoryReader(PROJECT_ROOT);
     const policy = JSON.parse(readSource(POLICY_PATH)) as SpawnPolicy;
     const original = readSource(path);
-    const own = (census: SpawnCensus) => templateErrors(validatePolicy(census, { ...policy, entries: [] }, readSource));
+    const own = (census: SpawnCensus) => templateErrors(validatePolicy(census, { ...policy, entries: [], templates: policy.templates?.filter((row) => row.path === path) }, readSource));
     const current = discoverSources({ [path]: original });
     expect(current.calls).toEqual([]);
     expect(current.templates.map((template) => template.templateKey)).toEqual([`${path}#template:OBSERVER`]);

@@ -236,6 +236,21 @@ describe("the mutation child sees no parent credential (GitLab #2350)", () => {
   });
 });
 
+// GitLab #3312: only a single-package scan drives node:test, so the multi-workspace row names the runner and that scan.
+it("names node:test and the scan that measures it for a member whose suite a multi-workspace run does not drive", () => {
+  const root = fixture({
+    "package.json": { private: true, workspaces: ["packages/*"] },
+    "packages/a/package.json": { name: "a", scripts: { test: "node --test" } }, "packages/a/src/a.js": "export const a = 1", "packages/a/test/a.test.js": "test('a',()=>{})",
+    "packages/b/package.json": { name: "b", scripts: { test: "ava" } }, "packages/b/src/b.js": "export const b = 1", "packages/b/test/b.test.js": "test('b',()=>{})",
+  });
+  const plan = planMutationWorkspaces(root);
+  expect(plan.workspaces.find(row => row.directory === "packages/a")).toMatchObject({ runner: "node:test", configuration: { testRunner: "command", coverageAnalysis: "off", plugins: [] } });
+  const storage = mkdtempSync(join(tmpdir(), "mutation-node-test-")); roots.push(storage);
+  const rows = runMutationWorkspaces(plan, { storage, cliPath: "unused" }).workspaces as Array<{ id: string; state: string; reason: string }>;
+  expect(rows.find(row => row.id === "workspace:packages/a")).toMatchObject({ state: "unsupported-runner", reason: expect.stringMatching(/node:test suite.*mutation-scan packages\/a/) });
+  expect(rows.find(row => row.id === "workspace:packages/b")).toMatchObject({ state: "unsupported-runner", reason: expect.stringContaining("Runner unknown") });
+});
+
 // GitLab #2362: 1b77714ae made every child that "did not complete an accepted execution" runner-invalid, which hid two
 // states the client can act on. The upstream Stryker receipt of a child that exited on its own, with Stryker's own
 // evidence, is missing-report (plugin not installed) or dry-run-failed; an interrupted run is never either.

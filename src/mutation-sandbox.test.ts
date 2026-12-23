@@ -12,7 +12,7 @@ import { seatbeltProfile } from "./client-sandbox.js";
 import { readBytesInside, readNamesSafe, readRecursiveSafe, RefusedTargetFileError } from "./fs-walk.js";
 import { constants as bufferLimits } from "node:buffer";
 import { createCommandExecutionReceipt } from "./producer-execution-receipt.js";
-import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileByteLimit, childFileRefusal, installCopyModules, mirrorEveryNodeModules, strykerProjectInclude, openStrykerLoggingSocket, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, RunFolderMovedError, setRunFolderMovedHandler, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_HELD_MARKER, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerNetwork, strykerPortNotHeld } from "./mutation-sandbox.js";
+import { CHILD_FILE_BYTE_LIMIT, checkRunFolder, childFileByteLimit, childFileRefusal, installCopyModules, mirrorEveryNodeModules, strykerProjectInclude, openStrykerLoggingSocket, readChildFile, recordRunFolder, removeRunFolder, replaceChildFile, retainedChildReport, RUN_FOLDER_MOVED, runFolderIntact, RunFolderMovedError, setRunFolderMovedHandler, STRYKER_COMMAND_FILE, STRYKER_COMMAND_PROGRAM, STRYKER_LOGGING_PRELOAD, STRYKER_PORT_HELD_MARKER, STRYKER_PORT_NOT_HELD, STRYKER_PORT_REFUSAL, strykerCommandInGroup, strykerNetwork, strykerPortNotHeld } from "./mutation-sandbox.js";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
@@ -126,6 +126,41 @@ const first = net.createServer(); first.listen(() => {
 });
 
 // 431-S1-1: a folder a sandboxed child could write is the child's after it ran.
+// GitLab #3312: Stryker's command runner starts its command with a shell and ends a timed-out one by SIGKILL. In the
+// client-code sandbox that signal reached the outer shell alone, so a looping test ran on and M8 never ended.
+describe("the program that runs the command of Stryker's command runner (GitLab #3312)", () => {
+  function commandIn(run: string, command: string): { line: string; env: NodeJS.ProcessEnv } {
+    const program = join(run, STRYKER_COMMAND_FILE);
+    writeFileSync(program, STRYKER_COMMAND_PROGRAM);
+    const { commandRunner } = strykerCommandInGroup({ commandRunner: { command } }) as { commandRunner: { command: string } };
+    return { line: commandRunner.command, env: { PATH: process.env.PATH, HARVEY_STRYKER_COMMAND: program } };
+  }
+
+  it("ends everything the command started when it is killed itself", async () => {
+    const { line, env } = commandIn(fresh().run, "echo started; sleep 10; echo ended-by-itself");
+    const child = spawn(`exec ${line}`, { shell: true, env, stdio: ["ignore", "pipe", "ignore"] });
+    let output = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      output += chunk.toString();
+      if (output.includes("started")) child.kill("SIGKILL");
+    });
+    // The pipe ends once no process holds it: at the kill, or, when the command outlives it, after its last line.
+    await new Promise((done) => child.stdout.on("end", done));
+    expect(output).toBe("started\n");
+  });
+
+  it("hands the command over unchanged, returns its exit code and keeps its own variable from the suite", () => {
+    const { line, env } = commandIn(fresh().run, `printf '%s' "it's $((1 + 1)) \${HARVEY_STRYKER_COMMAND-unset}"; exit 7`);
+    const run = spawnSync(line, { shell: true, env, encoding: "utf8" });
+    expect(run.stdout).toBe("it's 2 unset");
+    expect(run.status).toBe(7);
+  });
+
+  it("wraps Stryker's default command when the configuration names none, and keeps the other options", () => {
+    expect(strykerCommandInGroup({ mutate: ["src/a.js"] })).toEqual({ mutate: ["src/a.js"], commandRunner: { command: `node "$HARVEY_STRYKER_COMMAND" 'npm test'` } });
+  });
+});
+
 describe("files in a folder a sandboxed child could write (431-S1-1)", () => {
   it("reads a regular file there, and refuses a link, even one that stays inside the folder", () => {
     const { run, outside } = fresh();

@@ -206,6 +206,9 @@ describe("mutation runners: the Stryker scaffold's runner detection", () => {
   it("marks full exactly the runners Harvey scaffolds a mutation run for", () => {
     const scaffolded = candidates.filter((name) => detectTestRunner({ devDependencies: { [name]: "1.0.0" } })?.runner === name);
     expect(scaffolded).toEqual(keysOf(runners, "full"));
+    // GitLab #3312: node:test is no dependency; its test script selects it, and its run has no per-test coverage.
+    expect(keysOf(runners, "partial")).toEqual(["node:test"]);
+    expect(detectTestRunner({ scripts: { test: "node --test" } })?.runner).toBe("node:test");
     for (const name of keysOf(runners, "named-not-assessed")) expect(detectTestRunner({ devDependencies: { [name]: "1.0.0" } }), name).toBeUndefined();
   });
 });

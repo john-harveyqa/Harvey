@@ -84,6 +84,79 @@ function runVitest(dir: string, suffix: string) {
   return { run, args, completedTests, suiteErrors };
 }
 
+// GitLab #3312: the installed Stryker's command test runner on a node:test suite, with no Stryker configuration in the
+// project. `sumTo` has a loop one mutant makes endless; `neverRun` is reached by no test.
+describe("a node:test suite through the installed Stryker's command runner (GitLab #3312)", () => {
+  function nodeTestFixture(kind: "ESM" | "CommonJS", imported = "../src/sum.js"): string {
+    mkdirSync(join(ROOT, ".harvey-verify"), { recursive: true });
+    const dir = mkdtempSync(join(ROOT, ".harvey-verify", "harvey-node-test-"));
+    dirs.push(dir);
+    const esm = kind === "ESM";
+    const write = (path: string, text: string) => { mkdirSync(dirname(join(dir, path)), { recursive: true }); writeFileSync(join(dir, path), text); };
+    write("package.json", JSON.stringify({ name: "node-test-fixture", private: true, ...(esm ? { type: "module" } : {}), scripts: { test: "node --test" } }));
+    const body = "{\n  let total = 0;\n  for (let i = 0; i < limit; i++) total += i;\n  return total;\n}";
+    const source = esm ? `export function sumTo(limit) ${body}\nexport const neverRun = (a) => a > 1;\n` : `exports.sumTo = function (limit) ${body};\nexports.neverRun = (a) => a > 1;\n`;
+    write("src/sum.js", source);
+    write("dist/sum.js", source);
+    const imports = esm
+      ? `import test from "node:test";\nimport assert from "node:assert/strict";\nimport { sumTo } from "${imported}";\n`
+      : `const test = require("node:test");\nconst assert = require("node:assert/strict");\nconst { sumTo } = require("${imported}");\n`;
+    write("test/sum.test.js", `${imports}test("sums", () => { assert.equal(sumTo(4), 6); });\n`);
+    for (const name of ["@stryker-mutator/core", ".bin/stryker"]) {
+      mkdirSync(dirname(join(dir, "node_modules", name)), { recursive: true });
+      symlinkSync(join(ROOT, "node_modules", name), join(dir, "node_modules", name));
+    }
+    return dir;
+  }
+  interface CommandRunArtifact { summary?: { overall: Record<string, number> }; findings?: unknown[]; moduleRecord: { status: string; note: string }; rawReport?: StrykerReport }
+  async function scan(dir: string): Promise<{ artifact: CommandRunArtifact; captureDir: string; stdout: string }> {
+    const captureDir = mkdtempSync(join(tmpdir(), "harvey-node-test-artifact-"));
+    dirs.push(captureDir);
+    const cli = await runMutationCli(dir, join(captureDir, "m8.json"));
+    expect(cli.killed, `mutation-scan stopped for ${cli.killed}: ${cli.cause}`).toBeNull();
+    expect(cli.status, cli.stderr.slice(-4000)).toBe(0);
+    return { artifact: JSON.parse(readFileSync(join(captureDir, "m8.json"), "utf8")) as CommandRunArtifact, captureDir, stdout: cli.stdout };
+  }
+
+  it.each(["ESM", "CommonJS"] as const)("scores it, ends the endless mutant and says in the row and the report that there is no coverage analysis (%s)", async (kind) => {
+    const dir = nodeTestFixture(kind);
+    const { artifact, captureDir, stdout } = await scan(dir);
+    expect(artifact.rawReport?.config, artifact.moduleRecord.note).toMatchObject({ testRunner: "command", coverageAnalysis: "off" });
+    const overall = artifact.summary!.overall;
+    expect(overall.killed).toBeGreaterThan(0);
+    expect(overall.timeout).toBeGreaterThan(0);
+    expect(overall.survived).toBeGreaterThan(0);
+    expect(overall.mutationScore).toBeGreaterThan(0);
+    expect(overall.mutationScore).toBeLessThan(100);
+
+    const context: RunContext = {
+      targetDir: dir, env: { connected: false, dynamic: false, llm: false }, captureDir,
+      exists: existsSync, readFindings: () => [], readArtifact: () => artifact as unknown as Record<string, unknown>,
+      exec: async (_command, args) => args.includes("mutation-scan") ? { ok: true, output: stdout } : { ok: false, output: "This fixture measures the installed mutation runner only" },
+    };
+    const runners = AUDIT_RUNNERS.map((runner) => runner.module === "M8" ? runner : {
+      ...runner, run: () => ({ kind: "not-assessed" as const, reason: "Outside this installed-runner fixture", provenance: "TRIED" as const, falsifier: "pnpm audit" }),
+    });
+    const delivered = await runAudit(runners, context);
+    expect(delivered.recorded.find((row) => row.module === "M8")).toMatchObject({ status: "partial", reason: expect.stringContaining("no per-test coverage analysis") });
+    const meta: ReportMeta = { client: "Synthetic", subtitle: "Command runner", date: "2026-12-22", commit: "fixture", auditor: "Harvey", confidential: false, overallHealth: 6, tenantIsolation: "Not assessed", authModel: "Fixture", headline: "node:test", scope: "Synthetic mutants", methodology: "M8", outOfScope: "Other modules" };
+    const document = assembleEngagementDocument(delivered.recorded, context.env, delivered.findings, meta, undefined, undefined, delivered.testQuality);
+    const htmlPath = join(captureDir, "report.html");
+    await renderReport(document, { htmlPath });
+    const html = readFileSync(htmlPath, "utf8");
+    expect(html).toContain(`${overall.mutationScore}<span class="tq-unit">% mutation</span>`);
+    expect(html).toContain("Every mutant ran the whole test suite");
+    expect(html).not.toContain("% of COVERED code");
+  }, MUTATION_CLI_TEST_MS);
+
+  it("gives no score and no finding for tests that run built files, where every mutant survives", async () => {
+    const { artifact } = await scan(nodeTestFixture("ESM", "../dist/sum.js"));
+    expect(artifact.moduleRecord).toMatchObject({ status: "partial", note: expect.stringContaining("tests that run built files") });
+    expect(artifact.summary).toBeUndefined();
+    expect(artifact.findings).toBeUndefined();
+  }, MUTATION_CLI_TEST_MS);
+});
+
 describe("installed Vitest/Stryker completed-test validity (#2089)", () => {
   it("distinguishes assertion kill, completed survivor, no coverage and a zero-test import failure", async () => {
     const dir = copyFixture();

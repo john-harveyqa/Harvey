@@ -248,6 +248,7 @@ function execute(plan: MutationWorkspacePlan, workspace: MutationWorkspace, stor
   if (workspace.gaps.length) return stop("discovery-failed", workspace.gaps.join("; "));
   if (result.unassessedSources.length === 0) return stop("no-production", "No executable production sources assigned to this package");
   if (workspace.selectedSources.length === 0) return stop("not-selected", "The bounded production selection omits this workspace; its complete population remains unassessed");
+  if (workspace.runner === "node:test") return stop("unsupported-runner", `A run over several workspaces does not drive a node:test suite. M8 scores this package when the scan target is its own folder (\`mutation-scan ${workspace.directory}\`), through Stryker's command test runner; ${workspace.candidateTests.length} candidate test files remain unassessed`);
   if (!["vitest", "jest", "mocha"].includes(workspace.runner)) return stop("unsupported-runner", `Runner ${workspace.runner} has no supported Stryker adapter. Fallback: source test-intent review or an explicitly configured supported runner; ${workspace.candidateTests.length} candidate test files remain unassessed`);
   if (workspace.candidateTests.length === 0 && !workspace.runnerConfig) return stop("no-tests", "No candidate tests were discovered for the production population");
   mkdirSync(storage, { recursive: true });

@@ -7,6 +7,7 @@ import {
   applyReportedMutation,
   clientSandboxState,
   combineClientSandboxStates,
+  commandRunnerNothingDetectedRecord,
   coveredScopeLine,
   compareMutationRuns,
   detectDryRunFailure,
@@ -31,6 +32,8 @@ import {
   noCoverageFindings,
   noTestSuiteFinding,
   noTestSuiteModuleRecord,
+  noTestRunnerReason,
+  perTestCoverageGap,
   planTsconfigRewrites,
   reRootReportToApp,
   resolveJsonReporterPath,
@@ -1013,6 +1016,102 @@ describe("detectTestRunner / scaffoldStrykerConfig (#513)", () => {
     expect(record.status).toBe("partial");
     expect(record.note).toContain("no recognized test runner");
     expect(record.note).toMatch(/full mutation.*--stub-check.*test-intent.*M8-00/s);
+  });
+});
+
+// GitLab #3312 (operator ruling 2026-12-22): a node:test suite runs through Stryker's command test runner.
+describe("node:test through Stryker's command test runner (GitLab #3312)", () => {
+  const suite = (test: string, scripts: Record<string, string> = {}) => ({ scripts: { ...scripts, test } });
+
+  it.each([
+    "node --test",
+    "node --test 'test/**/*.test.js'",
+    "node --import tsx --test test/",
+    "node --test-reporter=spec --test --test-concurrency 2",
+    "NODE_ENV=test TZ=UTC node --test",
+    "cross-env NODE_ENV=test node --enable-source-maps --test",
+    "node --test $(find test -name '*.test.js')",
+  ])("drives `%s`", (script) => {
+    expect(detectTestRunner(suite(script))).toEqual({ runner: "node:test" });
+  });
+
+  it.each([
+    ["node --test | tap-spec", "more than one command"],
+    ["npm run lint && node --test", "more than one command"],
+    ["c8 node --test", "a program other than `node`"],
+    ["tsx --test", "a program other than `node`"],
+    ["node --test --watch", "watch mode"],
+  ])("does not drive `%s`, and says why", (script, why) => {
+    expect(detectTestRunner(suite(script))).toBeUndefined();
+    expect(noTestRunnerReason(suite(script), "to scaffold one for")).toMatch(/^no recognized test runner .* to scaffold one for; the test script runs node:test, which was not driven because /);
+    expect(noTestRunnerReason(suite(script), "")).toContain(why);
+  });
+
+  it("does not drive a suite with an npm hook, which would run again for every mutant", () => {
+    for (const hook of ["pretest", "posttest"]) {
+      expect(detectTestRunner(suite("node --test", { [hook]: "eslint ." }))).toBeUndefined();
+      expect(noTestRunnerReason(suite("node --test", { [hook]: "eslint ." }), "")).toContain(`\`${hook}\` script`);
+    }
+  });
+
+  it("does not take a script file that is handed `--test`, or another runner's `--test`, for node:test", () => {
+    for (const script of ["node run-tests.js --test", "playwright test --test", "ava"]) {
+      expect(detectTestRunner(suite(script)), script).toBeUndefined();
+      expect(noTestRunnerReason(suite(script), ""), script).not.toContain("the test script runs node:test");
+    }
+  });
+
+  it("keeps the plugin runner of a project that installs one, whatever its test script says", () => {
+    for (const runner of ["vitest", "jest", "mocha"]) {
+      expect(detectTestRunner({ ...suite("node --test"), devDependencies: { [runner]: "1.0.0" } })).toEqual({ runner, plugin: `@stryker-mutator/${runner}-runner` });
+    }
+  });
+
+  it("scaffolds the command runner with no plugin, no coverage analysis and one mutant at a time", () => {
+    const cfg = scaffoldStrykerConfig("node:test", ["src"]);
+    expect(cfg).toMatchObject({ testRunner: "command", commandRunner: { command: "npm test" }, coverageAnalysis: "off", plugins: [], concurrency: 1 });
+    expect(cfg.mutate).toEqual(scaffoldStrykerConfig("vitest", ["src"]).mutate);
+  });
+
+  const mutant = (id: string, status: StrykerMutant["status"]): StrykerMutant => ({ id, mutatorName: "BooleanLiteral", status, testsCompleted: 1, location: { start: { line: 1, column: 1 }, end: { line: 1, column: 5 } } });
+  const report = (testRunner: string | undefined, ...files: StrykerMutant["status"][][]): StrykerReport => ({
+    config: { ...(testRunner === undefined ? {} : { testRunner }), coverageAnalysis: "perTest" },
+    files: Object.fromEntries(files.map((statuses, f) => [`src/f${f}.js`, { mutants: statuses.map((status, i) => mutant(`${f}-${i}`, status)) }])),
+  });
+
+  it("discloses the missing per-test coverage for any run the report says used the command runner, and no other", () => {
+    expect(perTestCoverageGap(report("command", ["Killed"]))).toMatchObject({ status: "not-assessed", note: expect.stringContaining("Every mutant ran the whole test suite") });
+    expect(perTestCoverageGap(report("Command", ["Killed"]))).toBeDefined();
+    for (const runner of ["vitest", "jest", "mocha", undefined]) expect(perTestCoverageGap(report(runner, ["Killed"])), runner).toBeUndefined();
+  });
+
+  it("says it in the report's scope statement and leaves out the covered-code score", () => {
+    const measured = report("command", ["Killed", "Survived"]);
+    const summary = summarizeMutationReport(measured);
+    const run = { summary, reportRows: toReportRows(summary), scope: { verified: true, scoped: false, note: "Complete fixture population" } };
+    const gap = perTestCoverageGap(measured);
+    expect(testQualityFromArtifact(run)).toHaveProperty("mutationScoreBasedOnCoveredCode", 50);
+    const quality = testQualityFromArtifact({ ...run, perTestCoverage: gap });
+    expect(quality).toMatchObject({ mutationScore: 50, scopeNote: expect.stringContaining(gap!.note) });
+    expect(quality).not.toHaveProperty("mutationScoreBasedOnCoveredCode");
+  });
+
+  it("gives no score when no mutant in any file was detected, and one as soon as any was, in either order", () => {
+    expect(commandRunnerNothingDetectedRecord(report("command", ["Survived"], ["Survived", "Ignored"]))).toMatchObject({ status: "partial", note: expect.stringContaining("every one of the 2 mutants") });
+    for (const detected of ["Killed", "Timeout"] as const) {
+      expect(commandRunnerNothingDetectedRecord(report("command", ["Survived"], [detected]))).toBeUndefined();
+      expect(commandRunnerNothingDetectedRecord(report("command", [detected], ["Survived"]))).toBeUndefined();
+    }
+    expect(commandRunnerNothingDetectedRecord(report("command", ["Ignored"]))).toBeUndefined();
+    expect(commandRunnerNothingDetectedRecord(report("vitest", ["Survived"]))).toBeUndefined();
+  });
+
+  it.each([
+    ["spec", "✔ adds (0.5ms)\n✖ subtracts (1.2ms)\nℹ fail 1", "✖ subtracts (1.2ms)"],
+    ["TAP", "TAP version 13\nok 1 - adds\nnot ok 2 - subtracts\n  ---", "not ok 2 - subtracts"],
+  ])("names the failing test of a dry run the command runner reports only as All tests (%s)", (_reporter, output, says) => {
+    const text = `12:07:12 (1) ERROR DryRunExecutor One or more tests failed in the initial test run:\n\tAll tests\n\t\t\n> pkg@1.0.0 test\n> node --test\n\n${output}\n12:07:12 (1) ERROR Stryker There were failed tests in the initial test run.\n`;
+    expect(detectDryRunFailure(text)).toMatchObject({ failed: true, kind: "tests-failed", detail: says });
   });
 });
 

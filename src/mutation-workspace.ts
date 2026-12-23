@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { readEntriesSafe } from "./fs-walk.js";
 import { productSourceInventoryForTarget, readStaticConfigObject } from "./source-inventory.js";
 import { discoverWorkspaceInventory, parseJsonObject, type WorkspaceInventoryV1 } from "./workspaces.js";
-import { detectTestRunner, verifyMutationScope } from "./mutation-scan.js";
+import { detectTestRunner, strykerRunnerOptions, verifyMutationScope } from "./mutation-scan.js";
 import type { Finding } from "./findings.js";
 
 const sourcePattern = /\.(?:[cm]?[jt]sx?|vue|svelte)$/;
@@ -132,7 +132,7 @@ export function planMutationWorkspaces(rootInput: string, options: { selection?:
       const configuredSources = [...new Set(relevant.flatMap(config => config.sources).filter(path => owner(path) === pkg.id && !testPattern.test(path)))].sort();
       const runner = typeof selected?.value?.testRunner === "string" ? selected.value.testRunner : localRunner?.runner ?? detectTestRunner(rootManifest)?.runner ?? "unknown";
       const invocationDirectory = selected?.directory ?? (localRunner ? pkg.dir : ".");
-      const config = structuredClone(selected?.value ?? { testRunner: runner, plugins: [`@stryker-mutator/${runner}-runner`], coverageAnalysis: "perTest", reporters: ["json"], thresholds: { break: null } });
+      const config = structuredClone(selected?.value ?? { ...strykerRunnerOptions(runner), reporters: ["json"], thresholds: { break: null } });
       const runnerConfigurations = files.filter(file => runnerPattern.test(basename(file.path)) && (dirname(file.path) === pkg.dir || dirname(file.path) === invocationDirectory)).map(file => file.path);
       const runnerOptions = config[runner] as { configFile?: unknown } | undefined;
       const explicitRunnerConfig = typeof runnerOptions?.configFile === "string" ? posix(join(invocationDirectory, runnerOptions.configFile)) : undefined;

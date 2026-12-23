@@ -242,6 +242,12 @@ export const SUPPORTED_STACKS: { readonly version: 1; readonly categories: reado
         { keys: ["jest"], name: "Jest", status: "full", note: "Harvey writes the mutation-testing setup for your suite and runs it." },
         { keys: ["mocha"], name: "Mocha", status: "full", note: "Harvey writes the mutation-testing setup for your suite and runs it." },
         {
+          keys: ["node:test"],
+          name: "Node's built-in test runner (node:test)",
+          status: "partial",
+          note: "Harvey runs a project whose test script is a plain node --test command. Every change it makes runs your whole suite, so the run is slower, and the report does not say which test reached which line.",
+        },
+        {
           keys: ["ava", "tape", "jasmine", "karma", "uvu", "tap", "@japa/runner"],
           name: "AVA, tape, Jasmine, Karma, uvu, node-tap and Japa",
           status: "named-not-assessed",
