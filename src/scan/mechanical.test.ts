@@ -703,7 +703,7 @@ describe("runMechanicalScan Prisma/Supabase architecture gating (#757)", () => {
   };
   const report = async (d: string): Promise<string> => buildHtml(assembleEngagementDocument([], { connected: false, llm: false, dynamic: false }, await runMechanicalScan({ dir: d, skipNetworkChecks: true }), META));
   const expectNotOpened = (html: string, sign: string): void => {
-    expect(html).toContain(`Not opened by this scan: ${sign}.`);
+    expect(html).toContain(`Not followed or not understood by this search: ${sign}. Do not assume any check covered what that sentence lists.`);
     expect(html).not.toContain("No supabase folder or package declaration was found");
     expect(html).not.toContain("Read: its JavaScript and TypeScript files");
   };

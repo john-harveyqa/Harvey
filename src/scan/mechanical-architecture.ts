@@ -63,7 +63,7 @@ function withSupabaseSigns(note: Finding, orm: Exclude<TargetOrm, "unknown" | "s
   const unread = signs.filter((sign) => !sign.signOpened).map((sign) => sign.signPhrase);
   const read = unread.length === 0
     ? `Read: its ${SOURCE_READ}`
-    : `Not opened by this scan: ${listed(unread)}. No check here read what that sentence lists.${unread.length < signs.length ? ` Read: for the other signs, ${SOURCE_READ}` : ""}`;
+    : `Not followed or not understood by this search: ${listed(unread)}. Do not assume any check covered what that sentence lists.${unread.length < signs.length ? ` Read: for the other signs, ${SOURCE_READ}` : ""}`;
   const impact = "Row-level security, policies and database settings of any Supabase project in this tree were not assessed from its committed files. No finding about them is not a clean result.";
   const fix = "Run the audit on the folder that holds the Supabase project for the checks of its committed files, and run the connected Supabase pass against its database.";
   const title = orm === "prisma"
