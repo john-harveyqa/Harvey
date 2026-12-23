@@ -30,14 +30,61 @@ const PROSE: readonly RegExp[] = [
   new RegExp(`(?<=[?&])${NAME}(=)(?=$|\\r?\\n(?![ \\t])|&${NAME}=|${CLOSER})`, "dg"),
   // `access_token= parameter`: the word after the equals sign says what the thing is.
   new RegExp(`(?<![\\w.-])${NAME}(=)(?=[ \\t]+(?:query[ \\t]+)?(?:parameters?|params?)(?![\\w-]))`, "dg"),
-  // `secret redaction`, `secret: prefixes, JWT, PEM`: a credential word followed by a word about handling one.
-  /(?<![A-Za-z])(?:secrets?|tokens?|passwords?|bearer|api[_-]?keys?)((?::[ \t]+|[ \t]+)(?:redaction|detection|scanning|scrubbing|rotation|handling|prefixes|patterns|exposure|disclosure|comparison|validation|management|material))(?![\w-])(?![ \t]*[:=])(?=$|[\r\n.,;:)\]`"']|[ \t]+[A-Za-z(])/dgi,
+  // `secret redaction`, `secret: prefixes, JWT, PEM`: a credential word followed by a word about handling
+  // one. Only `secret` takes the colon: `password: management` is how a password is written.
+  /(?<![A-Za-z])(?:secrets?(?=[: \t])|(?:tokens?|passwords?|bearer|api[_-]?keys?)(?=[ \t]))((?::[ \t]+|[ \t]+)(?:redaction|detection|scanning|scrubbing|rotation|handling|prefixes|patterns|exposure|disclosure|comparison|validation|management|material))(?![\w-])(?![ \t]*[:=])(?=$|[\r\n.,;:)\]`"']|[ \t]+[A-Za-z(])/dgi,
 ];
 
-// `the first pass: "every criterion is met"`: a review pass and a quoted sentence of plain words, at
-// least four of them and one a function word. `auth: { pass: "..." }` names no review pass.
-const REVIEW_PASS = /(?<![\w-])(?:the|a|defect|security|acceptance|confirm|confirmation|review|first|second|third)[ \t]+pass(:[ \t]*(["'`])((?:(?:[A-Za-z]{1,24}(?:[-'][A-Za-z]{1,24}){0,3}|\d{1,4})[,;]?[ \t]+){3,60}[A-Za-z]{1,24}(?:[-'][A-Za-z]{1,24}){0,3}[.!?]?)\2)(?![\w+])/dgi;
+// `the first pass: "every criterion is met"`: a named review pass and a quoted sentence of plain words,
+// at least four of them and one a function word. An article names no pass, and `auth: { pass: "..." }`
+// does not either.
+const REVIEW_PASS = /(?<![\w-])(?:defect|security|acceptance|confirm|confirmation|review|first|second|third)[ \t]+pass(:[ \t]*(["'`])((?:[A-Za-z]{1,24}(?:[-'][A-Za-z]{1,24}){0,3}[,;]?[ \t]+){3,60}[A-Za-z]{1,24}(?:[-'][A-Za-z]{1,24}){0,3}[.!?]?)\2)(?![\w+])/dgi;
 const FUNCTION_WORD = /(?:^|\s)(?:is|are|was|were|the|of|to|and|not|no|every|all|with|that|when)(?:\s|$)/i;
+
+// What may follow an excused construct (253-S1-1). Blanking takes away the name that made a value
+// beside it refusable, so the rest of the construct's line and the next line that is not blank may hold
+// only plain words, numbers, row ids and git shas. A token is read between the marks that separate
+// words, and a sha standing where the value would, first after the construct, is not taken as one.
+const TAIL_TOKEN = /[^\s"'`()[\]{}<>,;:+|=&?#\\/]+/g;
+const EDGE_MARKS = /^[.!*_…-]+|[.!*_…-]+$/g;
+const PLAIN_PIECE = /^(?:[a-z]{1,24}|[A-Z][a-z]{1,23}|[A-Z]{1,24})$/;
+const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{7,12})$/;
+const NUMBER = /^(?:\d{1,12}|\d{1,6}[.,]\d{1,6})%?$/;
+function isPlainToken(raw: string): boolean {
+  if (!/[\p{L}\p{N}]/u.test(raw)) return raw.length <= 3 || /^(?:[.*…-])+$/.test(raw);
+  const token = raw.replace(EDGE_MARKS, "");
+  return NUMBER.test(token) || SHA.test(token) || isCapitalIdentifier(token) || token.split(/[-_.]/).every((part) => PLAIN_PIECE.test(part));
+}
+
+// For each construct, whether what follows it holds no value. The tokens are read once; `text` has every
+// candidate construct spaced out, so one construct standing after another is not counted against it.
+function plainAfter(text: string): (end: number) => boolean {
+  const values: number[] = [];
+  for (const m of text.matchAll(TAIL_TOKEN)) if (!isPlainToken(m[0])) values.push(m.index);
+  const lineBreak = /[\n\r\u2028\u2029]/g;
+  const nextLine = /\S[^\n\r\u2028\u2029]*/g;
+  const first = new RegExp(TAIL_TOKEN.source, "g");
+  return (end) => {
+    lineBreak.lastIndex = end;
+    nextLine.lastIndex = lineBreak.exec(text)?.index ?? text.length;
+    const next = nextLine.exec(text);
+    const limit = next ? next.index + next[0].length : text.length;
+    let low = 0;
+    let high = values.length;
+    while (low < high) {
+      const mid = (low + high) >> 1;
+      if (values[mid]! >= end) high = mid;
+      else low = mid + 1;
+    }
+    if (low < values.length && values[low]! < limit) return false;
+    first.lastIndex = end;
+    const value = first.exec(text)?.[0].replace(EDGE_MARKS, "") ?? "";
+    return !(SHA.test(value) && /\d/.test(value));
+  };
+}
+
+const blank = (text: string, spans: readonly (readonly [number, number])[], filler: string): string =>
+  spans.reduce((out, [from, to]) => out.slice(0, from) + filler.repeat(to - from) + out.slice(to), text);
 
 /**
  * `text` with each provably valueless construct blanked, at the same length so offsets still line up.
@@ -48,9 +95,9 @@ export function blankProse(text: string): string {
   const spans: [number, number][] = [];
   for (const re of PROSE) for (const m of text.matchAll(re)) spans.push([...m.indices![1]!]);
   for (const m of text.matchAll(REVIEW_PASS)) if (FUNCTION_WORD.test(m[3]!)) spans.push([...m.indices![1]!]);
-  let out = text;
-  for (const [from, to] of spans) out = out.slice(0, from) + ".".repeat(to - from) + out.slice(to);
-  return out;
+  if (!spans.length) return text;
+  const plain = plainAfter(blank(text, spans, " "));
+  return blank(text, spans.filter(([, to]) => plain(to)), ".");
 }
 
 // An answer-key row id (`P-SECRET-ROUTE-CONFIG-NUXT-SERVER-NOCONFIG-LOW`): capitals in words of
@@ -82,18 +129,28 @@ export function overrideFromArgv(argv: readonly string[]): EgressOverride | unde
 const NEVER_LIFTED = /(?<![A-Za-z0-9])(?:(?:sk-|sk_live_|sk_test_|rk_live_|rk_test_|whsec_|sb_secret_|gh[pousr]_|github_pat_|gl(?:pat|dt|rt|ptt|cbt|imt|ft|oas|soat|agent)-|xox[abeoprs]-|xapp-|npm_|AKIA|ASIA|AIza|SG\.|AGE-SECRET-KEY-)[A-Za-z0-9_.-]{8,}|eyJ[A-Za-z0-9_-]{8,})|-----BEGIN [A-Z0-9 ]*PRIVATE KEY/;
 export const holdsKnownCredential = (text: string): boolean => NEVER_LIFTED.test(text);
 
-// A word as people and code write it, or a short code, a small number or a git sha. A run that mixes
-// letters and digits past five characters is what a password looks like, so it is not prose.
+// Two tests for a released phrase. The matched value itself takes only words as people and code write
+// them, short codes and small numbers. The rest of a named phrase may also cite evidence: a short sha, a
+// run id, a percentage, a row id, the name of a hash, or a link into this repository. A run mixing
+// letters and digits past five characters is what a password looks like, a token with two such pieces
+// is a grouped key code, and 40 hex characters beside a credential name may be the credential.
 const PROSE_WORD = /^(?:[a-z]+|[A-Z]?[a-z]{2,}|[A-Z]{2,}|[A-Z])(?:[A-Z][a-z]{2,}|[A-Z]{2,})*$/;
-const PROSE_TOKEN = /^(?:[A-Za-z0-9]{1,5}|\d{1,6}|[0-9a-f]{40}|[^A-Za-z0-9]{1,3})$/;
-export function readsAsProse(text: string): boolean {
-  return text.split(/[\s"'`(){}[\],;:=<>|\\]+/).every((raw) => {
+const PROSE_TOKEN = /^(?:[A-Za-z0-9]{1,5}|\d{1,6}|[^A-Za-z0-9]{1,3})$/;
+const EVIDENCE_TOKEN = /^(?:\d{1,12}|\d{1,6}(?:\.\d{1,6})?%|[0-9a-f]{7,12}|base64(?:url)?|sha256|sha512)$/;
+const REPOSITORY_LINK = /https:\/\/github\.com\/john-harveyqa\/Harvey(?:\/(?:pull|issues|commit|actions|runs|job|files|\d{1,12}|[0-9a-f]{40}|[0-9a-f]{7,12}))*(?![\w/-])/g;
+const MIXED = /(?=.*[A-Za-z])(?=.*\d)/;
+export function readsAsProse(text: string, allow: "value" | "evidence" = "evidence"): boolean {
+  const evidence = allow === "evidence";
+  return (evidence ? text.replace(REPOSITORY_LINK, " ") : text).split(/[\s"'`(){}[\],;:=<>|\\#]+/).every((raw) => {
     const token = raw.replace(/^[.!?*_-]+|[.!?*_-]+$/g, "");
-    return token === "" || PROSE_TOKEN.test(token) || (token.length < 32 && token.split(/[-_'./]+/).every((part) => PROSE_WORD.test(part) || PROSE_TOKEN.test(part)));
+    if (token === "" || (evidence && (EVIDENCE_TOKEN.test(token) || isCapitalIdentifier(token)))) return true;
+    const parts = token.split(/[-_'./]+/).filter(Boolean);
+    return parts.filter((part) => MIXED.test(part)).length <= 1
+      && parts.every((part) => part.length < 32 && (PROSE_WORD.test(part) || PROSE_TOKEN.test(part) || (evidence && EVIDENCE_TOKEN.test(part))));
   });
 }
 
-/** The lines a post carries for the phrases an override lifted: who said so, and the exact words. */
+/** One line per occurrence an override released: who said so, and the exact words released. */
 export function overrideRecord(by: string, phrases: readonly string[]): string {
-  return [...new Set(phrases)].map((p) => `EGRESS OVERRIDE by ${by}: the publish check was told this phrase is prose: ${JSON.stringify(p)}`).join("\n");
+  return phrases.map((p) => `EGRESS OVERRIDE by ${by}: the publish check was told this phrase is prose: ${JSON.stringify(p)}`).join("\n");
 }

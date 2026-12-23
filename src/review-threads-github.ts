@@ -335,20 +335,29 @@ function withEscapedForms(secrets: readonly string[]): string[] {
 // and an unlocated redaction are never lifted.
 const LIFTABLE = new Set(["credential-named value", "credential-named environment read", "credential pattern"]);
 
-// The hits left once the override's phrases are taken as prose. A phrase lifts a hit only where one
-// occurrence of it covers the matched value and everything the rule would hide reads as prose too, so
-// naming a key's name never releases the value after it.
-function afterOverride(text: string, hits: Hit[], phrases: readonly string[], lifted: Set<string>): Hit[] {
+// The hits left once the override's phrases are read. A phrase releases one hit only where one occurrence
+// of it names everything that rule would hide there (bar the quote and comma that close a JSON string)
+// and the matched value is itself a plain word; the rest of the text is judged as with no override. Each
+// released occurrence is kept by where it starts, and each reason a covering phrase was not applied is
+// kept for the refusal, which prints neither.
+function afterOverride(text: string, hits: Hit[], phrases: readonly string[], released: Map<number, string>, denied: Set<string>): Hit[] {
   return hits.filter((hit) => {
-    if (!LIFTABLE.has(hit.rule)) return true;
+    const reasons: string[] = [];
     for (const phrase of phrases) {
-      for (let at = text.indexOf(phrase); at >= 0 && at <= hit.from; at = text.indexOf(phrase, at + 1)) {
+      for (let at = text.indexOf(phrase); at >= 0 && at < hit.to; at = text.indexOf(phrase, at + 1)) {
         const end = at + phrase.length;
-        if (end < (hit.core ?? hit.to) || !readsAsProse(text.slice(at, Math.max(end, hit.to)))) continue;
-        lifted.add(phrase);
-        return false;
+        if (end <= hit.from) continue;
+        if (!LIFTABLE.has(hit.rule)) reasons.push(`the rule "${hit.rule}" is never released`);
+        else if (at > hit.from) reasons.push("the phrase starts after the matched value does");
+        else if (!/^[",]*$/.test(text.slice(end, hit.to))) reasons.push("the rule hides to the end of the line and the phrase stops short of it");
+        else if (!readsAsProse(text.slice(hit.from, hit.core ?? hit.to), "value")) reasons.push("the matched value is not a plain word");
+        else {
+          released.set(at, phrase);
+          return false;
+        }
       }
     }
+    for (const reason of reasons) denied.add(reason);
     return true;
   });
 }
@@ -373,7 +382,8 @@ export function publishable(bodies: { id: string; body: string }[], held: readon
   const refused: string[] = [];
   const rewritten: string[] = [];
   const sent = bodies.map(({ id, body }) => {
-    const released = new Set<string>();
+    const released = new Map<number, string>();
+    const denied = new Set<string>();
     const { text, count } = replaceLocalPaths(body);
     if (count) rewritten.push(`${id}: ${count} local path${count === 1 ? "" : "s"} replaced with ${LOCAL_PATH}`);
     // The rules read the body with only the paths that open at a word boundary replaced, as written
@@ -383,7 +393,9 @@ export function publishable(bodies: { id: string; body: string }[], held: readon
     const read = replaceLocalPaths(body, false).text;
     const seen = strippedView(read);
     // No override in a body that carries a known key shape, a held value or an invisible character.
-    const phrases = override && !seen && !holdsKnownCredential(read) && !secrets.some((s) => s !== "" && body.includes(s)) ? override.phrases : [];
+    const off = !override ? undefined : seen ? "an invisible character" : holdsKnownCredential(read) ? "a known key shape" : secrets.some((s) => s !== "" && body.includes(s)) ? "a held value" : undefined;
+    const phrases = override && !off ? override.phrases : [];
+    if (off && override!.phrases.some((p) => read.includes(p))) denied.add(`no override applies to a text holding ${off}`);
     // A held value with a path-shaped piece is cut by the path replacement and no longer matches
     // below (226-S1-3). Found by plain containment in the body as written, whatever pattern also
     // covers it (226-S2-2), and again with invisible characters taken out of both (226-R3-1). Such a
@@ -398,7 +410,7 @@ export function publishable(bodies: { id: string; body: string }[], held: readon
     }
     const raw = credentialHits(read, secrets);
     const { shown } = raw;
-    const hits = afterOverride(read, raw.hits, phrases, released);
+    const hits = afterOverride(read, raw.hits, phrases, released, denied);
     const again = seen ? credentialHits(seen.text, withStrippedHeld(secrets, true), seen.clean) : undefined;
     // An as-written excerpt hides only what the as-written reading recognised. When the reading
     // without invisible characters recognises something too, the as-written hits are named by rule
@@ -409,10 +421,11 @@ export function publishable(bodies: { id: string; body: string }[], held: readon
     // its rule, with no excerpt: around it, a name the replacement took no longer hides its value (226-S4-2).
     if (text !== read) {
       const sentView = strippedView(text);
-      const late = [...afterOverride(text, credentialHits(text, secrets).hits, phrases, released), ...(sentView ? credentialHits(sentView.text, withStrippedHeld(secrets, true), sentView.clean).hits : [])];
+      const late = [...afterOverride(text, credentialHits(text, secrets).hits, phrases, new Map(), denied), ...(sentView ? credentialHits(sentView.text, withStrippedHeld(secrets, true), sentView.clean).hits : [])];
       if (late.length && !hits.length) refused.push(`  ${id}: ${[...new Set(late.map((h) => h.rule))].join(", ")}, in the text as it would be sent; no excerpt is shown`);
     }
-    lifted.push([...released]);
+    if (refused.some((line) => line.startsWith(`  ${id}: `))) for (const reason of denied) refused.push(`  ${id}: an allowed phrase covers a match but was not applied: ${reason}`);
+    lifted.push([...released.values()]);
     return text;
   });
   if (refused.length) throw new Error(`refusing to publish to GitHub; nothing was sent. Each line names a finding, the rule that fired and the text around the match with the match hidden; reword those findings and run again, or, where a named phrase is only prose, pass --allow-phrase with --allowed-by:\n${refused.join("\n")}`);

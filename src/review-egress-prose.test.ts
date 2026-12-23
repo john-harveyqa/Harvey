@@ -192,3 +192,125 @@ describe("a recorded override for prose the check still refuses", () => {
     expect(publishable([{ id: "x", body: "plain" }], [], override).lifted).toEqual([[]]);
   });
 });
+
+// 253-S1-1: blanking takes away the name that made a value beside a construct refusable.
+const AFTER: [string, string][] = [
+  // (a) an empty query parameter, the value on a later line
+  ["a parameter, then the value on the next line", `GET /reset?token=\n${TOKEN}`],
+  ["a parameter, then the value after a blank line", `GET /reset?token=\n\n${TOKEN}`],
+  ["a parameter, then the value after CRLF", `GET /reset?token=\r\n${TOKEN}`],
+  ["a parameter, then the value after a no-break space on the next line", `GET /reset?token=\n\u00a0${TOKEN}`],
+  // (b) a header placeholder, the value on the next unindented line
+  ["a placeholder, then the value on the next line", `${AUTH}: Bearer <token>\n${TOKEN}`],
+  ["an ellipsis, then the value on the next line", `${AUTH}: Bearer ...\n${TOKEN}`],
+  ["asterisks, then the value on the next line", `${AUTH}: Bearer ***\n${TOKEN}`],
+  // (c) a closed construct, then the value
+  ["a closed placeholder, a space and the value", `\`${AUTH}: Bearer <token>\` ${TOKEN}`],
+  ["a closed placeholder, a colon and the value", `"${AUTH}: Bearer <token>": ${TOKEN}`],
+  ["a closed placeholder, a comma and the value", `(${AUTH}: Bearer <token>), ${TOKEN}`],
+  ["a closed placeholder, a plus and the value", `'${AUTH}: Bearer <token>' + ${TOKEN}`],
+  ["a parameter in brackets, then the value", `an empty value (?token=) ${TOKEN}`],
+  ["a parameter closed by a quote, then the value", `sent '?token=') ${TOKEN}`],
+  // (d) the word parameter, then the value
+  ["a name, the word parameter and the value", `access_token= parameter ${TOKEN}`],
+  ["a name, the word params and the value", `token= query params: ${TOKEN}`],
+  // (e) a handling word, then the value
+  ["a handling word, a space and the value", `secret redaction ${TOKEN}`],
+  ["a handling word, a comma and the value", `secret prefixes, ${TOKEN}`],
+  ["a handling word, a line break and the value", `token rotation\n${TOKEN}`],
+  // the same rule after a review sentence, and for a git sha standing where the value would
+  ["a review sentence, then the value", `the first ${PASS}: "every one of them is met" then ${TOKEN}`],
+  ["a sha standing where the value would", `GET /reset?token=\n${"0123456789abcdef".repeat(2)}01234567`],
+  ["a grouped key code on the next line", `${AUTH}: Bearer <token>\nAB3D-XY9Z-QW7E-RT5Y`],
+  // 253-S1-3: an article names no review pass.
+  ["the article the before the word", `user bob, the ${PASS}: "open sesame and let me in"`],
+  ["the article a before the word", `user bob, a ${PASS}: "the river is deep tonight"`],
+  ["digit groups after a review pass", `the first ${PASS}: "4815 1623 4215 is 1088"`],
+  ["a listed word as a password", `password: management`],
+];
+
+describe("what follows an excused construct is still read", () => {
+  it.each(AFTER)("refuses %s", (_name, summary) => {
+    const { api, comments } = memory();
+    expect(() => postVerdict(api, REPO, 7, verdict(summary), [])).toThrow(/refusing to publish/);
+    expect(comments).toHaveLength(0);
+  });
+
+  it("still sends a construct followed by words, a number, a row id and a sha", () => {
+    const summary = `\`${AUTH}: Bearer <token>\` reached the route in 3 of 45% runs, see ${ROW_A}\nfixed by commit 9cb1cbfea in src/review-threads.ts:41`;
+    expect(post(summary)).toEqual({ readBack: summary, rewritten: [] });
+  });
+});
+
+describe("an override releases what it names and no more", () => {
+  const by = "A. Operator";
+  const named = "token= is refused";
+  const send = (summary: string, phrases: string[]): { body: string; error: string } => {
+    const { api, comments } = memory();
+    try { postVerdict(api, REPO, 7, verdict(summary), [], { by, phrases }); } catch (e) { return { body: "", error: (e as Error).message }; }
+    return { body: comments[0]!.body, error: "" };
+  };
+  const record = (body: string): string[] => body.split("\n").filter((l) => l.startsWith("EGRESS OVERRIDE"));
+  const line = (phrase: string): string => `EGRESS OVERRIDE by ${by}: the publish check was told this phrase is prose: ${JSON.stringify(phrase)}`;
+
+  // 253-R1-1: the evidence a review cites, named with the phrase on its line, or standing on a later line.
+  const EVIDENCE: [string, string][] = [
+    ["a short sha", "at 9cb1cbfea"],
+    ["a run id", "in run 51373932772"],
+    ["a row id", `for row ${ROW_B}`],
+    ["a finding id", "as 253-R1-1 says"],
+    ["a link into this repository", "see https://github.com/john-harveyqa/Harvey/pull/253"],
+    ["the names of two hashes", "with base64 and sha256 input"],
+    ["a percentage", "in 45% of runs"],
+    ["a file and line", "at src/review-egress-prose.ts:41"],
+    ["a long test file path and a bare slash", "in src/review-threads-github.test.ts / src/"],
+  ];
+  it.each(EVIDENCE)("releases a phrase that goes on to cite %s, and records all of it", (_name, evidence) => {
+    const whole = `${named} ${evidence}`;
+    const r = send(whole, [whole]);
+    expect(r.error).toBe("");
+    expect(record(r.body)).toEqual([line(whole)]);
+  });
+  it.each(EVIDENCE)("judges %s on a later line as it would with no override", (_name, evidence) => {
+    const r = send(`${named}\n${evidence}`, [named]);
+    expect(r.error).toBe("");
+    expect(record(r.body)).toEqual([line(named)]);
+  });
+
+  // 253-S1-2
+  it.each([
+    ["a letters-only tail", `${named} or openSesameLetMeIn`],
+    ["a grouped-code tail", `${named} or AB3D-XY9Z-QW7E-RT5Y`],
+    ["a 40-hex tail", `${named} or ${"0123456789abcdef".repeat(2)}01234567`],
+    ["a second occurrence with another tail", `${named}\n${named} or openSesameLetMeIn`],
+  ])("releases nothing of %s when the phrase stops short of it, and says why without printing it", (_name, summary) => {
+    const r = send(summary, [named]);
+    expect(r.error).toMatch(/refusing to publish[\s\S]*not applied: the rule hides to the end of the line/);
+    expect(r.error).not.toMatch(/openSesame|AB3D|0123456789abcdef/);
+  });
+
+  it("releases nothing for a one-letter phrase", () => {
+    expect(send(`api_key = a or openSesameLetMeIn`, ["a"]).error).toMatch(/refusing to publish/);
+  });
+
+  it("releases no phrase that starts inside the matched value", () => {
+    expect(send(named, ["s refused"]).error).toMatch(/not applied: the phrase starts after the matched value/);
+  });
+
+  it.each([
+    ["a grouped code", `${named} or AB3D-XY9Z-QW7E-RT5Y`],
+    ["a 40-hex value", `${named} or ${"0123456789abcdef".repeat(2)}01234567`],
+  ])("cannot be given a phrase naming %s", (_name, whole) => {
+    expect(send(whole, [whole]).error).toMatch(/not prose/);
+  });
+
+  it("releases no short sha standing as the matched value", () => {
+    const summary = "token = 9f8a7b6c5d is printed";
+    expect(send(summary, [summary]).error).toMatch(/not applied: the matched value is not a plain word/);
+  });
+
+  it("records every occurrence it released, each in full", () => {
+    const r = send(`${named}\n${named}`, [named]);
+    expect(record(r.body)).toEqual([line(named), line(named)]);
+  });
+});

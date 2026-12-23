@@ -148,7 +148,8 @@ function sendJson(api: CommentsApi, repo: GhRepo, pr: number, head: string, valu
     const refuses = (body: string): string | undefined => {
       try {
         const whole = publishable([{ id: head, body }], secrets, override);
-        released.push(...(whole.lifted?.[0] ?? []));
+        // The laid-out text repeats the occurrences already read string by string.
+        released.push(...(whole.lifted?.[0] ?? []).filter((phrase) => !released.includes(phrase)));
         return whole.rewritten.length ? `  ${head}: a local path is still in the verdict after each string was checked; nothing was sent` : undefined;
       } catch (e) { return e instanceof Error ? e.message.split("\n").slice(1).join("\n") : String(e); }
     };
