@@ -299,6 +299,7 @@
     "M7|tax:M7 — React Compiler flag unresolvable",
     "M8|tax:M8 — In-source testing coverage-crediting",
     "M7|tax:M7 — Hook-dependency lint parse failure",
+    "M7|tax:M7 — Barrel-import check next version unread",
     "M1|tax:Known-vulnerable dependency — coverage not assessed",
     "M1|tax:Known-vulnerable dependency — declared range not assessed",
     "M1|tax:Known-vulnerable dependency — reachability not assessed",
