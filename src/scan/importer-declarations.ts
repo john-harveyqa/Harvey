@@ -131,7 +131,9 @@ export function entryAnswer(records: LockfileImporters, declaration: { dir: stri
 }
 
 // Whether a line of a pnpm settings file, comments apart, names a pnpmfile.
-export const namesPnpmfile = (text: string): boolean => text.split("\n").some((line) => !/^\s*[#;]/.test(line) && line.toLowerCase().includes("pnpmfile"));
+export function namesPnpmfile(text: string): boolean {
+  return text.split("\n").some((line) => !/^\s*[#;]/.test(line) && line.toLowerCase().includes("pnpmfile"));
+}
 
 /** The per-importer records of the lockfile at `lockfile`, whose text is `text`. */
 export function lockfileImporters(lockfile: string, text: string | undefined): LockfileImporters {

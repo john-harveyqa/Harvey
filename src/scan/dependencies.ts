@@ -1547,7 +1547,9 @@ function countInlineImporters(dir: string, paths: readonly string[], inputs: Osv
     let known = read.get(lockfile);
     if (!known) read.set(lockfile, known = { records: lockfileImporters(lockfile, textByPath.get(lockfile)), hooked: pnpmHookMayApply(dir, paths, lockfile) });
     const { records, hooked } = known;
-    const pkg = JSON.parse(textByPath.get(path)!) as Record<string, unknown>;
+    let pkg: Record<string, unknown>;
+    // A candidate was parsed above to be one, so this failing keeps it as it was.
+    try { pkg = JSON.parse(textByPath.get(path)!) as Record<string, unknown>; } catch { inputs[index] = before; continue; }
     const at = posix.relative(posix.dirname(lockfile), posix.dirname(path));
     const answer = (name: string, range: string) => entryAnswer(records, { dir: at, name, range, ...(typeof pkg.name === "string" ? { importerName: pkg.name } : {}) });
     const unlisted = new Set(["dependencies", "devDependencies", "optionalDependencies"].flatMap((section) => Object.entries(record(pkg[section]) ? pkg[section] : {})
