@@ -32,7 +32,7 @@ import { collectWorkspaceManifests } from "../workspaces.js";
 import { inBuildTree } from "./build-output.js";
 import { resolvedTree } from "./dependencies.js";
 import { productSourceInventory } from "../source-inventory.js";
-import { detectOrm, detectTargetFramework, supabaseSigns, type SupabaseSign, type TargetFramework, type TargetOrm } from "./framework-detect.js";
+import { detectOrm, detectTargetFramework, supabaseSigns, type ScannedSupabaseSign, type SupabaseSign, type TargetFramework, type TargetOrm } from "./framework-detect.js";
 import type { UnassessedAlias, WideDirectory } from "./scan-scope.js";
 import { targetPathIdentityProblem } from "./target-path-identity.js";
 import { jsonNestingReason } from "../json-nesting.js";
@@ -554,12 +554,12 @@ export class MechanicalScanContext {
 
   /**
    * Why a Supabase project may sit anywhere in the tree (framework-detect.ts), which `orm`, the root alone, does not say.
-   * A caller that scans a copy passes the signs found in the audited tree, since the copy leaves things out; `read` is
-   * false for a sign this context did not open.
+   * A caller that scans a copy passes the signs found in the audited tree, since the copy leaves things out;
+   * `signOpened` is false for a sign this context did not open.
    */
-  get supabaseSigns(): { text: string; read: boolean }[] {
+  get supabaseSigns(): ScannedSupabaseSign[] {
     this.#assertLive();
-    return (this.#supabaseSigns ?? supabaseSigns(this.#root)).map(({ path, text, followed }) => ({ text, read: followed && path !== undefined && this.#admittedPaths.has(path) }));
+    return (this.#supabaseSigns ?? supabaseSigns(this.#root)).map(({ path, signPhrase, followed }) => ({ signPhrase, signOpened: followed && path !== undefined && this.#admittedPaths.has(path) }));
   }
 
   /**

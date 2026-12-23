@@ -218,11 +218,17 @@ const OTHER_MANIFESTS = ["deno.json", "deno.jsonc", "import_map.json", "pnpm-wor
 
 const MAX_MANIFEST_BYTES = 1024 * 1024;
 
+/** A sign as the architecture row reads it: its phrase, and whether the scan opened what it names. */
+export interface ScannedSupabaseSign {
+  readonly signPhrase: string;
+  readonly signOpened: boolean;
+}
+
 export interface SupabaseSign {
   /** Target-relative path of what was found, as on disk; absent when the search itself stopped. */
   readonly path?: string;
   /** Client-readable phrase, its path percent-encoded. */
-  readonly text: string;
+  readonly signPhrase: string;
   /** False where the phrase says the thing was not opened: a link, an unreadable file, a stopped search. */
   readonly followed: boolean;
 }
@@ -237,7 +243,7 @@ export interface SupabaseSign {
  */
 export function supabaseSigns(dir: string): SupabaseSign[] {
   const walk = findEntriesNamed(dir, ["package.json", "supabase", ...OTHER_MANIFESTS], { skipFolders: ["node_modules", ".git"] });
-  const signs: SupabaseSign[] = walk.complete ? [] : [{ text: `the search of the tree stopped early (at ${encodedTargetPath((walk.stopped ?? ".").split(": ")[0]!)}), so part of it was not searched`, followed: false }];
+  const signs: SupabaseSign[] = walk.complete ? [] : [{ signPhrase: `the search of the tree stopped early (at ${encodedTargetPath((walk.stopped ?? ".").split(": ")[0]!)}), so part of it was not searched`, followed: false }];
   const read = (full: string): string => readBytesInside(dir, full, MAX_MANIFEST_BYTES).toString("utf8");
   for (const path of walk.found) {
     const name = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
@@ -246,17 +252,17 @@ export function supabaseSigns(dir: string): SupabaseSign[] {
       const full = join(dir, path);
       if (name === "supabase") {
         const entry = lstatSync(full);
-        if (entry.isSymbolicLink()) signs.push({ path, text: `${shown} is a link, which was not followed`, followed: false });
-        else if (entry.isDirectory()) signs.push({ path, text: `${shown} is a folder named supabase`, followed: true });
+        if (entry.isSymbolicLink()) signs.push({ path, signPhrase: `${shown} is a link, which was not followed`, followed: false });
+        else if (entry.isDirectory()) signs.push({ path, signPhrase: `${shown} is a folder named supabase`, followed: true });
       } else if (name === "package.json") {
         const manifest = JSON.parse(read(full)) as Record<string, unknown>;
         const declares = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"].some((field) => Object.entries((manifest[field] ?? {}) as object).some(([dependency, version]) => dependency === "supabase" || dependency.startsWith("@supabase/") || String(version).includes("@supabase/")));
-        if (declares) signs.push({ path, text: `${shown} declares a Supabase package`, followed: true });
+        if (declares) signs.push({ path, signPhrase: `${shown} declares a Supabase package`, followed: true });
       } else if (/supabase/i.test(read(full))) {
-        signs.push({ path, text: `${shown} names Supabase`, followed: true });
+        signs.push({ path, signPhrase: `${shown} names Supabase`, followed: true });
       }
     } catch {
-      signs.push({ path, text: `${shown} could not be read, so what it declares is not known`, followed: false });
+      signs.push({ path, signPhrase: `${shown} could not be read, so what it declares is not known`, followed: false });
     }
   }
   return signs;

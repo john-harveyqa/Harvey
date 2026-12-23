@@ -188,7 +188,7 @@ describe("supabaseSigns manifest size limit (GitLab#3276)", () => {
   it("counts a manifest over 1 MiB as unread instead of reading it", () => {
     const padded = (bytes: number): string => makeTarget({ "package.json": "{}", "apps/api/requirements.txt": "#".repeat(bytes) });
     expect(mayHoldSupabase(padded(1024 * 1024))).toBe(false);
-    expect(supabaseSigns(padded(1024 * 1024 + 1))).toEqual([{ path: "apps/api/requirements.txt", text: "apps/api/requirements.txt could not be read, so what it declares is not known", followed: false }]);
+    expect(supabaseSigns(padded(1024 * 1024 + 1))).toEqual([{ path: "apps/api/requirements.txt", signPhrase: "apps/api/requirements.txt could not be read, so what it declares is not known", followed: false }]);
   });
 });
 
