@@ -118,21 +118,24 @@ const PATH_STOP = "<>()\\[\\]{},;|`'\"\\s";
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 function localPathRe(afterEscape: boolean): RegExp {
-  // Quoted JSON may write each slash of a path with backslashes before it (`\\/home\\/name`); the
-  // wide form reads those as slashes, and a backslash then ends a directory name (GitLab #3287).
-  const sep = afterEscape ? "\\\\{0,8}/" : "/";
-  const name = afterEscape ? `[^/\\\\${PATH_STOP}]+` : `[^/${PATH_STOP}]+`;
-  const own = [homedir(), tmpdir()].filter((root) => root.length > 1).map((root) => escapeRe(root).replaceAll("/", sep));
-  const roots = [...own, `${sep}(?:Users|home|Volumes)${sep}${name}`, `${sep}root`, `${sep}private${sep}(?:tmp|var)`, `${sep}tmp`, `${sep}var${sep}(?:folders|tmp)`, `~(?=${sep})`];
+  const rootsWith = (sep: string, name: string): string[] => [
+    ...[homedir(), tmpdir()].filter((root) => root.length > 1).map((root) => escapeRe(root).replaceAll("/", sep)),
+    `${sep}(?:Users|home|Volumes)${sep}${name}`, `${sep}root`, `${sep}private${sep}(?:tmp|var)`, `${sep}tmp`, `${sep}var${sep}(?:folders|tmp)`, `~(?=${sep})`,
+  ];
+  const plain = rootsWith("/", `[^/${PATH_STOP}]+`);
+  if (!afterEscape) return new RegExp(`(?<![\\w.~-])(?:${plain.join("|")})(?=[/${PATH_STOP}]|$)[^${PATH_STOP}]*`, "g");
+  // The wide form keeps every root of the narrow form as it is and adds to them, so it replaces at
+  // least what the narrow form does (238-R1-1, 238-R2-1). Added: the same roots with up to eight
+  // backslashes before each slash, as quoted JSON may write a path (`\\/home\\/name`), where a
+  // backslash ends a directory name (GitLab #3287); and a backslash accepted after a root.
+  const escaped = rootsWith("\\\\{0,8}/", `[^/\\\\${PATH_STOP}]+`);
   // A path may also open right after a written-out escape (a backslash and n, r, t, b, f, v or 0, a
   // \\xXX or a \\uXXXX): quoted JSON and test assertions carry line breaks that way, and the escape's
   // letters are not part of a word (GitLab #3271, 226-R1-3). Likewise right after a terminal colour
   // sequence, raw or written out, whose closing `m` is not part of a word either (GitLab #3287).
   const colour = "(?<=(?:\\x1b|\\\\(?:u001[bB]|x1[bB]|033|e))\\[[0-9;]*m)";
-  const open = afterEscape ? `(?:(?<![\\w.~-])|(?<=\\\\(?:[nrtbfv0]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}))|${colour})` : "(?<![\\w.~-])";
-  // In the wide form a backslash may follow the root too: a path that ends at the account name and
-  // is followed by a written-out escape is still a path, and the rest of the run goes with it (238-S1-1).
-  return new RegExp(`${open}(?:${roots.join("|")})(?=${afterEscape ? "[/\\\\" : "[/"}${PATH_STOP}]|$)[^${PATH_STOP}]*`, "g");
+  const open = `(?:(?<![\\w.~-])|(?<=\\\\(?:[nrtbfv0]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}))|${colour})`;
+  return new RegExp(`${open}(?:${[...plain, ...escaped].join("|")})(?=[/\\\\${PATH_STOP}]|$)[^${PATH_STOP}]*`, "g");
 }
 
 function replaceLocalPaths(text: string, afterEscape = true): { text: string; count: number } {

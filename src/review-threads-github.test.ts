@@ -1053,6 +1053,22 @@ describe("paths in quoted log lines, and excerpts of a refused body (GitLab #328
     expect(() => publishable([{ id: "9-R1-1", body: `psql -p` + `ab1\\n${user}\\" x` }], [])).toThrow(/in the text as it would be sent; no excerpt is shown/);
   });
 
+  // 238-R2-1: a root with its trailing slash and a backslash where the account name would start.
+  it("replaces a home root followed by a written-out line break and an account name, as before", () => {
+    expect(publishable([{ id: "9-R1-1", body: `{"ls":"/home/\\n` + `someone\\nother"} done` }], []).sent[0]).toBe('{"ls":"[local path]"} done');
+  });
+  it("still refuses a short password before a written-out line break and a home root with nothing after it", () => {
+    expect(() => publishable([{ id: "9-R1-1", body: `psql -p` + `ab1\\n/home/\\" x` }], [])).toThrow(/in the text as it would be sent; no excerpt is shown/);
+  });
+
+  // 238-S2-1: tools write an account name whose first letter is not ASCII with an escape in front.
+  it.each([["a four-hex-digit escape", "\\u00e9"], ["a two-hex-digit escape", "\\xc3\\xa9"], ["an octal escape", "\\303\\251"]])("replaces a user directory whose name starts with %s, as before", (_name, first) => {
+    expect(publishable([{ id: "9-R1-1", body: `{"cwd":"/Users/${first}` + `milie/work"} done` }], []).sent[0]).toBe('{"cwd":"[local path]"} done');
+  });
+  it("still refuses a short password before a written-out line break and a user directory whose name starts with an escape", () => {
+    expect(() => publishable([{ id: "9-R1-1", body: `psql -p` + `ab1\\n/Users/\\u00e9` + `milie x` }], [])).toThrow(/in the text as it would be sent; no excerpt is shown/);
+  });
+
   it("reads a long run of backslashes in time linear in its length", () => {
     const started = performance.now();
     publishable([{ id: "9-R1-1", body: "\\".repeat(60_000) }], []);
