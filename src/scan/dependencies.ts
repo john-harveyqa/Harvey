@@ -1579,7 +1579,7 @@ function countInlineImporters(inputs: OsvInputInventory["inputs"], textByPath: R
       if (typeof range !== "string") return [];
       const said = answer(name, range);
       const compared = !LOCAL_OR_SOURCE_SPEC.test(range.trim()) && !siblings.has(name);
-      return said.linked || (said.listed && (!compared || recordsName(names, name, range))) ? [] : [{ compared, explained: said.explained }];
+      return said.linked || (said.listed && (!compared || said.packaged || recordsName(names, name, range))) ? [] : [{ compared, explained: said.explained }];
     });
     const drawn = !hooked && pending.some((each) => each.compared && !each.explained);
     if (pending.length > 0 && !drawn) inputs[index] = before;

@@ -491,6 +491,31 @@ describe("a declaration only another importer records (GitLab #3279)", () => {
     expect(await deliveredIds(leftOut("", { ".pnpmfile.cjs": "module.exports = {}" }, inline, recordsMs, declared))).toEqual([MISSING]);
   });
 
+  // 256-R3-1: an override to a folder outside the project, as pnpm 11.18.0 writes it. The package has no version line,
+  // so no name is recorded for the lockfile, and `install --frozen-lockfile` accepts it.
+  const sourced = (importers: string, selection = "file:../foo", key = `foo@${selection}`): string =>
+    `lockfileVersion: '9.0'\n\noverrides:\n  foo: ${selection}\n\nimporters:\n\n${importers}\n\npackages:\n\n  ${key}:\n    resolution: {directory: ../foo, type: directory}\n\nsnapshots:\n\n  ${key}: {}\n`;
+  const block = (at: string, specifier: string, version: string): string => `  ${at}:\n    dependencies:\n      foo:\n        specifier: ${specifier}\n        version: ${version}`;
+  const rootOf = (lock: string) => ({ "package.json": { name: "root", private: true, dependencies: { foo: "^1.0.0" } }, "pnpm-lock.yaml": lock });
+  const memberOf = (lock: string) => ({ "package.json": { name: "root", private: true }, "pnpm-workspace.yaml": "packages:\n  - apps/*\n", "apps/a/package.json": { name: "a", dependencies: { foo: "^1.0.0" } }, "pnpm-lock.yaml": lock });
+
+  it.each([["file:../foo"], ["https://example.com/foo.tgz"], ["https://codeload.github.com/o/foo/tar.gz/0123456"]])("draws no row for a root or a block member whose entry selects %s, which has a package", async (selection) => {
+    expect(await deliveredIds(rootOf(sourced(block(".", selection, selection), selection)))).toEqual([]);
+    expect(await deliveredIds(memberOf(sourced(`  .: {}\n\n${block("apps/a", selection, selection)}`, selection)))).toEqual([]);
+  });
+
+  it("draws no row for the member lockfile pnpm writes with a rewritten specifier", async () => {
+    expect(await deliveredIds(memberOf(sourced(`  .: {}\n\n${block("apps/a", "file:../../../foo", "file:../foo")}`)))).toEqual([]);
+  });
+
+  it("draws no row for an inline importer whose entry selects a source with a package", async () => {
+    expect(await deliveredIds(memberOf(sourced("  .: {}\n\n  apps/a: {dependencies: {foo: {specifier: file:../foo, version: file:../foo}}}")))).toEqual([]);
+  });
+
+  it("draws the drift row for an entry selecting a source the lockfile holds no package for", async () => {
+    expect(await deliveredIds(rootOf(sourced(block(".", "file:../foo", "file:../foo"), "file:../foo", "bar@file:../bar")))).toEqual(["SUP-LOCKFILE-DRIFT-package.json#foo"]);
+  });
+
   // 256-R2-2: the scanned root's tree is read from package-lock.json first, the inventory selects pnpm-lock.yaml.
   it("judges an unlisted member against the lockfile the inventory selected", async () => {
     const locked = "  .:\n    dependencies:\n      axios:\n        specifier: ^1.22.0\n        version: 1.22.0\n\n  libs/x: {}\n\npackages:\n\n  axios@1.22.0:\n    resolution: {integrity: sha512-aaaa}\n\nsnapshots:\n\n  axios@1.22.0: {}";

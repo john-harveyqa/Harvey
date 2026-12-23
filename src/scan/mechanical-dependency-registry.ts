@@ -486,7 +486,8 @@ function judgeByImporter(context: DependencyInput["context"], importers: ReturnT
   };
   // GitLab #3322: an unrecorded name draws no row where its pnpm entry selects a `link:`, and, where no row was drawn
   // for that lockfile or importer before (a quiet unit), where an override, a hook or an ignored optional dependency
-  // may be why. A selected version the lockfile holds no package for is a broken lockfile, and keeps the row.
+  // may be why, or a package for what the entry selects (a `file:` source names no version, so no name is recorded).
+  // A selection the lockfile holds no package for is a broken lockfile, and keeps the row.
   const stands = (unit: LockfileSyncUnit): boolean => {
     if (posix.basename(unit.lockfile) !== "pnpm-lock.yaml") return true;
     // An importer's entry may list a `jsr:` alias under either name.
@@ -494,7 +495,8 @@ function judgeByImporter(context: DependencyInput["context"], importers: ReturnT
     const answers = [unit.name, ...(jsr ? [jsr] : [])].map((name) => ask(unit, name));
     if (answers.some((answer) => answer.linked === true)) return false;
     const explained = answers.some((answer) => answer.state === "uncertain" || (answer.state === "unrecorded" && answer.ignored === true));
-    return !(unit.quietWhenExplained && (explained || hooked(unit.lockfile)));
+    const packaged = answers.some((answer) => answer.packaged === true);
+    return !(unit.quietWhenExplained && (packaged || explained || hooked(unit.lockfile)));
   };
   const elsewhere = (unit: LockfileSyncUnit): JudgedSyncUnit["elsewhere"] => {
     const real = /^npm:((?:@[^/@]+\/)?[^@]+)(?:@|$)/.exec(unit.range.trim())?.[1];
