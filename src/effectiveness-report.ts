@@ -41,8 +41,14 @@ const AUDIT_MODULES = Object.keys(MODULE_NAMES) as AuditModule[];
 const SUPPORTED_RESULT_SCHEMA = 1;
 const RESULT_COMMAND = "tools/harvey-tsx src/cli/effectiveness-result.ts --json";
 
-const ROW_STATES = ["scored", "scored-by-venue", "not-assessed", "not-applicable"] as const;
-const CELL_STATES = ["scored", "partially-scored", "scored-by-venue", "not-assessed", "not-applicable"] as const;
+// `unrecognised` is this delivery's own state for a row whose state the result wrote in a word this
+// report version does not know (the scorers add states over time). The row is delivered with its
+// text and no score, and the other rows keep theirs: withholding all ten modules for one new word
+// would hide every measured row behind a vocabulary change.
+const ROW_STATES = ["scored", "scored-by-venue", "not-assessed", "not-applicable", "unrecognised"] as const;
+// A cell's state is derived here from its delivered rows (cellStateOf), never copied from the result,
+// so a cell state word the result adds later cannot make this delivery misread a cell.
+const CELL_STATES = ["scored", "partially-scored", "scored-by-venue", "partially-scored-by-venue", "not-assessed", "not-applicable", "unrecognised"] as const;
 const RATE_NAMES = ["recall", "precision", "specificity"] as const;
 type RowState = (typeof ROW_STATES)[number];
 type CellState = (typeof CELL_STATES)[number];
@@ -161,7 +167,11 @@ export function clientReferenceText(original: string): string {
   });
 }
 
-const worded = (value: unknown): string => clientReferenceText(String(value));
+// A path on the machine that measured the result says nothing to a client and names the operator's
+// account, so it is cut out of every text this section carries. Repository-relative paths are kept.
+const MACHINE_PATH = /(?:(?<![\w.~/-])\/(?:Users|home|private|var\/folders|tmp|root)\/|(?<![A-Za-z])[A-Za-z]:\\)[^\s"'`)\],;]*/g;
+const withoutMachinePaths = (text: string): string => text.replace(MACHINE_PATH, "[machine path removed]");
+const worded = (value: unknown): string => withoutMachinePaths(clientReferenceText(String(value)));
 const wordedList = (value: unknown): string[] => (Array.isArray(value) ? value.map(worded) : []);
 
 function reasonOf(value: unknown, fallbackKind: string): EffectivenessReasonV1 | null {
@@ -182,6 +192,10 @@ const EMPTY_SIDE: Record<RateName, string> = {
   specificity: "this population holds no benign lookalike, so there is nothing a detector could have wrongly flagged",
 };
 
+const KNOWN_METRICS = ["precision-recall-f1", "recall-only", "specificity-only"];
+/** A scored row whose metric this version cannot state is read like a row in an unknown state: delivered, with no score. */
+const stateRead = (o: Record<string, unknown>): unknown => (o.state === "scored" && !KNOWN_METRICS.includes(String(o.metric)) ? "scored with a metric this report does not know" : o.state);
+
 /** Shape problems of one upstream observation. Anything here withholds the whole artifact. */
 function observationProblems(o: unknown, index: number): string[] {
   if (!isObject(o)) return [`observations[${index}]: not an object`];
@@ -193,7 +207,7 @@ function observationProblems(o: unknown, index: number): string[] {
   if (!isText(o.observation)) out.push(`${at}: does not say what was observed`);
   if (!Array.isArray(o.doesNotEstablish)) out.push(`${at}: carries no limitations list`);
   const population = isObject(o.population) ? o.population : {};
-  if (o.state === "scored") {
+  if (stateRead(o) === "scored") {
     const confusion = isObject(o.confusion) ? o.confusion : {};
     const counts = ["tp", "fn", "fp", "tn"].map((key) => confusion[key]);
     if (!counts.every(isCount)) return [...out, `${at}: confusion counts are not whole numbers`];
@@ -203,7 +217,6 @@ function observationProblems(o: unknown, index: number): string[] {
       if (tp! + fn! !== population.positives || fp! + tn! !== population.negatives) out.push(`${at}: confusion counts do not add up to the stated population`);
       if (population.positives + population.negatives === 0) out.push(`${at}: zero denominator: a scored row over a population of zero is not a score`);
     }
-    if (!["precision-recall-f1", "recall-only", "specificity-only"].includes(String(o.metric))) out.push(`${at}: metric ${String(o.metric)} is not one this delivery knows how to state`);
     // The rates the artifact quotes must be the ones its own counts give; a rate edited apart from its counts is refused.
     for (const [name, quoted] of [["recall", confusion.recall], ["precision", confusion.precision], ["specificity", typeof confusion.fpr === "number" ? 1 - confusion.fpr : undefined]] as const) {
       const [numerator, denominator] = RATE_PARTS[name](confusion as Record<string, number>);
@@ -225,7 +238,8 @@ function observationProblems(o: unknown, index: number): string[] {
     if (!Array.isArray(o.substituteGates) || !o.substituteGates.every((gate) => isObject(gate) && isText(gate.what) && isText(gate.cadence))) out.push(`${at}: substitute gates are malformed`);
   } else if (o.state === "not-applicable") {
     if (!isText(o.reason)) out.push(`${at}: not applicable without a reason`);
-  } else out.push(`${at}: state ${String(o.state)} is not one this delivery knows`);
+  } else if (!isText(o.state)) out.push(`${at}: no state`);
+  // A state word this version does not know is delivered as `unrecognised` (projectRow), not refused.
   return out;
 }
 
@@ -241,7 +255,7 @@ function artifactProblems(artifact: Record<string, unknown>): string[] {
   for (const id of duplicates(ids)) out.push(`${id}: duplicate row`);
   const keys: string[] = [];
   for (const [index, cell] of cells.entries()) {
-    if (!isObject(cell) || !isModule(cell.module) || !isTier(cell.tier) || !(CELL_STATES as readonly unknown[]).includes(cell.state) || !isCount(cell.producers) || !Array.isArray(cell.observationIds)) { out.push(`cells[${index}]: malformed`); continue; }
+    if (!isObject(cell) || !isModule(cell.module) || !isTier(cell.tier) || !isText(cell.state) || !isCount(cell.producers) || !Array.isArray(cell.observationIds)) { out.push(`cells[${index}]: malformed`); continue; }
     const key = `${cell.module}/${cell.tier}`;
     keys.push(key);
     const mine = observations.filter((o) => isObject(o) && o.module === cell.module && o.tier === cell.tier).map((o) => String((o as Record<string, unknown>).id));
@@ -260,8 +274,9 @@ function artifactProblems(artifact: Record<string, unknown>): string[] {
 function projectRow(o: Record<string, unknown>): EffectivenessRowV1 {
   const population = (isObject(o.population) ? o.population : {}) as Record<string, number | undefined>;
   const base = { id: String(o.id), module: o.module as AuditModule, tier: o.tier as ProducerTier, observation: worded(o.observation), limitations: wordedList(o.doesNotEstablish) };
-  const counted = { positives: population.positives ?? 0, negatives: population.negatives ?? 0, producers: population.producers ?? null, listedNotScored: population.liveNotScored ?? 0, recordedGaps: population.noRuleGaps ?? 0 };
-  if (o.state === "scored") {
+  const count = (value: unknown): number => (isCount(value) ? value : 0);
+  const counted = { positives: count(population.positives), negatives: count(population.negatives), producers: isCount(population.producers) ? population.producers : null, listedNotScored: count(population.liveNotScored), recordedGaps: count(population.noRuleGaps) };
+  if (stateRead(o) === "scored") {
     const confusion = o.confusion as Record<string, number>;
     const provenance = o.provenance as Record<string, unknown>;
     const pairing = isObject(o.pairing) ? o.pairing : {};
@@ -283,8 +298,14 @@ function projectRow(o: Record<string, unknown>): EffectivenessRowV1 {
     const substitutes = (o.substituteGates as Record<string, unknown>[]).map((gate) => ({ what: worded(gate.what), cadence: worded(gate.cadence) }));
     return { ...base, state: "not-assessed", metric: substitutes.length ? "substitute gate; no rate" : "none: nothing was measured", rates: [], notMeasured: [], population: counted, reason: reasonOf(o.reason, "structural"), substitutes, provenance: null, cadence: substitutes.length ? substitutes.map((gate) => gate.cadence).join(" | ") : null };
   }
-  return { ...base, state: "not-applicable", metric: "none: no finding producer is registered here", rates: [], notMeasured: [], population: counted, reason: reasonOf(o.reason, "not-applicable"), substitutes: [], provenance: null, cadence: null };
+  if (o.state === "not-applicable") return { ...base, state: "not-applicable", metric: "none: no finding producer is registered here", rates: [], notMeasured: [], population: counted, reason: reasonOf(o.reason, "not-applicable"), substitutes: [], provenance: null, cadence: null };
+  // Only the shape of a state word is kept: it is quoted to the client, and an unknown word is unreviewed text.
+  const quoted = (value: unknown): string => (/^[a-z][a-z0-9-]{0,39}$/.test(String(value)) ? `"${String(value)}"` : "a word this report does not print");
+  const said = o.state === "scored" ? `scored this row with the metric ${quoted(o.metric)}` : `gave this row the state ${quoted(o.state)}`;
+  return { ...base, state: "unrecognised", metric: `none this report version can state: the result ${said}`, rates: [], notMeasured: [], population: counted, reason: reasonOf(o.reason, "structural"), substitutes: [], provenance: null, cadence: null, limitations: [...base.limitations, UNRECOGNISED_LIMIT] };
 }
+
+const UNRECOGNISED_LIMIT = "This report version does not recognise the state of this row, so it shows no score for it and does not say whether anything was measured. Treat it as not assessed until the report is produced by a version that knows the state.";
 
 /** Field order is what the report prints: what the row is, its numbers, then why and from where. */
 function inReadingOrder(row: EffectivenessRowV1): EffectivenessRowV1 {
@@ -318,14 +339,14 @@ export function buildEffectivenessSection(serialized: string | undefined, option
   if (artifact.schema !== SUPPORTED_RESULT_SCHEMA) return withheld("effectiveness-result-schema-unsupported", `The effectiveness result is written in schema ${JSON.stringify(artifact.schema) ?? "(none)"}, and this report understands schema ${SUPPORTED_RESULT_SCHEMA}. Its rows are withheld, because a row read under the wrong schema could state a number that was never measured. ${NO_SCORES}`, rerun, source, produced);
   if (options.expectedRevision && source.sourceRevision && options.expectedRevision !== source.sourceRevision) return withheld("effectiveness-result-stale", `The effectiveness result was measured at revision ${source.sourceRevision}, and this report was produced by revision ${options.expectedRevision}. A result from another revision describes other detectors, so its rows are withheld as stale. ${NO_SCORES}`, rerun, source, produced);
   const problems = artifactProblems(artifact);
-  if (problems.length) return withheld("effectiveness-result-incomplete", `The effectiveness result is incomplete or inconsistent (${problems.length} problem(s); first: ${problems.slice(0, 3).join("; ")}). Its rows are withheld, because a table with a missing or malformed row lets that row read as clean. ${NO_SCORES}`, rerun, source, produced);
+  if (problems.length) return withheld("effectiveness-result-incomplete", `The effectiveness result is incomplete or inconsistent (${problems.length} problem(s); first: ${withoutMachinePaths(problems.slice(0, 3).join("; "))}). Its rows are withheld, because a table with a missing or malformed row lets that row read as clean. ${NO_SCORES}`, rerun, source, produced);
   if (artifact.ok !== true) {
     const upstream = Array.isArray(artifact.problems) ? artifact.problems.map(worded) : [];
     return withheld("effectiveness-result-failed", `The effectiveness result failed its own checks (${upstream.length} problem(s)${upstream.length ? `; first: ${upstream.slice(0, 3).join("; ")}` : ""}). Scores from a failed measurement are withheld. ${NO_SCORES}`, rerun, source, produced);
   }
   const denominator = artifact.denominator as Record<string, number>;
   const rows = (artifact.observations as Record<string, unknown>[]).map(projectRow).map(inReadingOrder);
-  const cells = (artifact.cells as Record<string, unknown>[]).map((cell): EffectivenessCellV1 => ({ module: cell.module as AuditModule, tier: cell.tier as ProducerTier, state: cell.state as CellState, producers: cell.producers as number, rowIds: (cell.observationIds as unknown[]).map(String) }));
+  const cells = (artifact.cells as Record<string, unknown>[]).map((cell): EffectivenessCellV1 => ({ module: cell.module as AuditModule, tier: cell.tier as ProducerTier, state: cellStateOf(rows.filter((row) => row.module === cell.module && row.tier === cell.tier).map((row) => row.state)), producers: cell.producers as number, rowIds: (cell.observationIds as unknown[]).map(String) }));
   return {
     schemaVersion: 1, kind: "harvey-effectiveness", state: "delivered", source,
     denominator: { producers: denominator.producers!, trueFindingProducers: denominator.trueFindingProducers!, answerKeyRows: denominator.corpusRows!, modules: denominator.modules!, tiers: denominator.tiers! },
@@ -338,7 +359,9 @@ function cellStateOf(states: readonly RowState[]): CellState {
   const present = new Set(states.filter((state) => state !== "not-applicable"));
   if (present.size === 0) return "not-applicable";
   if (present.has("scored")) return present.size === 1 ? "scored" : "partially-scored";
-  return present.has("scored-by-venue") ? "scored-by-venue" : "not-assessed";
+  // A venue that scores some rows of a cell while others have no verdict has not scored the cell.
+  if (present.has("scored-by-venue")) return present.size === 1 ? "scored-by-venue" : "partially-scored-by-venue";
+  return present.has("unrecognised") ? "unrecognised" : "not-assessed";
 }
 
 function rowProblems(row: unknown, index: number): string[] {
@@ -381,6 +404,7 @@ function rowProblems(row: unknown, index: number): string[] {
     if (row.state === "scored-by-venue" && (!Array.isArray(row.substitutes) || row.substitutes.length === 0 || !isText(row.cadence))) out.push(`${at}: a row scored elsewhere names the venue and when it runs`);
     if (row.state === "not-assessed" && (!reasoned || !isText(reason?.provenance))) out.push(`${at}.reason: a not-assessed row carries its reason and provenance`);
     if (row.state === "not-applicable" && !reasoned) out.push(`${at}.reason: a not-applicable row says why`);
+    if (row.state === "unrecognised" && !(Array.isArray(row.limitations) && row.limitations.includes(UNRECOGNISED_LIMIT))) out.push(`${at}.limitations: a row whose state is not recognised says so, and that it is to be read as not assessed`);
   }
   return out;
 }
@@ -487,7 +511,7 @@ const RATE_WORDS: Record<RateName, (n: number, d: number) => string> = {
 const percent = (numerator: number, denominator: number): string => (numerator === denominator ? "100%" : `${Math.min(99.9, Math.round((numerator / denominator) * 1000) / 10).toFixed(1)}%`);
 const TIER_LABEL: Record<ProducerTier, string> = { free: "free tier", connected: "connected tier", dynamic: "dynamic tier", paid: "paid tier" };
 
-export const EFFECTIVENESS_CELL_LABEL: Record<CellState, string> = { scored: "Scored", "partially-scored": "Partly scored", "scored-by-venue": "Scored elsewhere, no rate here", "not-assessed": "Not assessed", "not-applicable": "Not applicable" };
+export const EFFECTIVENESS_CELL_LABEL: Record<CellState, string> = { scored: "Scored", "partially-scored": "Partly scored", "scored-by-venue": "Scored elsewhere, no rate here", "partially-scored-by-venue": "Partly scored elsewhere, no rate here; the rest not assessed", "not-assessed": "Not assessed", "not-applicable": "Not applicable", unrecognised: "State not recognised by this report version; read as not assessed" };
 export const EFFECTIVENESS_MODULES: readonly AuditModule[] = AUDIT_MODULES;
 export const EFFECTIVENESS_TIERS = PRODUCER_TIERS;
 export const effectivenessModuleTitle = (module: AuditModule): string => `${module} ${MODULE_NAMES[module]}`;
@@ -502,6 +526,7 @@ export function effectivenessHeadline(row: EffectivenessRowV1): string {
   }
   if (row.state === "scored-by-venue") return `${where}. Scored elsewhere, no rate quoted here: ${row.population.positives} planted defect(s) and ${row.population.negatives} benign lookalike(s)`;
   if (row.state === "not-assessed") return `${where}. Not assessed: ${row.population.producers ?? 0} producer(s), ${row.population.positives} planted defect(s) and ${row.population.negatives} benign lookalike(s) with no score. A gap, not a clean result`;
+  if (row.state === "unrecognised") return `${where}. State not recognised by this report version: no score is shown for this row. A gap, not a clean result`;
   return `${where}. Not applicable: no finding producer is registered here`;
 }
 

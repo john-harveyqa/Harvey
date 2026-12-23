@@ -313,6 +313,121 @@ describe("effectiveness section: the rendered client report", () => {
   });
 });
 
+// The scorers add states over time (GitLab #1118): a cell where a venue scores some rows and others
+// have no verdict, and whatever comes after it. One new word must not hide the other 39 cells.
+describe("a state this report version was not written for", () => {
+  const gap = (module: string, name: string): Observation => ({ state: "not-assessed", id: `${module}/connected/${name}`, module, tier: "connected", observation: `1 ${module} producer and no scorer`, doesNotEstablish: ["any rate"], population: { producers: 1, positives: 0, negatives: 0 }, reason: { kind: "structural", claim: "no answer key is planted for this class", provenance: "MEASURED 2026-12-01 — the key holds no row" }, substituteGates: [] });
+  // M1 (index 0) and M3 (index 2) hold a venue row at the connected tier; `first` says where the new row goes.
+  const mixed = (first: boolean, cellWord: string) => sectionOf((a) => {
+    for (const module of ["M1", "M3"]) {
+      const at = a.observations.findIndex((o) => o.id === `${module}/connected/seeded-venue`);
+      a.observations.splice(first ? at : at + 1, 0, gap(module, "extra-gap"));
+      const cell = a.cells.find((candidate) => candidate.module === module && candidate.tier === "connected")!;
+      cell.observationIds = a.observations.filter((o) => o.module === module && o.tier === "connected").map((o) => o.id);
+      cell.state = cellWord;
+    }
+  });
+
+  for (const first of [true, false]) for (const cellWord of ["partially-scored-by-venue", "scored-by-venue", "a-word-from-a-later-version"]) {
+    it(`a cell a venue scores only in part is delivered as partly scored elsewhere (gap row ${first ? "first" : "last"}, result's own word ${cellWord})`, () => {
+      const section = delivered(mixed(first, cellWord));
+      expect(section.rows).toHaveLength(artifact().observations.length + 2);
+      for (const module of ["M1", "M3"]) expect(section.cells.find((cell) => cell.module === module && cell.tier === "connected")!.state).toBe("partially-scored-by-venue");
+      // The cells that did not change keep their own states: the verdict of one cell does not leak into another.
+      expect(section.cells.find((cell) => cell.module === "M5" && cell.tier === "connected")!.state).toBe("scored-by-venue");
+      expect(section.cells.find((cell) => cell.module === "M2" && cell.tier === "connected")!.state).toBe("not-assessed");
+      expect(validateFindings(doc({ effectiveness: section }))).toEqual({ ok: true, errors: [] });
+      const html = buildHtml(doc({ effectiveness: section }));
+      expect(reconcileEffectivenessHtml(section, coverage, html)).toMatchObject({ ok: true });
+      const cellText = visible(/<td data-effectiveness-cell="M1\/connected"[\s\S]*?<\/td>/.exec(html)![0]);
+      expect(cellText).toContain("Partly scored elsewhere, no rate here; the rest not assessed (2 producers)");
+      expect(visible(sectionHtml(html))).toContain(effectivenessHeadline(section.rows.find((row) => row.id === "M1/connected/extra-gap")!));
+    });
+  }
+
+  it("refuses a section that calls a cell scored elsewhere while one of its rows has no verdict", () => {
+    const section = clone(delivered(mixed(true, "partially-scored-by-venue")));
+    section.cells.find((cell) => cell.module === "M1" && cell.tier === "connected")!.state = "scored-by-venue";
+    expect(validateEffectivenessSectionV1(section).join("\n")).toMatch(/effectiveness\.cells M1\/connected: state scored-by-venue does not follow from its rows/);
+  });
+
+  const unknownRow = () => sectionOf((a) => {
+    const row = a.observations.find((o) => o.id === "M6/connected/seeded-gap")!;
+    row.state = "scored-by-sampling";
+    row.confusion = confusion(9, 0, 0, 9);
+    a.observations.find((o) => o.id === "M9/connected/seeded-venue")!.state = "Later <b>STATE</b> /Users/someone/x";
+  });
+
+  it("delivers a row in an unknown state with its text and no score, and keeps every other row", () => {
+    const section = delivered(unknownRow());
+    const untouched = delivered(sectionOf());
+    const changed = ["M6/connected/seeded-gap", "M9/connected/seeded-venue"];
+    expect(section.rows.filter((row) => !changed.includes(row.id))).toEqual(untouched.rows.filter((row) => !changed.includes(row.id)));
+    const row = section.rows.find((candidate) => candidate.id === "M6/connected/seeded-gap")!;
+    expect(row).toMatchObject({ state: "unrecognised", rates: [], notMeasured: [], provenance: null, observation: "2 M6 producers and no scorer", metric: 'none this report version can state: the result gave this row the state "scored-by-sampling"' });
+    expect(row.reason?.claim).toBe(untouched.rows.find((candidate) => candidate.id === row.id)!.reason!.claim);
+    expect(row.limitations.at(-1)).toMatch(/does not recognise the state of this row.*Treat it as not assessed/);
+    // A state word that is not a plain token is not quoted to the client.
+    expect(section.rows.find((candidate) => candidate.id === "M9/connected/seeded-venue")!.metric).toBe("none this report version can state: the result gave this row the state a word this report does not print");
+    expect(section.cells.find((cell) => cell.module === "M6" && cell.tier === "connected")!.state).toBe("unrecognised");
+    expect(effectivenessHeadline(row)).toBe("M6, connected tier. State not recognised by this report version: no score is shown for this row. A gap, not a clean result");
+    expect(validateFindings(doc({ effectiveness: section }))).toEqual({ ok: true, errors: [] });
+    const html = buildHtml(doc({ effectiveness: section }));
+    expect(reconcileEffectivenessHtml(section, coverage, html)).toMatchObject({ ok: true });
+    const text = visible(sectionHtml(html));
+    expect(text).toContain(effectivenessHeadline(row));
+    expect(text).toContain("State not recognised by this report version; read as not assessed (2 producers)");
+    expect(text).not.toContain("someone");
+  });
+
+  it("refuses an unrecognised row that quotes a rate, or that drops the statement that it is not assessed", () => {
+    const quoting = clone(delivered(unknownRow()));
+    quoting.rows.find((row) => row.id === "M6/connected/seeded-gap")!.rates = [{ name: "recall", numerator: 9, denominator: 9 }];
+    expect(validateEffectivenessSectionV1(quoting).join("\n")).toMatch(/only a scored row may quote a rate/);
+    const silent = clone(delivered(unknownRow()));
+    silent.rows.find((row) => row.id === "M6/connected/seeded-gap")!.limitations.pop();
+    expect(validateEffectivenessSectionV1(silent).join("\n")).toMatch(/a row whose state is not recognised says so/);
+  });
+
+  it("delivers a scored row whose metric it cannot state with no rate, and keeps the other scores", () => {
+    const section = delivered(sectionOf((a) => { a.observations.find((o) => o.id === "M5/free/seeded-pair")!.metric = "recall-at-k"; }));
+    const row = section.rows.find((candidate) => candidate.id === "M5/free/seeded-pair")!;
+    expect(row).toMatchObject({ state: "unrecognised", rates: [], metric: 'none this report version can state: the result scored this row with the metric "recall-at-k"' });
+    expect(section.cells.find((cell) => cell.module === "M5" && cell.tier === "free")!.state).toBe("unrecognised");
+    expect(section.rows.filter((candidate) => candidate.state === "scored")).toHaveLength(delivered(sectionOf()).rows.filter((candidate) => candidate.state === "scored").length - 1);
+    expect(validateFindings(doc({ effectiveness: section }))).toEqual({ ok: true, errors: [] });
+  });
+
+  it("still withholds a row with no state at all", () => {
+    expect(withheld(sectionOf((a) => { delete (a.observations[0] as Record<string, unknown>).state; })).reasonCode).toBe("effectiveness-result-incomplete");
+  });
+});
+
+describe("a path on the measuring machine does not reach the client", () => {
+  const PATHS = ["/Users/operator/Harvey/src/x.ts", "/home/runner/work/capture.json", "/private/tmp/run-1/capture.json", "/var/folders/ab/T/capture.json", "/tmp/harvey-capture/capture.json", "C:\\Users\\operator\\capture.json"];
+  for (const path of PATHS) {
+    it(`removes ${path.slice(0, 12)}... from a delivered row and from a withheld reason`, () => {
+      const section = delivered(sectionOf((a) => {
+        const row = a.observations.find((o) => o.id === "M6/connected/seeded-gap")!;
+        row.observation = `the capture could not be read: ENOENT: no such file or directory, open '${path}'`;
+        (row.reason as Record<string, unknown>).claim = `unreadable capture (${path}); see src/m7-capacity-corpus.ts`;
+        row.doesNotEstablish = [`anything about ${path}`, "routes under app/home/page.tsx and fixtures/tmp/a.json"];
+      }));
+      const json = JSON.stringify(section);
+      expect(json).not.toContain(path.slice(0, 12));
+      expect(json).toContain("the capture could not be read: ENOENT: no such file or directory, open '[machine path removed]'");
+      // A repository-relative path is evidence, and stays, also when a folder in it is named like a machine root.
+      expect(json).toContain("unreadable capture ([machine path removed]); see src/m7-capacity-corpus.ts");
+      expect(json).toContain("routes under app/home/page.tsx and fixtures/tmp/a.json");
+      expect(visible(buildHtml(doc({ effectiveness: section })))).not.toContain(path.slice(0, 12));
+      const failed = withheld(sectionOf((a) => { a.ok = false; a.problems = [`could not read ${path}`]; }));
+      expect(JSON.stringify(failed)).not.toContain(path.slice(0, 12));
+      const incomplete = withheld(sectionOf((a) => { a.observations[0]!.id = `${path} `; a.observations[0]!.observation = ""; }));
+      expect(JSON.stringify(incomplete)).not.toContain(path.slice(0, 12));
+    });
+  }
+});
+
 describe("effectiveness summary printed by the audit run", () => {
   it("names all ten modules with the state of each tier, and every populated row with its counts", () => {
     const section = delivered(sectionOf());

@@ -807,7 +807,7 @@ export function buildHtml(data, validationContext = {}, { publicSample = false }
   .journey-coverage dl,.effectiveness dl{margin:0}
   .journey-coverage [data-journey-accounting],.effectiveness [data-effectiveness-accounting]{border-left-color:#2563eb}
   .effectiveness{overflow-wrap:anywhere}
-  .effectiveness [data-effectiveness-state="not-assessed"]{color:#b3261e;font-weight:700}
+  .effectiveness [data-effectiveness-state="not-assessed"],.effectiveness [data-effectiveness-state="unrecognised"],.effectiveness [data-effectiveness-state="partially-scored-by-venue"]{color:#b3261e;font-weight:700}
   .readiness-diff [data-readiness-diff-population]{break-inside:avoid}
   .readiness-diff [data-readiness-diff-limits]{background:#f8fafc;padding:10px 12px}
   </style></head><body>
