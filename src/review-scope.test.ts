@@ -4487,6 +4487,7 @@ describe("the redaction rules read code, not data (GitLab #2846)", () => {
     [...text.matchAll(TABLE_DECLARATION)].flatMap(([, name, type = ""]) => (name!.startsWith("REVIEWED") ? [name!] : /\b(?:reason|why|runs)\s*:/.test(type) && CHILD_PRIMITIVE.test(text) ? [name!] : []));
   const NOT_AN_EXEMPTION: Record<string, string> = {
     "src/acceptance-workflow-contract.test.ts": "pins the workflow files; every workflow it pins is High by path (.github/**), and its REVIEWED tables only describe them",
+    "src/pnpm-lockfile-readers.test.ts": "REVIEWED excuses four files from the check that a pnpm lockfile is parsed through the shared document splitter: a parsing check, whose rows approve no quote of source text and no child process, git, psql, scanner, package-manager or Python call",
     "src/scan/curated-range-gaps.test.ts": "REVIEWED_EXCEPTIONS names published releases a curated advisory range is excused from matching: a detection check, with no spawn, launch or redaction guard involved",
     "src/scan/install-script-redaction.test.ts": "REVIEWED holds install-script bodies whose secrets the test requires to be masked: cases the redaction must pass, not calls a guard skips",
     "src/stored-findings-seams.test.ts": "VALIDATES_AS_WRITTEN counts calls that validate stored findings as written: a schema seam, with no spawn, launch or redaction guard involved",
