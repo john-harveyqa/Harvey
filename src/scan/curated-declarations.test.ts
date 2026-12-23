@@ -783,8 +783,15 @@ describe("a peer-only declaration only another importer records (GitLab #3286)",
   });
 
   // 242-R1-3: a prerelease inside the range satisfies it, as pnpm reads a peer.
-  it.each([["next", ">=14", "15.6.0-canary.3"], ["axios", ">=1", "1.23.0-beta.1"], ["axios", "^1.0.0", "1.23.0-beta.1"]])("draws no row for %s %s beside a recorded %s", async (name, range, copy) => {
+  it.each([["next", ">=14", "15.6.0-canary.3"], ["axios", ">=1", "1.23.0-beta.1"], ["axios", "^1.0.0", "1.23.0-beta.1"], ["next", ">=15.6.0", "15.6.0-canary.3"], ["next", "^15.6.0", "15.6.0-canary.3"], ["next", "<16.0.0", "16.0.0-rc.1"], ["next", ">=15.6.0-canary.5", "15.6.0-canary.3"], ["next", "^15.6.0-canary.1", "15.6.0-canary.3"], ["next", "15.6.0", "15.6.0-canary.3"], ["next", "~15.6.0", "15.6.0-canary.3"]])("draws no row for %s %s beside a recorded %s", async (name, range, copy) => {
     expect((await summary(peerOutside(name, range, copy, copy))).rows.filter((row) => row.startsWith("DEP-CURATED"))).toEqual([]);
+  });
+
+  // 242-R2-1: asking a prerelease again as its release admits none the release is outside of.
+  it.each([[">=15.6.1", "15.6.0-canary.3"], [">=16", "15.6.0-canary.3"], [">15.6.0", "15.6.0-canary.3"], ["15.6.0-canary.5", "15.6.0-canary.3"], ["^15.0.0", "16.0.0-rc.1"], ["<=15.9.9", "16.0.0-rc.1"]])("still names next %s beside a recorded %s", async (range, copy) => {
+    const result = await summary(peerOutside("next", range, copy, copy));
+    expect(result.rows).toContain("DEP-CURATED-01 Info");
+    expect(result.text).toContain(`apps/lib/package.json declares next as "${range}"`);
   });
 
   // 242-S1-1: the range is client text of any length, and the copies are as many as the lockfile lists.

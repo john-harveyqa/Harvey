@@ -501,12 +501,16 @@ function judgeByImporter(context: DependencyInput["context"], importers: ReturnT
 const PEER_RANGE_LIMIT = 1_024;
 
 // Parsed once per declaration, then asked of every copy. Over the bound or unreadable admits none, so the declaration
-// is named rather than dropped. A prerelease inside the range is admitted, as pnpm admits it for a peer.
+// is named rather than dropped. A prerelease the range rejects is asked again as its release, so `>=15.6.0` admits
+// 15.6.0-canary.3, as pnpm 11.18.0 does for a peer. A copy version that does not parse is not judged: it is admitted.
 function peerAdmits(specifier: string): (version: string) => boolean {
   if (specifier.length > PEER_RANGE_LIMIT) return () => false;
   try {
     const range = new semver.Range(specifier, { includePrerelease: true });
-    return (version) => range.test(version);
+    return (version) => {
+      const copy = semver.parse(version);
+      return copy === null || range.test(copy) || (copy.prerelease.length > 0 && range.test(`${copy.major}.${copy.minor}.${copy.patch}`));
+    };
   } catch {
     return () => false;
   }
