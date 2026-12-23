@@ -14,7 +14,7 @@
 // disagree about what a workspace member is.
 
 import { existsSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
+import { isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
 import { parse as parseYaml } from "yaml";
 import { errorCause, renderClientText, reportFrame, type ClientText } from "./client-path-text.js";
 import { findEntriesNamed, readEntriesSafe, readFileInside } from "./fs-walk.js";
