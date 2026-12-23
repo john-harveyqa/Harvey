@@ -39,6 +39,8 @@ import type { HttpClient, ProbeRequest, ProbeResponse } from "./pentest/types.js
 import { runUploadAttackSuite } from "./pentest/upload-attack.js";
 import { applyControlRoutes } from "./pentest/verify.js";
 
+type RecordedCapture = Omit<M2DynamicCapture, "passes"> & { passes: CapturedPass[] };
+
 const ROOT = process.cwd();
 const TARGET = resolve(ROOT, M2_DYNAMIC_TARGET);
 const CONTROLS = JSON.parse(readFileSync(join(TARGET, "harvey-controls.json"), "utf8")) as Record<string, string>;
@@ -132,7 +134,7 @@ async function score(captureText: string, overrides: Partial<Parameters<typeof s
 
 /** Rewrites every recorded answer of one pass for one route. */
 function answer(captureText: string, pass: CapturePass, route: string, response: ProbeResponse): string {
-  const capture = JSON.parse(captureText) as M2DynamicCapture & { passes: CapturedPass[] };
+  const capture = JSON.parse(captureText) as RecordedCapture;
   let changed = 0;
   for (const p of capture.passes) {
     if (p.pass !== pass) continue;
@@ -240,7 +242,7 @@ describe("M2 dynamic effectiveness — the ratchets fail", () => {
   });
 
   it("a recording the probes no longer match is stale in both directions", async () => {
-    const capture = JSON.parse(recorded) as M2DynamicCapture & { passes: CapturedPass[] };
+    const capture = JSON.parse(recorded) as RecordedCapture;
     const verify = capture.passes.find((p) => p.pass === "verify")!;
     const dropped = verify.exchanges.pop()!;
     const missing = await score(`${JSON.stringify(capture, null, 2)}\n`);
@@ -259,7 +261,7 @@ describe("M2 dynamic effectiveness — the ratchets fail", () => {
   });
 
   it("a recorded request that failed is stale, never a cleared twin", async () => {
-    const capture = JSON.parse(recorded) as M2DynamicCapture & { passes: CapturedPass[] };
+    const capture = JSON.parse(recorded) as RecordedCapture;
     const x = capture.passes.find((p) => p.pass === "verify-controls")!.exchanges.find((e) => new URL(e.url).pathname === "/api/checkout")!;
     delete x.response;
     x.failure = "RequestTimeoutError: no response headers within 30000 ms";
@@ -339,7 +341,7 @@ describe.runIf(existsSync(join(ROOT, M2_DYNAMIC_CAPTURE)))("M2 dynamic effective
   });
 
   it("holds every pass and was recorded against the target as it is now", () => {
-    const capture = JSON.parse(readFileSync(join(ROOT, M2_DYNAMIC_CAPTURE), "utf8")) as M2DynamicCapture & { passes: CapturedPass[] };
+    const capture = JSON.parse(readFileSync(join(ROOT, M2_DYNAMIC_CAPTURE), "utf8")) as RecordedCapture;
     expect(capture.passes.map((p) => p.pass).sort()).toEqual(["upload-attack", "verify", "verify-controls"]);
     expect(capture.targetDigests).toEqual(m2TargetDigests());
   });
