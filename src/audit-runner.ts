@@ -15,12 +15,14 @@
 //      hand back the exact silent pass the gate exists to prevent. It goes in `failures`, which
 //      fails loud on its own.
 
+import { relative, resolve, sep } from "node:path";
 import { AUDIT_MODULES, type AuditModule, type EngagementEnv, type ModuleCoverage, type ModuleSubStatus, MODULES } from "./audit-coverage.js";
 import type { DataClassMap } from "./data-class-escalation.js";
 import type { ProductionProducerBinding } from "./effectiveness-schema.js";
 import { assertUniqueProducerExecutionReceipts, type CommandExecutionReceipt, type ProducerExecutionReceipt } from "./producer-execution-receipt.js";
 import type { Finding, TestQuality } from "./findings.js";
 import type { JourneyCoverageV1 } from "./journey-grade-schema.js";
+import { findUndeclaredPackages } from "./workspaces.js";
 import type { TargetOrm } from "./scan/framework-detect.js";
 import type { ValidatedSemgrepRegistryInput } from "./semgrep-registry-input.js";
 import { heldCredentials, redactSecrets } from "./secret-redact.js";
@@ -170,6 +172,40 @@ export function toOutcome(result: ProbeResult): ProbeOutcome {
   return result.reason
     ? { status: "partial", detail, reason: result.reason, ...(result.subStatus ? { subStatus: result.subStatus } : {}), ...carried }
     : { status: "ran", detail, ...carried };
+}
+
+// GitLab#3308: what each per-app module does with a package's own manifest, and so did not do for a folded one. A module
+// with `skipped` reads partial; the others read the files anyway and only say no separate run was made.
+const FOLDED_PACKAGE_STEPS: Partial<Record<AuditModule, { skipped?: string }>> = {
+  M4: {},
+  M5: { skipped: "a per-app M5 run, including a knip workspace scope taken from its package.json" },
+  M8: { skipped: "test-runner detection from its package.json, and a mutation run of its own test suite" },
+  M9: {},
+  M10: {},
+};
+
+function discloseFoldedPackages(module: AuditModule, report: ProbeReport, folded: ReturnType<typeof findUndeclaredPackages>, apps: NonNullable<RunContext["apps"]>, targetDir: string): ProbeReport {
+  const steps = FOLDED_PACKAGE_STEPS[module];
+  if (!steps || !isTyped(report)) return report;
+  const parentOf = (dir: string): string | undefined => apps
+    .map((app) => ({ name: app.name, dir: relative(resolve(targetDir), app.path).split(sep).join("/") }))
+    .filter((app) => app.dir === "" || dir.startsWith(`${app.dir}/`))
+    .sort((a, b) => b.dir.length - a.dir.length)[0]?.name;
+  const rows = folded.packages
+    .map((pkg) => ({ ...pkg, parent: parentOf(pkg.dir) }))
+    .filter((pkg) => report.instance === undefined || pkg.parent === undefined || pkg.parent === report.instance);
+  const sentences = rows.map((pkg) => {
+    const into = pkg.parent === undefined ? "no enumerated package contains it" : `it is folded into ${pkg.parent === "root" ? "the root package" : `\`${pkg.parent}\``}`;
+    const effect = steps.skipped ? `Not run for it: ${steps.skipped}.` : `${module} was not run separately for it.`;
+    return `\`${pkg.dir}/\` has its own package.json and ${pkg.lockfile} but is not a declared workspace, so it was not enumerated as a target of its own: ${into}. ${effect}`;
+  });
+  if (folded.stopped) sentences.push(`The search for undeclared nested packages did not finish (${folded.stopped}), so there may be more that were not enumerated.`);
+  if (!sentences.length) return report;
+  const text = sentences.join(" ");
+  if (report.kind === "not-assessed") return { ...report, reason: `${report.reason} ${text}` };
+  return steps.skipped || folded.stopped
+    ? { ...report, reason: [report.reason, text].filter(Boolean).join(" ") }
+    : { ...report, notes: [...(report.notes ?? []), text] };
 }
 
 // The seam that keeps this engine testable and offline: probes reach the outside world only through
@@ -508,6 +544,7 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
   const targetPaths = [...pathSpellings(ctx.targetDir), ...(ctx.recordedClientPaths?.target ?? [])];
   const checkoutPaths = [...(ctx.checkoutRoot === undefined ? [] : pathSpellings(ctx.checkoutRoot)), ...(ctx.recordedClientPaths?.checkout ?? [])];
   const clientText = (text: string): string => relativizeRunPaths(text, targetPaths, checkoutPaths);
+  const folded = findUndeclaredPackages(ctx.targetDir);
 
   // Iterate AUDIT_MODULES, not `runners`: the ledger's shape is owned by the module enumeration,
   // so a registry can never shorten the audit by reordering or under-listing itself.
@@ -517,7 +554,7 @@ export async function runAudit(runners: ModuleRunner[], ctx: RunContext): Promis
     let outcomes: ProbeOutcome[];
     try {
       const result = await runner.run(ctx);
-      const reports = Array.isArray(result) ? result : [result];
+      const reports = (Array.isArray(result) ? result : [result]).map((r) => discloseFoldedPackages(module, r, folded, ctx.apps ?? [], ctx.targetDir));
       // #1096: a runner that declares itself migrated and hands back a legacy outcome means a
       // helper somewhere laundered the typed result back into the untyped shape — the compile-time
       // guarantee would still read as kept while the runtime one was gone. Fail loud instead.
