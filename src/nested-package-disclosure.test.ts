@@ -183,7 +183,7 @@ describe("an undeclared nested package is disclosed, never silently folded (GitL
   const BAD_GLOB = ["a/[z-a]*"];
 
   it("records all ten modules when an app declares a glob no expander accepts", async () => {
-    const { recorded, row } = await audit({ "package.json": pkg("mono", { workspaces: ["apps/*"] }), "apps/web/package.json": pkg("web", { workspaces: BAD_GLOB }), "apps/api/package.json": pkg("api"), ...owned("tool") });
+    const { recorded, row } = await audit({ "package.json": pkg("mono", { workspaces: ["apps/*"] }), "apps/web/package.json": pkg("web", { workspaces: BAD_GLOB }), "apps/web/a/x": "", "apps/api/package.json": pkg("api"), ...owned("tool") });
     expect(new Set(recorded.map((r) => r.module)).size).toBe(10);
     expect(textOf(row("M5", "apps/web"))).toContain("`tool/`");
   });
