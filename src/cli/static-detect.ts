@@ -75,11 +75,12 @@ const targetDir = resolve(targetArg);
 // collector takes every unowned detect-static row, so reusing that id would deliver the same row twice.
 // GitLab #1440 (39-R1-1): a directory wider than the per-directory bound is left out of this copy too, so every detector
 // below misses it; this run names it in M1-WIDE-STATIC-00 and the population receipts count it as left out.
-const { scanDir, cleanup, unreadablePaths, wideDirectories } = resolveScanScope(targetDir, { skipUnreadable: true, leaveOutWideDirectories: true });
+const { scanDir, cleanup, unassessedAliases, unreadablePaths, wideDirectories } = resolveScanScope(targetDir, { skipUnreadable: true, leaveOutWideDirectories: true });
 try {
   // The scratch tree has its own compiler inputs; reuse its inventory only across these
   // synchronous readers, after the original-target scope has been copied and filtered.
-  const sourceScope = { root: scanDir, inventory: productSourceInventoryForTarget(scanDir) };
+  const unheldPaths = new Set([...unreadablePaths, ...unassessedAliases.map((alias) => alias.path)]);
+  const sourceScope = { root: scanDir, inventory: productSourceInventoryForTarget(scanDir), unheldPaths };
   // GitLab !324 324-R1-1: a file too deeply nested for the tree walks is left out of the population and
   // named in its own coverage row below, so no M5-M9 detector here counts it as examined.
   const { sources: allSources, unwalkable } = loadSourcesScreened(scanDir, sourceScope);

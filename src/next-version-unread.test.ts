@@ -23,7 +23,7 @@ describe("a `next` value with no readable version is disclosed (GitLab#3294)", (
   it.each([
     ["null", null], ["a number", 12], ["zero", 0], ["false", false], ["an object", { a: 1 }], ["an array", ["12.3.4"]], ["empty", ""],
     ["a tag", "latest"], ["a workspace range", "workspace:*"], ["a catalog reference", "catalog:"], ["an npm alias", "npm:next@12.3.4"],
-    ["a git URL", "git+https://token@example.invalid/next.git"], ["a major below 14", "12"], ["13 with no minor", "^13"], ["a union", "14 || 12"],
+    ["a git URL", "git+https://token@example.invalid/next.git"], ["a floor with no upper bound", ">=12"], ["13 with no minor", "^13"], ["a union", "14 || 12"],
   ])("%s", (_name, value) => {
     const rows = barrelRows(manifest(deps(value), "apps/web/package.json"));
     expect(summary(rows)).toEqual(["core-not-run apps/web/package.json"]);

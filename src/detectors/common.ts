@@ -10,6 +10,11 @@ export interface SourceInput {
   /** Repo-relative path, e.g. "app/dashboard/page.tsx". Used for import resolution and location. */
   path: string;
   text: string;
+  /**
+   * The nearest pnpm-workspace.yaml at or above this file, set by the loader on a package.json that holds a `catalog:`
+   * reference (GitLab #3305). `dir` is that file's folder, "" or ending in "/". Absent when none was read.
+   */
+  pnpmWorkspace?: { dir: string; text: string };
 }
 
 export type NextId = () => string;

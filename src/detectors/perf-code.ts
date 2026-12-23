@@ -14,6 +14,7 @@
 // findings are downgraded to Info instead of dropped — visible but not counted as work.
 
 import ts from "typescript";
+import { parse as parseYaml } from "yaml";
 import type { Finding } from "../findings.js";
 import { isViteTooling, type TargetFramework } from "../scan/framework-detect.js";
 import type { PathScopedClass } from "../scan/path-scope.js";
@@ -336,24 +337,77 @@ function detectInlinePropLiterals(
 // React 18 shipped AUTOMATIC BATCHING (2022): N setter calls in one handler, effect, timeout or
 // promise continuation collapse into ONE render. Any finding whose cost model is "each setter
 // costs a render" is asserting a mechanism React removed — see detectStateSprawl (#1475).
-// Returns undefined when no manifest declares react at all; callers must not read that as < 18.
-function reactMajorVersion(files: SourceInput[]): number | undefined {
+// `major` is undefined when no manifest yields one; callers must not read that as < 18. `declared` says whether any
+// manifest names react at all.
+function reactMajorVersion(files: SourceInput[]): { major?: number; declared: boolean } {
   let best: number | undefined;
+  let declared = false;
   for (const f of files) {
     if (!/(^|\/)package\.json$/.test(f.path)) continue;
     const pkg = parseJsonObject(f.text) as { dependencies?: Record<string, string>; devDependencies?: Record<string, string>; peerDependencies?: Record<string, string> } | undefined;
     if (!pkg) continue;
     const range = pkg.dependencies?.react ?? pkg.devDependencies?.react ?? pkg.peerDependencies?.react;
-    // `^18.3.1`, `~19.0.0`, `>=18`, `18.x`. A tag (`latest`, `canary`, a workspace/catalog ref)
-    // yields no major and is left undefined rather than guessed at.
+    if (range === undefined) continue;
+    declared = true;
+    // `^18.3.1`, `~19.0.0`, `>=18`, `18.x`. A tag (`latest`, `canary`, a workspace ref) yields no major and is left
+    // undefined rather than guessed at; a catalog ref is read through the catalog, never from digits in its name.
+    const spec = isCatalogRef(range) ? catalogSpec(files, f, range, "react") : range;
     let m: RegExpExecArray | null = null;
     // The range is the client's JSON: an object can have no string form at all, and then it names no major.
-    try { m = range === undefined ? null : /(\d+)/.exec(range); } catch { continue; }
+    try { m = spec === undefined ? null : /(\d+)/.exec(spec); } catch { continue; }
     if (!m) continue;
     const major = Number(m[1]);
     if (best === undefined || major < best) best = major; // a monorepo's OLDEST react is the binding one
   }
-  return best;
+  return { major: best, declared };
+}
+
+// --- Shared: a pnpm catalog reference ------------------------------------------
+
+function isCatalogRef(value: unknown): value is string {
+  return typeof value === "string" && value.startsWith("catalog:");
+}
+
+const asRecord = (value: unknown): Record<string, unknown> | undefined =>
+  typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+const own = (record: Record<string, unknown> | undefined, key: string): unknown => (record && Object.hasOwn(record, key) ? record[key] : undefined);
+
+// The last workspace file parsed: every member of a monorepo shares one, and a 64 KiB file can take a third of a second.
+let parsedWorkspace: { text: string; doc: Record<string, unknown> | undefined } | undefined;
+function workspaceDocument(text: string): Record<string, unknown> | undefined {
+  if (parsedWorkspace?.text === text) return parsedWorkspace.doc;
+  let doc: Record<string, unknown> | undefined;
+  try {
+    // No aliases: a catalog needs none, and they are how a small YAML file expands without limit.
+    doc = asRecord(parseYaml(text, { maxAliasCount: 0, logLevel: "error" }));
+  } catch {
+    doc = undefined;
+  }
+  parsedWorkspace = { text, doc };
+  return doc;
+}
+
+// GitLab #3305: the version pnpm installs for `name` under a `catalog:` / `catalog:<name>` reference, or undefined
+// wherever the files do not settle it.
+function catalogSpec(files: SourceInput[], manifest: SourceInput, ref: string, name: string): string | undefined {
+  const workspace = manifest.pnpmWorkspace;
+  if (!workspace) return undefined;
+  // Yarn and Bun keep catalogs elsewhere, so a pnpm-workspace.yaml beside their manifest may be a leftover.
+  const rootManifest = files.find((f) => f.path === `${workspace.dir}package.json`);
+  const root = rootManifest && parseJsonObject(rootManifest.text);
+  const manager = own(root, "packageManager");
+  if (typeof manager === "string" && !manager.startsWith("pnpm")) return undefined;
+  if ([root, asRecord(own(root, "workspaces"))].some((at) => own(at, "catalog") !== undefined || own(at, "catalogs") !== undefined)) return undefined;
+  const doc = workspaceDocument(workspace.text);
+  // An override can install something other than what the catalog names.
+  const overridden = new RegExp(`(^|>)${name}(@|$)`);
+  if (Object.keys(asRecord(own(doc, "overrides")) ?? {}).some((key) => overridden.test(key))) return undefined;
+  const catalog = ref.slice("catalog:".length).trim() || "default";
+  const named = own(asRecord(own(doc, "catalogs")), catalog);
+  const top = catalog === "default" ? own(doc, "catalog") : undefined;
+  if (top !== undefined && named !== undefined) return undefined; // pnpm refuses two default catalogs
+  const value = own(asRecord(top ?? named), name);
+  return typeof value === "string" && !isCatalogRef(value) ? value : undefined;
 }
 
 // --- Shared: what code is this, and who can reach it? -------------------------
@@ -932,11 +986,13 @@ const AUTOMATIC_BATCHING_MAJOR = 18;
 function detectStateSprawl(
   sources: Map<string, ts.SourceFile>,
   nextId: NextId,
-  reactMajor: number | undefined,
+  react: { major?: number; declared: boolean },
   candidatePaths: ReadonlySet<string>,
 ): Finding[] {
+  const reactMajor = react.major;
   const batched = reactMajor === undefined || reactMajor >= AUTOMATIC_BATCHING_MAJOR;
-  const versionSaid = reactMajor === undefined ? "no manifest in the scanned tree declares a react version, so the modern default is assumed" : `this project declares react ${reactMajor}`;
+  const unknownSaid = react.declared ? "a manifest in the scanned tree declares react, but no major version was read from it" : "no manifest in the scanned tree declares a react version";
+  const versionSaid = reactMajor === undefined ? `${unknownSaid}, so the modern default is assumed` : `this project declares react ${reactMajor}`;
   const findings: Finding[] = [];
   for (const [path, sf] of sources) {
     if (!candidatePaths.has(path)) continue; // exact shared production population
@@ -1657,6 +1713,48 @@ const AUTO_OPTIMIZED_BARRELS = new Set([
   "rxjs",
 ]);
 
+const WILDCARD_MAJOR = /^(\d+)(?:\.[xX*])*$/;
+const PARTIAL_VERSION = /^v?(\d+)(?:\.(\d+|[xX*]))?(?:\.(?:\d+|[xX*])(?:-[\w.-]+)?)?$/;
+// Longer than any version range; the splits below are not run on more than this.
+const MAX_RANGE_LENGTH = 200;
+
+function partialIsAtLeastFloor(partial: string): boolean {
+  const m = PARTIAL_VERSION.exec(partial);
+  return m !== null && (Number(m[1]) >= 14 || (Number(m[1]) === 13 && Number(m[2]) >= 5));
+}
+
+// Whether every `||` alternative of a range has a lower bound at 13.5 or above. A shape not parsed here answers false.
+function everyAlternativeAtLeastFloor(range: string): boolean {
+  if (range.length > MAX_RANGE_LENGTH) return false;
+  return range.split("||").every((alternative) => {
+    const hyphen = alternative.trim().split(/\s+-\s+/);
+    if (hyphen.length === 2) return hyphen.every((end) => PARTIAL_VERSION.test(end)) && partialIsAtLeastFloor(hyphen[0]!);
+    const comparators = alternative.trim().replace(/([<>=^~]+)\s+/g, "$1").split(/\s+/).map((c) => /^(>=|<=|>|<|\^|~|=)?(.*)$/.exec(c)!);
+    return comparators.every((c) => PARTIAL_VERSION.test(c[2]!)) && comparators.some((c) => !c[1]?.startsWith("<") && partialIsAtLeastFloor(c[2]!));
+  });
+}
+
+// One `next` spec: undefined when not read; `lowest` only when it names a version the check reports and compares.
+function readNextSpec(value: unknown): { lowest?: [number, number] } | undefined {
+  if (typeof value !== "string") return undefined;
+  const raw = value.replace(/^[\^~>=\s]+/, "");
+  const m = raw.match(/^(\d+)\.(\d+)/);
+  if (m) {
+    const lowest: [number, number] = [Number(m[1]), Number(m[2])];
+    // `^14.0.0 || ^12.0.0` leads with a version past the floor and also admits one below it.
+    const hidesOlder = value.includes("||") && !belowBarrelFloor(lowest) && !everyAlternativeAtLeastFloor(value);
+    return hidesOlder ? undefined : { lowest };
+  }
+  // A bare major from 14 up ("^14", "15.x") is past the 13.5 floor whatever its minor is.
+  if (Number(raw.match(WILDCARD_MAJOR)?.[1]) >= 14) return {};
+  // A bare major below 13 is under the floor on every release. `>` and `>=` are excluded: they admit any newer major.
+  const major = value.length > MAX_RANGE_LENGTH ? undefined : /^(?:\^|~|=)?\s*(.*)$/.exec(value.trim())![1]!.match(WILDCARD_MAJOR)?.[1];
+  if (major !== undefined && Number(major) < 13) return { lowest: [Number(major), 0] };
+  return everyAlternativeAtLeastFloor(value) ? {} : undefined;
+}
+
+const belowBarrelFloor = ([major, minor]: [number, number]): boolean => major < 13 || (major === 13 && minor < 5);
+
 // Lowest `next` version across every package.json in the source set (a monorepo can pin
 // different versions per app — the worst one is the honest gate), as [major, minor], plus the
 // manifests that declare `next` and yield no version. devDependencies is read before
@@ -1677,13 +1775,10 @@ function lowestNextVersion(files: SourceInput[]): { lowest?: [number, number]; u
     }
     if (declared.length === 0) continue;
     const read = declared.some((value) => {
-      const raw = typeof value === "string" ? value.replace(/^[\^~>=\s]+/, "") : "";
-      const m = raw.match(/^(\d+)\.(\d+)/);
-      // A bare major from 14 up ("^14", "15.x") is past the 13.5 floor whatever its minor is.
-      if (!m) return Number(raw.match(/^(\d+)(?:\.[x*])*$/)?.[1]) >= 14;
-      const v: [number, number] = [Number(m[1]), Number(m[2])];
-      if (!lowest || v[0] < lowest[0] || (v[0] === lowest[0] && v[1] < lowest[1])) lowest = v;
-      return true;
+      const spec = readNextSpec(isCatalogRef(value) ? catalogSpec(files, f, value, "next") : value);
+      const v = spec?.lowest;
+      if (v && (!lowest || v[0] < lowest[0] || (v[0] === lowest[0] && v[1] < lowest[1]))) lowest = v;
+      return spec !== undefined;
     });
     // Masked here: every later use of the list is text a client reads.
     if (!read) unread.push(redactedPath(f.path));
@@ -1732,7 +1827,7 @@ function configOptimizesPackage(files: SourceInput[], pkg: string): boolean {
 
 function detectUnoptimizedBarrelImports(files: SourceInput[], sources: Map<string, ts.SourceFile>, nextId: NextId): Finding[] {
   const { lowest: nextVersion, unread } = lowestNextVersion(files);
-  const belowFloor = nextVersion !== undefined && (nextVersion[0] < 13 || (nextVersion[0] === 13 && nextVersion[1] < 5));
+  const belowFloor = nextVersion !== undefined && belowBarrelFloor(nextVersion);
   const findings: Finding[] = unread.length ? [unreadNextVersionRow(unread, belowFloor ? nextVersion.join(".") : undefined)] : [];
   // No version read, or new enough to auto-optimize → no barrel finding to raise.
   if (!belowFloor) return findings;

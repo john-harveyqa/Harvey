@@ -4,7 +4,7 @@
 
 import { realpathSync } from "node:fs";
 import { relative, resolve, sep } from "node:path";
-import { isPermissionError, readEntriesSafe, readFileInside, RefusedTargetFileError, WalkedFolders } from "../fs-walk.js";
+import { isPermissionError, readBytesInside, readEntriesSafe, readFileInside, RefusedTargetFileError, WalkedFolders } from "../fs-walk.js";
 import { productSourceInventoryForTarget, type ProductSourceInventory } from "../source-inventory.js";
 import type { SourceInput } from "./common.js";
 import { folderLinkLeavesTarget } from "../scan/folder-link-outside-target.js";
@@ -150,6 +150,11 @@ export interface SourceInventoryScope {
    * leaves these out instead of failing (GitLab #2152). Any other path it may not read still throws.
    */
   disclosedUnreadable?: ReadonlySet<string>;
+  /**
+   * Paths the audited tree has and this copy of it does not hold. A pnpm-workspace.yaml among them still stands between
+   * a manifest and any file higher up (GitLab #3305).
+   */
+  unheldPaths?: ReadonlySet<string>;
 }
 
 /** A loaded population and the JS/TS files left out of it because their trees are too deep to walk. */
@@ -157,6 +162,10 @@ interface ScreenedSources {
   sources: SourceInput[];
   unwalkable: UnwalkableSource[];
 }
+
+const PNPM_WORKSPACE = "pnpm-workspace.yaml";
+// A catalog list is a few kilobytes; the bound keeps the YAML parse of a client's file short.
+export const PNPM_WORKSPACE_MAX_BYTES = 64 * 1024;
 
 // GitLab !324 324-R1-1, 324-R2-1: every file the loader keeps that a TypeScript parse reads (JS/TS sources and
 // CONFIG_FILE entries, JSON ones included: app-router parses every loaded source, and the path-alias reader
@@ -173,7 +182,16 @@ function loadTree(root: string, include: (entry: string) => boolean, scope?: Sou
   }
   const inventory = scope?.inventory ?? productSourceInventoryForTarget(root);
   const walked = new WalkedFolders(root);
-  const walk = (dir: string) => {
+  // The text of the workspace file a manifest's `catalog:` resolves against. Any reason not to read it (too large, a
+  // link out of the root, not a regular file, no permission) leaves the reference unresolved, never a failed load.
+  const workspaceRead = (workspace: { dir: string; full: string }): SourceInput["pnpmWorkspace"] => {
+    try {
+      return { dir: workspace.dir, text: readBytesInside(root, workspace.full, PNPM_WORKSPACE_MAX_BYTES).toString("utf8") };
+    } catch {
+      return undefined;
+    }
+  };
+  const walk = (dir: string, inherited?: { dir: string; full: string }) => {
     let listing: ReturnType<typeof readEntriesSafe>;
     try {
       listing = readEntriesSafe(dir);
@@ -181,12 +199,18 @@ function loadTree(root: string, include: (entry: string) => boolean, scope?: Sou
       if (disclosed(`${relative(root, dir).split(sep).join("/")}/`, error)) return;
       throw error;
     }
+    // The nearest one wins even when it is not readable, so a catalog higher up is never read in its place.
+    const here = relative(root, dir).split(sep).join("/");
+    const prefix = here ? `${here}/` : "";
+    const own = listing.entries.find((item) => item.name === PNPM_WORKSPACE);
+    const shadows = own !== undefined || listing.dangling.includes(PNPM_WORKSPACE) || scope?.unheldPaths?.has(`${prefix}${PNPM_WORKSPACE}`) === true;
+    const workspace = !shadows ? inherited : own && !inventory.excludedDirectoryFor(`${prefix}${PNPM_WORKSPACE}`) ? { dir: prefix, full: own.path } : undefined;
     for (const item of listing.entries) {
       const { name: entry, path: full, isDirectory } = item;
       const path = relative(root, full).split(sep).join("/");
       // GitLab #2618, defensive: the inventory exclusion already skips such a link, so this check is the loader's own guard if that changes.
       if (isDirectory) {
-        if (!inventory.excludedDirectoryFor(path) && !folderLinkLeavesTarget(root, item) && walked.enter(item)) walk(full);
+        if (!inventory.excludedDirectoryFor(path) && !folderLinkLeavesTarget(root, item) && walked.enter(item)) walk(full, workspace);
       } else if (include(entry)) {
         if (inventory.excludedDirectoryFor(path)) continue;
         let text: string;
@@ -209,7 +233,8 @@ function loadTree(root: string, include: (entry: string) => boolean, scope?: Sou
             continue;
           }
         }
-        files.push({ path, text });
+        const pnpmWorkspace = entry === "package.json" && workspace && text.includes('"catalog:') ? workspaceRead(workspace) : undefined;
+        files.push({ path, text, ...(pnpmWorkspace ? { pnpmWorkspace } : {}) });
       }
     }
   };
