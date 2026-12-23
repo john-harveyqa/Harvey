@@ -97,6 +97,7 @@ export interface StubRunReceipt {
   errorCode?: string;
   // Last few stderr lines, when the child wrote any — the client-legible "what did it say".
   stderrTail?: string;
+  stdoutTail?: string;
 }
 
 // survived = the covering suite completed AND passed with the body deleted (the M8-01 verdict);
@@ -112,14 +113,19 @@ export function stubRunVerdict(receipt: StubRunReceipt): StubRunVerdict {
 // Classifies a spawnSync result the way the Stryker rung classifies its child (src/cli/mutation-scan.ts):
 // an error code names the parent-side interruption; otherwise a numeric status is a completed run
 // and a signal is not.
-export function stubRunReceipt(child: { status: number | null; signal: string | null; error?: NodeJS.ErrnoException; stderr?: string | Buffer | null }): StubRunReceipt {
+export function stubRunReceipt(child: { status: number | null; signal: string | null; error?: NodeJS.ErrnoException; stderr?: string | Buffer | null; stdout?: string | Buffer | null }): StubRunReceipt {
   const errorCode = child.error?.code;
   // #1357 review: redacted here, before the tail reaches the receipt, the CLI artifact or the M8
   // note — the same redactor as the Stryker rung's diagnostics. Redacted while still newline-joined
   // so a credential label and its value on adjacent lines are still recognised as a pair.
-  const lines = child.stderr?.toString().trim().split("\n").filter(Boolean).slice(-4) ?? [];
-  const tail = lines.length ? safeNativeDiagnostic(lines.join("\n")).split("\n").join(" | ") : "";
-  const stderrTail = tail ? { stderrTail: tail } : {};
+  const tailOf = (text: string | Buffer | null | undefined): string => {
+    const lines = text?.toString().trim().split("\n").filter(Boolean).slice(-4) ?? [];
+    return lines.length ? safeNativeDiagnostic(lines.join("\n")).split("\n").join(" | ") : "";
+  };
+  const tail = tailOf(child.stderr);
+  // GitLab #3307: node:test and npm report a failing suite on stdout, so a silent stderr left "no output".
+  const outTail = tail ? "" : tailOf(child.stdout);
+  const stderrTail = tail ? { stderrTail: tail } : outTail ? { stdoutTail: outTail } : {};
   if (errorCode === "ENOBUFS") return { state: "output-limit-exceeded", exitCode: null, signal: child.signal, errorCode, ...stderrTail };
   if (errorCode === "ETIMEDOUT") return { state: "timed-out", exitCode: null, signal: child.signal, errorCode, ...stderrTail };
   if (child.error) return { state: "spawn-failed", exitCode: null, signal: child.signal, ...(errorCode ? { errorCode } : {}), ...stderrTail };
@@ -168,6 +174,7 @@ function describeReceipt(receipt: StubRunReceipt): string {
     `signal ${receipt.signal ?? "null"}`,
     ...(receipt.errorCode ? [`error ${receipt.errorCode}`] : []),
     ...(receipt.stderrTail ? [`stderr: ${receipt.stderrTail}`] : []),
+    ...(receipt.stdoutTail ? [`stdout: ${receipt.stdoutTail}`] : []),
   ].join(", ");
 }
 

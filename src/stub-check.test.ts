@@ -123,6 +123,9 @@ describe("interrupted stubbed runs are not caught deletions (#1357)", () => {
 
   it("builds the receipt from a spawnSync result the way the Stryker rung does, keeping the stderr tail", () => {
     expect(stubRunReceipt({ status: 1, signal: null, stderr: "a\nb\nc\nd\ne\n" })).toEqual({ state: "exited", exitCode: 1, signal: null, stderrTail: "b | c | d | e" });
+    // GitLab #3307: a runner that reports its failure on stdout (node:test, npm) leaves stderr empty; stdout is the fallback, never both.
+    expect(stubRunReceipt({ status: 1, signal: null, stderr: "", stdout: "x\nnot ok 1\n" })).toEqual({ state: "exited", exitCode: 1, signal: null, stdoutTail: "x | not ok 1" });
+    expect(stubRunReceipt({ status: 1, signal: null, stderr: "boom\n", stdout: "chatter\n" })).toEqual({ state: "exited", exitCode: 1, signal: null, stderrTail: "boom" });
     expect(stubRunReceipt({ status: null, signal: "SIGKILL", stderr: "" })).toEqual({ state: "signaled", exitCode: null, signal: "SIGKILL" });
     expect(stubRunReceipt({ status: null, signal: "SIGTERM", error: Object.assign(new Error("t"), { code: "ETIMEDOUT" }) })).toMatchObject({ state: "timed-out", errorCode: "ETIMEDOUT", signal: "SIGTERM" });
     expect(stubRunReceipt({ status: 0, signal: null, error: Object.assign(new Error("b"), { code: "ENOBUFS" }) })).toMatchObject({ state: "output-limit-exceeded", exitCode: null });

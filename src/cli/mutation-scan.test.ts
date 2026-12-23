@@ -928,6 +928,35 @@ describe("mutation-scan --stub-check crash safety (#600)", () => {
     expect(parsed.moduleRecord?.note).toMatch(/UNMUTATED baseline/);
   });
 
+  // GitLab #3307: a nested package the root manifest does not declare as a workspace keeps its own node_modules. With
+  // only the root's mirrored into the copy, its suite failed the unmutated run on a missing module and nothing was measured.
+  it("runs a nested package's suite against that package's own installed dependencies", async () => {
+    const repo = fixtureRepo({
+      "src/add.ts": SUBJECT, "src/add.test.ts": COVERING_TEST,
+      "server/node_modules/nested-dep/index.js": "module.exports = 1;\n",
+      "server/suite.cjs": "require('nested-dep');\nrequire('node:test')('loads its dependency', () => {});\n",
+    });
+    const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", "node --test server/suite.cjs"]);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as { runs: unknown[]; baselineFailed: boolean; baselineReceipt: { stderrTail?: string } };
+    expect(parsed.baselineReceipt.stderrTail).toBeUndefined();
+    expect(parsed.baselineFailed).toBe(false);
+    expect(parsed.runs).toHaveLength(1);
+  });
+
+  // GitLab #3307: node:test and npm report a failing suite on stdout, which the stub check discarded, so the artifact
+  // read "exit 1, no output" and the cause could not be told from it.
+  it("keeps the last stdout lines of a suite that fails its unmutated baseline without writing to stderr", async () => {
+    const repo = fixtureRepo({ "src/add.ts": SUBJECT, "src/add.test.ts": COVERING_TEST, "suite.cjs": "console.log('SUITE-SAID missing module');\nprocess.exit(1);\n" });
+    const { status, out } = await runCli(repo, ["--stub-check", "--test-cmd", "node suite.cjs"]);
+    expect(status).toBe(0);
+    const parsed = JSON.parse(out) as { baselineFailed: boolean; baselineReceipt: { stdoutTail?: string }; moduleRecord?: { note: string } };
+    expect(parsed.baselineFailed).toBe(true);
+    expect(parsed.baselineReceipt.stdoutTail).toBe("SUITE-SAID missing module");
+    expect(parsed.moduleRecord?.note).toContain("SUITE-SAID missing module");
+    expect(parsed.moduleRecord?.note).not.toContain("no output");
+  });
+
   it("a run killed (SIGTERM) mid-mutation leaves the target checkout byte-identical", async () => {
     sandboxOff();
     const repo = fixtureRepo({ "src/add.ts": SUBJECT, "src/add.test.ts": COVERING_TEST });

@@ -109,7 +109,7 @@
 import "./sync-stdio.js";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -1444,15 +1444,14 @@ if (stubCheck) {
   let stubOutput: Record<string, unknown>;
   try {
     copySource(targetDir, copyDir);
-    if (existsSync(join(targetDir, "node_modules"))) {
-      // #607: mirror node_modules as a real dir, re-pointing workspace-package symlinks at the copy
-      // so a stub in packages/* is honored across package boundaries instead of resolving to the
-      // original (unstubbed) source through a wholesale node_modules symlink.
-      const mirror = mirrorSourceDependencies(targetDir, copyDir);
-      if (mirror.repointed.length) {
-        console.error(`M8 stub-check: re-pointed ${mirror.repointed.length} workspace-package symlink(s) into the copy so cross-package stubs are honored (#607): ${mirror.repointed.slice(0, 5).join(", ")}${mirror.repointed.length > 5 ? " ..." : ""}`);
-      }
-    }
+    // #607: mirror node_modules as a real dir, re-pointing workspace-package symlinks at the copy
+    // so a stub in packages/* is honored across package boundaries instead of resolving to the
+    // original (unstubbed) source through a wholesale node_modules symlink.
+    // GitLab #3307: every node_modules folder of the target, as Stryker's copy does. A nested package the root
+    // manifest does not declare as a workspace keeps its own install, and with only the root's mirrored its tests
+    // failed the unmutated run on a missing module.
+    const unresolved = mirrorEveryNodeModules(targetDir, copyDir);
+    if (unresolved.length) throw new SourceCopyError(`Cannot stage workspace package aliases whose source is absent from the filtered copy: ${unresolved.join(", ")}`);
     console.error(`M8 stub-check: mutating a disposable copy at ${copyDir} — ${targetDir} is never opened for writing (#600)`);
 
     // In-place stub with backup/restore on the COPY. The finally here is about correctness
@@ -1471,12 +1470,22 @@ if (stubCheck) {
     const access = suiteReadAccess([targetDir]);
     const unreachable = sandbox.kind === "seatbelt" ? packagesOutsideAccess(targetDir, access) : undefined;
     if (unreachable) throw new ClientSandboxRefusal(unreachable);
+    // GitLab #3307: the suite's stdout goes to a file Harvey opened outside the copy, never a pipe, so a chatty suite
+    // cannot reach the output limit; only its last lines are read back, for a failure that says nothing on stderr.
+    const suiteStdoutDir = mkdtempSync(temporaryPrefix("harvey-stub-stdout-"));
+    const suiteStdout = openSync(join(suiteStdoutDir, "stdout"), "w+");
+    rmSync(suiteStdoutDir, { recursive: true, force: true });
     const runSuite = (args: string[]): StubRunReceipt => {
       const launch = sandboxedClientRun(sandbox, { checkout: checkRunFolder(copyDir), checkoutIsRunCopy: true, network: suiteNetwork(), ...access }, testBin, args);
       startedSuiteChild(sandbox, suiteNetwork());
       try {
-        return stubRunReceipt(spawnSync(launch.file, launch.args, { cwd: copyDir, stdio: ["ignore", "ignore", "pipe"], env: clientChildEnv(process.env, { ...suiteGrants, ...launch.env }), maxBuffer: STUB_CHILD_OUTPUT_LIMIT, encoding: "utf8" }));
+        const child = spawnSync(launch.file, launch.args, { cwd: copyDir, stdio: ["ignore", suiteStdout, "pipe"], env: clientChildEnv(process.env, { ...suiteGrants, ...launch.env }), maxBuffer: STUB_CHILD_OUTPUT_LIMIT, encoding: "utf8" });
+        const size = fstatSync(suiteStdout).size;
+        const tail = Buffer.alloc(Math.min(size, 8192));
+        readSync(suiteStdout, tail, 0, tail.length, size - tail.length);
+        return stubRunReceipt({ ...child, stdout: tail });
       } finally {
+        ftruncateSync(suiteStdout);
         launch.cleanup();
       }
     };
@@ -1511,7 +1520,7 @@ if (stubCheck) {
       console.error(`✗ M8 stub-check: the target suite's UNMUTATED run under \`${testCmd}\` was INTERRUPTED (state ${baseline.state}, signal ${baseline.signal ?? "null"}) — it neither passed nor failed, so nothing was measured.`);
       stubOutput = { runs: [], findings: [], baselineFailed: true, baselineReceipt: baseline, moduleRecord };
     } else if (baselineVerdict === "caught") {
-      const failure = baseline.stderrTail ?? `exit ${baseline.exitCode}, no output`;
+      const failure = baseline.stderrTail ?? (baseline.stdoutTail ? `exit ${baseline.exitCode}, stdout: ${baseline.stdoutTail}` : `exit ${baseline.exitCode}, no output`);
       const detail = sandbox.kind === "seatbelt" ? `${failure}. ${SANDBOXED_SUITE_NOTE}` : failure;
       console.error(`✗ M8 stub-check: the target suite FAILED its own UNMUTATED run under \`${testCmd}\` — nothing was measured. ${detail}`);
       stubOutput = { runs: [], findings: [], baselineFailed: true, baselineReceipt: baseline, moduleRecord: stubCheckBaselineModuleRecord(testCmd, detail) };
