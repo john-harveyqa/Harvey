@@ -1,0 +1,196 @@
+// GitLab #3334: a check that reports only under a framework, a project setting or a manifest fact goes silent when
+// that changes. The silence is not a fix, so the gate says `unverifiable`.
+
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import { detectAppRouterFindings } from "../detectors/app-router.js";
+import { detectHandrolledFindings } from "../detectors/handrolled.js";
+import type { SourceInput } from "../detectors/common.js";
+import { detectPerfCodeFindings } from "../detectors/perf-code.js";
+import type { Finding } from "../findings.js";
+import { detectEnvSchemaFindings } from "../scan/env-schema.js";
+import type { TargetFramework } from "../scan/framework-detect.js";
+import { MECHANICAL_DETECTORS } from "../scan/mechanical-detector-registry.js";
+import { ProducerReplay } from "./detector-rerun.js";
+import { runGate, type GateStatus } from "./gate.js";
+import { AST_ENGINES, globMatch, PRODUCER_GATES, rerunOwner } from "./rerun-engines.js";
+
+const created: string[] = [];
+afterEach(() => {
+  for (const dir of created.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+function scratch(): string {
+  const dir = mkdtempSync(join(tmpdir(), "harvey-gated-"));
+  created.push(dir);
+  return dir;
+}
+
+type Files = Record<string, string>;
+
+function tree(files: Files): string {
+  const dir = scratch();
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(dir, path)), { recursive: true });
+    writeFileSync(join(dir, path), text);
+  }
+  return dir;
+}
+
+const sources = (files: Files): SourceInput[] => Object.entries(files).map(([path, text]) => ({ path, text }));
+const pkg = (dependencies: Record<string, string>, extra: object = {}): string => JSON.stringify({ dependencies, ...extra });
+const vite = pkg({ vite: "5.0.0", react: "18.2.0" });
+const next = pkg({ next: "14.2.0", react: "18.2.0" });
+const supabase = (dependencies: Record<string, string>): string => pkg({ ...dependencies, "@supabase/supabase-js": "2.0.0" });
+
+async function statuses(found: Finding, trees: Files[]): Promise<GateStatus[]> {
+  const out: GateStatus[] = [];
+  for (const files of trees) out.push((await runGate([found], tree(files))).results[0]!.status);
+  return out;
+}
+
+interface Case {
+  name: string;
+  taxonomy: string;
+  detect: (files: SourceInput[]) => Finding[];
+  /** The tree the finding is raised on. */
+  raised: Files;
+  /** The same code with only the gate off. */
+  gateOff: Files;
+  /** The code fixed with the gate unchanged. */
+  fixed: Files;
+}
+
+const perf = (framework: TargetFramework) => (files: SourceInput[]) => detectPerfCodeFindings(files, framework);
+const app = (framework: TargetFramework) => (files: SourceInput[]) => detectAppRouterFindings(files, framework, [], "supabase");
+
+/** `code` under one manifest, the same code under another, and `repaired` code under the first. */
+function moved(name: string, taxonomy: string, detect: Case["detect"], from: string, to: string, code: Files, repaired: Files): Case {
+  return { name, taxonomy, detect, raised: { "package.json": from, ...code }, gateOff: { "package.json": to, ...code }, fixed: { "package.json": from, ...code, ...repaired } };
+}
+
+const nothing = "export default function P() { return null }\n";
+const fetching = 'import { useEffect, useState } from "react";\nexport function C() { const [d, set] = useState(); useEffect(() => { fetch("/api/x").then((r) => r.json()).then(set); }, []); return <div>{d}</div> }\n';
+const image = 'export const C = () => <img src="/a.png" />;\n';
+const sized = 'export const C = () => <img src="/a.png" width={1} height={1} />;\nexport const n = 1;\n';
+const loop = "export async function load(ids: string[], db: any) { const out = []; for (const id of ids) { out.push(await db.get(id)); } return out; }\n";
+const action = (body: string) => `"use server";\nimport { createClient } from "./db";\nexport async function save(data: FormData) { const s = createClient(); ${body} }\n`;
+const insert = 'await s.from("n").insert({ t: data.get("t") });';
+const leaking = '"use server";\nexport async function getUser(id: string) { const user = await db.user.findUnique({ where: { id } }); return user; }\n';
+const barrel = 'import { Camera } from "lucide-react";\nexport default function P() { return <Camera /> }\n';
+const clientPage = '"use client";\nimport { k } from "../lib/secret";\nexport default function P() { return <p>{k}</p> }\n';
+const secret = "export const k = process.env.SECRET_KEY;\n";
+
+const cases: Case[] = [
+  moved("eager glob, Vite to Next", "M7 — Eager import.meta.glob", perf("vite"), vite, next,
+    { "src/a.ts": 'export const m = import.meta.glob("./x/*.ts", { eager: true });\n' }, { "src/a.ts": 'export const m = import.meta.glob("./x/*.ts");\n' }),
+  moved("route splitting, Vite to Next", "M7 — Route not code-split", perf("vite"), vite, next,
+    { "src/App.tsx": 'import { Route, Routes } from "react-router-dom";\nimport Home from "./Home";\nexport default function App() { return <Routes><Route path="/" element={<Home />} /></Routes> }\n' },
+    { "src/App.tsx": nothing }),
+  moved("heavy import, Vite to Next", "M7 — Heavy import in client bundle", perf("vite"), vite, next,
+    { "src/c.tsx": 'import * as THREE from "three";\nexport const C = () => <div>{THREE.REVISION}</div>;\n' }, { "src/c.tsx": 'export const C = () => import("three");\n' }),
+  moved("fetch in an effect, Vite to Next", "M7 — Client fetch in useEffect", perf("vite"), vite, next, { "src/c.tsx": fetching }, { "src/c.tsx": nothing }),
+  moved("raw img, Vite to Next", "M7 — Raw <img> without dimensions or lazy-loading", perf("vite"), vite, next, { "src/c.tsx": image }, { "src/c.tsx": nothing }),
+  moved("raw img, Next to Vite", "M7 — Raw <img> instead of next/image", perf("next"), next, vite, { "src/c.tsx": image }, { "src/c.tsx": nothing }),
+  moved("await in a loop, the file named by a new script", "M7 — Await in loop (N+1)", perf("next"), next,
+    pkg({ next: "14.2.0" }, { scripts: { backfill: "tsx app/data.ts" } }), { "app/data.ts": loop }, { "app/data.ts": "export const load = 1;\n" }),
+  moved("barrel import, next no longer declared", "M7 — Unoptimized barrel import", perf("next"), pkg({ next: "13.4.0" }), pkg({ vite: "5.0.0" }),
+    { "app/page.tsx": barrel }, { "app/page.tsx": nothing }),
+  moved("barrel import, a package.json that does not parse", "M7 — Unoptimized barrel import", perf("next"), pkg({ next: "13.4.0" }), '{"dependencies":{"next":"13.4.0",}}',
+    { "app/page.tsx": barrel }, { "app/page.tsx": nothing }),
+  moved("root error boundary, Vite to Next", "M9 — SPA missing root error boundary", app("vite"), vite, next,
+    { "src/main.tsx": 'import { createRoot } from "react-dom/client";\nimport App from "./App";\ncreateRoot(document.body).render(<App />);\n' }, { "src/main.tsx": nothing }),
+  moved("action validation, Next to Remix", "M9 — Server Action missing input validation", app("next"), supabase({ next: "14.2.0" }), supabase({ "@remix-run/react": "2.0.0" }),
+    { "app/actions.ts": action(insert) }, { "app/actions.ts": action("return schema.parse(data);") }),
+  moved("returned row, Next to Remix", "M9 — Server→client data leak", app("next"), supabase({ next: "14.2.0" }), supabase({ "@remix-run/react": "2.0.0" }),
+    { "app/actions.ts": leaking }, { "app/actions.ts": leaking.replace("return user;", "return { id: user.id };") }),
+  moved("env schema, Vite to Next", "Env var read but not declared in env schema", (files) => detectEnvSchemaFindings(files, "vite"), vite, next,
+    { "src/env.ts": "export const env = { a: process.env.API_URL };\n", "src/use.ts": "export const u = import.meta.env.VITE_MISSING;\n" },
+    { "src/use.ts": "export const u = 1;\n" }),
+  moved("hand-rolled class merge, the library dropped", "M6 — Indicator: class-string merge", detectHandrolledFindings, pkg({ clsx: "2.0.0" }), pkg({}),
+    { "src/c.tsx": 'export const C = ({ a }: { a: boolean }) => <div className={["x", a && "y"].filter(Boolean).join(" ")} />;\n' },
+    { "src/c.tsx": 'export const C = () => <div className="x" />;\n' }),
+  {
+    name: "server-only guard, the app directory gone",
+    taxonomy: "M9 — Missing server-only guard",
+    detect: app("next"),
+    raised: { "package.json": next, "app/page.tsx": clientPage, "lib/secret.ts": secret },
+    gateOff: { "package.json": next, "pages/index.tsx": clientPage, "lib/secret.ts": secret },
+    fixed: { "package.json": next, "app/page.tsx": clientPage, "lib/secret.ts": `import "server-only";\n${secret}` },
+  },
+];
+
+describe("a gated check through rerunDetector to the gate status (#3334)", () => {
+  it.each(cases)("$name: withheld with the gate off, closed by a real fix", async ({ taxonomy, detect, raised, gateOff, fixed }) => {
+    const found = detect(sources(raised)).find((f) => f.taxonomy === taxonomy)!;
+    expect(await statuses(found, [raised, gateOff, fixed])).toEqual(["persistent", "unverifiable", "resolved"]);
+  });
+
+  it("keeps a Next fetch open when only the 'use client' line goes, and closes it when the fetch goes", async () => {
+    const at = (code: string) => ({ "package.json": next, "src/c.tsx": code });
+    const found = perf("next")(sources(at(`"use client";\n${fetching}`))).find((f) => f.taxonomy === "M7 — Client fetch in useEffect")!;
+    expect(await statuses(found, [at(fetching), at(nothing)])).toEqual(["unverifiable", "resolved"]);
+  });
+
+  it("closes a sized image on Vite", async () => {
+    const at = (code: string) => ({ "package.json": vite, "src/c.tsx": code });
+    const found = perf("vite")(sources(at(image))).find((f) => f.taxonomy === "M7 — Raw <img> without dimensions or lazy-loading")!;
+    expect((await statuses(found, [at(sized)]))[0]).toBe("persistent");
+  });
+
+  it("withholds a sole-middleware finding once the middleware is no longer a confirmed gate", async () => {
+    const middleware = `import { NextResponse } from "next/server";
+import { getToken } from "next-auth/jwt";
+export async function middleware(req) {
+  const token = await getToken({ req });
+  if (!token) return NextResponse.redirect(new URL("/login", req.url));
+  return NextResponse.next();
+}
+export const config = { matcher: ["/admin/:path*"] };
+`;
+    const client = 'import { createClient } from "@supabase/supabase-js";\nexport const admin = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);\n';
+    const page = (guard: string) => `import { admin } from "../../lib/admin";
+import { getServerSession } from "next-auth";
+export default async function Page() {
+  ${guard}
+  const { data } = await admin.from("admin_metrics").select("metric");
+  return <pre>{JSON.stringify(data)}</pre>;
+}
+`;
+    const manifest = (extra: object = {}) => pkg({ next: "^16.2.10", "next-auth": "^4.24.11", "@supabase/supabase-js": "^2.0.0" }, extra);
+    const at = (guard: string, json = manifest()) => ({ "package.json": json, "middleware.ts": middleware, "lib/admin.ts": client, "app/admin/page.tsx": page(guard) });
+    const producer = MECHANICAL_DETECTORS.find((p) => p.id === "mw-sole-authz")!;
+    const replay = new ProducerReplay(tree(at("")));
+    const found = replay.run(producer).findings.find((f) => f.id.startsWith("AUTH-mw-sole-authz-"))!;
+    replay.dispose();
+    const guarded = 'if (!(await getServerSession())) throw new Error("no");';
+    expect(await statuses(found, [at(""), at("", manifest({ overrides: { "next-auth": "file:./stub" } })), at(guarded)])).toEqual(["persistent", "unverifiable", "resolved"]);
+  });
+});
+
+describe("every engine check carries a gate decision (#3334)", () => {
+  it.each(AST_ENGINES.map((engine) => [engine.id, engine] as const))("%s decides each taxonomy that is not a disclosure, and nothing else", (_id, engine) => {
+    const decidable = engine.taxonomies.filter((t) => !engine.disclosures.includes(t));
+    const keys = Object.keys(engine.checks);
+    expect(decidable.filter((t) => !keys.some((k) => globMatch(k, t)))).toEqual([]);
+    expect(keys.filter((k) => !decidable.some((t) => globMatch(k, t)))).toEqual([]);
+  });
+});
+
+// A producer that starts reading a framework or a manifest has to be decided before its silence can close a ticket.
+describe("every replayed producer that reads a framework or a manifest carries a gate decision (#3334)", () => {
+  const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+  const GATE_INPUT = /package\\?\.json|TargetFramework|next\\?\.config|depGatePresent|dependencyTree/;
+
+  const reading = MECHANICAL_DETECTORS.filter((p) => p.taxonomies.some((t) => rerunOwner({ taxonomy: t.replaceAll("*", "x"), category: "Performance" }).kind === "producer"))
+    .filter((p) => GATE_INPUT.test(readFileSync(join(ROOT, p.implementation.file), "utf8").replace(/^\s*(\/\/|\*|\/\*).*$/gm, "")))
+    .map((p) => p.id);
+
+  it("decides each one, and names no producer that reads neither", () => {
+    expect(reading).toContain("handrolled-indicators");
+    expect(Object.keys(PRODUCER_GATES).sort()).toEqual([...reading].sort());
+  });
+});

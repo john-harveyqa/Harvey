@@ -1847,8 +1847,10 @@ const belowBarrelFloor = ([major, minor]: [number, number]): boolean => major < 
 // manifests whose installed `next` value yields no version or may be overridden, listed by why. Every declaring section counts towards
 // the lowest; the installed one is `optionalDependencies` where it declares `next` (it replaces `dependencies`), else
 // `dependencies`, else `devDependencies`.
-function lowestNextVersion(files: SourceInput[]): { lowest?: [number, number]; unread: Record<UnreadCause, string[]>; otherRead: boolean } {
+function lowestNextVersion(files: SourceInput[]): { lowest?: [number, number]; unread: Record<UnreadCause, string[]>; otherRead: boolean; declares: boolean; unparsed: boolean } {
   let lowest: [number, number] | undefined;
+  let declares = false;
+  let unparsed = false;
   const unread: Record<UnreadCause, string[]> = { value: [], override: [], "root-manifest": [], optional: [] };
   let otherRead = false;
   const overridden = overriddenFolders(files, "next");
@@ -1864,9 +1866,11 @@ function lowestNextVersion(files: SourceInput[]): { lowest?: [number, number]; u
       fromOptional = optional.length > 0;
       declared = [...(optional.length > 0 ? optional : nextIn(pkg.dependencies)), ...nextIn(pkg.devDependencies)];
     } catch {
+      unparsed = true;
       continue;
     }
     if (declared.length === 0) continue;
+    declares = true;
     const cause = overridden(f);
     if (cause) {
       unread[cause].push(redactedPath(f.path));
@@ -1887,7 +1891,13 @@ function lowestNextVersion(files: SourceInput[]): { lowest?: [number, number]; u
     unread[fromOptional ? "optional" : "value"].push(redactedPath(f.path));
   }
   for (const paths of Object.values(unread)) paths.sort();
-  return { lowest, unread, otherRead };
+  return { lowest, unread, otherRead, declares, unparsed };
+}
+
+/** False when a package.json does not parse or none declares `next`: the barrel check's silence then says nothing (GitLab #3334). */
+export function nextVersionSettled(files: SourceInput[]): boolean {
+  const { declares, unparsed } = lowestNextVersion(files);
+  return declares && !unparsed;
 }
 
 // Why a manifest's `next` version was not used: each cause has its own row, with text that is true for it.
