@@ -67,10 +67,15 @@ interface DependencyInput {
 /** Bind live and replayed observations to the same prepared dependency population. */
 export function observeOsvInputs(context: MechanicalScanContext, snapshot?: { result: OsvScanResult; assessment: OsvAssessment; execution?: OsvExecutionReceipt }, paritySnapshot?: { result: OsvScanResult; assessment: OsvAssessment }): { result: OsvScanResult; assessment: OsvAssessment; execution?: OsvExecutionReceipt; failure?: string } {
   const scanDir = context.legacyAdapterRoot();
-  const inventory = inventoryOsvInputs(scanDir, context.paths);
+  const inventory = contextInventory(context);
   if (snapshot) validateOsvAssessment(snapshot.assessment, snapshot.result, inventory);
   if (paritySnapshot) validateOsvAssessment(paritySnapshot.assessment, paritySnapshot.result, inventory);
   return snapshot ?? runOsvScanner(scanDir, inventory);
+}
+
+// The paths the scan could not read go with the listing: a settings file among them may name a pnpm hook.
+function contextInventory(context: MechanicalScanContext): OsvInputInventory {
+  return inventoryOsvInputs(context.legacyAdapterRoot(), context.paths, [...context.unadmittedPaths, ...context.unreadablePaths, ...context.unassessedAliases.map((alias) => alias.path)]);
 }
 
 // GitLab #1542: a dependency root other than the scanned root, which the curated producers check the
@@ -195,12 +200,17 @@ function nestedCuratedRoots(input: DependencyInput, inventory: OsvInputInventory
   // GitLab #3322: a manifest a lockfile covers that no workspace lists (a `pnpm-workspace.yaml` with no `packages`, a
   // folder that left the workspace) is judged against that lockfile's tree. Without this nothing reads it.
   const unlistedMembers: string[] = [];
+  // The context's tree is the first lockfile by another precedence, so it serves only when it is the selected one.
+  const selectedTrees = new Map<string, ResolvedTree | undefined>(lockRoots.map((root) => [root.tree!.source, root.tree]));
+  const treeOf = (lockfile: string): ResolvedTree | undefined => {
+    if (!selectedTrees.has(lockfile)) selectedTrees.set(lockfile, input.context.dependencyTree?.source === lockfile ? input.context.dependencyTree : resolvedTree(input.context.legacyAdapterRoot(), lockfile));
+    return selectedTrees.get(lockfile);
+  };
   const outside = inventory.inputs.filter((entry) => entry.kind === "manifest" && entry.disposition === "covered" && basename(entry.path) === "package.json" && entry.path !== "package.json")
     .map((entry) => {
       const manifests = unclaimed(dirname(entry.path)).filter((manifest) => manifest.label === entry.path);
       if (!claimed.has(entry.path)) unlistedMembers.push(entry.path);
-      const tree = dirname(entry.selectedBy!) === "." ? input.context.dependencyTree : lockRoots.find((root) => root.tree!.source === entry.selectedBy)?.tree;
-      return take(manifests, tree);
+      return take(manifests, treeOf(entry.selectedBy!));
     });
   return { roots, unrooted: [...members, ...peerOnly, ...outside], unlistedMembers };
 }
@@ -457,21 +467,6 @@ function buildNestedSupply(input: DependencyInput, roots: readonly CuratedRoot[]
 const unreadableNestedManifests = (nested: readonly NestedSupply[]): string[] => nested
   .flatMap((root) => root.license.declaredFrom.unreadable.map((manifest) => posix.join(dirname(root.manifest), manifest)));
 
-// Whether a pnpmfile hook may apply at `lockfile` with nothing in the lockfile to say so (pnpm 8 and older record no
-// checksum): a `.pnpmfile*` beside it or at the root, or a setting there that names one. A settings file that is
-// present and left unread counts as naming one.
-function hookMayApply(context: DependencyInput["context"], lockfile: string): boolean {
-  const folders = new Set([posix.dirname(lockfile), "."]);
-  const beside = (path: string): boolean => folders.has(posix.dirname(path));
-  const settings = (path: string): boolean => beside(path) && [".npmrc", "pnpm-workspace.yaml"].includes(posix.basename(path));
-  const unread = [...context.unadmittedPaths, ...context.unreadablePaths, ...context.unassessedAliases.map((alias) => alias.path)];
-  if ([...context.paths, ...unread].some((path) => beside(path) && posix.basename(path).startsWith(".pnpmfile")) || unread.some(settings)) return true;
-  // The path handed to the reader is the listing's own: one built from the lockfile's path carries what named that path
-  // into the reader, which the source-text walk (src/evidence-source-text.test.ts) follows to every other caller of it.
-  return context.paths.filter(settings).some((path) => (context.readAdmittedText(path) ?? "").split("\n")
-    .some((line) => !/^\s*[#;]/.test(line) && line.toLowerCase().includes("pnpmfile")));
-}
-
 // GitLab #3279: lockfileSyncUnits asks whether a lockfile records a name. This asks, of the units it calls recorded,
 // whether the declaring manifest's own entry lists the name at all. GitLab #3322: a name no package records can still
 // be in a pnpm importer's entry (a `link:`, an override to one), so it is not drawn as having no entry.
@@ -479,12 +474,8 @@ function judgeByImporter(context: DependencyInput["context"], importers: ReturnT
   const names = new Map(context.workspace.manifests.map((manifest) => [manifest.label, manifest.name]));
   const recorded = new Map(inventory.inputs.map((input) => [input.path, new Set([...(input.resolvedPackages ?? []), ...(input.unresolvedPackages ?? []), ...(input.workspacePackages ?? [])]
     .map((identity) => /^npm:((?:@[^/@]+\/)?[^@]+)@/.exec(identity)?.[1]))]));
-  const hooks = new Map<string, boolean>();
-  const hooked = (lockfile: string): boolean => {
-    const known = hooks.get(lockfile) ?? (posix.basename(lockfile) === "pnpm-lock.yaml" && hookMayApply(context, lockfile));
-    hooks.set(lockfile, known);
-    return known;
-  };
+  // The inventory's answer, so that it and this check cannot decide it differently.
+  const hooked = (lockfile: string): boolean => inventory.inputs.some((input) => input.path === lockfile && input.hookMayApply === true);
   // A manifest the workspace reader did not list has no name here, so any `parent>name` override may be its own. A
   // quiet unit is asked with its own name, as the inventory asked when it counted the importer.
   const nameOf = (unit: LockfileSyncUnit): string | undefined => unit.quietWhenExplained ? unit.importerName : names.get(unit.manifest);
@@ -492,14 +483,15 @@ function judgeByImporter(context: DependencyInput["context"], importers: ReturnT
     const importerName = nameOf(unit);
     return importers({ source: unit.lockfile, candidates: new Map() }, unit.manifest, { name, specifiers: [unit.range], ...(importerName === undefined ? { anyParent: true as const } : { importerName }) });
   };
-  // GitLab #3322: an unrecorded name draws no row where its pnpm entry lists it, and, where no row was drawn for that
-  // lockfile or importer before (a quiet unit), where an override, a hook or an ignored optional dependency may be why.
+  // GitLab #3322: an unrecorded name draws no row where its pnpm entry selects a `link:`, and, where no row was drawn
+  // for that lockfile or importer before (a quiet unit), where an override, a hook or an ignored optional dependency
+  // may be why. A selected version the lockfile holds no package for is a broken lockfile, and keeps the row.
   const stands = (unit: LockfileSyncUnit): boolean => {
     if (posix.basename(unit.lockfile) !== "pnpm-lock.yaml") return true;
     // An importer's entry may list a `jsr:` alias under either name.
     const jsr = /^jsr:(@[^/@]+\/[^@/]+)(?:@|$)/.exec(unit.range.trim())?.[1];
     const answers = [unit.name, ...(jsr ? [jsr] : [])].map((name) => ask(unit, name));
-    if (answers.some((answer) => answer.state === "recorded" || (answer.state === "unrecorded" && answer.listed === true) || (answer.state === "uncertain" && answer.unlisted !== true))) return false;
+    if (answers.some((answer) => answer.linked === true)) return false;
     const explained = answers.some((answer) => answer.state === "uncertain" || (answer.state === "unrecorded" && answer.ignored === true));
     return !(unit.quietWhenExplained && (explained || hooked(unit.lockfile)));
   };
@@ -553,7 +545,7 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
   // "(none)" is the empty inventory: its flag rests on the whole tree, and the scratch copy leaves parts of the target out.
   if (input.targetLockfiles !== "none" || (license.source === "(none)" && input.targetLonePackage !== true)) delete license.lockfileAbsent;
   const { declared, workspaceInternalNames, declaredNames, rangeDeclarations, allNames, curatedClaims } = supplyPopulation(workspace.manifests, license, Boolean(input.pkg));
-  const inventory = input.osv.assessment?.inventory ?? inventoryOsvInputs(input.context.legacyAdapterRoot(), input.context.paths);
+  const inventory = input.osv.assessment?.inventory ?? contextInventory(input.context);
   const lockfileLess = lockfileLessManifests(input.context.legacyAdapterRoot(), inventory);
   const importers = lockfileRecords(input.context.legacyAdapterRoot());
   const lockfileSync = judgeByImporter(input.context, importers, inventory, lockfileSyncUnits(input.context.legacyAdapterRoot(), inventory));
@@ -846,7 +838,7 @@ export const DEPENDENCY_DETECTORS: readonly DependencyDetectorDefinition[] = Obj
     applicableFiles: population("direct dependencies of manifests a selected lockfile covers (peerDependencies only for npm lockfile v2+ without legacy-peer-deps; pnpm and Yarn peers are not checked)", ({ lockfileSync }) => [...new Map(lockfileSync.map((unit) => [`${unit.manifest}#${unit.name}`, { manifest: unit.manifest, name: unit.name }])).values()]),
     enabled: ({ lockfileSync }) => lockfileSync.length > 0,
     invoke: ({ lockfileSync }) => checkLockfileSync(lockfileSync) }),
-  definition({ id: "lockfile-presence", order: 130, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkLockfilePresence" }, taxonomies: ["Missing lockfile"], applicableFiles: population("supported lockfile paths", ({ context }) => context.paths.filter((path) => /(^|\/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock|bun\.lockb?|npm-shrinkwrap\.json)$/.test(path))), countExaminedUnits: () => 1, examinedUnitIdentities: () => semanticExaminedUnits("lockfile-presence", "semantic-check", ["supported-lockfile-presence"]), invoke: ({ osv, context }) => checkLockfilePresence(context.legacyAdapterRoot(), context.legacyAdapterRoot(), osv.assessment?.inventory ?? inventoryOsvInputs(context.legacyAdapterRoot(), context.paths)) }),
+  definition({ id: "lockfile-presence", order: 130, implementation: { file: "src/scan/supply-chain.ts", exportName: "checkLockfilePresence" }, taxonomies: ["Missing lockfile"], applicableFiles: population("supported lockfile paths", ({ context }) => context.paths.filter((path) => /(^|\/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock|bun\.lockb?|npm-shrinkwrap\.json)$/.test(path))), countExaminedUnits: () => 1, examinedUnitIdentities: () => semanticExaminedUnits("lockfile-presence", "semantic-check", ["supported-lockfile-presence"]), invoke: ({ osv, context }) => checkLockfilePresence(context.legacyAdapterRoot(), context.legacyAdapterRoot(), osv.assessment?.inventory ?? contextInventory(context)) }),
 ]);
 
 export async function runRegisteredDependencyDetectors(input: DependencyInput, stage: DependencyDetectorDefinition["stage"]): Promise<{
@@ -854,7 +846,7 @@ export async function runRegisteredDependencyDetectors(input: DependencyInput, s
   findingsByDetector: Record<string, Finding[]>;
   records: MechanicalProducerRecord[];
 }> {
-  if (input.osv.assessment) validateOsvAssessment(input.osv.assessment, input.osv.result ?? {}, inventoryOsvInputs(input.context.legacyAdapterRoot(), input.context.paths));
+  if (input.osv.assessment) validateOsvAssessment(input.osv.assessment, input.osv.result ?? {}, contextInventory(input.context));
   const state = dependencyState(input, stage);
   const findings: Finding[] = [];
   const findingsByDetector = state.emittedFindings;

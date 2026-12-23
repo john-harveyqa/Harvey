@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ import { inventoryOsvInputs, lockfileSyncUnits } from "./dependencies.js";
 import { lockfileImporters } from "./importer-declarations.js";
 import { MechanicalScanContext } from "./mechanical-context.js";
 import { DEPENDENCY_DETECTORS, runRegisteredDependencyDetectors } from "./mechanical-dependency-registry.js";
+import { resolveScanScope } from "./scan-scope.js";
 import { checkLockfileSync } from "./supply-chain.js";
 
 // GitLab #1719: a direct dependency the manifest declares and the covering lockfile does not record.
@@ -437,6 +438,69 @@ describe("a declaration only another importer records (GitLab #3279)", () => {
     return found;
   };
   const advisoryRows = (found: { id: string }[]): number => found.filter((row) => row.id.startsWith("DEP-CVE-") && row.id.endsWith("#libs/x/package.json")).length;
+
+  // 256-R2-1, 256-S2-1: a settings file the scan leaves unread may name a pnpm hook, so the inventory and the drift
+  // check have to reach one answer: the member keeps its missing-lockfile row rather than losing both.
+  const scoped = async (dir: string): Promise<string[]> => {
+    const scope = resolveScanScope(dir, { skipUnreadable: true, leaveOutWideDirectories: true });
+    try {
+      const context = new MechanicalScanContext(scope.scanDir, { unassessedAliases: scope.unassessedAliases, unreadablePaths: scope.unreadablePaths });
+      const all = await runRegisteredDependencyDetectors({ context, pkg: { name: "root" }, osv: { failure: "offline fixture" }, skipNetworkChecks: true }, "supply");
+      return [...(all.findingsByDetector["lockfile-sync"] ?? []), ...(all.findingsByDetector["lockfile-presence"] ?? [])].map((row) => row.id).sort();
+    } finally { scope.cleanup(); }
+  };
+  const hookable = (): Record<string, string | object> => leftOut("", {}, "  apps/a: {}", recordsMs, { ms: "^2.1.3" });
+  const DRIFT_MS = "SUP-LOCKFILE-DRIFT-apps/a/package.json#ms";
+
+  it.each([".npmrc", "pnpm-workspace.yaml", ".pnpmfile.cjs"])("keeps the missing-lockfile row where %s is a link out of the target", async (name) => {
+    expect(await scoped(target(hookable()))).toEqual([DRIFT_MS]);
+    const dir = target(hookable());
+    rmSync(join(dir, name), { force: true });
+    symlinkSync(join(target({ settings: "" }), "settings"), join(dir, name));
+    expect(await scoped(dir)).toEqual([MISSING]);
+  });
+
+  it("keeps the missing-lockfile row where a settings file is unreadable or not admitted", async () => {
+    const run = async (files: Record<string, string | object>, unreadablePaths: string[]): Promise<string[]> => {
+      const context = new MechanicalScanContext(target(files), { unreadablePaths });
+      const all = await runRegisteredDependencyDetectors({ context, pkg: { name: "root" }, osv: { failure: "offline fixture" }, skipNetworkChecks: true }, "supply");
+      return [...(all.findingsByDetector["lockfile-sync"] ?? []), ...(all.findingsByDetector["lockfile-presence"] ?? [])].map((row) => row.id).sort();
+    };
+    expect(await run({ ...hookable(), ".npmrc": "" }, [".npmrc"])).toEqual([MISSING]);
+    expect(await run({ ...hookable(), ".pnpmfile\t.cjs": "" }, [])).toEqual([MISSING]);
+  });
+
+  // 256-S2-1: the member is found by its own directory from the lockfile, so another spelling is not its entry.
+  it.each([["/apps/a", ""], [".//apps/a", ""], ["../z/apps/a", "z/"]])("keeps the missing-lockfile row for an importer keyed %j in a lockfile at %j", async (key, at) => {
+    const inner = leftOut("", {}, `  ${key}: {}`, recordsMs, { ms: "^2.1.3" });
+    const found = await deliveredIds({ "package.json": { name: "root", private: true }, ...Object.fromEntries(Object.entries(inner).map(([path, body]) => [`${at}${path}`, body])) });
+    expect(found).toContain(`SUP-NO-LOCKFILE-${at}apps/a/package.json`);
+    expect(found.filter((id) => id.startsWith("SUP-LOCKFILE-DRIFT"))).toEqual([]);
+  });
+
+  // 256-R2-3: an entry whose selected version has no package is a broken lockfile, which pnpm refuses to install from.
+  it("draws the drift row for a listed version the lockfile holds no package for, and only for it", async () => {
+    const listed = "dependencies:\n      foo:\n        specifier: ^1.0.0\n        version: 1.0.0\n      ms:\n        specifier: ^2.1.3\n        version: 2.1.3\n";
+    const rest = "\npackages:\n\n  ms@2.1.3:\n    resolution: {integrity: sha512-aaaa}\n\nsnapshots:\n\n  ms@2.1.3: {}\n";
+    const declared = { foo: "^1.0.0", ms: "^2.1.3" };
+    expect(await deliveredIds({ "package.json": { name: "root", dependencies: declared }, "pnpm-lock.yaml": `lockfileVersion: '9.0'\n\nimporters:\n\n  .:\n    ${listed}${rest}` }))
+      .toEqual(["SUP-LOCKFILE-DRIFT-package.json#foo"]);
+    const inline = "  apps/a: {dependencies: {foo: {specifier: ^1.0.0, version: 1.0.0}, ms: {specifier: ^2.1.3, version: 2.1.3}}}";
+    expect(await deliveredIds(leftOut("", {}, inline, recordsMs, declared))).toEqual(["SUP-LOCKFILE-DRIFT-apps/a/package.json#foo"]);
+    // Where a pnpmfile hook may apply, the inventory does not count the member for it, so no row is lost.
+    expect(await deliveredIds(leftOut("", { ".pnpmfile.cjs": "module.exports = {}" }, inline, recordsMs, declared))).toEqual([MISSING]);
+  });
+
+  // 256-R2-2: the scanned root's tree is read from package-lock.json first, the inventory selects pnpm-lock.yaml.
+  it("judges an unlisted member against the lockfile the inventory selected", async () => {
+    const found = await everyStage({
+      ...unlistedMember("dependencies", "  libs/x: {}"),
+      "package-lock.json": { name: "root", lockfileVersion: 1, requires: true, dependencies: { ms: { version: "2.1.3" } } },
+    });
+    expect(advisoryRows(found)).toBeGreaterThan(0);
+    expect(JSON.stringify(found.filter((row) => row.id.startsWith("DEP-CURATED")))).not.toContain("package-lock.json");
+  });
+
 
   it.each([["peerDependencies", "  libs/x: {}"], ["dependencies", "  libs/x: {}"], ["dependencies", "  libs/x:\n    dependencies: {}"], ["peerDependencies", "  libs/x:\n    dependencies: {}"]])(
     "delivers the advisory rows of an unlisted member declaring axios in %s, written %j", async (section, key) => {
