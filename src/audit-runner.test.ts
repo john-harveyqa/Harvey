@@ -32,7 +32,7 @@ import { detectUnwalkableSourceFindings } from "./scan/walk-depth.js";
 import { checkConservation, STOPPED_CHILD_REASON } from "./audit-conservation.js";
 import { assembleEngagementDocument } from "./audit-report.js";
 import { M5_HARDCODED_SOURCE_COVERAGE_ID } from "./detectors/m5-hardcoded-deployment.js";
-import { MAX_PASS_FUTURE_SKEW_MS } from "./audit-pass-artifact.js";
+import { buildPassArtifact, MAX_PASS_FUTURE_SKEW_MS, mergePassArtifact, type PassArtifact } from "./audit-pass-artifact.js";
 import { M3_EXPORT_NOT_PRODUCED_EXIT } from "./hotspot-scan.js";
 import { buildHtml, renderReport } from "../report-template/render.mjs";
 import { beginFreshAuditContext } from "./audit-context.js";
@@ -2596,7 +2596,7 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
       artifactsDir: "/artifacts",
       now: NOW,
       readArtifact: (p: string) =>
-        p.endsWith(`${module}.pass.json`) ? { module, target: "/target", pass: "results", generatedAt: iso(DAY), ...fields } : undefined,
+        p.endsWith(`${module}.pass.json`) ? { module, target: "/target", pass: "results", generatedAt: iso(DAY), findings: [], ...fields } : undefined,
       ...over,
     });
 
@@ -2625,7 +2625,7 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
 
   it("M1 names the un-run tiers for every combination, and reads ran only when none is left", async () => {
     const slot = (pass: string, ...prior: string[]) =>
-      withPass("M1", { pass, priorPasses: prior.map((p) => ({ module: "M1", target: "/target", pass: p, generatedAt: iso(DAY) })) });
+      withPass("M1", { pass, priorPasses: prior.map((p) => ({ module: "M1", target: "/target", pass: p, generatedAt: iso(DAY), findings: [] })) });
     const semanticAndLive = await status(AUDIT_RUNNERS, slot("live", "semantic"), "M1");
     expect(semanticAndLive?.status).toBe("partial");
     expect(semanticAndLive?.reason).toMatch(/connected Supabase/);
@@ -2651,7 +2651,7 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
     const html = buildHtml(document);
     const at = html.indexOf(">Tenant isolation</div>") + ">Tenant isolation</div>".length;
     const card = html.slice(at, html.indexOf("Confirmed M1 defects only", at)).replace(/<\/div>/g, "\n").replace(/<[^>]+>/g, "").split("\n").map((line) => line.trim()).filter(Boolean);
-    return { row: document.coverage!.find((entry) => entry.module === "M1")!, ids: (document.coverage!.find((entry) => entry.module === "M1")!.notices ?? []).map((n) => n.id), cover: card[0]!, html };
+    return { findings: document.findings, row: document.coverage!.find((entry) => entry.module === "M1")!, ids: (document.coverage!.find((entry) => entry.module === "M1")!.notices ?? []).map((n) => n.id), cover: card[0]!, html };
   };
   const tierRows = async (over: Partial<RunContext>) => (await deliver(over)).ids.filter((id) => id === "M1-LIVE-00" || id === "M1-CONNECTED-00").sort();
 
@@ -2708,7 +2708,7 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
     const none = tree(prisma, (app) => writeFileSync(join(app, "package.json"), JSON.stringify({ dependencies: { next: "15.0.0" } })));
     try {
       for (const dir of [nested, declared, unreadable, linked, none]) {
-        const found = await deliver({ targetDir: dir, detectOrm: undefined, mayHoldSupabase: undefined, readArtifact: (p: string) => (p.endsWith("M1.pass.json") ? { module: "M1", target: dir, pass: "semantic", generatedAt: iso(DAY), priorPasses: [{ module: "M1", target: dir, pass: "live", generatedAt: iso(DAY) }] } : undefined) });
+        const found = await deliver({ targetDir: dir, detectOrm: undefined, mayHoldSupabase: undefined, readArtifact: (p: string) => (p.endsWith("M1.pass.json") ? { module: "M1", target: dir, pass: "semantic", generatedAt: iso(DAY), priorPasses: [{ module: "M1", target: dir, pass: "live", generatedAt: iso(DAY), findings: [] }] } : undefined) });
         expect([dir === none, found.ids.includes("M1-CONNECTED-00")]).toEqual([dir === none, dir !== none]);
         expect(found.cover.startsWith(dir === none ? "Verified — tenants isolated" : "Not fully verified — see M1 scope")).toBe(true);
         expect((found.row.detail ?? "").includes("no Supabase project")).toBe(dir === none);
@@ -2726,7 +2726,7 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
         mkdirSync(dirname(join(dir, path)), { recursive: true });
         writeFileSync(join(dir, path), text);
       }
-      const slots = passes.map((pass) => ({ module: "M1", target: dir, pass, generatedAt: iso(DAY) }));
+      const slots = passes.map((pass) => ({ module: "M1", target: dir, pass, generatedAt: iso(DAY), findings: [] }));
       return await deliver({ targetDir: dir, detectOrm: undefined, mayHoldSupabase: undefined, readArtifact: (p: string) => (p.endsWith("M1.pass.json") ? { ...slots[0], priorPasses: slots.slice(1) } : undefined) });
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -2824,6 +2824,88 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
     rmSync(sources, { recursive: true, force: true });
   });
 
+  // ---- GitLab #3284: a live or connected pass is proven by the findings list it carries ----
+  /** M1.pass.json as record-pass writes it, `passes` recorded in order (the last one is the slot's newest). */
+  const written = (passes: [string, Finding[] | undefined][]): Partial<RunContext> => {
+    const slot = passes.reduce<PassArtifact | undefined>((held, [pass, findings]) => mergePassArtifact(held, buildPassArtifact({ module: "M1", target: "/target", pass, generatedAt: iso(DAY), findings })), undefined);
+    return { readArtifact: (p: string) => (p.endsWith("M1.pass.json") ? JSON.parse(JSON.stringify(slot)) : undefined) };
+  };
+  const PASS_ROWS = { live: "M1-LIVE-00", connected: "M1-CONNECTED-00" } as const;
+
+  it.each(["live", "connected"] as const)("does not count a %s pass recorded with no findings list, and counts an empty list as a clean run (GitLab #3284)", async (name) => {
+    const others: [string, Finding[]][] = ["semantic", "live", "connected"].filter((pass) => pass !== name).map((pass) => [pass, []]);
+    for (const order of [[...others, [name, undefined]], [[name, undefined], ...others]] as [string, Finding[] | undefined][][]) {
+      const found = await deliver({ detectOrm: () => "supabase", ...written(order) });
+      expect([found.ids.filter((id) => id === "M1-LIVE-00" || id === "M1-CONNECTED-00"), found.cover.startsWith("Not fully verified — see M1 scope"), found.row.status]).toEqual([[PASS_ROWS[name]], true, "partial"]);
+      expect(found.row.detail).toContain(`The recorded ${name} pass has no findings list, so it is not counted as run.`);
+      expect(found.row.detail).not.toContain(`${name} pass (`);
+      expect(found.html).toContain("is recorded for this engagement without a findings list, so it is not accepted as run");
+      expect(found.html).not.toContain(name === "live" ? "No live database pass" : "No connected pass");
+    }
+    const clean = await deliver({ detectOrm: () => "supabase", ...written([...others, [name, []]]) });
+    expect([clean.ids.filter((id) => id === PASS_ROWS[name]), clean.cover, clean.row.status]).toEqual([[], "Verified — tenants isolated verified", "ran"]);
+    expect(clean.row.detail).toContain(`${name} pass (`);
+  });
+
+  it("does not count a database pass whose findings field is not a list (GitLab #3284)", async () => {
+    for (const findings of [null, {}, "none"]) {
+      const slot = { module: "M1", target: "/target", pass: "live", generatedAt: iso(DAY), findings, priorPasses: ["semantic", "connected"].map((pass) => ({ pass, target: "/target", generatedAt: iso(DAY), findings: [] })) };
+      const found = await deliver({ readArtifact: (p: string) => (p.endsWith("M1.pass.json") ? slot : undefined) });
+      expect([findings, found.ids.includes("M1-LIVE-00"), found.cover.startsWith("Not fully verified — see M1 scope")]).toEqual([findings, true, true]);
+    }
+  });
+
+  it("lowers the cover on an unrecognised root for a connected pass recorded with no findings list, where none recorded would not (GitLab #3284)", async () => {
+    const root = { detectOrm: () => "unknown" as const, mayHoldSupabase: () => false };
+    const base: [string, Finding[]][] = [["semantic", []], ["live", []]];
+    const none = await deliver({ ...root, ...written(base) });
+    expect(none.cover).toBe("Verified — tenants isolated verified");
+    const found = await deliver({ ...root, ...written([...base, ["connected", undefined]]) });
+    expect([found.ids.includes("M1-CONNECTED-00"), found.cover.startsWith("Not fully verified — see M1 scope")]).toEqual([true, true]);
+    expect(found.row.detail).not.toContain(FOUND_NONE);
+  });
+
+  it("reads a connected record with no findings list as main does where the connected tier is not applicable (233-R1-2)", async () => {
+    const root = { detectOrm: () => "prisma" as const, mayHoldSupabase: () => false };
+    const base: [string, Finding[]][] = [["semantic", []], ["live", []]];
+    const listed = await deliver({ ...root, ...written([...base, ["connected", []]]) });
+    const bare = await deliver({ ...root, ...written([...base, ["connected", undefined]]) });
+    expect([bare.ids.includes("M1-CONNECTED-00"), bare.cover, bare.row.status]).toEqual([false, "Verified — tenants isolated verified", "ran"]);
+    expect(bare.row.detail).toContain("Not applicable to this target's architecture");
+    expect(bare.row.detail).toContain("connected pass (");
+    expect(bare.row.detail).not.toContain("not counted as run");
+    expect([bare.row, bare.cover]).toEqual([listed.row, listed.cover]);
+  });
+
+  it("gives the whole record command in each database row's fix (GitLab #3284)", async () => {
+    const skipped = (await runDetectDeeper(emptyDatabase as never)).findings;
+    const rows = [...(await deliver(recordedM1({}))).findings, ...skipped];
+    expect(rows.map((row) => row.id)).toEqual(expect.arrayContaining(["M1-LIVE-00", "M1-LIVE-POLICY-00", "M1-CONNECTED-00"]));
+    for (const [id, pass] of [["M1-LIVE-00", "live"], ["M1-LIVE-POLICY-00", "live"], ["M1-CONNECTED-00", "connected"]] as const) {
+      const fix = rows.find((row) => row.id === id)!.fix;
+      expect(fix).toContain(`\`pnpm record-pass --module M1 --pass ${pass} --target <dir> --findings ${pass}.json --out <artifacts-dir>\``);
+      expect(fix).toMatch(pass === "live" ? /tools\/harvey-tsx src\/cli\/detect-deeper\.ts --findings-out live\.json/ : /tools\/harvey-tsx src\/cli\/scan\.ts --supabase <ref\|local> --migrations <dir> --out connected\.json/);
+    }
+  });
+
+  it("names only commands that exist in the database-tier text (233-R1-1)", async () => {
+    const base: [string, Finding[]][] = [["semantic", []]];
+    const runs = [
+      await deliver(recordedM1({})),
+      await deliver({ detectOrm: () => "supabase", ...written(base) }),
+      await deliver({ detectOrm: () => "supabase", ...written([...base, ["live", undefined], ["connected", undefined]]) }),
+    ];
+    const rows = [...runs.flatMap((run) => run.findings.filter((row) => /^M1-(LIVE|CONNECTED)/.test(row.id))), ...(await runDetectDeeper(emptyDatabase as never)).findings];
+    const text = [...rows.flatMap((row) => [row.evidence, row.impact, row.fix]), ...runs.flatMap((run) => [run.row.detail ?? "", run.row.reason ?? ""])].join("\n");
+    const scripts = Object.keys((JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { scripts: Record<string, string> }).scripts);
+    const named = [...text.matchAll(/\bpnpm ([a-z][\w:-]*)/g)].map((match) => match[1]!);
+    const files = [...text.matchAll(/\bsrc\/cli\/[\w-]+\.ts\b/g)].map((match) => match[0]);
+    expect(named).toContain("record-pass");
+    expect(named.filter((name) => !scripts.includes(name))).toEqual([]);
+    expect(files).toEqual(expect.arrayContaining(["src/cli/scan.ts", "src/cli/detect-deeper.ts"]));
+    expect(files.filter((file) => !existsSync(new URL(`../${file}`, import.meta.url)))).toEqual([]);
+  });
+
   // ---- #1556: a tier that is N/A BY ARCHITECTURE is not a tier that failed to run ----
   //
   // `detectOrm` already routes a Prisma/Drizzle/… target to the app-layer M1 tier, gates the
@@ -2840,7 +2922,7 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
     const withOrm = (orm: TargetOrm, pass: string, ...prior: string[]) =>
       withPass(
         "M1",
-        { pass, priorPasses: prior.map((p) => ({ module: "M1", target: "/target", pass: p, generatedAt: iso(DAY) })) },
+        { pass, priorPasses: prior.map((p) => ({ module: "M1", target: "/target", pass: p, generatedAt: iso(DAY), findings: [] })) },
         { detectOrm: () => orm },
       );
 

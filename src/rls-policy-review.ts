@@ -247,7 +247,7 @@ export function policyReviewNotRunFinding(): Finding {
     status: "Open",
     evidence: "The live database pass ran without `--tenant-key <column>` or `--tenant-mode per-user`, so no deployed row-level security policy was reviewed against a tenancy model.",
     impact: "A policy that lets one tenant read or change another's rows was not looked for in the deployed database.",
-    fix: "Re-run `pnpm detect-deeper` with `--tenant-key <column>` (or `--tenant-mode per-user`), record it again as the live pass, and assemble the report again.",
+    fix: "With `SUPABASE_DB_URL` set in the environment, re-run `tools/harvey-tsx src/cli/detect-deeper.ts --findings-out live.json` with `--tenant-key <column>` (or `--tenant-mode per-user`), record it again as the live pass with `pnpm record-pass --module M1 --pass live --target <dir> --findings live.json --out <artifacts-dir>`, and assemble the report again.",
     value: 1,
     ease: 5,
     safety: 5,

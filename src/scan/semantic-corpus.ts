@@ -251,7 +251,7 @@ export function loadSemanticPass(raw: unknown, target: SemanticTarget, path: str
     return { ok: false, reason: `${path} is stale (generated ${semantic.generatedAt}, ${ageDays} days ago, past the ${Math.round(MAX_PASS_AGE_MS / (24 * 60 * 60 * 1000))}-day window) — re-run the semantic pass` };
   }
   if (!semantic.findings) {
-    return { ok: false, reason: `${path} carries no findings array — record-pass drops an empty one, so this cannot be told apart from "the pass ran and reported nothing". Re-record with --findings <triage.json>` };
+    return { ok: false, reason: `${path} carries no findings array — no results were attached to this record (record-pass also dropped an empty list before GitLab #3284), so this cannot be told apart from "the pass ran and reported nothing". Re-record with --findings <triage.json>` };
   }
   return { ok: true, artifact: semantic as PassArtifact };
 }
