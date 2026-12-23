@@ -18,9 +18,10 @@ export interface SourceInput {
   pnpmWorkspace?: { text: string; rootManifest?: string };
   /**
    * The text of that pnpm-workspace.yaml, set on a package.json that names `next` or `react`, for its `overrides`
-   * (GitLab #3357). `text` is absent when the file is there and the loader did not read it. One object per workspace.
+   * (GitLab #3357). `text` is absent when the file is there and the loader did not read it. `otherRootManifest` says a
+   * package.json5 or package.yaml stands as the root manifest, which the loader does not read. One object per workspace.
    */
-  pnpmOverrides?: { text?: string };
+  pnpmOverrides?: { text?: string; otherRootManifest?: boolean };
 }
 
 export type NextId = () => string;

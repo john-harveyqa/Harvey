@@ -240,7 +240,8 @@ function loadTree(root: string, include: (entry: string) => boolean, scope?: Sou
       }
     };
     // pnpm reads a package.json5 or package.yaml root manifest, with its own overrides, where there is no package.json.
-    const overrides = () => (!held("package.json") && OTHER_ROOT_MANIFESTS.some(held) ? {} : yamlText());
+    let overridesRead: NonNullable<SourceInput["pnpmOverrides"]> | undefined;
+    const overrides = () => (overridesRead ??= !held("package.json") && OTHER_ROOT_MANIFESTS.some(held) ? { ...yamlText(), otherRootManifest: true } : yamlText());
     return { catalog: () => (read ??= { value: load() }).value, overrides };
   };
   const walk = (dir: string, inherited?: Workspace) => {
