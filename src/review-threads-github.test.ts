@@ -1162,4 +1162,18 @@ describe("the remaining quoted path forms (GitLab #3314)", () => {
       else process.env.HOME = home;
     }
   });
+
+  // 240-S2-1: taken whole, the home directory took the credential name behind it, and the value
+  // after the quote was sent where main had refused the body.
+  it.each([["a bare user-directory root and a backslash", "/home\\"], ["a temp root and a backslash", "/tmp\\"], ["an escaped-slash path list", "\\/home\\/bob\\/bin:"]])("still refuses a credential assignment behind this machine's home directory when its name holds a space, after %s", (_name, before) => {
+    const home = process.env.HOME;
+    process.env.HOME = "/Users/" + "Some One";
+    try {
+      const body = `grep: ${before}${process.env.HOME}/app/.env:API_` + `KEY="` + "kq7Lm2Zx9TfR4bVn" + `" found`;
+      expect(() => publishable([{ id: "9-R1-1", body }], [])).toThrow(/in the text as it would be sent; no excerpt is shown/);
+    } finally {
+      if (home === undefined) delete process.env.HOME;
+      else process.env.HOME = home;
+    }
+  });
 });

@@ -120,7 +120,7 @@ const LOCAL_PATH = "[local path]";
 const PATH_STOP = "<>()\\[\\]{},;|`'\"\\s";
 const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-function localPathRe(afterEscape: boolean): RegExp {
+function localPathRe(afterEscape: boolean, ownWhole = true): RegExp {
   const rootsWith = (sep: string, name: string): string[] => [
     ...[homedir(), tmpdir()].filter((root) => root.length > 1).map((root) => escapeRe(root).replaceAll("/", sep)),
     `${sep}(?:Users|home|Volumes)${sep}${name}`, `${sep}root`, `${sep}private${sep}(?:tmp|var)`, `${sep}tmp`, `${sep}var${sep}(?:folders|tmp)`, `~(?=${sep})`,
@@ -144,7 +144,7 @@ function localPathRe(afterEscape: boolean): RegExp {
   // in an account name). Met inside a run that opened earlier, such a root is taken whole, as the
   // narrow form takes it when the run opens there, in either spelling of its slashes (GitLab #3314,
   // 240-R1-1, 240-S1-1).
-  const whole = [homedir(), tmpdir()].filter((root) => root.length > 1 && new RegExp(`[${PATH_STOP}]`).test(root)).map((root) => escapeRe(root).replaceAll("/", "\\\\{0,8}/"));
+  const whole = !ownWhole ? [] : [homedir(), tmpdir()].filter((root) => root.length > 1 && new RegExp(`[${PATH_STOP}]`).test(root)).map((root) => escapeRe(root).replaceAll("/", "\\\\{0,8}/"));
   const rest = whole.length ? `(?:${whole.join("|")}|[^${PATH_STOP}])*` : `[^${PATH_STOP}]*`;
   // A bare `/home` or `/Users` directly before such a root must not take the root's first piece as
   // its own directory name, or the run would again end at the stop character.
@@ -152,9 +152,9 @@ function localPathRe(afterEscape: boolean): RegExp {
   return new RegExp(`${open}(?:${[...bare, ...plain, ...escaped].join("|")})(?=[/\\\\${PATH_STOP}]|$)${rest}`, "g");
 }
 
-function replaceLocalPaths(text: string, afterEscape = true): { text: string; count: number } {
+function replaceLocalPaths(text: string, afterEscape = true, ownWhole = true): { text: string; count: number } {
   let count = 0;
-  const out = text.replace(localPathRe(afterEscape), (path) => {
+  const out = text.replace(localPathRe(afterEscape, ownWhole), (path) => {
     count++;
     return LOCAL_PATH + (/[.,:;!?]+$/.exec(path)?.[0] ?? "");
   });
@@ -460,9 +460,14 @@ export function publishable(bodies: { id: string; body: string }[], held: readon
     // What is sent has more replaced than what was read. A hit that shows only there is named by
     // its rule, with no excerpt: around it, a name the replacement took no longer hides its value (226-S4-2).
     const releasedAsSent = new Map<number, string>();
+    // Taking this machine's own root whole inside a run can take a credential name behind it too, so
+    // the same check also reads the body with such a run ending at the root's stop character, where
+    // the name is left standing (240-S2-1).
     if (text !== read) {
-      const sentView = strippedView(text);
-      const late = [...afterOverride(text, credentialHits(text, secrets, ALWAYS_CLEAN, !laidOut).hits, phrases, releasedAsSent, denied), ...(sentView ? credentialHits(sentView.text, withStrippedHeld(secrets, true), sentView.clean, !laidOut).hits : [])];
+      const late = [...new Set([text, replaceLocalPaths(body, true, false).text])].flatMap((view) => {
+        const sentView = strippedView(view);
+        return [...afterOverride(view, credentialHits(view, secrets, ALWAYS_CLEAN, !laidOut).hits, phrases, releasedAsSent, denied), ...(sentView ? credentialHits(sentView.text, withStrippedHeld(secrets, true), sentView.clean, !laidOut).hits : [])];
+      });
       if (late.length && !hits.length) refused.push(`  ${id}: ${[...new Set(late.map((h) => h.rule))].join(", ")}, in the text as it would be sent; no excerpt is shown`);
     }
     if (refused.some((line) => line.startsWith(`  ${id}: `))) for (const reason of denied) refused.push(`  ${id}: an allowed phrase covers a match but was not applied: ${reason}`);
