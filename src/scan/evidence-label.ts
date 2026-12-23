@@ -111,6 +111,12 @@ export function redactedSourceLine(sf: ts.SourceFile, line: number, max: number)
   return redactedTokens(sf, sf, max, starts[line]!, line + 1 < starts.length ? starts[line + 1]! : sf.end, new Set());
 }
 
+// The shared step for a target file's path named in a coverage row: a folder or file name shaped
+// like a credential is masked.
+export function redactedPath(path: string): string {
+  return redactSecrets(path);
+}
+
 // The printable names of a property/element-access chain rooted at an identifier, outermost last,
 // or undefined when the chain does not bottom out in one. Every element key, literal or computed,
 // prints as the placeholder; property names and the root identifier print as written.
