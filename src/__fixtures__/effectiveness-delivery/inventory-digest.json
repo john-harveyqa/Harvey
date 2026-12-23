@@ -1,6 +1,6 @@
 {
- "sha256": "abe5bf3be6dc75a4d3f0ac0e4a25bb30b8bbc608979879584a063e1b52501fda",
- "registryProjectionSha256": "94bc9fa1cdbd2e94b2d0bbe0895076143c76ffeece0c5c35adc5f14ebfa7b8bc",
- "seal": "0050236eaa987e888ff223d9888f7da4ec2a37aa81ed95c485b1675c4b8765cb",
- "movedBy": "GitLab#3294 (branch feature/sweep-3294-m7-unreadable-next-row on origin/main 7535af5e1): MEASURED 2026-12-22. The registry delta is one row: detector:perf-code gains the coverage-disclosure family of the taxonomy 'M7 — Barrel-import check next version unread' written in src/detectors/perf-code.ts, so disclosure families move 71 to 72 and finding families stay 438 (src/effectiveness-pin.test.ts). Re-pinned with `detector-census --write-effectiveness-pin`; no full-inventory line diff against main was taken."
+ "sha256": "0066c3283804ce11add0e1a0634fdc3c52bac52f9c3ae790cb15476e1c365f8e",
+ "registryProjectionSha256": "4d29d73faffde379ac23f05328b7b9b88ea8bbd8b49ec845381bc1ec16003199",
+ "seal": "6832873b7a348789c8ce1da9ba0159260c5950636cdde62ee0a86101871193be",
+ "movedBy": "GitLab#1592 (branch feature/sweep-1118-m7-m10-scorers on origin/main 6e29c8574): MEASURED 2026-12-22. validate-connected's cadence moved from none to the .gitlab-ci.yml job heavy:connected in src/scored-gates.ts, so the inventory gains one venue row, validate-connected, with no corpus ids and no covered families (scorerCorpus has no branch for that gate; GitLab#3328 tracks it). A full-inventory diff of `detector-census --effectiveness-json` before and after the registration is 29 lines, all inside that one venue row; no producer, family or exemption row moved. The M7 dynamic scorer and its captures (GitLab#1118) move nothing here: the digest after them equals the digest after the registration alone. Re-pinned with `detector-census --write-effectiveness-pin`."
 }
