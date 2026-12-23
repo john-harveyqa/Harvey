@@ -32,6 +32,9 @@ const PROSE: readonly RegExp[] = [
   new RegExp(`(?<![\\w.-])${NAME}(=)(?=[ \\t]+(?:query[ \\t]+)?(?:parameters?|params?)(?![\\w-]))`, "dg"),
   // `secret redaction`, `secret: prefixes, JWT, PEM`: the word `secret` followed by a word about handling one.
   /(?<![A-Za-z])secrets?((?::[ \t]+|[ \t]+)(?:redaction|detection|scanning|scrubbing|rotation|handling|prefixes|patterns|exposure|disclosure|comparison|validation|management|material))(?![\w-])(?![ \t]*[:=])(?=$|[\r\n.,;:)\]`"']|[ \t]+(?:[A-Za-z(]|\d{1,5}-[RS]\d{1,2}-\d))/dgi,
+  // `token prefixes, JWT`: the one list of kinds a posted verdict opened with `token` (operator ruling on
+  // GitLab #3355). No other words after `token`, and no other credential word before `prefixes`.
+  /(?<![\w.-])token([ \t]+prefixes)(?=,[ \t]+(?:JWT|PEM)(?![\w-]))/dg,
 ];
 
 // `the first pass: "every criterion is met"`: a named review pass and a quoted sentence of plain words,

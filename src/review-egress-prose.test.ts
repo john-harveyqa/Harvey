@@ -427,3 +427,27 @@ describe("the rest of the line is still read for a random-looking token", () => 
     expect(post(summary)).toEqual({ readBack: summary, rewritten: [] });
   });
 });
+
+// The list of kinds opened by `token`, as one posted verdict wrote it, and only in that form.
+const KINDS = "A scan of the added lines and of the PR body for home and temp paths, token prefixes, JWT, PEM, password, secret, process.env, NODE_OPTIONS, NODE_DEBUG, spawn and exec matched only a RegExp .exec call in the code and the words 'spawn-policy input' in the PR body.";
+
+describe("token prefixes before JWT or PEM", () => {
+  it.each([KINDS, "token prefixes, PEM and so on"])("posts unchanged: %s", (summary) => {
+    expect(post(summary)).toEqual({ readBack: summary, rewritten: [] });
+  });
+
+  it.each([
+    ["a mixed token within the four words", `token prefixes, JWT, ${TOKEN}`],
+    ["a random-looking token later on the line", `token prefixes, JWT, PEM, and then it printed ${TOKEN}`],
+    ["the phrase with neither JWT nor PEM next", "token prefixes, provider keys and so on"],
+    ["the phrase with no list after it", "token prefixes are listed"],
+    ["the list opened by password", `${PASS}word prefixes, JWT, PEM`],
+    ["the list opened by api_key", "api_key prefixes, JWT, PEM"],
+    ["the list opened by bearer", "bearer prefixes, JWT, PEM"],
+    ["a longer name ending in token", "auth_token prefixes, JWT, PEM"],
+  ])("refuses %s", (_name, summary) => {
+    const { api, comments } = memory();
+    expect(() => postVerdict(api, REPO, 7, verdict(summary), [])).toThrow(/refusing to publish/);
+    expect(comments).toHaveLength(0);
+  });
+});
