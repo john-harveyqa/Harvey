@@ -451,11 +451,15 @@ const unreadableNestedManifests = (nested: readonly NestedSupply[]): string[] =>
 // checksum): a `.pnpmfile*` beside it or at the root, or a setting there that names one. A settings file that is
 // present and left unread counts as naming one.
 function hookMayApply(context: DependencyInput["context"], lockfile: string): boolean {
-  const folders = [...new Set([posix.dirname(lockfile), "."])];
+  const folders = new Set([posix.dirname(lockfile), "."]);
+  const beside = (path: string): boolean => folders.has(posix.dirname(path));
+  const settings = (path: string): boolean => beside(path) && [".npmrc", "pnpm-workspace.yaml"].includes(posix.basename(path));
   const unread = [...context.unadmittedPaths, ...context.unreadablePaths, ...context.unassessedAliases.map((alias) => alias.path)];
-  if ([...context.paths, ...unread].some((path) => posix.basename(path).startsWith(".pnpmfile") && folders.includes(posix.dirname(path)))) return true;
-  return folders.flatMap((folder) => [".npmrc", "pnpm-workspace.yaml"].map((file) => posix.join(folder, file))).some((path) => unread.includes(path)
-    || (context.readAdmittedText(path) ?? "").split("\n").some((line) => !/^\s*[#;]/.test(line) && line.toLowerCase().includes("pnpmfile")));
+  if ([...context.paths, ...unread].some((path) => beside(path) && posix.basename(path).startsWith(".pnpmfile")) || unread.some(settings)) return true;
+  // The path handed to the reader is the listing's own: one built from the lockfile's path carries what named that path
+  // into the reader, which the source-text walk (src/evidence-source-text.test.ts) follows to every other caller of it.
+  return context.paths.filter(settings).some((path) => (context.readAdmittedText(path) ?? "").split("\n")
+    .some((line) => !/^\s*[#;]/.test(line) && line.toLowerCase().includes("pnpmfile")));
 }
 
 // GitLab #3279: lockfileSyncUnits asks whether a lockfile records a name. This asks, of the units it calls recorded,
