@@ -286,6 +286,15 @@ describe("run-audit CLI export capture", () => {
 
   afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
+  it("the fresh export carries the effectiveness section, each produced row delivered or withheld (GitLab #1168)", () => {
+    expect(engagement.effectiveness).toMatchObject({ schemaVersion: 1, kind: "harvey-effectiveness" });
+    const section = engagement.effectiveness!;
+    const { rows, cells } = section.accounting;
+    expect(rows.produced).toBe(rows.delivered + rows.withheld);
+    expect(cells.produced).toBe(cells.delivered + cells.withheld);
+    if (section.state === "delivered") expect(section.rows).toHaveLength(rows.produced);
+  });
+
   it("executes the supplied complete registry through M1 in both export paths", () => {
     expect(engagement.findings.some((finding) => finding.evidence === REGISTRY_CANARY)).toBe(true);
     expect(sarifOnly.runs[0]!.results.some((result) => (result as { message: { text: string } }).message.text.includes(REGISTRY_CANARY))).toBe(true);

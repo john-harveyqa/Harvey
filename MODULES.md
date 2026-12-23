@@ -2,8 +2,8 @@
 
 A single-page reference for the complete **M1–M10 security & codebase-health audit**.
 
-**Scope authority is `briefs/audit-modules.md`** — this file summarises it and adds the measured
-detector counts and run commands. Where the two disagree, the brief wins.
+**Scope authority is `briefs/audit-modules.md`** — this file summarises it and adds the run
+commands. Where the two disagree, the brief wins.
 
 > **All ten modules carry equal weight.** None is "the lead," none is secondary. Running a
 > security-only (or any ad-hoc) subset is a defect, not a scan. Security is the *wedge* that gets
@@ -13,28 +13,35 @@ detector counts and run commands. Where the two disagree, the brief wins.
 
 ## At a glance
 
-Detector counts below are **MEASURED 2026-08-01** via `pnpm detector-census`. They count
-**detectors capable of firing**, which is *not* recall. **Re-run the census rather than quoting this
-table** — it moves with every detector that lands.
+This table says what each module answers and where it runs. It deliberately carries no detector
+count: the number of detectors a module has is an inventory of Harvey's own code, and it says
+nothing about how well the module detects. Two commands give the two different things:
 
-| # | Module | Detectors | Tier | What it answers for the client |
-|---|--------|----------:|------|--------------------------------|
-| **M1** | Multi-tenant security | **238** | free → connected → paid-LLM | *Can one customer reach another's data?* |
-| **M2** | Local penetration test | **39** | dynamic (live stack) | *Is that exposure actually reachable — show me the row.* |
-| **M3** | Hotspot analysis | **6** | external plugin | *Where should remediation budget go?* |
-| **M4** | Duplication | **1** | source-only | *Where will one fix miss three copies?* |
-| **M5** | Slop / dead code | **16** | source-only | *How much of this codebase is dead weight?* |
-| **M6** | Simplification / maintainability | **33** | free indicators → paid triage | *What was hand-rolled that a library already does?* |
-| **M7** | Performance | **32** | source + connected + local-run | *What's slow, and what does it cost?* |
-| **M8** | Test quality & intent | **11** | source + target test suite | *Is the coverage number lying to me?* |
-| **M9** | Server→client boundary | **21** | source-only | *Is privileged data being shipped to the browser?* |
-| **M10** | Data classification | **42** | connected or schema | *Which data is exposed — not just "data".* |
-| | **Total distinct detectors** | **439** | | |
+- **Inventory** (how many detectors exist, per module): `pnpm detector-census`. M4 and M3 are small
+  there because both mostly wrap external engines (jscpd, the `vitals` plugin), and M8's mutation
+  engine (StrykerJS) is external and uncounted.
+- **Effectiveness** (what was measured, per module and per tier): `tools/harvey-tsx
+  src/cli/effectiveness-result.ts`. Every rate is printed with its numerator and denominator, and a
+  module and tier with no measurement is listed as not assessed with its reason. The same result
+  is carried into the `findings.json` of every fresh `run-audit` export (`effectiveness`) and
+  rendered in that client report under "Detection effectiveness by module and tier". A report
+  assembled from a recorded bundle states that it carries no effectiveness record.
 
-M4's count of 1 and M3's of 6 are honest, not gaps: both modules are mostly **wrappers around
-external engines** (jscpd, the `vitals` plugin), so the detector count measures Harvey's own code,
-not the module's power. M8 is the same shape — 11 static test-intent detectors plus StrykerJS,
-which is external and uncounted.
+Run the command and read its output; a number copied into this file goes stale with the next
+detector that lands.
+
+| # | Module | Tier | What it answers for the client |
+|---|--------|------|--------------------------------|
+| **M1** | Multi-tenant security | free → connected → paid-LLM | *Can one customer reach another's data?* |
+| **M2** | Local penetration test | dynamic (live stack) | *Is that exposure actually reachable — show me the row.* |
+| **M3** | Hotspot analysis | external plugin | *Where should remediation budget go?* |
+| **M4** | Duplication | source-only | *Where will one fix miss three copies?* |
+| **M5** | Slop / dead code | source-only | *How much of this codebase is dead weight?* |
+| **M6** | Simplification / maintainability | free indicators → paid triage | *What was hand-rolled that a library already does?* |
+| **M7** | Performance | source + connected + local-run | *What's slow, and what does it cost?* |
+| **M8** | Test quality & intent | source + target test suite | *Is the coverage number lying to me?* |
+| **M9** | Server→client boundary | source-only | *Is privileged data being shipped to the browser?* |
+| **M10** | Data classification | connected or schema | *Which data is exposed — not just "data".* |
 
 **Stack coverage.** Every module is written against Supabase Postgres + RLS, but **Prisma/Postgres
 is a first-class supported shape** (epic #756), and since #869/#901 `detectOrm` also resolves
@@ -438,6 +445,7 @@ package. Do **not** market as generic code quality — that is the commoditized 
 
 ---
 
-*Detector counts measured 2026-08-01 with `pnpm detector-census`. Re-run it rather than quoting
-this file — the numbers move with every detector that lands, and a stored number becomes an
-argument's premise long after it stops being true.*
+*This file carries no detector counts and no scores. `pnpm detector-census` prints the inventory
+and `tools/harvey-tsx src/cli/effectiveness-result.ts` prints what was measured, with its
+denominators. Run them; a stored number becomes an argument's premise long after it stops being
+true.*

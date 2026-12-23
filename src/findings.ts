@@ -9,6 +9,7 @@ import { residualScopeDisclosures, residualScopeErrors, type ResidualScopeInvent
 import { validateReadinessDiffV1 } from "./audit-diff.js";
 import { validateReadinessDeliveryV1, type ReadinessDeliveryV1 } from "./audit-readiness-delivery.js";
 import { validateJourneyCoverageV1, type JourneyCoverageV1 } from "./journey-grade-schema.js";
+import { validateEffectivenessSectionV1, type EffectivenessSectionV1 } from "./effectiveness-report.js";
 import { assertReadinessBuiltBundlePreservedV1, reconcileReadinessBuiltBundleFindingsV1, validateReadinessBuiltBundleDocumentV1, type ReadinessBuiltBundleDocumentV1 } from "./audit-built-bundle-evidence.js";
 
 export const SEVERITIES = ["Critical", "High", "Medium", "Low", "Perf", "Info", "Watch"] as const;
@@ -678,6 +679,10 @@ export interface FindingsDocument {
   // journey tier produced none. Statuses, not findings: a journey row carries no severity, because
   // criticality is the client's to confirm. Absent only on a document assembled before the tier existed.
   journeyCoverage?: JourneyCoverageV1;
+  // What was measured about Harvey's own detectors, per module and tier (GitLab #1168): every score
+  // with its numerator and denominator, every unscored module/tier with its reason. Absent only on a
+  // document assembled before the section existed; the renderer then states that gap for all ten modules.
+  effectiveness?: EffectivenessSectionV1;
   // Operator/counsel-approved limitations & liability wording (#1048).
   legalTerms?: LegalTerms;
   // Complete residual assessment inventory. It remains separate from defects: unresolved and
@@ -1476,6 +1481,7 @@ export function validateFindings(data: unknown, context: FindingsValidationConte
   if (data.baseline !== undefined) validateBaseline(data.baseline, errors, data.findings);
   if (data.testQuality !== undefined) validateTestQuality(data.testQuality, errors);
   if (data.journeyCoverage !== undefined) errors.push(...validateJourneyCoverageV1(data.journeyCoverage));
+  if (data.effectiveness !== undefined) errors.push(...validateEffectivenessSectionV1(data.effectiveness));
   if (data.auditEvidence !== undefined) validateAuditEvidence(data.auditEvidence, errors);
   if (data.fixHandoff !== undefined) validateFixHandoff(data.fixHandoff, errors);
   if (data.readiness !== undefined) {

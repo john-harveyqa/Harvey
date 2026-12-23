@@ -127,6 +127,8 @@ import { discloseReadinessSetupFailure, executeBoundReadinessPlan, parseReadines
 import { captureSourceSentinel, type SourceSentinelV1 } from "../disposable-target.js";
 import { baselineLedger, conservationLedger, formatBaselineLedger, formatLedger } from "../conservation-ledger.js";
 import { journeyCoverageAssemblyLedger, planJourneyCoverageDelivery } from "../journey-coverage-delivery.js";
+import { engagementTextClaims } from "../effectiveness-claims.js";
+import { effectivenessLedger, formatEffectivenessSummary } from "../effectiveness-report.js";
 import { buildExecutionPlan, formatExecutionPlan } from "../audit-plan.js";
 import { assertAuditComplete, AUDIT_MODULES, buildAuditCoverage, type EngagementEnv, formatAuditCoverage } from "../audit-coverage.js";
 import { applyBaseline } from "../audit-diff.js";
@@ -320,6 +322,20 @@ const registryFlags = args.filter((value) => value === "--semgrep-registry-dir" 
 if (registryFlags.length > 1 || registryFlags.some((value) => value !== "--semgrep-registry-dir")) {
   console.error("--semgrep-registry-dir requires one explicit snapshot directory as a separate argument.");
   process.exit(2);
+}
+
+// GitLab #1168: the operator's own words are client text too, and a count of Harvey's detectors is not
+// a score. The --meta wording is read here, before any module runs and before a recorded bundle is
+// assembled, so a wording problem costs seconds and no finished audit. Nothing later refuses a
+// document on this: a file this read does not parse is left to the step that reads it as before.
+if (metaPath) {
+  let metaText: unknown;
+  try { metaText = JSON.parse(readFileSync(metaPath, "utf8")); } catch { metaText = undefined; }
+  const metaClaims = engagementTextClaims(metaText);
+  if (metaClaims.length) {
+    console.error(`--meta wording refused before the audit starts (nothing has run yet):\n${metaClaims.map((claim) => `  - meta.${claim}`).join("\n")}\nEdit the --meta file and run the same command again.`);
+    process.exit(2);
+  }
 }
 
 // The assembly branch is before discovery, probing and execution. Tier flags authorize fresh
@@ -761,6 +777,11 @@ if (findingsOut || sarifOut) {
     console.log(`Journey Coverage report rows: ${doc.journeyCoverage.journeys.length} client-confirmed journey(s), ${plan.confirmed.length + plan.candidates.length} test(s) listed row by row, ${plan.dispositions.length} further unconfirmed candidate(s) counted in ${plan.rollups.length} group(s); journey tier ${doc.journeyCoverage.tier.execution}`);
   }
 
+  // GitLab #1168: what was measured about the detectors that produced this report, per module and tier.
+  // Loaded here because only an export needs the calibration corpus the upstream producer reads.
+  const producedEffectiveness = (await import("../effectiveness-engagement.js")).engagementEffectiveness();
+  doc.effectiveness = producedEffectiveness;
+
   // Compare full documents so provenance can distinguish source changes from checkpoints,
   // changed tools/scope and unknown evidence before reporting new or resolved findings.
   if (baseline) {
@@ -797,6 +818,19 @@ if (findingsOut || sarifOut) {
     readinessExecutionFailed = true;
     console.error("\nREADINESS DELIVERY FAIL — source-bound readiness evidence was lost or altered during engagement assembly; its outcomes are withheld.");
   }
+
+  // GitLab #1168: after every document transformation, each effectiveness row the result produced is in
+  // the document unchanged, or the result was withheld whole with its reason. Never a partial table.
+  const carriedEffectiveness = doc.effectiveness;
+  const effectivenessCheck = effectivenessLedger(producedEffectiveness, carriedEffectiveness?.state === "delivered" ? carriedEffectiveness : null);
+  if (!effectivenessCheck.ok || carriedEffectiveness?.state !== producedEffectiveness.state) {
+    console.error(`\nEFFECTIVENESS LEDGER FAIL — the per-module effectiveness result did not reach the assembled document intact: ${effectivenessCheck.errors.join("; ") || "the section is missing or changed state"}`);
+    console.error(deliveredNothing(findings.length, "the effectiveness ledger did not balance (above)"));
+    process.exit(1);
+  }
+  if (producedEffectiveness.state === "delivered") console.log(`EFFECTIVENESS LEDGER PASS — rows ${effectivenessCheck.rows.delivered}/${effectivenessCheck.rows.produced}, module/tier cells ${effectivenessCheck.cells.delivered}/${effectivenessCheck.cells.produced}; result sha256 ${producedEffectiveness.source.sha256.slice(0, 12)}`);
+  else console.error(`\n⚠ EFFECTIVENESS WITHHELD — ${producedEffectiveness.reasonCode}: the report states "not assessed" for all ten modules in its effectiveness section. ${producedEffectiveness.reason}`);
+  console.log(`Effectiveness of the detectors that produced this report, per module and tier (answer-key rates, never a detector count):\n${formatEffectivenessSummary(producedEffectiveness).map((line) => `  ${line}`).join("\n")}`);
 
   // An assembled document that fails the report schema is not a deliverable in ANY format, so this
   // stops both exports — a SARIF built from a set that could not be validated would carry the same

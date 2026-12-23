@@ -9,6 +9,7 @@ import type { ReadinessBuiltBundleDocumentV1 } from "../src/audit-built-bundle-e
 import type { BuiltBundlePopulationNameV1 } from "../src/audit-built-bundle-delivery.js";
 import type { JourneyCoverageV1 } from "../src/journey-grade-schema.js";
 import type { journeyCoverageLedger } from "../src/journey-coverage-delivery.js";
+import type { EffectivenessSectionV1, effectivenessLedger } from "../src/effectiveness-report.js";
 
 export declare const DRAFT_NOTICE: string;
 export declare const DRAFT_TERMS: [string, string][];
@@ -22,6 +23,12 @@ export declare function journeyCoverageSection(coverage: JourneyCoverageV1 | und
 export declare function reconcileJourneyCoverageHtml(coverage: JourneyCoverageV1 | undefined, ledger: CoverageRow[] | undefined, html: string): {
   ok: boolean;
   ledger: ReturnType<typeof journeyCoverageLedger> | null;
+  errors: string[];
+};
+export declare function effectivenessSection(section: EffectivenessSectionV1 | undefined, ledger: CoverageRow[] | undefined): string;
+export declare function reconcileEffectivenessHtml(section: EffectivenessSectionV1 | undefined, ledger: CoverageRow[] | undefined, html: string): {
+  ok: boolean;
+  ledger: ReturnType<typeof effectivenessLedger> | null;
   errors: string[];
 };
 export declare function derivedScopeLimits(coverage: CoverageRow[] | undefined): string;
