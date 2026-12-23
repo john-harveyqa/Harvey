@@ -44,9 +44,15 @@ export const M2_DYNAMIC_CAPTURE = "src/pentest/__fixtures__/m2-dynamic-capture/v
 export const M2_DYNAMIC_REPLAY = "src/pentest/__fixtures__/m2-dynamic-capture/vuln-seam-app.replay.json";
 const M2_CONTROL_MAP = `${M2_DYNAMIC_TARGET}/harvey-controls.json`;
 
-/** Records the run the capture is assembled from; needs Docker and the Supabase CLI (docs/runbooks/m2-pentest-ops.md). */
-export const M2_DYNAMIC_RECORD_COMMAND = `HARVEY_M2_HTTP_CAPTURE=<empty directory> tools/harvey-tsx src/cli/dynamic-validate.ts ${M2_DYNAMIC_TARGET} --execute`;
-const M2_DYNAMIC_ASSEMBLE_COMMAND = "tools/harvey-tsx src/cli/m2-dynamic-capture.ts --mode assemble --from <that directory>";
+/**
+ * Records the run the capture is assembled from; needs Docker and the Supabase CLI (docs/runbooks/m2-pentest-ops.md).
+ * The target is copied out of this repository first: in place, the app install is refused, because the folder above the
+ * target holds Harvey's own pnpm-lock.yaml and its workspaces do not list the target (installRoot, src/client-install.ts),
+ * and the run then probes the data layer only and records nothing (MEASURED 2026-12-23). GitLab #3341 is the lockfile of
+ * its own that would let the target run in place.
+ */
+export const M2_DYNAMIC_RECORD_COMMAND = `W=<a new empty directory outside every repository>; cp -R ${M2_DYNAMIC_TARGET} "$W/vuln-seam-app" && mkdir "$W/capture" && HARVEY_M2_HTTP_CAPTURE="$W/capture" tools/harvey-tsx src/cli/dynamic-validate.ts "$W/vuln-seam-app" --execute --out "$W/out"`;
+const M2_DYNAMIC_ASSEMBLE_COMMAND = 'tools/harvey-tsx src/cli/m2-dynamic-capture.ts --mode assemble --from "$W/capture"';
 const M2_DYNAMIC_REPLAY_COMMAND = "tools/harvey-tsx src/cli/m2-dynamic-capture.ts --mode replay";
 
 type M2DynamicProducer = "m2:route-result-converters" | "m2:upload-attack-suite";

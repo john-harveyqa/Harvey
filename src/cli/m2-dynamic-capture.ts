@@ -1,10 +1,13 @@
 // The recording the M2 / dynamic effectiveness score replays (GitLab #1118): assemble it from a live
 // run's pass files, re-derive the committed replay, or check that the replay is current.
 //
-//   1. Record (needs Docker and the Supabase CLI; boots targets/vuln-seam-app and probes it):
-//        HARVEY_M2_HTTP_CAPTURE=<empty directory> tools/harvey-tsx src/cli/dynamic-validate.ts targets/vuln-seam-app --execute
-//      Each recorded pentest pass writes <directory>/<pass>.json (src/pentest/http-capture.ts).
-//   2. tools/harvey-tsx src/cli/m2-dynamic-capture.ts --mode assemble --from <directory> [--recorded-on YYYY-MM-DD]
+//   1. Record (needs Docker and the Supabase CLI; boots a copy of targets/vuln-seam-app and probes it). W is a new empty
+//      directory outside every repository: run in place, the app install is refused and nothing is recorded
+//      (M2_DYNAMIC_RECORD_COMMAND, src/effectiveness-m2-dynamic.ts, says why).
+//        cp -R targets/vuln-seam-app "$W/vuln-seam-app" && mkdir "$W/capture" && \
+//          HARVEY_M2_HTTP_CAPTURE="$W/capture" tools/harvey-tsx src/cli/dynamic-validate.ts "$W/vuln-seam-app" --execute --out "$W/out"
+//      Each recorded pentest pass writes $W/capture/<pass>.json (src/pentest/http-capture.ts).
+//   2. tools/harvey-tsx src/cli/m2-dynamic-capture.ts --mode assemble --from "$W/capture" [--recorded-on YYYY-MM-DD]
 //      Writes the committed recording and its replay, and prints the score.
 //   3. tools/harvey-tsx src/cli/m2-dynamic-capture.ts --mode replay
 //      After a probe change: re-derives the replay from the committed recording.
@@ -84,7 +87,7 @@ async function main(): Promise<number> {
       schema: 1,
       target: M2_DYNAMIC_TARGET,
       recordedAt: recordedOn,
-      recordedBy: `a live \`dynamic-validate ${M2_DYNAMIC_TARGET} --execute\` run with HARVEY_M2_HTTP_CAPTURE set`,
+      recordedBy: `a live \`dynamic-validate --execute\` run over a copy of ${M2_DYNAMIC_TARGET} with HARVEY_M2_HTTP_CAPTURE set`,
       targetDigests: m2TargetDigests(),
       passes,
     };
