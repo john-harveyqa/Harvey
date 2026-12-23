@@ -11,7 +11,7 @@
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { loadSources, type SourceInventoryScope } from "../detectors/load-sources.js";
-import { findEntriesNamed, readFileInside } from "../fs-walk.js";
+import { findEntriesNamed, readBytesInside } from "../fs-walk.js";
 import { discoverTargets } from "../pentest/targets.js";
 import { productSourceInventoryForScope } from "../source-inventory.js";
 import { encodedTargetPath } from "./target-path-identity.js";
@@ -216,17 +216,29 @@ export function detectOrm(dir: string, scope?: SourceInventoryScope): TargetOrm 
 // Manifests outside package.json that can declare a Supabase client; naming Supabase anywhere in one is enough (GitLab#3276).
 const OTHER_MANIFESTS = ["deno.json", "deno.jsonc", "import_map.json", "pnpm-workspace.yaml", "requirements.txt", "pyproject.toml"];
 
+const MAX_MANIFEST_BYTES = 1024 * 1024;
+
+export interface SupabaseSign {
+  /** Target-relative path of what was found, as on disk; absent when the search itself stopped. */
+  readonly path?: string;
+  /** Client-readable phrase, its path percent-encoded. */
+  readonly text: string;
+  /** False where the phrase says the thing was not opened: a link, an unreadable file, a stopped search. */
+  readonly followed: boolean;
+}
+
 /**
- * Why a Supabase project may sit somewhere in the audited tree, one client-readable phrase per sign (GitLab#3249, review
+ * Why a Supabase project may sit somewhere in the audited tree, one entry per sign (GitLab#3249, review
  * 220-S2-1; GitLab#3276). `detectOrm` reads the root alone, so a root `prisma` or `pg` dependency would hide a project under
  * `apps/`. A sign is a `supabase` folder at any depth, a `package.json` declaring the `supabase` CLI or an `@supabase/`
  * package (by name, or as an alias's target), another manifest naming Supabase, and also whatever leaves the answer open:
  * a search that stopped early, a `supabase` entry that is a link, or a manifest that did not read or parse inside the tree.
- * `node_modules` is not entered. Paths come back percent-encoded.
+ * `node_modules` is not entered, and a manifest over 1 MiB counts as unread.
  */
-export function supabaseSigns(dir: string): string[] {
+export function supabaseSigns(dir: string): SupabaseSign[] {
   const walk = findEntriesNamed(dir, ["package.json", "supabase", ...OTHER_MANIFESTS], { skipFolders: ["node_modules", ".git"] });
-  const signs = walk.complete ? [] : [`the search of the tree stopped early (at ${encodedTargetPath((walk.stopped ?? ".").split(": ")[0]!)}), so part of it was not searched`];
+  const signs: SupabaseSign[] = walk.complete ? [] : [{ text: `the search of the tree stopped early (at ${encodedTargetPath((walk.stopped ?? ".").split(": ")[0]!)}), so part of it was not searched`, followed: false }];
+  const read = (full: string): string => readBytesInside(dir, full, MAX_MANIFEST_BYTES).toString("utf8");
   for (const path of walk.found) {
     const name = path.slice(path.lastIndexOf("/") + 1).toLowerCase();
     const shown = encodedTargetPath(path);
@@ -234,17 +246,17 @@ export function supabaseSigns(dir: string): string[] {
       const full = join(dir, path);
       if (name === "supabase") {
         const entry = lstatSync(full);
-        if (entry.isSymbolicLink()) signs.push(`${shown} is a link, which was not followed`);
-        else if (entry.isDirectory()) signs.push(`${shown} is a folder named supabase`);
+        if (entry.isSymbolicLink()) signs.push({ path, text: `${shown} is a link, which was not followed`, followed: false });
+        else if (entry.isDirectory()) signs.push({ path, text: `${shown} is a folder named supabase`, followed: true });
       } else if (name === "package.json") {
-        const manifest = JSON.parse(readFileInside(dir, full)) as Record<string, unknown>;
+        const manifest = JSON.parse(read(full)) as Record<string, unknown>;
         const declares = ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"].some((field) => Object.entries((manifest[field] ?? {}) as object).some(([dependency, version]) => dependency === "supabase" || dependency.startsWith("@supabase/") || String(version).includes("@supabase/")));
-        if (declares) signs.push(`${shown} declares a Supabase package`);
-      } else if (/supabase/i.test(readFileInside(dir, full))) {
-        signs.push(`${shown} names Supabase`);
+        if (declares) signs.push({ path, text: `${shown} declares a Supabase package`, followed: true });
+      } else if (/supabase/i.test(read(full))) {
+        signs.push({ path, text: `${shown} names Supabase`, followed: true });
       }
     } catch {
-      signs.push(`${shown} could not be read, so what it declares is not known`);
+      signs.push({ path, text: `${shown} could not be read, so what it declares is not known`, followed: false });
     }
   }
   return signs;

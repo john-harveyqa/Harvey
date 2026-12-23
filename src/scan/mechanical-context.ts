@@ -32,7 +32,7 @@ import { collectWorkspaceManifests } from "../workspaces.js";
 import { inBuildTree } from "./build-output.js";
 import { resolvedTree } from "./dependencies.js";
 import { productSourceInventory } from "../source-inventory.js";
-import { detectOrm, detectTargetFramework, supabaseSigns, type TargetFramework, type TargetOrm } from "./framework-detect.js";
+import { detectOrm, detectTargetFramework, supabaseSigns, type SupabaseSign, type TargetFramework, type TargetOrm } from "./framework-detect.js";
 import type { UnassessedAlias, WideDirectory } from "./scan-scope.js";
 import { targetPathIdentityProblem } from "./target-path-identity.js";
 import { jsonNestingReason } from "../json-nesting.js";
@@ -277,13 +277,15 @@ export class MechanicalScanContext {
   readonly #root: string;
   readonly #sourceScope: SourceInventoryScope;
   #orm?: TargetOrm;
+  readonly #supabaseSigns?: readonly SupabaseSign[];
   #producer?: { readonly owner: string; readonly rootAdapter: boolean };
   readonly #rootAccesses = new Set<string>();
   readonly #producerScopes: string[] = [];
   #disposed = false;
 
-  constructor(root: string, options: { readonly unassessedAliases?: readonly UnassessedAlias[]; readonly unreadablePaths?: readonly string[]; readonly wideDirectories?: readonly WideDirectory[] } = {}) {
+  constructor(root: string, options: { readonly unassessedAliases?: readonly UnassessedAlias[]; readonly unreadablePaths?: readonly string[]; readonly wideDirectories?: readonly WideDirectory[]; readonly supabaseSigns?: readonly SupabaseSign[] } = {}) {
     const started = performance.now();
+    this.#supabaseSigns = options.supabaseSigns;
     // GitLab #2152: on a directory the scan scope did not copy first, a file or directory the process may not read
     // is skipped and named in M1-UNREAD-00 instead of ending the construction with EACCES.
     const unreadable: string[] = [];
@@ -550,10 +552,14 @@ export class MechanicalScanContext {
     return this.#orm ??= detectOrm(this.#root, this.#sourceScope);
   }
 
-  /** Why a Supabase project may sit anywhere in the tree (framework-detect.ts), which `orm`, the root alone, does not say. */
-  get supabaseSigns(): string[] {
+  /**
+   * Why a Supabase project may sit anywhere in the tree (framework-detect.ts), which `orm`, the root alone, does not say.
+   * A caller that scans a copy passes the signs found in the audited tree, since the copy leaves things out; `read` is
+   * false for a sign this context did not open.
+   */
+  get supabaseSigns(): { text: string; read: boolean }[] {
     this.#assertLive();
-    return supabaseSigns(this.#root);
+    return (this.#supabaseSigns ?? supabaseSigns(this.#root)).map(({ path, text, followed }) => ({ text, read: followed && path !== undefined && this.#admittedPaths.has(path) }));
   }
 
   /**

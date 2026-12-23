@@ -32,6 +32,7 @@ import {
 } from "./mechanical-phase-cache.js";
 import { MechanicalScanContext, type ContextAlias, type MechanicalContextMetrics } from "./mechanical-context.js";
 import { runRegisteredMechanicalDetectors, type DetectorExecutionRecord } from "./mechanical-detector-registry.js";
+import { supabaseSigns } from "./framework-detect.js";
 import { runRegisteredConfigurationDetectors } from "./mechanical-configuration-registry.js";
 import { lonePackageTree, provenEmptyLockfile, targetLockfileEntries } from "../sbom.js";
 import { observeOsvInputs, runRegisteredDependencyDetectors } from "./mechanical-dependency-registry.js";
@@ -197,7 +198,8 @@ export async function runMechanicalScanDetailed(opts: MechanicalScanOptions): Pr
   const { scanDir, cleanup, gitRefusal, unassessedAliases, unreadablePaths, wideDirectories } = resolveScanScope(dir, { skipUnreadable: true, leaveOutWideDirectories: true });
   let ownedContext: MechanicalScanContext | undefined;
   try {
-    ownedContext = new MechanicalScanContext(scanDir, { unassessedAliases, unreadablePaths, wideDirectories });
+    // GitLab#3276: searched in the audited folder, which the M1 coverage probe also searches; the copy leaves things out.
+    ownedContext = new MechanicalScanContext(scanDir, { unassessedAliases, unreadablePaths, wideDirectories, supabaseSigns: supabaseSigns(dir) });
     const context = ownedContext;
     const population = (paths: readonly string[]) => {
       const canonical = [...new Set(paths.map((path) => path.split(sep).join("/")))].sort();

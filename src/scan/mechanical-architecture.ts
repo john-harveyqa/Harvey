@@ -38,27 +38,44 @@ function unsupportedDataLayerNote(orm: Exclude<TargetOrm, "unknown" | "supabase"
   };
 }
 
+function listed(items: string[]): string {
+  return items.slice(0, SIGNS_SHOWN).join("; ") + (items.length > SIGNS_SHOWN ? `; and ${items.length - SIGNS_SHOWN} more` : "");
+}
+
+const SOURCE_READ = "JavaScript and TypeScript files included in this scan go to the same source-code checks as the rest of the tree.";
+
 // GitLab#3276: the data layer is read from the root, so a Supabase project elsewhere in the tree leaves the database
-// checks switched off (mechanical-configuration-registry.ts `supabaseSurface`). Say that, never that there is none.
-function withSupabaseSigns(note: Finding, orm: Exclude<TargetOrm, "unknown" | "supabase">, signs: string[]): Finding {
+// checks switched off (mechanical-configuration-registry.ts `supabaseSurface`). Say that, never that there is none. A
+// layer other than Prisma keeps its own impact and fix: its tenant-scope limit holds with or without the Supabase one.
+function withSupabaseSigns(note: Finding, orm: Exclude<TargetOrm, "unknown" | "supabase">, signs: readonly { text: string; read: boolean }[]): Finding {
   const label = ORM_LABELS[orm];
   const tenantScope = orm === "prisma"
     ? "The Prisma app-layer checks of source code are separate and are not affected."
     : orm === "drizzle"
       ? "For Drizzle queries, the builder-chain tenant-scope detector (drizzle-tenant-scope) DID run; the relational-query API (db.query.<table>) and raw SQL were not assessed by it."
       : coveredShape(orm);
-  const shown = signs.slice(0, SIGNS_SHOWN).join("; ") + (signs.length > SIGNS_SHOWN ? `; and ${signs.length - SIGNS_SHOWN} more` : "");
+  const unread = signs.filter((sign) => !sign.read).map((sign) => sign.text);
+  const read = unread.length === 0
+    ? `Read: its ${SOURCE_READ}`
+    : `Not opened by this scan: ${listed(unread)}. No check here read what that sentence lists.${unread.length < signs.length ? ` Read: for the other signs, ${SOURCE_READ}` : ""}`;
+  const impact = "Row-level security, policies and database settings of any Supabase project in this tree were not assessed from its committed files. No finding about them is not a clean result.";
+  const fix = "Run the audit on the folder that holds the Supabase project for the checks of its committed files, and run the connected Supabase pass against its database.";
+  const title = orm === "prisma"
+    ? `Supabase database checks not run — the data layer at the audited root reads as ${label}`
+    : orm === "drizzle"
+      ? "Drizzle data layer: tenant-scope partially assessed; Supabase database checks not run"
+      : `${note.title}; Supabase database checks not run`;
   return {
     ...note,
-    title: `Supabase database checks not run — the data layer at the audited root reads as ${label}`,
+    title,
     taxonomy: `Architecture — ${label} at the root (Supabase database checks not run)`,
-    evidence: `The data layer is read from the audited root, which reads as ${label}. A Supabase project may also sit in this tree: ${shown}. Not read for it: the checks of committed Supabase files (migration row-level security and policies, SECURITY DEFINER functions, dynamic SQL, storage buckets, auth settings in config.toml, Edge Function JWT settings) did not run on this target, so its migrations, schema files and config.toml were not judged by those checks. Read: its JavaScript and TypeScript files go to the same source-code checks as the rest of the tree. ${tenantScope}`,
-    impact: "Row-level security, policies and database settings of any Supabase project in this tree were not assessed from its committed files. No finding about them is not a clean result.",
-    fix: "Run the audit on the folder that holds the Supabase project for the checks of its committed files, and run the connected Supabase pass against its database.",
+    evidence: `The data layer is read from the audited root, which reads as ${label}. A Supabase project may also sit in this tree: ${listed(signs.map((sign) => sign.text))}. Not read for it: the checks of committed Supabase files (migration row-level security and policies, SECURITY DEFINER functions, dynamic SQL, storage buckets, auth settings in config.toml, Edge Function JWT settings) did not run on this target, so its migrations, schema files and config.toml were not judged by those checks. ${read} ${tenantScope}`,
+    impact: orm === "prisma" ? impact : `${note.impact} ${impact}`,
+    fix: orm === "prisma" ? fix : `${note.fix} ${fix}`,
   };
 }
 
-export function architectureFindings(orm: TargetOrm, signs: string[] = []): Finding[] {
+export function architectureFindings(orm: TargetOrm, signs: readonly { text: string; read: boolean }[] = []): Finding[] {
   if (orm === "supabase" || orm === "unknown") return [];
   const note = orm === "prisma" ? prismaArchitectureNote() : orm === "drizzle" ? drizzleArchitectureNote() : unsupportedDataLayerNote(orm);
   return [signs.length ? withSupabaseSigns(note, orm, signs) : note];

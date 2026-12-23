@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildDegradedKnipConfig, buildInferredKnipConfig, detectOrm, detectTargetFramework, detectWorkspaceFrameworks, nonNextWorkspaces, rawSqlDriver } from "./framework-detect.js";
+import { buildDegradedKnipConfig, buildInferredKnipConfig, mayHoldSupabase, supabaseSigns, detectOrm, detectTargetFramework, detectWorkspaceFrameworks, nonNextWorkspaces, rawSqlDriver } from "./framework-detect.js";
 import { detectAppRouterFindings } from "../detectors/app-router.js";
 import { productSourceInventoryForScope,productSourceInventoryForTarget } from "../source-inventory.js";
 
@@ -184,6 +184,14 @@ describe("detectTargetFramework (#573)", () => {
 // #757 (part of #756): ORM/architecture detection — decides whether the Supabase-specific RLS
 // detectors have a surface to analyze. Supabase must win when both signatures are present so a real
 // RLS surface is never suppressed just because Prisma is also a dependency.
+describe("supabaseSigns manifest size limit (GitLab#3276)", () => {
+  it("counts a manifest over 1 MiB as unread instead of reading it", () => {
+    const padded = (bytes: number): string => makeTarget({ "package.json": "{}", "apps/api/requirements.txt": "#".repeat(bytes) });
+    expect(mayHoldSupabase(padded(1024 * 1024))).toBe(false);
+    expect(supabaseSigns(padded(1024 * 1024 + 1))).toEqual([{ path: "apps/api/requirements.txt", text: "apps/api/requirements.txt could not be read, so what it declares is not known", followed: false }]);
+  });
+});
+
 describe("detectOrm (#757)", () => {
   it("uses a current inventory for ORM detection and refreshes standalone calls after a child changes the manifest", () => {
     const dir = makeTarget({
