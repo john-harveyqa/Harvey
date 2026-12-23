@@ -20,7 +20,7 @@ const findings = parseVerdict({ mr: 9, pass: "defect", findings: [
 
 interface Comment { id: number; body: string; created_at: string; author_association: string; user: { login: string }; pull_request_review_id: number | null; path: string; in_reply_to?: number }
 
-function github(opts: { failPostAt?: number; storeThenFail?: boolean; viewer?: string; pendingReview?: boolean } = {}): { rest: Rest; calls: string[]; comments: Comment[]; resolved: Set<number> } {
+function github(opts: { failPostAt?: number; storeThenFail?: boolean; emptyReplyAt?: number; viewer?: string; pendingReview?: boolean } = {}): { rest: Rest; calls: string[]; comments: Comment[]; resolved: Set<number> } {
   const comments: Comment[] = [];
   const resolved = new Set<number>();
   const calls: string[] = [];
@@ -45,7 +45,7 @@ function github(opts: { failPostAt?: number; storeThenFail?: boolean; viewer?: s
       if (b.commit_id !== SHA || b.subject_type !== "file") throw new Error(`unexpected thread body ${JSON.stringify(b)}`);
       comments.push({ id: ++next, body: b.body, created_at: "2026-12-22T01:00:00Z", author_association: "OWNER", user: { login: "john-harveyqa" }, pull_request_review_id: 1, path: b.path });
       if (failing) throw new Error("HTTP 502");
-      return { id: next };
+      return posts === opts.emptyReplyAt ? undefined : { id: next };
     }
     const reply = /\/pulls\/9\/comments\/(\d+)\/replies$/.exec(path!);
     if (method === "POST" && reply) {
@@ -107,6 +107,26 @@ describe("review threads over REST (GitLab #3269)", () => {
     expect(() => postFindingsGithub(api, REPO, 9, findings, false, [])).toThrow(/^HTTP 502; .*no earlier thread of this run stays on #9, and the thread whose call failed may have been created too\. Run post again/);
     expect(gh.comments).toHaveLength(1);
     expect(postFindingsGithub(api, REPO, 9, findings, false, [])).toMatchObject({ posted: ["9-R1-2"], skipped: ["9-R1-1"] });
+  });
+
+  // GitLab #3297: a success with an empty reply used to fail on the missing id, outside the message
+  // that names what the run left public.
+  it("names the threads left public when GitHub answers a thread-creating call with an empty reply", () => {
+    const gh = github({ emptyReplyAt: 2 });
+    const api = createGhRestApi(gh.rest);
+    expect(() => postFindingsGithub(api, REPO, 9, findings, false, [])).toThrow(/^refusing comment id in GitHub's reply undefined; over REST a thread is public once created and is not taken back: review comment 101 of this run stays on #9, and the thread whose call failed may have been created too\. Run post again/);
+    expect(gh.comments).toHaveLength(2);
+    expect(postFindingsGithub(api, REPO, 9, findings, false, [])).toMatchObject({ posted: [], skipped: ["9-R1-1", "9-R1-2"] });
+  });
+
+  // GitLab #3297: the resolved state comes from the proxy's thread route alone; a thread closed with
+  // no Resolution reply has to count as such, not as open.
+  it("reads a thread resolved without a Resolution reply as resolved-without-reason", () => {
+    const gh = github();
+    const api = createGhRestApi(gh.rest);
+    postFindingsGithub(api, REPO, 9, findings, false, []);
+    gh.resolved.add(gh.comments[1]!.id);
+    expect(collectRowsGithub(api, REPO, [9]).rows.map((r) => [r.id, r.answer])).toEqual([["9-R1-1", "open"], ["9-R1-2", "resolved-without-reason"]]);
   });
 
   it("does not use a marker thread another account wrote, and refuses to post over a pending review", () => {

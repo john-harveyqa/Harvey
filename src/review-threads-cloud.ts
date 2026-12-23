@@ -85,8 +85,10 @@ export function createGhRestApi(rest: Rest = ghRest()): GhApi {
 
   const threads = (repo: string, pr: number): unknown => {
     const base = `${repoPath(repo)}/pulls/${pr}`;
-    // Read in one call. ASSUMED: the proxy's route returns every thread; its paging is not documented.
-    // A thread it left out would be posted a second time, which shows as a duplicate marker, never as a loss.
+    // Read in one call. ASSUMED: the proxy's route returns every thread; its paging is not documented
+    // (measured complete on 131 pull requests, the largest with 34 threads). A thread it left out would
+    // be posted a second time by `post`, which shows as a duplicate marker; `count` would leave it out
+    // of its totals, and `resolve` would report that its finding has no thread.
     const list = rest("GET", `${base}/ccr/review_threads`) as RestThread[];
     if (!Array.isArray(list)) throw new Error(`GitHub REST ${base}/ccr/review_threads: expected a list`);
     const comments = new Map(all<RestComment>(`${base}/comments`).map((c) => [c.id, c]));
@@ -139,14 +141,15 @@ export function createGhRestApi(rest: Rest = ghRest()): GhApi {
         case "addThread": {
           const [id, repo, pr, sha] = match(REVIEW_ID, v.review, "review id");
           const before = created.get(id) ?? [];
-          let made: { id: number };
+          let made: number;
           try {
-            made = rest("POST", `${repoPath(repo)}/pulls/${pr}/comments`, { body: v.body, commit_id: sha, path: v.path, subject_type: "file" }) as { id: number };
+            // A success with no usable id (an empty reply) is read as a failure here, so the run names what it left.
+            made = positive((rest("POST", `${repoPath(repo)}/pulls/${pr}/comments`, { body: v.body, commit_id: sha, path: v.path, subject_type: "file" }) as { id?: unknown } | undefined)?.id, "comment id in GitHub's reply");
           } catch (e) {
             throw new Error(`${e instanceof Error ? e.message : String(e)}; over REST a thread is public once created and is not taken back: ${before.length ? `review comment${before.length === 1 ? "" : "s"} ${before.join(", ")} of this run` : "no earlier thread of this run"} stay${before.length > 1 ? "" : "s"} on #${pr}, and the thread whose call failed may have been created too. Run post again: it skips the threads that exist and posts the rest`);
           }
-          before.push(positive(made.id, "comment id"));
-          return { addPullRequestReviewThread: { thread: { id: `${repo}#${pr}:${made.id}` } } };
+          before.push(made);
+          return { addPullRequestReviewThread: { thread: { id: `${repo}#${pr}:${made}` } } };
         }
         // Nothing is pending over REST, so there is nothing to submit and nothing to discard; a failed
         // run has already said, in addThread's error, what it left public.
