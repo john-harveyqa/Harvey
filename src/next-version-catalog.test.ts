@@ -167,12 +167,19 @@ describe("what pnpm applies over a catalog leaves it unresolved", () => {
   });
 
   it.each([
+    ["a .yarnrc.yml", { ".yarnrc.yml": "nodeLinker: node-modules\n" }, ""],
+    ["a yarn.lock and no pnpm lockfile", { "yarn.lock": "" }, ""],
+    ["a bun.lock and no pnpm lockfile", { "bun.lock": "" }, ""],
     ["a .pnpmfile.cjs", { ".pnpmfile.cjs": "module.exports = {}" }, ""],
     ["a .pnpmfile.mjs", { ".pnpmfile.mjs": "export const hooks = {}" }, ""],
     ["a pnpmfile setting", {}, "pnpmfile: hooks.cjs\n"],
     ["configDependencies", {}, "configDependencies:\n  x: 1.0.0\n"],
   ])("%s beside the workspace file", (_name, files, extra) => {
     expect(scan(tree({ [WORKSPACE]: CATALOG("12.3.4") + extra, "package.json": pkg("catalog:"), "app/page.tsx": PAGE, ...files }))).toEqual(WITHHELD);
+  });
+
+  it("keeps reading a catalog where a pnpm lockfile sits beside another one", () => {
+    expect(scan(tree({ [WORKSPACE]: CATALOG("12.3.4"), "package.json": pkg("catalog:"), "app/page.tsx": PAGE, "pnpm-lock.yaml": "", "yarn.lock": "" }))).toEqual(["finding 12.3"]);
   });
 
   it("a root manifest too large or not JSON", () => {

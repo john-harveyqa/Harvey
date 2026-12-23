@@ -168,6 +168,8 @@ interface ScreenedSources {
 const PNPM_WORKSPACE = "pnpm-workspace.yaml";
 // pnpm lets these rewrite any manifest, so a catalog beside one is left unresolved.
 const PNPMFILES = [".pnpmfile.cjs", ".pnpmfile.mjs"];
+// Signs that another package manager, with its own catalogs, installs this folder.
+const OTHER_LOCKFILES = ["yarn.lock", "bun.lock", "bun.lockb"];
 // A catalog list and a root manifest are a few kilobytes. The bounds keep the parse of a client's files short and the
 // text held for them small, per file and across one load.
 export const PNPM_WORKSPACE_MAX_BYTES = 64 * 1024;
@@ -202,7 +204,7 @@ function loadTree(root: string, include: (entry: string) => boolean, scope?: Sou
       return readBytesInside(root, entry.path, limit);
     };
     const load = (): SourceInput["pnpmWorkspace"] => {
-      if (PNPMFILES.some(held)) return undefined;
+      if (PNPMFILES.some(held) || held(".yarnrc.yml") || (OTHER_LOCKFILES.some(held) && !held("pnpm-lock.yaml"))) return undefined;
       try {
         const yaml = bytes(PNPM_WORKSPACE, PNPM_WORKSPACE_MAX_BYTES);
         const manifest = held("package.json") ? bytes("package.json", PNPM_ROOT_MANIFEST_MAX_BYTES) : undefined;
