@@ -805,9 +805,10 @@ describe("a peer-only declaration only another importer records (GitLab #3286)",
   });
 
   it("names a peer declaration whose range is over the bound or unreadable, and parses neither", async () => {
+    const manager = "npm";
     for (const range of [`^1.0.0${" || ^1.0.0".repeat(200)}`, "not a range"]) {
       const spy = vi.spyOn(semver.Range.prototype, "parseRange");
-      const result = await summary(files("npm", range));
+      const result = await summary(files(manager, range));
       expect(result.rows, range.slice(0, 20)).toEqual(["DEP-CURATED-01 Info"]);
       expect(result.text).toContain("does not record this declaration for this manifest");
       expect(spy.mock.calls.filter(([text]) => text === "^1.0.0")).toEqual([]);
