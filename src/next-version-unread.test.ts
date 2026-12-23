@@ -41,17 +41,22 @@ describe("a `next` value with no readable version is disclosed (GitLab#3294)", (
     ["13.5.0", deps("13.5.0"), []],
     ["^14", deps("^14"), []],
     ["15.x", deps("15.x"), []],
-    ["devDependencies wins when both read", both("14.0.0", "12.0.0"), ["finding 12.0"]],
-    ["devDependencies wins when both read, newer", both("12.0.0", "14.0.0"), []],
-    ["a bare newer major in devDependencies is read", both("12.3.4", "^14"), []],
+    ["the lower of two sections, in devDependencies", both("14.0.0", "12.0.0"), ["finding 12.0"]],
+    ["the lower of two sections, in dependencies", both("12.0.0", "14.0.0"), ["finding 12.0"]],
+    ["a bare newer major in devDependencies does not hide dependencies", both("12.3.4", "^14"), ["finding 12.3"]],
   ])("leaves a readable shape without a coverage row: %s", (_name, body, expected) => {
     expect(summary(barrelRows(manifest(body)))).toEqual(expected);
   });
 
-  it.each([["a number", 5], ["null", null], ["a tag", "latest"]])("an unreadable devDependencies entry (%s) does not hide a readable dependencies one", (_name, dev) => {
-    expect(summary(barrelRows(manifest(both("12.3.4", dev))))).toEqual(["finding 12.3"]);
-    expect(summary(barrelRows(manifest(both(dev, "12.3.4"))))).toEqual(["finding 12.3"]);
-    expect(summary(barrelRows(manifest(both("14.2.0", dev))))).toEqual([]);
+  it.each([["a number", 5], ["null", null], ["a tag", "latest"]])("an unreadable section (%s) beside a readable one", (_name, bad) => {
+    expect(summary(barrelRows(manifest(both("12.3.4", bad))))).toEqual(["finding 12.3"]);
+    expect(summary(barrelRows(manifest(both("14.2.0", bad))))).toEqual([]);
+    // `dependencies` is what installs, so its unread value is disclosed whatever devDependencies says.
+    expect(summary(barrelRows(manifest(both(bad, "12.3.4"))))).toEqual(["finding 12.3", "method-limit package.json"]);
+    const rows = barrelRows(manifest(both(bad, "14.2.0")));
+    expect(summary(rows)).toEqual(["core-not-run package.json"]);
+    expect(rows[0]!.evidence).toContain("the value there that would be installed (`dependencies` before `devDependencies`) does not read");
+    expect(rows[0]!.evidence).not.toContain("no value under");
   });
 
   it("masks a credential-shaped folder name in the manifest path", () => {

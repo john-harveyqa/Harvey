@@ -1,8 +1,9 @@
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { loadSources, loadSourcesScreened, PNPM_WORKSPACE_MAX_BYTES } from "./detectors/load-sources.js";
+import { parse as parseYaml } from "yaml";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { loadSources, loadSourcesScreened, PNPM_ROOT_MANIFEST_MAX_BYTES, PNPM_WORKSPACE_MAX_BYTES, PNPM_WORKSPACES_MAX_TOTAL_BYTES } from "./detectors/load-sources.js";
 import { detectPerfCodeFindings } from "./detectors/perf-code.js";
 import type { Finding } from "./findings.js";
 import { rerunDetector } from "./fix/detector-rerun.js";
@@ -11,6 +12,11 @@ import { productSourceInventoryForTarget } from "./source-inventory.js";
 
 // GitLab#3305: a `next` or `react` version stated as a pnpm catalog reference, a bare major or a range is read, and
 // wherever the files do not settle it the barrel-import check stays withheld and disclosed.
+
+vi.mock("yaml", async (importOriginal) => {
+  const real = await importOriginal<typeof import("yaml")>();
+  return { ...real, parse: vi.fn(real.parse) };
+});
 
 const made: string[] = [];
 afterEach(() => {
@@ -135,6 +141,86 @@ describe("a catalog reference is read from pnpm-workspace.yaml", () => {
     const finding = engine.run(loadSources(root), root).find((f) => f.taxonomy === "M7 — Unoptimized barrel import")!;
     expect(finding.title).toContain("on Next 12.3");
     expect((await rerunDetector(finding, root)).fired).toBe(true);
+  });
+});
+
+describe("what pnpm applies over a catalog leaves it unresolved", () => {
+  const CATALOG = (next: string) => `catalog:\n  next: ${next}\n  react: ^17.0.0\n`;
+
+  it.each([
+    ["pnpm.overrides", { pnpm: { overrides: { next: "12.3.4" } } }],
+    ["a ranged pnpm.overrides key", { pnpm: { overrides: { "next@>=13": "12.3.4" } } }],
+    ["a parent selector", { pnpm: { overrides: { "foo>next": "12.3.4" } } }],
+    ["resolutions", { resolutions: { next: "12.3.4" } }],
+    ["a globbed resolution", { resolutions: { "**/next": "12.3.4" } }],
+    ["a scoped resolution", { resolutions: { "foo/next": "12.3.4" } }],
+  ])("%s in the root manifest, for a root or a member reference", (_name, rest) => {
+    for (const catalog of ["15.0.0", "12.3.4"]) {
+      expect(app("catalog:", CATALOG(catalog), rest)).toEqual(WITHHELD);
+      const member = tree({ [WORKSPACE]: CATALOG(catalog), "package.json": JSON.stringify(rest), "apps/a/package.json": pkg("catalog:"), "apps/a/app/page.tsx": PAGE });
+      expect(scan(member)).toEqual(["core-not-run apps/a/package.json"]);
+    }
+  });
+
+  it("leaves a catalog alone when the root overrides something else", () => {
+    expect(app("catalog:", CATALOG("12.3.4"), { pnpm: { overrides: { "next-auth": "5.0.0", "next>postcss": "8.0.0" } } })).toEqual(["finding 12.3"]);
+  });
+
+  it.each([
+    ["a .pnpmfile.cjs", { ".pnpmfile.cjs": "module.exports = {}" }, ""],
+    ["a .pnpmfile.mjs", { ".pnpmfile.mjs": "export const hooks = {}" }, ""],
+    ["a pnpmfile setting", {}, "pnpmfile: hooks.cjs\n"],
+    ["configDependencies", {}, "configDependencies:\n  x: 1.0.0\n"],
+  ])("%s beside the workspace file", (_name, files, extra) => {
+    expect(scan(tree({ [WORKSPACE]: CATALOG("12.3.4") + extra, "package.json": pkg("catalog:"), "app/page.tsx": PAGE, ...files }))).toEqual(WITHHELD);
+  });
+
+  it("a root manifest too large or not JSON", () => {
+    for (const root of [`{"name":"${"x".repeat(PNPM_ROOT_MANIFEST_MAX_BYTES)}"}`, "{"]) {
+      expect(scan(tree({ [WORKSPACE]: CATALOG("12.3.4"), "package.json": root, "apps/a/package.json": pkg("catalog:"), "apps/a/app/page.tsx": PAGE }))).toEqual(["core-not-run apps/a/package.json"]);
+    }
+  });
+});
+
+describe("a devDependencies value does not hide the version pnpm installs", () => {
+  it.each(["^14 || ^15", ">=14 <16", "15.X", "v15.1.0", "catalog:", "^14", "14.0.0"])("devDependencies %j beside dependencies 12.3.4", (dev) => {
+    expect(app("12.3.4", "catalog:\n  next: 15.0.0\n", { devDependencies: { next: dev } })).toEqual(["finding 12.3"]);
+  });
+});
+
+describe("the cost of workspace files is bounded per load", () => {
+  const BIG = (i: number) => `catalog:\n  next: 12.3.4\n  react: 18.0.0\n#${String(i).padEnd(60_000, "x")}\n`;
+  const member = JSON.stringify({ dependencies: { next: "catalog:", react: "catalog:" } });
+
+  it("shares one workspace object among its members and parses it once for both packages", () => {
+    const files: Record<string, string> = { "app/page.tsx": PAGE };
+    for (const ws of ["a", "b", "c"]) {
+      files[`${ws}/pnpm-workspace.yaml`] = BIG(ws.charCodeAt(0));
+      for (const m of ["1", "2", "3"]) files[`${ws}/${m}/package.json`] = member;
+    }
+    const sources = loadSources(tree(files));
+    const attached = sources.flatMap((f) => (f.pnpmWorkspace ? [f.pnpmWorkspace] : []));
+    expect(attached).toHaveLength(9);
+    expect(new Set(attached).size).toBe(3);
+    vi.mocked(parseYaml).mockClear();
+    for (const order of [sources, [...sources].reverse()]) expect(summary(detectPerfCodeFindings(order, "next"))).toEqual(["finding 12.3"]);
+    expect(parseYaml).toHaveBeenCalledTimes(3);
+  });
+
+  it("leaves references past the total unresolved and disclosed", () => {
+    const files: Record<string, string> = { "app/page.tsx": PAGE };
+    for (let i = 10; i < 30; i++) {
+      files[`w${i}/pnpm-workspace.yaml`] = BIG(i);
+      files[`w${i}/package.json`] = member;
+    }
+    const sources = loadSources(tree(files));
+    const held = sources.flatMap((f) => (f.pnpmWorkspace ? [f.pnpmWorkspace.text.length + (f.pnpmWorkspace.rootManifest?.length ?? 0)] : []));
+    expect(held.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(PNPM_WORKSPACES_MAX_TOTAL_BYTES);
+    expect(held.length).toBeGreaterThan(0);
+    expect(held.length).toBeLessThan(20);
+    const rows = detectPerfCodeFindings(sources, "next").filter((f) => f.id === "M7C-00");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.title).toContain(`${20 - held.length} package.json files`);
   });
 });
 

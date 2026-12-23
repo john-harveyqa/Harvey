@@ -351,7 +351,7 @@ function reactMajorVersion(files: SourceInput[]): { major?: number; declared: bo
     declared = true;
     // `^18.3.1`, `~19.0.0`, `>=18`, `18.x`. A tag (`latest`, `canary`, a workspace ref) yields no major and is left
     // undefined rather than guessed at; a catalog ref is read through the catalog, never from digits in its name.
-    const spec = isCatalogRef(range) ? catalogSpec(files, f, range, "react") : range;
+    const spec = isCatalogRef(range) ? catalogSpec(f, range, "react") : range;
     let m: RegExpExecArray | null = null;
     // The range is the client's JSON: an object can have no string form at all, and then it names no major.
     try { m = spec === undefined ? null : /(\d+)/.exec(spec); } catch { continue; }
@@ -372,39 +372,53 @@ const asRecord = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
 const own = (record: Record<string, unknown> | undefined, key: string): unknown => (record && Object.hasOwn(record, key) ? record[key] : undefined);
 
-// The last workspace file parsed: every member of a monorepo shares one, and a 64 KiB file can take a third of a second.
-let parsedWorkspace: { text: string; doc: Record<string, unknown> | undefined } | undefined;
-function workspaceDocument(text: string): Record<string, unknown> | undefined {
-  if (parsedWorkspace?.text === text) return parsedWorkspace.doc;
+// The packages a catalog reference is read for.
+type CatalogPackage = "next" | "react";
+interface WorkspaceSettings {
+  catalog: unknown;
+  catalogs: unknown;
+  overridden: ReadonlySet<CatalogPackage>;
+}
+
+// Each workspace is parsed once: the loader hands every member the same object.
+const workspaceSettings = new WeakMap<object, { value: WorkspaceSettings | undefined }>();
+
+// Undefined wherever the workspace files leave doubt about what a catalog reference installs.
+function readWorkspaceSettings({ text, rootManifest }: NonNullable<SourceInput["pnpmWorkspace"]>): WorkspaceSettings | undefined {
+  const root = rootManifest === undefined ? {} : parseJsonObject(rootManifest);
+  if (!root) return undefined;
+  // Yarn and Bun keep catalogs elsewhere, so a pnpm-workspace.yaml beside their manifest may be a leftover.
+  const manager = own(root, "packageManager");
+  if (typeof manager === "string" && !manager.startsWith("pnpm")) return undefined;
+  if ([root, asRecord(own(root, "workspaces"))].some((at) => own(at, "catalog") !== undefined || own(at, "catalogs") !== undefined)) return undefined;
   let doc: Record<string, unknown> | undefined;
   try {
     // No aliases: a catalog needs none, and they are how a small YAML file expands without limit.
     doc = asRecord(parseYaml(text, { maxAliasCount: 0, logLevel: "error" }));
   } catch {
-    doc = undefined;
+    return undefined;
   }
-  parsedWorkspace = { text, doc };
-  return doc;
+  if (!doc || ["pnpmfile", "globalPnpmfile", "configDependencies"].some((key) => own(doc, key) !== undefined)) return undefined;
+  // pnpm installs an override over the catalog's version, from the workspace file or from the root manifest.
+  const keys = [own(doc, "overrides"), own(asRecord(own(root, "pnpm")), "overrides"), own(root, "resolutions")].flatMap((section) => Object.keys(asRecord(section) ?? {}));
+  const names: CatalogPackage[] = ["next", "react"];
+  // `next`, `next@<13`, `foo>next`, `foo/next` and `**/next` all override next.
+  const overridden = new Set(names.filter((name) => keys.some((key) => new RegExp(`(^|[>/])${name}(@|$)`).test(key))));
+  return { catalog: own(doc, "catalog"), catalogs: own(doc, "catalogs"), overridden };
 }
 
 // GitLab #3305: the version pnpm installs for `name` under a `catalog:` / `catalog:<name>` reference, or undefined
 // wherever the files do not settle it.
-function catalogSpec(files: SourceInput[], manifest: SourceInput, ref: string, name: string): string | undefined {
+function catalogSpec(manifest: SourceInput, ref: string, name: CatalogPackage): string | undefined {
   const workspace = manifest.pnpmWorkspace;
   if (!workspace) return undefined;
-  // Yarn and Bun keep catalogs elsewhere, so a pnpm-workspace.yaml beside their manifest may be a leftover.
-  const rootManifest = files.find((f) => f.path === `${workspace.dir}package.json`);
-  const root = rootManifest && parseJsonObject(rootManifest.text);
-  const manager = own(root, "packageManager");
-  if (typeof manager === "string" && !manager.startsWith("pnpm")) return undefined;
-  if ([root, asRecord(own(root, "workspaces"))].some((at) => own(at, "catalog") !== undefined || own(at, "catalogs") !== undefined)) return undefined;
-  const doc = workspaceDocument(workspace.text);
-  // An override can install something other than what the catalog names.
-  const overridden = new RegExp(`(^|>)${name}(@|$)`);
-  if (Object.keys(asRecord(own(doc, "overrides")) ?? {}).some((key) => overridden.test(key))) return undefined;
+  let read = workspaceSettings.get(workspace);
+  if (!read) workspaceSettings.set(workspace, (read = { value: readWorkspaceSettings(workspace) }));
+  const settings = read.value;
+  if (!settings || settings.overridden.has(name)) return undefined;
   const catalog = ref.slice("catalog:".length).trim() || "default";
-  const named = own(asRecord(own(doc, "catalogs")), catalog);
-  const top = catalog === "default" ? own(doc, "catalog") : undefined;
+  const named = own(asRecord(settings.catalogs), catalog);
+  const top = catalog === "default" ? settings.catalog : undefined;
   if (top !== undefined && named !== undefined) return undefined; // pnpm refuses two default catalogs
   const value = own(asRecord(top ?? named), name);
   return typeof value === "string" && !isCatalogRef(value) ? value : undefined;
@@ -1757,40 +1771,45 @@ const belowBarrelFloor = ([major, minor]: [number, number]): boolean => major < 
 
 // Lowest `next` version across every package.json in the source set (a monorepo can pin
 // different versions per app — the worst one is the honest gate), as [major, minor], plus the
-// manifests that declare `next` and yield no version. devDependencies is read before
-// dependencies; a value that is not a version falls through to the other section.
-function lowestNextVersion(files: SourceInput[]): { lowest?: [number, number]; unread: string[] } {
+// manifests whose installed `next` value yields no version. Every declaring section counts towards the lowest; the
+// installed one is `dependencies` where it declares `next`, else `devDependencies`.
+function lowestNextVersion(files: SourceInput[]): { lowest?: [number, number]; unread: string[]; otherRead: boolean } {
   let lowest: [number, number] | undefined;
   const unread: string[] = [];
+  let otherRead = false;
   for (const f of files) {
     if (!/(^|\/)package\.json$/.test(f.path)) continue;
     let declared: unknown[];
     try {
       const pkg = JSON.parse(f.text) as { dependencies?: unknown; devDependencies?: unknown };
-      declared = [pkg.devDependencies, pkg.dependencies].flatMap((section) =>
+      declared = [pkg.dependencies, pkg.devDependencies].flatMap((section) =>
         typeof section === "object" && section !== null && Object.hasOwn(section, "next") ? [(section as { next: unknown }).next] : [],
       );
     } catch {
       continue;
     }
     if (declared.length === 0) continue;
-    const read = declared.some((value) => {
-      const spec = readNextSpec(isCatalogRef(value) ? catalogSpec(files, f, value, "next") : value);
+    const specs = declared.map((value) => readNextSpec(isCatalogRef(value) ? catalogSpec(f, value, "next") : value));
+    for (const spec of specs) {
       const v = spec?.lowest;
       if (v && (!lowest || v[0] < lowest[0] || (v[0] === lowest[0] && v[1] < lowest[1]))) lowest = v;
-      return spec !== undefined;
-    });
+    }
+    if (specs[0] !== undefined) continue;
+    otherRead ||= specs.some((spec) => spec !== undefined);
     // Masked here: every later use of the list is text a client reads.
-    if (!read) unread.push(redactedPath(f.path));
+    unread.push(redactedPath(f.path));
   }
-  return { lowest, unread: unread.sort() };
+  return { lowest, unread: unread.sort(), otherRead };
 }
 
 // The M7 coverage row for manifests whose `next` value was not read. The value itself is never
 // quoted: a git URL there can carry a credential.
-function unreadNextVersionRow(unread: string[], checkedOn: string | undefined): Finding {
+function unreadNextVersionRow(unread: string[], checkedOn: string | undefined, otherRead: boolean): Finding {
   const count = `${unread.length} package.json file${unread.length === 1 ? "" : "s"}`;
-  const read = `${unread.join(", ")} ${unread.length === 1 ? "declares" : "declare"} \`next\`, and no value under \`dependencies\` or \`devDependencies\` there reads as a version (major.minor).`;
+  const notRead = otherRead
+    ? "the value there that would be installed (`dependencies` before `devDependencies`) does not read as a version (major.minor)"
+    : "no value under `dependencies` or `devDependencies` there reads as a version (major.minor)";
+  const read = `${unread.join(", ")} ${unread.length === 1 ? "declares" : "declare"} \`next\`, and ${notRead}.`;
   const source = `Provenance: MEASURED from this scan's own read of ${unread.length === 1 ? "that manifest" : "those manifests"}. Falsifier: set \`next\` in ${unread[0]} to a version such as "14.2.0" and rerun.`;
   return {
     id: "M7C-00",
@@ -1826,9 +1845,9 @@ function configOptimizesPackage(files: SourceInput[], pkg: string): boolean {
 }
 
 function detectUnoptimizedBarrelImports(files: SourceInput[], sources: Map<string, ts.SourceFile>, nextId: NextId): Finding[] {
-  const { lowest: nextVersion, unread } = lowestNextVersion(files);
+  const { lowest: nextVersion, unread, otherRead } = lowestNextVersion(files);
   const belowFloor = nextVersion !== undefined && belowBarrelFloor(nextVersion);
-  const findings: Finding[] = unread.length ? [unreadNextVersionRow(unread, belowFloor ? nextVersion.join(".") : undefined)] : [];
+  const findings: Finding[] = unread.length ? [unreadNextVersionRow(unread, belowFloor ? nextVersion.join(".") : undefined, otherRead)] : [];
   // No version read, or new enough to auto-optimize → no barrel finding to raise.
   if (!belowFloor) return findings;
 

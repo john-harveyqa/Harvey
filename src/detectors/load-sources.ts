@@ -157,6 +157,8 @@ export interface SourceInventoryScope {
   unheldPaths?: ReadonlySet<string>;
 }
 
+type Workspace = () => SourceInput["pnpmWorkspace"];
+
 /** A loaded population and the JS/TS files left out of it because their trees are too deep to walk. */
 interface ScreenedSources {
   sources: SourceInput[];
@@ -164,8 +166,13 @@ interface ScreenedSources {
 }
 
 const PNPM_WORKSPACE = "pnpm-workspace.yaml";
-// A catalog list is a few kilobytes; the bound keeps the YAML parse of a client's file short.
+// pnpm lets these rewrite any manifest, so a catalog beside one is left unresolved.
+const PNPMFILES = [".pnpmfile.cjs", ".pnpmfile.mjs"];
+// A catalog list and a root manifest are a few kilobytes. The bounds keep the parse of a client's files short and the
+// text held for them small, per file and across one load.
 export const PNPM_WORKSPACE_MAX_BYTES = 64 * 1024;
+export const PNPM_ROOT_MANIFEST_MAX_BYTES = 256 * 1024;
+export const PNPM_WORKSPACES_MAX_TOTAL_BYTES = 512 * 1024;
 
 // GitLab !324 324-R1-1, 324-R2-1: every file the loader keeps that a TypeScript parse reads (JS/TS sources and
 // CONFIG_FILE entries, JSON ones included: app-router parses every loaded source, and the path-alias reader
@@ -182,16 +189,34 @@ function loadTree(root: string, include: (entry: string) => boolean, scope?: Sou
   }
   const inventory = scope?.inventory ?? productSourceInventoryForTarget(root);
   const walked = new WalkedFolders(root);
-  // The text of the workspace file a manifest's `catalog:` resolves against. Any reason not to read it (too large, a
-  // link out of the root, not a regular file, no permission) leaves the reference unresolved, never a failed load.
-  const workspaceRead = (workspace: { dir: string; full: string }): SourceInput["pnpmWorkspace"] => {
-    try {
-      return { dir: workspace.dir, text: readBytesInside(root, workspace.full, PNPM_WORKSPACE_MAX_BYTES).toString("utf8") };
-    } catch {
-      return undefined;
-    }
+  let workspaceBytes = 0;
+  // What a manifest's `catalog:` resolves against in the folder that holds a pnpm-workspace.yaml, read at most once.
+  // Any doubt (a file too large, linked out of the root, not regular, not permitted or not held by this copy, a
+  // pnpmfile, the per-load total) leaves the reference unresolved, never a failed load.
+  const workspaceAt = (listing: ReturnType<typeof readEntriesSafe>, prefix: string): Workspace => {
+    let read: { value: SourceInput["pnpmWorkspace"] } | undefined;
+    const held = (name: string) => listing.entries.some((item) => item.name === name) || listing.dangling.includes(name) || scope?.unheldPaths?.has(`${prefix}${name}`) === true;
+    const bytes = (name: string, limit: number): Buffer => {
+      const entry = listing.entries.find((item) => item.name === name);
+      if (!entry || inventory.excludedDirectoryFor(`${prefix}${name}`)) throw new RefusedTargetFileError("not read: not held by this scan");
+      return readBytesInside(root, entry.path, limit);
+    };
+    const load = (): SourceInput["pnpmWorkspace"] => {
+      if (PNPMFILES.some(held)) return undefined;
+      try {
+        const yaml = bytes(PNPM_WORKSPACE, PNPM_WORKSPACE_MAX_BYTES);
+        const manifest = held("package.json") ? bytes("package.json", PNPM_ROOT_MANIFEST_MAX_BYTES) : undefined;
+        const size = yaml.length + (manifest?.length ?? 0);
+        if (workspaceBytes + size > PNPM_WORKSPACES_MAX_TOTAL_BYTES) return undefined;
+        workspaceBytes += size;
+        return { text: yaml.toString("utf8"), ...(manifest ? { rootManifest: manifest.toString("utf8") } : {}) };
+      } catch {
+        return undefined;
+      }
+    };
+    return () => (read ??= { value: load() }).value;
   };
-  const walk = (dir: string, inherited?: { dir: string; full: string }) => {
+  const walk = (dir: string, inherited?: Workspace) => {
     let listing: ReturnType<typeof readEntriesSafe>;
     try {
       listing = readEntriesSafe(dir);
@@ -202,9 +227,8 @@ function loadTree(root: string, include: (entry: string) => boolean, scope?: Sou
     // The nearest one wins even when it is not readable, so a catalog higher up is never read in its place.
     const here = relative(root, dir).split(sep).join("/");
     const prefix = here ? `${here}/` : "";
-    const own = listing.entries.find((item) => item.name === PNPM_WORKSPACE);
-    const shadows = own !== undefined || listing.dangling.includes(PNPM_WORKSPACE) || scope?.unheldPaths?.has(`${prefix}${PNPM_WORKSPACE}`) === true;
-    const workspace = !shadows ? inherited : own && !inventory.excludedDirectoryFor(`${prefix}${PNPM_WORKSPACE}`) ? { dir: prefix, full: own.path } : undefined;
+    const shadows = listing.entries.some((item) => item.name === PNPM_WORKSPACE) || listing.dangling.includes(PNPM_WORKSPACE) || scope?.unheldPaths?.has(`${prefix}${PNPM_WORKSPACE}`) === true;
+    const workspace = shadows ? workspaceAt(listing, prefix) : inherited;
     for (const item of listing.entries) {
       const { name: entry, path: full, isDirectory } = item;
       const path = relative(root, full).split(sep).join("/");
@@ -233,7 +257,7 @@ function loadTree(root: string, include: (entry: string) => boolean, scope?: Sou
             continue;
           }
         }
-        const pnpmWorkspace = entry === "package.json" && workspace && text.includes('"catalog:') ? workspaceRead(workspace) : undefined;
+        const pnpmWorkspace = entry === "package.json" && text.includes('"catalog:') ? workspace?.() : undefined;
         files.push({ path, text, ...(pnpmWorkspace ? { pnpmWorkspace } : {}) });
       }
     }
