@@ -1439,9 +1439,7 @@ export function inventoryOsvInputs(dir: string, paths: readonly string[] = readR
       // GitLab #3322: the parsed document names an importer however it is written (`apps/a: {}`, a flow map, a
       // trailing comment). The line pattern stays for a lockfile whose YAML does not parse.
       try {
-        const parsed = parsePnpmLock(text);
-        parsedPnpm.set(path, parsed);
-        for (const importer of parsed.importers ?? []) workspaceSources.set(join(dirname(path), importer, "package.json"), path);
+        parsedPnpm.set(path, parsePnpmLock(text, (importer) => workspaceSources.set(join(dirname(path), importer, "package.json"), path)));
       } catch { /* The selected input below retains its failed invocation and reason. */ }
       const importers = /^importers:\s*\n([\s\S]*?)(?=^\S|$(?![\s\S]))/m.exec(text)?.[1] ?? "";
       for (const match of importers.matchAll(/^ {2}['"]?([^'"\n]+?)['"]?:\s*$/gm)) workspaceSources.set(join(dirname(path), match[1]!, "package.json"), path);
@@ -1574,9 +1572,11 @@ export function lockfileSyncUnits(dir: string, inventory: OsvInputInventory): Lo
   const readPnpm = new Map<string, boolean>();
   const pnpmWasRead = (path: string): boolean => {
     const known = readPnpm.get(path) ?? (() => {
+      let importers = 0;
       try {
-        return basename(path) === "pnpm-lock.yaml" && Boolean(parsePnpmLock(readFileInside(dir, join(dir, path))).importers?.length);
+        if (basename(path) === "pnpm-lock.yaml") parsePnpmLock(readFileInside(dir, join(dir, path)), () => importers++);
       } catch { return false; }
+      return importers > 0;
     })();
     readPnpm.set(path, known);
     return known;
