@@ -346,8 +346,8 @@ const GLOB_SKIP_DIRS = new Set([
 const IMPLICIT_WORKSPACE_EXCLUDE_DIRS = new Set(["generated", "vendor", "fixtures", "fixture", "examples"]);
 
 const LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnpm-lock.yaml", "bun.lock", "bun.lockb"];
-// GitLab#3308: folders whose packages are not the client's own applications.
-const NOT_A_NESTED_APP_DIRS = [...GLOB_SKIP_DIRS, ...IMPLICIT_WORKSPACE_EXCLUDE_DIRS, "test", "tests", "__tests__", "__fixtures__", "vendored", "third_party"];
+// GitLab#3308: beside build output, dependencies and the implicit workspace excludes, test and vendored folders.
+const TEST_AND_VENDORED_DIRS = ["test", "tests", "__tests__", "__fixtures__", "vendored", "third_party"];
 
 export interface UndeclaredPackage {
   dir: string;
@@ -356,11 +356,11 @@ export interface UndeclaredPackage {
 
 /**
  * GitLab#3308: folders below the root that hold their own package.json and lockfile and that no workspace declaration
- * names, so nothing enumerates them as a target. Folders called one of NOT_A_NESTED_APP_DIRS, dot folders and linked
+ * names, so nothing enumerates them as a target. Build, dependency, fixture, example, test, vendored, dot and linked
  * folders are not counted. `stopped` says why the search did not finish.
  */
 export function findUndeclaredPackages(repoRoot: string): { packages: UndeclaredPackage[]; stopped?: string } {
-  const walk = findEntriesNamed(repoRoot, ["package.json", ...LOCKFILES], { skipFolders: NOT_A_NESTED_APP_DIRS });
+  const walk = findEntriesNamed(repoRoot, ["package.json", ...LOCKFILES], { skipFolders: TEST_AND_VENDORED_DIRS.concat(Array.from(GLOB_SKIP_DIRS), Array.from(IMPLICIT_WORKSPACE_EXCLUDE_DIRS)) });
   const found = new Set(walk.found);
   const declared = new Set(discoverWorkspaceInventory(repoRoot).packages.map((entry) => entry.dir));
   const packages = walk.found
