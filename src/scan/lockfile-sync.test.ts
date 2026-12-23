@@ -437,7 +437,7 @@ describe("a declaration only another importer records (GitLab #3279)", () => {
     }
     return found;
   };
-  const advisoryRows = (found: { id: string }[]): number => found.filter((row) => row.id.startsWith("DEP-CVE-") && row.id.endsWith("#libs/x/package.json")).length;
+  const advisoryRows = (found: { id: string }[]): number => found.filter((row) => row.id.startsWith("DEP-CVE-") && /#libs\/x\/package\.json(#declared)?$/.test(row.id)).length;
 
   // 256-R2-1, 256-S2-1: a settings file the scan leaves unread may name a pnpm hook, so the inventory and the drift
   // check have to reach one answer: the member keeps its missing-lockfile row rather than losing both.
@@ -445,7 +445,7 @@ describe("a declaration only another importer records (GitLab #3279)", () => {
     const scope = resolveScanScope(dir, { skipUnreadable: true, leaveOutWideDirectories: true });
     try {
       const context = new MechanicalScanContext(scope.scanDir, { unassessedAliases: scope.unassessedAliases, unreadablePaths: scope.unreadablePaths });
-      const all = await runRegisteredDependencyDetectors({ context, pkg: { name: "root" }, osv: { failure: "offline fixture" }, skipNetworkChecks: true }, "supply");
+      const all = await runRegisteredDependencyDetectors({ context, pkg: {}, osv: { failure: "offline fixture" }, skipNetworkChecks: true }, "supply");
       return [...(all.findingsByDetector["lockfile-sync"] ?? []), ...(all.findingsByDetector["lockfile-presence"] ?? [])].map((row) => row.id).sort();
     } finally { scope.cleanup(); }
   };
@@ -463,7 +463,7 @@ describe("a declaration only another importer records (GitLab #3279)", () => {
   it("keeps the missing-lockfile row where a settings file is unreadable or not admitted", async () => {
     const run = async (files: Record<string, string | object>, unreadablePaths: string[]): Promise<string[]> => {
       const context = new MechanicalScanContext(target(files), { unreadablePaths });
-      const all = await runRegisteredDependencyDetectors({ context, pkg: { name: "root" }, osv: { failure: "offline fixture" }, skipNetworkChecks: true }, "supply");
+      const all = await runRegisteredDependencyDetectors({ context, pkg: {}, osv: { failure: "offline fixture" }, skipNetworkChecks: true }, "supply");
       return [...(all.findingsByDetector["lockfile-sync"] ?? []), ...(all.findingsByDetector["lockfile-presence"] ?? [])].map((row) => row.id).sort();
     };
     expect(await run({ ...hookable(), ".npmrc": "" }, [".npmrc"])).toEqual([MISSING]);
@@ -493,9 +493,12 @@ describe("a declaration only another importer records (GitLab #3279)", () => {
 
   // 256-R2-2: the scanned root's tree is read from package-lock.json first, the inventory selects pnpm-lock.yaml.
   it("judges an unlisted member against the lockfile the inventory selected", async () => {
+    const locked = "  .:\n    dependencies:\n      axios:\n        specifier: ^1.22.0\n        version: 1.22.0\n\n  libs/x: {}\n\npackages:\n\n  axios@1.22.0:\n    resolution: {integrity: sha512-aaaa}\n\nsnapshots:\n\n  axios@1.22.0: {}";
     const found = await everyStage({
       ...unlistedMember("dependencies", "  libs/x: {}"),
-      "package-lock.json": { name: "root", lockfileVersion: 1, requires: true, dependencies: { ms: { version: "2.1.3" } } },
+      "package.json": { name: "root", dependencies: { axios: "^1.22.0" } },
+      "pnpm-lock.yaml": `lockfileVersion: '9.0'\n\nimporters:\n\n${locked}\n`,
+      "package-lock.json": { name: "root", lockfileVersion: 1, requires: true, dependencies: { axios: { version: "1.22.0" } } },
     });
     expect(advisoryRows(found)).toBeGreaterThan(0);
     expect(JSON.stringify(found.filter((row) => row.id.startsWith("DEP-CURATED")))).not.toContain("package-lock.json");
