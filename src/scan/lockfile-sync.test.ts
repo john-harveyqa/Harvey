@@ -2,6 +2,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { buildHtml } from "../../report-template/render.mjs";
+import { assembleEngagementDocument } from "../audit-report.js";
+import { conservationLedger } from "../conservation-ledger.js";
+import { renderFidelityBreaches } from "../render-fidelity.js";
 import { inventoryOsvInputs, lockfileSyncUnits } from "./dependencies.js";
 import { DEPENDENCY_DETECTORS } from "./mechanical-dependency-registry.js";
 import { checkLockfileSync } from "./supply-chain.js";
@@ -143,5 +147,80 @@ describe("lockfile-sync producer", () => {
   it("says nothing for a manifest with no lockfile (the missing-lockfile row owns that case) or an unreadable lockfile", () => {
     expect(names({ "package.json": { name: "app", dependencies: { ms: "^2.1.3" } } })).toEqual([]);
     expect(names({ "package.json": { name: "app", dependencies: { ms: "^2.1.3" } }, "package-lock.json": "{ not json" })).toEqual([]);
+  });
+});
+
+// GitLab #3279: the lockfile records the name, but the entry of the manifest declaring it does not. Each member also
+// holds `ms`, which keeps it a recorded importer.
+describe("a declaration only another importer records (GitLab #3279)", () => {
+  type Deps = Record<string, string>;
+  interface Member { declared: Deps; locked: Deps; section?: string }
+  const version = (specifier: string): string => specifier.replace(/^[^\d]*/, "");
+  const manifests = (members: Record<string, Member>): Record<string, object> => Object.fromEntries(Object.entries(members)
+    .map(([dir, { declared, section = "dependencies" }]) => [`apps/${dir}/package.json`, { name: dir, [section]: declared }]));
+  const pnpmFiles = (members: Record<string, Member>, extra = ""): Record<string, string | object> => ({
+    "package.json": { name: "root", private: true },
+    "pnpm-workspace.yaml": "packages:\n  - apps/*\n",
+    ...manifests(members),
+    "pnpm-lock.yaml": ["lockfileVersion: '9.0'", "", extra, "importers:", "  .: {}",
+      ...Object.entries(members).flatMap(([dir, { locked, section = "dependencies" }]) => [`  apps/${dir}:`, `    ${section}:`, ...Object.entries(locked).flatMap(([name, specifier]) => [`      '${name}':`, `        specifier: '${specifier}'`, `        version: ${version(specifier)}`])]),
+      "", "packages:", "  axios@1.22.0:", "    resolution: {integrity: sha512-aaaa}", "  ms@2.1.3:", "    resolution: {integrity: sha512-aaaa}", "", "snapshots:", "  axios@1.22.0: {}", "  ms@2.1.3: {}", ""].join("\n"),
+  });
+  const npmFiles = (members: Record<string, Member>): Record<string, string | object> => ({
+    "package.json": { name: "root", private: true, workspaces: ["apps/*"] },
+    ...manifests(members),
+    "package-lock.json": { name: "root", lockfileVersion: 3, packages: {
+      "": { name: "root", workspaces: ["apps/*"] },
+      ...Object.fromEntries(Object.entries(members).map(([dir, { locked, section = "dependencies" }]) => [`apps/${dir}`, { name: dir, [section]: locked }])),
+      ...Object.fromEntries(Object.values(members).flatMap(({ locked }) => Object.entries(locked).map(([name, specifier]) => [`node_modules/${name}`, { version: version(specifier) }]))),
+    } },
+  });
+  const ms = { ms: "^2.1.3" };
+  const stale: Member = { declared: { ...ms, axios: "^1.0.0" }, locked: ms };
+  const holder: Member = { declared: { ...ms, axios: "^1.22.0" }, locked: { ...ms, axios: "^1.22.0" } };
+  const ID = "SUP-LOCKFILE-DRIFT-apps/a/package.json#axios";
+
+  it.each([["pnpm", pnpmFiles], ["npm", npmFiles]] as const)("draws the drift row in a %s lockfile, whichever member comes first", (manager, files) => {
+    const [row, ...rest] = rows(files({ a: stale, b: holder }));
+    expect(rest).toEqual([]);
+    const lockfile = manager === "pnpm" ? "pnpm-lock.yaml" : "package-lock.json";
+    expect(row).toMatchObject({ id: ID, location: "apps/a/package.json", title: "Lockfile does not record axios for apps/a/package.json, which declares it" });
+    expect(row!.evidence).toContain(`but ${lockfile} does not record this declaration for this manifest, although it records axios elsewhere`);
+    expect(row!.impact).not.toContain("no version of it was assessed");
+    expect(row!.impact.includes("refuses to install")).toBe(manager === "pnpm");
+    expect(names(files({ c: holder, a: stale }))).toEqual([ID]);
+  });
+
+  it.each([["pnpm", pnpmFiles], ["npm", npmFiles]] as const)("draws one row each, with main's wording for a name no %s entry records", (_manager, files) => {
+    const found = rows(files({ a: { declared: { ...stale.declared, ghost: "^1.0.0" }, locked: ms }, b: holder, c: stale }));
+    expect(found.map((row) => row.id).sort()).toEqual([ID, "SUP-LOCKFILE-DRIFT-apps/a/package.json#ghost", "SUP-LOCKFILE-DRIFT-apps/c/package.json#axios"]);
+    expect(found.find((row) => row.id.endsWith("#ghost"))!.title).toBe("Lockfile does not record ghost, which apps/a/package.json declares");
+  });
+
+  it.each([["pnpm", pnpmFiles], ["npm", npmFiles]] as const)("is silent where each %s entry records its own declaration, at any specifier", (_manager, files) => {
+    expect(names(files({ a: { declared: stale.declared, locked: stale.declared }, b: holder }))).toEqual([]);
+    // The name is in this importer's entry at another specifier: the name-level answer stands.
+    expect(names(files({ a: { declared: stale.declared, locked: { ...ms, axios: "^0.21.0" } }, b: holder }))).toEqual([]);
+    expect(names(files({ a: { declared: stale.declared, locked: stale.declared, section: "devDependencies" }, b: holder }))).toEqual([]);
+  });
+
+  it("draws no row where an override, a pnpmfile or an ignored optional dependency may account for it", () => {
+    const moved = { a: stale, b: holder };
+    for (const extra of ["overrides:\n  axios: '-'\n", "overrides:\n  'axios@>=1.0.0': 1.22.0\n", "overrides:\n  'a>axios': '-'\n", "pnpmfileChecksum: sha256-abc\n", "ignoredOptionalDependencies:\n  - axios\n", "ignoredOptionalDependencies:\n  - 'ax*'\n"]) {
+      expect(names(pnpmFiles(moved, extra)), extra).toEqual([]);
+    }
+    expect(names(pnpmFiles(moved, "overrides:\n  'other>axios': '-'\n"))).toEqual([ID]);
+  });
+
+  it("delivers the row to the document and the rendered page", () => {
+    const found = rows(pnpmFiles({ a: stale, b: holder }));
+    const document = assembleEngagementDocument([{ module: "M1", status: "ran" }], { connected: true, dynamic: true, llm: true }, found, {
+      client: "Fixture", subtitle: "Audit", date: "2026-12-22", commit: "fixture", auditor: "Harvey", confidential: true,
+      overallHealth: 5, tenantIsolation: "Unmeasured", authModel: "Unmeasured", headline: "Drift", scope: "Fixture", methodology: "Mechanical", outOfScope: "Live application",
+    });
+    expect(conservationLedger(found, document.findings).ok).toBe(true);
+    const html = buildHtml(document) as string;
+    expect(renderFidelityBreaches(document, html)).toEqual([]);
+    expect(html).toContain("does not record this declaration for this manifest");
   });
 });

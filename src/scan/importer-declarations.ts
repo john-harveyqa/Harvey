@@ -12,8 +12,11 @@ export type ImporterRecord =
    * the lockfile says. It is the caller's string, so no text read here reaches a report.
    */
   | { state: "recorded"; copy?: string }
-  /** The lockfile keeps a record per importer, holds none for this declaration, and nothing it records explains that. */
-  | { state: "unrecorded" }
+  /**
+   * The lockfile keeps a record per importer, holds none for this declaration, and nothing it records explains that.
+   * `unlisted` when it has an entry for the importer and that entry names the package in no section.
+   */
+  | { state: "unrecorded"; unlisted?: true }
   /**
    * An override or a hook may account for the difference, and whether it does is not established here. `unlisted` when
    * the lockfile holds no specifier at all for the declaration.
@@ -124,7 +127,11 @@ export function lockfileImporters(lockfile: string, text: string | undefined): L
       if (lock.pnpmfileChecksum !== undefined) return uncertain;
       // A `parent>name` override reaches a direct dependency only of the package named `parent`.
       const applicable = overridesOf(lock.overrides, name).filter((entry) => entry.parent === undefined || entry.parent === importerName);
-      if (applicable.length === 0) return { state: "unrecorded" };
+      if (applicable.length === 0) {
+        // pnpm leaves a name matched by `ignoredOptionalDependencies` out of the importer's entry on purpose.
+        const ignored = Array.isArray(lock.ignoredOptionalDependencies) && lock.ignoredOptionalDependencies.some((pattern) => typeof pattern !== "string" || pattern.includes("*") || pattern === name);
+        return { state: "unrecorded", ...(!listed && !ignored && isRecord(importer) ? { unlisted: true as const } : {}) };
+      }
       // pnpm writes the override's value as the specifier it records for a direct dependency the override took.
       const took = listed && applicable.some((entry) => entry.value === locked && (entry.range === undefined || specifiers.some((specifier) => rangeTakes(entry.range!, specifier))));
       return took ? recorded() : uncertain;
@@ -160,7 +167,7 @@ export function lockfileImporters(lockfile: string, text: string | undefined): L
       const entries = importer[section];
       return isRecord(entries) && specifiers.includes(entries[name] as string);
     });
-    if (!listed) return { state: "unrecorded" };
+    if (!listed) return { state: "unrecorded", ...(isRecord(importer) && !SECTIONS.some((section) => isRecord(importer[section]) && Object.hasOwn(importer[section] as object, name)) ? { unlisted: true as const } : {}) };
     // Node resolution: the importer's own node_modules, then each directory above it.
     const parts = dir === "" ? [] : dir.split("/");
     for (let depth = parts.length; depth >= 0; depth--) {

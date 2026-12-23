@@ -1539,15 +1539,17 @@ function frozenInstall(lockfile: string): { refuses: string; regenerate: string 
 }
 
 export function checkLockfileSync(units: readonly LockfileSyncUnit[]): Finding[] {
-  return units.filter((unit) => !unit.recorded).map((unit) => { const frozen = frozenInstall(unit.lockfile); return mechanicalFinding({
+  // One row for a name declared in two sections of the manifest whose entry lists it in neither.
+  const elsewhere = new Map(units.filter((unit) => unit.elsewhere).map((unit) => [`${unit.manifest}#${unit.name}`, unit] as const));
+  return [...units.filter((unit) => !unit.recorded), ...elsewhere.values()].map((unit) => { const frozen = frozenInstall(unit.lockfile); return mechanicalFinding({
     id: `SUP-LOCKFILE-DRIFT-${unit.manifest}#${unit.name}`,
-    title: `Lockfile does not record ${unit.name}, which ${unit.manifest} declares`,
+    title: unit.elsewhere ? `Lockfile does not record ${unit.name} for ${unit.manifest}, which declares it` : `Lockfile does not record ${unit.name}, which ${unit.manifest} declares`,
     severity: "Medium",
     category: "Supply chain",
     taxonomy: "Lockfile out of sync with manifest",
     location: unit.manifest,
-    evidence: `${unit.manifest} declares ${unit.name} \`${declaredSpecForReport(unit.range)}\` in ${unit.section}, but ${unit.lockfile} has no entry for it. The lockfile is out of sync with its manifest.`,
-    impact: `${unit.lockfile} does not describe what an install of ${unit.manifest} produces: ${frozen.refuses} refuses to install from it, and a fresh install resolves ${unit.name} to whatever version the registry serves that day. The vulnerability, license and metadata assessments of ${unit.name} therefore rest on an unlocked version, and no version of it was assessed.`,
+    evidence: `${unit.manifest} declares ${unit.name} \`${declaredSpecForReport(unit.range)}\` in ${unit.section}, but ${unit.lockfile} ${unit.elsewhere ? `does not record this declaration for this manifest, although it records ${unit.name} elsewhere` : "has no entry for it"}. The lockfile is out of sync with its manifest.`,
+    impact: unit.elsewhere ? `${unit.lockfile} does not show which version of ${unit.name} an install of ${unit.manifest} gets: what it records elsewhere was locked for another declaration.${unit.lockfile.endsWith("pnpm-lock.yaml") ? ` ${frozen.refuses} refuses to install from it.` : ""} The vulnerability, license and metadata assessments of ${unit.name} cover the versions ${unit.lockfile} records, and none of those is recorded for this declaration.` : `${unit.lockfile} does not describe what an install of ${unit.manifest} produces: ${frozen.refuses} refuses to install from it, and a fresh install resolves ${unit.name} to whatever version the registry serves that day. The vulnerability, license and metadata assessments of ${unit.name} therefore rest on an unlocked version, and no version of it was assessed.`,
     fix: `Regenerate ${unit.lockfile} with the package manager (${frozen.regenerate}) so it records ${unit.name}, commit it, and install with a frozen lockfile in CI.`,
     precisionTier: "high",
   }); });

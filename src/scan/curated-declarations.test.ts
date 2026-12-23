@@ -643,6 +643,17 @@ const rangedOverride = (next: string, axios: string): Files => ({
   "pnpm-lock.yaml": pnpm({ overrides: { "next@>=15.0.0 <15.5.31": ">=15.5.31" }, importers: { ".": {}, "apps/a": depsOf({ axios: ["1.22.0", "1.22.0"], next: ["16.5.2", "16.5.2"] }) }, packages: ["axios@1.22.0", "next@16.5.2"] }),
 });
 const peerLib = (name: string, range: string, other: string, extra: Files): Files => ({ "apps/lib/package.json": { name: "lib", peerDependencies: { [name]: range } }, "apps/b/package.json": app({ [name]: other }), ...extra });
+const peerOutside = (name: string, range: string, other: string, copy: string): Files => peerLib(name, range, other, { ...pnpmWorkspace, "pnpm-lock.yaml": pnpm({ importers: { ".": {}, "apps/lib": {}, "apps/b": depsOf({ [name]: [other, copy] }) }, packages: [`${name}@${copy}`] }) });
+// The stated remedy: the same package in devDependencies, recorded at the version the lockfile then installs.
+const peerDeclared = (name: string, range: string): Files => {
+  const version = range === "^0.27.0" ? "0.27.0" : "16.5.2";
+  return {
+    "apps/lib/package.json": { name: "lib", peerDependencies: { [name]: range }, devDependencies: { [name]: range } },
+    "pnpm-lock.yaml": pnpm({ importers: { ".": {}, "apps/lib": { devDependencies: { [name]: [range, version] } }, "apps/b": {} }, packages: [`${name}@${version}`] }),
+    "apps/b/package.json": app({}),
+  };
+};
+const PEER_SAYS = "declare it in devDependencies as well";
 const nestedPnpm = (rootPackage: Record<string, unknown>, at: string): Files => ({
   ...(at ? { "package.json": single } : {}), [`${at}package.json`]: rootPackage, [`${at}pnpm-workspace.yaml`]: "packages:\n  - apps/*\n", [`${at}apps/b/package.json`]: app({ next: "16.5.2" }),
   [`${at}pnpm-lock.yaml`]: pnpm({ importers: { ".": {}, "apps/b": depsOf({ next: ["16.5.2", "16.5.2"] }) }, packages: ["next@16.5.2"] }),
@@ -667,8 +678,11 @@ const LAYOUTS_224: Layout[] = [
   { id: "Y4 a yarn.lock with no key for the specifier", files: yarnMember("0.21.1"), rows: ["DEP-CURATED-01 Info"], status: "partial", says: ["holds no record of that declaration", "align the declaration with the resolution or override that replaces it"],
     remedy: { files: yarnMember("1.22.0"), rows: [] } },
   { id: "A1 yarn never records a peer", files: peerLib("axios", "^0.27.0", "^1.7.0", { "package.json": workspaces, "yarn.lock": yarn({ "axios@^1.7.0": "1.22.0" }) }), rows: [] },
-  { id: "A2 pnpm without auto-installed peers", files: peerLib("axios", "^0.27.0", "^1.22.0", { ...pnpmWorkspace, "pnpm-lock.yaml": pnpm({ importers: { ".": {}, "apps/lib": {}, "apps/b": depsOf({ axios: ["^1.22.0", "1.22.0"] }) }, packages: ["axios@1.22.0"] }) }), rows: [] },
-  { id: "A3 a supported peer", files: peerLib("next", "^15.0.0", "16.5.2", { ...pnpmWorkspace, "pnpm-lock.yaml": pnpm({ importers: { ".": {}, "apps/lib": {}, "apps/b": depsOf({ next: ["16.5.2", "16.5.2"] }) }, packages: ["next@16.5.2"] }) }), rows: [] },
+  // GitLab #3286: A2 and A3 declare a range no recorded copy is in, so each is now named as not assessed.
+  { id: "A2 pnpm without auto-installed peers", files: peerOutside("axios", "^0.27.0", "^1.22.0", "1.22.0"), rows: ["DEP-CURATED-01 Info"], status: "partial", says: [PEER_SAYS],
+    remedy: { files: peerDeclared("axios", "^0.27.0"), rows: ["axios advisories at package.json"] } },
+  { id: "A3 a supported peer range the only copy is outside", files: peerOutside("next", "^15.0.0", "16.5.2", "16.5.2"), rows: ["DEP-CURATED-01 Info"], status: "partial", says: [PEER_SAYS],
+    remedy: { files: peerDeclared("next", "^16.0.0"), rows: [] } },
   { id: "J1 a yarn library root's own peer", files: { "package.json": { ...workspaces, peerDependencies: { ws: "^7.0.0" } }, "apps/b/package.json": app({ ws: "^8.0.0" }), "yarn.lock": yarn({ "ws@^8.0.0": "8.23.4" }) }, rows: [] },
   { id: "E1 a nested pnpm root's peer-only next", files: nestedPnpm({ name: "sub", peerDependencies: { next: ">=13" } }, "sub/"), rows: [] },
   { id: "E2 the same at the scanned root", files: nestedPnpm({ ...single, peerDependencies: { next: ">=13" } }, ""), rows: [] },
@@ -681,7 +695,7 @@ const LAYOUTS_224: Layout[] = [
   { id: "C1 a pin an override moved to a supported major", files: { "package.json": { ...workspaces, overrides: { next: "15.5.31" } }, "apps/a/package.json": app({ next: "12.3.4" }), "package-lock.json": npmLock({ "node_modules/next": "15.5.31" }, { "apps/a": { next: "12.3.4" } }) }, rows: ["DEP-NEXT-EOL-03 Info"], says: ["resolves next 15.5.31 for this manifest"], never: ["Not assessed", "could not", "override"],
     remedy: { files: { "apps/a/package.json": app({ next: "15.5.31" }), "package-lock.json": npmLock({ "node_modules/next": "15.5.31" }, { "apps/a": { next: "15.5.31" } }) }, rows: [] } },
   // main's own reading of a peer whose major nothing records.
-  { id: "C2 a peer range of another major, no override anywhere", files: { "package.json": workspaces, "apps/a/package.json": { name: "a", peerDependencies: { next: "^12.3.4" } }, "apps/b/package.json": app({ next: "15.5.31" }), "package-lock.json": npmLock({ "node_modules/next": "15.5.31" }, { "apps/b": { next: "15.5.31" } }) }, rows: ["DEP-NEXT-EOL-02 Info"], status: "partial", never: ["override or resolution replaces", "resolves next"],
+  { id: "C2 a peer range of another major, no override anywhere", files: { "package.json": workspaces, "apps/a/package.json": { name: "a", peerDependencies: { next: "^12.3.4" } }, "apps/b/package.json": app({ next: "15.5.31" }), "package-lock.json": npmLock({ "node_modules/next": "15.5.31" }, { "apps/b": { next: "15.5.31" } }) }, rows: ["DEP-CURATED-01 Info", "DEP-NEXT-EOL-02 Info"], status: "partial", says: ["apps/a/package.json declares next as \"^12.3.4\", and package-lock.json does not record this declaration"], never: ["override or resolution replaces", "resolves next"],
     remedy: { files: { "apps/a/package.json": { name: "a", peerDependencies: { next: "^15.0.0" } } }, rows: [] } },
   { id: "B1 an unclaimed 13.5.0 beside an overridden member", files: orphaned("^12.3.4", { "node_modules/next": "15.5.31", "node_modules/foo/node_modules/next": "13.5.0" }), rows: ["DEP-NEXT-EOL#package-lock.json Medium", "DEP-NEXT-EOL-03 Info", "next advisories at package.json"], never: [NO_RECORD], says: ["Installed next@13.5.0"],
     remedy: { files: orphaned("^15.5.31", { "node_modules/next": "15.5.31" }), rows: [] } },
@@ -727,5 +741,49 @@ describe("the layouts the reviews of GitHub PR 224 probed (GitLab #3268)", () =>
   it.each([["yaml-cycle", cyclic], ["deep-overrides", pinned(`,"overrides":${deep}`)], ["deep-resolutions", pinned(`,"resolutions":${deep}`)]] as const)("%s completes with the declaration's rows", async (_id, files) => {
     const got = await summary(files);
     expect(got.rows).toEqual(["DEP-NEXT-EOL#apps/a/package.json Medium"]);
+  });
+});
+
+// GitLab #3286: a peer-only declaration this manifest's lockfile entry does not record. It is named where no recorded
+// copy is in its range, and left alone where one is.
+describe("a peer-only declaration only another importer records (GitLab #3286)", () => {
+  const locks = (manager: "npm" | "pnpm", own: string | undefined): Files => manager === "pnpm"
+    ? { ...pnpmWorkspace, "pnpm-lock.yaml": pnpm({ importers: { ".": {}, "apps/lib": own === undefined ? {} : { dependencies: { axios: [own, "1.22.0"] } }, "apps/b": depsOf({ axios: ["1.22.0", "1.22.0"] }) }, packages: ["axios@1.22.0"] }) }
+    : { "package.json": workspaces, "package-lock.json": npmLock({ "node_modules/axios": "1.22.0" }, { "apps/lib": own === undefined ? {} : { axios: own }, "apps/b": { axios: "1.22.0" } }) };
+  const files = (manager: "npm" | "pnpm", range: string, own?: string): Files => peerLib("axios", range, "1.22.0", locks(manager, own));
+
+  describe.each(["pnpm", "npm"] as const)("%s", (manager) => {
+    it.each(["0.27.0", "^0.27.0", "~0.27.0", "<1.0.0", "0.x || 0.27.x", "latest", "catalog:"])("names %s, recorded nowhere or at another specifier", async (range) => {
+      for (const own of [undefined, "^1.0.0"]) {
+        const result = await summary(files(manager, range, own));
+        expect(result.rows, String(own)).toEqual(["DEP-CURATED-01 Info"]);
+        expect(result.status).toBe("partial");
+        expect(result.text).toContain(`apps/lib/package.json declares axios as "${range}"`);
+        expect(result.text).toContain("does not record this declaration for this manifest");
+      }
+    });
+
+    it.each(["^1.7.0", "~1.22.0", "1.22.0", ">=1", "*", "^0.27.0 || ^1.0.0", "1.x", "1.0.0 - 2.0.0"])("draws no row for %s, which the recorded copy satisfies", async (range) => {
+      expect((await summary(files(manager, range))).rows).toEqual([]);
+    });
+  });
+
+  it("names each such declaration of several members in one run, in either order, beside one a copy satisfies", async () => {
+    const member = (name: string, range: string) => ({ name, peerDependencies: { axios: range } });
+    const lock = pnpm({ importers: { ".": {}, "apps/c": depsOf({ axios: ["1.22.0", "1.22.0"] }) }, packages: ["axios@1.22.0"] });
+    for (const [first, second] of [["a", "b"], ["b", "a"]] as const) {
+      const result = await summary({ ...pnpmWorkspace, [`apps/${first}/package.json`]: member(first, "^0.27.0"), [`apps/${second}/package.json`]: member(second, "^1.0.0"), "apps/d/package.json": member("d", "0.21.1"), "apps/c/package.json": app({ axios: "1.22.0" }), "pnpm-lock.yaml": lock });
+      expect(result.rows).toEqual(["DEP-CURATED-01 Info"]);
+      expect(result.text).toContain("2 declarations");
+      expect(result.text).toContain(`apps/${first}/package.json declares axios as "^0.27.0"`);
+      expect(result.text).toContain(`apps/d/package.json declares axios as "0.21.1"`);
+      expect(result.text).not.toContain(`apps/${second}/package.json declares`);
+    }
+  });
+
+  it("says an override was not established where one names the package", async () => {
+    const result = await summary({ ...files("pnpm", "^0.27.0"), "pnpm-lock.yaml": pnpm({ overrides: { axios: "1.22.0" }, importers: { ".": {}, "apps/lib": {}, "apps/b": depsOf({ axios: ["1.22.0", "1.22.0"] }) }, packages: ["axios@1.22.0"] }) });
+    expect(result.rows).toEqual(["DEP-CURATED-01 Info"]);
+    expect(result.text).toContain("whether an override accounts for that was not established");
   });
 });

@@ -33,7 +33,7 @@ import { assertProducerTaxonomyOwnership } from "./mechanical-registry-contract.
 import { LEGACY_ROOT_PRODUCERS } from "./mechanical-root-grants.js";
 import { type ImporterDeclaration, type ImporterRecord, type LockfileImporters } from "./importer-declarations.js";
 import type { CuratedSourceGap } from "./curated-source-gaps.js";
-import { checkManifestOsvAdvisories, lockfileLessManifests, type DeclaredManifest, type ManifestAdvisorySource } from "./manifest-osv.js";
+import { checkManifestOsvAdvisories, declaredRangeAdmits, lockfileLessManifests, type DeclaredManifest, type ManifestAdvisorySource } from "./manifest-osv.js";
 import type { RegistryIntegritySource } from "./registry-integrity.js";
 
 interface MechanicalPackageJson {
@@ -481,11 +481,20 @@ function dependencyState(input: DependencyInput, stage: DependencyDetectorDefini
     if (specifiers.length === 0 && own?.peerDependencies?.[name] !== undefined) return undefined;
     return importers(lock, manifest, { name, specifiers, ...(own?.name === undefined ? {} : { importerName: own.name }) });
   };
+  // GitLab #3286: the record of a declaration only a peer section holds, where no copy the lockfile records is in its
+  // range. A range a recorded copy satisfies is an ordinary peer range and is left as it was.
+  const peerGapOf = (lock: ResolvedTree, manifest: string, manifests: WorkspaceManifests, label: string, name: string): ImporterRecord | undefined => {
+    const own = manifests.find((candidate) => candidate.label === label);
+    const range = own?.peerDependencies?.[name];
+    const copies = lock.candidates.get(name);
+    if (typeof range !== "string" || !copies || copies.some((copy) => declaredRangeAdmits(range, copy))) return undefined;
+    return importers(lock, manifest, { name, specifiers: [range], ...(own?.name === undefined ? {} : { importerName: own.name }) });
+  };
   const plan = (manifests: WorkspaceManifests, manifest: string, declarations: Record<string, string>, lock: ResolvedTree | undefined, label = manifest, copiesDrawnHere = false): CuratedPlan => ({
     manifest,
     claimed: declarations,
     ...(lock ? { tree: lock } : {}),
-    ...sortByImporter(declarations, lock, manifest, (name) => recordOf(lock!, manifest, manifests, label, name), copiesDrawnHere),
+    ...sortByImporter(declarations, lock, manifest, (name) => recordOf(lock!, manifest, manifests, label, name), copiesDrawnHere, (name) => peerGapOf(lock!, manifest, manifests, label, name)),
   });
   const curatedPlans = [
     // The scanned root is judged against its own lockfile's copies; a member only for what that lockfile does not record for it.
