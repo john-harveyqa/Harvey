@@ -103,7 +103,10 @@ export function rollUpDependencyAdvisories(rows: readonly Finding[], all: readon
       devStatus: lockfileDev || manifestDev ? "dev-only" : statuses.some((s) => s === "unknown") ? "unproven" : "production-graph",
       ...(lockfileDev ? { devBasis: "lockfile" as const } : manifestDev ? { devBasis: "manifest" as const } : {}),
       provenanceCaveats: CAVEATS.flatMap(({ kind, label, sentence }) => {
-        const count = members.filter((f) => f.evidence.includes(sentence)).length;
+        const carrying = members.filter((f) => f.evidence.includes(sentence)).length;
+        // GitLab #3260: the checksum belongs to the lockfile entry, which every row of this package, version and source
+        // shares; a curated row does not repeat the sentence.
+        const count = kind === "yarn-berry-checksum-not-compared" && carrying > 0 ? members.length : carrying;
         return count > 0 ? [{ kind, label, rows: count, sentence }] : [];
       }),
       ...(worst.reachability ? { reachability: worst.reachability } : {}),
