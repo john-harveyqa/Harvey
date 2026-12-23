@@ -1541,21 +1541,30 @@ function countInlineImporters(dir: string, paths: readonly string[], inputs: Osv
   for (const { index, lockfile, before } of candidates) {
     inputs[index] = { ...before, disposition: "covered", selectedBy: lockfile, inlineImporter: true, reason: `Resolved package assessment uses ${lockfile}; declared ranges are not counted as resolved packages.` };
   }
-  const units = lockfileSyncUnits(dir, { schema: 1, inputs, sha256: "" });
+  const manifestOf = (path: string): Record<string, unknown> | undefined => {
+    try {
+      const raw: unknown = JSON.parse(textByPath.get(path) ?? "");
+      return record(raw) ? raw : undefined;
+    } catch { return undefined; }
+  };
+  const siblings = new Set(inputs.flatMap((input) => {
+    const name = input.kind === "manifest" && posix.basename(input.path) === "package.json" ? manifestOf(input.path)?.name : undefined;
+    return typeof name === "string" ? [name] : [];
+  }));
   const read = new Map<string, { records: LockfileImporters; hooked: boolean }>();
   for (const { index, path, lockfile, before } of candidates) {
     let known = read.get(lockfile);
     if (!known) read.set(lockfile, known = { records: lockfileImporters(lockfile, textByPath.get(lockfile)), hooked: pnpmHookMayApply(dir, paths, lockfile) });
     const { records, hooked } = known;
-    let pkg: Record<string, unknown>;
-    // A candidate was parsed above to be one, so this failing keeps it as it was.
-    try { pkg = JSON.parse(textByPath.get(path)!) as Record<string, unknown>; } catch { inputs[index] = before; continue; }
+    const pkg = manifestOf(path);
+    if (!pkg) { inputs[index] = before; continue; }
     const at = posix.relative(posix.dirname(lockfile), posix.dirname(path));
     const answer = (name: string, range: string) => entryAnswer(records, { dir: at, name, range, ...(typeof pkg.name === "string" ? { importerName: pkg.name } : {}) });
-    const unlisted = new Set(["dependencies", "devDependencies", "optionalDependencies"].flatMap((section) => Object.entries(record(pkg[section]) ? pkg[section] : {})
-      .flatMap(([name, range]) => typeof range === "string" && answer(name, range) !== "listed" ? [name] : [])));
-    const drawn = units.some((unit) => unit.manifest === path && unlisted.has(unit.name) && !hooked && answer(unit.name, unit.range) === "absent");
-    if (unlisted.size > 0 && !drawn) inputs[index] = before;
+    const unlisted = ["dependencies", "devDependencies", "optionalDependencies"].flatMap((section) => Object.entries(record(pkg[section]) ? pkg[section] : {}))
+      .flatMap(([name, range]) => typeof range === "string" && answer(name, range) !== "listed" ? [{ name, range }] : []);
+    // The declarations lockfileSyncUnits() compares: not a local or source range, not a workspace sibling.
+    const drawn = !hooked && unlisted.some(({ name, range }) => !LOCAL_OR_SOURCE_SPEC.test(range.trim()) && !siblings.has(name) && answer(name, range) === "absent");
+    if (unlisted.length > 0 && !drawn) inputs[index] = before;
   }
 }
 
