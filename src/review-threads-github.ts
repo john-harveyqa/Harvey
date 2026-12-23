@@ -28,6 +28,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { blankProse, holdsKnownCredential, isCapitalIdentifier, readsAsProse, type EgressOverride, overrideRecord } from "./review-egress-prose.js";
 import { classifyThread, findingIdOf, planPosts, threadBody, type Discussion, type Resolution, type ReviewFinding } from "./review-threads.js";
 import { environmentCredentialValues, redactSecrets, replacedSpans, withStrippedHeld, withoutInvisible } from "./secret-redact.js";
 
@@ -109,8 +110,9 @@ function pullRequestOf<K extends string, T>(data: unknown, pr: number): Record<K
 // followed by `=` or `:` and a value, a credential-named environment read, and a run redactSecrets hides
 // are refused whatever the value, with the rest of the line hidden. Four fix rounds each found a value
 // the next exemption let through (519-S3-1 to 519-S5-1), so the one exemption is a file named with its line
-// (isFileLineReference); any other refused finding is reworded to name the identifier in prose, not in
-// `name = value` form.
+// (isFileLineReference), and the constructs src/review-egress-prose.ts blanks because they leave no
+// room for a value (GitLab #3355); any other refused finding is reworded to name the identifier in
+// prose, not in `name = value` form, or a person lifts a context rule for one named phrase.
 const LOCAL_PATH = "[local path]";
 // Characters that end a path (a character class body). Whitespace goes last: the spawn guard reads a
 // string that opens with an escape and a quote as a piece of a child_process loader.
@@ -147,7 +149,8 @@ function replaceLocalPaths(text: string, afterEscape = true): { text: string; co
   return { text: out, count };
 }
 
-interface Hit { from: number; to: number; rule: string }
+// `core` is where the matched value ends; `to` also covers the rest of the line a rule hides.
+interface Hit { from: number; to: number; rule: string; core?: number }
 const HELD_VALUE = "this environment's credential value";
 
 // An environment read whose own name is a credential name (`process.env.API_KEY`, `os.getenv("API_KEY")`),
@@ -254,7 +257,9 @@ function strippedView(text: string): { text: string; clean: (from: number, to: n
   return { text: view.text, clean: (from, to) => view.kept[to - 1]! - view.kept[from]! === to - 1 - from };
 }
 
-function credentialHits(text: string, secrets: readonly string[], clean: (from: number, to: number) => boolean = ALWAYS_CLEAN): { hits: Hit[]; shown: { from: number; to: number }[] | undefined } {
+function credentialHits(asWritten: string, secrets: readonly string[], clean: (from: number, to: number) => boolean = ALWAYS_CLEAN): { hits: Hit[]; shown: { from: number; to: number }[] | undefined } {
+  // A body that holds a held value is read whole: blanking must never stand between a value and its match.
+  const text = secrets.some((s) => s !== "" && asWritten.includes(s)) ? asWritten : blankProse(asWritten);
   const hits: Hit[] = [];
   for (const source of [LEGACY_ASSIGNMENT, ASSIGNMENT]) {
     const re = new RegExp(source.source, source.flags);
@@ -264,13 +269,14 @@ function credentialHits(text: string, secrets: readonly string[], clean: (from: 
       // value opens an assignment of its own, so the search goes on from the value's start (226-S3-2).
       if (!credentialName(m[2]!)) { re.lastIndex = Math.max(from, m.index + 1); continue; }
       if (isFileLineReference(text, m, clean)) continue;
-      hits.push({ from, to: Math.max(to, lineEnd(text, to)), rule: "credential-named value" });
+      hits.push({ from, to: Math.max(to, lineEnd(text, to)), rule: "credential-named value", core: to });
     }
   }
   for (const m of text.matchAll(ENV_NAMED)) {
-    if (credentialName(m.slice(1).find((g) => g !== undefined)!)) hits.push({ from: m.index, to: lineEnd(text, m.index), rule: "credential-named environment read" });
+    if (credentialName(m.slice(1).find((g) => g !== undefined)!)) hits.push({ from: m.index, to: lineEnd(text, m.index), rule: "credential-named environment read", core: m.index + m[0].length });
   }
-  for (const m of text.matchAll(VENDOR_PREFIX)) {
+  // The rules below judge a run by its own shape, so they read the text as written, never blanked.
+  for (const m of asWritten.matchAll(VENDOR_PREFIX)) {
     if (/^npm_[a-z_]+$/.test(m[0])) continue;
     let from = m.index;
     let to = m.index + m[0].length;
@@ -278,14 +284,14 @@ function credentialHits(text: string, secrets: readonly string[], clean: (from: 
     while (to < text.length && TOKEN_CHAR.test(text[to]!)) to++;
     hits.push({ from, to, rule: "vendor key prefix" });
   }
-  for (const [re, sep] of BASE64_RUNS) for (const m of text.matchAll(re)) if (base64RunCounts(m[0], sep)) hits.push({ from: m.index, to: m.index + m[0].length, rule: "base64 run of 32+" });
-  for (const m of text.matchAll(HEX_RUN)) if (!GIT_SHA.test(m[0])) hits.push({ from: m.index, to: m.index + m[0].length, rule: "hex run of key length" });
+  for (const [re, sep] of BASE64_RUNS) for (const m of asWritten.matchAll(re)) if (!isCapitalIdentifier(m[0]) && base64RunCounts(m[0], sep)) hits.push({ from: m.index, to: m.index + m[0].length, rule: "base64 run of 32+" });
+  for (const m of asWritten.matchAll(HEX_RUN)) if (!GIT_SHA.test(m[0])) hits.push({ from: m.index, to: m.index + m[0].length, rule: "hex run of key length" });
   const withHeld = replacedSpans(text, redactSecrets(text, secrets));
   const patterns = replacedSpans(text, redactSecrets(text, []));
   if (!withHeld || !patterns) return { hits: [...hits, { from: 0, to: text.length, rule: "redaction that could not be located" }], shown: undefined };
   for (const s of withHeld) {
     if (!patterns.some((p) => p.from === s.from && p.to === s.to)) hits.push({ ...s, rule: HELD_VALUE });
-    else hits.push({ from: s.from, to: Math.max(s.to, lineEnd(text, s.to)), rule: "credential pattern" });
+    else hits.push({ from: s.from, to: Math.max(s.to, lineEnd(text, s.to)), rule: "credential pattern", core: s.to });
   }
   return { hits, shown: withHeld };
 }
@@ -325,11 +331,49 @@ function withEscapedForms(secrets: readonly string[]): string[] {
   return [...new Set(secrets.flatMap((s) => [s, JSON.stringify(s).slice(1, -1)]))];
 }
 
-export function publishable(bodies: { id: string; body: string }[], held: readonly string[]): { sent: string[]; rewritten: string[] } {
+// The three rules that judge text by the words around it. A key prefix, a key-length run, a held value
+// and an unlocated redaction are never lifted.
+const LIFTABLE = new Set(["credential-named value", "credential-named environment read", "credential pattern"]);
+
+// The hits left once the override's phrases are taken as prose. A phrase lifts a hit only where one
+// occurrence of it covers the matched value and everything the rule would hide reads as prose too, so
+// naming a key's name never releases the value after it.
+function afterOverride(text: string, hits: Hit[], phrases: readonly string[], lifted: Set<string>): Hit[] {
+  return hits.filter((hit) => {
+    if (!LIFTABLE.has(hit.rule)) return true;
+    for (const phrase of phrases) {
+      for (let at = text.indexOf(phrase); at >= 0 && at <= hit.from; at = text.indexOf(phrase, at + 1)) {
+        const end = at + phrase.length;
+        if (end < (hit.core ?? hit.to) || !readsAsProse(text.slice(at, Math.max(end, hit.to)))) continue;
+        lifted.add(phrase);
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+function checkOverride({ by, phrases }: EgressOverride): void {
+  if (!/^[^\r\n]{1,80}$/.test(by) || !by.trim()) throw new Error("an override names who invoked it, on one line of at most 80 characters");
+  for (const phrase of phrases) {
+    if (!phrase.trim() || /[\r\n]/.test(phrase)) throw new Error("an allowed phrase is one non-empty line");
+    if (holdsKnownCredential(phrase) || !readsAsProse(phrase) || replaceLocalPaths(phrase).count) throw new Error("an allowed phrase is not prose (it holds a key shape, a mixed letter-and-digit run or a local path), so no override lifts it; it is not printed here");
+  }
+}
+
+/** `lifted[i]` holds the phrases the override released in body i; the caller records them in what it posts. */
+export function publishable(bodies: { id: string; body: string }[], held: readonly string[], override?: EgressOverride): { sent: string[]; rewritten: string[]; lifted?: string[][] } {
+  if (override) {
+    checkOverride(override);
+    // The name is posted too, so it passes the same check as any other text.
+    if (publishable([{ id: "allowed-by", body: override.by }], held).rewritten.length) throw new Error("the name of who invoked an override holds a local path");
+  }
+  const lifted: string[][] = [];
   const secrets = withEscapedForms(held);
   const refused: string[] = [];
   const rewritten: string[] = [];
   const sent = bodies.map(({ id, body }) => {
+    const released = new Set<string>();
     const { text, count } = replaceLocalPaths(body);
     if (count) rewritten.push(`${id}: ${count} local path${count === 1 ? "" : "s"} replaced with ${LOCAL_PATH}`);
     // The rules read the body with only the paths that open at a word boundary replaced, as written
@@ -338,6 +382,8 @@ export function publishable(bodies: { id: string; body: string }[], held: readon
     // it then reads as plain text (226-S3-1, 226-S4-1). Excerpts are cut from these readings alone.
     const read = replaceLocalPaths(body, false).text;
     const seen = strippedView(read);
+    // No override in a body that carries a known key shape, a held value or an invisible character.
+    const phrases = override && !seen && !holdsKnownCredential(read) && !secrets.some((s) => s !== "" && body.includes(s)) ? override.phrases : [];
     // A held value with a path-shaped piece is cut by the path replacement and no longer matches
     // below (226-S1-3). Found by plain containment in the body as written, whatever pattern also
     // covers it (226-S2-2), and again with invisible characters taken out of both (226-R3-1). Such a
@@ -347,9 +393,12 @@ export function publishable(bodies: { id: string; body: string }[], held: readon
     const bareRead = seen?.text ?? read;
     if (secrets.some((s) => s !== "" && body.includes(s) && !read.includes(s)) || withStrippedHeld(secrets, true).some((s) => s !== "" && bare.includes(s) && !bareRead.includes(s))) {
       refused.push(`  ${id}: ${HELD_VALUE}, in text a local-path replacement had cut; no excerpt is shown`);
+      lifted.push([]);
       return text;
     }
-    const { hits, shown } = credentialHits(read, secrets);
+    const raw = credentialHits(read, secrets);
+    const { shown } = raw;
+    const hits = afterOverride(read, raw.hits, phrases, released);
     const again = seen ? credentialHits(seen.text, withStrippedHeld(secrets, true), seen.clean) : undefined;
     // An as-written excerpt hides only what the as-written reading recognised. When the reading
     // without invisible characters recognises something too, the as-written hits are named by rule
@@ -360,14 +409,18 @@ export function publishable(bodies: { id: string; body: string }[], held: readon
     // its rule, with no excerpt: around it, a name the replacement took no longer hides its value (226-S4-2).
     if (text !== read) {
       const sentView = strippedView(text);
-      const late = [...credentialHits(text, secrets).hits, ...(sentView ? credentialHits(sentView.text, withStrippedHeld(secrets, true), sentView.clean).hits : [])];
+      const late = [...afterOverride(text, credentialHits(text, secrets).hits, phrases, released), ...(sentView ? credentialHits(sentView.text, withStrippedHeld(secrets, true), sentView.clean).hits : [])];
       if (late.length && !hits.length) refused.push(`  ${id}: ${[...new Set(late.map((h) => h.rule))].join(", ")}, in the text as it would be sent; no excerpt is shown`);
     }
+    lifted.push([...released]);
     return text;
   });
-  if (refused.length) throw new Error(`refusing to publish to GitHub; nothing was sent. Each line names a finding, the rule that fired and the text around the match with the match hidden; reword those findings and run again:\n${refused.join("\n")}`);
-  return { sent, rewritten };
+  if (refused.length) throw new Error(`refusing to publish to GitHub; nothing was sent. Each line names a finding, the rule that fired and the text around the match with the match hidden; reword those findings and run again, or, where a named phrase is only prose, pass --allow-phrase with --allowed-by:\n${refused.join("\n")}`);
+  return override ? { sent, rewritten, lifted } : { sent, rewritten };
 }
+
+const withRecord = (body: string, override: EgressOverride | undefined, lifted: readonly string[] | undefined): string =>
+  override && lifted?.length ? `${body}\n\n${overrideRecord(override.by, lifted)}` : body;
 
 interface CommentNode { body: string; createdAt: string; viewerDidAuthor: boolean; authorAssociation: string; pullRequestReview: { state: string } | null }
 interface ThreadNode { id: string; isResolved: boolean; comments: { totalCount: number; nodes: CommentNode[] } }
@@ -413,12 +466,12 @@ function anchorPath(f: ReviewFinding, changed: string[]): string {
 
 const why = (x: unknown): string => (x instanceof Error ? x.message : String(x));
 
-export function postFindingsGithub(api: GhApi, repo: GhRepo, pr: number, findings: ReviewFinding[], dryRun: boolean, secrets: readonly string[] = environmentCredentialValues(process.env)): { posted: string[]; skipped: string[]; foreign: string[]; rewritten: string[] } {
+export function postFindingsGithub(api: GhApi, repo: GhRepo, pr: number, findings: ReviewFinding[], dryRun: boolean, secrets: readonly string[] = environmentCredentialValues(process.env), override?: EgressOverride): { posted: string[]; skipped: string[]; foreign: string[]; rewritten: string[] } {
   const threads = listThreads(api, repo, pr);
   const foreign = foreignOf(threads, pr);
   const { post, skipped } = planPosts(findings, threads.filter((t) => t.ours && !t.pending).map((t) => t.d));
-  const { sent, rewritten } = publishable(post.map((f) => ({ id: f.id, body: threadBody(f) })), secrets);
-  const bodies = post.map((f, i) => ({ f, body: sent[i]! }));
+  const { sent, rewritten, lifted } = publishable(post.map((f) => ({ id: f.id, body: threadBody(f) })), secrets, override);
+  const bodies = post.map((f, i) => ({ f, body: withRecord(sent[i]!, override, lifted?.[i]) }));
   if (dryRun || post.length === 0) return { posted: post.map((f) => f.id), skipped, foreign, rewritten };
   let id = "";
   let pendingReviews = 0;
@@ -444,8 +497,9 @@ export function postFindingsGithub(api: GhApi, repo: GhRepo, pr: number, finding
   return { posted: post.map((f) => f.id), skipped, foreign, rewritten };
 }
 
-export function resolveFindingGithub(api: GhApi, repo: GhRepo, pr: number, id: string, reason: Resolution, text: string, secrets: readonly string[] = environmentCredentialValues(process.env)): { rewritten: string[] } {
-  const { sent: [body], rewritten } = publishable([{ id, body: `Resolution: ${reason} ${text}`.trim() }], secrets);
+export function resolveFindingGithub(api: GhApi, repo: GhRepo, pr: number, id: string, reason: Resolution, text: string, secrets: readonly string[] = environmentCredentialValues(process.env), override?: EgressOverride): { rewritten: string[] } {
+  const { sent: [checked], rewritten, lifted } = publishable([{ id, body: `Resolution: ${reason} ${text}`.trim() }], secrets, override);
+  const body = withRecord(checked!, override, lifted?.[0]);
   const hit = listThreads(api, repo, pr).find((t) => t.ours && !t.pending && findingIdOf(t.d) === id);
   if (!hit) throw new Error(`no thread of yours for finding ${id} on pull request #${pr}`);
   api.graphql("reply", { thread: hit.d.id, body });

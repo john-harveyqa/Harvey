@@ -21,6 +21,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { environmentCredentialValues } from "./secret-redact.js";
+import { overrideRecord, type EgressOverride } from "./review-egress-prose.js";
 import { publishable, type GhRepo } from "./review-threads-github.js";
 
 export interface PrComment { body: string; authorAssociation: string; login: string; edited: boolean }
@@ -94,9 +95,9 @@ const header = (k: VerdictKey): string => `REVIEW VERDICT ${k.pass} ${k.head} ${
 const trusted = (c: PrComment): boolean => c.authorAssociation === "OWNER" && !c.edited;
 const firstLine = (body: string): string => body.split("\n", 1)[0]!.trimEnd();
 
-function send(api: CommentsApi, repo: GhRepo, pr: number, id: string, body: string, secrets: readonly string[]): string[] {
-  const { sent: [text], rewritten } = publishable([{ id, body }], secrets);
-  api.post(repo, pr, text!);
+function send(api: CommentsApi, repo: GhRepo, pr: number, id: string, body: string, secrets: readonly string[], override?: EgressOverride): string[] {
+  const { sent: [text], rewritten, lifted } = publishable([{ id, body }], secrets, override);
+  api.post(repo, pr, override && lifted?.[0]?.length ? `${text!}\n\n${overrideRecord(override.by, lifted[0])}` : text!);
   return rewritten;
 }
 
@@ -120,12 +121,16 @@ function layout(v: unknown, pad: string): string {
   return String(v);
 }
 
-function sendJson(api: CommentsApi, repo: GhRepo, pr: number, head: string, value: unknown, secrets: readonly string[]): string[] {
+function sendJson(api: CommentsApi, repo: GhRepo, pr: number, head: string, value: unknown, secrets: readonly string[], override?: EgressOverride): string[] {
   const refused: string[] = [];
+  const released: string[] = [];
+  // A bad override is refused here, before the per-string catch below can fold it into a list of hits.
+  publishable([], secrets, override);
   let replaced = 0;
   const text = (s: string): string => {
     try {
-      const { sent: [out], rewritten } = publishable([{ id: head, body: s }], secrets);
+      const { sent: [out], rewritten, lifted } = publishable([{ id: head, body: s }], secrets, override);
+      released.push(...(lifted?.[0] ?? []));
       replaced += rewritten.length;
       return out!;
     } catch (e) { refused.push(e instanceof Error ? e.message.split("\n").slice(1).join("\n") : String(e)); return s; }
@@ -141,7 +146,11 @@ function sendJson(api: CommentsApi, repo: GhRepo, pr: number, head: string, valu
   // string's own refusal has already said what to reword.
   if (!refused.length) {
     const refuses = (body: string): string | undefined => {
-      try { return publishable([{ id: head, body }], secrets).rewritten.length ? `  ${head}: a local path is still in the verdict after each string was checked; nothing was sent` : undefined; } catch (e) { return e instanceof Error ? e.message.split("\n").slice(1).join("\n") : String(e); }
+      try {
+        const whole = publishable([{ id: head, body }], secrets, override);
+        released.push(...(whole.lifted?.[0] ?? []));
+        return whole.rewritten.length ? `  ${head}: a local path is still in the verdict after each string was checked; nothing was sent` : undefined;
+      } catch (e) { return e instanceof Error ? e.message.split("\n").slice(1).join("\n") : String(e); }
     };
     // A key that makes an ordinary value refusable is a credential-named key, and is refused whatever
     // sits under it. Asked of the key alone, so the answer does not depend on how the real value is
@@ -164,16 +173,18 @@ function sendJson(api: CommentsApi, repo: GhRepo, pr: number, head: string, valu
     if (whole !== undefined) refused.push(whole);
   }
   const block = JSON.stringify(clean, null, 2);
-  if (refused.length) throw new Error(`refusing to publish to GitHub; nothing was sent. Each line names the rule that fired and the text around the match with the match hidden; reword the verdict and run again:\n${[...new Set(refused)].join("\n")}`);
-  api.post(repo, pr, [head, "", FENCE_OPEN, block, FENCE_CLOSE].join("\n"));
+  if (refused.length) throw new Error(`refusing to publish to GitHub; nothing was sent. Each line names the rule that fired and the text around the match with the match hidden; reword the verdict and run again, or, where a named phrase is only prose, pass --allow-phrase with --allowed-by:\n${[...new Set(refused)].join("\n")}`);
+  // The record stands outside the block, so the verdict read back is the reviewer's own.
+  const record = override && released.length ? [overrideRecord(override.by, released), ""] : [];
+  api.post(repo, pr, [head, "", ...record, FENCE_OPEN, block, FENCE_CLOSE].join("\n"));
   return replaced ? [`${head}: local paths replaced in ${replaced} field${replaced === 1 ? "" : "s"}`] : [];
 }
 
 /** Posts one verdict. Refuses when a trusted comment already answers the same pass, head and mode. */
-export function postVerdict(api: CommentsApi, repo: GhRepo, pr: number, verdict: unknown, secrets: readonly string[] = environmentCredentialValues(process.env)): { header: string; rewritten: string[] } {
+export function postVerdict(api: CommentsApi, repo: GhRepo, pr: number, verdict: unknown, secrets: readonly string[] = environmentCredentialValues(process.env), override?: EgressOverride): { header: string; rewritten: string[] } {
   const head = header(keyOf(verdict));
   if (api.list(repo, pr).some((c) => trusted(c) && firstLine(c.body) === head)) throw new Error(`a verdict comment "${head}" is already on pull request #${pr}; a second one would make the read-back refuse`);
-  return { header: head, rewritten: sendJson(api, repo, pr, head, rekey(verdict, "pass", POSTED_PASS), secrets) };
+  return { header: head, rewritten: sendJson(api, repo, pr, head, rekey(verdict, "pass", POSTED_PASS), secrets, override) };
 }
 
 /** Reads one verdict back, from a trusted author only, and returns the JSON text for a verdict file. */
@@ -221,9 +232,9 @@ export function postGate(api: CommentsApi, repo: GhRepo, pr: number, gate: unkno
   return { header: `REVIEW GATE ${head}`, rewritten: sendJson(api, repo, pr, `REVIEW GATE ${head}`, summary, secrets) };
 }
 
-export function postHandoff(api: CommentsApi, repo: GhRepo, pr: number, text: string, secrets: readonly string[] = environmentCredentialValues(process.env)): { rewritten: string[] } {
+export function postHandoff(api: CommentsApi, repo: GhRepo, pr: number, text: string, secrets: readonly string[] = environmentCredentialValues(process.env), override?: EgressOverride): { rewritten: string[] } {
   if (!/^HANDOFF \d{4}-\d{2}-\d{2} \S/.test(firstLine(text))) throw new Error("a handoff's first line is `HANDOFF <date> <person>`");
-  return { rewritten: send(api, repo, pr, "handoff", text.trimEnd(), secrets) };
+  return { rewritten: send(api, repo, pr, "handoff", text.trimEnd(), secrets, override) };
 }
 
 /** The newest handoff the repository's own account wrote, or undefined; refuses when that one was edited. */
