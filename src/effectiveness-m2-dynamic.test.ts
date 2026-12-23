@@ -11,18 +11,24 @@
 // probes make of the recording at this revision.
 
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { effectivenessProducerBindings } from "./effectiveness-registry.js";
 import {
   M2_DYNAMIC_CAPTURE,
+  M2_DYNAMIC_EXERCISED_IMPLEMENTATIONS,
   M2_DYNAMIC_KEY,
   M2_DYNAMIC_REPLAY,
   M2_DYNAMIC_SCORED_PRODUCERS,
   M2_DYNAMIC_TARGET,
+  M2_UNSCORED_PARTS_ROW,
+  M2_UPLOAD_TRANSPORTS,
   m2DynamicObservations,
+  m2ProducerCoverage,
+  m2ProducerRegistrations,
   m2TargetDigests,
   scoreM2Dynamic,
   type M2DynamicCapture,
@@ -32,11 +38,11 @@ import { buildEffectivenessResult, validateEffectivenessResult, type Effectivene
 import { deriveUploadTargets } from "./pentest/app-behavior-seeds.js";
 import { discoverAppProfile } from "./pentest/app-profile.js";
 import { runVerify, type HarnessConfig } from "./pentest/engine.js";
-import { captureTokens, createHttpRecorder, createReplayClient, type CapturedPass, type CapturePass } from "./pentest/http-capture.js";
+import { CaptureRefusedError, captureTokens, createHttpRecorder, createReplayClient, recordingProblems, writeCapturedPass, type CapturedPass, type CapturePass } from "./pentest/http-capture.js";
 import { APP_ROUTE_REPLAY_IDS } from "./pentest/live-standup.js";
 import { replayM2Capture, serializeM2Replay } from "./pentest/m2-dynamic-replay.js";
 import type { HttpClient, ProbeRequest, ProbeResponse } from "./pentest/types.js";
-import { runUploadAttackSuite } from "./pentest/upload-attack.js";
+import { UPLOAD_ATTACK_PROBE_IDS, runUploadAttackSuite, type UploadTarget } from "./pentest/upload-attack.js";
 import { applyControlRoutes } from "./pentest/verify.js";
 
 type RecordedCapture = Omit<M2DynamicCapture, "passes"> & { passes: CapturedPass[] };
@@ -128,10 +134,12 @@ async function record(order: readonly CapturePass[]): Promise<string> {
 }
 
 const sha = (text: string): string => createHash("sha256").update(text).digest("hex");
+let covered: ReturnType<typeof m2ProducerRegistrations> | undefined;
+const registrations = () => (covered ??= m2ProducerRegistrations(effectivenessProducerBindings()));
 
 async function score(captureText: string, overrides: Partial<Parameters<typeof scoreM2Dynamic>[0]> = {}) {
   const replay = await replayM2Capture(captureText, ROOT);
-  return scoreM2Dynamic({ capture: JSON.parse(captureText) as M2DynamicCapture, captureSha256: sha(captureText), replay, targetDigests: m2TargetDigests(), controlMap: controls(), inputs: [{ path: "test recording", sha256: sha(captureText) }], cadence: "test", ...overrides });
+  return scoreM2Dynamic({ capture: JSON.parse(captureText) as M2DynamicCapture, captureSha256: sha(captureText), replay, producers: registrations(), targetDigests: m2TargetDigests(), controlMap: controls(), inputs: [{ path: "test recording", sha256: sha(captureText) }], cadence: "test", ...overrides });
 }
 
 /** Rewrites every recorded answer of one pass for one route. */
@@ -297,8 +305,9 @@ describe("M2 dynamic effectiveness — the cell in the effectiveness result", ()
   it("says which producers the population covers and lists every other one as not assessed", () => {
     const cell = cellOf(clean);
     const mine = clean.observations.filter((o) => o.module === "M2" && o.tier === "dynamic");
-    expect(mine.map((o) => o.id)).toEqual(["M2/dynamic/vuln-seam-app-recorded-probe-run", "M2/dynamic/producers-without-a-labelled-population"]);
-    const rest = mine[1]!;
+    const committed = existsSync(join(ROOT, M2_DYNAMIC_CAPTURE)) && existsSync(join(ROOT, M2_DYNAMIC_REPLAY));
+    expect(mine.map((o) => o.id)).toEqual(["M2/dynamic/vuln-seam-app-recorded-probe-run", ...(committed ? [M2_UNSCORED_PARTS_ROW] : []), "M2/dynamic/producers-without-a-labelled-population"]);
+    const rest = mine.at(-1)!;
     if (rest.state !== "not-assessed") throw new Error("the producers with no population must be a not-assessed row");
     expect([...rest.producerIds, ...M2_DYNAMIC_SCORED_PRODUCERS].sort()).toEqual([...cell.producerIds].sort());
     expect(rest.producerIds.filter((id) => M2_DYNAMIC_SCORED_PRODUCERS.includes(id))).toEqual([]);
@@ -335,8 +344,188 @@ describe("M2 dynamic effectiveness — the cell in the effectiveness result", ()
   });
 
   it("scores from the two committed files when both exist under the root it is given", () => {
-    const observations = m2DynamicObservations({ root: ROOT, producerIds: cellOf(clean).producerIds, substituteGates: [], measuredAt: "2026-12-22", cadence: "test" });
-    expect(observations).toHaveLength(2);
+    const committed = existsSync(join(ROOT, M2_DYNAMIC_CAPTURE)) && existsSync(join(ROOT, M2_DYNAMIC_REPLAY));
+    const observations = m2DynamicObservations({ root: ROOT, producerIds: cellOf(clean).producerIds, producers: registrations(), substituteGates: [], measuredAt: "2026-12-22", cadence: "test" });
+    expect(observations).toHaveLength(committed ? 3 : 2);
+  });
+});
+
+// PR 243 (243-R1-1). A row count over two producers is not a rate for everything those producers register: the
+// external-target path, eight replay classes, two upload probe classes and raw storage uploads have no row. Each
+// registered part must be named as scored in the scored row's own text, or as not scored in the not-assessed row.
+describe("M2 dynamic effectiveness — accounting below the producer", () => {
+  let capture: M2DynamicCapture;
+  let replay: M2DynamicReplay;
+  let scoredText: string;
+  let unscoredText: string;
+  beforeEach(async () => {
+    capture = JSON.parse(recorded) as M2DynamicCapture;
+    replay = await replayM2Capture(recorded, ROOT);
+    const row = await score(recorded);
+    // The scored row names what it does not score only by pointing at the other row, so cut its text there.
+    scoredText = row.observation.split("Not scored, and listed")[0]!;
+    const parts = unscored(m2ProducerCoverage({ producers: registrations(), capture, replay }));
+    unscoredText = parts.map((p) => `${p.kind} ${p.name} (${p.why})`).join("; ");
+  });
+  const unscored = (coverage: ReturnType<typeof m2ProducerCoverage>) => coverage.flatMap((c) => c.notScored);
+  const accounted = (name: string): "scored" | "not scored" | "neither" | "both" => {
+    const [a, b] = [scoredText.includes(name), unscoredText.includes(name)];
+    return a && b ? "both" : a ? "scored" : b ? "not scored" : "neither";
+  };
+
+  it("names every implementation and finding family the covered producers register as scored or as not scored, never neither and never both", () => {
+    const registered = registrations().flatMap((p) => [...p.implementations, ...p.families]);
+    expect(registered.length).toBeGreaterThan(M2_DYNAMIC_EXERCISED_IMPLEMENTATIONS.length);
+    expect(registered.filter((name) => accounted(name) === "neither" || accounted(name) === "both")).toEqual([]);
+    expect(registered.filter((name) => accounted(name) === "not scored").sort()).toEqual(["M2-EXT-*", "src/pentest/external-target.ts#externalFinding", "src/pentest/external-target.ts#runExternalTarget"]);
+  });
+
+  it("counts an implementation as scored only when the replay really calls it", () => {
+    const source = readFileSync(join(ROOT, "src/pentest/m2-dynamic-replay.ts"), "utf8");
+    const called = (name: string): boolean => new RegExp(`\\b${name.split("#")[1]!}\\(`).test(source);
+    const registered = registrations().flatMap((p) => p.implementations);
+    expect(registered.filter(called).sort()).toEqual([...M2_DYNAMIC_EXERCISED_IMPLEMENTATIONS].sort());
+  });
+
+  it("names every replay class the recorded pass runs, every upload probe class and every upload transport as scored or as not scored", () => {
+    const transports: Record<NonNullable<UploadTarget["transport"]>, true> = { multipart: true, raw: true };
+    expect(Object.keys(transports).sort()).toEqual([...M2_UPLOAD_TRANSPORTS].sort());
+    const parts = [...APP_ROUTE_REPLAY_IDS.map((id) => `replay class ${id}`), ...UPLOAD_ATTACK_PROBE_IDS.map((id) => `probe class ${id}`), ...M2_UPLOAD_TRANSPORTS.map((t) => `upload transport ${t}`)];
+    const where = (part: string) => {
+      const [kind, name] = [part.slice(0, part.lastIndexOf(" ")), part.slice(part.lastIndexOf(" ") + 1)];
+      const coverage = m2ProducerCoverage({ producers: registrations(), capture, replay });
+      const hit = (list: readonly { kind: string; name: string }[]) => list.some((p) => p.kind === kind && p.name === name);
+      return `${hit(coverage.flatMap((c) => c.scored)) ? "scored" : ""}${hit(unscored(coverage)) ? "not scored" : ""}`;
+    };
+    expect(parts.filter((p) => where(p) === "")).toEqual([]);
+    expect(parts.filter((p) => where(p) === "not scored")).toEqual([
+      "replay class SHADOW-API-VERSION", "replay class CACHE-CROSS-USER", "replay class IDOR-OBJECT", "replay class CSRF", "replay class MISSING-AUTH-SWEEP", "replay class MASS-ASSIGNMENT", "replay class BFLA-ADMIN", "replay class ANON-PRIVILEGED-RPC",
+      "probe class UPLOAD-SIZE-LIMIT", "probe class UPLOAD-STORED-XSS", "upload transport raw",
+    ]);
+    // A class is scored exactly when a row names it.
+    expect(parts.filter((p) => where(p) === "scored" && !p.startsWith("upload transport")).map((p) => p.slice(p.lastIndexOf(" ") + 1)).sort()).toEqual([...new Set(M2_DYNAMIC_KEY.map((r) => r.cls))].sort());
+  });
+
+  it("says in the scored row's own text that both producers are covered in part, and what is not scored", async () => {
+    const row = await score(recorded);
+    for (const id of M2_DYNAMIC_SCORED_PRODUCERS) expect(row.observation).toContain(`${id} is covered in part`);
+    expect(row.observation).toContain(`listed with reasons in ${M2_UNSCORED_PARTS_ROW}`);
+    for (const name of ["src/pentest/external-target.ts#runExternalTarget", "M2-EXT-*", "UPLOAD-STORED-XSS", "upload transport raw"]) expect(row.observation.split("Not scored, and listed")[1]).toContain(name);
+  });
+
+  it("a producer that registers a part with no row gets it disclosed, and one with every part scored is covered in full", async () => {
+    const extra = registrations().map((p) => (p.id === "m2:upload-attack-suite" ? { ...p, implementations: [...p.implementations, "src/pentest/upload-attack.ts#aLaterProbe"], families: [...p.families, "M2-UPLOADED-*"] } : p));
+    expect(unscored(m2ProducerCoverage({ producers: extra, capture, replay })).map((p) => p.name)).toEqual(expect.arrayContaining(["src/pentest/upload-attack.ts#aLaterProbe", "M2-UPLOADED-*"]));
+    const narrow = [{ id: "m2:upload-attack-suite", implementations: ["src/pentest/upload-attack.ts#runUploadAttackSuite"], families: ["M2-UPLOAD-*"] }];
+    const keptClasses = { ...replay, upload: replay.upload.filter((u) => M2_DYNAMIC_KEY.some((r) => u.id.startsWith(`${r.cls}:`))) };
+    const rawToo = { ...capture, passes: capture.passes.map((p) => ((p as CapturedPass).pass === "upload-attack" ? { ...(p as CapturedPass), uploadTargets: [...((p as CapturedPass).uploadTargets ?? []), { id: "bucket", transport: "raw" }] } : p)) };
+    expect(m2ProducerCoverage({ producers: narrow, capture: rawToo, replay: keptClasses })[0]!.notScored).toEqual([]);
+    const row = scoreM2Dynamic({ capture: rawToo, captureSha256: replay.captureSha256, replay: keptClasses, producers: narrow, targetDigests: m2TargetDigests(), controlMap: controls(), inputs: [{ path: "test recording", sha256: "0" }], cadence: "test" });
+    expect(row.observation).toContain("m2:upload-attack-suite is covered in full");
+    expect(row.observation).toContain("No registered part of them is left unscored");
+  });
+
+  it.runIf(existsSync(join(ROOT, M2_DYNAMIC_CAPTURE)))("publishes the unscored parts as a not-assessed row with a reason, a MEASURED tag and a falsifier that reads the result", () => {
+    const result = buildEffectivenessResult({ bindings: effectivenessProducerBindings(), now: new Date("2026-12-22T12:00:00Z") });
+    const row = result.observations.find((o) => o.id === M2_UNSCORED_PARTS_ROW);
+    if (row?.state !== "not-assessed") throw new Error("the unscored parts must be a not-assessed row");
+    expect([...row.producerIds].sort()).toEqual([...M2_DYNAMIC_SCORED_PRODUCERS]);
+    expect(row.reason.kind).toBe("structural");
+    expect(row.reason.provenance).toMatch(/^MEASURED 2026-12-22 /);
+    expect(row.reason.falsifier).toContain(`grep -q '"id": "${M2_UNSCORED_PARTS_ROW}"'`);
+    expect(row.reason.falsifier).toContain("|| exit 127");
+    for (const name of ["src/pentest/external-target.ts#runExternalTarget", "src/pentest/external-target.ts#externalFinding", "M2-EXT-*", "UPLOAD-SIZE-LIMIT", "UPLOAD-STORED-XSS", "upload transport raw", "MISSING-AUTH-SWEEP"]) expect(row.reason.claim).toContain(name);
+    expect(result.problems.filter((p) => p.startsWith("M2/"))).toEqual([]);
+  });
+});
+
+// PR 243 (243-S1-1). The recorder swaps the credentials of the harness config; anything else that could be one must
+// stop the recording, because the pass file is written outside the CLI's redaction seam and is meant to be committed.
+describe("M2 recording — nothing but stand-ins in a credential's place", () => {
+  const profile = () => discoverAppProfile(TARGET, LIVE.appUrl, [], {}, TARGET);
+  const OPERATOR = { session: "operator-own-session-1f0c77", header: "operator-own-header-93ab10", signature: "operator-own-signature-5d2e41" };
+  const ownTarget = (extra: Record<string, unknown>) => ({ id: "avatars", uploadUrl: `${LIVE.appUrl}/api/upload`, transport: "multipart", headers: { apikey: LIVE.anonKey, Authorization: `Bearer ${LIVE.jwtA}` }, ...extra });
+  function note(targets: unknown[]): { refused: string; written: string } {
+    let written = "";
+    const recorder = createHttpRecorder({ pass: "upload-attack", cfg: liveConfig(profile()), privilegedRpcs: [], write: (pass) => { written = JSON.stringify(pass); } });
+    try {
+      recorder.note({ uploadTargets: targets });
+      return { refused: "", written: `${written}${JSON.stringify(recorder.read())}` };
+    } catch (e) {
+      if (!(e instanceof CaptureRefusedError)) throw e;
+      return { refused: e.message, written: `${written}${JSON.stringify(recorder.read())}` };
+    }
+  }
+
+  it("records a target whose headers are the harness's own credentials, as stand-ins", () => {
+    const r = note([ownTarget({})]);
+    expect(r.refused).toBe("");
+    expect(r.written).toContain("m2cap-session-tenant-a");
+    expect(Object.values(LIVE).filter((v) => r.written.includes(v))).toEqual([]);
+  });
+
+  it.each([
+    ["a session of its own in Authorization", { headers: { Authorization: `Bearer ${OPERATOR.session}` } }, /Authorization header/],
+    ["a credential in a header the harness does not know", { headers: { apikey: LIVE.anonKey, "X-Auth-Token": OPERATOR.header } }, /X-Auth-Token header/],
+    ["a cookie", { headers: { Cookie: `sid=${OPERATOR.session}` } }, /Cookie header/],
+    ["a signed upload URL", { uploadUrl: `${LIVE.appUrl}/api/upload?token=${OPERATOR.signature}` }, /query parameter \(token\)/],
+    ["a signed served-URL template", { servedUrlTemplate: `${LIVE.appUrl}/served/{name}?sig=${OPERATOR.signature}` }, /query parameter \(sig\)/],
+    ["a URL that names a user", { uploadUrl: `http://uploader:${OPERATOR.session}@127.0.0.1:3111/api/upload` }, /a URL in it/],
+    ["a URL on another host", { uploadUrl: `https://storage.example.test/upload/${OPERATOR.signature}` }, /not on the recorded stand-up's own address/],
+  ])("refuses a target with %s before anything is kept, and names no value", (_label, extra, reason) => {
+    const r = note([ownTarget({}), ownTarget(extra)]);
+    expect(r.refused).toMatch(/^not recording \(HARVEY_M2_HTTP_CAPTURE\): upload target 2/);
+    expect(r.refused).toMatch(reason);
+    expect(Object.values(OPERATOR).filter((v) => r.written.includes(v) || r.refused.includes(v))).toEqual([]);
+    // Refused whole: the clean first target is not kept either, so no half-recorded pass is written.
+    expect(r.written).not.toContain("avatars");
+  });
+
+  it("keeps a placeholder query parameter of a served-URL template", () => {
+    expect(note([ownTarget({ servedUrlTemplate: `${LIVE.appUrl}/served?path={name}` })]).refused).toBe("");
+  });
+
+  it("refuses to record a run against a host that is not this machine, and a credential too short to swap", () => {
+    const remote = { ...liveConfig(profile()), appUrl: "https://app.client.example" };
+    expect(() => createHttpRecorder({ pass: "verify", cfg: remote, privilegedRpcs: [] })).toThrow(/HARVEY_APP_URL is not an address of this machine/);
+    const short = { ...liveConfig(profile()), tenants: { tenantA: "a", tenantB: "b", admin: "a" } };
+    expect(() => createHttpRecorder({ pass: "verify", cfg: short, privilegedRpcs: [] })).toThrow(/too short to swap/);
+  });
+
+  it("passes the kept URL and a failure message through the artifact redaction", async () => {
+    const cfg = liveConfig(profile());
+    const recorder = createHttpRecorder({ pass: "verify", cfg, privilegedRpcs: [] });
+    const failing: HttpClient = { send: () => Promise.reject(new Error(`connect failed for ${LIVE.appUrl}/api/x?access_token=${OPERATOR.signature}`)) };
+    await expect(recorder.wrap(failing).send({ method: "GET", url: `${LIVE.appUrl}/api/x?access_token=${OPERATOR.signature}`, headers: {} })).rejects.toThrow(/connect failed/);
+    const kept = recorder.read().exchanges[0]!;
+    expect(kept.url).toBe("http://127.0.0.1:3000/api/x?access_token=<redacted>");
+    expect(kept.failure).toBe("Error: connect failed for http://127.0.0.1:3000/api/x?access_token=<redacted>");
+    expect(recordingProblems(recorder.read())).toEqual([]);
+  });
+
+  it("writes a pass file for its owner only, and refuses to write one that holds anything else in a credential's place", () => {
+    const dir = mkdtempSync(join(tmpdir(), "m2cap-"));
+    try {
+      const pass = (JSON.parse(recorded) as RecordedCapture).passes.find((p) => p.pass === "upload-attack")!;
+      expect(recordingProblems(pass, { responses: true })).toEqual([]);
+      writeCapturedPass(join(dir, "ok.json"), pass);
+      expect(lstatSync(join(dir, "ok.json")).mode & 0o777).toBe(0o600);
+      const tampered: [string, CapturedPass, RegExp][] = [
+        ["config", { ...pass, config: { ...pass.config, anonKey: OPERATOR.session } }, /anonKey is not a recording stand-in/],
+        ["session", { ...pass, config: { ...pass.config, jwts: { ...pass.config.jwts, tenantB: OPERATOR.session } } }, /tenantB session is not a recording stand-in/],
+        ["target header", { ...pass, uploadTargets: [{ ...(pass.uploadTargets![0] as object), headers: { Authorization: `Bearer ${OPERATOR.session}` } }] }, /upload target 1: its Authorization header/],
+        ["request URL", { ...pass, exchanges: [{ ...pass.exchanges[0]!, url: `https://storage.example.test/${OPERATOR.signature}` }] }, /1 recorded request\(s\) are not to the recorded stand-up's own address/],
+        ["unredacted URL", { ...pass, exchanges: [{ ...pass.exchanges[0]!, url: `http://127.0.0.1:3000/api/upload?access_token=${OPERATOR.signature}` }] }, /1 recorded request URL\(s\) or failure message\(s\) hold text the artifact redaction hides/],
+      ];
+      for (const [name, bad, reason] of tampered) {
+        expect(() => writeCapturedPass(join(dir, `${name}.json`), bad), name).toThrow(reason);
+        expect(existsSync(join(dir, `${name}.json`)), name).toBe(false);
+      }
+      const rawResponse = { ...pass, exchanges: [{ ...pass.exchanges[0]!, response: { status: 200, headers: { "set-cookie": `sid=${OPERATOR.session}` }, body: "" } }] };
+      expect(recordingProblems(rawResponse, { responses: true })).toEqual([expect.stringMatching(/1 recorded response\(s\) hold text the retained-output redaction hides/)]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

@@ -40,7 +40,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AUDIT_MODULES, type AuditModule } from "./audit-coverage.js";
-import { m2DynamicObservations } from "./effectiveness-m2-dynamic.js";
+import { m2DynamicObservations, m2ProducerRegistrations } from "./effectiveness-m2-dynamic.js";
 import { effectivenessProducerBindings } from "./effectiveness-registry.js";
 import { PRODUCER_TIERS, type ProducerTier, type ProductionProducerBinding } from "./effectiveness-schema.js";
 import type { Finding } from "./findings.js";
@@ -899,7 +899,7 @@ export function buildEffectivenessResult(inputs: EffectivenessResultInputs = {})
   const m2Exemption = parity.exempt.find((e) => e.module === "M2")?.exemption;
   // GitLab #1118: the labelled route population on targets/vuln-seam-app, scored from a recorded live probe run; the gates that
   // stood in for a score stay on the producers that still have no population.
-  observations.push(...m2DynamicObservations({ root, producerIds: producersAt("M2", "dynamic"), substituteGates: (m2Exemption?.substituteGates ?? []).map((g) => ({ what: g.what, cadence: describeCadence(g.cadence) })), measuredAt, cadence: `${VERIFY_CADENCE}; src/effectiveness-m2-dynamic.test.ts replays the recording through the probes` }));
+  observations.push(...m2DynamicObservations({ root, producerIds: producersAt("M2", "dynamic"), producers: m2ProducerRegistrations(bindings), substituteGates: (m2Exemption?.substituteGates ?? []).map((g) => ({ what: g.what, cadence: describeCadence(g.cadence) })), measuredAt, cadence: `${VERIFY_CADENCE}; src/effectiveness-m2-dynamic.test.ts replays the recording through the probes` }));
 
   // --- M3 ---
   observations.push(fromModuleScore(scoreM3FactCorpus(corpus), "M3", "free", "the three deterministic boolean sub-signals (truck-factor-1, co-change coupling edge, AI-provenance + high churn) scored over the committed real vitals capture", `${VERIFY_CADENCE} (src/hotspot-scan.test.ts scores the same rows)`, [CORPUS_NOT_FIELD, "hotspot RANK precision — a rank is an ordering over a continuous score, not a true/false finding, and m3.entries.ts deliberately models none", NOT_OTHER_TIERS]));

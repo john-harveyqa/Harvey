@@ -24,8 +24,9 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { arg, assertKnownFlags } from "./args.js";
-import { M2_DYNAMIC_CAPTURE, M2_DYNAMIC_RECORD_COMMAND, M2_DYNAMIC_REPLAY, M2_DYNAMIC_TARGET, m2TargetDigests, scoreM2Dynamic, type M2DynamicCapture } from "../effectiveness-m2-dynamic.js";
-import { CAPTURE_PASSES, HTTP_CAPTURE_SCHEMA, type CapturedPass } from "../pentest/http-capture.js";
+import { M2_DYNAMIC_CAPTURE, M2_DYNAMIC_RECORD_COMMAND, M2_DYNAMIC_REPLAY, M2_DYNAMIC_TARGET, m2ProducerRegistrations, m2TargetDigests, scoreM2Dynamic, type M2DynamicCapture } from "../effectiveness-m2-dynamic.js";
+import { effectivenessProducerBindings } from "../effectiveness-registry.js";
+import { CAPTURE_PASSES, HTTP_CAPTURE_SCHEMA, recordingProblems, type CapturedPass } from "../pentest/http-capture.js";
 import { replayM2Capture, serializeM2Replay } from "../pentest/m2-dynamic-replay.js";
 import { formatMetrics } from "../scan/detection-metrics.js";
 
@@ -51,6 +52,7 @@ async function report(captureText: Buffer, write: boolean): Promise<number> {
     capture: JSON.parse(captureText.toString("utf8")) as M2DynamicCapture,
     captureSha256,
     replay,
+    producers: m2ProducerRegistrations(effectivenessProducerBindings(root)),
     targetDigests: m2TargetDigests(),
     controlMap: JSON.parse(readFileSync(join(root, M2_DYNAMIC_TARGET, "harvey-controls.json"), "utf8")) as Record<string, string>,
     inputs: [{ path: M2_DYNAMIC_CAPTURE, sha256: captureSha256 }],
@@ -79,6 +81,13 @@ async function main(): Promise<number> {
       const parsed = JSON.parse(readFileSync(file, "utf8")) as CapturedPass;
       if (parsed.schema !== HTTP_CAPTURE_SCHEMA || parsed.pass !== pass) {
         console.error(`${pass}.json is not a schema ${HTTP_CAPTURE_SCHEMA} recording of the ${pass} pass`);
+        return 1;
+      }
+      // The same check the recorder makes: a pass file is also something a person can put in the directory, and
+      // what is written below is committed to a public repository.
+      const problems = recordingProblems(parsed, { responses: true });
+      if (problems.length) {
+        console.error(`${pass}.json is not assembled, and nothing was written: ${problems.join("; ")}`);
         return 1;
       }
       passes.push(parsed);
