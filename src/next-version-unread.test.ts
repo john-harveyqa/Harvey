@@ -54,6 +54,13 @@ describe("a `next` value with no readable version is disclosed (GitLab#3294)", (
     expect(summary(barrelRows(manifest(both("14.2.0", dev))))).toEqual([]);
   });
 
+  it("masks a credential-shaped folder name in the manifest path", () => {
+    const key = `sk_live_${"a1B2".repeat(8)}`;
+    const rows = barrelRows(manifest(deps(null), `apps/${key}/package.json`));
+    expect(rows).toHaveLength(1);
+    expect(JSON.stringify(rows[0])).not.toContain(key);
+  });
+
   it("several manifests in one run, in both orders", () => {
     const bad = manifest(deps(null), "apps/a/package.json");
     const tag = manifest(deps("latest"), "apps/b/package.json");

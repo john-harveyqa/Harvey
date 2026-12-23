@@ -20,7 +20,7 @@ import type { PathScopedClass } from "../scan/path-scope.js";
 import { entryBasesFor } from "../workspaces.js";
 import { buildImportGraph, collectPathAliases, collectValueImports, importClosure, type PathAlias } from "./app-router.js";
 import { callChainNames, leadingDirective, loc, parse, type NextId, type SourceInput } from "./common.js";
-import { ownLiterals, redactedSourceText } from "../scan/evidence-label.js";
+import { ownLiterals, redactedPath, redactedSourceText } from "../scan/evidence-label.js";
 import { SOURCE_FILE } from "./load-sources.js";
 import { parseJsonObject } from "../workspaces.js";
 
@@ -1693,9 +1693,10 @@ function lowestNextVersion(files: SourceInput[]): { lowest?: [number, number]; u
 // The M7 coverage row for manifests whose `next` value was not read. The value itself is never
 // quoted: a git URL there can carry a credential.
 function unreadNextVersionRow(unread: string[], checkedOn: string | undefined): Finding {
+  const paths = unread.map((path) => redactedPath(path));
   const count = `${unread.length} package.json file${unread.length === 1 ? "" : "s"}`;
-  const read = `${unread.join(", ")} ${unread.length === 1 ? "declares" : "declare"} \`next\`, and no value under \`dependencies\` or \`devDependencies\` there reads as a version (major.minor).`;
-  const source = `Provenance: MEASURED from this scan's own read of ${unread.length === 1 ? "that manifest" : "those manifests"}. Falsifier: set \`next\` in ${unread[0]} to a version such as "14.2.0" and rerun.`;
+  const read = `${paths.join(", ")} ${unread.length === 1 ? "declares" : "declare"} \`next\`, and no value under \`dependencies\` or \`devDependencies\` there reads as a version (major.minor).`;
+  const source = `Provenance: MEASURED from this scan's own read of ${unread.length === 1 ? "that manifest" : "those manifests"}. Falsifier: set \`next\` in ${paths[0]} to a version such as "14.2.0" and rerun.`;
   return {
     id: "M7C-00",
     coverageClass: checkedOn ? "method-limit" : "core-not-run",
@@ -1705,7 +1706,7 @@ function unreadNextVersionRow(unread: string[], checkedOn: string | undefined): 
     severity: "Info",
     confidence: "N/A",
     taxonomy: "M7 — Barrel-import check next version unread",
-    location: unread.slice(0, 5).join(", ") + (unread.length > 5 ? `, +${unread.length - 5} more` : ""),
+    location: paths.slice(0, 5).join(", ") + (unread.length > 5 ? `, +${unread.length - 5} more` : ""),
     evidence: checkedOn
       ? `${read} The check ran on the lowest version read elsewhere, Next ${checkedOn}, which is below 13.5, so this is a limit of the method and the module stays assessed. ${source}`
       : `${read} The barrel-import check applies below Next 13.5 and no version below that was read from another manifest, so it was not run and the module reads partial. ${source}`,
