@@ -114,6 +114,37 @@ describe("curated advisory rows in the free report's package rollup (#3260)", ()
   });
 });
 
+// GitLab #3359: a library's usual layout lists a package under peerDependencies and devDependencies both.
+describe("a package declared as both a peer and a dev dependency (#3359)", () => {
+  // The label and the sentence, per row and in the rendered block, for one package in one manifest.
+  const expectDevOnly = ({ rows, text }: Awaited<ReturnType<typeof scan>>, name: string, manifest: string, devOnly: boolean, advised: readonly string[]): void => {
+    const own = rows.filter((f) => f.dependency === name && f.location === `${manifest} (${name})`);
+    expect([own.some((f) => curated(f.id)), own.some((f) => !curated(f.id))], `${name} ${manifest}`).toEqual([true, advised.includes(name)]);
+    const rendered = block(text, name, PINS[name]!, manifest);
+    expect([rendered.includes("(dev dependency)"), rendered.includes("Dev dependency:")], `${name} ${manifest}`).toEqual([devOnly, devOnly]);
+    expect(own.filter((f) => f.evidence.includes(DEV_ONLY_DECLARED)).length, `${name} ${manifest}`).toBe(devOnly ? own.length : 0);
+  };
+
+  for (const [title, peerPath, devPath] of [["peer at the root", "package.json", "apps/web/package.json"], ["peer in the nested manifest", "apps/web/package.json", "package.json"]] as const) {
+    it(`is not called dev-only, while a manifest without the peer declaration still is: ${title}`, async () => {
+      for (const advised of [NAMES, []]) {
+        const result = await scan({ [peerPath]: { name: "lib", peerDependencies: Object.fromEntries(NAMES.map((name) => [name, "*"])), devDependencies: PINS }, [devPath]: { name: "app", devDependencies: PINS } }, advised);
+        for (const name of NAMES) {
+          expectDevOnly(result, name, peerPath, false, advised);
+          expectDevOnly(result, name, devPath, true, advised);
+        }
+      }
+    });
+  }
+
+  it("leaves the label on the dev-only packages listed beside a peer in one manifest", async () => {
+    for (const advised of [NAMES, []]) {
+      const result = await scan({ "package.json": { name: "lib", peerDependencies: { ws: "^8.0.0", next: ">=15" }, devDependencies: PINS } }, advised);
+      for (const name of NAMES) expectDevOnly(result, name, "package.json", name !== "ws" && name !== "next", advised);
+    }
+  });
+});
+
 // The mechanical scan copies each stage's rows as it collects them, so the sentences the supply stage adds to an early
 // curated row have to reach the delivered row, not only the registry's own object.
 describe("curated rows delivered by the mechanical scan (#3260)", () => {

@@ -448,7 +448,7 @@ function validateManifestOsvSnapshot(value: unknown, label: string): ManifestOsv
 export interface DeclaredManifest {
   path: string;
   dependencies: Readonly<Record<string, string>>;
-  /** Names declared under devDependencies and under neither dependencies nor optionalDependencies. */
+  /** Names declared under devDependencies and under none of dependencies, optionalDependencies or peerDependencies. */
   devOnly?: readonly string[];
   /** Why the manifest's declarations could not be read; the manifest is then disclosed whole. */
   unreadable?: string;
@@ -464,7 +464,7 @@ export function lockfileLessManifests(scanDir: string, inventory: OsvInputInvent
     const bytes = readFileSync(join(scanDir, entry.path));
     if (createHash("sha256").update(bytes).digest("hex") !== entry.sha256) throw new Error(`${entry.path} changed after the OSV input inventory`);
     const dependencies: Record<string, string> = {};
-    const runtime = new Set<string>();
+    const notDevOnly = new Set<string>();
     const dev = new Set<string>();
     let unreadable: string | undefined;
     try {
@@ -475,13 +475,16 @@ export function lockfileLessManifests(scanDir: string, inventory: OsvInputInvent
           // A name in both sections is the runtime one: the dev spec never replaces it in the query.
           if (section === "devDependencies" && Object.hasOwn(dependencies, name)) continue;
           dependencies[name] = spec;
-          (section === "devDependencies" ? dev : runtime).add(name);
+          (section === "devDependencies" ? dev : notDevOnly).add(name);
         }
       }
+      // A peer is not queried here, but one that is also a dev dependency (a library's usual layout) is not dev-only
+      // (GitLab #3359).
+      if (record(pkg.peerDependencies)) for (const name of Object.keys(pkg.peerDependencies)) notDevOnly.add(name);
     } catch (error) {
       unreadable = `the manifest is not valid JSON (${error instanceof Error ? error.message : String(error)})`;
     }
-    const devOnly = [...dev].filter((name) => !runtime.has(name));
+    const devOnly = [...dev].filter((name) => !notDevOnly.has(name));
     manifests.push({ path: entry.path, dependencies: unreadable ? {} : dependencies, ...(devOnly.length && !unreadable ? { devOnly } : {}), ...(unreadable ? { unreadable } : {}) });
     units.push(...(unreadable ? [{ manifest: entry.path, name: "(unreadable manifest)" }] : Object.keys(dependencies).map((name) => ({ manifest: entry.path, name }))));
   }
