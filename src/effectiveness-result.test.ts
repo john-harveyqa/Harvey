@@ -6,12 +6,13 @@
 // implementation the clean run uses, so a ratchet softened in production turns a control red.
 
 import { createHash } from "node:crypto";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AUDIT_MODULES } from "./audit-coverage.js";
+import { M2_DYNAMIC_CAPTURE, M2_DYNAMIC_REPLAY } from "./effectiveness-m2-dynamic.js";
 import { effectivenessProducerBindings } from "./effectiveness-registry.js";
 import { PRODUCER_TIERS } from "./effectiveness-schema.js";
 import {
@@ -83,11 +84,13 @@ describe("effectiveness result — the clean build (#1167)", () => {
 
   it("scores all ten modules through a paired population somewhere, never through a fixture count (#1118)", () => {
     const scoredModules = new Set(clean.observations.filter((o) => o.state === "scored").map((o) => o.module));
-    // M2 is the one module whose findings exist only against a running stack; its row is a
-    // disclosed parity exemption with substitute gates, never a number.
-    expect([...scoredModules].sort()).toEqual(AUDIT_MODULES.filter((m) => m !== "M2").sort());
-    const m2 = notAssessed(clean, "M2/dynamic/parity-exemption");
-    expect(m2.reason.kind).toBe("empirical");
+    // M2's findings exist only against a running stack, so its number comes from a recorded live probe run
+    // (GitLab #1118, src/effectiveness-m2-dynamic.ts) and exists exactly when that recording is committed. The
+    // producers the recording does not reach keep a disclosed row with the substitute gates, never a number.
+    const m2Recorded = existsSync(M2_DYNAMIC_CAPTURE) && existsSync(M2_DYNAMIC_REPLAY);
+    expect([...scoredModules].sort()).toEqual(AUDIT_MODULES.filter((m) => m !== "M2" || m2Recorded).sort());
+    const m2 = notAssessed(clean, "M2/dynamic/producers-without-a-labelled-population");
+    expect(m2.reason.kind).toBe("structural");
     expect(m2.substituteGates.length).toBeGreaterThan(0);
     for (const o of clean.observations) {
       if (o.state !== "scored") continue;
