@@ -6,7 +6,7 @@
 // fast and offline like the rest of the suite (matching pnpm verify's own deterministic-offline
 // convention) — they aren't what this test is about.
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
@@ -53,6 +53,9 @@ vi.mock("./semgrep.js", async (importOriginal) => {
 
 const { discoverMechanicalCorpusOwnership, runMechanicalScan, runMechanicalScanDetailed } = await import("./mechanical.js");
 const { MechanicalScanContext } = await import("./mechanical-context.js");
+const { assembleEngagementDocument } = await import("../audit-report.js");
+const { buildHtml } = await import("../../report-template/render.mjs");
+const META = { client: "C", subtitle: "s", date: "2026-07-26", commit: "abc", auditor: "a", confidential: true, overallHealth: 7, tenantIsolation: "HOLDS", authModel: "oauth", headline: "h", scope: "sc", methodology: "m", outOfScope: "none" };
 const { runRegisteredDependencyDetectors } = await import("./mechanical-dependency-registry.js");
 const { MECHANICAL_REGISTRY } = await import("./mechanical-engine-registry.js");
 const { executeMechanicalPhase, mechanicalExaminedUnitDigest } = await import("./mechanical-phase-cache.js");
@@ -661,6 +664,73 @@ describe("runMechanicalScan Prisma/Supabase architecture gating (#757)", () => {
     const findings = await runMechanicalScan({ dir: d, skipNetworkChecks: true });
     expect(findings.some((f) => f.id === "M1-ARCH-PRISMA")).toBe(true);
     expect(findings.some((f) => f.id.startsWith("SB-"))).toBe(false);
+  });
+
+  // GitLab#3276: the data layer is read from the root, so a Prisma root switches the database checks off for a Supabase
+  // project deeper in the tree. The report has to say so, and never that there is no such project.
+  it.each([
+    ["prisma", { prisma: "6.0.0" }, "Prisma"],
+    ["drizzle", { "drizzle-orm": "0.30.0" }, "Drizzle"],
+    ["bare-driver", { pg: "8.12.0" }, "raw SQL"],
+  ])("tells the rendered report what was not read for a nested Supabase project under a %s root", async (name, dependencies, label) => {
+    const d = tmp();
+    writeFileSync(join(d, "package.json"), JSON.stringify({ private: true, dependencies }));
+    mkdirSync(join(d, "apps", "web", "supabase", "migrations"), { recursive: true });
+    writeFileSync(join(d, "apps", "web", "supabase", "migrations", "0001_schema.sql"), "create table public.audit_logs (id uuid primary key);");
+    const findings = await runMechanicalScan({ dir: d, skipNetworkChecks: true });
+    const html = buildHtml(assembleEngagementDocument([], { connected: false, llm: false, dynamic: false }, findings, META));
+    expect(html).not.toContain("no Supabase project");
+    expect(html).toContain(`The data layer is read from the audited root, which reads as ${label}.`);
+    // 251-R1-2: the root layer's own tenant-scope limit stays beside the Supabase one.
+    expect(html).toContain("were not assessed from its committed files.");
+    if (name !== "prisma") {
+      expect(html).toContain(name === "drizzle" ? "Mechanical tenant-scope coverage for this target is PARTIAL, not clean" : "Mechanical tenant-scope coverage for this target is INCOMPLETE, not clean");
+      // The report prints no fix for a not-assessed row, so this one is read from the finding.
+      expect(findings.find((finding) => finding.id.startsWith("M1-ARCH-"))?.fix).toContain("every read and write must filter on the tenant/owner column");
+      expect(html).toContain(name === "drizzle" ? "Drizzle data layer: tenant-scope partially assessed; Supabase" : `Tenant-scope checks not assessed — ${label} data layer; Supabase database checks not run`);
+    }
+    expect(html).toContain("A Supabase project may also sit in this tree: apps/web/supabase is a folder named supabase.");
+    expect(html).toContain("did not run on this target, so its migrations, schema files and config.toml were not judged by those checks.");
+    expect(html).toContain("Read: its JavaScript and TypeScript files included in this scan go to the same source-code checks as the rest of the tree.");
+  });
+
+  // 251-R1-1: the scan reads a copy that leaves these out, and the row must still name them.
+  const prismaRoot = (): string => {
+    const d = tmp();
+    writeFileSync(join(d, "package.json"), JSON.stringify({ private: true, dependencies: { prisma: "6.0.0" } }));
+    mkdirSync(join(d, "apps", "web"), { recursive: true });
+    return d;
+  };
+  const report = async (d: string): Promise<string> => buildHtml(assembleEngagementDocument([], { connected: false, llm: false, dynamic: false }, await runMechanicalScan({ dir: d, skipNetworkChecks: true }), META));
+  const expectNotOpened = (html: string, sign: string): void => {
+    expect(html).toContain(`Not followed or not understood by this search: ${sign}. Do not assume any check covered what that sentence lists.`);
+    expect(html).not.toContain("No supabase folder or package declaration was found");
+    expect(html).not.toContain("Read: its JavaScript and TypeScript files");
+  };
+
+  it("names a supabase link that leaves the audited tree as not opened", async () => {
+    const d = prismaRoot();
+    symlinkSync(tmp(), join(d, "apps", "web", "supabase"), "dir");
+    expectNotOpened(await report(d), "apps/web/supabase is a link, which was not followed");
+  });
+
+  it("names a gitignored supabase folder in a git checkout as not opened", async () => {
+    const d = prismaRoot();
+    execFileSync("git", ["init", "-q", d]);
+    writeFileSync(join(d, ".gitignore"), "apps/web/supabase/\n");
+    mkdirSync(join(d, "apps", "web", "supabase"));
+    writeFileSync(join(d, "apps", "web", "supabase", "config.toml"), "");
+    execFileSync("git", ["-C", d, "add", "-A"]);
+    expectNotOpened(await report(d), "apps/web/supabase is a folder named supabase");
+  });
+
+  // Root reads a mode-000 file, so this row says nothing where the suite runs as root.
+  it.skipIf(process.getuid?.() === 0)("names an unreadable workspace manifest as not opened", async () => {
+    const d = prismaRoot();
+    const manifest = join(d, "apps", "web", "package.json");
+    writeFileSync(manifest, "{}");
+    chmodSync(manifest, 0o000);
+    expectNotOpened(await report(d), "apps/web/package.json could not be read, so what it declares is not known");
   });
 
   it("still fires the Supabase RLS detectors on a Supabase app (no regression, no N/A record)", async () => {

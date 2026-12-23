@@ -58,7 +58,7 @@ describe("GitLab #1143: every registered producer is invoked on the shared scan 
   });
 
   it("fails when a producer is handed the root without being declared", () => {
-    const read = withSource("src/scan/mechanical-configuration-registry.ts", (text) => text.replace("invoke: ({ orm }) => architectureFindings(orm)", "invoke: ({ orm, context }) => architectureFindings(detectOrm(context.legacyAdapterRoot()) ?? orm)"));
+    const read = withSource("src/scan/mechanical-configuration-registry.ts", (text) => text.replace("invoke: ({ orm, context }) => architectureFindings(orm, context.supabaseSigns)", "invoke: ({ orm, context }) => architectureFindings(detectOrm(context.legacyAdapterRoot()) ?? orm)"));
     expect(validateContextMembrane(repoRoot, read)).toEqual([
       "src/scan/mechanical-configuration-registry.ts#architecture-router->detectOrm: producer is handed the target root but is not a declared legacy adapter; consume a context-owned selection, or declare the grant in LEGACY_ROOT_GRANTS",
     ]);
@@ -101,7 +101,7 @@ describe("GitLab #1143: every registered producer is invoked on the shared scan 
 
   // Review finding 292-R1-1, variants (b) and (c), and their neighbours: in a registry file the root
   // is asked for as `<context>.legacyAdapterRoot()` and by no other spelling.
-  const ARCHITECTURE = "invoke: ({ orm }) => architectureFindings(orm)";
+  const ARCHITECTURE = "invoke: ({ orm, context }) => architectureFindings(orm, context.supabaseSigns)";
   it.each([
     ["the identity's root, destructured (variant b)", "invoke: ({ orm, context: { identity } }) => architectureFindings(detectOrm(identity.root) ?? orm)", /^src\/scan\/mechanical-configuration-registry\.ts:\d+: reads a `root` property/],
     ["the identity's root, read directly", "invoke: ({ orm, context }) => architectureFindings(detectOrm(context.identity.root) ?? orm)", /^src\/scan\/mechanical-configuration-registry\.ts:\d+: reads a `root` property/],
