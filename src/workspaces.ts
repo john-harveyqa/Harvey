@@ -349,7 +349,7 @@ const LOCKFILES = ["package-lock.json", "npm-shrinkwrap.json", "yarn.lock", "pnp
 // GitLab#3308: beside build output, dependencies and the implicit workspace excludes, test and vendored folders.
 const TEST_AND_VENDORED_DIRS = ["test", "tests", "__tests__", "__fixtures__", "vendored", "third_party"];
 
-export interface UndeclaredPackage {
+interface UndeclaredPackage {
   dir: string;
   lockfile: string;
 }
