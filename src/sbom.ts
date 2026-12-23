@@ -35,7 +35,7 @@ import { join, posix } from "node:path";
 import { parse as parseYaml } from "yaml";
 import parseSpdxExpression from "spdx-expression-parse";
 import { errorCause, renderClientText, reportFrame } from "./client-path-text.js";
-import { findEntriesNamed, readEntriesSafe, readFileInside, RefusedTargetFileError } from "./fs-walk.js";
+import { DIRECTORY_ENTRY_LIMIT, findEntriesNamed, readBytesInside, readEntriesLstatSafe, readEntriesSafe, readFileInside, RefusedTargetFileError, statSafe } from "./fs-walk.js";
 import { stripTrailingComment } from "./line-rest.js";
 import { redactSecrets } from "./secret-redact.js";
 import { collectWorkspaceManifests } from "./workspaces.js";
@@ -1566,10 +1566,68 @@ export function targetLockfileEntries(targetDir: string): "none" | "present" {
   return walk.complete && walk.found.length === 0 ? "none" : "present";
 }
 
+// A written empty lockfile is a few hundred bytes. A larger file keeps the earlier answer before any parse of it here.
+const MAX_EMPTY_LOCKFILE_BYTES = 8 * 1024;
+// Declarations of another manager, or vendored code, that no dependency reader here lists. GitLab#3302 owns the
+// disclosure for them in general; here each one only keeps an empty lockfile from reading as the whole inventory.
+const UNLISTED_DEPENDENCY_FILES = /^(?:deno\.jsonc?|bower\.json|\.gitmodules|.*\.tgz)$/i;
+const MAX_TREE_ENTRIES = 500_000;
+
+function smallFileText(root: string, path: string): string | undefined {
+  const entry = lstatSync(path);
+  return entry.isFile() && entry.size <= MAX_EMPTY_LOCKFILE_BYTES ? readBytesInside(root, path, MAX_EMPTY_LOCKFILE_BYTES).toString("utf8") : undefined;
+}
+
+// npm's install record inside node_modules: true when it reads as recording no package.
+function installRecordIsEmpty(root: string, path: string): boolean {
+  try {
+    const text = smallFileText(root, path);
+    const record: unknown = text === undefined ? undefined : JSON.parse(text);
+    return isRecord(record) && hasOnlyKeys(record, ["name", "version", "lockfileVersion", "requires", "packages"])
+      && (record.packages === undefined || isEmptyRecord(record.packages));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * GitLab#3288, #3304: a walk of the whole tree, node_modules included, that follows no link. True only when it finishes
+ * and meets, inside a node_modules folder, no package.json, no install record that names a package and no link to a
+ * folder or to nothing (a node_modules that is itself such a link counts). `refused` adds a caller's own rule for the
+ * entries outside node_modules. It reads the folder itself, so what git does not track or ignores counts. A listing
+ * that fails answers no.
+ */
+function holdsNoInstalledPackage(root: string, refused?: (name: string, linkedFolder: boolean) => boolean): boolean {
+  const pending = [{ dir: root, installed: false }];
+  let visited = 0;
+  try {
+    for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
+      const entries = readEntriesLstatSafe(next.dir);
+      visited += entries.length;
+      if (entries.length > DIRECTORY_ENTRY_LIMIT || visited > MAX_TREE_ENTRIES) return false;
+      for (const entry of entries) {
+        const name = entry.name.toLowerCase();
+        const installed = next.installed || name === "node_modules";
+        const target = entry.isSymbolicLink ? statSafe(entry.path) : undefined;
+        const linkedFolder = entry.isSymbolicLink && (target === undefined || target.isDirectory());
+        if (installed && linkedFolder) return false;
+        if (next.installed && name === "package.json") return false;
+        if (next.installed && name === ".package-lock.json" && !installRecordIsEmpty(root, entry.path)) return false;
+        if (!next.installed && refused?.(name, linkedFolder)) return false;
+        if (entry.isDirectory) pending.push({ dir: entry.path, installed });
+      }
+    }
+  } catch {
+    return false;
+  }
+  return true;
+}
+
 /**
  * GitLab#3278: whether `root` is a lone package: no pnpm-workspace.yaml, no root entry that may be a lockfile (of any
- * package manager, so any non-folder named like one), and no package.json below it outside node_modules. A listing or
- * a walk that does not finish answers no. `lockfile` names the one root entry the caller has judged itself.
+ * package manager, so any non-folder named like one), no package.json below it outside node_modules, and no package
+ * inside a node_modules folder (GitLab#3304, holdsNoInstalledPackage). A listing or a walk that does not finish
+ * answers no. `lockfile` names the one root entry the caller has judged itself.
  */
 export function lonePackageTree(root: string, lockfile?: string): boolean {
   if (existsSync(join(root, "pnpm-workspace.yaml"))) return false;
@@ -1581,7 +1639,7 @@ export function lonePackageTree(root: string, lockfile?: string): boolean {
     return false;
   }
   const walk = findEntriesNamed(root, ["package.json"], { skipFolders: ["node_modules"] });
-  return walk.complete && walk.found.every((path) => path === "package.json");
+  return walk.complete && walk.found.every((path) => path === "package.json") && holdsNoInstalledPackage(root);
 }
 
 const isEmptyRecord = (value: unknown): boolean => isRecord(value) && Object.keys(value).length === 0;
@@ -1619,20 +1677,24 @@ const EMPTY_LOCKFILE: Record<string, (text: string) => boolean> = {
 
 /**
  * GitLab#3288 (fail-safe first): true only when `dir` is a lone package whose manifest was read in full and declares
- * nothing in any of its four dependency sections, and its one lockfile is a regular file at the root that records no
- * package. Optional and peer dependencies count: npm and pnpm record the first and by default install the second, so
- * a lockfile without them holds less than the manifest declares. Anything else, a failed read included, answers no.
+ * nothing in any of its four dependency sections or as bundled, its one lockfile is a small regular file at the root
+ * that records no package, no folder link sits anywhere, and no file of UNLISTED_DEPENDENCY_FILES does. Optional and peer dependencies
+ * count: npm and pnpm record the first and by default install the second, so a lockfile without them holds less than
+ * the manifest declares; npm records the bundled list too. Anything else, a failed read included, answers no.
  */
 export function provenEmptyLockfile(dir: string): boolean {
-  const manifest = manifestComponents(dir);
-  if (manifest.declaresNothing?.notListed !== "" || manifest.components.length > 0 || manifest.unreadable) return false;
-  const walk = findEntriesNamed(dir, LOCKFILE_NAMES, { skipFolders: ["node_modules"] });
-  const [file, ...others] = walk.found;
-  if (!walk.complete || file === undefined || others.length > 0 || !Object.hasOwn(EMPTY_LOCKFILE, file)) return false;
-  if (!lonePackageTree(dir, file)) return false;
   try {
-    const path = join(dir, file);
-    return lstatSync(path).isFile() && EMPTY_LOCKFILE[file]!(readFileInside(dir, path));
+    const manifest = manifestComponents(dir);
+    if (manifest.declaresNothing?.notListed !== "" || manifest.components.length > 0 || manifest.unreadable) return false;
+    const declared: unknown = JSON.parse(readFileInside(dir, join(dir, "package.json")));
+    const bundled = isRecord(declared) ? [declared.bundleDependencies, declared.bundledDependencies] : [null];
+    if (!bundled.every((value) => value === undefined || value === false || (Array.isArray(value) && value.length === 0))) return false;
+    const walk = findEntriesNamed(dir, LOCKFILE_NAMES, { skipFolders: ["node_modules"] });
+    const [file, ...others] = walk.found;
+    if (!walk.complete || file === undefined || others.length > 0 || !Object.hasOwn(EMPTY_LOCKFILE, file)) return false;
+    const text = smallFileText(dir, join(dir, file));
+    return text !== undefined && EMPTY_LOCKFILE[file]!(text) && lonePackageTree(dir, file)
+      && holdsNoInstalledPackage(dir, (name, linkedFolder) => linkedFolder || UNLISTED_DEPENDENCY_FILES.test(name));
   } catch {
     return false;
   }

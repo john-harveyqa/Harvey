@@ -40,7 +40,8 @@ async function scorecard(files: Record<string, string>, untracked: Record<string
   const write = (entries: Record<string, string>): void => {
     for (const [file, text] of Object.entries(entries)) {
       mkdirSync(dirname(join(target, file)), { recursive: true });
-      writeFileSync(join(target, file), text);
+      if (file.endsWith("/")) mkdirSync(join(target, file));
+      else writeFileSync(join(target, file), text);
     }
   };
   write(files);
@@ -71,9 +72,30 @@ describe("an empty lockfile through the mechanical scan to the scorecard (GitLab
     expect(await scorecard(project(lockfile))).toEqual({ license: "no row", scope: "method-limit", partial: false });
   });
 
-  // The scratch copy of a Git target leaves the untracked package out, so the copy alone reads as a lone package.
-  it("keeps M1 partial when the delivered tree holds a package the scratch copy leaves out", async () => {
-    const nested = { "p/x/package.json": '{"name":"n","dependencies":{"left-pad":"1.3.0"}}' };
-    expect(await scorecard(project("package-lock.json"), nested)).toEqual({ license: "core-not-run", scope: "core-not-run", partial: true });
+  // The scratch copy of a Git target leaves what is untracked or ignored out, so the copy alone reads as a lone package.
+  it.each<{ shape: string; untracked: Record<string, string>; ignored?: string }>([
+    { shape: "a nested package", untracked: { "p/x/package.json": '{"name":"n","dependencies":{"left-pad":"1.3.0"}}' } },
+    { shape: "an installed package git ignores", untracked: { "node_modules/left-pad/package.json": '{"name":"left-pad","version":"1.3.0"}' }, ignored: "node_modules/\n" },
+    { shape: "an untracked install record", untracked: { "node_modules/.package-lock.json": '{"packages":{"node_modules/a":{"version":"1.0.0"}}}' } },
+    { shape: "an untracked deno.json", untracked: { "deno.json": "{}" } },
+    { shape: "a vendored .tgz git ignores", untracked: { "vendor/a.tgz": "" }, ignored: "*.tgz\n" },
+  ])("keeps M1 partial when the delivered tree holds $shape the scratch copy leaves out", async ({ untracked, ignored }) => {
+    const tracked = { ...project("package-lock.json"), ...(ignored === undefined ? {} : { ".gitignore": ignored }) };
+    expect(await scorecard(tracked, untracked)).toEqual({ license: "core-not-run", scope: "core-not-run", partial: true });
+  });
+
+  // GitLab#3304: the same installed package beside no lockfile at all.
+  const bare = { "package.json": '{"name":"x","version":"1.0.0"}', "src/index.js": "export const one = 1;\n" };
+  const installedPackage = '{"name":"left-pad","version":"1.3.0"}';
+  it.each(["node_modules/left-pad/package.json", "src/node_modules/left-pad/package.json"])("no lockfile and %s, tracked or untracked, keeps M1 partial", async (path) => {
+    const stepNotRun = { license: "core-not-run", scope: "core-not-run", partial: true };
+    expect(await scorecard({ ...bare, [path]: installedPackage })).toEqual(stepNotRun);
+    expect(await scorecard(bare, { [path]: installedPackage })).toEqual(stepNotRun);
+  });
+
+  it("no lockfile and no installed package stays a lockfile never supplied", async () => {
+    const notSupplied = { license: "optional-scope", scope: "optional-scope", partial: false };
+    expect(await scorecard(bare)).toEqual(notSupplied);
+    expect(await scorecard(bare, { "node_modules/": "" })).toEqual(notSupplied);
   });
 });
