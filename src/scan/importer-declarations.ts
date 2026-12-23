@@ -108,6 +108,12 @@ function packageKeysOf(selected: string, name: string): string[] {
   return [selected, selected.split("(")[0]!].flatMap((version) => [version, `${name}@${version}`, `/${name}@${version}`, `/${name}/${version}`]);
 }
 
+// The key of the importer at `dir` (`""` for the root): the first of its two spellings that is the map's own and holds
+// a map. pnpmImporterKeys and recordFor both ask here, so a member is counted only by the entry that is then read.
+function importerKey(importers: Record<string, unknown>, dir: string): string | undefined {
+  return [dir === "" ? "." : dir, `./${dir}`].find((key) => Object.hasOwn(importers, key) && isRecord(importers[key]));
+}
+
 /**
  * GitLab #3322: the importers a pnpm lockfile's document holds an entry map for, however each is written (`apps/a: {}`,
  * a flow map, a trailing comment). Empty where the YAML does not parse or has no `importers` map.
@@ -118,7 +124,9 @@ export function pnpmImporterKeys(text: string): string[] {
     // Only a key spelled as recordFor looks it up (`dir` or `./dir`): another spelling would cover a manifest whose
     // entry is then never found.
     const asLookedUp = (key: string): boolean => { const dir = key.replace(/^\.\//, ""); return posix.normalize(dir) === dir && !dir.endsWith("/"); };
-    return isRecord(lock) && isRecord(lock.importers) ? Object.entries(lock.importers).filter(([key, entry]) => isRecord(entry) && asLookedUp(key)).map(([key]) => key) : [];
+    if (!isRecord(lock) || !isRecord(lock.importers)) return [];
+    const importers = lock.importers;
+    return Object.keys(importers).filter((key) => asLookedUp(key) && importerKey(importers, key.replace(/^\.\//, "")) === key);
   } catch {
     return [];
   }
@@ -170,7 +178,8 @@ export function lockfileImporters(lockfile: string, text: string | undefined): L
     const ignoredNames = new Set(patterns);
     const packageKeys = new Set(isRecord(lock.packages) ? Object.keys(lock.packages) : []);
     return { recordFor: ({ dir, name, specifiers, importerName, anyParent }, copies) => {
-      const importer = importers[dir === "" ? "." : dir] ?? importers[`./${dir}`];
+      const key = importerKey(importers, dir);
+      const importer = key === undefined ? undefined : importers[key];
       let locked: unknown;
       let selected: unknown;
       let listed = false;

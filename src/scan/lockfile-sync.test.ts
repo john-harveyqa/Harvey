@@ -478,6 +478,18 @@ describe("a declaration only another importer records (GitLab #3279)", () => {
     expect(found.filter((id) => id.startsWith("SUP-LOCKFILE-DRIFT"))).toEqual([]);
   });
 
+  // 256-S3-1: the key that counts a member is the key its entry is read from, past a non-map and inherited names.
+  it.each(["[]", "''", "0", "false", "text"])("draws the drift row where the importer is %s beside its ./ spelling", async (value) => {
+    expect(await deliveredIds(leftOut("", {}, `  apps/a: ${value}\n  ./apps/a: {}`, recordsMs, { ms: "^2.1.3" }))).toEqual([DRIFT_MS]);
+  });
+
+  it.each(["constructor", "toString"])("draws the drift row for a member folder named %s keyed with ./", async (folder) => {
+    expect(await deliveredIds({
+      "package.json": { name: "root", private: true }, [`${folder}/package.json`]: { name: "a", dependencies: { ms: "^2.1.3" } },
+      "pnpm-lock.yaml": `lockfileVersion: '9.0'\n\nimporters:\n\n  .: {}\n\n  ./${folder}: {}\n${recordsMs}`,
+    })).toEqual([`SUP-LOCKFILE-DRIFT-${folder}/package.json#ms`]);
+  });
+
   // 256-R2-3: an entry whose selected version has no package is a broken lockfile, which pnpm refuses to install from.
   it("draws the drift row for a listed version the lockfile holds no package for, and only for it", async () => {
     const listed = "dependencies:\n      foo:\n        specifier: ^1.0.0\n        version: 1.0.0\n      ms:\n        specifier: ^2.1.3\n        version: 2.1.3\n";
