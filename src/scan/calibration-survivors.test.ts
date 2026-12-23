@@ -481,6 +481,7 @@ describe("the matching edges a loosened expression would take (#1237)", () => {
       file: ".gitlab-ci.yml",
       job: "heavy:conservation",
       when: "on demand only — a Maintainer starts a web or API pipeline with HARVEY_RUN_JOB=conservation; no automatic pipeline runs it",
+      plainWhen: "It runs only when a Harvey maintainer starts it by hand; no automatic schedule runs it.",
     });
   });
 
