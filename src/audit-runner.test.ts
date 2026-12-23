@@ -2657,7 +2657,7 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
 
   it("keeps the cover verified only when every applicable database tier is recorded and nothing did not run", async () => {
     const { ids, cover } = await deliver(recordedM1(allPasses));
-    expect([ids.filter((id) => isTenantScopingNotice(id!)), cover]).toEqual([[], "Verified — tenants isolated verified"]);
+    expect([ids.filter((id) => isTenantScopingNotice(id!)), cover]).toEqual([[], "Verified — tenants isolated tenant-isolation checks ran in full"]);
   });
 
   it("writes the live row on every data layer the live tier applies to, and only without a recorded live pass (220-R2-1)", async () => {
@@ -2688,7 +2688,7 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
     expect(lowered.html).toContain("Deployed row-level security policy review not run: no tenancy model was given");
     for (const model of [{ tenantKey: "tenant_id" }, { tenantKey: "", mode: "per-user" as const }]) {
       const reviewed = (await runDetectDeeper(emptyDatabase as never, new Set(), model)).findings;
-      expect((await deliver(recordedM1({ ...allPasses, live: reviewed }))).cover).toBe("Verified — tenants isolated verified");
+      expect((await deliver(recordedM1({ ...allPasses, live: reviewed }))).cover).toBe("Verified — tenants isolated tenant-isolation checks ran in full");
     }
   });
 
@@ -2741,7 +2741,7 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
     ["a Deno app naming Supabase in its import map (220-R4-1)", { "apps/api/deno.json": JSON.stringify({ imports: { "@supabase/supabase-js": "npm:@supabase/supabase-js@2" } }) }],
   ])("keeps the cover and discloses the unrecorded connected pass at an unrecognised root with %s", async (_label, members) => {
     const found = await deliverTree({ private: true }, members);
-    expect([found.ids.includes("M1-CONNECTED-00"), found.cover]).toEqual([false, "Verified — tenants isolated verified"]);
+    expect([found.ids.includes("M1-CONNECTED-00"), found.cover]).toEqual([false, "Verified — tenants isolated tenant-isolation checks ran in full"]);
     expect(found.row.status).toBe("partial");
     expect(found.row.reason).toMatch(/connected Supabase/);
     expect(found.row.detail).toContain(FOUND_NONE);
@@ -2786,7 +2786,7 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
     expect(without.row.reason).toMatch(/live \(`pnpm detect-deeper`\)/);
     expect(without.html).toContain("Live database checks not run: SECURITY DEFINER functions and their review, table grants, row-level security policies");
     const recorded = await deliverTree({}, files, ["semantic", "live", "connected"]);
-    expect([tiers(recorded.ids), recorded.cover]).toEqual([[], "Verified — tenants isolated verified"]);
+    expect([tiers(recorded.ids), recorded.cover]).toEqual([[], "Verified — tenants isolated tenant-isolation checks ran in full"]);
   });
 
   // GitLab#3249 (220-S1-2, 220-R2-2): a listed id that no producer writes when its step did not run lowers nothing.
@@ -2843,7 +2843,7 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
       expect(found.html).not.toContain(name === "live" ? "No live database pass" : "No connected pass");
     }
     const clean = await deliver({ detectOrm: () => "supabase", ...written([...others, [name, []]]) });
-    expect([clean.ids.filter((id) => id === PASS_ROWS[name]), clean.cover, clean.row.status]).toEqual([[], "Verified — tenants isolated verified", "ran"]);
+    expect([clean.ids.filter((id) => id === PASS_ROWS[name]), clean.cover, clean.row.status]).toEqual([[], "Verified — tenants isolated tenant-isolation checks ran in full", "ran"]);
     expect(clean.row.detail).toContain(`${name} pass (`);
   });
 
@@ -2859,7 +2859,7 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
     const root = { detectOrm: () => "unknown" as const, mayHoldSupabase: () => false };
     const base: [string, Finding[]][] = [["semantic", []], ["live", []]];
     const none = await deliver({ ...root, ...written(base) });
-    expect(none.cover).toBe("Verified — tenants isolated verified");
+    expect(none.cover).toBe("Verified — tenants isolated tenant-isolation checks ran in full");
     const found = await deliver({ ...root, ...written([...base, ["connected", undefined]]) });
     expect([found.ids.includes("M1-CONNECTED-00"), found.cover.startsWith("Not fully verified — see M1 scope")]).toEqual([true, true]);
     expect(found.row.detail).not.toContain(FOUND_NONE);
@@ -2870,7 +2870,7 @@ describe("probes derive ran from a fresh pass artifact, never a flag (#416)", ()
     const base: [string, Finding[]][] = [["semantic", []], ["live", []]];
     const listed = await deliver({ ...root, ...written([...base, ["connected", []]]) });
     const bare = await deliver({ ...root, ...written([...base, ["connected", undefined]]) });
-    expect([bare.ids.includes("M1-CONNECTED-00"), bare.cover, bare.row.status]).toEqual([false, "Verified — tenants isolated verified", "ran"]);
+    expect([bare.ids.includes("M1-CONNECTED-00"), bare.cover, bare.row.status]).toEqual([false, "Verified — tenants isolated tenant-isolation checks ran in full", "ran"]);
     expect(bare.row.detail).toContain("Not applicable to this target's architecture");
     expect(bare.row.detail).toContain("connected pass (");
     expect(bare.row.detail).not.toContain("not counted as run");
