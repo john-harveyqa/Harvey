@@ -13,7 +13,9 @@ import "./sync-stdio.js";
 // replaced by a placeholder and counted on a `rewritten:` line; a credential shape refuses the run (exit
 // 1, nothing sent) and stderr names each finding, the rule and the text around the match with the match
 // hidden, a security-pass finding included, and marker threads or Resolution replies from other authors are
-// printed as `foreign:` and not used (src/review-threads-github.ts).
+// printed as `foreign:` and not used (src/review-threads-github.ts). `--allow-phrase "<exact words>"`
+// (repeatable) with `--allowed-by <person>` releases a refusal that is only prose, and the thread or
+// reply records both (GitLab #3355; rules in src/review-egress-prose.ts).
 //
 // `--api rest` is for a cloud session, which is refused GraphQL (GitLab #3269): the same commands run
 // over REST and the session proxy's two thread routes (src/review-threads-cloud.ts). There a thread is
@@ -29,9 +31,10 @@ import { arg, assertKnownFlags, positionalArgs } from "./args.js";
 import { RESOLUTIONS, collectRows, countAnswers, createGlabApi, formatCounts, mrsUpdatedSince, parseVerdict, postFindings, resolveFinding, type Resolution } from "../review-threads.js";
 import { collectRowsGithub, createGhApi, parseRepo, postFindingsGithub, prsUpdatedSince, resolveFindingGithub } from "../review-threads-github.js";
 import { createGhRestApi } from "../review-threads-cloud.js";
+import { overrideFromArgv } from "../review-egress-prose.js";
 
-const FLAGS = ["--mr", "--pr", "--forge", "--repo", "--api", "--verdict", "--id", "--reason", "--text", "--days", "--since", "--until", "--json"] as const;
-assertKnownFlags(FLAGS, process.argv.slice(2), { positionals: 1 });
+const FLAGS = ["--mr", "--pr", "--forge", "--repo", "--api", "--verdict", "--id", "--reason", "--text", "--days", "--since", "--until", "--json", "--allow-phrase", "--allowed-by"] as const;
+assertKnownFlags(FLAGS, process.argv.slice(2), { positionals: 1, repeatable: ["--allow-phrase"] });
 const bad = (msg: string): never => { console.error(`review-threads: ${msg}`); process.exit(2); };
 const [cmd] = positionalArgs(FLAGS);
 const forge = arg("--forge") ?? "github";
@@ -39,6 +42,8 @@ if (forge !== "gitlab" && forge !== "github") bad("--forge must be gitlab or git
 const github = forge === "github";
 if (github && arg("--mr") !== undefined) bad("--mr names a GitLab merge request; add --forge gitlab, or name the GitHub pull request with --pr");
 if (!github && (arg("--pr") !== undefined || arg("--repo") !== undefined || arg("--api") !== undefined)) bad("--pr, --repo and --api name a GitHub pull request; drop --forge gitlab");
+const override = ((): ReturnType<typeof overrideFromArgv> => { try { return overrideFromArgv(process.argv); } catch (e) { return bad(e instanceof Error ? e.message : String(e)); } })();
+if (override && (!github || cmd === "count")) bad("--allow-phrase applies to plan, post and resolve on GitHub");
 const via = arg("--api") ?? "graphql";
 if (via !== "graphql" && via !== "rest") bad("--api must be graphql or rest");
 const ghApi = (): ReturnType<typeof createGhApi> => (via === "rest" ? createGhRestApi() : createGhApi());
@@ -54,7 +59,7 @@ try {
     let findings: ReturnType<typeof parseVerdict> = [];
     try { findings = parseVerdict(JSON.parse(readFileSync(file, "utf8"))); } catch (e) { bad(`${file}: ${e instanceof Error ? e.message : String(e)}`); }
     const dry = cmd === "plan";
-    const r = github ? postFindingsGithub(ghApi(), repo, prNumber(), findings, dry) : { ...postFindings(createGlabApi(), mrNumber(), findings, dry), foreign: [], rewritten: [] };
+    const r = github ? postFindingsGithub(ghApi(), repo, prNumber(), findings, dry, undefined, override) : { ...postFindings(createGlabApi(), mrNumber(), findings, dry), foreign: [], rewritten: [] };
     console.log(`${dry ? "would post" : "posted"} ${r.posted.length}: ${r.posted.join(", ") || "-"}; already threaded ${r.skipped.length}: ${r.skipped.join(", ") || "-"}`);
     for (const line of r.foreign) console.log(`foreign: ${line}`);
     for (const line of r.rewritten) console.log(`rewritten: ${line}`);
@@ -62,7 +67,7 @@ try {
     const reason = arg("--reason");
     if (!reason || !(RESOLUTIONS as readonly string[]).includes(reason)) bad(`--reason must be one of ${RESOLUTIONS.join("|")}`);
     const id = arg("--id") ?? bad("--id is required");
-    if (github) for (const line of resolveFindingGithub(ghApi(), repo, prNumber(), id, reason as Resolution, arg("--text") ?? "").rewritten) console.log(`rewritten: ${line}`);
+    if (github) for (const line of resolveFindingGithub(ghApi(), repo, prNumber(), id, reason as Resolution, arg("--text") ?? "", undefined, override).rewritten) console.log(`rewritten: ${line}`);
     else resolveFinding(createGlabApi(), mrNumber(), id, reason as Resolution, arg("--text") ?? "");
     console.log(`resolved ${id}: ${reason}`);
   } else if (cmd === "count") {

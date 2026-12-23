@@ -1,0 +1,201 @@
+// What the public-egress check (`publishable`, src/review-threads-github.ts) may read as prose
+// (GitLab #3355). Six reviewer verdicts holding no credential were refused in one night, and each was
+// reworded by hand, so the posted text was no longer the reviewer's own.
+//
+// The rule for everything here: text is excused only where the shape itself leaves no room for a
+// secret (a closed list of placeholders and words, or an identifier whose alphabet rules out a random
+// token). Anything else stays refused, and a person may lift a context rule for one named phrase,
+// which is recorded in what is posted.
+
+// Every word a placeholder may be made of: `<token>`, `<your-api-key>`, `{id_token}`. A closed list,
+// because `<hunter2>` has the same brackets and is not a placeholder.
+const SLOT = "(?:your|my|the|a|api|access|auth|service|role|anon|session|client|refresh|id|token|key|secret|password|credentials?|jwt|value|redacted|placeholder|here)";
+const SLOTS = `${SLOT}(?:[-_ ]${SLOT}){0,5}`;
+const PLACEHOLDER = `(?:<${SLOTS}>|\\{${SLOTS}\\}|\\.\\.\\.|…|\\*{3,}|\\[(?:REDACTED|redacted|hidden)\\])`;
+// The construct ends its line, or is closed by a quote, backtick or bracket. Text that runs on after a
+// placeholder might be its value, so it is read as before.
+// One to three closing marks, so the `'"` of a quoted header inside a quoted string still counts.
+const CLOSER = "[`\"')\\]]{1,3}(?:$|[\\s.,;:)\\]}])";
+// The next line may not be indented: that would fold into the header.
+const CLOSED = `(?=[.,;:]?(?:$|\\r?\\n(?![ \\t]))|${CLOSER})`;
+const NAME = "[A-Za-z][\\w.-]{0,60}";
+
+// Group 1 of each is what gets blanked: the operator and what follows, never the name in front of it,
+// so a name that is itself a key-shaped run is still read.
+const PROSE: readonly RegExp[] = [
+  // An example request header: name, colon, scheme word and a placeholder. Without the scheme word a
+  // placeholder after a name stays refused, as it has since pull request 519's review.
+  new RegExp(`(?<![\\w.-])(?:Proxy-)?Authorization([ \\t]?:[ \\t]*(?:Bearer|Basic|Token|Digest)[ \\t]+${PLACEHOLDER})${CLOSED}`, "dgi"),
+  // A query parameter with no value: `?token=`, `&api_key=`.
+  new RegExp(`(?<=[?&])${NAME}(=)(?=$|\\r?\\n(?![ \\t])|&${NAME}=|${CLOSER})`, "dg"),
+  // `access_token= parameter`: the word after the equals sign says what the thing is.
+  new RegExp(`(?<![\\w.-])${NAME}(=)(?=[ \\t]+(?:query[ \\t]+)?(?:parameters?|params?)(?![\\w-]))`, "dg"),
+  // `secret redaction`, `secret: prefixes, JWT, PEM`: the word `secret` followed by a word about handling one.
+  /(?<![A-Za-z])secrets?((?::[ \t]+|[ \t]+)(?:redaction|detection|scanning|scrubbing|rotation|handling|prefixes|patterns|exposure|disclosure|comparison|validation|management|material))(?![\w-])(?![ \t]*[:=])(?=$|[\r\n.,;:)\]`"']|[ \t]+(?:[A-Za-z(]|\d{1,5}-[RS]\d{1,2}-\d))/dgi,
+  // `token prefixes, JWT`: the one list of kinds a posted verdict opened with `token` (operator ruling on
+  // GitLab #3355). No other words after `token`, and no other credential word before `prefixes`.
+  /(?<![\w.-])token([ \t]+prefixes)(?=,[ \t]+(?:JWT|PEM)(?![\w-]))/dg,
+];
+
+// `the first pass: "every criterion is met"`: a named review pass and a quoted sentence of plain words,
+// at least four of them and one a function word. An article names no pass, and `auth: { pass: "..." }`
+// does not either.
+const REVIEW_PASS = /(?<![\w-])(?:defect|security|acceptance|confirm|confirmation|review|first|second|third)[ \t]+pass(:[ \t]*(["'`])((?:[A-Za-z]{1,24}(?:[-'][A-Za-z]{1,24}){0,3}[,;]?[ \t]+){3,60}[A-Za-z]{1,24}(?:[-'][A-Za-z]{1,24}){0,3}[.!?]?)\2)(?![\w+])/dgi;
+const FUNCTION_WORD = /(?:^|\s)(?:is|are|was|were|the|of|to|and|not|no|every|all|with|that|when)(?:\s|$)/i;
+
+// What may follow an excused construct (253-S1-1, 253-S2-1). Blanking takes away the name that made a
+// value beside it refusable, so the place where that value would stand is still read: the first four
+// words after the construct on its line, and, when the line ends there, the next line that holds a letter
+// or digit. Four because `= query params: <value>` puts a value third, and a linking word makes it
+// fourth. A word is a whitespace-free run with a letter or digit in it, so separators cost nothing.
+// Later words on the same line are read only for a random-looking one (253-S3-1): 12 characters or more,
+// past `GitLab#3355` and shorter than a generated token, holding lower case, upper case and a digit, which
+// a camel-case name, a commit range, a finding id, a lower-case path or a row id does not hold together.
+const WINDOW = 4;
+const TAIL_TOKEN = /[^\s"'`()[\]{}<>,;:+|=&?#\\/]+/g;
+const EDGE_MARKS = /^[.!*_…-]+|[.!*_…-]+$/g;
+const PLAIN_PIECE = /^(?:[a-z]{1,24}|[A-Z][a-z]{1,23}|[A-Z]{1,24})$/;
+const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{7,12})$/;
+const NUMBER = /^(?:\d{1,12}|\d{1,6}[.,]\d{1,6})%?$/;
+// Words a review uses that mix case or digits: a closed list. Other camelCase names are left off it on
+// purpose: a mixed-case secret has the same shape.
+const REVIEW_PIECE = /^(?:GitHub|GitLab|TypeScript|JavaScript|macOS|base64(?:url)?|sha256|sha512|(?:CLI|PR|MR|ID|API|URL|SHA)s|M(?:10|[1-9])|P[0-4])$/;
+// A number is prose only as the whole token (253-S3-2): joined to a word or to more numbers it is how a
+// passphrase or a recovery code is written.
+const REVIEW_TOKEN = /^(?:\d{1,5}-[RS]\d{1,2}-\d{1,3}|20\d\d-[01]\d-[0-3]\d|\d{1,4}(?:\.\d{1,3})?(?:ms|s|m|h|x|K|KB|MB|GB))$/;
+function isPlainToken(raw: string): boolean {
+  if (!/[\p{L}\p{N}]/u.test(raw)) return raw.length <= 3 || /^(?:[.*…-])+$/.test(raw);
+  const token = raw.replace(EDGE_MARKS, "");
+  return NUMBER.test(token) || SHA.test(token) || REVIEW_TOKEN.test(token) || isCapitalIdentifier(token)
+    || token.split(/[-_.]/).every((part) => PLAIN_PIECE.test(part) || REVIEW_PIECE.test(part));
+}
+
+const LINE_BREAK = /[\n\r\u2028\u2029]/g;
+const LETTER_OR_DIGIT = /[\p{L}\p{N}]/gu;
+
+// Marks at either end are not counted: a laid-out verdict closes a string with a quote and a comma.
+const EDGES = /^[^\p{L}\p{Nd}]+|[^\p{L}\p{Nd}]+$/gu;
+function looksRandom(run: string): boolean {
+  const word = run.replace(EDGES, "");
+  return word.length >= 12 && /\p{Ll}/u.test(word) && /\p{Lu}/u.test(word) && /\p{Nd}/u.test(word);
+}
+
+// The first `limit` words of text[from, to), and where the last of them ends.
+function words(text: string, from: number, to: number, limit: number): { found: string[]; end: number } {
+  const found: string[] = [];
+  let end = from;
+  const re = /\S+/g;
+  re.lastIndex = from;
+  for (let m = re.exec(text); m && m.index < to && found.length < limit; m = re.exec(text)) {
+    const word = m[0].slice(0, to - m.index);
+    if (!/[\p{L}\p{N}]/u.test(word)) continue;
+    found.push(word);
+    end = m.index + word.length;
+  }
+  return { found, end };
+}
+
+const lineEndAt = (text: string, from: number): number => {
+  LINE_BREAK.lastIndex = from;
+  return LINE_BREAK.exec(text)?.index ?? text.length;
+};
+
+const plainWords = (found: readonly string[]): boolean => found.every((word) => (word.match(TAIL_TOKEN) ?? []).every(isPlainToken));
+
+// Whether what follows a construct that ends at `end` holds no value. `text` has every candidate
+// construct spaced out, so one construct standing after another is not counted against it. A line holding
+// one word and nothing else is where a wrapped value lands, whatever its alphabet, so it is never prose.
+// `below` is off for a laid-out verdict, whose next line is the next field: each string was read alone.
+function plainAfter(text: string, random: readonly number[], end: number, below: boolean): boolean {
+  const lineEnd = lineEndAt(text, end);
+  let readTo = lineEnd;
+  let { found, end: windowEnd } = words(text, end, lineEnd, WINDOW);
+  if (!found.length && below) {
+    LETTER_OR_DIGIT.lastIndex = lineEnd;
+    const next = LETTER_OR_DIGIT.exec(text);
+    if (next) {
+      let start = next.index;
+      while (start > lineEnd && !/[\n\r\u2028\u2029]/.test(text[start - 1]!)) start--;
+      readTo = lineEndAt(text, next.index);
+      ({ found, end: windowEnd } = words(text, start, readTo, WINDOW));
+      if (found.length === 1) return false;
+    }
+  }
+  // A sha standing where the value would, first after the construct, is not taken as a git sha.
+  const first = found[0]?.match(TAIL_TOKEN)?.[0]?.replace(EDGE_MARKS, "") ?? "";
+  return plainWords(found) && !(SHA.test(first) && /\d/.test(first)) && !random.some((at) => at >= windowEnd && at < readTo);
+}
+
+const blank = (text: string, spans: readonly (readonly [number, number])[], filler: string): string =>
+  spans.reduce((out, [from, to]) => out.slice(0, from) + filler.repeat(to - from) + out.slice(to), text);
+
+/**
+ * `text` with each provably valueless construct blanked, at the same length so offsets still line up.
+ * Only the rules that judge text by the words around it read this; the rules that judge a run by its
+ * own shape read the text as written.
+ */
+export function blankProse(text: string, below = true): string {
+  const spans: [number, number][] = [];
+  for (const re of PROSE) for (const m of text.matchAll(re)) spans.push([...m.indices![1]!]);
+  for (const m of text.matchAll(REVIEW_PASS)) if (FUNCTION_WORD.test(m[3]!)) spans.push([...m.indices![1]!]);
+  if (!spans.length) return text;
+  const spaced = blank(text, spans, " ");
+  // Found once, since one long line may hold many constructs.
+  const random = [...spaced.matchAll(/\S+/g)].filter((m) => looksRandom(m[0])).map((m) => m.index);
+  return blank(text, spans.filter(([, to]) => plainAfter(spaced, random, to, below)), ".");
+}
+
+// An answer-key row id (`P-SECRET-ROUTE-CONFIG-NUXT-SERVER-NOCONFIG-LOW`): capitals in words of
+// unequal length, joined by hyphens, with at most two short letter-and-digit codes. base64 and
+// base64url draw on lower case too, so a random token of 32 has no lower-case letter about once in ten
+// million, before the segment rules are asked; a grouped key code has segments of one length.
+const ID_WORD = /^[A-Z]{1,16}$/;
+const ID_CODE = /^(?:[A-Z]{1,2}\d{1,3}[A-Z]{0,4}|\d{1,3}[A-Z]{0,2})$/;
+export function isCapitalIdentifier(run: string): boolean {
+  const parts = run.split("-");
+  const codes = parts.filter((p) => !ID_WORD.test(p));
+  return parts.length >= 3 && codes.length <= 2 && codes.every((p) => ID_CODE.test(p)) && new Set(parts.map((p) => p.length)).size > 1
+    && parts.filter((p) => p.length >= 4 && ID_WORD.test(p) && /[AEIOUY]/.test(p)).length >= 2;
+}
+
+/** A person's decision that named phrases are prose. `by` is recorded with each phrase in the posted text. */
+export interface EgressOverride { by: string; phrases: readonly string[] }
+
+/** `--allow-phrase` (repeatable) with `--allowed-by`, as both review CLIs read them. */
+export function overrideFromArgv(argv: readonly string[]): EgressOverride | undefined {
+  const values = (flag: string): string[] => argv.flatMap((token, i) => (token === flag && argv[i + 1] !== undefined ? [argv[i + 1]!] : []));
+  const phrases = values("--allow-phrase");
+  const [by] = values("--allowed-by");
+  if ((phrases.length > 0) !== (by !== undefined)) throw new Error("--allow-phrase and --allowed-by go together: the post records who released which words");
+  return by === undefined ? undefined : { by, phrases };
+}
+
+// Shapes no override lifts: a provider key prefix with a body, a JWT, a PEM private-key marker.
+const NEVER_LIFTED = /(?<![A-Za-z0-9])(?:(?:sk-|sk_live_|sk_test_|rk_live_|rk_test_|whsec_|sb_secret_|gh[pousr]_|github_pat_|gl(?:pat|dt|rt|ptt|cbt|imt|ft|oas|soat|agent)-|xox[abeoprs]-|xapp-|npm_|AKIA|ASIA|AIza|SG\.|AGE-SECRET-KEY-)[A-Za-z0-9_.-]{8,}|eyJ[A-Za-z0-9_-]{8,})|-----BEGIN [A-Z0-9 ]*PRIVATE KEY/;
+export const holdsKnownCredential = (text: string): boolean => NEVER_LIFTED.test(text);
+
+// Two tests for a released phrase. The matched value itself takes only words as people and code write
+// them, short codes and small numbers. The rest of a named phrase may also cite evidence: a short sha, a
+// run id, a percentage, a row id, the name of a hash, or a link into this repository. A run mixing
+// letters and digits past five characters is what a password looks like, a token with two such pieces
+// is a grouped key code, and 40 hex characters beside a credential name may be the credential.
+const PROSE_WORD = /^(?:[a-z]+|[A-Z]?[a-z]{2,}|[A-Z]{2,}|[A-Z])(?:[A-Z][a-z]{2,}|[A-Z]{2,})*$/;
+const PROSE_TOKEN = /^(?:[A-Za-z0-9]{1,5}|\d{1,6}|[^A-Za-z0-9]{1,3})$/;
+const EVIDENCE_TOKEN = /^(?:\d{1,12}|\d{1,6}(?:\.\d{1,6})?%|[0-9a-f]{7,12}|base64(?:url)?|sha256|sha512)$/;
+const REPOSITORY_LINK = /https:\/\/github\.com\/john-harveyqa\/Harvey(?:\/(?:pull|issues|commit|actions|runs|job|files|\d{1,12}|[0-9a-f]{40}|[0-9a-f]{7,12}))*(?![\w/-])/g;
+const MIXED = /(?=.*[A-Za-z])(?=.*\d)/;
+export function readsAsProse(text: string, allow: "value" | "evidence" = "evidence"): boolean {
+  const evidence = allow === "evidence";
+  return (evidence ? text.replace(REPOSITORY_LINK, " ") : text).split(/[\s"'`(){}[\],;:=<>|\\#]+/).every((raw) => {
+    const token = raw.replace(/^[.!?*_-]+|[.!?*_-]+$/g, "");
+    if (token === "" || (evidence && (EVIDENCE_TOKEN.test(token) || isCapitalIdentifier(token)))) return true;
+    const parts = token.split(/[-_'./]+/).filter(Boolean);
+    return parts.filter((part) => MIXED.test(part)).length <= 1
+      && parts.every((part) => part.length < 32 && (PROSE_WORD.test(part) || PROSE_TOKEN.test(part) || (evidence && EVIDENCE_TOKEN.test(part))));
+  });
+}
+
+/** One line per occurrence an override released: who said so, and the exact words released. */
+export function overrideRecord(by: string, phrases: readonly string[]): string {
+  return phrases.map((p) => `EGRESS OVERRIDE by ${by}: the publish check was told this phrase is prose: ${JSON.stringify(p)}`).join("\n");
+}
