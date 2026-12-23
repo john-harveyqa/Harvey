@@ -120,7 +120,7 @@ const escapeRe = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 function localPathRe(afterEscape: boolean): RegExp {
   // Quoted JSON may write each slash of a path with backslashes before it (`\\/home\\/name`); the
   // wide form reads those as slashes, and a backslash then ends a directory name (GitLab #3287).
-  const sep = afterEscape ? "\\\\*/" : "/";
+  const sep = afterEscape ? "\\\\{0,8}/" : "/";
   const name = afterEscape ? `[^/\\\\${PATH_STOP}]+` : `[^/${PATH_STOP}]+`;
   const own = [homedir(), tmpdir()].filter((root) => root.length > 1).map((root) => escapeRe(root).replaceAll("/", sep));
   const roots = [...own, `${sep}(?:Users|home|Volumes)${sep}${name}`, `${sep}root`, `${sep}private${sep}(?:tmp|var)`, `${sep}tmp`, `${sep}var${sep}(?:folders|tmp)`, `~(?=${sep})`];
@@ -130,7 +130,9 @@ function localPathRe(afterEscape: boolean): RegExp {
   // sequence, raw or written out, whose closing `m` is not part of a word either (GitLab #3287).
   const colour = "(?<=(?:\\x1b|\\\\(?:u001[bB]|x1[bB]|033|e))\\[[0-9;]*m)";
   const open = afterEscape ? `(?:(?<![\\w.~-])|(?<=\\\\(?:[nrtbfv0]|x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}))|${colour})` : "(?<![\\w.~-])";
-  return new RegExp(`${open}(?:${roots.join("|")})(?=${sep}|[${PATH_STOP}]|$)[^${PATH_STOP}]*`, "g");
+  // In the wide form a backslash may follow the root too: a path that ends at the account name and
+  // is followed by a written-out escape is still a path, and the rest of the run goes with it (238-S1-1).
+  return new RegExp(`${open}(?:${roots.join("|")})(?=${afterEscape ? "[/\\\\" : "[/"}${PATH_STOP}]|$)[^${PATH_STOP}]*`, "g");
 }
 
 function replaceLocalPaths(text: string, afterEscape = true): { text: string; count: number } {

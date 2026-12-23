@@ -1036,6 +1036,29 @@ describe("paths in quoted log lines, and excerpts of a refused body (GitLab #328
     expect(publishable([{ id: "9-R1-1", body: `first\\${letter}${user}/x.log end` }], []).sent[0]).toBe(`first\\${letter}[local path] end`);
   });
 
+  // 238-S1-1: with a backslash shut out of the account name, a path that ended there was sent whole.
+  it.each([["a written-out line break", "\\n"], ["a written-out colour reset", "\\u001b[0m"], ["a trailing backslash", "\\"], ["an escaped space", "\\ "]])("replaces a path that ends at the account name and is followed by %s", (_name, tail) => {
+    for (const path of [user, user.replaceAll("/", "\\/"), "/Users/" + "someone"]) {
+      const r = publishable([{ id: "9-R1-1", body: `{"cwd":"${path}${tail}"} done` }], []);
+      expect(r.sent[0]).toBe(`{"cwd":"[local path]${tail.endsWith(" ") ? " " : tail.endsWith("[0m") ? "[0m" : ""}"} done`);
+    }
+  });
+
+  it("replaces a bare user directory closed by an escaped quote, with plain and with backslashed slashes", () => {
+    for (const path of [user, user.replaceAll("/", "\\/")]) expect(publishable([{ id: "9-R1-1", body: `"{\\"cwd\\":\\"${path}\\"}" done` }], []).sent[0]).toBe('"{\\"cwd\\":\\"[local path]"}" done');
+  });
+
+  // 238-R1-1: main refused this on the text as it would be sent; with the path not recognised it was sent.
+  it("still refuses a short password before a written-out line break and a bare user directory", () => {
+    expect(() => publishable([{ id: "9-R1-1", body: `psql -p` + `ab1\\n${user}\\" x` }], [])).toThrow(/in the text as it would be sent; no excerpt is shown/);
+  });
+
+  it("reads a long run of backslashes in time linear in its length", () => {
+    const started = performance.now();
+    publishable([{ id: "9-R1-1", body: "\\".repeat(60_000) }], []);
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
+
   it.each(["C:\\new\\tmp\\x stays", "the film/home cinema, the alarm/tmp switch and from/tmp", "and\\/or, [31m/home is not a colour code", "a term/home/thing and item[0m/tmp/x"])("leaves ordinary text alone: %s", (body) => {
     expect(publishable([{ id: "9-R1-1", body }], [])).toEqual({ sent: [body], rewritten: [] });
   });
