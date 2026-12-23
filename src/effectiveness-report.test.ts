@@ -13,12 +13,12 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { AUDIT_MODULES, MODULES } from "./audit-coverage.js";
 import { engagementEffectiveness } from "./effectiveness-engagement.js";
-import { EFFECTIVENESS_CELL_LABEL, EFFECTIVENESS_MODULES, EFFECTIVENESS_TIERS, buildEffectivenessSection, clientReferenceText, effectivenessHeadline, effectivenessJson, effectivenessLedger, effectivenessModuleTitle, formatEffectivenessSummary, validateEffectivenessSectionV1, type EffectivenessRowV1, type EffectivenessSectionV1 } from "./effectiveness-report.js";
+import { EFFECTIVENESS_CELL_LABEL, EFFECTIVENESS_FALLBACK, EFFECTIVENESS_MODULES, EFFECTIVENESS_TIERS, buildEffectivenessSection, clientReferenceText, effectivenessClientRow, effectivenessClientView, effectivenessHeadline, effectivenessJson, effectivenessLedger, effectivenessModuleTitle, effectivenessWithheldText, formatEffectivenessSummary, isPlainClientText, validateEffectivenessSectionV1, type EffectivenessRowV1, type EffectivenessSectionV1 } from "./effectiveness-report.js";
 import { buildEffectivenessResult, serializeEffectivenessResult } from "./effectiveness-result.js";
-import { PRODUCER_TIERS } from "./effectiveness-schema.js";
+import { PRODUCER_TIERS, UNNAMED_STAND_IN, UNRECORDED_SCHEDULE } from "./effectiveness-schema.js";
 import { validateFindings, type CoverageRow, type FindingsDocument, type ReportMeta } from "./findings.js";
 import { buildHtml } from "../report-template/render.mjs";
-import { effectivenessSection, reconcileEffectivenessHtml } from "../report-template/sections.mjs";
+import { effectivenessAppendix, effectivenessSection, reconcileEffectivenessHtml } from "../report-template/sections.mjs";
 // @ts-expect-error -- plain .mjs maintenance tool, no type declarations
 import { unresolvableReferences } from "../tools/issue-reference-census.mjs";
 
@@ -31,12 +31,13 @@ const confusion = (tp: number, fn: number, fp: number, tn: number) => {
   const precision = ratio(tp, tp + fp), recall = ratio(tp, tp + fn), fpr = ratio(fp, fp + tn);
   return { tp, fn, fp, tn, precision, recall, f1: ratio(2 * precision * recall, precision + recall), fpr, youden: recall - fpr };
 };
+const words = (tag: string, extra: Record<string, unknown> = {}) => ({ measured: `seeded items for ${tag}`, source: `seeded origin for ${tag}`, change: `seeded change for ${tag}`, standIns: [] as string[], limits: [`seeded limit for ${tag}`], ...extra });
 const scored = (module: string, tier: string, name: string, counts: [number, number, number, number], extra: Record<string, unknown> = {}): Observation => ({
   state: "scored", id: `${module}/${tier}/${name}`, module, tier, observation: `seeded pair for ${module} at ${tier}`, doesNotEstablish: [`field rates for ${module}`],
   metric: counts[2] + counts[3] === 0 ? "recall-only" : counts[0] + counts[1] === 0 ? "specificity-only" : "precision-recall-f1",
   population: { positives: counts[0] + counts[1], negatives: counts[2] + counts[3], liveNotScored: 0, noRuleGaps: 0 }, confusion: confusion(...counts), rows: [],
   provenance: { producer: `src/seeded-${module}.ts#detect`, tool: "seeded detector", inputs: [{ path: `fixtures/${module}`, sha256: "b".repeat(64) }], command: "seeded --json", cadence: "every pull request" },
-  pairing: { masking: { state: "excluded", reason: "one fixture per row" } }, problems: [], ...extra,
+  pairing: { masking: { state: "excluded", reason: "one fixture per row" } }, plain: words(module), problems: [], ...extra,
 });
 const UNPAIRED = { kind: "structural", claim: "no benign twin is planted for this class (see #1090)", provenance: "MEASURED 2026-12-01 — the answer key holds one positive row", falsifier: "exit 0 once a twin row exists", side: "negatives" };
 
@@ -45,9 +46,9 @@ function artifact(): Artifact {
   const observations: Observation[] = [];
   for (const [index, module] of AUDIT_MODULES.entries()) {
     observations.push(scored(module, "free", "seeded-pair", [3 + index, 1, 1, 2 + index]));
-    if (module === "M3") observations.push(scored(module, "free", "seeded-recall-only", [2, 0, 0, 0], { pairing: { masking: { state: "excluded", reason: "one fixture per row" }, unpaired: UNPAIRED } }));
-    if (index % 2 === 0) observations.push({ state: "scored-by-venue", id: `${module}/connected/seeded-venue`, module, tier: "connected", observation: `${module} rows scored by a live suite`, doesNotEstablish: ["any rate"], venue: { what: "a suite that runs the tool live", invokes: "src/seeded.test.ts", cadence: "every pull request" }, population: { positives: 2, negatives: 2 }, rowIds: ["a", "b", "c", "d"] });
-    else observations.push({ state: "not-assessed", id: `${module}/connected/seeded-gap`, module, tier: "connected", observation: `2 ${module} producers and no scorer`, doesNotEstablish: ["any rate — nothing was measured"], population: { producers: 2, positives: 1, negatives: 0 }, producerIds: ["p1", "p2"], rowIds: ["x"], reason: { kind: "structural", claim: `No scorer binds the ${module} connected producers to a labelled pair (tracked as #887)`, provenance: "MEASURED 2026-12-01 — no observation enumerated", falsifier: "a scorer emits a scored row for this cell" }, substituteGates: index === 1 ? [{ what: "the nightly live validation", cadence: "nightly" }] : [], problems: [] });
+    if (module === "M3") observations.push(scored(module, "free", "seeded-recall-only", [2, 0, 0, 0], { pairing: { masking: { state: "excluded", reason: "one fixture per row" }, unpaired: UNPAIRED }, plain: words(module, { why: "seeded reason for the empty side" }) }));
+    if (index % 2 === 0) observations.push({ state: "scored-by-venue", id: `${module}/connected/seeded-venue`, module, tier: "connected", observation: `${module} rows scored by a live suite`, doesNotEstablish: ["any rate"], venue: { what: "a suite that runs the tool live", invokes: "src/seeded.test.ts", cadence: "every pull request" }, population: { positives: 2, negatives: 2 }, rowIds: ["a", "b", "c", "d"], plain: words(`${module} venue`, { standIns: ["a seeded suite that runs the tool"] }) });
+    else observations.push({ state: "not-assessed", id: `${module}/connected/seeded-gap`, module, tier: "connected", observation: `2 ${module} producers and no scorer`, doesNotEstablish: ["any rate — nothing was measured"], population: { producers: 2, positives: 1, negatives: 0 }, producerIds: ["p1", "p2"], rowIds: ["x"], reason: { kind: "structural", claim: `No scorer binds the ${module} connected producers to a labelled pair (tracked as #887)`, provenance: "MEASURED 2026-12-01 — no observation enumerated", falsifier: "a scorer emits a scored row for this cell" }, substituteGates: index === 1 ? [{ what: "the nightly live validation", cadence: "nightly" }] : [], plain: words(`${module} gap`, { why: `seeded reason for the ${module} gap`, standIns: index === 1 ? ["a seeded nightly check"] : [] }), problems: [] });
     for (const tier of ["dynamic", "paid"]) observations.push({ state: "not-applicable", id: `${module}/${tier}/no-registered-producer`, module, tier, observation: `no producer for ${module} at ${tier}`, reason: "no producer population; nothing to measure", doesNotEstablish: [] });
   }
   const cells = AUDIT_MODULES.flatMap((module, index) => PRODUCER_TIERS.map((tier) => {
@@ -80,7 +81,9 @@ const meta = (over: Partial<ReportMeta> = {}): ReportMeta => ({
 const coverage: CoverageRow[] = AUDIT_MODULES.map((module) => ({ module, name: MODULES[module].name, status: "ran" }));
 const doc = (over: Partial<FindingsDocument> = {}): FindingsDocument => ({ meta: meta(), findings: [], coverage, ...over });
 const visible = (html: string): string => html.replace(/<[^>]+>/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/\s+/g, " ");
-const sectionHtml = (html: string): string => /<section class="effectiveness"[\s\S]*?<\/section>/.exec(html)?.[0] ?? "";
+const frontHtml = (html: string): string => /<section class="effectiveness"[\s\S]*?<\/section>/.exec(html)?.[0] ?? "";
+const appendixHtml = (html: string): string => /<section class="effectiveness effectiveness-appendix"[\s\S]*?<\/section>/.exec(html)?.[0] ?? "";
+const sectionHtml = (html: string): string => frontHtml(html) + appendixHtml(html);
 
 describe("effectiveness section: built from the upstream artifact without recomputation", () => {
   it("delivers every produced row and every module/tier cell, bound to the artifact's digest", () => {
@@ -152,7 +155,8 @@ describe("effectiveness section: an artifact that is not understood or not compl
     expect(validateEffectivenessSectionV1(section)).toEqual([]);
     expect("rows" in section).toBe(false);
     const text = visible(sectionHtml(buildHtml(doc({ effectiveness: section }))));
-    expect(text).toContain(`Detection effectiveness was not assessed. ${section.reason} (${reasonCode})`);
+    expect(text).toContain(effectivenessWithheldText(reasonCode));
+    expect(text).not.toContain(section.reason);
     for (const module of AUDIT_MODULES) expect(text).toContain(`${module} ${MODULES[module].name}: not assessed at any tier in this section.`);
     expect(text).not.toMatch(/\d of \d|\d%/);
   });
@@ -257,13 +261,29 @@ describe("effectiveness section: the rendered client report", () => {
     expect(text).toContain("M6, connected tier. Not assessed: 2 producer(s), 1 planted defect(s) and 0 benign lookalike(s) with no score. A gap, not a clean result");
   });
 
-  it("puts the denominator, population, provenance, cadence, reason and limitations of each row in the visible text", () => {
+  it("puts the counts, the plain words of each row and the limits in the visible text, and keeps the technical record in the document", () => {
     expect(text).toContain("M5, free tier. Scored: recall 7 of 8 planted defects caught (87.5%); precision 7 of 8 flagged rows were planted defects (87.5%); specificity 6 of 7 benign lookalikes left unflagged (85.7%)");
-    for (const expected of ["src/seeded-M5.ts#detect", "seeded detector", "every pull request", "field rates for M5", "fixtures/M5", "No scorer binds the M6 connected producers to a labelled pair (tracked as Harvey tracker item 887 (host not recorded))", "MEASURED 2026-12-01 — no observation enumerated", "a scorer emits a scored row for this cell", "the nightly live validation", "substitute: the verdict of src/seeded.test.ts; no rate is quoted here", "no producer population; nothing to measure"]) expect(text).toContain(expected);
+    for (const expected of ["seeded items for M5", "seeded origin for M5", "seeded change for M5", "seeded limit for M5", "seeded reason for the M6 gap", "seeded origin for M6 gap", "seeded change for M6 gap", "a seeded nightly check", "a seeded suite that runs the tool", "Harvey registers no detector for this module at this tier."]) expect(text).toContain(expected);
+    const document = JSON.stringify(section);
+    for (const internal of ["src/seeded-M5.ts#detect", "seeded --json", "a scorer emits a scored row for this cell", "MEASURED 2026-12-01 — no observation enumerated", "src/seeded.test.ts"]) {
+      expect(document).toContain(internal);
+      expect(text).not.toContain(internal);
+    }
     expect(text).toContain("The number of detectors, rules or fixtures a module has is an inventory and is never a measure of how well it detects.");
     expect(text).toContain(section.source.sha256);
     expect(text).toContain(REVISION);
     expect(reconcileEffectivenessHtml(section, coverage, html)).toMatchObject({ ok: true, errors: [] });
+  });
+
+  it("keeps the table and every headline before the findings and the row detail after them", () => {
+    const findings = html.indexOf("<h2>Findings</h2>");
+    expect(findings).toBeGreaterThan(0);
+    const front = frontHtml(html);
+    expect(html.indexOf(front)).toBeLessThan(findings);
+    expect(html.indexOf(appendixHtml(html))).toBeGreaterThan(findings);
+    for (const row of section.rows) expect(visible(front)).toContain(effectivenessHeadline(row));
+    expect(front).not.toContain("data-effectiveness-field");
+    expect([...appendixHtml(html).matchAll(/<article data-effectiveness-row="([^"]*)"/g)].map((match) => match[1])).toEqual(section.rows.map((row) => row.id));
   });
 
   const article = (id: string): string => new RegExp(`<article data-effectiveness-row="${id}">[\\s\\S]*?</article>`).exec(html)![0];
@@ -272,14 +292,18 @@ describe("effectiveness section: the rendered client report", () => {
     ["a row shown twice", (page) => page.replace(article("M9/free/seeded-pair"), (match) => match + match), /rows: M9\/free\/seeded-pair is delivered more than once/],
     ["a denominator changed in the visible fields", (page) => page.replace(article("M5/free/seeded-pair"), (match) => match.replace(/(data-effectiveness-field="\[&quot;rates&quot;,0,&quot;denominator&quot;\]" data-effectiveness-type="number">)8</, "$19<")), /rows: M5\/free\/seeded-pair reached the deliverable changed/],
     ["a denominator removed from the visible fields", (page) => page.replace(article("M5/free/seeded-pair"), (match) => match.replace(/<div class="readiness-field"><dt>rates \/ \[1\] \/ denominator<\/dt>[\s\S]*?<\/div>/, "")), /M5\/free\/seeded-pair/],
-    ["a reason removed", (page) => page.replace(article("M6/connected/seeded-gap"), (match) => match.replace(/<div class="readiness-field"><dt>reason \/ claim<\/dt>[\s\S]*?<\/div>/, "")), /rows: M6\/connected\/seeded-gap reached the deliverable changed/],
-    ["a headline that hides the denominator", (page) => page.replace("recall 7 of 8 planted defects caught (87.5%)", "recall 87.5%"), /row M5\/free\/seeded-pair: the visible headline differs from the row/],
+    ["a reason removed", (page) => page.replace(article("M6/connected/seeded-gap"), (match) => match.replace(/<div class="readiness-field"><dt>why no score<\/dt>[\s\S]*?<\/div>/, "")), /rows: M6\/connected\/seeded-gap reached the deliverable changed/],
+    ["an up-front headline that hides the denominator", (page) => page.replace("recall 7 of 8 planted defects caught (87.5%)", "recall 87.5%"), /row M5\/free\/seeded-pair: the up-front headline differs from the row/],
+    ["an appendix headline that hides the denominator", (page) => page.replace(article("M5/free/seeded-pair"), (match) => match.replace("recall 7 of 8 planted defects caught (87.5%)", "recall 87.5%")), /row M5\/free\/seeded-pair: the visible headline differs from the row/],
+    ["an up-front headline removed", (page) => page.replace(/<li data-effectiveness-headline="M8\/connected\/seeded-gap">[^<]*<\/li>/, ""), /M8\/connected\/seeded-gap: the headline is not up front exactly once/],
+    ["the appendix removed", (page) => page.replace(appendixHtml(page), ""), /effectiveness: missing or duplicated appendix/],
+    ["a module's appendix heading dropped", (page) => page.replace(/<h3 data-effectiveness-appendix-module="M7">[^<]*<\/h3>/, ""), /the appendix does not list each of the ten modules once, in order/],
     ["a not-assessed cell shown as scored", (page) => page.replace('data-effectiveness-cell="M6/connected" data-effectiveness-state="not-assessed"', 'data-effectiveness-cell="M6/connected" data-effectiveness-state="scored"'), /cell M6\/connected|cells: M6\/connected reached the deliverable changed/],
     ["a non-security module's heading dropped", (page) => page.replace(/<h3 data-effectiveness-module="M7">[^<]*<\/h3>/, ""), /the ten modules are not each listed once, in order/],
     ["the modules reordered behind M1", (page) => page.replace(/(<h3 data-effectiveness-module="M2">[\s\S]*?)(<h3 data-effectiveness-module="M3">[\s\S]*?)(?=<h3 data-effectiveness-module="M4">)/, "$2$1"), /the ten modules are not each listed once, in order/],
     ["the count-is-not-a-score statement removed", (page) => page.replace("is an inventory and is never a measure of how well it detects", "shows how well it detects"), /a count is not a score did not reach the section/],
     ["the accounting edited", (page) => page.replace(/(data-effectiveness-field="\[&quot;rows&quot;,&quot;delivered&quot;\]" data-effectiveness-type="number">)\d+</, "$11<"), /effectiveness accounting: declared totals differ from the actual rendered rows/],
-    ["the section removed", (page) => page.replace(sectionHtml(page), ""), /effectiveness: missing or duplicated section/],
+    ["the section removed", (page) => page.replace(frontHtml(page), ""), /effectiveness: missing or duplicated section/],
   ])("the last-seam check fails on %s", (_name, mutate, message) => {
     const mutated = mutate(html);
     expect(mutated).not.toBe(html);
@@ -515,15 +539,164 @@ describe("a path on the measuring machine does not reach the client", () => {
   }
 });
 
+// GitLab #3364: nothing internal reaches the client, whatever the result carries. Every free-text field of every row is
+// seeded with a job number and a command of its own, the producer's client words included.
+describe("no job id, run id or shell command reaches the rendered report", () => {
+  const INTERNAL = /Zzinternal|\b\d{8,}\b|\b[Pp][Nn][Pp][Mm]\b|harvey-tsx|test -f|exit \d|\bgh run\b|\bglab\b|\bjob \d|pipeline|\.gitlab-ci|heavy[:-]|\bpython scan|\byarn\b|\bmake verify\b|\.py\b|\.toml\b|Dockerfile|\brun \d{3,}/;
+  const SHAPES = ["GitLab job 19210721165", "pipeline 2244668800", "gh run view 36117042211", "pnpm validate:calibration", "test -f src/x.ts || exit 127", "tools/harvey-tsx src/cli/x.ts --json", ".gitlab-ci.yml job heavy:connected", "python scan.py", "yarn test", "make verify", "PNPM verify", "capture.toml", "the Dockerfile", "run 12345", "heavy-connected"];
+  const SEEDS = SHAPES.map((shape) => `Zzinternal ${shape}`);
+  let next = 0;
+  const seed = (): string => SEEDS[next++ % SEEDS.length]!;
+  const poison = (a: Artifact) => {
+    const unknown = a.observations.find((o) => o.id === "M10/connected/seeded-gap")!;
+    unknown.state = "scored-by-sampling";
+    for (const o of a.observations) {
+      o.observation = seed();
+      o.doesNotEstablish = (o.doesNotEstablish as string[]).map(seed);
+      if (typeof o.reason === "string") o.reason = seed();
+      else if (o.reason) Object.assign(o.reason as object, { claim: seed(), provenance: seed(), falsifier: seed(), owner: seed(), decision: seed() });
+      if (o.venue) o.venue = { what: seed(), invokes: seed(), cadence: seed() };
+      if (o.substituteGates) o.substituteGates = (o.substituteGates as unknown[]).map(() => ({ what: seed(), cadence: seed() }));
+      if (o.provenance) Object.assign(o.provenance as object, { producer: seed(), tool: seed(), command: seed(), cadence: seed(), inputs: [{ path: seed(), sha256: "b".repeat(64) }] });
+      const pairing = o.pairing as { unpaired?: Record<string, unknown> } | undefined;
+      if (pairing?.unpaired) pairing.unpaired = { ...pairing.unpaired, claim: seed(), provenance: seed(), falsifier: seed() };
+      const plain = o.plain as Record<string, unknown> | undefined;
+      if (plain) o.plain = { measured: seed(), source: seed(), change: seed(), why: seed(), standIns: (plain.standIns as string[]).map(seed), limits: (plain.limits as string[]).map(seed) };
+    }
+    a.measuredAt = seed();
+  };
+
+  it("in any row state, and the document still keeps all of it", () => {
+    const section = delivered(sectionOf(poison));
+    expect(new Set(section.rows.map((row) => row.state))).toEqual(new Set(["scored", "scored-by-venue", "not-assessed", "not-applicable", "unrecognised"]));
+    for (const value of SEEDS) expect(JSON.stringify(section)).toContain(value);
+    const html = buildHtml(doc({ effectiveness: section }));
+    expect(reconcileEffectivenessHtml(section, coverage, html)).toMatchObject({ ok: true, errors: [] });
+    expect(visible(sectionHtml(html)).match(INTERNAL)).toBeNull();
+    expect(visible(sectionHtml(html))).toContain(EFFECTIVENESS_FALLBACK.source);
+    // Every row still says where it came from and what would change it.
+    for (const row of section.rows) {
+      const client = effectivenessClientRow(row);
+      expect(client.whereItCameFrom.length, row.id).toBeGreaterThan(0);
+      expect(client.whatWouldChangeIt.length, row.id).toBeGreaterThan(0);
+      expect(client.whyNoScore !== undefined, row.id).toBe(row.state === "not-assessed" || (row.state === "scored" && row.reason !== null) || (row.state === "scored-by-venue" && row.reason !== null));
+    }
+  });
+
+  it.each<[string, (a: Artifact) => void, { expectedRevision?: string }?]>([
+    ["unreadable schema", (a) => { a.schema = 2; }],
+    ["stale", () => {}, { expectedRevision: "c".repeat(40) }],
+    ["failed its own checks", (a) => { a.ok = false; a.problems = SEEDS; }],
+    ["incomplete", (a) => { a.observations[0]!.id = SEEDS[0]!; a.observations[0]!.observation = ""; }],
+    ["invalid projection", (a) => { a.observations[0]!.id = SEEDS[0]!; (a.cells[0] as { observationIds: string[] }).observationIds = [SEEDS[0]!]; delete (a.observations.find((o) => o.id === "M3/free/seeded-recall-only")!.pairing as Record<string, unknown>).unpaired; }],
+  ])("in a withheld section (%s)", (_name, mutate, options) => {
+    const section = withheld(sectionOf(mutate, options ?? { expectedRevision: REVISION }));
+    const html = buildHtml(doc({ effectiveness: section }));
+    expect(visible(sectionHtml(html)).match(INTERNAL)).toBeNull();
+    expect(reconcileEffectivenessHtml(section, coverage, html)).toMatchObject({ ok: true });
+    expect(effectivenessAppendix(section, coverage)).toBe("");
+  });
+
+  it("in a document with no record at all, or one whose reason code was edited", () => {
+    expect(visible(sectionHtml(buildHtml(doc()))).match(/run-audit|jq -e|--findings-out/)).toBeNull();
+    const edited = { ...withheld(sectionOf((a) => { a.schema = 2; })), reasonCode: SEEDS[0]! };
+    expect(visible(sectionHtml(buildHtml(doc({ effectiveness: edited })))).match(INTERNAL)).toBeNull();
+  });
+
+  it("refuses a sentence that names a file, a command, a job or a run number, and passes a plain one", () => {
+    for (const value of [...SHAPES, "see src/a.ts", "run `x`", "job 12", "run 123", "run 36117042211", "set HARVEY_RUN_JOB", "open capacity.json", "[machine path removed]", "it calls runScan", "set CI first", "the scan-runner step", "a PYTHON script", "one line\nand another", "a sentence ".repeat(50)]) expect(isPlainClientText(value), value).toBe(false);
+    for (const value of ["It runs once a day on a schedule.", "A live test run recorded on 2026-12-23.", "14 parts of the 2 checks, yes-or-no signals."]) expect(isPlainClientText(value), value).toBe(true);
+  });
+
+  it("says in plain words what every row of the real result measured, with no fixed stand-in sentence", () => {
+    const section = buildEffectivenessSection(serializeEffectivenessResult(buildEffectivenessResult({})));
+    if (section.state !== "delivered") return;
+    const fallbacks = Object.values(EFFECTIVENESS_FALLBACK);
+    for (const row of section.rows) {
+      const client = effectivenessClientRow(row);
+      const printed = [client.whatWasMeasured, client.whyNoScore, client.whereItCameFrom, client.whatWouldChangeIt, ...(client.checksThatStandIn ?? []), ...client.limitations].filter((entry): entry is string => entry !== undefined);
+      for (const entry of printed) {
+        expect(fallbacks, row.id).not.toContain(entry);
+        expect(entry, row.id).not.toContain("plain-language wording");
+      }
+      expect(client.checksThatStandIn?.length ?? 0, row.id).toBe(row.substitutes.length);
+    }
+    expect(visible(sectionHtml(buildHtml(doc({ effectiveness: section })))).match(INTERNAL)).toBeNull();
+  });
+});
+
+describe("what stands where a producer's plain words should (GitLab #3364)", () => {
+  const row = () => clone(delivered(sectionOf()).rows.find((candidate) => candidate.id === "M1/free/seeded-pair")!);
+
+  it.each<[string, (r: EffectivenessRowV1) => void]>([
+    ["a sentence that is not plain", (r) => { r.plain = { ...r.plain!, measured: "see src/a.ts" }; }],
+    ["a limit list of another length", (r) => { r.plain = { ...r.plain!, limits: [] }; }],
+    ["a stand-in the producer did not name", (r) => { r.substitutes = [{ what: "w", cadence: "c" }]; r.plain = { ...r.plain!, standIns: [UNNAMED_STAND_IN] }; }],
+    ["a schedule the producer did not word", (r) => { r.plain = { ...r.plain!, source: `Scored by a separate check. ${UNRECORDED_SCHEDULE}` }; }],
+    ["no plain block", (r) => { delete r.plain; }],
+  ])("reports %s as a fixed sentence, and counts the row", (_name, mutate) => {
+    const section = delivered(sectionOf());
+    const mine = row();
+    expect(effectivenessClientView(mine).fixedSentence).toBe(false);
+    mutate(mine);
+    expect(effectivenessClientView(mine).fixedSentence).toBe(true);
+    const edited = { ...section, rows: section.rows.map((candidate) => (candidate.id === mine.id ? mine : candidate)) };
+    expect(formatEffectivenessSummary(edited).at(-1)).toContain("for want of plain words: 1.");
+  });
+
+  it.each<[string, unknown, string]>([
+    ["not an object", "words", "plain: expected an object"],
+    ["empty", {}, "plain.measured: expected text"],
+    ["a missing list", { measured: "a", source: "b", change: "c", standIns: [] }, "plain.limits: expected a list"],
+    ["a number for a sentence", { measured: 1, source: "b", change: "c", standIns: [], limits: [] }, "plain.measured: expected text"],
+    ["an empty sentence", { measured: "a", source: " ", change: "c", standIns: [], limits: [] }, "plain.source: expected text"],
+    ["a reason that is not text", { measured: "a", source: "b", change: "c", why: null, standIns: [], limits: [] }, "plain.why: expected text"],
+    ["a list that is not one", { measured: "a", source: "b", change: "c", standIns: "x", limits: [] }, "plain.standIns: expected a list"],
+    ["an entry that is not text", { measured: "a", source: "b", change: "c", standIns: [], limits: [{}] }, "plain.limits: expected text"],
+    ["an unknown key", { measured: "a", source: "b", change: "c", standIns: [], limits: [], extra: "d" }, "plain: only measured, source, change, why, standIns, limits are known"],
+    ["an overlong sentence", { measured: "a ".repeat(251), source: "b", change: "c", standIns: [], limits: [] }, "plain.measured: expected text of at most 500 characters"],
+    ["an overlong list", { measured: "a", source: "b", change: "c", standIns: [], limits: Array.from({ length: 33 }, () => "d") }, "plain.limits: expected a list of at most 32 sentences"],
+  ])("refuses a stored plain block with %s, naming the row and field", (_name, plain, problem) => {
+    const section = clone(delivered(sectionOf()));
+    const index = section.rows.findIndex((candidate) => candidate.id === "M1/free/seeded-pair");
+    (section.rows[index] as unknown as Record<string, unknown>).plain = plain;
+    expect(validateEffectivenessSectionV1(section).join("\n")).toContain(`effectiveness.rows[${index}] (M1/free/seeded-pair).${problem}`);
+  });
+
+  it("admits and renders a stored document with no plain block at all, in fixed sentences", () => {
+    const section = clone(delivered(sectionOf()));
+    for (const candidate of section.rows) delete candidate.plain;
+    expect(validateEffectivenessSectionV1(section)).toEqual([]);
+    const html = buildHtml(doc({ effectiveness: section }));
+    expect(reconcileEffectivenessHtml(section, coverage, html)).toMatchObject({ ok: true, errors: [] });
+    expect(visible(sectionHtml(html))).toContain(EFFECTIVENESS_FALLBACK.measured);
+  });
+
+  it("does not say the checks with no score all lack a planted example, when one has an example and no lookalike", () => {
+    const section = buildEffectivenessSection(serializeEffectivenessResult(buildEffectivenessResult({})));
+    if (section.state !== "delivered") return;
+    const unscored = section.rows.find((candidate) => candidate.id === "M2/dynamic/producers-without-a-labelled-population")!;
+    expect(unscored.reason?.claim).toContain("a labelled positive with no benign twin");
+    const client = effectivenessClientRow(unscored);
+    expect(client.whatWasMeasured).toContain("no planted defect paired with a harmless lookalike");
+    expect(client.whyNoScore).toContain("has a planted example but no harmless lookalike");
+    const all = section.rows.filter((candidate) => candidate.module === "M2").map((candidate) => JSON.stringify(effectivenessClientRow(candidate))).join(" ");
+    expect(all.match(/no planted example|nothing planted/)).toBeNull();
+  });
+});
+
 describe("effectiveness summary printed by the audit run", () => {
   it("names all ten modules with the state of each tier, and every populated row with its counts", () => {
     const section = delivered(sectionOf());
     const lines = formatEffectivenessSummary(section);
-    expect(lines.filter((line) => !line.startsWith(" "))).toEqual(EFFECTIVENESS_MODULES.map((module, index) => `${effectivenessModuleTitle(module)} | free: ${EFFECTIVENESS_CELL_LABEL.scored} | connected: ${EFFECTIVENESS_CELL_LABEL[index % 2 === 0 ? "scored-by-venue" : "not-assessed"]} | dynamic: ${EFFECTIVENESS_CELL_LABEL["not-applicable"]} | paid: ${EFFECTIVENESS_CELL_LABEL["not-applicable"]}`));
+    expect(lines.at(-1)).toBe(`Measured on 2026-12-01 at Harvey revision ${REVISION}. Rows the client report describes with a fixed sentence for want of plain words: 0.`);
+    expect(lines.slice(0, -1).filter((line) => !line.startsWith(" "))).toEqual(EFFECTIVENESS_MODULES.map((module, index) => `${effectivenessModuleTitle(module)} | free: ${EFFECTIVENESS_CELL_LABEL.scored} | connected: ${EFFECTIVENESS_CELL_LABEL[index % 2 === 0 ? "scored-by-venue" : "not-assessed"]} | dynamic: ${EFFECTIVENESS_CELL_LABEL["not-applicable"]} | paid: ${EFFECTIVENESS_CELL_LABEL["not-applicable"]}`));
     expect(EFFECTIVENESS_TIERS).toEqual(PRODUCER_TIERS);
     expect(lines).toContain(`    ${effectivenessHeadline(section.rows.find((row) => row.id === "M6/connected/seeded-gap")!)}`);
     expect(lines.filter((line) => line.startsWith(" "))).toHaveLength(section.rows.filter((row) => row.state !== "not-applicable").length);
-    expect(formatEffectivenessSummary(withheld(sectionOf((a) => { a.schema = 2; })))).toEqual(EFFECTIVENESS_MODULES.map((module) => `${effectivenessModuleTitle(module)}: not assessed (effectiveness-result-schema-unsupported)`));
+    expect(formatEffectivenessSummary(withheld(sectionOf((a) => { a.schema = 2; })))).toEqual([...EFFECTIVENESS_MODULES.map((module) => `${effectivenessModuleTitle(module)}: not assessed (effectiveness-result-schema-unsupported)`), `The client report says: ${effectivenessWithheldText("effectiveness-result-schema-unsupported")}`]);
+    const unworded = delivered(sectionOf((a) => { delete a.observations[0]!.plain; }));
+    expect(formatEffectivenessSummary(unworded).at(-1)).toContain("for want of plain words: 1.");
   });
 
   it("names the ten modules as the coverage ledger does, in its order", () => {

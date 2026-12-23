@@ -26,6 +26,7 @@ export declare function reconcileJourneyCoverageHtml(coverage: JourneyCoverageV1
   errors: string[];
 };
 export declare function effectivenessSection(section: EffectivenessSectionV1 | undefined, ledger: CoverageRow[] | undefined): string;
+export declare function effectivenessAppendix(section: EffectivenessSectionV1 | undefined, ledger: CoverageRow[] | undefined): string;
 export declare function reconcileEffectivenessHtml(section: EffectivenessSectionV1 | undefined, ledger: CoverageRow[] | undefined, html: string): {
   ok: boolean;
   ledger: ReturnType<typeof effectivenessLedger> | null;

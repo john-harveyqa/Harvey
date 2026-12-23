@@ -196,3 +196,28 @@ export interface EffectivenessInventory {
   readonly summary: EffectivenessPopulationSummary;
   readonly receipt: EffectivenessDiscoveryReceipt;
 }
+
+/**
+ * A result row's own words for the client report (GitLab #3364), written by the producer of the row.
+ * The technical fields beside them name files, commands and CI jobs and are never printed to a client.
+ * The report refuses a sentence that looks like one of those (isPlainClientText,
+ * src/effectiveness-report.ts) and prints a fixed sentence instead, so nothing here is rewritten.
+ */
+export interface PlainWords {
+  /** What was looked at. */
+  readonly measured: string;
+  /** Where the result comes from and when it is renewed. */
+  readonly source: string;
+  /** What would change it. */
+  readonly change: string;
+  /** Why there is no score, or why one side of it is missing. */
+  readonly why?: string;
+  /** One per venue or substitute gate of the row, in order. */
+  readonly standIns: readonly string[];
+  /** One per `doesNotEstablish` entry of the row, in order. */
+  readonly limits: readonly string[];
+}
+
+// A producer's own fixed sentences for want of words; the report counts the rows that print one.
+export const UNNAMED_STAND_IN = "Another check stands in for a score; it is named in the machine-readable engagement document.";
+export const UNRECORDED_SCHEDULE = "When it runs is recorded in the machine-readable engagement document.";

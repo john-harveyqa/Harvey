@@ -17,7 +17,7 @@
 
 import { createHash } from "node:crypto";
 import type { AuditModule } from "./audit-coverage.js";
-import { PRODUCER_TIERS, type ProducerTier } from "./effectiveness-schema.js";
+import { PRODUCER_TIERS, UNNAMED_STAND_IN, UNRECORDED_SCHEDULE, type PlainWords, type ProducerTier } from "./effectiveness-schema.js";
 
 // The ten modules in report order, with the names of the coverage ledger (MODULES in
 // src/audit-coverage.ts). They are repeated here because src/findings.ts admits this section, and
@@ -90,6 +90,8 @@ export interface EffectivenessRowV1 {
   cadence: string | null;
   /** What the row must not be read as establishing. */
   limitations: string[];
+  /** The producer's words for the client report; absent when the result carried none. */
+  plain?: PlainWords;
 }
 
 interface EffectivenessCellV1 {
@@ -190,6 +192,29 @@ const outsideRateLimitations = (population: { recordedGaps: number; listedNotSco
   ...(population.listedNotScored > 0 ? [`${population.listedNotScored} answer-key row(s) for this module and tier can only be scored by a live run. They are listed here and are not part of the counts above.`] : []),
 ];
 const wordedList = (value: unknown): string[] => (Array.isArray(value) ? value.map(worded) : []);
+
+/** The producer's client words, or nothing: a partly formed block is not completed by guessing. */
+const PLAIN_LIST_MAX = 32;
+const PLAIN_SENTENCES = ["measured", "source", "change", "why"] as const;
+const PLAIN_LISTS = ["standIns", "limits"] as const;
+
+/** The one shape a plain block may have, for reading a result and for admitting a stored document. */
+function plainProblems(value: unknown, at: string): string[] {
+  if (!isObject(value)) return [`${at}: expected an object`];
+  const sentence = (entry: unknown): boolean => isText(entry) && entry.length <= SENTENCE_MAX;
+  const expected = `expected text of at most ${SENTENCE_MAX} characters`;
+  const known: readonly string[] = [...PLAIN_SENTENCES, ...PLAIN_LISTS];
+  const out = Object.keys(value).some((key) => !known.includes(key)) ? [`${at}: only ${known.join(", ")} are known`] : [];
+  for (const key of PLAIN_SENTENCES) if (!(key === "why" && value[key] === undefined) && !sentence(value[key])) out.push(`${at}.${key}: ${expected}`);
+  for (const key of PLAIN_LISTS) {
+    const list = value[key];
+    if (!Array.isArray(list) || list.length > PLAIN_LIST_MAX) out.push(`${at}.${key}: expected a list of at most ${PLAIN_LIST_MAX} sentences`);
+    else if (!list.every(sentence)) out.push(`${at}.${key}: ${expected} in every entry`);
+  }
+  return out;
+}
+
+const plainOf = (value: unknown): PlainWords | undefined => (plainProblems(value, "plain").length ? undefined : (value as PlainWords));
 
 function reasonOf(value: unknown, fallbackKind: string): EffectivenessReasonV1 | null {
   if (typeof value === "string") return { kind: fallbackKind, claim: worded(value), provenance: null, falsifier: null, owner: null, decision: null };
@@ -292,7 +317,8 @@ function projectRow(o: Record<string, unknown>): EffectivenessRowV1 {
   const population = (isObject(o.population) ? o.population : {}) as Record<string, number | undefined>;
   const count = (value: unknown): number => (isCount(value) ? value : 0);
   const counted = { positives: count(population.positives), negatives: count(population.negatives), producers: isCount(population.producers) ? population.producers : null, listedNotScored: count(population.liveNotScored), recordedGaps: count(population.noRuleGaps) };
-  const base = { id: String(o.id), module: o.module as AuditModule, tier: o.tier as ProducerTier, observation: worded(o.observation), limitations: [...wordedList(o.doesNotEstablish), ...outsideRateLimitations(counted)] };
+  const plain = plainOf(o.plain);
+  const base = { id: String(o.id), module: o.module as AuditModule, tier: o.tier as ProducerTier, observation: worded(o.observation), limitations: [...wordedList(o.doesNotEstablish), ...outsideRateLimitations(counted)], ...(plain ? { plain } : {}) };
   if (stateRead(o) === "scored") {
     const confusion = o.confusion as Record<string, number>;
     const provenance = o.provenance as Record<string, unknown>;
@@ -326,7 +352,7 @@ const UNRECOGNISED_LIMIT = "This report version does not recognise the state of 
 
 /** Field order is what the report prints: what the row is, its numbers, then why and from where. */
 function inReadingOrder(row: EffectivenessRowV1): EffectivenessRowV1 {
-  return { id: row.id, module: row.module, tier: row.tier, state: row.state, metric: row.metric, rates: row.rates, notMeasured: row.notMeasured, population: row.population, observation: row.observation, reason: row.reason, substitutes: row.substitutes, provenance: row.provenance, cadence: row.cadence, limitations: row.limitations };
+  return { id: row.id, module: row.module, tier: row.tier, state: row.state, metric: row.metric, rates: row.rates, notMeasured: row.notMeasured, population: row.population, observation: row.observation, reason: row.reason, substitutes: row.substitutes, provenance: row.provenance, cadence: row.cadence, limitations: row.limitations, ...(row.plain ? { plain: row.plain } : {}) };
 }
 
 function withheld(reasonCode: string, reason: string, falsifier: string, source: EffectivenessSourceV1 | null, produced: { rows: number; cells: number }): EffectivenessSectionV1 {
@@ -399,6 +425,7 @@ function rowProblems(row: unknown, index: number): string[] {
   if (!isModule(row.module)) out.push(`${at}.module: expected M1-M10`);
   if (!isTier(row.tier)) out.push(`${at}.tier: expected one of ${PRODUCER_TIERS.join(", ")}`);
   if (!(ROW_STATES as readonly unknown[]).includes(row.state)) out.push(`${at}.state: expected one of ${ROW_STATES.join(", ")}`);
+  if (row.plain !== undefined) out.push(...plainProblems(row.plain, `${at}.plain`));
   for (const key of ["metric", "observation"]) if (!isText(row[key])) out.push(`${at}.${key}: expected a non-empty string`);
   if (!Array.isArray(row.limitations) || !row.limitations.every(isText)) out.push(`${at}.limitations: expected an array of strings`);
   const population = isObject(row.population) ? row.population : {};
@@ -563,15 +590,152 @@ export function effectivenessHeadline(row: EffectivenessRowV1): string {
 
 /**
  * What run-audit prints beside the ledger: each of the ten modules with the state of its four tiers,
- * then every row that has a population, with the counts behind any rate.
+ * then every row that has a population, with the counts behind any rate, then what the client report
+ * will say where it prints less than the document holds.
  */
 export function formatEffectivenessSummary(section: EffectivenessSectionV1): string[] {
-  if (section.state === "not-assessed") return EFFECTIVENESS_MODULES.map((module) => `${effectivenessModuleTitle(module)}: not assessed (${section.reasonCode})`);
-  return EFFECTIVENESS_MODULES.flatMap((module) => {
+  if (section.state === "not-assessed") return [...EFFECTIVENESS_MODULES.map((module) => `${effectivenessModuleTitle(module)}: not assessed (${section.reasonCode})`), `The client report says: ${effectivenessWithheldText(section.reasonCode)}`];
+  const unworded = section.rows.filter((row) => effectivenessClientView(row).fixedSentence).length;
+  const { measuredOn, harveyRevision } = effectivenessClientSource(section);
+  const modules = EFFECTIVENESS_MODULES.flatMap((module) => {
     const tiers = EFFECTIVENESS_TIERS.map((tier) => {
       const cell = section.cells.find((candidate) => candidate.module === module && candidate.tier === tier);
       return `${tier}: ${cell ? EFFECTIVENESS_CELL_LABEL[cell.state] : "missing"}`;
     });
     return [`${effectivenessModuleTitle(module)} | ${tiers.join(" | ")}`, ...section.rows.filter((row) => row.module === module && row.state !== "not-applicable").map((row) => `    ${effectivenessHeadline(row)}`)];
   });
+  return [...modules, `Measured on ${String(measuredOn)} at Harvey revision ${String(harveyRevision)}. Rows the client report describes with a fixed sentence for want of plain words: ${unworded}.`];
+}
+
+// ---------------------------------------------------------------------------------------------
+// What the client report prints (GitLab #3364). The document keeps every technical field; the
+// report prints only counts, this file's own sentences and the producer's plain words.
+// ---------------------------------------------------------------------------------------------
+
+// A producer's sentence is printed only when every word of it has a shape plain English has. Anything
+// else (a path, a command, an identifier, a long number) replaces the whole sentence with a fixed one:
+// rewriting it would mean guessing which part is safe. A new compound or name is refused until it is
+// added to the reviewed words.
+const SENTENCE_MAX = 500;
+const PLAIN_CHARACTERS = /^[A-Za-z0-9 ,.;:'()?-]+$/;
+const PLAIN_WORD = /^(?:M(?:10|[1-9])|[A-Za-z][a-z]*(?:'[a-z]+)?|\d{1,4}|\d{4}-\d{2}-\d{2})$/;
+const REVIEWED_WORDS: ReadonlySet<string> = new Set(["AI", "AI-assisted", "JavaScript", "TypeScript", "blocking-call", "dead-code", "false-alarm", "hand-written", "machine-readable", "mutation-testing", "near-copies", "over-budget", "page-boundary", "pen-test", "recall-only", "sign-in", "specificity-only", "stand-in", "tenant-scope", "test-quality", "unused-code", "yes-or-no"]);
+// Commands, tools and CI words that are shaped like English. "Python" is also a language name, so only
+// its command spelling is here.
+const COMMAND_WORD = /^(?:apt|awk|bash|brew|bun|cargo|cat|cd|chmod|curl|deno|docker|dockerfile|env|eslint|exit|gh|git|glab|gradle|grep|heavy|helm|jest|job|jobs|jq|jscpd|knip|kubectl|make|makefile|mvn|node|npm|npx|pip|pipeline|pipelines|playwright|pnpm|psql|pytest|rm|runner|runners|sed|semgrep|sh|stryker|sudo|supabase|terraform|tsc|tsx|vitest|wget|workflow|workflows|yarn|zsh)$/i;
+const NUMBERED_RUN = /\b(?:run|build|id|number)s?\b[ :;,.'()?-]*\d/i;
+
+export function isPlainClientText(value: unknown): value is string {
+  if (!isText(value) || value.length > SENTENCE_MAX || !PLAIN_CHARACTERS.test(value) || NUMBERED_RUN.test(value)) return false;
+  return value.split(" ").filter(Boolean).every((token) => {
+    const word = token.replace(/^['(]+/, "").replace(/[)',.;:?]+$/, "");
+    if (REVIEWED_WORDS.has(word) || REVIEWED_WORDS.has(word.charAt(0).toLowerCase() + word.slice(1))) return true;
+    return PLAIN_WORD.test(word) && !COMMAND_WORD.test(word) && !/^python$/.test(word);
+  });
+}
+const plainOr = (value: unknown, fallback: string): string => (isPlainClientText(value) ? value : fallback);
+
+const KEPT_INTERNALLY = "is kept in the machine-readable engagement document; this report has no plain-language wording for it.";
+export const EFFECTIVENESS_FALLBACK = {
+  measured: `The description of what this row measured ${KEPT_INTERNALLY}`,
+  source: `The record of where this row came from ${KEPT_INTERNALLY}`,
+  change: `The record of what would change this row ${KEPT_INTERNALLY}`,
+  why: `The reason for this row ${KEPT_INTERNALLY}`,
+  standIn: `The name of the other check that stands in for a score ${KEPT_INTERNALLY}`,
+  limit: `A further limit on what this row establishes ${KEPT_INTERNALLY}`,
+} as const;
+
+const NO_PRODUCER_WORDS = {
+  limit: "Nothing was measured here, so it says nothing about how well anything detects.",
+  measured: "Harvey registers no detector for this module at this tier.",
+  source: "Read from Harvey's inventory of detectors.",
+  change: "Registering a detector for this module at this tier would give it something to measure.",
+};
+const UNRECOGNISED_WORDS = {
+  measured: "This report version does not know the state of this row.",
+  source: "Read from Harvey's measurement of its own detectors.",
+  change: "A report produced by a version that knows the state would describe it.",
+};
+
+export interface EffectivenessClientRow {
+  id: string;
+  module: AuditModule;
+  tier: ProducerTier;
+  state: RowState;
+  whatWasMeasured: string;
+  whyNoScore?: string;
+  whereItCameFrom: string;
+  whatWouldChangeIt: string;
+  checksThatStandIn?: string[];
+  limitations: string[];
+  rates?: EffectivenessRateV1[];
+  notMeasured?: { name: RateName; reason: string }[];
+  population: EffectivenessRowV1["population"];
+}
+
+const NO_LIMIT_RECORDED = "No further limit is recorded for this row.";
+
+// Every sentence that stands where the producer's own words should: this file's and the producers'.
+const FIXED_SENTENCE_MARKS: readonly string[] = ["this report has no plain-language wording", UNNAMED_STAND_IN, UNRECORDED_SCHEDULE, UNRECOGNISED_WORDS.measured];
+
+/** The client view of one row, and whether any of it is a fixed sentence for want of plain words. */
+export function effectivenessClientView(row: EffectivenessRowV1): { client: EffectivenessClientRow; fixedSentence: boolean } {
+  const client = effectivenessClientRow(row);
+  const printed = [client.whatWasMeasured, client.whyNoScore, client.whereItCameFrom, client.whatWouldChangeIt, ...(client.checksThatStandIn ?? []), ...client.limitations, ...(client.notMeasured ?? []).map((entry) => entry.reason)];
+  return { client, fixedSentence: printed.some((sentence) => FIXED_SENTENCE_MARKS.some((mark) => sentence?.includes(mark))) };
+}
+
+export function effectivenessClientRow(row: EffectivenessRowV1): EffectivenessClientRow {
+  const outside = outsideRateLimitations(row.population);
+  const own = [...outside, UNRECOGNISED_LIMIT];
+  const producerLimits = row.limitations.filter((line) => !own.includes(line)).length;
+  const fixed = row.state === "not-applicable" ? NO_PRODUCER_WORDS : row.state === "unrecognised" ? UNRECOGNISED_WORDS : undefined;
+  const plain = fixed ? undefined : row.plain;
+  // Limits are matched by position, so a list of another length is not paired off: it is counted.
+  const limits = plain && plain.limits.length === producerLimits
+    ? plain.limits.map((line) => plainOr(line, EFFECTIVENESS_FALLBACK.limit))
+    : row.state === "not-applicable" ? [NO_PRODUCER_WORDS.limit] : fixed || producerLimits === 0 ? [] : [`${producerLimits} limit(s) on what this row establishes are kept in the machine-readable engagement document; this report has no plain-language wording for them.`];
+  const needsWhy = !fixed && (row.state === "not-assessed" || row.reason !== null);
+  const standIns = row.substitutes.map((_, index) => plainOr(plain?.standIns[index], EFFECTIVENESS_FALLBACK.standIn));
+  const listed = [...limits, ...outside, ...(row.state === "unrecognised" ? [UNRECOGNISED_LIMIT] : [])];
+  return {
+    id: row.id, module: row.module, tier: row.tier, state: row.state,
+    whatWasMeasured: fixed?.measured ?? plainOr(plain?.measured, EFFECTIVENESS_FALLBACK.measured),
+    ...(needsWhy ? { whyNoScore: plainOr(plain?.why, EFFECTIVENESS_FALLBACK.why) } : {}),
+    whereItCameFrom: fixed?.source ?? plainOr(plain?.source, EFFECTIVENESS_FALLBACK.source),
+    whatWouldChangeIt: fixed?.change ?? plainOr(plain?.change, EFFECTIVENESS_FALLBACK.change),
+    ...(standIns.length ? { checksThatStandIn: standIns } : {}),
+    limitations: listed.length ? listed : [NO_LIMIT_RECORDED],
+    ...(row.rates.length ? { rates: row.rates.map(({ name, numerator, denominator }) => ({ name, numerator, denominator })) } : {}),
+    ...(row.notMeasured.length ? { notMeasured: row.notMeasured.map(({ name, reason }) => ({ name, reason: plainOr(reason, EFFECTIVENESS_FALLBACK.why) })) } : {}),
+    population: (({ producers, ...counts }) => (producers === null ? counts : { ...counts, producers }))(row.population) as EffectivenessRowV1["population"],
+  };
+}
+
+/** Which result was read, without the command that produces it. */
+export function effectivenessClientSource(section: Extract<EffectivenessSectionV1, { state: "delivered" }>): Record<string, unknown> {
+  const { source, denominator } = section;
+  const shaped = (value: string | null, shape: RegExp): string => (value !== null && shape.test(value) ? value : "not recorded");
+  return {
+    measuredOn: shaped(source.measuredAt, /^\d{4}-\d{2}-\d{2}$/),
+    harveyRevision: shaped(source.sourceRevision, /^[0-9a-f]{40}$/),
+    resultDigest: shaped(source.sha256, /^[0-9a-f]{64}$/),
+    denominator,
+  };
+}
+
+const WITHHELD_WORDS: Record<string, string> = {
+  "effectiveness-field-absent": "This document carries no effectiveness record.",
+  "effectiveness-result-unreadable": "The effectiveness result could not be read.",
+  "effectiveness-result-schema-unsupported": "The effectiveness result is in a format this report version does not understand.",
+  "effectiveness-result-stale": "The effectiveness result was measured on a different version of Harvey from the one that produced this report, so it describes other detectors.",
+  "effectiveness-result-incomplete": "The effectiveness result is incomplete or inconsistent, and a table with a missing row could let that row read as clean.",
+  "effectiveness-result-failed": "The effectiveness result failed its own checks.",
+  "effectiveness-section-invalid": "The effectiveness section built from the result did not pass this report's own checks.",
+};
+
+/** The whole-section gap in fixed sentences: the recorded reason and falsifier stay in the document. */
+export function effectivenessWithheldText(reasonCode: string): string {
+  const known = Object.hasOwn(WITHHELD_WORDS, reasonCode);
+  return `Detection effectiveness was not assessed. ${known ? WITHHELD_WORDS[reasonCode] : "The effectiveness result could not be used."} ${NO_SCORES} It would come from Harvey's measurement of its own detectors against its answer key. A complete, current measurement made by the version of Harvey that produces the report would let the scores be shown.${known ? ` (${reasonCode})` : ""}`;
 }

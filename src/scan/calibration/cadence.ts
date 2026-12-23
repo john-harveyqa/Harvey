@@ -17,6 +17,8 @@ import { jobExecutedLines, jobStartProblem, lineRunsPath, unresolvedJobText, typ
  * `none` is a legitimate answer that must carry the issue tracking it — disclosed, never silent.
  */
 export interface SubstituteGate {
+  /** What it checks, in words a client can read (GitLab #3364). */
+  plain?: string;
   /** What it covers, in a reader's words. Every path token must exist in the checkout. */
   what: string;
   /** The token a venue has to invoke for this gate to have run — normally the CLI's own path. */

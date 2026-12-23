@@ -32,6 +32,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { UNNAMED_STAND_IN } from "./effectiveness-schema.js";
 import type { EffectivenessObservation, EffectivenessRow, NotAssessedObservation, NotAssessedReason, ScoredObservation } from "./effectiveness-result.js";
 import type { Finding } from "./findings.js";
 import { detectionMetrics } from "./scan/detection-metrics.js";
@@ -337,6 +338,20 @@ export function scoreM2Dynamic(input: { capture: M2DynamicCapture; captureSha256
       ...(unscoredParts.length ? [`anything about the parts of the covered producers that no row exercises (${unscoredParts.map((p) => `${p.kind} ${p.name}`).join(", ")}), which ${M2_UNSCORED_PARTS_ROW} lists with the reason for each`] : []),
       "anything about M2 at another tier, or about another module",
     ],
+    plain: {
+      measured: `${positives.length} planted route defects and ${negatives.length} harmless twins in a deliberately vulnerable practice application, judged from the recorded web traffic of a live test run on ${capture.recordedAt}.`,
+      source: "Recorded from a live run of the pen-test probes against the practice application, and replayed through the probes every time a change to Harvey is tested.",
+      change: "A new recording, a change to the probes or more planted defects would change these figures.",
+      standIns: [],
+      limits: [
+        "It is not a rate for a client application: one planted route and one twin per kind of defect is how the answer key is built.",
+        "It does not show that the probes still reach a verdict against a running application, because the recording is replayed.",
+        "Which version of the web framework answered the recorded run was not recorded.",
+        "It says nothing about the pen-test checks that have no planted defect paired with a harmless lookalike; a separate row lists them.",
+        ...(unscoredParts.length ? ["It says nothing about the parts of the scored checks that no scored example exercises; a separate row covers them."] : []),
+        "It says nothing about this module at another tier, or about another module.",
+      ],
+    },
     problems,
   };
 }
@@ -361,7 +376,7 @@ const NOT_RECORDED_REASON = (measuredAt: string): NotAssessedReason => ({
  */
 const UNSCORED_PARTS_FALSIFIER = `test -f ${M2_DYNAMIC_CAPTURE} && test -f ${M2_DYNAMIC_REPLAY} || exit 127; out=$(tools/harvey-tsx src/cli/effectiveness-result.ts --json 2>/dev/null </dev/null) || exit 127; case "$out" in *'"id": "${M2_UNSCORED_PARTS_ROW}"'*) exit 1;; *'${NO_PART_UNSCORED}'*) exit 0;; esac; exit 127`;
 
-function unscoredPartsObservation(unscored: readonly M2ProducerCoverage[], inputs: { readonly substituteGates: readonly { readonly what: string; readonly cadence: string }[]; readonly measuredAt: string }): NotAssessedObservation {
+function unscoredPartsObservation(unscored: readonly M2ProducerCoverage[], inputs: { readonly substituteGates: readonly StandIn[]; readonly measuredAt: string }): NotAssessedObservation {
   const parts = unscored.flatMap((c) => c.notScored);
   return {
     state: "not-assessed",
@@ -378,11 +393,28 @@ function unscoredPartsObservation(unscored: readonly M2ProducerCoverage[], input
       provenance: `MEASURED ${inputs.measuredAt} — m2ProducerCoverage in src/effectiveness-m2-dynamic.ts compared the producer bindings (effectivenessProducerBindings) with M2_DYNAMIC_KEY, the implementations the replay calls, the class ids and upload targets in ${M2_DYNAMIC_CAPTURE} and the upload results in ${M2_DYNAMIC_REPLAY}`,
       falsifier: UNSCORED_PARTS_FALSIFIER,
     },
-    substituteGates: [...inputs.substituteGates],
+    substituteGates: inputs.substituteGates.map(({ what, cadence }) => ({ what, cadence })),
     doesNotEstablish: ["any rate — nothing here was scored", "anything about M2 at another tier, or about another module"],
+    plain: {
+      measured: `${parts.length} parts of the ${unscored.length} pen-test checks behind the scored row that no scored example exercises.`,
+      source: "Found by comparing the parts each check registers with the parts the scored examples exercise.",
+      change: "Scoring each of these parts against a planted defect and a harmless lookalike, adding them where they are missing, would let them be scored.",
+      why: "No scored example exercises these parts, so the score of the other row is not a rate for them.",
+      standIns: standInWords(inputs.substituteGates),
+      limits: ["No rate: nothing here was scored.", "It says nothing about this module at another tier, or about another module."],
+    },
     problems: [],
   };
 }
+
+interface StandIn {
+  readonly what: string;
+  readonly cadence: string;
+  /** What the client report says of it (GitLab #3364). */
+  readonly plain?: string;
+}
+
+const standInWords = (gates: readonly StandIn[]): string[] => gates.map((gate) => gate.plain ?? UNNAMED_STAND_IN);
 
 interface M2DynamicInputs {
   readonly root?: string;
@@ -391,7 +423,7 @@ interface M2DynamicInputs {
   /** What each covered producer registers (m2ProducerRegistrations over the same bindings). */
   readonly producers: readonly M2ProducerRegistration[];
   /** The gates that stood in for a score before this one, kept on the producers that still have none. */
-  readonly substituteGates: readonly { readonly what: string; readonly cadence: string }[];
+  readonly substituteGates: readonly StandIn[];
   readonly measuredAt: string;
   readonly cadence: string;
 }
@@ -432,8 +464,16 @@ export function m2DynamicObservations(inputs: M2DynamicInputs): EffectivenessObs
       producerIds: covered,
       rowIds: M2_DYNAMIC_KEY.map((r) => r.id),
       reason: NOT_RECORDED_REASON(inputs.measuredAt),
-      substituteGates: [...inputs.substituteGates, { what: "src/pentest/vuln-seam-app.test.ts drives the same four seam classes and their controls through the real route handlers in-process, with no HTTP server", cadence: "pnpm verify (light vitest suite, every PR)" }],
+      substituteGates: [...inputs.substituteGates.map(({ what, cadence }) => ({ what, cadence })), { what: "src/pentest/vuln-seam-app.test.ts drives the same four seam classes and their controls through the real route handlers in-process, with no HTTP server", cadence: "pnpm verify (light vitest suite, every PR)" }],
       doesNotEstablish: ["any rate — nothing was scored", "anything about M2 at another tier, or about another module"],
+      plain: {
+        measured: `${positives} planted route defects and ${negatives} harmless twins in a deliberately vulnerable practice application.`,
+        source: "The planted examples are in Harvey's answer key.",
+        change: "Recording a live test run against the practice application would let a rate be quoted.",
+        why: "The live test run these examples are scored from has not been recorded, so there is no rate.",
+        standIns: [...standInWords(inputs.substituteGates), "A test drives the same routes without a web server every time a change to Harvey is tested."],
+        limits: ["No rate: nothing was scored.", "It says nothing about this module at another tier, or about another module."],
+      },
       problems: [],
     };
     observations.push(notRecorded);
@@ -456,8 +496,16 @@ export function m2DynamicObservations(inputs: M2DynamicInputs): EffectivenessObs
         provenance: `MEASURED ${inputs.measuredAt} — M2_DYNAMIC_KEY in src/effectiveness-m2-dynamic.ts names ${M2_DYNAMIC_SCORED_PRODUCERS.join(" and ")} only; producers from effectivenessProducerBindings()`,
         falsifier: "A row of M2_DYNAMIC_KEY (src/effectiveness-m2-dynamic.ts) names the producer; it then leaves this list",
       },
-      substituteGates: [...inputs.substituteGates],
+      substituteGates: inputs.substituteGates.map(({ what, cadence }) => ({ what, cadence })),
       doesNotEstablish: ["any rate — the substitute gates show the probes run and the plant is conserved, not how often a live defect is caught", "anything about M2 at another tier, or about another module"],
+      plain: {
+        measured: `${rest.length} of the ${inputs.producerIds.length} pen-test checks have no planted defect paired with a harmless lookalike, so they are not scored.`,
+        source: "Found by comparing the registered checks with the checks the scored examples exercise.",
+        change: "Planting a defect and a harmless lookalike for each of these checks, wherever one is missing, would let them be scored.",
+        why: "The practice application plants its scored defects in web routes only. At least one of these checks, the one for live messaging channels, has a planted example but no harmless lookalike, and a score needs both.",
+        standIns: standInWords(inputs.substituteGates),
+        limits: ["No rate: the stand-in checks show the probes run and a planted defect is not lost, not how often a live defect is caught.", "It says nothing about this module at another tier, or about another module."],
+      },
       problems: [],
     };
     observations.push(unscored);

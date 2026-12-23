@@ -70,6 +70,7 @@ const PARITY_EXEMPTIONS: readonly ParityExemption[] = [
     module: "M2",
     substituteGates: [
       {
+        plain: "A check that fails loudly when any target the pen-test listed was not tested.",
         what: "`src/cli/pentest.ts --mode=coverage` reaches assertComplete (src/pentest/targets.ts) and fails loud on any enumerated target `--tested` did not list (#352)",
         invokes: "src/cli/pentest.ts",
         // WIRED 2026-07-31 (#1483) in GitHub's ci.yml; since #1480 the venue is the GitLab job that
@@ -83,9 +84,11 @@ const PARITY_EXEMPTIONS: readonly ParityExemption[] = [
           file: ".gitlab-ci.yml",
           job: "heavy:calibration-and-recall",
           when: "on demand only — a Maintainer starts a web or API pipeline with HARVEY_RUN_JOB=calibration-recall; no automatic pipeline runs it",
+          plainWhen: "It runs only when a Harvey maintainer starts it by hand; no automatic schedule runs it.",
         },
       },
       {
+        plain: "A planted defect is followed through the pen-test to confirm it is not lost.",
         what: "the M2 conservation plant in src/audit-conservation.ts, asserted by src/cli/validate-conservation.ts (#1155)",
         invokes: "src/cli/validate-conservation.ts",
         cadence: {
@@ -93,6 +96,7 @@ const PARITY_EXEMPTIONS: readonly ParityExemption[] = [
           file: ".gitlab-ci.yml",
           job: "heavy:conservation",
           when: "on demand only — a Maintainer starts a web or API pipeline with HARVEY_RUN_JOB=conservation; no automatic pipeline runs it",
+          plainWhen: "It runs only when a Harvey maintainer starts it by hand; no automatic schedule runs it.",
         },
       },
     ],
