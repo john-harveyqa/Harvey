@@ -1789,13 +1789,17 @@ function lowestNextVersion(files: SourceInput[]): { lowest?: [number, number]; u
       continue;
     }
     if (declared.length === 0) continue;
-    const specs = declared.map((value) => readNextSpec(isCatalogRef(value) ? catalogSpec(f, value, "next") : value));
-    for (const spec of specs) {
+    let installedRead: boolean | undefined;
+    let anyRead = false;
+    for (const value of declared) {
+      const spec = readNextSpec(isCatalogRef(value) ? catalogSpec(f, value, "next") : value);
       const v = spec?.lowest;
       if (v && (!lowest || v[0] < lowest[0] || (v[0] === lowest[0] && v[1] < lowest[1]))) lowest = v;
+      installedRead ??= spec !== undefined;
+      anyRead ||= spec !== undefined;
     }
-    if (specs[0] !== undefined) continue;
-    otherRead ||= specs.some((spec) => spec !== undefined);
+    if (installedRead) continue;
+    otherRead ||= anyRead;
     // Masked here: every later use of the list is text a client reads.
     unread.push(redactedPath(f.path));
   }
